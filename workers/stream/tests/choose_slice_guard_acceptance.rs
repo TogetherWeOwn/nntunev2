@@ -1,24 +1,7 @@
-//! Independently owned profile-artifact chooser slice containment guards,
-//! native and hermetic. These inspect source; they do not touch a database,
-//! R2, grants, HTTP, sockets, clocks or the network. See
-//! choose-slice-acceptance.md for the oracle and proof limits.
-//!
-//! Unlike the behavioral chooser suite, this file compiles and runs before
-//! the seam exists: it imports nothing from the future module. The
-//! chooser-purity fence activates when the seam file lands; until then that
-//! one test passes with nothing to fence while the missing-seam RED
-//! preflight (see the oracle doc) records the absent module.
-
 use quote::ToTokens;
 use std::path::Path;
 
-// ---- No production caller of the new seam ----
-
 fn has_seam_reference(stream: impl ToTokens) -> bool {
-    // Conservative spelling guard, including aliases/imports; not a call-graph proof.
-    // Bare `Exact`/`Fallback` are deliberately not listed: `Exact` already
-    // occurs in production sources, and any production use of the match level
-    // also names `MatchLevel` or the seam function below.
     stream
         .to_token_stream()
         .to_string()
@@ -95,12 +78,6 @@ fn no_production_source_enables_or_consumes_the_choose_seam() {
     assert!(checked > 0, "source scan must not pass vacuously");
 }
 
-// ---- Chooser-module purity: no DB/R2/grant/HTTP/socket/clock/async ----
-
-/// Words that must never appear as code words in the pure chooser module.
-/// Comments, doc prose, strings, chars and raw strings are stripped first,
-/// so contract prose cannot trip the fence; expressions inside macros still
-/// scan because only their string literals are stripped.
 const CHOOSE_BANNED_IDENTS: &[&str] = &[
     "TcpStream",
     "TcpListener",
@@ -152,18 +129,12 @@ const CHOOSE_BANNED_IDENTS: &[&str] = &[
     "unsafe",
 ];
 
-/// Replace comments, strings, chars and doc prose with spaces so the fence
-/// scans code words only. Handles line comments, nested block comments,
-/// cooked/byte strings with escapes, chars (not lifetimes) and raw strings
-/// with any hash count. Stripped spans become spaces so adjacent words never
-/// fuse. Dependency-free: the fenced crate has no AST visitor available.
 fn push_spaces(out: &mut String, n: usize) {
     for _ in 0..n {
         out.push(' ');
     }
 }
 
-// Consume a cooked ("..."/b"...") string starting at the quote at `i`.
 fn consume_cooked(bytes: &[u8], i: &mut usize, out: &mut String) {
     let start = *i;
     *i += 1;
@@ -225,7 +196,7 @@ fn strip_prose(source: &str) -> String {
                 hashes += 1;
                 j += 1;
             }
-            j += 1; // Opening quote.
+            j += 1;
             i = j;
             while i < bytes.len() {
                 if bytes[i] == b'"' && (0..hashes).all(|h| bytes.get(i + 1 + h) == Some(&b'#')) {
@@ -244,9 +215,6 @@ fn strip_prose(source: &str) -> String {
             push_spaces(&mut out, end - i);
             i = end;
         } else {
-            // Lifetimes, idents, keywords and punctuation scan as words;
-            // non-ASCII bytes pass through as separators (no banned ident
-            // is non-ASCII).
             out.push(b as char);
             i += 1;
         }
@@ -254,7 +222,6 @@ fn strip_prose(source: &str) -> String {
     out
 }
 
-/// True when a raw-string opening (`r"` / `r#"...`) starts at `i`.
 fn is_raw_open(bytes: &[u8], i: usize) -> bool {
     if bytes.get(i) != Some(&b'r') {
         return false;
@@ -266,8 +233,6 @@ fn is_raw_open(bytes: &[u8], i: usize) -> bool {
     bytes.get(j) == Some(&b'"')
 }
 
-/// True when the quote at `i` opens a char literal rather than a lifetime:
-/// `'x'`, an escaped char, or a unicode escape with its closing quote.
 fn is_char_close(bytes: &[u8], i: usize) -> bool {
     if bytes.get(i) != Some(&b'\'') {
         return false;
@@ -284,7 +249,6 @@ fn is_char_close(bytes: &[u8], i: usize) -> bool {
     bytes.get(i + 2) == Some(&b'\'')
 }
 
-/// End offset (exclusive) of the char literal whose quote is at `i`.
 fn char_end(bytes: &[u8], i: usize) -> usize {
     if bytes.get(i + 1) == Some(&b'\\')
         && bytes.get(i + 2) == Some(&b'u')
@@ -323,8 +287,6 @@ fn banned_hits(source: &str, banned: &[&str]) -> Vec<String> {
 fn choose_module_stays_pure_when_it_lands() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/choose.rs");
     if !path.is_file() {
-        // Nothing to fence yet; the missing-seam RED preflight records the
-        // absent module separately. This guard activates on the seam file.
         return;
     }
     let source = std::fs::read_to_string(&path).expect("read chooser module");
@@ -352,8 +314,6 @@ fn purity_fence_skips_prose_but_trips_on_code_idents() {
         banned_hits(clean, CHOOSE_BANNED_IDENTS),
         Vec::<String>::new()
     );
-    // The stripper hides every prose shape: nested block comments, raw and
-    // byte strings, chars, lifetimes and doc attributes.
     for prose in [
         "/* grant /* nested fetch */ still comment */ fn f() {}",
         "fn f() { let _ = r#\"grant::verify\"#; }",
@@ -385,8 +345,6 @@ fn purity_fence_skips_prose_but_trips_on_code_idents() {
         ),
         ("fn f() { unsafe { core::hint::spin_loop() } }", "unsafe"),
         ("fn f() { let _ = std::env::var(\"X\"); }", "env"),
-        // Comment-adjacent idents still scan: stripped spans become spaces,
-        // so neither side fuses nor vanishes.
         ("fn f() { grant/**/::verify(); }", "grant"),
         ("fn f() {// http\n HttpRequest::get(); }", "HttpRequest"),
     ] {
@@ -406,7 +364,6 @@ fn has_tracker_id(text: &str) -> bool {
 }
 
 fn has_relative_ui_path(text: &str) -> bool {
-    // Mirrors the lint's /PREFIX/issues|agents|projects|approvals|runs rule.
     let mut rest = text;
     while let Some(i) = rest.find('/') {
         rest = &rest[i + 1..];
@@ -430,8 +387,6 @@ fn has_relative_ui_path(text: &str) -> bool {
     false
 }
 
-/// True when `tail` opens with `groups` dot-separated 1-3-digit groups
-/// followed by a word boundary, mirroring the lint's trailing `\b`.
 fn quad_tail_valid(tail: &str, groups: usize) -> bool {
     let mut rest = tail;
     for g in 0..groups {
@@ -454,8 +409,6 @@ fn quad_tail_valid(tail: &str, groups: usize) -> bool {
 }
 
 fn quad_start_ok(text: &str, i: usize) -> bool {
-    // Word boundary before the address, plus no fusing dot: version-like
-    // "1.10.0.1" must not match at the inner "10.".
     !text[..i]
         .chars()
         .last()
@@ -463,11 +416,6 @@ fn quad_start_ok(text: &str, i: usize) -> bool {
 }
 
 fn has_private_ipv4_literal(text: &str) -> bool {
-    // Mirrors the lint's dotted-quad rule: full 10/8 and 192.168/16 quads,
-    // full 172.16-31/12 quads, and the exact link-local metadata endpoint.
-    // Family mentions (CIDR, octet tuples) never match. Detection patterns
-    // are assembled from fragments so this scanner's own source stays
-    // lint-clean.
     const METADATA: &str = concat!("169.254.", "169.254");
     for (i, _) in text.match_indices(METADATA) {
         if !quad_start_ok(text, i) {
@@ -514,9 +462,6 @@ fn has_private_ipv4_literal(text: &str) -> bool {
 
 #[test]
 fn public_text_scanners_trip_on_known_shapes() {
-    // Violation-shaped fixtures are assembled from fragments so this test's
-    // own source stays lint-clean; each assembled string holds the exact
-    // banned shape at runtime.
     assert!(has_tracker_id(&format!("see TOG-{} for context", 1)));
     assert!(!has_tracker_id("see the authoring card for context"));
     assert!(!has_tracker_id("TOG- alone and TOG-x are not IDs"));
@@ -547,8 +492,6 @@ fn public_text_scanners_trip_on_known_shapes() {
     assert!(!has_private_ipv4_literal("host 172.32.0.1 end"));
     assert!(!has_private_ipv4_literal("host 93.184.216.34 end"));
     assert!(!has_private_ipv4_literal("Ipv4Addr::new(10, 0, 0, 5)"));
-    // Family mentions, CIDR ranges, versions and trailing-word runs are
-    // not dotted-quad literals and must not match.
     assert!(!has_private_ipv4_literal("RFC 1918 172.16/12"));
     assert!(!has_private_ipv4_literal("RFC 1918 192.168/16"));
     assert!(!has_private_ipv4_literal("version 1.10.0.1 packaged"));

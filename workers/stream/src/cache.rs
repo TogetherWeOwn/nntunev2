@@ -1,82 +1,35 @@
-//! Content-addressed audio cache: the R2 shape behind a testable interface.
-//!
-//! - Blobs live under `audio/<sha256-hex-of-plaintext>`; identical audio
-//!   uploaded for two tracks is stored once (dedup).
-//! - `track/<track_id>` is a tiny pointer to the current blob hash.
-//! - [`MultipartUpload`] models the R2 multipart write the Worker streams
-//!   into while serving a miss: parts buffer, `complete` concatenates.
-//!
-//! [`ContentCache`] is the in-memory stand-in; production swaps it for R2
-//! calls with identical semantics (see `wrangler.toml` bindings).
-//!
-//! Freshness ([`CACHE_FRESH_TTL_SECS`]) and stale-while-revalidate
-//! ([`CACHE_SWR_WINDOW_SECS`]): timed entries written with
-//! [`ContentCache::put_track_at`] serve fresh as `HIT`, then stale as `STALE`
-//! while the worker revalidates in the background (see
-//! [`CacheServe::needs_revalidate`]); past both windows the entry is a `MISS`
-//! and the play path re-fetches upstream. Untimed [`ContentCache::put_track`]
-//! entries never go stale (legacy callers). Freshness is tracked per track,
-//! not per deduplicated blob, so restamping one track never changes another
-//! track's serve. Revalidation itself is claimed per track via
-//! [`ContentCache::try_begin_revalidate`], so concurrent stale reads trigger
-//! one background refresh, not one per reader. Claims carry an acquisition
-//! timestamp and expire after [`REVALIDATE_CLAIM_TTL_SECS`] if their owner
-//! disappears without finishing.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::grant::sha256;
 
-/// Fresh window in seconds: a timed entry at most this old serves as `HIT`
-/// with no revalidation. Documented in `workers/stream/README.md`.
 pub const CACHE_FRESH_TTL_SECS: u64 = 300;
 
-/// Stale-while-revalidate window in seconds past the fresh TTL: the entry
-/// still serves immediately (as `STALE`, flagging background revalidation)
-/// instead of blocking on upstream. Documented in `workers/stream/README.md`.
 pub const CACHE_SWR_WINDOW_SECS: u64 = 3_600;
 
-/// A background revalidation claim is reclaimable after this many seconds if
-/// its owner disappears without completing or explicitly releasing it.
 pub const REVALIDATE_CLAIM_TTL_SECS: u64 = 300;
 
-/// Hard cap on the total blob bytes a default [`ContentCache`] holds: 64 MiB,
-/// about half a 128 MiB Worker isolate, leaving room for several whole
-/// tracks plus the runtime. Byte accounting is over distinct blobs — a blob
-/// shared by several tracks counts once — and an over-cap insert evicts
-/// track entries oldest-first (last-write order) until the cache is back at
-/// or under the cap. Blobs larger than the cap are skipped. Documented in
-/// `workers/stream/README.md` like the TTL constants.
 pub const MAX_CONTENT_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
-// Matches the read bound for legacy R2 pointers.
 const MAX_POINTER_BYTES: usize = 256;
 
-/// How a cached entry served a read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CacheServe {
-    /// Within the fresh TTL: serve, no revalidation owed.
     Fresh { age_secs: u64 },
-    /// Past the fresh TTL but inside the SWR window: serve immediately and
-    /// revalidate in the background.
     Stale { age_secs: u64 },
 }
 
 impl CacheServe {
-    /// Seconds since the entry was written.
     pub fn age_secs(&self) -> u64 {
         match *self {
             CacheServe::Fresh { age_secs } | CacheServe::Stale { age_secs } => age_secs,
         }
     }
 
-    /// Whether serving this entry owes a background revalidation.
     pub fn needs_revalidate(&self) -> bool {
         matches!(*self, CacheServe::Stale { .. })
     }
 
-    /// The `Cache-Status` value for this serve.
     pub fn cache_status(&self) -> CacheStatus {
         match *self {
             CacheServe::Fresh { .. } => CacheStatus::Hit,
@@ -85,7 +38,6 @@ impl CacheServe {
     }
 }
 
-/// Value for the `Cache-Status` response header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CacheStatus {
     Hit,
@@ -94,7 +46,6 @@ pub enum CacheStatus {
 }
 
 impl CacheStatus {
-    /// The wire value pinned by `cache_status_header_values_pin_the_wire_contract`.
     pub fn header_value(self) -> &'static str {
         match self {
             CacheStatus::Hit => "HIT",
@@ -110,27 +61,16 @@ struct BlobEntry {
 
 struct TrackEntry {
     hash: String,
-    /// `None` for untimed [`ContentCache::put_track`] writes, which never go
-    /// stale.
     stored_at_secs: Option<u64>,
-    /// Monotonic last-write order (see [`ContentCache::write_seq`]): a
-    /// rewrite restamps this, so eviction order treats a rewrite as the
-    /// newest write even when the blob content is unchanged.
     last_write_seq: u64,
 }
 
 pub struct ContentCache {
     blobs: HashMap<String, BlobEntry>,
     index: HashMap<String, TrackEntry>,
-    /// Tracks with a background revalidation already claimed, with claim time
-    /// so an abandoned claim can expire (see [`ContentCache::try_begin_revalidate`]).
     revalidating: HashMap<String, u64>,
-    /// Byte cap enforced on insert (see [`MAX_CONTENT_CACHE_BYTES`]).
     max_bytes: usize,
-    /// Monotonic counter stamping each write's eviction rank.
     write_seq: u64,
-    /// Track entries evicted for capacity so far (the countable probe the
-    /// observability path reports; time-expiry prunes are not evictions).
     evictions: u64,
 }
 
@@ -139,8 +79,6 @@ impl ContentCache {
         Self::with_max_bytes(MAX_CONTENT_CACHE_BYTES)
     }
 
-    /// A cache capped at `max_bytes` instead of [`MAX_CONTENT_CACHE_BYTES`]
-    /// (the acceptance tests pin small caps against this constructor).
     pub fn with_max_bytes(max_bytes: usize) -> Self {
         Self {
             blobs: HashMap::new(),
@@ -152,37 +90,22 @@ impl ContentCache {
         }
     }
 
-    /// The configured byte cap.
     pub fn max_bytes(&self) -> usize {
         self.max_bytes
     }
 
-    /// Sum of the lengths of the distinct blobs currently held. A blob
-    /// shared (via `Arc`) by several tracks counts once; a blob no track
-    /// points at any more is dropped on rewrite/evict and counts zero.
     pub fn total_bytes(&self) -> usize {
         self.blobs.values().map(|b| b.data.len()).sum()
     }
 
-    /// Track entries evicted for capacity so far. Time-expiry prunes
-    /// ([`ContentCache::get_track_at`]) never increment this.
     pub fn eviction_count(&self) -> u64 {
         self.evictions
     }
 
-    /// Cache `plaintext` for `track_id`; returns the blob hash hex even if
-    /// the blob exceeds the cap and the track becomes a miss.
-    /// Overwriting with different bytes evicts the old blob once its last
-    /// track stops pointing at it; a blob still referenced by another track
-    /// survives. An over-cap insert evicts track entries oldest-first (see
-    /// [`MAX_CONTENT_CACHE_BYTES`]); the just-written entry is exempt.
     pub fn put_track(&mut self, track_id: &str, plaintext: Vec<u8>) -> String {
         self.put(track_id, plaintext, None)
     }
 
-    /// Cache `plaintext` for `track_id` at time `now_secs` (unix seconds)
-    /// with the same size policy as [`Self::put_track`]. Rewriting a track
-    /// repoints it and restarts its freshness clock, refreshing a stale entry.
     pub fn put_track_at(&mut self, track_id: &str, plaintext: Vec<u8>, now_secs: u64) -> String {
         self.put(track_id, plaintext, Some(now_secs))
     }
@@ -191,7 +114,6 @@ impl ContentCache {
         let hash = Self::hex_hash(&plaintext);
         self.revalidating.remove(track_id);
         if plaintext.len() > self.max_bytes {
-            // A read after a refused rewrite needs to fetch the new bytes.
             if let Some(old) = self.index.remove(track_id) {
                 self.remove_blob_if_unreferenced(&old.hash);
             }
@@ -218,14 +140,6 @@ impl ContentCache {
         hash
     }
 
-    /// Claim the background revalidation for `track_id`: returns `true` to
-    /// exactly one caller until the claim is released — by the rewrite
-    /// landing ([`ContentCache::put_track_at`]), by
-    /// [`ContentCache::finish_revalidate`] after a failed attempt, or by
-    /// [`REVALIDATE_CLAIM_TTL_SECS`] if the owner disappears. `now_secs` is
-    /// unix time, in the same clock domain as the cache entry timestamps.
-    /// This dedupes concurrent stale readers while ensuring an abandoned
-    /// revalidation does not suppress retries indefinitely.
     pub fn try_begin_revalidate(&mut self, track_id: &str, now_secs: u64) -> bool {
         match self.revalidating.get(track_id) {
             Some(claimed_at)
@@ -240,17 +154,12 @@ impl ContentCache {
         }
     }
 
-    /// Release `track_id`'s claim without a rewrite (the background re-fetch
-    /// failed or was abandoned). `claimed_at_secs` must be the timestamp used
-    /// to acquire that claim, so a late owner cannot release a newer claim.
     pub fn finish_revalidate(&mut self, track_id: &str, claimed_at_secs: u64) {
         if self.revalidating.get(track_id) == Some(&claimed_at_secs) {
             self.revalidating.remove(track_id);
         }
     }
 
-    /// Fetch the cached plaintext for `track_id`, if any. Shared, not
-    /// copied: a hit never duplicates the track in memory.
     pub fn get_track(&self, track_id: &str) -> Option<Arc<[u8]>> {
         self.index
             .get(track_id)
@@ -258,15 +167,6 @@ impl ContentCache {
             .map(|e| Arc::clone(&e.data))
     }
 
-    /// Fetch the cached plaintext for `track_id` at time `now_secs` (unix
-    /// seconds) with its freshness. Fresh entries serve as-is; stale entries
-    /// serve immediately while owing a background revalidation (see
-    /// [`CacheServe`]); expired entries (past fresh + SWR) and unknown
-    /// tracks return `None` so the caller re-fetches upstream. An expired
-    /// access also prunes the track pointer and evicts its blob once no
-    /// remaining track references it; fresh and stale accesses evict
-    /// nothing. Takes `&mut` for that prune-on-access (the play path already
-    /// holds `&mut ContentCache`).
     pub fn get_track_at(
         &mut self,
         track_id: &str,
@@ -279,7 +179,6 @@ impl ContentCache {
         let data = match self.blobs.get(&hash) {
             Some(blob) => Arc::clone(&blob.data),
             None => {
-                // Dangling pointer: no blob behind it, so drop the pointer.
                 self.index.remove(track_id);
                 self.revalidating.remove(track_id);
                 return None;
@@ -303,12 +202,6 @@ impl ContentCache {
         }
     }
 
-    /// Evict track entries oldest-first (last-write order) while the cache
-    /// holds more than [`ContentCache::max_bytes`] blob bytes. Exactly at
-    /// the cap is not over it. `just_written` fits by itself and is exempt.
-    /// Each evicted track counts one eviction even when its
-    /// blob is shared and frees no bytes, so eviction continues past
-    /// surviving sharers until the cache is back at or under the cap.
     fn evict_over_cap(&mut self, just_written: &str) {
         let mut total = self.total_bytes();
         while total > self.max_bytes {
@@ -326,17 +219,12 @@ impl ContentCache {
                 .remove(&victim)
                 .map(|entry| entry.hash)
                 .unwrap_or_default();
-            // The evicted track can never serve or revalidate again: drop
-            // its claim so the map cannot grow on dead entries.
             self.revalidating.remove(&victim);
             self.evictions += 1;
             total = total.saturating_sub(self.remove_blob_if_unreferenced(&hash));
         }
     }
 
-    /// Drop the blob under `hash` once no track in the index references it.
-    /// A blob still shared by another track survives. Returns the bytes
-    /// freed (the blob's length, or zero when it survives).
     fn remove_blob_if_unreferenced(&mut self, hash: &str) -> usize {
         if self.index.values().any(|t| t.hash == hash) {
             return 0;
@@ -344,12 +232,10 @@ impl ContentCache {
         self.blobs.remove(hash).map(|b| b.data.len()).unwrap_or(0)
     }
 
-    /// Distinct blobs held (dedup probe).
     pub fn blob_count(&self) -> usize {
         self.blobs.len()
     }
 
-    /// Lowercase hex SHA-256 of `data`.
     pub fn hex_hash(data: &[u8]) -> String {
         sha256(data).iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -361,11 +247,6 @@ impl Default for ContentCache {
     }
 }
 
-/// Resolve a `track/<track_id>` pointer object's bytes to its blob key:
-/// the pointer is one lowercase SHA-256 hex hash (surrounding whitespace
-/// tolerated within the 256-byte R2 pointer limit). The blob lives at
-/// `audio/<hash>`. An invalid pointer resolves to `None`.
-/// The wasm runtime uses this same pointer decoder.
 pub fn blob_key_for_pointer(pointer: &[u8]) -> Option<String> {
     if pointer.len() > MAX_POINTER_BYTES {
         return None;
@@ -377,17 +258,8 @@ pub fn blob_key_for_pointer(pointer: &[u8]) -> Option<String> {
     Some(format!("audio/{hash}"))
 }
 
-/// R2 multipart part floor: every part except the last must be at least
-/// this big, and all non-final parts must be the same size (R2 errors
-/// 10011/10048 otherwise). Flushed parts are exactly this size.
 pub const R2_MIN_PART: usize = 5 * 1024 * 1024;
 
-/// A streaming R2 multipart write. Decoded segments (typically < 1 MiB)
-/// coalesce into fixed [`R2_MIN_PART`]-byte parts: each full part is flushed
-/// (production uploads it to R2 and retains nothing) while the remainder
-/// stages toward the next. Steady-state memory is one part plus the segment
-/// being decoded. This in-memory stand-in keeps flushed parts so `complete`
-/// can hand the bytes over without a copy.
 pub struct MultipartUpload {
     flushed: Vec<Vec<u8>>,
     pending: Vec<u8>,
@@ -417,12 +289,10 @@ impl MultipartUpload {
         full
     }
 
-    /// Total bytes staged (flushed + pending).
     pub fn bytes_staged(&self) -> u64 {
         (self.flushed.iter().map(Vec::len).sum::<usize>() + self.pending.len()) as u64
     }
 
-    /// Sizes of the flushed full parts (each exactly [`R2_MIN_PART`]).
     pub fn flushed_part_sizes(&self) -> Vec<usize> {
         self.flushed.iter().map(Vec::len).collect()
     }
@@ -440,7 +310,6 @@ mod tests {
             blob_key_for_pointer(hash.as_bytes()),
             Some(format!("audio/{hash}"))
         );
-        // A trailing newline from a hand-written pointer still resolves.
         assert_eq!(
             blob_key_for_pointer(format!("  {hash}\n").as_bytes()),
             Some(format!("audio/{hash}"))
@@ -545,9 +414,6 @@ mod tests {
         );
 
         cache.put_track_at("t2", b"shared-bytes".to_vec(), old);
-        // t1 was stamped at 1_000 and is read at 1_000 + 2*(FRESH+1): its
-        // age counts from its own write. Had t2's restamp refreshed the
-        // shared blob, t1 would read Fresh/at a younger age instead.
         assert_eq!(
             cache
                 .get_track_at("t1", old + CACHE_FRESH_TTL_SECS + 1)
@@ -581,11 +447,9 @@ mod tests {
             "claims are per track, not global"
         );
 
-        // A failed attempt releases the claim so a later reader retries.
         cache.finish_revalidate("t1", 1_000);
         assert!(cache.try_begin_revalidate("t1", 1_002));
 
-        // The rewrite landing also releases it (and refreshes the entry).
         cache.put_track_at("t1", b"bytes".to_vec(), 2_000);
         assert!(cache.try_begin_revalidate("t1", 2_000));
     }
@@ -618,10 +482,6 @@ mod tests {
 
     #[test]
     fn sub_5mib_segments_coalesce_into_fixed_r2_parts() {
-        // Usenet segments (~0.7 MB) can never go to R2 one-per-part: every
-        // non-final part must be >= 5 MiB and all non-final parts the same
-        // size. Sixteen 700 KiB segments = 11.2 MiB must flush exactly two
-        // full 5 MiB parts and keep the 1.2 MiB remainder staged.
         let mut up = MultipartUpload::begin("t1");
         let seg = vec![0xABu8; 700 * 1024];
         for _ in 0..16 {
@@ -643,8 +503,6 @@ mod tests {
             cache.try_begin_revalidate("victim", stale_at),
             "stale victim claims its revalidation"
         );
-        // Over-cap insert: 6 + 6 bytes against a 10-byte cap evicts the
-        // victim (oldest write) while the just-written entry is exempt.
         cache.put_track_at("newcomer", vec![2u8; 6], stale_at);
         assert!(
             cache.get_track("victim").is_none(),

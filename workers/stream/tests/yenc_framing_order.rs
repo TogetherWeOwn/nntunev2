@@ -1,18 +1,3 @@
-//! Acceptance tests: a single article has exactly one framing sequence
-//! (`=ybegin`, optional `=ypart`, body, `=yend`). Duplicate or out-of-order
-//! framing records must be rejected instead of overwriting already-accepted
-//! size, placement, or checksum state — in particular, a trailer carrying a
-//! bad CRC followed by a second, CRC-less trailer must not decode.
-//!
-//! Test-only: these tests use the public encoder to build small synthetic
-//! articles and then insert/repeat/move framing lines. They assert only
-//! `Err` (never a specific new error variant) so the implementation may
-//! choose how to classify framing-order failures. Positive controls pin the
-//! compatibility that must survive: normal single/multipart articles, a
-//! CRC-less trailer (no new mandatory-checksum policy), NNTP preamble and
-//! non-framing epilogue lines, LF-only line endings, and non-UTF8
-//! (Latin-1) filenames.
-
 use nntune_stream::yenc::{crc32, decode, decode_part, encode, encode_part, PartSpec};
 
 const PAYLOAD: &[u8] = b"framing order payload, distinct bytes 0123456789";
@@ -43,10 +28,6 @@ fn multipart(data: &[u8], offset: u64, file_size: u64) -> Vec<u8> {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Rejection cases: later framing must not replace accepted metadata.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn bad_crc_trailer_followed_by_crc_less_trailer_cannot_succeed() {
     let mut article = encode(PAYLOAD, "a.bin");
@@ -54,9 +35,7 @@ fn bad_crc_trailer_followed_by_crc_less_trailer_cannot_succeed() {
     let bad_crc = format!("{:08x}", crc32(PAYLOAD) ^ 1);
     let at = find(&article, good_crc.as_bytes());
     article.splice(at..at + good_crc.len(), bad_crc.bytes());
-    // Alone, the bad-CRC trailer already fails (existing behaviour).
     assert!(decode(&article).is_err(), "bad CRC alone must fail");
-    // A second, correctly sized trailer without a CRC must not erase that.
     article.extend_from_slice(format!("=yend size={}\r\n", PAYLOAD.len()).as_bytes());
     assert!(
         decode(&article).is_err(),
@@ -94,8 +73,6 @@ fn ybegin_after_trailer_is_rejected() {
 #[test]
 fn second_ypart_replacing_placement_is_rejected() {
     let article = multipart(PAYLOAD, 0, 1000);
-    // Same length, shifted placement: accepting it would silently move the
-    // payload from offset 0 to offset 100.
     let shifted = format!("=ypart begin=101 end={}\r\n", 100 + PAYLOAD.len()).into_bytes();
     let first_crlf = find(&article, b"\r\n") + 2;
     let insert_at = first_crlf + find(&article[first_crlf..], b"\r\n") + 2;
@@ -124,7 +101,6 @@ fn framing_order_errors_are_deterministic_and_do_not_expose_payload() {
 
 #[test]
 fn control_single_part_without_crc_still_decodes() {
-    // No new mandatory-checksum policy: a size-only trailer is accepted.
     let article = encode(PAYLOAD, "a.bin");
     let crc_at = find(&article, b" crc32=");
     let trailer_end = crc_at + find(&article[crc_at..], b"\r\n");
@@ -151,8 +127,6 @@ fn control_non_framing_epilogue_after_yend_decodes() {
 #[test]
 fn control_lf_only_line_endings_decode() {
     let crlf = multipart(PAYLOAD, 0, 1000);
-    // Byte-wise CRLF -> LF (body bytes may contain a bare CR only escaped,
-    // so every literal CRLF pair here is a line ending).
     let mut lf = Vec::with_capacity(crlf.len());
     let mut i = 0;
     while i < crlf.len() {

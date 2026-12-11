@@ -1,17 +1,3 @@
-//! Acceptance tests: yEnc dangling `=` escapes and malformed framing fail
-//! closed instead of decoding past them.
-//!
-//! - A body line ending in a bare `=` (dangling escape, `yenc.rs` guard)
-//!   must be rejected with [`YencError::BadEscape`].
-//! - Missing `=ybegin`, `=ypart`/`=yend` out of order or duplicated
-//!   (the `:185,210,220` framing guards) must be rejected with
-//!   [`YencError::BadFraming`].
-//! - Well-formed single-part and multipart articles must still decode.
-//!
-//! All fixtures are tiny in-memory synthetic articles built with the public
-//! encoder (plus byte-exact line moves); no provider, R2, or runtime
-//! dependency.
-
 use nntune_stream::yenc::{decode, decode_part, encode, encode_part, PartSpec, YencError};
 
 const PAYLOAD: &[u8] = b"escape and framing payload 0123456789";
@@ -42,20 +28,14 @@ fn multipart(data: &[u8], offset: u64, file_size: u64) -> Vec<u8> {
     )
 }
 
-// ---------------------------------------------------------------------------
-// BadEscape: a body line ending in a bare `=` is a dangling escape.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn body_line_ending_in_bare_equals_is_bad_escape() {
-    // Minimal hand-built article: the body line ends in a dangling `=`.
     let article = b"=ybegin line=128 size=3 name=a.bin\r\nABC=\r\n=yend size=3\r\n";
     assert_eq!(decode(article), Err(YencError::BadEscape));
 }
 
 #[test]
 fn article_without_begin_is_bad_framing() {
-    // Missing `=ybegin`: body plus trailer, header stripped.
     let article = encode(PAYLOAD, "a.bin");
     let first_crlf = find(&article, b"\r\n") + 2;
     assert_eq!(decode(&article[first_crlf..]), Err(YencError::BadFraming));
@@ -63,7 +43,6 @@ fn article_without_begin_is_bad_framing() {
 
 #[test]
 fn ypart_after_body_is_bad_framing() {
-    // Body before `=ypart`: the placement record arrives after payload bytes.
     let article = multipart(PAYLOAD, 0, 1000);
     let ypart_start = find(&article, b"=ypart");
     let ypart_end = ypart_start + find(&article[ypart_start..], b"\r\n") + 2;

@@ -1,8 +1,3 @@
-//! Pool probe against the synthetic NNTP server (`nntune-test-nntp`): real
-//! `STAT` over the shared `nntune-core` client, through the pool's ingest
-//! lane, the way the `NntpPool` Durable Object runs it (with the native
-//! transport standing in for the Workers socket).
-
 use std::cell::{Cell, RefCell};
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -20,7 +15,6 @@ type Client = NntpClient<NativeTlsTransport>;
 const MISSING: &str = "missing-430@nntune.test";
 const UNKNOWN: &str = "never-posted@nntune.test";
 
-/// Plain-TCP config for the synthetic server at `addr` with the given password.
 fn config(addr: SocketAddr, password: &str) -> NntpConfig {
     NntpConfig {
         host: addr.ip().to_string(),
@@ -33,7 +27,6 @@ fn config(addr: SocketAddr, password: &str) -> NntpConfig {
     }
 }
 
-/// Dials and authenticates a client, counting the attempt in `dials`.
 async fn dial(config: NntpConfig, dials: &Cell<u32>) -> nntune_core::Result<Client> {
     dials.set(dials.get() + 1);
     let transport = connect_native(&config)
@@ -42,7 +35,6 @@ async fn dial(config: NntpConfig, dials: &Cell<u32>) -> nntune_core::Result<Clie
     NntpClient::connect(transport, &config).await
 }
 
-/// Two posted corpus ids (bracketless, as ingest sends them).
 fn posted_ids() -> Vec<String> {
     default_corpus()
         .iter()
@@ -51,7 +43,6 @@ fn posted_ids() -> Vec<String> {
         .collect()
 }
 
-/// A probe envelope for `user`'s pool carrying `ids` as batch `batch_index`.
 fn request(user: &str, batch_index: usize, ids: &[String]) -> ProbeRequest {
     ProbeRequest {
         job_id: "job_01".into(),
@@ -62,10 +53,8 @@ fn request(user: &str, batch_index: usize, ids: &[String]) -> ProbeRequest {
     }
 }
 
-/// The pool's virtual clock stays where it is; these tests do not move time.
 fn no_tick(_: &mut Pool<Client>) {}
 
-/// A dial that takes 1.5 s of wall-clock time and then fails.
 async fn slow_failing_dial(now: &Cell<u64>) -> nntune_core::Result<Client> {
     now.set(now.get() + 1_500);
     Err(nntune_core::Error::Io(std::io::Error::other(
@@ -101,8 +90,6 @@ async fn stat_partitions_present_and_missing_and_echoes_the_batch() {
             missing: vec![MISSING.to_string(), UNKNOWN.to_string()],
         }
     );
-    // A 430 is about one article, not the provider: no quarantine, and the
-    // connection goes back warm.
     let pool = pool.borrow();
     assert!(!pool.quarantined());
     assert_eq!((pool.in_use(), pool.idle(), dials.get()), (0, 1, 1));
@@ -110,9 +97,6 @@ async fn stat_partitions_present_and_missing_and_echoes_the_batch() {
 
 #[tokio::test]
 async fn quarantine_backoff_counts_from_the_failure_not_the_request_start() {
-    // The dial fails 1.5 s after the request began, longer than the 1 s first
-    // backoff step. Stamped from the request start the step would already be
-    // over when recorded and the next probe would redial at once.
     let now = Cell::new(10_000);
     let clock = WallClock::default();
     let tick = |pool: &mut Pool<Client>| clock.sync(pool, now.get());
@@ -125,8 +109,6 @@ async fn quarantine_backoff_counts_from_the_failure_not_the_request_start() {
     assert_eq!(err, ProbeError::Provider);
     assert_eq!(now.get(), 11_500);
 
-    // Two more slow failures reach the threshold; the breaker starts its
-    // 30-second open interval when the third failure is recorded.
     for _ in 1..nntune_stream::pool::CIRCUIT_FAILURE_THRESHOLD {
         assert_eq!(
             run_probe(&pool, || slow_failing_dial(&now), tick, &req)
@@ -160,7 +142,6 @@ async fn ingest_lane_never_takes_the_playback_slot() {
     let dials = Cell::new(0);
     let req = request("u1", 0, &posted_ids());
 
-    // Cap 1: the only connection is playback's.
     let pool: RefCell<Pool<Client>> = RefCell::new(Pool::new(1));
     let err = run_probe(&pool, || dial(cfg.clone(), &dials), no_tick, &req)
         .await
@@ -172,7 +153,6 @@ async fn ingest_lane_never_takes_the_playback_slot() {
         }
     );
 
-    // Cap 2 with a play in progress: the free slot is reserved for playback.
     let pool: RefCell<Pool<Client>> = RefCell::new(Pool::new(2));
     let play = pool.borrow_mut().try_acquire(Lane::Playback).expect("play");
     assert!(matches!(
@@ -188,8 +168,6 @@ async fn ingest_lane_never_takes_the_playback_slot() {
 
 #[tokio::test]
 async fn concurrent_probes_share_the_pool_without_holding_a_borrow() {
-    // The Durable Object interleaves requests at every await; a RefCell
-    // borrow held across one would panic here.
     let server = TestNntpServer::spawn_for_test().await;
     let cfg = config(server.addr(), "testpass");
     let dials = Cell::new(0);
@@ -256,7 +234,6 @@ async fn serve_probe_answers_the_ingest_envelope_as_json() {
     let pool: RefCell<Pool<Client>> = RefCell::new(Pool::new(4));
     let posted = posted_ids();
 
-    // Exactly what ingest serializes, including fields this side ignores.
     let body = serde_json::json!({
         "job_id": "job_01",
         "user_id": "u1",
@@ -280,7 +257,6 @@ async fn serve_probe_answers_the_ingest_envelope_as_json() {
     assert_eq!(outcome.present, vec![posted[0].clone()]);
     assert_eq!(outcome.missing, vec![MISSING.to_string()]);
 
-    // Routed to another user's pool: refused before any dial.
     let reply = serve_probe(
         &pool,
         "u2",

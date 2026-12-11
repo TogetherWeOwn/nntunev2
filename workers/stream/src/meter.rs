@@ -1,62 +1,16 @@
-//! Metering event types and portable-core reconciliation model. [`MemoryMeter`]
-//! records events in-process for tests; production sink wiring is separate.
-//!
-//! Complete-play reconciliation with a deduped usage ledger:
-//!
-//! - [`derive_play_idempotency_key`] binds `(user_id, track_id, play_id)`
-//!   into a `play:{user}:{track}:{play}` key. A redelivered play derives
-//!   the same key; a genuine second listen carries a different `play_id`
-//!   and bills separately.
-//! - [`UsageLedger`] is the portable-core model of the Hyperdrive
-//!   `stream_play_ledger` table (`migrations/0020_stream_play_ledger.sql`,
-//!   NOT the ADR daily `usage_ledger`), which in production must key
-//!   `UNIQUE(idempotency_key)` exactly as the ingest library upsert
-//!   converges `ON CONFLICT (idempotency_key)`. [`UsageLedger::record`]
-//!   converges exact redeliveries to one entry, first write wins, and
-//!   reports [`RecordOutcome::Conflict`] instead of converging when a
-//!   redelivery disagrees or the key does not bind its identity fields.
-//!   The production sink is an account-owned writer, so it must also
-//!   carry the ADR 0002 rule 3 deletion fence: [`LEDGER_WRITE_FENCE_SQL`]
-//!   is the in-statement fence its INSERT must select through, and
-//!   [`UsageLedger::record_fenced`] is the portable-core mirror (a
-//!   fenced play reports [`RecordOutcome::AccountDeleting`] and appends
-//!   nothing, so a play can never repopulate a deleting account's
-//!   ledger/play-event rows).
-//! - [`reconcile`] compares each distinct metered play against the ledger
-//!   and flags (never silently adjusts) every mismatch with one
-//!   [`MeterKind::ReconcileMismatch`] event and a single-line log
-//!   representation from [`ReconcileMismatch::log_line`]. A redelivery
-//!   inside the same batch that conflicts with its first occurrence is
-//!   flagged as its own mismatch. Mismatch events carry `bytes = 0`
-//!   (they serve nothing; counts stay on the [`ReconcileMismatch`]
-//!   record). Production sink wiring is separate.
-
-/// Event name for the mismatch representation emitted by [`reconcile`].
-/// Wiring this event to Analytics Engine remains a production integration task.
 pub const RECONCILE_MISMATCH_METRIC: &str = "play_reconcile_mismatch";
 
 use crate::pool::Lane;
 
-/// Analytics Engine binding name: must match `[analytics_engine_datasets]`
-/// in `workers/stream/wrangler.toml`.
 pub const METER_DATASET_BINDING: &str = "METER";
-/// Analytics Engine dataset receiving stream usage events.
 pub const METER_DATASET: &str = "nntune_meter";
 
-/// Nominal bytes per stream second: served bytes map to stream seconds at
-/// this rate (roughly 384 kbit/s lossless-ish audio). This is a metering
-/// primitive, not a bitrate claim about any track: it lets byte counts and
-/// second counts stay mutually derivable without a per-track bitrate lookup.
-/// The ledger side derives seconds from bytes with this same rate.
 pub const STREAM_BYTES_PER_SEC: u64 = 48_000;
 
-/// Stream seconds attributed to `bytes` served, rounding any partial second
-/// up: a started second counts. Zero bytes attribute zero seconds.
 pub fn stream_seconds_for_bytes(bytes: u64) -> u64 {
     bytes.div_ceil(STREAM_BYTES_PER_SEC)
 }
 
-/// What happened, in billing-relevant order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeterKind {
     PlayStart,
@@ -65,46 +19,18 @@ pub enum MeterKind {
     BytesServed,
     PrefetchEnqueued,
     ProviderError,
-    /// One article exceeded the article byte cap and only that fetch was
-    /// refused: the provider is healthy, the pool is never quarantined, and
-    /// the desynchronized connection is dropped. Emitted once per refusal.
     SizeRefused,
-    /// A play was rejected because its grant had expired
-    /// (`GrantError::Expired`). Carries the requested track and the granted
-    /// user only; never secret or token material.
     GrantRejectedExpired,
-    /// A play was rejected because its grant's remaining lifetime exceeded
-    /// `MAX_GRANT_TTL + CLOCK_SKEW_SECS` (`GrantError::TtlTooLong`).
-    /// Same payload shape as the other rejection events.
     GrantRejectedExcessiveExpiry,
-    /// A play was rejected because a valid grant was presented for the
-    /// wrong track (`PlayError::WrongTrack`). `track_id` is the requested
-    /// track, not the granted one.
     GrantRejectedWrongTrack,
-    /// A provider-level failure quarantined the pool; the event carries the
-    /// failed call's lane and the backoff just applied.
     QuarantineEntered,
-    /// A successful call cleared a pending quarantine (no backoff).
     QuarantineExited,
-    /// A pooled connection the provider silently closed was transparently
-    /// redialed (no backoff, no quarantine).
     WarmRedial,
-    /// A play terminated because a segment article is gone (`430`/`423`,
-    /// [`crate::play::PlayError::ArticleMissing`]). Terminal content signal:
-    /// the track fails, the pool is fine. Non-serving (`bytes = 0`).
     ArticleMissing,
-    /// A play terminated because a segment could not be decoded
-    /// ([`crate::play::PlayError::Decode`]). Terminal content signal:
-    /// the track fails, the pool is fine. Non-serving (`bytes = 0`).
     DecodeFailed,
-    /// A flagged reconciliation mismatch. Non-serving: its [`MeterEvent`]
-    /// always carries `bytes = 0`; the flagged counts stay on the
-    /// [`ReconcileMismatch`] record returned by [`reconcile`].
     ReconcileMismatch,
 }
 
-/// Stable Analytics Engine blob for a [`MeterKind`]. Distinct kinds never
-/// share a slug.
 pub fn kind_slug(kind: MeterKind) -> &'static str {
     match kind {
         MeterKind::PlayStart => "play_start",
@@ -126,22 +52,14 @@ pub fn kind_slug(kind: MeterKind) -> &'static str {
     }
 }
 
-/// One billable-or-debuggable fact about a play.
 #[derive(Clone, Debug)]
 pub struct MeterEvent {
     pub kind: MeterKind,
     pub user_id: String,
     pub track_id: String,
-    /// Bytes served to the client (0 for non-serving events).
     pub bytes: u64,
-    /// Stream seconds attributed ([`stream_seconds_for_bytes`]); 0 for
-    /// non-serving events.
     pub seconds: u64,
-    /// Pool lane of the call a pool-health event belongs to; `None` for
-    /// events unrelated to pool state.
     pub lane: Option<Lane>,
-    /// Quarantine backoff in milliseconds for
-    /// [`MeterKind::QuarantineEntered`]; 0 otherwise.
     pub backoff_ms: u64,
 }
 
@@ -149,7 +67,6 @@ pub trait Meter {
     fn emit(&mut self, event: MeterEvent);
 }
 
-/// In-process meter for tests.
 #[derive(Default, Debug)]
 pub struct MemoryMeter {
     pub events: Vec<MeterEvent>,
@@ -167,9 +84,6 @@ impl MemoryMeter {
     }
 }
 
-/// The persisted-ledger field rule, shared with grant verification and the
-/// delivered-interval envelope so an id accepted at the play route is
-/// exactly an id the ledger key can carry.
 pub(crate) fn is_valid_key_field(field: &str, max_bytes: usize) -> bool {
     !field.is_empty()
         && field.len() <= max_bytes
@@ -178,13 +92,6 @@ pub(crate) fn is_valid_key_field(field: &str, max_bytes: usize) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Derive the idempotency key for one play: `play:{user}:{track}:{play}`.
-///
-/// Mirrors the `ingest:{user}:{sha}:{ref}` vocabulary of
-/// `derive_idempotency_key` in the ingest Worker. Each field must be non-empty,
-/// within its byte limit, and contain only ASCII alphanumerics, `-`, or `_`,
-/// matching the persisted ledger key alphabet. Rejects invalid fields (Err,
-/// no panic), without rewriting identities; `:` is only a structural delimiter.
 pub fn derive_play_idempotency_key(
     user_id: &str,
     track_id: &str,
@@ -202,9 +109,6 @@ pub fn derive_play_idempotency_key(
     Ok(format!("play:{user_id}:{track_id}:{play_id}"))
 }
 
-/// One complete play: the per-play usage record produced when a play
-/// finishes serving (the `BytesServed` moment), carrying the total bytes
-/// served for that single play.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompletePlay {
     pub idempotency_key: String,
@@ -233,8 +137,6 @@ impl CompletePlay {
     }
 }
 
-/// One converged usage-ledger row: a field-for-field copy of the first
-/// recorded play for its idempotency key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LedgerEntry {
     pub idempotency_key: String,
@@ -243,31 +145,14 @@ pub struct LedgerEntry {
     pub bytes: u64,
 }
 
-/// Outcome of [`UsageLedger::record`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordOutcome {
     Recorded,
     Duplicate,
-    /// The play's account is being deleted (`users.deleting_at` is set),
-    /// so the fenced ledger write was refused and nothing was appended
-    /// (ADR 0002 rule 3). Only [`UsageLedger::record_fenced`] reports
-    /// this; the stable wire/job code is `account_deleting`.
     AccountDeleting,
-    /// The play carries no bytes, its key does not bind its identity as
-    /// `play:{user_id}:{track_id}:{play_id}`, or an entry with the same key
-    /// already holds a different user, track, or byte count. A conflict never
-    /// appends, sums into, or overwrites an entry.
     Conflict,
 }
 
-/// The idempotency key must bind the play's identity: exactly
-/// `play:{user_id}:{track_id}:{play_id}` where every field passes
-/// [`is_valid_key_field`] with the same limits as
-/// [`derive_play_idempotency_key`]. [`CompletePlay`] exposes public
-/// fields, so a directly constructed value can bypass
-/// [`CompletePlay::new`]; the ledger re-checks the invariant here so
-/// the dedup point never accepts a key the derivation function would
-/// reject.
 fn key_binds_identity(play: &CompletePlay) -> bool {
     if !is_valid_key_field(&play.user_id, 128) || !is_valid_key_field(&play.track_id, 512) {
         return false;
@@ -284,43 +169,15 @@ fn key_binds_identity(play: &CompletePlay) -> bool {
     }
 }
 
-/// The account-deletion fence the production ledger INSERT must select
-/// its row through (ADR 0002 rule 3): bind the play owner's user id to
-/// `$1`; the derived `writer_fence` row exists only while that account's
-/// `deleting_at IS NULL`, and the `FOR SHARE` lock is held until the
-/// INSERT commits, so the scheduling `UPDATE users` either waits for
-/// the play-event/ledger write or fences it. A fenced INSERT affects 0
-/// rows and must be classified as `account_deleting`, never retried
-/// behind the delete. Zero rows is ambiguous under `DO NOTHING`, though:
-/// a duplicate redelivery with an open fence also affects 0 rows. The
-/// production sink must converge with `DO UPDATE` (like the ingest
-/// library upsert) or probe the fence first, so healthy duplicates never
-/// read as `account_deleting`.
 pub const LEDGER_WRITE_FENCE_SQL: &str =
     "(SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence";
 
-/// Portable-core model of the Hyperdrive `stream_play_ledger` table.
-///
-/// Production must key `UNIQUE(idempotency_key)` exactly as the ingest
-/// library upsert converges `ON CONFLICT (idempotency_key)`. A zero-row
-/// `DO NOTHING` insert is ambiguous: the api Worker's
-/// `ledger_select_by_key_statement` + `classify_replay` separate exact
-/// redeliveries (`Duplicate`) from conflicting payloads (`Conflict`).
 #[derive(Default, Debug)]
 pub struct UsageLedger {
     entries: Vec<LedgerEntry>,
 }
 
 impl UsageLedger {
-    /// Record a complete play. A new idempotency key appends one entry
-    /// ([`RecordOutcome::Recorded`]); an exact redelivery converges to
-    /// the existing entry ([`RecordOutcome::Duplicate`]).
-    ///
-    /// First write wins: a duplicate never appends, sums into, or
-    /// overwrites the existing entry. A redelivery whose user, track, or
-    /// byte count disagrees with the entry reports [`RecordOutcome::Conflict`].
-    /// Zero-byte plays and keys that do not bind the play identity also
-    /// report a conflict before changing the ledger.
     pub fn record(&mut self, play: &CompletePlay) -> RecordOutcome {
         if play.bytes == 0 || !key_binds_identity(play) {
             return RecordOutcome::Conflict;
@@ -347,16 +204,6 @@ impl UsageLedger {
         RecordOutcome::Recorded
     }
 
-    /// Record a complete play through the account-deletion fence.
-    ///
-    /// `account_deleting` is the fence state the production sink obtains
-    /// from [`LEDGER_WRITE_FENCE_SQL`] in the same statement as its
-    /// INSERT (`true` when the fence row is absent because
-    /// `users.deleting_at` is set). A fenced play is refused before any
-    /// identity/dedup work and appends nothing — the mirror of the
-    /// production INSERT affecting 0 rows — so neither a first play nor
-    /// a redelivery can repopulate the ledger behind the marker. With
-    /// the fence open this is exactly [`UsageLedger::record`].
     pub fn record_fenced(&mut self, play: &CompletePlay, account_deleting: bool) -> RecordOutcome {
         if account_deleting {
             return RecordOutcome::AccountDeleting;
@@ -364,7 +211,6 @@ impl UsageLedger {
         self.record(play)
     }
 
-    /// Ledger rows in first-record order.
     pub fn entries(&self) -> &[LedgerEntry] {
         &self.entries
     }
@@ -383,7 +229,6 @@ impl UsageLedger {
         self.entries.is_empty()
     }
 
-    /// Saturating sum of one user's entries (never panics, never wraps).
     pub fn total_bytes_for_user(&self, user_id: &str) -> u64 {
         self.entries
             .iter()
@@ -392,7 +237,6 @@ impl UsageLedger {
     }
 }
 
-/// One flagged per-play mismatch from [`reconcile`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReconcileMismatch {
     pub idempotency_key: String,
@@ -415,11 +259,6 @@ fn escape_log_field(value: &str) -> String {
 }
 
 impl ReconcileMismatch {
-    /// Single-line structured log for the mismatch, carrying the
-    /// [`RECONCILE_MISMATCH_METRIC`] event name, the play identity, and
-    /// both byte counts (`ledger_bytes=missing` when there is no entry).
-    /// Identity values are percent-escaped, including when public fields
-    /// were constructed without [`derive_play_idempotency_key`].
     pub fn log_line(&self) -> String {
         let ledger_bytes = match self.ledger_bytes {
             Some(bytes) => bytes.to_string(),
@@ -437,12 +276,9 @@ impl ReconcileMismatch {
     }
 }
 
-/// Result of one [`reconcile`] pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReconcileReport {
-    /// Number of distinct play keys examined.
     pub checked: usize,
-    /// One record per mismatched play, in first-occurrence input order.
     pub mismatches: Vec<ReconcileMismatch>,
 }
 
@@ -452,24 +288,6 @@ impl ReconcileReport {
     }
 }
 
-/// Reconcile metered complete plays against the usage ledger.
-///
-/// Each distinct play (by idempotency key, first occurrence authoritative)
-/// is compared against the ledger: a play whose ledger entry is missing,
-/// whose user or track differs, or whose metered bytes differ from the
-/// entry's bytes, is a mismatch. A redelivery inside the same batch whose
-/// user, track, or bytes conflict with its first occurrence is flagged as
-/// its own mismatch, so a truncated or corrupted replay cannot hide behind
-/// the first observation. Every mismatch emits exactly one
-/// [`MeterKind::ReconcileMismatch`] meter event (non-serving: `bytes = 0`)
-/// and produces one [`ReconcileMismatch`] record carrying the metered and
-/// ledger byte counts.
-///
-/// The pass takes `&UsageLedger` and never adjusts, backfills, or drops an
-/// entry: a mismatch is flagged, never silently fixed. Reconciliation is
-/// per-play, not per-aggregate: equal totals do not excuse swapped
-/// per-play byte counts. Ledger entries with no corresponding play are out
-/// of scope (not flagged, not counted).
 pub fn reconcile(
     plays: &[CompletePlay],
     ledger: &UsageLedger,
@@ -478,8 +296,6 @@ pub fn reconcile(
     let mut first_seen: Vec<&CompletePlay> = Vec::with_capacity(plays.len());
     let mut mismatches: Vec<ReconcileMismatch> = Vec::new();
 
-    // Emit one mismatch record + event for `play`. `ledger_bytes` is the
-    // ledger entry for the key when one exists.
     let flag = |play: &CompletePlay,
                 ledger_bytes: Option<u64>,
                 meter: &mut dyn Meter,
@@ -541,10 +357,6 @@ pub fn reconcile(
     }
 }
 
-/// One Analytics Engine point: blobs carry identity, doubles carry
-/// magnitude, the index is the billed user. `doubles` holds
-/// `[bytes, seconds]`; both stay exactly representable for every realistic
-/// play (magnitudes far below 2^53).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnalyticsPoint {
     pub dataset: &'static str,
@@ -553,8 +365,6 @@ pub struct AnalyticsPoint {
     pub doubles: [f64; 2],
 }
 
-/// Build the [`AnalyticsPoint`] for one event. Blobs are
-/// `[kind, user_id, track_id]`; the index is the user.
 pub fn analytics_point(event: &MeterEvent) -> AnalyticsPoint {
     AnalyticsPoint {
         dataset: METER_DATASET,
@@ -574,8 +384,6 @@ mod tests {
 
     #[test]
     fn idempotency_key_fields_reject_log_breakers_and_oversized_values() {
-        // "bell\u{7}char" and "nul\0char" are control characters that are not
-        // whitespace, so they pin the control-character arm on its own.
         for invalid in [
             "has space",
             "has\t tab",
@@ -617,12 +425,9 @@ mod tests {
     fn fenced_record_refuses_deleting_accounts_and_records_normal_plays() {
         let play = CompletePlay::new("user-1", "track-9", "play-7", 40_000).unwrap();
         let mut ledger = UsageLedger::default();
-        // Fence open: identical to record, including dedup convergence.
         assert_eq!(ledger.record_fenced(&play, false), RecordOutcome::Recorded);
         assert_eq!(ledger.record_fenced(&play, false), RecordOutcome::Duplicate);
         assert_eq!(ledger.len(), 1);
-        // Fence closed: a later play for a new key appends nothing and
-        // does not disturb the entry recorded before scheduling.
         let later = CompletePlay::new("user-1", "track-9", "play-8", 40_000).unwrap();
         assert_eq!(
             ledger.record_fenced(&later, true),
@@ -630,8 +435,6 @@ mod tests {
         );
         assert_eq!(ledger.len(), 1);
         assert_eq!(ledger.total_bytes_for_user("user-1"), 40_000);
-        // A fenced redelivery is refused as deleting, never converged
-        // as a duplicate: the fence runs before identity/dedup.
         assert_eq!(
             ledger.record_fenced(&play, true),
             RecordOutcome::AccountDeleting
@@ -659,13 +462,9 @@ mod tests {
         let key = derive_play_idempotency_key(&user, &track, &play_id).unwrap();
         assert_eq!(key, format!("play:{user}:{track}:{play_id}"));
 
-        // Non-ASCII identities are refused even at the byte limit:
-        // 64 two-byte chars are exactly 128 bytes, 65 are 130.
         assert!(derive_play_idempotency_key(&"\u{e9}".repeat(64), "t", "p").is_err());
         assert!(derive_play_idempotency_key(&"\u{e9}".repeat(65), "t", "p").is_err());
 
-        // The ledger accepts exact-limit fields too, so its identity re-check
-        // uses the same inclusive limits as the derivation.
         let play = CompletePlay::new(&user, &track, &play_id, 1).unwrap();
         let mut ledger = UsageLedger::default();
         assert_eq!(ledger.record(&play), RecordOutcome::Recorded);
@@ -687,8 +486,6 @@ mod tests {
         let long_user = "u".repeat(129);
         let long_track = "t".repeat(513);
         let long_play = "p".repeat(513);
-        // Every case fails exactly one arm of the identity re-check: the key
-        // matches the play's fields everywhere except the arm named.
         let cases = [
             (
                 "user differs from key",
@@ -736,8 +533,6 @@ mod tests {
         let mut ledger = UsageLedger::default();
         ledger.record(&first);
 
-        // Public fields let a redelivery keep the key and the bytes while
-        // changing only who is billed or which track it is attributed to.
         let mut other_user = first.clone();
         other_user.user_id = "user-2".to_string();
         let mut other_track = first.clone();
@@ -761,8 +556,6 @@ mod tests {
     fn reconcile_does_not_flag_an_agreeing_redelivery_in_the_same_batch() {
         let play = CompletePlay::new("user-1", "track-9", "play-7", 40_000).unwrap();
 
-        // Matching ledger entry: at-least-once redelivery of the same play
-        // is expected and must reconcile clean.
         let mut ledger = UsageLedger::default();
         ledger.record(&play);
         let mut meter = MemoryMeter::default();
@@ -771,8 +564,6 @@ mod tests {
         assert!(report.is_clean());
         assert!(meter.events.is_empty());
 
-        // Missing ledger entry: the first occurrence is flagged once; its
-        // agreeing redelivery must not be flagged a second time.
         let empty = UsageLedger::default();
         let mut meter = MemoryMeter::default();
         let report = reconcile(&[play.clone(), play.clone(), play], &empty, &mut meter);
@@ -808,19 +599,11 @@ mod tests {
         assert_eq!(stream_seconds_for_bytes(48_001), 2);
         assert_eq!(stream_seconds_for_bytes(96_000), 2);
         assert_eq!(stream_seconds_for_bytes(96_001), 3);
-        // No overflow at the top: div_ceil never adds before dividing.
-        // u64::MAX = 18_446_744_073_709_551_615 = 48_000 * 384_307_168_202_282
-        // + 41_615, so the ceiling is one past the quotient.
         assert_eq!(stream_seconds_for_bytes(u64::MAX), 384_307_168_202_283);
     }
 
     #[test]
     fn two_plays_on_one_track_bill_independently() {
-        // There is no cross-play (user, track) fold: each play carries its
-        // own byte total (`CompletePlay.bytes`, fed from the play's own
-        // `served` counter), and the ledger converges per idempotency key.
-        // Summing both plays' bytes into play-7's row would bill play-7 for
-        // both listens and bill (or conflict) play-8 on top.
         let play_7 = CompletePlay::new("user-1", "track-9", "play-7", 40_000).unwrap();
         let play_8 = CompletePlay::new("user-1", "track-9", "play-8", 75_000).unwrap();
         assert_ne!(play_7.idempotency_key, play_8.idempotency_key);
@@ -838,8 +621,6 @@ mod tests {
             Some(75_000)
         );
         assert_eq!(ledger.total_bytes_for_user("user-1"), 115_000);
-        // A redelivery of play-7 converges to play-7 alone and leaves
-        // play-8 untouched.
         assert_eq!(ledger.record(&play_7), RecordOutcome::Duplicate);
         assert_eq!(ledger.len(), 2);
         assert_eq!(
@@ -848,8 +629,6 @@ mod tests {
         );
     }
 
-    // Deterministic stand-in for a property-test RNG (this crate stays
-    // dependency-free): xorshift64* over a fixed seed.
     fn rng_next(state: &mut u64) -> u64 {
         *state ^= *state >> 12;
         *state ^= *state << 25;
@@ -862,14 +641,11 @@ mod tests {
         let mut state = 0x1234_5678_9ABC_DEF1u64;
         for i in 0usize..5_000 {
             let bytes = if i.is_multiple_of(7) {
-                // Edge strata near multiples of the rate.
                 48_000 * (rng_next(&mut state) % 5) + rng_next(&mut state) % 3
             } else {
                 rng_next(&mut state) % 20_000_000
             };
             let seconds = stream_seconds_for_bytes(bytes);
-            // Ceiling: the attributed seconds cover the bytes, and one fewer
-            // second would not (for any positive byte count).
             assert!(seconds * STREAM_BYTES_PER_SEC >= bytes, "bytes {bytes}");
             if bytes > 0 {
                 assert!(
@@ -894,8 +670,6 @@ mod tests {
             assert!(seconds >= last, "monotone at {bytes}");
             last = seconds;
         }
-        // Split bound: serving a..b in two events attributes at most one
-        // extra second versus serving a+b at once, never fewer.
         let mut s2 = 0x99u64;
         for _ in 0..2_000 {
             let a = rng_next(&mut s2) % 5_000_000;

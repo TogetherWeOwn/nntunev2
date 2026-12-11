@@ -1,89 +1,27 @@
-//! Signed play grants: the `api` Worker issues them, the `stream` Worker
-//! verifies one per play before touching the pool or R2.
-//!
-//! Token shape: `v<n>.<base64url(payload)>.<base64url(hmac-sha256)>` where
-//! the HMAC covers the base64url payload segment exactly as spelled (never
-//! the version prefix) for the two legacy payload versions:
-//!
-//! - `v1`: `user_id|track_id|exp_unix` (the original play authorization).
-//! - `v2`: `user_id|track_id|play_id|lease_epoch|exp_unix` — adds the play
-//!   id the hour meter keys delivered-byte intervals by, and the
-//!   concurrency-lease epoch (replan spec §3.1/§3.4). Every identity
-//!   field must pass the persisted-ledger field rule (`[A-Za-z0-9_-]`,
-//!   `user_id` 1..=128 bytes, `track_id` and `play_id` 1..=512 bytes) so
-//!   a grant that verifies here can always be metered — the ledger key
-//!   `play:{user}:{track}:{play}` can always be derived from it —
-//!   anything else is [`GrantError::Malformed`]. The portable play route
-//!   requires `v2`.
-//! - `v3` (R2 only): the `v2` payload plus `|artifact_sha256` (lowercase
-//!   hex). Its MAC covers `v3.` and the encoded payload. It authorizes
-//!   only that normalized rendition, not a track pointer.
-//!
-//! This module is the byte-exact format definition: the `api` Worker
-//! mirrors [`issue_v2_at`] when it mints grants at its issuance gate.
-//! Crypto is dependency-free (minimal SHA-256 + HMAC below) so `cargo
-//! test` runs anywhere; the Worker uses the same scheme.
-//!
-//! Note: id fields must not contain `|` (our IDs never do); anything else
-//! that fails to parse is rejected as [`GrantError::Malformed`].
-//!
-//! Grants are short-lived: [`MAX_GRANT_TTL`] caps the lifetime at 15 minutes
-//! (900 s). The production issuer [`issue_at`] clamps longer requests to the
-//! cap, and [`verify`] rejects any grant with `exp - now` beyond
-//! `MAX_GRANT_TTL + CLOCK_SKEW_SECS` as [`GrantError::TtlTooLong`] so a
-//! captured grant stops replaying soon after issuance.
-
-/// Maximum grant lifetime: 15 minutes, in seconds.
-///
-/// Enforced at issuance (requests beyond the cap are clamped by [`issue_at`])
-/// and at verification ([`verify`] rejects over-cap grants even when the
-/// signature is valid).
 pub const MAX_GRANT_TTL: u64 = 900;
 
-/// Clock skew tolerated on top of [`MAX_GRANT_TTL`] when verifying, in
-/// seconds: an at-cap grant minted by an issuer whose clock runs ahead of
-/// the verifier's still verifies, up to 60 s over the cap.
 pub const CLOCK_SKEW_SECS: u64 = 60;
 
-// Fits the longest rendition grant (1,261 payload bytes, a version prefix,
-// and a 32-byte HMAC). Bound input before scanning or allocating from it.
 const MAX_GRANT_TOKEN_BYTES: usize = 1_800;
 const HMAC_ENCODED_BYTES: usize = 43;
 
-/// A verified play grant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
     pub user_id: String,
     pub track_id: String,
-    /// `v2` only: the play this grant authorizes (meter idempotency input).
-    /// `None` for a `v1` grant, which the public play route refuses.
     pub play_id: Option<String>,
-    /// `v2` only: the concurrency-lease epoch at issuance. Verified and
-    /// carried for the enforcement card; the stream Worker itself keeps no
-    /// lease state. `None` for a `v1` grant.
     pub lease_epoch: Option<u64>,
     pub exp_unix: u64,
 }
 
-/// Why a token was rejected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GrantError {
     Malformed,
     BadSignature,
     Expired,
-    /// The grant's remaining lifetime (`exp - now`) exceeds
-    /// `MAX_GRANT_TTL + CLOCK_SKEW_SECS`. Returned even for a validly-signed
-    /// token, so callers can tell "minted too long" apart from expiry.
     TtlTooLong,
 }
 
-/// Issue a grant for (`user_id`, `track_id`) expiring at `exp_unix`.
-///
-/// This is the raw signer: it mints exactly the requested expiry so tests
-/// and offline tooling can construct arbitrary tokens. Production code must
-/// use [`issue_at`], which clamps the requested lifetime to
-/// [`MAX_GRANT_TTL`]; [`verify`] rejects over-cap grants regardless of
-/// which issuer minted them.
 pub fn issue(user_id: &str, track_id: &str, exp_unix: u64, secret: &[u8]) -> String {
     let payload = format!("{user_id}|{track_id}|{exp_unix}");
     let payload_b64 = base64url_encode(payload.as_bytes());
@@ -91,12 +29,6 @@ pub fn issue(user_id: &str, track_id: &str, exp_unix: u64, secret: &[u8]) -> Str
     format!("v1.{payload_b64}.{}", base64url_encode(&sig))
 }
 
-/// Issue a grant for (`user_id`, `track_id`) with a requested lifetime of
-/// `ttl_secs` seconds from `now_unix`.
-///
-/// Requests beyond [`MAX_GRANT_TTL`] are clamped to the cap: the minted
-/// grant expires at `now_unix + min(ttl_secs, MAX_GRANT_TTL)` (saturating,
-/// so issuance near `u64::MAX` yields `u64::MAX` instead of wrapping).
 pub fn issue_at(
     user_id: &str,
     track_id: &str,
@@ -108,12 +40,6 @@ pub fn issue_at(
     issue(user_id, track_id, exp_unix, secret)
 }
 
-/// Issue a `v2` grant expiring at `exp_unix` (the raw signer, like
-/// [`issue`]; production issuance clamps through [`issue_v2_at`]).
-///
-/// `user_id`, `track_id`, and `play_id` must be nonempty, contain no
-/// `|`, and pass the ledger field rule or [`verify`] rejects the minted
-/// token as malformed.
 pub fn issue_v2(
     user_id: &str,
     track_id: &str,
@@ -128,9 +54,6 @@ pub fn issue_v2(
     format!("v2.{payload_b64}.{}", base64url_encode(&sig))
 }
 
-/// Issue a `v2` grant with a requested lifetime of `ttl_secs` seconds from
-/// `now_unix`, clamped to [`MAX_GRANT_TTL`] exactly like [`issue_at`].
-/// This is the shape the `api` Worker's issuance gate mirrors.
 pub fn issue_v2_at(
     user_id: &str,
     track_id: &str,
@@ -144,15 +67,10 @@ pub fn issue_v2_at(
     issue_v2(user_id, track_id, play_id, lease_epoch, exp_unix, secret)
 }
 
-/// Verify `token` against `secret` at time `now_unix`.
 pub fn verify(token: &str, secret: &[u8], now_unix: u64) -> Result<Grant, GrantError> {
     verify_with_user(token, secret, now_unix).map_err(|(err, _)| err)
 }
 
-/// Verify a grant and retain its signed user for rejection metering.
-///
-/// Only expiry and TTL-cap rejections carry a user; malformed and
-/// bad-signature tokens never produce an attribution candidate.
 pub(crate) fn verify_with_user(
     token: &str,
     secret: &[u8],
@@ -164,7 +82,6 @@ pub(crate) fn verify_with_user(
     verify_for_r2(token, secret, now_unix).map(|(grant, _)| grant)
 }
 
-/// Verify the legacy formats or an R2-only rendition grant.
 pub(crate) fn verify_for_r2(
     token: &str,
     secret: &[u8],
@@ -188,8 +105,6 @@ pub(crate) fn verify_private(
     Ok((grant, digest.ok_or(GrantError::Malformed)?))
 }
 
-/// A verified live grant: the play of a track the source is still
-/// downloading, bound to the source job it is read from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveGrant {
     pub user_id: String,
@@ -200,9 +115,6 @@ pub struct LiveGrant {
     pub exp_unix: u64,
 }
 
-/// Sign a live grant (`v5`): `user|track|play|epoch|exp|source_job`, MAC over
-/// `v5.` and the encoded payload like `v3`/`v4`. The raw signer, as
-/// [`issue_v2`]; the `api` Worker mints it with the same clamp.
 pub fn issue_live(grant: &LiveGrant, secret: &[u8]) -> String {
     let payload = format!(
         "{}|{}|{}|{}|{}|{}",
@@ -218,8 +130,6 @@ pub fn issue_live(grant: &LiveGrant, secret: &[u8]) -> String {
     format!("v5.{payload_b64}.{}", base64url_encode(&sig))
 }
 
-/// Verify a live grant. Same expiry, TTL-cap and clock-skew rules as the
-/// other versions; any other version is [`GrantError::Malformed`] here.
 pub fn verify_live(token: &str, secret: &[u8], now_unix: u64) -> Result<LiveGrant, GrantError> {
     let rest = token.strip_prefix("v5.").ok_or(GrantError::Malformed)?;
     let (payload_b64, sig_b64) = rest.split_once('.').ok_or(GrantError::Malformed)?;
@@ -288,7 +198,6 @@ fn verify_signed(
     if token.len() > MAX_GRANT_TOKEN_BYTES || secret.is_empty() {
         return Err((GrantError::Malformed, None));
     }
-    // The version prefix selects an exact payload grammar.
     let (version, rest) = match token
         .strip_prefix("v1.")
         .map(|r| (1u8, r))
@@ -347,11 +256,6 @@ fn verify_signed(
             parts.next(),
         ) {
             (Some(u), Some(t), Some(p), Some(epoch), Some(e), None) => {
-                // Every identity field must be carryable by the ledger
-                // key (`play:{user}:{track}:{play}`, see
-                // `meter::derive_play_idempotency_key`): a grant that
-                // verifies here can always be metered, so refuse an
-                // unmeterable identity before any bytes are served.
                 if !crate::meter::is_valid_key_field(u, 128)
                     || !crate::meter::is_valid_key_field(t, 512)
                     || !crate::meter::is_valid_key_field(p, 512)
@@ -369,9 +273,6 @@ fn verify_signed(
     if now_unix >= exp_unix {
         return Err((GrantError::Expired, Some(user_id)));
     }
-    // `now_unix < exp_unix` here, so the subtraction cannot underflow;
-    // comparing the difference (rather than `now + cap + skew`) also
-    // cannot overflow near `u64::MAX`.
     if exp_unix - now_unix > MAX_GRANT_TTL + CLOCK_SKEW_SECS {
         return Err((GrantError::TtlTooLong, Some(user_id)));
     }
@@ -400,8 +301,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// HMAC-SHA256 over `msg`; shared with the meter sink signer
-/// ([`crate::meter_sink`]) so the crate keeps one MAC implementation.
 pub(crate) fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let key_block: [u8; 64] = if key.len() > 64 {
         let digest = sha256(key);
@@ -429,8 +328,6 @@ pub(crate) fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     sha256(&outer_msg)
 }
 
-/// Minimal SHA-256 (FIPS 180-4). Kept dependency-free on purpose.
-/// `pub(crate)` so [`crate::cache`] can content-address without a new dep.
 pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -552,7 +449,6 @@ fn base64url_decode(s: &str) -> Option<Vec<u8>> {
         for (i, c) in chunk.iter().enumerate() {
             n |= val(*c)? << (18 - 6 * i);
         }
-        // A short final quantum must have zero padding bits.
         match chunk.len() {
             4 => {
                 out.push((n >> 16) as u8);
@@ -673,7 +569,6 @@ mod tests {
 
     #[test]
     fn sha256_matches_published_test_vector() {
-        // "abc" -> ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
         let digest = sha256(b"abc");
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
@@ -684,7 +579,6 @@ mod tests {
 
     #[test]
     fn hmac_matches_rfc_4231_test_case_1() {
-        // Key = 20 x 0x0b, data = "Hi There".
         let digest = hmac_sha256(&[0x0bu8; 20], b"Hi There");
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
@@ -727,8 +621,6 @@ mod tests {
 
     #[test]
     fn v2_rejects_unmeterable_play_ids_and_bad_epochs() {
-        // A play id outside the ledger alphabet could never be metered, so
-        // the grant must not verify at all (fail closed before any bytes).
         for bad_play in ["", "play:7", "play 7", "pläy", &"p".repeat(513)] {
             let token = issue_v2("user-1", "track-9", bad_play, 1, 1_700_000_000, SECRET);
             assert_eq!(
@@ -737,7 +629,6 @@ mod tests {
                 "play id {bad_play:?}"
             );
         }
-        // Hand-mint a token whose epoch is not a number (issue_v2 cannot).
         let payload_b64 = base64url_encode(b"user-1|track-9|play-7|soon|1700000000");
         let sig = hmac_sha256(SECRET, payload_b64.as_bytes());
         let token = format!("v2.{payload_b64}.{}", base64url_encode(&sig));
@@ -749,10 +640,6 @@ mod tests {
 
     #[test]
     fn v2_rejects_unmeterable_user_and_track_ids() {
-        // The ledger key is `play:{user}:{track}:{play}`: a user or track
-        // id outside the ledger alphabet (or over its byte cap) could
-        // serve bytes whose delivered report can never be metered, so
-        // the grant must not verify at all.
         for bad_user in ["", "user:1", "user 1", "üsér", &"u".repeat(129)] {
             let token = issue_v2(bad_user, "track-9", "play-7", 1, 1_700_000_000, SECRET);
             assert_eq!(
@@ -769,7 +656,6 @@ mod tests {
                 "track id {bad_track:?}"
             );
         }
-        // Exact-limit ids are meterable and still verify.
         let token = issue_v2(
             &"u".repeat(128),
             &"t".repeat(512),
@@ -804,7 +690,6 @@ mod tests {
             verify(&relabeled_v2, SECRET, 1_699_999_999),
             Err(GrantError::Malformed)
         );
-        // Unknown versions are malformed, never a signature oracle.
         assert_eq!(verify("v3.abc.def", SECRET, 1), Err(GrantError::Malformed));
     }
 
@@ -824,7 +709,6 @@ mod tests {
     #[test]
     fn tampered_payload_fails_signature() {
         let token = issue("user-1", "track-9", 1_700_000_000, SECRET);
-        // Flip one payload character while keeping the shape valid.
         let mut tampered = token.clone();
         let dot = tampered.find('.').unwrap();
         let bytes = unsafe { tampered.as_bytes_mut() };
@@ -834,8 +718,6 @@ mod tests {
 
     #[test]
     fn truncated_signature_is_rejected() {
-        // `constant_time_eq` only compares the common prefix, so the length
-        // check is what stops a cut-down (guessable) signature.
         let token = issue("user-1", "track-9", 1_700_000_000, SECRET);
         let (head, sig) = token.rsplit_once('.').unwrap();
         for keep in [4, 8, 40] {
@@ -849,9 +731,6 @@ mod tests {
 
     #[test]
     fn non_canonical_signature_spelling_is_malformed() {
-        // A 32-byte HMAC is 43 chars; the last carries 2 zero pad bits.
-        // Setting one yields the same bytes under a second spelling.
-        // Verify just inside the TTL cap so only the spelling decides.
         let now = 1_700_000_000 - MAX_GRANT_TTL;
         let token = issue("user-1", "track-9", 1_700_000_000, SECRET);
         assert!(verify(&token, SECRET, now).is_ok());

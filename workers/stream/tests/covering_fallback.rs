@@ -1,11 +1,3 @@
-//! Regression tests for the covering-segment *hint* contract: ranges are
-//! verified, never trusted blindly. Valid-shape but wrong-valued ranges
-//! must fall back to the prefix walk and still serve a playable track, and
-//! a covering seek whose range runs to end-of-track must serve every byte
-//! (exercising the prefix backfill that bounds out-of-order staging to the
-//! covering segment). Companion to `stream_integration.rs`, which pins the
-//! happy-path covering fetch and the no-ranges prefix walk.
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -25,7 +17,6 @@ use nntune_stream::yenc::{self, PartSpec};
 
 const SECRET: &[u8] = b"covering-fallback-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Play-path grants must sit within the TTL cap (`MAX_GRANT_TTL` = 900 s).
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 const CIPHER_KEY: u8 = 0x5A;
 
@@ -61,7 +52,6 @@ fn fixture_track(tag: &str, len: usize, seg_len: usize) -> (Vec<u8>, Vec<String>
     (plain, segments, Server::start(articles))
 }
 
-/// Minimal NNTP server counting `BODY` commands (see stream_integration.rs).
 struct Server {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -203,9 +193,6 @@ fn run(
 
 #[test]
 fn ranges_that_understate_the_file_do_not_416_a_satisfiable_seek() {
-    // Real file is 30_000 bytes; ranges claim 20_000. A seek to 25_000 is
-    // satisfiable against the real file and must be served, not 416d from
-    // the unverified hint.
     let (plain, segments, server) = fixture_track("a", 30_000, 15_000);
     let lying = [(0u64, 10_000u64), (10_000, 20_000)];
     let (status, body, cached) = run(&server, &segments, "bytes=25000-25099", &lying);
@@ -216,9 +203,6 @@ fn ranges_that_understate_the_file_do_not_416_a_satisfiable_seek() {
 
 #[test]
 fn ranges_disagreeing_with_the_covering_article_fall_back_and_serve() {
-    // Total is off by one (60_001 vs the real 60_000): the covering fetch
-    // succeeds, verification rejects the hint, and the prefix walk serves
-    // the seek instead of failing the play with a decode error.
     let (plain, segments, server) = fixture_track("a", 60_000, 20_000);
     let lying = [(0u64, 20_000u64), (20_000, 40_000), (40_000, 60_001)];
     let (status, body, cached) = run(&server, &segments, "bytes=45000-45099", &lying);
@@ -229,10 +213,6 @@ fn ranges_disagreeing_with_the_covering_article_fall_back_and_serve() {
 
 #[test]
 fn wrong_interior_boundary_in_ranges_still_serves() {
-    // Total and the covering segment agree with the hint, but the interior
-    // boundary lies (hint splits 20k/10k/30k, articles are 20k/20k/20k).
-    // Placement is proven by chaining article offsets, not the hint, so
-    // the whole remainder serves and caches exactly.
     let (plain, segments, server) = fixture_track("a", 60_000, 20_000);
     let lying = [(0u64, 20_000u64), (20_000, 30_000), (30_000, 60_000)];
     let (status, body, cached) = run(&server, &segments, "bytes=5000-", &lying);
@@ -243,11 +223,6 @@ fn wrong_interior_boundary_in_ranges_still_serves() {
 
 #[test]
 fn covering_hint_offset_lie_falls_back_and_serves() {
-    // Only the covering article's offset disagrees with the hint (same
-    // length, same total): hint [(0,10000),(10000,30000),(30000,50000),
-    // (50000,80000)] puts bytes=15000 in segment 1, but that article really
-    // starts at 20000. Verification must reject the hint and the prefix
-    // walk serves the seek instead of failing with `Truncated`.
     let (plain, segments, server) = fixture_track("a", 80_000, 20_000);
     let lying = [
         (0u64, 10_000u64),
@@ -263,11 +238,6 @@ fn covering_hint_offset_lie_falls_back_and_serves() {
 
 #[test]
 fn covering_hint_total_lie_with_suffix_range_falls_back_and_serves() {
-    // Only the hint total disagrees (same covering offset and length): hint
-    // total 90000 puts bytes=-45000 at 45000 in segment 2, but the real
-    // 80000-byte track starts that suffix at 35000 in segment 1. The
-    // covering article agrees on offset/length, so only the total check
-    // rejects the hint; the prefix walk then serves the real suffix.
     let (plain, segments, server) = fixture_track("a", 80_000, 20_000);
     let lying = [
         (0u64, 20_000u64),
@@ -283,11 +253,6 @@ fn covering_hint_total_lie_with_suffix_range_falls_back_and_serves() {
 
 #[test]
 fn covering_seek_running_to_end_of_track_serves_every_byte() {
-    // Open-ended seek from segment 1 of 4: serving advances past the
-    // covering segment, which first backfills segment 0 so the covering
-    // segment flushes into staging instead of accumulating the remainder
-    // out of order. First byte still costs one BODY; every byte of the
-    // remainder and the cached whole track must be exact.
     let (plain, segments, server) = fixture_track("a", 80_000, 20_000);
     let ranges = [
         (0u64, 20_000u64),

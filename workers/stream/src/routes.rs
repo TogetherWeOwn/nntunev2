@@ -1,100 +1,49 @@
-//! Fail-closed HTTP routing decisions for the stream Worker.
-//!
-//! Portable core (no `worker` dependency) so native `cargo test` pins the
-//! exact statuses the wasm32-only [`crate::runtime`] adapter renders: the
-//! Worker's public fetch serves playback and forwards the source callback
-//! ([`decide_public_route`]) and stays `404` for everything else. The pool
-//! routes answer `404` off-route, `400` without an owner-named instance,
-//! and retryable `503` until provider configuration is wired. A status
-//! change here (including the `503` → `200` mutant) turns the native suite
-//! red long before deploy.
-
 use std::{
     future::{poll_fn, Future},
     pin::pin,
     task::Poll,
 };
 
-/// Durable Object class name. Must match `class_name` in
-/// `workers/stream/wrangler.toml` and the `pub struct` in `src/runtime.rs`
-/// (pinned by `do_class_name_matches_wrangler_and_runtime`).
 pub const DO_CLASS_NAME: &str = "NntpPool";
 
-/// Probe route: method and path the pool Durable Object serves.
 pub const PROBE_METHOD: &str = "POST";
-/// Probe route: method and path the pool Durable Object serves.
 pub const PROBE_PATH: &str = "/probe";
-/// Body route: path the pool Durable Object serves (same `POST` method).
 pub const BODY_PATH: &str = "/body";
-/// Delivered-interval route: path the pool Durable Object serves (same
-/// `POST` method). The public play route reports each completed range
-/// response's client-written bytes here (`crate::delivered`); there is no
-/// public route to it — only the stream Worker itself calls it, through
-/// its own Durable Object binding.
 pub const DELIVERED_PATH: &str = "/delivered";
-/// Listening-clock route: path the pool Durable Object serves (same `POST`
-/// method). Debits the account's clock and may record a delivered interval
-/// in the same call (`crate::clock`); only the stream Worker calls it.
 pub const ADMIT_PATH: &str = "/admit";
-/// Play-open route on the pool Durable Object: agrees one play's key
-/// (`crate::piece`). Only the stream Worker calls it.
 pub const PLAY_OPEN_PATH: &str = "/play-open";
-/// Piece route on the pool Durable Object: releases one piece's key behind
-/// the listening clock (`crate::piece`). Only the stream Worker calls it.
 pub const PIECE_PATH: &str = "/piece";
 
-/// Play route: method the public Worker fetch serves.
 pub const PLAY_METHOD: &str = "GET";
-/// Play route: path prefix the public Worker fetch serves; the remainder
-/// is the track id (`/play/<track_id>`).
 pub const PLAY_PATH_PREFIX: &str = "/play/";
-/// Exact public path forwarded to the API's signed source callback handler.
 pub const SOURCE_CALLBACK_PATH: &str = "/v1/internal/request-fulfilment/source-callback";
-/// Internal-host path the API opens a protected play on (`POST`).
 pub const INTERNAL_PLAY_OPEN_PATH: &str = nntune_core::playback_custody::PLAY_OPEN_PATH;
-/// Internal-host path prefix of one sealed piece: `/piece/{track_id}/{n}` (`GET`).
 pub const PIECE_PATH_PREFIX: &str = "/piece/";
 
-/// Fallback for an unmatched public Worker request.
 pub const PUBLIC_FETCH_STATUS: u16 = 404;
-/// Fallback body for an unmatched public Worker request.
 pub const PUBLIC_FETCH_BODY: &str = "not found";
 
-/// Off-route (or wrong-method) pool request.
 pub const NOT_FOUND_STATUS: u16 = 404;
-/// Off-route (or wrong-method) pool request.
 pub const NOT_FOUND_BODY: &str = "not found";
-/// Probe on an instance without an owner name (`id_from_name(user_id)`).
 pub const OWNER_MISSING_STATUS: u16 = 400;
-/// Probe on an instance without an owner name (`id_from_name(user_id)`).
 pub const OWNER_MISSING_BODY: &str = r#"{"error":"bad_request"}"#;
-/// Probe on a named instance before provider wiring lands (retryable).
 pub const PROVIDER_UNAVAILABLE_STATUS: u16 = 503;
-/// Probe on a named instance before provider wiring lands (retryable).
 pub const PROVIDER_UNAVAILABLE_BODY: &str = r#"{"error":"provider_unavailable"}"#;
 
-/// Adapter action for one Durable Object request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeAction {
-    /// Return the supplied portable route decision without running a probe.
     Respond(ProbeDecision),
-    /// Run request validation and probe execution.
     RunProbe,
 }
 
-/// Pool probe outcome for one request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeDecision {
-    /// Wrong method or path: no such route.
     NotFound,
-    /// Right route but the instance has no owner name.
     OwnerMissing,
-    /// Right route, named instance, provider wiring not yet present.
     ProviderUnavailable,
 }
 
 impl ProbeDecision {
-    /// HTTP status the adapter must render for this outcome.
     pub fn status(self) -> u16 {
         match self {
             ProbeDecision::NotFound => NOT_FOUND_STATUS,
@@ -103,7 +52,6 @@ impl ProbeDecision {
         }
     }
 
-    /// Response body the adapter must render for this outcome.
     pub fn body(self) -> &'static str {
         match self {
             ProbeDecision::NotFound => NOT_FOUND_BODY,
@@ -113,30 +61,17 @@ impl ProbeDecision {
     }
 }
 
-/// Adapter action for one Durable Object request, across the pool routes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolAction {
-    /// Return the supplied portable route decision without running anything.
     Respond(ProbeDecision),
-    /// Run request validation and probe execution (`POST /probe`).
     RunProbe,
-    /// Run request validation and body execution (`POST /body`).
     RunBody,
-    /// Run request validation for one delivered-interval report
-    /// (`POST /delivered`).
     RunDelivered,
-    /// Run request validation for one listening-clock debit (`POST /admit`).
     RunAdmit,
-    /// Agree one play's key (`POST /play-open`).
     RunPlayOpen,
-    /// Release one piece's key behind the clock (`POST /piece`).
     RunPiece,
 }
 
-/// Decide what one Durable Object request runs: the probe, body, delivered,
-/// admit, play-open or piece route, or a portable refusal. Exact method+path
-/// only, and a right-route request on an owner-less instance is refused
-/// before any dial.
 pub fn decide_pool_action(method: &str, path: &str, has_owner_name: bool) -> PoolAction {
     if method != PROBE_METHOD
         || !matches!(
@@ -159,7 +94,6 @@ pub fn decide_pool_action(method: &str, path: &str, has_owner_name: bool) -> Poo
     }
 }
 
-/// Decide whether the adapter returns a route response or executes a probe.
 pub fn decide_probe_action(method: &str, path: &str, has_owner_name: bool) -> ProbeAction {
     match decide_probe(method, path, has_owner_name) {
         ProbeDecision::NotFound => ProbeAction::Respond(ProbeDecision::NotFound),
@@ -168,7 +102,6 @@ pub fn decide_probe_action(method: &str, path: &str, has_owner_name: bool) -> Pr
     }
 }
 
-/// Dispatch the portable route action through the adapter's response or probe handler.
 pub async fn dispatch_probe<T, F, Fut>(
     action: ProbeAction,
     respond: impl FnOnce(ProbeDecision) -> T,
@@ -184,8 +117,6 @@ where
     }
 }
 
-/// Decide the pool probe outcome from the request method/path and whether
-/// the Durable Object instance carries an owner name.
 pub fn decide_probe(method: &str, path: &str, has_owner_name: bool) -> ProbeDecision {
     if method != PROBE_METHOD || path != PROBE_PATH {
         return ProbeDecision::NotFound;
@@ -196,38 +127,24 @@ pub fn decide_probe(method: &str, path: &str, has_owner_name: bool) -> ProbeDeci
     ProbeDecision::ProviderUnavailable
 }
 
-/// Decide the public Worker fetch response for a non-play request.
 pub fn decide_public_fetch() -> (u16, &'static str) {
     (PUBLIC_FETCH_STATUS, PUBLIC_FETCH_BODY)
 }
 
-/// What one public Worker fetch request runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublicRoute {
-    /// The play route for this track (`GET /play/<track_id>`); grant
-    /// verification and serving are `crate::play_route`'s.
     Play { track_id: String },
-    /// The API verifies this notice and updates its owner request queue.
     SourceCallback,
-    /// The API opens a protected play (`POST /internal/play-open`, internal host only).
     PlayOpen,
-    /// One sealed piece of a track (`GET /piece/<track_id>/<n>`, internal host only).
     Piece { track_id: String, n: u32 },
-    /// Everything else: the [`decide_public_fetch`] `404`.
     NotFound,
 }
 
-/// Extract the track id from a play-route path. The id must pass the same
-/// field rule the usage ledger keys on (`[A-Za-z0-9_-]`, 1..=512 bytes),
-/// which also rejects extra path segments, `%` escapes, and dots — a path
-/// that cannot name a meterable track is simply not the play route.
 pub fn parse_play_path(path: &str) -> Option<String> {
     let track_id = path.strip_prefix(PLAY_PATH_PREFIX)?;
     crate::meter::is_valid_key_field(track_id, 512).then(|| track_id.to_string())
 }
 
-/// Extract the track id and piece number from a piece-route path. The number
-/// is a plain decimal of at most six digits with no leading zero.
 pub fn parse_piece_path(path: &str) -> Option<(String, u32)> {
     let (track_id, n) = path.strip_prefix(PIECE_PATH_PREFIX)?.split_once('/')?;
     let plain = (1..=6).contains(&n.len())
@@ -239,10 +156,6 @@ pub fn parse_piece_path(path: &str) -> Option<(String, u32)> {
     Some((track_id.to_string(), n.parse().ok()?))
 }
 
-/// Decide what one public Worker fetch request runs. Playback accepts GET,
-/// the source callback accepts POST, and the Durable Object routes stay private.
-/// Play-open and pieces answer only a request that came over the service
-/// binding (`internal`).
 pub fn decide_public_route(method: &str, path: &str, internal: bool) -> PublicRoute {
     if method == "POST" && path == SOURCE_CALLBACK_PATH {
         return PublicRoute::SourceCallback;
@@ -268,7 +181,6 @@ pub fn decide_public_route(method: &str, path: &str, internal: bool) -> PublicRo
 pub(crate) mod source_callback {
     const TIMESTAMP: &str = "x-signature-timestamp";
     const SIGNATURE: &str = "x-signature";
-    // Match the API receiver's maximum notice size.
     const MAX_NOTICE_BYTES: usize = 4096;
 
     pub(crate) fn signed_headers(
@@ -299,7 +211,6 @@ pub(crate) mod source_callback {
     }
 }
 
-/// Race a provider handshake against its operation deadline.
 pub async fn dial_before_deadline<T>(
     deadline: impl Future<Output = ()>,
     dial: impl Future<Output = nntune_core::Result<T>>,
@@ -450,8 +361,6 @@ mod tests {
 
     #[test]
     fn probe_with_owner_fails_closed_with_retryable_provider_unavailable() {
-        // The executed mutant `503 -> 200` stayed green with no test pinning
-        // this: assert the exact fail-closed status and body.
         let decision = decide_probe("POST", "/probe", true);
         assert_eq!(decision, ProbeDecision::ProviderUnavailable);
         assert_eq!(decision.status(), 503);
@@ -589,8 +498,6 @@ mod tests {
                 _ => None,
             })
             .expect("NntpPool Durable Object");
-        // `alarm` = the core (fetch) binding plus the alarm handler
-        // the meter sink's flush loop runs on (meter_sink module).
         let alarm_attribute: syn::Attribute = syn::parse_quote!(#[durable_object(alarm)]);
         assert_eq!(
             non_doc_attributes(&durable_object.attrs),
@@ -647,9 +554,6 @@ mod tests {
 
     #[test]
     fn do_class_name_matches_wrangler_and_runtime() {
-        // The fetch entry, the DO binding, and the SQLite migration must all
-        // name the same class: the adapter struct, `wrangler.toml`, and this
-        // constant drift together or this test fails.
         assert_eq!(DO_CLASS_NAME, "NntpPool");
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let wrangler =

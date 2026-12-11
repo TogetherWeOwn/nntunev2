@@ -1,38 +1,3 @@
-//! Workers runtime entry (wasm32 only): the public play fetch and the
-//! per-user `NntpPool` Durable Object with its internal routes.
-//!
-//! - The Worker's public `fetch` serves `GET /play/{track_id}`
-//!   ([`crate::play_route`]): the signed play grant is verified before any
-//!   source is touched. Older grants serve ranges from the R2 popularity
-//!   cache (`AUDIO_CACHE`). Private v4 grants serve encrypted ranges only
-//!   with configured custody and a versioned reader. The client-written
-//!   byte interval of the completed response is reported
-//!   to the user's pool Durable Object ([`crate::delivered`]). A cache
-//!   miss answers `502 upstream_unavailable`: the wasm NNTP play adapter
-//!   lands with the operator provider wiring in the follow-up card (the
-//!   portable adapter over [`crate::play`] is fixture-proven natively);
-//!   everything else except the signed source callback is a `404`. The same
-//!   follow-up owns grant-rejection meter signals on this path. The wasm fetch
-//!   has no `Meter` sink yet, so an authenticated rejection emits nothing, where the
-//!   portable core emits exactly one signal (see [`crate::play_route`]).
-//! - `POST /probe` on the Durable Object runs one ingest probe batch
-//!   ([`crate::probe`]); `POST /body` fetches one article body
-//!   ([`crate::body`]); `POST /delivered` accounts one delivered-byte
-//!   report into the per-play meter book ([`crate::delivered`],
-//!   [`crate::meter_sink`]) persisted in DO storage; `POST /admit` debits the
-//!   account's listening clock ([`crate::clock`], DO memory only) and may
-//!   carry a delivered interval into the same book; the DO alarm
-//!   flushes cumulative windows to the api Worker's signed internal
-//!   endpoint over the `API` service binding until acked. There is no public
-//!   route to any of them: callers reach the object through a Durable
-//!   Object binding (`NNTP_POOL`, cross-script from the ingest Worker for
-//!   probe/body; this Worker's own binding for delivered), addressed by
-//!   `id_from_name(user_id)`, and the object refuses envelopes naming any
-//!   other user.
-//!
-//! I/O objects belong to the Durable Object rather than to one request, so a
-//! warm provider connection parked in the pool is reused by later requests.
-
 use std::cell::{OnceCell, RefCell};
 use std::pin::Pin;
 use std::task::{Context as PollContext, Poll};
@@ -64,46 +29,23 @@ use crate::range::{self, RangeOutcome};
 use crate::routes::{self, PoolAction, ProbeDecision, PublicRoute};
 use nntune_logging::finish_worker_request;
 
-/// Durable Object route for one probe batch.
 pub const PROBE_PATH: &str = routes::PROBE_PATH;
 
-/// Secret binding holding the play-grant HMAC key (`wrangler secret put
-/// PLAY_GRANT_SECRET`). The `api` Worker signs grants with the same value
-/// at issuance; this Worker only verifies.
 const PLAY_GRANT_SECRET_BINDING: &str = "PLAY_GRANT_SECRET";
-/// R2 popularity-cache binding ([`crate::cache`] key layout).
 const AUDIO_CACHE_BINDING: &str = "AUDIO_CACHE";
-/// This Worker's own `NntpPool` Durable Object binding.
 pub(crate) const POOL_BINDING: &str = "NNTP_POOL";
-/// Delivered-report URL on the pool object (path: [`routes::DELIVERED_PATH`]).
 const POOL_DELIVERED_URL: &str = "https://nntp-pool/delivered";
-/// Admit URL on the pool object (path: [`routes::ADMIT_PATH`]).
 const POOL_ADMIT_URL: &str = "https://nntp-pool/admit";
-/// Play-open URL on the pool object (path: [`routes::PLAY_OPEN_PATH`]).
 const POOL_PLAY_OPEN_URL: &str = "https://nntp-pool/play-open";
-/// Piece URL on the pool object (path: [`routes::PIECE_PATH`]).
 pub(crate) const POOL_PIECE_URL: &str = "https://nntp-pool/piece";
-/// DO storage key of the account's open plays ([`OpenPlays`]).
 const OPEN_PLAYS_KEY: &str = "open_plays";
-/// Service binding to the api Worker (meter sink flush target).
 const API_SERVICE_BINDING: &str = "API";
-/// Flush URL on the api Worker (path: [`meter_sink::SINK_PATH`]); the
-/// host is never resolved — the service binding routes the fetch.
 const API_SINK_URL: &str = "https://nntune-api/internal/v1/play-windows";
-/// First flush delay after a delivered report lands: long enough to
-/// batch a burst of range responses from one play, short enough that
-/// monthly usage trails playback by seconds, not minutes.
 const METER_FLUSH_DELAY_MS: i64 = 20_000;
-/// Re-arm delay after a failed or unconfigured flush; the windows
-/// stay pending in DO storage across alarms and evictions.
 const METER_RETRY_DELAY_MS: i64 = 60_000;
-/// Re-arm delay when a batch cap left more windows pending.
 const METER_CONTINUE_DELAY_MS: i64 = 1_000;
-/// A track pointer object is one sha256-hex hash; anything bigger is not a
-/// pointer and is never buffered whole.
 const MAX_POINTER_BYTES: u64 = 256;
 
-/// Public playback and the exact source callback forwarded to the API.
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     let start_ms = Date::now().as_millis();
@@ -147,7 +89,6 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     finish_worker_request!(response, Stream, &trace_id, route, &build_sha, start_ms)
 }
 
-/// Pass the original signed bytes to the private API service binding.
 async fn forward_source_callback(mut req: Request, env: &Env) -> Result<Response> {
     let signed_headers =
         match routes::source_callback::signed_headers(req.url()?.query().is_some(), |name| {
@@ -189,8 +130,6 @@ async fn forward_source_callback(mut req: Request, env: &Env) -> Result<Response
     Ok(Response::empty()?.with_status(status))
 }
 
-/// Open a protected play for the API: check its custody signature, then hand
-/// the request to the member's pool object, which agrees the key.
 async fn play_open(mut req: Request, env: &Env) -> Result<Response> {
     let authorization = req.headers().get("authorization").ok().flatten();
     let tag = authorization
@@ -229,8 +168,6 @@ async fn play_open(mut req: Request, env: &Env) -> Result<Response> {
         .with_headers(headers))
 }
 
-/// Serve one sealed piece for the API: a verified private grant, then the
-/// piece route on the Worker.
 async fn piece_fetch(
     req: Request,
     env: &Env,
@@ -253,8 +190,6 @@ async fn piece_fetch(
     crate::enrolled_playback::route::worker::piece::serve(env, request, secret, n).await
 }
 
-/// Authorize one `GET /play/{track_id}`, select the source for its grant,
-/// and settle the interval accepted by the response writer.
 async fn play_fetch(
     req: Request,
     env: Env,
@@ -304,7 +239,6 @@ async fn play_fetch(
     serve_blob(req, env, ctx, track_id, play, bucket, blob).await
 }
 
-/// Resolve the old track pointer for a legacy grant only.
 async fn legacy_blob_key(
     bucket: &worker::Bucket,
     track_id: &str,
@@ -315,8 +249,6 @@ async fn legacy_blob_key(
         Err(_) => return unavailable(),
     };
     let Some(pointer) = pointer else {
-        // No cache pointer: a manifest means a known track the wasm NNTP
-        // adapter does not serve yet; no manifest means unknown track.
         let manifest_key = format!("track/{track_id}{TRACK_MANIFEST_SUFFIX}");
         return match bucket.head(manifest_key).await {
             Ok(Some(_)) => unavailable(),
@@ -412,10 +344,6 @@ async fn serve_blob(
         .from_stream(MeteredStream(metered))
 }
 
-/// Response-stream wrapper that counts bytes actually pulled toward the
-/// client and, when the stream settles (completed, errored, or dropped
-/// on client abort), reports the written interval exactly once. The
-/// report rides `wait_until`, so it survives the response finishing.
 struct MeteredStream<F: FnOnce(u64)>(MeteredBody<Pin<Box<ByteStream>>, F>);
 
 impl<F: FnOnce(u64) + Unpin> Stream for MeteredStream<F> {
@@ -429,9 +357,6 @@ impl<F: FnOnce(u64) + Unpin> Stream for MeteredStream<F> {
     }
 }
 
-/// POST one delivered interval to the user's pool object. Bounded
-/// retries: a duplicate report is safe (the meter merges unions per
-/// play), and a lost one only under-meters.
 pub(crate) async fn report_delivered(env: Env, interval: DeliveredInterval) {
     let _ = report_delivered_ack(env, interval).await;
 }
@@ -474,8 +399,6 @@ pub(crate) async fn post_pool(env: &Env, user_id: &str, url: &str, body: &str) -
     stub.fetch_with_request(request).await.ok()
 }
 
-/// Debit the listening clock for one served range without ever enforcing,
-/// and log what it said. Best effort: playback never waits on it.
 pub(crate) async fn admit_log_only(
     env: Env,
     user_id: String,
@@ -505,9 +428,6 @@ pub(crate) fn log_clock(trace_id: Option<&str>, event: &str, fields: &crate::tra
     }
 }
 
-/// Render a shared-envelope error (`docs/api-errors.md`) as the play
-/// route's refusal; `extra` carries at most one route header (the `416`
-/// `Content-Range`).
 pub(crate) fn api_error_response(
     error: &ApiError,
     extra: Option<(&str, &str)>,
@@ -526,21 +446,13 @@ pub(crate) fn api_error_response(
 #[durable_object(alarm)]
 pub struct NntpPool {
     state: State,
-    /// The Worker's bindings, kept for the alarm: the meter flush needs
-    /// the `API` service binding and the `METER_SINK_SECRET` secret.
     env: Env,
-    /// Built by the first probe that passes validation and loads provider
-    /// settings, with the provider's cap; a changed cap applies when the
-    /// runtime next evicts this instance.
     pool: OnceCell<RefCell<Pool<NntpClient<WorkerTransport>>>>,
     clock: WallClock,
-    /// The account's listening clock; in memory only (see [`crate::clock`]).
     clocks: RefCell<Clocks>,
 }
 
 impl DurableObject for NntpPool {
-    /// Builds the object without a pool; `pool` stays unset until a probe
-    /// passes validation and loads provider settings.
     fn new(state: State, env: Env) -> Self {
         Self {
             state,
@@ -551,7 +463,6 @@ impl DurableObject for NntpPool {
         }
     }
 
-    /// Serves `POST /probe`, `/body`, `/delivered`, `/admit`, `/play-open` and `/piece`; any other method or path is a 404.
     async fn fetch(&self, mut req: Request) -> Result<Response> {
         let has_owner_name = self.state.id().name().is_some();
         match routes::decide_pool_action(&req.inner().method(), &req.path(), has_owner_name) {
@@ -569,12 +480,6 @@ impl DurableObject for NntpPool {
         }
     }
 
-    /// Meter flush alarm: drains pending play windows to the api sink
-    /// and re-arms itself while any remain ([`NntpPool::flush_meter`]).
-    /// Failure paths reschedule explicitly; only when the reschedule
-    /// itself fails (the alarm storage write) does this error out, so
-    /// the platform's alarm retry is the backstop of last resort
-    /// instead of a silently stranded book.
     async fn alarm(&self) -> Result<Response> {
         match self.flush_meter().await {
             Ok(()) => Response::empty(),
@@ -585,8 +490,6 @@ impl DurableObject for NntpPool {
     }
 }
 
-/// Bound the complete NNTP greeting and authentication exchange.
-/// A timeout follows the existing provider failure and lease-release path.
 async fn dial_with_deadline<T>(
     dial: impl std::future::Future<Output = nntune_core::Result<T>>,
 ) -> nntune_core::Result<T> {
@@ -594,10 +497,7 @@ async fn dial_with_deadline<T>(
 }
 
 impl NntpPool {
-    /// Reads, validates and runs one probe envelope against this object's pool.
     async fn probe(&self, req: &mut Request) -> ProbeReply {
-        // The id came from `id_from_name(user_id)`; without the name there is
-        // no owner to check the envelope against, so refuse.
         let Some(pool_user) = self.state.id().name() else {
             return route_reply(ProbeDecision::OwnerMissing);
         };
@@ -639,7 +539,6 @@ impl NntpPool {
         ProbeReply::from(run_probe(pool, dial, tick, &probe).await)
     }
 
-    /// Reads, validates and runs one body envelope against this object's pool.
     async fn body(&self, req: &mut Request) -> BodyReply {
         let Some(pool_user) = self.state.id().name() else {
             return BodyReply::from(Err(ProbeError::BadRequest("pool has no owner")));
@@ -675,12 +574,6 @@ impl NntpPool {
         BodyReply::from(run_body(pool, dial, tick, &fetch).await)
     }
 
-    /// Accounts one delivered-byte report for this object's owner:
-    /// validate ([`crate::delivered`]), merge into the persisted meter
-    /// book ([`MeterBook`]), and make sure a flush alarm is armed. The
-    /// `202` acknowledge renders through [`crate::delivered::DeliveredReply`]
-    /// exactly as before accounting existed; storage trouble answers
-    /// `503` so the play route re-reports (duplicates merge to zero).
     async fn delivered(&self, req: &mut Request) -> ProbeReply {
         let Some(pool_user) = self.state.id().name() else {
             return route_reply(ProbeDecision::OwnerMissing);
@@ -704,9 +597,6 @@ impl NntpPool {
         }
     }
 
-    /// Debits the account's listening clock for one served range and, when
-    /// the call carries a delivered interval, accounts it in the same call
-    /// (the meter entry). A refused enforcing call records nothing.
     async fn admit(&self, req: &mut Request) -> ProbeReply {
         let Some(pool_user) = self.state.id().name() else {
             return route_reply(ProbeDecision::OwnerMissing);
@@ -719,8 +609,6 @@ impl NntpPool {
             Ok(request) => request,
             Err(e) => return ProbeReply::from(Err(e)),
         };
-        // Record before debiting, so a retry after a busy answer never
-        // charges the clock twice; a call that would be refused records nothing.
         let now = Date::now().as_millis();
         let refused = request.enforce && self.clocks.borrow().would_refuse(now, &request);
         if let Some(interval) = request.delivered.as_ref().filter(|_| !refused) {
@@ -732,7 +620,6 @@ impl NntpPool {
         reply.into()
     }
 
-    /// Agrees the key of one protected play with the browser and stores it.
     async fn play_open(&self, req: &mut Request) -> ProbeReply {
         let Some(pool_user) = self.state.id().name() else {
             return route_reply(ProbeDecision::OwnerMissing);
@@ -765,8 +652,6 @@ impl NntpPool {
         }
     }
 
-    /// Releases one piece's key: the open play, then the same peek, record,
-    /// debit sequence as `/admit`, always enforcing ([`piece::admit_piece`]).
     async fn piece(&self, req: &mut Request) -> ProbeReply {
         let Some(pool_user) = self.state.id().name() else {
             return route_reply(ProbeDecision::OwnerMissing);
@@ -802,8 +687,6 @@ impl NntpPool {
         .into()
     }
 
-    /// Open plays are sealed under the play-grant secret, which every Worker
-    /// that serves a piece already holds.
     fn at_rest(&self) -> Option<piece::AtRest> {
         let secret = self.env.secret(PLAY_GRANT_SECRET_BINDING).ok()?;
         piece::AtRest::new(secret.to_string().as_bytes())
@@ -831,9 +714,6 @@ impl NntpPool {
         storage.put(OPEN_PLAYS_KEY, plays).await.map_err(|_| ())
     }
 
-    /// Merge one validated delivered interval into the persisted meter book
-    /// and make sure a flush alarm is armed. Storage trouble answers busy so
-    /// the caller re-reports (duplicates merge to zero).
     async fn account_delivered(
         &self,
         pool_user: &str,
@@ -848,19 +728,11 @@ impl NntpPool {
             return Err(ProbeError::BadRequest("report does not fit the meter book"));
         }
         self.save_meter_book(&book).await.map_err(|()| busy)?;
-        // The 202 tells the play route to stop retrying, so it is
-        // only earned once a flush alarm demonstrably exists: on an
-        // arming failure answer busy and let the route re-report —
-        // the duplicate merges to zero and re-arms.
         self.arm_meter_alarm(METER_FLUSH_DELAY_MS)
             .await
             .map_err(|()| busy)
     }
 
-    /// The persisted meter book for this object's owner, or a fresh
-    /// one when storage holds none (or holds another owner's — the
-    /// object id IS the user, so a mismatched book can only be
-    /// corruption; starting over under-meters rather than misbills).
     async fn load_meter_book(&self, pool_user: &str) -> core::result::Result<MeterBook, ()> {
         let stored: Option<MeterBook> = self
             .state
@@ -882,10 +754,6 @@ impl NntpPool {
             .map_err(|_| ())
     }
 
-    /// Arm the flush alarm unless one is already pending: one alarm
-    /// drains the whole book, so re-arming per report would only push
-    /// the flush later. `Err` means no alarm is known to exist — the
-    /// caller must not acknowledge work as durably scheduled.
     async fn arm_meter_alarm(&self, delay_ms: i64) -> core::result::Result<(), ()> {
         let storage = self.state.storage();
         match storage.get_alarm().await {
@@ -895,7 +763,6 @@ impl NntpPool {
         }
     }
 
-    /// Unconditionally (re)schedule the next flush attempt.
     async fn reschedule_meter_alarm(&self, delay_ms: i64) -> core::result::Result<(), ()> {
         self.state
             .storage()
@@ -904,15 +771,6 @@ impl NntpPool {
             .map_err(|_| ())
     }
 
-    /// One flush pass: send the pending cumulative windows to the api
-    /// sink, mark what it answered terminally, persist, and re-arm
-    /// while anything remains. Every failure path keeps the windows
-    /// pending and schedules a retry — a window is only ever dropped
-    /// by the api naming it terminal, or by the flushed-retention
-    /// eviction after an ack. `Err` is reserved for "the retry alarm
-    /// itself could not be scheduled"; the alarm handler surfaces it
-    /// so the platform retries the alarm instead of stranding the
-    /// book.
     async fn flush_meter(&self) -> core::result::Result<(), ()> {
         let Some(pool_user) = self.state.id().name() else {
             return Ok(());
@@ -938,7 +796,6 @@ impl NntpPool {
         let Some(authorization) =
             meter_sink::authorization_header(secret.as_deref(), now_unix, &body)
         else {
-            // Unprovisioned or short secret: never flush unsigned.
             return self.reschedule_meter_alarm(METER_RETRY_DELAY_MS).await;
         };
         let ack = match self.post_meter_batch(&authorization, body).await {
@@ -962,8 +819,6 @@ impl NntpPool {
         book.mark_flushed(&sent, &ack.terminal_play_ids());
         book.evict_flushed(now_unix);
         if self.save_meter_book(&book).await.is_err() {
-            // The api already converged these cumulative snapshots;
-            // re-sending them after a storage failure is a no-op there.
             return self.reschedule_meter_alarm(METER_RETRY_DELAY_MS).await;
         }
         if book.has_pending() {
@@ -972,10 +827,6 @@ impl NntpPool {
         Ok(())
     }
 
-    /// POST one signed batch to the api sink and parse its ack. Any
-    /// transport error, non-200 status, or unreadable ack retries via
-    /// the next alarm: the api upsert is cumulative and monotonic, so
-    /// re-sending a batch whose ack was lost adds zero.
     async fn post_meter_batch(
         &self,
         authorization: &str,
@@ -999,8 +850,6 @@ impl NntpPool {
         if response.status_code() != 200 {
             return Err(());
         }
-        // The ack names at most the batch's play ids; cap the read so
-        // a hostile or broken endpoint cannot balloon the DO.
         let text = response.text().await.map_err(|_| ())?;
         if text.len() > 64 * 1024 {
             return Err(());
@@ -1008,34 +857,11 @@ impl NntpPool {
         meter_sink::parse_ack(text.as_bytes()).ok_or(())
     }
 
-    /// The user's provider settings and connection cap.
-    ///
-    /// Not connected yet: the encrypted provider row lives in the account
-    /// vault, and reading it here (Hyperdrive, key-encryption key, and the
-    /// SSRF guard on every connect) is the vault-read slice. Until then every
-    /// probe answers `503 provider_unavailable`, which ingest retries.
-    ///
-    /// (The play route above deliberately keeps no Hyperdrive/DB binding:
-    /// provider config for playback arrives another way in its follow-up
-    /// card, never via a database read in this Worker.)
-    ///
-    /// When it returns real settings, key the pool (or flush its idle
-    /// connections) on a provider fingerprint: the pool is built once with the
-    /// first provider's cap and parked connections carry no provider identity,
-    /// so a changed host or credential would keep answering from the old
-    /// connection until the instance is evicted.
-    ///
-    /// Copy the row's `allow_insecure_plaintext` acknowledgment onto the
-    /// returned config: the pool dials through the pinned gate, which
-    /// rejects unacknowledged TLS-off configs, so dropping the flag would
-    /// lock out providers the vault accepted with the cleartext
-    /// acknowledgment.
     async fn provider(&self, _user_id: &str) -> core::result::Result<PoolProvider, ProbeError> {
         Err(ProbeError::ProviderUnavailable)
     }
 }
 
-/// Fill `buf` from the Workers runtime's `crypto.getRandomValues`.
 fn fill_random(buf: &mut [u8]) -> bool {
     let crypto = js_sys::Reflect::get(&js_sys::global(), &"crypto".into());
     let Ok(crypto) = crypto else { return false };
@@ -1050,7 +876,6 @@ fn fill_random(buf: &mut [u8]) -> bool {
     filled
 }
 
-/// Convert the portable routing decision into the reply rendered by the adapter.
 fn route_reply(decision: ProbeDecision) -> ProbeReply {
     ProbeReply {
         status: decision.status(),
@@ -1059,7 +884,6 @@ fn route_reply(decision: ProbeDecision) -> ProbeReply {
     }
 }
 
-/// Read the body without ever buffering more than `cap` bytes.
 async fn read_capped(req: &mut Request, cap: usize) -> core::result::Result<Vec<u8>, ProbeError> {
     let unreadable = ProbeError::BadRequest("unreadable body");
     let mut stream = Box::pin(req.stream().map_err(|_| unreadable)?);
@@ -1074,8 +898,6 @@ async fn read_capped(req: &mut Request, cap: usize) -> core::result::Result<Vec<
     Ok(buf)
 }
 
-/// Turns a [`ProbeReply`] into the JSON `Response`, adding `Retry-After` when
-/// the reply carries one.
 fn respond(reply: ProbeReply) -> Result<Response> {
     let headers = Headers::new();
     headers.set("content-type", "application/json")?;
@@ -1087,8 +909,6 @@ fn respond(reply: ProbeReply) -> Result<Response> {
         .with_headers(headers))
 }
 
-/// Turns a [`BodyReply`] into the `Response`: raw article bytes on `200`,
-/// the JSON error object otherwise, adding `Retry-After` when carried.
 fn respond_body(reply: BodyReply) -> Result<Response> {
     let headers = Headers::new();
     headers.set("content-type", reply.content_type)?;

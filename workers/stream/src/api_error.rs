@@ -1,11 +1,3 @@
-//! Structured error mappings for the stream worker: see `docs/api-errors.md`.
-//! The registry test checks that this worker's declared codes stay in sync.
-//!
-//! Wire shape: `{"code": "...", "message": "...", "retryable": bool}` with
-//! the registry HTTP status. Messages are static per code:
-//! provider replies, message-ids, and decode detail never reach `message`.
-
-/// One registry row: the HTTP status and retry policy for a `code`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodeSpec {
     pub code: &'static str,
@@ -13,7 +5,6 @@ pub struct CodeSpec {
     pub retryable: bool,
 }
 
-/// Codes this worker may emit. Must match `docs/api-errors.md`.
 pub const REGISTRY: &[CodeSpec] = &[
     CodeSpec {
         code: "unauthorized",
@@ -87,14 +78,12 @@ pub const REGISTRY: &[CodeSpec] = &[
     },
 ];
 
-/// The documented generic every unknown code falls back to.
 pub const FALLBACK: CodeSpec = CodeSpec {
     code: "internal_error",
     status: 500,
     retryable: true,
 };
 
-/// Look up a code; unregistered codes return [`FALLBACK`].
 pub fn spec(code: &str) -> CodeSpec {
     REGISTRY
         .iter()
@@ -122,8 +111,6 @@ fn public_message(code: &str) -> &'static str {
     }
 }
 
-/// A user-facing error ready for the HTTP layer: `status` is the response
-/// status, [`ApiError::body_json`] is exactly `{code, message, retryable}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiError {
     pub code: &'static str,
@@ -133,9 +120,6 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    /// Build from a registry code; unknown codes become the generic
-    /// fallback. All codes use fixed public text. The second argument is
-    /// retained for callers of the existing constructor.
     pub fn by_code(code: &str, _detail: &'static str) -> Self {
         Self::from_code(code)
     }
@@ -193,7 +177,6 @@ impl ApiError {
         Self::from_code("upstream_circuit_open")
     }
 
-    /// Serialized envelope body.
     pub fn body_json(&self) -> String {
         format!(
             "{{\"code\":\"{}\",\"message\":\"{}\",\"retryable\":{}}}",
@@ -204,7 +187,6 @@ impl ApiError {
     }
 }
 
-/// Escape a string for a JSON string literal (quotes, backslash, controls).
 fn escape_json(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -277,9 +259,6 @@ mod tests {
             let retryable: bool = cells[3].parse().expect("registry retryable parses");
             let owners: Vec<&str> = cells[4].split(',').map(str::trim).collect();
             let mine = REGISTRY.iter().find(|s| s.code == code);
-            // Reverse direction: a row naming this worker must be a code
-            // declared by its mapping module. This does not assert that an
-            // HTTP handler currently emits the mapping.
             assert_eq!(
                 owners.contains(&"stream"),
                 mine.is_some(),

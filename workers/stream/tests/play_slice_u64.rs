@@ -1,72 +1,3 @@
-//! Acceptance tests: staged-byte play slicing stays in `u64` until the
-//! final in-bounds slice index.
-//!
-//! Do not edit these tests to make them pass: implement the contract in
-//! production code. These files are owned by the test author; test
-//! corrections stay with them.
-//!
-//! Contract under test (source `b8e8f744`, `workers/stream/src/play.rs`):
-//!
-//! - `:1374-1375` (cached serve) computes the chunk window as
-//!   `(self.pos as usize + CHUNK).min(self.end as usize)` and slices
-//!   `bytes[self.pos as usize..to]`;
-//! - `:1383-1386` (live serve) computes `from`/`to` from
-//!   `(self.pos - live.buf_start) as usize` and
-//!   `(self.end - live.buf_start) as usize`, then slices `live.buf`;
-//! - `:983` reports `self.staged_bytes as usize` into
-//!   `YencError::SizeMismatch.actual` (today declared `usize` in
-//!   `workers/stream/src/yenc.rs:20-23` next to a `u64` `expected`).
-//!
-//! `pos`, `end`, `buf_start` and `staged_bytes` are `u64` file offsets.
-//! Narrowing them with `as usize` *before* the arithmetic/clamp truncates
-//! on 32-bit targets (`wasm32`, the production Worker: `usize` is 32-bit):
-//! a multi-GiB file offset wraps, so `end - buf_start` can collapse to a
-//! small value (wrong/empty slice, or a slice-index panic) and a staged
-//! byte total above 4 GiB is misreported. The fix keeps offset arithmetic
-//! in `u64`, clamps against the in-memory buffer length in `u64`, and only
-//! then converts the already-bounded local to the final `usize` slice
-//! index (a clamped local cast or `usize::try_from` both pass); it also
-//! widens `SizeMismatch.actual` so it carries the full staged total.
-//!
-//! Why source gates: CI hosts are 64-bit, where `as usize` is lossless and
-//! every behavioural case below already passes, so no native behavioural
-//! test can go red on the pre-fix code (a behavioural pin would need an
-//! in-memory body over 4 GiB). The three source gates parse `play.rs` /
-//! `yenc.rs` with `syn` and inspect token streams, so comments cannot
-//! hide a cast and any host fails. They forbid only the narrowing shapes
-//! named above — never cast `self.pos` / `self.end` / a `buf_start`
-//! difference (under any alias or parenthesisation: the gate walks each
-//! `as usize` cast's operand for `self.pos`, `self.end` or a `buf_start*`
-//! identifier, recognises `usize` by its last path segment so qualified
-//! spellings like `::std::primitive::usize` count, and propagates taint
-//! through intermediate `let` locals — `let lim = self.end -
-//! live.buf_start; lim as usize` narrows just as surely) /
-//! `staged_bytes` directly, and never do arithmetic after a
-//! narrowing cast (`as usize +`). Deliberately unpinned: the exact
-//! widening syntax, local variable names, helper extraction, and the
-//! chunk size.
-//!
-//! Sensitivity (what each pin kills; implementation stays untouched):
-//!
-//! - restoring any named narrowing in `Iterator for PlayStream` fails
-//!   `play_slicing_keeps_offsets_in_u64_until_final_index`;
-//! - restoring `staged_bytes as usize` anywhere in `play.rs` fails
-//!   `staged_byte_count_is_not_narrowed_into_size_mismatch`;
-//! - keeping `SizeMismatch.actual: usize` fails
-//!   `size_mismatch_actual_field_is_u64`;
-//! - breaking exact/off-by-one slicing (chunk, segment or range edges)
-//!   fails the cached/live behavioural controls, which are green before
-//!   and after the fix.
-//!
-//! Out of scope: sibling suites (untouched), checksum precedence, the
-//! yEnc single-part size compares, and any range-parsing change.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --locked -p nntune-stream --test play_slice_u64
-//! ```
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -87,38 +18,22 @@ use quote::ToTokens;
 
 const SECRET: &[u8] = b"play-slice-u64-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Within the grant TTL cap (`MAX_GRANT_TTL` = 900 s).
 const EXP_UNIX: u64 = NOW_UNIX + 900;
-/// Larger than the 16 KiB serve chunk and a 20_000-byte segment, so both
-/// boundaries fall inside the body.
 const BODY_LEN: usize = 40_000;
 const SEG_LEN: usize = 20_000;
-/// Today's serve chunk (`play.rs` `CHUNK`): an adjacent-behaviour control,
-/// not part of the u64 contract.
 const CHUNK_CEILING: usize = 16 * 1024;
 
-/// Play-path source, read as text and parsed (not imported): the RED
-/// gates pin the narrowing textually via token streams so they fail on
-/// 64-bit hosts too.
 const PLAY_RS: &str = include_str!("../src/play.rs");
 const YENC_RS: &str = include_str!("../src/yenc.rs");
 
-/// Deterministic 40_000-byte plaintext.
 fn body() -> Vec<u8> {
     (0..BODY_LEN).map(|i| (i % 251) as u8).collect()
 }
-
-// ---------------------------------------------------------------------------
-// Source-text RED gates: fail on the pre-fix source on any host.
-// ---------------------------------------------------------------------------
 
 fn parse(src: &str, name: &str) -> syn::File {
     syn::parse_file(src).unwrap_or_else(|e| panic!("{name} must parse as Rust: {e}"))
 }
 
-/// The `impl Iterator for PlayStream` block (comments are not tokens, so
-/// a commented-out cast cannot hide here and a cast named in a comment
-/// cannot false-positive).
 fn play_stream_iterator_impl(file: &syn::File) -> &syn::ItemImpl {
     for item in &file.items {
         let syn::Item::Impl(item_impl) = item else {
@@ -137,7 +52,6 @@ fn play_stream_iterator_impl(file: &syn::File) -> &syn::ItemImpl {
     panic!("play.rs must still contain `impl Iterator for PlayStream`");
 }
 
-/// Token text of the `impl Iterator for PlayStream` block.
 fn play_stream_iterator_tokens() -> String {
     let file = parse(PLAY_RS, "play.rs");
     play_stream_iterator_impl(&file)
@@ -145,10 +59,6 @@ fn play_stream_iterator_tokens() -> String {
         .to_string()
 }
 
-/// Which forbidden u64 offset a cast operand mentions, if any: `self.pos`,
-/// `self.end`, or any identifier containing `buf_start` (so a renamed
-/// alias such as `buf_start_local` or a field access `live.buf_start`
-/// counts, under any parenthesisation).
 fn narrowing_operand(expr: &syn::Expr) -> Option<&'static str> {
     let text = expr.to_token_stream().to_string();
     if text.contains("self . pos") {
@@ -165,17 +75,11 @@ fn narrowing_operand(expr: &syn::Expr) -> Option<&'static str> {
     }
 }
 
-/// True when `text` (a token-stream string) contains `name` as a whole
-/// identifier token, not merely as a substring of a longer name.
 fn contains_ident(text: &str, name: &str) -> bool {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .any(|token| token == name)
 }
 
-/// A cast target is `usize` when the *last segment* of its path is
-/// `usize`, so qualified spellings (`::std::primitive::usize`,
-/// `core::primitive::usize`, `std::primitive::usize`) count too — an
-/// exact-string compare against `"usize"` missed all of those.
 fn is_usize_type(ty: &syn::Type) -> bool {
     match ty {
         syn::Type::Path(type_path) => type_path
@@ -189,7 +93,6 @@ fn is_usize_type(ty: &syn::Type) -> bool {
     }
 }
 
-/// Unwrap parentheses/groups so shape checks see the inner expression.
 fn unparen(mut expr: &syn::Expr) -> &syn::Expr {
     loop {
         match expr {
@@ -200,15 +103,6 @@ fn unparen(mut expr: &syn::Expr) -> &syn::Expr {
     }
 }
 
-/// Whether `expr` is already bounded by an in-memory length (or a small
-/// constant), so casting it to `usize` is the legitimate final-index
-/// step rather than a truncation. `bounded` names locals already proven
-/// bounded in this block.
-/// - `.len()` and casts of it (`bytes.len() as u64`) are lengths;
-/// - `a.min(b)` / `a.clamp(.., b)` is bounded when either side is;
-/// - `a.max(b)` is bounded when both sides are;
-/// - `len - x` is bounded by `len`;
-/// - a bounded local or a `SCREAMING_CASE` constant (`CHUNK`) is.
 fn expr_is_bounded(expr: &syn::Expr, bounded: &[String]) -> bool {
     use syn::Expr;
     match unparen(expr) {
@@ -249,7 +143,6 @@ fn expr_is_bounded(expr: &syn::Expr, bounded: &[String]) -> bool {
     }
 }
 
-/// Identifiers bound by a `let` pattern (simple, typed, tuple/or/ref).
 fn pat_idents(pat: &syn::Pat, names: &mut Vec<String>) {
     match pat {
         syn::Pat::Ident(ident) => names.push(ident.ident.to_string()),
@@ -284,21 +177,6 @@ fn pat_idents(pat: &syn::Pat, names: &mut Vec<String>) {
     }
 }
 
-/// Taint state threaded through a block, in statement order.
-/// - `tainted`: locals derived from an unbounded u64 play offset
-///   (`self.pos`/`self.end`/`buf_start*`, or another tainted local)
-///   whose value has not yet been bounded by a length clamp. Casting
-///   one to `usize` is the truncation this gate forbids — even after
-///   the offset is laundered through an intermediate name such as
-///   `let lim = self.end - live.buf_start; lim as usize`.
-/// - `bounded`: locals proven `<=` a buffer length (or chunk constant)
-///   by `expr_is_bounded`, e.g. `start_u64 = self.pos.min(buf_len)`.
-/// - `avail_of`: `(avail, offset)` pairs from `let avail = buf_len -
-///   offset;`. The clean live serve then bounds its take with
-///   `.min(avail)`; once that min is seen, `offset` is the established
-///   in-buffer index and moves from tainted to bounded. A mutant that
-///   casts the offset (or an end-derived `lim`) before any such clamp
-///   never earns that move.
 #[derive(Clone, Default)]
 struct GateState {
     tainted: Vec<String>,
@@ -315,12 +193,8 @@ impl GateState {
             .cloned()
     }
 
-    /// Record `names = init` after init's own casts have been checked:
-    /// a bounded init clears taint, a taint-sourced unbounded init
-    /// propagates it, and a plain shadowing removes stale state.
     fn record_binding(&mut self, names: &[String], init: &syn::Expr) {
         let text = init.to_token_stream().to_string();
-        // `let avail = <bounded length> - <tainted offset>;`
         if let syn::Expr::Binary(binary) = unparen(init) {
             if matches!(binary.op, syn::BinOp::Sub(_))
                 && expr_is_bounded(&binary.left, &self.bounded)
@@ -332,8 +206,6 @@ impl GateState {
                 }
             }
         }
-        // Once an avail local is consumed by a `.min(...)` clamp, the
-        // offset it was derived from is bounded by construction.
         if text.contains("min (") {
             let pairs = self.avail_of.clone();
             for (avail, offset) in pairs {
@@ -360,14 +232,6 @@ impl GateState {
     }
 }
 
-/// `expr as usize` violations inside one expression: a cast whose operand
-/// token subtree still mentions an unbounded u64 offset, or a local
-/// tainted by one (see `GateState`). A cast target counts as `usize` by
-/// its last path segment. Hand-rolled `syn::Expr` recursion (this crate's
-/// `syn` dev-dependency does not enable the `visit` feature, and only this
-/// test file may change). Casts inside macro-invocation tokens are not
-/// parsed as `Expr` and so are out of reach here; the literal token
-/// patterns in the gate below still cover their direct spellings.
 fn collect_narrowing_casts(expr: &syn::Expr, violations: &mut Vec<String>, state: &mut GateState) {
     use syn::Expr;
     if let Expr::Cast(cast) = expr {
@@ -522,8 +386,6 @@ fn collect_narrowing_casts(expr: &syn::Expr, violations: &mut Vec<String>, state
     }
 }
 
-/// Match-arm guards are `Pat::Guard` in this `syn` version; a cast in a
-/// guard is an expression too.
 fn collect_narrowing_casts_in_pat(
     pat: &syn::Pat,
     violations: &mut Vec<String>,
@@ -548,9 +410,6 @@ fn collect_narrowing_casts_in_block(
     violations: &mut Vec<String>,
     state: &mut GateState,
 ) {
-    // Locals bound inside this block do not escape it: restore the
-    // caller's taint/bounded sets on exit, but thread them statement
-    // by statement so `let` taint propagates to later casts here.
     let saved = state.clone();
     for stmt in &block.stmts {
         match stmt {
@@ -576,10 +435,6 @@ fn collect_narrowing_casts_in_block(
     *state = saved;
 }
 
-/// Every `as usize` narrowing of a u64 play offset in
-/// `impl Iterator for PlayStream`, whatever the local alias or
-/// parenthesisation: this is what kills an aliased restore of the old
-/// truncating live window on a 64-bit host.
 fn play_stream_narrowing_casts() -> Vec<String> {
     let file = parse(PLAY_RS, "play.rs");
     let item_impl = play_stream_iterator_impl(&file);
@@ -596,11 +451,6 @@ fn play_stream_narrowing_casts() -> Vec<String> {
 #[test]
 fn play_slicing_keeps_offsets_in_u64_until_final_index() {
     let tokens = play_stream_iterator_tokens();
-    // Token-stream text is single-spaced: `self . pos as usize`. The
-    // `buf_start` difference is not pinned literally: renaming it to an
-    // alias (`buf_start_local`) would slip a literal pattern yet still
-    // truncate on wasm32, so `play_stream_narrowing_casts` below walks
-    // every `ExprCast` to `usize` instead.
     let forbidden: [(&str, &str); 3] = [
         (
             "self . pos as usize",
@@ -629,8 +479,6 @@ fn play_slicing_keeps_offsets_in_u64_until_final_index() {
          cast only the already-bounded local to the final slice index.",
         violations.join("; ")
     );
-    // The serve paths must still exist (deleting them would otherwise
-    // pass the negative pin and fail only behaviourally below).
     assert!(
         tokens.contains("Cached") && tokens.contains("Live"),
         "PlayStream::next must still serve both the cached and live sources"
@@ -691,12 +539,6 @@ fn size_mismatch_actual_field_is_u64() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Behavioural controls: green before and after the fix. Exact and
-// off-by-one slicing at chunk, segment and body edges, on both the
-// cached (`Source::Cached`) and live/staged (`Source::Live`) paths.
-// ---------------------------------------------------------------------------
-
 struct CachedRig {
     pool: StreamPool,
     cache: ContentCache,
@@ -704,8 +546,6 @@ struct CachedRig {
 }
 
 impl CachedRig {
-    /// Cache already holds `plain` for `track`: plays are hits and never
-    /// dial the dummy server address.
     fn seeded(track: &str, plain: Vec<u8>) -> Self {
         let mut cache = ContentCache::new();
         cache.put_track(track, plain);
@@ -744,9 +584,6 @@ impl CachedRig {
         )
     }
 
-    /// Drain while checking the chunking invariants every slice must keep:
-    /// no empty chunks (a truncated window computing `to <= from` would
-    /// stall or panic) and no chunk past the serve-chunk ceiling.
     fn drain(&mut self, mut stream: PlayStream) -> Vec<u8> {
         let mut out = Vec::new();
         for chunk in stream.by_ref() {
@@ -783,7 +620,6 @@ fn cached_full_play_slices_every_chunk_in_order() {
 fn cached_range_crossing_chunk_boundary_serves_exact_bytes() {
     let plain = body();
     let mut rig = CachedRig::seeded("track-chunk", plain.clone());
-    // 16_380..=16_390 straddles the first 16 KiB chunk boundary (16_384).
     let resp = rig
         .play_range("track-chunk", Some("bytes=16380-16390"))
         .expect("chunk-crossing range serves");
@@ -797,9 +633,6 @@ fn cached_range_crossing_chunk_boundary_serves_exact_bytes() {
     assert_eq!(served, &plain[16_380..16_391]);
 }
 
-/// Minimal NNTP stub serving articles by message-id (mirrors
-/// `covering_fallback_pins.rs`), so covering/backfill fetch order on the
-/// live path does not matter.
 struct Server {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -900,10 +733,8 @@ impl Drop for Server {
     }
 }
 
-/// `(plaintext, segment message-ids, segment ranges, stub server)`.
 type LiveFixture = (Vec<u8>, Vec<String>, [(u64, u64); 2], Server);
 
-/// Two-segment live fixture over `body()`; identity cipher (key 0).
 fn live_fixture() -> LiveFixture {
     let plain = body();
     let crc = yenc::crc32(&plain);
@@ -975,8 +806,6 @@ fn live_full_play_slices_across_segment_boundary() {
     assert_eq!(resp.status, 200);
     assert!(!resp.cache_hit);
     assert_eq!(resp.body_len, BODY_LEN as u64);
-    // Serving crosses into segment 1, whose staged buffer starts at
-    // `buf_start = SEG_LEN`: `pos - buf_start` must stay exact there.
     let served = rig.drain(resp.stream);
     assert_eq!(served, plain);
     assert_eq!(
@@ -993,7 +822,6 @@ fn live_full_play_slices_across_segment_boundary() {
 #[test]
 fn live_range_crossing_segment_boundary_serves_exact_bytes() {
     let (plain, segments, ranges, server) = live_fixture();
-    // 19_995..=20_004 straddles the segment boundary at 20_000.
     let (resp, mut rig) = live_play(&server, &segments, &ranges, Some("bytes=19995-20004"));
     assert_eq!(resp.status, 206);
     assert_eq!(

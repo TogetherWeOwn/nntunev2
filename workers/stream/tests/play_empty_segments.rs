@@ -1,25 +1,3 @@
-//! Play empty-segments fail-closed: an empty `segments` list is rejected
-//! with the final local-metadata verdict before any pool lease or dial.
-//!
-//! Pins `play_authorized` (`segments.is_empty` → `Err(InvalidSegment("track
-//! has no segments"))`): the guard sits after the cache-miss meter event
-//! and before segment-id validation and `pool.try_acquire`, so a
-//! metadata-less track fails closed with the pool untouched (no lease
-//! held, no connection opened, no quarantine, no provider-error meter)
-//! and a final 400 `invalid_request` envelope — never a retryable 502,
-//! because nothing about the provider failed. The single-segment control
-//! proves the harness can dial: the same wiring with one segment plays,
-//! streams, and caches.
-//!
-//! Failing command:
-//! `cargo test --locked -p nntune-stream --test play_empty_segments`
-//!
-//! Sensitivity: removing the guard must fail
-//! `empty_segments_fails_closed_without_touching_pool` (the play dials the
-//! closed address and returns a dial error instead of the `no segments`
-//! diagnostic); re-mapping the empty verdict to `Upstream` must fail the
-//! envelope asserts below.
-
 use std::net::{SocketAddr, TcpListener};
 
 use nntune_stream::cache::ContentCache;
@@ -30,11 +8,8 @@ use nntune_stream::pool::Pool;
 
 const SECRET: &[u8] = b"empty-segments-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Within the grant TTL cap (`MAX_GRANT_TTL` = 900 s).
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 
-/// A port that was bound and released: dialing it fails, so reaching the
-/// network proves the guard did not fire.
 fn closed_address() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind temporary port");
     let addr = listener.local_addr().expect("temporary address");
@@ -42,8 +17,6 @@ fn closed_address() -> SocketAddr {
     addr
 }
 
-/// Empty `segments` is rejected with the `no segments` diagnostic before any
-/// pool lease or dial.
 #[test]
 fn empty_segments_fails_closed_without_touching_pool() {
     let mut pool: StreamPool = Pool::new(4);
@@ -77,8 +50,6 @@ fn empty_segments_fails_closed_without_touching_pool() {
             panic!("empty segments must fail with the no-segments InvalidSegment, got {other:?}")
         }
     }
-    // Final local verdict: 400, non-retryable, no Retry-After — an empty
-    // track says nothing about the provider.
     assert_eq!(err.http_status(), 400);
     let envelope = err.api_error();
     assert_eq!(envelope.status, 400);
@@ -97,8 +68,6 @@ fn empty_segments_fails_closed_without_touching_pool() {
         cache.get_track("track-empty").is_none(),
         "a refused play must not cache the track"
     );
-    // Auth passed (PlayStart) and the miss path reached the guard (CacheMiss);
-    // the failure is the guard itself, not an auth or pool rejection.
     assert!(meter.has_kind(MeterKind::PlayStart));
     assert!(meter.has_kind(MeterKind::CacheMiss));
     assert!(

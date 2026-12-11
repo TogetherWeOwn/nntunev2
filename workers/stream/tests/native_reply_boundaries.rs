@@ -1,24 +1,3 @@
-//! Acceptance: the native (blocking) NNTP adapter must validate a
-//! three-ASCII-digit status token plus a permitted separator/framing
-//! (end-of-line or a single space before reply text) BEFORE classifying a
-//! greeting or `BODY` reply.
-//!
-//! Malformed prefixes that merely *start with* a known code — `2000`,
-//! `201x`, `2220`, `4800`, `481x`, `4230`, `430x` — are protocol failures
-//! (`UnexpectedResponse`, provider-failure), never a successful greeting,
-//! a successful body, a stale-credential signal, or a missing article.
-//! Malformed diagnostics must stay bounded and generic: no echo of the
-//! untrusted reply text and no credential-like material.
-//!
-//! Legitimate replies keep working: `200`/`201` greetings (with text and
-//! bare), `222` body success, `480`/`481` stale credentials
-//! (`AuthExpired`, not a provider failure, `provider_auth_expired` code),
-//! `423`/`430` missing article (`NoSuchArticle`, not a provider failure),
-//! and `482` on `BODY` as a generic protocol error.
-//!
-//! Scripted bounded loopback peers only; no external network, no real
-//! credentials. Public seam: `nntune_stream::nntp::NntpClient`.
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;
@@ -27,17 +6,13 @@ use std::time::Duration;
 
 use nntune_stream::nntp::{NntpClient, NntpError};
 
-/// Untrusted reply text that malformed diagnostics must never echo.
 const SENTINEL: &str = "UNTRUSTED-SENTINEL-9f3a";
-/// Synthetic credential-like text that must never surface in diagnostics.
 const FAKE_CREDENTIAL: &str = "synthetic-credential-hunter2";
 
 fn malformed(line_prefix: &str) -> Vec<u8> {
     format!("{line_prefix} {SENTINEL} {FAKE_CREDENTIAL}\r\n").into_bytes()
 }
 
-/// Connect against a peer that sends `greeting` and then only drains.
-/// Returns the connect outcome (`Ok(())` after dropping the client).
 fn connect_with_greeting(greeting: &[u8]) -> Result<(), NntpError> {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake NNTP");
     let addr = listener.local_addr().expect("local addr");
@@ -63,8 +38,6 @@ fn connect_with_greeting(greeting: &[u8]) -> Result<(), NntpError> {
     outcome
 }
 
-/// One `BODY` round-trip: peer greets `200`, reads the command, answers
-/// with `reply`. Returns the client outcome and the command line seen.
 fn fetch_with_reply(reply: &[u8]) -> (Result<Vec<u8>, NntpError>, String) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake NNTP");
     let addr = listener.local_addr().expect("local addr");
@@ -84,8 +57,6 @@ fn fetch_with_reply(reply: &[u8]) -> (Result<Vec<u8>, NntpError>, String) {
         reader.read_line(&mut command).expect("BODY command");
         writer.write_all(&reply).expect("scripted reply");
         writer.flush().expect("flush");
-        // Drain until the client hangs up (bounded by the read timeout) so
-        // a client that wrongly continues a body read cannot deadlock us.
         let mut sink = [0u8; 1024];
         loop {
             match reader.read(&mut sink) {
@@ -155,8 +126,6 @@ fn legitimate_greetings_connect() {
 
 #[test]
 fn malformed_greetings_are_protocol_failures_not_connections() {
-    // `2000` / `201x` (and their symmetric forms) only *start with* a
-    // greeting code; the fourth byte is neither end-of-line nor a space.
     for prefix in ["2000", "200x", "2010", "201x"] {
         let outcome = connect_with_greeting(&malformed(prefix));
         let err = outcome.expect_err(&format!("malformed greeting {prefix} must not connect"));
@@ -183,8 +152,6 @@ fn legitimate_222_returns_body() {
 
 #[test]
 fn malformed_222_is_not_a_successful_body() {
-    // A scripted body block follows the malformed status: treating the
-    // prefix as `222` would consume it and wrongly succeed.
     for prefix in ["2220", "222x"] {
         let mut reply = malformed(prefix);
         reply.extend_from_slice(b"Hello\r\n.\r\n");
@@ -256,8 +223,6 @@ fn legitimate_423_430_are_missing_articles_not_outages() {
 
 #[test]
 fn legitimate_482_on_body_remains_generic_protocol_error() {
-    // RFC 4643 reserves 482 for AUTHINFO; on BODY it is out-of-sequence
-    // and deliberately not the stale-credential signal.
     let (outcome, _) = fetch_with_reply(b"482 authentication out of sequence\r\n");
     let err = outcome.expect_err("482 on BODY must fail the fetch");
     assert!(

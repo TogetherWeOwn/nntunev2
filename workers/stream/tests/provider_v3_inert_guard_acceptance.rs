@@ -1,6 +1,3 @@
-//! Independently owned L0 STOP guards, native and hermetic. These inspect source;
-//! they do not instantiate a Worker/DO, establish authority, or exercise a live loader.
-
 use nntune_stream::routes::ProbeDecision;
 use quote::ToTokens;
 use std::path::Path;
@@ -59,7 +56,6 @@ fn portable_unavailability_response_remains_fixed_503() {
 }
 
 fn has_seam_reference(stream: impl ToTokens) -> bool {
-    // Conservative spelling guard, including aliases/imports; not a call-graph proof.
     stream
         .to_token_stream()
         .to_string()

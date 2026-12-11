@@ -1,43 +1,3 @@
-//! Acceptance tests (roadmap R3):
-//! cache observability with Analytics Engine and structured logs.
-//!
-//! Builder contract (implement in `workers/stream/src/observability.rs`,
-//! wired to the `METER` Analytics Engine dataset in `wrangler.toml`):
-//!
-//! ```rust,ignore
-//! pub enum CacheStatus { Hit, Miss }
-//! pub struct CacheObserveEvent {
-//!     pub request_id: String,
-//!     pub user_hash: String, // hex SHA-256 of the raw user id, never raw
-//!     pub cache_status: CacheStatus,
-//!     pub ttft_ms: u64,
-//!     pub bytes: u64,
-//!     pub pool_error_code: Option<String>,
-//! }
-//! impl CacheObserveEvent {
-//!     pub fn new(
-//!         request_id: impl Into<String>,
-//!         user_id: &str, // raw id in, hashed before storage
-//!         cache_status: CacheStatus,
-//!         ttft_ms: u64,
-//!         bytes: u64,
-//!         pool_error_code: Option<String>,
-//!     ) -> Self;
-//!     pub fn to_json_log(&self) -> String; // structured JSON log line
-//!     pub fn analytics_blobs(&self) -> Vec<String>; // string columns
-//!     pub fn analytics_doubles(&self) -> Vec<f64>; // numeric columns
-//! }
-//! pub fn hash_user(user_id: &str) -> String; // lowercase hex SHA-256, 64 chars
-//! pub const STAGING_QUERY_TEMPLATE: &str; // Analytics Engine SQL over nntune_meter
-//! ```
-//!
-//! Failing command:
-//! `cargo test -p nntune-stream --test cache_observability`
-//!
-//! RED reason (2026-10-15): `nntune_stream::observability` does not exist
-//! yet, so this target fails to compile with `unresolved import`. The
-//! implementation turns it green without editing this file.
-
 use nntune_stream::observability::{
     hash_user, CacheObserveEvent, CacheStatus, STAGING_QUERY_TEMPLATE,
 };
@@ -132,8 +92,6 @@ fn provider_error_row_carries_pool_error_code() {
 fn structured_log_is_json_with_request_id_user_hash_cache_status() {
     let ev = hit_event();
     let line = ev.to_json_log();
-    // Keep this dependency-free: pin the JSON shape by hand (the stream
-    // core stays dependency-free so `cargo test` runs anywhere).
     for key in [
         "\"request_id\"",
         "\"user_hash\"",
@@ -154,7 +112,6 @@ fn structured_log_is_json_with_request_id_user_hash_cache_status() {
         line.contains("\"hit\""),
         "log must carry cache_status=hit, got: {line}"
     );
-    // Must be one JSON object per line (Workers Logs greppable).
     let trimmed = line.trim();
     assert!(
         trimmed.starts_with('{') && trimmed.ends_with('}'),
@@ -178,7 +135,6 @@ fn user_hash_is_sha256_hex_not_raw() {
         !h.contains("user-1"),
         "hash must not embed the raw id, got: {h}"
     );
-    // SHA-256("abc") is the canonical vector; the hasher must be real SHA-256.
     assert_eq!(
         hash_user("abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
@@ -220,7 +176,6 @@ fn staging_query_template_selects_required_columns() {
         upper.contains("FROM"),
         "staging query must have a FROM, got:\n{q}"
     );
-    // Hit-rate template must split by cache status and bound the window.
     assert!(
         upper.contains("GROUP BY") || upper.contains("COUNT"),
         "staging query must aggregate by cache status for hit-rate, got:\n{q}"

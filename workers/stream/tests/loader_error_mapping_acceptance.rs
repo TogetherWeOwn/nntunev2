@@ -1,13 +1,3 @@
-//! Independently owned live-loader error-mapping acceptance tests.
-//! Oracle: pinned seam S:356 (exact `{v:3,request_id,error:Code}`; 403
-//! authorization_denied; 409 provider_not_configured only after full
-//! authorization; 503 provider_unavailable; public/unrecognized 404
-//! not_found; fresh unrelated UUID for invalid IDs; no existence
-//! disclosure, secret/body/hash/snippet/debug errors or key retry). See
-//! loader-slice-acceptance.md for the oracle, seam, matrix and proof limits.
-//! This handoff is intentionally RED until the portable seam exists.
-//! IDs are inert synthetic UUIDs; no vault, DB, clock or network.
-
 use nntune_stream::loader::{map_loader_error, LoaderDenial, MappedLoaderError};
 
 const REQUEST: &str = "123e4567-e89b-42d3-a456-426614174000";
@@ -52,8 +42,6 @@ fn provider_not_configured_maps_to_409_only_after_full_authorization() {
     let authorized = map(LoaderDenial::ProviderNotConfigured, REQUEST, true);
     assert_eq!(authorized.status(), 409);
     assert_eq!(authorized.body(), exact(REQUEST, "provider_not_configured"));
-    // Without full authorization the same condition must not disclose
-    // configuration existence: it maps to 403 instead.
     let denied = map(LoaderDenial::ProviderNotConfigured, REQUEST, false);
     assert_eq!(denied.status(), 403);
     assert_eq!(denied.body(), exact(REQUEST, "authorization_denied"));
@@ -77,9 +65,7 @@ fn invalid_request_ids_yield_the_fresh_unrelated_uuid() {
         String::new(),
         "not-a-uuid".to_string(),
         upper,
-        // Version 1, not version 4.
         "123e4567-e89b-12d3-a456-426614174000".to_string(),
-        // Nil UUID: version nibble 0, not 4.
         "00000000-0000-0000-0000-000000000000".to_string(),
         "123e4567e89b42d3a456426614174000".to_string(),
         "{123e4567-e89b-42d3-a456-426614174000}".to_string(),
@@ -95,8 +81,6 @@ fn invalid_request_ids_yield_the_fresh_unrelated_uuid() {
 
 #[test]
 fn credential_bearing_ids_never_echo_and_compare_equal() {
-    // Distinct invalid secrets map to identical fixed bodies: nothing
-    // caller-supplied survives into the response.
     let first = "password=hunter2-a&request_id=x";
     let second = "password=hunter2-b&request_id=y";
     let one = map(LoaderDenial::ProviderUnavailable, first, true);

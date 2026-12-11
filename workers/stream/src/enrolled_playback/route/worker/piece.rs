@@ -1,6 +1,3 @@
-//! `GET /piece/{track_id}/{n}`: one 10 s piece of a protected play, read
-//! through the range route's own serve path and sealed whole.
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -93,8 +90,6 @@ pub(crate) async fn serve(
     Ok(Response::from_bytes(sealed)?.with_headers(headers))
 }
 
-/// Ask the member's pool object for the piece's key; a refusal on the clock
-/// leaves its `Retry-After` for the response.
 async fn release(
     env: &Env,
     ask: &PieceRequest,

@@ -1,5 +1,3 @@
-//! Protected evidence for one authorized synthetic media request.
-
 #[cfg(target_arch = "wasm32")]
 use std::{cell::RefCell, pin::pin, time::Duration};
 
@@ -20,9 +18,6 @@ use super::s3_transport::hex;
 use crate::grant::sha256;
 use crate::trace;
 
-/// What the storage Worker says about one read in its `server-timing` header:
-/// milliseconds it held the request, whether its isolate had just started,
-/// and the isolate's age in milliseconds.
 #[cfg(any(target_arch = "wasm32", test))]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct StorageTiming {
@@ -55,8 +50,6 @@ pub(super) fn parse_storage_timing(header: &str) -> Option<StorageTiming> {
     })
 }
 
-/// Reads worth a log line: slow ones, any answered from a new isolate, and
-/// one in sixteen of the rest so the fast side can be compared.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(super) fn worth_logging(wait_ms: u64, timing: &StorageTiming, draw: u64) -> bool {
     wait_ms >= 150 || timing.new_isolate || draw.is_multiple_of(16)
@@ -96,8 +89,6 @@ pub(super) fn production_smoke_enabled(env: &Env) -> Option<bool> {
 
 #[cfg(target_arch = "wasm32")]
 impl ReadObservation {
-    /// A protected selector identifies the observation and the synthetic track.
-    /// The caller supplies the track from the authenticated grant.
     pub(super) fn from_env(env: &Env, req: &Request, track: &str) -> Option<Self> {
         let environment = env.var("ENVIRONMENT").ok()?.to_string();
         let selector = env
@@ -140,8 +131,6 @@ impl ReadObservation {
         };
         let read = pin!(JsFuture::from(read));
         let timeout = pin!(Delay::from(Duration::from_secs(1)));
-        // The pending Fetch read must reject with this controller's reason.
-        // A fulfilled read, independent error or expired witness is inconclusive.
         if let Either::Left((Err(error), _)) = select(read, timeout).await {
             let reason = signal.reason();
             if signal.aborted()
@@ -187,9 +176,6 @@ impl ReadObservation {
     }
 }
 
-/// One line per sampled storage read: what Stream waited for the response
-/// headers against what the storage Worker says it held the request, so the
-/// remainder is the hop between them.
 #[cfg(target_arch = "wasm32")]
 pub(super) fn log_storage_read(
     trace: Option<&str>,

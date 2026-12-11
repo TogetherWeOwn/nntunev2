@@ -1,16 +1,3 @@
-//! Acceptance tests: stream Analytics Engine payload shape stays unchanged.
-//!
-//! The worker-logging slice adds trace correlation without touching the
-//! stream worker's existing Analytics Engine row or event vocabulary: one
-//! finished play still maps to one row with stable blob/double positions,
-//! the sampling index stays the hashed user identity, and the structured log
-//! line keeps exactly its legacy keys. Correlation lands in a later slice by
-//! moving these keys under `fields` (per `docs/logging-standard.md`), which
-//! changes the top-level shape: this pin must be updated deliberately when
-//! that migration lands.
-//!
-//! Static fixtures only: no live pool, no NNTP, no network.
-
 use nntune_stream::observability::{hash_user, CacheObserveEvent, CacheStatus};
 use std::collections::BTreeSet;
 

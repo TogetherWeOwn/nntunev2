@@ -1,16 +1,8 @@
-//! HTTP `Range` handling for the play path (seeking + `206 Partial Content`).
-//!
-//! Only single `bytes=` ranges are honoured; anything else (missing header,
-//! multiple ranges, unparseable units) falls back to `200 OK` full-body per
-//! RFC 9110 §14.2. An unsatisfiable range resolves to `416`.
-
 use nntune_core::digest_geometry::{DigestGeometry, RangeGeometry};
 
-/// A resolved inclusive byte range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ByteRange {
     pub start: u64,
-    /// Inclusive end.
     pub end: u64,
 }
 
@@ -20,20 +12,14 @@ impl ByteRange {
     }
 
     pub fn is_empty(&self) -> bool {
-        // Ranges are inclusive with `end >= start` by construction, so this
-        // is always false; provided for the `len`/`is_empty` convention.
         self.end < self.start
     }
 }
 
-/// How to answer a play request for a body of `len` bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RangeOutcome {
-    /// No (usable) Range header: serve `200 OK` with the full body.
     Full,
-    /// Serve `206 Partial Content` with this slice.
     Partial(ByteRange),
-    /// Serve `416 Range Not Satisfiable`.
     Unsatisfiable,
 }
 
@@ -48,21 +34,15 @@ fn parse_digits(s: &str) -> Option<u64> {
     Some(s.parse().unwrap_or(u64::MAX))
 }
 
-/// Parse `header` (the value of the `Range` header, if any) for a body of
-/// `len` bytes.
 pub fn parse(header: Option<&str>, len: u64) -> RangeOutcome {
     let spec = match header {
         Some(h) => match h.trim_matches([' ', '\t']).strip_prefix("bytes=") {
-            // The outer trim is HTTP outer-whitespace only; the numerals
-            // themselves are taken verbatim so interior whitespace (or a
-            // leading `+`) falls back to `Full` below.
             Some(s) => s,
             None => return RangeOutcome::Full,
         },
         None => return RangeOutcome::Full,
     };
     if spec.contains(',') {
-        // Multi-range: not supported, serve the full body.
         return RangeOutcome::Full;
     }
     let (start_s, end_s) = match spec.split_once('-') {
@@ -70,14 +50,11 @@ pub fn parse(header: Option<&str>, len: u64) -> RangeOutcome {
         None => return RangeOutcome::Full,
     };
     if start_s.is_empty() {
-        // Suffix range: the last N bytes.
         let n: u64 = match parse_digits(end_s) {
             Some(n) => n,
             None => return RangeOutcome::Full,
         };
         if len == 0 || n == 0 {
-            // A zero-length suffix (`bytes=-0`) requests no bytes, so it is
-            // unsatisfiable on any body, not a full-body delivery.
             return RangeOutcome::Unsatisfiable;
         }
         let n = n.min(len);
@@ -103,8 +80,6 @@ pub fn parse(header: Option<&str>, len: u64) -> RangeOutcome {
                 Some(e) => e,
                 None => return RangeOutcome::Full,
             };
-            // Saturation can make distinct out-of-domain offsets equal.
-            // Compare their significant decimal digits to detect inversion.
             let start_digits = start_s.trim_start_matches('0');
             let end_digits = end_s.trim_start_matches('0');
             if (start_digits.len(), start_digits) > (end_digits.len(), end_digits) {
@@ -121,8 +96,6 @@ pub fn parse(header: Option<&str>, len: u64) -> RangeOutcome {
     }
 }
 
-/// Plan a request against the trusted plaintext length of an enrolled object.
-/// No route calls this planner. It does not fetch, authenticate, or release bytes.
 pub fn plan_encrypted_range(
     header: Option<&str>,
     geometry: DigestGeometry,
@@ -140,7 +113,6 @@ pub fn plan_encrypted_range(
     (outcome, plan)
 }
 
-/// Value for the `Content-Range` header of a `206` response.
 pub fn content_range_value(range: ByteRange, len: u64) -> String {
     format!("bytes {}-{}/{}", range.start, range.end, len)
 }
@@ -200,7 +172,6 @@ mod tests {
             parse(Some("bytes=-20"), 100),
             RangeOutcome::Partial(ByteRange { start: 80, end: 99 })
         );
-        // Suffix longer than the body: whole body.
         assert_eq!(
             parse(Some("bytes=-500"), 100),
             RangeOutcome::Partial(ByteRange { start: 0, end: 99 })
@@ -215,8 +186,6 @@ mod tests {
             RangeOutcome::Unsatisfiable
         );
         assert_eq!(parse(Some("bytes=90-10"), 100), RangeOutcome::Full);
-        // Closed range starting exactly at the length: still unsatisfiable,
-        // never `Partial { start: 100, end: 99 }`.
         assert_eq!(
             parse(Some("bytes=100-150"), 100),
             RangeOutcome::Unsatisfiable
@@ -235,9 +204,6 @@ mod tests {
 
     #[test]
     fn non_digit_numerals_fall_back_to_full_body() {
-        // `u64::from_str` accepts a leading `+`, and the old trims washed
-        // surrounding whitespace: both must resolve to `Full`, never
-        // `Partial` (and never panic).
         assert_eq!(parse(Some("bytes=+0-9"), 100), RangeOutcome::Full);
         assert_eq!(parse(Some("bytes=0-+9"), 100), RangeOutcome::Full);
         assert_eq!(parse(Some("bytes= 0-9"), 100), RangeOutcome::Full);
@@ -246,7 +212,6 @@ mod tests {
         assert_eq!(parse(Some("bytes=-+5"), 100), RangeOutcome::Full);
         assert_eq!(parse(Some("bytes=- 5"), 100), RangeOutcome::Full);
         assert_eq!(parse(Some("bytes= -5"), 100), RangeOutcome::Full);
-        // Empty numerals were and stay `Full`.
         assert_eq!(parse(Some("bytes=-"), 100), RangeOutcome::Full);
         assert_eq!(parse(Some("bytes="), 100), RangeOutcome::Full);
     }
@@ -293,8 +258,6 @@ mod tests {
     #[test]
     fn range_numerals_require_a_digit_predicate_pin() {
         const SRC: &str = include_str!("range.rs");
-        // Only the production section: the needle literal below lives in
-        // this test module, so searching the whole file would self-match.
         let prod = SRC.split("#[cfg(test)]").next().unwrap_or(SRC);
         assert!(
             prod.contains("is_ascii_digit"),

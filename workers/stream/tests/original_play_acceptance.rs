@@ -1,4 +1,3 @@
-//! Synthetic byte patterns only. Off-route tests, not Worker/provider proof.
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -99,7 +98,7 @@ struct Articles {
     fail: Option<usize>,
     pending: Option<usize>,
     expire: Option<Rc<Cell<u64>>>,
-    log: Rc<RefCell<Vec<usize>>>, // readable while a pump borrows the source
+    log: Rc<RefCell<Vec<usize>>>,
 }
 impl AsyncArticleSource for Articles {
     async fn open(&mut self, index: usize, reference: &str) -> Result<Vec<u8>, SourceError> {
@@ -202,7 +201,6 @@ fn invalid_grants_precede_source_resolution_and_emit_nothing() {
     for token in bads {
         let mut req = request(None);
         req.token = token;
-        // Lookup is deliberately after this capability gate, never in it.
         let result = authorize_original(&req, SECRET, NOW);
         assert_eq!(result.err().unwrap().status, 401);
     }
@@ -251,7 +249,6 @@ fn wrong_track_grants_distinguish_verified_v2_from_unauthorized_tokens() {
     ] {
         let mut req = request(None);
         req.token = Some(token);
-        // A refusal must never produce the capability needed for source access.
         let err = match authorize_original(&req, SECRET, NOW) {
             Ok(authority) => {
                 let _ = authority.prepare(&source, None, &mut control, &mut sink);
@@ -361,7 +358,7 @@ async fn expiry_after_source_or_article_await_releases_no_media() {
     let mut sink = VecDeliveredSink::default();
     let mut control = Control::new();
     let authority = authorize_original(&request(None), SECRET, NOW).unwrap();
-    control.now.set(NOW + 60); // Source resolver completed after expiry.
+    control.now.set(NOW + 60);
     assert_eq!(
         authority
             .prepare(&source, None, &mut control, &mut sink)
@@ -424,20 +421,18 @@ fn unsatisfiable_range_and_wrong_source_binding_do_no_article_io() {
     assert!(articles.opened.is_empty() && sink.0.is_empty());
 }
 
-// ---- Fake writer pump regressions: manual polling, no timers or runtime. ----
-
 enum Step {
     Accept(usize),
     Zero,
     Over,
     Fail,
-    Block, // from here on poll_write stays Pending
+    Block,
 }
 
 #[derive(Default)]
 struct WState {
-    script: VecDeque<Step>, // empty script accepts everything
-    block: bool,            // poll_write stays Pending, storing the waker
+    script: VecDeque<Step>,
+    block: bool,
     cancel: Option<SourceError>,
     close: Option<SourceError>,
     close_block: bool,
@@ -526,7 +521,6 @@ impl ControlEvent {
             }
             state.waker.take().expect("control registered a waker")
         };
-        // Only the control's registered waker schedules these cancellation polls.
         waker.wake();
     }
 }
@@ -558,8 +552,6 @@ impl nntune_stream::delivered::DeliveredSink for ReportSink {
 
 #[test]
 fn owned_static_task_settles_success_error_and_drop_prefixes_once() {
-    // A real request-lifetime task can own all inputs, with the reporting sink
-    // constructed inside it. No source borrow or live handler stack is needed.
     for mode in 0..6 {
         let (source, mut articles) = fixture();
         let log = articles.log.clone();
@@ -624,7 +616,6 @@ fn owned_static_task_settles_success_error_and_drop_prefixes_once() {
     }
 }
 
-// Synthetic retained-input transport only; not the production account supplier.
 struct RetainedArticles {
     source: Rc<OriginalSource>,
     control: Control,
@@ -646,7 +637,6 @@ fn shared_source_owned_inputs_release_on_unpolled_and_pending_task_drop_or_cance
         pump.await
     }
     for cancel in [false, true] {
-        // Unpolled, pending article, pending write, pending close, success.
         for phase in 0..5 {
             let (source, mut articles) = fixture();
             let source = Rc::new(source);
@@ -673,7 +663,6 @@ fn shared_source_owned_inputs_release_on_unpolled_and_pending_task_drop_or_cance
             assert_eq!(Rc::strong_count(&source), 3);
             drop(source);
             let reports = Rc::new(RefCell::new(Vec::new()));
-            // Own the guard and every input before the scheduler wraps the task.
             let task = scheduled(owned.pump_owned(
                 transport,
                 control,

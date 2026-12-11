@@ -360,7 +360,6 @@ async fn sequential_playback_at_eof(cancel: bool) {
     assert_eq!(play.next_page(now()), Err(PlaybackError::Delivery));
     play.written(first.as_slice().len() - 1).unwrap();
 
-    // Drive the pending EOF read explicitly, without a timer or socket.
     let mut next = Box::pin(play.next(f.page(), now));
     assert!(futures_util::poll!(&mut next).is_pending());
     assert_eq!(eof_reads.get(), 1);

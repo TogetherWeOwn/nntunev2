@@ -1,10 +1,3 @@
-//! The per-account listening clock: one bucket per lease slot that refills
-//! one audio-millisecond per wall-millisecond, so over any interval the
-//! server releases at most the elapsed time plus the bucket's burst.
-//!
-//! Portable core of `POST /admit` on the `NntpPool` Durable Object. The
-//! buckets live in DO memory only; an eviction refills them to full.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -14,22 +7,15 @@ use crate::meter::is_valid_key_field;
 use crate::probe::{ProbeError, ProbeReply};
 use crate::trace::LogFields;
 
-/// Audio-milliseconds a full bucket holds: the burst a skip run can use.
 pub const BUCKET_CAP_MS: u32 = 60_000;
-/// Slots an account can hold (`MAX_LEASE_SLOTS` in `workers/api/src/playback.rs`).
 pub const MAX_SLOTS: u32 = 64;
-/// Error code of the `429` an enforcing caller gets when the bucket is short.
 pub const EXHAUSTED_CODE: &str = "piece_budget_exhausted";
-/// An admit envelope: its own fields plus one delivered interval.
 pub const MAX_ADMIT_REQUEST_BYTES: usize = 2 * MAX_DELIVERED_REQUEST_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admit {
     Granted,
-    /// Wait this long, then ask again: the shortfall.
-    Exhausted {
-        retry_after_ms: u64,
-    },
+    Exhausted { retry_after_ms: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,8 +32,6 @@ impl Bucket {
         }
     }
 
-    /// Refill from the elapsed time, then debit `cost_ms` if it is covered.
-    /// An exhausted bucket is left as refilled.
     pub fn admit(&mut self, now_ms: u64, cost_ms: u64) -> Admit {
         let gained = now_ms.saturating_sub(self.last_ms);
         let refilled = u64::from(self.bucket_ms).saturating_add(gained);
@@ -62,7 +46,6 @@ impl Bucket {
                 self.bucket_ms -= cost;
                 Admit::Granted
             }
-            // A cost above the cap is never grantable, so the wait is capped too.
             None => Admit::Exhausted {
                 retry_after_ms: cost_ms.min(u64::from(BUCKET_CAP_MS)) - u64::from(self.bucket_ms),
             },
@@ -70,8 +53,6 @@ impl Bucket {
     }
 }
 
-/// Audio-milliseconds a byte range holds: `ceil(bytes * duration / plaintext)`,
-/// the meter's own conversion.
 pub fn range_cost_ms(bytes: u64, duration_ms: u64, plaintext_bytes: u64) -> u64 {
     let cost =
         (u128::from(bytes) * u128::from(duration_ms)).div_ceil(u128::from(plaintext_bytes.max(1)));
@@ -84,14 +65,11 @@ pub struct AdmitRequest {
     pub slot: u32,
     pub play_id: String,
     pub cost_ms: u64,
-    /// Refuse (`429`) when the bucket is short. Off, the debit still happens.
     pub enforce: bool,
-    /// Recorded into the meter book in the same call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered: Option<DeliveredInterval>,
 }
 
-/// Parse and validate one admit body for the pool owned by `pool_user`.
 pub fn parse_admit_request(body: &[u8], pool_user: &str) -> Result<AdmitRequest, ProbeError> {
     if body.len() > MAX_ADMIT_REQUEST_BYTES {
         return Err(ProbeError::TooLarge);
@@ -113,10 +91,8 @@ pub fn parse_admit_request(body: &[u8], pool_user: &str) -> Result<AdmitRequest,
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdmitReply {
     pub granted: bool,
-    /// The bucket could not cover the cost, whether or not the call enforced.
     pub would_refuse: bool,
     pub retry_after_ms: u64,
-    /// What the bucket holds after this call.
     pub bucket_ms: u32,
 }
 
@@ -137,13 +113,10 @@ impl From<AdmitReply> for ProbeReply {
     }
 }
 
-/// The buckets of one account, by lease slot. `parse_admit_request` bounds
-/// the slot, so the map never holds more than [`MAX_SLOTS`] entries.
 #[derive(Debug, Default)]
 pub struct Clocks(BTreeMap<u32, Bucket>);
 
 impl Clocks {
-    /// Whether an enforcing call would be refused, without spending anything.
     pub fn would_refuse(&self, now_ms: u64, request: &AdmitRequest) -> bool {
         let mut bucket = self
             .0
@@ -165,7 +138,6 @@ impl Clocks {
             Admit::Granted => (false, 0),
             Admit::Exhausted { retry_after_ms } => (true, retry_after_ms),
         };
-        // Log-only still spends what was served, so the log shows the real pace.
         if would_refuse && !request.enforce {
             bucket.bucket_ms = 0;
         }
@@ -178,7 +150,6 @@ impl Clocks {
     }
 }
 
-/// The one log line per range response on the log-only lane.
 pub fn log_fields(request: &AdmitRequest, reply: &AdmitReply) -> Option<LogFields> {
     let mut fields = LogFields::new();
     fields.insert_uint("slot", u64::from(request.slot)).ok()?;

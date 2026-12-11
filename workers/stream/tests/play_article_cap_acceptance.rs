@@ -1,37 +1,3 @@
-//! Acceptance: an over-cap article on the PLAY path must be refused as a
-//! size problem, not a provider outage.
-//!
-//! Contract pinned for the paired build (observable surface only, so this
-//! file compiles unchanged both before and after the fix):
-//!
-//! - the play fails with HTTP `502` in the corrupt-content class
-//!   (`corrupt_content` or a dedicated size code), never
-//!   `upstream_unavailable` and never a pool error;
-//! - a `size_refused` meter signal is emitted (kind slug or kind name);
-//! - no `ProviderError` / `QuarantineEntered` metering, and the pool is
-//!   never quarantined — repeated over-cap plays must not trip the
-//!   3-in-30 s breaker;
-//! - the same pool serves a following in-cap track immediately.
-//!
-//! On the base code the over-cap arm surfaces as
-//! `NntpError::UnexpectedResponse("NNTP article exceeds byte limit")`,
-//! which `is_provider_failure()` counts, so the play maps to
-//! `PlayError::Upstream` / `upstream_unavailable` and feeds the
-//! quarantine breaker. Every assertion below fails for that reason.
-//!
-//! Warm-connection retention is deliberately NOT pinned: the refusal is
-//! detected mid-dot-block, so the pooled connection is desynchronized at
-//! that point. Dropping it (fresh dial for the next play) and draining
-//! the rest of the article (warm reuse) are both acceptable builds; the
-//! fake server below sends a finite article terminated by `.` so either
-//! build can settle. What is pinned is that the *pool* is immediately
-//! reusable by the next play.
-//!
-//! The cap itself is `nntune_core::transport::MAX_ARTICLE_BYTES` counted
-//! on the dot-unstuffed, LF-joined body: each wire line contributes its
-//! data bytes plus one LF. Lines stay well under the 16 KiB wire-line
-//! ceiling so only the article cap can refuse.
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -52,17 +18,11 @@ use nntune_stream::yenc::{self, PartSpec};
 
 const SECRET: &[u8] = b"play-article-cap-acceptance-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Within the grant TTL cap (`MAX_GRANT_TTL` = 900 s).
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 const CIPHER_KEY: u8 = 0x5A;
 const BIG_MID: &str = "big-seg0@synthetic.test";
-/// Bytes per streamed line. Client-side the line counts `LINE + 1`
-/// (data plus the LF it retains); wire-side it is `LINE + 2` (CRLF),
-/// comfortably under the 16 KiB line ceiling.
 const LINE: usize = 8192;
 
-/// Lowercase-alphanumeric-only rendering, so `SizeRefused`,
-/// `size_refused` and `size-refused` all compare equal.
 fn normalized(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -82,8 +42,6 @@ fn size_refused_events(meter: &MemoryMeter) -> usize {
         .count()
 }
 
-/// A small, valid, single-segment track, posted the way Usenet does it
-/// (multipart-shaped yEnc, whole-file CRC on the only part).
 fn small_track(tag: &str, len: usize) -> (Vec<u8>, Vec<String>, HashMap<String, Vec<u8>>) {
     let mut plain = Vec::with_capacity(len);
     for i in 0..len {
@@ -107,12 +65,6 @@ fn small_track(tag: &str, len: usize) -> (Vec<u8>, Vec<String>, HashMap<String, 
     (plain, vec![mid], articles)
 }
 
-/// NNTP server that serves the small fixture articles normally and
-/// streams one finite, over-cap dot-block for [`BIG_MID`]: `LINE`-byte
-/// `A` lines until the client-side counted size passes
-/// `MAX_ARTICLE_BYTES`, then the `.` terminator. A client that aborts
-/// mid-block simply breaks the write side; a client that drains sees a
-/// well-formed end of article.
 struct CapNntp {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -149,9 +101,6 @@ impl CapNntp {
         }
     }
 
-    /// Stream the over-cap article. Returns `false` when the peer went
-    /// away mid-block (the abort-without-drain build), so the caller
-    /// stops serving this connection.
     fn serve_big(writer: &mut TcpStream) -> bool {
         if writer
             .write_all(format!("222 0 <{BIG_MID}> follows\r\n").as_bytes())
@@ -161,7 +110,6 @@ impl CapNntp {
         }
         let mut line = vec![b'A'; LINE];
         line.extend_from_slice(b"\r\n");
-        // The client counts data bytes plus one retained LF per line.
         let counted_per_line = LINE + 1;
         let lines = MAX_ARTICLE_BYTES / counted_per_line + 2;
         for _ in 0..lines {
@@ -268,7 +216,6 @@ fn play_err(
 ) -> PlayError {
     let token = grant::issue("user-1", track_id, EXP_UNIX, SECRET);
     let inp = input(&token, track_id, server, segments);
-    // PlayResponse is not Debug, so no expect_err here.
     match play(pool, cache, meter, SECRET, &inp) {
         Ok(_) => panic!("play of {track_id} must fail"),
         Err(e) => e,
@@ -301,8 +248,6 @@ fn play_ok(
     body
 }
 
-/// The full refusal contract for one over-cap play. `context` labels the
-/// failing assertion output.
 fn assert_size_refusal(err: &PlayError, pool: &StreamPool, meter: &MemoryMeter, context: &str) {
     assert!(
         !matches!(
@@ -371,9 +316,6 @@ fn assert_size_refusal(err: &PlayError, pool: &StreamPool, meter: &MemoryMeter, 
 
 #[test]
 fn repeated_over_cap_plays_never_trip_the_quarantine_breaker() {
-    // Three provider failures inside 30 s open the breaker for true
-    // upstream trouble. Size refusals must not feed that counter: the
-    // third refusal — and a good play after it — must still go through.
     let (plain, small_segments, articles) = small_track("ok2", 20_000);
     let server = CapNntp::start(articles);
     let mut pool: StreamPool = Pool::new(4);
@@ -407,7 +349,6 @@ fn repeated_over_cap_plays_never_trip_the_quarantine_breaker() {
         server.big_bodies()
     );
 
-    // A quarantined pool would refuse here with 503 without dialing.
     let body = play_ok(
         &mut pool,
         &mut cache,

@@ -1,5 +1,3 @@
-//! Ordered plaintext accounting shared by the playback response adapters.
-
 use nntune_core::original_source::SourceError;
 
 pub(crate) struct OrderedDelivery {

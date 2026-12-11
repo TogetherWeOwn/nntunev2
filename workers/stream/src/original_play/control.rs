@@ -1,5 +1,3 @@
-//! Request-owned cancellation and grant timer, independent of the runtime.
-
 use std::{
     future::Future,
     pin::Pin,
@@ -33,7 +31,6 @@ struct RequestWake {
 
 impl RequestWake {
     fn notify(&self) {
-        // Never invoke a task while holding the registration lock.
         let waker = self.waker.lock().expect("request waker lock").take();
         if let Some(waker) = waker {
             waker.wake();
@@ -51,8 +48,6 @@ impl Wake for RequestWake {
     }
 }
 
-/// Explicit request cancellation only; this does not release an account or
-/// cancel its physical transport. Clones do not own the response lifetime.
 #[derive(Clone)]
 pub struct RequestCancellation(Arc<RequestWake>);
 
@@ -63,10 +58,6 @@ impl RequestCancellation {
     }
 }
 
-/// A grant-bound control with an injected clock and deadline future. The timer
-/// must complete at the absolute grant expiry, even if first polled later.
-/// The account supplier retains its separate operation deadline/close duties.
-/// Drop releases the timer; runtime wrappers must also remove abort listeners.
 pub struct OriginalRequestControl<T, N> {
     expiry_unix: u64,
     timer: Pin<Box<T>>,
@@ -133,7 +124,6 @@ impl<T: Future<Output = ()>, N: Fn() -> u64> OriginalControl for OriginalRequest
 
 impl<T, N> Drop for OriginalRequestControl<T, N> {
     fn drop(&mut self) {
-        // A retained cancellation handle must not retain or wake a dead task.
         self.wake.waker.lock().expect("request waker lock").take();
     }
 }

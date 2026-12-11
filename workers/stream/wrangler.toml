@@ -1,28 +1,3 @@
-# NNTune v2 `stream` Worker + per-user NNTP pool Durable Object.
-#
-# Deploy contract (provisioned by the DevOps card; no secrets here):
-# - One Durable Object instance per user (`NntpPool`, id = user id) owns the
-#   `nntune-stream` pool state machine (leases, lanes, quarantine). Its
-#   `POST /probe` route answers ingest segment probes (src/probe.rs); the
-#   ingest Worker reaches it through a cross-script Durable Object binding,
-#   so deploy this Worker first.
-# - The Worker's public fetch serves `GET /play/{track_id}` (src/play_route.rs):
-#   it authorizes each play against a signed `v2` grant from the `api` Worker
-#   (`Authorization: Bearer`, verified before any source is touched) and serves
-#   `200`/`206` ranges from R2 cache hits; the wasm NNTP miss adapter is a
-#   follow-up (misses answer `502 upstream_unavailable` until then).
-# - Grant verification needs the `PLAY_GRANT_SECRET` secret (the `api` Worker
-#   signs with the same value): provision it per environment with
-#   `wrangler secret put PLAY_GRANT_SECRET`. It is never in this file.
-# - Delivered-byte intervals per range response go to the per-user pool's
-#   `POST /delivered` route (src/delivered.rs); the object merges them into
-#   a per-play union in DO storage and its alarm flushes cumulative
-#   windows to the `api` Worker's signed internal endpoint over the `API`
-#   service binding (src/meter_sink.rs). The flush is HMAC-signed with the
-#   `METER_SINK_SECRET` secret (provision the same value on both Workers;
-#   absent/short, windows stay pending and retry). The usage ledger itself
-#   lives in PlanetScale Postgres via Hyperdrive (api card owns it — this
-#   Worker binds no database, by design).
 
 name = "nntune-stream"
 main = "build/worker/shim.mjs"
@@ -36,7 +11,6 @@ logs = { enabled = true, invocation_logs = true }
 traces = { enabled = true }
 
 [build]
-# Use the tools for the workspace Cargo.lock. See docs/ops.md (Worker build tools).
 command = "worker-build --release -- --locked"
 
 [[durable_objects.bindings]]
@@ -92,8 +66,3 @@ dataset = "nntune_meter"
 [[env.production.services]]
 binding = "API"
 service = "nntune-api"
-
-# No Hyperdrive/DB binding here, deliberately: plan and subscription
-# decisions stay at grant issuance in the `api` Worker, and everything the
-# play route needs beyond the grant lives in R2 (track manifests, cached
-# blobs). Do not add a database binding to this Worker.

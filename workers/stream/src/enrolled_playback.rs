@@ -1,5 +1,3 @@
-//! Unmounted playback from an independently authorized, committed read snapshot.
-
 use std::time::SystemTime;
 
 use nntune_core::{
@@ -26,7 +24,6 @@ mod read_observation;
 #[cfg(target_arch = "wasm32")]
 pub mod s3_transport;
 
-/// Independently resolved custody for that same committed root and lifecycle.
 pub struct EnrolledMedia<'a> {
     pub media: &'a S3MediaMetadata,
     pub manifest: PlaybackManifest<'a>,
@@ -55,8 +52,6 @@ pub struct EnrolledPlayback<'a> {
 }
 
 impl<'a> EnrolledPlayback<'a> {
-    /// The caller must match the committed snapshot's reference to the grant
-    /// and resolve custody and the bucket from independently trusted metadata.
     pub fn start(
         range: Option<&str>,
         pins: DigestReadSnapshot<'a>,
@@ -115,7 +110,6 @@ impl<'a> EnrolledPlayback<'a> {
         ))
     }
 
-    /// Check before dispatching; the transport must cancel in-flight reads at the deadline.
     pub fn next_chunk(
         &mut self,
         now: SystemTime,
@@ -134,9 +128,6 @@ impl<'a> EnrolledPlayback<'a> {
             .transpose()
     }
 
-    /// The transport binds bounded page and header reads to canonical keys,
-    /// versions and encodings. `locator` is the actual media request locator.
-    /// Success returns authenticated, trimmed plaintext; this is not delivery.
     pub async fn open_next(
         &mut self,
         locator: &S3Locator,
@@ -147,7 +138,6 @@ impl<'a> EnrolledPlayback<'a> {
         mut now: impl FnMut() -> SystemTime,
     ) -> Result<OpenPart, PlaybackError> {
         let chunk = self.next_chunk(now())?.ok_or(PlaybackError::Stopped)?;
-        // Take before any await: cancellation or failure fences the in-flight cursor.
         let reader = self.reader.take().ok_or(PlaybackError::Stopped)?;
         let index = chunk.selection.index;
         if locator != self.locator
@@ -201,9 +191,6 @@ impl<'a> EnrolledPlayback<'a> {
         Ok(part)
     }
 
-    /// Acknowledge only an ordered prefix actually accepted by the response
-    /// writer. The caller must fence writes by the grant and read deadline;
-    /// failed or uncertain writes are never acknowledged or retried.
     pub fn written(&mut self, bytes: usize) -> Result<(), PlaybackError> {
         if self.reader.is_none() || self.delivery.acknowledge(bytes).is_err() {
             self.reader = None;
@@ -212,7 +199,6 @@ impl<'a> EnrolledPlayback<'a> {
         Ok(())
     }
 
-    /// Exact writer-accepted prefix, available for settlement even after failure.
     pub fn served_bytes(&self) -> u64 {
         self.delivery.accepted()
     }

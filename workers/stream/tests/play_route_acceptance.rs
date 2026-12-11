@@ -1,19 +1,3 @@
-//! Acceptance for the public play route (`GET /play/{track_id}`):
-//!
-//! - A valid `v2` grant streams the fixture track end to end on both the
-//!   content-cache (R2) hit path and the NNTP miss path, with working
-//!   seek/range (`206` slices byte-identical to the plaintext).
-//! - An absent, forged, expired, over-long, `v1`, or wrong-track grant is
-//!   refused with zero body bytes and zero provider contact (no grant →
-//!   no bytes, and the source is never touched).
-//! - The delivered-byte interval emitted per range response is exactly
-//!   the span the response writer pulled `(play_id, [start, end))` —
-//!   including a mid-range abort — while the `finalize` cache-fill drain
-//!   emits nothing.
-//!
-//! The synthetic NNTP server and yEnc fixture mirror
-//! `stream_integration.rs` (std-only threads, connection/BODY counters).
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -46,11 +30,6 @@ const TRACK_ID: &str = "track-1";
 
 type Fixture = (Vec<u8>, Vec<String>, HashMap<String, Vec<u8>>);
 
-/// Deterministic "fixture FLAC": the `fLaC` stream marker followed by
-/// pseudo-audio covering every byte value (exercises yEnc escapes),
-/// posted the way Usenet does it — one yEnc *multipart* article per
-/// `seg_len` bytes. The play path is byte-transparent, so the payload
-/// standing in for decoded FLAC frames is what must round-trip exactly.
 fn fixture_track(tag: &str, len: usize, seg_len: usize) -> Fixture {
     let mut plain = Vec::with_capacity(len);
     plain.extend_from_slice(b"fLaC");
@@ -82,8 +61,6 @@ fn fixture_track(tag: &str, len: usize, seg_len: usize) -> Fixture {
     (plain, segments, articles)
 }
 
-/// Per-segment plaintext byte ranges: `[(0, seg_len), ...]` clamped to
-/// `len` — the shape ingest writes into the track manifest.
 fn segment_ranges_for(len: usize, seg_len: usize) -> Vec<(u64, u64)> {
     let mut ranges = Vec::new();
     let mut start = 0u64;
@@ -95,9 +72,6 @@ fn segment_ranges_for(len: usize, seg_len: usize) -> Vec<(u64, u64)> {
     ranges
 }
 
-/// Minimal NNTP server: greeting + `BODY <mid>` with dot-stuffing, with
-/// connection and BODY counters so refusal tests can prove the source
-/// was never touched.
 struct FakeNntp {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -210,8 +184,6 @@ impl Drop for FakeNntp {
     }
 }
 
-/// One route fixture: server + manifest store + the moving parts
-/// `serve_play` drives. `sink` collects the delivered intervals.
 struct Harness {
     server: FakeNntp,
     manifests: MemoryManifestStore,
@@ -276,8 +248,6 @@ impl Harness {
         )
     }
 
-    /// Pull every chunk the response writer would write, then settle
-    /// with `finish` (which reports the delivered interval).
     fn serve_to_completion(&mut self, serve: PlayRouteServe) -> Vec<u8> {
         let PlayRouteServe { mut play, .. } = serve;
         let mut body = Vec::new();
@@ -300,7 +270,6 @@ impl Harness {
     }
 }
 
-/// Subprocess of the guarded API PostgreSQL test, not a standalone grant minter.
 #[test]
 #[ignore = "requires an issued grant on stdin from session_refresh_postgres"]
 fn emit_meter_batch_for_issued_grant() {
@@ -522,9 +491,6 @@ fn bad_grants_are_refused_with_no_bytes_and_no_provider_contact() {
     );
     assert!(h.cache.get_track(TRACK_ID).is_none());
 
-    // The grant-rejection meter signals fire exactly once each (the route
-    // pre-verifies only to learn the play id / refuse `v1`; the play core
-    // owns the signal), and a `v1` grant emits none.
     for kind in [
         MeterKind::GrantRejectedExpired,
         MeterKind::GrantRejectedExcessiveExpiry,
@@ -535,9 +501,6 @@ fn bad_grants_are_refused_with_no_bytes_and_no_provider_contact() {
     }
 }
 
-/// Manifest store that counts lookups, so refusal tests can prove the
-/// route consults no source — not even segment metadata — until the
-/// grant has verified and bound the requested track.
 struct CountingManifestStore {
     inner: MemoryManifestStore,
     lookups: AtomicUsize,
@@ -569,8 +532,6 @@ fn manifest_store_is_never_consulted_before_authorization_completes() {
         (Some(forged), 401),
         (Some(expired), 401),
         (Some(v1), 401),
-        // The `v2` requirement precedes the track binding in both
-        // adapters: a `v1` grant for another track is a 401, not a 403.
         (Some(v1_wrong_track), 401),
         (Some(wrong_track), 403),
         (Some(unmeterable), 401),
@@ -600,7 +561,6 @@ fn manifest_store_is_never_consulted_before_authorization_completes() {
         "no manifest lookup before the grant verifies and binds the track"
     );
 
-    // An authorized request consults the store exactly once.
     let request = PlayRouteRequest {
         track_id: TRACK_ID.to_string(),
         token: Some(grant_v2("play-counted")),

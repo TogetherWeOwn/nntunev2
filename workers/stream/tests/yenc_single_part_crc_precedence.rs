@@ -1,22 +1,3 @@
-//! Acceptance tests: single-part yEnc checksum precedence is
-//! `crc32=` then `pcrc32=` (matching the stream decoder comment).
-//!
-//! A single-part article carrying both checksums with disagreeing values
-//! (matching `crc32=`, mismatching `pcrc32=`) must decode: the whole-file
-//! `crc32=` covers the payload here (part == whole file), so it governs and
-//! the disagreeing `pcrc32=` must not veto it. Field order in the trailer
-//! must not matter.
-//!
-//! Multipart articles stay `pcrc32=`-only: a matching `pcrc32=` decodes even
-//! next to a differing whole-file `crc32=`, and a mismatching `pcrc32=` is
-//! rejected even when a `crc32=` that equals the part CRC is present.
-//! A present-but-malformed selected field fails closed (no fall-through to
-//! the other field or to success).
-//!
-//! Fixtures are tiny in-memory synthetic articles built with the public
-//! encoder; only the `=yend` checksum tokens are mutated. No provider, R2,
-//! or runtime dependency.
-
 use nntune_stream::yenc::{self, PartSpec};
 
 const PAYLOAD: &[u8] = b"single-part crc precedence payload, crc meaningful";
@@ -33,7 +14,6 @@ fn mismatching() -> String {
     hex(yenc::crc32(PAYLOAD) ^ 1)
 }
 
-/// Replace the value of the first `key=` token with `value`, byte-exactly.
 fn replace_tag(article: &[u8], key: &str, value: &[u8]) -> Vec<u8> {
     let needle = format!("{key}=");
     let at = article
@@ -52,7 +32,6 @@ fn replace_tag(article: &[u8], key: &str, value: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Remove the ` key=value` token (including its leading space) entirely.
 fn remove_tag(article: &[u8], key: &str) -> Vec<u8> {
     let needle = format!(" {key}=");
     let at = article
@@ -69,7 +48,6 @@ fn remove_tag(article: &[u8], key: &str) -> Vec<u8> {
     out
 }
 
-/// Append ` key=value` to the `=yend` line.
 fn add_tag(article: &[u8], key: &str, value: &[u8]) -> Vec<u8> {
     let yend = article
         .windows(5)
@@ -105,14 +83,10 @@ fn multi(file_crc: Option<u32>) -> Vec<u8> {
     )
 }
 
-/// Single-part article with both checksums disagreeing: `crc32=` matches the
-/// payload, `pcrc32=` does not. The `crc_order` flag selects trailer order.
 fn single_both_disagreeing(crc_first: bool) -> Vec<u8> {
     if crc_first {
-        // Encoder default is `crc32=`; appending gives `crc32= pcrc32=`.
         add_tag(&single(), "pcrc32", mismatching().as_bytes())
     } else {
-        // Rebuild as `pcrc32= crc32=`.
         let base = remove_tag(&single(), "crc32");
         let base = add_tag(&base, "pcrc32", mismatching().as_bytes());
         add_tag(&base, "crc32", matching().as_bytes())
@@ -142,10 +116,6 @@ fn single_matching_crc_with_mismatching_pcrc_decodes_crc_first() {
 
 #[test]
 fn single_mismatching_crc_with_matching_pcrc_is_rejected() {
-    // `crc32=` is the selected single-part field: a mismatching `crc32=`
-    // must be rejected even when `pcrc32=` matches (no fall-through to the
-    // other field). Replace `crc32=` before adding `pcrc32=` so the `crc32=`
-    // needle cannot match inside `pcrc32=`.
     let crc_first = add_tag(
         &replace_tag(&single(), "crc32", mismatching().as_bytes()),
         "pcrc32",
@@ -155,7 +125,6 @@ fn single_mismatching_crc_with_matching_pcrc_is_rejected() {
         &crc_first,
         "single-part mismatching crc32 with matching pcrc32, crc first",
     );
-    // Rebuild as `pcrc32=` then `crc32=` order.
     let base = remove_tag(&single(), "crc32");
     let base = add_tag(&base, "pcrc32", matching().as_bytes());
     let pcrc_first = add_tag(&base, "crc32", mismatching().as_bytes());
@@ -167,8 +136,6 @@ fn single_mismatching_crc_with_matching_pcrc_is_rejected() {
 
 #[test]
 fn multipart_mismatching_pcrc_with_matching_crc_is_rejected() {
-    // Even a `crc32=` that equals the part CRC must not rescue a part whose
-    // `pcrc32=` mismatches.
     let article = add_tag(&multi(None), "crc32", matching().as_bytes());
     let article = replace_tag(&article, "pcrc32", mismatching().as_bytes());
     assert_rejected(&article, "multipart mismatching pcrc32 with part-crc crc32");

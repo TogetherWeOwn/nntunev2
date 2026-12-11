@@ -1,34 +1,6 @@
-//! Per-user NNTP connection pool: the state machine that lives inside one
-//! Durable Object instance per user.
-//!
-//! - Capacity is the user's provider connection cap (BYOP settings ∩ plan).
-//! - [`Pool::try_acquire`] hands out [`Lease`]s. The pool *owns* the idle
-//!   connections (`C`, an [`NntpClient`](crate::nntp::NntpClient) in the play
-//!   path): [`Pool::release`] takes the connection back, [`Pool::take_idle`]
-//!   hands it to the next play, so a steady stream never reconnects per play.
-//! - [`Lane`]s are enforced at acquire time: playback may use every
-//!   connection; prefetch and ingest leave one free for playback except that
-//!   ingest may use the single half-open recovery probe.
-//! - Provider errors drive a circuit breaker ([`CIRCUIT_FAILURE_THRESHOLD`]
-//!   consecutive failures inside [`CIRCUIT_WINDOW_MS`] opens it for
-//!   [`CIRCUIT_OPEN_MS`], then a single half-open probe); success closes it.
-//!
-//! Time is a virtual millisecond clock ([`Pool::advance`]) so tests are
-//! deterministic. The embedding Durable Object must advance it from wall-clock
-//! deltas; this crate has no runtime loop that does so automatically.
-//!
-//! Leases are drop-safe: the slot count lives in shared state behind the
-//! [`Lease`]'s guard, so a play that is dropped without `release` (client
-//! disconnect, early `?`, panic unwind) still frees its slot. Only an
-//! explicit [`Pool::release`] parks the connection back warm — a dropped
-//! stream's connection is discarded, because its read position is unknown
-//! and re-parking it could attribute one article's bytes to another play.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Priority lane. Ordering is priority order: `Playback < Prefetch < Ingest`;
-/// only Playback and Ingest may use the half-open recovery probe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Lane {
     Playback,
@@ -36,10 +8,6 @@ pub enum Lane {
     Ingest,
 }
 
-/// A held pool connection. Hand it back via [`Pool::release`] (which may
-/// re-park the connection warm); dropping it frees the slot but discards
-/// the connection. `Lease` is not `Copy`/`Clone`: the guard must have a
-/// single owner so the slot is released exactly once.
 #[derive(Debug)]
 pub struct Lease {
     pub id: u64,
@@ -47,14 +15,6 @@ pub struct Lease {
     guard: Option<SlotGuard>,
 }
 
-/// Metering owed to a play that ended without `finalize` (dropped stream,
-/// `abort`, on either the miss or the hit path). The play path pushes these
-/// into pool-level shared state; the pool owner drains them via
-/// [`Pool::take_orphaned`] and emits one `BytesServed` event each.
-///
-/// `trace_id` is the normalized request trace for log correlation only: it
-/// never enters the Analytics Engine row (see `MeterEvent`, which is
-/// unchanged). `None` means the play carried no valid trace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrphanedPlay {
     pub user_id: String,
@@ -63,8 +23,6 @@ pub struct OrphanedPlay {
     pub trace_id: Option<String>,
 }
 
-/// Slot bookkeeping shared between the pool and outstanding leases, so a
-/// dropped lease still frees its slot.
 #[derive(Debug, Default)]
 struct SlotState {
     in_use: u32,
@@ -73,14 +31,11 @@ struct SlotState {
 
 #[derive(Debug)]
 struct SlotGuard {
-    /// `None` once [`Pool::release`] took the slot back explicitly; `Drop`
-    /// only acts on a still-armed guard.
     slots: Option<Arc<Mutex<SlotState>>>,
     id: u64,
 }
 
 impl SlotGuard {
-    /// Disarm: the pool took the slot back, so dropping this guard is a no-op.
     fn disarm(mut self) {
         self.slots.take();
     }
@@ -88,8 +43,6 @@ impl SlotGuard {
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
-        // A lock failure means another thread panicked while holding it;
-        // skip rather than panic inside a destructor.
         if let Some(slots) = self.slots.take() {
             if let Ok(mut state) = slots.lock() {
                 state.in_use = state.in_use.saturating_sub(1);
@@ -101,44 +54,23 @@ impl Drop for SlotGuard {
     }
 }
 
-/// Why an acquire failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolError {
-    /// The circuit breaker is open, a half-open probe is already in flight,
-    /// or the probe cannot run yet; retry after `retry_after_ms`.
-    /// The play path maps this to `503` with a `Retry-After` header.
     Quarantined { retry_after_ms: u64 },
-    /// All connections are leased out.
     Exhausted,
 }
 
-/// Absolute ceiling: no user may hold more provider connections than this,
-/// whatever their plan claims.
 pub const HARD_MAX_CONNS: u32 = 50;
 
-/// Effective connection cap: the lower of the provider cap (BYOP settings)
-/// and the plan cap, clamped into `[1, HARD_MAX_CONNS]`.
 pub fn effective_cap(provider_cap: u32, plan_cap: u32) -> u32 {
     provider_cap.min(plan_cap).clamp(1, HARD_MAX_CONNS)
 }
 
-/// Circuit-breaker tuning (see the crate README for the documented values).
-///
-/// The breaker opens after [`CIRCUIT_FAILURE_THRESHOLD`] consecutive provider
-/// failures whose first-to-last span fits inside [`CIRCUIT_WINDOW_MS`]; while
-/// open every acquire fails with `Retry-After: CIRCUIT_OPEN_MS`. Once the open
-/// interval elapses the breaker is half-open: exactly one probe acquire is
-/// admitted. A provider response closes it; a provider failure re-opens it.
 pub const CIRCUIT_FAILURE_THRESHOLD: u32 = 3;
-/// Failures whose first-to-last span exceeds this window count as a fresh
-/// streak (the count restarts at 1).
 pub const CIRCUIT_WINDOW_MS: u64 = 30_000;
-/// How long the breaker stays open before admitting a half-open probe.
 pub const CIRCUIT_OPEN_MS: u64 = 30_000;
-/// Retry hint while the single half-open probe is still running.
 pub const HALF_OPEN_PROBE_RETRY_MS: u64 = 1_000;
 
-/// Circuit-breaker state, derived from the failure count and the virtual clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CircuitState {
     Closed,
@@ -149,22 +81,13 @@ pub enum CircuitState {
 pub struct Pool<C> {
     capacity: u32,
     slots: Arc<Mutex<SlotState>>,
-    /// `BytesServed` records for plays that ended without `finalize`
-    /// (dropped streams, `abort`), on either the miss or the hit path.
-    /// Pool-level (not on the lease) so a `Cached` stream — which holds no
-    /// lease — can record its served bytes too. Drained by the pool owner
-    /// (which holds the meter) via [`Pool::take_orphaned`].
     orphaned: Arc<Mutex<Vec<OrphanedPlay>>>,
     idle: Vec<C>,
     connects: u64,
     reuses: u64,
     next_id: u64,
     consecutive_errors: u32,
-    /// Shared with active streams so a deferred success cannot clear a later error.
     provider_error_epoch: Arc<AtomicU64>,
-    /// Virtual time of the first failure in the current streak; `None` when
-    /// the streak is empty. Failures older than [`CIRCUIT_WINDOW_MS`] restart
-    /// the streak instead of extending it.
     window_start_ms: Option<u64>,
     quarantined_until_ms: Option<u64>,
     now_ms: u64,
@@ -188,13 +111,10 @@ impl<C> Pool<C> {
         }
     }
 
-    /// Fail closed on a poisoned lock: report full so no new lease is issued.
     fn in_use_locked(&self) -> u32 {
         self.slots.lock().map(|s| s.in_use).unwrap_or(u32::MAX)
     }
 
-    /// Slots a lane must leave free for playback: none for playback itself,
-    /// one for prefetch and ingest.
     fn reserve(lane: Lane) -> u32 {
         match lane {
             Lane::Playback => 0,
@@ -202,7 +122,6 @@ impl<C> Pool<C> {
         }
     }
 
-    /// Would [`Pool::try_acquire`] succeed on `lane` right now?
     pub fn can_acquire(&self, lane: Lane) -> bool {
         let circuit_state = self.circuit_state();
         if circuit_state == CircuitState::Open {
@@ -221,12 +140,6 @@ impl<C> Pool<C> {
         state.in_use + reserve < self.capacity
     }
 
-    /// Try to lease one connection slot on `lane`.
-    ///
-    /// While the breaker is open this fails with [`PoolError::Quarantined`]
-    /// (the play path maps that to `503` + `Retry-After`) without dialing out.
-    /// While half-open exactly one probe is admitted, tracked by its lease id;
-    /// further acquires get a non-zero retry hint while that probe runs.
     pub fn try_acquire(&mut self, lane: Lane) -> Result<Lease, PoolError> {
         let is_probe = if let Some(until) = self.quarantined_until_ms {
             if self.now_ms < until {
@@ -276,25 +189,18 @@ impl<C> Pool<C> {
         Ok(lease)
     }
 
-    /// Take a warm connection for a fresh lease, if one is idle.
     pub fn take_idle(&mut self) -> Option<C> {
         self.idle.pop()
     }
 
-    /// A warm connection passed peer and timeout validation for reuse.
     pub(crate) fn record_reuse(&mut self) {
         self.reuses += 1;
     }
 
-    /// The caller dialed a new physical connection.
     pub fn record_connect(&mut self) {
         self.connects += 1;
     }
 
-    /// Return a lease. `conn` is the still-healthy connection to keep warm;
-    /// pass `None` after an I/O failure so the dead connection is dropped.
-    /// Dropping the lease without `release` also frees the slot (via the
-    /// guard) but never re-parks the connection.
     pub fn release(&mut self, mut lease: Lease, conn: Option<C>) {
         if let Some(guard) = lease.guard.take() {
             if !matches!(&guard.slots, Some(owner) if Arc::ptr_eq(owner, &self.slots)) {
@@ -313,32 +219,22 @@ impl<C> Pool<C> {
             }
         }
         if let Some(conn) = conn {
-            // Never hold more warm connections than the cap allows.
             if (self.idle.len() as u32) < self.capacity {
                 self.idle.push(conn);
             }
         }
     }
 
-    /// Stash metering for a play that ended without `finalize` (dropped
-    /// stream, `abort`). A lock failure (another thread panicked while
-    /// holding it) drops the record rather than panicking the caller.
     pub fn push_orphan(&mut self, play: OrphanedPlay) {
         if let Ok(mut orphaned) = self.orphaned.lock() {
             orphaned.push(play);
         }
     }
 
-    /// Shared handle to the orphan queue, for streams that must record
-    /// metering on `Drop` without holding the pool (in particular `Cached`
-    /// streams, which hold no lease).
     pub fn orphan_sink(&self) -> Arc<Mutex<Vec<OrphanedPlay>>> {
         Arc::clone(&self.orphaned)
     }
 
-    /// Metering owed to plays that ended without `finalize`.
-    /// The pool owner (which holds the meter) drains these and emits
-    /// `BytesServed` for each; called from `play` and `finalize`.
     pub fn take_orphaned(&mut self) -> Vec<OrphanedPlay> {
         self.orphaned
             .lock()
@@ -346,15 +242,6 @@ impl<C> Pool<C> {
             .unwrap_or_default()
     }
 
-    /// A provider call failed: extend the streak (restarting it when the
-    /// previous failures are older than [`CIRCUIT_WINDOW_MS`]) and open the
-    /// breaker for [`CIRCUIT_OPEN_MS`] once the streak reaches
-    /// [`CIRCUIT_FAILURE_THRESHOLD`]. A failure in half-open re-opens for a
-    /// fresh interval without resetting the streak. A failure while open is
-    /// held: the breaker already knows the provider is down, so the streak
-    /// and the window are left alone and the original open interval still
-    /// half-opens for exactly one probe instead of silently closing (a
-    /// window reset here would drop the count to 1 and report Closed).
     pub fn record_provider_error(&mut self) {
         self.advance_provider_error_epoch();
         self.record_provider_error_state();
@@ -363,9 +250,7 @@ impl<C> Pool<C> {
     fn record_provider_error_state(&mut self) {
         match self.circuit_state() {
             CircuitState::HalfOpen => self.reopen_after_probe(),
-            CircuitState::Open => {
-                // Late failure from a pre-outage lease: hold the open interval.
-            }
+            CircuitState::Open => {}
             CircuitState::Closed => self.record_failure_in_window(),
         }
     }
@@ -382,9 +267,6 @@ impl<C> Pool<C> {
         self.provider_error_epoch.load(Ordering::Acquire)
     }
 
-    /// Record a provider failure associated with a lease. When that lease is
-    /// the half-open probe, re-open immediately instead of applying the
-    /// original failure-window reset.
     pub fn record_provider_error_for(&mut self, lease_id: u64) {
         self.advance_provider_error_epoch();
         if self.clear_probe(lease_id) {
@@ -394,8 +276,6 @@ impl<C> Pool<C> {
         }
     }
 
-    /// A non-provider result still proves that the half-open probe reached the
-    /// provider (for example, an article-missing or decode response).
     pub fn record_non_provider_result_for(&mut self, lease_id: u64) -> bool {
         if self.probe_in_flight() == Some(lease_id) {
             self.record_success()
@@ -444,8 +324,6 @@ impl<C> Pool<C> {
         self.slots.lock().ok()?.probe_in_flight
     }
 
-    /// Settle a successful lease only when no newer provider failure has been
-    /// recorded since the operation began.
     pub(crate) fn record_success_for_if_epoch_matches(
         &mut self,
         lease_id: u64,
@@ -458,8 +336,6 @@ impl<C> Pool<C> {
         }
     }
 
-    /// A provider call succeeded: clear the streak and close the breaker
-    /// (including after a half-open probe).
     pub fn record_success(&mut self) -> bool {
         let cleared_quarantine = self.quarantined_until_ms.is_some();
         self.consecutive_errors = 0;
@@ -471,10 +347,6 @@ impl<C> Pool<C> {
         cleared_quarantine
     }
 
-    /// A provider call succeeded on `lease_id`. Only the admitted half-open
-    /// probe closes the breaker; a stale lease's success clears a
-    /// closed-state streak but can never close an open breaker or release
-    /// another play's probe.
     pub fn record_success_for(&mut self, lease_id: u64) -> bool {
         if self.probe_in_flight() == Some(lease_id) {
             self.record_success()
@@ -487,14 +359,6 @@ impl<C> Pool<C> {
         }
     }
 
-    /// A first-segment success on `lease_id`: settles only the admitted
-    /// half-open probe (closing the breaker, so recovery still works) and
-    /// leaves a closed-state streak untouched. Mid-track provider failures
-    /// are then counted against the streak the first segment did not erase,
-    /// so a provider that serves segment 0 and dies afterwards still trips
-    /// the breaker. The closed-state streak is cleared only when the play
-    /// completes cleanly (`finalize` success or an `abort` with no failure,
-    /// via [`Pool::record_success_for`]).
     pub fn record_probe_success_for(&mut self, lease_id: u64) -> bool {
         if self.probe_in_flight() == Some(lease_id) {
             self.record_success()
@@ -503,9 +367,6 @@ impl<C> Pool<C> {
         }
     }
 
-    /// Advance the virtual clock by elapsed milliseconds. The embedding
-    /// runtime must call this with wall-clock deltas before time-based pool
-    /// operations; the pool does not advance time automatically.
     pub fn advance(&mut self, ms: u64) {
         self.now_ms = self.now_ms.saturating_add(ms);
     }
@@ -518,17 +379,14 @@ impl<C> Pool<C> {
         self.in_use_locked()
     }
 
-    /// Warm connections currently parked in the pool.
     pub fn idle(&self) -> usize {
         self.idle.len()
     }
 
-    /// Physical NNTP connections opened so far.
     pub fn connects(&self) -> u64 {
         self.connects
     }
 
-    /// First-segment fetches served from a validated warm connection.
     pub fn reuses(&self) -> u64 {
         self.reuses
     }
@@ -540,9 +398,6 @@ impl<C> Pool<C> {
         }
     }
 
-    /// Current breaker state: open while the quarantine interval runs,
-    /// half-open once it has elapsed with the failure streak still at
-    /// threshold (exactly one probe acquire is admitted), closed otherwise.
     pub fn circuit_state(&self) -> CircuitState {
         match self.quarantined_until_ms {
             Some(until) if self.now_ms < until => CircuitState::Open,
@@ -594,7 +449,6 @@ mod tests {
         {
             let _lease = pool.try_acquire(Lane::Playback).expect("acquire");
             assert_eq!(pool.in_use(), 1);
-            // Dropped here without `release`.
         }
         assert_eq!(pool.in_use(), 0);
         pool.try_acquire(Lane::Playback)
@@ -663,7 +517,6 @@ mod tests {
         assert_eq!(pool.circuit_state(), super::CircuitState::HalfOpen);
         let probe = pool.try_acquire(Lane::Playback).expect("probe admitted");
 
-        // A failed probe after the original window expired still re-opens.
         pool.advance(1);
         pool.record_provider_error_for(probe.id);
         pool.release(probe, None);
@@ -750,8 +603,6 @@ mod tests {
             bytes: 7,
             trace_id: None,
         });
-        // Streams record through the shared sink without holding the pool
-        // (this is how `Drop` meters a lease-less cache-hit stream).
         pool.orphan_sink()
             .lock()
             .expect("sink lock")
@@ -800,7 +651,6 @@ mod tests {
         );
         assert_eq!(pool.circuit_state(), CircuitState::Open);
         pool.release(stale, None);
-        // The streak is untouched too: expiry still half-opens for a probe.
         pool.advance(CIRCUIT_OPEN_MS);
         assert_eq!(pool.circuit_state(), CircuitState::HalfOpen);
     }
@@ -825,8 +675,6 @@ mod tests {
     fn late_failure_while_open_holds_the_breaker_for_its_probe() {
         use super::{CircuitState, PoolError, CIRCUIT_OPEN_MS};
         let mut pool = TestPool::new(4);
-        // A play that took its lease before the outage fails late, after
-        // the breaker already opened.
         let stale = pool.try_acquire(Lane::Playback).expect("pre-outage lease");
         pool.record_provider_error();
         pool.advance(10_000);
@@ -837,9 +685,6 @@ mod tests {
         pool.advance(CIRCUIT_OPEN_MS - 5_000);
         pool.record_provider_error_for(stale.id);
         pool.release(stale, None);
-        // The original open interval still half-opens for exactly one probe:
-        // without the Open hold the window reset would drop the streak to 1
-        // and report Closed here, admitting every play to the dead upstream.
         pool.advance(5_000);
         assert!(!pool.quarantined());
         assert_eq!(pool.circuit_state(), CircuitState::HalfOpen);
@@ -860,9 +705,6 @@ mod tests {
     fn first_segment_probe_success_only_settles_the_probe() {
         use super::{CircuitState, CIRCUIT_FAILURE_THRESHOLD, CIRCUIT_OPEN_MS};
         let mut pool = TestPool::new(4);
-        // Two provider failures on the streak, then a play whose first
-        // segment serves fine: the streak must survive the first segment so
-        // a later mid-track failure still reaches the threshold.
         pool.record_provider_error();
         pool.record_provider_error();
         let lease = pool.try_acquire(Lane::Playback).expect("lease");
@@ -880,7 +722,6 @@ mod tests {
             "streak reaches the threshold"
         );
         assert_eq!(CIRCUIT_FAILURE_THRESHOLD, 3);
-        // And a probe's own first segment still closes the breaker.
         pool.advance(CIRCUIT_OPEN_MS);
         assert_eq!(pool.circuit_state(), CircuitState::HalfOpen);
         let probe = pool.try_acquire(Lane::Playback).expect("probe admitted");

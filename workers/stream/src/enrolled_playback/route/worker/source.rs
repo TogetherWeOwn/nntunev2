@@ -28,12 +28,9 @@ pub(super) struct WorkerSource<'a> {
     root: Zeroizing<[u8; 32]>,
     resolved: OnceCell<Rc<Resolved>>,
     pipelined: bool,
-    /// Pieces of one play share what the first one resolved and its live lease.
     reuse: bool,
 }
 
-/// What the first piece resolved and its live lease, for the rest of the play
-/// ([`crate::piece::Passes`]).
 struct PiecePass {
     resolved: Rc<Resolved>,
     lease_live: bool,
@@ -49,7 +46,6 @@ struct Resolved {
     media: S3MediaMetadata,
     manifest: StoredManifest,
     record: [u8; 230],
-    /// Absent when the API predates the clock headers.
     clock: Option<PlayClock>,
 }
 
@@ -115,7 +111,6 @@ impl<'a> WorkerSource<'a> {
         })
     }
 
-    /// Serve pieces: resolve once and check the lease live once per play.
     pub(super) fn reusing_across_pieces(mut self) -> Self {
         self.reuse = true;
         self
@@ -248,8 +243,6 @@ impl<'a> WorkerSource<'a> {
         })
     }
 
-    /// The play's lease slot and track length with its plaintext size, once
-    /// resolved; `None` when the API sent no clock headers.
     pub(super) fn clock(&self) -> Option<(PlayClock, u64)> {
         let resolved = self.resolved.get()?;
         Some((resolved.clock?, resolved.snapshot.plaintext_len))

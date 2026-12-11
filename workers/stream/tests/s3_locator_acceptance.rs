@@ -327,9 +327,6 @@ async fn parse_rejects_traversal_uuid_and_binding_bounds_and_isolates_cross_buck
         );
     }
 
-    // Metadata construction checks the object key against the trusted context.
-    // The range reader rejects both bucket and object mismatches before reading
-    // the body, leaving the stored metadata intact.
     let trusted = context();
     let versioned = locator(S3Binding::VersionId(VERSION.into()));
     let stored = S3MediaMetadata::from_trusted_context(versioned.clone(), &trusted).unwrap();

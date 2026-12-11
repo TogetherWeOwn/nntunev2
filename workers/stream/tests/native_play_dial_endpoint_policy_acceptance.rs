@@ -1,54 +1,3 @@
-//! Acceptance: the native play dial must be gated on the pinned NNTP
-//! endpoint policy before any TCP dial.
-//!
-//! Contract pinned for the paired build (observable surface only, so this
-//! file compiles unchanged both before and after the fix):
-//!
-//! - A provider (non-loopback) endpoint on an off-allowlist port (`80`,
-//!   `25`, `8080`, …) is refused with the stable code
-//!   `transport_port_not_allowed` *before* any TCP dial: a listening
-//!   socket on that exact port must observe no connection attempt.
-//! - The refusal is observable on both public shapes of the one native
-//!   dial funnel: through `play_with_timeouts` (the play path, which
-//!   dials via `NntpClient::connect_with_deadline`) and directly through
-//!   `NntpClient::connect_with_timeouts` (which delegates to the same
-//!   funnel). The code may surface in any public rendering of the error
-//!   (debug text, `code()`, or the API envelope code) — variant and type
-//!   names are deliberately not pinned.
-//! - Allowlisted provider ports (`119`, `563`) are never port-refused:
-//!   dialing one may fail for ordinary network reasons, but never with
-//!   `transport_port_not_allowed` (a build that refuses everything fails
-//!   here).
-//! - The native dial must route through the shared core policy
-//!   (`validate_nntp_endpoint` / `pinned_rejection_message` in
-//!   `nntune-core::pinned_transport`), not a hand-rolled port list in the
-//!   stream crate. That delegation is what keeps the vault-ack cohort
-//!   semantics intact — acknowledged plaintext lifts only the TLS
-//!   requirement, the port allowlist still applies — and those semantics
-//!   are re-pinned against the core policy below so the build cannot
-//!   weaken core to pass.
-//! - The existing local contract is unchanged: loopback harness dials
-//!   (ephemeral ports used by every synthetic-NNTP fixture) still dial,
-//!   connect/read deadlines still bound a silent peer, and a warm pooled
-//!   loopback connection is still reused across plays.
-//!
-//! Why loopback is the boundary: the native client is a plaintext TCP
-//! client whose dial seam carries only a `SocketAddr` — no TLS or
-//! acknowledgment input exists on `PlayInput` / `connect_with_timeouts`,
-//! and their signatures must stay source-compatible (this file and every
-//! existing fixture construct them literally). Provider endpoints are
-//! non-loopback by definition; loopback is the local harness. On this
-//! seam an off-allowlist provider port must surface the *port* code, so
-//! the build must not let a TLS-first check mask it into
-//! `transport_tls_required` here.
-//!
-//! Deliberately not pinned: whether a port refusal quarantines/meters
-//! the pool (either is acceptable), and the exact error variant/type the
-//! refusal is carried in.
-//!
-//! Failing command on the base code:
-//! `cargo test -p nntune-stream --test native_play_dial_endpoint_policy_acceptance`
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -73,12 +22,10 @@ use nntune_stream::yenc::{self, PartSpec};
 
 const SECRET: &[u8] = b"native-dial-endpoint-policy-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Within the grant TTL cap (`MAX_GRANT_TTL` = 900 s).
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 const CIPHER_KEY: u8 = 0x5A;
 const PORT_CODE: &str = "transport_port_not_allowed";
 
-/// Every public rendering of a play failure, same idea.
 fn play_rendering(err: &PlayError) -> String {
     format!(
         "{err:?} {} {} {:?}",
@@ -88,10 +35,6 @@ fn play_rendering(err: &PlayError) -> String {
     )
 }
 
-/// Vault-ack cohort semantics on the shared policy the native dial must
-/// delegate to: acknowledgment lifts TLS only; the port allowlist still
-/// applies, and an unacknowledged plaintext config is a TLS refusal on
-/// any port (TLS checked first, so it never launders into a port code).
 #[test]
 fn acknowledged_plaintext_lifts_tls_only_port_allowlist_still_applies() {
     fn config(port: u16, tls: bool, ack: bool) -> NntpConfig {
@@ -108,7 +51,6 @@ fn acknowledged_plaintext_lifts_tls_only_port_allowlist_still_applies() {
         }
     }
 
-    // Acknowledged plaintext passes on allowlisted ports.
     for port in ALLOWED_NNTP_PORTS {
         let endpoint = validate_nntp_endpoint(&config(port, false, true))
             .expect("acknowledged plaintext on an allowlisted port must pass");
@@ -116,7 +58,6 @@ fn acknowledged_plaintext_lifts_tls_only_port_allowlist_still_applies() {
         assert!(pinned_rejection_message(&config(port, false, true)).is_none());
     }
 
-    // …but the acknowledgment never lifts the port allowlist.
     for port in [80u16, 25, 8080] {
         assert_eq!(
             validate_nntp_endpoint(&config(port, false, true)),
@@ -132,7 +73,6 @@ fn acknowledged_plaintext_lifts_tls_only_port_allowlist_still_applies() {
         );
     }
 
-    // Unacknowledged plaintext is a TLS refusal whatever the port.
     for port in [119u16, 80] {
         assert_eq!(
             validate_nntp_endpoint(&config(port, false, false)),
@@ -142,8 +82,6 @@ fn acknowledged_plaintext_lifts_tls_only_port_allowlist_still_applies() {
     }
 }
 
-/// A small valid single-segment track (multipart-shaped yEnc, whole-file
-/// CRC on the only part), mirroring the other stream fixtures.
 fn small_track(tag: &str, len: usize) -> (Vec<u8>, Vec<String>, HashMap<String, Vec<u8>>) {
     let mut plain = Vec::with_capacity(len);
     for i in 0..len {
@@ -167,8 +105,6 @@ fn small_track(tag: &str, len: usize) -> (Vec<u8>, Vec<String>, HashMap<String, 
     (plain, vec![mid], articles)
 }
 
-/// Loopback NNTP stub serving `BODY` articles, counting accepts so warm
-/// reuse is observable.
 struct CountingNntp {
     addr: SocketAddr,
     accepted: Arc<AtomicUsize>,
@@ -306,9 +242,6 @@ fn play_ok(
     body
 }
 
-/// Warm-reuse contract: two cache-miss plays for two tracks over the
-/// same pool and the same (allowed, loopback) endpoint reuse one dialed
-/// connection — the endpoint gate must not force a redial per play.
 #[test]
 fn warm_reuse_serves_second_track_over_one_loopback_connection() {
     let (plain_a, segs_a, mut articles) = small_track("warma", 20_000);

@@ -1,42 +1,12 @@
-//! Acceptance tests (failing-first): play grants must be short-lived.
-//!
-//! Behavioural half of the contract, written against the *existing*
-//! public API (`grant::issue` / `grant::verify` / `play::play`) so it
-//! compiles on the current head and fails at runtime where the cap is
-//! missing:
-//!
-//! - a grant is accepted only while `exp - now <= MAX_GRANT_TTL`
-//!   (15 minutes = 900 seconds), plus a bounded clock-skew allowance
-//!   (60 seconds) for a verifier whose clock lags the issuer's;
-//! - a validly-signed grant beyond cap + skew is rejected with a
-//!   distinct error code — not `Expired`, `BadSignature` or
-//!   `Malformed`, so callers/logs can tell "minted too long" apart
-//!   from the pre-existing failure modes;
-//! - `now >= exp` stays `Expired` (skew never resurrects a grant);
-//! - signature failure still wins over the TTL check (no oracle for
-//!   unsigned/tampered tokens), and wrong-track binding is still
-//!   rejected on the play path;
-//! - the cap and skew values are documented in `workers/stream/README.md`.
-//!
-//! The exact names of the new constants, error variant and the
-//! clamping issuer are pinned in `grant_ttl_contract_acceptance.rs`.
-//! Do not edit these tests to make them pass: implement the cap.
-
 use std::path::PathBuf;
 
 use nntune_stream::grant::{self, GrantError};
 
 const SECRET: &[u8] = b"grant-ttl-acceptance-secret";
-/// Fake clock: every case is expressed relative to this instant.
 const NOW: u64 = 1_700_000_000;
-/// 15 minutes, in seconds.
 const MAX_GRANT_TTL_SECS: u64 = 900;
-/// Bounded verifier/issuer clock skew tolerated on top of the cap.
 const CLOCK_SKEW_SECS: u64 = 60;
 
-/// The rejection for an over-cap grant must be a *new, distinct* code:
-/// reusing `Expired`/`Malformed`/`BadSignature` would mislabel a
-/// validly-signed, unexpired grant and hide issuer misconfiguration.
 fn assert_distinct_ttl_rejection(result: Result<grant::Grant, GrantError>, case: &str) {
     assert!(result.is_err(), "{case}: over-cap grant must be rejected");
     assert_ne!(result, Err(GrantError::Expired), "{case}");
@@ -59,9 +29,6 @@ fn at_cap_grant_is_accepted() {
 
 #[test]
 fn grant_within_clock_skew_over_cap_is_accepted() {
-    // The issuer's clock ran ahead of the verifier's: an at-cap grant
-    // can present as cap + (issuer - verifier) skew. Up to the bounded
-    // skew allowance it must still verify — exactly at the boundary too.
     for over in [1, 30, CLOCK_SKEW_SECS] {
         let token = token_exp(NOW + MAX_GRANT_TTL_SECS + over);
         assert!(
@@ -73,9 +40,6 @@ fn grant_within_clock_skew_over_cap_is_accepted() {
 
 #[test]
 fn cap_is_measured_from_verify_time_not_absolute_expiry() {
-    // Same token, two verifier clocks: at issuance time the TTL is
-    // exactly at cap; a verifier an hour behind sees `exp - now` of
-    // cap + 3600s, far beyond cap + skew, and must reject.
     let token = token_exp(NOW + MAX_GRANT_TTL_SECS);
     assert!(grant::verify(&token, SECRET, NOW).is_ok());
     assert_distinct_ttl_rejection(
@@ -86,8 +50,6 @@ fn cap_is_measured_from_verify_time_not_absolute_expiry() {
 
 #[test]
 fn near_u64_max_clock_within_cap_is_accepted_without_overflow() {
-    // `now + cap + skew` overflows `u64` here if the check is written
-    // with plain addition; the comparison must be saturating/subtractive.
     let now = u64::MAX - 10;
     let token = token_exp(u64::MAX);
     let granted = grant::verify(&token, SECRET, now).expect("exp - now == 10s must verify");
@@ -107,8 +69,6 @@ fn expired_stays_expired_at_and_after_exp() {
         Err(GrantError::Expired),
         "now > exp is expired"
     );
-    // Near the top of the clock range a wrapping `now + cap + skew`
-    // comparison must not turn an expired grant back into a live one.
     let token = token_exp(u64::MAX - 5);
     assert_eq!(
         grant::verify(&token, SECRET, u64::MAX),
@@ -119,14 +79,9 @@ fn expired_stays_expired_at_and_after_exp() {
 
 #[test]
 fn tampered_over_cap_token_is_bad_signature_not_a_ttl_rejection() {
-    // Signature is checked before the TTL bound: a forged token must
-    // not learn anything about the cap from the error code.
     let token = token_exp(NOW + 86_400);
     let mut tampered = token.clone();
     let dot = tampered.find('.').unwrap();
-    // SAFETY of the test trick (mirrors the unit test in grant.rs):
-    // the payload segment is ASCII base64url, flipping one ASCII byte
-    // to another ASCII byte keeps the string valid UTF-8.
     let bytes = unsafe { tampered.as_bytes_mut() };
     bytes[dot + 1] = if bytes[dot + 1] == b'A' { b'B' } else { b'A' };
     assert_eq!(

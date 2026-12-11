@@ -1,16 +1,3 @@
-//! Regression pins: `FieldRejection::PiiValue` and `FieldRejection::IpValue`
-//! exact-variant mapping in `trace::check_str_value`.
-//!
-//! Contract under test (implementation unchanged):
-//!
-//! - Email-shaped values yield exactly `PiiValue`; IPv4- and IPv6-shaped
-//!   values yield exactly `IpValue` (not `SecretValue`, not `BannedKey`).
-//! - Rejected values are never echoed in the `Debug` rendering.
-//! - Near-miss shapes (`user@` without domain, `999.999.999.999`) do not
-//!   take these arms and insert cleanly.
-//!
-//! All fixtures are synthetic and offline: no network, no telemetry.
-
 use nntune_stream::trace::{FieldRejection, LogFields};
 
 #[test]
@@ -34,8 +21,6 @@ fn email_shaped_values_yield_exactly_pii_value() {
 
 #[test]
 fn ip_shaped_values_yield_exactly_ip_value() {
-    // TEST-NET documentation ranges only: the public-text lint bans
-    // RFC-1918 addresses (e.g. 10/8) in tracked files.
     for value in ["192.0.2.1", "198.51.100.23", "203.0.113.45"] {
         let mut fields = LogFields::new();
         let err = fields
@@ -66,8 +51,6 @@ fn ip_shaped_values_yield_exactly_ip_value() {
 
 #[test]
 fn near_miss_shapes_do_not_take_pii_or_ip_arms() {
-    // `user@` has no domain; `999.999.999.999` has out-of-range octets.
-    // Neither may take the Pii/Ip arms, so both inserts succeed.
     for (key, value) in [
         ("contact", "user@"),
         ("contact", "user@nodot"),
