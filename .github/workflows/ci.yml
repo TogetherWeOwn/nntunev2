@@ -1042,8 +1042,8 @@ jobs:
                 grep -q "external database targets and arguments are not accepted" /tmp/error
                 test ! -e /tmp/docker-called
               done
-              test "$(sed -n 6p /input/script)" = '\''if [ "$#" -ne 0 ] || [ "${DATABASE_URL+x}" = x ]; then'\''
-              sed "6,9d" /input/script > /tmp/mutant
+              test "$(sed -n 4p /input/script)" = '\''if [ "$#" -ne 0 ] || [ "${DATABASE_URL+x}" = x ]; then'\''
+              sed "4,7d" /input/script > /tmp/mutant
               if env DATABASE_URL=invalid bash /tmp/mutant; then exit 1; fi
               test -e /tmp/docker-called
             '
