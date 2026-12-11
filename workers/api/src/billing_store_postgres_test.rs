@@ -836,6 +836,22 @@ async fn check_legacy_mixed_plan_history(observer: &Client, mut seed: ReconcileO
         .any(|row| row.stripe_invoice_id == LEGACY));
     assert_eq!(snapshot(observer).await, committed);
 
+    dispatch(OTHER_USER, &replay)
+        .await
+        .expect("an exact replay through the writer is a no-op");
+    assert_eq!(snapshot(observer).await, committed);
+    let mut moved = replay.clone();
+    moved
+        .history
+        .iter_mut()
+        .find(|row| row.stripe_invoice_id == LEGACY)
+        .expect("the replay keeps the legacy invoice")
+        .covered_periods = vec![(NOW + 1, NOW + 2)];
+    assert!(
+        dispatch(OTHER_USER, &moved).await.is_err(),
+        "a replay must not rewrite hydrated coverage"
+    );
+    assert_eq!(snapshot(observer).await, committed);
     let mut renewal = remote;
     renewal.subscription.current_period_end = Some(RENEWAL_END);
     renewal.invoices.insert(
