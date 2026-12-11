@@ -292,6 +292,24 @@ async fn partial_acknowledgement_and_drop_report_once_without_drain() {
 }
 
 #[tokio::test]
+async fn no_second_pull_before_the_previous_slice_is_acknowledged() {
+    let (source, mut articles) = fixture();
+    let mut sink = VecDeliveredSink::default();
+    let mut control = Control::new();
+    let mut play = authorize_original(&request(None), SECRET, NOW)
+        .unwrap()
+        .prepare(&source, None, &mut control, &mut sink)
+        .unwrap();
+    play.next(&mut articles, &mut control).await.unwrap();
+    let opened = articles.opened.clone();
+    assert_eq!(
+        play.next(&mut articles, &mut control).await,
+        Err(SourceError::Cancelled)
+    );
+    assert_eq!(articles.opened, opened);
+}
+
+#[tokio::test]
 async fn zero_acknowledgement_incomplete_finish_and_errors_never_fabricate_delivery() {
     for mode in 0..4 {
         let (source, mut articles) = fixture();

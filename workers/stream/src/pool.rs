@@ -729,4 +729,14 @@ mod tests {
         assert_eq!(pool.circuit_state(), CircuitState::Closed);
         pool.release(probe, None);
     }
+
+    #[test]
+    fn released_connections_park_warm_only_up_to_the_cap() {
+        let mut pool = TestPool::new(1);
+        for conn in 0..3 {
+            let lease = pool.try_acquire(Lane::Playback).expect("free slot");
+            pool.release(lease, Some(conn));
+        }
+        assert_eq!(pool.idle(), 1);
+    }
 }
