@@ -533,3 +533,22 @@ fn revoke_session_error_returns_500_and_writes_no_audit_row() {
         "the session row stays live when its revocation fails"
     );
 }
+
+#[test]
+fn revoke_session_error_keeps_the_cookie_and_a_retry_succeeds() {
+    let harness = harness();
+    let (cookie, session_id) = seed_session(&harness, USER);
+    harness.store.fail_revoke_session.set(true);
+
+    let response = harness.logout(Some(cookie.clone()), "{}");
+    assert_eq!(response.status, 500, "{}", response.body);
+    assert!(
+        response.set_cookie.is_none(),
+        "a failed revoke must leave the only credential that can retry"
+    );
+
+    harness.store.fail_revoke_session.set(false);
+    let retry = harness.logout(Some(cookie), "{}");
+    assert_eq!(retry.status, 200, "{}", retry.body);
+    assert!(harness.store.session_revoked(&session_id));
+}

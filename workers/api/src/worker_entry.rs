@@ -11845,6 +11845,23 @@ mod tests {
     }
 
     #[test]
+    fn sqlstate_of_logs_only_a_five_character_alphanumeric_code() {
+        for hostile in [
+            "postgres://private-role:private-password@private-host",
+            "5300",
+            "530000",
+            "53 00",
+        ] {
+            let state = tokio_postgres::error::SqlState::from_code(hostile);
+            assert_eq!(
+                PgStore::sqlstate_of(Some(&state)),
+                None,
+                "{hostile:?} must not reach the logs"
+            );
+        }
+    }
+
+    #[test]
     fn production_mail_relay_url_requires_a_credential_free_send_endpoint() {
         let url = "https://nntune-mail-relay.example-account.workers.dev/send";
         assert!(production_mail_relay_url(url));
@@ -12928,7 +12945,7 @@ mod tests {
             "the pepper must meet the same minimum as every other secret"
         );
         assert!(
-            body.contains("(None, Some(_)) | (Some(_), None)"),
+            body.contains("(None, Some(_)) | (Some(_), None) => return None,"),
             "a half-configured keyring must refuse to start"
         );
     }

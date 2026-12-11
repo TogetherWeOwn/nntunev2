@@ -276,7 +276,7 @@ fn getrandom_word_count(source: &str) -> usize {
 }
 
 fn getrandom_anchors(stripped: &str) -> Vec<String> {
-    let mut anchors = vec!["getrandom".to_string()];
+    let mut anchors = vec!["getrandom".to_string(), "secure_random_bytes".to_string()];
     for idx in word_indices(stripped, "getrandom") {
         let stmt_start = stripped[..idx].rfind([';', '{', '}']).map_or(0, |p| p + 1);
         let prefix = &stripped[stmt_start..idx];

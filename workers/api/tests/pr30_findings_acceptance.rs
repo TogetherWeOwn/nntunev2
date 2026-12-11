@@ -1563,6 +1563,39 @@ fn login_requires_user_verification_before_consuming_the_challenge() {
 }
 
 #[test]
+fn login_finish_replay_is_refused_by_the_challenge_claim_alone() {
+    let harness = harness();
+    let email = "replay-login@example.com";
+    let (_registration_cookie, credential_id) = register_flow(&harness, email, 43, None);
+    let start = harness.call(
+        "POST",
+        "/v1/auth/passkey/login/start",
+        serde_json::json!({"email": email}),
+    );
+    assert_eq!(start.status, 200, "{}", start.body);
+    let start: serde_json::Value = serde_json::from_str(&start.body).expect("JSON start");
+    let challenge = start["challenge"].as_str().expect("challenge").to_string();
+    let key = test_signing_key(43);
+    let auth = authenticator_data(RP, 0x05, 0, None);
+    let client_data = client_json("webauthn.get", &challenge, ORIGIN);
+    let finish = serde_json::json!({
+        "challenge": challenge,
+        "credential_id": credential_id,
+        "authenticator_data": b64::encode(&auth),
+        "client_data_json": b64::encode(&client_data),
+        "signature": b64::encode(&es256_sign(&key, &auth, &client_data)),
+    });
+    let first = harness.call("POST", "/v1/auth/passkey/login/finish", finish.clone());
+    assert_eq!(first.status, 200, "{}", first.body);
+    let sessions = harness.store.sessions.borrow().len();
+    let replay = harness.call("POST", "/v1/auth/passkey/login/finish", finish);
+    assert_eq!(replay.status, 401, "{}", replay.body);
+    assert_eq!(replay.body, GENERIC_AUTH_BODY);
+    assert!(replay.set_cookie.is_none());
+    assert_eq!(harness.store.sessions.borrow().len(), sessions);
+}
+
+#[test]
 fn enrollment_ignores_untrusted_attestation_counter_and_first_assertion_advances_it() {
     let harness = harness();
     let email = "counter-enrollment@example.com";

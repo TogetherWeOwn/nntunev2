@@ -532,7 +532,15 @@ mod tests {
             assert!(method
                 .contains("lettransaction=client.transaction().await.map_err(|_|StoreError)?;"));
             assert!(method.contains(call));
-            for bypass in [".query(", ".execute(", ".commit(", ".rollback("] {
+            for bypass in [
+                ".query(",
+                ".execute(",
+                ".commit(",
+                ".rollback(",
+                ".query_typed",
+                ".execute_typed",
+                ".batch_execute",
+            ] {
                 assert!(
                     !method.contains(bypass),
                     "redemption bypasses the shared transaction seam"

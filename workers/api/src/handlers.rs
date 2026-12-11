@@ -25928,6 +25928,22 @@ pub(crate) mod tests {
         assert_eq!(dead.status, 401);
     }
 
+    #[test]
+    fn session_logout_and_revoke_all_never_answer_a_get() {
+        let h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        let cookie = magic_login(&h, "a@example.com");
+        for path in ["/v1/session/logout", "/v1/session/revoke-all"] {
+            let resp = h.call_full("GET", path, None, Some(cookie.clone()), Some(ORIGIN));
+            assert_ne!(resp.status, 200, "GET {path} must not log anyone out");
+            assert!(
+                resp.set_cookie.is_none(),
+                "GET {path} must not clear the cookie"
+            );
+        }
+        assert!(h.store.sessions.borrow().values().all(|row| !row.revoked));
+    }
+
     fn peppered_cfg() -> Config {
         cfg().with_native_rest_pepper(vec![7u8; 32], 1)
     }
@@ -28927,6 +28943,35 @@ pub(crate) mod tests {
         assert!(
             !refused.body.contains("ntk_"),
             "no credential material in refusal"
+        );
+    }
+
+    #[test]
+    fn bearer_credentials_in_the_query_never_reach_the_credential_lookup() {
+        let h = peppered_harness();
+        seed_user(&h, "u1", "a@example.com");
+        let cookie = magic_login(&h, "a@example.com");
+        let minted = mint_call(
+            &h,
+            &cookie,
+            serde_json::json!({"scopes": ["library:read"], "ttl_secs": 3600}),
+        );
+        assert_eq!(minted.status, 201, "{}", minted.body);
+        let secret = mint_secret(&serde_json::from_str::<serde_json::Value>(&minted.body).unwrap());
+        let lookups = || *h.store.native_credential_lookups.borrow();
+        let base = lookups();
+        for query in [
+            format!("access_token={secret}"),
+            format!("api_key={secret}"),
+            format!("authorization=Bearer%20{secret}"),
+        ] {
+            let resp = h.call_bearer("GET", &format!("/v1/search?{query}"), None);
+            assert_eq!(resp.status, 401, "{query}: {}", resp.body);
+        }
+        assert_eq!(
+            lookups(),
+            base,
+            "a query-string credential must never be looked up"
         );
     }
 

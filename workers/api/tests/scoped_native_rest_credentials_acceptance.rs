@@ -344,6 +344,18 @@ fn recovery_revoke_all() {
     assert_eq!(rows[2].revoked_at, None);
 }
 
+#[test]
+fn revoke_all_with_empty_user_id_never_matches_blank_owner_rows() {
+    let mut blank = issued(&[Scope::LibraryRead], 3600, NOW).record;
+    blank.user_id = String::new();
+    let mut rows = vec![blank];
+    assert_eq!(revoke_all_for_user(&mut rows, ""), 0);
+    assert_eq!(
+        rows[0].revoked_at, None,
+        "an empty user id must never revoke anything"
+    );
+}
+
 fn canonical_route(scope: Scope) -> (&'static str, &'static str) {
     match scope {
         Scope::LibraryRead => ("GET", "/v1/search"),
@@ -462,6 +474,11 @@ fn route_map_is_exhaustive_and_default_deny() {
         ("POST", "/v1/ingest/jobs", Bearer(Scope::IngestSubmit)),
         ("GET", "/v1/me", SessionOnly),
         ("PUT", "/v1/me", SessionOnly),
+        ("GET", "/v1/me/hidden", SessionOnly),
+        ("GET", "/v1/me/settings", SessionOnly),
+        ("PUT", "/v1/me/settings", SessionOnly),
+        ("GET", "/v1/me/mixes", SessionOnly),
+        ("GET", "/v1/me/taste-exclusions", SessionOnly),
         ("GET", "/v1/indexers", SessionOnly),
         ("POST", "/v1/indexers", SessionOnly),
         ("GET", "/v1/operations/op_1", SessionOnly),
