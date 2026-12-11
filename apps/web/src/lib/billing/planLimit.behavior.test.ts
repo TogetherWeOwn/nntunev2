@@ -96,6 +96,17 @@ describe('billing play-gate surfaces (spec §4/§3.3/§3.4)', () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it('other-device refusal offers no upgrade and never promises an instant stop', () => {
+		const model = toPaywallModel({
+			status: 429,
+			headers: new Headers({ 'x-plan-limit': 'concurrent_streams=1', 'Retry-After': '15' }),
+			body: { code: 'rate_limited' }
+		});
+		expect(model).toMatchObject({ headline: 'Playing on another device', ctaHref: null });
+		expect(model?.detail).toContain('pauses itself within about 15 seconds');
+		expect(model?.detail).toContain("audio already delivered to it can't be recalled");
+	});
 });
 
 describe('parseRetryAfter', () => {
