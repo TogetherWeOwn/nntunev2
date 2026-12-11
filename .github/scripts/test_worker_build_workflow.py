@@ -198,6 +198,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             "jobs"]["deploy"]["steps"]
         names = [step.get("name") for step in steps]
         at = {name: names.index(name) for name in (
+            "Hold the API's Hyperdrive pool below its login limit",
             "Apply pending app migrations",
             "Deploy Stream and the API without touching their secrets",
             "Build the web Worker",
@@ -543,6 +544,21 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             fixture = next(step for step in workflow_steps if script in step.get("run", ""))
             self.assertEqual(f"matrix.leg == '{leg}'", fixture["if"])
             self.assertLess(workflow_steps.index(install), workflow_steps.index(fixture))
+
+    def test_production_deploys_only_from_main(self):
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())
+        self.assertEqual(workflow[True], {"push": {"branches": ["main"]}, "workflow_dispatch": None})
+        for name, spec in workflow["jobs"].items():
+            self.assertIn("github.ref == 'refs/heads/main'", spec["if"], name)
+
+    def test_preview_site_deploys_only_same_repository_prs(self):
+        import yaml
+
+        jobs = yaml.safe_load((ROOT / ".github/workflows/deploy-test-site.yml").read_text())["jobs"]
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", jobs["build"]["if"])
+        self.assertEqual(jobs["deploy"]["needs"], "build")
 
     def test_production_web_upload_always_writes_the_rum_token(self):
         import yaml

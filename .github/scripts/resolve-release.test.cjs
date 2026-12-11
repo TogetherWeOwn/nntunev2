@@ -143,3 +143,18 @@ test.describe("calver-yyyy.mmdd.n", () => {
     assert.equal(resolvePreviousTag(tags, "preview", `${P}v2026.1206.0-preview.20261206.4`), `${P}v2026.1206.0-preview.20261206.3`);
   });
 });
+
+test("a release tags only the commit production already serves", () => {
+  const { spawnSync } = require("node:child_process");
+  const workflow = fs.readFileSync(path.join(__dirname, "..", "workflows", "release.yml"), "utf8");
+  const job = workflow.split("\n  deploy_production:\n")[1].split("\n  release:\n")[0];
+  assert.match(workflow.split("\n  release:\n")[1], /needs: \[[^\]]*\bdeploy_production\b/);
+  const script = job.split("        run: |\n")[1].replace(/^ {10}/gm, "");
+  const bin = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "release-served-"));
+  fs.writeFileSync(path.join(bin, "curl"), `#!/bin/sh\necho '{"sha":"${sha}"}'\n`, { mode: 0o755 });
+  const run = (releaseSha) =>
+    spawnSync("bash", ["-c", script], { env: { PATH: `${bin}:${process.env.PATH}`, RELEASE_SHA: releaseSha } }).status;
+  assert.equal(run(sha), 0);
+  assert.equal(run("fedcba9876543210fedc"), 1);
+  fs.rmSync(bin, { recursive: true });
+});
