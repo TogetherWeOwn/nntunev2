@@ -1,5 +1,3 @@
-//! Execute the production CAS statement, not a reimplementation of its
-//! predicate. PostgreSQL migration replay is also covered by the SQL runner.
 use nntune_api::session::{SessionClaims, REFRESH_RETRY_SECS, ROTATE_SESSION_WITH_RETRY_SQL};
 use rusqlite::{named_params, params, Connection, OptionalExtension};
 

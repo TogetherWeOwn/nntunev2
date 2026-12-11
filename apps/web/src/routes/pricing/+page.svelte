@@ -16,12 +16,7 @@
 		signupUrlForCheckoutFailure
 	} from '#lib/billing/billingClient.js';
 
-	// Static fallback mirror first (signed-out visitors have no session for
-	// GET /v1/plans); signed-in visitors hydrate from plan data on mount so
-	// prices/caps render from the plans table, never a second copy here.
 	let plans = $state<Plan[]>(listSelectablePlans());
-	// The server-rendered buttons cannot start checkout until this component
-	// mounts, so keep them disabled instead of silently dropping an early click.
 	let mounted = $state(false);
 	let checkoutError: string | null = $state(null);
 	let pendingPlan: string | null = $state(null);
@@ -38,17 +33,12 @@
 				.map((dto) => planFromDTO(dto))
 				.filter((plan): plan is Plan => plan !== undefined && plan.id !== 'free');
 			plans = hydrated.length ? hydrated : plans.map((plan) => ({ ...plan, selectable: false }));
-		} catch {
-			/* Signed-out visitors and failed reads keep the static pricing mirror. */
-		} finally {
+		} catch {} finally {
 			if (alive) mounted = true;
 		}
 	});
 
 	async function choose(planId: string) {
-		// Serialize plan selections: ignore any activation while a checkout
-		// request is already in flight (defense in depth alongside the
-		// disabled buttons below).
 		if (!alive || !mounted || pendingPlan !== null) return;
 		checkoutError = null;
 		pendingPlan = planId;
@@ -56,16 +46,9 @@
 			const url = await startCheckout(planId);
 			if (!alive) return;
 			window.location.href = url;
-			// Keep pendingPlan set on success: assigning location.href only
-			// starts the cross-origin navigation, and the page stays
-			// interactive until the checkout host responds. Clearing the
-			// lock here would let a second activation issue another
-			// checkout whose navigation replaces this one.
 		} catch (err) {
 			if (!alive) return;
 			try {
-				// Signed-out visitors have no session cookie: send them to signup
-				// with the plan carried along instead of a raw 401 alert.
 				const signup = signupUrlForCheckoutFailure(planId, err);
 				if (signup) await goto(signup);
 				else if (!(err instanceof BillingApiError && err.paywall))

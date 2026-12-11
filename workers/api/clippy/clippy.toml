@@ -1,5 +1,5 @@
-# Applied by the wasm32 API check. Typed query/execute methods use unnamed
-# extended-protocol statements with explicit parameter types.
+# Typed query/execute methods use unnamed extended-protocol statements with
+# explicit parameter types.
 disallowed-methods = [
     "tokio_postgres::Client::prepare",
     "tokio_postgres::Client::prepare_typed",

@@ -7,7 +7,6 @@ import {
 import type { QueueState, Track } from './queue.js';
 import { bindSystemSeek, type SystemSeekOwner } from './systemSeek.js';
 
-/** The native attachment owns this registration, not a route or queue revision. */
 export function bindSystemTransport(
 	queue: Readable<QueueState>,
 	audio: PlaybackElement,
@@ -38,7 +37,6 @@ export function bindSystemTransport(
 		const state = !audio.error && audio.readyState >= audio.HAVE_METADATA ? {
 			duration: audio.duration, position: audio.currentTime, playbackRate: audio.playbackRate
 		} : null;
-		// A read from the decoder must not outlive its source or attachment.
 		return readTrack() === track && !signal.aborted ? state : undefined;
 	}
 	function observePosition(event: Event): void {
@@ -67,7 +65,6 @@ export function bindSystemTransport(
 		published = track;
 		systemSeek ??= bindSystemSeek(session, seekOwner, signal);
 		if (signal.aborted) return;
-		// Match the compact identity; don't introduce OS requests for external cover art.
 		applyMediaSession({ ...track, title: displayTitle(track), artist: displayArtist(track) ?? '', artworkUrl: null },
 			{ ...handlers, ...systemSeek.handlers }, { ...options, positionState });
 	});

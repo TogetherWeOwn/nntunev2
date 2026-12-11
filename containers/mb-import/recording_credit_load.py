@@ -1,26 +1,5 @@
 #!/usr/bin/env python3
-"""Fill public.mb_recording_credit (0086) from the CC0 core dump.
-
-  recording_credit_load.py extract <dump> <keep-file> <out.tsv> --scratch <dir>
-  recording_credit_load.py load <in.tsv> [--chunk-rows 5000] [--pause 0.25]
-
-<dump> is an extracted core dump directory (`artist`, `artist_credit_name`,
-`recording`, as plain files, `.gz`, or under `mbdump/`), the path of
-`mbdump.tar.bz2` (streamed, never unpacked), or `-` for an uncompressed tar on
-stdin. <keep-file> holds one recording MBID per line (the `mbid` column of
-`mb_search_track`); every other recording is dropped.
-
-`extract` joins recording -> artist_credit_name -> artist in a SQLite file under
---scratch and writes COPY text format `recording_mbid, position, artist_mbid,
-credited_name, join_phrase` ordered by (recording, position). Name and join
-phrase pass through exactly as upstream wrote them, escapes included. Memory is
-the keep-file (about 250 MB for 1.5M MBIDs); the rest is on disk.
-
-`load` upserts the TSV through psql in chunks of whole recordings, skipping
-recordings absent from mb_recording and deleting stale positions of the
-recordings it writes. It is idempotent. Credentials come from the PG*
-environment (see pg-env.sh); nothing credential-bearing is ever in argv.
-"""
+"""Fill public.mb_recording_credit (0086) from the CC0 core dump."""
 
 import argparse
 import gzip
@@ -33,8 +12,6 @@ import tarfile
 import time
 from pathlib import Path
 
-# 1-based upstream column positions are in etl.py; these are the 0-based
-# indexes of the columns this loader reads, with each table's field count.
 FIELD_COUNTS = {"artist": 19, "artist_credit_name": 5, "recording": 9}
 ARTIST_ID, ARTIST_GID = 0, 1
 CREDIT, POSITION, CREDIT_ARTIST, NAME, JOIN_PHRASE = range(5)
@@ -123,7 +100,6 @@ def credit_rows(lines):
 
 def recording_rows(keep, lines):
     for number, line in enumerate(lines, 1):
-        # Only kept rows are fully parsed: the dump has tens of millions of recordings.
         head = line.split(b"\t", RECORDING_GID + 1)
         if len(head) > RECORDING_GID and head[RECORDING_GID] in keep:
             f = split_exact("recording", number, line)
@@ -131,7 +107,6 @@ def recording_rows(keep, lines):
 
 
 def table_sources(dump):
-    """Yield (table, line iterator) for each needed table, in the order they can be read."""
     if dump == "-" or Path(dump).is_file():
         with (sys.stdin.buffer if dump == "-" else open(dump, "rb")) as source:
             with tarfile.open(fileobj=source, mode="r|*") as archive:
@@ -198,7 +173,6 @@ def extract(dump, keep_path, out_path, scratch):
 
 
 def chunks(path, chunk_rows):
-    """Yield lists of TSV lines, never splitting one recording across chunks."""
     chunk, recording = [], None
     with open(path, "rb") as source:
         for number, line in enumerate(source, 1):

@@ -3,7 +3,6 @@ import { playbackFailure, type PlaybackEvidence } from './playback.js';
 import { resumeFloorAfterSeek, seekProofFailure, type TimedPlayer } from './player-ui.js';
 import { queueOrderFailure } from './queue-order.js';
 
-// Existing hooks for the invited browser session.
 export const PRIVATE_MUSIC = {
   issueInvite: {
     path: '/admin/invites/issue',
@@ -98,8 +97,6 @@ export function assertPrivateTransport(selectionOrder: string[], observed: {
   queueOrder: string[] | null;
   nextTrackId: string | null;
 }): void {
-  // The shared queue checker includes IDs in its diagnostics. Keep the
-  // private journey's diagnostics independent of stage-specific IDs.
   if (queueOrderFailure(selectionOrder, observed.queueOrder)) {
     throw new Error('Queue must match the curated Library selection in order');
   }
@@ -149,11 +146,6 @@ const MAX_METER_RANGES = 32;
 const MAX_METER_FILE_BYTES = 4_147_200_000;
 const MAX_METER_DURATION_MS = 86_400_000;
 
-/**
- * Check the bounded play-window shape consumed by the private staging journey.
- * Delivered ranges are folded as a half-open union, so an overlapping seek
- * cannot bill the same bytes twice.
- */
 export function assertPrivateMeteredPlay(
   expected: Pick<PrivateMeteredPlay, 'userId' | 'trackId' | 'playId' | 'fileBytes' | 'durationMs'>,
   observed: PrivateMeteredPlay,

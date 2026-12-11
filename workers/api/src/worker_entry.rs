@@ -1,14 +1,3 @@
-//! Worker runtime wiring: env config, Hyperdrive Postgres store,
-//! DNS-over-HTTPS resolution, vetted-peer socket probing, and the
-//! magic-link mailer webhook. Request security decisions live in
-//! `handlers`; startup fail-closed gates (env config plus the Hyperdrive
-//! caching-disabled attestation below) live here and refuse to serve
-//! traffic when the operator has not attested a cache-disabled config.
-//!
-//! Failures are opaque by construction: driver/DB errors map to
-//! [`handlers::StoreError`] without detail, and nothing in this module
-//! logs hosts, emails, tokens, banners or provider material.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::IpAddr;
@@ -35,7 +24,7 @@ use crate::handlers::{
     MemberInviteIssueOutcome, NativeCredentialRow, PairAdmission, PlanRow, QaIssuedCode,
     RateLimitBudget, Store, StoreError, SubscriptionRow, UserRecord,
 };
-#[allow(dead_code)] // Prepared for the separately qualified owned billing transport.
+#[allow(dead_code)]
 #[path = "billing_budget.rs"]
 pub(crate) mod billing_budget;
 #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
@@ -55,29 +44,16 @@ use crate::vault::{
     AuditEvent, ValidatedTarget, DIAL_TIMEOUT_MS, MAX_DIAL_ADDRESSES, TOTAL_TIMEOUT_MS,
 };
 
-/// Hyperdrive binding name; must match `wrangler.toml.example`.
 const HYPERDRIVE_BINDING: &str = "HYPERDRIVE";
-/// Mirror Hyperdrive binding name for the MusicBrainz mirror cluster
-/// (ADR 0002 §1): the mirror lives on its own cluster, so catalogue reads
-/// split the app-side page (above) from mirror enrichment (this binding).
-/// Must match `wrangler.toml.example`; the shared `nntunev2-mb` config id
-/// is inventoried in docs/ops.md like the mb worker's `MB_DB_BINDING`.
 const MIRROR_HYPERDRIVE_BINDING: &str = "MB_DB";
-/// Fixed public DNS-over-HTTPS endpoint (never user-controlled).
 const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
-/// TWO Music abandons a live request after 15 s. The match is its slowest and most
-/// variable step; the cutoffs in `live_requests_http` refuse to charge once too little
-/// of that wait is left.
+// TWO Music abandons a live request after 15 s, and the match is its slowest step.
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 const LIVE_MATCH_TIMEOUT_MS: u64 = 10_000;
-/// A list waits this long for its cards' edition covers, then keeps the group's image.
 const COVER_READ_MS: u64 = 4_000;
 
-/// Workers Cache API for the shared part of `GET /v1/search/suggest`. The
-/// cache is per colo and absent on `workers.dev`, where every call misses.
 mod suggest_cache {
     pub(super) const BUDGET_MS: u64 = 2_000;
-    /// The search views refresh daily, so an hour adds little staleness.
     pub(super) const TTL_SECONDS: u32 = 3_600;
 
     pub(super) fn key(q: &str) -> String {
@@ -86,20 +62,12 @@ mod suggest_cache {
     }
 }
 
-// --- Config ---------------------------------------------------------------------------
-
 fn env_string(env: &Env, name: &str) -> Option<String> {
     env_string_raw(env, name).filter(|s| !s.is_empty())
 }
 
-/// Presence-preserving env lookup: `Some("")` for a present-but-empty
-/// text binding, `None` when the binding is absent. Used for
-/// provisioning decisions where a blanked var (what a
-/// dashboard "clear this var" action leaves behind) must fail closed
-/// rather than read as absent.
 fn env_string_raw(env: &Env, name: &str) -> Option<String> {
     // workers-rs Secret and Var are aliases for the same StringBinding.
-    // Read text directly and avoid constructing errors for unset options.
     let value =
         worker::js_sys::Reflect::get(env, &worker::wasm_bindgen::JsValue::from_str(name)).ok()?;
     if value.is_undefined() {
@@ -135,68 +103,19 @@ fn trial_database_armed(env: &Env) -> Option<bool> {
     }
 }
 
-/// Half-width of the versioned-KEK discovery window around
-/// `VAULT_KEK_CURRENT` (see [`kek_set_from_lookup`]). The Worker's `Env`
-/// offers no key listing, so provisioned `VAULT_KEK_V<N>` secrets are
-/// discovered by probing version names; the rotation ceremony's live set
-/// (`{N-1, N}` steady state, `{N, N+1}` pre-staged — `kek-rotation.md`
-/// §5) fits with wide margin, and anything outside the window simply
-/// stays unprovisioned (reads for it fail closed per-row, like any
-/// unknown version).
 const KEK_VERSION_WINDOW: u32 = 8;
 
-/// Parsed vault KEK set: the current write key plus the retained priors
-/// for mixed-version reads. Built by [`kek_set_from_lookup`], consumed
-/// once by `config_from_env`.
 struct KekSet {
     kek: [u8; 32],
     version: u32,
     priors: Vec<(u32, [u8; 32])>,
 }
 
-/// Strict KEK decode: unpadded base64url (`crate::b64`, F-HARD-01)
-/// plus the exact 32-byte length. One helper so legacy and versioned
-/// paths cannot drift apart.
 fn decode_kek(raw: &str) -> Option<[u8; 32]> {
     crate::b64::decode(raw).ok()?.try_into().ok()
 }
 
-/// Pure vault-KEK provisioning decision over the env lookup, so native
-/// tests drive the exact function `config_from_env` calls. Two
-/// exclusive modes (`docs/security/kek-rotation.md` §3):
-///
-/// - `VAULT_KEK_CURRENT` present and non-blank: versioned mode. The
-///   current write key is `VAULT_KEK_V{current}` (required — missing,
-///   blank or invalid fails startup, even when legacy vars are also
-///   present, so a half-cutover never serves the wrong write
-///   version), and every other present `VAULT_KEK_V<N>` inside
-///   `current ± KEK_VERSION_WINDOW` becomes a retained prior
-///   (present-but-blank or present-but-invalid fails startup; absent
-///   is simply unprovisioned). Legacy `VAULT_KEK_BASE64`/
-///   `VAULT_KEK_VERSION` are ignored: the cutover reuses the legacy
-///   key as `VAULT_KEK_V<L>` + `VAULT_KEK_CURRENT=<L>`, where L is
-///   live `VAULT_KEK_VERSION`; delete legacy only after V<L> reads green.
-/// - `VAULT_KEK_CURRENT` absent: legacy single-key mode —
-///   `VAULT_KEK_BASE64` + `VAULT_KEK_VERSION`, both required, no
-///   priors. Per-version secrets are ignored here, so provisioning
-///   `V<L>` ahead of the cutover deploy never changes serving behavior.
-///
-/// A present-but-blank (empty or whitespace-only) or
-/// present-but-unparsable `VAULT_KEK_CURRENT` fails startup rather
-/// than silently falling back to legacy: the operator asked for a
-/// versioned cutover, and serving legacy writes would split-brain
-/// the version the ceremony believes is current.
-/// Callers must pass a presence-preserving lookup (`env_string_raw`,
-/// not `env_string`): empty-filtering the lookup would erase the
-/// absent/blank distinction this decision depends on.
 fn kek_set_from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<KekSet> {
-    // Present-but-blank CURRENT (empty from a dashboard "clear this
-    // var", or whitespace-only from a stray paste) fails closed: it
-    // must never downgrade to legacy mode while retained
-    // `VAULT_KEK_BASE64` is still set. The trim is load-bearing, not
-    // cosmetic: without it a whitespace-only value would refuse only
-    // incidentally via the u32 parse below, and a future trim of the
-    // lookup could silently re-open the legacy downgrade.
     match get("VAULT_KEK_CURRENT") {
         None => {}
         Some(current_raw) => {
@@ -210,14 +129,10 @@ fn kek_set_from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<KekSet> {
             let mut priors = Vec::new();
             let low = current.saturating_sub(KEK_VERSION_WINDOW);
             let high = current.saturating_add(KEK_VERSION_WINDOW);
-            // Nested (not let-chained): this crate is edition 2021, where
-            // `if a && let ...` does not compile.
             let mut version = low;
             loop {
                 if version != current {
                     if let Some(raw) = get(&format!("VAULT_KEK_V{version}")) {
-                        // A blanked prior is fail-closed, never silently
-                        // treated as unprovisioned.
                         if raw.is_empty() {
                             return None;
                         }
@@ -258,22 +173,12 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
     // up to ~75s. The Worker cannot inspect the Hyperdrive config at
     // runtime, so the operator attests `HYPERDRIVE_CACHING_DISABLED=1`
     // (set only after `check_hyperdrive_cache.sh` passes for that env).
-    // Without the attestation the Worker answers the same generic 500 as
-    // any other misconfiguration and serves no auth traffic.
     if !hyperdrive_caching_disabled_attested(env_string(env, "HYPERDRIVE_CACHING_DISABLED")) {
         return None;
     }
     let rp_id = env_string(env, "RP_ID")?;
     let origin = env_string(env, "RP_ORIGIN")?;
-    // Strict unpadded base64url for both secrets (`crate::b64`, F-HARD-01):
-    // padded std-base64 input is rejected, matching the template contract.
     let session_secret = crate::b64::decode(&env_string(env, "SESSION_SECRET_BASE64")?).ok()?;
-    // Vault KEK set: legacy `VAULT_KEK_BASE64` + `VAULT_KEK_VERSION`
-    // single-key mode, or the versioned `VAULT_KEK_V<N>` +
-    // `VAULT_KEK_CURRENT` map — the pure `kek_set_from_lookup` decides,
-    // and any half-provisioned versioned config refuses to start here.
-    // The lookup is presence-preserving on purpose: a blanked var must
-    // fail closed, not read as absent (see `env_string_raw`).
     let kek_set = kek_set_from_lookup(|name| env_string_raw(env, name))?;
     let session_ttl_secs: u64 = env_string(env, "SESSION_TTL_SECS")
         .and_then(|s| s.parse().ok())
@@ -284,13 +189,6 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
             Some("1") | Some("true") | Some("TRUE")
         )
     };
-    // Rotation window ("recorded" per the runbook): the previous secret is
-    // honored only when the operator arms the rotation AND stages the
-    // previous value. A staged previous without the flag (stray secret)
-    // fails closed at startup; an armed flag with nothing staged is plain
-    // single-secret steady state, so ending a rotation (delete the
-    // previous, then clear the flag) never takes a deploy down. The matrix
-    // lives in `staged_previous_secret`, natively unit-tested below.
     let rotation_armed = truthy("SESSION_SECRET_ROTATION");
     let previous_raw = env_string(env, "SESSION_SECRET_PREVIOUS_BASE64");
     let session_previous_secret = match staged_previous_secret(previous_raw, rotation_armed) {
@@ -328,11 +226,6 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
             return None;
         }
     }
-    // Staging-only emailed-code retrieval seam (`POST /api/test-codes`):
-    // armed ONLY by the explicit staging flag, and usable only with the
-    // staged QA bearer. Both default off/absent, so production serves the
-    // seam path as a plain 404. The token is read only when the flag is
-    // armed — an unflagged env never holds it in config.
     if truthy("QA_CODE_SEAM") {
         config = config.with_qa_code_seam(true);
         if let Some(token) =
@@ -341,8 +234,6 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
             config = config.with_qa_auth_token(&token);
         }
     }
-    // Turnstile: both keys or neither. Without them the two admin
-    // switches stay inert and cannot be turned on.
     if let (Some(site_key), Some(secret)) = (
         env_string(env, "TURNSTILE_SITE_KEY"),
         env_string(env, "TURNSTILE_SECRET_KEY"),
@@ -352,21 +243,13 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
             verifier: Box::new(SiteverifyTransport { secret }),
         });
     }
-    // Headless playback (`docs/playback-leases.md`): off unless the
-    // operator sets the var; off, the play routes behave as before.
     if truthy("HEADLESS_PLAYBACK") {
         config = config.with_headless_playback(true);
     }
-    // Protected pieces (`docs/playback-leases.md`): off unless the operator
-    // sets the var to `admin` or `on`.
     config = config.with_protected_player(crate::protected_player::ProtectedPlayer::parse(
         env_string(env, "PROTECTED_PLAYER").as_deref(),
         env_string(env, "PROTECTED_PLAYER_ALLOW").as_deref(),
     ));
-    // Dedicated native-REST bearer keyring (ADR 0010, migration 0019):
-    // both halves present and valid, or neither (endpoints fail closed
-    // per-request). A half-configured keyring refuses to start, like the
-    // stray session-secret previous.
     let config = match (
         env_string(env, "NATIVE_REST_PEPPER_BASE64"),
         env_string(env, "NATIVE_REST_PEPPER_VERSION"),
@@ -382,13 +265,6 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         }
         (None, Some(_)) | (Some(_), None) => return None,
     };
-    // Stripe test-mode secrets (Checkout-shape slice): both optional at
-    // startup — unprovisioned paths fail closed per-request (the webhook
-    // 500s so Stripe retries it; purchases refuse without a Stripe call)
-    // while every other route keeps serving. A staged bearer must be a
-    // key for the expected mode (`sk_test_` unless `STRIPE_LIVEMODE=1`
-    // selects `sk_live_`): the other prefix or any other shape refuses the
-    // whole startup before any traffic is served. Blank reads as absent.
     let stripe_secret = env_string(env, "STRIPE_SECRET_KEY");
     let livemode = stripe_livemode(|name| env_string(env, name));
     if let Some(key) = stripe_secret.as_deref() {
@@ -401,12 +277,6 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         apply_paid_billing_config(config.with_stripe(stripe_secret, stripe_webhook), |name| {
             env_string(env, name)
         });
-    // Play-grant signing secret, shared with the stream Worker: raw
-    // string bytes, never base64-decoded (see the helper). Absent (or
-    // the minter's minimum length not met at issue time) fails the
-    // play routes closed per-request; every other route keeps serving.
-    // Public stream origin advertised in play responses; anything but a
-    // reviewed NNTune stream host leaves `stream_url` null.
     let config = config.with_stream_public_origin(
         stream_origin_from_lookup(|name| env_string(env, name)).as_deref(),
     );
@@ -414,11 +284,6 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         Some(secret) => config.with_play_grant_secret(secret),
         None => config,
     };
-    // Meter-sink HMAC key, shared with the stream Worker the same
-    // raw-bytes way (see the helper). Absent (or under the sink's
-    // minimum length at verify time) fails the internal endpoint
-    // closed per-request; the stream DO keeps windows pending and
-    // retries on its alarm.
     let mut config = match meter_sink_secret_from_lookup(|name| env_string(env, name)) {
         Some(secret) => config.with_meter_sink_secret(secret),
         None => config,
@@ -457,11 +322,6 @@ fn track_requests_paid(enabled: bool, lookup: impl Fn(&str) -> Option<String>) -
     enabled && lookup("REQUEST_FULFILMENT_PAID_MEMBERS").as_deref() == Some("1")
 }
 
-/// The Stripe mode this worker serves: live only on an exact
-/// `STRIPE_LIVEMODE=1`; unset, blank or any other value stays test mode.
-/// No workflow or deploy file sets it, and the bearer prefix is validated
-/// against it at startup, so a misread value refuses the key rather than
-/// widening admission.
 fn stripe_livemode(lookup: impl Fn(&str) -> Option<String>) -> bool {
     lookup("STRIPE_LIVEMODE").as_deref() == Some("1")
 }
@@ -482,8 +342,6 @@ fn apply_paid_billing_config(
     config
 }
 
-/// The [vars] names `RateLimitConfig::from_vars` reads. One const
-/// list so the overlay test can pin every name against its field.
 const RATE_LIMIT_VAR_NAMES: [&str; 5] = [
     "AUTH_RATE_LIMIT_MAX",
     "AUTH_RATE_LIMIT_WINDOW_SECS",
@@ -492,14 +350,6 @@ const RATE_LIMIT_VAR_NAMES: [&str; 5] = [
     "VAULT_TEST_IP_RATE_LIMIT_MAX",
 ];
 
-/// Play-grant secret overlay: the RAW STRING BYTES of the env value.
-/// This is the one secret never base64-decoded here — the stream
-/// Worker keys its HMAC with the raw bytes of the same string, so
-/// decoding would silently desynchronize the two sides and refuse
-/// every grant stream-side. Pure over a lookup so the no-decode rule
-/// is unit-pinned below.
-/// The raw `STREAM_PUBLIC_ORIGIN` var. `Config::with_stream_public_origin`
-/// admits it only when paired with the Config's own API origin.
 fn stream_origin_from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<String> {
     get("STREAM_PUBLIC_ORIGIN")
 }
@@ -508,21 +358,10 @@ fn play_grant_secret_from_lookup(get: impl Fn(&str) -> Option<String>) -> Option
     get(crate::play_grant::PLAY_GRANT_SECRET_VAR).map(String::into_bytes)
 }
 
-/// Meter-sink secret overlay: same raw-string-bytes rule as the
-/// play-grant secret — the stream Worker's sink signer keys its HMAC
-/// with the raw bytes of the same env string, so decoding here would
-/// silently refuse every flush. Unit-pinned below alongside the
-/// play-grant probe.
 fn meter_sink_secret_from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<Vec<u8>> {
     get(crate::meter_sink::METER_SINK_SECRET_VAR).map(String::into_bytes)
 }
 
-/// Pure [vars] overlay: collect whichever of [`RATE_LIMIT_VAR_NAMES`]
-/// the lookup resolves and hand them to `from_vars`, which fails safe
-/// to the documented defaults on anything missing or invalid, so a
-/// typo'd override keeps limiting on (never unlimited, never
-/// deny-all). Unit-tested below; the wasm wrapper only supplies the
-/// `env_string` closure.
 fn rate_limits_from_lookup(
     get: impl Fn(&str) -> Option<String>,
 ) -> crate::rate_limit::RateLimitConfig {
@@ -533,36 +372,14 @@ fn rate_limits_from_lookup(
     crate::rate_limit::RateLimitConfig::from_vars(&vars)
 }
 
-/// Apply the [vars] overlay to a built `Config`: the one place the
-/// operator overrides replace the compiled rate-limit defaults.
-/// Pure over the lookup closure so a native test drives the exact
-/// function `config_from_env` calls with a real `Config` and asserts
-/// the resulting field — dropping the `with_rate_limits` call (or
-/// feeding it defaults) fails behaviorally, not just textually.
 fn apply_rate_limit_overlay(config: Config, get: impl Fn(&str) -> Option<String>) -> Config {
     config.with_rate_limits(rate_limits_from_lookup(get))
 }
 
-/// Pure Hyperdrive caching attestation decision: `Some("1"/"true"/"TRUE")`
-/// in `HYPERDRIVE_CACHING_DISABLED` means the operator verified that env's
-/// Hyperdrive config has query caching disabled; anything else (missing,
-/// empty, any other value) refuses to start. Unit-tested below; the same
-/// truthy spelling as the other feature flags.
 fn hyperdrive_caching_disabled_attested(raw: Option<String>) -> bool {
     matches!(raw.as_deref(), Some("1") | Some("true") | Some("TRUE"))
 }
 
-/// Pure rotation-matrix decision: the staged `SESSION_SECRET_PREVIOUS_BASE64`
-/// value plus the `SESSION_SECRET_ROTATION` flag to the verify-only previous
-/// secret (or the fail-closed refusal).
-///
-/// - `(None, _)` — nothing staged: single-secret steady state, flag or not.
-///   Clearing the flag after deleting the previous is therefore safe in any
-///   deploy order; it can never 500 the Worker.
-/// - `(Some(_), false)` — previous staged outside a recorded rotation:
-///   unexpected second secret, refuse to start (fail closed).
-/// - `(Some(raw), true)` — recorded window: strict unpadded-base64url decode
-///   plus the 32-byte minimum, else refuse to start (fail closed).
 fn staged_previous_secret(
     previous_raw: Option<String>,
     rotation_armed: bool,
@@ -580,11 +397,6 @@ fn staged_previous_secret(
     }
 }
 
-/// Exact-origin CORS allow-list: the request `Origin` is echoed if and only
-/// if it equals the configured origin. Never a reflection, never `*` (the
-/// API answers credentialed requests, so a wildcard would be both invalid
-/// and unsafe). Mutations additionally require the same exact match inside
-/// the handlers' CSRF pin.
 fn allowed_cors_origin<'a>(req_origin: Option<&'a str>, cfg_origin: &str) -> Option<&'a str> {
     match req_origin {
         Some(origin) if origin == cfg_origin => Some(origin),
@@ -592,12 +404,6 @@ fn allowed_cors_origin<'a>(req_origin: Option<&'a str>, cfg_origin: &str) -> Opt
     }
 }
 
-/// The full credentialed-CORS header set for one response, decided purely
-/// from the request `Origin` and the configured origin: `render` appends
-/// exactly this list, so the trust decision is unit-testable off-wasm.
-/// No match (or no `Origin`) yields no headers at all — never a reflection,
-/// never `*`. A 204 is always the known-path OPTIONS preflight, which
-/// additionally needs the method/header grant.
 pub(crate) fn cors_headers(
     status: u16,
     req_origin: Option<&str>,
@@ -612,10 +418,6 @@ pub(crate) fn cors_headers(
         ("access-control-allow-credentials", "true".to_string()),
     ];
     if status == 204 {
-        // Exactly the methods the scope map serves, plus the OPTIONS
-        // self-grant: omitting a served method (HEAD revalidation, PATCH
-        // edits) would preflight-block lawful bearer calls, and naming an
-        // unserved method would map fiction.
         headers.push((
             "access-control-allow-methods",
             "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS".to_string(),
@@ -632,11 +434,6 @@ pub(crate) fn cors_headers(
     headers
 }
 
-/// Webhook payload for one magic-link email. The `magic_link` lands on the
-/// web app's `/auth/magic` page (which redeems it via
-/// `POST /v1/auth/magic/finish`); the raw `token` is included so the mail
-/// template can also print it as the copy-paste code the passkey-signup
-/// inbox-proof step asks for. Pure so the link shape is unit-testable.
 fn magic_link_payload(origin: &str, email: &str, token: &str) -> serde_json::Value {
     serde_json::json!({
         "to": email,
@@ -644,8 +441,6 @@ fn magic_link_payload(origin: &str, email: &str, token: &str) -> serde_json::Val
         "token": token,
     })
 }
-
-// --- Postgres over Hyperdrive ------------------------------------------------------------
 
 fn library_item(
     row: &tokio_postgres::Row,
@@ -678,7 +473,6 @@ async fn library_items(
     .collect()
 }
 
-/// A missing or deleting account refuses the write.
 async fn library_fence(db: &impl PgQuery, user_id: &str) -> Result<(), StoreError> {
     db.query_typed_opt(
         crate::preference_rows::library_account_fence_statement(),
@@ -702,10 +496,6 @@ fn u32_of(v: i64) -> Result<u32, StoreError> {
     u32::try_from(v).map_err(|_| StoreError)
 }
 
-/// The user's `playback_leases` row, if any: shared by the lease read
-/// and the acquire-refusal path (which reads the surviving holder for
-/// the 429's `Retry-After`). More than one row is impossible (user PK)
-/// and errors rather than picking one.
 pub(crate) async fn query_playback_lease_row(
     client: &impl PgQuery,
     user_id: &str,
@@ -723,7 +513,6 @@ pub(crate) async fn query_playback_lease_row(
     rows.first().map(playback_lease_from_row).transpose()
 }
 
-/// A lease row selected with `playback_lease_select_statement`'s columns.
 pub(crate) fn playback_lease_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<crate::playback::LeaseRow, StoreError> {
@@ -740,7 +529,6 @@ pub(crate) fn playback_lease_from_row(
     })
 }
 
-/// Acquire on the caller's connection; refusal reads the incumbent on that same connection.
 #[allow(clippy::too_many_arguments)]
 pub async fn acquire_playback_lease_on(
     client: &impl PgQuery,
@@ -801,7 +589,6 @@ pub(crate) async fn acquire_playback_lease_with_expiry(
         Some(row) => Ok(crate::playback::LeaseAcquire::Acquired {
             epoch: u64_of(row.try_get("epoch").map_err(|_| StoreError)?)?,
         }),
-        // A vanished row (including a deletion-fence refusal) reads as retry-now.
         None => {
             let retry_after_secs = match query_playback_lease_row(client, user_id).await? {
                 Some(row) => row.retry_after_secs(now),
@@ -812,10 +599,6 @@ pub(crate) async fn acquire_playback_lease_with_expiry(
     }
 }
 
-/// Under the account lock, make every lapsed lease row terminal (expiry 0)
-/// in both tables before admission counts leases, so a touch carrying an
-/// earlier timestamp cannot revive one beside the lease admitted here.
-/// Rolled back with the transaction when nothing is admitted.
 pub(crate) async fn seal_lapsed_leases(
     client: &impl PgQuery,
     user_id: &str,
@@ -824,7 +607,6 @@ pub(crate) async fn seal_lapsed_leases(
     let now = i64_of(now)?;
     let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] =
         [(&user_id, Type::TEXT), (&now, Type::INT8)];
-    // Both tables in one flight, slot 0 first.
     let (zero, extra) = futures_util::future::join(
         client.execute_typed(crate::playback::playback_lease_seal_statement(), &params),
         client.execute_typed(
@@ -838,9 +620,6 @@ pub(crate) async fn seal_lapsed_leases(
     Ok(())
 }
 
-/// The account's concurrent-stream cap read inside the locked admission
-/// transaction: the live subscription's effective plan, then its `plans`
-/// row. A missing row or an unentitled account reads as the `free` caps.
 async fn locked_concurrency_cap(
     client: &impl PgQuery,
     user_id: &str,
@@ -904,7 +683,6 @@ async fn locked_concurrency_cap(
     }
 }
 
-/// The earliest lapse among the user's live extra slots, if any is live.
 pub(crate) async fn live_extra_slot_lapse(
     client: &impl PgQuery,
     user_id: &str,
@@ -922,11 +700,6 @@ pub(crate) async fn live_extra_slot_lapse(
     lapse.map(u64_of).transpose()
 }
 
-/// Slot-zero acquire that writes the browser receipt in the same statement.
-/// `None` means another play holds the lease (without `takeover`) or the
-/// deletion fence refused.
-/// Call under the account lock, after the lapsed leases are sealed and the
-/// extra slots are known to be free.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn acquire_browser_lease(
     client: &impl PgQuery,
@@ -963,10 +736,6 @@ pub(crate) async fn acquire_browser_lease(
     }
 }
 
-/// One-lease acquisition (private listening and browser
-/// playback) on slot 0. Call under the account lock: while any extra slot
-/// is still live from an ordinary multi-stream plan, the account already
-/// holds its one stream, so this reads as `Held` until that lease lapses.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn acquire_sole_playback_lease_with_expiry(
     client: &impl PgQuery,
@@ -999,7 +768,6 @@ pub(crate) async fn acquire_sole_playback_lease_with_expiry(
     .await
 }
 
-/// [`acquire_sole_playback_lease_with_expiry`] with the ordinary idle expiry.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn acquire_sole_playback_lease_on(
     client: &impl PgQuery,
@@ -1025,7 +793,6 @@ pub(crate) async fn acquire_sole_playback_lease_on(
     .await
 }
 
-/// Every lease slot the user has, ordered by slot (slot 0 first).
 pub(crate) async fn query_playback_lease_slots(
     client: &impl PgQuery,
     user_id: &str,
@@ -1048,9 +815,6 @@ pub(crate) async fn query_playback_lease_slots(
         .collect()
 }
 
-/// The lease row holding `play_id`: slot 0 when it holds the play (one
-/// query, as before), else the extra slot that does, else slot 0's row so
-/// the caller's exact-holder check refuses as before.
 pub(crate) async fn query_play_lease_row(
     client: &impl PgQuery,
     user_id: &str,
@@ -1067,9 +831,6 @@ pub(crate) async fn query_play_lease_row(
     Ok(extra.map(|(_, row)| row).or(zero))
 }
 
-/// Acquire one extra slot (1..=63) on the caller's connection. The caller
-/// chose the slot under the account lock, so zero rows (the deletion
-/// fence) reads as retry-now.
 #[allow(clippy::too_many_arguments)]
 async fn acquire_playback_lease_slot_with_expiry(
     client: &impl PgQuery,
@@ -1112,10 +873,6 @@ async fn acquire_playback_lease_slot_with_expiry(
     }
 }
 
-/// Seal, pick a slot for `session_id` under `max_streams` and acquire it
-/// with an explicit idle expiry. Call under the account lock, so two new
-/// plays cannot pick the same free slot or exceed the cap. Returns the
-/// outcome and the chosen slot.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn acquire_slotted_playback_lease_with_expiry(
     client: &impl PgQuery,
@@ -1147,9 +904,6 @@ pub(crate) async fn acquire_slotted_playback_lease_with_expiry(
     .await
 }
 
-/// The second half of [`acquire_slotted_playback_lease_with_expiry`]: pick
-/// a slot from `slots`, read after the seal under the account lock, and
-/// acquire it. Callers that pipeline the seal and slot read use this.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn acquire_chosen_lease_slot(
     client: &impl PgQuery,
@@ -1202,7 +956,6 @@ pub(crate) async fn acquire_chosen_lease_slot(
     Ok((result, slot))
 }
 
-/// Commit an admitted lease; roll back everything else (sealing included).
 async fn finish_lease_acquisition(
     tx: crate::postgres::PgTransaction<'_>,
     result: crate::playback::LeaseAcquire,
@@ -1215,8 +968,6 @@ async fn finish_lease_acquisition(
     Ok(result)
 }
 
-/// Run a holder-exact lease UPDATE on slot 0, then on the extra slots.
-/// Play ids are unique per account, so at most one row can match.
 async fn holder_lease_update(
     client: &impl PgQuery,
     statements: [&str; 2],
@@ -1236,7 +987,6 @@ async fn holder_lease_update(
     Ok(false)
 }
 
-/// Share the same exclusive account fence with privacy toggles and deletion.
 pub(crate) async fn lock_playback_account(
     db: &impl PgQuery,
     user: &str,
@@ -1265,8 +1015,6 @@ pub(crate) async fn playback_privacy_mark(
     .map_err(|_| StoreError)
 }
 
-/// Whether `tab` is a private session now. A read only: pair it with
-/// [`mark_private_play`] under the account lock.
 pub(crate) async fn private_session_active(
     db: &impl PgQuery,
     user: &str,
@@ -1282,7 +1030,6 @@ pub(crate) async fn private_session_active(
     .map_err(|_| StoreError)
 }
 
-/// Call under the account lock and commit only together with the new lease.
 pub(crate) async fn classify_play_privacy(
     db: &impl PgQuery,
     user: &str,
@@ -1297,8 +1044,6 @@ pub(crate) async fn classify_play_privacy(
     Ok(private)
 }
 
-/// Write the private-play mark and read it back in one flight. Call under
-/// the account lock, inside the lease's transaction.
 pub(crate) async fn mark_private_play(
     db: &impl PgQuery,
     user: &str,
@@ -1324,11 +1069,6 @@ pub(crate) async fn mark_private_play(
     }
 }
 
-/// Durable-slot budgets are bounded: a zero limit/window admits
-/// nothing, and the slot scan is capped at
-/// [`crate::rate_limit::MAX_BUDGET_SLOTS`] (the largest in-tree
-/// budget). Configured maxima clamp to that cap in `from_vars`, so
-/// this gate only refuses hand-built budgets, never operator config.
 fn rate_limit_budget_admissible(budget: &RateLimitBudget<'_>) -> bool {
     budget.limit != 0
         && budget.window_secs != 0
@@ -1349,29 +1089,10 @@ async fn delete_expired_rate_limit_slots(
     Ok(())
 }
 
-/// Claimed-slot attempts per [`claim_rate_limit_slot`] call. Each attempt
-/// is one statement; a retry only happens when a concurrent claim stole
-/// the selected slot between our snapshot and the insert (the conflict
-/// clause then matches nothing). Past this bound the caller fails closed
-/// as exhausted, so a contended pool degrades to denials, never to a
-/// hung gate: every attempt shares the caller's `TOTAL_TIMEOUT_MS`
-/// deadline via `Self::bounded`.
 const RATE_LIMIT_CLAIM_ATTEMPTS: u32 = 4;
 
-/// Per-attempt dispersal for [`claim_rate_limit_slot`]: successive attempts
-/// start their free-slot search at successive offsets, so K overlapping
-/// claims on one scope (parallel page loads sharing an IP budget on a
-/// fresh hourly pool) aim at K distinct slots instead of all colliding on
-/// slot 0 and spending the [`RATE_LIMIT_CLAIM_ATTEMPTS`] budget on each
-/// other. Monotonic, not random: decorrelation is all the anti-join
-/// needs, and a 32-bit counter keeps wasm32 (no OS RNG at this layer)
-/// and unit fakes deterministic.
 static CLAIM_DISPERSAL: AtomicU32 = AtomicU32::new(0);
 
-/// Claim one slot of `budget` on `client`; `Ok(Some(slot))` is the
-/// claimed slot index (the pair path needs it for its compensating
-/// release), `Ok(None)` is an exhausted budget. Caller has already
-/// deleted expired rows for `now_i`.
 async fn claim_rate_limit_slot(
     client: &impl PgQuery,
     budget: &RateLimitBudget<'_>,
@@ -1384,17 +1105,11 @@ async fn claim_rate_limit_slot(
     claim_open_rate_limit_slot(client, budget, now, now_i).await
 }
 
-/// Whether `budget` has no free slot left at `now_i`.
 async fn rate_limit_exhausted(
     client: &impl PgQuery,
     budget: &RateLimitBudget<'_>,
     now_i: i64,
 ) -> Result<bool, StoreError> {
-    // O(1) fast-fail on the exhausted path (single source of truth:
-    // `handlers::RATE_LIMIT_EXHAUSTED_SQL`, pinned by statement-shape
-    // test): without this guard every denied request pays one DELETE
-    // plus a full-pool anti-join claim that finds nothing. A concurrent
-    // race that passes this snapshot simply fails closed below.
     let exhausted = client
         .query_typed(
             handlers::RATE_LIMIT_EXHAUSTED_SQL,
@@ -1413,7 +1128,6 @@ async fn rate_limit_exhausted(
     Ok(exhausted >= i64::try_from(budget.limit).map_err(|_| StoreError)?)
 }
 
-/// Claim a free-or-expired slot after [`rate_limit_exhausted`] reported room.
 async fn claim_open_rate_limit_slot(
     client: &impl PgQuery,
     budget: &RateLimitBudget<'_>,
@@ -1421,20 +1135,8 @@ async fn claim_open_rate_limit_slot(
     now_i: i64,
 ) -> Result<Option<i32>, StoreError> {
     let expires_at = i64_of(now.saturating_add(budget.window_secs))?;
-    // One statement per attempt, never one per occupied slot: the
-    // `generate_series` anti-join selects a free-or-expired slot pool-wide
-    // from a per-attempt rotated start, so an admitted request costs O(1)
-    // round trips no matter how full the pool is. A sequential per-slot
-    // loop would make the Nth admitted request pay N conflicting upserts
-    // inside one transaction (up to ~3300 for the bearer pair near the
-    // hourly cap), hitting the store deadline as a 404 before the budget
-    // is used up.
     let limit_hi = i32::try_from(budget.limit.saturating_sub(1)).map_err(|_| StoreError)?;
     for _ in 0..RATE_LIMIT_CLAIM_ATTEMPTS {
-        // Fresh offset per attempt, not per call: a loser re-enters at a
-        // different start instead of queueing behind the winner's slot.
-        // Masked to the budget so the modulo below always lands in range
-        // (the exhausted fast-fail above already returned for limit 0).
         let start =
             u64::from(CLAIM_DISPERSAL.fetch_add(1, Ordering::Relaxed)) % budget.limit.max(1);
         let start_i = i64_of(start)?;
@@ -1466,9 +1168,6 @@ async fn claim_open_rate_limit_slot(
     }
     Ok(None)
 }
-/// Claim a member rate slot (`budget.scope_key` is the user id) in one
-/// transaction. ADR 0002 rule 3: the share lock holds off a deletion marker
-/// until the slot commits; a missing or fenced account claims none (`None`).
 pub(crate) async fn reserve_member_rate_limit_on(
     client: &mut impl PgConnect,
     budget: &RateLimitBudget<'_>,
@@ -1492,11 +1191,6 @@ pub(crate) async fn reserve_member_rate_limit_on(
     Ok(Some(claimed.is_some()))
 }
 
-/// Race `future` against a `timeout_ms` budget, returning the caller's
-/// opaque `error` on expiry. [`PgStore::connect`] uses this with the vault
-/// dial/total budgets; the timer is platform-appropriate (Worker `Delay`
-/// on wasm32, `futures-timer` natively). Expiry wins ties; both futures
-/// drop before the caller observes the result.
 pub async fn with_deadline<T, E>(
     future: impl Future<Output = Result<T, E>>,
     timeout_ms: u64,
@@ -1511,8 +1205,6 @@ pub async fn with_deadline<T, E>(
     let mut future = std::pin::pin!(future);
     let mut error = Some(error);
     std::future::poll_fn(|cx| {
-        // Worker Delay arms on first poll, so poll it before starting I/O.
-        // Expiry wins if both become ready together; there is no late retry.
         if deadline.as_mut().poll(cx).is_ready() {
             crate::postgres::note_expiry();
             let error = error.take().expect("deadline fires once");
@@ -1521,7 +1213,6 @@ pub async fn with_deadline<T, E>(
         future.as_mut().poll(cx)
     })
     .await
-    // Both futures are dropped here, before the caller observes the result.
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1532,9 +1223,6 @@ enum MirrorBinding {
 
 impl MirrorBinding {
     fn from_env(env: &Env) -> Self {
-        // Only a genuinely absent binding enables no-enrichment mode. A
-        // present invalid binding (or a lookup exception) still fails through
-        // connect_mirror's opaque mirror_binding diagnostic, never degrades.
         match worker::js_sys::Reflect::get(
             env,
             &worker::wasm_bindgen::JsValue::from_str(MIRROR_HYPERDRIVE_BINDING),
@@ -1550,7 +1238,6 @@ pub(crate) mod private_browser_custody;
 #[path = "private_browser_worker.rs"]
 pub(crate) mod private_browser_worker;
 
-/// Only ordinary app connections (gate `Some(false)`) and Env-less test stores pool.
 fn reuses_app_connection(gate: Option<Option<bool>>) -> bool {
     matches!(gate, None | Some(Some(false)))
 }
@@ -1564,7 +1251,6 @@ struct PgStore {
     env: Option<Env>,
     trace_id: String,
     mirror_binding: MirrorBinding,
-    /// This request's idle app connection, reused by the next Store call.
     app_client: crate::postgres::AppClientSlot,
     #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
     work_deadline_observer: Option<std::rc::Rc<std::cell::Cell<bool>>>,
@@ -1598,7 +1284,6 @@ pub(crate) async fn private_trial_store_connected(env: Env, owned_billing: bool)
     if owned_billing {
         return store.run_owned_billing(async |_| Ok(())).await.is_ok();
     }
-    // Drop the pooled loan before `store`, which it borrows.
     let connected = store.connect().await.is_ok();
     connected
 }
@@ -1618,8 +1303,6 @@ struct CatalogueTestMirror {
 pub type PreflightTestHook =
     Box<dyn FnOnce() -> std::pin::Pin<Box<dyn Future<Output = Result<(), StoreError>>>>>;
 
-/// Test seam: run a hook at a named point inside the production store method,
-/// so a second writer can be raced against it.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 pub trait PreflightHookStore {
     fn set_preflight_hook(&self, phase: &'static str, hook: PreflightTestHook);
@@ -1637,8 +1320,6 @@ impl PreflightHookStore for PgStore {
     }
 }
 
-/// Inject connection acquisition only; execute the production catalogue SQL,
-/// decoders, early returns and error propagation against disposable PostgreSQL.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 pub fn catalogue_store_for_postgres_test(
     app: tokio_postgres::Client,
@@ -1647,7 +1328,6 @@ pub fn catalogue_store_for_postgres_test(
     attempts: std::rc::Rc<std::cell::Cell<usize>>,
 ) -> impl Store + PreflightHookStore {
     PgStore {
-        // One injected client, then none: these fixtures never pool.
         app_client: crate::postgres::AppClientSlot::unpooled(),
         env: None,
         trace_id: "postgres-catalogue-test".into(),
@@ -1666,14 +1346,11 @@ pub fn catalogue_store_for_postgres_test(
     }
 }
 
-/// Inject only connection acquisition; the handler still executes the real
-/// PgStore method, deadline, digest forwarding, transaction and decoder.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 pub fn session_retry_store_for_postgres_test(
     client: tokio_postgres::Client,
 ) -> impl Store + SingleUseStore {
     PgStore {
-        // One injected client, then none: these fixtures never pool.
         app_client: crate::postgres::AppClientSlot::unpooled(),
         env: None,
         trace_id: "postgres-refresh-test".into(),
@@ -1684,9 +1361,6 @@ pub fn session_retry_store_for_postgres_test(
     }
 }
 
-/// Test-only connection acquisition for dispatch paths that call several
-/// production Store methods. Each checkout must be from the disposable DB.
-/// Like production, later Store calls reuse the idle connection.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 pub fn playback_store_for_postgres_test<F, Fut>(connect: F) -> impl Store + SingleUseStore
 where
@@ -1696,7 +1370,6 @@ where
     test_connect_store(connect, Default::default())
 }
 
-/// [`playback_store_for_postgres_test`] with one checkout per Store call.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 pub fn unpooled_playback_store_for_postgres_test<F, Fut>(connect: F) -> impl Store + SingleUseStore
 where
@@ -1706,8 +1379,6 @@ where
     test_connect_store(connect, crate::postgres::AppClientSlot::unpooled())
 }
 
-/// Test-only: PIDs of a finished loan, the next call and the call after a
-/// cut-off loan; whether the cut-off and a closed-gate checkout failed.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 pub async fn pooled_loan_expiry_for_postgres_test<F, Fut>(connect: F) -> (i32, i32, i32, bool, bool)
 where
@@ -1769,7 +1440,6 @@ where
     }
 }
 
-/// Exercise the production Store acquisition with a disposable connection.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 #[allow(clippy::too_many_arguments)]
 pub async fn private_aware_lease_for_postgres_test(
@@ -1804,7 +1474,6 @@ pub async fn private_aware_lease_for_postgres_test(
     .await
 }
 
-/// The one-lease private acquisition on a disposable connection.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 pub async fn sole_lease_for_postgres_test(
     client: &tokio_postgres::Client,
@@ -1826,8 +1495,6 @@ pub async fn sole_lease_for_postgres_test(
     .await
 }
 
-/// [`private_aware_lease_for_postgres_test`] for a plan allowing
-/// `max_streams` concurrent leases.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 #[allow(clippy::too_many_arguments)]
 pub async fn lease_slots_for_postgres_test(
@@ -1862,11 +1529,6 @@ pub async fn lease_slots_for_postgres_test(
     .await
 }
 
-/// The log-safe shape of a dead driver task: the 5-char Postgres `SqlState`
-/// code only, never the message/detail (which can carry host/role strings).
-/// `tokio_postgres::Error` extracts the real code; test stubs return fixed
-/// shapes so the leak-proof test can feed hostile strings through the same
-/// path production uses.
 trait DriverErrorCode {
     fn sqlstate(&self) -> Option<String>;
 }
@@ -1877,8 +1539,6 @@ impl DriverErrorCode for tokio_postgres::Error {
     }
 }
 
-/// The cache key of one artist or album read; the id is lowercase, as the
-/// mirror compares it.
 fn mirror_page_key(env: Option<&Env>, slug: &str, mbid: &str) -> Option<String> {
     catalogue_cache::key(
         env,
@@ -1961,9 +1621,7 @@ impl PgStore {
         Ok(Some(entries))
     }
 
-    /// Prepare an exact-target fold and commit it through the owned transaction.
-    /// The callback must exhaust the paid invoice list and each line list.
-    #[allow(dead_code)] // Off-route until the release caller is enabled.
+    #[allow(dead_code)]
     async fn reconcile_owned_subscription(
         &self,
         user_id: &str,
@@ -1993,7 +1651,7 @@ impl PgStore {
         Ok(outcome)
     }
 
-    #[allow(dead_code)] // Caller activation is a separate slice.
+    #[allow(dead_code)]
     async fn reconcile_locked_subscription(
         &self,
         user_id: &str,
@@ -2037,8 +1695,6 @@ impl PgStore {
         .await
     }
 
-    // The dormant workerd controls exercise the original transaction and
-    // its lock-order probes. Paid dispatch uses the account fence below.
     #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
     async fn store_reconcile_owned(
         &self,
@@ -2158,7 +1814,6 @@ impl PgStore {
             .transpose()
             .map_err(|_| StoreError)?
             .flatten();
-        // Require the exact selector even if both selectors return the same row.
         #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
         if self.webhook_ack_control()
             && target_subscription_id != Some(billing_webhook_ack_test::SUBSCRIPTION)
@@ -2216,8 +1871,6 @@ impl PgStore {
         })
     }
 
-    /// NEW-play acquisition. The account lock serializes privacy toggles,
-    /// including when the session has no privacy row yet.
     #[allow(clippy::too_many_arguments)]
     async fn acquire_private_aware_lease(
         &self,
@@ -2247,16 +1900,11 @@ impl PgStore {
                     return Err(StoreError);
                 }
                 classify_play_privacy(&tx, user_id, session_id, &key, now).await?;
-                // The caller read the plan before the lock; a newer request
-                // may have committed under a lowered cap since. Never widen
-                // past the plan the account holds now.
                 let max_streams = if max_streams > 1 {
                     max_streams.min(locked_concurrency_cap(&tx, user_id, now).await?)
                 } else {
                     max_streams
                 };
-                // One stream (the private path, or a cap-1 plan) means one
-                // live lease in all: refuse while any extra slot is live.
                 if max_streams <= 1 {
                     let result = acquire_sole_playback_lease_on(
                         &tx,
@@ -2271,9 +1919,6 @@ impl PgStore {
                     .await?;
                     return finish_lease_acquisition(tx, result).await;
                 }
-                // The account lock serializes slot choice with every other
-                // acquisition for this user, so two new plays cannot pick
-                // the same free slot or exceed the cap.
                 let (result, _) = acquire_slotted_playback_lease_with_expiry(
                     &tx,
                     user_id,
@@ -2360,9 +2005,7 @@ impl PgStore {
         Ok(())
     }
 
-    /// The request's idle app connection, else a fresh [`Self::connect_owned`].
     async fn connect(&self) -> Result<crate::postgres::PooledClient<'_>, StoreError> {
-        // Re-run the arming gate per checkout: trial and smoke connections redial.
         let gate = self.env.as_ref().map(trial_database_armed);
         #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
         let gate = TEST_GATE.get().or(gate);
@@ -2375,7 +2018,6 @@ impl PgStore {
         Ok(crate::postgres::PooledClient::new(client, slot))
     }
 
-    /// A fresh connection outside the slot, for the owned billing `BEGIN`.
     async fn connect_owned(&self) -> Result<PgClient, StoreError> {
         #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
         if self.webhook_ack_control() {
@@ -2394,9 +2036,6 @@ impl PgStore {
             return connect().await.map(PgClient::new);
         }
         let env = self.env.as_ref().ok_or(StoreError)?;
-        // The phase in progress when the connect fails (or the deadline
-        // fires) names the `api.db.connect_failed.*` record below; the
-        // caller still sees only the opaque `StoreError`.
         let reached = std::cell::Cell::new("api.db.connect_failed.binding");
         // One overall budget encloses dial, handshake and driver spawn: the
         // handshake consumes the time left after dial rather than resetting
@@ -2437,9 +2076,6 @@ impl PgStore {
                         .secure_transport(worker::SecureTransport::StartTls)
                         .connect(hyperdrive.host(), hyperdrive.port())
                         .map_err(|_| StoreError)?;
-                    // The builder connect is synchronous; the actual dial
-                    // completes when the socket opens, bounded by the vault
-                    // dial budget shared with the test-connection probe.
                     reached.set("api.db.connect_failed.dial");
                     with_deadline(
                         async { socket.opened().await.map(|_| ()).map_err(|_| StoreError) },
@@ -2457,8 +2093,6 @@ impl PgStore {
                         .await
                         .map(|(client, connection)| (PgClient::new(client), connection))
                         .map_err(|_| StoreError)?;
-                    // The driver outlives the handler but still belongs to this request.
-                    // Own its resolved trace and normalized build identity in the task.
                     let trace_id = self.trace_id.clone();
                     let build_sha = build_sha_from_env(env);
                     wasm_bindgen_futures::spawn_local(async move {
@@ -2484,7 +2118,6 @@ impl PgStore {
         connected
     }
 
-    /// Keyset mirror page over member pairs, probing `limit + 1` rows.
     async fn mirror_track_page(
         &self,
         pairs: &[(String, String)],
@@ -2536,11 +2169,6 @@ impl PgStore {
         }
     }
 
-    /// Mirror-cluster connection for the MusicBrainz enrichment reads (ADR
-    /// 0002 §1): same dial/handshake/timeout shape as [`Self::connect`],
-    /// against the `MB_DB` binding instead of `HYPERDRIVE`. Failure phases
-    /// are the `mirror_*` literals so an incident names the cluster that
-    /// refused; empty app results never need a mirror connection.
     async fn connect_mirror(&self) -> Result<PgClient, StoreError> {
         #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
         if let Some(mirror) = &self.test_mirror {
@@ -2548,9 +2176,6 @@ impl PgStore {
             return mirror.client.borrow_mut().take().ok_or(StoreError)?;
         }
         let env = self.env.as_ref().ok_or(StoreError)?;
-        // The phase in progress when the connect fails (or the deadline
-        // fires) names the `api.db.connect_failed.mirror_*` record below;
-        // the caller still sees only the opaque `StoreError`.
         let reached = std::cell::Cell::new("api.db.connect_failed.mirror_binding");
         let connected = with_deadline(
             async {
@@ -2601,8 +2226,6 @@ impl PgStore {
         connected
     }
 
-    /// Read the recording-duration rung from a configured mirror. An
-    /// absent binding or key needs no probe; configured failures propagate.
     async fn mb_duration_for(&self, mbid: Option<&str>) -> Result<Option<u64>, StoreError> {
         let Some(mbid) = mbid else {
             return Ok(None);
@@ -2631,9 +2254,6 @@ impl PgStore {
         }
     }
 
-    /// Map one `billing_operations` row to its single-flight shape: the
-    /// payload fields parse tolerantly (a corrupt payload degrades to no
-    /// reuse, never to a blocked flight).
     fn checkout_op_from_row(
         row: &tokio_postgres::Row,
     ) -> Result<crate::billing_reconcile::StoredCheckoutOp, StoreError> {
@@ -2657,7 +2277,6 @@ impl PgStore {
         })
     }
 
-    /// The member's hidden songs and artists, read on a connection the caller holds.
     async fn hidden_rows(
         &self,
         db: &impl crate::postgres::PgQuery,
@@ -2682,8 +2301,6 @@ impl PgStore {
             .collect()
     }
 
-    /// Opaque `StoreError` for a failed statement, after an
-    /// `api.db.statement_failed.<operation>` record (`event` names it).
     fn statement_failed(&self, event: &str) -> StoreError {
         let build_sha = self
             .env
@@ -2694,8 +2311,6 @@ impl PgStore {
         StoreError
     }
 
-    /// One more read on the response's mirror transaction. Credits only add to
-    /// a hit, so a failed read is recorded and each keeps its release artist.
     async fn attach_credits<T: crate::catalogue_credit::Credited>(
         &self,
         db: &impl crate::postgres::PgQuery,
@@ -2710,10 +2325,6 @@ impl PgStore {
         }
     }
 
-    /// Fixed-shape Postgres error class for a dead driver task: the 5-char
-    /// `SqlState` code only, never the message/detail (which can carry host,
-    /// role or other identifiers). Anything that is not exactly five ASCII
-    /// alphanumerics maps to `None` so only the fixed shape can reach logs.
     fn sqlstate_of(code: Option<&tokio_postgres::error::SqlState>) -> Option<String> {
         let code = code?.code().to_string();
         (code.len() == 5 && code.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(code)
@@ -2739,8 +2350,6 @@ impl PgStore {
         }
     }
 
-    /// Names which headless playback open failed; the caller still sees
-    /// only the opaque `StoreError`.
     fn record_open_failure<T>(
         &self,
         event: &str,
@@ -2757,10 +2366,6 @@ impl PgStore {
         opened
     }
 
-    /// The one database-failure record shape. No detail in logs: driver
-    /// errors can carry host/role strings, so only the fixed event name
-    /// says where it failed, plus the optional fixed-shape `sqlstate`
-    /// 5-char code (never message/detail).
     fn db_failure(
         event: &str,
         trace_id: &str,
@@ -2841,9 +2446,6 @@ fn user_from_row(row: &tokio_postgres::Row) -> Result<UserRecord, StoreError> {
     })
 }
 
-/// One `invite_codes` row (migration 0033). Expects the extended
-/// column set; `issuer_email` is present only in the by-hash lookup's
-/// join, so a missing column mappers to `None` there.
 fn invite_from_row(row: &tokio_postgres::Row) -> Result<InviteRecord, StoreError> {
     let opt_u64 = |name: &str| -> Result<Option<u64>, StoreError> {
         row.try_get::<_, Option<i64>>(name)
@@ -2893,10 +2495,6 @@ pub(crate) const NATIVE_REST_COLUMNS: &str =
     "id, user_id, label, key_prefix, key_hmac, pepper_version, \
      scopes, created_at, expires_at, last_used_at, revoked_at, created_from_ip";
 
-/// Map a `native_rest_credentials` row (migration 0019). Stored scopes
-/// that no longer parse are a data-corruption signal: the row fails
-/// closed (`StoreError`, never an authenticated caller) rather than
-/// authorizing a narrowed or widened set.
 pub(crate) fn native_credential_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<NativeCredentialRow, StoreError> {
@@ -2929,9 +2527,6 @@ pub(crate) fn native_credential_from_row(
     })
 }
 
-/// Map one app-side library page row (migration 0035, no mirror data) to
-/// the catalogue page row. Selected ids arrive as `text`; the unnest
-/// ordinal arrives as bigint, the job array as `TEXT[]`.
 fn catalogue_library_page_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<crate::catalogue::LibraryPageRow, StoreError> {
@@ -2945,9 +2540,6 @@ fn catalogue_library_page_from_row(
     })
 }
 
-/// Map one mirror recording hit (title, duration by recording MBID) to the
-/// catalogue hit. `mbid::text` arrives lowercase; assembly normalizes both
-/// sides through `enrichment_key` anyway.
 fn catalogue_library_recording_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<crate::catalogue::LibraryRecordingHit, StoreError> {
@@ -2958,8 +2550,6 @@ fn catalogue_library_recording_from_row(
     })
 }
 
-/// Map one mirror occurrence hit (medium/track position for a
-/// (release, recording) pair) to the catalogue hit.
 fn catalogue_library_track_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<crate::catalogue::LibraryTrackHit, StoreError> {
@@ -2973,7 +2563,6 @@ fn catalogue_library_track_from_row(
     })
 }
 
-/// Map one mirror release hit (title with artist) to the catalogue hit.
 fn catalogue_library_release_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<crate::catalogue::LibraryReleaseHit, StoreError> {
@@ -2989,7 +2578,6 @@ fn catalogue_library_release_from_row(
 const SESSION_BY_ID_SQL: &str = "SELECT id, user_id, created_at, expires_at, \
      rotation_counter, revoked FROM sessions WHERE id = $1";
 
-/// `query_opt`'s rule: more than one row is an error.
 fn one_session(rows: &[tokio_postgres::Row]) -> Result<Option<SessionRecord>, StoreError> {
     if rows.len() > 1 {
         return Err(StoreError);
@@ -3009,8 +2597,6 @@ fn session_record_from_row(row: &tokio_postgres::Row) -> Result<SessionRecord, S
     })
 }
 
-/// Map an `mb_artist` row to the catalogue row (`country` is `CHAR(2)`,
-/// cast to text in SQL like the mirror worker's lookup).
 fn catalogue_artist_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<crate::catalogue::ArtistDbRow, StoreError> {
@@ -3023,7 +2609,6 @@ fn catalogue_artist_from_row(
     })
 }
 
-/// Map an artist-joined `mb_release` row to the catalogue row.
 fn catalogue_release_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<crate::catalogue::ReleaseDbRow, StoreError> {
@@ -3037,8 +2622,6 @@ fn catalogue_release_from_row(
     })
 }
 
-/// Map a native release read (`releases_list_with_group_statement`,
-/// `release_read_statement`) to its row plus release group.
 fn catalogue_release_with_group_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<crate::catalogue::ReleaseWithGroup, StoreError> {
@@ -3048,7 +2631,6 @@ fn catalogue_release_with_group_from_row(
     })
 }
 
-/// Map a fully joined `mb_track` occurrence row to the catalogue row.
 fn catalogue_track_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<crate::catalogue::TrackDbRow, StoreError> {
@@ -3065,7 +2647,6 @@ fn catalogue_track_from_row(
     })
 }
 
-/// Map one app-side member release row to the catalogue row.
 fn catalogue_member_release_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<crate::catalogue::MembershipReleaseRow, StoreError> {
@@ -3074,8 +2655,6 @@ fn catalogue_member_release_from_row(
     })
 }
 
-/// Map one app-side member (release, recording) pair row to the catalogue
-/// row.
 fn catalogue_member_pair_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<crate::catalogue::MembershipTrackPairRow, StoreError> {
@@ -3085,8 +2664,6 @@ fn catalogue_member_pair_from_row(
     })
 }
 
-/// Map one release-detail track row (recording columns only; the release
-/// context joins in [`crate::catalogue::assemble_release_detail`]).
 fn catalogue_release_track_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<crate::catalogue::ReleaseTrackDbRow, StoreError> {
@@ -3106,15 +2683,11 @@ enum ClaimOutcome {
     Expired(i64),
 }
 
-/// Shared by standalone claims and registration's transaction: keep every
-/// single-use predicate and its bind order identical across both paths.
 async fn claim_single_use_on(
     client: &impl PgQuery,
     candidate: SingleUseClaim<'_>,
 ) -> Result<ClaimOutcome, StoreError> {
     let statement = candidate.statement();
-    // Unnamed via `query_typed` (TWO-434): registration finish runs these
-    // claims through Hyperdrive, where a named `sN` statement can fail.
     type Param<'a> = (&'a (dyn tokio_postgres::types::ToSql + Sync), Type);
     let rows = match &candidate {
         SingleUseClaim::MagicLink { record, now } => {
@@ -3142,9 +2715,6 @@ async fn claim_single_use_on(
             client.query_typed(statement, &params[..]).await
         }
         SingleUseClaim::Invite { record } => {
-            // The spend stamps come from `prepare_invite_redemption`;
-            // a record without them was never prepared and must not
-            // claim (bind would otherwise spend as user "" at 0).
             let (Some(redeemed_by), Some(redeemed_at)) =
                 (record.redeemed_by.as_deref(), record.redeemed_at)
             else {
@@ -3174,8 +2744,6 @@ async fn claim_single_use_on(
 }
 
 async fn try_observe_invite_expiry(client: &mut impl PgConnect, id: i64) {
-    // Isolate the audit from both enrollment and the outward denial. Bound
-    // the query server-side too, in case the client stops awaiting it.
     const AUDIT_BUDGET_MS: u64 = 1_000;
     let _ = PgStore::bounded(
         async {
@@ -3312,14 +2880,10 @@ async fn complete_registration_on(
     let transaction = client.transaction().await.map_err(|_| StoreError)?;
     let owner_bootstrap = invite.is_some_and(|record| record.owner_bootstrap);
     if owner_bootstrap {
-        // Serialize the no-admin predicate with every users writer, including
-        // the protected operator promotion. Acquire before any row locks.
         transaction
             .query_typed("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE", &[])
             .await?;
     }
-    // Reaping locks parents before cascading to proofs. Take the compatible
-    // enrollment lock first, so a reaper skips us even after our proofs expire.
     let parent = transaction
         .query_typed(
             "SELECT id FROM users WHERE id = $1 FOR KEY SHARE",
@@ -3327,13 +2891,9 @@ async fn complete_registration_on(
         )
         .await
         .map_err(|_| StoreError)?;
-    // `query_opt`'s rule: exactly one parent row, else the claim fails.
     if parent.len() != 1 {
         return Err(StoreError);
     }
-    // Lock the issuer and live billing row before the invite. Issuance and
-    // erasure also acquire the user first. A committed lapse or demotion
-    // wins over a stale preflight, and state cannot change during enrollment.
     let issuer_deadline = if let Some(record) = invite.filter(|_| !owner_bootstrap) {
         Some(
             invite_issuer_deadline_on(&transaction, record)
@@ -3356,8 +2916,6 @@ async fn complete_registration_on(
     for claim in claims {
         match claim_single_use_on(&transaction, claim).await? {
             ClaimOutcome::Expired(id) => {
-                // No credential or proof may survive the denial. The expiry
-                // audit is independent and must not keep these locks held.
                 transaction.rollback().await.map_err(|_| StoreError)?;
                 try_observe_invite_expiry(client, id).await;
                 return Err(StoreError);
@@ -3392,7 +2950,6 @@ async fn complete_registration_on(
                 ],
             ).await?
         } else {
-            // Recheck the issuer and its deadline with the invite and window locked.
             transaction
             .query_typed(
                 "UPDATE users SET invited_by = i.issued_by, invite_code_hash = i.code_hash
@@ -3431,8 +2988,6 @@ async fn complete_registration_on(
             .map_err(|_| StoreError)?;
     }
     insert_credential_on(&transaction, credential).await?;
-    // Any earlier error or deadline drops the transaction and rolls back
-    // every claim before another request can observe a partial enrollment.
     transaction.commit().await.map_err(|_| StoreError)
 }
 
@@ -3445,9 +3000,6 @@ async fn reap_unverified_users_on(
     let cutoff = i64_of(now.saturating_sub(ttl_secs))?;
     let now = i64_of(now)?;
     let transaction = client.read_committed().await.map_err(|_| StoreError)?;
-    // Signup-path statements run unnamed via `query_typed` (TWO-434, same
-    // Hyperdrive reason as the mint path): no `sN` prepared statement can
-    // collide on, or go missing from, a pooled backend between round-trips.
     let candidates = transaction
         .query_typed(
             &handlers::lock_unverified_users_sql(),
@@ -3486,8 +3038,6 @@ async fn reap_unverified_users_on(
 }
 
 async fn prune_expired_challenges_on(client: &impl PgQuery, now: u64) -> Result<(), StoreError> {
-    // Enrollment may hold a challenge while waiting on a later claim. Do not
-    // stall unrelated auth starts once it expires; a later prune retries it.
     client
         .query_typed(
             "DELETE FROM auth_challenges WHERE id IN (\
@@ -3500,27 +3050,6 @@ async fn prune_expired_challenges_on(client: &impl PgQuery, now: u64) -> Result<
     Ok(())
 }
 
-/// Admin role write (migration 0028): serialize every admin write,
-/// re-read the actor's role locked, lock the subject row, then the
-/// UPDATE and its extended audit row commit together or not at all.
-/// The subject lock is what makes the audited old value the value
-/// actually replaced: a concurrent writer either committed before the
-/// lock (and the locked read sees its value) or waits behind it.
-///
-/// The actor re-check closes the guard race: the handler's fresh role
-/// read happened outside this transaction, so two admins could pass
-/// the guard concurrently and demote each other to zero admins. The
-/// shared `admin_writes` advisory lock runs admin writes one at a
-/// time in a fixed lock order (serialization, then actor row, then
-/// subject row — settings writes take their per-key lock last), so
-/// opposing demotions cannot deadlock: the first commits, and the
-/// second then re-reads its actor role as `member` and applies
-/// nothing. The actor row lock additionally fences against any other
-/// writer of the actor's role until commit. A missing subject writes
-/// and audits nothing, and so does a subject scheduled for deletion:
-/// ADR 0002 rule 3 fences every writer once `deleting_at` is set, and
-/// a role granted here would stay effective (the admin guard reads
-/// the role fresh per request) until erasure.
 async fn admin_set_user_role_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,
@@ -3572,9 +3101,6 @@ async fn admin_set_user_role_on(
     else {
         return Ok(AdminWriteOutcome::SubjectMissing);
     };
-    // The fence is read under the subject row lock, so a deletion
-    // scheduled concurrently either committed first (and is seen
-    // here) or waits behind this transaction.
     if locked[0]
         .try_get::<_, bool>("deleting")
         .map_err(|_| StoreError)?
@@ -3611,18 +3137,6 @@ async fn admin_set_user_role_on(
     Ok(AdminWriteOutcome::Applied(Some(previous)))
 }
 
-/// Admin settings write (migration 0028): one transaction, like the
-/// role write, under the same fixed lock order — the shared
-/// `admin_writes` serialization lock first (so a demotion committed
-/// before this write holds the lock is visible to the actor re-check,
-/// and any later demotion queues behind this commit), then the actor
-/// row, then the per-key advisory lock. That per-key lock serializes
-/// writers of the same key — including concurrent first writes of an
-/// absent key, where there is no row for `FOR UPDATE` to serialize
-/// on — so the subsequent locked read returns the value this write
-/// actually replaces (including a just-committed one) for the audit
-/// row and the response. An actor demoted before the re-check writes
-/// and audits nothing.
 async fn admin_set_app_setting_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,
@@ -3714,9 +3228,6 @@ async fn admin_set_app_setting_on(
     Ok(AdminWriteOutcome::Applied(previous))
 }
 
-/// Read one stored admin job row (migration 0034) from a locked SELECT:
-/// `None` for unknown ids and pipeline rows (the readers fence on
-/// `source = 'admin'`, so the pipeline ledger never leaks through).
 /// `file_count`/`segment_count` are INTEGER columns, so they decode as
 /// `i32` — tokio-postgres rejects an INT4 column for `i64`, even on
 /// NULL, which would fail every accepted-job read closed.
@@ -3745,15 +3256,6 @@ fn stored_admin_ingest_job_from(
     })
 }
 
-/// Admin ingest upload (migration 0034): one transaction, like the role
-/// and settings writes, under the same fixed lock order — the shared
-/// `admin_writes` serialization lock first (so a demotion committed
-/// before this upload holds the lock is visible to the actor re-check,
-/// and concurrent same-content uploads serialize instead of racing),
-/// then the actor row. The content-derived id converges duplicates:
-/// the locked re-select finds the pre-existing row, so the replay
-/// writes nothing new except its own audit row; only the first attempt
-/// inserts the job, the original and the accepted audit shape.
 async fn admin_ingest_upload_on(
     client: &mut impl PgConnect,
     attempt: &AdminIngestAttempt,
@@ -3766,13 +3268,6 @@ async fn admin_ingest_upload_on(
         )
         .await
         .map_err(|_| StoreError)?;
-    // The actor row locks here so a deletion scheduled concurrently
-    // either committed first (and is seen below) or waits behind this
-    // transaction. ADR 0002 rule 3 fences every writer of user-owned
-    // state: the upload's job/original rows carry the actor's id under
-    // an ON DELETE RESTRICT FK, so a deleting actor is refused like any
-    // other fenced writer (typed 409, nothing written or audited),
-    // exactly like the role write fences its deleting subject.
     let actor = transaction
         .query_typed(
             "SELECT role, deleting_at IS NOT NULL AS deleting FROM users WHERE id = $1 FOR UPDATE",
@@ -3810,9 +3305,6 @@ async fn admin_ingest_upload_on(
     if existing.len() > 1 {
         return Err(StoreError);
     }
-    // The audit outcome for this attempt: fresh acceptances and
-    // rejections name themselves, replays converge. A duplicate of a
-    // rejected upload re-attaches the stored reason below.
     let outcome: &str = match (&attempt.failure, existing.first()) {
         (None, None) => "accepted",
         (Some(_), None) => "rejected",
@@ -3885,10 +3377,6 @@ async fn admin_ingest_upload_on(
     } else {
         "queued"
     };
-    // INTEGER columns bind `i32` (like every other INTEGER write in
-    // this file, e.g. the KEK version below): an `i64` param against an
-    // INTEGER column depends on assignment-cast tolerance the reads
-    // above already refuse, so both sides speak the column width.
     let file_count = attempt
         .file_count
         .map(|v| i32::try_from(v).map_err(|_| StoreError))
@@ -4009,11 +3497,6 @@ async fn admin_ingest_upload_on(
     })
 }
 
-/// Store-level admin ingest delete (migration 0034, no route serves
-/// it): the original goes first, then the job, under the actor
-/// re-check — the `RESTRICT` order. A second delete of the same id
-/// reports `Missing`; a re-upload afterwards lands a fresh row. No
-/// audit row: deletion writes no new observable state.
 async fn admin_ingest_delete_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,
@@ -4052,9 +3535,6 @@ async fn admin_ingest_delete_on(
         )
         .await
         .map_err(|_| StoreError)?;
-    // `RETURNING id`: a DELETE without RETURNING yields no result
-    // rows, so the emptiness check below would always report Missing
-    // even when the transaction just removed the job.
     let deleted = transaction
         .query_typed(
             "DELETE FROM ingest_jobs WHERE id = $1 AND source = 'admin' RETURNING id",
@@ -4071,10 +3551,6 @@ async fn admin_ingest_delete_on(
     }
     Ok(AdminIngestDeleteOutcome::Deleted)
 }
-/// Re-read the actor's role under the admin-write serialization lock;
-/// shared first step of every admin write transaction. The actor row
-/// lock fences against any other writer of the actor's role until
-/// commit (see `admin_set_user_role_on` for the full lock order).
 async fn admin_actor_locked(
     transaction: &impl PgQuery,
     actor_user_id: &str,
@@ -4103,10 +3579,6 @@ async fn admin_actor_locked(
     Ok(crate::admin::is_admin_role(actor_role.as_deref()))
 }
 
-/// Admin invite issue (migration 0033): the INSERT and its
-/// `invite.issued` audit row commit together under the shared
-/// admin-write locks. The audit row references the invite by the
-/// returned row id only — code plaintext and hash never appear in it.
 async fn admin_issue_invite_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,
@@ -4162,7 +3634,6 @@ async fn admin_issue_invite_on(
     Ok(AdminInviteIssueOutcome::Issued(invite_id))
 }
 
-/// Commit the whole batch under the same role lock as single issuance.
 async fn admin_issue_invite_batch_on(
     client: &mut impl PgConnect,
     actor: &str,
@@ -4179,7 +3650,6 @@ async fn admin_issue_invite_batch_on(
     if !admin_actor_locked(&transaction, actor).await? {
         return Ok(Outcome::ActorNotAdmin);
     }
-    // The guard already holds the actor row lock; deletion cannot mark it before commit.
     let actor_row = transaction
         .query_typed_one(
             "SELECT deleting_at IS NOT NULL FROM users WHERE id = $1",
@@ -4225,7 +3695,6 @@ impl From<tokio_postgres::Error> for StoreError {
     }
 }
 
-// NULL coverage is unknown. Count the union, not the sum of invoice spans.
 const MEMBER_PAID_SECONDS_SQL: &str =
     "(SELECT COALESCE(sum(extract(epoch FROM upper(span) - lower(span))), 0)
     FROM unnest((SELECT range_agg(covered_periods) FROM paid_invoice_history
@@ -4262,8 +3731,6 @@ async fn member_invite_summary_on(
     use crate::admin::SettingKey;
     use handlers::{MemberInviteOpenWindow, MemberInviteSummary, MemberInviteWindowBounds};
     let live = crate::billing::subscription_live_select_statement();
-    // A single statement supplies both the MVCC snapshot and clock. Do not
-    // take issuance locks or call any invite lookup that can audit expiry.
     let sql = format!("WITH instant AS (SELECT floor(extract(epoch FROM statement_timestamp()))::bigint AS now),
         entitlement AS ({live})
         SELECT instant.now, e.*, w.starts_at AS open_start, w.ends_at AS open_end,
@@ -4332,7 +3799,6 @@ async fn member_invite_history_on(
 ) -> Result<Option<handlers::MemberInviteHistory>, StoreError> {
     use handlers::{MemberInviteHistory, MemberInviteHistoryEntry};
     const PAGE_SIZE: usize = 50;
-    // One statement fences deletion; a NULL invite distinguishes an empty page.
     let rows = client
         .query_typed(
             "SELECT page.id, page.created_at, LEAST(page.expires_at, w.ends_at) AS expires_at,
@@ -4391,7 +3857,6 @@ async fn member_issue_invite_on(
     use MemberInviteIssueOutcome as Outcome;
     let tx = client.read_committed().await?;
     tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS).await?;
-    // Serialize spending and fence erasure without blocking FK checks.
     let issuer_lock = "SELECT invite_issuance_restricted_at FROM users
         WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE";
     use tokio_postgres::types::ToSql;
@@ -4402,7 +3867,6 @@ async fn member_issue_invite_on(
     if actor.try_get::<_, Option<i64>>(0)?.is_some() {
         return Ok(Outcome::Restricted);
     }
-    // Shared locks fence early close and billing updates without serializing issuers.
     let live = crate::billing::subscription_live_select_statement();
     let sql = format!("WITH open_window AS (
           SELECT id, starts_at, ends_at FROM invite_windows
@@ -4484,7 +3948,6 @@ async fn member_issue_invite_on(
         )
         .await?
         .try_get(0)?;
-    // Writes can wait on locks. Check against the live DB clock before commit.
     let clock = "SELECT floor(extract(epoch FROM clock_timestamp()))::bigint";
     let after = tx.query_typed_one(clock, &[]).await?;
     if let Some(reason) = refuse(after.try_get(0)?) {
@@ -4495,12 +3958,6 @@ async fn member_issue_invite_on(
     Ok(Outcome::Issued { id, expires_at })
 }
 
-/// Admin invite revoke (migration 0033): the conditional UPDATE and
-/// its `invite.revoked` audit row commit together. The invite row is
-/// locked first, so a redemption claim executing concurrently either
-/// committed first (and the locked read sees the spend) or waits and
-/// then loses to the committed `revoked_at` — revocation wins the
-/// race whenever it commits before the claim's UPDATE.
 async fn admin_revoke_invite_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,
@@ -4583,7 +4040,6 @@ async fn admin_list_invites_on(
     now: u64,
     limit: usize,
 ) -> Result<Vec<InviteRecord>, StoreError> {
-    // Match InviteRecord::status (redeemed > revoked > expired > active).
     let status_predicate = match status {
         Some("redeemed") => "(redeemed_at IS NOT NULL OR used)",
         Some("revoked") => "(redeemed_at IS NULL AND NOT used AND revoked_at IS NOT NULL)",
@@ -4595,8 +4051,6 @@ async fn admin_list_invites_on(
         }
         _ => "TRUE",
     };
-    // Project the current deadline once for both the filter and the returned row.
-    // The member's window is retained on close; stored invite expiry is untouched.
     let statement = format!(
         "SELECT * FROM (
             SELECT i.id, i.code_hash, i.used, i.created_at, i.issued_by, i.kind, i.email,
@@ -4685,8 +4139,6 @@ async fn admin_write_invite_window_on(
             }
         }
         InviteWindowWrite::Close(id) => {
-            // Request timestamps can arrive out of order under the lock. Use the
-            // committed close audit to recognize a prior close even with stale `now`.
             let shortened = transaction
                 .query_typed_opt(
                     "UPDATE invite_windows AS w SET ends_at = GREATEST(w.starts_at, $2) \
@@ -4700,7 +4152,6 @@ async fn admin_write_invite_window_on(
                 .await
                 .map_err(|_| StoreError)?;
             let Some(row) = shortened else {
-                // Already ended or empty: return the retained row without another audit.
                 let existing = transaction
                     .query_typed_opt(
                         "SELECT id, starts_at, ends_at, created_by, note FROM invite_windows WHERE id = $1",
@@ -4763,7 +4214,6 @@ impl Store for PgStore {
         key: &str,
         marked_at: u64,
     ) -> Result<(), StoreError> {
-        // Adapted from PR #982's preserved patch.
         if !crate::history_key::matches_owner_track(key, user_id, track_id)
             || !crate::history_key::valid_mark_time(marked_at)
         {
@@ -6139,7 +5589,6 @@ impl Store for PgStore {
     > {
         use crate::private_playback::browser::ServiceOpen;
         use private_browser_worker::{service, Settings};
-        // Headless playback is the only mount; the flag also gates resolution.
         if !cfg.headless_playback {
             return Ok(ServiceOpen::NotService);
         }
@@ -6282,11 +5731,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // The mint-path statements (here, insert_user,
-                // insert_session) run unnamed via `query_typed`: one
-                // Parse/Bind/Execute/Sync round-trip, so no `sN` prepared
-                // statement name can collide on, or go missing from, a
-                // Hyperdrive-pooled backend between round-trips.
                 let rows = client
                     .query_typed(
                         "SELECT id, email, created_at FROM users WHERE email = $1",
@@ -6365,7 +5809,6 @@ impl Store for PgStore {
                     )
                     .await
                     .map_err(|_| StoreError)?;
-                // `query_opt`'s rule: more than one row is an error.
                 if rows.len() > 1 {
                     return Err(StoreError);
                 }
@@ -6378,8 +5821,6 @@ impl Store for PgStore {
                                 id: r.try_get("id").map_err(|_| StoreError)?,
                                 rp_id: r.try_get("rp_id").map_err(|_| StoreError)?,
                                 origin: r.try_get("origin").map_err(|_| StoreError)?,
-                                // The schema stores expiry only; nothing downstream
-                                // authorizes on issue time.
                                 issued_at: expires_at.saturating_sub(auth::CHALLENGE_TTL_SECS),
                                 expires_at,
                                 consumed: r.try_get("consumed").map_err(|_| StoreError)?,
@@ -6504,7 +5945,6 @@ impl Store for PgStore {
         .await
     }
 
-    // Per-user prune avoids a global scan; enrollment-held tokens retry on a later issuance.
     async fn insert_magic(&self, record: &MagicLinkRecord) -> Result<(), StoreError> {
         Self::bounded(async {
         let client = self.connect().await?;
@@ -6541,7 +5981,6 @@ impl Store for PgStore {
                     )
                     .await
                     .map_err(|_| StoreError)?;
-                // `query_opt`'s rule: more than one row is an error.
                 if rows.len() > 1 {
                     return Err(StoreError);
                 }
@@ -6563,9 +6002,6 @@ impl Store for PgStore {
         .await
     }
 
-    // Staging-only code-seam outbox (migration 0018): one latest-token
-    // row per synthetic mailbox. Read-only retrieval never touches this
-    // table beyond the SELECT below.
     async fn record_qa_issued_code(
         &self,
         email: &str,
@@ -6601,7 +6037,6 @@ impl Store for PgStore {
                     )
                     .await
                     .map_err(|_| StoreError)?;
-                // `query_opt`'s rule: more than one row is an error.
                 if rows.len() > 1 {
                     return Err(StoreError);
                 }
@@ -6623,15 +6058,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // Daily count derived from accepted `ingest_jobs` rows
-                // (the daily fold table was dropped in migration 0026).
-                // `accepted_at` is BIGINT epoch seconds (the 0022 converged
-                // shape), so the UTC day is epoch/86400 — exactly the
-                // fake's epoch-day key; no local-time skew is possible.
-                // Pipeline rows only: admin-upload rows (migration 0034)
-                // carry the uploading admin's id for the FK/fence, and
-                // counting them here would burn the ordinary daily
-                // intake allowance on admin activity.
                 let rows = client
                     .query_typed(
                         "SELECT COUNT(*)::BIGINT AS ingest_jobs FROM ingest_jobs WHERE user_id = $1 \
@@ -6640,7 +6066,6 @@ impl Store for PgStore {
                     )
                     .await
                     .map_err(|_| StoreError)?;
-                // `query_opt`'s rule: more than one row is an error.
                 if rows.len() > 1 {
                     return Err(StoreError);
                 }
@@ -6663,9 +6088,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // Seed as synthetic accepted `ingest_jobs` rows for the day (the
-                // count above derives from them): deterministic QA idempotency
-                // keys make a reseed a no-op that never lowers the count.
                 client
                     .query_typed(
                         "INSERT INTO ingest_jobs (user_id, idempotency_key, accepted_at, status) \
@@ -6730,8 +6152,6 @@ impl Store for PgStore {
                     )
                     .await
                     .map_err(|_| StoreError)?;
-                // `query_opt`'s rule: the live-slot partial unique allows
-                // at most one row; more is an error, never a guess.
                 if rows.len() > 1 {
                     return Err(StoreError);
                 }
@@ -6756,9 +6176,6 @@ impl Store for PgStore {
                         })
                     })
                     .transpose()?;
-                // The ever-existed probe only matters when the live slot
-                // is empty (a live row already proves history), so skip
-                // the second query for subscribed users.
                 let ever = if live.is_some() {
                     true
                 } else {
@@ -6792,8 +6209,6 @@ impl Store for PgStore {
                     )
                     .await
                     .map_err(|_| StoreError)?;
-                // The live-slot partial unique guarantees at most one
-                // row; more is a schema violation, never "pick one".
                 if rows.len() > 1 {
                     return Err(StoreError);
                 }
@@ -6899,7 +6314,6 @@ impl Store for PgStore {
                     )
                     .await
                     .map_err(|_| StoreError)?;
-                // The aggregate always yields exactly one row (COALESCE 0).
                 if rows.len() != 1 {
                     return Err(StoreError);
                 }
@@ -6925,7 +6339,6 @@ impl Store for PgStore {
                     )
                     .await
                     .map_err(|_| StoreError)?;
-                // The aggregate always yields exactly one row (COALESCE 0).
                 if rows.len() != 1 {
                     return Err(StoreError);
                 }
@@ -7110,9 +6523,6 @@ impl Store for PgStore {
         track_id: &str,
         duration_only: bool,
     ) -> Result<crate::meter_sink::TrackMeterMeta, StoreError> {
-        // A non-UUID track has no `tracks` row to read (and the cast
-        // would fail the query besides): meter it on the fallback
-        // rung via the all-None meta, without a database round trip.
         if !crate::meter_sink::is_uuid_shaped(track_id) {
             return Ok(crate::meter_sink::TrackMeterMeta::default());
         }
@@ -7142,7 +6552,6 @@ impl Store for PgStore {
                 let ambiguous: bool = row
                     .try_get("occurrence_ambiguous")
                     .map_err(|_| StoreError)?;
-                // A recording-only match cannot identify one of several artifacts.
                 let (track_duration_ms, bitrate_kbps, file_bytes) = if ambiguous {
                     (None, None, None)
                 } else {
@@ -7204,13 +6613,6 @@ impl Store for PgStore {
                 if affected > 1 {
                     return Err(StoreError);
                 }
-                // Zero rows is ambiguous by design (statement docs):
-                // a stored row already covering this union is a
-                // convergent duplicate; anything else means the writer
-                // fence refused the write (deleting/nonexistent user)
-                // — terminal for the sink, never retried behind a
-                // deletion. Disambiguate with the select-by-key probe
-                // the statement contract prescribes.
                 let rows = client
                     .query_typed(
                         crate::ledger::ledger_select_by_key_statement(),
@@ -7249,7 +6651,6 @@ impl Store for PgStore {
             TOTAL_TIMEOUT_MS,
         )
         .await?;
-        // An optional audit timeout must not turn an invite denial into a 500.
         lookup.resolve(&mut client).await
     }
 
@@ -7297,10 +6698,6 @@ impl Store for PgStore {
     async fn redeem_magic_link(
         &self,
         magic: &MagicLinkRecord,
-        // Admission time is intentionally unused here: the claim statement
-        // re-evaluates expiry against the database clock when it executes
-        // (see `crate::magic_redemption`), so a slow admission/lookup path
-        // cannot redeem a link after its stated expiry.
         _now: u64,
         session: &SessionRecord,
     ) -> Result<bool, StoreError> {
@@ -7337,9 +6734,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // Unnamed via `query_typed` (TWO-539): every authenticated
-                // request runs this lookup through Hyperdrive, where a
-                // named `sN` statement can fail on a pooled backend.
                 let rows = client
                     .query_typed(SESSION_BY_ID_SQL, &[(&id, Type::TEXT)])
                     .await
@@ -7415,7 +6809,6 @@ impl Store for PgStore {
                     client.query_typed_one(&any_pair, &[(&signed_user_id, Type::TEXT)]),
                 )
                 .await;
-                // A failed check reads the list, which reports the failure.
                 let member = member.and_then(|row| row.try_get(0)).unwrap_or(true);
                 Ok(access?.map(|access| (access, member)))
             },
@@ -7684,12 +7077,6 @@ impl Store for PgStore {
         .await
     }
 
-    // --- Native REST credentials (ADR 0010, migration 0019) -------------------------------
-    //
-    // Every statement is parameterized; the secret itself never reaches the
-    // database (only its HMAC plus the non-secret listing prefix). The
-    // composite UNIQUE (pepper_version, key_hmac) is the lookup identity.
-
     async fn insert_native_credential(
         &self,
         row: &NativeCredentialRow,
@@ -7721,7 +7108,6 @@ impl Store for PgStore {
         .await
     }
 
-    // Production grants the runtime role only (user_id, max_concurrent_streams) on this table (0073).
     async fn service_account_ids(&self) -> Result<Vec<String>, StoreError> {
         Self::bounded(
             async {
@@ -7805,8 +7191,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // Owner-scoped and sticky: only a live row of this user
-                // transitions; an already-revoked row keeps its timestamp.
                 let transitioned = client
                     .execute_typed(
                         "UPDATE native_rest_credentials SET revoked_at = $3 \
@@ -7822,8 +7206,6 @@ impl Store for PgStore {
                 if transitioned == 1 {
                     return Ok(true);
                 }
-                // No transition: report whether the row exists at all (unknown
-                // and foreign ids both report false — no existence oracle).
                 let exists = client
                     .query_typed_opt(
                         "SELECT id FROM native_rest_credentials WHERE id = $1 AND user_id = $2",
@@ -7856,17 +7238,6 @@ impl Store for PgStore {
         .await
     }
 
-    /// Catalogue slice-1 reads. The statements live in
-    /// `crate::catalogue` (shape-pinned there); these impls only bind and
-    /// map. Collection bounds come from the catalogue constants, never
-    /// literals, so the bound and the statement cannot drift apart. The
-    /// pure-mirror reads below run on the mirror connection (ADR 0002 §1);
-    /// the library read splits across both databases (see below).
-    ///
-    /// Read the app-side page, then batch the mirror lookups for its
-    /// well-formed MBIDs. The mirror casts only values accepted by
-    /// `enrichment_key`. [`crate::catalogue::assemble_library_rows`]
-    /// preserves per-field NULL degradation.
     async fn catalogue_library(
         &self,
         user_id: &str,
@@ -7874,8 +7245,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // Unnamed via `query_typed` (TWO-539, Hyperdrive pooled
-                // backends).
                 let limit = i64::try_from(crate::catalogue::CATALOGUE_MAX_PAGE_SIZE)
                     .map_err(|_| StoreError)?;
                 let page = client
@@ -7902,8 +7271,6 @@ impl Store for PgStore {
                         &[],
                     ));
                 }
-                // Well-formed page MBIDs only, deduplicated: malformed
-                // stored values never reach a mirror probe.
                 let mut recording_mbids: Vec<String> = page
                     .iter()
                     .filter_map(|row| {
@@ -7980,11 +7347,6 @@ impl Store for PgStore {
         .await
     }
 
-    /// Member-scoped artist collection: the caller's distinct member
-    /// releases from the app ledger (the whole ledger, uncapped — capping
-    /// the input at the page size drops artists whose releases sort past
-    /// the cap), then the first page of exactly those releases' artists
-    /// from the mirror. Shared deadline.
     async fn catalogue_artists(
         &self,
         user_id: &str,
@@ -7992,8 +7354,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // Unnamed via `query_typed` (TWO-539, Hyperdrive pooled
-                // backends).
                 let limit = i64::try_from(crate::catalogue::CATALOGUE_MAX_PAGE_SIZE)
                     .map_err(|_| StoreError)?;
                 let member = client
@@ -8036,9 +7396,6 @@ impl Store for PgStore {
         .await
     }
 
-    /// Member-scoped release collection: same membership input as
-    /// [`Self::catalogue_artists`], then the first page of the member
-    /// releases themselves.
     async fn catalogue_releases(
         &self,
         user_id: &str,
@@ -8046,8 +7403,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // Unnamed via `query_typed` (TWO-539, Hyperdrive pooled
-                // backends).
                 let limit = i64::try_from(crate::catalogue::CATALOGUE_MAX_PAGE_SIZE)
                     .map_err(|_| StoreError)?;
                 let member = client
@@ -8092,12 +7447,6 @@ impl Store for PgStore {
         .await
     }
 
-    /// Member-scoped track-occurrence collection: the caller's distinct
-    /// member (release, recording) pairs from the app ledger (the whole
-    /// ledger, uncapped), then the mirror occurrences for exactly those
-    /// pairs — the pair join admits no cross-release rows, so the bound
-    /// applies to member occurrences, with exact-pair retention as the
-    /// safety net.
     async fn catalogue_tracks(
         &self,
         user_id: &str,
@@ -8105,8 +7454,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // Unnamed via `query_typed` (TWO-539, Hyperdrive pooled
-                // backends).
                 let limit = i64::try_from(crate::catalogue::CATALOGUE_MAX_PAGE_SIZE)
                     .map_err(|_| StoreError)?;
                 let member = client
@@ -8157,8 +7504,6 @@ impl Store for PgStore {
         .await
     }
 
-    /// Keyset page over a bounded batch of `limit + 1` member releases at
-    /// or after the cursor, then [`Self::mirror_track_page`].
     async fn catalogue_tracks_page(
         &self,
         user_id: &str,
@@ -8203,8 +7548,6 @@ impl Store for PgStore {
         .await
     }
 
-    /// Per-track read: the caller's member releases carrying the
-    /// recording, then the first mirror occurrence of those exact pairs.
     async fn catalogue_track(
         &self,
         user_id: &str,
@@ -8245,7 +7588,6 @@ impl Store for PgStore {
     ) -> Result<crate::catalogue_search::SearchResults, StoreError> {
         Self::bounded(
             async {
-                // What the caller can play is theirs alone: never cached.
                 let path = format!("search/{}", query.cache_key());
                 let key = catalogue_cache::key(self.env.as_ref(), &path).filter(|_| only.is_none());
                 if let Some(found) = catalogue_cache::get(key.as_deref()).await {
@@ -8261,7 +7603,6 @@ impl Store for PgStore {
                             self.statement_failed("api.db.statement_failed.catalogue_search");
                         })
                 };
-                // Polled in order, so the timeout is sent ahead of the searches.
                 let timeout = async {
                     tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
                         .await
@@ -8279,8 +7620,6 @@ impl Store for PgStore {
         .await
     }
 
-    /// The words are in the app database, the tracks in the mirror. Never
-    /// cached: a takedown must hide a hit at once.
     async fn search_lyrics(
         &self,
         query: &crate::lyrics_search::LyricsQuery,
@@ -8365,8 +7704,6 @@ impl Store for PgStore {
         .await
     }
 
-    /// The catalogue part is shared, so it is cached per colo by the
-    /// normalised query; a hit never opens a mirror connection.
     async fn catalogue_suggest(
         &self,
         query: &crate::catalogue_suggest::SuggestQuery,
@@ -8398,10 +7735,6 @@ impl Store for PgStore {
         .await
     }
 
-    /// Everything but `available` is shared, so the feed for everyone is cached
-    /// per colo by the normalised query; a hit never opens a mirror connection.
-    /// A followed-artists feed is read straight from the mirror: a member's
-    /// follows never reach a cache key.
     async fn new_releases(
         &self,
         query: &crate::catalogue_new_releases::NewReleasesQuery,
@@ -8457,8 +7790,6 @@ impl Store for PgStore {
         .await
     }
 
-    /// The page is shared catalogue data, cached per colo; a read scoped to what
-    /// the caller can play is theirs alone and goes straight to the mirror.
     async fn catalogue_page(
         &self,
         kind: crate::catalogue_detail::Kind,
@@ -8741,8 +8072,6 @@ impl Store for PgStore {
         .await
     }
 
-    /// Titles are shared catalogue data, so the shown tracks of an artist page
-    /// are cached per colo by the list asked for.
     async fn catalogue_titles(
         &self,
         wanted: &[String],
@@ -8861,7 +8190,6 @@ impl Store for PgStore {
                 let mut marks = mixes_store::marks(&app, user_id, now)
                     .await
                     .map_err(fail("api.db.statement_failed.mix_marks"))?;
-                // Songs and artists the member hid; the web app only skips them at play time.
                 marks.extend(
                     self.hidden_rows(&app, user_id)
                         .await?
@@ -8983,8 +8311,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let mut db = self.connect().await?;
-                // Lyrics follow what browser play opens: any published track, not only the
-                // caller's own or admitted ones.
                 let settings = self
                     .env
                     .as_ref()
@@ -8997,7 +8323,6 @@ impl Store for PgStore {
                     }
                     None => None,
                 };
-                // A recording MBID names a publication, whose track id keys the cache and takedowns.
                 let key_id = private
                     .as_ref()
                     .map_or(id, |entry| entry.id.as_str())
@@ -9039,7 +8364,6 @@ impl Store for PgStore {
                     }
                     other => other,
                 };
-                // The route id may be a publication track id; search finds songs by recording.
                 let recording = track
                     .as_ref()
                     .and_then(|row| crate::catalogue::enrichment_key(&row.recording_mbid))
@@ -9092,8 +8416,6 @@ impl Store for PgStore {
             async {
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
-                // Unnamed via `query_typed` (TWO-539, Hyperdrive pooled
-                // backends).
                 let rows = mirror
                     .query_typed(
                         crate::catalogue::release_read_statement(),
@@ -9103,8 +8425,6 @@ impl Store for PgStore {
                     .map_err(|_| {
                         self.statement_failed("api.db.statement_failed.catalogue_release")
                     })?;
-                // `query_opt`'s rule: more than one row is an error (the
-                // read is by primary key, so this is unreachable).
                 if rows.len() > 1 {
                     return Err(StoreError);
                 }
@@ -9183,7 +8503,6 @@ impl Store for PgStore {
                         self.statement_failed("api.db.statement_failed.catalogue_tracks")
                     })?;
                 let row = rows.first().map(catalogue_track_from_row).transpose()?;
-                // An unknown recording is not kept.
                 if let Some(row) = &row {
                     let ttl = catalogue_cache::LOOKUP_TTL_SECS;
                     catalogue_cache::put(key.as_deref(), ttl, row).await;
@@ -9233,7 +8552,6 @@ impl Store for PgStore {
                     .inspect_err(|_| {
                         self.statement_failed("api.db.statement_failed.catalogue_credit");
                     })?;
-                // A recording with no rows may be loaded later: not kept.
                 let credit = credits.get(recording_mbid).cloned();
                 if let Some(credit) = &credit {
                     let ttl = catalogue_cache::LOOKUP_TTL_SECS;
@@ -9250,7 +8568,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // Keep the session-path probe unnamed through Hyperdrive.
                 let row = client
                     .query_typed_opt(
                         crate::account_deletion::ACCOUNT_DELETING_PROBE_SQL,
@@ -9260,8 +8577,6 @@ impl Store for PgStore {
                     .map_err(|_| StoreError)?;
                 match row {
                     Some(row) => row.try_get("deleting").map_err(|_| StoreError),
-                    // The user row is gone (erased or reaped): not a fenced
-                    // write, so the handler keeps its generic failure.
                     None => Ok(false),
                 }
             },
@@ -9274,9 +8589,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // First claim wins: one row on insert, none on a retried
-                // delivery (`ON CONFLICT DO NOTHING`), so duplicates ack
-                // 200 with no state change.
                 let rows = client
                     .query_typed(
                         crate::billing_reconcile::claim_webhook_event_statement(),
@@ -9297,9 +8609,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // Best-effort release of a claim whose handling failed
-                // mid-reconcile: deleting the row lets the retried delivery
-                // reprocess instead of acking 200 on a consumed claim.
                 client
                     .query_typed(
                         crate::billing_reconcile::release_webhook_event_statement(),
@@ -9348,8 +8657,6 @@ impl Store for PgStore {
                     .map_err(|_| {
                         self.statement_failed("api.db.statement_failed.user_for_stripe_customer")
                     })?;
-                // `query_opt`'s rule: more than one row is an error (the
-                // UNIQUE on `stripe_customer_id` says this never happens).
                 if rows.len() > 1 {
                     return Err(StoreError);
                 }
@@ -9374,10 +8681,6 @@ impl Store for PgStore {
                     || self.statement_failed("api.db.statement_failed.store_reconcile_outcome");
                 let mut client = self.connect().await?;
                 let transaction = client.transaction().await.map_err(|_| failed())?;
-                // One transaction under the per-user advisory lock: coverage
-                // advances monotonically while history inserts converge on
-                // the invoice id — duplicates and out-of-order replays land
-                // the same stored state.
                 transaction
                     .query_typed(
                         crate::billing_reconcile::reconcile_lock_statement(),
@@ -9486,8 +8789,6 @@ impl Store for PgStore {
                     .map_err(|_| {
                         self.statement_failed("api.db.statement_failed.open_checkout_operation")
                     })?;
-                // `query_opt`'s rule: more than one row is an error (the
-                // partial unique admits at most one open flight per user).
                 if rows.len() > 1 {
                     return Err(StoreError);
                 }
@@ -9518,9 +8819,6 @@ impl Store for PgStore {
                     )
                     .await
                     .map_err(|_| failed())?;
-                // The operation id is its own request key (fresh UUID per
-                // attempt, never reused across attempts); the partial
-                // unique — not this key — arbitrates the race.
                 let payload = crate::billing_reconcile::checkout_operation_payload(price_id, None);
                 let rows = transaction
                     .query_typed(
@@ -9535,9 +8833,6 @@ impl Store for PgStore {
                     .await
                     .map_err(|_| failed())?;
                 if rows.len() == 1 {
-                    // Winner: bind the Stripe customer to the account, but
-                    // only when unbound — an existing binding is never
-                    // overwritten by a racing second customer create.
                     if let Some(customer) = customer_id {
                         transaction
                             .query_typed(
@@ -9560,9 +8855,6 @@ impl Store for PgStore {
                         },
                     ));
                 }
-                // Loser: converge on the winner's row (same operation id,
-                // hence the same Stripe idempotency key) instead of
-                // minting a second subscription.
                 let winner = transaction
                     .query_typed(
                         crate::billing_reconcile::open_checkout_operation_select_statement(),
@@ -9603,8 +8895,6 @@ impl Store for PgStore {
                     .map_err(|_| {
                         self.statement_failed("api.db.statement_failed.checkout_operation_by_id")
                     })?;
-                // `query_opt`'s rule: more than one row is an error (the
-                // operation id is the primary key).
                 if rows.len() > 1 {
                     return Err(StoreError);
                 }
@@ -9625,12 +8915,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // Conditional mark (the statement only touches unresolved
-                // rows): a mark that lands after a deliberate supersede
-                // reports `false` instead of resurrecting the retired row.
-                // The session already exists under the operation's
-                // idempotency key, so a lost mark only costs a retrieve on
-                // the next attempt — never a duplicate.
                 let payload =
                     crate::billing_reconcile::checkout_operation_payload(price_id, session_id);
                 let subscription: Option<String> = None;
@@ -9659,10 +8943,6 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // Established states protected by `unverified_user_filter`:
-                // a credential, any session (even revoked), the legacy
-                // vault marker, or a promoted (non-member) role. A missing
-                // user is never admitted.
                 let sql = format!(
                     "SELECT EXISTS (SELECT 1 FROM webauthn_credentials WHERE user_id = $1) \
                      OR EXISTS (SELECT 1 FROM sessions WHERE user_id = $1) \
@@ -9851,8 +9131,6 @@ impl Store for PgStore {
         &self,
         signal: &crate::ripping::Signal<'_>,
     ) -> Result<(), StoreError> {
-        // A signal is never worth a long wait: the relay runs it beside the
-        // Stream fetch and drops the result.
         Self::bounded(
             async {
                 let client = self.connect().await?;
@@ -10102,8 +9380,6 @@ impl Store for PgStore {
             async {
                 let mut client = self.connect().await?;
                 match supporter {
-                    // Member reads sweep only that member's requests, and
-                    // never for a deletion-fenced account.
                     Some(user_id) => {
                         crate::track_requests::member_sweep_on(&mut client, user_id, now)
                             .await
@@ -10357,8 +9633,6 @@ impl Store for PgStore {
         limit: u64,
         offset: u64,
     ) -> Result<Vec<StoredAdminIngestJob>, StoreError> {
-        // The handler bounds the window; the store re-clamps
-        // defensively so a direct caller cannot page unboundedly.
         let limit = limit.clamp(1, admin_ingest::LIST_MAX_LIMIT);
         Self::bounded(
             async {
@@ -10604,7 +9878,6 @@ impl Store for PgStore {
                 }
                 let client = self.connect().await?;
                 let now_i = i64_of(now)?;
-                // The sweep and the exhausted count share one flight.
                 let (swept, claimed) = futures_util::future::join(
                     delete_expired_rate_limit_slots(&client, now_i),
                     claim_rate_limit_slot(&client, &budget, now, now_i),
@@ -10670,11 +9943,6 @@ impl Store for PgStore {
                 let mut client = self.connect().await?;
                 let now_i = i64_of(now)?;
                 let transaction = client.transaction().await.map_err(|_| StoreError)?;
-                // One flight: the sweep, then both exhausted counts (they
-                // run in this order on the connection). Nothing is written
-                // for a denied request. The claims follow one after the
-                // other, as before, so same-scope transactions lock the
-                // two budgets in one order.
                 let (swept, first_full, second_full) = futures_util::future::join3(
                     delete_expired_rate_limit_slots(&transaction, now_i),
                     rate_limit_exhausted(&transaction, &first, now_i),
@@ -10743,14 +10011,11 @@ impl Store for PgStore {
     }
 }
 
-/// Executes the conditional claim and reports only committed spends.
 impl SingleUseStore for PgStore {
     async fn claim(&self, candidate: SingleUseClaim<'_>) -> Result<u64, auth::AuthError> {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                // No mounted standalone invite caller. Preserve its count
-                // contract; only the signup paths write expiry observations.
                 Ok(match claim_single_use_on(&client, candidate).await? {
                     ClaimOutcome::Count(n) => n,
                     ClaimOutcome::Expired(_) => 0,
@@ -10762,8 +10027,6 @@ impl SingleUseStore for PgStore {
         .map_err(|_| auth::AuthError::Invalid)
     }
 }
-
-// --- DNS-over-HTTPS --------------------------------------------------------------------------
 
 struct DohDns;
 
@@ -10780,9 +10043,8 @@ struct DohAnswer {
     data: String,
 }
 
-/// A dropped JsFuture does not cancel fetch. Keep this controller alive through
-/// response.json(), and abort on every exit (including deadline/caller drop).
-/// The signal cancels both pending response headers and an unread response body.
+// Dropping a JsFuture does not cancel its fetch: keep the controller alive through
+// `response.json()` and abort on every exit.
 struct AbortDohOnDrop(Option<worker::AbortController>);
 
 impl Drop for AbortDohOnDrop {
@@ -10845,10 +10107,6 @@ impl AsyncDns for DohDns {
             if let Ok(ip) = host.parse::<IpAddr>() {
                 return vec![ip];
             }
-            // The handler's single resolution deadline covers BOTH queries,
-            // including headers + JSON bodies; it never restarts for AAAA.
-            // Resolve ALL records (A + AAAA): one forbidden answer fails
-            // the whole target inside the core guard.
             let mut addrs = doh_query(host, "A").await;
             addrs.extend(doh_query(host, "AAAA").await);
             addrs
@@ -10856,8 +10114,6 @@ impl AsyncDns for DohDns {
     }
 }
 
-// --- Hostname dialer ----------------------------------------------------------------------------------
-///
 /// The probe dials the validated hostname (never a second DNS lookup of
 /// our own): the runtime resolves it for routing and uses the same name
 /// for TLS SNI and certificate verification. Dialing a vetted IP literal
@@ -10875,10 +10131,6 @@ impl AsyncDns for DohDns {
 /// residual (threat model §3). See the threat model §3 pinning note.
 struct SocketDialer;
 
-/// The dial host for one probe attempt: the validated hostname — never
-/// an IP literal (TLS would verify the certificate against the address).
-/// A seam so tests pin the root-cause line: the `connect` target must be
-/// the hostname.
 fn probe_dial_host(target: &ValidatedTarget) -> &str {
     target.host()
 }
@@ -10917,17 +10169,10 @@ async fn probe_attempt(host: &str, port: u16, tls: bool) -> bool {
 
 impl Dialer for SocketDialer {
     async fn probe(&self, target: &ValidatedTarget, tls: bool) -> bool {
-        // The dialed port is the validated target's own allowlisted port —
-        // never a caller-supplied substitute.
         let port = target.port();
         let host = probe_dial_host(target);
         let mut deadline = std::pin::pin!(Delay::from(Duration::from_millis(TOTAL_TIMEOUT_MS)));
         let mut attempts = std::pin::pin!(async {
-            // Bounded attempts: each dial lets the runtime resolve the
-            // validated hostname fresh (routing plus TLS SNI/verify, with
-            // runtime address fallback across answers). No application
-            // bytes are ever exchanged — the probe proves TCP+TLS
-            // reachability only.
             for _ in 0..MAX_DIAL_ADDRESSES {
                 if probe_attempt(host, port, tls).await {
                     return true;
@@ -10946,16 +10191,12 @@ impl Dialer for SocketDialer {
     }
 }
 
-// --- Mailer webhook --------------------------------------------------------------------------------
-
 struct WebhookMailer {
     env: Env,
     origin: String,
     trace_id: String,
 }
 
-/// Native-testable request headers; the runtime supplies the resolved trace
-/// header pair and operator-provisioned authorization, never inbound identity.
 fn webhook_header_pairs(
     trace: (&'static str, &str),
     api_key: Option<&str>,
@@ -10991,7 +10232,6 @@ fn production_mail_relay_url(url: &str) -> bool {
     else {
         return false;
     };
-    // Traces record the outbound URL. Only the relay's account DNS label can vary.
     let bytes = account.as_bytes();
     bytes.len() <= 63
         && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
@@ -11040,20 +10280,9 @@ impl Mailer for WebhookMailer {
     }
 }
 
-// --- Stripe transport ----------------------------------------------------------------------------------
-
-// Stripe HTTPS transport over `worker::Fetch`: bearer test secret plus
-// the pinned `Stripe-Version` on every call, `Idempotency-Key` on the two
-// creations (derived from the billing operation id, so retried creations
-// replay instead of duplicating). Unprovisioned (no secret configured)
-// every call fails closed to a transport error — the handlers map that to
-// the same generic 500 as any store outage, never to an entitlement
-// change. Secret material rides the `Authorization` header only; nothing
-// here logs header values or response bodies.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 type StripeTestReply = Box<dyn Fn(&crate::stripe::StripeRequest) -> serde_json::Value>;
 
-/// Cloudflare's Turnstile `siteverify`, called with the Worker secret.
 struct SiteverifyTransport {
     secret: String,
 }
@@ -11290,12 +10519,6 @@ impl crate::stripe::StripeTransport for WorkerStripeTransport {
         Box<dyn Future<Output = crate::stripe::StripeResult<Vec<crate::stripe::Invoice>>> + '_>,
     > {
         Box::pin(async move {
-            // An unfiltered list is never issued: without a customer or a
-            // subscription the builder refuses, and the transport fails
-            // closed instead of listing the account's invoices. The
-            // endpoint returns a list envelope (`object: "list"`), never a
-            // bare array, and reconciliation needs every page: follow
-            // `has_more` with `starting_after` until exhausted.
             let mut invoices = Vec::new();
             let mut cursor: Option<String> = req.starting_after.clone();
             for _ in 0..10 {
@@ -11336,8 +10559,6 @@ impl crate::stripe::StripeTransport for WorkerStripeTransport {
     }
 }
 
-// --- Fetch dispatch ------------------------------------------------------------------------------------
-
 fn render_header_pairs(
     response: &handlers::Response,
     cors: &[(&'static str, String)],
@@ -11374,8 +10595,6 @@ fn render_header_pairs(
             crate::rate_limit::retry_after_header_value(retry_after),
         ));
     }
-    // Caller-supplied extra headers are rendered after the security set.
-    // The allowed origin may read the binding and the plan-limit wire.
     let exposed = [
         handlers::SESSION_BINDING_HEADER,
         crate::plan_limits::LIMIT_HEADER,
@@ -11389,9 +10608,6 @@ fn render_header_pairs(
             pairs.push(("access-control-expose-headers".into(), name.clone()));
         }
     }
-    // Credentialed CORS for the configured origin only: the exact header
-    // set is decided by the unit-tested `cors_headers`; render only
-    // appends it.
     pairs.extend(
         cors.iter()
             .map(|(name, value)| ((*name).to_string(), value.clone())),
@@ -11433,8 +10649,6 @@ fn render(
         .with_headers(headers))
 }
 
-/// The export is the one binary answer on the JSON dispatch path, so it is
-/// rendered here with the JSON security headers and a ZIP content type.
 async fn account_export_response<M, D, N>(
     ctx: &handlers::Ctx<'_, PgStore, M, D, N>,
     req: &handlers::Request,
@@ -11494,22 +10708,9 @@ pub(crate) fn internal_render(trace_id: &str) -> WorkerResult<Response> {
     render(&internal_response(), &[], trace_id)
 }
 
-// --- Request-body collection & dispatch gate --------------------------------
-//
-// A body *transport* failure (stream setup or a chunk read) must never be
-// converted into an empty or truncated body the handlers then act on: an
-// swallowed failure could invoke handlers, store writes or the mailer on
-// input the client never successfully sent. Collection
-// therefore returns an explicit decision and only `Complete` may dispatch.
-
-/// Opaque chunk-read failure. Carries no message by construction, so no
-/// internal/runtime error detail can ever reach a response body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BodyReadError;
 
-/// One pollable source of body chunks (std-only so fake streams are
-/// native-testable; the Worker adapter wraps the runtime byte stream
-/// and maps every runtime chunk error to `BodyReadError`).
 pub trait BodyChunkStream {
     fn poll_next_chunk(
         &mut self,
@@ -11532,7 +10733,6 @@ pub enum BodySource<S> {
     Stream(S),
 }
 
-/// The collection decision. Only `Complete` may reach the handlers.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CollectedBody {
     Complete(Vec<u8>),
@@ -11540,8 +10740,6 @@ pub enum CollectedBody {
     TransportFailure,
 }
 
-/// Adapter from the runtime byte stream to [`BodyChunkStream`]: every
-/// runtime chunk error becomes the opaque [`BodyReadError`].
 struct WorkerBodyStream<S> {
     inner: std::pin::Pin<Box<S>>,
 }
@@ -11565,31 +10763,6 @@ where
     }
 }
 
-/// Collect one request body with an explicit byte cap. The default-cap
-/// wrapper below is the single source of truth for API routes
-/// (`handlers::MAX_BODY_BYTES`); per-route overrides
-/// pass their own cap so the collection seam and the in-handler gate
-/// stay on the same bound. Rules (in terms of `cap_bytes`):
-/// - `declared_len` is the parsed `Content-Length` (`None` when absent
-///   or unparsable). `Some(len) if len > MAX` is `Oversized` and the
-///   stream is not polled at all.
-/// - `Bodyless` is `Complete(vec![])`; an empty stream is too when no
-///   positive length was declared (an explicitly sent empty body is not
-///   a transport failure).
-/// - `SetupFailed` is `TransportFailure`.
-/// - Any chunk `Err` is `TransportFailure`, however many valid bytes
-///   (even a complete valid JSON document) arrived before it. Partial
-///   bytes are dropped, never returned.
-/// - A stream that ends after fewer bytes than `declared_len` is
-///   `TransportFailure`: the runtime adapter maps a client abort to a
-///   clean end-of-stream below this seam, so the declared length is the
-///   only abort signal available here. With no declared length
-///   (chunked), such an abort is undetectable at this seam — a runtime
-///   limit, not a case this function can distinguish from a body that
-///   legitimately ends where it ends.
-/// - Buffering is bounded: once the cap would be exceeded the result is
-///   `Oversized` and collection stops pulling chunks.
-/// - `Poll::Pending` is awaited, never treated as end-of-body.
 pub async fn collect_body<S: BodyChunkStream>(
     declared_len: Option<usize>,
     source: BodySource<S>,
@@ -11597,11 +10770,6 @@ pub async fn collect_body<S: BodyChunkStream>(
     collect_body_with_cap(declared_len, source, handlers::MAX_BODY_BYTES).await
 }
 
-/// [`collect_body`] with a caller-chosen cap: the entry passes the
-/// per-route bound (`handlers::max_body_bytes`), so document-upload
-/// routes accept their documents while API routes keep the pinned
-/// default. Behavior is otherwise identical; the default-cap suite
-/// pins `collect_body` unchanged.
 pub async fn collect_body_with_cap<S: BodyChunkStream>(
     declared_len: Option<usize>,
     source: BodySource<S>,
@@ -11627,8 +10795,6 @@ pub async fn collect_body_with_cap<S: BodyChunkStream>(
             }
             Some(Err(BodyReadError)) => return CollectedBody::TransportFailure,
             Some(Ok(chunk)) => {
-                // `body.len() <= cap` is invariant, so this never overflows
-                // and never buffers past the cap.
                 if chunk.len() > cap_bytes - body.len() {
                     return CollectedBody::Oversized;
                 }
@@ -11638,21 +10804,6 @@ pub async fn collect_body_with_cap<S: BodyChunkStream>(
     }
 }
 
-/// The dispatch gate. `Complete(bytes)` replaces `request.body` with
-/// exactly `bytes` and invokes `handler` once. `Oversized` and
-/// `TransportFailure` invoke NOTHING and answer the handlers' existing
-/// uniform pre-routing rejection (`handlers::invalid_request`: status
-/// 400, body `{"code":"invalid_request","message":"invalid request",
-/// "retryable":false}`, no `set_cookie`), so the
-/// gate can never drift from it. Oversized answers stay route-blind on
-/// purpose: this seam runs before authentication and cannot tell an
-/// admin from a probe, so a route-distinctive 413 here would disclose
-/// the admin ingest path to unauthenticated callers (a bare
-/// Content-Length suffices — the stream is never polled). The route's
-/// own 413 (`admin_ingest_oversized`) lives only in the in-handler
-/// pre-gate, for direct-handle callers that reach it. The Worker
-/// entry passes a handler that dispatches through the transport headers,
-/// so a rejected body can cause no store, mailer, DNS, or dialer side effect.
 pub async fn dispatch_collected<F, Fut>(
     collected: CollectedBody,
     mut request: handlers::Request,
@@ -11671,9 +10822,6 @@ where
     }
 }
 
-/// Dispatch a collected request with the Worker's lowercased header map.
-/// The refresh marker survives a truncated body, and the Like binding is
-/// forwarded as a precondition, not as authentication.
 pub(crate) async fn handle_with_transport_headers<S, M, D, N>(
     ctx: &handlers::Ctx<'_, S, M, D, N>,
     request: handlers::Request,
@@ -11735,7 +10883,6 @@ where
     N: AsyncDns,
 {
     use handlers::browser_playback_relay::{relay, MEDIA_PREFIX, PIECE_PREFIX};
-    // Off, a piece path is an unknown route like any other.
     let piece = !ctx.cfg.protected_player.is_off() && request.path.starts_with(PIECE_PREFIX);
     if request.method != "GET" || !(piece || request.path.starts_with(MEDIA_PREFIX)) {
         return None;
@@ -11758,14 +10905,6 @@ where
     Some(result)
 }
 
-/// Registry code for an error response: the envelope `code` when the body
-/// carries one, else the status-implied code for statuses this worker owns
-/// unambiguously (429 is only ever `rate_limited`, 404 only `not_found`,
-/// and 500 falls back to `internal_error` per the taxonomy's unknown-code
-/// rule in `docs/api-errors.md`). Other statuses stay unmapped: 400 has no
-/// api-owned registry code and 401/403 each map to several codes, so
-/// guessing would mislabel the group. Success bodies are never inspected:
-/// callers only ask for 4xx/5xx responses.
 fn response_error_code(status: u16, body: &str) -> Option<String> {
     let from_body = serde_json::from_str::<serde_json::Value>(body)
         .ok()
@@ -11781,13 +10920,6 @@ fn response_error_code(status: u16, body: &str) -> Option<String> {
     }
 }
 
-/// Log-safe display path: the bare path for static served routes, a fixed
-/// template for credential revocation, and `unknown` otherwise. Raw paths
-/// must never reach the
-/// log: the catch-all 404 arm serves arbitrary probe paths that can carry
-/// addresses or tokens, and unbounded distinct values would break log
-/// grouping. Query strings are stripped before the known-path check for
-/// the same reason.
 fn served_display_path(path: &str) -> String {
     let bare = path.split('?').next().unwrap_or("");
     if handlers::is_known_path(bare) {
@@ -11816,8 +10948,6 @@ fn served_display_path(path: &str) -> String {
         .strip_prefix("/v1/releases/")
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
-        // Single-segment release ids only: nested shapes stay `unknown`
-        // (they 404 in dispatch), so probe paths never reach the log.
         "/v1/releases/{mbid}".to_string()
     } else if bare
         .strip_prefix("/v1/tracks/")
@@ -11858,20 +10988,10 @@ fn served_display_path(path: &str) -> String {
     }
 }
 
-/// Build identity for log lines: the 40-char lowercase hex commit supplied
-/// at deploy time via the public `BUILD_SHA` var (for example
-/// `--var BUILD_SHA:$GITHUB_SHA` on `wrangler deploy`), or the explicit
-/// `"unknown"` marker when absent or invalid (dev, preview without env,
-/// unwired deploy). Public non-secret config (see
-/// `wrangler.toml.example`); never fail-closed, so a missing identity
-/// degrades the line instead of the request. Normalized through the shared
-/// validator, never logged raw.
 pub(crate) fn build_sha_from_env(env: &Env) -> String {
     crate::logging::parse_build_sha(env_string(env, "BUILD_SHA").as_deref())
 }
 
-/// Looks up the recordings the isolate's recent reads left without a fresh `explicit` flag.
-/// Runs under `wait_until`, so a failure is only logged.
 #[cfg(all(target_arch = "wasm32", not(feature = "browser-playback-worker")))]
 pub(crate) async fn fill_explicit(env: Env, misses: Vec<String>) {
     let store = PgStore {
@@ -11911,13 +11031,11 @@ pub(crate) async fn fill_explicit(env: Env, misses: Vec<String>) {
 #[cfg(all(target_arch = "wasm32", not(feature = "browser-playback-worker")))]
 const EXPLICIT_FILL_DEADLINE_MS: u64 = 25_000;
 
-/// Wall-clock milliseconds for record timestamps.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn now_millis() -> u64 {
     worker::Date::now().as_millis()
 }
 
-/// Wall-clock milliseconds for record timestamps (native test builds).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn now_millis() -> u64 {
     std::time::SystemTime::now()
@@ -11926,13 +11044,6 @@ pub(crate) fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
-/// Emit one structured record through the shared emitter
-/// (`docs/logging-standard.md` six-key envelope). Construction is
-/// fail-closed: a rejected record (banned key, secret-like value, invalid
-/// event) is dropped and `None` returned, never logged half-built. Every
-/// value passed here is a code-controlled constant or a validated route
-/// label, so a drop indicates a programming error. Returns the rendered
-/// line so native tests can pin the shape without a Worker console.
 pub(crate) fn emit_record(
     level: crate::logging::Level,
     event: &str,
@@ -11994,7 +11105,6 @@ async fn stream_service_get(
     Ok(response)
 }
 
-// The runtime path has no query; restore it only for list routes that use it.
 pub(crate) fn route_path(
     method: Method,
     path: String,
@@ -12058,8 +11168,6 @@ pub(crate) async fn connect_fulfilment_app(env: &Env) -> Result<PgClient, StoreE
     fulfilment_store(env)?.connect_owned().await
 }
 
-/// What the album page marks playable for the owner, who is always in the
-/// listening cohort, so it is what any member in it can play.
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 pub(crate) async fn owner_playable(
     env: &Env,
@@ -12173,8 +11281,6 @@ pub(crate) async fn collect_worker_body(req: &mut Request, body_cap: usize) -> C
             Err(_) => BodySource::SetupFailed,
         }
     };
-    // Per-route collection bound: the in-handler gate re-checks the
-    // same bound as defense in depth, so the two cannot drift apart.
     collect_body_with_cap(declared_len, source, body_cap).await
 }
 
@@ -12191,8 +11297,6 @@ pub(crate) fn request_trace(req: &Request) -> String {
 }
 
 fn read_dispatch_headers(headers: &worker::Headers) -> HashMap<String, String> {
-    // Read just the fields the native dispatcher consumes. Headers.get
-    // applies the platform's case-insensitive lookup and value combining.
     [
         "authorization",
         "cf-connecting-ip",
@@ -12240,7 +11344,8 @@ pub fn text_binding_test(env: Env, name: &str) -> Option<String> {
 mod catalogue_art;
 #[path = "catalogue_cache.rs"]
 mod catalogue_cache;
-// The browser playback Worker forwards this path to the general API; keep its Wasm under the ceiling.
+// The browser playback Worker forwards this path to the general API to keep its Wasm
+// under the Workers size limit.
 #[cfg(not(feature = "browser-playback-worker"))]
 #[path = "catalogue_share_public.rs"]
 mod catalogue_share_public;
@@ -12305,8 +11410,8 @@ pub(crate) async fn forward_general_api(
     let result: WorkerResult<worker::web_sys::Response> = async {
         use worker::wasm_bindgen::JsCast;
 
-        // Send the original body stream and return the native response intact.
-        // The SDK's HTTP adapter would rebuild it from normalized headers.
+        // Send the original body stream: the SDK's HTTP adapter would rebuild the request
+        // from normalized headers.
         let api: worker::worker_sys::Fetcher =
             private_browser_custody::service_fetcher(env, "API_GENERAL")?.into_rpc();
         let response = wasm_bindgen_futures::JsFuture::from(api.fetch(req.inner())?).await?;
@@ -12335,7 +11440,6 @@ pub(crate) async fn forward_general_api(
     .map(Into::into)
 }
 
-/// A member's playlist cover. A `Response` body is text, so it is built here.
 async fn playlist_cover<M, D, N>(
     ctx: &handlers::Ctx<'_, PgStore, M, D, N>,
     req: &handlers::Request,
@@ -12370,9 +11474,6 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     let trace_id = request_trace(&req);
     let start_ms = now_millis();
     let path = req.path();
-    // Build identity first: every record below carries it, including the
-    // fail-closed paths. An absent or invalid var becomes explicit
-    // `"unknown"`, never a missing key.
     let build_sha = build_sha_from_env(&env);
     let finish_early = |result, route: &str| {
         crate::request_reference::finish(
@@ -12411,8 +11512,6 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         return finish_early(render(&response, &[], &trace_id), "private_trial_identity");
     }
     let Some(config) = config_from_env(&env) else {
-        // Misconfiguration is an operator problem; clients only ever see
-        // the generic internal error (never which variable is wrong).
         let _ = emit_record(
             crate::logging::Level::Error,
             "api.start.misconfigured",
@@ -12421,7 +11520,6 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         );
         return finish_early(internal_render(&trace_id), &served_display_path(&path));
     };
-    // `GET /healthz` reports the same normalized identity the log lines carry.
     let config = config.with_build_sha(Some(build_sha.as_str()));
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     let trial = if req.method() == Method::Post && path == handlers::private_trial::PATH {
@@ -12456,17 +11554,6 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     } else {
         None
     };
-    // Classify the body source from the actual runtime request, then
-    // collect through the tested seam: a legitimate bodyless request
-    // (`inner().body()` is `None`; `stream()` would error for it too) is
-    // dispatchable empty input, while a present body whose stream cannot
-    // be obtained — or whose chunks fail mid-read — is a transport
-    // failure that the gate below rejects before any handler runs. The
-    // declared length short-circuits oversized bodies and exposes a
-    // short read (the runtime adapter hides a client abort as a clean
-    // end-of-stream); chunked (length-less) oversized bodies stop
-    // buffering at the same cap, and a chunked abort the adapter hides
-    // is undetectable at this seam.
     let body_cap = handlers::max_body_bytes(req.method().as_ref(), &path);
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     let body_cap = trial
@@ -12480,12 +11567,6 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     };
     let collected = collect_worker_body(&mut req, body_cap).await;
     let mut headers_map = read_dispatch_headers(req.headers());
-    // Header-only bearer transports (ADR 0010 native keys, the QA seam
-    // bearer): the raw `Authorization` value rides the request's
-    // `authorization` field only, never the cookie or query shapes (which
-    // the gates never read). Nothing in this module logs header values.
-    // The network number is Cloudflare's, never a request header: only the
-    // runtime's value is ever put here.
     if let Some(asn) = req.cf().and_then(|cf| cf.asn()) {
         headers_map.insert(crate::ripping::ASN_HEADER.to_owned(), asn.to_string());
     }
@@ -12495,17 +11576,9 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         cookie: headers_map.remove("cookie"),
         origin: headers_map.get("origin").cloned(),
         authorization: headers_map.remove("authorization"),
-        // Raw Stripe signature for the billing webhook carve-out (header
-        // keys are lowercased above): the signature IS the webhook's auth,
-        // so it rides its own field, never the bearer gate.
         stripe_signature: headers_map.remove("stripe-signature"),
-        // Template only: the gate replaces this with the collected bytes
-        // on `Complete` and never dispatches it otherwise.
         body: Vec::new(),
     };
-    // Stripe transport for this request: the provisioned test secret, or
-    // fail-closed per call when unprovisioned (the handlers gate on the
-    // same config before any Stripe call).
     let stripe = WorkerStripeTransport {
         secret_key: config.stripe_secret_key.clone(),
         #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -12557,7 +11630,6 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         let result = account_export_response(&ctx, &request, &collected, &trace_id).await;
         return finish_early(result, handlers::account_export::PATH);
     }
-    // The primary browser-playback profile forwards this path to the general API.
     if !cfg!(feature = "browser-playback-worker") {
         if let Some(PlaylistRoute::CoverImage(id)) = playlist_route(&request.path) {
             let result = playlist_cover(&ctx, &request, id, &trace_id).await;
@@ -12594,7 +11666,6 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     ))
     .await
     {
-        // Custody dispatch only matches two static paths.
         Some(response) => Some((format!("POST {}", request.path), Ok(response))),
         None => boxed(relay_media(
             &ctx,
@@ -12624,8 +11695,6 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             render(&refusal, &[], &trace_id)
         })?;
         let status = response.status_code();
-        // Stream's refusals pass through whole, and its 429 is a budget or a
-        // pool refusal: only the body says which.
         if error_class.is_none() && status >= 400 {
             let body = match response.cloned() {
                 Ok(mut copy) => copy.text().await.unwrap_or_default(),
@@ -12693,7 +11762,6 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             }
             if served_method == "GET" && response.status == 200 {
                 if let Some(origin) = catalogue_art::response_origin(&env, &path) {
-                    // Boxed so the colour read adds no state to the dispatch future.
                     Box::pin(catalogue_art::decorate(&env, &origin, &path, &mut response)).await;
                 }
             }
@@ -12701,8 +11769,6 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         },
     ))
     .await;
-    // One structured line per served request: route, status, latency, and
-    // the error registry code when the response maps to one.
     let level = if response.status >= 500 {
         crate::logging::Level::Error
     } else {
@@ -12722,10 +11788,6 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         }
     }
     let _ = emit_record(level, "api.request.served", &trace_id, fields);
-    // Exact match only: the configured origin is the one frontend origin
-    // this Worker trusts with credentialed cross-origin calls. The raw
-    // request Origin goes into the tested `cors_headers` decision — never
-    // echoed directly.
     let cors = cors_headers(
         response.status,
         headers_map.get("origin").map(String::as_str),
@@ -12742,9 +11804,6 @@ fn served_error_class(status: u16, body: &str) -> Option<String> {
     })
 }
 
-/// Client address for audit rows and rate-limit keys. Header data is not
-/// trusted: only a canonical IP literal survives, else `unknown`
-/// (`vault::sanitize_source_ip`). `headers` keys are lowercased.
 fn client_source_ip(headers: &HashMap<String, String>) -> String {
     crate::vault::sanitize_source_ip(headers.get("cf-connecting-ip").map(String::as_str))
 }
@@ -12782,6 +11841,23 @@ mod tests {
             Some("01"),
         ] {
             assert!(!with(v), "{v:?} must stay test mode");
+        }
+    }
+
+    #[test]
+    fn sqlstate_of_logs_only_a_five_character_alphanumeric_code() {
+        for hostile in [
+            "postgres://private-role:private-password@private-host",
+            "5300",
+            "530000",
+            "53 00",
+        ] {
+            let state = tokio_postgres::error::SqlState::from_code(hostile);
+            assert_eq!(
+                PgStore::sqlstate_of(Some(&state)),
+                None,
+                "{hostile:?} must not reach the logs"
+            );
         }
     }
 
@@ -12845,9 +11921,6 @@ mod tests {
 
     const REQUEST_TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
 
-    /// Test-only driver errors: the hostile string models a driver error
-    /// whose message/detail carries identifiers (never logged — no code to
-    /// extract), while the coded stub models one with a fixed-shape code.
     impl DriverErrorCode for &str {
         fn sqlstate(&self) -> Option<String> {
             None
@@ -12867,8 +11940,6 @@ mod tests {
         }
     }
 
-    /// Every names-only database failure event PgStore can emit beyond
-    /// `api.db.connection_error`.
     const DB_FAILURE_EVENTS: [&str; 22] = [
         "api.db.mirror_unconfigured",
         "api.db.connect_failed.binding",
@@ -12983,8 +12054,6 @@ mod tests {
             );
             assert!(!line.contains("private-"));
             assert!(!line.contains(hostile));
-            // A coded driver failure logs the fixed-shape code and nothing
-            // else: exact field equality proves no message/detail leaked.
             let line = PgStore::connection_diagnostic(
                 std::future::ready(Err::<(), _>(CodedDriverError)),
                 &trace_id,
@@ -13000,8 +12069,6 @@ mod tests {
                 serde_json::json!({"error_class": "service_unavailable", "build_sha": "unknown", "release": "unknown", "sqlstate": "53300"})
             );
             assert!(!line.contains(hostile));
-            // The code gate keeps only the 5-char shape: a real SqlState
-            // constant passes, anything else (or nothing) maps to no field.
             assert_eq!(
                 PgStore::sqlstate_of(Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)),
                 Some("23505".to_string())
@@ -13030,10 +12097,6 @@ mod tests {
 
     #[test]
     fn every_db_failure_event_is_emitted_from_its_store_path() {
-        // The renderer test above calls `db_failure` directly; pin that the
-        // production store paths actually name each event, so dropping an
-        // emission site fails here. Slice the pre-test source so this
-        // test's own literals cannot satisfy it.
         let source = include_str!("worker_entry.rs");
         let production = source
             .split_once("#[cfg(test)]")
@@ -13073,9 +12136,6 @@ mod tests {
             }
             if let Some(phase) = event.strip_prefix("api.db.connect_failed.") {
                 let literal = format!("\"api.db.connect_failed.{phase}\"");
-                // Mirror phases live in the mirror connect; the app
-                // phases in the app connect. Either body may not name
-                // the other's phases, so an incident names its cluster.
                 let body = if phase.starts_with("mirror_") {
                     mirror_body
                 } else {
@@ -13190,7 +12250,6 @@ mod tests {
             client_source_ip(&headers(Some("203.0.113.7\nINJECTED"))),
             "unknown"
         );
-        // Only the Cloudflare-set header counts, never a client-forgeable one.
         let mut forged = HashMap::new();
         forged.insert("x-forwarded-for".to_string(), "203.0.113.7".to_string());
         assert_eq!(client_source_ip(&forged), "unknown");
@@ -13200,13 +12259,11 @@ mod tests {
     fn served_display_path_hides_unknown_paths_and_queries() {
         assert_eq!(served_display_path("/v1/vault"), "unknown");
         assert_eq!(served_display_path("/healthz"), "/healthz");
-        // A probe path carrying an address collapses to the sentinel ...
         assert_eq!(
             served_display_path("/v1/vault/victim@example.com"),
             "unknown"
         );
         assert_eq!(served_display_path("/probe/anything"), "unknown");
-        // ... and query strings never reach the log either.
         assert_eq!(served_display_path("/v1/vault?token=abc"), "unknown");
         assert_eq!(served_display_path("/probe/x?token=abc"), "unknown");
         assert_eq!(
@@ -13275,9 +12332,6 @@ mod tests {
         }
     }
 
-    /// Drive one ready future to completion on a noop waker (the gate
-    /// answers without awaiting: the handler runs inline on `Complete`
-    /// and never runs otherwise).
     fn drive_gate<F: Future>(future: F) -> F::Output {
         use std::task::{Context, Poll};
         let mut future = Box::pin(future);
@@ -13302,8 +12356,6 @@ mod tests {
 
     #[test]
     fn dispatch_gate_answers_oversize_uniformly_without_dispatching() {
-        // The handler must never run on a rejected body: reaching it
-        // would let a truncated upload act.
         let probe = |collected: CollectedBody, method: &str, path: &str| {
             drive_gate(dispatch_collected(
                 collected,
@@ -13311,26 +12363,18 @@ mod tests {
                 |_| async { panic!("rejected bodies never dispatch") },
             ))
         };
-        // Oversized stays route-blind: the seam runs before
-        // authentication, so a route-distinctive 413 for the admin
-        // ingest path would disclose it to unauthenticated callers.
-        // The route's own 413 lives only in the in-handler pre-gate,
-        // for direct-handle callers that reach it.
         let admin = probe(CollectedBody::Oversized, "POST", "/v1/admin/ingest");
         assert_eq!(admin.status, 400);
         assert_eq!(
             admin.body,
             r#"{"code":"invalid_request","message":"invalid request","retryable":false}"#
         );
-        // Every other oversized route answers the same generic 400, and
-        // a transport failure is never an upload-shaped answer.
         let other = probe(CollectedBody::Oversized, "POST", "/api/ingest");
         assert_eq!(other.status, 400);
         assert_eq!(other.body, admin.body);
         let failed = probe(CollectedBody::TransportFailure, "POST", "/v1/admin/ingest");
         assert_eq!(failed.status, 400);
         assert_eq!(failed.body, other.body);
-        // A complete body still dispatches with the bytes in place.
         let seen = drive_gate(dispatch_collected(
             CollectedBody::Complete(vec![1, 2, 3]),
             gate_request("POST", "/v1/admin/ingest"),
@@ -13362,7 +12406,6 @@ mod tests {
         assert_eq!(object["worker"], "api");
         assert_eq!(object["event"], "api.request.served");
         assert_eq!(object["fields"]["route"], "POST /v1/auth/magic/start");
-        // Fail-closed: a banned key or secret-like value drops the line.
         assert!(emit_record(
             crate::logging::Level::Info,
             "api.request.served",
@@ -13384,10 +12427,6 @@ mod tests {
 
     #[test]
     fn served_line_carries_build_sha_known_or_unknown() {
-        // The wiring (`dispatch` always sets the key) is pinned by the
-        // source-presence test below; this pins the rendered shape: a known
-        // SHA and the explicit unknown marker both survive validation and
-        // keep the six-key envelope.
         for sha in [
             "0123456789abcdef0123456789abcdef01234567",
             crate::logging::BUILD_SHA_UNKNOWN,
@@ -13414,12 +12453,22 @@ mod tests {
     }
 
     #[test]
+    fn lyrics_search_is_never_cached() {
+        let body = include_str!("worker_entry.rs")
+            .split_once("async fn search_lyrics(")
+            .expect("search_lyrics must exist")
+            .1
+            .split_once("\n    async fn ")
+            .expect("a following method bounds it")
+            .0;
+        assert!(
+            !body.contains("catalogue_cache"),
+            "a lyrics hit must never outlive a takedown"
+        );
+    }
+
+    #[test]
     fn dispatch_wires_build_sha_into_every_emit_site() {
-        // `build_sha_from_env` needs a wasm Env, so pin the call sites the
-        // same way the keyring matrix pins `config_from_env`: slice the
-        // pre-test source so this test's own literals cannot satisfy it.
-        // Every api record (served, misconfigured, db connection_error)
-        // must carry the normalized key — never a missing key or a raw var.
         let source = include_str!("worker_entry.rs");
         let production = source
             .split_once("#[cfg(test)]")
@@ -13433,9 +12482,6 @@ mod tests {
             production.contains("crate::logging::parse_build_sha"),
             "the reader must normalize through the shared validator"
         );
-        // The served `build_sha` key is set on the `fields` value built
-        // before the `emit_record` call, so a forward window from the event
-        // name would miss it: pin the enclosing function bodies instead.
         let dispatch_body = production
             .split_once("pub async fn dispatch(")
             .expect("dispatch must exist")
@@ -13446,9 +12492,6 @@ mod tests {
         for event in ["api.request.served", "api.start.misconfigured"] {
             assert!(dispatch_body.contains(event), "dispatch must emit {event}");
         }
-        // Match the key literal inside the `json!` fields, not the bare
-        // substring: `let build_sha = …` alone must never satisfy this.
-        // `dispatch` emits ordinary, media and misconfiguration records.
         assert_eq!(
             dispatch_body.matches("\"build_sha\": build_sha").count(),
             3,
@@ -13472,7 +12515,6 @@ mod tests {
     }
 
     fn previous_43() -> String {
-        // 32 bytes as unpadded base64url (43 chars), like the template.
         crate::b64::encode(&[7u8; 32])
     }
 
@@ -13606,8 +12648,6 @@ mod tests {
 
     #[test]
     fn hyperdrive_attestation_fails_closed_without_explicit_opt_in() {
-        // The Worker must not serve auth reads unless the operator
-        // attested a cache-disabled Hyperdrive config for that env.
         assert!(hyperdrive_caching_disabled_attested(Some("1".to_string())));
         assert!(hyperdrive_caching_disabled_attested(Some(
             "true".to_string()
@@ -13628,16 +12668,12 @@ mod tests {
 
     #[test]
     fn rotation_matrix_without_staged_previous_is_steady_state() {
-        // Ending a rotation (previous deleted, flag removal racing the
-        // deploy) must never fail startup.
         assert_eq!(staged_previous_secret(None, false), Ok(None));
         assert_eq!(staged_previous_secret(None, true), Ok(None));
     }
 
     #[test]
     fn rotation_matrix_stray_previous_fails_closed() {
-        // A previous secret outside a recorded rotation is an unexpected
-        // second secret: refuse to start rather than widen signing scope.
         assert_eq!(staged_previous_secret(Some(previous_43()), false), Err(()));
     }
 
@@ -13649,7 +12685,6 @@ mod tests {
 
     #[test]
     fn rotation_matrix_recorded_window_rejects_bad_previous() {
-        // Padded std-base64 is rejected like every other secret codec.
         assert_eq!(
             staged_previous_secret(
                 Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string()),
@@ -13657,7 +12692,6 @@ mod tests {
             ),
             Err(())
         );
-        // Short secrets can neither mint nor verify.
         assert_eq!(
             staged_previous_secret(Some(crate::b64::encode(&[7u8; 16])), true),
             Err(())
@@ -13682,8 +12716,6 @@ mod tests {
 
     #[test]
     fn kek_set_legacy_single_key_mode_is_preserved() {
-        // No VAULT_KEK_CURRENT: exactly the pre-versioned behavior —
-        // VAULT_KEK_BASE64 + VAULT_KEK_VERSION, both required, no priors.
         let vars = kek_vars(&[
             ("VAULT_KEK_BASE64", kek_b64(9)),
             ("VAULT_KEK_VERSION", "41".to_string()),
@@ -13699,9 +12731,6 @@ mod tests {
                 kek_set_from_lookup(kek_lookup(&vars)).is_none(),
                 "legacy mode without {missing} must refuse to start"
             );
-            // Present-but-empty legacy vars refuse like missing ones:
-            // the raw lookup preserves presence, the legacy path
-            // filters empties itself.
             let mut vars = vars.clone();
             vars.insert(missing.to_string(), String::new());
             assert!(
@@ -13713,8 +12742,6 @@ mod tests {
 
     #[test]
     fn kek_set_legacy_mode_ignores_versioned_vars() {
-        // Provisioning V1 ahead of the cutover deploy must not change
-        // serving behavior while VAULT_KEK_CURRENT is still unset.
         let vars = kek_vars(&[
             ("VAULT_KEK_BASE64", kek_b64(9)),
             ("VAULT_KEK_VERSION", "41".to_string()),
@@ -13728,8 +12755,6 @@ mod tests {
 
     #[test]
     fn kek_set_versioned_mode_selects_current_and_priors() {
-        // VAULT_KEK_CURRENT=2: writes select V2, V1 is a retained prior,
-        // and legacy vars are ignored (cutover deploy still has them set).
         let vars = kek_vars(&[
             ("VAULT_KEK_CURRENT", "2".to_string()),
             ("VAULT_KEK_V2", kek_b64(2)),
@@ -13749,20 +12774,13 @@ mod tests {
             ("VAULT_KEK_BASE64", kek_b64(9)),
             ("VAULT_KEK_VERSION", "41".to_string()),
         ];
-        // Missing current key: a half-cutover never serves legacy writes.
         let mut vars = kek_vars(&legacy);
         vars.insert("VAULT_KEK_CURRENT".to_string(), "2".to_string());
         vars.insert("VAULT_KEK_V1".to_string(), kek_b64(1));
         assert!(kek_set_from_lookup(kek_lookup(&vars)).is_none());
-        // Present-but-unparsable CURRENT: the operator asked for a
-        // cutover, so silently serving legacy would split-brain the
-        // ceremony's current version.
         let mut vars = kek_vars(&legacy);
         vars.insert("VAULT_KEK_CURRENT".to_string(), "two".to_string());
         assert!(kek_set_from_lookup(kek_lookup(&vars)).is_none());
-        // Present-but-empty CURRENT (a dashboard "clear this var"):
-        // fails closed, never downgrades to legacy mode while the
-        // retained legacy vars are still set.
         let mut vars = kek_vars(&legacy);
         vars.insert("VAULT_KEK_CURRENT".to_string(), String::new());
         vars.insert("VAULT_KEK_V2".to_string(), kek_b64(2));
@@ -13770,12 +12788,8 @@ mod tests {
             kek_set_from_lookup(kek_lookup(&vars)).is_none(),
             "blanked CURRENT must refuse to start, not serve legacy writes"
         );
-        // Blanked CURRENT with no legacy fallback also refuses.
         let vars = kek_vars(&[("VAULT_KEK_CURRENT", String::new())]);
         assert!(kek_set_from_lookup(kek_lookup(&vars)).is_none());
-        // Whitespace-only CURRENT (a dashboard value of a single space,
-        // or "2 " from a stray paste): refused by the blank guard, never
-        // silently read as absent — and never parsed as a version.
         for blank in [" ", "  ", "2 ", "\t"] {
             let mut vars = kek_vars(&legacy);
             vars.insert("VAULT_KEK_CURRENT".to_string(), blank.to_string());
@@ -13785,12 +12799,9 @@ mod tests {
                 "whitespace-only CURRENT {blank:?} must refuse to start"
             );
         }
-        // Present-but-invalid priors fail startup, never serve half-keyed.
         for bad in [
             "!!!not-base64!!!".to_string(),
-            // Padded std-base64 is rejected like every other secret codec.
             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(),
-            // Short keys can neither wrap nor unwrap.
             crate::b64::encode(&[1u8; 16]),
         ] {
             let vars = kek_vars(&[
@@ -13803,8 +12814,6 @@ mod tests {
                 "invalid retained prior must refuse to start"
             );
         }
-        // Blanked staged prior: fails closed, never silently treated
-        // as unprovisioned.
         let vars = kek_vars(&[
             ("VAULT_KEK_CURRENT", "2".to_string()),
             ("VAULT_KEK_V2", kek_b64(2)),
@@ -13814,7 +12823,6 @@ mod tests {
             kek_set_from_lookup(kek_lookup(&vars)).is_none(),
             "blanked retained prior must refuse to start"
         );
-        // Blanked current key: fails closed like a missing one.
         let vars = kek_vars(&[
             ("VAULT_KEK_CURRENT", "2".to_string()),
             ("VAULT_KEK_V2", String::new()),
@@ -13828,9 +12836,6 @@ mod tests {
 
     #[test]
     fn kek_set_discovery_window_bounds() {
-        // CURRENT=20: the window is 12..=28 — boundary versions provision,
-        // anything outside stays unprovisioned (reads for it fail closed
-        // per-row, like any unknown version).
         let vars = kek_vars(&[
             ("VAULT_KEK_CURRENT", "20".to_string()),
             ("VAULT_KEK_V20", kek_b64(20)),
@@ -13852,8 +12857,6 @@ mod tests {
 
     #[test]
     fn kek_set_discovery_window_saturates_at_zero() {
-        // CURRENT=2: the low edge saturates instead of wrapping — V0
-        // provisions when present.
         let vars = kek_vars(&[
             ("VAULT_KEK_CURRENT", "2".to_string()),
             ("VAULT_KEK_V2", kek_b64(2)),
@@ -13865,10 +12868,6 @@ mod tests {
 
     #[test]
     fn config_from_env_provisions_the_kek_set() {
-        // `config_from_env` needs a wasm Env, so pin its KEK wiring the
-        // same way the keyring matrix pins its call site: slice ONLY the
-        // fn body out of the pre-test source, so this test's own
-        // literals cannot satisfy the assertions.
         let source = include_str!("worker_entry.rs");
         let production = source
             .split_once("#[cfg(test)]")
@@ -13897,18 +12896,6 @@ mod tests {
 
     #[test]
     fn env_string_raw_preserves_presence_without_filtering() {
-        // `env_string_raw` needs a wasm Env, so pin its
-        // presence-preserving body the same way the KEK wiring pins its
-        // call site: slice ONLY the fn out of the pre-test source, so
-        // this test's own literals cannot satisfy the assertions.
-        // Reverting the body to empty-filtering (the pre-PR production
-        // behavior) would silently downgrade a blanked
-        // VAULT_KEK_CURRENT to legacy mode with the suite green — the
-        // KEK unit tests drive `kek_set_from_lookup` through a HashMap
-        // closure, never through this fn. Each slice is bounded at the
-        // fn's own closing brace: these are negative assertions, so the
-        // looser next-fn bound would sweep in the neighboring
-        // const/struct and go brittle.
         let source = include_str!("worker_entry.rs");
         let production = source
             .split_once("#[cfg(test)]")
@@ -13929,8 +12916,6 @@ mod tests {
             !raw_body.contains(".filter("),
             "env_string_raw must not filter: the only empty filter lives in env_string"
         );
-        // `env_string` stays the single place that maps present-but-empty
-        // to absent.
         let body = production
             .split_once("fn env_string(")
             .expect("env_string must exist")
@@ -13946,15 +12931,6 @@ mod tests {
 
     #[test]
     fn native_rest_pepper_matrix_is_both_or_neither() {
-        // `config_from_env` needs a wasm Env, so pin its keyring matrix
-        // the same way the overlay test pins its call site: slice ONLY
-        // the fn body out of the pre-test source, so this test's own
-        // literals cannot satisfy the assertions. Unset means the
-        // endpoints fail closed per-request (never a startup refusal, so
-        // provisioning is never a flag-day); half-set (one half without
-        // the other) refuses to start like the stray session-secret
-        // previous; a short pepper refuses to start like every other
-        // secret codec.
         let source = include_str!("worker_entry.rs");
         let production = source
             .split_once("#[cfg(test)]")
@@ -13983,10 +12959,8 @@ mod tests {
             body.contains("MIN_SECRET_LEN"),
             "the pepper must meet the same minimum as every other secret"
         );
-        // The half-configured refusal: one half present without the other
-        // must fail startup, never serve half-keyed.
         assert!(
-            body.contains("(None, Some(_)) | (Some(_), None)"),
+            body.contains("(None, Some(_)) | (Some(_), None) => return None,"),
             "a half-configured keyring must refuse to start"
         );
     }
@@ -14003,7 +12977,6 @@ mod tests {
             allowed_cors_origin(Some("https://evil.example.com"), cfg),
             None
         );
-        // Trailing slash, case and scheme differences are different origins.
         assert_eq!(
             allowed_cors_origin(Some("https://app.example.com/"), cfg),
             None
@@ -14061,12 +13034,7 @@ mod tests {
 
     #[test]
     fn play_grant_secret_overlay_keeps_the_raw_string_bytes() {
-        // Absent stays absent (the play routes fail closed per-request).
         assert_eq!(play_grant_secret_from_lookup(|_| None), None);
-        // The probe value IS valid base64 of different bytes: if the
-        // overlay ever grows a decode (copying the other secrets), the
-        // output changes and every grant would fail stream-side
-        // verification. Raw bytes must come back byte-identical.
         let probe = crate::b64::encode(b"synthetic-secret-material-012345");
         assert!(
             crate::b64::decode(&probe).is_ok(),
@@ -14080,12 +13048,7 @@ mod tests {
 
     #[test]
     fn meter_sink_secret_overlay_keeps_the_raw_string_bytes() {
-        // Absent stays absent (the sink fails closed per-request and
-        // the stream DO retries behind its alarm).
         assert_eq!(meter_sink_secret_from_lookup(|_| None), None);
-        // Valid-base64 probe, same as the play-grant test: a decode in
-        // this overlay would refuse every stream flush. Raw bytes
-        // must come back byte-identical.
         let probe = crate::b64::encode(b"synthetic-meter-sink-material-01");
         assert!(
             crate::b64::decode(&probe).is_ok(),
@@ -14099,9 +13062,6 @@ mod tests {
 
     #[test]
     fn rate_limit_overlay_maps_each_var_name_to_its_field() {
-        // The overlay is the only link between operator [vars] and the
-        // live budgets: a renamed or typo'd key must fail here, not
-        // silently revert operators to defaults.
         use crate::rate_limit::RateLimitConfig;
         let only = |name: &'static str, value: &'static str| {
             rate_limits_from_lookup(|key| (key == name).then(|| value.to_string()))
@@ -14126,8 +13086,6 @@ mod tests {
             only("VAULT_TEST_RATE_LIMIT_MAX", "4"),
             RateLimitConfig {
                 vault_test_max_attempts: 4,
-                // The unset IP cap scales at 5x the configured
-                // account cap (see `from_vars`), so it moves too.
                 vault_test_ip_max_attempts: 20,
                 ..defaults
             }
@@ -14146,20 +13104,11 @@ mod tests {
                 ..defaults
             }
         );
-        // Every name in the const list is one of the five pinned above:
-        // growing the list without a field pin fails this count.
         assert_eq!(RATE_LIMIT_VAR_NAMES.len(), 5);
     }
 
     #[test]
     fn bearer_lookup_budgets_pass_the_store_admissibility_gate() {
-        // Regression: the bearer gate's hardcoded pools (300/min, 3000/hr)
-        // once exceeded MAX_BUDGET_SLOTS (then 100), so the production
-        // pair claim denied EVERY bearer before any credential lookup —
-        // uniform 404, never the 403 the scope check returns — while the
-        // FakeStore-based unit tests (no cap) stayed green and staging
-        // showed mint-201 plus all-404 bearers. Pin the real gate against
-        // the real consts so the two can never drift apart again.
         let min = RateLimitBudget {
             scope_key: "198.51.100.9",
             action: "native_rest.bearer_lookup_ip_min",
@@ -14174,8 +13123,6 @@ mod tests {
         };
         assert!(rate_limit_budget_admissible(&min));
         assert!(rate_limit_budget_admissible(&hour));
-        // And the cap still bounds the slot scan: the largest live budget
-        // is the hourly pool above.
         assert_eq!(
             u64::from(crate::rate_limit::MAX_BUDGET_SLOTS),
             crate::handlers::BEARER_LOOKUP_ATTEMPTS_PER_IP_PER_HOUR
@@ -14184,11 +13131,6 @@ mod tests {
 
     #[test]
     fn config_from_env_arms_qa_seam_only_behind_the_flag() {
-        // The staging-only code seam must never arm by default: slice ONLY
-        // the `config_from_env` body out of the pre-test source (so this
-        // test's own literals cannot satisfy the assertions) and require
-        // the explicit-flag gate plus both builder calls. Dropping the
-        // flag check — or staging the bearer unconditionally — fails here.
         let source = include_str!("worker_entry.rs");
         let production = source
             .split_once("#[cfg(test)]")
@@ -14328,13 +13270,6 @@ mod tests {
 
     #[test]
     fn config_from_env_refuses_non_test_stripe_keys_at_load() {
-        // The bearer gate (`valid_secret_key`) is unit-tested pure, but the
-        // load path that enforces it needs a wasm Env — so pin the call
-        // site the same way the KEK/overlay tests pin theirs: slice ONLY
-        // the `config_from_env` body out of the pre-test source, so this
-        // test's own literals cannot satisfy the assertions. Dropping the
-        // gate (or reading the key without validating) fails here, and a
-        // staged `sk_live_` key would then reach traffic.
         let source = include_str!("worker_entry.rs");
         let production = source
             .split_once("#[cfg(test)]")
@@ -14396,9 +13331,6 @@ mod tests {
             "fixture-token",
         );
         assert_eq!(payload["to"], "ada@example.com");
-        // The link must land on the page that redeems it
-        // (apps/web/src/routes/auth/magic) and the template must be able
-        // to print the raw token as the signup inbox-proof code.
         assert_eq!(
             payload["magic_link"],
             "https://app.example.com/auth/magic?token=fixture-token"
@@ -14406,11 +13338,6 @@ mod tests {
         assert_eq!(payload["token"], "fixture-token");
     }
 
-    // Native contract for the per-statement bound: PgStore::bounded races
-    // a store operation against the supplied budget and expires to the
-    // opaque StoreError. No Worker sockets or database; the watchdog only
-    // fails a stuck test. Mirrors hyperdrive_deadline.rs, which contracts
-    // the shared with_deadline helper this seam delegates to.
     fn poll_bounded_to_ready<F: Future>(mut future: std::pin::Pin<&mut F>) -> F::Output {
         use std::task::{Context, Poll};
         use std::time::{Duration, Instant};
@@ -14462,7 +13389,6 @@ mod tests {
     fn trial_and_smoke_connections_redial_every_store_call() {
         let gates = [None, Some(Some(false)), Some(Some(true)), Some(None)];
         assert_eq!(gates.map(reuses_app_connection), [true, true, false, false]);
-        // Production reads the gate from Env before it may take the idle client.
         let connect = include_str!("worker_entry.rs")
             .split_once("fn connect(&self) -> Result<crate::postgres::PooledClient")
             .unwrap()
@@ -14481,12 +13407,6 @@ mod tests {
 
     #[test]
     fn probe_dials_the_validated_hostname_not_an_ip_literal() {
-        // Root-cause pin: the `connect` target must be the validated
-        // hostname (runtime SNI/verify), never a vetted IP literal (TLS
-        // would verify the certificate against the address and fail every
-        // hostname-only certificate). A peer-IP check is impossible here:
-        // workerd reports the dial string itself as
-        // `SocketInfo.remote_address`, so it can never vet the peer.
         struct ListDns(Vec<IpAddr>);
         impl crate::vault::DnsResolver for ListDns {
             fn resolve(&self, _host: &str) -> Vec<IpAddr> {
@@ -14513,8 +13433,6 @@ mod tests {
     }
 }
 
-// Native acceptance can pause the real reaper between selection and deletion.
-// Each single-threaded test runtime owns its hook; production has no hook.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 type ReaperSelectionPause = std::pin::Pin<Box<dyn Future<Output = ()>>>;
 

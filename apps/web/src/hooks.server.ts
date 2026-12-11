@@ -27,23 +27,11 @@ function needsErrorReference(response: Response): boolean {
 	return response.body === null || methodError;
 }
 
-/**
- * Apply the security headers to every response — pages, `+server` endpoints
- * under `/api/*`, redirects, and SvelteKit's built-in error responses all
- * flow back through `resolve`. The Content-Security-Policy header itself is
- * emitted by SvelteKit's `csp` option (see `vite.config.ts`), which owns
- * the per-request nonces; only the static headers belong here. `set` (not
- * `append`) so a route can never weaken or duplicate them, and per-route
- * cache headers (demo audio/artwork, no-store operational endpoints) are
- * left untouched. Rendered pages also get the Cloudflare Web Analytics
- * beacon when `CF_WEB_ANALYTICS_TOKEN` holds a site token.
- */
 export const handle: Handle = async ({ event, resolve }) => {
 	if (building) return resolve(event);
 	const request = startWebRequest(event.request);
 	event.locals.traceId = request.traceId;
 	const beacon = webAnalyticsBeacon(CF_WEB_ANALYTICS_TOKEN);
-	// Passkeys and the host-only app cookie belong to the apex.
 	const canonical = event.url.hostname === 'www.nntune.com' &&
 		event.url.pathname !== '/' && event.route.id !== '/manifest.webmanifest';
 	const denial = canonical

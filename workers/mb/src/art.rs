@@ -1,4 +1,3 @@
-//! Private artwork cache. Its only callers are Workers with a service binding.
 mod color;
 mod upstream;
 pub use upstream::load;
@@ -11,8 +10,6 @@ use worker::{Bucket, Conditional, Date, Env, HttpMetadata, Object, Request, Resp
 const IMMUTABLE: &str = "private, max-age=2592000, immutable";
 const MISS_MS: u64 = 3_600_000;
 const BLOCKED: &str = "blocked";
-/// Release cover object metadata: written with the image, so replacing or
-/// clearing the object replaces or clears the colour and revision too.
 const COVER_COLOR: &str = "cover_color";
 const COVER_REVISION: &str = "cover_revision";
 const COLOR_BATCH: usize = 100;
@@ -63,11 +60,9 @@ impl<'a> Target<'a> {
 pub struct Image {
     pub bytes: Vec<u8>,
     pub credit: Option<String>,
-    /// Cover Art Archive image id of a front cover, if the URL has one.
     pub revision: Option<String>,
 }
 
-/// MIME type and decoded image of a bounded, fully decodable JPEG/PNG/WebP.
 fn validated(bytes: &[u8]) -> Option<(&'static str, DynamicImage)> {
     let format = image::guess_format(bytes).ok()?;
     let mime = match format {
@@ -90,8 +85,6 @@ fn validated(bytes: &[u8]) -> Option<(&'static str, DynamicImage)> {
     Some((mime, reader.decode().ok()?))
 }
 
-/// Object metadata. Only the 250 px release front cover carries a colour,
-/// computed once per write from the already decoded image.
 fn object_metadata(
     target: Target<'_>,
     size: &str,
@@ -115,8 +108,6 @@ fn object_metadata(
     metadata
 }
 
-/// The 250 px colour, served only when the advertised 500 px rendition is
-/// cached from the same CAA revision (never with a placeholder or old cover).
 fn served_color(
     source: Option<HashMap<String, String>>,
     advertised: Option<HashMap<String, String>>,
@@ -128,8 +119,6 @@ fn served_color(
         .filter(|colour| color::valid(colour))
 }
 
-/// Stored colours for up to [`COLOR_BATCH`] releases, from metadata heads only
-/// (no fetch or decode). Pre-colour covers read null until next written.
 pub(super) async fn colors(req: &Request, env: &Env) -> Result<Response> {
     if req.method() != worker::Method::Get
         || !env
@@ -142,7 +131,6 @@ pub(super) async fn colors(req: &Request, env: &Env) -> Result<Response> {
         return status(400, "private, no-store");
     };
     let bucket = env.bucket("ART_CACHE")?;
-    // A failed read omits only that release; its colour reads as null.
     let metadata = |mbid: &str, size: &'static str| {
         let key = Target {
             kind: Kind::Release,
@@ -174,7 +162,6 @@ pub(super) async fn colors(req: &Request, env: &Env) -> Result<Response> {
     Ok(response)
 }
 
-/// Unique lowercase release MBIDs from repeated `release=` pairs.
 fn color_query(url: &worker::Url) -> Option<Vec<String>> {
     let mut releases = Vec::new();
     for (name, value) in url.query_pairs() {
@@ -354,9 +341,6 @@ pub(super) async fn serve(
         let metadata = object_metadata(target, size, &image, &decoded);
         Some((image.bytes, mime, metadata))
     });
-    // The caller waits for the archive, not for our own write: the object is
-    // stored after the reply, and a second request that arrives first only
-    // fetches it again.
     let key_owned = key.clone();
     let stored = {
         let env = env.clone();
@@ -386,7 +370,6 @@ pub(super) async fn serve(
     }
 }
 
-/// After the reply when there is a request context, before it otherwise.
 async fn defer(
     ctx: Option<&worker::Context>,
     work: impl std::future::Future<Output = ()> + 'static,

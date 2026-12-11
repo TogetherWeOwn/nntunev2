@@ -1,10 +1,6 @@
-//! Inert taste-signal vocabulary and snooze duration bounds.
-
-/// Snooze durations are inclusive, from one minute to thirty days.
 pub const SNOOZE_MIN_SECS: u64 = 60;
 pub const SNOOZE_MAX_SECS: u64 = 2_592_000;
 
-/// One durable taste signal, parsed case-sensitively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TasteSignal {
     Love,
@@ -37,7 +33,6 @@ impl TasteSignal {
     }
 }
 
-/// Checks the inclusive snooze duration range, in seconds.
 pub fn valid_snooze_seconds(seconds: u64) -> bool {
     (SNOOZE_MIN_SECS..=SNOOZE_MAX_SECS).contains(&seconds)
 }

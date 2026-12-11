@@ -1,17 +1,3 @@
-//! Workers runtime (wasm32): the no-route transcode Worker and its
-//! per-job Container Durable Object.
-//!
-//! - The Worker's `fetch` exists only for the ingest service binding
-//!   (`workers_dev = false`, no routes): it validates the request and
-//!   forwards it to the Durable Object named by `job_id`, so one job's
-//!   encodes serialise behind one object.
-//! - The Durable Object owns the Container for that job. It streams
-//!   the staged input from `INGEST_SCRATCH` into the Container, runs
-//!   one encode, fetches the artifact back, verifies it against the
-//!   Container's reply, writes `out/artifact.ogg` plus `out/result.json`
-//!   last (the idempotency marker). The Container itself holds no
-//!   credentials and is started with internet access disabled.
-
 use std::time::Duration;
 
 use futures_util::future::{select, Either};
@@ -32,38 +18,13 @@ use crate::contract::{
     MAX_TRANSCODE_INPUT_BYTES,
 };
 
-/// Durable Object binding + class fronting the Container.
 pub const DO_BINDING: &str = "TRANSCODE_JOBS";
-/// R2 binding for the per-environment ingest scratch bucket.
 pub const SCRATCH_BINDING: &str = "INGEST_SCRATCH";
-/// The Container server's port (`containers/transcode`).
 const CONTAINER_PORT: u16 = 8080;
-/// Container cold-start budget: poll `/health` every 500 ms.
 const HEALTH_ATTEMPTS: u32 = 60;
-/// Longest one Container fetch may take, headers plus body sharing one
-/// cancellable deadline. `stage_input` and the `/health` + `/cleanup`
-/// exchanges arm from this constant (size-scaled atop the base where a
-/// request or reply body streams); `/transcode` runs ffmpeg
-/// synchronously under the Container's 300 s budget so it arms from
-/// `CONTAINER_TRANSCODE_DEADLINE_MS` instead (same `*_MS: u64` shape as
-/// the sibling ingest MB deadline).
 const CONTAINER_FETCH_DEADLINE_MS: u64 = 10_000;
-/// Maximum wait for the small ingest or DO request envelope.
 const JOB_REQUEST_DEADLINE_MS: u64 = 10_000;
-/// `/transcode` deadline: the Container defaults to 300 s
-/// (`containers/transcode/src/lib.rs`) and the Worker never sets
-/// `timeout_secs`, so a legitimate encode may take up to 300 s before
-/// headers arrive; 30 s covers the small result-body read and scheduling
-/// margin while still failing a hung Container.
 const CONTAINER_TRANSCODE_DEADLINE_MS: u64 = 330_000;
-/// Total front-to-DO cutoff: 330 s for the child encode exchange plus
-/// 270 s shared by result reads, health, input staging, artifact
-/// relay, result-marker write and cleanup. This is a cutoff, not the
-/// sum of all per-file allowances: slow/large resource-permitted
-/// encodes can exceed it. Ingest waits 660 s (below its enclosing
-/// 900 s queue invocation contract), leaving 60 s to forward this
-/// hop's verdict. Serial batch admission remains a separate
-/// consumer-activation gate. See README.md for staging/health bounds.
 const DO_TRANSCODE_DEADLINE_MS: u64 = 600_000;
 
 fn json_response(status: u16, body: Vec<u8>) -> WorkerResult<Response> {
@@ -116,8 +77,6 @@ async fn read_response_capped(response: &mut Response, cap: usize) -> Result<Vec
     Ok(body)
 }
 
-/// The Worker's only route. Reachable in production solely through the
-/// ingest `TRANSCODE_CONTAINER` service binding.
 #[event(fetch)]
 async fn fetch(mut req: Request, env: Env, _ctx: Context) -> WorkerResult<Response> {
     if req.method() != Method::Post || req.path() != "/transcode" {
@@ -154,9 +113,6 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> WorkerResult<Respon
     let fetch = Box::pin(async {
         let mut response = stub.fetch_with_request(request).await.map_err(|_| ())?;
         let status = response.status_code();
-        // The shared reader preserves Empty and materialised bodies, checking
-        // the length BEFORE cloning. It runs inside this timed fetch future.
-        // Streamed bodies instead drain chunk-by-chunk in the settlement.
         let stream = match response.body() {
             ResponseBody::Empty | ResponseBody::Body(_) => {
                 let read = read_response_capped(&mut response, MAX_RESULT_BYTES);
@@ -183,7 +139,6 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> WorkerResult<Respon
     }
 }
 
-/// One Container per ingest job. Encodes for the job serialise here.
 #[durable_object(fetch)]
 pub struct TranscodeContainer {
     state: State,
@@ -203,12 +158,9 @@ impl DurableObject for TranscodeContainer {
             Ok(parsed) => parsed,
             Err(fault) => return fault_response(&fault),
         };
-        // The object is addressed by job_id; refuse envelopes for any
-        // other job so one job can never drive another's Container.
         if self.state.id().name().as_deref() != Some(parsed.job_id.as_str()) {
             return fault_response(&ApiFault::invalid());
         }
-        // Expiry drops local work. Already dispatched I/O can still settle.
         let deadline = Box::pin(Delay::from(Duration::from_millis(DO_TRANSCODE_DEADLINE_MS)));
         let outcome = select(deadline, Box::pin(self.run(&parsed))).await;
         match outcome {
@@ -227,10 +179,6 @@ impl TranscodeContainer {
             .map_err(|_| ApiFault::new(503, "scratch_unavailable"))?;
         let prefix = &req.scratch_prefix;
 
-        // Read the stored result first: idempotency is keyed on the
-        // request's staging id. A stored result only short-circuits
-        // when it was produced for exactly this staging (a redelivery
-        // replays it; the previous input's verdict never does).
         let existing = read_object_capped(&bucket, &result_key(prefix), MAX_RESULT_BYTES).await?;
         let stale_generation = match plan(req, existing.as_deref(), &req.staging_id)? {
             Plan::AlreadyDone(result) => return Ok(ingest_reply_body(&result)),
@@ -240,15 +188,6 @@ impl TranscodeContainer {
 
         let container = self.container_port().await?;
         if stale_generation {
-            // Order matters: clean the Container, then delete the
-            // stale R2 result, then stage and run. The cleanup targets
-            // this request's staging (a no-op when a previous attempt
-            // already cleaned it) and clears any crash leftovers from
-            // an attempt that died mid-run. Deleting the stale R2
-            // marker right after means a retry inside this new
-            // generation plans as `Run` (no stored result) and the
-            // Container replays its own finished result instead of
-            // being cleaned again and paid for twice.
             let cleanup = serde_json::to_vec(
                 &serde_json::json!({"job_id": req.job_id, "staging_id": req.staging_id}),
             )
@@ -278,8 +217,6 @@ impl TranscodeContainer {
             }
         };
         validate_transcoded_result(&result)?;
-        // Stamp the inputs this verdict belongs to before it becomes
-        // the idempotency marker in `out/result.json`.
         result.staging_id = req.staging_id.clone();
 
         if result.status == TranscodeStatus::Transcoded {
@@ -287,9 +224,6 @@ impl TranscodeContainer {
                 .await?;
         }
 
-        // The result marker lands only after the artifact is durable.
-        // The full document stays in scratch; ingest gets the small
-        // status reply (see `ingest_reply_body`).
         let result_body =
             serde_json::to_vec(&result).map_err(|_| ApiFault::new(500, "transcode_unavailable"))?;
         bucket
@@ -299,9 +233,6 @@ impl TranscodeContainer {
             .map_err(|_| ApiFault::new(503, "scratch_unavailable"))?;
         let reply_body = ingest_reply_body(&result);
 
-        // Free the Container's disk for the next input; failure here is
-        // not fatal (the Container is per-job and ephemeral, and the
-        // durable copies already live in R2).
         let cleanup = serde_json::to_vec(
             &serde_json::json!({"job_id": req.job_id, "staging_id": req.staging_id}),
         )
@@ -321,8 +252,6 @@ impl TranscodeContainer {
         Ok(reply_body)
     }
 
-    /// Start the Container if needed (internet disabled: it needs no
-    /// egress and must never become one) and wait for `/health`.
     async fn container_port(&self) -> Result<Fetcher, ApiFault> {
         let container = self
             .state
@@ -347,11 +276,6 @@ impl TranscodeContainer {
         Err(ApiFault::new(502, "container_unavailable"))
     }
 
-    /// Stream the staged R2 input into the Container. The body rides
-    /// as the object's own readable stream with an explicit length;
-    /// the Container accepts fixed-length and chunked bodies. The R2
-    /// size is checked before streaming: an empty or oversize object
-    /// is a corrupt staging, terminal for this input.
     async fn stage_input(
         &self,
         bucket: &Bucket,
@@ -407,8 +331,6 @@ impl TranscodeContainer {
         let mut fetch = Box::pin(container.fetch_request(request));
         let response = std::future::poll_fn(|cx| {
             use std::task::Poll;
-            // Deadline first: an already-fired deadline aborts even when
-            // headers are also ready.
             if std::future::Future::poll(deadline.as_mut(), cx).is_ready() {
                 return Poll::Ready(None);
             }
@@ -423,14 +345,6 @@ impl TranscodeContainer {
             Some(Err(_)) | None => return Err(ApiFault::new(502, "container_unavailable")),
         };
         let status = response.status_code();
-        // The PUT reply carries no verdict beyond its status: cancel the
-        // body instead of collecting bytes that are never read, so a
-        // misbehaving container cannot make us buffer an unbounded reply
-        // or stall the input until a discarded body arrives. Expiry
-        // already failed the fetch above as 502 container_unavailable;
-        // the known statuses below keep their mapping (a stored 201 stays
-        // success, 400/413 stay terminal) instead of becoming a
-        // retryable 502.
         drop(deadline);
         if let ResponseBody::Stream(stream) = response.body() {
             let _ = stream.cancel();
@@ -442,13 +356,6 @@ impl TranscodeContainer {
         }
     }
 
-    /// Fetch the encoded artifact from the Container into a capped
-    /// buffer, verify it against the Container reply's hash and size,
-    /// and only then persist it to R2. Buffering (instead of
-    /// streaming straight through) is the point: a corrupt or
-    /// substituted artifact must fail here, never as a published
-    /// cache row. The 32 MiB ceiling fits the Durable Object memory
-    /// with one encode in flight per job.
     async fn fetch_artifact(
         &self,
         bucket: &Bucket,
@@ -465,21 +372,12 @@ impl TranscodeContainer {
             "http://container/jobs/{}/t/{}/out/{ARTIFACT_NAME}",
             req.job_id, req.staging_id
         );
-        // One cancellable deadline spans the artifact fetch plus the R2
-        // put that persists it, armed before the fetch is issued (same
-        // shape as `stage_input` above). The total scales with the
-        // validated reply size atop the 10 s base (~1 MB/s floor) so a
-        // large healthy artifact does not expire mid-stream. Dropping
-        // the pinned `Delay` releases its timer, and every return below
-        // drops it.
         let budget_ms =
             CONTAINER_FETCH_DEADLINE_MS.saturating_add(expected_size.saturating_div(1024));
         let mut deadline = Box::pin(Delay::from(Duration::from_millis(budget_ms)));
         let mut fetch = Box::pin(container.fetch(url, None));
         let response = std::future::poll_fn(|cx| {
             use std::task::Poll;
-            // Deadline first: an already-fired deadline aborts even when
-            // headers are also ready.
             if std::future::Future::poll(deadline.as_mut(), cx).is_ready() {
                 return Poll::Ready(None);
             }
@@ -496,10 +394,6 @@ impl TranscodeContainer {
         if response.status_code() != 200 {
             return Err(ApiFault::new(502, "container_unavailable"));
         }
-        // Reuse the same deadline for the capped read: partial progress
-        // never re-arms it, so headers plus body share one total
-        // budget. The artifact ceiling (32 MiB) — not the 1 MiB result
-        // cap — bounds this read.
         let mut read = Box::pin(read_response_capped(&mut response, MAX_ARTIFACT_BYTES));
         let bytes = std::future::poll_fn(|cx| {
             use std::task::Poll;
@@ -517,10 +411,6 @@ impl TranscodeContainer {
             Some(Err(_)) | None => return Err(ApiFault::new(502, "container_unavailable")),
         };
         verify_artifact(&bytes, expected_sha, expected_size)?;
-        // Reuse the same deadline for the put: partial progress never
-        // re-arms it, so fetch plus put share one total budget. Expiry
-        // fails as the existing 502 container_unavailable; an R2
-        // transport error keeps the existing 503 scratch_unavailable.
         let mut put = Box::pin(
             bucket
                 .put(artifact_key(&req.scratch_prefix), bytes)
@@ -546,7 +436,6 @@ impl TranscodeContainer {
     }
 }
 
-/// One small JSON exchange with the Container.
 async fn container_json(
     port: &Fetcher,
     method: Method,
@@ -562,15 +451,6 @@ async fn container_json(
     }
     let request = Request::new_with_init(&format!("http://container{path}"), &init)
         .map_err(|_| container_unavailable_fault())?;
-    // One cancellable deadline spans headers plus the body read, armed
-    // before the fetch is issued so slow headers count against the same
-    // budget as a stalled body (same shape as `stage_input` above and
-    // the ingest pool-stub deadline). `/transcode` runs ffmpeg
-    // synchronously under the Container's 300 s budget, so it arms the
-    // longer transcode deadline while `/health` and `/cleanup` keep the
-    // 10 s base. Dropping the pinned `Delay` releases its timer, and
-    // every return below drops it: expiry, transport failure, and
-    // success all release the timer.
     let budget_ms = if path == "/transcode" {
         CONTAINER_TRANSCODE_DEADLINE_MS
     } else {
@@ -580,8 +460,6 @@ async fn container_json(
     let mut fetch = Box::pin(port.fetch_request(request));
     let response = std::future::poll_fn(|cx| {
         use std::task::Poll;
-        // Deadline first: an already-fired deadline aborts even when
-        // headers are also ready.
         if std::future::Future::poll(deadline.as_mut(), cx).is_ready() {
             return Poll::Ready(None);
         }
@@ -596,16 +474,6 @@ async fn container_json(
         Some(Err(_)) | None => return Err(ApiFault::new(502, "container_unavailable")),
     };
     let status = response.status_code();
-    // Cap while streaming under the same deadline: the Container-chosen
-    // reply to /health, /transcode or /cleanup must abort at
-    // MAX_RESULT_BYTES instead of being buffered whole before rejection.
-    // `read_response_capped` streams via `push_chunk_capped`
-    // (check-before-extend, never retaining the excess) and handles the
-    // already-materialised cases check-before-clone; partial progress
-    // never re-arms the deadline, so headers plus body share one total
-    // budget. A read still incomplete at expiry fails the whole exchange
-    // as the existing 502 container_unavailable, and every return below
-    // drops the timer.
     let mut read = Box::pin(read_response_capped(&mut response, MAX_RESULT_BYTES));
     let bytes = std::future::poll_fn(|cx| {
         use std::task::Poll;
@@ -626,8 +494,6 @@ async fn container_json(
     Ok((status, bytes))
 }
 
-/// Read one small scratch object (result marker) with a size cap
-/// checked against R2 metadata before the body is materialised.
 async fn read_object_capped(
     bucket: &Bucket,
     key: &str,

@@ -12,7 +12,6 @@ from staging_trial_selfhost import CONTROL, VERSION
 
 BOOTSTRAP = "nntune_trial_bootstrap"
 
-# Signup, step-up, QA synthetic sessions and admin invite issuance.
 # UPDATE on invite_windows.id admits the invite claim's row lock.
 AUTH = {
     "users": {
@@ -53,7 +52,6 @@ AUTH = {
     "audit_log": {"INSERT": "user_id action ok source_ip at subject_user_id details", "SELECT": "at"},
 }
 
-# Private Library and media relay lookups, including the settlement metadata query.
 READ = {
     "app_settings": "key value",
     "library": "job_id release_mbid recording_mbids user_id idempotency_key",
@@ -62,7 +60,6 @@ READ = {
     "tracks": "id mbid release_id title duration_ms track_no medium_no",
     "track_media": "track_id user_id bitrate verified_at content_hash",
     "cache_objects": "content_hash byte_size",
-    # The invoker lock routine selects the complete winner row.
     "storage_validated_digest_winners": "object_id environment_id library_id root_version_id plaintext_sha256 plaintext_bytes quarantined deleting_at retain_until read_until upload_until delete_until",
     "storage_validated_digest_references": "environment_id library_id reference_id object_id",
     "storage_library_namespaces": "id environment_id owner_id",
@@ -81,7 +78,6 @@ PLAYBACK = {
         "SELECT": "browser_receipt",
         "UPDATE": "session_id track_id play_id epoch expires_at updated_at continuation_deadline continuation_epoch browser_receipt",
     },
-    # Lease slots 1 and up for plans with more than one concurrent stream.
     "playback_lease_slots": {
         "SELECT INSERT": "user_id slot session_id track_id play_id epoch expires_at updated_at continuation_deadline",
         "UPDATE": "session_id track_id play_id epoch expires_at updated_at continuation_deadline",
@@ -104,8 +100,6 @@ def app_entries(app):
                        for privileges, cols in clauses.items() for privilege in privileges.split())
     entries.extend((*app, "SEQUENCE", f"public.{table}_id_seq", "USAGE", "")
                    for table in ("audit_log", "stream_play_ledger"))
-    # Row locking requires UPDATE on a column of the reference. Its foreign
-    # key fixes environment_id to the immutable object and namespace.
     lock_winner, _ = ROUTINES
     entries.extend([
         (*app, "FUNCTION", lock_winner, "EXECUTE", ""),
@@ -127,8 +121,6 @@ def app_acl_sql(pins, *, install):
     sql += baseline() + isolated_extensions()
     sql += f"SELECT pg_advisory_xact_lock({ADVISORY_LOCK_KEY});\n"
     sql += identities({"app": app, "issuer_oid": 0}, keys=("app",))
-    # The signup reaper needs table-level DELETE on users. This ACL only
-    # belongs on the dedicated synthetic target, including on retries.
     sql += require("NOT EXISTS (SELECT FROM public.users WHERE email IS NULL OR email !~* '@example[.]test$')")
     if install:
         sql += audit(entries, exact=False, include_closed=True)

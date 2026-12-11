@@ -11,7 +11,6 @@
 
 	let missing = $state(false);
 
-	// Member code loads only after hydration, so a signed-out visitor never pays for it.
 	onMount(() => {
 		const lifetime = new AbortController();
 		const stop = import('#lib/share-pages/signed-in.js').then(({ forwardSignedIn }) =>

@@ -1,5 +1,3 @@
-//! Read one coded channel's samples without buffering a FLAC block.
-
 use crate::flac_predictor::{restore_wasted, Predictor};
 use crate::flac_residual::{Residual, ResidualReader};
 use crate::flac_subframe::{BitInput, SubframeHeader, SubframeKind};
@@ -70,7 +68,6 @@ impl SubframeSamples {
         })
     }
 
-    /// `Sample` may be available without new input (constant and zero-width escape).
     pub(crate) fn read(&mut self, bits: &mut BitInput, input: &mut &[u8]) -> Result<Samples, ()> {
         let result = self.read_next(bits, input);
         if result.is_err() {

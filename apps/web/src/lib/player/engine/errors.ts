@@ -10,7 +10,6 @@ export class EngineError extends Error {
 	}
 }
 
-/** The wasm engine's fault numbers, as `Engine.fault()` and the open and seek calls return them. */
 export function faultCode(fault: number): EngineErrorCode | null {
 	switch (fault) {
 		case 0:

@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Strict offline process doubles, not a PostgreSQL implementation.
-
-Capture SQL and COPY bytes before import.sh deletes its scratch. Maintain only
-cursor/DLQ/state replies needed to exercise the real shell's control flow.
-Unknown SQL fails loudly; no code path connects to a database. The validator
-only recognizes synthetic bad_uuid fixture rows; native validation is covered
-by the existing validator/integration suites, not this admission suite.
-"""
 import argparse
 import json
 import os
@@ -43,9 +35,6 @@ def psql(root):
         copies = {}
         for name, path in re.findall(r"\\copy\s+(\w+).*?FROM\s+'([^']+)'", sql, re.I):
             copies[name] = Path(path).read_text()
-        # Record ANY attempted SQL mutation, including temp DDL and transaction
-        # bodies, before simulating rejection. A rolled-back write is still an
-        # admission violation. Reads are allowed before preflight completes.
         mutating = bool(re.search(r"\b(INSERT|UPDATE|DELETE|CREATE|ALTER|TRUNCATE|DROP|COPY)\b", sql, re.I))
         append(root / "psql.jsonl", {"sql": sql, "copies": copies, "mutation": mutating})
         if "ON_ERROR_STOP=1" not in args:
@@ -67,7 +56,6 @@ def psql(root):
             switch_publication(root, table, "artist_complete")
         elif "CREATE TEMP TABLE want_parent" in sql:
             config = json.loads((root / "config.json").read_text())
-            # One known synthetic orphan: return it only while still queried.
             bad = config.get("fk_bad")
             lines = copies["want_parent"].splitlines()
             print(" ".join(line.split("\t")[1] for line in lines

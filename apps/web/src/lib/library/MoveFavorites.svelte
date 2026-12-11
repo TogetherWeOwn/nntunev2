@@ -1,8 +1,4 @@
 <script lang="ts">
-	/**
-	 * One line on Liked Songs: songs hearted before accounts had hearts still sit in this browser;
-	 * this moves them into the account. Shows only while there are some.
-	 */
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError } from '../api/client.js';
 	import type { AccountSession } from '../auth-fence.js';
@@ -29,7 +25,6 @@
 		return () => active?.abort();
 	});
 
-	// Box the request so the lock covers dispatch, never the network wait.
 	async function verify(run: AccountSession['run'], signal: AbortSignal) {
 		return (await run(() => ({ response: verifyLibrarySession(account.binding, signal, account.owner) })))?.response;
 	}

@@ -1,4 +1,3 @@
-//! Shared account-row fence controls for future private-session mutations.
 use super::{blocker_observer::observe_blocked, connect, disposable_config, SCHEMA};
 use nntune_api::account_deletion::PRIVATE_SESSION_ACCOUNT_FENCE_SQL as FENCE;
 use std::sync::atomic::Ordering;
@@ -41,8 +40,6 @@ async fn private_account_fence_serializes_and_refuses_closed_accounts() {
         let deleting = fence(&holder, "deleting").await?;
         let independent = fence(&waiter, "b").await?;
 
-        // Drive the actual waiting statement and identify its specific blocker,
-        // rather than inferring serialization from elapsed time.
         let account = "a";
         let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&account];
         let pending = waiter.query(FENCE, params);
@@ -53,8 +50,6 @@ async fn private_account_fence_serializes_and_refuses_closed_accounts() {
         Ok::<_, Box<dyn std::error::Error>>((held, absent, deleting, independent, acquired))
     }).await;
 
-    // End both transactions before dropping the isolated schema, including on
-    // error or timeout; assertions happen only after cleanup.
     let _ = holder.batch_execute("ROLLBACK").await;
     let _ = waiter.batch_execute("ROLLBACK").await;
     let _ = observer.batch_execute("ROLLBACK").await;

@@ -1,13 +1,8 @@
-//! Account export format v1 (`docs/account-export-format.md`): a deterministic
-//! STORE-only ZIP built from one `AccountExportData` read. Whatever the server
-//! does not hold for a member is listed as `not_collected`, never left out.
-
 use crate::preference_rows::{AccountExportData, EXPORT_MAX_ROWS};
 use serde_json::{json, Value};
 
 const MAX_ARCHIVE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Sources the format names that this server holds no member-scoped data for.
 const NOT_COLLECTED: [&str; 16] = [
     "sessions",
     "app_keys",
@@ -27,12 +22,9 @@ const NOT_COLLECTED: [&str; 16] = [
     "follows",
 ];
 
-/// The account holds more rows than the format allows, or the archive grew
-/// past its size cap. The whole export fails; it is never cut short.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TooLarge;
 
-/// Days since 1970-01-01 to a civil date (proleptic Gregorian).
 fn civil(epoch_secs: i64) -> (i64, i64, i64) {
     let z = epoch_secs.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
@@ -45,13 +37,11 @@ fn civil(epoch_secs: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
-/// `YYYY-MM-DD` in UTC.
 pub fn utc_date(epoch_secs: u64) -> String {
     let (year, month, day) = civil(i64::try_from(epoch_secs).unwrap_or(0));
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// ISO 8601 UTC with six fractional digits, as the format requires.
 fn iso(epoch_secs: i64) -> String {
     let (year, month, day) = civil(epoch_secs);
     let of_day = epoch_secs.rem_euclid(86_400);
@@ -67,8 +57,6 @@ fn collected(rows: Vec<Value>) -> Value {
     json!({"status": "collected", "rows": rows})
 }
 
-/// One CSV cell: controls visibly escaped, a spreadsheet-formula lead
-/// neutralised, quoted when it holds a comma, quote or line break.
 fn cell(value: &str) -> String {
     let mut text: String = value
         .chars()
@@ -128,8 +116,6 @@ fn crc32(bytes: &[u8]) -> u32 {
     })
 }
 
-/// STORE-only ZIP: members sorted by name, fixed 1980-01-01 timestamp, Unix
-/// regular-file mode 0600, no extra fields, no comment, no ZIP64.
 fn zip(mut files: Vec<(&str, Vec<u8>)>) -> Result<Vec<u8>, TooLarge> {
     const DOS_DATE_1980: u16 = 0x0021;
     files.sort_by_key(|(name, _)| *name);
@@ -146,29 +132,29 @@ fn zip(mut files: Vec<(&str, Vec<u8>)>) -> Result<Vec<u8>, TooLarge> {
         );
         out.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
         out.extend_from_slice(&20_u16.to_le_bytes());
-        out.extend_from_slice(&[0; 2]); // flags
-        out.extend_from_slice(&[0; 2]); // STORE
-        out.extend_from_slice(&0_u16.to_le_bytes()); // time
+        out.extend_from_slice(&[0; 2]);
+        out.extend_from_slice(&[0; 2]);
+        out.extend_from_slice(&0_u16.to_le_bytes());
         out.extend_from_slice(&DOS_DATE_1980.to_le_bytes());
         out.extend_from_slice(&crc.to_le_bytes());
         out.extend_from_slice(&size.to_le_bytes());
         out.extend_from_slice(&size.to_le_bytes());
         out.extend_from_slice(&name_len.to_le_bytes());
-        out.extend_from_slice(&[0; 2]); // extra length
+        out.extend_from_slice(&[0; 2]);
         out.extend_from_slice(name.as_bytes());
         out.extend_from_slice(content);
 
         central.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
-        central.extend_from_slice(&((3_u16 << 8) | 20).to_le_bytes()); // Unix, 2.0
+        central.extend_from_slice(&((3_u16 << 8) | 20).to_le_bytes());
         central.extend_from_slice(&20_u16.to_le_bytes());
-        central.extend_from_slice(&[0; 4]); // flags, STORE
+        central.extend_from_slice(&[0; 4]);
         central.extend_from_slice(&0_u16.to_le_bytes());
         central.extend_from_slice(&DOS_DATE_1980.to_le_bytes());
         central.extend_from_slice(&crc.to_le_bytes());
         central.extend_from_slice(&size.to_le_bytes());
         central.extend_from_slice(&size.to_le_bytes());
         central.extend_from_slice(&name_len.to_le_bytes());
-        central.extend_from_slice(&[0; 8]); // extra, comment, disk, internal attrs
+        central.extend_from_slice(&[0; 8]);
         central.extend_from_slice(&(0o100_600_u32 << 16).to_le_bytes());
         central.extend_from_slice(&offset.to_le_bytes());
         central.extend_from_slice(name.as_bytes());
@@ -182,11 +168,10 @@ fn zip(mut files: Vec<(&str, Vec<u8>)>) -> Result<Vec<u8>, TooLarge> {
     out.extend_from_slice(&entries.to_le_bytes());
     out.extend_from_slice(&central_size.to_le_bytes());
     out.extend_from_slice(&central_offset.to_le_bytes());
-    out.extend_from_slice(&[0; 2]); // comment length
+    out.extend_from_slice(&[0; 2]);
     Ok(out)
 }
 
-/// The archive for one member, generated at `now` (epoch seconds).
 pub fn build(data: &AccountExportData, now: u64) -> Result<Vec<u8>, TooLarge> {
     let rows = data.sign_in_methods.len()
         + data.likes.len()
@@ -392,7 +377,6 @@ mod tests {
         }
     }
 
-    /// Reads the central directory: (name, method, crc, mode, content).
     fn members(zip: &[u8]) -> Vec<(String, u16, u32, u32, Vec<u8>)> {
         let u16_at = |at: usize| usize::from(u16::from_le_bytes([zip[at], zip[at + 1]]));
         let u32_at =
@@ -512,6 +496,22 @@ mod tests {
                 pinned_at: None,
             })
             .collect();
+        assert_eq!(build(&big, 1), Err(TooLarge));
+    }
+
+    #[test]
+    fn an_archive_over_the_size_cap_fails_whole() {
+        let mut big = data();
+        big.saved = vec![ExportSaved {
+            kind: "playlist".into(),
+            item_id: "1".into(),
+            title: "t".repeat(MAX_ARCHIVE_BYTES),
+            subtitle: String::new(),
+            art_path: None,
+            track_ids: Vec::new(),
+            saved_at: 0,
+            pinned_at: None,
+        }];
         assert_eq!(build(&big, 1), Err(TooLarge));
     }
 

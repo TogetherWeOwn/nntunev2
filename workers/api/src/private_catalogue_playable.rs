@@ -1,6 +1,3 @@
-//! Which recordings a caller can play in the browser, and the published
-//! track id that play opens on each release.
-
 use tokio_postgres::types::Type;
 
 use crate::{
@@ -8,15 +5,8 @@ use crate::{
     private_playback::browser::BrowserScope, storage_digest_read::uuid_text,
 };
 
-/// The most playable tracks a whole-catalogue read accepts; one more and it fails
-/// instead of returning a partial answer. Twins publish one recording on several
-/// releases, so this is twice the 20,000 recordings it once counted.
 pub(crate) const CATALOGUE_MAX: usize = 40_000;
 
-/// Each published track this caller's browser play would open, by recording,
-/// earliest published first: for `recordings`, or with `None` the whole
-/// catalogue, at most [`CATALOGUE_MAX`] plus one row. Empty for a caller
-/// outside the private-listening cohort.
 pub(crate) async fn playable_tracks(
     db: &impl PgQuery,
     user: &str,

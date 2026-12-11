@@ -72,7 +72,6 @@
 		request = attempt;
 		try {
 			const guard = fence ?? await account.capture();
-			// Box the settled outcome: hold the auth lock for dispatch, not the network wait.
 			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
 				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: guard } }), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
@@ -122,7 +121,6 @@
 	const readPlayback = (fence: Fence) => run(fence, (client, signal) => client.readApiPlayback(signal), (read) => { overview = read; },
 		(cause) => { if (!denied(cause)) playbackError = 'Couldn’t read API playback. Reload to see current approvals.'; });
 
-	/** Run one audited write, then replace the section with a fresh read; any outcome may have changed it. */
 	async function writePlayback(send: (client: ApiClient, signal: AbortSignal) => Promise<unknown>, done: string) {
 		if (request || !owner) return;
 		const fence = owner;

@@ -90,6 +90,16 @@ class StagingTest(unittest.TestCase):
                     self.assertEqual(stop.called, stopped)
                     command.assert_not_called()
 
+    def test_applier_lock_is_handed_to_the_state_directory_owner(self):
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work)
+        owner = work.stat()
+        with (patch.object(deploy, "APPLIER_LOCKS", (work / "replay.lock", work / "absent" / "refresh.lock")),
+              patch.object(deploy, "command", return_value=b"LoadState=not-found\n"),
+              patch.object(deploy.os, "fchown") as chown, deploy.applier_locks()):
+            pass
+        self.assertEqual([call.args[1:] for call in chown.call_args_list], [(owner.st_uid, owner.st_gid)])
+
     def test_unit_off_needs_inactive_disabled_and_no_queued_job(self):
         cases = (("ActiveState=failed\nUnitFileState=static\nJob=\n", True),
                  ("ActiveState=inactive\nUnitFileState=disabled\nJob=\n", True),
@@ -179,7 +189,7 @@ class StagingTest(unittest.TestCase):
             refused("mirror-record", "b" * 64, "stale_plan")
             digest = plan("mirror-apply")
             refused("mirror-record", digest, "plan_not_approved_on_main")
-            refused("mirror-record", digest, "stale_plan")  # consumed by the refused attempt
+            refused("mirror-record", digest, "stale_plan")
             refused("mirror-apply", plan("mirror-apply"), "nothing_to_do_in_this_step")
             refused("mirror-record", plan("mirror-record", ref="c" * 40), "plan_not_approved_on_main")
             digest = plan("mirror-record")
@@ -196,7 +206,7 @@ class StagingTest(unittest.TestCase):
             with lock.open("a") as held:
                 deploy.fcntl.flock(held, deploy.fcntl.LOCK_EX)
                 refused("mirror-record", digest, "applier_running")
-            refused("mirror-record", digest, "stale_plan")  # consumed before the applier locks
+            refused("mirror-record", digest, "stale_plan")
             digest = plan("mirror-record")
             with patch.object(deploy, "command", return_value=b"LoadState=loaded\n"):
                 refused("mirror-record", digest, "applier_lock_unavailable")
@@ -211,12 +221,10 @@ class StagingTest(unittest.TestCase):
                 refused("mirror-record", digest, "replay_checkpoint_moved")
             db["fail"] = "silent"
             refused("mirror-record", plan("mirror-record"), "readback_mismatch")
-            # An interrupted backfill resumes from the receipts it left.
             db["fail"] = entries[0][0]
             refused("mirror-record", plan("mirror-record"), "client_lost_after_commit")
             deploy.mirror("mirror-record", "c" * 40, plan("mirror-record"), read, env)
             self.assertEqual((db["ledger"], db["schema"]), (entries[:2], deploy.MIRROR_SCHEMA[entries[1][0]]))
-            # A checkpoint that moves while 0065 commits fails the step; the next plan shows it applied.
             digest = plan("mirror-apply")
             with patch.object(deploy, "mirror_state", side_effect=["x", "x", "moved"]):
                 refused("mirror-apply", digest, "replay_checkpoint_moved")

@@ -36,7 +36,6 @@ function parse(kind: SharedKind, mbid: string, body: unknown): Share {
 	return { kind, mbid, title, artist, album, year: first, art_url: art };
 }
 
-/** The public, session-free preview of a song, album or artist; null when the catalogue does not know it. */
 export async function readShare(kind: SharedKind, mbid: string, { fetch, base }: ShareSource): Promise<Share | null> {
 	const id = mbid.toLowerCase();
 	if (!MBID.test(id)) return null;

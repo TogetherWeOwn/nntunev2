@@ -1,11 +1,3 @@
-//! Regression pin: `fold_monthly_totals` saturates instead of wrapping.
-//!
-//! The monthly totals are the truth for caps and display: a wrap to a small
-//! number would grant unbounded quota. These tests bypass the per-row
-//! validation caps (which reject huge rows at prepare time) by constructing
-//! [`LedgerRow`] directly, so the fold sees adversarial totals the writer
-//! fence could still accumulate over a long-lived account.
-
 use nntune_api::ledger::{fold_monthly_totals, LedgerRow};
 
 fn raw_row(

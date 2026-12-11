@@ -13,16 +13,13 @@ native-tls = ["velmora/native-tls"]
 worker-transport = ["velmora/worker-transport"]
 
 [dependencies]
-# The engine (NNTP, yEnc, NZB, media encryption, par2, transports) lives in
-# TogetherWeOwn/velmora. Pin policy: an immutable git `rev` only (never a
-# branch or tag); a bump is a reviewed PR that moves this rev, the matching
-# nntune-test-nntp rev and every committed lockfile together.
+# Same rev as velmora-test-nntp in crates/nntune-test-nntp/Cargo.toml; bump both together.
 velmora = { version = "0.1.0", git = "https://github.com/TogetherWeOwn/velmora", rev = "92ecdd0bc18fd1c996c990b6fbb9aee3a1cca78f", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 crc32fast = "1"
 sha2 = "0.11"
-md5 = "=0.8.1" # RFC 9639 PCM checksum only
+md5 = "=0.8.1"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 hkdf = "0.13"
 zeroize = "1"

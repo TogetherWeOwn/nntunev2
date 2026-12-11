@@ -1,8 +1,3 @@
-//! Scheme-2 envelope structure and authenticated wrapping primitives.
-//!
-//! The caller must obtain the expected fields from independently trusted state
-//! and separately enforce key purpose, lifecycle and immutable locator policy.
-
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
@@ -50,7 +45,6 @@ pub enum EnvelopeError {
     InvalidContext,
     /// The AEAD primitive rejected the ciphertext or tag.
     Authentication,
-    /// An internal primitive operation failed.
     Crypto,
 }
 
@@ -186,7 +180,6 @@ pub fn verify_enrolled_scheme2(
     enrolled_scheme2_key(root, expected, trusted_record, record, manifest).map(drop)
 }
 
-/// Internal readback handoff. Use the checked key for this manifest only.
 pub(crate) fn enrolled_scheme2_key(
     root: &[u8; 32],
     expected: &EnvelopeContext,

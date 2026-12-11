@@ -1,12 +1,3 @@
-//! Inert parsing of canonical play ledger keys.
-//!
-//! Extracted from https://github.com/TogetherWeOwn/nntunev2/pull/982
-//! (head ee56314b99f31a0a4d7dee53c450be6c376c16dc).
-
-/// Extract the play identifier from a canonical `play:{user}:{track}:{play}` key.
-///
-/// Format validity alone does not establish ownership, delivery, metering truth,
-/// or privacy eligibility.
 pub fn play_id_from_key(idempotency_key: &str) -> Option<String> {
     let rest = idempotency_key.strip_prefix("play:")?;
     let mut parts = rest.split(':');
@@ -20,17 +11,12 @@ pub fn play_id_from_key(idempotency_key: &str) -> Option<String> {
     }
 }
 
-/// Latest `marked_at` the database accepts (`private_plays` CHECK).
 pub const MAX_MARKED_AT: u64 = 253_402_300_799;
 
-/// Mirror of the DB boundary `marked_at >= 0 AND marked_at <= 253402300799`.
 pub fn valid_mark_time(marked_at: u64) -> bool {
     marked_at <= MAX_MARKED_AT
 }
 
-/// Validate a canonical key against the server-provided owner and track.
-/// A valid binding alone is not evidence of a play or authority to issue one.
-/// Adapted from PR #982's preserved patch.
 pub fn matches_owner_track(key: &str, user: &str, track: &str) -> bool {
     play_id_from_key(key)
         .and_then(|play| crate::ledger::derive_play_idempotency_key(user, track, &play).ok())

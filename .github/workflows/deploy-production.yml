@@ -1,14 +1,5 @@
 name: deploy-production
 
-# Every merge to main deploys production: migrations, then MusicBrainz, Stream, the
-# API and the web Worker. Nothing waits for a person. A bad release is fixed forward,
-# or reverted on main, which deploys the previous code again. workflow_dispatch
-# redeploys current main after a variable or secret change.
-#
-# Production values live only in the `production` Environment, whose one protection
-# is a main-only branch policy. Names, not values: docs/ops.md "Production deploys".
-# Migrations must be rollback-safe expand/contract changes; the Check workflow
-# enforces that before merge.
 on:
   push:
     branches: [main]
@@ -28,14 +19,11 @@ env:
   PNPM_VERSION: 10.34.7
 
 jobs:
-  # Rust builds run side by side, without secrets, so the deploy job only uploads.
   build:
     name: build ${{ matrix.worker }}
-    # A manual run from another branch would deploy that branch to production.
     if: github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # MusicBrainz ships only while artwork is on, so its build never blocks the API or Stream.
     continue-on-error: ${{ matrix.worker == 'mb' }}
     strategy:
       matrix:
@@ -80,8 +68,6 @@ jobs:
     environment:
       name: production
       url: https://nntune.com
-    # Code only: the Workers keep the secrets they already hold, so none are uploaded here.
-    # Switches and ids come from `production` Environment variables and render the same vars.
     env:
       DEPLOY_SHA: ${{ github.sha }}
       PRODUCTION_API_HYPERDRIVE_ID: ${{ vars.PRODUCTION_API_HYPERDRIVE_ID }}
@@ -91,13 +77,11 @@ jobs:
       PRODUCTION_REQUEST_FULFILMENT_DB_ID: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_DB_ID }}
       REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED || 'false' }}
       MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: ${{ vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED || 'false' }}
-      # TWO Music is the only service account and its live plays must never hit an allowance.
       SERVICE_ACCOUNT_MONTHLY_REQUESTS: ${{ vars.SERVICE_ACCOUNT_MONTHLY_REQUESTS || '-1' }}
       HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED }}
       PROTECTED_PLAYER_PRODUCTION: ${{ vars.PROTECTED_PLAYER_PRODUCTION }}
       PROTECTED_PLAYER_PRODUCTION_ALLOW: ${{ vars.PROTECTED_PLAYER_PRODUCTION_ALLOW }}
       PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
-      # Artwork is a repo setting: a reviewed PR flips it, not a variable edit.
       ART_PRODUCTION_ENABLED: "true"
       PRODUCTION_ART_PUBLIC_ORIGIN: https://stream.nntune.com
       PRIVATE_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_ENABLED || 'false' }}
@@ -106,7 +90,6 @@ jobs:
       PRIVATE_PLAYBACK_PRODUCTION_LIBRARY: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_LIBRARY }}
       PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION }}
       PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION }}
-      # A keyed hash of the playback secrets, copied from the live Workers' plain vars.
       PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT }}
       KOFRA_S3_ENDPOINT: ${{ vars.KOFRA_S3_ENDPOINT }}
       KOFRA_S3_REGION: ${{ vars.KOFRA_S3_REGION }}
@@ -121,7 +104,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          # Main CI can publish repository caches from Boat.
           package-manager-cache: false
       - name: Install locked Wrangler
         working-directory: apps/web
@@ -140,7 +122,6 @@ jobs:
           name: worker-mb
           path: workers/mb/build
 
-      # Before migrations: verify-runtime logs in as the login this pool can otherwise fill.
       - name: Hold the API's Hyperdrive pool below its login limit
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
@@ -169,7 +150,6 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
         run: python3 -I ci/production_worker_state.py snapshot "$RUNNER_TEMP/worker-state.json"
 
-      # The artwork routes read images through this Worker, so it ships before the API binds it.
       - name: Deploy MusicBrainz for artwork
         if: env.ART_PRODUCTION_ENABLED == 'true'
         env:
@@ -262,12 +242,10 @@ jobs:
           secrets_file="$RUNNER_TEMP/web-secrets.json"
           trap 'rm -f -- "$secrets_file"' EXIT
           (umask 077; RUM_TOKEN="${RUM_TOKEN:-off}" jq -n '{CF_WEB_ANALYTICS_TOKEN: env.RUM_TOKEN}' > "$secrets_file")
-          # The API's switch, so the page CSP can allow WebAssembly. Always passed: unset is off.
           protected="${PROTECTED_PLAYER_PRODUCTION:-off}"
           [[ "$protected" != false ]] || protected=off
           [[ "$protected" =~ ^(off|admin|on)$ ]] ||
             { echo '::error::PROTECTED_PLAYER_PRODUCTION must be off, admin or on'; exit 1; }
-          # Public runtime var (served in /_app/env.js); the API still enforces who may play.
           npx wrangler versions upload --env production --secrets-file "$secrets_file" \
             --var PUBLIC_BROWSER_PLAYBACK:1 --var "PROTECTED_PLAYER:$protected" \
             --tag "${DEPLOY_SHA:?}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" | tee "$RUNNER_TEMP/web-upload.log"
@@ -290,8 +268,6 @@ jobs:
 
       # Last, so an unreachable route never holds back the web release. wrangler deploy cannot add it:
       # its `routes` key replaces every route the API holds. Needs Workers Routes edit on the zone.
-      # The public artwork path on the Stream host, so a browser or Discord can load an image without a
-      # session. It needs ART_PRODUCTION_ENABLED and PRODUCTION_ART_PUBLIC_ORIGIN=https://stream.nntune.com.
       - name: Route /v1/art/* on the Stream host to the API and check it serves an image
         if: env.ART_PRODUCTION_ENABLED == 'true' && env.PRODUCTION_ART_PUBLIC_ORIGIN == 'https://stream.nntune.com'
         env:
@@ -309,8 +285,6 @@ jobs:
           echo '::error::https://stream.nntune.com/v1/art/placeholder is not an image'
           exit 1
 
-      # Idempotent and last, so an ownership refusal never holds back the Workers. The fulfilment
-      # writer's column grants live in a script, not a migration.
       - name: Apply request-fulfilment database grants
         if: env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true'
         env:

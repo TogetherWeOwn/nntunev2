@@ -1,6 +1,5 @@
 export type QrMatrix = boolean[][];
 
-// Error correction level M, versions 1-10: [ecc codewords per block, [block count, data codewords per block][]].
 const BLOCKS = [
 	[10, [[1, 16]]],
 	[16, [[1, 28]]],
@@ -129,7 +128,6 @@ const MASKS: ((x: number, y: number) => boolean)[] = [
 	(x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0
 ];
 
-/** Byte-mode QR code at error correction level M, versions 1-10 (up to 213 bytes). */
 export function qrMatrix(text: string): QrMatrix {
 	const bytes = new TextEncoder().encode(text);
 	const version = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].find((v) => bytes.length * 8 + 4 + (v < 10 ? 8 : 16) <= dataCapacity(v) * 8);
@@ -249,7 +247,6 @@ export function contrastRatio(a: [number, number, number], b: [number, number, n
 
 const hex = (rgb: number[]) => `#${rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
 
-/** The brand accent, darkened toward the ink until it reads 4.5:1 on the plate; the ink when unparseable. */
 export function readableAccent(accent: string | undefined, plate = QR_PLATE, ink = QR_INK): string {
 	const rgb = accent ? parseHex(accent) : null;
 	const plateRgb = parseHex(plate);

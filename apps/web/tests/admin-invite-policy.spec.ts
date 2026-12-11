@@ -174,7 +174,6 @@ for (const method of ['GET', 'PUT']) test(`ignores late ${method} data across an
 	}
 	await expect(page.locator('html')).toHaveAttribute('data-policy-fixture', 'held');
 	await page.evaluate((key) => {
-		// Same-tab mutation does not emit storage: publication itself must recheck the generation.
 		localStorage.setItem(key, 'different fixture generation');
 		window.dispatchEvent(new Event('release-policy-fixture'));
 	}, generation);

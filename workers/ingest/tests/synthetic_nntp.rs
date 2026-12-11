@@ -1,5 +1,3 @@
-//! Shared parser and NNTP client integration against the synthetic server.
-
 use std::time::Duration;
 
 use nntune_core::nntp::{NntpClient, NntpConfig};

@@ -41,7 +41,6 @@ test('Recent stays signed out when pending catalogue enrichment completes', asyn
 		const fetch = window.fetch.bind(window);
 		window.fetch = (input, init) => {
 			if (typeof input !== 'string' || !input.endsWith('/v1/library')) return fetch(input, init);
-			// Hold a successful response even if the caller aborts in the meantime.
 			return new Promise<Response>((resolve) => {
 				window.addEventListener('release-recent-catalogue', () => resolve(Response.json(rows)), { once: true });
 				document.documentElement.dataset.recentCataloguePending = 'true';

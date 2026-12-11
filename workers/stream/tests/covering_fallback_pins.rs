@@ -1,8 +1,3 @@
-//! Pins for the two covering-segment behaviours `covering_fallback.rs`
-//! cannot distinguish from their absence (found by mutation): the
-//! verified-hint fallback when the chained offsets would otherwise rescue
-//! the play, and the prefix backfill that bounds out-of-order staging.
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -22,7 +17,6 @@ use nntune_stream::yenc::{self, PartSpec};
 
 const SECRET: &[u8] = b"covering-fallback-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Play-path grants must sit within the TTL cap (`MAX_GRANT_TTL` = 900 s).
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 const CIPHER_KEY: u8 = 0x5A;
 
@@ -58,7 +52,6 @@ fn fixture_track(tag: &str, len: usize, seg_len: usize) -> (Vec<u8>, Vec<String>
     (plain, segments, Server::start(articles))
 }
 
-/// Minimal NNTP server counting `BODY` commands (see stream_integration.rs).
 struct Server {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -162,8 +155,6 @@ fn duplicate_interior_article_is_rejected_on_prefix_and_covering_paths() {
         (60_000, 80_000),
     ];
 
-    // Prefix walk: after segment 0 is placed, segment 1 incorrectly names
-    // that same article again. Its offset must not be accepted as segment 1.
     let (_plain, mut segments, server) = fixture_track("prefix-duplicate", 80_000, 20_000);
     segments[1] = segments[0].clone();
     let mut pool: StreamPool = Pool::new(4);
@@ -195,9 +186,6 @@ fn duplicate_interior_article_is_rejected_on_prefix_and_covering_paths() {
     );
     let prefix_cache_empty = cache.get_track("track-a").is_none();
 
-    // Covering path: start at segment 2, then force load_next to backfill the
-    // skipped prefix. The duplicate interior article must fail before it can
-    // be staged behind the covering segment.
     let (_plain, mut segments, server) = fixture_track("cover-duplicate", 80_000, 20_000);
     segments[1] = segments[0].clone();
     let mut pool: StreamPool = Pool::new(4);

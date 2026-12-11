@@ -1,5 +1,3 @@
-"""Provision and smoke a disposable NNTune Web and API deployment."""
-
 import datetime as dt
 import hashlib
 import hmac

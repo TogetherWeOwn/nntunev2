@@ -1,8 +1,3 @@
-//! Off-route Worker response channel over the pinned SDK's fixed-length Web
-//! Stream. No fetch handler, source service, account operation or public miss
-//! path is installed here. Writer promise resolution acknowledges sink
-//! acceptance, not remote receipt; actual Worker/abort qualification is open.
-
 use std::{
     future::Future,
     pin::Pin,
@@ -29,13 +24,6 @@ use super::{
 };
 use crate::delivered::{DeliveredInterval, DeliveredSink};
 
-/// Start only an already-prepared off-route response. The task owns its source,
-/// supplier, request control and writer; the response is returned without waiting
-/// for backpressure. No source lookup, account construction or public route is
-/// selected here. Construct the control before resolving the private source;
-/// a production supplier must share that same request authority with the response,
-/// not construct an independent clock, timer or cancellation authority here.
-/// Runtime lifetime limits and abort/report durability need Worker qualification.
 pub fn schedule_response<T, C>(
     play: OwnedOriginalPlay,
     transport: T,
@@ -53,11 +41,8 @@ where
         env,
         ctx: ctx.clone(),
     };
-    // Install the abort guard before scheduling, even if the task is never polled.
     let pump = play.pump_owned(transport, control, sink, writer);
     ctx.wait_until(async move {
-        // The writer aborts on error/drop; the response settles its ACK prefix
-        // through the sink. Never turn an interrupted body into a successful EOF.
         let _ = pump.await;
     });
     Ok(response)
@@ -82,9 +67,6 @@ fn now_unix() -> u64 {
     Date::now().as_millis() / 1000
 }
 
-/// Request-owned off-route control. Construct immediately after authorization,
-/// before awaiting source resolution; retain through response close. The caller
-/// still owns pump scheduling and the account supplier's operation timer.
 pub struct WorkerOriginalControl {
     control: GrantControl,
     signal: AbortSignal,
@@ -160,11 +142,6 @@ impl Drop for WorkerOriginalControl {
     }
 }
 
-/// Build a response before pumping it, so the client may consume concurrently
-/// with writes. Pass the returned writer to `OriginalPlay::pump` with a wakeable
-/// request/grant control and the existing account supplier. Never await the
-/// whole pump before returning the response: writes need a consuming reader.
-/// The caller owns scheduling/lifetime and delivered-report persistence.
 pub fn response_channel(
     play: &OriginalPlay<'_>,
 ) -> worker::Result<(Response, WorkerOriginalWriter)> {
@@ -203,9 +180,6 @@ pub(crate) fn channel(
     Ok((response, writer))
 }
 
-/// One bounded JS chunk/write promise at a time. The Web Stream's default
-/// backpressure prevents another write from being queued until the current
-/// write resolves; the pump does not pull another article in that interval.
 pub struct WorkerOriginalWriter {
     raw: WritableStreamDefaultWriter,
     closed: WriterDisconnect<JsFuture>,
@@ -277,8 +251,6 @@ impl OriginalWriter for WorkerOriginalWriter {
             return;
         }
         self.stopped = true;
-        // Attach rejection handling, then request abort without awaiting it.
-        // No source/account I/O or hidden drain is started during Drop.
         drop(JsFuture::from(self.raw.abort()));
         self.raw.release_lock();
         self.writing = None;

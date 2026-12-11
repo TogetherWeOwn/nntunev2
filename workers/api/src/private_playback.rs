@@ -1,6 +1,3 @@
-//! Off-route private playback. The trusted caller supplies deployment scope
-//! and custody, and retains the receipt for the unique lease it created.
-
 use std::{
     num::NonZeroU64,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -28,23 +25,17 @@ use crate::{
     worker_entry::{acquire_sole_playback_lease_on, lock_playback_account, with_deadline},
 };
 
-/// Write-once value for a server-generated play and lease epoch. Keep the
-/// whole receipt in trusted custody for relay and resolution. The v4 bearer
-/// authenticates that unique play, while this value retains its exact pins.
 pub struct PrivateReceipt {
     relay: BrowserReceipt,
     caller: PlaybackCaller,
     accepted_seq: i64,
     music: ResolvedMusic,
-    /// The lease slot holding the play. Zero until `load_for_stream` finds
-    /// the play in an extra slot.
     pub(crate) slot: u32,
 }
 
 #[derive(Clone)]
 enum PlaybackCaller {
     Browser(SessionClaims),
-    /// A service account's `stream:read` native credential id.
     ServiceKey(String),
 }
 
@@ -153,9 +144,6 @@ pub mod browser;
 pub mod live;
 
 impl PrivatePlayback<'_> {
-    /// Start one new private play with a live signed cookie and current
-    /// invitation. Only the server supplies publication pins. The caller
-    /// must enforce its origin policy before mounting this as a mutation.
     #[allow(clippy::too_many_arguments)]
     pub async fn issue(
         &self,
@@ -223,8 +211,6 @@ impl PrivatePlayback<'_> {
                 grant_deadline: deadline,
                 ..music
             };
-            // The one-lease acquisition seals lease rows: take the account
-            // lock first, in the same order as every other acquisition.
             if !lock_playback_account(&tx, user).await? {
                 return Ok(None);
             }
@@ -281,9 +267,6 @@ impl PrivatePlayback<'_> {
         with_deadline(operation, LOOKUP_TIMEOUT_MS, StoreError).await
     }
 
-    /// Resolve only the live receipt's exact publication and protected custody.
-    /// Call only right after a fully authorized `load_for_stream`: authority is
-    /// not read again before read protection.
     pub async fn resolve<C: PgConnect>(
         &self,
         db: &mut C,
@@ -316,8 +299,6 @@ impl PrivatePlayback<'_> {
                 bucket: stored.locator.bucket(),
                 version,
             };
-            // Caller authorization joins the lease and publication reads in
-            // the current-authority snapshot. Every result is required.
             let current = async |tx: &PgTransaction<'_>| {
                 let (found, active) = futures_util::future::join(
                     private_catalogue_read::resolve_in(
@@ -340,10 +321,6 @@ impl PrivatePlayback<'_> {
                 };
                 Ok::<_, StoreError>(active?.then_some(found))
             };
-            // Check the grant first so an expired or forged grant never
-            // reaches the database. Authority is not read before protecting:
-            // the caller just loaded this receipt, protection only defers
-            // deletion, and nothing is released unless the check after it holds.
             let grant_valid =
                 || private_catalogue_read::grant_valid(expected, self.grant_secret, &now);
             if !grant_valid() {
@@ -361,8 +338,6 @@ impl PrivatePlayback<'_> {
             else {
                 return Ok(None);
             };
-            // Custody and the authority check share one snapshot taken
-            // after the read protection commits.
             if !grant_valid() || !custody_admits(&read, &stored.locator, root, &now)? {
                 return Ok(None);
             }
@@ -374,8 +349,6 @@ impl PrivatePlayback<'_> {
             )
             .await;
             timeout.map_err(|_| StoreError)?;
-            // Custody first, so a custody miss is reported even when the
-            // authority check would also deny.
             let Some(resolved) = resolved? else {
                 return Ok(None);
             };

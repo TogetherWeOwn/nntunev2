@@ -1,6 +1,3 @@
-// What member routes add to the shell. The root layout imports this lazily and only off the public
-// routes, so signed-out pages (/, /login) do not download the message catalogues. Evaluating it
-// starts the app-lifetime listeners, which is why it must never run during SSR.
 import { install } from './install.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
 
@@ -25,8 +22,6 @@ export function focusFirstMenuItem(menuId: string): void {
 	document.getElementById(menuId)?.querySelector<HTMLElement>(MENU_ITEMS)?.focus();
 }
 
-// Arrow keys travel between items within the open menu; the menu keeps the roles, so traversal
-// must not depend on Tab order.
 export function moveMenuFocus(event: KeyboardEvent): void {
 	if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
 	const root = (event.currentTarget as HTMLElement).closest('[data-menu-root]');

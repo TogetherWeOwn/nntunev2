@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""recording_credit_load.py extract: credits, join phrases, keep-list and order.
-
-Run from the repository root: python3 containers/mb-import/tests/test_recording_credit_load.py
-"""
 
 import bz2
 import gzip
@@ -18,16 +14,15 @@ ROOT = Path(__file__).resolve().parents[1]
 LOADER = ROOT / "recording_credit_load.py"
 
 A1, A2, A3 = ("11111111-0000-4000-8000-00000000000%d" % n for n in (1, 2, 3))
-R_FEAT = "bbbbbbbb-0000-4000-8000-000000000001"  # sorts after R_AMP
+R_FEAT = "bbbbbbbb-0000-4000-8000-000000000001"
 R_AMP = "aaaaaaaa-0000-4000-8000-000000000002"
-R_OTHER = "cccccccc-0000-4000-8000-000000000003"  # not in the keep-list
+R_OTHER = "cccccccc-0000-4000-8000-000000000003"
 
 
 def row(*fields, width):
     return "\t".join([*map(str, fields), *["\\N"] * (width - len(fields))]) + "\n"
 
 
-# Credit rows are deliberately out of position order.
 DUMP = {
     "artist": "".join(row(i, g, n, n, width=19) for i, g, n in ((1, A1, "One"), (2, A2, "Two"), (3, A3, "Dr. Three"))),
     "artist_credit_name": (

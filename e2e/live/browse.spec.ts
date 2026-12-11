@@ -1,7 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { expect, liveSuite, test } from './fixtures.js';
 
-// Screenshots and chart bodies show a signed-in session, so they are written only when asked for.
 const shots = process.env.NNTUNE_LIVE_SHOTS;
 const VIEWPORTS = { desktop: { width: 1440, height: 900 }, foldable: { width: 840, height: 1000 }, phone: { width: 390, height: 844 } } as const;
 const PAGES = [

@@ -3,31 +3,11 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { fixtureCookie, hasFixtureSession, test as privateMusicTest } from './helpers/private-music-fixture.js';
 import { pageAction, visitNewSongs } from './helpers/library-page.js';
 
-/**
- * Acceptance: dismissing the passkey prompt must be told apart from a
- * genuine code/auth failure.
- *
- * `navigator.credentials.create` (signup) and `.get` (login) reject with
- * `NotAllowedError` / `AbortError` when the user cancels or lets the
- * platform prompt time out — before any server finish call. The user
- * must be told they dismissed the prompt (signup: their emailed code is
- * still valid, no fresh code needed), never shown the generic
- * code/sign-in failure that blames the code. Genuine failures and
- * non-dismissal ceremony errors keep their exact current messages, and
- * login stays non-enumerating.
- */
-
 const SIGNUP_GENERIC =
 	"That didn't work — re-enter the email code and invite code and try again. If it keeps failing, start over to get a fresh code.";
 const LOGIN_GENERIC = 'Sign-in failed. Try again or use an email link.';
 const DISMISSAL = 'You dismissed the passkey prompt';
 
-/**
- * Install a `navigator.credentials` double for the signup ceremony.
- * Calls listed in `rejectNames` (1-based call index -> error name)
- * reject; every other call resolves with a fixture credential, the
- * same shape `signup-paywall.spec.ts` uses.
- */
 async function installCreateDouble(
 	page: Page,
 	rejectNames: Record<number, string>
@@ -63,7 +43,6 @@ async function installCreateDouble(
 	}, rejectNames);
 }
 
-/** Same double for the login ceremony (`credentials.get`). */
 async function installGetDouble(page: Page, rejectNames: Record<number, string>): Promise<void> {
 	await page.addInitScript((rejects) => {
 		class FixturePublicKeyCredential {
@@ -192,8 +171,6 @@ for (const errorName of ['NotAllowedError', 'AbortError']) {
 		await expect(alert).toContainText(/code is still valid/i);
 		await expect(alert).not.toContainText('re-enter the code');
 		await expect(alert).not.toContainText('fresh code');
-		// The code the user typed survives, and the ceremony can be retried
-		// in place — no start-over, no new code.
 		await expect(page.getByLabel('Email code')).toBeVisible();
 		await expect(page.getByLabel('Email code')).toHaveValue('fixture-code');
 		await expect(
@@ -233,8 +210,6 @@ test('login: retry after dismissal signs in', async ({ page }) => {
 	await expect(page.getByRole('alert')).toContainText(DISMISSAL);
 
 	await page.getByRole('button', { name: /sign in with passkey/i }).click();
-	// Sign-in navigates to /library, so the settled URL — like every
-	// other sign-in spec — is /library.
 	await page.waitForURL('/library');
 
 	expect(traffic.finishPosts).toBe(1);
@@ -317,7 +292,6 @@ function privateSignupFixture() {
 	const emailCode = 'fixture-code';
 	const finishBody = {
 		challenge,
-		// Expected wire encoding of the synthetic credential from installCreateDouble.
 		credential_id: 'fixture-credential',
 		attestation_object: 'Aw',
 		client_data_json: 'Ag',
@@ -464,7 +438,6 @@ test('a spent private invite refuses signup in a second browser context', async 
 	try {
 		const secondPage = await secondContext.newPage();
 		await fixture.install(secondPage, baseURL);
-		// Use the invited address again so the only refusal is the spent code.
 		await fixture.openInvite(secondPage);
 		const registerStartUrl = new URL(fixture.registerStart, origin).href;
 		const refusal = secondPage.waitForResponse((response) =>
@@ -516,8 +489,6 @@ test.describe('same-browser private invite retry', () => {
 		});
 
 		const release = Promise.withResolvers<void>();
-		// Drop the first request before it reaches the registration fixture, so
-		// the Worker would still have an unspent invite, challenge and email code.
 		await page.route(finishUrl, async (route) => {
 			await release.promise;
 			await route.abort('connectionreset');

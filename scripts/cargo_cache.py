@@ -28,9 +28,6 @@ import time
 GIB = 1024 ** 3
 DEFAULT_POOL = Path('/paperclip/.cache/nntunev2-bounded')
 TERMINAL = {'done', 'cancelled'}
-# Shipped placeholder prefix in scripts/cargo_pool_policy.json. load_policy
-# refuses it: a verbatim copy without Operator quota evidence must never
-# admit builds claiming the attested hard limit.
 PLACEHOLDER_RECEIPT = 'OPERATOR FILLS AT PROVISIONING'
 # Per-worktree subdir names under a leased slot: ws-<32 hex>.
 # Cargo dep-info uses relative paths, so a shared slot target/ lets one
@@ -45,39 +42,22 @@ class Refusal(Exception):
 
 
 class PoolBusy(Refusal):
-    """Every usable slot is held by a live run: transient, so waiting can help.
-
-    `slots` lists the slot numbers that were flock-busy, so a waiter re-probes
-    only those and never re-reads a slot that needs the Operator.
-
-    Other refusals (bad pool, over-budget slot, interrupted lease, low
-    filesystem headroom) need the Operator and are never waited out.
-    """
+    pass
 
 
 class PoolWaitTimeout(PoolBusy):
-    """A bounded --wait elapsed with the pool still fully held."""
+    pass
 
 
 def real_directory(path):
     path = Path(os.path.abspath(path))
-    # Reject symlinks anywhere in the path, not just at the leaf.
     if path.resolve() != path or not path.is_dir():
         raise Refusal(f'not a real directory: {path}')
     return path
 
 
 def usage(path, *, allow_symlinks=False):
-    """Allocated blocks, not logical lengths (sparse files do not fake usage).
-
-    Strict by default: any symlink refuses, so admission and retention scans
-    fail closed. In-run sampling passes allow_symlinks=True: this repo's
-    repair tests create fixture symlinks under slot scratch (via
-    PAPERCLIP_RUN_SCRATCH_DIR), and killing the whole Cargo group on a
-    1s-poll overlap would make `run -- test` flaky. Allowed symlinks are
-    counted by their own lstat blocks (walk uses followlinks=False, never
-    followed); the next strict admission scan still flags leftovers.
-    """
+    """Allocated blocks, not logical lengths (sparse files do not fake usage)."""
     path = real_directory(path)
     total = 0
     seen = set()
@@ -90,7 +70,7 @@ def usage(path, *, allow_symlinks=False):
             try:
                 info = item.lstat()
             except FileNotFoundError:
-                continue  # Cargo renamed/removed a temporary output during sampling.
+                continue
             if stat.S_ISLNK(info.st_mode) and not allow_symlinks:
                 raise Refusal(f'symlink in cache: {item}')
             key = (info.st_dev, info.st_ino)
@@ -131,28 +111,12 @@ def load_policy(pool):
 
 
 def workspace_subdir_name(workspace):
-    """Deterministic per-worktree subdir name for a canonical workspace path."""
     canonical = str(workspace)
     digest = hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:32]
     return f'ws-{digest}'
 
 
 def _prepare_worktree_dirs(slot, ws_name):
-    """Ensure slot target/scratch hold only this worktree's subdir.
-
-    Returns the worktree target subdir Path. Evicts other worktrees'
-    subdirs (build output from completed runs; the slot lock proves no
-    live writer) to preserve the slot byte budget. Migrates legacy
-    shared-target layouts (Cargo top-level entries directly under
-    target/) after verifying build-output-only provenance; foreign or
-    mixed contents refuse the slot for Operator inspection.
-
-    Both parents are fully preflighted (layout, symlink, and veto
-    checks) before either is mutated, and each evicted subdir passes
-    the same preservation veto retention uses: a veto-refused slot is
-    left unchanged, never partially evicted. Filesystem errors during
-    eviction refuse the slot so acquire can try the next one.
-    """
     plans = []
     for parent_name, veto_fn in (('target', preservation_veto),
                                  ('scratch', scratch_preservation_veto)):
@@ -213,15 +177,6 @@ def _prepare_worktree_dirs(slot, ws_name):
 
 
 def warn_provisioning_mismatch(pool, policy):
-    """Warn (never refuse) when the policy cannot fit the pool filesystem.
-
-    Startup-only admission check: if floor + all slot budgets or the hard
-    limit exceeds the pool filesystem's total size, the installed numbers
-    assume a larger backing filesystem than exists. Print a structured
-    stderr finding and continue unchanged so degraded pools stay usable
-    until the host is reprovisioned. Must stay out of load_policy: the
-    retain recovery path calls it and must never gain a provisioning gate.
-    """
     fs = os.statvfs(pool)
     size = fs.f_blocks * fs.f_frsize
     floor_plus_budgets = (policy['min_available_bytes']
@@ -262,7 +217,7 @@ def acquire(pool, policy, workspace, only=None):
                 print(json.dumps({'finding': 'slot_unmeasurable', 'slot': slot.name,
                                   'reason': str(error)}, sort_keys=True), file=sys.stderr)
                 os.close(fd)
-                continue  # Operator must inspect this slot; others stay usable.
+                continue
             if (slot / 'lease.json').exists():
                 # The slot flock is the liveness proof: it is passed to Cargo
                 # through pass_fds, so holding it means no wrapper, Cargo, or
@@ -283,14 +238,14 @@ def acquire(pool, policy, workspace, only=None):
                     (slot / 'lease.json').unlink()
                 else:
                     os.close(fd)
-                    continue  # Interrupted/oversized/live run: Operator must inspect it.
+                    continue
             try:
                 target = _prepare_worktree_dirs(slot, ws_name)
             except Refusal as error:
                 print(json.dumps({'finding': 'slot_worktree_unpreparable', 'slot': slot.name,
                                   'reason': str(error)}, sort_keys=True), file=sys.stderr)
                 os.close(fd)
-                continue  # Foreign/mixed contents: Operator must inspect it.
+                continue
             try:
                 measured = usage(slot)
             except Refusal as error:
@@ -300,7 +255,7 @@ def acquire(pool, policy, workspace, only=None):
                 continue
             if measured >= policy['slot_budget_bytes']:
                 os.close(fd)
-                continue  # Oversized retained output: Operator must inspect it.
+                continue
             return slot, target, fd
         except Exception:
             os.close(fd)
@@ -315,12 +270,6 @@ def acquire(pool, policy, workspace, only=None):
 
 def acquire_waiting(pool, policy, workspace, wait=0, poll=2.0,
                     sleep=time.sleep, monotonic=time.monotonic, log=None):
-    """acquire(), queueing for up to `wait` seconds while every slot is busy.
-
-    The wait is bounded and loud: the first and every ~30 s afterwards it
-    reports on stderr, and expiry raises PoolWaitTimeout (exit 75) naming the
-    wait. Only PoolBusy is retried. wait=0 is the immediate-refusal contract.
-    """
     if log is None:
         def log(text):
             print(text, file=sys.stderr, flush=True)
@@ -331,14 +280,10 @@ def acquire_waiting(pool, policy, workspace, wait=0, poll=2.0,
         try:
             result = acquire(pool, policy, workspace, only=only)
             if announced is not None and available(pool) < policy['min_available_bytes']:
-                # The caller's admission check is now up to --wait seconds
-                # old: repeat it with the slot held, before any lease exists.
                 os.close(result[2])
                 raise Refusal('backing filesystem has insufficient user-available bytes')
             return result
         except PoolBusy as busy:
-            # Re-probe only the flock-busy slots: a slot that needs the
-            # Operator is neither re-read nor re-reported on every poll.
             only = getattr(busy, 'slots', None)
             elapsed = monotonic() - start
             if wait <= 0:
@@ -368,12 +313,6 @@ def validate_cargo_args(args, workspace):
 
 
 def resolve_cargo(cargo):
-    """Executable Cargo path, resolved before any pool access.
-
-    Agent PATH may lack rustup's bin directory, so a bare name falls back to
-    $CARGO_HOME/bin, then ~/.cargo/bin. A miss is a Refusal: a spawn that
-    cannot exec must never be able to leave a lease behind.
-    """
     found = shutil.which(cargo)
     if found:
         return found
@@ -410,10 +349,6 @@ def stop_group(child):
 
 
 def run_cargo(pool, args, cargo='cargo', interval=1, _before_stop=None, wait=0):
-    # _before_stop is a deterministic transition seam for the offline suite:
-    # it runs inside cleanup after cancellation starts but before termination
-    # handlers are ignored, reproducing the exact window a second signal can
-    # land in. Production callers leave it None.
     pool = real_directory(pool)
     workspace = real_directory(Path.cwd())
     validate_cargo_args(args, workspace)
@@ -446,7 +381,7 @@ def run_cargo(pool, args, cargo='cargo', interval=1, _before_stop=None, wait=0):
         # the group on the pending cancellation immediately after spawn.
         nonlocal cancelling, pending_signal
         if cancelling:
-            return  # a later signal during cleanup must not raise again
+            return
         cancelling = True
         if spawning or child is None:
             pending_signal = signum
@@ -456,16 +391,10 @@ def run_cargo(pool, args, cargo='cargo', interval=1, _before_stop=None, wait=0):
     try:
         for sig in (signal.SIGINT, signal.SIGTERM):
             previous[sig] = signal.signal(sig, interrupted)
-        # Exclusive create + persistent sentinel protect against wrapper death.
         with (slot / 'lease.json').open('x') as output:
             json.dump({'workspace': str(workspace), 'workspace_subdir': ws_name,
                        'wrapper_pid': os.getpid(), 'started_at': time.time()}, output)
         env = os.environ.copy()
-        # Repository tests prefer PAPERCLIP_RUN_SCRATCH_DIR over temp_dir
-        # (crates/core/src/mac.rs), so repository scratch selectors must also
-        # point at the worktree lease scratch. Child-only overrides; the
-        # parent is unchanged. Per-worktree subdirs keep Cargo
-        # dep-info/fingerprints coherent across worktrees sharing a slot.
         env.update(CARGO_TARGET_DIR=str(target), CARGO_BUILD_TARGET_DIR=str(target),
                    CARGO_BUILD_BUILD_DIR=str(target),
                    TMPDIR=str(scratch_dir), TMP=str(scratch_dir),
@@ -503,8 +432,6 @@ def run_cargo(pool, args, cargo='cargo', interval=1, _before_stop=None, wait=0):
         if pending_signal is not None:
             raise Refusal(f'build interrupted by signal {pending_signal}; lease retained')
         while True:
-            # Tolerant: child test fixtures may hold scratch symlinks
-            # mid-run (see usage()); admission/retention stay strict.
             if usage(slot, allow_symlinks=True) >= policy['slot_budget_bytes']:
                 raise Refusal('slot reached sampled byte budget; lease retained')
             if available(pool) < policy['min_available_bytes']:
@@ -519,11 +446,6 @@ def run_cargo(pool, args, cargo='cargo', interval=1, _before_stop=None, wait=0):
     finally:
         try:
             if child is not None and not clean_exit:
-                # Cancellation is idempotent from the first signal onward:
-                # interrupted() sets cancelling before raising, and every
-                # later signal is a no-op, so no signal can raise out of this
-                # cleanup and stop_group always runs. Mark it here too so a
-                # non-signal Refusal (budget/floor) gets the same protection.
                 cancelling = True
                 if _before_stop is not None:
                     _before_stop()
@@ -540,17 +462,6 @@ def run_cargo(pool, args, cargo='cargo', interval=1, _before_stop=None, wait=0):
 
 def process_references(proc_root):
     """Host PID namespace, including container processes. Denied reads fail closed.
-
-    Returns (references, deleted): live path references plus unlinked/replaced
-    artifact references kept with their deletion marker preserved. A deleted
-    entry under a container spelling cannot be mapped to a host path by
-    lexical match, and its old inode may be gone from the workspace
-    traversal, so callers must never silently treat it as no reference.
-
-    Scans cwd/exe/fd/maps plus cmdline argv tokens. Inodes are compared too,
-    so container mount path spellings need not match the host. cmdline entries
-    that no longer stat are kept as lexical-only references (dev/ino None);
-    any other denied read aborts the whole scan.
 
     Deleted entries are (path, device, inode, stat_backed): fd/cwd/exe
     devices come from stat and compare directly with slot stat devices;
@@ -589,7 +500,7 @@ def process_references(proc_root):
                 except FileNotFoundError:
                     if entry.exists():
                         raise Refusal(f'incomplete process visibility: pid {entry.name}')
-                    continue  # exited between stat and task listing; no references
+                    continue
                 except PermissionError:
                     raise Refusal(f'incomplete process visibility: pid {entry.name}')
                 if len(tasks) != 1:
@@ -602,7 +513,6 @@ def process_references(proc_root):
                     name = os.readlink(link)
                     info = link.stat()
                 except FileNotFoundError:
-                    # Exit/closed-FD race is okay only if the process or FD is gone.
                     if not entry.exists() or (link.parent.name == 'fd' and not link.exists()):
                         continue
                     raise
@@ -617,9 +527,6 @@ def process_references(proc_root):
                     if fields[5].endswith(' (deleted)'):
                         pathname = fields[5].removesuffix(' (deleted)')
                         if is_non_file_reference(pathname):
-                            # Kernel object, not a file: no map_files proof
-                            # needed; identity exclusion applies downstream.
-                            # Device/inode kept for receipt attribution only.
                             major, minor = fields[3].split(':')
                             deleted.append((pathname,
                                             os.makedev(int(major, 16), int(minor, 16)),
@@ -652,11 +559,6 @@ def process_references(proc_root):
                         references.append((fields[5],
                                            os.makedev(int(major, 16), int(minor, 16)),
                                            int(fields[4])))
-            # cmdline argv tokens: a process started with an absolute slot or
-            # target path (e.g. cargo --target-dir, a shell cd'd into output)
-            # is a live reference even when cwd/exe/fd/maps show nothing.
-            # Fixture proc roots may omit cmdline; treat a missing file as no
-            # cmdline references. Any denied read fails the whole scan closed.
             try:
                 raw = (entry / 'cmdline').read_bytes()
             except FileNotFoundError:
@@ -721,7 +623,6 @@ NON_FILE_REFERENCE_PREFIXES = ('/SYSV', '/memfd:', 'memfd:',
 
 
 def is_non_file_reference(path):
-    """True when a deleted reference path cannot be a regular file."""
     if (path in NON_FILE_REFERENCE_EXACT
             or path.startswith(NON_FILE_REFERENCE_PREFIXES)):
         return True
@@ -729,31 +630,17 @@ def is_non_file_reference(path):
     return base.startswith('[') and base.endswith(']')
 
 
-# Top-level entries Cargo itself creates in a target directory. A .gitignore
-# entry proves nothing about provenance, so any other top-level entry is
-# foreign material and vetoes retention eligibility.
 CARGO_TARGET_TOP_LEVEL = frozenset(
     {'debug', 'release', 'doc', 'package', 'tmp',
      '.rustc_info.json', '.cargo-lock', 'CACHEDIR.TAG'})
-# File kinds that must never be treated as regenerable build output.
 PROTECTED_SUFFIXES = frozenset(
     {'.rs', '.md', '.markdown', '.toml', '.bak', '.orig', '.rej', '.pem', '.key'})
-# Directory names that suggest preserved evidence/backups/archives.
 PROTECTED_DIR_NAMES = frozenset(
     {'evidence', 'backup', 'backups', 'archive', 'archives',
      'incident', 'incidents', 'receipt', 'receipts'})
 
 
 def _is_cargo_triple_dir(target, name):
-    """True when target/<name>/ is a Cargo target-triple tree.
-
-    `cargo check --target wasm32-unknown-unknown` creates
-    target/wasm32-unknown-unknown/debug/...: the triple directory itself is
-    Cargo output, not foreign material. Admit a non-protected directory
-    whose name is triple-like (contains a dash) and whose immediate
-    children are all Cargo profile entries. Anything else stays a veto;
-    nested protected-name checks below still apply inside admitted trees.
-    """
     if '-' not in name or name.lower() in PROTECTED_DIR_NAMES:
         return False
     full = Path(target) / name
@@ -767,7 +654,6 @@ def _is_cargo_triple_dir(target, name):
 
 
 def _preservation_veto_legacy(target):
-    """Legacy single-target veto: target/ holds Cargo output directly."""
     def unreadable(error):
         raise Refusal(f'incomplete target scan: {error.filename}')
 
@@ -796,25 +682,12 @@ def _preservation_veto_legacy(target):
             suffix = Path(lowered).suffix
             if suffix in PROTECTED_SUFFIXES:
                 if suffix == '.rs' and under_codegen_out:
-                    continue  # build-script codegen output, not stashed source
+                    continue
                 return f'preserved file in target: {name}'
     return None
 
 
 def preservation_veto(target):
-    """Reason a target's contents veto retention, or None when build-output-only.
-
-    Calibrated against real Cargo output: a genuine target holds only
-    debug/release/doc/package/tmp trees at top level, plus per-triple
-    directories (target/<triple>/debug/...) for cross-target builds.
-    Nested build-script codegen (debug/build/*/out/*.rs) is expected; .rs
-    anywhere else is not Cargo output. Unknown foreign top-level entries
-    fail closed to a veto.
-
-    Per-worktree layout: target/ holds only ws-* subdirs, each
-    holding Cargo output. Each subdir is veto-checked with the legacy
-    rules; mixed worktree/foreign top levels veto.
-    """
     try:
         entries = list(Path(target).iterdir())
     except OSError as error:
@@ -834,8 +707,6 @@ def preservation_veto(target):
 
 
 def workspace_inodes(workspace):
-    # Includes source/evidence, so a process working anywhere in the workspace
-    # vetoes retention, even when container path spellings differ from the host.
     result = set()
 
     def unreadable(error):
@@ -849,7 +720,6 @@ def workspace_inodes(workspace):
 
 
 def _veto_scan_names(base, target, dirs, files, check_top_level, first):
-    """Shared protected-name veto used by target and scratch scans."""
     if first and check_top_level:
         for name in dirs + files:
             if name not in CARGO_TARGET_TOP_LEVEL:
@@ -870,13 +740,12 @@ def _veto_scan_names(base, target, dirs, files, check_top_level, first):
         suffix = Path(lowered).suffix
         if suffix in PROTECTED_SUFFIXES:
             if suffix == '.rs' and under_codegen_out:
-                continue  # build-script codegen output, not stashed source
+                continue
             return f'preserved file in target: {name}'
     return None
 
 
 def _scratch_preservation_veto_legacy(scratch):
-    """Legacy scratch veto: arbitrary temp names, protected-name backstop."""
     def unreadable(error):
         raise Refusal(f'incomplete scratch scan: {error.filename}')
 
@@ -895,18 +764,6 @@ def _scratch_preservation_veto_legacy(scratch):
 
 
 def scratch_preservation_veto(scratch):
-    """Reason a slot scratch tree vetoes retention, or None.
-
-    Scratch holds cooperative compiler/test temp files with arbitrary names,
-    so unlike target there is no Cargo-defined top-level allowlist: any
-    non-protected entry is treated as regenerable temp output. Protected
-    directory names, protected file stems/suffixes, foreign symlinks and any
-    other top-level foreign material still veto. Heuristics are a backstop
-    veto only; eligibility still needs the attested classification.
-
-    Per-worktree layout: scratch/ holds only ws-* subdirs.
-    Mixed worktree/foreign top levels veto for Operator inspection.
-    """
     try:
         entries = list(Path(scratch).iterdir())
     except OSError as error:
@@ -926,12 +783,6 @@ def scratch_preservation_veto(scratch):
 
 
 def slot_output_inodes(target, scratch):
-    """(dev, ino) identities for every entry under target+scratch.
-
-    Symlinks are reported as a veto string instead of being followed, so the
-    caller skips the slot instead of measuring or deleting through a link.
-    Returns (veto_or_None, nodes).
-    """
     nodes = set()
 
     def unreadable(error):
@@ -944,7 +795,7 @@ def slot_output_inodes(target, scratch):
                 try:
                     info = path.lstat()
                 except FileNotFoundError:
-                    continue  # Cargo renamed output mid-scan; re-verify aborts below
+                    continue
                 if stat.S_ISLNK(info.st_mode):
                     return f'symlink in slot output: {path}', set()
                 nodes.add((info.st_dev, info.st_ino))
@@ -952,17 +803,6 @@ def slot_output_inodes(target, scratch):
 
 
 def validate_shared_pool_inventory(pool, policy, inventory, now, max_age):
-    """Validate a shared-pool retain inventory; refuse the whole run on ambiguity.
-
-    Expected shape (caller-supplied, host-scope, fresh):
-      {"version": 1, "complete": True, "process_scope": "host",
-       "captured_at_unix": <unix>,
-       "slots": [{"path": "<pool>/slot-N", "issue_id": "<uuid>",
-                  "status": "done|...", "live_run": bool, "referenced": bool,
-                  "target_provenance": "build_output_only"}, ...]}
-    live_run covers running/queued/retry runs; referenced covers all
-    execution/project/shared workspace refs. Returns (indexed, captured).
-    """
     if (inventory.get('version') != 1 or inventory.get('complete') is not True
             or inventory.get('process_scope') != 'host'):
         raise Refusal('need complete host-scope control-plane inventory')
@@ -996,7 +836,7 @@ def validate_shared_pool_inventory(pool, policy, inventory, now, max_age):
         try:
             info = os.stat(canonical)
         except FileNotFoundError:
-            identity = None  # dangling row; covers nothing, matches nothing
+            identity = None
         except (PermissionError, OSError):
             raise Refusal(f'incomplete slot visibility: {canonical}')
         else:
@@ -1033,23 +873,11 @@ def _lock_path_identity(lock_path):
 
 def shared_pool_retain(pool, inventory, proc_root='/proc', now=None, max_age=60,
                        _before_mutation=None):
-    """Reclaim over-budget shared-pool slots with lock held through mutation.
-
-    Distinct from the legacy-worktree audit: exact slot paths only, never
-    /tmp globbing, registries, quotas or policies. For each policy slot the
-    SAME lock fd/inode is held from re-verify through deletion and
-    recreation; the lock file is never replaced and policy.json is never
-    touched. Any doubt skips that slot and keeps its lease. Global ambiguity
-    (bad inventory, unreadable proc scan, replaced pool layout) refuses the
-    whole run with no mutation. Returns a JSON-serializable receipt.
-    """
     pool = real_directory(pool)
     policy = load_policy(pool)
     started = time.monotonic()
     now = time.time() if now is None else now
     indexed, captured = validate_shared_pool_inventory(pool, policy, inventory, now, max_age)
-    # Phase 1: acquire every available slot lock non-blocking and hold the
-    # fds. Unacquirable slots skip (keep lease); nothing is mutated yet.
     held = {}
     results = {}
     for number in range(policy['slots']):
@@ -1083,12 +911,7 @@ def shared_pool_retain(pool, inventory, proc_root='/proc', now=None, max_age=60,
     try:
         if not 0 <= now - captured <= max_age:
             raise Refusal('control-plane inventory is stale or from the future')
-        # Single root-visible process scan while ALL acquired locks are held,
-        # so no new wrapper/Cargo writer can start mid-scan for a held slot.
         refs, deleted = process_references(proc_root)
-        # Per-slot re-verify while holding that slot's lock. No mutation yet,
-        # so the unresolved-deleted fail-closed check below runs before any
-        # deletion.
         pending = {}
         for name in sorted(held):
             slot, _fd = held[name]
@@ -1174,38 +997,12 @@ def shared_pool_retain(pool, inventory, proc_root='/proc', now=None, max_age=60,
             except (OSError, ValueError, KeyError, IndexError, subprocess.CalledProcessError) as error:
                 results[name] = {'slot': name, 'path': str(slot), 'eligible': False,
                                  'reason': f'verify failed ({error}); skipped, lease kept'}
-        # Fail-closed unresolved-deleted check before ANY mutation. A deleted
-        # (unlinked/replaced) artifact keeps its deletion marker: under a
-        # container spelling it matches neither a host path nor a live slot
-        # inode, so an entry attributable to no held slot refuses the whole
-        # run -- EXCEPT provable different-filesystem exclusion. One
-        # filesystem's unlinked inode can never be another filesystem's file,
-        # so a stat-backed (fd/cwd/exe, or maps re-grounded through map_files)
-        # deleted entry whose device appears in no held slot output is
-        # provably unable to reference slot output and is excluded (counted
-        # in the receipt, never silently dropped). Maps entries WITHOUT a
-        # map_files stat are never device-excluded: their kernel-printed
-        # superblock device need not equal the stat device for the same file
-        # (btrfs per-subvolume anon_dev, pre-6.8 overlayfs), so a "foreign"
-        # maps device proves nothing. The other maps exception is identity,
-        # not device: a deleted path that cannot be a regular file at all
-        # (is_non_file_reference: SYSV shm segments, /dev/zero, memfd
-        # anonymous files, bracketed anonymous kernel mappings) cannot alias
-        # slot output and is excluded by identity. Same-filesystem and device-unknown
-        # unattributed entries still refuse: a deleted slot file held open
-        # carries the slot's device with an inode already gone from the
-        # traversal, which no scan can distinguish from an unrelated
-        # same-filesystem temp file. Exclusion also needs complete device
-        # knowledge: if any held slot's output device is unreadable, nothing
-        # is excluded and the strict rule applies.
         all_nodes = set()
         for entry in pending.values():
             all_nodes |= entry['nodes']
         slot_roots = [str((held[name][0] / 'target')) for name in held]
         slot_roots += [str((held[name][0] / 'scratch')) for name in held]
         for name in sorted(set(results) - set(held)):
-            # Skipped (lock-held) slots still own lexical paths; an entry
-            # inside one attributes there and must not force a whole refusal.
             slot = pool / name
             slot_roots += [str(slot / 'target'), str(slot / 'scratch')]
         slot_devices = {device for device, _inode in all_nodes}
@@ -1215,19 +1012,17 @@ def shared_pool_retain(pool, inventory, proc_root='/proc', now=None, max_age=60,
                 try:
                     slot_devices.add(os.stat(held[name][0] / sub).st_dev)
                 except OSError:
-                    # That slot is already skipped; without its device the
-                    # different-filesystem proof is unsound, so exclude nothing.
                     devices_complete = False
         unresolved = []
         excluded_deleted = 0
         for path, device, inode, stat_backed in deleted:
             if any(within(path, Path(root)) for root in slot_roots):
-                continue  # lexical attribution, including skipped-slot paths
+                continue
             if device is not None and (device, inode) in all_nodes:
-                continue  # inode attribution to pending slot output
+                continue
             if is_non_file_reference(path):
                 excluded_deleted += 1
-                continue  # kernel object, not a file; cannot alias output
+                continue
             if (stat_backed and devices_complete and device is not None
                     and device not in slot_devices):
                 excluded_deleted += 1
@@ -1238,7 +1033,6 @@ def shared_pool_retain(pool, inventory, proc_root='/proc', now=None, max_age=60,
                           'exact-path process-reference receipt required')
         if now - captured + time.monotonic() - started > max_age:
             raise Refusal('retain took too long; capture a new inventory')
-        # Phase 2: exact-path mutation per eligible slot, lock still held.
         ordered = []
         for name in sorted(pending):
             slot = pending[name]['slot']
@@ -1257,8 +1051,6 @@ def shared_pool_retain(pool, inventory, proc_root='/proc', now=None, max_age=60,
                         results[name] = {'slot': name, 'path': str(slot), 'eligible': False,
                                          'reason': 'lock file replaced; skipped, lease kept'}
                         continue
-                # Exact paths only: slot-N/target, slot-N/scratch,
-                # slot-N/lease.json. Lock inode and policy.json are preserved.
                 if not target.is_relative_to(slot) or not scratch.is_relative_to(slot):
                     results[name] = {'slot': name, 'path': str(slot), 'eligible': False,
                                      'reason': 'slot path escape; skipped, lease kept'}
@@ -1300,7 +1092,6 @@ def shared_pool_retain(pool, inventory, proc_root='/proc', now=None, max_age=60,
 
 
 def retention_audit(worktrees, inventory, proc_root='/proc', now=None, max_age=60):
-    """Only direct worktree/target candidates. Never cleans shared caches or sources."""
     worktrees = real_directory(worktrees)
     started = time.monotonic()
     now = time.time() if now is None else now
@@ -1318,11 +1109,6 @@ def retention_audit(worktrees, inventory, proc_root='/proc', now=None, max_age=6
     target_identities = {}
     for row in rows:
         raw = row['path']
-        # Inventory paths must be absolute strings. Lexical canonicalization
-        # alone cannot catch symlink/bind-mount aliases, so resolve symlink
-        # spellings and reconcile (st_dev, st_ino) identities for existing
-        # workspaces before indexing; any conflicting live row must refuse
-        # the whole audit, not be ignored.
         if not isinstance(raw, str) or not os.path.isabs(raw):
             raise Refusal('ambiguous workspace attribution')
         canonical = os.path.normpath(raw)
@@ -1342,7 +1128,7 @@ def retention_audit(worktrees, inventory, proc_root='/proc', now=None, max_age=6
         try:
             info = os.stat(canonical)
         except FileNotFoundError:
-            identity = None  # path does not exist; no identity to reconcile
+            identity = None
         except (PermissionError, OSError):
             raise Refusal(f'incomplete workspace visibility: {canonical}')
         else:
@@ -1350,18 +1136,10 @@ def retention_audit(worktrees, inventory, proc_root='/proc', now=None, max_age=6
             if identity in identities:
                 raise Refusal('ambiguous workspace attribution')
             identities[identity] = canonical
-        # Workspace roots are not the only alias surface: distinct
-        # canonical roots can share one bind-aliased target directory. A
-        # terminal/unreferenced row under A and a live/queued/referenced
-        # row under B would both pass workspace-identity validation, and
-        # without target reconciliation the shared build output is offered
-        # as a retention candidate. Reconcile existing target identities
-        # across ALL rows — including live/queued/referenced rows outside
-        # the candidate directory — and refuse duplicate target attribution.
         try:
             target_info = os.stat(canonical + '/target')
         except FileNotFoundError:
-            target_identity = None  # no target yet; nothing to reconcile
+            target_identity = None
         except (PermissionError, OSError):
             raise Refusal(f'incomplete workspace visibility: {canonical}/target')
         else:
@@ -1371,12 +1149,6 @@ def retention_audit(worktrees, inventory, proc_root='/proc', now=None, max_age=6
             target_identities[target_identity] = canonical
         indexed[canonical] = row
     refs, deleted = process_references(proc_root)
-    # Deleted (unlinked/replaced) artifact references keep their deletion
-    # marker: under a container spelling they match neither a host path nor
-    # a current workspace inode, so they can never silently count as no
-    # reference. Resolve the real on-disk workspace set once so deleted
-    # attribution can be checked against every candidate; a deleted entry
-    # attributable to nothing still refuses the whole audit, not one row.
     real_workspaces = {}
     for workspace in sorted(worktrees.iterdir()):
         target = workspace / 'target'
@@ -1389,8 +1161,6 @@ def retention_audit(worktrees, inventory, proc_root='/proc', now=None, max_age=6
         except Refusal:
             continue
         real_workspaces[str(real)] = real
-    # Scan workspace inodes once for the final unresolved-deleted check;
-    # per-candidate checks below reuse their own traversal.
     all_nodes = set()
     for real in real_workspaces.values():
         all_nodes |= workspace_inodes(real)
@@ -1413,14 +1183,6 @@ def retention_audit(worktrees, inventory, proc_root='/proc', now=None, max_age=6
         if row['status'] not in TERMINAL or row['live_run'] or row['referenced']:
             result['reason'] = 'live run, workspace reference, or nonterminal issue'
             continue
-        # Filename heuristics cannot establish provenance: an ignored target
-        # can hold evidence/archives/sources under Cargo's own subtrees
-        # (e.g. debug/incident-20260930.json, debug/snapshot.tar.gz,
-        # debug/src/main.py all pass name checks). Eligibility requires an
-        # independently recorded, exact-target Operator classification in the
-        # inventory row; missing/unknown/mixed provenance stays ineligible.
-        # This classification is attested control-plane data, never minted
-        # from the filename heuristics below (which remain as a backstop).
         if row.get('target_provenance') != 'build_output_only':
             result['reason'] = ('unclassified or mixed target provenance; '
                                 'Operator build-output-only classification required')
@@ -1452,9 +1214,6 @@ def retention_audit(worktrees, inventory, proc_root='/proc', now=None, max_age=6
         if tracked.stdout or ignored.returncode != 0:
             result['reason'] = 'tracked or not ignored'
             continue
-        # .gitignore proves nothing about provenance: an ignored target can
-        # still hold preserved evidence/backups/sources. Only Cargo's own
-        # top-level output entries pass; anything else vetoes eligibility.
         veto = preservation_veto(target)
         if veto is not None:
             result['reason'] = veto
@@ -1463,26 +1222,11 @@ def retention_audit(worktrees, inventory, proc_root='/proc', now=None, max_age=6
         if any(within(path, workspace) or (device, inode) in nodes for path, device, inode in refs):
             result['reason'] = 'actual process cwd/exe/fd/map reference'
             continue
-        # Deleted-reference attribution carries its deletion marker from
-        # the scan above. An unlinked/replaced artifact under a container
-        # spelling cannot be mapped to a host path by lexical match, and
-        # its old inode may be gone from the current workspace traversal.
-        # A deleted entry whose path reads inside this workspace or whose
-        # inode survives in its traversal vetoes this candidate. Removing
-        # a replacement never reclaims the already-unlinked mapped inode,
-        # so this is a false-negative reference finding, not a deletion
-        # plan; no destructive deletion is demonstrated or authorized.
         if any(within(path, workspace) or (device, inode) in nodes
                for path, device, inode, _stat_backed in deleted):
             result['reason'] = 'actual process cwd/exe/fd/map reference (deleted artifact)'
             continue
         result.update(eligible=True, allocated_bytes=usage(target), reason='audit only; not deletion authority')
-    # Any deleted entry attributable to no audited workspace refuses the
-    # whole audit: unresolved namespace mapping must not silently establish
-    # no reference. Callers must supply an independently verified
-    # exact-path process-reference receipt before any such audit clears.
-    # The non-file identity exclusion applies here too: a SYSV shm segment
-    # or /dev/zero mapping cannot be a workspace file under any spelling.
     if any(not is_non_file_reference(path)
            and not any(within(path, Path(root)) for root in real_workspaces)
            and (device, inode) not in all_nodes
@@ -1551,7 +1295,7 @@ def main():
                 raise Refusal('available-byte floor must be positive')
             result = filesystem_finding(args.path, args.backing_path, args.min_available_bytes)
             if result is None:
-                return 0  # Healthy monitoring is silent.
+                return 0
         print(json.dumps(result, sort_keys=True))
         return 1 if args.command == 'filesystem' else 0
     except (Refusal, OSError, ValueError, KeyError, IndexError, subprocess.CalledProcessError) as error:

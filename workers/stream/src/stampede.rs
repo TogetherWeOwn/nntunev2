@@ -1,51 +1,9 @@
-//! Stampede guard primitive: coalesce concurrent identical segment fetches
-//! into exactly one upstream NNTP fetch (singleflight, keyed on the
-//! normalized segment message-id — see [`flight_key`]).
-//!
-//! [`Singleflight`] is dependency-free (`std::sync` only) and `Sync`, so one
-//! group shared across threads coalesces whoever arrives while a fetch for
-//! the same key is in flight. Waiters that out-wait the leader re-run leader
-//! election instead of fetching in parallel: exactly one of them becomes the
-//! replacement leader and the rest join its flight. A replacement is never
-//! itself replaced for slowness, and no flight is led beside a superseded
-//! leader that is still fetching, so a stalled key runs at most two upstream
-//! fetches at once (see [`SINGLEFLIGHT_WAIT_TIMEOUT_MS`]).
-//!
-//! Scope, honestly: this module is the primitive only. Nothing in the play
-//! path calls it yet — wiring arrives with the Worker / pool Durable Object
-//! entry point (deploy slice), which holds one group per isolate. It is also
-//! native-only: the `Mutex`/`Condvar` waiter path traps on
-//! `wasm32-unknown-unknown`, so `lib.rs` compiles this module out on wasm32
-//! and the Worker will need an async shared-future / promise-map equivalent
-//! with the same key shape and timeout semantics.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-/// How long a waiter parks on one flight before re-running leader election.
-/// Documented in `workers/stream/README.md`. On timeout a waiter does not
-/// fetch in parallel: one replaces the flight and leads, the rest join the
-/// replacement. A replacement is never replaced in turn, so a stalled leader
-/// costs at most two concurrent upstream fetches per key. 5 s is below the
-/// NNTP client's 10 s timeout, but that timeout is per socket *read*
-/// (`nntp.rs`), not per article, so a slow-but-healthy leader can still be
-/// replaced once and briefly overlap its replacement; the waiters then take
-/// whichever success lands first. That bounded overlap avoids parking a waiter
-/// behind a single wedged leader. If the replacement also stalls, its waiters
-/// park until a result or abandonment; callers needing a hard deadline must
-/// bound their fetches.
 pub const SINGLEFLIGHT_WAIT_TIMEOUT_MS: u64 = 5_000;
 
-/// Singleflight key for a segment fetch: the NZB segment message-id,
-/// normalized with the same trim and `<>` strip that
-/// `NntpClient::article` applies before the id goes on the wire.
-///
-/// The key deliberately excludes the client's `Range` header. The upstream
-/// operation is a whole-article `BODY` by message-id and does not depend on
-/// `Range` (the play path resolves `Range`/`206` against the fetched bytes),
-/// so a seek storm asking for different ranges of one segment is the same
-/// upstream fetch and must share one flight.
 pub fn flight_key(segment_id: &str) -> String {
     segment_id
         .trim()
@@ -63,10 +21,6 @@ struct FlightState<T, E> {
 struct Flight<T, E> {
     state: Mutex<FlightState<T, E>>,
     ready: Condvar,
-    /// True when this flight is a replacement: elected after a timeout or
-    /// abandonment, or led while a superseded leader was still fetching.
-    /// Such a flight is never replaced for slowness, which is what bounds a key
-    /// at two concurrent fetches.
     is_replacement: bool,
 }
 
@@ -85,9 +39,6 @@ impl<T, E> Flight<T, E> {
     }
 }
 
-/// One key's registry entry. `current` is the flight new callers join;
-/// `outstanding` counts the leaders inside `fetch` for this key, including a
-/// superseded leader still fetching behind its replacement.
 struct Slot<T, E> {
     current: Option<Arc<Flight<T, E>>>,
     outstanding: usize,
@@ -95,25 +46,6 @@ struct Slot<T, E> {
 
 type Registry<T, E> = HashMap<String, Slot<T, E>>;
 
-/// Coalesces concurrent identical fetches. The first caller for a key becomes
-/// the leader and runs its `fetch`; callers that arrive while it is in flight
-/// wait for its result instead of fetching. A waiter that out-waits
-/// [`SINGLEFLIGHT_WAIT_TIMEOUT_MS`] re-runs leader election under the registry
-/// lock: if the timed-out flight is still registered, that waiter replaces it
-/// and leads the next flight while the other waiters join the replacement; if
-/// a newer flight is registered, it joins that one. A replacement is never
-/// replaced for slowness, and no flight is led while a superseded leader is
-/// still fetching unless it is itself a replacement, so a stalled key runs at
-/// most two upstream fetches at once. When a leader settles, its outcome goes
-/// to its own waiters. A success also goes to the replacement it was superseded
-/// by, so the first success the chain produces is the one every waiter still
-/// parked takes. An error never crosses into the replacement: its waiters keep
-/// waiting for the replacement's own outcome. Sharing is
-/// in-flight only: once the registered flight's leader returns, the next call
-/// fetches again — freshness is the cache's job, not this group's.
-///
-/// `T`/`E` need `Clone` so every waiter gets its own copy of the leader's
-/// outcome, and `Send` so one group can be shared across threads.
 pub struct Singleflight<T, E> {
     inner: Mutex<Registry<T, E>>,
     timeout: Duration,
@@ -124,13 +56,10 @@ where
     T: Clone + Send,
     E: Clone + Send,
 {
-    /// A group with the documented default waiter timeout.
     pub fn new() -> Self {
         Self::with_timeout(Duration::from_millis(SINGLEFLIGHT_WAIT_TIMEOUT_MS))
     }
 
-    /// A group with an explicit waiter timeout (the unit tests use short
-    /// timeouts so the fallback path stays fast).
     pub fn with_timeout(timeout: Duration) -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
@@ -138,14 +67,9 @@ where
         }
     }
 
-    /// Run `fetch` for `key`, coalesced with any identical flight already in
-    /// the air.
     pub fn call(&self, key: &str, fetch: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         let mut fetch = Some(fetch);
-        // A flight a re-electing waiter was told to join, if any.
         let mut joined: Option<Arc<Flight<T, E>>> = None;
-        // After a timeout or abandonment, a new claim by this caller is
-        // already a replacement, even if the registry slot was cleared.
         let mut re_electing = false;
         loop {
             let flight = match joined.take() {
@@ -175,8 +99,6 @@ where
                 return result;
             }
 
-            // The wait ended on timeout or abandonment. Check under the
-            // registry lock so a leader settling in the gap is seen here.
             re_electing = true;
             let mut registry = self.registry();
             if let Some(result) = Self::completed(&flight) {
@@ -206,16 +128,11 @@ where
                     return self.lead(key, replacement, fetch);
                 }
                 Some(current) => joined = Some(current),
-                // The flight's leader panicked and released the key; elect afresh.
                 None => {}
             }
         }
     }
 
-    /// Run `fetch` as the leader of `flight`, then settle: the outcome goes to
-    /// the flight and to the replacement it was superseded by (if still
-    /// pending), and the leader's slot is released. A panicking `fetch`
-    /// releases the slot without a result and wakes its waiters to re-elect.
     fn lead(
         &self,
         key: &str,
@@ -232,8 +149,6 @@ where
         let mut registry = self.registry();
         Self::publish(&flight, result.clone());
         if let (Some(successor), Ok(_)) = (Self::successor(&flight), &result) {
-            // An error stays with the flight that produced it: the replacement's
-            // own fetch decides its waiters' outcome.
             Self::publish(&successor, result.clone());
         }
         release(&mut registry, key, &flight);
@@ -245,8 +160,6 @@ where
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Set a flight's outcome for its waiters. A flight already settled keeps
-    /// its first result.
     fn publish(flight: &Flight<T, E>, result: Result<T, E>) {
         let mut state = flight.state.lock().unwrap_or_else(|e| e.into_inner());
         if !state.done {
@@ -256,8 +169,6 @@ where
         }
     }
 
-    /// Wait for the leader's outcome; `None` after timeout or abandonment
-    /// signals that the caller should re-run leader election.
     fn wait(
         flight: &Flight<T, E>,
         state: MutexGuard<'_, FlightState<T, E>>,
@@ -284,7 +195,6 @@ where
         })
     }
 
-    /// The replacement flight installed after this flight timed out, if any.
     fn successor(flight: &Flight<T, E>) -> Option<Arc<Flight<T, E>>> {
         flight
             .state
@@ -294,7 +204,6 @@ where
             .clone()
     }
 
-    /// The flight's outcome if it has already completed, without waiting.
     fn completed(flight: &Flight<T, E>) -> Option<Result<T, E>> {
         let state = flight.state.lock().unwrap_or_else(|e| e.into_inner());
         state.done.then(|| {
@@ -316,8 +225,6 @@ where
     }
 }
 
-/// Unregisters a leader's slot if fetching or publishing panics. Disarmed
-/// after `lead` settles the flight under the same lock.
 struct Unsettled<'a, T, E> {
     registry: &'a Mutex<Registry<T, E>>,
     key: &'a str,
@@ -337,9 +244,6 @@ impl<T, E> Drop for Unsettled<'_, T, E> {
     }
 }
 
-/// Ends one leader's claim on `key`. The registered flight is cleared only if
-/// it is still this leader's, so a superseded leader never evicts its
-/// replacement; the slot goes away once no leader and no flight remain.
 fn release<T, E>(registry: &mut Registry<T, E>, key: &str, flight: &Arc<Flight<T, E>>) {
     let Some(slot) = registry.get_mut(key) else {
         return;
@@ -383,11 +287,6 @@ mod tests {
 
     #[test]
     fn flight_key_is_the_normalized_segment_id_only() {
-        // Same normalization as the wire (`NntpClient::article`): outer
-        // whitespace and `<>` stripped, so NZB spellings of one article
-        // share one flight. There is no range component by design: the
-        // upstream fetch is a whole-article BODY, so different `Range`
-        // values for one segment are the same fetch and must coalesce.
         assert_eq!(
             flight_key("<a-seg0@synthetic.test>"),
             "a-seg0@synthetic.test"
@@ -428,13 +327,9 @@ mod tests {
                 );
                 let key = key.clone();
                 handles.push(s.spawn(move || {
-                    // Line everybody up so all 50 arrive while the flight is
-                    // still in the air.
                     start.wait();
                     group.call(&key, || {
                         upstream_calls.fetch_add(1, Ordering::SeqCst);
-                        // Hold the flight open long enough for every waiter
-                        // to join it (scheduling jitter is microseconds).
                         thread::sleep(Duration::from_millis(100));
                         Ok::<_, String>(b"segment-bytes".to_vec())
                     })
@@ -474,8 +369,6 @@ mod tests {
                 group_l.call(&key_l, || {
                     calls_l.fetch_add(1, Ordering::SeqCst);
                     registered_l.store(true, Ordering::SeqCst);
-                    // Stall far past the 50 ms waiter timeout and past the
-                    // replacement flight, then complete normally.
                     thread::sleep(Duration::from_millis(600));
                     Ok::<_, String>(b"leader-bytes".to_vec())
                 })
@@ -499,8 +392,6 @@ mod tests {
                     start_w.wait();
                     group_w.call(&key_w, || {
                         calls_w.fetch_add(1, Ordering::SeqCst);
-                        // Hold the replacement flight open so every other
-                        // timed-out waiter joins it instead of electing again.
                         thread::sleep(Duration::from_millis(150));
                         Ok::<_, String>(b"replacement-bytes".to_vec())
                     })
@@ -548,8 +439,6 @@ mod tests {
                 group_l.call(&key_l, || {
                     calls_l.fetch_add(1, Ordering::SeqCst);
                     registered_l.store(true, Ordering::SeqCst);
-                    // Fails at ~200 ms, while the waiter is parked on the
-                    // replacement, which succeeds at ~260 ms.
                     thread::sleep(Duration::from_millis(200));
                     Err::<Vec<u8>, _>("original-failed".to_string())
                 })
@@ -561,7 +450,6 @@ mod tests {
                 thread::yield_now();
             }
 
-            // Times out on the original at ~100 ms, becomes the replacement.
             let (group_r, calls_r) = (Arc::clone(&group), Arc::clone(&upstream_calls));
             let key_r = key.clone();
             let replacement = s.spawn(move || {
@@ -576,7 +464,6 @@ mod tests {
             let (group_w, calls_w) = (Arc::clone(&group), Arc::clone(&upstream_calls));
             let key_w = key.clone();
             let staggered = s.spawn(move || {
-                // Joins the original, times out, and parks on the replacement.
                 group_w.call(&key_w, || {
                     calls_w.fetch_add(1, Ordering::SeqCst);
                     Ok::<_, String>(b"third-fetch".to_vec())
@@ -623,15 +510,11 @@ mod tests {
                 thread::yield_now();
             }
 
-            // Times out on the stalled leader, replaces it, and finishes while
-            // the stalled leader is still fetching.
             let replaced = group.call(&key, || {
                 tracked_fetch(&inflight, &peak, Duration::from_millis(20), "replacement")
             });
             assert_eq!(replaced, Ok(b"replacement".to_vec()));
 
-            // A fresh caller leads beside the stalled leader; a second caller
-            // times out on that fresh flight. Neither may replace it.
             let fresh = s.spawn(|| {
                 group.call(&key, || {
                     fresh_registered.store(true, Ordering::SeqCst);
@@ -721,7 +604,6 @@ mod tests {
                             let (entering_wait, ready) = std::sync::mpsc::channel();
                             waiter = Some(scope.spawn(move || {
                                 let state = flight.state.lock().unwrap();
-                                // Cleanup cannot acquire the state mutex until this waiter parks.
                                 entering_wait.send(()).unwrap();
                                 let result = Singleflight::wait(&flight, state, Duration::ZERO);
                                 if result.is_none() {
@@ -735,7 +617,6 @@ mod tests {
                     }));
                     let result = outcome.recv_timeout(Duration::from_secs(2));
                     if result.is_err() {
-                        // Release a stranded waiter so a regression fails promptly.
                         Singleflight::publish(&replacement.unwrap(), Ok(()));
                     }
                     assert!(panic.is_err());

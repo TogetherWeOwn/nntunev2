@@ -81,7 +81,6 @@ test('same-track Retry keeps the chosen speed after the private playback grant e
 		waitForMedia((response) => response.status() === 404),
 		node.evaluate((element) => {
 			// Force a read at expiry even if Chromium already buffered the entire tone.
-			// Keep the chosen rate through this fixture reload so the real Retry owns the rate handoff.
 			const chosen = element.playbackRate;
 			element.load();
 			element.playbackRate = chosen;

@@ -6,14 +6,12 @@ use crate::Fault;
 
 const LABEL: &[u8] = b"nntune-engine-key-v1";
 
-/// A play's ephemeral key pair. The secret never leaves wasm memory.
 pub struct Pending {
     pub(crate) secret: Zeroizing<[u8; 32]>,
     pub(crate) public: PublicKey,
 }
 
 impl Pending {
-    /// A key pair for a known secret, for fixtures. Real plays use [`Identity::begin`].
     pub fn from_secret(secret: [u8; 32]) -> Result<Self, Fault> {
         let public = PublicKey::from_secret(&secret).map_err(|_| Fault::Auth)?;
         Ok(Self {

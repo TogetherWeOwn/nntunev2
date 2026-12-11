@@ -1,31 +1,3 @@
-//! NNTune v2 ingest pipeline worker.
-//!
-//! Routes (all JSON):
-//! - `GET /healthz` — unauthenticated Worker health check; no bindings.
-//! - `POST /v1/ingest/search` — Newznab search with the user's own indexer
-//!   (`indexer_ref` vault handle; raw keys are never accepted here).
-//! - `POST /v1/ingest/nzb` — NZB upload; guarded by intake caps and parsed
-//!   with the bounded `nntune-core` parser before enqueue.
-//! - `GET /v1/ingest/jobs/:id` — job checkpoint status (idempotent resume).
-//!
-//! Pipeline: search/upload → parse (`nntune-core`) → segment availability
-//! probe through the user's pool DO → par2 verify (Container batch repair
-//! when needed) → tag/fingerprint + MusicBrainz match (`workers/mb`) →
-//! library rows. Routes validate the contract, persist upload bytes to the
-//! payload KV, enqueue through the `INGEST_QUEUE` producer (per-environment
-//! queue names live in `wrangler.toml`; the legacy single-name Rust consts
-//! are pinned by unit tests and are not the deploy contract), and write the
-//! initial job checkpoint for every real admission. The Queue consumer
-//! (`src/queue_consumer.rs`; Workflow steps in `queue::WORKFLOW_STEPS`)
-//! validates messages and checkpoints and executes the upload
-//! parse + pool-probe + verify steps, the repair step (through the
-//! `REPAIR_CONTAINER` service binding, fed by verify's staged inputs)
-//! and match/write, but its search boundary is not executable yet, so the
-//! staging deploy lane must stay operator-disabled until TWO-1660 closes
-//! search intake (the `[[queues.consumers]]` stanza in `wrangler.toml` is
-//! live config and the consumer goes live on deploy).
-//! See `README.md`.
-
 use futures_util::StreamExt;
 use nntune_logging::{finish_worker_request, Level, LogRecord, Worker as LogWorker};
 use worker::{console_log, Env, Request, Response, Result, RouteContext, Router};
@@ -85,14 +57,10 @@ use newznab::{MAX_CATEGORIES, MAX_LIMIT, MAX_PAGE};
 use nzb_intake::{estimate_nzb, IntakeRejection};
 use queue::{validate_indexer_ref, NzbUploadRequest, QueueMsg, SearchRequest};
 
-/// Largest accepted `POST /v1/ingest/search` body: the request is a query plus
-/// a short category list, never content. Enforced while streaming
-/// ([`read_capped_text`]): at most `cap` bytes are ever buffered, whether or
-/// not the caller sent `Content-Length`.
 pub const MAX_SEARCH_BODY_BYTES: usize = 16 * 1024;
-/// Largest accepted `POST /v1/ingest/nzb` JSON body. The decoded NZB is capped
-/// at [`MAX_NZB_BYTES`], but JSON escaping can inflate hostile input ~6x on
-/// the wire, so the wire cap accounts for that before buffering.
+/// The decoded NZB is capped at [`MAX_NZB_BYTES`], but JSON escaping can
+/// inflate hostile input ~6x on the wire, so the wire cap accounts for that
+/// before buffering.
 pub const MAX_UPLOAD_BODY_BYTES: usize = 13 * 1024 * 1024;
 
 fn health_response() -> http::Response<Vec<u8>> {
@@ -150,10 +118,6 @@ fn inbound_trace_id(req: &Request) -> String {
     nntune_logging::resolve_request_trace(ray.as_deref(), None)
 }
 
-/// Read a deploy-time plain var, ignoring empty values. `BUILD_SHA` is
-/// public build identity (see `wrangler.toml`): a secret binding
-/// is tried first so an operator-supplied value wins, then a plain var,
-/// mirroring the api worker's reader.
 fn env_string(env: &Env, name: &str) -> Option<String> {
     env.secret(name)
         .ok()
@@ -162,29 +126,14 @@ fn env_string(env: &Env, name: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Build identity for log lines: the 40-char lowercase hex commit supplied
-/// at deploy time by the deploy lane via the public `BUILD_SHA` var (no
-/// workflow wires it for the ingest Worker yet), or the explicit
-/// `"unknown"` marker when absent or invalid (dev, preview without env,
-/// unwired lane). Normalized through the shared validator, never logged
-/// raw; never fail-closed, so a missing identity degrades the line instead
-/// of the request.
 pub(crate) fn build_sha_from_env(env: &Env) -> String {
     nntune_logging::parse_build_sha(env_string(env, "BUILD_SHA").as_deref())
 }
 
-/// Audio bucket name behind the `AUDIO_PUBLISH` binding (worker var
-/// or secret, `nntunev2-audio-{staging,prod}`), bound into the
-/// published `cache_objects` row. `None` when unconfigured: the
-/// `Transcoding` step fails transiently so a redeploy heals it.
 pub(crate) fn audio_bucket_from_env(env: &Env) -> Option<String> {
     env_string(env, crate::transcode::AUDIO_BUCKET_NAME_VAR)
 }
 
-/// Emit one structured log line for this request (`docs/logging-standard.md`).
-/// Field validation runs at construction: a banned key or secret-like value
-/// drops the line instead of leaking it. All call-site fields are constants
-/// plus opaque IDs and counters, so the drop branch only fires on a code bug.
 pub(crate) fn emit(level: Level, trace_id: &str, event: &str, fields: serde_json::Value) {
     let ts_millis = worker::Date::now().as_millis();
     let Some(record) = log_record(level, trace_id, event, fields, ts_millis) else {
@@ -204,8 +153,6 @@ fn log_record(
     LogRecord::new(LogWorker::Ingest, level, trace_id, event, fields, ts_millis).ok()
 }
 
-/// Echo the request trace on a response so callers can correlate.
-/// Best-effort: a header failure must not fail the request itself.
 fn with_trace(mut response: Response, trace_id: &str) -> Response {
     let _ = response
         .headers_mut()
@@ -225,13 +172,6 @@ fn service_unavailable(message: &str) -> Result<Response> {
         .map(|r| r.with_status(503).with_headers(headers))
 }
 
-// --- Caller authentication (TWO-324) ------------------------------------------
-
-/// Authenticate the caller of an ingest route from its bearer grant
-/// (`src/caller_auth.rs`). Every route calls this first, before the body
-/// is read or any queue, KV, rate-limit, ledger or meter side effect. A
-/// refused caller gets the generic 401; a missing or short secret is a
-/// deploy misconfiguration and fails closed with 503.
 fn authenticate_caller(
     req: &Request,
     env: &Env,
@@ -258,8 +198,6 @@ fn authenticate_caller(
     })
 }
 
-/// Pure decision behind [`authenticate_caller`]: the 401/503 split is
-/// unit-tested without a Worker runtime.
 fn caller_auth_decision(
     authorization: Option<&str>,
     secret: Option<&str>,
@@ -273,23 +211,11 @@ fn caller_auth_decision(
     })
 }
 
-// --- Search abuse guard (roadmap R6) -------------------------------------------
-
 thread_local! {
-    /// Per-isolate search buckets. Scope is deliberately honest: this
-    /// bounds bursts per isolate, complementing the durable per-plan
-    /// metering downstream (see `rate_limit::SearchThrottleStore`).
     static SEARCH_THROTTLE: std::cell::RefCell<rate_limit::SearchThrottleStore> =
         std::cell::RefCell::new(rate_limit::SearchThrottleStore::new());
 }
 
-/// Canonical source-IP scope for the search throttle: only a clean IP
-/// literal from the Cloudflare-set header survives, else `unknown` (all
-/// unidentified callers share one bucket — fail-closed, never a fresh
-/// budget per forged header). IPv6 is keyed by its /64 (IPv4-mapped by the
-/// embedded IPv4), mirroring the API worker's `rate_limit_ip_key`, so
-/// rotation inside one prefix cannot mint fresh budgets. The value keys
-/// buckets in memory only; it is never logged.
 fn search_source_ip(raw: Option<String>) -> String {
     use std::net::IpAddr;
     match raw {
@@ -318,19 +244,11 @@ fn search_source_ip(raw: Option<String>) -> String {
     }
 }
 
-/// The [vars] names `SearchRateLimitConfig::from_vars` reads. One
-/// const list so the glue test can pin every name against its field.
 const SEARCH_RATE_LIMIT_VAR_NAMES: [&str; 2] =
     ["SEARCH_RATE_LIMIT_MAX", "SEARCH_RATE_LIMIT_WINDOW_SECS"];
 
-/// Cloudflare-set connecting-IP header. One const so the glue test
-/// pins the exact name the route reads.
 const CONNECTING_IP_HEADER: &str = "cf-connecting-ip";
 
-/// Search throttle tunables from a [vars] lookup; `from_vars` fails
-/// safe to the documented defaults on anything missing or invalid.
-/// Pure over the lookup closure (mirrors the api worker's
-/// `rate_limits_from_lookup`) so a renamed key fails a native test.
 fn search_throttle_vars_from_lookup(
     get: impl Fn(&str) -> Option<String>,
 ) -> std::collections::HashMap<String, String> {
@@ -340,17 +258,10 @@ fn search_throttle_vars_from_lookup(
         .collect()
 }
 
-/// Read the connecting IP through a header lookup: asks for exactly
-/// [`CONNECTING_IP_HEADER`], so a renamed header fails a native test
-/// instead of silently collapsing every caller into `unknown`.
 fn search_connecting_ip(get_header: impl Fn(&str) -> Option<String>) -> Option<String> {
     get_header(CONNECTING_IP_HEADER)
 }
 
-/// The search route's throttle decision, extracted over plain inputs
-/// (connecting-IP header value, [vars], account, now) so native tests
-/// drive the exact function the route calls — `Request`/`Env` need
-/// wasm-bindgen and cannot be built in a unit test.
 fn search_attempt_decision(
     store: &mut rate_limit::SearchThrottleStore,
     connecting_ip: Option<String>,
@@ -364,10 +275,6 @@ fn search_attempt_decision(
     store.check(&key, &cfg, now_s)
 }
 
-/// The full route glue over plain lookups: header name, [vars]
-/// names and the store decision composed exactly as the route runs
-/// them. A native test drives THIS fn end to end, so neutering any
-/// link (unconditional Allow, renamed var, renamed header) fails.
 fn check_search_attempt_in(
     store: &mut rate_limit::SearchThrottleStore,
     get_header: impl Fn(&str) -> Option<String>,
@@ -380,9 +287,6 @@ fn check_search_attempt_in(
     search_attempt_decision(store, connecting_ip, &vars, user_id, now_s)
 }
 
-/// Run the dual (per-IP + per-account) search gate for one attempt.
-/// Thin wasm wrapper: supplies the `Request`/`Env` lookups and the
-/// per-isolate store to [`check_search_attempt_in`].
 fn check_search_attempt(req: &Request, env: &Env, user_id: &str) -> rate_limit::SearchDecision {
     let now_s = worker::Date::now().as_millis() / 1000;
     SEARCH_THROTTLE.with(|store| {
@@ -396,9 +300,6 @@ fn check_search_attempt(req: &Request, env: &Env, user_id: &str) -> rate_limit::
     })
 }
 
-/// 429 for a throttled search: the standard `rate_limited` envelope as a
-/// generic zero-arg body (no query, key or caller identity can leak into
-/// it) plus `Retry-After`.
 fn search_rate_limited_response(retry_after_secs: u64) -> Result<Response> {
     let headers = headers_json().unwrap_or_default();
     headers.append(
@@ -414,7 +315,6 @@ fn search_rate_limited_response(retry_after_secs: u64) -> Result<Response> {
     })
 }
 
-/// Declared `Content-Length`, if the caller sent one.
 fn content_length(req: &Request) -> Option<usize> {
     req.headers()
         .get("content-length")
@@ -423,8 +323,6 @@ fn content_length(req: &Request) -> Option<usize> {
         .and_then(|v| v.parse().ok())
 }
 
-/// Cheap fast path: reject an over-cap declared `Content-Length` before any
-/// byte is buffered. Pure so the policy is unit-tested.
 fn check_declared_len(
     declared_len: Option<usize>,
     cap: usize,
@@ -435,10 +333,6 @@ fn check_declared_len(
     Ok(())
 }
 
-/// Fold one more body chunk into the buffer, enforcing the wire cap on the
-/// running total. Pure so the streaming policy is unit-tested without a
-/// `Request`: a missing or lying `Content-Length` can never buffer more than
-/// `cap` bytes, because the 413 fires on the chunk that would cross it.
 fn push_chunk(
     buf: &mut Vec<u8>,
     chunk: &[u8],
@@ -451,15 +345,8 @@ fn push_chunk(
     Ok(())
 }
 
-/// Read a request body as text without ever buffering more than `cap` bytes.
-///
 /// `Request::text()` is deliberately not used: it buffers the entire body
-/// into a JS string before any cap applies, so a request without
-/// `Content-Length` (chunked HTTP/1.1, or HTTP/2 and HTTP/3 where the header
-/// is optional) could push the isolate toward its memory limit from an
-/// unauthenticated route. This reads through `Request::stream()` and bails
-/// with 413 on the chunk that would cross the cap; non-UTF-8 bodies are a
-/// 400, as is an unreadable stream.
+/// into a JS string before any cap applies.
 async fn read_capped_text(req: &mut Request, cap: usize) -> core::result::Result<String, ApiError> {
     if let Err(message) = check_declared_len(content_length(req), cap) {
         return Err(ApiError::payload_too_large(message));
@@ -483,8 +370,6 @@ fn parse_search(text: &str) -> core::result::Result<SearchRequest, &'static str>
     serde_json::from_str(text).map_err(|_| "body must be SearchRequest JSON")
 }
 
-/// Validate a parsed search request: bounds the query, the vault handle, the
-/// page window, and the category list before anything is built or enqueued.
 fn check_search(req: &SearchRequest) -> core::result::Result<(), &'static str> {
     let q = req.query.trim();
     if q.is_empty() || q.chars().count() > 200 {
@@ -516,9 +401,6 @@ fn check_upload(req: &NzbUploadRequest) -> core::result::Result<(), &'static str
     Ok(())
 }
 
-/// Build the status + JSON body for an intake refusal. Pure so the 4xx
-/// taxonomy (registry `code`, stable `intake_code`, measured value + cap fields
-/// the client renders) is unit-tested without a Worker runtime.
 fn intake_rejection_parts(rejection: &IntakeRejection) -> (u16, serde_json::Value) {
     let error = ApiError::from(*rejection);
     let status = error.status;
@@ -555,7 +437,6 @@ fn intake_rejection_parts(rejection: &IntakeRejection) -> (u16, serde_json::Valu
     (status, body)
 }
 
-/// Answer an intake refusal with its stable code + reason fields.
 fn intake_rejection_response(rejection: &IntakeRejection) -> Result<Response> {
     let (status, body) = intake_rejection_parts(rejection);
     Response::from_json(&body).map(|r| {
@@ -564,9 +445,6 @@ fn intake_rejection_response(rejection: &IntakeRejection) -> Result<Response> {
     })
 }
 
-/// Send one dispatch message. Returns true when the Queue accepted it; a
-/// missing or failing binding returns false and the route answers 503 (see
-/// [`queued_envelope`]), so the job is retried instead of silently lost.
 async fn try_enqueue(env: &Env, msg: &QueueMsg) -> bool {
     match env.queue(dispatch::INGEST_QUEUE_BINDING) {
         Ok(queue) => match queue.send(msg.clone()).await {
@@ -593,11 +471,6 @@ async fn try_enqueue(env: &Env, msg: &QueueMsg) -> bool {
     }
 }
 
-/// Entry workflow stage metered at enqueue, by job source.
-///
-/// Search jobs enter at `search`; upload jobs skip search and enter at
-/// `parse` (see `jobs::advance` from `Queued`). Both are in
-/// `queue::WORKFLOW_STEPS`, so the meter write never hits `UnknownStage` here.
 fn meter_entry_stage(source: JobSource) -> &'static str {
     match source {
         JobSource::IndexerSearch => "search",
@@ -605,12 +478,6 @@ fn meter_entry_stage(source: JobSource) -> &'static str {
     }
 }
 
-/// [`MeterSink`] backed by the `INGEST_METER` Analytics Engine binding.
-///
-/// A native binding success maps to 200; a binding call failure maps to
-/// `Err` (transport failure before any status existed). The event shape stays
-/// owned by `metering.rs`: the full [`metering::meter_write_body`] JSON rides in blob1,
-/// with the stage as the single index and the attempt as double1 for queries.
 struct EdgeMeterSink<'a> {
     env: &'a Env,
 }
@@ -644,8 +511,6 @@ pub fn meter_failure_fields(err: &MeterWriteError, build_sha: String) -> serde_j
     serde_json::json!({"build_sha": build_sha, "reason": err.reason_code()})
 }
 
-/// Write one stage-transition meter event through the `INGEST_METER` binding.
-/// Reject unknown stages before looking up the binding. Binding and write failures are retryable.
 pub(crate) fn try_meter(
     env: &Env,
     msg: &QueueMsg,
@@ -699,116 +564,24 @@ fn meter_failure_response(err: &MeterWriteError) -> Result<Response> {
         .with_headers(parts.headers.into()))
 }
 
-/// Durable metered admission: the (`job_id`, `stage`) ledger owns the
-/// enqueue + meter outbox.
-///
-/// Background: the entry-stage meter used to be written before the Queue
-/// send. When the send failed, the route answered 503 and the client
-/// retried; the retry rebuilt the same deterministic `job_id`
-/// (`dispatch::make_job_id`, `attempt` always 1) and wrote a second
-/// identical `Ok` meter event. The dataset then held an event for a job
-/// that was never accepted and overcounted the accepted stage, against
-/// `metering.rs` ("one event per stage transition"). Analytics Engine is
-/// an append-only projection with no query path in this repo, so it can
-/// never be the authority behind the idempotency: the ledger below is.
-///
-/// Protocol per admission (`drive_metered_admission`):
-/// 1. `record_stage_once` ensures the row exists (`pending`), then runs one
-///    atomic `UPDATE ... WHERE (pending OR claimed-but-expired) RETURNING`
-///    as the claim. Postgres serializes concurrent UPDATEs on the same row
-///    (row lock + predicate re-check), so exactly one claimant wins; every
-///    statement is single-transaction autocommit with no session state held
-///    across awaits, which is what makes it Hyperdrive-safe (transaction
-///    mode pools one origin connection per transaction; session advisory
-///    locks cannot survive that). A loser gets `Busy` and answers 503 +
-///    Retry-After without queue/meter side effects. A storage failure also
-///    answers 503 (fail-closed). Lease bound, stated honestly: the claim is
-///    single-flight only while the owner is live within its 30s lease. An
-///    owner stalled past the lease (isolate stall, not just death) lets a
-///    retry reclaim and re-drive concurrently, so a pathological >30s stall
-///    can still double-drive queue + meter. A monotonically increasing claim
-///    epoch fences stale commit/release writes, so only the current owner can
-///    transition the row. It cannot retract an already-written meter event or
-///    Queue send; those side effects remain part of the lease/crash-window
-///    bound. Normal admissions complete in milliseconds, making the window
-///    narrow by construction.
-/// 2. An existing recent `queued` mark means a previous attempt finished the
-///    whole outbox (Queue accepted AND meter written): replay 202 without
-///    re-queueing or re-metering. This closes the ordinary retry race. After
-///    15 days, queued rows can be claimed again: Cloudflare Queue retention is
-///    at most 14 days, so any message from that admission has expired before
-///    the replay window opens. Re-admission emits a fresh stage event; bounded
-///    replay can therefore produce a later event for the same deterministic
-///    job id, but prevents a permanently acknowledged message loss.
-/// 3. Otherwise the Queue send runs first, so the meter outcome below is
-///    truthful: a failed send answers 503 with no meter event at all (the
-///    claim is released back to `pending`; the retry resumes here and still
-///    owes exactly one `Ok`).
-/// 4. On a successful send exactly one `Ok` meter event is written. A
-///    meter failure answers 503 with the claim released to `pending`: the
-///    Queue already holds one message (an orphan), so the retry re-queues
-///    and re-meters. The duplicate Queue message is harmless by
-///    construction (the consumer converges on `idempotency_key` —
-///    `library.rs` `UNIQUE(idempotency_key)` — plus `jobs::JobCheckpoint`
-///    resume and Queue redelivery), while the meter count stays exact.
-///    Marking first and metering second would risk a silent drop instead;
-///    this order risks at most a wasted queue slot, never a lost event.
-/// 5. `mark_queued` commits `claimed -> queued`; only then is 202 answered.
-///    Crash-window honesty: the dataset write and the ledger commit are
-///    two systems with no shared transaction, so an isolate that dies
-///    between them can leave `claimed` behind a written event; lease expiry
-///    (30s) lets the retry reclaim and re-drive (at most a duplicate `Ok`
-///    in that narrow window, never a silent drop — this slice forbids
-///    drops).
-///
-/// Production uses the `metered_admission` table in the existing
-/// `LIBRARY_DB` Hyperdrive database (`migrations/0009_*` through `0012_*`) for
-/// durable marks. The cross-isolate atomic claim is the single-statement
-/// `UPDATE ... RETURNING` in `admission_claim_sql`; no connection, lock,
-/// transaction, or temp state is held across the queue/meter awaits.
-///
-/// Outbox mark for one (`job_id`, `stage`) admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum AdmissionMark {
-    /// Intent recorded; the Queue has not observably accepted the job and
-    /// no `Ok` meter event is owed yet.
     Pending,
-    /// Another request currently owns the admission attempt; not persisted.
     Busy,
-    /// Queue accepted AND the entry `Ok` meter event was written: the
-    /// admission is complete and replays as 202 with no further writes.
     Queued,
 }
 
-/// Authoritative durable ledger keyed by (`job_id`, `stage`).
-///
-/// Production: [`PgAdmissionLedger`] over Hyperdrive Postgres. Atomic
-/// ownership comes from the single-statement `UPDATE ... RETURNING` claim
-/// plus the table primary key for durable identity — never from session
-/// state. Tests drive the same seam with in-memory and file-backed
-/// doubles (see `mod tests`).
 trait AdmissionLedger {
-    /// Atomically claim (`job_id`, `stage`) before reading or creating the
-    /// durable mark. A competing request returns `Busy` without side effects.
     async fn record_stage_once(
         &mut self,
         job_id: &str,
         stage: &str,
     ) -> Result<AdmissionMark, MeterWriteError>;
-    /// Commit a `claimed` admission to `queued` after the Queue send was
-    /// accepted and the `Ok` meter event was written.
     async fn mark_queued(&mut self, job_id: &str, stage: &str) -> Result<(), MeterWriteError>;
-    /// Release a `claimed` admission back to `pending` after a failed
-    /// attempt; an expired lease also lets the next retry reclaim it, so a
-    /// lost isolate never blocks admission forever. Best-effort: ignored
-    /// errors still converge via lease expiry.
     async fn release_claim(&mut self, job_id: &str, stage: &str);
 }
 
-/// Seconds a `claimed` admission stays owned before the next retry may
-/// reclaim it. Must match the `INTERVAL` in [`admission_claim_sql`]; the
-/// SQL test below pins both to the same value.
 const ADMISSION_CLAIM_LEASE_SECS: u64 = 30;
 
 #[allow(dead_code)]
@@ -816,16 +589,14 @@ fn admission_claim_lease_secs() -> u64 {
     ADMISSION_CLAIM_LEASE_SECS
 }
 
-/// Parameterized statements owned here (execution lives with the ledger
-/// impls); see migrations `0009`–`0012` for the table and replay window.
-/// Every statement is single-transaction autocommit with `$1` = job id and
-/// `$2` = stage: no `BEGIN`, no session lock, no temp state, so each one is
-/// safe under Hyperdrive transaction-mode pooling.
 fn admission_ensure_sql() -> &'static str {
     "INSERT INTO metered_admission (job_id, stage, state) VALUES ($1, $2, 'pending') \
      ON CONFLICT (job_id, stage) DO NOTHING"
 }
 
+// One autocommit UPDATE per claim: Postgres's row lock lets one claimant win, and
+// Hyperdrive's transaction pooling rules out session advisory locks.
+// Queued rows reopen after 15 days because Cloudflare Queues keep a message 14 at most.
 fn admission_claim_sql() -> &'static str {
     "UPDATE metered_admission SET state = 'claimed', claimed_at = now(), claim_epoch = claim_epoch + 1 \
      WHERE job_id = $1 AND stage = $2 \
@@ -851,13 +622,9 @@ fn admission_release_sql() -> &'static str {
      WHERE job_id = $1 AND stage = $2 AND state = 'claimed' AND claim_epoch = $3"
 }
 
-/// SQLSTATE code for an admission-ledger commit failure, for logging only.
-///
-/// Returns the Postgres SQLSTATE (`error.as_db_error().map(|db|
-/// db.code().code())`) or `"none"` for non-DB errors. The Debug/Display of
-/// `tokio_postgres::Error` can embed server detail (constraint names, key
-/// values, connection context), so the commit path logs this code only —
-/// mirroring the library-upsert precedent in `queue_consumer.rs`.
+/// The Debug/Display of `tokio_postgres::Error` can embed server detail
+/// (constraint names, key values, connection context), so the commit path
+/// logs this code only.
 fn admission_commit_sqlstate(error: &tokio_postgres::Error) -> &str {
     error
         .as_db_error()
@@ -865,25 +632,12 @@ fn admission_commit_sqlstate(error: &tokio_postgres::Error) -> &str {
         .unwrap_or("none")
 }
 
-/// [`AdmissionLedger`] over the `LIBRARY_DB` Hyperdrive database.
-///
-/// Every method opens a short-lived connection, runs one autocommit
-/// statement batch, and drops it before returning — nothing is held across
-/// the queue/meter awaits. A connection hiccup fails closed as 503, never
-/// the isolate. Connection detail never reaches logs or errors.
 struct PgAdmissionLedger {
     env: Env,
     trace_id: String,
     claim_epoch: Option<i64>,
 }
 
-/// Open one short-lived client on the `LIBRARY_DB` Hyperdrive database.
-///
-/// Shared by the admission ledger and the consumer's library upsert: the
-/// caller drops the client before awaiting anything else, so no session
-/// state crosses an await. The error is deliberately detail-free —
-/// connection strings, hosts, and driver messages never reach logs or
-/// responses.
 pub(crate) async fn library_db_client(
     env: &Env,
     trace_id: &str,
@@ -903,11 +657,6 @@ pub(crate) async fn library_db_client(
         .connect(hyperdrive.host(), hyperdrive.port())
         .map_err(|_| ())?;
     let config: tokio_postgres::Config = hyperdrive.connection_string().parse().map_err(|_| ())?;
-    // The connect is the only await here, so one deadline spans it: a
-    // stalled Hyperdrive handshake expires to the same detail-free `()`
-    // a refused handshake returns. The connection driver is spawned
-    // inside the raced operation, so expiry drops the pending connect
-    // instead of attaching a driver to a client nobody owns.
     crate::library::with_db_deadline(
         async {
             let (client, connection) = config
@@ -959,12 +708,6 @@ impl AdmissionLedger for PgAdmissionLedger {
         stage: &str,
     ) -> Result<AdmissionMark, MeterWriteError> {
         let unavailable = || MeterWriteError::AdmissionLedgerUnavailable;
-        // One short-lived connection for the whole claim sequence; it is
-        // dropped before the queue/meter awaits, so no session state ever
-        // crosses them. Atomicity comes from the single UPDATE claim below,
-        // not from holding a connection. One deadline spans the connect
-        // plus all three statements: completing one statement must not
-        // disable the bound for a later stalled one.
         crate::library::with_db_deadline(
             async {
                 let client = self.client().await?;
@@ -990,9 +733,6 @@ impl AdmissionLedger for PgAdmissionLedger {
                             if state == "queued" {
                                 Ok(AdmissionMark::Queued)
                             } else {
-                                // `pending` here means our claim lost the race after the
-                                // ensure; `claimed` means a live owner or an unexpired
-                                // lease. Either way this request must not send or meter.
                                 Ok(AdmissionMark::Busy)
                             }
                         }
@@ -1012,10 +752,6 @@ impl AdmissionLedger for PgAdmissionLedger {
         let claim_epoch = self
             .claim_epoch
             .ok_or(MeterWriteError::AdmissionLedgerUnavailable)?;
-        // One deadline spans the connect plus the commit: a stalled
-        // commit expires to the same detail-free transport error a
-        // refused commit returns, with the SQLSTATE handling kept
-        // inside the raced operation.
         crate::library::with_db_deadline(
             async {
                 let client = self.client().await?;
@@ -1038,9 +774,6 @@ impl AdmissionLedger for PgAdmissionLedger {
                         MeterWriteError::AdmissionLedgerUnavailable
                     })?;
                 if updated != 1 {
-                    // Lost the claim (lease expired and someone else reclaimed) or
-                    // already committed: fail closed so the retry converges instead
-                    // of answering 202-and-unmarked.
                     Err(MeterWriteError::AdmissionLedgerUnavailable)
                 } else {
                     Ok(())
@@ -1055,11 +788,6 @@ impl AdmissionLedger for PgAdmissionLedger {
     }
 
     async fn release_claim(&mut self, job_id: &str, stage: &str) {
-        // Best-effort `claimed -> pending` so the immediate retry can
-        // reclaim without waiting out the lease; ignored errors still
-        // converge via lease expiry. Fresh short-lived connection: never
-        // held across the queue/meter awaits. Expiry is ignored like any
-        // other failure, but the await itself is still bounded.
         let Some(claim_epoch) = self.claim_epoch else {
             return;
         };
@@ -1081,27 +809,15 @@ impl AdmissionLedger for PgAdmissionLedger {
     }
 }
 
-/// Outcome of one `drive_metered_admission` pass. Rendering to HTTP lives
-/// in `admit_metered_job`, so this stays free of `worker::Response` and
-/// unit-testable on the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AdmissionDecision {
-    /// Ledger already `queued`: replay 202 with no queue/meter writes.
     AlreadyQueued,
-    /// Another request owns the durable admission claim; retry shortly.
     Busy,
-    /// Queue accepted, `Ok` metered, ledger committed: answer 202.
     Admitted,
-    /// Queue unavailable: nothing queued or metered, ledger `pending`.
     QueueUnavailable,
-    /// Ledger or meter unavailable (retryable), or caller bug (unknown
-    /// stage): rendered by `meter_failure_response`.
     MeterUnavailable(MeterWriteError),
 }
 
-/// Run one durable metered admission against injected queue/meter
-/// operations (the routes pass the real edge operations; tests pass
-/// scripted fakes). See the ledger docs above for the protocol.
 async fn drive_metered_admission<L, Q, QF, M, MF>(
     ledger: &mut L,
     msg: &QueueMsg,
@@ -1116,8 +832,6 @@ where
     M: FnMut(MeterOutcome) -> MF,
     MF: core::future::Future<Output = Result<(), MeterWriteError>>,
 {
-    // Caller bug first, before the ledger is touched (mirrors
-    // `emit_meter`: an unknown stage never causes a write).
     if !crate::queue::WORKFLOW_STEPS.contains(&stage) {
         return AdmissionDecision::MeterUnavailable(MeterWriteError::UnknownStage);
     }
@@ -1146,16 +860,6 @@ where
     AdmissionDecision::Admitted
 }
 
-/// Write the checkpoint for a real (non-replay) admission, per
-/// [`checkpoint::admission_plan`]: a fresh job becomes queryable via
-/// `GET /v1/ingest/jobs/:id` immediately, and a re-admitted job's stale
-/// `Failed` checkpoint is reset so the new enqueue runs. Best-effort: the
-/// job is already queued + metered, and the consumer creates the initial
-/// checkpoint on first delivery if this write is lost — failing the 202
-/// here would strand an accepted job, so errors are only logged. This is
-/// one of the checkpoint key's two writers (see `checkpoint` docs); the
-/// consumer waits out KV's 1 s same-key window if its first persist
-/// collides with this write.
 async fn ensure_admission_checkpoint(env: &Env, msg: &QueueMsg) {
     let existing = match checkpoint::get(env, &msg.job_id).await {
         Ok(existing) => existing,
@@ -1181,26 +885,16 @@ async fn ensure_admission_checkpoint(env: &Env, msg: &QueueMsg) {
             return;
         }
     }
-    if plan.reenqueue_after_write {
-        // `Failed` reset (see `checkpoint::AdmissionPlan`): the reset is
-        // now persisted, so this trailing copy is guaranteed to observe
-        // `Queued`; duplicate Queue messages are harmless by construction
-        // (the consumer resumes from the durable checkpoint).
-        if !try_enqueue(env, msg).await {
-            emit(
-                Level::Error,
-                &nntune_logging::resolve_trace_id(msg.trace_id.as_deref()),
-                "ingest.admission_checkpoint.redrive_enqueue_failed",
-                serde_json::json!({"build_sha": build_sha_from_env(env)}),
-            );
-        }
+    if plan.reenqueue_after_write && !try_enqueue(env, msg).await {
+        emit(
+            Level::Error,
+            &nntune_logging::resolve_trace_id(msg.trace_id.as_deref()),
+            "ingest.admission_checkpoint.redrive_enqueue_failed",
+            serde_json::json!({"build_sha": build_sha_from_env(env)}),
+        );
     }
 }
 
-/// Durable idempotent admission for both ingest routes: the (`job_id`,
-/// `stage`) ledger owns the enqueue + meter outbox, fail-closed. A 503
-/// here means nothing was accepted with its meter; the client retry
-/// converges on exactly one `Ok` meter event and one accepted job.
 async fn admit_metered_job(
     env: &Env,
     ledger: &mut impl AdmissionLedger,
@@ -1222,48 +916,32 @@ async fn admit_metered_job(
             ensure_admission_checkpoint(env, msg).await;
             queued_envelope(msg, source, true, extra)
         }
-        AdmissionDecision::AlreadyQueued => {
-            // Replay window: the ledger will not enqueue again (see the
-            // admission protocol docs). If that earlier run already
-            // terminally failed, answering 202 `queued` would claim work
-            // that will never run — refuse with 409 so the caller reads
-            // the failure from the job status instead. A checkpoint-store
-            // failure falls through to the plain replay (logged).
-            match checkpoint::get(env, &msg.job_id).await {
-                Ok(cp)
-                    if checkpoint::replay_decision(cp.as_ref(), msg)
-                        == checkpoint::ReplayDecision::Conflict =>
-                {
-                    json_error(ApiError::conflict(
-                        "this job previously failed; check its status before re-posting",
-                    ))
-                }
-                Ok(_) => queued_envelope(msg, source, true, extra),
-                Err(_) => {
-                    emit(
-                        Level::Error,
-                        &nntune_logging::resolve_trace_id(msg.trace_id.as_deref()),
-                        "ingest.replay_checkpoint.read_failed",
-                        serde_json::json!({"build_sha": build_sha_from_env(env)}),
-                    );
-                    queued_envelope(msg, source, true, extra)
-                }
+        AdmissionDecision::AlreadyQueued => match checkpoint::get(env, &msg.job_id).await {
+            Ok(cp)
+                if checkpoint::replay_decision(cp.as_ref(), msg)
+                    == checkpoint::ReplayDecision::Conflict =>
+            {
+                json_error(ApiError::conflict(
+                    "this job previously failed; check its status before re-posting",
+                ))
             }
-        }
+            Ok(_) => queued_envelope(msg, source, true, extra),
+            Err(_) => {
+                emit(
+                    Level::Error,
+                    &nntune_logging::resolve_trace_id(msg.trace_id.as_deref()),
+                    "ingest.replay_checkpoint.read_failed",
+                    serde_json::json!({"build_sha": build_sha_from_env(env)}),
+                );
+                queued_envelope(msg, source, true, extra)
+            }
+        },
         AdmissionDecision::Busy => service_unavailable("admission is in progress; retry shortly"),
         AdmissionDecision::QueueUnavailable => queued_envelope(msg, source, false, extra),
         AdmissionDecision::MeterUnavailable(e) => meter_failure_response(&e),
     }
 }
 
-/// Answer an enqueue result. Success is 202 `queued`; a missing or failing
-/// Queue binding is 503 with `Retry-After` — never 202 — so clients, proxies,
-/// and retry middleware do not mistake a lost job for an accepted one.
-/// `status: queued` is only ever sent after a successful `send`.
-/// Pure body builder behind [`queued_envelope`]: the 503 `!queued` path must
-/// always carry the shared `{code, message, retryable}` envelope fields
-/// alongside the job correlation fields (see docs/api-errors.md). Split out
-/// so the envelope fields are unit-tested without a `worker::Response`.
 fn queued_body(
     msg: &QueueMsg,
     source: &str,
@@ -1278,9 +956,6 @@ fn queued_body(
         "idempotency_key": msg.idempotency_key,
     });
     if !queued {
-        // Error path: the shared envelope fields ride alongside the job
-        // correlation fields above (extra fields are allowed, see
-        // docs/api-errors.md).
         body["code"] = serde_json::Value::String("service_unavailable".into());
         body["message"] = serde_json::Value::String(
             "Queue unavailable; nothing was accepted, retry shortly.".into(),
@@ -1311,18 +986,10 @@ fn queued_envelope(
     accepted(body)
 }
 
-/// Persist upload bytes under their content-addressed key before enqueue, so
-/// the Queue consumer can fetch the exact bytes the intake guard approved.
-/// `false` means the payload is not durably stored: the route answers 503
-/// and never enqueues.
-///
-/// The write carries [`PAYLOAD_TTL_SECS`](dispatch::PAYLOAD_TTL_SECS) so a
-/// payload stored before a failed enqueue, or for a job that later fails,
-/// expires instead of accumulating forever. A failed write is confirmed
-/// with a read before giving up: KV rate-limits same-key writes (1/s), and
-/// the key is the content hash, so a client retry inside a second — or a
-/// retry racing its own first write — can 429 even though the bytes are
-/// already stored. Bytes present means the job can run.
+/// A failed write is confirmed with a read before giving up: KV rate-limits
+/// same-key writes (1/s), and the key is the content hash, so a client retry
+/// inside a second — or a retry racing its own first write — can 429 even
+/// though the bytes are already stored.
 async fn store_upload_payload(env: &Env, payload_ref: &str, nzb_xml: &str, trace_id: &str) -> bool {
     match env.kv(dispatch::PAYLOAD_KV_BINDING) {
         Ok(store) => match store.put(payload_ref, nzb_xml.to_string()) {
@@ -1364,10 +1031,6 @@ async fn store_upload_payload(env: &Env, payload_ref: &str, nzb_xml: &str, trace
     }
 }
 
-/// Validate a search body and enqueue it; the Queue consumer runs the
-/// search → parse → probe → verify → match → write workflow. The resolved
-/// trace travels in every log line, in the `x-trace-id` response header, and
-/// in the queued message for the consumer.
 async fn search(req: &mut Request, ctx: &RouteContext<String>, trace_id: &str) -> Result<Response> {
     let caller = match authenticate_caller(req, &ctx.env, trace_id) {
         Ok(caller) => caller,
@@ -1387,9 +1050,6 @@ async fn search(req: &mut Request, ctx: &RouteContext<String>, trace_id: &str) -
     if let Err(message) = caller_auth::bind_body_user(&caller, parsed.user_id.as_deref()) {
         return json_error(ApiError::invalid_request(message));
     }
-    // Abuse guard before any dispatch is built or metered (roadmap R6):
-    // per-IP AND per-account token buckets; a denied attempt consumes
-    // nothing and answers the generic 429 + Retry-After.
     if let rate_limit::SearchDecision::Deny { retry_after_secs } =
         check_search_attempt(req, &ctx.env, &caller.user_id)
     {
@@ -1408,21 +1068,13 @@ async fn search(req: &mut Request, ctx: &RouteContext<String>, trace_id: &str) -
         Err(message) => return json_error(ApiError::invalid_request(message)),
     };
     msg.trace_id = Some(trace_id.to_string());
-    // Build identity rides every line (mirrors the api worker): the deploy
-    // lane's public BUILD_SHA var, or explicit "unknown" when unwired.
     let build_sha = build_sha_from_env(&ctx.env);
-    // Operational facts only: opaque job ID plus the query length. The query
-    // text, user handle, and indexer handle never enter a log line.
     emit(
         Level::Info,
         trace_id,
         "ingest.search.received",
         serde_json::json!({"job_id": msg.job_id, "q_len": q.len(), "build_sha": build_sha}),
     );
-    // Durable idempotent admission: the (job_id, stage) ledger owns the
-    // enqueue + meter outbox, fail-closed. A 503 here means nothing was
-    // accepted with its meter; the client retry converges on one `Ok`
-    // meter event for one accepted job.
     let mut ledger = PgAdmissionLedger::from_env(&ctx.env, trace_id);
     return admit_metered_job(
         &ctx.env,
@@ -1435,9 +1087,6 @@ async fn search(req: &mut Request, ctx: &RouteContext<String>, trace_id: &str) -
     .await;
 }
 
-/// Validate an NZB upload and enqueue it; the consumer parses with
-/// `nntune-core`, probes the pool DO, and verifies before matching. Same
-/// trace contract as [`search`]: log lines, response header, queued message.
 async fn upload_nzb(
     req: &mut Request,
     ctx: &RouteContext<String>,
@@ -1464,9 +1113,6 @@ async fn upload_nzb(
     match estimate_nzb(&parsed.nzb_xml) {
         Err(rejection) => intake_rejection_response(&rejection),
         Ok(est) => {
-            // Shared-parser validation before anything is stored or queued:
-            // an NZB the bounded `nntune-core` parser rejects (or whose
-            // counts disagree with the intake guard) never becomes a job.
             match crate::parse::parse_upload(parsed.nzb_xml.as_bytes(), &est) {
                 Ok(_) => {}
                 Err(crate::parse::ParseRejection::Invalid(message)) => {
@@ -1483,17 +1129,11 @@ async fn upload_nzb(
                 Err(message) => return json_error(ApiError::invalid_request(message)),
             };
             msg.trace_id = Some(trace_id.to_string());
-            // Build identity rides every line (mirrors the api worker): the deploy
-            // lane's public BUILD_SHA var, or explicit "unknown" when unwired.
             let build_sha = build_sha_from_env(&ctx.env);
-            // The bytes must be durably stored before the job exists: an
-            // enqueued job without retrievable bytes can never run.
             let payload_ref = msg.payload_ref.clone().unwrap_or_default();
             if payload_ref.is_empty()
                 || !store_upload_payload(&ctx.env, &payload_ref, &parsed.nzb_xml, trace_id).await
             {
-                // KV/driver detail stays out of the line; the trace plus the
-                // failed stage is enough to correlate.
                 emit(
                     Level::Error,
                     trace_id,
@@ -1502,7 +1142,6 @@ async fn upload_nzb(
                 );
                 return service_unavailable("payload store unavailable; nothing was accepted");
             }
-            // Counts plus the opaque job ID; filenames and NZB bytes never log.
             emit(
                 Level::Info,
                 trace_id,
@@ -1514,10 +1153,6 @@ async fn upload_nzb(
                     "build_sha": build_sha,
                 }),
             );
-            // Durable idempotent admission after the payload store (bytes are
-            // TTL-expired on failure): the (job_id, stage) ledger owns the
-            // enqueue + meter outbox, fail-closed, so a retry converges on
-            // one `Ok` meter event for one accepted job.
             let mut ledger = PgAdmissionLedger::from_env(&ctx.env, trace_id);
             return admit_metered_job(
                 &ctx.env,
@@ -1545,12 +1180,6 @@ fn healthz() -> Result<Response> {
         .map(|response| response.with_status(health.status).with_headers(headers))
 }
 
-/// Job checkpoint status: read the durable checkpoint written at
-/// admission and advanced by the Queue consumer. Unknown ids — and another
-/// user's job, which is indistinguishable from unknown — are 404; a
-/// checkpoint-store failure is 503 (never a fabricated status).
-/// Malformed IDs answer 404 without a log line (scanner noise stays out of
-/// the logs); valid IDs log one `status_checked` line under the trace.
 async fn job_status(req: &Request, ctx: &RouteContext<String>, trace_id: &str) -> Result<Response> {
     let caller = match authenticate_caller(req, &ctx.env, trace_id) {
         Ok(caller) => caller,
@@ -1560,8 +1189,6 @@ async fn job_status(req: &Request, ctx: &RouteContext<String>, trace_id: &str) -
     if !validate_job_id(&id) {
         return json_error(ApiError::not_found("unknown job id"));
     }
-    // Build identity rides every line (mirrors the api worker): the deploy
-    // lane's public BUILD_SHA var, or explicit "unknown" when unwired.
     let build_sha = build_sha_from_env(&ctx.env);
     emit(
         Level::Info,
@@ -1576,8 +1203,6 @@ async fn job_status(req: &Request, ctx: &RouteContext<String>, trace_id: &str) -
     }
 }
 
-/// Ownership filter for [`job_status`]: a checkpoint owned by another user
-/// reads exactly like a missing one, so its state never leaks.
 fn owned_checkpoint<E>(
     caller: &Caller,
     loaded: core::result::Result<Option<jobs::JobCheckpoint>, E>,
@@ -1634,8 +1259,7 @@ mod tests {
 
     #[test]
     fn healthz_route_contract_precedes_the_catchall() {
-        // Worker Response/Headers require wasm-bindgen, so pin the production
-        // route and adapter source while testing the HTTP contract natively.
+        // Worker Response/Headers require wasm-bindgen.
         let source = include_str!("lib.rs");
         let router = source
             .split_once("\npub async fn main(")
@@ -1691,7 +1315,6 @@ mod tests {
             "unknown"
         );
         assert_eq!(search_source_ip(Some("not-an-ip".to_string())), "unknown");
-        // IPv6 scopes to the /64: rotating the interface id stays one budget.
         assert_eq!(
             search_source_ip(Some("2001:db8:1:2:3:4:5:6".to_string())),
             search_source_ip(Some("2001:db8:1:2:ffff:ffff:ffff:ffff".to_string()))
@@ -1704,17 +1327,7 @@ mod tests {
 
     #[test]
     fn search_gate_glue_enforces_configured_cap_end_to_end() {
-        // Drive the exact glue `check_search_attempt` runs
-        // (header name -> IP scope, [vars] names -> config, store
-        // decision) with stub lookups that answer ONLY the correct
-        // names. Each classic wiring mutant fails behaviorally:
-        // a renamed var falls back to the default cap of 10 (third
-        // attempt would Allow), a renamed window var changes the
-        // retry-after, a renamed header collapses both IPs into the
-        // shared `unknown` bucket (user_b could not be admitted on
-        // the second IP), and an unconditional Allow never denies.
         use rate_limit::{SearchDecision, SearchRateLimitConfig, SearchThrottleStore};
-        // Var name -> field pins, mirroring the api overlay test.
         let only = |name: &'static str, value: &'static str| {
             SearchRateLimitConfig::from_vars(&search_throttle_vars_from_lookup(|key| {
                 (key == name).then(|| value.to_string())
@@ -1740,7 +1353,6 @@ mod tests {
             }
         );
         assert_eq!(SEARCH_RATE_LIMIT_VAR_NAMES.len(), 2);
-        // End to end through the route glue.
         let get_var = |key: &str| match key {
             "SEARCH_RATE_LIMIT_MAX" => Some("2".to_string()),
             "SEARCH_RATE_LIMIT_WINDOW_SECS" => Some("120".to_string()),
@@ -1761,27 +1373,20 @@ mod tests {
             attempt(&mut store, "203.0.113.7", "user_a"),
             SearchDecision::Allow
         );
-        // Third attempt denies; retry-after 60 == one token at
-        // 2-per-120s pins BOTH configured values (default window
-        // would give 30, default cap would not deny at all).
         assert_eq!(
             attempt(&mut store, "203.0.113.7", "user_a"),
             SearchDecision::Deny {
                 retry_after_secs: 60
             }
         );
-        // Per-IP via the header: another account on the same IP denies…
         assert!(matches!(
             attempt(&mut store, "203.0.113.7", "user_b"),
             SearchDecision::Deny { .. }
         ));
-        // …but a distinct header IP is a distinct budget (a renamed
-        // header would share `unknown` and deny here too).
         assert_eq!(
             attempt(&mut store, "203.0.113.8", "user_b"),
             SearchDecision::Allow
         );
-        // Per-account follows the account across IPs.
         assert!(matches!(
             attempt(&mut store, "203.0.113.8", "user_a"),
             SearchDecision::Deny { .. }
@@ -1790,12 +1395,7 @@ mod tests {
 
     #[test]
     fn search_route_denial_short_circuits_before_dispatch() {
-        // The route itself needs wasm-bindgen, so pin its shape in
-        // source: the throttle denial must return before any dispatch
-        // is built. Slice ONLY the route body out of the pre-test
-        // source — searching the whole file could match this test's
-        // own literals. (The glue BEHIND the call is pinned
-        // behaviorally by `search_gate_glue_enforces_configured_cap_end_to_end`.)
+        // The route itself needs wasm-bindgen.
         let source = include_str!("lib.rs");
         let production = source
             .split_once("#[cfg(test)]")
@@ -1818,10 +1418,6 @@ mod tests {
             .find("build_search_dispatch(")
             .expect("search route must build a dispatch");
         assert!(gate < denied && denied < dispatch);
-        // The wasm wrapper must delegate to the behaviorally-pinned
-        // glue over the per-isolate store: replacing its body with an
-        // unconditional Allow removes this call from its pre-test
-        // body slice and fails here.
         let wrapper = production
             .split_once("fn check_search_attempt(req: &Request")
             .expect("check_search_attempt wrapper must exist")
@@ -1837,10 +1433,6 @@ mod tests {
             wrapper.contains("SEARCH_THROTTLE.with("),
             "check_search_attempt must use the per-isolate store"
         );
-        // An early `return …::Allow` ABOVE the glue call would leave
-        // both substrings in place, so forbid a direct Allow in the
-        // wrapper outright: the only decision it may produce is the
-        // glue's.
         assert!(
             !wrapper.contains("SearchDecision::Allow"),
             "check_search_attempt must not short-circuit the glue with Allow"
@@ -1866,9 +1458,6 @@ mod tests {
         caller_auth_decision(Some(&bearer_for(user_id)), Some(AUTH_SECRET), AUTH_NOW).unwrap()
     }
 
-    /// Slice one production route body (pre-test source, bounded by the
-    /// next `async fn` or the end of that source), as
-    /// `search_route_denial_short_circuits_before_dispatch`.
     fn production_route(signature: &str) -> &'static str {
         let opening = signature.find('(').expect("missing route parameter list");
         let rest = include_str!("lib.rs")
@@ -1896,10 +1485,7 @@ mod tests {
 
     #[test]
     fn every_ingest_route_authenticates_before_any_side_effect() {
-        // The routes need wasm-bindgen, so pin their shape in source: the
-        // auth refusal returns before the body is read (search/upload) or
-        // the job id is looked at (status), hence before any queue, KV,
-        // throttle, ledger or meter call.
+        // The routes need wasm-bindgen.
         for (signature, first_effect) in [
             ("async fn search(req: &mut Request", "read_capped_text("),
             ("async fn upload_nzb(req: &mut Request", "read_capped_text("),
@@ -1924,9 +1510,6 @@ mod tests {
 
     #[test]
     fn job_user_comes_from_the_caller_never_the_body() {
-        // A body naming another user is refused before any dispatch; an
-        // absent or matching one is accepted, and dispatch keys on the
-        // authenticated caller only.
         for (signature, dispatch) in [
             (
                 "async fn search(req: &mut Request",
@@ -1985,10 +1568,21 @@ mod tests {
         assert_eq!(owned_checkpoint::<()>(&other, Ok(Some(cp))), Ok(None));
         assert_eq!(owned_checkpoint::<()>(&other, Ok(None)), Ok(None));
         assert_eq!(owned_checkpoint(&owner, Err("kv down")), Err(()));
-        // The route renders `Ok(None)` as the same 404 as an unknown id.
         let route = production_route("async fn job_status(req: &Request");
         assert!(route.contains("owned_checkpoint(&caller, checkpoint::get(&ctx.env, &id).await)"));
         assert!(route.contains("Ok(None) => json_error(ApiError::not_found(\"unknown job id\")),"));
+    }
+
+    #[test]
+    fn upload_stores_the_payload_before_admission() {
+        let route = production_route("async fn upload_nzb(req: &mut Request");
+        let store = route
+            .find("store_upload_payload(")
+            .expect("upload must store the bytes");
+        let admit = route
+            .find("admit_metered_job(")
+            .expect("upload must admit the job");
+        assert!(store < admit);
     }
 
     #[test]
@@ -2010,9 +1604,6 @@ mod tests {
 
     #[test]
     fn search_validation_counts_query_scalars_not_utf8_bytes() {
-        // The contract is `1..=200 chars`: U+00E9 is one Unicode scalar
-        // but two UTF-8 bytes, so 200 of them (400 bytes) must pass and
-        // 201 must fail. A byte-length check rejects the 200 case.
         let exact = "\u{e9}".repeat(200);
         let over = "\u{e9}".repeat(201);
         assert_eq!(exact.chars().count(), 200);
@@ -2023,11 +1614,8 @@ mod tests {
         };
         assert_eq!(check(&exact), Ok(()));
         assert_eq!(check(&over), Err("query must be 1..=200 chars"));
-        // The ASCII boundary is unchanged (scalars == bytes).
         assert_eq!(check(&"x".repeat(200)), Ok(()));
         assert_eq!(check(&"x".repeat(201)), Err("query must be 1..=200 chars"));
-        // Trimming happens before counting: padding does not count, and a
-        // padded over-limit query still fails.
         assert_eq!(check(&format!("  {exact}  ")), Ok(()));
         assert_eq!(
             check(&format!("  {over}  ")),
@@ -2038,17 +1626,12 @@ mod tests {
 
     #[test]
     fn chunked_bodies_accumulate_under_a_running_cap() {
-        // No declared length (chunked HTTP/1.1, or HTTP/2 and HTTP/3 where
-        // the header is optional): chunks summing past the cap must fail
-        // while only the capped prefix is buffered, never after a full read.
         let mut buf = Vec::new();
         assert!(push_chunk(&mut buf, b"hello", 16).is_ok());
         assert!(push_chunk(&mut buf, b" world!", 16).is_ok());
         assert_eq!(buf, b"hello world!");
         assert!(push_chunk(&mut buf, b"overflow", 16).is_err());
-        // The failed push leaves the capped prefix intact for the 413 path.
         assert_eq!(buf, b"hello world!");
-        // An exact fit is accepted; one byte more is not.
         let mut exact = Vec::new();
         assert!(push_chunk(&mut exact, &[0u8; 16], 16).is_ok());
         assert!(push_chunk(&mut exact, &[0u8; 1], 16).is_err());
@@ -2056,9 +1639,6 @@ mod tests {
 
     #[test]
     fn unqueued_body_carries_the_error_envelope_with_job_correlation() {
-        // The 503 `!queued` path must always carry the shared
-        // `{code, message, retryable}` envelope fields alongside `job_id`
-        // (docs/api-errors.md): deleting any one of them must fail here.
         let msg =
             dispatch::build_search_dispatch("user_01", "dark side", "vault_idx_01-ab", &[], 25, 0)
                 .expect("dispatch");
@@ -2087,7 +1667,6 @@ mod tests {
 
     #[test]
     fn intake_corpus_maps_to_registered_envelopes_with_reason_fields() {
-        // (body, expected status, registry code, stable intake-specific code)
         let over_bytes = r#"<?xml version="1.0"?>
 <nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
 <file poster="a@b" date="1" subject="big.iso">
@@ -2158,7 +1737,6 @@ mod tests {
                 crate::nzb_intake::INTAKE_CONFIG_VERSION
             );
         }
-        // Reason fields the client renders ride alongside the code.
         let (_, over_bytes_body) = intake_rejection_parts(&estimate_nzb(over_bytes).unwrap_err());
         assert!(over_bytes_body["declared_bytes"].as_u64().unwrap() > 0);
         assert!(over_bytes_body["max_declared_bytes"].as_u64().unwrap() > 0);
@@ -2188,32 +1766,17 @@ mod tests {
             too_many_segments_body["max_segments"].as_u64().unwrap(),
             crate::nzb_intake::MAX_SEGMENTS as u64
         );
-        // A valid NZB has no rejection at all: it queues.
         assert!(estimate_nzb(crate::fixtures::SMALL_NZB).is_ok());
     }
 
     #[test]
     fn body_caps_stay_small_and_fit_escaped_nzbs() {
-        // Compile-time: the search cap stays small and the upload wire cap
-        // always fits a maximally-escaped 2 MiB NZB.
         const {
             assert!(MAX_SEARCH_BODY_BYTES <= 16 * 1024);
             assert!(MAX_UPLOAD_BODY_BYTES >= MAX_NZB_BYTES);
         }
     }
 
-    // --- Durable metered admission seam ---------------------------------
-    //
-    // Production uses single-statement autocommit UPDATE claims plus the
-    // primary key for durable marks — no session state, so it stays correct
-    // under Hyperdrive transaction-mode pooling. These doubles prove the
-    // admission state machine at the `AdmissionLedger` seam under reload,
-    // concurrency, and failure — no Worker runtime needed.
-
-    /// In-memory ledger double for durable marks. Models the production
-    /// pending/claimed/queued machine: `record_stage_once` claims (Busy on a
-    /// live claim), `mark_queued` requires the claim, `release_claim` drops
-    /// it back to pending. Injected `fail_*` flags model ledger outages.
     struct MemLedger {
         marks: std::collections::BTreeMap<(String, String), AdmissionMark>,
         claimed: std::collections::BTreeSet<(String, String)>,
@@ -2285,9 +1848,6 @@ mod tests {
             .expect("fixture dispatch")
     }
 
-    /// Drive one admission with scripted queue/meter operations. The
-    /// fakes resolve without yielding, so the future is ready on first
-    /// poll — no executor needed.
     fn drive_once(
         ledger: &mut impl AdmissionLedger,
         msg: &QueueMsg,
@@ -2411,9 +1971,6 @@ mod tests {
                 "ledger statements are keyed by (job_id, stage): {sql}"
             );
         }
-        // Hyperdrive transaction-mode pooling returns the origin connection
-        // per transaction, so no statement may rely on session state held
-        // across awaits: no advisory locks, no BEGIN, no temp state.
         for sql in [
             admission_ensure_sql(),
             admission_claim_sql(),
@@ -2435,11 +1992,6 @@ mod tests {
             "retries must converge on one durable row"
         );
         assert!(admission_ensure_sql().contains("pending"));
-        // The atomic claim: one UPDATE whose WHERE admits pending rows,
-        // expired claimed leases, or queued rows past the replay window.
-        // RETURNING identifies the winner. Concurrent UPDATEs
-        // on the same row serialize in Postgres (row lock + predicate
-        // re-check), so exactly one claimant wins with no session lock.
         let claim = admission_claim_sql();
         assert!(claim.contains("UPDATE metered_admission"));
         assert!(claim.contains("SET state = 'claimed'"));
@@ -2465,8 +2017,6 @@ mod tests {
 
     #[test]
     fn admission_queue_failure_leaves_pending_without_meter() {
-        // The reported bug, scripted: the Queue send fails, so no `Ok`
-        // meter event is owed yet and the ledger stays pending.
         let msg = admission_msg();
         let mut ledger = MemLedger::new();
         let (mut queue_calls, mut meter_calls) = (0usize, 0usize);
@@ -2485,7 +2035,6 @@ mod tests {
             ledger.mark_of(&msg.job_id, "parse"),
             Some(AdmissionMark::Pending)
         );
-        // The client retry resumes the same intent and owes exactly one `Ok`.
         let decision = drive_once(
             &mut ledger,
             &msg,
@@ -2505,8 +2054,6 @@ mod tests {
 
     #[test]
     fn admission_commit_failure_is_fail_closed_without_side_effects() {
-        // The ledger itself is down: 503 before anything is queued or
-        // metered, and the status the route answers is 503.
         let msg = admission_msg();
         let mut ledger = MemLedger::new();
         ledger.fail_record = true;
@@ -2532,9 +2079,6 @@ mod tests {
 
     #[test]
     fn admission_mark_commit_failure_stays_retryable() {
-        // Record + queue + meter succeed, but the commit fails: the route
-        // answers 503 (never 202-and-unmarked) and the retry re-drives
-        // from `pending`.
         let msg = admission_msg();
         let mut ledger = MemLedger::new();
         ledger.fail_commit = true;
@@ -2552,8 +2096,6 @@ mod tests {
             AdmissionDecision::MeterUnavailable(e) => assert_eq!(e.http_status(), 503),
             other => panic!("commit failure must stay retryable, got {other:?}"),
         }
-        // Meter ran before the commit, so the retry re-meters; the count
-        // stays exact per completed admission, not per attempt.
         assert_eq!((queue_calls, meter_calls), (1, 1));
         assert_eq!(
             ledger.mark_of(&msg.job_id, "parse"),
@@ -2578,9 +2120,6 @@ mod tests {
             let mut ledger = MemLedger::new();
             let (mut queue_calls, mut meter_calls) = (0usize, 0usize);
 
-            // A failed meter write leaves the admission pending even after
-            // the queue accepted the message. Retrying sends the same job
-            // again. Once queued, admission replays skip both side effects.
             let failure = drive_once(
                 &mut ledger,
                 &msg,
@@ -2649,18 +2188,10 @@ mod tests {
         assert_eq!((queue_calls, meter_calls), (0, 0));
     }
 
-    /// Lock-free claim double with Postgres UPDATE semantics: the claim is
-    /// a single atomic compare-exchange (row predicate re-check), never a
-    /// mutex held across the queue/meter awaits. Competitors interleave
-    /// freely after the first claim — exactly one wins.
     struct ClaimLedger {
-        /// 0 = pending, 1 = queued (persisted mark).
         mark: std::sync::Arc<std::sync::atomic::AtomicU8>,
-        /// false = unclaimed, true = claimed (lease owner).
         claimed: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        /// Monotonic generation shared by requests over this row.
         claim_epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
-        /// Generation owned by this ledger handle.
         own_epoch: Option<u64>,
     }
 
@@ -2689,9 +2220,6 @@ mod tests {
             if self.mark.load(Ordering::SeqCst) == 1 {
                 return Ok(AdmissionMark::Queued);
             }
-            // Atomic claim: mirrors
-            // `UPDATE ... WHERE (pending OR expired) RETURNING`. No lock is
-            // held here — losers observe the winner's claim immediately.
             match self
                 .claimed
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -2716,8 +2244,6 @@ mod tests {
             _stage: &str,
         ) -> Result<(), MeterWriteError> {
             use std::sync::atomic::Ordering;
-            // Commit requires the current generation, like
-            // `WHERE state = 'claimed' AND claim_epoch = $3`.
             if self.own_epoch != Some(self.claim_epoch.load(Ordering::SeqCst))
                 || !self.claimed.swap(false, Ordering::SeqCst)
             {
@@ -2737,11 +2263,6 @@ mod tests {
 
     #[test]
     fn admission_competing_requests_claim_before_queue_or_meter() {
-        // Each request has its own ledger handle over shared atomics, just
-        // like production isolates over one row. No mutex is held across
-        // the queue/meter awaits: the queue delay lets competitors
-        // interleave after the first claim, and the atomic claim admits
-        // exactly one sender+meter.
         use std::sync::{
             atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
             Arc, Barrier,
@@ -2839,7 +2360,6 @@ mod tests {
             AdmissionMark::Pending
         );
 
-        // Model the first lease expiring, then a second request reclaiming it.
         claimed.store(false, Ordering::SeqCst);
         let mut current = ClaimLedger::new_shared(
             Arc::clone(&mark),
@@ -2935,9 +2455,6 @@ mod logging_trace_tests {
 
     const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
 
-    /// The route's `received` line goes through the REAL emitter
-    /// (`nntune-logging`), not a hand-written fixture: the same constructor
-    /// and renderer production uses, checked against the six-key envelope.
     #[test]
     fn structured_received_lines_conform_to_the_standard() {
         for (event, value) in [
@@ -2975,8 +2492,6 @@ mod logging_trace_tests {
         }
     }
 
-    /// The inbound gate is `resolve_trace_id`: valid IDs pass through for
-    /// downstream propagation, everything else is replaced — never trusted.
     #[test]
     fn invalid_inbound_trace_is_replaced_never_trusted() {
         assert_eq!(
@@ -3004,10 +2519,6 @@ mod build_sha_tests {
     const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
-    /// Every ingest line carries the normalized build identity through the
-    /// REAL emitter (`nntune-logging`), not a hand-written fixture: a known
-    /// SHA and the explicit unknown marker both survive validation and keep
-    /// the six-key envelope.
     #[test]
     fn emitted_lines_carry_build_sha_known_or_unknown() {
         for sha in [SHA, nntune_logging::BUILD_SHA_UNKNOWN] {
@@ -3036,11 +2547,7 @@ mod build_sha_tests {
 
     #[test]
     fn every_emit_site_wires_build_sha() {
-        // `build_sha_from_env` needs a wasm Env, so pin the call sites in
-        // source the way the throttle-gate test pins the route shape: slice
-        // the pre-test source so this test's own literals cannot satisfy it.
-        // All four fetch lines plus the queue-consumer line must carry the
-        // normalized key — never a missing key or a raw var.
+        // `build_sha_from_env` needs a wasm Env.
         let source = include_str!("lib.rs");
         let production = source
             .split_once("#[cfg(test)]")
@@ -3063,12 +2570,6 @@ mod build_sha_tests {
         ] {
             assert!(production.contains(event), "fetch entry must emit {event}");
         }
-        // Match the key literal inside the `json!` fields, not the bare
-        // substring: `let build_sha = …` alone must never satisfy this.
-        // The four fetch lines plus the migrated operational emits carry
-        // the key, so a dropped key at any one of them drops the count
-        // below seventeen (meter emits share one). The DB failure line owns its
-        // build string under a different binding and is pinned separately.
         assert_eq!(
             production.matches("\"build_sha\": build_sha").count(),
             17,

@@ -33,7 +33,6 @@ test('sign-out stops active private playback and clears the invited queue', asyn
 	await page.route(origin + library.api, async (route) => {
 		const binding = bindingFor(await route.request().headerValue('cookie'));
 		if (!binding) return route.fulfill({ status: 401 });
-		// The second invite also sees the played track, so a leaked key would still resolve.
 		return route.fulfill({
 			headers: { 'x-nntune-session-binding': binding },
 			json: binding === firstBinding ? [track, companion] : [track]
@@ -105,7 +104,6 @@ test('sign-out stops active private playback and clears the invited queue', asyn
 	await expect(nowPlaying).toHaveText(track.title);
 	expect(await storedQueue()).toEqual([{ orderIds: [track.id, companion.id], currentId: track.id }]);
 
-	// A 204 lets the sign-out redirect finish without unloading the original decoder.
 	const loginUrl = `${origin}/login`;
 	await page.route(loginUrl, (route) => route.request().isNavigationRequest()
 		? route.fulfill({ status: 204 }) : route.fallback(), { times: 1 });
@@ -127,7 +125,6 @@ test('sign-out stops active private playback and clears the invited queue', asyn
 	expect((await context.cookies(origin)).find(({ name }) => name === fixtureCookie)).toBeUndefined();
 
 	const requestsAtSignOut = playRequests.slice();
-	// Try the old track's share entry under the signed-out browser session.
 	const refused = page.waitForResponse(origin + library.api);
 	await page.goto(`${origin}${library.path}?track=${track.id}&t=1`);
 	expect((await refused).status()).toBe(401);

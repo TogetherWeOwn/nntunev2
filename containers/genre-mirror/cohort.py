@@ -1,9 +1,3 @@
-"""Admit explicitly synthetic offline cohort bytes; does not measure coverage.
-
-Adapted from the cohort validation in the retained materializer at ca357b8e.
-The declaration is not proof of provenance; callers must supply synthetic data.
-"""
-
 import json
 import re
 import uuid
@@ -36,7 +30,6 @@ def _mbid(value):
 
 
 def admit_cohort(raw):
-    """Validate bounded JSON bytes and return normalized synthetic artist lists."""
     if type(raw) is not bytes or len(raw) > MAX_BYTES:
         raise ValueError("cohort byte budget exceeded or invalid input")
     try:

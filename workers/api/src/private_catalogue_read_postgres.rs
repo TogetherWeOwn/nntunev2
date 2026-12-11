@@ -63,8 +63,6 @@ fn receipt(track_id: &str, digest: &str, epoch: u64, exp: u64) -> BrowserReceipt
 async fn resolves_only_the_committed_scoped_publication() {
     let mut reader = connect().await;
     let mut writer = connect().await;
-    // The preceding ingest regression commits two canonical tracks sharing the
-    // winning object and revision. Neither has a playback reference yet.
     let rows = writer
         .query(
             include_str!("../tests/fixtures/private_catalogue_read.sql"),
@@ -108,7 +106,6 @@ async fn resolves_only_the_committed_scoped_publication() {
     };
     assert_eq!(acquire(&writer).await, LeaseAcquire::Acquired { epoch: 1 });
 
-    // Keep grant time fixed so expiry cannot mask an authority check.
     let query = async |db: &mut Client, receipt: &BrowserReceipt, pins: &PublicationPins<'_>| {
         resolve(db, receipt, pins, SECRET, || UNIX_EPOCH + now)
             .await
@@ -201,7 +198,6 @@ async fn resolves_only_the_committed_scoped_publication() {
     let renewed = receipt(track, digest, 2, exp);
     assert!(query(&mut reader, &renewed, &pins).await.is_some());
 
-    // Exercise custody with the original authenticated publisher fixture.
     let original_row = writer
         .query_one(
             include_str!("../tests/fixtures/private_catalogue_custody.sql"),
@@ -340,7 +336,6 @@ async fn resolves_only_the_committed_scoped_publication() {
     let issued = issue(&mut reader, configured, session, &original_pins)
         .await
         .unwrap();
-    // The id catalogue pages hand the browser is the one this play just opened.
     let recording: String = writer
         .query_one(
             "UPDATE public.tracks SET mbid = COALESCE(mbid, gen_random_uuid()) \
@@ -375,7 +370,6 @@ async fn resolves_only_the_committed_scoped_publication() {
         Some(track)
     );
     assert!(playable("catalogue-stranger", &policy).await.is_empty());
-    // With no recordings named, the whole catalogue answers.
     assert_eq!(
         playable_in(MEMBER, &policy, None)
             .await
@@ -407,8 +401,6 @@ async fn resolves_only_the_committed_scoped_publication() {
             .is_none());
     }
     reader.batch_execute("ROLLBACK").await.unwrap();
-    // Resolve pipelines its snapshot reads and SET LOCAL. Each outcome must
-    // leave the pooled connection idle with its session settings intact.
     let session_state = async |db: &Client| {
         let show = async |setting| {
             db.query_one(&format!("SHOW {setting}"), &[])
@@ -426,7 +418,6 @@ async fn resolves_only_the_committed_scoped_publication() {
         .await
         .unwrap();
     assert_eq!(session_state(&reader).await, idle);
-    // A custody mismatch drops the final snapshot after SET LOCAL.
     let wrong_root = custody::PlaybackRoot {
         secret: &[18; 32],
         ..root

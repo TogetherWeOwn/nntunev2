@@ -1,23 +1,3 @@
-//! Pin the search query-length exact pass/reject boundary.
-//!
-//! `handle_search_paged` (`workers/mb/src/lib.rs:58,579`) bounds `q` by chars:
-//! `q.chars().count() > MAX_QUERY_CHARS` (100) rejects with
-//! `invalid_request` / `query too long (max 100 chars)` before the cache
-//! lookup and the repository call. The existing `search_validation.rs` pin
-//! only feeds a 101-char query, so a downward drift of the bound (for
-//! example 100 becoming 99, or a bytes-instead-of-chars count) still passes
-//! the suite while the message still claims 100.
-//!
-//! Sensitivity (what goes red on drift):
-//! - If the bound drifts down (99) or the count switches to bytes/trimmed
-//!   length, `exactly_100_chars_reaches_the_repository` goes red (400
-//!   instead of 200, `search_calls == 0`).
-//! - If the bound drifts up (101) or the check becomes `>=`, the 101-char
-//!   arm of `boundary_pair_pass_reject` goes red (200 with a repo scan and
-//!   a cache put instead of 400 with neither).
-//!
-//! Standalone integration target: no existing suite is edited.
-
 use nntune_mb::{
     handle_search_paged, Entity, Kind, MbRepo, Recording, RepoError, SearchHit, SuccessCache,
     MAX_PAGE_SIZE,
@@ -27,7 +7,6 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
-/// Minimal executor: the fakes below complete on first poll.
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -40,7 +19,6 @@ fn block_on<F: Future>(future: F) -> F::Output {
     panic!("test future did not complete");
 }
 
-/// Counting repository: returns no hits and records whether it was scanned.
 #[derive(Default)]
 struct CountingRepo {
     search_calls: RefCell<u32>,
@@ -95,8 +73,6 @@ impl SuccessCache for FakeCache {
 fn exactly_100_chars_reaches_the_repository() {
     let repo = CountingRepo::default();
     let cache = FakeCache::default();
-    // Multibyte tail: exactly 100 chars but 101 bytes, so a
-    // bytes-instead-of-chars count would wrongly reject this.
     let q = format!("{}é", "a".repeat(99));
     assert_eq!(q.chars().count(), 100);
     let resp = block_on(handle_search_paged(

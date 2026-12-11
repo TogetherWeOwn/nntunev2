@@ -33,7 +33,6 @@ test('a late successful Library refresh cannot publish tracks after session revo
 				if (url.pathname === verifier) return route.fulfill({ json: { session_binding: session.binding } });
 				const listing = ++listings;
 				if (session === invitee && listing === 2) {
-					// This listing was admitted before revocation. Hold its successful reply across it.
 					refreshStarted.resolve();
 					await releaseRefresh.promise;
 				}
@@ -78,7 +77,6 @@ test('a late successful Library refresh cannot publish tracks after session revo
 		await pageAction(page, 'Refresh');
 		await refreshStarted.promise;
 		await expect(page.getByRole('status').filter({ hasText: 'Loading new songs…' })).toBeVisible();
-		// Revoke the synthetic server session while the browser still holds its cookie.
 		expect(sessions.delete(invitee.cookie)).toBe(true);
 		const listing = page.waitForResponse(listingUrl);
 		const verification = page.waitForResponse(origin + verifier);

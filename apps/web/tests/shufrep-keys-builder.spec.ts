@@ -1,18 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Builder-owned regression pins complementing the protected shufrep-keys.spec.ts.
- * Keep that acceptance bank unchanged; this supplement is safe to extend.
- *
- * Removing shuffleQueueUpcoming's radio guard must fail with an actionable
- * upcoming pair. Excluding shuffle from the native-select/IME guard must fail
- * after ONE event, before a second deterministic shuffle could undo it.
- *
- * Run: pnpm --dir apps/web exec playwright test tests/shufrep-keys-builder.spec.ts --workers=1
- * Uses real built demo code; only media I/O and randomness are doubled. This
- * is synthetic browser coverage, not evidence of physical IME or streaming.
- */
-
 const INITIAL = ['demo-track', 'second-signal', 'third-light'];
 const SWAPPED = ['demo-track', 'third-light', 'second-signal'];
 
@@ -57,7 +44,6 @@ async function openPlayer(page: Page, baseURL: string): Promise<void> {
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
 	await expect.poll(() => queueOrder(page)).toEqual(INITIAL);
 	await focusBody(page);
-	// Positive controls prove hydration and both bindings before testing no-ops.
 	await page.keyboard.press('s');
 	await expect.poll(() => queueOrder(page)).toEqual(SWAPPED);
 	await page.keyboard.press('s');

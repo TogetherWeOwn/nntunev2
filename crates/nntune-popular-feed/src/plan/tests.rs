@@ -13,7 +13,6 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
     v
 }
 
-/// `(source, country, position, artist, title, isrc)`; `""` is none.
 type Row<'a> = (Source, &'a str, u32, &'a str, &'a str, &'a str);
 
 fn some(s: &str) -> Option<String> {
@@ -27,7 +26,6 @@ fn entry(position: u32, artist: &str, title: &str, isrc: &str) -> Entry {
     e
 }
 
-/// Consecutive rows with the same source and country form one chart.
 fn charts(rows: &[Row]) -> Vec<Chart> {
     let mut out: Vec<Chart> = Vec::new();
     for &(source, country, pos, artist, title, isrc) in rows {
@@ -62,7 +60,6 @@ fn ranks_multi_chart_tracks_first_and_merges_only_compatible_rows() {
         (RssChart, "us", 9, "duo feat. X", "HIT!", ""),
         (RssChart, "us", 5, "Late", "Low", ""),
         (HtmlChart, "global", 7, "Late", "Low (feat. Y)", ""),
-        // Two charts are enough; a third doesn't outrank a better position.
         (ChartApi, "", 9, "Tri", "Three", ""),
         (RssChart, "us", 9, "Tri", "Three", ""),
         (HtmlChart, "global", 9, "Tri", "Three", ""),
@@ -72,19 +69,15 @@ fn ranks_multi_chart_tracks_first_and_merges_only_compatible_rows() {
     assert_eq!(got, ["Hit 2x2", "Low 2x5", "Three 3x9", "Top 1x1"]);
 
     let got = ranked(&[
-        // Conflicting ISRCs and bracketed versions stay apart.
         (ChartApi, "", 1, "A", "Song", "GBAAA0000001"),
         (ChartApi, "", 2, "A", "Song", "GBAAA0000002"),
         (ChartApi, "", 3, "A", "Song (Live)", ""),
-        // A later row joins two partial matches into one candidate.
         (RssChart, "us", 4, "B", "Color", ""),
         (ChartApi, "", 5, "B", "Colour", "USAAA0000001"),
         (ChartApi, "", 6, "B", "Color", "USAAA0000001"),
-        // The same chart supplied twice counts once.
         (HtmlChart, "us", 7, "C", "Twice", ""),
         (RssChart, "us", 8, "D", "Other", ""),
         (HtmlChart, "us", 9, "C", "Twice", ""),
-        // A guest credit doesn't hide a version.
         (RssChart, "us", 10, "E", "Duet (feat. X)", ""),
         (HtmlChart, "global", 11, "E", "Duet (feat. X) [Live]", ""),
     ]);
@@ -111,7 +104,6 @@ fn merging_keeps_every_id_and_credit_and_finds_compatible_groups() {
     assert_eq!(e.recording_mbid.as_deref(), Some(MBID));
     assert_eq!(e.artist_mbids, [MBID, OTHER]);
 
-    // A conflict with one group doesn't hide another that fits.
     let mut found = charts(&[
         (ChartApi, "", 1, "A", "Song", "GBAAA0000001"),
         (ArtistTop, "", 2, "A", "Song", ""),
@@ -128,7 +120,6 @@ fn merging_keeps_every_id_and_credit_and_finds_compatible_groups() {
     );
 }
 
-/// Answers by title and records every check.
 struct Seen(Vec<(&'static str, Option<Skip>)>, RefCell<Vec<String>>);
 
 impl History for Seen {
@@ -170,14 +161,12 @@ fn plan_skips_blocked_and_known_tracks_within_the_budget() {
     assert_eq!((got.budget, titles(&got).as_str()), (3, want));
     assert_eq!(*seen.1.borrow(), ["A", "C", "D", "E", "F", "G"]);
 
-    // The cap leaves 2 after 23 today, and none (and no checks) after 25.
     let capped = block_on(plan(rows.clone(), &settings, 23, &seen)).unwrap();
     assert_eq!((capped.budget, &titles(&capped)[..4]), (2, "A F "));
     let none = Seen(Vec::new(), RefCell::default());
     let full = block_on(plan(rows, &settings, 30, &none)).unwrap();
     assert_eq!((full.budget, titles(&full).as_str()), (0, ""));
     assert!(none.1.take().is_empty());
-    // Known tracks can't make the run look up more than the cap.
     let known = block_on(plan(candidates(&["C"; 150]), &settings, 0, &seen)).unwrap();
     assert_eq!((known.skipped.len(), seen.1.borrow().len()), (100, 111));
     let broken = block_on(plan(candidates(&["X"]), &settings, 0, &none));

@@ -3,7 +3,6 @@ import { libraryAudioUrl } from './helpers/library-test-audio.js';
 import { nextButton, openQueue, queueClick, queueSong } from './helpers/library-page.js';
 import { test as armed } from './helpers/private-music-fixture.js';
 
-// Queued songs only get a player (and so the queue button) where browser playback is armed, as in production.
 const test = armed.extend({ baseURL: async ({ origin }, use) => use(origin) });
 const sessionA = 'A'.repeat(43);
 const sessionB = 'E'.repeat(43);
@@ -138,7 +137,6 @@ test('share verification preserves a pending route navigation and consumes the L
 	await expect(page.getByRole('heading', { name: 'Account security' })).toBeVisible();
 	await page.goBack();
 	await expect(page).toHaveURL(link);
-	// The browser URL changes before the client router restores the Library entry.
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
 	await page.reload();
 	await openQueue(page);

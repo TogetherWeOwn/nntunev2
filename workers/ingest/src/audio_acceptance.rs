@@ -1,8 +1,3 @@
-//! Read the durable selection before considering fresh scratch/tag extraction.
-//!
-//! Unmounted until the classification and publication consumers are ready. Only
-//! the database winner may leave this seam; KV is never acceptance authority.
-
 use std::future::Future;
 
 use crate::{
@@ -42,11 +37,6 @@ fn bound(manifest: &AcceptedAudioManifest, job: &str, owner: &str, hash: &str) -
     manifest.is_for(job, owner) && manifest.original_content_sha256() == hash
 }
 
-/// A lazy producer is invoked only for a confirmed unfrozen original, never for
-/// read errors, missing/fenced originals or redelivery of an accepted selection.
-/// A concurrent first acceptance can beat our candidate: return that winner,
-/// not the candidate. Legacy winners remain unchanged; position consumers must
-/// still refuse their unfrozen effective-disc vectors.
 pub async fn accept_manifest<S, F, Fut>(
     store: &S,
     job_id: &str,
@@ -88,8 +78,6 @@ where
     Ok(winner)
 }
 
-/// No Debug: the environment can hold secret-bearing bindings. Construction
-/// opens no connection; each operation uses the existing bounded connector.
 pub struct PgManifestAcceptanceStore<'a> {
     pub env: &'a worker::Env,
     pub trace_id: &'a str,

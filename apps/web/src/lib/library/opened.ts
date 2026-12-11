@@ -6,7 +6,6 @@ const MAX_OPENED = 500;
 export type Opened = Readonly<Record<string, number>>;
 export const openedKey = (kind: string, id: string) => `${kind}:${id}`;
 
-/** When each saved item was last opened on this device: what "Recents" sorts by. */
 export function readOpened(): Opened {
 	try {
 		const key = libraryContextKey(browserStorage('session'), OPENED_KEY);
@@ -23,8 +22,6 @@ export function recordOpened(kind: string, id: string, now = Date.now()): Opened
 	try {
 		const key = libraryContextKey(browserStorage('session'), OPENED_KEY);
 		if (key) browserStorage('local')?.setItem(key, JSON.stringify(next));
-	} catch {
-		// Storage refused: Recents falls back to when each item was saved.
-	}
+	} catch {}
 	return next;
 }

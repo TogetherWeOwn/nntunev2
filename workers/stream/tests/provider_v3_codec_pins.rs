@@ -1,11 +1,3 @@
-//! Builder-owned pins for the inert provider-v3 codec (review follow-up).
-//!
-//! The QA-owned contract suites (`provider_v3_response_acceptance`,
-//! `provider_v3_inert_guard_acceptance`) stay untouched. These pins lock the
-//! exact accept-path escape decoding and the documented denial-code mapping
-//! that review probed correct, so future edits cannot silently change them.
-//! Parsing is NOT authorization: no runtime wiring, no authority handle.
-
 use nntune_stream::provider_response::{
     validate_provider_http_response, validate_provider_response, ExpectedProviderResponse,
     KeyBinding, ProviderResponseError,
@@ -26,7 +18,6 @@ const SCOPE_DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 const CONTEXT_DIGEST: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const PLAN_DIGEST: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
-// Shape-only invented IDs/digests/key labels; no keys, tokens, or signatures.
 fn expected() -> ExpectedProviderResponse {
     ExpectedProviderResponse {
         request_id: REQUEST.into(),
@@ -66,8 +57,6 @@ fn positive() -> Value {
     })
 }
 
-/// Serialize the valid shape, then swap sentinel values for raw wire-escaped
-/// fragments so the surrogate-pair and backslash arms are exercised exactly.
 fn escaped_wire() -> Vec<u8> {
     let text = serde_json::to_string(&positive()).expect("serialize pin input");
     for sentinel in [
@@ -118,7 +107,6 @@ fn deny_exact(raw: &[u8], binding: &ExpectedProviderResponse) -> ProviderRespons
 #[test]
 fn binding_mismatch_denies_with_authorization_denied_while_malformed_is_unavailable() {
     let wire = escaped_wire();
-    // Well-formed wire, mismatched supplied bindings: numeric and string arms.
     let mut numeric = expected();
     numeric.lease_until = 1_000_016;
     let error = deny_exact(&wire, &numeric);
@@ -129,7 +117,6 @@ fn binding_mismatch_denies_with_authorization_denied_while_malformed_is_unavaila
     let error = deny_exact(&wire, &digest);
     assert_eq!(error, ProviderResponseError::AuthorizationDenied);
 
-    // Unusable responses deny as unavailable, never as a binding mismatch.
     let valid = serde_json::to_string(&positive()).expect("serialize pin input");
     let wrong_version = valid.replacen("\"v\":3", "\"v\":2", 1).into_bytes();
     let error = deny_exact(&wrong_version, &expected());

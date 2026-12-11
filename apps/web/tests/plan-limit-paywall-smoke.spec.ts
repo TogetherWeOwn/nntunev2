@@ -1,14 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Plan-limit paywall smoke.
- *
- * Drives the pricing/upgrade CTA against mocked 402 and 429 checkout
- * responses and asserts the usage link resolves to a real route (no 404,
- * no placeholder href). Runs in CI with mocked routes only — no staging
- * dependency.
- */
-
 const PLACEHOLDER_PATTERNS = ['placeholder', 'todo', 'example.com', 'javascript:'];
 
 async function collectPaywallEvents(page: Page): Promise<void> {
@@ -22,9 +13,6 @@ async function collectPaywallEvents(page: Page): Promise<void> {
 }
 
 async function assertPricingActionsResolve(page: Page): Promise<void> {
-	// The pricing page must always offer a way forward (the current-usage
-	// check) even when checkout itself is limit-blocked. No trial exists:
-	// there is no trial-signup link to resolve.
 	await expect(page.getByRole('link', { name: 'Start trial' })).toHaveCount(0);
 	for (const { name, expectedHref } of [
 		{ name: 'Check your current usage', expectedHref: '/account/billing' }

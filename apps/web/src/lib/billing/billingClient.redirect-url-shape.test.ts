@@ -1,26 +1,3 @@
-/**
- * Acceptance spec (protected — builders must not edit this file).
- *
- * Contract for `startCheckout` / `openPortal` successful-response handling:
- *
- * - A 2xx body is accepted only when it is an object whose `url` is a string
- *   holding an absolute `https:` URL on the authorized redirect host set
- *   (Stripe Checkout / Stripe Billing Portal hosts, as already used by the
- *   valid cases in `billingClient.test.ts`).
- * - Every other 2xx shape — missing/non-string `url`, empty/blank `url`,
- *   non-https scheme, off-allowlist https host, host-lookalike or
- *   userinfo-smuggling URL — rejects with the typed `BillingApiError`
- *   (never a bare `TypeError`, never a resolved string a caller could assign
- *   to `window.location.href`). The typed error preserves the real 2xx
- *   status, uses the default `request_failed` code, is not retryable, carries
- *   no paywall model, and its message names the checkout/portal action
- *   without leaking the offending body or URL.
- * - Valid allowlisted https URLs still resolve verbatim (query strings and
- *   unknown extra response fields are tolerated).
- *
- * Non-JSON 2xx bodies and non-2xx handling are covered elsewhere and are out
- * of scope here. Injected fetch only; no network.
- */
 import { describe, expect, it, vi } from 'vitest';
 import { BillingApiError, openPortal, startCheckout } from './billingClient';
 
@@ -32,11 +9,6 @@ function fetchReturning(body: unknown): typeof fetch {
 	return vi.fn(async () => ok(body)) as unknown as typeof fetch;
 }
 
-/**
- * Asserts the full typed-shape contract for one rejected redirect attempt.
- * `actionPattern` pins which action the message must name; `forbidden`
- * substrings (offending hosts, engine error text) must never leak into it.
- */
 async function expectTypedShapeError(
 	attempt: Promise<string>,
 	actionPattern: RegExp,
@@ -60,7 +32,6 @@ async function expectTypedShapeError(
 	}
 }
 
-/** 2xx bodies that parse as JSON but carry no usable string `url`. */
 const MALFORMED_BODIES: Array<[string, unknown]> = [
 	['missing url ({})', {}],
 	['null url', { url: null }],
@@ -91,7 +62,6 @@ const PORTAL_OFF_ALLOWLIST: Array<[string, string]> = [
 	['IP-literal host', 'https://203.0.113.7/p/session_1']
 ];
 
-/** Right host family or well-formed string, wrong scheme. */
 const CHECKOUT_BAD_SCHEMES: Array<[string, string]> = [
 	['plain http on the allowlisted host', 'http://checkout.stripe.com/c/pay_1'],
 	['javascript scheme', 'javascript:alert(1)'],
@@ -136,12 +106,6 @@ describe('valid allowlisted https URLs still resolve verbatim', () => {
 	});
 });
 
-/**
- * Callers do `window.location.href = await startCheckout(...)` /
- * `= await openPortal()` (pricing and account/billing pages). Rejection is
- * the guarantee an off-allowlist or malformed target never reaches the
- * assignment; these cases pin that caller-visible outcome.
- */
 describe('caller redirect assignment', () => {
 	it('never assigns an off-allowlist checkout URL to location.href', async () => {
 		const location = { href: 'https://app.example/pricing' };

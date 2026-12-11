@@ -1,10 +1,3 @@
-//! `backup-drill`: synthetic restore drill + staging verify helper.
-//!
-//! Secrets-redacted by construction: stdout carries only the evidence
-//! JSON (timestamps, counts, hashes). KEK material enters via
-//! environment for `verify` and never appears in output. Exit 0 on
-//! success, 2 on drill/verify failure, 1 on usage/IO errors.
-
 use std::ffi::OsStr;
 use std::io::BufReader;
 
@@ -13,9 +6,6 @@ use nntune_backup::drill::{self, DrillError};
 use nntune_backup::verify::{self, Keyring};
 use zeroize::Zeroizing;
 
-/// Default fixture size: 3 full 64 KiB `velmora.media.v1` chunks + a
-/// partial chunk, so the drill always crosses chunk boundaries via ranged
-/// reads.
 const DEFAULT_FIXTURE_BYTES: usize = 3 * 65536 + 12345;
 const MAX_FIXTURE_BYTES: usize = 16 * 1024 * 1024;
 const KEK_PREFIX: &str = "BACKUP_DRILL_KEK_V";
@@ -29,16 +19,8 @@ fn usage() -> ! {
     std::process::exit(1);
 }
 
-/// KEKs from the operator environment: `BACKUP_DRILL_KEK_V<version>`
-/// holding 64 lowercase hex chars. Returned as a [`Keyring`] so the
-/// material is zeroized on drop; callers drop it before any
-/// `process::exit`, which would skip destructors. Values never reach
-/// stdout.
 fn keyring_from_env() -> Result<Keyring, &'static str> {
     let mut keys: std::collections::BTreeMap<u32, [u8; 32]> = std::collections::BTreeMap::new();
-    // The process exits immediately after any error here, but KEK
-    // bytes parsed before the bad variable must still not linger:
-    // clear them before returning the error.
     for (name, value) in std::env::vars_os() {
         if !name.as_encoded_bytes().starts_with(KEK_PREFIX.as_bytes()) {
             continue;
@@ -70,9 +52,6 @@ fn keyring_from_env() -> Result<Keyring, &'static str> {
     Ok(Keyring::new(keys))
 }
 
-/// Zeroize already-parsed KEK bytes, then report the parse failure.
-/// Split out (rather than a closure) so the error sites can keep
-/// borrowing `keys` mutably for subsequent inserts.
 fn clear_and_fail(
     keys: &mut std::collections::BTreeMap<u32, [u8; 32]>,
     msg: &'static str,
@@ -116,8 +95,6 @@ fn main() {
             match drill::run_synthetic_drill(&plaintext, tool) {
                 Ok((ev, bundle_dir, _)) => {
                     println!("{}", serde_json::to_string_pretty(&ev).unwrap());
-                    // Temp dirs only: the drill proves restore from the
-                    // bundle, it does not keep one.
                     if let Some(base) = bundle_dir.parent() {
                         let _ = std::fs::remove_dir_all(base);
                     }
@@ -152,8 +129,6 @@ fn main() {
                 std::process::exit(1);
             });
             let rep = verify::verify_reader(BufReader::new(file), &keyring, "backup-drill");
-            // Zeroize before the fallible exit: `process::exit` skips
-            // destructors, so dropping here is what clears the KEKs.
             drop(keyring);
             let rep = rep.unwrap_or_else(|_| rows_read_failure());
             println!("{}", serde_json::to_string_pretty(&rep).unwrap());

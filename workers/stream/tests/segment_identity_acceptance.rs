@@ -1,14 +1,3 @@
-//! Acceptance: probe/body, native BODY and play agree with ingest on bare
-//! printable message-ids with exactly one non-edge '@' and a 250-byte cap.
-//! Synthetic loopback only. Each vector is a separate test, including the
-//! 250/251/512/513 boundaries, so one RED cannot hide another vector.
-//!
-//! Sensitivity: a raised cap, trim/unbracket bypass, missing pre-lease list
-//! validation, or mapping bad metadata to retryable upstream errors fails.
-//! Successful yEnc play and a genuine provider failure are independent controls.
-//! Old tests that intentionally pin 512 B / normalization / empty->Upstream
-//! need reconciliation by the paired Builder, not edits to this acceptance.
-
 #[macro_use]
 #[path = "support/segment_identity_vectors.rs"]
 mod identity_vectors;
@@ -47,9 +36,6 @@ struct Observed {
     command: Vec<u8>,
 }
 
-/// One real NNTP connection, one BODY response. The stop connection wakes a
-/// blocking accept on local refusals; it is never counted as a provider dial.
-/// Reads/writes are bounded, and Drop joins even when an assertion unwinds.
 struct Server {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -112,8 +98,6 @@ impl Server {
                 reply.extend_from_slice(b"\r\n");
             }
             reply.extend_from_slice(b".\r\n");
-            // A regressed rejection may close while the reply is sent. The
-            // observable command is still recorded; do not mask it with EPIPE.
             let _ = socket.write_all(&reply);
         });
         Self {

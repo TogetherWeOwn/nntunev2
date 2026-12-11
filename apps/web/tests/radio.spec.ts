@@ -33,7 +33,6 @@ test('radio starts from a song, and Enhance and Smart Shuffle are offered on a p
 
 	await page.getByRole('button', { name: 'Enhance' }).click();
 	await expect(page.getByText('Enhanced with 4 songs.')).toBeVisible();
-	// A suggestion follows every second song of the playlist.
 	const added = suggestions.map((track) => track.mbid);
 	await expect.poll(() => api.playlists.get('p1')?.track_mbids).toEqual([own[0], own[1], added[0], own[2], own[3], added[1], added[2], added[3]]);
 

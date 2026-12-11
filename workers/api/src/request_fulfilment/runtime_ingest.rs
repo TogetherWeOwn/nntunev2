@@ -53,7 +53,6 @@ pub(super) struct ProgrammaticSink<'a> {
     bucket: String,
     cohort: Option<PrivateListening>,
     fixture_only: bool,
-    /// Unix seconds by which an upload must end, ahead of the tick's pull budget.
     upload_by: u64,
 }
 
@@ -85,8 +84,6 @@ const STAGING_TONE_BYTES: u64 = 177_175;
 // fixtures/synthetic-flac/private-staging/tone-a.flac (CC0).
 const STAGING_TONE_SHA256: &str =
     "c935d3368a1f2f22ca87b8ccfa6b9facae070e6e07be1e16abff513835a5f259";
-/// Each cleanup step after a failed upload. An upload stops with room for
-/// both left in the tick's pull budget, so a hang still frees its digest lease.
 const CLEANUP_SECS: u64 = 10;
 const ART_WARM_MS: u64 = 3_000;
 const WRITER_STEP_MS: u64 = 20_000;
@@ -95,7 +92,6 @@ const INGEST_UNAVAILABLE: HandoffError = HandoffError {
     retryable: true,
 };
 
-/// The fulfilment writer, checked against the production catalogue.
 pub(super) async fn connect_writer(
     env: &Env,
 ) -> Result<(StageRuntime, Client, String), &'static str> {
@@ -168,7 +164,6 @@ impl<'a> ProgrammaticSink<'a> {
         Ok(sink)
     }
 
-    /// An idle writer: at most [`PULL_LANES`] pulls run at once.
     async fn writer(&self) -> MutexGuard<'_, Client> {
         match self.writers.iter().find_map(Mutex::try_lock) {
             Some(writer) => writer,
@@ -225,8 +220,6 @@ impl<'a> ProgrammaticSink<'a> {
         let scope = self.runtime.scope();
         let reload = async |id: &str| self.runtime.read_authority(&self.reader, id).await;
         let mut writer = self.writer().await;
-        // A fresh sealer on each attempt. A lost commit is reconciled via
-        // status(ticket) before handing the same file off again.
         let attempt = format!(
             "{ticket}-{}",
             uuid_text(fresh_uuid().map_err(upload_error)?)
@@ -334,7 +327,6 @@ impl<'a> ProgrammaticSink<'a> {
                 Ok(())
             })
             .await?;
-            // Only a clean end of the verified stream can complete a session.
             if let Some(part) = partition.finish().map_err(|_| INGEST_UNAVAILABLE)? {
                 receipts.push(send(&mut writer, &part).await?);
             }
@@ -395,7 +387,6 @@ impl<'a> ProgrammaticSink<'a> {
                 session,
             );
             let _ = with_deadline(lease, CLEANUP_SECS * 1000, UploadError::Unconfirmed).await;
-            // Terminal completed sessions are fenced by the normal lifecycle.
             let aborted = async { abort(&mut writer, auth, &parts, reload).await.map(|_| ()) };
             let _ = with_deadline(aborted, CLEANUP_SECS * 1000, LifecycleError::Unconfirmed).await;
         }
@@ -419,9 +410,6 @@ impl<'a> ProgrammaticSink<'a> {
         Ok(())
     }
 
-    /// Fills the release's covers into R2 so the first listener does not wait
-    /// on Cover Art Archive. The MusicBrainz Worker accepts and returns at once,
-    /// and a failure or a late answer costs only that first wait.
     async fn prewarm_art(&self, release: &str) {
         if let Ok(art) = self.env.service("ART_MB") {
             let url = format!("https://nntune-mb/internal/art/release/{release}?warm=1");
@@ -495,8 +483,8 @@ impl<'a> ProgrammaticSink<'a> {
                     publication::digest_reserved(&tx, verified, scope.environment, scope.library)
                         .await
                         .map_err(upload_error)?;
-                // Ended before the writer is freed: the other lane may take it at once,
-                // and must not start its transaction behind this one's unanswered end.
+                // End it before the writer is freed: tokio-postgres sends a dropped transaction's
+                // ROLLBACK unawaited, and the other lane would queue behind it.
                 tx.rollback().await.map_err(|_| INGEST_UNAVAILABLE)?;
                 return if reserved {
                     Err(retry(DIGEST_RESERVED))
@@ -504,7 +492,6 @@ impl<'a> ProgrammaticSink<'a> {
                     Ok(None)
                 };
             };
-            // A lost commit reply is reconciled via status(ticket).
             tx.commit().await.map_err(|_| INGEST_UNAVAILABLE)?;
             Ok(Some(serving))
         })
@@ -512,18 +499,12 @@ impl<'a> ProgrammaticSink<'a> {
     }
 }
 
-/// A writer step outside an upload's own deadline: a few statements in one
-/// transaction, which `begin` caps at 10 s on the server. One still waiting
-/// past this is stuck on its connection, so the lane retries instead of
-/// holding the tick.
 async fn bounded<T>(
     step: impl std::future::Future<Output = Result<T, HandoffError>>,
 ) -> Result<T, HandoffError> {
     with_deadline(step, WRITER_STEP_MS, retry("fulfilment_writer_timed_out")).await
 }
 
-/// Frame arbitrary source chunks for the envelope sealer. The caller must
-/// reach a clean verified EOF before it completes the multipart upload.
 pub(crate) async fn seal_source<B: Stream<Item = Result<Vec<u8>, ()>>>(
     mut sealer: OriginSealer,
     body: B,

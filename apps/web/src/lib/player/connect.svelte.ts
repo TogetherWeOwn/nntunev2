@@ -11,8 +11,6 @@ import { selectTrack, type QueueState } from './queue.js';
 type Player = ReturnType<typeof createPlayerController>;
 type Api = DevicesApi & Pick<ApiClient, 'get'>;
 
-// Devices name a track by its recording, which the catalogue resolves, then the queue's own id when that
-// differs, so an edition survives the hand-off. The server keeps it as an opaque key of letters, digits, '-' and '_'.
 const wireId = ({ id, recordingMbid }: { id: string; recordingMbid?: string }) => recordingMbid && recordingMbid !== id ? `${recordingMbid}_${id}` : id;
 const parseWire = (wire: string) => {
 	const at = wire.indexOf('_');
@@ -22,20 +20,12 @@ const parseWire = (wire: string) => {
 const QUICK_MS = 400;
 const RETRY_MS = 15_000;
 const THROTTLED_MS = 1_000;
-// A hidden player with a track still listens for commands, slowly: a locked phone is worth resuming.
 const HIDDEN_MS = 15_000;
-// How long a transfer waits to see the target playing before this player takes it back. It must
-// outlast a hidden target's slow poll plus its next report, and stay inside the 30 s a command waits.
 const CONFIRM_MS = 20_000;
-// A transfer carries the track and what follows it; the target looks each one up.
 const TRANSFER_QUEUE = 20;
-// Routes that are off or no longer ours end the loop for this account session.
 const STOP_STATUSES = new Set([401, 403, 404]);
-// A command we just sent shows at once; the other player's own report catches up within seconds.
 const PIN_MS = 6_000;
 
-// The device calls load on first use, off the first-load chunks. Leaving a page cannot wait for a
-// download, so `forgetDevice` is skipped when nothing was ever loaded (nothing was ever reported).
 const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 	const client = new ApiClient({ baseUrl: '', session: { owner, binding } });
 	let loaded: DevicesApi | undefined;
@@ -44,14 +34,11 @@ const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 		get: client.get.bind(client),
 		syncDevices: async (body, signal) => (await load()).syncDevices(body, signal),
 		sendDeviceCommand: async (deviceId, command) => (await load()).sendDeviceCommand(deviceId, command),
+		// pagehide cannot wait for this chunk to download; with none loaded, nothing was ever reported.
 		forgetDevice: async (deviceId) => loaded?.forgetDevice(deviceId)
 	};
 };
 
-/**
- * This tab's view of the member's other players. Plain polling: there is no realtime channel,
- * so the loop reports this player, reads the others, and runs the commands addressed to it.
- */
 export function createDeviceConnect(player: Player, makeApi: (device: NonNullable<Player['device']>) => Api = defaultApi) {
 	const { media, queue } = player;
 	const sound = fromStore(media.sound.state);
@@ -75,10 +62,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let pinned: { id: string; until: number; paused?: boolean; volume?: number } | undefined;
 	let commands = Promise.resolve();
 	const known = new Map<string, CatalogueTrack | null>();
-	// A command just ran here: the next report is owed even if the page is hidden.
 	let owed = false;
 	let fastUntil = 0;
-	// A transfer is waiting to be seen playing; picks and the bar's buttons wait for it.
 	let moving = $state.raw(false);
 	let watch: { check: (rows: MemberDevice[]) => void; cancel: () => void } | undefined;
 
@@ -98,7 +83,6 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		timer = runnable() ? setTimeout(() => void sync(), delay) : undefined;
 	}
 
-	/** Asks for a sync soon; bursts of local changes become one. */
 	function kick(delay = QUICK_MS): void {
 		if (!api) return;
 		if (busy) again = true;
@@ -143,7 +127,6 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		else if (stopped) devices = [];
 		const quick = again;
 		again = false;
-		// Over the per-device floor nothing was written; keep the last view and ask again after a second.
 		const pace = hidden() && !playing ? HIDDEN_MS : reply ? Math.min(60_000, Math.max(1_000, reply.poll_hint_ms)) : RETRY_MS;
 		schedule(throttled ? THROTTLED_MS : quick || Date.now() < fastUntil ? QUICK_MS : pace);
 		throttled = false;
@@ -184,7 +167,6 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (session) return untrack(() => start(session));
 	});
 
-	// Report soon after the track, play state or volume changes.
 	$effect(() => {
 		void [player.selection.track?.id, playing, sound.current.volume];
 		untrack(() => { if (playing) { resumableId = undefined; waiting = false; } kick(); });
@@ -201,11 +183,6 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		kick();
 	}
 
-	/**
-	 * Starts a track on this player through the ordinary play path, so the grant, plan limits and
-	 * private listening apply here exactly as for a tap on Play. Without `ids` the queue stays as it is
-	 * when it already holds the track.
-	 */
 	async function playHere(trackId: string, positionMs: number, ids?: readonly string[]): Promise<void> {
 		const session = mine, client = api;
 		if (!session || !client) return;
@@ -234,20 +211,18 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (!current || !source) return;
 		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000 }, here);
 		await media.playSelected(queue.snapshot, queue.snapshot.currentIndex, source);
-		// A browser can refuse to start audio nobody tapped; the tap this player still needs is offered.
+		// Autoplay policy: a browser can refuse play() that no tap started, so this player offers the tap.
 		waiting = here() && !!player.selection.streamUrl && (media.audio?.paused ?? true);
 		resumableId = undefined;
 	}
 
 	const send = (device: MemberDevice, command: DeviceCommand) => api?.sendDeviceCommand(device.device_id, command);
 
-	/** What a command just sent should look like until the other player reports it. */
 	function pin(device: MemberDevice, patch: { paused?: boolean; volume?: number }): void {
 		pinned = { ...(pinned?.id === device.device_id ? pinned : {}), ...patch, id: device.device_id, until: Date.now() + PIN_MS };
 		devices = devices.map((row) => row.device_id === device.device_id && row.state ? { ...row, state: { ...row.state, ...patch } } : row);
 	}
 
-	/** Polls fast until `target` reports the track playing, for `true`; `false` after CONFIRM_MS; `undefined` if torn down. */
 	function confirm(target: MemberDevice, trackId: string): Promise<boolean | undefined> {
 		const sentAt = Date.now();
 		fastUntil = sentAt + CONFIRM_MS;
@@ -261,7 +236,6 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			};
 			const limit = setTimeout(() => finish(false), CONFIRM_MS);
 			const me = {
-				// A report older than the command cannot be its result.
 				check: (rows: MemberDevice[]) => {
 					const state = rows.find((row) => row.device_id === target.device_id)?.state;
 					if (state && state.track_id && parseWire(state.track_id).recording === parseWire(trackId).recording && !state.paused && state.state_ago_ms < Date.now() - sentAt) finish(true);
@@ -273,9 +247,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	}
 
 	return {
-		/** Starts the loop for one account session and returns what ends it; the player's own effect does this in the app. */
 		start,
-		/** Reports soon, as after a change to the track, play state or volume. */
 		changed: () => kick(),
 		get available() { return !!player.device; },
 		get label() { return self.label; },
@@ -283,12 +255,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		get playing() { return playing; },
 		get others() { return others; },
 		get remote() { return remote; },
-		/** The player that is, right now, the one making sound for this member. */
 		get activeId() { return playing ? mine?.id : active?.device_id; },
 		get waiting() { return waiting; },
-		/** A transfer is waiting to be seen playing; another cannot start until it settles. */
 		get moving() { return moving; },
-		/** Where the other player's track has got to, `now` being a `performance.now()` reading. */
 		position: (device: MemberDevice, now: number, durationMs?: number) => positionAfter(device, now - receivedAt, durationMs),
 		refresh: () => kick(0),
 		track: async (id: string): Promise<CatalogueTrack | null> => {
@@ -298,11 +267,6 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			return (await readTracks(client, [recording], lifetime.signal, known).catch(() => known)).get(recording) ?? null;
 		},
 
-		/**
-		 * Moves what is playing onto another player. Whoever is playing now (this tab, or the player the
-		 * Listening bar shows) pauses first and lets go only once the target is seen playing, so the two
-		 * are never both silent.
-		 */
 		async transferTo(device: MemberDevice): Promise<void> {
 			if (moving || !mine || device.device_id === mine.id) return;
 			const from = remote;
@@ -323,14 +287,13 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				else media.pauseCurrent();
 				await send(device, { kind: 'transfer', args: { track_id: trackId, paused: false, position_ms, queue: ids } });
 				moved = await confirm(device, trackId);
-			} catch { /* the same as not seen playing */ }
+			} catch {}
 			moving = false;
 			if (moved === undefined) return;
 			if (moved) {
 				if (!from) player.stopPlayback();
 				return kick(0);
 			}
-			// The target may still get the command; asking it to pause keeps the two from playing at once.
 			void send(device, { kind: 'pause' })?.catch(() => undefined);
 			if (wasPlaying) {
 				if (from) void send(from, { kind: 'play' })?.catch(() => undefined);
@@ -341,7 +304,6 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			kick(0);
 		},
 
-		/** Brings the other player's track here, from where it has got to. */
 		async playHereFromRemote(): Promise<void> {
 			const device = remote;
 			const trackId = device?.state?.track_id;
@@ -352,7 +314,6 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			kick(0);
 		},
 
-		/** Plays, pauses or skips on the player this tab is listening on. */
 		async control(kind: 'play' | 'pause' | 'next' | 'previous'): Promise<void> {
 			const device = remote;
 			if (moving || !device?.state) return;
@@ -374,7 +335,6 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			await send(device, { kind: 'volume', args: { level: volume } })?.catch(() => undefined);
 		},
 
-		/** The tap a browser needs before it lets this player start. */
 		tapToPlay(): void {
 			waiting = false;
 			void media.playCurrent();

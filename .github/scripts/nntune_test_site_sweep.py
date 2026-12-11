@@ -54,7 +54,6 @@ class Databases:
             if not DATABASE.fullmatch(name) or (oid is not None and (type(oid) is not int or oid <= 0)):
                 continue
             if comment is None:
-                # Recover databases created just before a deployment stopped.
                 comment = MARKER + now.isoformat()
                 ddl = self.database_ddl(oid, name, f"""COMMENT ON DATABASE "{name}" IS '{comment}'""",
                                         "AND shobj_description(oid, 'pg_database') IS NULL")
@@ -92,7 +91,6 @@ class Databases:
             database_drop = ""
             if oid is not None:
                 database_drop = self.database_ddl(oid, name, f'DROP DATABASE "{name}" WITH (FORCE)')
-            # Keep both drops and the final readback in one locked psql session.
             absent = self.locked(name, f"""{database_drop}
                 SELECT 'DROP ROLE "{runtime}"' FROM pg_roles
                 WHERE rolname = '{runtime}' AND shobj_description(oid, 'pg_authid') LIKE '{MARKER}%'

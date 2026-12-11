@@ -7,7 +7,6 @@ repo_dir="$(cd -- "$container_dir/../.." && pwd)"
 temp_dir="$(mktemp -d)"
 trap 'rm -rf "$temp_dir"' EXIT
 
-# Use the real native validator, never a mock or a widened timestamp parser.
 if [[ -n "${MB_VALIDATE_BIN:-}" ]]; then
   validate_bin="$MB_VALIDATE_BIN"
 else
@@ -50,8 +49,6 @@ def run_etl(raw, timestamp):
 
 
 def publication(raw):
-    # Include symlinks and every snapshot file so failed input cannot replace
-    # the current publication or silently create an orphaned snapshot.
     state = {}
     for path in sorted(raw.iterdir()):
         if path.name != "curated" and not path.name.startswith(".curated-"):
@@ -68,8 +65,6 @@ def publication(raw):
     return state
 
 
-# UTC expectations are literal, hand-checked instants, not ETL-derived values.
-# Different importer-supported serializations of the same instant are allowed.
 cases = [
     ("lowercase_t", "2026-10-18t12:00:00Z", "2026-10-18T12:00:00+00:00"),
     ("uppercase_t", "2026-10-18T12:00:00Z", "2026-10-18T12:00:00+00:00"),
@@ -122,8 +117,6 @@ for name, timestamp, expected_utc in cases:
         if validated.returncode != 0:
             continue
         reasons = [row.split("\t", 1)[0] for row in poison.read_text().splitlines()]
-        # Quarantine is exit 0: the summary, actual valid rows and poison output
-        # must agree, rather than treating successful execution as acceptance.
         check(validated.stdout.strip() == f"valid={expected_count} poison=0" and
               len(valid.read_text().splitlines()) == expected_count and not poison.read_bytes(),
               f"{name}/{table}: accepted ETL timestamp {timestamp!r} must feed through "

@@ -1,6 +1,5 @@
 type Events = HTMLElementEventMap & DocumentEventMap & WindowEventMap;
 
-/** Keep listener registration and its matching teardown together. */
 export function listen<K extends keyof Events>(
 	target: EventTarget,
 	type: K,

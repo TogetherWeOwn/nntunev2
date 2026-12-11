@@ -13,7 +13,6 @@ function source(origin: string): ShareSource {
 	return { fetch: (input, init) => fetch(input, init), base: PUBLIC_API_BASE_URL || origin };
 }
 
-/** Shared by the landing and the embed: a malformed or unknown share is a 404, an API failure a referenced 502. */
 export async function loadShare({ params, url, locals }: Pick<RequestEvent, 'params' | 'url' | 'locals'>) {
 	const kind = parseShareKind(params.kind ?? '');
 	const id = params.id ?? '';

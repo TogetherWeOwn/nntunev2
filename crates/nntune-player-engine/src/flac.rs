@@ -1,6 +1,3 @@
-//! One continuous FLAC byte stream. Pieces are cut by byte offset, so a frame
-//! can straddle a piece boundary and this never sees where one ended.
-
 use std::io::{Cursor, ErrorKind};
 
 use claxon::{frame::FrameReader, Block, Error as ClaxonError};
@@ -19,7 +16,6 @@ enum Phase {
 pub(crate) enum Step {
     NeedBytes,
     Info(StreamInfo),
-    /// A false sync was dropped; one frame's worth of work was spent.
     Skipped,
     Frame(Block),
 }
@@ -43,13 +39,11 @@ impl FlacStream {
         }
     }
 
-    /// The next bytes are the start of a track: `fLaC` and its metadata.
     pub(crate) fn restart(&mut self) {
         self.clear();
         self.phase = Phase::Marker;
     }
 
-    /// The next bytes are mid-track, so find the next frame by its sync code.
     pub(crate) fn resync(&mut self) {
         self.clear();
         self.phase = Phase::Frames { synced: false };
@@ -76,8 +70,6 @@ impl FlacStream {
         &self.buf[self.pos..]
     }
 
-    /// Runs the cheap header steps itself and stops at the first thing that
-    /// costs real work: one frame decode attempt, or a lack of bytes.
     pub(crate) fn step(&mut self) -> Result<Step, Fault> {
         loop {
             match self.phase {

@@ -3,8 +3,6 @@
 
 	interface Props {
 		name: IconName;
-		/** Actionable icons take the visible action name here. Decorative
-		 * icons omit it and render aria-hidden. */
 		label?: string;
 		size?: number | string;
 	}

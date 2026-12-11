@@ -30,8 +30,6 @@
 	const likes = $derived(listing.likes);
 	const ready = $derived(!!likes?.likes && !listing.loading && !listing.loadError && !listing.unavailable);
 
-	// Hearts join the listing on the id they are stored under. The listing holds only the newest
-	// songs, so the rest are looked up in the catalogue; one it cannot name stays out.
 	const listed = $derived(new Map(rowsFromLibrary(listing.items).flatMap((row) => (row.likeTargetId ? [[row.likeTargetId, row] as const] : []))));
 	const songs = $derived((likes?.likes ?? []).filter((like) => like.kind === 'track'));
 	const cache = new Map<string, CatalogueTrack | null>();

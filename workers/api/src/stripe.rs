@@ -1,48 +1,3 @@
-//! Hand-rolled Stripe client for the api worker (test mode only, no SDK).
-//!
-//! Pure Rust, native + wasm32, NO Worker runtime imports — same constraint
-//! as `auth` / `vault` / `session` / `rate_limit` / `plan_limits` /
-//! `ledger` / `billing`. Time arrives only as `now_unix`; this module never
-//! reads a clock, a DB, or the environment, so request shapes, signature
-//! verification and error mapping are unit-testable without staging.
-//! Nothing here performs I/O: [`StripeTransport`] is the seam the Worker
-//! entry implements over `worker::Fetch` and the tests implement with
-//! fixtures.
-//!
-//! Stripe surface used (Checkout shape only):
-//! - `POST /v1/customers` (optional `test_clock` seam for the staging-proof
-//!   card: the customer is created under a test clock *before* Checkout;
-//!   seam only, no test-clock management here),
-//! - `POST /v1/checkout/sessions` (`mode=subscription`),
-//! - `GET /v1/checkout/sessions/{id}`,
-//! - `GET /v1/subscriptions/{id}`,
-//! - `GET /v1/invoices/{id}` (+ `GET /v1/invoices/{id}/lines` until
-//!   `has_more` is false, so reconciliation always reads the *full*
-//!   invoice, never only its first page),
-//! - `GET /v1/invoices` (filtered by customer/subscription, as
-//!   reconciliation needs),
-//! - `DELETE /v1/subscriptions/{id}` (reconcile paths that must confirm
-//!   terminal state).
-//!
-//! Auth: bearer test secret key (`sk_test_...`, validated by
-//! [`valid_secret_key`]; `sk_live_` and everything else is refused at
-//! config load, never at request time). Every request pins
-//! [`STRIPE_API_VERSION`] in the `Stripe-Version` header. The idempotency
-//! key on session creation derives from the billing operation id
-//! ([`checkout_idempotency_key`]), so a retried creation converges.
-//!
-//! Webhook verification ([`verify_webhook_signature`]) runs over the **raw
-//! body** before any JSON parsing: `Stripe-Signature` HMAC-SHA256 with the
-//! webhook signing secret, constant-time compare, 5-minute timestamp
-//! tolerance enforced symmetrically. Any failure rejects before state is
-//! touched.
-//!
-//! Typed responses are minimal and tolerant: unknown fields are ignored,
-//! expandable id-or-object refs collapse to the id ([`string_or_id`]).
-//! Stripe errors surface as [`StripeError`] — never as entitlement
-//! changes; the reconciliation slice maps every `Err` to a fail-closed
-//! store refusal.
-
 use std::future::Future;
 use std::pin::Pin;
 
@@ -64,43 +19,22 @@ pub(crate) mod payment_evidence;
 )]
 pub(crate) mod plan_upgrade;
 
-/// Stripe API host. The transport builds `https://` URLs from this; the
-/// value is pinned here (not per-call) so a test asserts the host.
 pub const STRIPE_API_BASE: &str = "https://api.stripe.com";
 
-/// Pinned Stripe API version sent on every request (`Stripe-Version`
-/// header). Pinning keeps the response shapes below stable; a version bump
-/// is a deliberate slice with fixture updates, never silent drift.
 pub const STRIPE_API_VERSION: &str = "2024-12-18.acacia";
 
-/// Webhook timestamp tolerance: a signature older *or* newer than this
-/// many seconds from `now_unix` rejects.
 pub const WEBHOOK_TOLERANCE_SECS: i64 = 300;
 
-/// Inbound header carrying the webhook signature (lowercased by the
-/// entry before it reaches the handlers).
 pub const STRIPE_SIGNATURE_HEADER: &str = "stripe-signature";
 
-// --- Secret validation ---------------------------------------------------------
-
-/// True iff `key` is an acceptable Stripe bearer secret for this worker:
-/// a test-mode key only. `sk_live_` (and restricted/live-adjacent,
-/// empty, or blank shapes) is refused — at config load, never per
-/// request — so a live key can never be staged into serving traffic.
 pub fn valid_secret_key(key: &str) -> bool {
     valid_secret_key_for(key, false)
 }
 
-/// The mode-explicit form of [`valid_secret_key`]: `livemode == false`
-/// accepts only `sk_test_`, `livemode == true` only `sk_live_`. The key
-/// prefix must always agree with the worker's expected mode, so a test key
-/// can never be staged into a live worker nor a live key into a test one.
 pub fn valid_secret_key_for(key: &str, livemode: bool) -> bool {
     let prefix = if livemode { "sk_live_" } else { "sk_test_" };
     key.starts_with(prefix) && key.len() > prefix.len()
 }
-
-// --- Form encoding --------------------------------------------------------------
 
 /// Percent-encode one form component: unreserved bytes pass through,
 /// everything else (including `[`, `]`, spaces) becomes `%XX`. Stripe
@@ -118,9 +52,6 @@ fn form_escape(value: &str) -> String {
     out
 }
 
-/// Encode ordered `(key, value)` pairs as
-/// `application/x-www-form-urlencoded`. Order is caller-controlled and
-/// pinned by tests (deterministic fixtures, stable idempotency keys).
 pub fn form_encode(pairs: &[(&str, &str)]) -> String {
     pairs
         .iter()
@@ -129,39 +60,22 @@ pub fn form_encode(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-// --- Request builders ------------------------------------------------------------
-
-/// One Stripe API call, transport-free: the Worker entry renders this over
-/// `worker::Fetch` with the bearer key and [`STRIPE_API_VERSION`]
-/// headers. `path` carries the query string for GET lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StripeRequest {
     pub method: &'static str,
     pub path: String,
-    /// Set on creation calls; the transport renders `Idempotency-Key`.
     pub idempotency_key: Option<String>,
-    /// Form-encoded body; empty for GET/DELETE.
     pub body: String,
 }
 
-/// Idempotency key for Checkout Session creation, derived from the
-/// billing operation id: retries and lost responses replay the same key,
-/// so concurrent purchase attempts converge on one session.
 pub fn checkout_idempotency_key(operation_id: &str) -> String {
     format!("checkout-session:{operation_id}")
 }
 
-/// Idempotency key for Stripe customer creation, derived from the same
-/// operation id with a distinct prefix: the two creations can never
-/// share a key (ADR 0005 creation contract).
 pub fn customer_idempotency_key(operation_id: &str) -> String {
     format!("customer:{operation_id}")
 }
 
-/// `POST /v1/customers`. `test_clock` is the staging-proof seam: when
-/// `Some`, the customer is created under that test clock *before*
-/// Checkout. `user_id` lands in `metadata[user_id]` for operator-side
-/// binding. `operation_id` selects the customer idempotency key.
 pub fn create_customer_request(
     operation_id: &str,
     user_id: Option<&str>,
@@ -182,10 +96,6 @@ pub fn create_customer_request(
     }
 }
 
-/// `POST /v1/checkout/sessions` (`mode=subscription`). The operation id
-/// rides `client_reference_id` and both metadata maps; the Stripe
-/// idempotency key derives from it ([`checkout_idempotency_key`]), so a
-/// retried creation replays instead of minting a second session.
 pub fn create_checkout_session_request(
     operation_id: &str,
     customer_id: &str,
@@ -215,10 +125,6 @@ pub fn create_checkout_session_request(
     }
 }
 
-/// Construct a portal session request without dispatching it. All three
-/// values must be nonblank; callers remain responsible for selecting an
-/// appropriate configuration, customer binding and trusted return URL.
-/// No idempotency key: each request creates a fresh hosted session.
 pub fn create_billing_portal_session_request(
     customer_id: &str,
     configuration_id: &str,
@@ -242,7 +148,6 @@ pub fn create_billing_portal_session_request(
     })
 }
 
-/// `GET /v1/checkout/sessions/{id}`.
 pub fn retrieve_checkout_session_request(session_id: &str) -> StripeRequest {
     StripeRequest {
         method: "GET",
@@ -252,13 +157,6 @@ pub fn retrieve_checkout_session_request(session_id: &str) -> StripeRequest {
     }
 }
 
-/// `POST /v1/checkout/sessions/{id}/expire`: deliberately retire an open
-/// session before a replacement mints under a fresh operation id (price
-/// mismatch repair, dead-session replacement). Expiry is idempotent by
-/// nature — an already-expired session answers 200 with that state, so no
-/// idempotency key rides along. Expiring a complete session is a Stripe
-/// 400, which callers treat as money-landed (reconcile) or retryable,
-/// never as a green light to mint beside it.
 pub fn expire_checkout_session_request(session_id: &str) -> StripeRequest {
     StripeRequest {
         method: "POST",
@@ -268,7 +166,6 @@ pub fn expire_checkout_session_request(session_id: &str) -> StripeRequest {
     }
 }
 
-/// `GET /v1/subscriptions/{id}`.
 pub fn retrieve_subscription_request(subscription_id: &str) -> StripeRequest {
     StripeRequest {
         method: "GET",
@@ -278,9 +175,6 @@ pub fn retrieve_subscription_request(subscription_id: &str) -> StripeRequest {
     }
 }
 
-/// `DELETE /v1/subscriptions/{id}`: reconcile paths that must confirm
-/// terminal state (expiry executor, account-deletion gate). Plain cancel;
-/// proration/invoice behavior belongs to those callers' slices.
 pub fn cancel_subscription_request(subscription_id: &str) -> StripeRequest {
     StripeRequest {
         method: "DELETE",
@@ -290,9 +184,6 @@ pub fn cancel_subscription_request(subscription_id: &str) -> StripeRequest {
     }
 }
 
-/// `GET /v1/invoices/{id}` with line-price expansion. Line pagination is
-/// completed through [`list_invoice_lines_request`]; one page is never
-/// treated as the full invoice.
 pub fn retrieve_invoice_request(invoice_id: &str) -> StripeRequest {
     StripeRequest {
         method: "GET",
@@ -306,9 +197,7 @@ pub fn retrieve_invoice_request(invoice_id: &str) -> StripeRequest {
     }
 }
 
-/// `GET /v1/invoices/{id}/lines`: one page of an invoice's lines.
-/// `starting_after` continues a previous page; `limit` caps the page
-/// (Stripe max 100). Reconciliation follows `has_more` until exhausted.
+// Stripe caps a list page at 100 lines; callers follow `has_more` to the end.
 pub fn list_invoice_lines_request(
     invoice_id: &str,
     starting_after: Option<&str>,
@@ -331,13 +220,6 @@ pub fn list_invoice_lines_request(
     }
 }
 
-/// `GET /v1/invoices` filtered for reconciliation: by customer and/or
-/// subscription, optionally paid-only, newest first. At least one of
-/// `customer_id` / `subscription_id` must be `Some` — an unfiltered list
-/// is never issued (fail-closed builder: returns `None`). `starting_after`
-/// continues a previous page; the transport follows `has_more` until the
-/// list is exhausted, so reconciliation never treats one page as the full
-/// invoice set.
 pub fn list_invoices_request(
     customer_id: Option<&str>,
     subscription_id: Option<&str>,
@@ -370,11 +252,6 @@ pub fn list_invoices_request(
     })
 }
 
-// --- Typed responses ---------------------------------------------------------------
-
-/// Collapse an expandable Stripe ref: a bare id string, or an expanded
-/// object carrying `id`. Anything else (null, unexpected shape) is None —
-/// the caller treats a missing binding as fail-closed, never as a guess.
 fn string_or_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,
@@ -421,12 +298,8 @@ pub struct CheckoutSession {
     pub customer: Option<String>,
     #[serde(default, deserialize_with = "string_or_id")]
     pub subscription: Option<String>,
-    /// Redirect target for session reuse (the open session's URL, read
-    /// fresh on every retrieve — never stored, never guessed).
     #[serde(default)]
     pub url: Option<String>,
-    /// Our operation id echo (`client_reference_id`): the webhook's
-    /// binding from a completed session back to its single-flight row.
     #[serde(default)]
     pub client_reference_id: Option<String>,
     #[serde(default)]
@@ -464,9 +337,6 @@ pub struct Subscription {
 }
 
 impl Subscription {
-    /// The single applied item's `(item_id, price_id)`. Checkout-shape
-    /// subscriptions carry exactly one item; zero or several is a shape
-    /// the worker refuses to resolve (fail closed, never first-pick).
     pub fn single_item(&self) -> Option<(&str, Option<&str>)> {
         let items = self.items.as_ref()?.data.as_slice();
         let [item] = items else { return None };
@@ -495,7 +365,6 @@ pub struct InvoiceLine {
     pub period: Option<InvoiceLinePeriod>,
 }
 
-/// Both fields must be present: an omitted field is not evidence of a complete page.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct InvoiceLines {
     pub data: Vec<InvoiceLine>,
@@ -538,12 +407,6 @@ impl Invoice {
     }
 }
 
-/// A `GET /v1/invoices` list envelope:
-/// `{"object":"list","data":[...],"has_more":...}`. The endpoint never
-/// returns a bare invoice array, so the transport deserializes this
-/// envelope (never `Vec<Invoice>` directly) and follows `has_more` with
-/// `starting_after` until the list is exhausted. Both fields are required
-/// to distinguish an explicitly exhausted list from a missing page.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct InvoiceList {
     pub data: Vec<Invoice>,
@@ -568,9 +431,6 @@ struct RawEvent {
     data: Option<EventData>,
 }
 
-/// A verified Stripe event: signature checked over the raw body *before*
-/// this parse. `object` is the event's `data.object`, re-parsed by the
-/// caller into the shape the event type needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StripeEvent {
     pub id: String,
@@ -579,12 +439,6 @@ pub struct StripeEvent {
     pub object: serde_json::Value,
 }
 
-// --- Typed errors --------------------------------------------------------------------
-
-/// A Stripe call failure. `http_status` 0 means the transport never got a
-/// response; otherwise it is Stripe's status with their `code` when the
-/// body parsed. Handlers map every variant to a fail-closed refusal —
-/// never to an entitlement change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StripeError {
     pub http_status: u16,
@@ -609,8 +463,6 @@ impl StripeError {
         }
     }
 
-    /// Parse a non-2xx Stripe error body (`{"error": {...}}`).
-    /// Unparseable bodies keep the status with a sealed message.
     pub fn parse(http_status: u16, body: &[u8]) -> Self {
         #[derive(Deserialize)]
         struct ErrorBody {
@@ -639,18 +491,12 @@ impl StripeError {
 
 impl std::fmt::Display for StripeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Sealed public text: status only. Stripe messages can carry
-        // account-adjacent detail and never reach a response body.
         write!(f, "stripe request failed ({})", self.http_status)
     }
 }
 
 pub type StripeResult<T> = Result<T, StripeError>;
 
-// --- Transport seam --------------------------------------------------------------------
-
-/// Parameters for `POST /v1/customers`. Owned strings keep the trait
-/// object-safe (no borrowed lifetimes in method signatures).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateCustomer {
     pub operation_id: String,
@@ -658,9 +504,6 @@ pub struct CreateCustomer {
     pub test_clock: Option<String>,
 }
 
-/// Parameters for `POST /v1/checkout/sessions` (`mode=subscription`).
-/// `success_url` / `cancel_url` are caller-supplied (the wiring card's
-/// user-facing routes own them); this slice never invents them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateCheckoutSession {
     pub operation_id: String,
@@ -670,10 +513,6 @@ pub struct CreateCheckoutSession {
     pub cancel_url: String,
 }
 
-/// Parameters for `GET /v1/invoices` (reconciliation listing).
-/// `starting_after` seeds the first page's cursor; the transport advances
-/// it across pages itself, so callers pass `None` and receive the full
-/// list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListInvoices {
     pub customer_id: Option<String>,
@@ -683,11 +522,6 @@ pub struct ListInvoices {
     pub starting_after: Option<String>,
 }
 
-/// Stripe HTTPS transport. Implemented once in the Worker entry over
-/// `worker::Fetch` (bearer key + pinned `Stripe-Version` + idempotency
-/// headers) and by fixture fakes in tests. Boxed futures keep the trait
-/// object-safe so handlers hold `&dyn StripeTransport` without a fifth
-/// `Ctx` generic.
 pub trait StripeTransport {
     fn create_portal_session(
         &self,
@@ -737,9 +571,6 @@ pub trait StripeTransport {
     ) -> Pin<Box<dyn Future<Output = StripeResult<Subscription>> + '_>>;
 }
 
-/// No-op transport: every call is a transport failure. Used wherever a
-/// `&dyn StripeTransport` must be supplied but no Stripe call may happen
-/// (existing handler tests, unprovisioned postures).
 pub struct NoStripeTransport;
 
 impl StripeTransport for NoStripeTransport {
@@ -801,35 +632,21 @@ impl StripeTransport for NoStripeTransport {
     }
 }
 
-// --- Webhook verification ----------------------------------------------------------------
-
-/// Webhook verification failure. Every variant rejects with 400 before
-/// JSON parsing and before any state change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebhookError {
-    /// No `Stripe-Signature` header on the request.
     MissingSignature,
-    /// Header lacks a parseable `t=` timestamp or any `v1=` candidate.
     MalformedSignature,
-    /// `|now - t|` exceeds [`WEBHOOK_TOLERANCE_SECS`].
     StaleTimestamp,
-    /// No `v1=` candidate matches the computed HMAC.
     SignatureMismatch,
-    /// Signature verified but the body is not a Stripe event object.
     MalformedEvent,
 }
 
 impl std::fmt::Display for WebhookError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Sealed public text shared by all variants: the 400 body never
-        // says which check failed (no verification oracle).
         write!(f, "invalid webhook")
     }
 }
 
-/// Decode a lowercase (or upper) hex signature candidate. `None` on any
-/// non-hex byte or odd length — a malformed candidate simply never
-/// matches, it never errors the whole header.
 fn hex_decode(candidate: &str) -> Option<Vec<u8>> {
     if !candidate.len().is_multiple_of(2) || candidate.is_empty() {
         return None;
@@ -881,11 +698,6 @@ fn parse_signature_header(header: &str) -> Option<ParsedSignature<'_>> {
     })
 }
 
-/// Verify a Stripe webhook: HMAC-SHA256 over `"{t}.{raw_body}"` with the
-/// webhook signing secret, constant-time compared against every `v1=`
-/// candidate, timestamp within [`WEBHOOK_TOLERANCE_SECS`] of `now_unix`.
-/// Returns the parsed event on success. Verification precedes parsing:
-/// a body that fails verification is never deserialized.
 pub fn verify_webhook_signature(
     raw_body: &[u8],
     header: &str,
@@ -905,8 +717,6 @@ pub fn verify_webhook_signature(
     let mut matched = false;
     for candidate in &parsed.candidates {
         if let Some(bytes) = hex_decode(candidate) {
-            // Length mismatch rejects without comparing (only the length
-            // leaks, never content); content compares in constant time.
             if bytes.len() == expected.len() && bytes.as_slice().ct_eq(&expected[..]).into() {
                 matched = true;
             }
@@ -918,8 +728,6 @@ pub fn verify_webhook_signature(
     parse_event(raw_body)
 }
 
-/// Parse a verified webhook body into its event envelope. Rejects bodies
-/// without a string `id`, `type`, boolean `livemode`, or object `data.object`.
 fn parse_event(raw_body: &[u8]) -> Result<StripeEvent, WebhookError> {
     let raw: RawEvent =
         serde_json::from_slice(raw_body).map_err(|_| WebhookError::MalformedEvent)?;
@@ -939,9 +747,6 @@ fn parse_event(raw_body: &[u8]) -> Result<StripeEvent, WebhookError> {
     })
 }
 
-/// Test helper: render a `Stripe-Signature` header for `raw_body` at
-/// timestamp `t` with `secret` (mirrors Stripe's signing, so fixtures
-/// carryindependent vectors, not copies of the verifier).
 #[cfg(test)]
 pub fn test_signature_header(raw_body: &[u8], t: i64, secret: &str) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("test secret");
@@ -959,8 +764,6 @@ mod tests {
 
     const SECRET: &str = "whsec_test_vector_secret";
     const NOW: i64 = 1_786_032_000;
-
-    // --- Secret validation --------------------------------------------------
 
     #[test]
     fn test_keys_validate_and_live_keys_refuse() {
@@ -986,8 +789,6 @@ mod tests {
         assert!(!valid_secret_key_for("sk_live_", true));
         assert!(!valid_secret_key_for("rk_live_anything", true));
     }
-
-    // --- Request builders ----------------------------------------------------
 
     #[test]
     fn customer_create_carries_test_clock_seam() {
@@ -1062,7 +863,6 @@ mod tests {
         assert_eq!(page.path, "/v1/invoices/in_123/lines?limit=100");
         let next = list_invoice_lines_request("in_123", Some("li_9"), 100);
         assert!(next.path.contains("starting_after=li_9"), "{}", next.path);
-        // Filtered lists only: an unfiltered list is never issued.
         assert!(list_invoices_request(None, None, true, 10, None).is_none());
         let filtered =
             list_invoices_request(Some("cus_1"), Some("sub_1"), true, 10, None).expect("filtered");
@@ -1090,8 +890,6 @@ mod tests {
 
     #[test]
     fn invoice_list_envelope_parses_the_real_list_shape() {
-        // `GET /v1/invoices` returns a list envelope, never a bare array:
-        // a `Vec<Invoice>` parse of this body fails, the envelope parses.
         let body = serde_json::json!({
             "object": "list",
             "data": [
@@ -1164,8 +962,6 @@ mod tests {
             customer_idempotency_key("op-1")
         );
     }
-
-    // --- Response tolerance ---------------------------------------------------
 
     #[test]
     fn responses_ignore_unknown_fields_and_collapse_expanded_refs() {
@@ -1247,8 +1043,6 @@ mod tests {
         );
     }
 
-    // --- Webhook verification ----------------------------------------------------
-
     fn event_body() -> Vec<u8> {
         serde_json::json!({
             "id": "evt_123",
@@ -1274,19 +1068,16 @@ mod tests {
     fn tampered_body_bad_signature_and_stale_timestamp_reject() {
         let body = event_body();
         let header = test_signature_header(&body, NOW, SECRET);
-        // Tampered body under a valid header.
         let mut tampered = body.clone();
         tampered[10] ^= 0x01;
         assert_eq!(
             verify_webhook_signature(&tampered, &header, SECRET, NOW),
             Err(WebhookError::SignatureMismatch)
         );
-        // Wrong secret.
         assert_eq!(
             verify_webhook_signature(&body, &header, "whsec_wrong", NOW),
             Err(WebhookError::SignatureMismatch)
         );
-        // Garbage header.
         for bad in ["", "t=abc,v1=00", "v1=00", "t=1"] {
             assert_eq!(
                 verify_webhook_signature(&body, bad, SECRET, NOW),
@@ -1294,7 +1085,6 @@ mod tests {
                 "header {bad:?}"
             );
         }
-        // Stale and far-future timestamps reject (symmetric tolerance).
         for t in [NOW - 301, NOW + 301, NOW - 100_000] {
             let stale = test_signature_header(&body, t, SECRET);
             assert_eq!(
@@ -1303,7 +1093,6 @@ mod tests {
                 "t={t}"
             );
         }
-        // Boundary (exactly 300s) still verifies.
         for t in [NOW - 300, NOW + 300] {
             let edge = test_signature_header(&body, t, SECRET);
             verify_webhook_signature(&body, &edge, SECRET, NOW).expect("edge verifies");
@@ -1344,7 +1133,6 @@ mod tests {
         );
         assert_eq!(err.http_status, 402);
         assert_eq!(err.code.as_deref(), Some("card_declined"));
-        // Display never carries Stripe's message text.
         assert!(!err.to_string().contains("declined"));
         let opaque = StripeError::parse(500, b"<html>bad gateway</html>");
         assert_eq!(opaque.http_status, 500);

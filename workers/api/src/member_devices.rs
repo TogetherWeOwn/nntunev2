@@ -1,18 +1,3 @@
-//! Connected devices: a member's live player sessions and the remote-control
-//! commands between them. Pure model, request parsing and SQL for migration
-//! 0093; `handlers/member_devices_http.rs` routes, `worker_entry` runs the SQL.
-//!
-//! A device is a client playback session id (the `session_id` it sends to
-//! `POST /v1/plays`). It is live while it synced under 45 s ago (the playback
-//! lease TTL), and a member keeps at most 8 live. A command is a 30 s mailbox
-//! row for one target; the target's sync deletes it, so each command is
-//! delivered at most once. A command carries track ids only. Never a grant, a
-//! stream URL or a receipt: the target mints its own grant through
-//! `POST /v1/plays`, so every playback gate applies to it unchanged.
-//!
-//! The SQL below spells those limits, and the 250 ms floor between one device's
-//! syncs, as literals.
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -21,7 +6,6 @@ use crate::ledger::{is_valid_key_field, MAX_TRACK_ID_LEN};
 pub const MAX_DEVICE_ID_LEN: usize = 128;
 const MAX_LABEL_CHARS: usize = 40;
 const MAX_QUEUE: usize = 100;
-/// Client poll cadence hints: fast while another device is live to command.
 pub const BUSY_POLL_MS: u64 = 2_000;
 pub const IDLE_POLL_MS: u64 = 15_000;
 
@@ -30,7 +14,6 @@ fn is_object(body: &[u8]) -> bool {
     body.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'{')
 }
 
-/// URL-safe, so a device id can sit in a path segment unescaped.
 pub fn valid_device_id(id: &str) -> bool {
     is_valid_key_field(id, MAX_DEVICE_ID_LEN)
 }
@@ -66,17 +49,14 @@ impl DeviceKind {
     }
 }
 
-/// What a device last reported about its own player.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceState {
     pub track_id: Option<String>,
-    /// `None` exactly when there is no track.
     pub position_ms: Option<i32>,
     pub paused: bool,
     pub volume: u8,
 }
 
-/// A validated sync request. Build it only through [`Sync::parse`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sync {
     pub device_id: String,
@@ -104,7 +84,6 @@ struct StateBody {
 }
 
 impl Sync {
-    /// `body` is the raw request body. Anything out of bounds is `None`.
     pub fn parse(body: &[u8]) -> Option<Self> {
         if !is_object(body) {
             return None;
@@ -155,8 +134,6 @@ pub struct StateView {
     pub position_ms: Option<i32>,
     pub paused: bool,
     pub volume: i32,
-    /// Age of this report. With `position_ms` it dates a playing position, and
-    /// the newest unpaused report is the active player.
     pub state_ago_ms: i64,
 }
 
@@ -166,7 +143,6 @@ pub struct DeviceView {
     pub label: String,
     pub kind: DeviceKind,
     pub is_self: bool,
-    /// `None` until the device first reports a state.
     pub state: Option<StateView>,
     pub seen_ago_ms: i64,
 }
@@ -185,7 +161,6 @@ pub struct SyncReply {
 }
 
 impl SyncReply {
-    /// Fast polling only pays while another live device could send a command.
     pub fn poll_hint_ms(&self) -> u64 {
         if self.devices.iter().any(|device| !device.is_self) {
             BUSY_POLL_MS
@@ -198,7 +173,6 @@ impl SyncReply {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncOutcome {
     Synced(SyncReply),
-    /// The same device synced again within 250 ms; nothing was written.
     Throttled,
 }
 
@@ -235,7 +209,6 @@ struct VolumeArgs {
 }
 
 impl Command {
-    /// `body` is the raw request body. Each kind takes exactly its own args.
     pub fn parse(body: &[u8]) -> Option<Self> {
         if !is_object(body) {
             return None;
@@ -279,7 +252,6 @@ impl Command {
         }
     }
 
-    /// The validated args, re-serialized: what is stored is never the raw input.
     pub fn args_json(&self) -> String {
         match self {
             Self::Volume { level } => serde_json::json!({"level": level}).to_string(),
@@ -291,22 +263,12 @@ impl Command {
     }
 }
 
-/// One statement: lock the account row, evict dead and surplus devices, then
-/// upsert this one. Returns `accounts` (0 when the account is gone or being
-/// deleted) and `written` (0 when this device synced under 250 ms ago). The
-/// other seven newest live devices stay; this device is always kept.
-// Two new devices syncing at once can briefly leave nine rows; the next sync evicts the extra.
 pub const UPSERT_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), evicted AS (DELETE FROM public.member_devices WHERE user_id = (SELECT id FROM account) AND device_id <> $2 AND device_id NOT IN (SELECT device_id FROM public.member_devices WHERE user_id = $1 AND device_id <> $2 AND seen_at > now() - interval '45 seconds' ORDER BY seen_at DESC, device_id LIMIT 7)), written AS (INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at) SELECT id, $2, $3, $4, $6, $7, $8, $9, CASE WHEN $5 THEN now() END, now() FROM account ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, seen_at = EXCLUDED.seen_at, track_id = CASE WHEN $5 THEN EXCLUDED.track_id ELSE d.track_id END, position_ms = CASE WHEN $5 THEN EXCLUDED.position_ms ELSE d.position_ms END, paused = CASE WHEN $5 THEN EXCLUDED.paused ELSE d.paused END, volume = CASE WHEN $5 THEN EXCLUDED.volume ELSE d.volume END, state_at = CASE WHEN $5 THEN EXCLUDED.state_at ELSE d.state_at END WHERE d.seen_at <= now() - interval '250 milliseconds' RETURNING 1) SELECT (SELECT count(*) FROM account) AS accounts, (SELECT count(*) FROM written) AS written";
 
-/// The member's live devices.
 pub const LIST_SQL: &str = "SELECT device_id, label, kind, track_id, position_ms, paused, volume::int4 AS volume, device_id = $2 AS is_self, GREATEST(0, (EXTRACT(EPOCH FROM now() - seen_at) * 1000)::bigint) AS seen_ago_ms, CASE WHEN state_at IS NULL THEN NULL ELSE GREATEST(0, (EXTRACT(EPOCH FROM now() - state_at) * 1000)::bigint) END AS state_ago_ms FROM public.member_devices WHERE user_id = $1 AND seen_at > now() - interval '45 seconds' ORDER BY device_id";
 
-/// Delete this device's mailbox and the member's expired commands, and return
-/// the fresh ones for this device.
 pub const POP_SQL: &str = "WITH popped AS (DELETE FROM public.device_commands WHERE user_id = $1 AND (target_device_id = $2 OR created_at <= now() - interval '30 seconds') RETURNING id, target_device_id, kind, args::text AS args, created_at) SELECT id, kind, args FROM popped WHERE target_device_id = $2 AND created_at > now() - interval '30 seconds' ORDER BY id";
 
-/// Queue one command for a live device of the same member; no row back means
-/// the target is not theirs or not live. Expired commands are purged here.
 pub const COMMAND_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), purged AS (DELETE FROM public.device_commands WHERE user_id = $1 AND created_at <= now() - interval '30 seconds') INSERT INTO public.device_commands (user_id, target_device_id, kind, args, created_at) SELECT d.user_id, d.device_id, $3, $4::jsonb, now() FROM public.member_devices d JOIN account ON account.id = d.user_id WHERE d.device_id = $2 AND d.seen_at > now() - interval '45 seconds' RETURNING id";
 
 pub const REMOVE_SQL: &str =

@@ -113,6 +113,26 @@ pub(super) async fn exercise(
     assert!(catalogue(writer, bot, OTHER_KEY, None, None, None)
         .await
         .is_empty());
+    // A member-owned namespace is never served to a service key. Owners are
+    // immutable, so stage one in a rolled-back transaction with triggers off.
+    writer
+        .batch_execute("BEGIN; SET LOCAL session_replication_role = replica")
+        .await
+        .unwrap();
+    let owned = writer
+        .execute(
+            "UPDATE public.storage_library_namespaces n SET owner_id = $2
+             FROM public.catalogue_s3_sources s
+             JOIN public.storage_validated_digest_winners w ON w.object_id = s.object_id
+             WHERE s.track_id = $1::text::uuid AND (n.id, n.environment_id) = (w.library_id, w.environment_id)",
+            &[&track, &other],
+        )
+        .await
+        .unwrap();
+    let served = catalogue(writer, bot, BOT_KEY, None, None, None).await;
+    writer.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(owned, 1);
+    assert!(served.is_empty());
     let unadmitted_recording = "00000000-0000-4000-8000-000000000001";
     let unadmitted: String = writer
         .query_one(

@@ -7,7 +7,6 @@
 		state: AbsoluteSeekState; compact?: boolean; stacked?: boolean;
 		seek: (attachment: number, seconds: number, replay: boolean) => void;
 	} = $props();
-	// The keyed child keeps its original receipt even before DOM teardown flushes.
 	const attachment = untrack(() => state.attachment);
 	const elapsed = $derived(formatDuration(state.elapsed));
 	let pointerReplay: boolean | undefined;
@@ -18,8 +17,6 @@
 	function input(event: Event & { currentTarget: HTMLInputElement }): void {
 		const control = event.currentTarget;
 		const requested = control.valueAsNumber;
-		// Browser input is a request, not evidence. Restore the observed value
-		// even if refusal leaves the owner's snapshot unchanged.
 		control.valueAsNumber = value;
 		seek(attachment, requested, pointerReplay ?? true);
 		if (pointerReplay !== undefined) pointerReplay = false;

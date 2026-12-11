@@ -1,8 +1,4 @@
 <script lang="ts">
-	/**
-	 * Settings control for private listening. Browser playback binds to the account only once a
-	 * verified library read has run, so this mounts that read itself.
-	 */
 	import { onMount } from 'svelte';
 	import { createLibraryListing } from '../library/listing.svelte.js';
 	import { getAppPlayer } from './appPlayerContext.js';

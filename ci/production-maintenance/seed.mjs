@@ -119,7 +119,7 @@ export async function seedMaintenance({ account, token, worker, sha, routeProof,
     main_module: 'worker.mjs', compatibility_date: '2026-10-01', bindings: [],
     annotations: { 'workers/tag': sha, 'workers/message': marker },
     modules: [{ name: 'worker.mjs', content_type: 'application/javascript+module', content_base64: code.toString('base64') }],
-  }).catch(() => null); // The upload may have committed before the response failed.
+  }).catch(() => null);
 
   const active = await api(`${script}/deployments${page}`, 'Deployment readback');
   requireCompletePage(active, active.result.deployments, 1, 'deployments');

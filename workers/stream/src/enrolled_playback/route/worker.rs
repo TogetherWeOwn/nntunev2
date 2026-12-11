@@ -93,8 +93,6 @@ pub(crate) async fn serve(
             let error = result.err().unwrap_or_else(ApiError::internal_error);
             let _ = ready.send(api_error_response(&error, None));
         }
-        // Log-only: charge the bytes the response actually wrote, after the
-        // client is done, so the clock adds no latency and cannot touch playback.
         let admit = delivered
             .as_ref()
             .zip(source.as_ref().and_then(|s| s.clock()))

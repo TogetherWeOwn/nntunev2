@@ -9,8 +9,6 @@
 	type Appearance = 'system' | 'light' | 'dark';
 	const APPEARANCE_CHOICES = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const;
 
-	// The items of the root layout's account menu. The layout owns the open/close and focus handling;
-	// this module loads only on member routes so signed-out pages skip the message catalogues.
 	let { appearance, choose, accountCurrent, settingsCurrent, close }: {
 		appearance: Appearance;
 		choose: (value: Appearance) => void;
@@ -22,7 +20,7 @@
 	const ordinary = (event: MouseEvent) =>
 		event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 
-	// Chromium offers its own install dialog; every other browser follows the link to the manual steps.
+	// Only Chromium offers its own install dialog; other browsers follow the link to the manual steps.
 	function installClick(event: MouseEvent): void {
 		if (!install.ready || !ordinary(event)) return;
 		event.preventDefault();
@@ -30,7 +28,6 @@
 		void install.prompt();
 	}
 
-	// The shortcuts dialog lives on Settings.
 	function shortcutsClick(event: MouseEvent): void {
 		if (!ordinary(event)) return;
 		event.preventDefault();

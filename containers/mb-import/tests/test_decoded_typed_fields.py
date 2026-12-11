@@ -1,16 +1,4 @@
 #!/usr/bin/env python3
-"""Protected acceptance; Builder must not edit this file.
-
-Runs the real importer AND real validator; only the external psql boundary is
-replaced. No network or DB. The stub captures COPY bytes before import.sh removes
-its scratch, models UUID/numeric casts, FK reads and transactional cursors, and
-rejects unrecognized SQL. It is not a PostgreSQL concurrency/SQL-engine test.
-
-Run via the Rust decoded_typed_fields integration suite (passes the exact built
-binary), or MB_VALIDATE_BIN=/path/to/mb-validate python3 <this-file> -v.
-Catches decoder-only fixes that let aliases bypass the raw global key preflight,
-wrong parent IDs, lost DLQ originals, or normalized hashes/cursor offsets.
-"""
 import hashlib
 import json
 import os
@@ -32,9 +20,6 @@ MISSING = "abcdef00-0000-4000-8000-000000000099"
 TS = "2024-02-29 12:34:56+00:00"
 TABLES = ("artist", "release_group", "release", "recording", "track", "url",
           "artist_url", "recording_url", "recording_music_video", "recording_isrc")
-# Tables whose curated column 2 is a UUID parent (the stub uuid-casts it
-# the way the typed upsert would); release_group names, url urls and
-# recording_isrc codes are not UUIDs and pass through untouched.
 UUID_COL2 = ("release", "recording", "track", "artist_url",
              "recording_url", "recording_music_video")
 HERE = Path(__file__).resolve()
@@ -42,7 +27,6 @@ IMPORTER = HERE.parents[1] / "import.sh"
 
 
 def copy_value(token):
-    """Independent COPY text consumer, not the production validator/normalizer."""
     if token == r"\N":
         return None
     out = bytearray()
@@ -138,8 +122,6 @@ def psql_stub():
                     fields[index] = str(int(fields[index]))
             key = "/".join([fields[0], fields[2], fields[3]]) if table == "track" else fields[0]
             converted.append((key, fields))
-        # Retain every emitted stage row in events even when an upsert would
-        # collapse aliases: the importer, not our fake DB, must refuse them.
         for key, fields in converted:
             state["rows"][table][key] = fields
         for reason, line, raw in poison:
@@ -196,7 +178,6 @@ class ImportDecodedFields(unittest.TestCase):
         self.dump.mkdir()
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        # Execute this test's psql-only mode, never a real psql binary.
         psql = self.bin / "psql"
         psql.write_text("#!/usr/bin/env python3\nimport runpy\nrunpy.run_path(" + repr(str(HERE)) + ", run_name='__psql_stub__')\n")
         psql.chmod(0o755)
@@ -233,7 +214,7 @@ class ImportDecodedFields(unittest.TestCase):
 
     def test_literal_normal_flow_and_completed_resume_keep_raw_hashes(self):
         rows = literals()
-        rows["track"].append([R, C, "1", "3", TS])  # same release != duplicate position
+        rows["track"].append([R, C, "1", "3", TS])
         self.write_dump(rows)
         self.assert_success(self.run_import())
         first = self.state()

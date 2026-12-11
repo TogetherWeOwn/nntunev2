@@ -80,7 +80,6 @@ test('invited playback advances once after an absolute seek near the end', async
 	await expect(audio).toHaveCount(0);
 	expect(grants).toHaveLength(0);
 
-	// Record play attempts and forward to the browser's real decoder.
 	const playCalls = await page.evaluateHandle(() => {
 		const sources: (string | null)[] = [];
 		const nativePlay = HTMLMediaElement.prototype.play;
@@ -109,7 +108,6 @@ test('invited playback advances once after an absolute seek near the end', async
 		}
 		return { beforeSeek, events };
 	});
-	// Leave enough media after the seek for the browser to play to the end.
 	expect((await seekViaPlayerUi(page, audio, 0.82)).surface).toBe('custom');
 	await expect.poll(async () => (await firstMedia.jsonValue()).events.map(({ type }) => type))
 		.toEqual(['seeked', 'ended']);

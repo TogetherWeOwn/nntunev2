@@ -1,19 +1,3 @@
-//! Chrome Device Bound Session Credentials (DBSC).
-//!
-//! Behind the `dbsc_enabled` admin setting (default off). When on, a sign-in
-//! response offers the browser a registration. A browser that supports it
-//! proves possession of a device key (TPM-backed on Windows); the session cookie
-//! then becomes a 10-minute cookie that only that key can renew. Every other
-//! browser ignores the offer and keeps today's 24-hour cookie.
-//!
-//! Two routes, both unauthenticated by cookie and authenticated by the proof:
-//! - `POST /v1/session/dbsc/start`: the proof answers the challenge from the
-//!   sign-in response and carries the public key (ES256 only).
-//! - `POST /v1/session/dbsc/refresh`: a bare request gets a 403 and a
-//!   challenge; the retry carries a proof signed by the stored key.
-//!
-//! The freshness rule lives in `session::verify_session`: a bound token is
-//! refused 10 minutes after `issued_at`, whichever route it arrives on. Spec:
 //! <https://w3c.github.io/webappsec-dbsc/>.
 
 use super::*;
@@ -26,12 +10,9 @@ pub const REFRESH_PATH: &str = "/v1/session/dbsc/refresh";
 const PURPOSE_START: &str = "start";
 const PURPOSE_REFRESH: &str = "refresh";
 const PROOF_BYTES_MAX: usize = 2048;
-/// Per client address, per `PROOF_WINDOW_SECS`: every member's browser asks once
-/// per cookie lifetime, so this leaves room for a shared address.
 const PROOFS_PER_IP: u64 = 600;
 const PROOF_WINDOW_SECS: u64 = session::DBSC_COOKIE_TTL_SECS;
 
-/// The device key, in the order and spelling stored in `sessions.dbsc_public_key`.
 #[derive(Serialize, Deserialize)]
 struct Jwk {
     crv: String,
@@ -41,7 +22,6 @@ struct Jwk {
 }
 
 impl Jwk {
-    /// A P-256 key with both coordinates 32 bytes and on the curve.
     fn parse(value: &serde_json::Value) -> Option<Self> {
         let text;
         let object = match value {
@@ -75,7 +55,6 @@ impl Jwk {
     }
 }
 
-/// A `dbsc+jwt` the browser signed. The signature is not yet checked.
 struct Proof {
     header: serde_json::Value,
     payload: serde_json::Value,
@@ -109,7 +88,6 @@ impl Proof {
         })
     }
 
-    /// The challenge the browser echoes back (`jti`).
     fn challenge(&self) -> Option<&str> {
         self.payload["jti"].as_str()
     }
@@ -141,7 +119,6 @@ impl Proof {
     }
 }
 
-/// A structured-field string header value, without its quotes or parameters.
 fn sf_string(value: &str) -> &str {
     let value = value.trim();
     let value = value.strip_prefix('"').unwrap_or(value);
@@ -155,7 +132,6 @@ fn header<'h>(headers: &'h HashMap<String, String>, name: &str) -> Option<&'h st
         .filter(|value| !value.is_empty())
 }
 
-/// The cookie's `Max-Age`: a full bound lifetime, never past the row's expiry.
 fn bound_cookie(token: &str, record: &SessionRecord, now: u64) -> String {
     session::set_cookie_header(
         token,
@@ -163,7 +139,6 @@ fn bound_cookie(token: &str, record: &SessionRecord, now: u64) -> String {
     )
 }
 
-/// Answer the browser's proof request, or `None` for any other request.
 pub(crate) async fn route<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -178,7 +153,6 @@ where
     if req.method != "POST" || !matches!(req.path.as_str(), START_PATH | REFRESH_PATH) {
         return None;
     }
-    // Off, the registration route is as absent as any unknown path.
     if req.path == START_PATH && !ctx.dbsc_enabled().await {
         return Some(not_found());
     }
@@ -200,8 +174,6 @@ where
     })
 }
 
-/// `POST /v1/session/dbsc/start`: bind a device key to the session the
-/// sign-in response named, and swap its cookie for the short-lived one.
 async fn start<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, headers: &HashMap<String, String>) -> Response
 where
     S: Store + SingleUseStore,
@@ -274,10 +246,6 @@ where
     response
 }
 
-/// `POST /v1/session/dbsc/refresh`: with no proof, issue a challenge; with one,
-/// check it against the stored key and hand out the next short-lived cookie.
-/// With the setting off, the same proof ends the binding instead: the member
-/// gets an ordinary cookie and the browser is told to stop.
 async fn refresh<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     headers: &HashMap<String, String>,
@@ -318,7 +286,6 @@ where
     if !proof.signed_by(&stored_key) {
         return generic_auth();
     }
-    // An unreadable setting must not end a binding: only a read of "off" does.
     match ctx.dbsc_setting().await {
         Ok(true) => {}
         Ok(false) => return unwind(ctx, &record).await,
@@ -340,8 +307,6 @@ where
     response
 }
 
-/// Setting turned off: replace the bound cookie with an ordinary one, and stop
-/// the browser's session. The counter moves, so no short-lived copy survives.
 async fn unwind<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, record: &SessionRecord) -> Response
 where
     S: Store + SingleUseStore,
@@ -395,7 +360,6 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    /// The admin setting, `Err` when it cannot be read.
     pub(super) async fn dbsc_setting(&self) -> Result<bool, StoreError> {
         const KEY: crate::admin::SettingKey = crate::admin::SettingKey::DbscEnabled;
         let rows = self.store.app_settings().await?;
@@ -407,12 +371,10 @@ where
             == 1)
     }
 
-    /// The setting where an unreadable value means off: sign-in stays as it is today.
     pub(super) async fn dbsc_enabled(&self) -> bool {
         self.dbsc_setting().await.unwrap_or(false)
     }
 
-    /// Offer the browser a device-bound session on a sign-in response.
     pub(super) async fn offer_dbsc(&self, response: &mut Response, session_id: &str) {
         if !self.dbsc_enabled().await {
             return;

@@ -1,18 +1,4 @@
 <script lang="ts">
-	/**
-	 * The big header of a collection page (album, playlist, Liked Songs, artist, track): a cover, an
-	 * eyebrow, a huge title and a meta line, over a gradient that runs from the cover's dominant
-	 * colour, sampled on a canvas, down to the pane. It falls back to the accent tint when the cover
-	 * cannot be read (no cover, still loading, or a cross-origin image without CORS headers).
-	 *
-	 * eyebrow  "Playlist", "Album", "Single", "Song"
-	 * title    the collection's name
-	 * artUrl   cover URL; `round` crops it to a circle (artists)
-	 * cover    replaces the cover, e.g. the Liked Songs heart tile; no colour is sampled then, and
-	 *          `tint` can pick the gradient's colour instead (any CSS colour)
-	 * name     replaces the title text inside the heading, e.g. the playlist rename field
-	 * meta     the meta line: owner or artist, year, "N songs, H hr M min"; the parts get "·" between
-	 */
 	import type { Snippet } from 'svelte';
 	import Icon from '../design/Icon.svelte';
 	import Artwork from '../player/Artwork.svelte';
@@ -41,7 +27,6 @@
 	{#snippet face()}
 		{#if cover}{@render cover()}{:else}<Artwork src={artUrl} sizes="(max-width: 40rem) 15rem, 14.5rem" eager alt="" class="image" />{/if}
 	{/snippet}
-	<!-- <svelte:element> costs every first load more than two tags do -->
 	{#if onedit}
 		<button type="button" class="cover edit" class:round aria-label={editLabel} onclick={onedit}>{@render face()}<span class="hover">{editLabel}</span></button>
 	{:else}

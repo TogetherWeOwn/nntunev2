@@ -1,8 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openQueue } from './helpers/library-page.js';
 
-// Supplemental regression coverage; the independently authored acceptance bank
-// stays unchanged. All library and media inputs are synthetic and local.
 const ITEMS = [
 	{ id: 'coral', title: 'Coral Night', streamUrl: '/test-audio/coral' },
 	{ id: 'pine', title: 'Pine Morning', streamUrl: '/test-audio/pine' }
@@ -41,7 +39,6 @@ async function openLink(page: Page, { waitForMetadata = false } = {}) {
 		'data-track-id',
 		'coral'
 	);
-	// Ensure the initial post-mount attempt happened before dispatching events.
 	await expect
 		.poll(() => page.getByTestId('audio-player').getAttribute('data-seek-attempts'))
 		.not.toBeNull();
@@ -78,7 +75,6 @@ test('durationchange clamps an already applied unknown-duration seek once', asyn
 		element.dispatchEvent(new Event('durationchange'));
 	});
 	await expect.poll(() => audioTime(page)).toBe(60);
-	// A completed pending seek must not replay on later duration events.
 	await page.getByTestId('audio-player').evaluate((element: HTMLAudioElement) => {
 		element.currentTime = 12;
 		element.dispatchEvent(new Event('durationchange'));

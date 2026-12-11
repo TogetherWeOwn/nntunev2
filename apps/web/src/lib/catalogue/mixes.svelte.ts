@@ -11,7 +11,6 @@ type MixesState =
 	| { kind: 'ready'; data: Mixes }
 	| { kind: 'error'; reference?: string };
 
-/** Home, the hub and a mix page share one read for this long. */
 const FRESH_MS = 60_000;
 
 function createMixesStore() {
@@ -21,7 +20,6 @@ function createMixesStore() {
 	let pendingKey = '';
 	let pending: Promise<void> | undefined;
 	let abort: AbortController | undefined;
-	// Mixes belong to one account; the next member must not see them.
 	const account = observeAccountSession(() => {
 		abort?.abort();
 		pending = undefined;
@@ -29,10 +27,8 @@ function createMixesStore() {
 		state = { kind: 'idle' };
 	});
 
-	/** Saved artists steer the mixes; the server only reads them for this answer. */
 	const follow = () => saved.list('artist').map((item) => item.id).filter(isMbid).sort();
 
-	/** No account scope to read under: ask the server who this is, so a gone session says sign in and a failure has a reference. */
 	async function withoutOwner(signal: AbortSignal): Promise<MixesState> {
 		try {
 			await new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }).getMemberSettings(signal);
@@ -65,7 +61,6 @@ function createMixesStore() {
 		get state() {
 			return state;
 		},
-		/** Reads the mixes unless a read from the last minute (or one in flight) already answers it; `retry` always reads. */
 		load(retry = false): Promise<void> {
 			account.prepare();
 			saved.sync();
@@ -73,7 +68,6 @@ function createMixesStore() {
 			const key = ids.join(',');
 			if (!retry && state.kind === 'ready' && key === readKey && Date.now() - readAt < FRESH_MS) return Promise.resolve();
 			if (!retry && pending && key === pendingKey) return pending;
-			// Old mixes stay on screen while a newer answer is on its way.
 			if (state.kind !== 'ready') state = { kind: 'loading' };
 			pendingKey = key;
 			abort?.abort();
@@ -84,7 +78,6 @@ function createMixesStore() {
 
 export const mixes = createMixesStore();
 
-/** Call while a component initialises: reads the mixes now, and again whenever an account change empties the store. */
 export function loadMixesWhileMounted() {
 	onMount(() => void mixes.load());
 	$effect(() => {

@@ -1,5 +1,3 @@
-"""Match the protected Worker reply to the deployed version and admitted SQL pins."""
-
 import json
 import os
 import re

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Exercise the scratch runner with a stub, never a database.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 dir="$(mktemp -d)"
@@ -43,7 +42,6 @@ exit 3
 STUB
 chmod +x "$dir/psql"
 
-# A non-hosted scratch run must finish, applying migrations and SQL tests.
 env -i PATH="$dir:$PATH" DATABASE_URL=postgresql://scratch/db PSQL_LOG="$dir/calls" \
   bash "$root/workers/api/tests/run_migration_tests.sh" >"$dir/output"
 grep -q 'migration tests passed' "$dir/output"
@@ -81,7 +79,6 @@ run_hosted 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci' >"$dir/
 grep -Fq 'nntune_ci?hostaddr=127.0.0.1' "$dir/hosted-calls"
 grep -Fq 'hosted_ingest_session_fixture=true' "$dir/hosted-calls"
 
-# A psql error must still stop the runner before the success message.
 status=0
 env -i PATH="$dir:$PATH" DATABASE_URL=postgresql://scratch/db PSQL_LOG="$dir/calls" PSQL_EXIT=42 \
   bash "$root/workers/api/tests/run_migration_tests.sh" >"$dir/output" || status=$?

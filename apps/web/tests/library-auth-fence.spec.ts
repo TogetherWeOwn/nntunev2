@@ -23,7 +23,6 @@ test('a verifier outage allows Retry; replacement retires the player and keeps d
 	const time = () => page.getByTestId('audio-player').evaluate((el: HTMLAudioElement) => el.currentTime);
 	await expect.poll(time).toBeGreaterThan(0);
 	await openQueue(page);
-	// An outage, not one failed call: the idle-device session check also reads the verifier on a timer.
 	outage = true;
 	await pageAction(page, 'Refresh');
 	await expect(retry).toBeVisible();
@@ -55,7 +54,6 @@ test('a verifier outage allows Retry; replacement retires the player and keeps d
 	await pageAction(page, 'Refresh');
 	await expect(page.getByRole('alert')).toContainText('Your session changed');
 	for (const id of ['queue-item', 'library-item', 'audio-player']) await expect(page.getByTestId(id)).toHaveCount(0);
-	// A replaced session found here is not a sign-out: nothing is broadcast and device data stays.
 	expect(await page.evaluate((key) => [localStorage.getItem(key), document.body.dataset.authBroadcast], favoritesKey))
 		.toEqual(['["track"]', undefined]);
 });

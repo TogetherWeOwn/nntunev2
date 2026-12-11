@@ -1,15 +1,6 @@
-//! `POST /v1/me/devices/sync`, `POST /v1/me/devices/{id}/commands` and
-//! `DELETE /v1/me/devices/{id}`: Connect to a device. Cookie session and exact
-//! Origin only, scoped to the caller's own account. The model, limits and SQL
-//! are in `crate::member_devices`.
-
 use super::*;
 use crate::member_devices::{Command, Sync, SyncOutcome};
 
-/// Commands are user taps, so a minute's worth is generous. Sync polls skip the
-/// slot store: one slot write per 2 s poll would double the cost of the
-/// heartbeat. The upsert floors a known device at 4 syncs a second; a fresh
-/// device id is not floored, the same per-account posture as the lease heartbeat.
 const COMMANDS_PER_MIN: u64 = 60;
 const COMMAND_WINDOW_SECS: u64 = 60;
 

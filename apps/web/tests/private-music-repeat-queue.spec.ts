@@ -100,7 +100,6 @@ test('invited Library Repeat Queue follows the edited order and wraps with a fre
 	await expect(audio).toHaveCount(0);
 	expect(grantRequests).toHaveLength(0);
 
-	// Observe the Chromium media lifecycle, including replay from already buffered bytes.
 	const observed = await page.evaluateHandle((audioId) => {
 		const plays: string[] = [];
 		const loads: string[] = [];
@@ -134,7 +133,6 @@ test('invited Library Repeat Queue follows the edited order and wraps with a fre
 		const paths = played.map(({ id }, index) => mediaPath(id, tab, index + 1));
 		await expectPlaying(start, paths[0]!);
 
-		// Each completion reaches the next track without any transport action.
 		for (const [index, release] of releaseGrants.entries()) {
 			const previous = played[index]!;
 			const target = played[index + 1]!;

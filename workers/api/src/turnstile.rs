@@ -1,17 +1,3 @@
-//! Cloudflare Turnstile: the bot challenge at sign-in and at play start.
-//!
-//! Two admin switches (`turnstile_signin_enabled`, `turnstile_play_enabled`,
-//! default off) gate it, and the Worker is inert until the
-//! `TURNSTILE_SECRET_KEY` secret and `TURNSTILE_SITE_KEY` var are set.
-//! Service accounts (bearer keys) never reach these gates.
-//!
-//! A play-start challenge is not asked for on every track. A solved token
-//! earns a stateless *pass*: an HMAC over the account and the time it was
-//! earned. The pass keeps tracks starting for [`PASS_SOFT_SECS`]; a hidden
-//! page (locked phone, background tab) cannot solve a widget, so it may
-//! keep going on an older pass up to [`PASS_HARD_SECS`] and the player
-//! solves the next challenge as soon as the page is visible again.
-
 use std::future::Future;
 use std::pin::Pin;
 
@@ -23,24 +9,18 @@ use crate::b64;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// A pass keeps tracks starting this long after the challenge it came from.
 pub const PASS_SOFT_SECS: u64 = 20 * 60;
-/// A hidden page may keep using an expired pass this long.
 pub const PASS_HARD_SECS: u64 = 3 * 60 * 60;
-/// The player is asked to solve a new challenge once a pass is this old.
 const PASS_DUE_SECS: u64 = PASS_SOFT_SECS / 2;
 
 pub const ACTION_SIGNIN: &str = "signin";
 pub const ACTION_PLAY: &str = "play";
 
-/// The provisioned Turnstile widget: its public site key and the verifier.
 pub struct Turnstile {
     pub site_key: String,
     pub verifier: Box<dyn Verifier>,
 }
 
-/// Checks one token with Cloudflare. `Err` is a transport failure, which
-/// the caller treats as a failed challenge (fail closed).
 pub trait Verifier {
     fn verify<'a>(
         &'a self,
@@ -59,14 +39,10 @@ struct Siteverify {
     error_codes: Vec<String>,
 }
 
-/// What a `siteverify` reply says about a token.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     Accepted,
     Refused,
-    /// Cloudflare rejected our secret, not the token. Refusing every token
-    /// would lock every member and the owner out of sign-in, so the caller
-    /// lets the request through.
     SecretRejected,
 }
 
@@ -105,13 +81,11 @@ fn pass_mac(secret: &[u8], user_id: &str, issued_at: u64) -> Option<HmacSha256> 
     Some(mac)
 }
 
-/// A pass for `user_id`, earned at `now`: `<issued_at>.<tag>`.
 pub fn mint_pass(secret: &[u8], user_id: &str, now: u64) -> Option<String> {
     let tag = pass_mac(secret, user_id, now)?.finalize().into_bytes();
     Some(format!("{now}.{}", b64::encode(&tag)))
 }
 
-/// Seconds since the pass was earned, when it is this account's own.
 pub fn pass_age(secret: &[u8], user_id: &str, pass: &str, now: u64) -> Option<u64> {
     let (issued, tag) = pass.split_once('.')?;
     let issued_at: u64 = issued.parse().ok()?;
@@ -122,16 +96,12 @@ pub fn pass_age(secret: &[u8], user_id: &str, pass: &str, now: u64) -> Option<u6
     now.checked_sub(issued_at)
 }
 
-/// What a play start owes the challenge.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PlayGate {
-    /// Start the play. `due` asks the player to solve a new challenge soon.
     Allow { due: bool },
-    /// No token and no usable pass: refuse until a challenge is solved.
     Require,
 }
 
-/// The play-start rule for a request that carries no fresh, valid token.
 pub fn play_gate(pass_age: Option<u64>, page_hidden: bool) -> PlayGate {
     match pass_age {
         Some(age) if age <= PASS_SOFT_SECS => PlayGate::Allow {
@@ -190,7 +160,6 @@ mod tests {
         let forged = pass.replacen("1000", "2000", 1);
         assert_eq!(pass_age(secret, "user-a", &forged, 2_500), None);
         assert_eq!(pass_age(secret, "user-a", "garbage", 1_500), None);
-        // A pass from the future is never valid.
         assert_eq!(pass_age(secret, "user-a", &pass, 999), None);
     }
 

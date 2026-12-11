@@ -1,6 +1,3 @@
-//! Bounded staging grant configuration. Verify the credential digest before
-//! opening a database connection, then load the current native record.
-
 use serde::Deserialize;
 use subtle::ConstantTimeEq as _;
 
@@ -76,7 +73,6 @@ impl StagePolicy {
     pub fn credential(&self, bearer: &str, pepper: &[u8]) -> Option<&str> {
         let presented = credential_hmac(bearer, pepper);
         let mut admitted = None;
-        // Compare all configured digests, independent of the matched slot.
         for candidate in &self.credentials {
             if bool::from(presented.as_bytes().ct_eq(candidate.hmac_sha256.as_bytes())) {
                 admitted = Some(candidate.id.as_str());
@@ -166,8 +162,6 @@ pub mod worker {
             })
         }
 
-        /// Production uses a dedicated credential and the playback catalogue's
-        /// pins. The public programmatic upload policy keeps its own scope.
         pub(crate) fn for_fulfilment(env: &Env, target: &DatabaseTarget) -> Option<Self> {
             if target != &PRODUCTION_TARGET {
                 return Self::from_env(env);
@@ -304,10 +298,8 @@ pub mod worker {
         }
     }
 
-    /// The single target decision shared by route dispatch and database access.
     pub fn database_target(env: &Env) -> Option<&'static DatabaseTarget> {
         crate::ingest_session_http::database_target(
-            // Presence-aware: a non-string stage marker still counts as a stage and blocks production.
             arm_flag(env, "NNTUNE_STAGE").as_deref(),
             arm_flag(env, "INGEST_STAGING_ENABLED").as_deref(),
             var(env, "RP_ORIGIN").as_deref(),
@@ -316,8 +308,6 @@ pub mod worker {
         )
     }
 
-    /// A present binding of any type counts as set, so a non-string arm or stage
-    /// marker can never hide a mixed configuration. Only a string can match.
     fn arm_flag(env: &Env, name: &str) -> Option<String> {
         let value = worker::js_sys::Reflect::get(env.as_ref(), &name.into()).ok()?;
         (!value.is_undefined()).then(|| value.as_string().unwrap_or_default())

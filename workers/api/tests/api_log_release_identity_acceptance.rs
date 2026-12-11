@@ -1,64 +1,3 @@
-//! Acceptance tests: API log `fields.release` mirrors the normalized
-//! build identity (tests only; no implementation is changed here).
-//!
-//! Contract under test — the paired build implements this in the API
-//! worker's existing emission paths and must not edit this file:
-//!
-//! - every existing API structured log emission — `api.request.served`,
-//!   `api.start.misconfigured`, and `api.db.connection_error` — carries
-//!   `fields.release` in addition to `fields.build_sha`, and
-//!   `fields.release == fields.build_sha` on every record;
-//! - the shared identity is the existing normalized build identity: a
-//!   `BUILD_SHA` that is exactly 40 lowercase hex chars passes through
-//!   unchanged; an absent, invalid, truncated, oversize, or uppercase
-//!   candidate maps BOTH fields to exactly `"unknown"`;
-//! - there is no separate `RELEASE` env var: `release` derives from the
-//!   same normalized `build_sha` value, never from its own source;
-//! - the rendered record keeps exactly the six top-level envelope keys
-//!   (`ts`, `level`, `worker`, `trace_id`, `event`, `fields`), and route,
-//!   `error_class`, trace, and redaction behavior are preserved.
-//!
-//! Why two layers: the emission paths need a wasm `Env`, so — exactly
-//! like the existing `dispatch_wires_build_sha_into_every_emit_site`
-//! unit test — the wiring layer pins the pre-test production source of
-//! `workers/api/src/worker_entry.rs`, sliced per emission site so a
-//! dropped `release` at any one site fails. A helper-only test that
-//! leaves the emission paths unverified would not satisfy this
-//! contract. The wiring layer accepts a `release` set from the same
-//! normalized identity at each site, or one central mirror in the
-//! shared emitter path (`emit_record`, or `LogRecord` construction /
-//! rendering / field validation in `nntune-logging`) that copies
-//! `build_sha` into `release` for every record — either shape emits
-//! the same records. The rendered-record layer then exercises the
-//! public `nntune-logging` surface with site-shaped fields to pin the
-//! envelope, the `release == build_sha` rendering, normalization
-//! pairing, and redaction.
-//!
-//! Sensitivity (each defeats at least one pin):
-//!
-//! - missing-`release` mutant (the base tree): no site and no central
-//!   path sets `"release"` from the build identity, so the per-site
-//!   wiring pins fail — this suite is RED before the build;
-//! - mismatched-`release` mutant (a hardcoded literal such as
-//!   `"unknown"`, the `BUILD_SHA_UNKNOWN` constant, a fresh env read,
-//!   or any value other than the site's normalized `build_sha`): the
-//!   mirror patterns do not match and the literal/env bans fire, so
-//!   the wiring pins stay red even though a `release` key exists;
-//! - dropping `release` at exactly one of the three sites: the
-//!   per-site counts (two in `dispatch`, one in the `PgStore` impl)
-//!   fall short;
-//! - relaxing normalization (accepting 39/41-char, uppercase, or
-//!   non-hex candidates, or echoing the raw candidate): the pairing
-//!   table's both-fields-`"unknown"` assertions fail;
-//! - adding a seventh envelope key or renaming one: the exact six-key
-//!   set assertions fail;
-//! - weakening redaction so a banned key, an address-carrying route,
-//!   or a credential-shaped `release` renders: the fail-closed
-//!   assertions fail.
-//!
-//! Static fixtures and the public logging API only: no live tail, no
-//! network, no new dependencies, no deployed-environment access.
-
 use std::collections::BTreeSet;
 
 const VALID_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -107,18 +46,12 @@ fn assert_envelope_and_release(record: &serde_json::Value, event: &str, identity
     assert_eq!(object["fields"]["release"], identity);
 }
 
-/// Normalization pairing: every candidate that is not exactly 40
-/// lowercase hex chars maps BOTH fields to `"unknown"`, a valid
-/// candidate passes through to both, and no invalid candidate is ever
-/// echoed into either field.
 #[test]
 fn normalization_pairs_release_and_build_sha_for_every_candidate() {
     let valid = nntune_logging::parse_build_sha(Some(VALID_SHA));
     assert_eq!(valid, VALID_SHA);
     assert!(nntune_logging::is_build_sha_known(&valid));
 
-    // (candidate, label) pairs; `None` is the absent-var shape. The
-    // oversize case is a 100-char hex run, far past any plausible cap.
     let oversize = "a".repeat(100);
     let invalid: &[(Option<&str>, &str)] = &[
         (None, "absent"),
@@ -157,9 +90,6 @@ fn normalization_pairs_release_and_build_sha_for_every_candidate() {
             !nntune_logging::is_build_sha_known(&normalized),
             "{label} normalization must not be known"
         );
-        // Both fields take the one normalized value, so the rendered
-        // record can never pair a known build_sha with a different
-        // release (or vice versa) for an invalid candidate.
         let record = rendered(
             nntune_logging::Level::Info,
             "api.request.served",

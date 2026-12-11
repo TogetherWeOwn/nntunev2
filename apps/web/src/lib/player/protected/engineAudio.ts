@@ -24,11 +24,6 @@ const failures: Record<EngineErrorCode, readonly [2 | 3 | 4, string]> = {
 };
 const isFailure = (code: unknown): code is EngineErrorCode => typeof code === 'string' && code in failures;
 
-/**
- * The slice of an audio element the player drives, on top of the protected engine. It owns no media
- * element: sound comes from the engine, and this object only reports what the engine does the way
- * the transport expects to hear it.
- */
 export class EngineAudio extends EventTarget implements PlaybackElement {
 	readonly selfRendered = true as const;
 	readonly HAVE_METADATA = 1 as const;
@@ -110,7 +105,6 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 
 	getAttribute(name: string): string | null { return name === 'src' ? this.#src : null; }
 
-	/** Tells the transport the source is ready, as a media element does once its metadata arrives. */
 	announce(): void {
 		this.#announced = true;
 		for (const type of ['loadedmetadata', 'durationchange', 'canplay']) this.#emit(type);
@@ -145,13 +139,12 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 		this.#emit('pause');
 	}
 
-	/** Reloading forgets a failure and any pending play, and keeps the position the engine holds. */
 	load(): void {
 		this.#playToken += 1;
 		this.#seekToken += 1;
 		if (!this.#paused) {
 			this.#paused = true;
-			try { this.#playback.pause(); } catch { /* a failed playback has nothing to pause */ }
+			try { this.#playback.pause(); } catch {}
 		}
 		this.#error = null;
 		this.#ended = false;
@@ -162,7 +155,6 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 		this.announce();
 	}
 
-	/** Called when the element that hosts this source goes away. */
 	destroy(): void {
 		if (this.#closed) return;
 		this.#closed = true;
@@ -247,7 +239,7 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 		this.#bind(next);
 		this.#waiting = false;
 		next.setVolume(this.#muted ? 0 : this.#volume);
-		try { next.setRate(this.#rate); } catch { /* the rate shows its own readback */ }
+		try { next.setRate(this.#rate); } catch {}
 		if (at > 0) next.seek(at).catch(() => {});
 		if (!this.#paused) {
 			next.play().catch(() => {

@@ -1,15 +1,4 @@
-//! Acceptance tests for the native genre/playlist slice.
-//!
-//! Written first (TDD RED): these fail until `nntune_api::library`
-//! implements the module. Every test asserts real behavior against
-//! in-memory rows; no network or database is contacted. The HTTP +
-//! Hyperdrive Worker entry reuses these pure rules plus the parameterized
-//! statements; it must map [`LibraryError::http_status`] to the response
-//! status so unauthenticated `/api/genres` + `/api/playlists` return 401.
-
 use nntune_api::library::{self, LibraryError};
-
-// --- Fixtures ---------------------------------------------------------------
 
 fn genre_rows() -> Vec<library::GenreRow> {
     vec![
@@ -83,7 +72,6 @@ fn playlist_rows() -> Vec<library::PlaylistRow> {
 
 #[test]
 fn unauthenticated_read_returns_401_not_404() {
-    // Auth runs before existence checks: no oracle for anonymous callers.
     assert_eq!(
         library::get_genre(None, &genre_rows(), "g-bob-public-opaque-04"),
         Err(LibraryError::Unauthorized)

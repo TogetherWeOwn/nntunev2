@@ -4,7 +4,6 @@ import { SeekController, type SeekFetch } from './seekController.js';
 
 const UNSAFE = Number.MAX_SAFE_INTEGER + 1;
 
-/** A fetch that hangs until its signal aborts, then rejects like fetch does. */
 function hangingFetch(): SeekFetch {
 	return (_url, { signal }) =>
 		new Promise<Response>((_resolve, reject) => {

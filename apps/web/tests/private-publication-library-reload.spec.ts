@@ -63,7 +63,6 @@ test('the invited Library reload preserves the published title and duration', as
 	await expect(title).toBeVisible();
 	await expect.poll(readSnapshot).toMatchObject({ savedAt: firstLoadAt.toISOString(), items: [publishedRow] });
 
-	// A new snapshot timestamp proves the reload accepted a fresh listing with the same metadata.
 	const reloadAt = new Date('2026-01-01T12:01:00Z');
 	await page.clock.setFixedTime(reloadAt);
 	const [listing, navigation] = await Promise.all([

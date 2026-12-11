@@ -33,8 +33,6 @@ test('expired private invite is refused without opening Library or requesting a 
 		if (target === origin && pathname === registerStart && request.method() === 'POST') {
 			const body = request.postDataJSON();
 			starts.push(body);
-			// The Worker tests the expiry decision. Here the real form receives
-			// its normal generic auth refusal (or the normal challenge for a fresh fixture).
 			if (body?.invite_code !== invite.code || invite.expires_at <= now) {
 				return route.fulfill({ status: 401, json: { error: 'check your email and try again' } });
 			}
@@ -62,8 +60,6 @@ test('expired private invite is refused without opening Library or requesting a 
 	page.on('framenavigated', (frame) => {
 		if (frame === page.mainFrame()) laterNavigations.push(frame.url());
 	});
-	// Capture the entry count before the app handles the invite. A push
-	// would leave another entry behind even if the current URL is clean.
 	await page.addInitScript(() => {
 		Object.defineProperty(window, '__signupInitialHistoryLength', { value: history.length });
 	});

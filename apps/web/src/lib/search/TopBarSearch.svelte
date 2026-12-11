@@ -3,7 +3,6 @@
 	import Icon from '#lib/design/Icon.svelte';
 	import { cancelPending, clearBox, focusMain, focusSearchBox, SEARCH_BOX_ID, searchBox, submit, syncFromUrl, typed } from './live.svelte.js';
 
-	// The one search box: typing updates the URL and the results page live, with no dropdown. Styled by the shell layout.
 	let { browseCurrent = false }: { browseCurrent?: boolean } = $props();
 	$effect(syncFromUrl);
 	beforeNavigate(cancelPending);

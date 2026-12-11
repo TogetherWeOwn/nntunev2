@@ -33,7 +33,6 @@ fn deps() -> MemoryDeps {
             enabled: true,
             ..FulfilmentSettings::default()
         },
-        // Behind every run start, so each job is dated at its run's `now`.
         clock: std::cell::RefCell::new(vec![0]),
         ..MemoryDeps::default()
     }
@@ -49,7 +48,6 @@ fn settings(tracks_per_run: u32, daily_cap: u32) -> Settings {
     }
 }
 
-/// One chart listing `RECS` in order, each with its recording MBID.
 fn charts() -> Vec<Chart> {
     let entry = |(i, mbid): (usize, &&str)| Entry {
         position: i as u32 + 1,
@@ -66,8 +64,6 @@ fn charts() -> Vec<Chart> {
     }]
 }
 
-/// Skips a chart recording the queue already holds, as the runtime
-/// history does.
 struct Queued<'a>(&'a MemoryStore);
 
 impl History for Queued<'_> {
@@ -80,9 +76,6 @@ impl History for Queued<'_> {
     }
 }
 
-/// Every recording is canonical and credits `ARTIST`, except those in
-/// `blocked` (also `BLOCKED`), `missing` (unknown to the mirror) and
-/// `failing` (a mirror error).
 #[derive(Default)]
 struct Fake {
     blocked: Vec<&'static str>,
@@ -144,7 +137,6 @@ fn repeated_runs_never_pass_the_daily_cap() {
     };
     assert_eq!(third, want, "a spent cap plans and reads nothing");
 
-    // A day after the first run, only its two jobs have left the window.
     let next_day = run(&d, &s, &m, 1_000 + DAY).unwrap();
     assert_eq!((next_day.created_before, next_day.budget), (1, 2));
     assert_eq!(next_day.enqueue.queued, [id(RECS[3]), id(RECS[4])]);
@@ -153,12 +145,10 @@ fn repeated_runs_never_pass_the_daily_cap() {
 #[test]
 fn a_slow_run_dates_its_jobs_at_admission() {
     let (d, s, m) = (deps(), settings(2, 2), Fake::default());
-    // The run starts at 0 and admits its jobs at 30 s and 60 s.
     *d.clock.borrow_mut() = vec![60, 30];
     assert_eq!(queued(&run(&d, &s, &m, 0)), [id(RECS[0]), id(RECS[1])]);
     assert_eq!(d.store.job(&id(RECS[1])).unwrap().created_at, 60);
 
-    // A day after the first admission, only the second job still counts.
     *d.clock.borrow_mut() = vec![DAY as u64 + 31];
     let next = run(&d, &s, &m, DAY + 30).unwrap();
     assert_eq!((next.created_before, next.budget), (1, 1));
@@ -216,7 +206,6 @@ fn blocked_credits_and_unknown_recordings_are_not_queued() {
 #[test]
 fn a_mirror_error_stops_the_run_before_anything_is_queued() {
     let d = deps();
-    // The first pick resolves; the second lookup fails.
     let m = Fake {
         failing: vec![RECS[1]],
         ..Fake::default()
@@ -243,7 +232,6 @@ fn nothing_runs_while_the_feed_or_fulfilment_is_off() {
     assert!(d.store.job(&id(RECS[0])).is_none());
 }
 
-/// Refuses while held; logs each call with the store calls seen by then.
 #[derive(Default)]
 struct Lease<'a> {
     held: std::cell::RefCell<Option<(String, i64)>>,
@@ -298,7 +286,6 @@ fn a_scheduled_run_starts_at_the_trusted_clock_and_holds_the_lease_throughout() 
     assert_eq!(run.enqueue.queued, [id(RECS[0]), id(RECS[1])]);
     assert_eq!(d.store.job(&id(RECS[0])).unwrap().created_at, 7_000);
     let end = 7_000 + RUN_LEASE_SECS;
-    // The cap count and both inserts fall strictly inside the lease.
     let acquire = format!("acquire run-1 7000..{end} after []");
     let want = [acquire, "release run-1 after [count insert insert]".into()];
     assert_eq!(*lease.log.borrow(), want);
@@ -321,7 +308,6 @@ fn a_held_lease_or_missing_clock_stops_the_run_and_errors_release_it() {
     assert_eq!((m.reads.get(), lease.log.borrow().len()), (0, 1));
     assert!(d.store.job(&id(RECS[0])).is_none());
 
-    // Lapsed: taken. A mirror error still gives the lease back.
     let failing = Fake {
         failing: vec![RECS[0]],
         ..Fake::default()

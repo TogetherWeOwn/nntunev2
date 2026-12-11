@@ -6,16 +6,15 @@ The no-route Worker that fronts the `opus-64` transcode Container
 - **No public surface.** `workers_dev = false`, no routes: the only
   caller is the ingest Worker's `TRANSCODE_CONTAINER` service binding
   (`POST /transcode`). Every other method/path is a 404.
-  (Sources: `wrangler.toml:15,18` and the `NOT YET DEPLOYED` header
-  `:11-13`; `src/runtime.rs:129-147`;
-  `workers/ingest/wrangler.toml:147-152` (service binding);
-  `workers/ingest/src/transcode.rs:85-90` (binding contract), `:313-314` (`call_transcode`).)
+  (Sources: `wrangler.toml:1,4`; `src/runtime.rs:88-106`;
+  `workers/ingest/wrangler.toml:58-63` (service binding);
+  `workers/ingest/src/transcode.rs:17-21` (binding contract), `:164-165` (`call_transcode`).)
 - **One Durable Object per job.** Requests are validated, then routed
   to `TranscodeContainer` (`id_from_name(job_id)`), so a job's encodes
   serialise behind one object and one Container. The object refuses
   envelopes for any other job.
-  (Sources: `src/runtime.rs:34,140-147,197,207-218`;
-  `wrangler.toml:33-40`.)
+  (Sources: `src/runtime.rs:20,99-106,152,161-170`;
+  `wrangler.toml:18-20`.)
 - **Idempotent stagings.** If `out/result.json` already exists for the
   job and carries the current request's `staging_id`, the stored
   verdict is replied without a second paid Container run. The
@@ -34,27 +33,27 @@ The no-route Worker that fronts the `opus-64` transcode Container
   only then is `out/result.json` written. Ingest receives a small
   status reply (`{status, artifact_sha256, byte_size}`); the bytes
   stay in scratch for ingest to fetch.
-  (Sources: `src/contract.rs:169-201` (`plan`),
-  `:287-294` (`ingest_reply_body`);
-  `src/runtime.rs:243-250` (marker read + plan), `:251-276`
-  (stale-generation cleanup), `:278-308` (stage, `/transcode`
+  (Sources: `src/contract.rs:124-156` (`plan`),
+  `:227-234` (`ingest_reply_body`);
+  `src/runtime.rs:182-187` (marker read + plan), `:191-215`
+  (stale-generation cleanup), `:217-239` (stage, `/transcode`
   call, validate, verified fetch, marker-last write).)
 - **Verified artifacts.** A `Transcoded` Container result is
   shape-checked before any byte is fetched, and the fetched bytes
   must match the claimed size and SHA-256 before the R2 put — a
   corrupt or substituted artifact fails here, never as a published
   cache row. `Untranscodable` skips the fetch entirely.
-  (Sources: `src/contract.rs:209-224`
-  (`validate_transcoded_result`), `:235-249` (`verify_artifact`);
-  `src/runtime.rs:288-295`.)
+  (Sources: `src/contract.rs:158-173`
+  (`validate_transcoded_result`), `:178-189` (`verify_artifact`);
+  `src/runtime.rs:225-229`.)
 - **Container isolation.** The Container is started with internet
   access disabled and holds no vault, NNTP or R2 credentials; it sees
   only staged bytes and input identity (no user ids, idempotency keys
   or credentials cross). Errors are stable machine-readable codes
   and logs carry job ids, statuses and byte counts, never file names.
-  (Sources: `src/runtime.rs:334-356`, `:561-573`;
-  `src/contract.rs:323-330`;
-  `containers/transcode/src/lib.rs:3-9`.)
+  (Sources: `src/runtime.rs:263-280`, `:450-453`;
+  `src/contract.rs:261-268`;
+  `containers/transcode/src/lib.rs:29-32`.)
 
 Scratch layout and validation rules are the shared contract in
 `nntune_core::transcode` and `nntune_core::par2::scratch`;
@@ -67,8 +66,8 @@ the existing plan with no new spend; that confirmation and the deploy
 itself are operator actions. Until then `wrangler.toml` is the deploy
 contract and ingest stays unable to finish a `Transcoding` job (its
 consumer also remains disabled).
-(Sources: `wrangler.toml:11-13`;
-`workers/ingest/src/transcode.rs:313-399` (`call_transcode`) —
+(Sources: `wrangler.toml:16`;
+`workers/ingest/src/transcode.rs:164-244` (`call_transcode`) —
 binding, transport and body-read failure is `Retry`, never a terminal
 outcome.)
 

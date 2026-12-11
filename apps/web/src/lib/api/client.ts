@@ -1,13 +1,3 @@
-/**
- * Typed fetch client for `workers/api`. The web app talks only to the API
- * worker — never directly to NNTP providers, Hyperdrive, R2 or KV.
- *
- * The request/response shapes here mirror the API worker's OpenAPI spec
- * (published by the backend cards); once codegen lands, the hand-written
- * types below are replaced by the generated client without changing call
- * sites, because all requests flow through {@link ApiClient}.
- */
-
 import {
 	captureAuthFence, runAuthMutation, SESSION_BINDING_HEADER, validSessionBinding, type AccountSession
 } from '../auth-fence.js';
@@ -24,14 +14,11 @@ export { isMemberInviteCode } from './invites.js';
 
 export type FetchFn = typeof fetch;
 
-/** Added to a browser play start that sent `client_pub`: the server's key and the piece protocol version. */
 export type ProtectedStartReply = { serverPub: string; protocol: number };
 
-/** The session reply's capability flag: true only when the account may use the protected player. */
 export const protectedPlayerFlag = (data: unknown): boolean =>
 	typeof data === 'object' && data !== null && 'protected_player' in data && data.protected_player === true;
 
-/** The key and protocol a protected start answers with. The engine refuses a protocol it does not speak when the play opens. */
 export function protectedStartReply(data: unknown): ProtectedStartReply | undefined {
 	if (typeof data !== 'object' || data === null || !('serverPub' in data) || !('protocol' in data)) return;
 	const { serverPub, protocol } = data;
@@ -47,11 +34,8 @@ export type PlayPiece =
 export interface ApiClientOptions {
 	baseUrl: string;
 	fetchFn?: FetchFn;
-	/** Optional lifetime for requests owned by a mounted component. */
 	signal?: AbortSignal;
-	/** Cookie-only account work. Supply a binding only for contracts that require it. */
 	session?: { owner: AccountSession; binding?: string };
-	/** Solves a Turnstile challenge; defaults to the Cloudflare widget, loaded only when asked for. */
 	solveChallenge?: SolveChallenge;
 }
 
@@ -65,29 +49,14 @@ const PRESOLVE_BEFORE_END_MS = 90_000;
 /** A solved play-start token stays usable for 300 s; drop it a little early. */
 const CHALLENGE_TOKEN_MS = 240_000;
 
-/** Documented re-auth code (S7): stale provider credential. */
 export const PROVIDER_AUTH_EXPIRED_CODE = 'provider_auth_expired';
 
-/** Documented re-key code (S7): stale indexer API key. Distinct from the
- * provider code: the web app names the API key (never the password) for it. */
 export const INDEXER_AUTH_EXPIRED_CODE = 'indexer_auth_expired';
 
-/**
- * Deadline for a single ApiClient request (headers + body). Hung auth
- * calls must abort instead of wedging login/signup spinners forever.
- * Well under the acceptance cap (10 fake minutes) and above the
- * still-pending probe (1s); fake-timer driven via `setTimeout` so vitest
- * controls it (unlike `AbortSignal.timeout`'s internal timer).
- */
 export const API_REQUEST_TIMEOUT_MS = 30_000;
 
 export interface MagicLinkResult {
 	ok: true;
-	/**
-	 * Present on magic-link finish only: the signed-in account's own
-	 * email, echoed back so the web app can show "Signed in as …" on the
-	 * landing page (login-CSRF defense in depth).
-	 */
 	email?: string;
 }
 
@@ -95,21 +64,18 @@ interface RegisterFinishResponse extends MagicLinkResult {
 	private_listening?: true;
 }
 
-/** `POST /v1/auth/passkey/register/start` response (fixed shape, never an oracle). */
 export interface RegisterStartResponse {
 	challenge: string;
 	user_id: string;
 	rp_id: string;
 }
 
-/** `POST /v1/auth/passkey/login/start` response (empty allow-list by design). */
 export interface LoginStartResponse {
 	challenge: string;
 	allow_credentials: unknown[];
 	rp_id: string;
 }
 
-/** Typed shape failure for a malformed passkey-start success body. */
 function passkeyStartShapeFailure(status: number): ApiError {
 	const parsed = parseErrorBody(null, status);
 	return new ApiError(status, 'request_failed', parsed.message, null, false);
@@ -119,13 +85,6 @@ export function isNonEmptyString(value: unknown): value is string {
 	return typeof value === 'string' && value.length > 0;
 }
 
-/**
- * Guard the register-start success body before any ceremony can begin: the
- * body must be a plain object whose `challenge`, `user_id` and `rp_id` are
- * each a non-empty string. A malformed `challenge` would otherwise throw
- * inside base64url decoding mid-ceremony as a generic ceremony error instead
- * of a typed contract failure.
- */
 function validateRegisterStart(data: unknown, status: number): RegisterStartResponse {
 	if (typeof data !== 'object' || data === null || Array.isArray(data)) {
 		throw passkeyStartShapeFailure(status);
@@ -145,11 +104,6 @@ function validateRegisterStart(data: unknown, status: number): RegisterStartResp
 	};
 }
 
-/**
- * Guard the login-start (and session-reauth-start) success body the same way:
- * a plain object whose `challenge` and `rp_id` are each a non-empty string.
- * The server-provided `allow_credentials` list passes through untouched.
- */
 function validateLoginStart(data: unknown, status: number): LoginStartResponse {
 	if (typeof data !== 'object' || data === null || Array.isArray(data)) {
 		throw passkeyStartShapeFailure(status);
@@ -167,13 +121,6 @@ function validateLoginStart(data: unknown, status: number): LoginStartResponse {
 	};
 }
 
-/**
- * Inputs for the passkey finish calls. Pages pass camelCase fields and the
- * builders below emit the snake_case wire body the Worker parses
- * (`deny_unknown_fields`), so a renamed field fails type-checking in the
- * page and the fixture test in the client — never silently in production.
- * Wire shapes are pinned by `api-web-contract.json`.
- */
 export interface RegisterFinishInput {
 	challenge: string;
 	credentialId: string;
@@ -214,12 +161,6 @@ export function toLoginFinishBody(input: LoginFinishInput): Record<string, strin
 	};
 }
 
-/**
- * Inputs for native-REST credential issuance. Pages pass camelCase fields
- * and the builder emits the snake_case wire body the Worker parses
- * (`deny_unknown_fields`). Wire shapes are pinned by
- * `api-web-contract.json`.
- */
 export interface CredentialsMintInput {
 	label?: string;
 	scopes: string[];
@@ -234,10 +175,6 @@ export function toCredentialsMintBody(input: CredentialsMintInput): Record<strin
 	};
 }
 
-/**
- * The one and only time the plaintext secret exists outside the client's
- * hands: this 201 body. Callers must display it once and never store it.
- */
 export interface MintedCredential {
 	id: string;
 	secret: string;
@@ -246,7 +183,6 @@ export interface MintedCredential {
 	expires_at: number;
 }
 
-/** One listed credential: routing and lifecycle facts only, never a secret. */
 export interface ListedCredential {
 	id: string;
 	label: string;
@@ -286,7 +222,6 @@ export type AdminInviteFilter = { status: InviteStatus } | { issuer: string } | 
 const ADMIN_INVITES = '/v1/admin/invites';
 const invalidAdminInvites = (status: number) => new ApiError(status, 'request_failed', 'Invalid invite ledger response');
 const isInviteId = (id: unknown): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
-// Account IDs are minted from 16 random bytes in unpadded base64url.
 export const isInviteIssuerId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{22}$/.test(id);
 function isAdminInvite(value: unknown): value is AdminInvite {
 	const row = value as Partial<AdminInvite> | null;
@@ -300,7 +235,6 @@ export type AdminInviteTreePage = {
 	invitee_ids: string[];
 	next_cursor: string | null;
 };
-// Match the invite-tree route's ledger key bounds without rewriting the ID.
 export const isInviteTreeUserId = (id: unknown): id is string =>
 	typeof id === 'string' && id.length > 0 && id.length <= 128 && !/[^A-Za-z0-9_-]/.test(id);
 export const isAdminInviteTreeDenial = (status: number) => [401, 403, 404, 409].includes(status);
@@ -363,15 +297,12 @@ export interface IssuedInvite {
 	expires_at: number;
 }
 
-// Missing-track requests (`docs/track-requests.md`). Every route answers the
-// plain 404 while the Worker's `TRACK_REQUESTS_ENABLED` switch is off.
 const ME_TRACK_REQUESTS = '/v1/me/track-requests';
 const TRACK_REQUESTS = '/v1/track-requests';
 const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
 const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
 const ADMIN_TRACK_REQUEST_USAGE = '/v1/admin/track-request-usage';
 const ADMIN_API_PLAYBACK = '/v1/admin/api-playback';
-/** The switch for requiring approval, and the members whose API keys it would stop (or has approved). */
 export type ApiPlaybackHolder = { user_id: string; approved: boolean; last_used_at: number | null; keys: number };
 export type ApiPlaybackOverview = {
 	switch: boolean; holders: ApiPlaybackHolder[]; approved_total: number; holders_total: number; would_lose_total: number;
@@ -383,9 +314,7 @@ const isApiPlaybackHolder = (value: unknown): value is ApiPlaybackHolder => {
 		(row.last_used_at === null || isEpoch(row.last_used_at));
 };
 const ADMIN_RIPPING = '/v1/admin/ripping-suspects';
-/** One pattern the log-only detector found in a member's last week of plays. */
 export type RippingFinding = { pattern: string; detail: string };
-/** `strong` is round-the-clock or all-day listening, or two patterns at once. The detector acts on nothing. */
 export type RippingSuspect = { user_id: string; strong: boolean; plays: number; hours: number; findings: RippingFinding[] };
 export type RippingOverview = { enabled: boolean; window_days: number; truncated: boolean; suspects: RippingSuspect[] };
 const isRippingFinding = (value: unknown): value is RippingFinding => {
@@ -403,13 +332,8 @@ export type TrackRequestStatus = (typeof TRACK_REQUEST_STATUSES)[number];
 export const TRACK_REQUEST_KINDS = ['recording', 'release'] as const;
 export type TrackRequestKind = (typeof TRACK_REQUEST_KINDS)[number];
 export const TRACK_REQUEST_QUOTA_MAX = 10_000;
-/** The stored quota that grants a plan unlimited requests. */
 export const TRACK_REQUEST_QUOTA_UNLIMITED = -1;
 export const TRACK_REQUEST_QUERY_BOUNDS = [3, 100] as const;
-/**
- * The Worker's search rule: 3–100 characters after trimming, no control
- * characters, and a run of 3 letters or digits (the trigram index needs one).
- */
 export function isTrackRequestQuery(query: string): boolean {
 	const text = query.trim();
 	const length = [...text].length;
@@ -420,7 +344,6 @@ const FULFILMENT_STATES = ['queued', 'matching', 'needs_review', 'fetching', 'pu
 type FulfilmentState = (typeof FULFILMENT_STATES)[number];
 export type RequestFulfilment = { state: FulfilmentState; reason: string | null; retry_version: number | null };
 const REQUEST_PROGRESS = ['queued', 'fetching', 'ready', 'not_found'] as const;
-/** The member's plain view of a request; it never names the music source. */
 export type RequestProgress = (typeof REQUEST_PROGRESS)[number];
 
 export type TrackRequest = {
@@ -436,19 +359,14 @@ export type TrackRequest = {
 	fulfilment?: RequestFulfilment;
 	progress?: RequestProgress;
 };
-/** `limit` and `remaining` are null for admins, who have no monthly cap. */
 export type TrackRequestQuota = { limit: number | null; used: number; remaining: number | null; resets_at: number };
-/** `binding` is the session the summary was read under; the request write must echo it. */
 export type TrackRequestSummary = { eligible: boolean; quota: TrackRequestQuota | null; requests: TrackRequest[]; binding: string };
 export type TrackRequestState = {
 	available: boolean;
 	request_id: string | null;
 	request_status: TrackRequestStatus | null;
-	/** The caller backs an open request. */
 	supporting: boolean;
-	/** Someone's request for it is open. */
 	open_request: boolean;
-	/** How many members asked for it; absent when the API does not say. */
 	requesters?: number;
 };
 export type TrackRequestReleaseHit = { mbid: string; title: string; artist_name: string | null; year: number | null };
@@ -469,11 +387,8 @@ export type CreatedTrackRequest = {
 	title: string;
 	artist_name: string | null;
 };
-/** Admin queue rows carry the revision a status write echoes. */
 export type AdminTrackRequest = TrackRequest & { revision: number };
-/** `revision` is 0 for an untouched plan; a plan write echoes the one it was shown. */
 export type PlanTrackRequestFeature = { plan_id: string; enabled: boolean; monthly_quota: number | null; updated_at: number; revision: number };
-/** One member's spend in their current quota window `[period_start, period_end)`; `limit` is null when unlimited. */
 export type TrackRequestUsage = { user_id: string; used: number; limit: number | null; period_start: number; period_end: number };
 
 const isTrackRequestMbid = (value: unknown): value is string =>
@@ -536,11 +451,6 @@ function toTrackRequestQuota(value: unknown): TrackRequestQuota | null {
 	return { limit, used, remaining, resets_at };
 }
 
-/**
- * The Worker omits every field but `available` for a target with no state.
- * `request_id`/`request_status` are the caller's own newest request (open
- * first), so `supporting` holds exactly when that request is open.
- */
 function toTrackRequestState(value: Record<string, unknown>): TrackRequestState | null {
 	const { available, request_id = null, request_status = null, supporting = false, open_request = false, requesters } = value;
 	if (typeof available !== 'boolean' || (request_id !== null && !isTrackRequestId(request_id)) ||
@@ -606,7 +516,6 @@ export const GENDERS = ['woman', 'man', 'non_binary', 'something_else', 'prefer_
 export type StreamingQuality = (typeof STREAMING_QUALITIES)[number];
 export type Gender = (typeof GENDERS)[number];
 
-/** Everything a member keeps in their settings. Dates are `YYYY-MM-DD`, countries ISO 3166-1 alpha-2. */
 export interface MemberSettings {
 	show_unavailable: boolean;
 	tailored_recommendations: boolean;
@@ -617,7 +526,6 @@ export interface MemberSettings {
 	gender: Gender | null;
 	email_news: boolean;
 	email_new_music: boolean;
-	/** Keep playing similar songs when the queue runs out. */
 	autoplay: boolean;
 }
 
@@ -661,7 +569,6 @@ export const DEFAULT_MEMBER_SETTINGS: MemberSettings = {
 export type TasteKind = 'track' | 'playlist';
 export interface TasteExclusion { kind: TasteKind; target_id: string; created_at: number }
 
-// The API sends every field; one missing from an older deploy keeps its default.
 function memberSettings(body: unknown): MemberSettings {
 	if (typeof (body as { show_unavailable?: unknown } | null)?.show_unavailable !== 'boolean') throw new Error('Invalid member settings');
 	return { ...DEFAULT_MEMBER_SETTINGS, ...(body as MemberSettings) };
@@ -677,7 +584,6 @@ export class ApiClient {
 	private readonly session?: ApiClientOptions['session'];
 	private token: string | null = null;
 	private readonly solveChallenge: SolveChallenge;
-	/** Play-start challenge state: the pass an earlier challenge earned, and a token solved ahead of time. */
 	private playPass: string | undefined;
 	private playToken: { value: string; at: number } | undefined;
 	private presolving = false;
@@ -739,11 +645,6 @@ export class ApiClient {
 		return this.noteChallenge(await this.startWithChallenge(send, signal));
 	}
 
-	/**
-	 * A play start owes a Turnstile challenge only while the admin switch is
-	 * on. Send what we hold (a token solved ahead of time, or the pass an
-	 * earlier one earned); if the API still asks, solve once and retry.
-	 */
 	private async startWithChallenge<R>(send: (challenge?: object) => Promise<R>, signal: AbortSignal): Promise<R> {
 		const token = this.playToken && Date.now() - this.playToken.at < CHALLENGE_TOKEN_MS ? this.playToken.value : undefined;
 		this.playToken = undefined;
@@ -759,14 +660,12 @@ export class ApiClient {
 		}
 	}
 
-	/** Keep the pass from a start reply, start solving the next challenge when asked, and hide the field from callers. */
 	private noteChallenge<R extends { data: unknown }>(reply: R): R {
 		const { data } = reply;
 		if (typeof data !== 'object' || data === null || !('turnstile' in data)) return reply;
 		const { turnstile, ...rest } = data as { turnstile?: { pass?: unknown; due?: unknown; site_key?: unknown } } & Record<string, unknown>;
 		if (typeof turnstile?.pass === 'string') this.playPass = turnstile.pass;
 		if (turnstile?.due === true && typeof turnstile.site_key === 'string') {
-			// A token lives 300 s: solve it about a minute before the track ends, not at the boundary.
 			const duration = (rest as { durationMs?: unknown }).durationMs;
 			const ahead = typeof duration === 'number' ? Math.max(0, duration - PRESOLVE_BEFORE_END_MS) : 0;
 			setTimeout(() => this.presolve(turnstile.site_key as string), ahead);
@@ -774,7 +673,6 @@ export class ApiClient {
 		return { ...reply, data: rest };
 	}
 
-	/** Solve the next challenge while the page is visible, so it never lands at a track boundary. */
 	private presolve(siteKey: string): void {
 		if (this.presolving || this.playToken || pageHidden()) return;
 		this.presolving = true;
@@ -784,10 +682,6 @@ export class ApiClient {
 			.finally(() => { this.presolving = false; });
 	}
 
-	/**
-	 * One sealed 10 second piece of a protected play. The refusals the player acts on come back
-	 * as values; anything else throws.
-	 */
 	async fetchPlayPiece(trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal): Promise<PlayPiece> {
 		if (this.baseUrl) throw new Error('Protected playback requires a same-origin session');
 		if (!Number.isInteger(n) || n < 0 || n > 999_999) throw new RangeError('Invalid piece number');
@@ -827,19 +721,16 @@ export class ApiClient {
 		return items as TasteExclusion[];
 	}
 
-	/** Puts a track or playlist out of (`on`) or back into the member's taste profile. */
 	async setTasteExclusion(kind: TasteKind, targetId: string, on: boolean): Promise<void> {
 		const body = { kind, target_id: targetId };
 		await (on ? this.put('/v1/me/taste-exclusions', body) : this.delete('/v1/me/taste-exclusions', undefined, body));
 	}
 
-	/** A zip copy of the member's account data. Nothing is deleted. */
 	async exportMyData(signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
 		const { data, headers } = await this.requestWithStatus<Blob>('/v1/me/export', { method: 'POST', signal }, { binary: true });
 		return { blob: data, filename: attachmentName(headers.get('content-disposition')) };
 	}
 
-	/** The member's saved albums, followed artists and saved playlists, newest saved first. */
 	async getMemberLibrary(signal?: AbortSignal): Promise<MemberLibraryItem[]> {
 		return toLibraryItems(await this.get<unknown>('/v1/me/library', undefined, signal));
 	}
@@ -856,17 +747,14 @@ export class ApiClient {
 		return toLibraryItem(await this.put<unknown>(`${libraryRoute(kind, id)}/pin`, { pinned }));
 	}
 
-	/** Adds the items the account does not have yet and returns the full list. */
 	async importMemberLibrary(items: (MemberLibraryWrite & Pick<MemberLibraryItem, 'kind' | 'id' | 'saved_at'>)[]): Promise<MemberLibraryItem[]> {
 		return toLibraryItems(await this.post<unknown>('/v1/me/library/import', { items }));
 	}
 
-	/** The member's hidden songs and blocked artists. */
 	async getHidden(signal?: AbortSignal): Promise<HiddenList> {
 		return this.get<HiddenList>('/v1/me/hidden', undefined, signal);
 	}
 
-	/** Hide a song (`track`, with the labels the manage list shows) or block an artist. */
 	async hide(item: { kind: 'track'; id: string; title: string; artist: string } | { kind: 'artist'; id: string; name: string }): Promise<void> {
 		await (item.kind === 'track'
 			? this.put<unknown>(`/v1/me/hidden/tracks/${item.id}`, { title: item.title, artist: item.artist })
@@ -877,21 +765,11 @@ export class ApiClient {
 		await this.delete<unknown>(`/v1/me/hidden/${kind}s/${id}`);
 	}
 
-	/**
-	 * Request an email magic link. Always resolves the same way for unknown
-	 * and known addresses (the API never reveals which emails exist).
-	 */
 	async requestMagicLink(email: string, signal?: AbortSignal): Promise<MagicLinkResult> {
 		return this.withSigninChallenge((turnstile_token) =>
 			this.postWithSignal<MagicLinkResult>('/v1/auth/magic/start', { email, turnstile_token }, signal));
 	}
 
-	/**
-	 * Run a sign-in start. While the admin switch is on the API answers
-	 * `turnstile_required` with its site key; solve the challenge and send
-	 * the same request again with the token. With the switch off this is
-	 * one plain request.
-	 */
 	private async withSigninChallenge<T>(send: (token?: string) => Promise<T>): Promise<T> {
 		try {
 			return await send();
@@ -907,24 +785,14 @@ export class ApiClient {
 		}
 	}
 
-	/** Redeem an emailed magic-link token (the `/auth/magic` page). */
 	async finishMagicLink(token: string): Promise<MagicLinkResult> {
 		return this.post<MagicLinkResult>('/v1/auth/magic/finish', { token });
 	}
 
-	/**
-	 * Sign out of the current session. The server revokes the session and
-	 * clears the HttpOnly cookie; the caller also drops its display-only
-	 * identity label (see `signed-in-email.ts`). Used by the `/auth/magic`
-	 * error state so a session-swapped user can sign out and redeem the
-	 * other account's link — the server's magic-finish rejection stays a
-	 * generic 401 either way.
-	 */
 	async logout(): Promise<void> {
 		await this.post<unknown>('/v1/session/logout', {});
 	}
 
-	/** Bind the user confirmation to the browser's current auth generation. */
 	async revokeAllSessions(confirm: () => boolean): Promise<{ ok: true } | undefined> {
 		const expected = (await captureAuthFence())?.generation;
 		if (typeof window !== 'undefined' && !expected) throw staleSession();
@@ -946,7 +814,6 @@ export class ApiClient {
 			serverTime: Date.parse(headers.get('date') ?? '') };
 	}
 
-	/** The Worker enforces admin role, Origin and fresh-session checks on every write. */
 	async writeInviteWindow(input: InviteWindowSchedule | number, signal: AbortSignal): Promise<InviteWindow> {
 		const close = typeof input === 'number';
 		const { data, status } = await this.requestWithStatus<{ window?: unknown } | null>(
@@ -995,7 +862,6 @@ export class ApiClient {
 		return { user_id, inviter_id, invitee_ids, next_cursor };
 	}
 
-	/** Issue a single invite. The code is returned once; never retry or persist it. */
 	async issueAdminInvite(input: { email?: string; expires_in_days?: number }, signal: AbortSignal): Promise<IssuedInvite> {
 		const { data, status } = await this.requestWithStatus<{ code?: unknown; invite?: Record<string, unknown> } | null>(
 			ADMIN_INVITES, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
@@ -1008,7 +874,6 @@ export class ApiClient {
 		return { code: data.code, expires_at: row.expires_at };
 	}
 
-	/** Issue an atomic batch. Do not retry, even when the response is lost. */
 	async issueAdminInviteBatch(input: { count: number; expires_in_days?: number }, signal: AbortSignal): Promise<{ codes: string[]; expires_at: number }> {
 		const { count, expires_in_days } = input;
 		if (!Number.isInteger(count) || count < 1 || count > ADMIN_INVITE_BATCH_MAX ||
@@ -1025,7 +890,6 @@ export class ApiClient {
 		return { codes, expires_at: data.expires_at };
 	}
 
-	/** Bodyless, once-only dispatch; the Worker owns the authorization and audited write. */
 	async revokeAdminInvite(id: number, signal: AbortSignal): Promise<void> {
 		if (!isInviteId(id)) throw new TypeError('Invalid invite ID');
 		const { data, status } = await this.requestWithStatus<{ id?: unknown; status?: unknown } | null>(
@@ -1045,7 +909,6 @@ export class ApiClient {
 		return settings;
 	}
 
-	/** The Worker enforces admin role, Origin and fresh-session checks. Do not retry. */
 	async writeInvitePolicy(key: InvitePolicyKey, value: number, signal: AbortSignal): Promise<number> {
 		const { data, status } = await this.requestWithStatus<{ key?: unknown; value?: unknown } | null>(
 			`${ADMIN_SETTINGS}/${key}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
@@ -1056,7 +919,6 @@ export class ApiClient {
 		return data.value;
 	}
 
-	/** Read only the browser member's current aggregate snapshot. */
 	async readMemberInvites(signal: AbortSignal): Promise<MemberInviteSummary> {
 		const { data, status } = await this.requestWithStatus<unknown>(
 			MEMBER_INVITES, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
@@ -1066,7 +928,6 @@ export class ApiClient {
 		return data;
 	}
 
-	/** Read one private history page in the browser session. The cursor is opaque. */
 	async readMemberInviteHistory(cursor: string | null, signal: AbortSignal): Promise<MemberInviteHistory> {
 		const query = cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`;
 		const { data, status } = await this.requestWithStatus<{ invites?: unknown; next_cursor?: unknown } | null>(
@@ -1081,7 +942,6 @@ export class ApiClient {
 		};
 	}
 
-	/** Spend one invite from the browser session's current window. Do not retry automatically. */
 	async issueMemberInvite(signal: AbortSignal): Promise<IssuedInvite> {
 		const { data, status } = await this.requestWithStatus<Partial<IssuedInvite> | null>(
 			MEMBER_INVITES, { method: 'POST', cache: 'no-store', redirect: 'error', signal }
@@ -1094,7 +954,6 @@ export class ApiClient {
 		return { code: data.code, expires_at: data.expires_at };
 	}
 
-	/** The current session's binding, read side-effect free before any bound track-request call. */
 	async readSessionBinding(signal: AbortSignal): Promise<string> {
 		const { data, status } = await this.requestWithStatus<{ session_binding?: unknown } | null>(
 			'/v1/me/likes/session', { method: 'GET', cache: 'no-store', redirect: 'error', signal }
@@ -1103,7 +962,6 @@ export class ApiClient {
 		return data.session_binding;
 	}
 
-	/** Eligibility, this month's quota and the browser member's own requests. */
 	async readTrackRequests(signal: AbortSignal): Promise<TrackRequestSummary> {
 		const { data, status } = await this.requestWithStatus<Partial<Record<keyof TrackRequestSummary | 'session_binding', unknown>> | null>(
 			ME_TRACK_REQUESTS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
@@ -1117,7 +975,6 @@ export class ApiClient {
 		return { eligible: data.eligible, quota, requests, binding };
 	}
 
-	/** Search mirror releases by title or artist. */
 	async searchTrackRequestReleases(query: string, signal: AbortSignal): Promise<TrackRequestReleaseHit[]> {
 		if (!isTrackRequestQuery(query)) throw new TypeError('Invalid track request query');
 		const { data, status } = await this.requestWithStatus<{ releases?: unknown } | null>(
@@ -1130,7 +987,6 @@ export class ApiClient {
 		return rows;
 	}
 
-	/** One release with each track's availability and request state for the caller. */
 	async readTrackRequestRelease(mbid: string, signal: AbortSignal): Promise<TrackRequestRelease> {
 		if (!isTrackRequestMbid(mbid)) throw new TypeError('Invalid release MBID');
 		const { data, status } = await this.requestWithStatus<{ release?: unknown; tracks?: unknown } | null>(
@@ -1146,10 +1002,6 @@ export class ApiClient {
 		return { release: { ...hit, ...state }, tracks };
 	}
 
-	/**
-	 * Request a recording or release, or join its open request. Never retry: a join spends quota.
-	 * Needs the session binding on the client; a replaced session answers 412.
-	 */
 	async createTrackRequest(kind: TrackRequestKind, mbid: string, signal: AbortSignal): Promise<CreatedTrackRequest> {
 		if (!isKind(kind) || !isTrackRequestMbid(mbid)) throw new TypeError('Invalid track request target');
 		const { data, status } = await this.requestWithStatus<Partial<CreatedTrackRequest> | null>(
@@ -1174,7 +1026,6 @@ export class ApiClient {
 		if (status !== 200 || data?.state !== 'queued') throw invalidTrackRequests(status);
 	}
 
-	/** The admin queue (open first, most supported first) and the session binding its writes must echo. */
 	async readAdminTrackRequests(signal: AbortSignal): Promise<{ requests: AdminTrackRequest[]; binding: string }> {
 		const { data, status } = await this.requestWithStatus<{ requests?: unknown; session_binding?: unknown } | null>(
 			ADMIN_TRACK_REQUESTS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
@@ -1185,10 +1036,6 @@ export class ApiClient {
 		return { requests: rows, binding };
 	}
 
-	/**
-	 * Audited admin write from the status and revision of the row the page shows; a changed row answers 409.
-	 * The Worker enforces role, Origin, fresh session and the queue read's session binding. Do not retry.
-	 */
 	async setAdminTrackRequestStatus(id: string, next: TrackRequestStatus,
 		expected: Pick<AdminTrackRequest, 'status' | 'revision'>, signal: AbortSignal): Promise<TrackRequestStatus> {
 		if (!isTrackRequestId(id) || !isStatus(next) || !isStatus(expected.status) || !isCount(expected.revision))
@@ -1203,7 +1050,6 @@ export class ApiClient {
 		return next;
 	}
 
-	/** Every plan's `track_requests` switch and monthly quota, and the session binding they were read under. */
 	async readAdminPlanFeatures(signal: AbortSignal): Promise<{ plans: PlanTrackRequestFeature[]; binding: string }> {
 		const { data, status } = await this.requestWithStatus<{ plans?: unknown; session_binding?: unknown } | null>(
 			ADMIN_PLAN_FEATURES, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
@@ -1216,7 +1062,6 @@ export class ApiClient {
 		return { plans: rows, binding };
 	}
 
-	/** Read-only: what one member has spent in their current quota window. A member id nobody holds answers 422 (404 is the hidden admin namespace). */
 	async readAdminTrackRequestUsage(userId: string, signal: AbortSignal): Promise<TrackRequestUsage> {
 		if (!isTrackRequestId(userId)) throw new TypeError('Invalid member id');
 		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
@@ -1229,7 +1074,6 @@ export class ApiClient {
 		return { user_id: userId, used, limit, period_start: start, period_end: end };
 	}
 
-	/** Admin read: the approval switch, the holders (at most 200, unapproved first) and the totals. No key material. */
 	async readApiPlayback(signal: AbortSignal): Promise<ApiPlaybackOverview> {
 		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
 			ADMIN_API_PLAYBACK, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
@@ -1241,7 +1085,6 @@ export class ApiClient {
 		return { switch: on, holders, approved_total, holders_total, would_lose_total };
 	}
 
-	/** Admin read: whether the log-only detector records, and the members whose last week shows a pattern (at most 200). */
 	async readRippingSuspects(signal: AbortSignal): Promise<RippingOverview> {
 		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
 			ADMIN_RIPPING, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
@@ -1253,7 +1096,6 @@ export class ApiClient {
 		return { enabled, window_days, truncated, suspects };
 	}
 
-	/** Turns detector recording on or off through the audited settings write. Do not retry. */
 	async setRippingDetector(on: boolean, signal: AbortSignal): Promise<boolean> {
 		const { data, status } = await this.requestWithStatus<{ key?: unknown; value?: unknown } | null>(
 			`${ADMIN_SETTINGS}/ripping_detector`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
@@ -1263,7 +1105,6 @@ export class ApiClient {
 		return on;
 	}
 
-	/** Audited and idempotent admin write for one member. An unknown member answers 422 (404 is the hidden admin namespace). Do not retry. */
 	async setApiPlaybackApproval(userId: string, approved: boolean, signal: AbortSignal): Promise<boolean> {
 		if (!isMemberId(userId) || typeof approved !== 'boolean') throw new TypeError('Invalid API playback approval');
 		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
@@ -1274,7 +1115,6 @@ export class ApiClient {
 		return approved;
 	}
 
-	/** Turns the approval requirement on or off through the audited settings write. Do not retry. */
 	async setApiPlaybackSwitch(on: boolean, signal: AbortSignal): Promise<boolean> {
 		const { data, status } = await this.requestWithStatus<{ key?: unknown; value?: unknown } | null>(
 			`${ADMIN_SETTINGS}/api_playback_approval_required`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
@@ -1285,10 +1125,6 @@ export class ApiClient {
 		return on;
 	}
 
-	/**
-	 * Audited admin write for one paid plan from the revision the page shows, under the queue read's session binding.
-	 * A changed plan answers 409; the free plan is refused server-side. Do not retry.
-	 */
 	async writeAdminPlanFeature(plan: string, input: { enabled: boolean; monthly_quota: number; expected_revision: number },
 		signal: AbortSignal): Promise<{ enabled: boolean; monthly_quota: number }> {
 		const { enabled, monthly_quota, expected_revision } = input;
@@ -1305,33 +1141,20 @@ export class ApiClient {
 		return { enabled, monthly_quota };
 	}
 
-	/**
-	 * Mint a native-REST bearer credential. Session-authenticated with a
-	 * fresh-session step-up; the 201 body carries the one-time secret, so
-	 * callers display it once and never store it.
-	 */
 	async mintCredential(input: CredentialsMintInput): Promise<MintedCredential> {
 		return this.post<MintedCredential>('/v1/credentials', toCredentialsMintBody(input));
 	}
 
-	/** List the account's native-REST credentials (lifecycle facts, no secrets). */
 	async listCredentials(): Promise<CredentialsList> {
 		return this.get<CredentialsList>('/v1/credentials');
 	}
 
-	/** Revoke one native-REST credential by id (owner-scoped, idempotent). */
 	async revokeCredential(id: string): Promise<{ ok: true }> {
 		return this.request<{ ok: true }>(`/v1/credentials/${encodeURIComponent(id)}`, {
 			method: 'DELETE'
 		});
 	}
 
-	/**
-	 * Start passkey enrollment; the API also mails the inbox-proof code. The
-	 * success body is shape-checked before it returns so a malformed
-	 * `challenge` surfaces as a typed `ApiError`, never a mid-ceremony throw.
-	 * Neither registration endpoint may forward its credential-bearing POST.
-	 */
 	async registerStart(email: string, signal?: AbortSignal, inviteCode?: string): Promise<RegisterStartResponse> {
 		const { data, status } = await this.withSigninChallenge((turnstile_token) => this.requestWithStatus<unknown>(
 			'/v1/auth/passkey/register/start',
@@ -1346,7 +1169,6 @@ export class ApiClient {
 		return validateRegisterStart(data, status);
 	}
 
-	/** Finish passkey enrollment with the attestation + emailed code. */
 	async registerFinish(input: RegisterFinishInput, signal?: AbortSignal): Promise<RegisterFinishResponse> {
 		return this.request<RegisterFinishResponse>('/v1/auth/passkey/register/finish', {
 			method: 'POST',
@@ -1357,10 +1179,6 @@ export class ApiClient {
 		});
 	}
 
-	/**
-	 * Start passkey login for an email (empty allow-list response). The
-	 * success body is shape-checked before it returns, as in `registerStart`.
-	 */
 	async loginStart(email: string, signal?: AbortSignal): Promise<LoginStartResponse> {
 		const { data, status } = await this.withSigninChallenge((turnstile_token) => this.requestWithStatus<unknown>(
 			'/v1/auth/passkey/login/start',
@@ -1374,7 +1192,6 @@ export class ApiClient {
 		return validateLoginStart(data, status);
 	}
 
-	/** Finish passkey login with the assertion. */
 	async loginFinish(input: LoginFinishInput, signal?: AbortSignal): Promise<MagicLinkResult> {
 		return this.postWithSignal<MagicLinkResult>(
 			'/v1/auth/passkey/login/finish',
@@ -1383,10 +1200,6 @@ export class ApiClient {
 		);
 	}
 
-	/**
-	 * Start a passkey proof bound to the currently authenticated session. The
-	 * success body carries the login-start shape and is checked the same way.
-	 */
 	async reauthenticateStart(signal?: AbortSignal): Promise<LoginStartResponse> {
 		const { data, status } = await this.requestWithStatus<unknown>(
 			'/v1/session/reauthenticate/start',
@@ -1400,7 +1213,6 @@ export class ApiClient {
 		return validateLoginStart(data, status);
 	}
 
-	/** Complete proof-bound reauthentication without affecting ordinary login. */
 	async reauthenticateFinish(input: LoginFinishInput, signal?: AbortSignal): Promise<MagicLinkResult> {
 		return this.request<MagicLinkResult>('/v1/session/reauthenticate/finish', {
 			method: 'POST',
@@ -1445,14 +1257,9 @@ export class ApiClient {
 			headers[SESSION_BINDING_HEADER] = session.binding;
 		}
 
-		// Per-request deadline: abort hung fetches AND stalled body reads so
-		// auth spinners always settle. The timer is cleared on settle so
-		// fast requests never wait for it and later requests are unaffected.
 		const controller = new AbortController();
 		const bodyDeadline = new AbortController();
 		const callerSignal = init.signal ?? this.signal;
-		// A same-binding refresh must wait for an already-dispatched preference
-		// write, including after a failed logout. Retirement still refuses its result.
 		const retirement = session && (!bound || init.method === 'GET') ? session.owner.signal : undefined;
 		const assertCurrent = () => {
 			callerSignal?.throwIfAborted();
@@ -1487,48 +1294,35 @@ export class ApiClient {
 			});
 			const intent = route === REVOKE_ALL ? { stale: staleSession(), revocation: { generation: expected } }
 				: route === LOGOUT ? { stale: staleSession() } : undefined;
-			// The caller can time out while the mutation fence still holds until dispatch settles.
 			const pending = init.method === 'POST' && COOKIE_MUTATIONS.has(route)
 				? runAuthMutation(signal, dispatch, intent) : dispatch();
 			const response = await Promise.race([aborted, pending]);
-			// A transport may ignore abort; refuse its response before touching the body.
 			assertCurrent();
 			requestId = responseReference(response.headers);
 			if (!response.ok) {
-				// A known denial must clear private rows without waiting for its body.
 				if (statusOnly?.(response.status)) {
 					void response.body?.cancel().catch(() => undefined);
 					const { code, message } = parseErrorBody(null, response.status);
 					throw new ApiError(response.status, code, message, null, false);
 				}
-				// The limit parser loads only for a limit response, in parallel with the body read.
 				const limits = response.status === 402 || response.status === 429
 					? import('../billing/planLimit.js').catch(() => null) : null;
-				// Read once (capped at 1 MiB) so the paywall and typed error
-				// share the structured contract.
 				let body: unknown = null;
 				try {
 					body = await Promise.race([aborted, readCappedJson(response, bodyDeadline.signal)]);
 				} catch (error) {
 					if (session) assertCurrent();
-					// Invite reads must not lose a known denial and retain private rows.
 					if (timedOut && !(init.method === 'GET' &&
 						[MEMBER_INVITES, `${MEMBER_INVITES}/history`].includes(route) &&
 						[401, 403, 404, 409].includes(response.status))) throw this.timeoutError();
-					// An over-cap error body is never parsed: the generic
-					// status fallback applies, never retryable (an over-cap
-					// body does not become acceptable on retry), with no
-					// paywall model emitted.
 					if (isJsonBodyTooLarge(error)) {
 						const parsed = parseErrorBody(null, response.status);
 						throw new ApiError(response.status, parsed.code, parsed.message, null, false);
 					}
-					/* non-JSON error body: use status-based defaults */
 				}
 				assertCurrent();
 				requestId ??= responseReference(response.headers, body);
 				const parsed = parseErrorBody(body, response.status);
-				// The member track-request throttle is the same on every plan: the page says to wait, no upgrade prompt.
 				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)/.test(route);
 				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
 				if (limits) assertCurrent();
@@ -1550,20 +1344,10 @@ export class ApiClient {
 			} catch (error) {
 				if (session) assertCurrent();
 				if (timedOut) throw this.timeoutError();
-				// An over-cap 2xx never parses: surface the typed error, never
-				// a bare SyntaxError, never retryable, never a paywall, and
-				// never leaking body bytes (generic status message).
 				if (isJsonBodyTooLarge(error)) {
 					const parsed = parseErrorBody(null, response.status);
 					throw new ApiError(response.status, parsed.code, parsed.message, null, false);
 				}
-				// A 2xx whose body is not JSON is a backend contract violation,
-				// not a usable result: surface the typed error, never a bare
-				// SyntaxError. Same generic fallback as undecodable error
-				// bodies, but never retryable and never a paywall. Only decode
-				// failures are rewrapped: transport errors (TypeError/AbortError
-				// from a mid-body stream failure) rethrow untouched so they stay
-				// distinguishable and retryable.
 				if (!(error instanceof SyntaxError)) throw error;
 				const parsed = parseErrorBody(null, response.status);
 				throw new ApiError(response.status, parsed.code, parsed.message, null, false);
@@ -1574,8 +1358,6 @@ export class ApiClient {
 				if (error.status >= 500) showRequestReference(requestId);
 				throw error;
 			}
-			// Only the deadline maps to the typed timeout error: caller
-			// aborts and network failures rethrow untouched.
 			if (timedOut) throw this.timeoutError();
 			throw error;
 		} finally {
@@ -1585,11 +1367,6 @@ export class ApiClient {
 		}
 	}
 
-	/**
-	 * Typed deadline failure: retryable (transient), never a paywall or an
-	 * auth/plan classification. Status 504 keeps `retryableFromStatus`
-	 * consistent for any caller that derives policy from status.
-	 */
 	private timeoutError(): ApiError {
 		return new ApiError(
 			504,

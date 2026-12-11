@@ -1,15 +1,3 @@
-//! Chunked-framing and body-size refusal coverage for the repair Container.
-//!
-//! Pins existing wire branches in `containers/repair/src/lib.rs` without
-//! touching implementation: multi-chunk `Transfer-Encoding: chunked` PUTs
-//! (including a short chunk extension and the normal empty trailer), the
-//! 411 `length_required` refusal when framing is absent, and the 413
-//! `payload_too_large` refusal for an oversized declared JSON body.
-//!
-//! Socket reads/writes are bounded so a decoding regression fails
-//! deterministically instead of hanging the suite. Fake `par2` only,
-//! loopback ephemeral port, run-owned scratch; serialised in this binary
-//! like `repair_server.rs` to avoid ETXTBSY flakes from forked `prlimit`.
 #![cfg(target_os = "linux")]
 
 use std::fs;
@@ -29,7 +17,6 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 static SERIAL: Mutex<()> = Mutex::new(());
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
-/// One byte over the server's `MAX_JSON_BYTES` (`1 << 20`).
 const OVERSIZED_JSON_LEN: usize = (1 << 20) + 1;
 
 struct Fixture {
@@ -168,11 +155,8 @@ const JOB: &str = "job_0123456789abcdef";
 
 #[test]
 fn chunked_put_with_extension_stages_exact_bytes_and_repairs() {
-    // The fake binary "repairs" by rewriting the data file in the work dir.
     let f = Fixture::new("printf 'GOODBYTES' > track.flac\nprintf 'Repair complete.\\n'");
 
-    // Multi-chunk PUT: "DAMAGED" split 3 + 4, short extension on the first
-    // chunk, normal empty trailer.
     let key = object_key_for_file_name("track.flac");
     let head = format!(
         "PUT /jobs/{JOB}/r1/in/{key} HTTP/1.1\r\nHost: container\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
@@ -185,11 +169,9 @@ fn chunked_put_with_extension_stages_exact_bytes_and_repairs() {
     assert_eq!(value["key"], key);
     assert_eq!(value["size"], 7);
 
-    // Exactly the decoded staged bytes land under `in/`.
     let staged = fs::read(f.staged_path(JOB, 1, &key)).unwrap();
     assert_eq!(staged, b"DAMAGED");
 
-    // The chunked-staged bytes flow through an ordinary successful repair.
     assert_eq!(f.put_in(JOB, 1, "set.par2", b"PAR2DATA"), 201);
     let req = serde_json::json!({
         "job_id": JOB,
@@ -214,7 +196,6 @@ fn chunked_put_with_extension_stages_exact_bytes_and_repairs() {
 fn missing_framing_is_411_without_par2() {
     let f = Fixture::new("exit 0");
 
-    // POST /repair with neither Content-Length nor Transfer-Encoding.
     // Head only: any body bytes sent here would stay unread when the
     // server refuses, turning the close into an RST that can race the
     // error body. The 411 branch fires on the headers alone.
@@ -226,7 +207,6 @@ fn missing_framing_is_411_without_par2() {
         "length_required"
     );
 
-    // PUT without framing hits the same existing envelope.
     let key = object_key_for_file_name("track.flac");
     let raw = format!(
         "PUT /jobs/{JOB}/r1/in/{key} HTTP/1.1\r\nHost: container\r\nConnection: close\r\n\r\n"

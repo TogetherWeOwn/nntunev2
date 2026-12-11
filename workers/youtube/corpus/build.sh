@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# Day-1 corpus builder: 50 VEVO label music videos + 50 "- Topic" audio tracks.
-#
-# Phase 1 harvests video IDs from YouTube search HTML (plus known-good
-# seeds). Phase 2 bootstraps Topic tracks from the related videos of
-# already-found Topic watch pages (search relevance buries Topic uploads;
-# related rails are ~45% Topic). Each candidate is verified + classified
-# through oEmbed (no API key, cacheable endpoint):
-#   author contains "VEVO"      -> label_music
-#   author ends with " - Topic"  -> audio_track
-#   anything else / oEmbed miss -> skipped (counted, not stored)
-#
-# RETIRED (host research 2026-10-21): VEVO/"- Topic" substring matching is
-# banned as a selection method. This script fails closed until rewritten
-# to the OMV/ATV method in SOURCES.md; the body below is kept for
-# harvest-reference only.
-# Usage: ./build.sh [output.json]   (default: day1.json next to this script)
-# Requires: bash 4+, curl, jq. Re-run to refresh; entries carry
-# verified_at + source. Exits non-zero unless both classes reach 50.
 set -euo pipefail
 
 echo "build.sh: retired — substring selection is banned (see SOURCES.md); refusing to write a corpus" >&2
@@ -48,7 +30,6 @@ TOPIC_Q=(
   "official audio hip hop"
   "deep cuts official audio"
 )
-# Known-good label seeds (oEmbed still verifies each; dead ones drop out).
 SEEDS=(dQw4w9WgXcQ 9bZkp7q19f0 JGwWNGJdvx8 JGgWNGJdvx8 RgKAFK5djSk e-ORhEE9VVg kJQP7kiw5Fk OPf0YbXqDm0 60ItHLz5WEA hTWKbfoikeg fJ9rUzIMcZQ)
 
 TMP="$(mktemp -d)"
@@ -73,8 +54,6 @@ harvest_related() {
     | cut -d'"' -f4 || true
 }
 
-# Classify one candidate; echoes the class ("label_music", "audio_track"
-# or "skip") and records kept entries. Seen-set dedupes across phases.
 classify() {
   local id="$1" source="$2"
   [[ -n "${SEEN[$id]:-}" ]] && { echo "skip"; return; }
@@ -99,7 +78,6 @@ classify() {
 
 full() { [ "$label" -ge "$WANT" ] && [ "$topic" -ge "$WANT" ]; }
 
-# Phase 1: seeds + search.
 for id in "${SEEDS[@]}"; do full && break; classify "$id" "seed" > /dev/null; done
 for q in "${LABEL_Q[@]}" "${TOPIC_Q[@]}"; do
   full && break
@@ -107,7 +85,6 @@ for q in "${LABEL_Q[@]}" "${TOPIC_Q[@]}"; do
 done
 echo "phase1: label_music=$label audio_track=$topic skipped=$skipped" >&2
 
-# Phase 2: bootstrap Topic tracks from related rails of found Topic videos.
 fetches=0
 while [ "$topic" -lt "$WANT" ] && [ "$fetches" -lt "$BOOTSTRAP_FETCH_CAP" ]; do
   progress="$topic"
@@ -120,7 +97,7 @@ while [ "$topic" -lt "$WANT" ] && [ "$fetches" -lt "$BOOTSTRAP_FETCH_CAP" ]; do
       classify "$id" "watch-bootstrap" > /dev/null
     done < <(harvest_related "$seed")
   done < <(jq -r 'select(.category=="audio_track") | .video_id' "$TMP/kept.jsonl" | sort -u)
-  [ "$topic" -eq "$progress" ] && break # no new Topic videos: stop
+  [ "$topic" -eq "$progress" ] && break
 done
 echo "phase2: fetches=$fetches label_music=$label audio_track=$topic skipped=$skipped" >&2
 

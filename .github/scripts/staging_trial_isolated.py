@@ -1,5 +1,3 @@
-"""Target admission and overlay ownership for the isolated staging trial."""
-
 import json
 import re
 
@@ -55,7 +53,6 @@ def target_config(raw, scope, fixture):
 
 
 def selfhost_target_config(raw, *, fixture=False):
-    """Read separately supplied evidence pins. The PlanetScale parser is separate."""
     if len(raw) > 4096:
         raise ValueError
     pins = json.loads(raw)
@@ -122,9 +119,6 @@ def routines(root):
 def overlay(root, scope, executor_oid, action, *, installed_sql="", absent_sql=""):
     reader, reader_oid = scope["reader"]
     writer, writer_oid = scope["writer"]
-    # Bind retries and revocation to the actual logins, even after reissuance
-    # of the same SQL names. Withdrawal still works after the recipe changes
-    # on main because it revokes the audited grants without applying DDL.
     if action == "retire":
         receipt_match = f"~ '^isolated-private-trial [0-9a-f]{{64}} {reader_oid} {writer_oid}$'"
     else:

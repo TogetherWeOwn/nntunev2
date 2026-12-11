@@ -11,42 +11,9 @@ import {
 	type LibraryRefresher
 } from '#lib/library/refresh.js';
 
-/**
- * Acceptance: sign-in recovery from library auth failures is typed state,
- * not message matching.
- *
- * OWNERSHIP: this file is acceptance-owned. The paired build lands the
- * implementation on top of this branch and must make these tests pass
- * WITHOUT editing this file; a wrong test comes back to the acceptance
- * card instead. Browser behavior is pinned in
- * `apps/web/tests/library-signin-recovery.spec.ts`.
- *
- * Contract under test (paired build):
- * - `LibraryRefreshState` gains a typed `requiresSignIn: boolean` field.
- *   It starts `false`, is reset to `false` when a refresh starts, and is
- *   `true` after a 401 or a cross-tab auth transition — the two events
- *   where signing in again is the recovery. It stays `false` for 403,
- *   404, 5xx, network and timeout failures, and after any success.
- * - The field is read here through a narrow cast so this suite compiles
- *   and runs against the pre-build state shape: before the build the
- *   value is `undefined`, which is exactly the RED these tests record.
- *   The build must add the real field; renaming it leaves this suite red.
- * - 403 keeps an error message but the wording stays neutral about the
- *   session: a forbidden response must not claim the user is signed out
- *   or that their session expired, and must not be the 401 message.
- * - Existing privacy behavior is unchanged: 401/403 and auth transitions
- *   still invalidate the cache and clear shown items, a prior account's
- *   tracks never reappear from a late or superseded refresh, and the
- *   snapshot fallback after an authenticated success still works.
- * - The library page mirrors the typed field from refresher state and
- *   gates a real `/login` anchor on it; it never derives the sign-in
- *   action from the error message text.
- */
-
 const FAST_TIMEOUT_MS = 25;
 const SLOW_TIMEOUT_MS = 5_000;
 
-/** Read the typed sign-in-recovery flag the paired build must add. */
 function requiresSignIn(state: LibraryRefreshState): boolean | undefined {
 	return (state as Partial<{ requiresSignIn: boolean }>).requiresSignIn;
 }
@@ -132,8 +99,6 @@ describe('typed sign-in recovery state', () => {
 			throw new Error('network down');
 		}) as typeof fetch);
 
-		// The 401 revoked this load's trust in the snapshot: the earlier
-		// account's tracks must not come back through the fallback path.
 		expect(refresher.state.items).toEqual([]);
 		expect(refresher.state.staleAt).toBeNull();
 	});
@@ -179,7 +144,6 @@ describe('typed sign-in recovery state', () => {
 
 		const late = deferred<Response>();
 		const refreshPromise = refresher.refresh((() => late.promise) as unknown as typeof fetch);
-		// The stale sign-in recovery must not linger under the next attempt.
 		expect(requiresSignIn(refresher.state)).toBe(false);
 		expect(refresher.state.loading).toBe(true);
 
@@ -205,8 +169,6 @@ describe('failures that must not offer sign-in recovery', () => {
 		expect(invalidations()).toBe(1);
 		const message = refresher.state.loadError;
 		expect(message).not.toBeNull();
-		// A forbidden response says nothing about the session: the copy
-		// must not claim sign-out, expiry, or ask the user to sign in.
 		expect(message!).not.toMatch(/signed out|sign in|expired/i);
 	});
 

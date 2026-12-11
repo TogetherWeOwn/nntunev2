@@ -12,8 +12,6 @@ fn verified_view(part: &Result<OpenPart, RangeError>) -> Result<&[u8], &RangeErr
     part.as_ref().map(OpenPart::as_slice)
 }
 
-// Fake response adapter: true acknowledges the entire offered slice. Fetching,
-// authenticating or dropping a part is not an acknowledgment.
 fn deliver<'e>(
     sink: &mut impl DeliveredSink,
     play_id: &str,
@@ -88,7 +86,7 @@ fn meters_only_accepted_trimmed_plaintext_per_play() {
 
     deliver(&mut sink, "empty", range.start, Ok(&[]), reject_offer).unwrap();
     let fetched = fetch(0);
-    assert_eq!(fetched, fetch(0)); // Repeated ciphertext fetch, with no delivery.
+    assert_eq!(fetched, fetch(0));
     let aborted = open(&mut cursor(), 0, fetched);
     let refuse = |bytes: &[u8]| {
         assert_eq!(bytes, &[11]);
@@ -114,8 +112,6 @@ fn meters_only_accepted_trimmed_plaintext_per_play() {
     assert_eq!(sink.0.len(), 1);
     assert_eq!(sink.0[0].len(), 1);
 
-    // A fresh response for the same play can redeliver an accepted span;
-    // deliberately playing the track again uses a different play id.
     for play_id in ["play-1", "play-2"] {
         let mut reader = cursor();
         for (index, start, expected) in

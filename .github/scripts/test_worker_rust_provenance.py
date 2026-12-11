@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Tests for the standalone Worker Rust provenance verifier."""
 import hashlib
 import io
 import os
@@ -99,7 +98,7 @@ class RustPin(unittest.TestCase):
         memory = section(5, b"\x01\x00\x01")
         globals_ = section(6, b"\x02\x7f\x00\x41\x01\x0b\x7f\x00\x41\x08\x0b")
         exports = section(7, b"\x02\x01a\x03\x00\x01b\x03\x01")
-        types = section(1, b"\x01\x60\x00\x00")  # One () -> () signature.
+        types = section(1, b"\x01\x60\x00\x00")
         imports = section(2, b"\x01\x03env\x01f\x00\x00")
         valid = magic + types + imports + memory + globals_ + exports
         self.assertEqual(wt.inspect_exported_heap_values(valid, "a", "b"), (1, 8, 1))
@@ -113,7 +112,6 @@ class RustPin(unittest.TestCase):
             (magic + globals_ + memory + exports, "a", "b"),
             (magic + section(13, b"") + memory + globals_ + exports, "a", "b"),
             (magic + section(2, b"\x01\x00\x00\x03\x7f\x00") + memory + globals_ + exports, "a", "b"),
-            # Imported memory must not be confused with the defined memory.
             (magic + section(2, b"\x01\x00\x00\x02\x00\x01") + memory + globals_ + exports, "a", "b"),
             (magic + memory + mutable + exports, "a", "b"),
             (magic + memory + globals_ + section(7, b"\x02\x01a\x03\x00\x01b\x03\x00"), "a", "b"),
@@ -124,10 +122,7 @@ class RustPin(unittest.TestCase):
             with self.subTest(module=module, a=a, b=b), self.assertRaises(ValueError):
                 wt.inspect_exported_heap_values(module, a, b)
 
-        # Even a fitting range says nothing about symbol identity or admission.
-
     def test_heap_range_checks_necessary_donation_conditions(self):
-        # Base need not be aligned: init_top adjusts it, not the end.
         wt.check_heap_range(17, 65536, 1)
         wt.check_heap_range(1, 0xffff_fff8, 65536)
         for base, end, pages in (
@@ -375,6 +370,13 @@ class RustPin(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "bad provenance"):
                 wt.build_ledger({"RUNNER_TEMP": tmp, "HOME": tmp, "RUSTUP_TOOLCHAIN": "1.98.1"},
                                 run=lambda *args, **kwargs: self.fail("build ran"))
+
+        with patch.object(wt, "require_actions"), patch.object(wt, "verify_rust_boundary") as verify:
+            with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "RUSTFLAGS may change"):
+                wt.build_ledger({"RUNNER_TEMP": tmp, "HOME": tmp, "RUSTFLAGS": "-Cdebug-assertions",
+                                 "RUSTUP_TOOLCHAIN": wt.load_pins()["rust"]["version"]},
+                                run=lambda *args, **kwargs: self.fail("build ran"))
+            verify.assert_not_called()
 
     def test_std_archive_refuses_ambiguous_or_incomplete_members(self):
         def archive(entries):

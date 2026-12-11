@@ -33,7 +33,6 @@ fn start(s: &MusicSourceStub, kind: &str, id: &str, now: u64) -> Response {
     post(s, KEY, &body, now)
 }
 
-/// Each track as `disc.track=file`, in response order.
 #[rustfmt::skip]
 fn positions(job: &Value) -> Vec<String> {
     let tracks = job["tracks"].as_array().unwrap().iter();
@@ -83,8 +82,6 @@ fn track_job_progresses_to_a_named_file() {
 fn album_job_lists_only_its_album_in_disc_and_track_order() {
     let mut config = StubConfig::with_default_catalogue(KEY);
     let template = config.catalogue[0].clone();
-    // Catalogue order differs from (disc, track) order. "x" is on another
-    // album; a later "a" row sorts first, but a track job takes the first match.
     #[rustfmt::skip]
     let rows = [("a", "alb-1", 2, 1), ("x", "alb-9", 3, 3), ("a", "alb-8", 1, 0),
                 ("b", "alb-1", 1, 2), ("c", "alb-1", 2, 0), ("d", "alb-1", 1, 1),
@@ -101,11 +98,8 @@ fn album_job_lists_only_its_album_in_disc_and_track_order() {
     let s = MusicSourceStub::new(config);
     start(&s, "album", "alb-1", 0);
     let done = get(&s, "/v1/jobs/job-1", 3).json();
-    // Five tracks of the template's FLAC plus the cover.
     let bytes = 5 * template.flac.len() + crate::jobs::COVER.len();
     assert_eq!(done["progress"]["bytes"], bytes);
-    // Distinct file names, one per track in (disc, track) order; a repeated
-    // position or track 0 falls back to its list index.
     #[rustfmt::skip]
     let ids = ["1.1=\"01-01.flac\"", "1.1=\"track-002.flac\"", "1.2=\"01-02.flac\"",
                "2.0=\"track-004.flac\"", "2.1=\"02-01.flac\""];
@@ -190,7 +184,7 @@ fn per_key_cap_counts_queued_and_running_jobs() {
         202,
         "cap 2 admits a second job"
     );
-    let busy = start(&s, "track", "trk-3", 0); // both queued
+    let busy = start(&s, "track", "trk-3", 0);
     assert_eq!(
         (busy.status, busy.json()["error"].as_str()),
         (429, Some("jobs_in_flight_limit"))

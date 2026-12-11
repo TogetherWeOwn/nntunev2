@@ -256,7 +256,6 @@ test('magic-link redemption invalidates another tab library snapshot', async ({ 
 			body: JSON.stringify({ ok: true, email: 'new-account@example.test' })
 		})
 	);
-	// Keep this test focused on cross-tab cache invalidation, not the destination page.
 	await magicTab.route('**/api/library', (route) =>
 		route.fulfill({
 			status: 200,
@@ -274,7 +273,6 @@ test('magic-link redemption invalidates another tab library snapshot', async ({ 
 	await magicTab.close();
 });
 
-/** Make `window.sessionStorage` / `localStorage` throw on access, like a blocked origin. */
 async function blockStorage(page: import('@playwright/test').Page): Promise<void> {
 	await page.addInitScript(() => {
 		for (const name of ['sessionStorage', 'localStorage']) {
@@ -342,6 +340,5 @@ test('blocked storage does not turn a successful magic-link sign-in into a failu
 	await page.goto('/auth/magic?token=test-magic-token');
 	await page.getByRole('button', { name: /sign in with this link/i }).click();
 
-	// Cleanup after a successful redemption must not land in the error branch.
 	await page.waitForURL('/library');
 });

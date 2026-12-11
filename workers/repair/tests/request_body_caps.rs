@@ -1,14 +1,6 @@
-//! Body-cap and round-zero pins for the repair Worker contract.
-//!
-//! [`parse_request`] rejects bodies over [`MAX_REQUEST_BYTES`] with 413
-//! before JSON parse, and [`parse_manifest`] rejects bodies over
-//! [`MAX_MANIFEST_BYTES`] with 413; repair rounds are 1-based, so
-//! `round == 0` is a 400 while `1..=3` pass with an otherwise-valid
-//! request.
-
 use nntune_core::par2::scratch::object_key_for_file_name;
 use nntune_repair::contract::{
-    parse_manifest, parse_request, MAX_MANIFEST_BYTES, MAX_REQUEST_BYTES,
+    parse_manifest, parse_request, MAX_MANIFEST_BYTES, MAX_REPAIR_ROUNDS, MAX_REQUEST_BYTES,
 };
 
 const JOB: &str = "job_0123456789abcdef";
@@ -37,8 +29,6 @@ fn manifest_json() -> Vec<u8> {
     .unwrap()
 }
 
-/// Pad a valid JSON body with trailing whitespace (insignificant to the
-/// parser) to an exact total length.
 fn padded_to(base: &[u8], target_len: usize) -> Vec<u8> {
     assert!(
         base.len() <= target_len,
@@ -74,9 +64,7 @@ fn manifest_body_exactly_at_cap_parses() {
 }
 
 #[test]
-fn round_zero_is_rejected_while_one_through_three_pass() {
-    // Rounds are 1-based: round 0 has no canonical scratch prefix, so
-    // the natural `r0` form is rejected as an invalid request.
+fn only_rounds_one_through_three_pass() {
     let zero = serde_json::to_vec(&serde_json::json!({
         "job_id": JOB,
         "user_id": "user_01",
@@ -94,4 +82,6 @@ fn round_zero_is_rejected_while_one_through_three_pass() {
         let req = parse_request(&request_json_for_round(round)).unwrap();
         assert_eq!(req.round, round);
     }
+    let err = parse_request(&request_json_for_round(MAX_REPAIR_ROUNDS + 1)).unwrap_err();
+    assert_eq!((err.status, err.code), (400, "invalid_request"));
 }

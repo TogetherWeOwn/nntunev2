@@ -4,13 +4,10 @@ import { observeListenEvents, type ListenEvent, type ListenObserver } from './ob
 
 interface PlayerListenScope {
 	send(event: ListenEvent): void;
-	/** Drain ready terminals without retrying. */
 	close(): Promise<void>;
-	/** Invalidate this scope and abort pending work, including any drain. */
 	dispose(): void;
 }
 
-/** Mount once at the shared player, not in a route child or for each keyed audio node. */
 export function createPlayerListenHistory(scope: PlayerListenScope, lifecycle: Window = window) {
 	const observers = new Map<HTMLAudioElement, ListenObserver>();
 	const startedPlaybacks = new Set<string>();
@@ -37,14 +34,13 @@ export function createPlayerListenHistory(scope: PlayerListenScope, lifecycle: W
 	const unsubscribe = subscribeLocalAuthTransition(resetAtAuthBoundary);
 
 	async function drain() {
-		try { await scope.close(); } catch { /* History is best effort. */ }
+		try { await scope.close(); } catch {}
 		finally { stopListening(); }
 	}
 	function dispose() {
 		if (phase !== 'observing') return;
 		phase = 'draining';
 		clear();
-		// Keep auth signals subscribed until the terminal drain settles.
 		if (!signal.aborted) void drain();
 	}
 	lifecycle.addEventListener('storage', ({ key }) => {

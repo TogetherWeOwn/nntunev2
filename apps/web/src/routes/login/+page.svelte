@@ -4,10 +4,8 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import type { ApiError } from '#lib/api/errors.js';
 
-	// By name: the error class loads with the API client, after the first request.
 	const isApiError = (error: unknown): error is ApiError => error instanceof Error && error.name === 'ApiError';
 
-	// Teardown is permanent even when a transport or authenticator ignores abort.
 	const attempt = new AbortController();
 	onDestroy(() => attempt.abort());
 	let hydrated = $state(false);
@@ -37,7 +35,6 @@
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 			await client.requestMagicLink(attemptedEmail, attempt.signal);
 			if (attempt.signal.aborted) return;
-			// Generic either way: the API never reveals which emails exist.
 			status = 'sent';
 		} catch (error) {
 			if (attempt.signal.aborted) return;
@@ -71,7 +68,6 @@
 		}
 		passkeyStatus = 'working';
 		try {
-			// The ceremony chunk loads before the authenticator prompt, so the prompt follows the click.
 			const { signInWithPasskey: ceremony } = await import('#lib/passkey-login.js');
 			if (attempt.signal.aborted) return;
 			await ceremony(attemptedEmail, attempt.signal);
@@ -82,12 +78,9 @@
 				return;
 			}
 			if (isPasskeyDismissal(error)) {
-				// Interrupted ceremony: same possible causes for every
-				// address, so login stays non-enumerating.
 				passkeyStatus = 'dismissed';
 				return;
 			}
-			// Generic: login errors stay non-enumerating, like the API.
 			passkeyStatus = 'error';
 		}
 	}

@@ -1,5 +1,3 @@
-//! Private media relay. The trusted issuer supplies the committed receipt.
-
 use super::{
     internal, json_response, not_found, private_listening_required, require_active_account,
     session_and_listening, session_binding, unavailable,
@@ -19,7 +17,6 @@ pub(crate) struct BrowserGrant<'a> {
     pub(super) grant: &'a IssuedGrant,
 }
 
-/// A committed receipt for the member's authorized catalogue track and lease.
 #[derive(Clone)]
 pub struct BrowserReceipt {
     pub user_id: String,
@@ -62,14 +59,8 @@ impl BrowserReceipt {
 }
 
 pub(crate) const MEDIA_PREFIX: &str = "/v1/plays/media/";
-/// The protected piece route: the media route's path, then the piece number.
 pub(crate) const PIECE_PREFIX: &str = "/v1/plays/pieces/";
 
-/// What the first piece of a play proved, kept for the rest of its pieces.
-/// A piece passes the whole media check once, then rides this until its
-/// grant or [`PIECE_PASS_SECS`] ends: a replaced lease, a demoted role or a
-/// signed-out session stops new passes at once and a pass already held at its
-/// end. Per isolate and best effort: another isolate just runs the full check.
 struct PiecePass {
     track_id: String,
     authorization: String,
@@ -77,13 +68,9 @@ struct PiecePass {
 }
 
 const MAX_PIECE_PASSES: usize = 512;
-/// A pass outlasts most tracks and no longer than this, which bounds how long
-/// a demoted role or a signed-out session keeps its pieces.
 const PIECE_PASS_SECS: u64 = 300;
 
 thread_local! {
-    /// By the session cookie's digest and `{track}/{tab}/{play}`: a cookie that
-    /// was never checked, or a path it was not checked for, finds nothing.
     static PIECE_PASSES: RefCell<HashMap<([u8; 32], String), PiecePass>> = RefCell::default();
 }
 
@@ -115,15 +102,12 @@ pub(crate) fn forget_piece_passes() {
     PIECE_PASSES.with_borrow_mut(HashMap::clear);
 }
 
-/// The lease no longer holds this play: the player must start again.
 fn superseded() -> Response {
     let error =
         crate::api_error::ApiError::by_code("superseded", "playback lease no longer active");
     json_response(error.status, serde_json::json!(error))
 }
 
-/// Use the configured Stream service with redirects disabled. Stream the
-/// receiver's body with inbound cancellation so it can account for delivery.
 pub(crate) struct StreamGet<'a> {
     pub(crate) path: String,
     pub(crate) authorization: String,
@@ -167,8 +151,6 @@ where
     {
         return Err(not_found());
     }
-    // `{track}/{tab}/{play}/{n}`: the number is checked against the path the
-    // receipt rebuilds, which also refuses any non-canonical spelling.
     let piece = match req.path.strip_prefix(PIECE_PREFIX) {
         None => None,
         Some(rest) => Some(
@@ -179,7 +161,6 @@ where
         ),
     };
     if let (Some((trio, n)), Some(cookie), None) = (piece, req.cookie.as_deref(), committed) {
-        // The full check also refuses a non-canonical spelling of `n`.
         let canonical = req.path == format!("{PIECE_PREFIX}{trio}/{n}");
         if let Some((track_id, authorization)) =
             piece_pass(cookie, trio, ctx.now).filter(|_| canonical)
@@ -201,8 +182,6 @@ where
         }
         None => (ctx.authenticate(req, false).await?.0, None),
     };
-    // Admission requires an account that is not being deleted, so only a
-    // member it did not admit needs the probe for that refusal.
     if !matches!(admitted, Some(Ok(true))) {
         require_active_account(ctx.store, &claims.user_id).await?;
     }
@@ -268,7 +247,6 @@ where
         return Err(not_found());
     }
 
-    // The browser receipt store already checks canonical publication duration.
     if !crate::private_playback::browser::is_browser_play(play_id) {
         let meta = ctx
             .store
@@ -304,7 +282,6 @@ where
         });
     }
 
-    // Stream paces a piece itself, so a client's Range never reaches it.
     let authorization = play_grant::bearer(&grant.grant.token);
     let (path, range) = match piece {
         Some((trio, n)) => {
@@ -328,9 +305,6 @@ where
     if piece.is_some() {
         return Ok(stream.await);
     }
-    // The detector's signal rides beside the Stream fetch and its result is
-    // dropped: a failed write never fails playback, and a slow one holds the
-    // first byte back only up to the signal's own short bound.
     let signal = crate::ripping::Signal {
         user_id: grant.user_id,
         track_id,
@@ -373,7 +347,6 @@ fn valid_grant(
     let Some(secret) = secret else {
         return false;
     };
-    // Authenticate the exact receipt against the receiver's canonical signed wire format.
     let payload = format!(
         "{}|{public_track_id}|{play_id}|{epoch}|{exp}|{}",
         grant.user_id, grant.artifact_sha256

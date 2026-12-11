@@ -5,8 +5,6 @@ import { parseBuildSha } from './src/lib/build.js';
 import { serveDocumentShell } from './src/lib/observability/document-shell.js';
 import { isGuestRoute } from './src/lib/shell/public-routes.js';
 
-// Only guest routes can bypass the SvelteKit session hook. The crawler stays
-// off so a link to a member page cannot put it in the static assets.
 /** @type {`/${string}`[]} */
 export const documentPaths = [
 	'/', '/auth/magic', '/login', '/signup'
@@ -16,7 +14,6 @@ for (const path of documentPaths) {
 	if (!isGuestRoute(path)) throw new Error(`Cannot prerender a member document: ${path}`);
 }
 
-// Staging archives this directory with the adapter server. The ASSETS directory is public.
 const directory = 'cloudflare-tmp';
 const shellManifest = 'document-shells.json';
 const fallbackWorker = 'document-kit-worker.js';
@@ -59,6 +56,8 @@ export function withDocumentShells(cloudflare, buildSha) {
 				directives?.['report-uri'] || directives?.sandbox || Object.values(reportOnly ?? {}).some(Boolean)) {
 				throw new Error('The prerendered document adapter must preserve the configured HTTP-only CSP directives');
 			}
+			const members = [...builder.prerendered.pages.keys()].filter((path) => !documentPaths.some((known) => known === path));
+			if (members.length) throw new Error(`Cannot prerender a member document: ${members.join(', ')}`);
 			const pages = builder.getBuildDirectory('output/prerendered/pages');
 			const shells = Object.fromEntries(documentPaths.map((path) => {
 				const page = builder.prerendered.pages.get(path);
@@ -67,11 +66,9 @@ export function withDocumentShells(cloudflare, buildSha) {
 				const html = readFileSync(file, 'utf8');
 				const match = cspMeta.exec(html);
 				if (!match) throw new Error(`Missing prerendered CSP for ${path}`);
-				// SvelteKit omits frame-ancestors from its meta policy. Restore it in
-				// the HTTP header alongside the framework-generated inline hashes.
+				// SvelteKit omits frame-ancestors from its meta policy.
 				const csp = match[1].replaceAll('&amp;', '&') + "; frame-ancestors 'none'";
-				// Serve these through the Worker so they receive the runtime beacon
-				// and per-request observability headers. Leave assets with the adapter.
+				// Cloudflare serves a matching asset without running the Worker, which would drop the CSP header and beacon.
 				unlinkSync(file);
 				return [path, { html: html.replace(match[0], ''), csp }];
 			}));

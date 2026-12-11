@@ -1,18 +1,9 @@
-//! Frozen, structurally accepted audio selections (ADR 0002 §6).
-//!
-//! Preparation only: no tag extraction, grouping algorithm, occurrence matching,
-//! membership or SQL writer is enabled here. Claims and group references are
-//! job-local hints, never mirror authority. The selector resolves through the
-//! retained, job/hash-bound ingest original, not an expiring KV URL. Producers
-//! must validate/stage art bytes before recording their descriptors here.
-
 use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{dispatch::validate_user_id, jobs::validate_job_id, nzb_intake::MAX_FILES};
 
-// Leave room for the rest of the checkpoint within a Workflow step result.
 pub const MAX_MANIFEST_BYTES: usize = 512 * 1024;
 pub const MAX_AUDIO_ENTRIES: usize = MAX_FILES;
 const MAX_TEXT_BYTES: usize = 4096;
@@ -29,11 +20,8 @@ pub enum ManifestError {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AudioSelector {
-    /// Zero-based original NZB document position, not an audio ordinal.
     pub nzb_file_ordinal: usize,
-    /// Exact, relative archive-member path; None for a direct audio file.
     pub archive_member: Option<String>,
-    /// Zero-based audio stream/selection in the chosen file or member.
     pub audio_selection_index: u32,
 }
 
@@ -76,7 +64,6 @@ pub struct ArtBlob {
 pub struct AudioEntry {
     pub audio_ordinal: u32,
     pub source_selector: AudioSelector,
-    /// Lowest audio ordinal in each independent job-local group.
     pub artist_group_ref: u32,
     pub release_group_ref: u32,
     #[serde(default)]
@@ -94,14 +81,10 @@ struct ManifestRecord {
     original_content_sha256: String,
     entries: Vec<AudioEntry>,
     art_blobs: Vec<ArtBlob>,
-    /// Indexed by audio_ordinal - 1. None means a legacy, not-yet-frozen
-    /// manifest; a null element means that entry's effective disc is missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effective_discs: Option<Vec<Option<i32>>>,
 }
 
-/// Immutable after parsing; intentionally redacted in checkpoint Debug output.
-/// Serialize is for private checkpoint storage, never an HTTP response.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct AcceptedAudioManifest(ManifestRecord);
@@ -137,7 +120,6 @@ impl AcceptedAudioManifest {
         })
     }
 
-    /// Private producer/storage seam. Never accept this JSON from a client.
     pub fn parse(raw: &str) -> Result<Self, ManifestError> {
         if raw.len() > MAX_MANIFEST_BYTES {
             return Err(ManifestError::TooLarge);
@@ -179,9 +161,6 @@ impl AcceptedAudioManifest {
         &self.0.art_blobs
     }
 
-    /// Frozen job-local disc hints, never mirror occurrence authority. Consumers
-    /// must refuse position/dedup work on legacy manifests returning None; do not
-    /// regenerate a durable winner from current tags or silently assume disc 1.
     pub fn effective_discs(&self) -> Option<&[Option<i32>]> {
         self.0.effective_discs.as_deref()
     }
@@ -274,8 +253,6 @@ impl ManifestRecord {
                 return Err(ManifestError::Invalid);
             }
             previous = Some(selection);
-            // The referenced entry must itself start that group. Separate maps
-            // allow one artist to span several release groups, never vice versa.
             if entry.artist_group_ref == ordinal {
                 artists.insert(ordinal, ());
             } else if !artists.contains_key(&entry.artist_group_ref) {

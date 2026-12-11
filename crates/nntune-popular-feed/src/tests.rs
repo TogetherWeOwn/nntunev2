@@ -1,7 +1,3 @@
-//! Fixtures are source responses recorded on 2026-12-03, trimmed to the
-//! fields the parsers read (tags dropped; the HTML page reduced to the
-//! position and artist-and-title cells of its chart rows).
-
 use super::*;
 
 const LB_ARTIST: &str = include_str!("../tests/fixtures/artist_top_recordings.json");
@@ -12,7 +8,6 @@ const HTML: &str = include_str!("../tests/fixtures/html_chart_daily.html");
 const DM: &str = "8538e728-ca0b-4321-b7e5-cff6565dd4c0";
 const SILENCE: &str = "8caee4aa-bc6e-454d-b8ab-16695a398c75";
 const VIOLATOR: &str = "f534d67f-8da8-485f-9758-f92edab6d4ee";
-// Invented IDs: no real recording-to-genre association is committed.
 const GENRE: &str = "00000000-0000-4000-8000-00000000000a";
 const TAGGED: &str = "00000000-0000-4000-8000-00000000000b";
 const UNTAGGED: &str = "00000000-0000-4000-8000-00000000000c";
@@ -210,12 +205,10 @@ fn chart_text_parsers_reject_hostile_input() {
     let big = "a".repeat(MAX_BODY + 1);
     assert_eq!(html_chart::parse(&big), Err(FeedError::Malformed));
     assert_eq!(rss_chart::parse(big.as_bytes()), Err(FeedError::Malformed));
-    // A tbody in a script or a longer tag name doesn't count.
     let html = "<script>x='</scripture><tbody><tr><td>9<td>X - Y</tbody>'</SCRIPT >\
                 <tbody-x></tbody-x><tbody><tr><td>1</td><td>A&#0; - B</td></tr>\
                 <tr><td>2</td><td>A - B&#x1b;</td></tr><tr><td>3</td><td>A - B<tbody><tr><td>4<td>C - D";
     assert_eq!(names(&html_chart::parse(html).unwrap()), [(3, "A", "B")]);
-    // Rows may omit </tr>; a nested table and a lone link give no row.
     let rows = "<tbody><tr><th>1<td>A - B<tr><th>2<td><a>C - D</a>\
                 <tr><td>3</td><td><table><tr><td>9</td><td>X - Y</td></tr></table>E - F</table>";
     assert_eq!(

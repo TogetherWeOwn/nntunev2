@@ -4,7 +4,6 @@ import { audio, expect, liveSuite, LOVER, navigate, playAlbum, test } from './fi
 
 const ARTIST = '/artist/20244d07-534f-4eff-b4d4-930878889970';
 const screens = [['desktop', { width: 1440, height: 900 }], ['foldable', { width: 884, height: 1104 }], ['phone', { width: 390, height: 844 }]] as const;
-// Set to a folder to keep a screenshot of each step; the live config never captures any on its own.
 const SHOTS = process.env.NNTUNE_LIVE_SHOTS;
 const shot = async (page: Page, name: string) => {
   if (!SHOTS) return;

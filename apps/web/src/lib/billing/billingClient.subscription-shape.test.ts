@@ -1,29 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BillingApiError, fetchSubscription } from './billingClient';
 
-/**
- * Protected acceptance surface: successful (HTTP 200) GET
- * /v1/me/subscription payloads must be validated at the client boundary
- * before any caller renders plan, status or renewal dates.
- *
- * Contract under test (ADR 0002 §4 and ADR 0005 status/entitlement table):
- * - Body is a plain object (never null/array/scalar).
- * - `state` is required and one of `no_subscription`, `active`, `lapsed`.
- * - `planId` is null (no live row) or a non-empty string; absent rejects.
- * - All eight verbatim Stripe statuses are valid, including `unpaid`,
- *   `paused` and `incomplete_expired`. Local `expired`, unknown statuses,
- *   misspellings and non-strings reject; `status` may also be null (no
- *   live row). Validation is not entitlement.
- * - `cancelAtPeriodEnd` is a required boolean.
- * - `currentPeriodEnd` is required and is either
- *   null or real ISO calendar dates / zoned timestamps. Impossible dates,
- *   loose Date.parse strings and malformed times reject, not normalize.
- * - `graceUntil` may be absent; when present it follows the same nullable
- *   ISO-date contract.
- * - Unknown extra fields are allowed.
- * - HTTP error semantics (401/404) are unchanged.
- */
-
 const VALID = {
 	state: 'active',
 	planId: 'plus',
@@ -44,7 +21,6 @@ const NO_SUBSCRIPTION = {
 
 const DATE_FIELDS = ['currentPeriodEnd', 'graceUntil'] as const;
 
-/** HTTP 200 with a JSON-serialized body, as a real endpoint would send. */
 function jsonOk(body: unknown): typeof fetch {
 	return vi.fn(async () => new Response(JSON.stringify(body), { status: 200 })) as typeof fetch;
 }
@@ -55,7 +31,6 @@ function without(field: string): Record<string, unknown> {
 	return copy;
 }
 
-/** Malformed payloads must never surface as a 401/404 billing error. */
 async function expectMalformedRejection(fetchFn: typeof fetch) {
 	const failure = await fetchSubscription(fetchFn).catch((e: unknown) => e);
 	expect(failure).toBeInstanceOf(Error);

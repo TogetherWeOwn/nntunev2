@@ -1,33 +1,3 @@
-//! Pin the search over-return truncation and the 400 matrix.
-//!
-//! The paged search handler (`handle_search_paged`) clamps `limit` before
-//! the repository call and truncates the returned hits to the effective
-//! limit afterwards, so a repository that ignores the SQL `LIMIT` can never
-//! widen the page. The existing unit suite only exercises a well-behaved
-//! fake that mirrors SQL (`[offset..offset+limit]`), so the defensive
-//! `truncate` line has no failing test without this file: remove it and the
-//! truncation tests below go red.
-//!
-//! The 400 arms (empty query, too short, too long, control characters, bad
-//! `type`, `limit 0`) fail before the cache lookup and the repository call,
-//! so a bad query is never a scan and never populates the cache. This file
-//! pins the stable codes/messages of that matrix together with the
-//! never-a-scan property (`search_calls == 0`, no cache writes).
-//!
-//! The offset-bound section at the end pins the documented
-//! `MAX_SEARCH_OFFSET` contract: an offset above the cap is a past-the-end
-//! page (200, `"results": []`, effective offset echoed) decided BEFORE the
-//! cache lookup and the repository call, so a caller walking offsets toward
-//! `u32::MAX` can neither mint unbounded cache keys nor force deep
-//! `OFFSET` scans. The cap value is pinned as a literal here (see
-//! `DOCUMENTED_MAX_SEARCH_OFFSET` below) rather than imported, so the RED
-//! state on a tree without the bound is an assertion failure, never a
-//! compile error. The implementation must introduce
-//! `pub const MAX_SEARCH_OFFSET` with exactly this value and document it
-//! in `workers/mb/README.md`.
-//!
-//! Standalone integration target: no existing suite is edited.
-
 use nntune_mb::{
     handle_search_paged, ApiResponse, Entity, Kind, MbRepo, Recording, RepoError, SearchHit,
     SuccessCache, MAX_PAGE_SIZE,
@@ -37,7 +7,6 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
-/// Minimal executor: the fakes below complete on first poll.
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -50,10 +19,6 @@ fn block_on<F: Future>(future: F) -> F::Output {
     panic!("test future did not complete");
 }
 
-/// Hostile repository: always returns 30 hits, ignoring the requested
-/// `limit`/`offset` the way a repo that drops the SQL `LIMIT` would. It
-/// records what it was asked for so tests can assert the handler forwards
-/// the clamped limit rather than the raw request value.
 #[derive(Default)]
 struct HostileRepo {
     search_calls: RefCell<u32>,
@@ -88,7 +53,6 @@ impl MbRepo for HostileRepo {
         *self.search_calls.borrow_mut() += 1;
         *self.last_limit.borrow_mut() = limit;
         *self.last_offset.borrow_mut() = offset;
-        // Hostile: ignore `limit`/`offset`, over-return.
         Ok(hostile_hits())
     }
 
@@ -145,13 +109,10 @@ fn hostile_over_return_is_truncated_to_requested_limit() {
         10,
         "hostile 30-hit return must truncate to 10"
     );
-    // The page echo carries the effective coordinates and the normalized
-    // query even though the repo ignored the SQL `LIMIT`.
     assert_eq!(body["limit"], 10);
     assert_eq!(body["offset"], 0);
     assert_eq!(body["q"], "hostile query");
     assert_eq!(body["type"], "artist");
-    // Truncation keeps the head of the repo order.
     let expected: Vec<String> = hostile_hits()[..10]
         .iter()
         .map(|hit| hit.mbid.clone())
@@ -161,7 +122,6 @@ fn hostile_over_return_is_truncated_to_requested_limit() {
         .map(|row| row["mbid"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(actual, expected);
-    // The effective (not raw) limit reaches the repo.
     assert_eq!(*repo.last_limit.borrow(), 10);
     assert_eq!(*repo.search_calls.borrow(), 1);
 }
@@ -179,7 +139,6 @@ fn over_limit_clamps_to_max_page_size_despite_hostile_repo() {
             Some(raw),
             None,
         ));
-        // Clamped, never rejected: 200, not 400.
         assert_eq!(resp.status, 200, "raw limit {raw}");
         let body = parse_body(&resp);
         assert_eq!(
@@ -192,13 +151,9 @@ fn over_limit_clamps_to_max_page_size_despite_hostile_repo() {
     }
 }
 
-/// The 400 matrix: every bad-query arm fails before the cache lookup and
-/// the repository call with a stable code/message, so a bad query is never
-/// a scan and never populates the cache.
 #[test]
 fn bad_query_matrix_is_400_with_stable_codes_and_no_repo_scan() {
     let long_q = "a".repeat(101);
-    // (query, type, expected code, expected message)
     let cases: Vec<(String, Option<String>, &str, &str)> = vec![
         (
             "x".to_string(),
@@ -253,24 +208,8 @@ fn bad_query_matrix_is_400_with_stable_codes_and_no_repo_scan() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Offset bound (`MAX_SEARCH_OFFSET`)
-//
-// The documented cap the implementation must introduce as
-// `pub const MAX_SEARCH_OFFSET`. 1,000 rows is 40 full pages at
-// `MAX_PAGE_SIZE` (25) — far deeper than any UI page walk — and matches the
-// existing 1,000-row recordings bound in this worker. Pinned as a literal
-// (not an import of the not-yet-existing constant) so RED on an unbounded
-// tree is an assertion failure, not a compile error.
-// ---------------------------------------------------------------------------
-
 const DOCUMENTED_MAX_SEARCH_OFFSET: u32 = 1_000;
 
-/// Above the cap the handler must short-circuit BEFORE the cache and the
-/// repo: a well-formed past-the-end success page (200, empty results,
-/// effective offset echoed) with zero cache reads/writes and zero repo
-/// calls. On an unbounded tree the hostile repo is actually queried and
-/// its 30 hits come back truncated — that is the intended RED.
 #[test]
 fn offset_above_cap_short_circuits_before_cache_and_repo() {
     for offset in [
@@ -296,8 +235,6 @@ fn offset_above_cap_short_circuits_before_cache_and_repo() {
             0,
             "offset {offset} above the cap must be an empty page"
         );
-        // The short-circuit page is a well-formed search success body with
-        // the effective coordinates echoed, not an error shape.
         assert_eq!(body["offset"], offset as u64, "offset {offset}");
         assert_eq!(body["limit"], 10, "offset {offset}");
         assert_eq!(body["q"], "hostile query", "offset {offset}");
@@ -321,12 +258,8 @@ fn offset_above_cap_short_circuits_before_cache_and_repo() {
     }
 }
 
-/// The boundary itself: exactly at the cap the search runs exactly as
-/// today (cache miss, one repo call at the requested offset, page capped
-/// at the effective limit, result cached); cap+1 short-circuits.
 #[test]
 fn offset_at_cap_queries_and_cap_plus_one_short_circuits() {
-    // At the cap: queried as before.
     let repo = HostileRepo::default();
     let cache = FakeCache::default();
     let resp = block_on(handle_search_paged(
@@ -347,7 +280,6 @@ fn offset_at_cap_queries_and_cap_plus_one_short_circuits() {
     assert_eq!(*cache.gets.borrow(), 1);
     assert_eq!(*cache.puts.borrow(), 1);
 
-    // Cap+1: short-circuits with zero calls.
     let repo = HostileRepo::default();
     let cache = FakeCache::default();
     let resp = block_on(handle_search_paged(
@@ -367,13 +299,8 @@ fn offset_at_cap_queries_and_cap_plus_one_short_circuits() {
     assert_eq!(*cache.puts.borrow(), 0);
 }
 
-/// The offset bound must not bypass query validation: a bad query (or a
-/// zero limit) with an above-cap offset is still the same 400 as today,
-/// still before any cache or repo call. This passes on an unbounded tree
-/// and guards the validation-before-short-circuit ordering.
 #[test]
 fn offset_above_cap_does_not_bypass_validation() {
-    // Empty query + above-cap offset: still 400 MB_SEARCH_EMPTY_QUERY.
     let repo = HostileRepo::default();
     let cache = FakeCache::default();
     let resp = block_on(handle_search_paged(
@@ -391,7 +318,6 @@ fn offset_above_cap_does_not_bypass_validation() {
     assert_eq!(*cache.gets.borrow(), 0);
     assert_eq!(*cache.puts.borrow(), 0);
 
-    // Zero limit + above-cap offset: still 400, not an empty 200 page.
     let repo = HostileRepo::default();
     let cache = FakeCache::default();
     let resp = block_on(handle_search_paged(

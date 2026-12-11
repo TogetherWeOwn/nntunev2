@@ -1,29 +1,3 @@
-"""Pin migration-gate root and traversal error classification.
-
-Contract under test (tests-only pin; implementation is unchanged):
-
-* A ``--root`` that is an existing file (not a directory) exits 2 with a
-  root/non-directory diagnostic on stderr, empty stdout and no traceback.
-* A traversal ``OSError`` raised while discovering SQL files, and one raised
-  while discovering symlinks, each surface as exit 2 with a
-  ``cannot list migrations`` diagnostic, empty stdout and no traceback.
-* Clean / violation / input exits stay distinct at 0 / 1 / 2 (controls).
-
-Seam contract (already on main; preserved here):
-
-``migrations_gate.main(argv) -> int`` returns the CLI exit code and prints
-violations to stdout and gate errors to stderr. Traversal failures surface
-from ``pathlib.Path.rglob`` inside ``check_manifest`` and are classified by
-the ``except OSError`` dispatch into ``GateError`` (exit 2).
-
-Injection note: traversal failures are injected by patching
-``pathlib.Path.rglob`` with a deterministic per-call failure. Permission
-bits are not used because a root-run CI ignores them, and this pin does not
-claim that every real ``Path.rglob`` permission error propagates on every
-platform; it pins that an ``OSError`` escaping either traversal call is
-classified as exit 2 with the ``cannot list migrations`` diagnostic.
-"""
-
 import contextlib
 import hashlib
 import io
@@ -103,7 +77,6 @@ class RootTraversalBase(unittest.TestCase):
 
 
 def rglob_failing_on_call(fail_on_call, exc):
-    """Return a Path.rglob replacement raising exc on the nth call."""
     real_rglob = pathlib.Path.rglob
     calls = {"count": 0}
 

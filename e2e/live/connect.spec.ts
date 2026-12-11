@@ -2,12 +2,10 @@ import type { Page } from '@playwright/test';
 import { audio, expect, liveSuite, playLover, test } from './fixtures.js';
 
 const position = (page: Page) => audio(page).evaluate((a: HTMLAudioElement) => a.currentTime);
-// A player that let go of its play has no audio element at all.
 const paused = async (page: Page) => (await audio(page).count()) === 0 || audio(page).evaluate((a: HTMLAudioElement) => a.paused).catch(() => true);
 
 liveSuite('live connect', () => {
   test('a second tab takes over the track, then is paused and turned down from the first', async ({ browser, page, journey }) => {
-    // The same account in a second browser context stands in for a phone.
     const other = await browser.newContext({
       storageState: process.env.NNTUNE_LIVE_STATE,
       baseURL: process.env.NNTUNE_LIVE_BASE ?? 'https://nntune.com'
@@ -32,7 +30,6 @@ liveSuite('live connect', () => {
       });
       await journey.step('the position is kept', async () => {
         const at = await position(second);
-        // Pausing, the 2 s poll, the new grant and the start all pass before the first sound.
         expect(at).toBeGreaterThanOrEqual(startedAt - 1);
         expect(at).toBeLessThanOrEqual(startedAt + 15);
         await expect.poll(() => position(second)).toBeGreaterThan(at);

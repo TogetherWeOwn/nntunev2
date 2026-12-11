@@ -1,15 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-// Acceptance contract: account-security sign-out actions must invalidate
-// library snapshots across tabs. A successful local logout, a successful
-// revoke-all, and a confirmed local 401 all cross an auth boundary, so the
-// acting tab's stored snapshot (session- and local-scoped copies) must be
-// cleared and an already-open library tab must stop showing its cached
-// library. A generic 500 or a transport failure confirms nothing about the
-// session, so it must neither claim sign-out nor clear a still-authenticated
-// account's state. A revoke-all 401 additionally keeps the explicit notice
-// that other devices were NOT signed out and must not look like success.
-
 const SNAPSHOT_KEY = 'nntune.library.snapshot.v1';
 const AUTH_CONTEXT_KEY = 'nntune.library.auth-context.v1';
 const AUTH_CONTEXT = 'test-account-a';
@@ -28,7 +18,6 @@ interface StoredSnapshotState {
 	legacy: string | null;
 }
 
-/** Seed the acting tab with a stored snapshot in both storage areas. */
 async function seedActingTabSnapshot(page: Page): Promise<void> {
 	await page.evaluate(
 		({ key, contextKey, context, snapshot }) => {
@@ -79,7 +68,6 @@ async function expectSnapshotPresent(page: Page): Promise<void> {
 	]);
 }
 
-/** Open a library tab that has verified its session and cached the list. */
 async function openLibraryTab(page: Page): Promise<void> {
 	await page.route('**/api/library', (route) =>
 		route.fulfill({
@@ -107,7 +95,6 @@ async function expectLibraryTabUntouched(page: Page): Promise<void> {
 	expect(stored.scoped, 'library tab snapshot was cleared without sign-out').not.toBeNull();
 }
 
-/** Open the account-security tab with the session probe mocked reachable. */
 async function openSecurityTab(libraryTab: Page): Promise<Page> {
 	const securityTab = await libraryTab.context().newPage();
 	await securityTab.route('**/v1/me/subscription', (route) =>
@@ -201,7 +188,6 @@ test('account menu logout retries and resumes favorites deletion after redirect'
 	await securityTab.waitForURL('**/login');
 	expect(logoutPosts()).toBe(1);
 	await expectSnapshotCleared(securityTab);
-	// The original value and the pending marker survive navigation while the lock is held.
 	expect(await readFavoritesStorage()).toEqual({ value: oldValue, marker: '' });
 
 	await page.evaluate(() => Reflect.get(window, 'releaseFavorites')());
@@ -221,9 +207,6 @@ test('revoke-all 401 invalidates snapshots but keeps the not-revoked notice with
 	securityTab.once('dialog', (dialog) => dialog.accept());
 	await securityTab.getByRole('button', { name: /sign out everywhere/i }).click();
 
-	// The local session is confirmed gone, so local snapshots are invalidated;
-	// the revocation itself did not happen, so the page must stay put and keep
-	// saying other devices were not signed out instead of looking like success.
 	const alert = securityTab.getByRole('alert');
 	await expect(alert).toBeVisible();
 	await expect(alert).toContainText(/session expired before other devices were signed out/i);
@@ -289,8 +272,6 @@ test('blocked storage does not turn a successful logout into a failure', async (
 	await page.goto('/account/security');
 	await page.getByRole('button', { name: /^sign out$/i }).click();
 
-	// Privacy-restricted storage must not land a successful sign-out in the
-	// error branch: the redirect to /login is the success path.
 	await page.waitForURL('**/login');
 	expect(logoutPosts()).toBe(1);
 });

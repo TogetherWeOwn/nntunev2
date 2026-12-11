@@ -1,6 +1,3 @@
-//! A service account's live request: one track, strictly matched, fetched at
-//! once and then ingested by the normal pipeline.
-
 use nntune_music_source::{FetchKind, FetchRequest, MusicSource, MusicSourceError, SourceId};
 
 use super::deps::MatchDeps;
@@ -11,34 +8,21 @@ use super::{
     TargetKind,
 };
 
-/// Priority of a live job; human requests are 100. The play side reads it
-/// to recognise a live job.
 pub const LIVE_PRIORITY: i16 = 1000;
-/// A job we are starting is left alone by the tick for this long.
 const START_GUARD_SECS: i64 = 600;
-/// The worker's marker for a start about to be sent: a tick finding it
-/// unclaimed fails the job instead of resending a start of unknown outcome.
 const START_SENT: &str = "source_start_sent";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LiveMatch {
-    /// The one candidate confirmed to be this recording.
     Confirmed(Box<Chosen>),
-    /// No candidate is confirmed to be this recording; nothing to fetch.
     NotAvailable,
     SourceDown,
 }
 
-/// Whether a recording already published to the shared library is, or now is,
-/// in a service account's library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admission {
-    /// Published and in the account's library.
     Admitted,
-    /// Published, but this account cannot be given it; fetching it again
-    /// would only download a track the library already has.
     Unadmittable,
-    /// Nothing published for this recording.
     Unpublished,
 }
 
@@ -68,9 +52,6 @@ fn job(request_id: &str, mbid: &str, state: State, now: i64) -> FulfilmentJob {
     }
 }
 
-/// Matches the recording with the queue's own matcher. Only a confirmed
-/// candidate counts: a review verdict is not a match. Pass settings with
-/// `fetch_full_album` off, so the fetch is always the one track.
 pub async fn match_live<D: MatchDeps>(
     deps: &D,
     mbid: &str,
@@ -115,9 +96,6 @@ pub(super) fn fresh(request_id: &str, mbid: &str, chosen: Chosen, now: i64) -> F
     fresh
 }
 
-/// Starts the live fetch for `request_id`: a fresh job is stored already
-/// marked as being started, so no other path can send a second start. A request that
-/// joins a job already there never sends; it only raises that job's priority.
 pub async fn start_live<S: MusicSource, F: FulfilmentStore>(
     source: &S,
     store: &F,
@@ -140,8 +118,6 @@ pub async fn start_live<S: MusicSource, F: FulfilmentStore>(
     begin(source, store, callback, held, chosen, now).await
 }
 
-/// A job someone else holds: still running is as good as started, and a
-/// finished or failed one has nothing to wait for.
 async fn join<F: FulfilmentStore>(
     store: &F,
     mut job: FulfilmentJob,
@@ -160,8 +136,6 @@ async fn join<F: FulfilmentStore>(
     Ok(LiveStart::Started)
 }
 
-/// Sends the one live start for the job this call created and records the
-/// source job. A start whose outcome is lost is failed by the tick, never resent.
 async fn begin<S: MusicSource, F: FulfilmentStore>(
     source: &S,
     store: &F,
@@ -185,7 +159,6 @@ async fn begin<S: MusicSource, F: FulfilmentStore>(
                 LiveStart::Started,
             )
         }
-        // The source no longer has the track the search listed; retrying cannot help.
         Err(MusicSourceError::NotFound) => {
             (fail(job, "source_not_found", now), LiveStart::NotAvailable)
         }

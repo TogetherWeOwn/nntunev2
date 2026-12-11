@@ -611,13 +611,13 @@ This crate remains standalone (excluded from the root workspace), so use
   This worker performs no indexer fetches; indexer URLs are validated at
   save/test time only (`IndexerConfig::validate`). Saved indexer URLs are
   refused with `VaultError::Invalid` when the shape is wrong: a non-`https`
-  scheme (`vault.rs:363-365`), parsed userinfo (`vault.rs:373-375`), raw
-  whitespace or backslash (`vault.rs:384-386`), a non-literal `https://`
-  scheme prefix (`vault.rs:387-400`), an empty authority or a raw `@` in
+  scheme (`vault.rs:230-232`), parsed userinfo (`vault.rs:229-231`), raw
+  whitespace or backslash (`vault.rs:233-235`), a non-literal `https://`
+  scheme prefix (`vault.rs:236-249`), an empty authority or a raw `@` in
   it — including empty `@host`/`:@host` and obfuscated shapes
   (`https:/@host`, tab/newline splits, backslashes, extra slashes) that
-  the parser would strip or normalize (`vault.rs:410-415`), an explicit
-  non-443 port (`vault.rs:420-424`), or any fragment (`vault.rs:427-429`).
+  the parser would strip or normalize (`vault.rs:251-256`), an explicit
+  non-443 port (`vault.rs:261-265`), or any fragment (`vault.rs:273`).
   Indexer fetches must
   forbid redirects (`INDEXER_ALLOW_REDIRECTS = false`, threat-model
   F-INGEST-01). No live indexer fetch transport exists yet;

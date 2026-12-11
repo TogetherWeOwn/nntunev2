@@ -14,7 +14,7 @@
   no NZBs; NZB intake exists only on the separate admin ingest surface, and
   pool accounts are operator configuration, never a user API. The legacy
   `/v1/vault` endpoints in current code are removal-pending legacy, not
-  target surface (tracked in `docs/api-delivery-map.md`). Playlist restore
+  target surface. Playlist restore
   and cache refill resolve through the track's curated source and the
   backend pool; there is no own-provider fetch and no per-user cache grant.
 

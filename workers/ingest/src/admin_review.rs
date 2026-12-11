@@ -1,5 +1,3 @@
-//! Unmounted review operations for owner-scoped, app-proxied FLAC jobs.
-
 use nntune_core::s3_locator::S3MediaMetadata;
 use serde::{Deserialize, Serialize};
 
@@ -17,8 +15,6 @@ pub const RETRY_BODY_LIMIT: usize = 128;
 pub mod completed;
 pub mod source;
 
-/// Synthetic grants use the existing caller-grant format. A future app proxy
-/// must check current admin status and retry step-up before issuing grants.
 pub struct Authorization<'a> {
     pub bearer: Option<&'a str>,
     pub secret: Option<&'a str>,
@@ -71,7 +67,6 @@ pub struct QueueView {
     pub offset: u32,
 }
 
-/// Private reference binding the versioned locator and immutable envelope context.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ObjectRef {
     pub media: S3MediaMetadata,
@@ -79,11 +74,9 @@ pub struct ObjectRef {
 }
 
 pub struct ReviewJob {
-    /// Advance the revision on every state or object change. Never reuse it.
     pub view: JobView,
     pub owner_id: String,
     pub object: Option<ObjectRef>,
-    /// Input revision of the last committed retry, if it produced this row.
     pub retried_revision: Option<u32>,
 }
 
@@ -94,8 +87,6 @@ pub enum BoundaryError {
     Unavailable,
 }
 
-/// `list` scopes to the owner, serving environment and library. Apply the
-/// status filter before paging newest first with a stable tie break.
 pub async fn queue(
     auth: &Authorization<'_>,
     list: impl AsyncFn(&str, Option<ReviewStatus>, u16, u32) -> Result<Vec<ReviewJob>, BoundaryError>,
@@ -120,7 +111,6 @@ pub async fn queue(
     })
 }
 
-/// `get` loads a FLAC review job in the owner, environment and library scope.
 pub async fn detail(
     auth: &Authorization<'_>,
     get: impl AsyncFn(&str, &str) -> Result<Option<ReviewJob>, BoundaryError>,
@@ -130,14 +120,6 @@ pub async fn detail(
     Ok(load(get, &caller, job_id).await?.view)
 }
 
-/// `get` and `verify` use the scope specified by [`detail`]. Verify the
-/// exact version and return its readback reference, or Conflict if gone.
-///
-/// `publish` matches pinned input and rechecks admin authority, account fence,
-/// owner, revision, state and object at commit. Commit publication, audit and
-/// outcome at revision + 1 atomically. Return the committed row for concurrent
-/// repeats, Conflict for stale input, MissingOrFenced for lost authority, or
-/// Unavailable on uncertainty so the next retry can reconcile.
 pub async fn retry(
     auth: &Authorization<'_>,
     get: impl AsyncFn(&str, &str) -> Result<Option<ReviewJob>, BoundaryError>,

@@ -4,7 +4,6 @@ import { Playback } from './playback.js';
 import type { EnginePlayback, PlayerEngine, PieceFetch } from './types.js';
 
 export const DEFAULT_ASSET_BASE = '/player-engine/';
-/** How long nothing needs to play before the context suspends, so a pause or a skip does not toggle the audio thread. */
 const IDLE_SUSPEND_MS = 1000;
 
 interface Manifest {
@@ -16,7 +15,6 @@ interface Manifest {
 
 export interface LoadOptions {
 	context?: AudioContext;
-	/** Where `manifest.json` and the engine files are served from. */
 	assetBase?: string;
 }
 
@@ -85,9 +83,7 @@ async function spawn(context: AudioContext, module: WebAssembly.Module, bytes: A
 export class EngineClient implements PlayerEngine {
 	readonly context: AudioContext;
 	readonly output: AudioNode;
-	/** The piece protocol version the loaded engine speaks. */
 	readonly protocol: number;
-	/** How the compiled module reached the worklet: sent as a module, or as bytes compiled there. */
 	readonly transport: 'module' | 'bytes';
 	private active: Playback | null = null;
 	private sessions = 0;

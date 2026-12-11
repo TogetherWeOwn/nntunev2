@@ -10,35 +10,13 @@ import {
   resolveApiIdentity,
 } from './build-identity.js';
 
-/**
- * Live same-build assertion shared by the opening
- * (`e2e/tests/build-identity.spec.ts`) and closing
- * (`e2e/tests/zz-build-identity-final.spec.ts`) legs.
- *
- * Reads the deployed identity with the Access pair via the no-follow
- * `apiGet` wrapper, clears the Access-wall check, requires HTTP 200 with
- * exactly `{ sha }` from `GET /api/build`, and requires strict equality
- * with the promotion SHA (`EXPECTED_BUILD_SHA` from the push-triggered
- * deploy run — never a source checkout). Then reads the API Worker's
- * `GET /healthz` `build_sha` through the same Access pair and holds it to
- * the same SHA unless `staging-api` did not redeploy this run
- * (`API_DEPLOY_OUTCOME` skipped/unconfigured), which is logged and
- * annotated explicitly. Logs one plain `web=… api=… head=…` line for QA.
- * Every gap throws by name. Only the opening and closing reads contribute
- * candidate identity annotations. Returns the web SHA for the closing leg.
- */
 export async function assertServingBuildMatchesPromotion(
   request: APIRequestContext,
   baseURL: string,
   context: string,
   log: (message: string) => void = console.log,
 ): Promise<string> {
-  // Promotion SHA from whoever runs this journey against a deployed target
-  // (EXPECTED_BUILD_SHA) — never a source checkout.
-  // Missing or malformed values throw here: fail closed, never skip-green.
   const expected = expectedPromotionSha(context);
-  // apiGet fetches with maxRedirects: 0 so a staging 302 never carries the
-  // Access pair to another origin (see helpers/accounts.ts).
   const res = await apiGet(request, `${baseURL}${API.build}`, accessHeaders(), context);
   const bodyText = await res.text().catch(() => '');
   assertNoAccessWall(
@@ -63,8 +41,6 @@ export async function assertServingBuildMatchesPromotion(
     context,
   );
   const outcome = apiDeployOutcome();
-  // Logged before the API verdict so a failing run still shows the web and
-  // head values; the API value follows on the next line (or in the error).
   log(
     `[${context}] build identity: web=${deployed} head=${expected} ` +
       `staging-api=${outcome || '(not provided)'}`,
@@ -76,8 +52,6 @@ export async function assertServingBuildMatchesPromotion(
   );
   if (verdict.sameBuild) {
     if (context === 'build-identity' || context === 'build-identity-final') {
-      // Admission accepts only the opening and closing receipt phases. Other
-      // callers require the same strict match without contributing evidence.
       test.info().annotations.push({
         type: 'candidate-identity',
         description: JSON.stringify({

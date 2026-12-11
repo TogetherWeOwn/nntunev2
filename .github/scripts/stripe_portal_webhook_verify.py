@@ -1,9 +1,3 @@
-"""Offline Stripe portal and webhook-endpoint check (ADR 0005): evidence JSON on stdin ->
-one result line. No network; off unless NNTUNE_STRIPE_CONFIG_VERIFY=1; staging test mode only.
-Evidence: environment, expected_portal, portal (GET /v1/billing_portal/configurations/{id}),
-webhook (GET /v1/webhook_endpoints/{id}). Prints a fixed code only, never evidence values.
-"""
-
 import json
 import os
 import re
@@ -20,7 +14,7 @@ EVENTS = ("checkout.session.completed", "customer.subscription.updated", "invoic
 
 
 class Refused(Exception):
-    """Carries only a runner-defined result code."""
+    pass
 
 
 def require(condition, code):
@@ -71,7 +65,6 @@ def verify_portal(portal, expected, livemode):
             and portal.get("id") == expected, "portal_id")
     require(portal.get("livemode") is livemode, "portal_mode")
     require(portal.get("active") is True, "portal_inactive")
-    # A plan switch made in the portal would bypass the price mapping and upgrade gate.
     require(feature(portal, "subscription_update").get("enabled") is False, "portal_plan_change")
     cancel = feature(portal, "subscription_cancel")
     require(cancel.get("enabled") is True and cancel.get("mode") == "at_period_end",

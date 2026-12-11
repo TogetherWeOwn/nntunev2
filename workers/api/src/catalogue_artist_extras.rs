@@ -1,7 +1,3 @@
-//! `GET /v1/artists/{mbid}/extras`, `/pick` and `/sections/{section}`: what
-//! the artist page adds under its top tracks. Each is its own read, so a slow
-//! or failing one never hides the others.
-//!
 //! Only CC0 mirror data is read; MusicBrainz tags, genres and ratings are
 //! CC BY-NC-SA and never are. "Fans also like" is therefore the artists who
 //! share recording credits with this one. Both credit reads start from
@@ -28,8 +24,6 @@ const PICK_CANDIDATES: usize = 300;
 const LINKS_SQL: &str = "SELECT l.link_name, u.url FROM mb_artist_url l \
      JOIN mb_url u ON u.mbid = l.url_mbid WHERE l.artist_mbid = $1::text::uuid \
      ORDER BY l.link_name, u.url LIMIT 100";
-// Groups holding a recording this artist is credited on, minus their own
-// releases and groups. `$3` bounds the credited recordings, `$2` the rows.
 const APPEARS_ON_SQL: &str = "WITH credited AS (SELECT recording_mbid FROM mb_recording_credit \
        WHERE artist_mbid = $1::text::uuid ORDER BY recording_mbid LIMIT $3), \
      editions AS (SELECT DISTINCT t.release_mbid FROM credited c \
@@ -44,8 +38,6 @@ const APPEARS_ON_SQL: &str = "WITH credited AS (SELECT recording_mbid FROM mb_re
      LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
      WHERE g.artist_mbid IS DISTINCT FROM $1::text::uuid \
      ORDER BY h.year DESC NULLS LAST, g.name ASC, g.mbid ASC LIMIT $2";
-// Co-credited artists by distinct shared recordings. The second read of
-// `mb_recording_credit` is by its primary key (recording, position).
 const FANS_SQL: &str = "WITH mine AS (SELECT recording_mbid FROM mb_recording_credit \
        WHERE artist_mbid = $1::text::uuid ORDER BY recording_mbid LIMIT $3) \
      SELECT a.mbid::text AS mbid, a.name, a.type, a.country::text AS country \
@@ -54,10 +46,6 @@ const FANS_SQL: &str = "WITH mine AS (SELECT recording_mbid FROM mb_recording_cr
          WHERE o.artist_mbid <> $1::text::uuid GROUP BY o.artist_mbid) s \
      JOIN mb_artist a ON a.mbid = s.artist_mbid \
      ORDER BY s.shared DESC, a.name ASC, a.mbid ASC LIMIT $2";
-// A recording qualifies only when at least 2 distinct members played it:
-// the answer must never single out one member's listening. Plays marked
-// private (and the owner's probe plays, marked by migration 0082) never
-// count. Only the track id leaves the database, never a count or a member.
 const PICK_SQL: &str = "SELECT l.track_id FROM public.stream_play_ledger AS l \
      WHERE l.track_id = ANY($1::text[]) AND l.bytes_served > 0 \
        AND NOT EXISTS (SELECT 1 FROM public.private_plays AS p \
@@ -65,8 +53,6 @@ const PICK_SQL: &str = "SELECT l.track_id FROM public.stream_play_ledger AS l \
      GROUP BY l.track_id HAVING count(DISTINCT l.user_id) >= 2 \
      ORDER BY count(DISTINCT l.user_id) DESC, count(*) DESC, l.track_id ASC LIMIT 1";
 
-// Priority order of the About links, one per kind so each label is unique;
-// kinds the mirror carries that are not listed (streaming, image) are not shown.
 const LINK_LABELS: [(&str, &str); 8] = [
     ("official homepage", "Official site"),
     ("social network", "Social"),
@@ -108,7 +94,6 @@ pub enum Route<'a> {
     Section(&'a str, Section),
 }
 
-/// The routes under `/v1/artists/{mbid}/`; the handler validates the id.
 pub(crate) fn route(path: &str) -> Option<Route<'_>> {
     let mut parts = path.strip_prefix("/v1/artists/")?.split('/');
     let mbid = parts.next().filter(|mbid| !mbid.is_empty())?;
@@ -133,7 +118,6 @@ pub struct About {
     pub links: Vec<Link>,
 }
 
-/// A recording on the earliest release that holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recording {
     pub mbid: String,
@@ -141,8 +125,6 @@ pub struct Recording {
     pub year: Option<i16>,
 }
 
-/// The artist's earliest recordings, on the earliest release that holds each,
-/// from which the pick is chosen once the caller's playable ones are known.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PickCandidates {
     pub artist: ArtistHit,
@@ -150,7 +132,6 @@ pub struct PickCandidates {
 }
 
 impl PickCandidates {
-    /// The candidates the caller can play, by the track id that play opens.
     pub fn by_track_id(&self, playable: &Playable) -> HashMap<String, &Recording> {
         self.recordings
             .iter()
@@ -187,7 +168,6 @@ impl PickCandidates {
     }
 }
 
-/// An empty list reads back as `Albums`, and renders the same.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Items {
@@ -221,7 +201,6 @@ fn web_url(url: &str) -> bool {
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// The first web URL of each known kind, in priority order.
 fn links(rows: &[(String, String)]) -> Vec<Link> {
     LINK_LABELS
         .iter()
@@ -257,7 +236,6 @@ async fn fans(db: &impl PgQuery, mbid: &&str, limit: usize) -> Result<Vec<Artist
     rows.iter().map(artist).collect()
 }
 
-/// The About card on one mirror transaction; `None` when the id is unknown.
 pub(crate) async fn read_extras(db: &impl PgQuery, mbid: &str) -> Result<Option<About>, Error> {
     let mbid = &mbid;
     let found = db.query_typed(ARTIST_SQL, &[param(mbid)]).await?;
@@ -277,8 +255,6 @@ pub(crate) async fn read_extras(db: &impl PgQuery, mbid: &str) -> Result<Option<
     }))
 }
 
-/// The artist's first `PICK_CANDIDATES` recordings, one each, in the order the
-/// artist page lists them; `None` when the id is unknown.
 pub(crate) async fn read_pick_candidates(
     db: &impl PgQuery,
     mbid: &str,
@@ -308,7 +284,6 @@ pub(crate) async fn read_pick_candidates(
     Ok(Some(PickCandidates { artist, recordings }))
 }
 
-/// One section in full (up to 100 items); `None` when the id is unknown.
 pub(crate) async fn read_section(
     db: &impl PgQuery,
     mbid: &str,
@@ -330,7 +305,6 @@ pub(crate) async fn read_section(
     }))
 }
 
-/// The track id most members played, among `track_ids`; `None` below 2 members.
 pub(crate) async fn read_pick(
     db: &impl PgQuery,
     track_ids: &[String],
@@ -371,7 +345,6 @@ mod tests {
         }
     }
 
-    // The edge cache reads these back, and a read that fails is a silent miss.
     #[test]
     fn cached_extras_read_back_as_written() {
         let artist = ArtistHit {

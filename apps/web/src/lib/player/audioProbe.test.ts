@@ -4,7 +4,6 @@ import { analyseHandover, levelDb, POLL_MS, silences, spreadDb, type Probe } fro
 const TONE_RMS = 0.1;
 const WINDOW_MS = 21.3;
 
-// Two uncorrelated tones of equal loudness, with gains for each, sampled the way the page probe does.
 function handover(gains: (ms: number) => [number, number], { endsAt = 6000, startsAt = 6000, until = 9000 } = {}): Probe {
   const samples = [];
   for (let t = 1000; t < until; t += POLL_MS) {

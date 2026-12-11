@@ -1,20 +1,4 @@
 #!/usr/bin/env python3
-"""API Worker fetch-routing smoke against the CI PostgreSQL service.
-
-Runs the prebuilt bundle (workers/api/build/worker/shim.mjs) under the locked
-`wrangler dev --local` with a local Hyperdrive binding to a run-scoped database
-created in (and dropped from) the service, migrated from migrations/manifest.toml.
-Proves Worker -> PostgreSQL via POST /v1/auth/passkey/login/start (reads the
-inserted auth_challenges row back), marker-based magic admission and signup
-reaping, and that an unknown route answers the Worker's JSON 404.
---mirror-fixture also applies the mirror-target migrations, seeds mb_* rows and
-runs the HEADLESS_PLAYBACK acceptance leg.
-
-Env: NNTUNE_SMOKE_PG_PASSWORD (required), _HOST (loopback, 127.0.0.1), _PORT (5432),
-_USER (postgres), _ADMIN_DB (nntune_ci). Needs node and a host psql client.
-
-    python3 -I workers/api/tests/worker_routing_postgres_smoke.py --postgres-service --mirror-fixture
-"""
 import argparse, base64, hashlib, hmac, importlib.util, json, os, re, secrets, shutil, socket, string, subprocess
 import sys, tempfile, time, tomllib, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
@@ -36,9 +20,7 @@ RP_ID = "example.test"
 ORIGIN = f"https://{RP_ID}"
 IDENT = re.compile(r"[A-Za-z0-9_]+")
 NOT_FOUND = "worker-json"
-# One synthetic release with one recording, seeded into the mirror tables.
 REL, REC, ART = ("00000000-0000-4000-8000-0000000000%02d" % n for n in (1, 2, 3))
-# Extra member recordings on REL for the headless cursor sweep (tracks 2 and 3).
 HEADLESS_RECORDINGS = ("c1000000-0000-4000-8000-000000000002", "c1000000-0000-4000-8000-000000000003")
 
 
@@ -107,7 +89,6 @@ def dev_vars():
 
 
 def mirror_files():
-    # Same ordered set CI's mirror job applies (manifest target = "mirror").
     with open(MANIFEST, "rb") as fh:
         return [m["file"] for m in tomllib.load(fh)["migration"] if m["target"] == "mirror"]
 
@@ -200,7 +181,6 @@ def prerequisites(args):
 
 
 def legacy_vault_cutover(base, q):
-    """Exercise both production queries via HTTP on the disposable Worker DB."""
     check(q("""
         SELECT to_regclass('public.provider_vaults') IS NULL
            AND to_regclass('public.vault_test_leases') IS NULL
@@ -217,8 +197,6 @@ def legacy_vault_cutover(base, q):
     headers = {"content-type": "application/json", "origin": ORIGIN}
 
     def finish(user, expected):
-        # Seed only the synthetic inbox proof, leaving the Worker to decide
-        # admission and execute the normal token claim and session transaction.
         token = b64(secrets.token_bytes(32))
         digest = hashlib.sha256(token.encode()).hexdigest()
         now = int(time.time())
@@ -252,7 +230,6 @@ def legacy_vault_cutover(base, q):
         INSERT INTO invite_codes (code_hash, issued_by, kind, email, created_at, expires_at)
         VALUES (:'hash', 'smoke-owner', 'admin', :'email', :now, :now + 600);
     """, hash=hashlib.sha256(invite.encode()).hexdigest(), email=request["email"], now=int(time.time()))
-    # Run cleanup before issuing the marker account any token or session.
     status, _, _ = http("POST", signup, json.dumps({**request, "invite_code": invite}).encode(), headers)
     check(status == 200, f"register start for cleanup: got {status}, want 200")
     ids = q("SELECT id FROM users WHERE id IN ('smoke-marker', 'smoke-stale') ORDER BY id;")
@@ -287,13 +264,11 @@ def smoke(base, s, db):
 
 
 def headless_secrets():
-    """Synthetic ntk_ key, its pepper and a play-grant secret for the HEADLESS_PLAYBACK leg."""
     return ("ntk_" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(43)),
             secrets.token_bytes(32), secrets.token_hex(32))
 
 
 def headless_acceptance(base, s, db, headless):
-    """HEADLESS_PLAYBACK on: drive api_acceptance.py's tracks and plays legs with a synthetic ntk_ key."""
     token, pepper, _ = headless
     digest = hmac.new(pepper, token.encode(), hashlib.sha256).hexdigest()
     rel, rec, (rec_b, rec_c) = REL, REC, HEADLESS_RECORDINGS

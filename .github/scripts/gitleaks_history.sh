@@ -43,7 +43,6 @@ fi
 "$GITLEAKS_BIN" git . --redact --verbose --exit-code 1 \
   --log-opts="$GITLEAKS_LOG_OPTS" --ignore-gitleaks-allow "${policy[@]}"
 
-# Self-test history scanning
 scratch=$(mktemp -d)
 trap 'rm -r -- "$scratch"' EXIT
 

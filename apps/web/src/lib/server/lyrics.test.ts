@@ -19,7 +19,6 @@ describe('verified local lyrics binding', () => {
 		libraryScope: Symbol('fixture library'), trackId: 'fixture-recording',
 		occurrenceKey: 'fixture-release:1', sourceRevision: 'fixture-bundle-v1'
 	});
-	// The producer reads the identity from the verified source independently of the selection.
 	const identity = { ...selection };
 
 	it('projects matching nonempty timed tags first, then a verified sidecar', () => {
@@ -116,7 +115,6 @@ describe('lyrics resolution', () => {
 			{ ...sidecar, path: 'album/other.lrc' }, { ...sidecar, lrc: 'Untimed' }]) {
 			expect(await resolve({ mediaPath, sidecar: candidate }, track)).toMatchObject({ source: 'lrclib' });
 		}
-		// A cached remote result cannot mask a newly available local source.
 		expect(await resolve({ embedded: lrc }, track)).toMatchObject({ source: 'embedded' });
 		expect(provider).toHaveBeenCalledTimes(1);
 	});

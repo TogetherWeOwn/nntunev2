@@ -5,7 +5,6 @@ export type FavoriteWrite = 'saved' | 'visit' | null;
 type Membership = { pressed: boolean; edit: number; loading: boolean };
 type FavoriteOwner = { read(id: string): Membership | null; write(id: string): Promise<FavoriteWrite> };
 type Selection = Membership & { id: string; receipt: string };
-/** The player borrows the mounted Library's membership; it never owns a copy. */
 export function createCurrentTrackFavorite(queue: ReturnType<typeof createQueueController>) {
 	let owner = $state.raw<{ member: FavoriteOwner; version: number } | null>(null), ownerVersion = 0;
 	let outcome = $state.raw<(Selection & { text: string }) | null>(null);
@@ -26,7 +25,6 @@ export function createCurrentTrackFavorite(queue: ReturnType<typeof createQueueC
 		const target = view(queue.snapshot);
 		if (!owner || !target || target.loading || !matches(target, intent)) return;
 		const pressed = !target.pressed, pending = owner.member.write(target.id);
-		// The owner publishes the optimistic membership before awaiting the scoped lock.
 		const applied = view(queue.snapshot);
 		const result = await pending, completed = view(queue.snapshot);
 		if (!result || !applied || !completed || applied.receipt !== intent.receipt || applied.id !== intent.id ||

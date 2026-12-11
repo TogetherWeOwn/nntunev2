@@ -1,5 +1,3 @@
-"""Hosted-only fixture on the api-migrations loopback PostgreSQL service."""
-
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -60,8 +58,6 @@ def exercise_subscription_lock_privilege():
             ("wrong_database", "billing_lock_fixture_writer"),
         )
     )
-    # Use the migrated table before seeding invoice history. Roll back the
-    # role and grant setup with the fixture transaction.
     observed = sql(f"""
         BEGIN;
         CREATE ROLE billing_lock_fixture_group;
@@ -87,15 +83,11 @@ def exercise_subscription_lock_privilege():
 def exercise_global_invoice_key():
     check(0, exact=1, eligible_hydration=1, fresh=1)
 
-    # Keep the candidate target, paid fields and missing coverage valid. Only
-    # the archived key's owner changes to a subscription outside the inventory.
     sql("""UPDATE public.paid_invoice_history
            SET user_id = 'user_outside_trial', stripe_subscription_id = 'sub_outside_trial'
            WHERE stripe_invoice_id = 'in_fixture_2'""")
     check(1, exact=1, collision=1, fresh=1)
 
-    # An inventory that did not observe retention must still close. An archive
-    # join narrowed to the trial owner would incorrectly count this key as fresh.
     sql("UPDATE billing_preflight.scope SET retained = false WHERE stripe_invoice_id = 'in_fixture_2'")
     check(2, exact=1, incomplete=1, fresh=1)
 
@@ -116,12 +108,10 @@ def exercise():
            WHERE stripe_invoice_id = 'in_fixture_3';""")
     check(1, exact=1, eligible_hydration=1, collision=1)
     sql("DELETE FROM billing_preflight.scope WHERE stripe_invoice_id = 'in_fixture_3'")
-    assert run(ROLE, 2, OBSERVER) == (2, None)  # Count matches, but a projection is out of scope.
+    assert run(ROLE, 2, OBSERVER) == (2, None)
     sql("""INSERT INTO billing_preflight.scope VALUES ('in_fixture_3', 'user_fixture', 'sub_fixture', false);
            UPDATE billing_preflight.projection SET user_id = 'user_fixture'
            WHERE stripe_invoice_id = 'in_fixture_3';""")
-    # The old item-plan report retains a different plan. The old takeover
-    # report retains a shorter span even after exact coverage was hydrated.
     sql("""UPDATE public.paid_invoice_history SET plan_id = 'pro'
            WHERE stripe_invoice_id = 'in_fixture_1'""")
     check(1, collision=1, eligible_hydration=1, fresh=1)

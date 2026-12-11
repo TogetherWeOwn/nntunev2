@@ -765,6 +765,19 @@ class Qualification(unittest.TestCase):
         with self.assertRaises(ValueError):
             selfhost_target_config((OPS / "pins.example.json").read_text(encoding="ascii"))
 
+    def test_tls_identity_refuses_existing_paths_and_keeps_the_ca_key_apart(self):
+        with tempfile.TemporaryDirectory(prefix="nntune-tls-") as directory:
+            root = Path(directory)
+            (root / "taken").mkdir()
+            (root / "linked").symlink_to(root / "elsewhere")
+            for existing in ("taken", "linked"):
+                with self.assertRaises(FileExistsError):
+                    create_tls(root / existing, fixture=True)
+            create_tls(root / "identity", fixture=True)
+            self.assertEqual(sorted(p.relative_to(root).as_posix() for p in root.rglob("*")), [
+                "identity", "identity/ca", "identity/ca/ca.crt", "identity/ca/ca.key", "identity/server",
+                "identity/server/server.crt", "identity/server/server.key", "linked", "taken"])
+
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)

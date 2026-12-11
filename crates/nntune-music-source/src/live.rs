@@ -1,7 +1,3 @@
-//! The streaming read of a job's track while the source is still downloading
-//! it (`GET /v1/jobs/{id}/live`). The caller streams the response itself, so
-//! this builds only the request: the key is bound to the configured origin.
-
 use crate::transport::{HttpRequest, Method};
 use crate::{JobId, MusicSourceConfig, MusicSourceError};
 

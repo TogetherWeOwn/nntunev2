@@ -30,9 +30,7 @@ A new test earns permanent CI cost only when **both** hold:
 1. It catches a realistic regression that the compiler, clippy, Svelte Check, and existing tests miss.
 2. Normal users would hit it and we would drop work to hotfix it — **or** it guards a high-consequence area (security/permissions/secrets, data loss/corruption, protocol correctness, migrations, or a documented perf/budget guard) or a new module's core behavior.
 
-Flag and ask to delete, trim, fold, or move down a layer:
-
-- **Project edges**: usage and billing accounting, grants and sessions, migrations and their manifest, and deploy admission must each have a test that pins the failure mode.
+Flag a new test that fails either condition, and ask to delete, trim, fold, or move it down a layer. Never flag a test that pins a project-edge failure mode: usage and billing accounting, grants and sessions, migrations and their manifest, or deploy admission.
 
 Leave `All clear` when nothing above applies.
 

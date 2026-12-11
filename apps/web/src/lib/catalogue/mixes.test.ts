@@ -78,7 +78,6 @@ describe('mix helpers', () => {
 	it('covers a mix with its first four different album covers', () => {
 		const tracks = [1, 2, 3, 4, 5, 6, 7].map((n) => song(n, { release_mbid: id(n % 6 + 1), art_url: `/v1/releases/${id(n % 6 + 1)}/art` }));
 		const covers = mixCovers(parsedMix('daily-1', 'daily', { tracks }));
-		// Tracks 1..7 cycle through releases 2, 3, 4, 5, 6, 1, 2.
 		expect(covers).toEqual([2, 3, 4, 5].map((n) => `/v1/art/release/${id(n)}/250`));
 		expect(mixCovers(parsedMix('daily-1', 'daily', { tracks: [song(1, { release_mbid: null })] }))).toEqual([]);
 	});

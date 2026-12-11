@@ -1,10 +1,5 @@
-//! Keyless article bookkeeping for `velmora.media.v1`, not a crypto implementation.
-//! The committing header is carried separately from the chunk spans. Stored
-//! plans must identify this format; legacy offsets cannot be interpreted as v1.
-
 use crate::media::{chunk_count, chunk_offset, ciphertext_size, PLAIN_CHUNK_SIZE};
 
-/// An article's contiguous plaintext range and sealed chunk range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArticleSpan {
     pub plaintext_start: u64,
@@ -13,7 +8,6 @@ pub struct ArticleSpan {
     pub ciphertext_len: u64,
 }
 
-/// Complete ciphertext chunks covering an inclusive plaintext range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RangeSpan {
     pub first_chunk: u64,
@@ -23,8 +17,6 @@ pub struct RangeSpan {
     pub object_len: u64,
 }
 
-/// Plan a range from the trusted plaintext length, not a provider response.
-/// `ciphertext_end` is exclusive; callers must verify and trim complete chunks.
 pub fn plan_range(plaintext_len: u64, start: u64, end: u64) -> Option<RangeSpan> {
     if start > end || end >= plaintext_len {
         return None;
@@ -47,8 +39,6 @@ pub fn plan_range(plaintext_len: u64, start: u64, end: u64) -> Option<RangeSpan>
     })
 }
 
-/// Bound allocating bookkeeping even for adversarial sizes or article policies.
-/// Empty media has one authenticated empty final chunk, as required by v1.
 pub const MAX_ARTICLE_SPANS: u64 = 32_768;
 
 pub fn plan_articles(plaintext_len: u64, chunks_per_article: u64) -> Option<Vec<ArticleSpan>> {

@@ -8,7 +8,6 @@ import { queuedPlayName } from './helpers/private-music-fixture.js';
 
 const test = base.extend<{ origin: string }>({
 	origin: async ({}, use) => {
-		// Arm the production Library playback path on a dedicated browser-fixtures preview.
 		const previous = process.env['PUBLIC_BROWSER_PLAYBACK'];
 		process.env['PUBLIC_BROWSER_PLAYBACK'] = '1';
 		const server = await preview({
@@ -103,7 +102,6 @@ test('the latest invited Library selection wins while playback is loading', asyn
 	await expect(active).toHaveAttribute(player.queueId, first.id);
 	await expect(audio).toHaveCount(0);
 
-	// Keep even a short-lived source assignment that never requests media.
 	const sources = await page.evaluateHandle((testId) => {
 		const seen = new Set<string>();
 		const selector = `audio[data-testid="${testId}"]`;

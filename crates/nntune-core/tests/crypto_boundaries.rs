@@ -128,7 +128,7 @@ fn custody_fixture() -> CustodySnapshot {
 fn custody_pins_refuse_inconsistent_binding_metadata() {
     let mut snapshot = custody_fixture();
     assert!(snapshot.pins().is_some());
-    snapshot.page_hashes.clear(); // The stream moves these into its manifest.
+    snapshot.page_hashes.clear();
     assert!(snapshot.pins().is_some());
     let cases: [fn(&mut CustodySnapshot); 10] = [
         |s| s.catalogue_reference[0] ^= 1,

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Real Git fixtures for migration lineage, coverage and fail-closed bounds."""
 import contextlib
 import copy
 from dataclasses import replace
@@ -95,8 +94,6 @@ class GitFixture(unittest.TestCase):
                               manifest(entries), coverage)
 
     def chain(self):
-        # Same final ledger/crypto shapes as the reported chains; all SQL is
-        # independently authored fixture content, never copied application SQL.
         for suffix, start, final in (("posted_files", 27, 35), ("posted_files_crypto", 28, 36)):
             old = f"{start:04d}_{suffix}.sql"
             self.write(old)
@@ -176,8 +173,6 @@ class GitFixture(unittest.TestCase):
 
         tree = self.git("rev-parse", f"{head}^{{tree}}")
         blob = self.git("rev-parse", f"{head}:migrations/0001_original.sql")
-        # Remove one loose object at a time, restoring it before the next case.
-        # The intact graph above is the positive control for all failures.
         for oid in (intermediate, side, tree, blob):
             with self.subTest(missing=oid):
                 obj = self.root / ".git/objects" / oid[:2] / oid[2:]
@@ -244,7 +239,6 @@ class GitFixture(unittest.TestCase):
                 del broken[entries.index(entry)]["source_rename_history"][index]
                 with self.assertRaisesRegex(history.HistoryError, "lacks source_rename_history"):
                     self.verify(broken)
-        # Input metadata order never decides graph traversal or output order.
         permuted = copy.deepcopy(entries)
         for entry in permuted:
             entry["source_rename_history"].reverse()
@@ -353,7 +347,6 @@ class GitFixture(unittest.TestCase):
         self.base = self.commit("common baseline")
         self.write("0002_target.sql", BODY + b"-- target only\n")
         target_entries = self.entries()
-        # Keep the target-only SQL off the feature branch as well as its manifest.
         (self.root / "migrations/manifest.toml").write_text(manifest(target_entries))
         target = self.commit("target migration")
         self.git("checkout", "-qb", "feature", self.base)
@@ -420,7 +413,6 @@ class GitFixture(unittest.TestCase):
         entries[0]["source_rename_history"][0]["commit"] = unrelated
         with self.assertRaises(history.HistoryError):
             self.verify(entries)
-        # A real parent hidden by a shallow boundary cannot look like a birth.
         git_dir = pathlib.Path(self.git("rev-parse", "--absolute-git-dir"))
         (git_dir / "shallow").write_text(self.git("rev-parse", "HEAD") + "\n")
         with self.assertRaises(history.HistoryError):
@@ -448,7 +440,6 @@ class GitFixture(unittest.TestCase):
             with self.assertRaisesRegex(history.HistoryError, "Git migration file bound exceeded"):
                 h.tree(head)
             self.assertNotIn(head, h.trees)
-            # Count transport records even when none is a migration record.
             with self.assertRaisesRegex(history.HistoryError, "Git change record bound exceeded"):
                 h.diff(parent, head)
             self.assertNotIn((parent, head, True), h.diffs)
@@ -504,7 +495,6 @@ class GitFixture(unittest.TestCase):
                 "--metadata-file", str(self.root / "metadata.json")]
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(migrations_rename_check.main(args), 0)
-        # Deleting an API migration record cannot be hidden by valid Git edges.
         (self.root / "files.json").write_text(json.dumps([files[:-1]]))
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(migrations_rename_check.main(args), 1)
@@ -543,7 +533,6 @@ class GitFixture(unittest.TestCase):
             if not missing_code:
                 shutil.copyfile(source / ".github/scripts" / name, scripts / name)
         if reviewed_unapplied is not None:
-            # Supply synthetic custodian pins only in the trusted checkout.
             with (scripts / "migrations_rename_check.py").open("a") as script:
                 script.write(f"\nREVIEWED_UNAPPLIED = {reviewed_unapplied!r}\n")
         api = workspace / "api"
@@ -562,7 +551,6 @@ class GitFixture(unittest.TestCase):
         (api / "event.json").write_text(json.dumps(event))
         (api / "samples.json").write_text(json.dumps(
             [self.full_metadata(m) for m in samples] if samples else [metadata]))
-        # Exercise the actual workflow shell/isolated imports, replacing only network.
         stub = api / "gh"
         stub.write_text(
             "#!/usr/bin/env python3\nimport os, pathlib, sys, json\n"
@@ -613,7 +601,7 @@ class GitFixture(unittest.TestCase):
         compact = history.read_input(self.workflow_api / "pr-files.json")
         projected = json.loads(compact)
         self.assertEqual([100, 1], [len(page) for page in projected])
-        self.assertEqual(pages[-1], projected[-1])  # Includes the non-migration rename.
+        self.assertEqual(pages[-1], projected[-1])
         self.assertEqual(set(pages[0][0]) - {"patch"}, set(projected[0][0]))
         self.assertNotIn("body", json.loads(history.read_input(self.workflow_api / "pr-metadata.json")))
 
@@ -697,7 +685,6 @@ class GitFixture(unittest.TestCase):
                 result = self.run_workflow(broken, meta)
                 self.assertEqual(1, result.returncode, result.stdout + result.stderr)
                 self.assertIn(diagnostic, result.stderr)
-        # A plausible complete response followed by an API failure must not pass.
         result = self.run_workflow(pages, metadata, api_exit=7)
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         self.assertIn("API request failed", result.stderr)
@@ -712,7 +699,6 @@ class GitFixture(unittest.TestCase):
         self.git("checkout", "--detach", head)
         live = copy.deepcopy(metadata)
         live["base"]["sha"] = advanced
-        # Before the fix this exact event B0 / live B1 fixture is refused.
         with self.assertRaisesRegex(history.HistoryError, "pinned event commits"):
             history.api_coverage(json.dumps(pages), json.dumps(live), self.base, head)
         result = self.run_workflow(pages, live, samples=[metadata, live, live, live])
@@ -755,14 +741,10 @@ class GitFixture(unittest.TestCase):
     def test_workflow_rejects_lagging_api_base_with_different_migration_evidence(self):
         pages, original = self.workflow_inputs()
         head = original["head"]["sha"]
-        # Advance main without touching the PR's common ancestor. A new
-        # migration here changes the tested parent's authoritative prefix.
         self.git("checkout", "-qb", "migration-advance", self.base)
         self.write("0001_main.sql")
         (self.root / "migrations/manifest.toml").write_text(manifest(self.entries()))
         changed_tree = self.commit("main adds a migration")
-        # Independently change the common ancestor with the source head while
-        # keeping the base-side migrations tree identical.
         side = self.git("commit-tree", f"{self.base}^{{tree}}", "-p", self.base, "-m", "shared side")
         self.git("checkout", "-q", "--detach", head)
         self.git("merge", "--no-ff", "-qm", "PR merges shared side", side)
@@ -918,7 +900,6 @@ class GitFixture(unittest.TestCase):
         second = replace(second_without_merge, reviewed_merge=head)
         key = (1, "example/project", 1, "main", "feature")
         policy = {key: (first, second)}
-        # Carrying the second pin must not broaden or invalidate the first edge.
         edges = history.verify(self.root, first.accepted_base, first_merge,
                                self.git("show", f"{first_merge}:migrations/manifest.toml"),
                                unapplied=policy[key])
@@ -1009,7 +990,7 @@ class GitFixture(unittest.TestCase):
         self.commit("birth")
         self.rename("0001_old.sql", "0002_final.sql", edit=True)
         advanced = self.git("rev-parse", "HEAD")
-        entries = self.entries()  # Deliberately omit the chronological edge.
+        entries = self.entries()
         (self.root / "migrations/manifest.toml").write_text(manifest(entries))
         head = self.commit("missing source history")
         files = [[{"filename": "migrations/manifest.toml", "status": "modified"}]]
@@ -1079,12 +1060,9 @@ class GitFixture(unittest.TestCase):
     def test_duplicate_net_and_git_coverage_is_idempotent(self):
         self.write("0001_old.sql")
         self.commit()
-        # Base old -> final API mapping and the actual log edge overlap.
         self.base = self.git("rev-parse", "HEAD")
         (self.root / "migrations/manifest.toml").write_text(manifest(self.entries()))
         self.base = self.commit("base entry")
-        # Base migration immutability is a separate gate; use API overlap on
-        # the lineage collector itself, not verify (which forbids base removal).
         self.rename("0001_old.sql", "0002_final.sql", edit=True)
         h = history.GitHistory(self.root, self.base, self.git("rev-parse", "HEAD"))
         states = h.collect()
@@ -1095,7 +1073,6 @@ class GitFixture(unittest.TestCase):
     def workflow_checker(self, entries, *, poison=False, files=None, metadata=None,
                          missing=None, truncated=False, missing_code=False,
                          missing_snapshot=False):
-        """Run the real isolated workflow launcher against checker-free PR data."""
         scripts = pathlib.Path(__file__).resolve().parent
         workflow = (scripts.parent / "workflows/migrations-staging.yml").read_text()
         launcher = re.search(r"<<'PY'\n(.*?)^          PY$", workflow, re.M | re.S)
@@ -1104,8 +1081,6 @@ class GitFixture(unittest.TestCase):
         head = self.commit("record source metadata")
         self.assertFalse((self.root / ".github/scripts/migrations_rename_check.py").exists())
         if poison:
-            # These must remain inert even when the data directory is cwd and
-            # PYTHONPATH. No attacker-provided code is executed by the fixture.
             bad = "raise RuntimeError('PR-controlled Python must not load')\n"
             (self.root / ".github/scripts").mkdir(parents=True)
             for directory in (self.root, self.root / ".github/scripts"):
@@ -1118,7 +1093,6 @@ class GitFixture(unittest.TestCase):
         if metadata is None:
             metadata = {"base": {"sha": self.base}, "head": {"sha": head},
                         "changed_files": sum(len(page) for page in files)}
-        # Evidence is outside the untrusted checkout, like RUNNER_TEMP in CI.
         with tempfile.TemporaryDirectory() as tmp:
             evidence = pathlib.Path(tmp)
             (evidence / "files.json").write_text(json.dumps(files))
@@ -1130,7 +1104,6 @@ class GitFixture(unittest.TestCase):
             if missing_code:
                 scripts = evidence / "absent-trusted-scripts"
             if missing_snapshot:
-                # Trusted closure lacking only the snapshot dependency.
                 scripts = evidence / "partial-trusted-scripts"
                 scripts.mkdir()
                 real = pathlib.Path(__file__).resolve().parent
@@ -1153,7 +1126,6 @@ class GitFixture(unittest.TestCase):
         self.assertNotIn("PR-controlled Python must not load", result.stderr)
 
     def legacy_cli(self, entries, **overrides):
-        """Legacy caller contract: no --event-file, minimal evidence files."""
         (self.root / "migrations/manifest.toml").write_text(manifest(entries))
         head = self.commit("record source metadata")
         files = [{"filename": "migrations/manifest.toml", "status": "modified"}] + [

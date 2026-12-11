@@ -1,5 +1,3 @@
-"""Offline checks for applying every pending production migration (no database)."""
-
 import json
 from pathlib import Path
 import unittest

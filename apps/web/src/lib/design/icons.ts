@@ -1,13 +1,3 @@
-/**
- * Inline-SVG icon subset for the shell and player (R1/R2 surfaces).
- * 24-unit grid, `currentColor`: stroked chrome at weight 2 with round
- * caps; solid fills for transport glyphs, dots and the liked heart.
- * Names follow the open-licensed sets in the design spec; every stencil
- * is drawn for this project. Render through `Icon.svelte`. The six
- * R3/R4 stencils (radio, devices, share, link, picture-in-picture,
- * captions) land with their surfaces; the budget test below guards the
- * cap when they do. English fallback names live in `./strings.js`.
- */
 export const ICON_NAMES = [
 	'play',
 	'pause',

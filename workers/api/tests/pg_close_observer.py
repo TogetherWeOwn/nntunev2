@@ -1,9 +1,3 @@
-"""Disposable loopback relay for observing client-side TCP closure.
-
-This is test support only. An EOF here does not by itself prove PostgreSQL
-has aborted a blocked statement or rolled back its transaction.
-"""
-
 import select
 import socket
 import threading
@@ -44,7 +38,6 @@ def _relay(listener, stop, client_closed):
 
 @contextmanager
 def close_observer():
-    """Run one fixed-route exchange; the event records only client EOF."""
     stop = threading.Event()
     client_closed = threading.Event()
     with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:

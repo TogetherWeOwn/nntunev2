@@ -18,7 +18,6 @@
 		{ label: 'All' }, { label: 'Albums', type: 'album' }, { label: 'Singles', type: 'single' }, { label: 'EPs', type: 'ep' }
 	];
 	const PAGE = 30;
-	// Pages that may all be hidden (unavailable releases) before the member sees Show more instead.
 	const HIDDEN_PAGES = 5;
 
 	const player = getAppPlayer();
@@ -44,7 +43,6 @@
 	async function load(type: typeof chip.type, after: string | null, signal: AbortSignal) {
 		phase = after ? 'more' : 'loading';
 		reference = undefined;
-		// A replacement feed must never show the previous one's cards or cursor, even if it fails.
 		if (!after) { releases = []; cursor = null; }
 		try {
 			const [api, playableOnly] = await Promise.all([client(), catalogueVisibility.playableOnly()]);

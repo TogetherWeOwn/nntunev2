@@ -1,7 +1,4 @@
 import type { PlaybackElement } from './playbackElement.js';
-// True when position 0 lies inside a native seekable range. Any unreadable
-// or non-finite range bound is unusable media, never an exception.
-// Restart supplies a receipt check so a reentrant native read stops the scan.
 export function seekableIncludesStart(element: PlaybackElement, matches = () => true, requirePositiveEnd = false): boolean {
 	try {
 		const ranges = element.seekable;
@@ -20,8 +17,6 @@ export function seekableIncludesStart(element: PlaybackElement, matches = () => 
 				return true;
 			}
 		}
-	} catch {
-		// Fall through: an unreadable range set cannot restart.
-	}
+	} catch {}
 	return false;
 }

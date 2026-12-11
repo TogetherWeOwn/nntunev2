@@ -3,14 +3,6 @@ import { render } from 'svelte/server';
 import PlayerQueue from './PlayerQueue.svelte';
 import { createQueue,  type QueueState, type Track } from './queue.js';
 
-/**
- * Builder-owned regression pins for PlayerQueue contracts the acceptance
- * suite (playerQueue.test.ts, Test-Author owned — do not merge into it)
- * exercises only implicitly: the empty-queue contract (empty now-playing
- * text, Next disabled only when empty) and the aria-current marking of the
- * playing item.
- */
-
 function track(id: string, title: string): Track {
 	return {
 		id,
@@ -29,7 +21,6 @@ function renderQueue(state: QueueState): string {
 	return render(PlayerQueue, { props: { state } }).body;
 }
 
-/** Text content of the `now-playing` hook, or null when the hook is absent. */
 function nowPlayingText(body: string): string | null {
 	const match = body.match(
 		/<([a-zA-Z][\w-]*)\b[^>]*data-testid="now-playing"[^>]*>([\s\S]*?)<\/\1>/
@@ -38,7 +29,6 @@ function nowPlayingText(body: string): string | null {
 	return (match[2] ?? '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-/** Opening tag of the `player-next` button, or null when absent. */
 function playerNextTag(body: string): string | null {
 	return body.match(/<[a-zA-Z][^>]*data-testid="player-next"[^>]*>/)?.[0] ?? null;
 }
@@ -108,7 +98,6 @@ describe('PlayerQueue management controls', () => {
 	});
 });
 
-/** Attribute string of the `Clear queue` button, or null when absent. */
 function clearButtonAttrs(body: string): string | null {
 	return body.match(/<button\b([^>]*)>\s*Clear queue\s*<\/button>/)?.[1] ?? null;
 }

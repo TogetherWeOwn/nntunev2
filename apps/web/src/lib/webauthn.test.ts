@@ -13,7 +13,6 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('decodeBase64Url', () => {
 	it('handles the base64url alphabet (- and _)', () => {
-		// 0xfb 0xff 0xfe encodes with +//+ in base64, -__- in base64url.
 		expect(Array.from(decodeBase64Url('-__-'))).toEqual([251, 255, 254]);
 	});
 
@@ -73,9 +72,6 @@ describe('WebAuthn options', () => {
 	});
 
 	it('builds creation options from the register/start triple', () => {
-		// The Worker returns only {challenge, user_id, rp_id}; the client
-		// assembles the rest (algorithms the server verifies, none
-		// attestation, resident key required).
 		const handle = new Uint8Array(32).fill(7);
 		vi.spyOn(crypto, 'getRandomValues').mockReturnValue(handle);
 		const options = toRegistrationOptions('AQID', 'example.com', 'ada@example.com');
@@ -94,7 +90,6 @@ describe('WebAuthn options', () => {
 		expect(options.excludeCredentials).toEqual([]);
 		expect(options.attestation).toBe('none');
 
-		// The assembled options must survive the browser conversion.
 		const browser = toCreationOptions(options);
 		expect(Array.from(new Uint8Array(browser.challenge as ArrayBuffer))).toEqual([1, 2, 3]);
 		expect(browser.user.id).toEqual(handle);
@@ -135,8 +130,6 @@ describe('WebAuthn options', () => {
 	});
 
 	it('forces user verification on login even if the options ask for less', () => {
-		// RP policy: the Worker rejects assertions without the UV flag, so
-		// the browser must be asked for UV (PIN/biometric) up front.
 		expect(toRequestOptions({ challenge: 'AQID', rpId: 'example.com' }).userVerification).toBe(
 			'required'
 		);

@@ -17,7 +17,8 @@ the mechanically checkable half in CI.
   licence joins it only through an explicit licence review recorded
   in the change that adds it to the guard's `ALLOWED_LICENSES` — it
   must permit commercial redistribution (NNTune is a paid product, so
-  any NC variant is out, same as the MetaBrainz rule in `AGENTS.md`).
+  any NC variant is out, same as the
+  [MetaBrainz rule](guardrails.md#metabrainz-licences-musicbrainz-listenbrainz-critiquebrainz-cover-art)).
 - Audio bytes are **not committed**. They live in the R2 staging
   bucket `nntunev2-audio-staging` under the same prefix as the
   manifest's repo path (manifest `fixtures/cc0/<album>/manifest.json`,

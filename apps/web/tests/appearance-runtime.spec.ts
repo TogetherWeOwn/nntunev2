@@ -73,8 +73,6 @@ test('APP-LIFE-01: System switches live; route navigation and repeated choices d
 		await assertPalette(page, os);
 		await assertNativeScheme(page, os);
 	}
-	// Login's real internal link starts client-side navigation. Subsequent
-	// account links are deliberately not needed: no authenticated backend here.
 	for (let i = 0; i < 3; i++) {
 		await choose(page, 'light');
 		await page.getByRole('link', { name: 'Create an account', exact: true }).click();

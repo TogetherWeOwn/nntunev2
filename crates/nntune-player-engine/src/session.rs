@@ -10,16 +10,11 @@ use crate::identity::Pending;
 use crate::streaminfo::StreamInfo;
 use crate::Fault;
 
-/// How much decoded audio the ring holds ahead of the read position.
 const RING_MS: u64 = 2_000;
-/// Audio the ring needs before playback restarts after an underrun.
 const RESUME_MS: u64 = 100;
-/// A seek that lands this much after its target asks the page for the earlier piece.
 const SEEK_SLACK_MS: u64 = 150;
-/// The header's `expires_at` is advisory and the page's clock can be wrong.
 const EXPIRY_GRACE_S: u64 = 600;
 const FADE_MS: f64 = 5.0;
-/// Enough to decrypt the first sub-chunk and read the stream info that opens it.
 const STREAM_INFO_UNITS: usize = 8;
 pub const MIN_RATE: f64 = 0.5;
 pub const MAX_RATE: f64 = 2.0;
@@ -28,30 +23,19 @@ pub const MAX_RATE: f64 = 2.0;
 pub enum State {
     Paused,
     Playing,
-    /// Wants to play, but the ring has not enough audio.
     Buffering,
     Ended,
     Faulted,
 }
 
-/// What one call to [`Session::work_unit`] spent its time on. Each variant is at
-/// most one sub-chunk decrypt or one frame decode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
     Idle,
-    /// The decoder has run out of plaintext; the next unit decrypts more.
     NeedBytes,
-    Decrypted {
-        bytes: usize,
-    },
-    Decoded {
-        samples: u32,
-    },
-    /// A frame before the seek target, decoded and dropped.
+    Decrypted { bytes: usize },
+    Decoded { samples: u32 },
     Discarded,
-    /// A false sync was dropped.
     Skipped,
-    /// The seek landed after its target; the page must fetch an earlier piece.
     Late,
     Failed(Fault),
 }
@@ -183,7 +167,6 @@ impl Session {
         self.queue.len()
     }
 
-    /// Whether the decoder is waiting on a piece the page has not pushed yet.
     pub fn starved(&self) -> bool {
         self.stuck
     }
@@ -192,7 +175,6 @@ impl Session {
         self.seek_ready
     }
 
-    /// Where a seek landed after its target, in ms, when it needs an earlier piece.
     pub fn late_ms(&self) -> Option<f64> {
         self.late_at.map(|s| self.samples_to_ms(s))
     }
@@ -205,7 +187,6 @@ impl Session {
         self.rate = rate.clamp(MIN_RATE, MAX_RATE);
     }
 
-    /// No more pieces will come after the ones already pushed.
     pub fn finish_input(&mut self) {
         self.finished = true;
     }
@@ -250,7 +231,6 @@ impl Session {
         self.samples_to_ms(self.read_sample) + self.frac * 1000.0 / self.src_rate().max(1) as f64
     }
 
-    /// End of decoded audio ahead of the read position.
     pub fn decoded_until_ms(&self) -> f64 {
         self.samples_to_ms(self.decoded_end)
     }
@@ -330,8 +310,6 @@ impl Session {
         Ok(())
     }
 
-    /// Drop everything queued and decoded and aim at `ms`. The page then pushes
-    /// the piece that holds `ms`, which can start at any number.
     pub fn seek(&mut self, ms: f64, allow_late: bool) -> Result<(), Fault> {
         let Some(info) = self.info else {
             return Err(Fault::Decode);
@@ -368,8 +346,6 @@ impl Session {
         usize::try_from(self.src_rate() * RING_MS / 1000).unwrap_or(usize::MAX)
     }
 
-    /// Read the stream info from the pieces pushed so far, so a stream this engine cannot
-    /// play is refused before the audio thread runs.
     pub fn read_stream_info(&mut self) {
         for _ in 0..STREAM_INFO_UNITS {
             if self.info.is_some() || self.fault.is_some() {
@@ -379,7 +355,6 @@ impl Session {
         }
     }
 
-    /// At most one sub-chunk decrypt or one FLAC frame decode.
     pub fn work_unit(&mut self) -> Unit {
         if self.fault.is_some() || self.late_at.is_some() {
             return Unit::Idle;
@@ -502,8 +477,6 @@ impl Session {
         }
     }
 
-    /// Fill `left` and `right` with up to their length of output frames, and
-    /// silence for the rest. Returns the frames of audio written.
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) -> usize {
         let frames = left.len().min(right.len());
         let src_rate = self.src_rate();
@@ -537,7 +510,6 @@ impl Session {
                 }
                 (Some(&a), None) if self.input_done() => a,
                 _ => {
-                    // The ring ran dry: wait for it to refill, or finish.
                     if self.input_done() && self.ring.is_empty() {
                         self.ended = true;
                     } else {

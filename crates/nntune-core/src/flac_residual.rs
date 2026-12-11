@@ -91,7 +91,7 @@ impl ResidualReader {
                 State::RawWidth => State::Raw(field!(5) as u8),
                 State::Raw(width) => {
                     let value = field!(width) as i32;
-                    let shift = 32 - width.max(1); // A zero-width field yields zero.
+                    let shift = 32 - width.max(1);
                     return Ok(self.sample((value << shift) >> shift, State::Raw(width)));
                 }
                 State::Unary(parameter, mut quotient) => {

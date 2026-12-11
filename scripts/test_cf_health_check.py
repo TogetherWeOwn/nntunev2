@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Offline checks for the Cloudflare response parsing and threshold logic in cf_health_check.py."""
-
 import unittest
 
 import cf_health_check as cf

@@ -1,18 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
 
-/**
- * App-shell interaction acceptance: history buttons and the right pane.
- *
- * This file lives next to the protected NAV contract
- * (app-shell-navigation.spec.ts, Builder-may-not-edit): new interaction
- * coverage lands here so the NAV pins stay untouched. No test imports
- * project code; every locator names rendered UI.
- *
- * Run focused (from apps/web):
- *   pnpm exec playwright test app-shell-interactions
- */
-
 async function mockLibrary(page: Page, status: number, body: unknown): Promise<void> {
 	await page.route('**/api/library', (route) =>
 		route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
@@ -66,7 +54,6 @@ test('history buttons follow app navigation and the player bar switches the righ
 	await expect(panel).toHaveCount(0);
 });
 
-// Shell extras (Install app, Language, Explicit, shortcuts and help entries).
 const openShellPage = async (page: Page, path: string) => {
 	await page.goto(path);
 	await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
@@ -100,7 +87,6 @@ test('Keyboard shortcuts opens the dialog every time, from any page', async ({ p
 test('Install app runs the browser prompt when one was offered, else shows manual steps', async ({ page }) => {
 	await openShellPage(page, '/install');
 	await expect(page.getByText('Safari on Mac')).toBeVisible();
-	// The page listens only once it has mounted, so offer the prompt until the button shows up.
 	await expect(async () => {
 		await page.evaluate(() => {
 			const offer = Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {

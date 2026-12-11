@@ -104,7 +104,7 @@ own that whole concern, and NNTune will talk to it as an ordinary S3 client.
   runtime state and authorizes no spend or deployment. Merged implementation
   stays in place until the reviewed replacement delivery retires it.
 - Security, rights, YouTube and MetaBrainz restrictions in
-  `AGENTS.md` (Clean-room, YouTube and MetaBrainz guardrails) and ADR 0012
+  [docs/guardrails.md](../guardrails.md) and ADR 0012
   are unchanged.
 
 ## REA angle

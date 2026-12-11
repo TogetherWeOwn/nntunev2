@@ -1,5 +1,3 @@
-//! Deadline validation shared by the full API and browser playback Workers.
-
 pub(crate) const PRODUCTION_ORIGIN: &str = "https://nntune.com";
 
 #[cfg(target_arch = "wasm32")]

@@ -1,5 +1,3 @@
-//! Rust handoff acceptance on the disposable reservation race fixture.
-
 use super::*;
 use std::time::Duration;
 use tokio_postgres::Client;
@@ -39,7 +37,6 @@ async fn pins_require_authorization_and_live_committed_protection() {
     );
     let mut client = connect(&url).await;
     let observer = connect(&url).await;
-    // The race fixture leaves object 12 readable but detached, with a finite read_until.
     let fixture = observer
         .query_one(
             "SELECT w.*, i.generation_id, i.provider_configuration_version_id, m.map_id,
@@ -179,7 +176,6 @@ async fn pins_require_authorization_and_live_committed_protection() {
             later,
             async |_| Some(later),
             || {
-                // Advance only once the other session can see the committed hold.
                 let deadline = tokio::task::block_in_place(|| {
                     tokio::runtime::Handle::current().block_on(observed_deadline(&observer))
                 });

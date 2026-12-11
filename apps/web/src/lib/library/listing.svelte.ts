@@ -22,16 +22,10 @@ type TrackLikesModule = typeof import('./library-track-likes.svelte.js');
 export interface ListingAccount {
 	owner: AccountSession;
 	binding: string;
-	/** The exact localStorage key device favorites for this account live under. */
 	deviceScope?: string;
 	storage: SnapshotStorage | null;
 }
 
-/**
- * One verified read of `/api/library` for a page: the rows, the account heart controls that go with
- * them, and the player's library evidence. The auth fences live in `createLibraryRefresher`; this
- * wires them to the player and to the page's lifetime. Call `start()` from onMount.
- */
 export function createLibraryListing(player: Player, options: { onLoaded?: (restoredQueue: boolean) => void; onBoundary?: () => void } = {}) {
 	let items = $state.raw<LibraryItem[]>([]);
 	let loading = $state(true);
@@ -94,7 +88,6 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 					player.purgeAtAuthBoundary();
 					queue.setLibraryBinding(sessionBinding);
 				}
-				// Whatever is already queued stays: this page's rows are not the only songs that can play.
 				const reconciled = player.reconcileLibrary([...state.items, ...queue.snapshot.tracks], isCurrent);
 				if (reconciled && isCurrent() && receipt.deviceScope && receipt.storageScope) {
 					const catalogue = () => rowsFromLibrary(state.items).map(queuedRow);
@@ -118,7 +111,6 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 		get likes() { return trackLikes; },
 		refresh: () => refresher.refresh(),
 		suspendVerification: refresher.suspendVerification,
-		/** A page found the session replaced: re-verify. Unlike a sign-out here, device data stays. */
 		sessionChanged: () => refresher.handleLocalAuthTransition(),
 		handleLocalAuthTransition() { boundary(); refresher.handleLocalAuthTransition(); },
 		start(): () => void {
@@ -130,7 +122,6 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 			const unsubscribe = subscribeLocalAuthTransition(this.handleLocalAuthTransition);
 			const lifetime = new AbortController();
 			subscribeAuthFenceInvalidation(() => trackLikes?.invalidate(), lifetime.signal);
-			// Discard the old shared localStorage snapshot from earlier versions.
 			clearSnapshot(browserStorage('local'));
 			void refresher.refresh();
 			return () => {

@@ -4,9 +4,6 @@ import { ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_Q
 import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 import { TRACK_REQUEST_STATUS_LABELS } from '#lib/trackRequests.js';
 
-// Run the real page script with a stubbed API and auth fence; rendering follows
-// `queue`/`plans`, so clearing them means the controls are gone. The plan form is
-// driven through its markup: the bound values, the lock attributes and the handlers.
 const sources = import.meta.glob('./+page.svelte', {
 	query: '?raw', import: 'default', eager: true
 }) as Record<string, string>;
@@ -19,7 +16,6 @@ type Page = {
 		queue: { id: string; status: string }[] | null; plans: Plan[]; error: string; request: unknown;
 		queueError: string; plansError: string; unsettled: string[]; usage: unknown; usageError: string;
 	};
-	/** Evaluate a markup expression in the page's scope, with the `{#each}` items and an assigned `value`. */
 	attr(expression: string, plan?: Plan, row?: unknown, value?: unknown): unknown;
 };
 
@@ -80,7 +76,6 @@ async function mount(api: Record<string, Call>) {
 	return { page, calls, sent, bases, source };
 }
 
-/** The opening tag of the first element containing `marker`, with braces balanced so `=>` in a handler doesn't end it. */
 function tag(source: string, marker: string): string {
 	const from = source.lastIndexOf('<', source.indexOf(marker));
 	let depth = 0;
@@ -92,7 +87,6 @@ function tag(source: string, marker: string): string {
 	throw new Error(`no tag for ${marker}`);
 }
 
-/** The `<svelte:window>` handler for `name`, braces balanced. */
 function windowHandler(source: string, name: string): string {
 	const window = tag(source, '<svelte:window');
 	const start = window.indexOf(`${name}={`), from = start + name.length + 2;
@@ -101,17 +95,12 @@ function windowHandler(source: string, name: string): string {
 	return start < 0 ? '() => {}' : window.slice(from, at - 1);
 }
 
-/** The attribute expression on the element whose opening tag contains `marker`. */
 function attribute(source: string, marker: string, name: string): string {
 	const match = tag(source, marker).match(new RegExp(`\\s${name}=\\{(.+?)\\}(?=\\s|/?>)`, 's'));
 	if (!match) throw new Error(`no ${name} near ${marker}`);
 	return match[1];
 }
 
-/**
- * Drive one plan's form through its markup as a browser would: a disabled checkbox or a
- * readonly field refuses the edit; otherwise the bound value is set and the element's handler runs.
- */
 function planForm(page: Page, source: string, plan: () => Plan) {
 	const at = (marker: string, name: string) => attribute(source, marker, name);
 	const edit = (marker: string, lock: string, bound: string, handler: string, value: unknown) => {

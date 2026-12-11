@@ -46,7 +46,7 @@ export default defineConfig(async (env) => {
 			enforce: 'pre',
 			transform(code, id) {
 				if (normalizePath(id) !== target) return;
-				const cleanup = '\t\t\t// A copy settling after teardown must not resurrect state.';
+				const cleanup = '\t\t\talive = false;\n\t\t\tsleepTimer.cancel();';
 				if (code.split(anchor).length !== 2 || code.split(cleanup).length !== 2)
 					throw new Error('history fixture: route anchors missing or ambiguous');
 				matched = true;

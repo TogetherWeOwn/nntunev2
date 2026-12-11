@@ -12,8 +12,8 @@ passing post-deploy run and successful rollback.
 
 The provider-connect step is retired. Users bring no provider credentials
 or NZBs. See the [roadmap](../ROADMAP.md#storage-direction) for curated ingest
-under the S3 target and the [handoff](handoff.md#release) for a
-dated evidence readout. Update this matrix when the specs change.
+under the S3 target.
+Update this matrix when the specs change.
 
 Current status of the journey's later legs: user NZB ingest is retired, so
 the playback, Range, usage-meter and plan-limit legs are parked by name (see
@@ -48,11 +48,11 @@ configured, the harness fails closed instead of skipping.
 | # | M1 exit step | Status | Covering spec(s) | What is actually asserted |
 |---|---|---|---|---|
 
-| 1 | Invited signup | PARTIAL | `e2e/tests/signup.spec.ts:25` "signup creates an account and lands on the library" (separate API-minted/fallback case); `e2e/tests/signup.spec.ts:70` "public UI signup succeeds even when the test-account seam is configured" (dedicated form case); same form flow shared as fallback in `e2e/tests/ingest-play-meter.spec.ts:164`; `e2e/tests/signup-arrival.spec.ts:36` "public UI signup with virtual authenticator reaches billing" (form-to-billing leg) | The dedicated case never mints: it applies a null identity (Access pair only) and submits the real `/signup` form via `submitPublicUiSignup` (`e2e/helpers/accounts.ts:698`) — fill a unique synthetic mailbox and its short-lived email-bound invite, submit, no inline signup error, emailed-code step reached — so it runs the same way whether or not `QA_AUTH_TOKEN` is set. API-minted coverage stays separate in the `:25` case, which then requires `/library` reachable plus the Library heading. The separation plus the no-arrival-assertion rule are pinned offline by `e2e/tests/workflows.spec.ts:256` (no mint in the dedicated case or the shared form helper; the helper must assert the `magic_code` step, never billing). Diagnostics name no mailbox or token values. The billing-arrival leg closes the form-to-billing gap (signup now lands on the existing plan picker, `/account/billing`; library access stays covered by the API-minted case): with a null identity it submits the real form via `submitPublicUiSignupToBilling` (`e2e/helpers/accounts.ts:843`) — email submit, code retrieved from the staging-only `POST /api/test-codes` seam (`retrieveStagedSignupCode`, `e2e/helpers/accounts.ts:732`; path pinned in `e2e/helpers/contract.ts`), passkey finish against a CDP WebAuthn virtual authenticator (`enableVirtualAuthenticator`, `e2e/helpers/accounts.ts:801`) — then requires `/account/billing`, the Billing heading, no signed-out billing prompt and the authenticated See plans action, still with no mint and names-only diagnostics (pinned offline by `e2e/tests/workflows.spec.ts:303`, `:332`). It skips pre-deploy and fails closed on CI without `QA_AUTH_TOKEN`. Staging proof (original form/library only): the main deploy run 41572665166 predates the billing landing, had staging-api/web green with the seam and migration 0018 active, and its full journey ran 572 pass / 11 skip with exactly 1 fail — the since-deleted BYOP connect leg — so it proves only the original form and library-landing legs live. The form-to-billing spec covers the plan picker. A protected staging run must still verify the new invite fixture path. The workflow records its automated issuance in the audit log under the enrolled staging admin it selects. |
+| 1 | Invited signup | PARTIAL | `e2e/tests/signup.spec.ts:17` "signup creates an account and lands on the library" (separate API-minted/fallback case); `e2e/tests/signup.spec.ts:48` "public UI signup succeeds even when the test-account seam is configured" (dedicated form case); same form flow shared as fallback in `e2e/tests/ingest-play-meter.spec.ts:113`; `e2e/tests/signup-arrival.spec.ts:14` "public UI signup with virtual authenticator reaches billing" (form-to-billing leg) | The dedicated case never mints: it applies a null identity (Access pair only) and submits the real `/signup` form via `submitPublicUiSignup` (`e2e/helpers/accounts.ts:457`) — fill a unique synthetic mailbox and its short-lived email-bound invite, submit, no inline signup error, emailed-code step reached — so it runs the same way whether or not `QA_AUTH_TOKEN` is set. API-minted coverage stays separate in the `:19` case, which then requires `/library` reachable plus the Library heading. The separation plus the no-arrival-assertion rule are pinned offline by `e2e/tests/workflows.spec.ts:208` (no mint in the dedicated case or the shared form helper; the helper must assert the `magic_code` step, never billing). Diagnostics name no mailbox or token values. The billing-arrival leg closes the form-to-billing gap (signup now lands on the existing plan picker, `/account/billing`; library access stays covered by the API-minted case): with a null identity it submits the real form via `submitPublicUiSignupToBilling` (`e2e/helpers/accounts.ts:559`) — email submit, code retrieved from the staging-only `POST /api/test-codes` seam (`retrieveStagedSignupCode`, `e2e/helpers/accounts.ts:478`; path pinned in `e2e/helpers/contract.ts`), passkey finish against a CDP WebAuthn virtual authenticator (`enableVirtualAuthenticator`, `e2e/helpers/accounts.ts:536`) — then requires `/account/billing`, the Billing heading, no signed-out billing prompt and the authenticated See plans action, still with no mint and names-only diagnostics (pinned offline by `e2e/tests/workflows.spec.ts:241`, `:267-268`). It skips pre-deploy and fails closed on CI without `QA_AUTH_TOKEN`. Staging proof (original form/library only): the main deploy run 41572665166 predates the billing landing, had staging-api/web green with the seam and migration 0018 active, and its full journey ran 572 pass / 11 skip with exactly 1 fail — the since-deleted BYOP connect leg — so it proves only the original form and library-landing legs live. The form-to-billing spec covers the plan picker. A protected staging run must still verify the new invite fixture path. The workflow records its automated issuance in the audit log under the enrolled staging admin it selects. |
 | 2 | Active test-mode subscription (replaces provider connect) | GAP | none in the full staging journey | The billing-arrival spec in row 1 proves access to the plan picker. The journey still needs to prove test-mode entitlement before issuing playback for the admin-published track. The payment and usage gates are defined in [ADR 0004](adr/0004-plan-matrix.md#payment-gate) and [ADR 0005](adr/0005-billing.md). |
 | 3 | Admin publication | GAP | The ["admin-published rich catalogue is shared by two fresh accounts" case](../e2e/tests/catalogue.spec.ts) can prove visibility of an already-published release. | Admin ingest must publish a matched curated FLAC release and fresh accounts must see identical nonempty catalogue results with mirror titles and release MBIDs. The visibility case stays parked while `SHARED_CATALOGUE_PUBLISHED` is false or unset. Enable it only after real staging publication, then rerun on the deployed SHA. Restore the applicable ingest and reload tests alongside their evidence-gate entries. Row 8 describes the skip allowance. |
-| 4 | Play / seek | PARTIAL | Seek (API): `e2e/tests/ingest-play-meter.spec.ts:274` "streaming answers byte Ranges with 206 + Content-Range". Play: `e2e/tests/ingest-play-meter.spec.ts:409` "ingested audio actually plays in the browser". Player-UI seek: `e2e/tests/ingest-play-meter.spec.ts:568` "player UI seek moves the active audio position and playback continues". Media Session: `e2e/tests/ingest-play-meter.spec.ts:768` "Media Session metadata reflects the playing ingested track" (last in the journey serial). Queue order: `e2e/tests/player-queue-order.spec.ts:136` "player queue advances in library-selection order" (verdict `e2e/helpers/queue-order.ts`, pinned offline by `e2e/tests/queue-order.spec.ts`) | Two API Range GETs (`bytes=0-8`, `bytes=9-17`) must return 206 with `Content-Range` (and length 9 for the first), as the ingesting account — a lower-level stream control, not UI evidence. All three browser specs run at the end of the journey serial (before the isolated plan-limit group, which mints its own capped accounts, so a browser failure cannot skip the meter verdicts and a plan-limit failure cannot skip the browser verdicts), with playback first, player-UI seek second, and Media Session last, so a Media Session failure cannot skip the play or seek verdicts: the staged ingested track's row Play button (and the player's own play control when that only loads it) must put the `<audio>` element into the playing state with an advancing position and no page error — a 206 alone cannot pass (`e2e/helpers/playback.ts`, pinned offline by `e2e/tests/playback.spec.ts`). During browser playback the OS-visible Media Session metadata must match the ingested track: title/artist from the library API plus non-empty absolute-https artwork (the artwork-malformed guard, `e2e/helpers/media-session.ts`, pinned offline by `e2e/tests/media-session.spec.ts`), with no page errors. The UI-seek spec plays the ingested track from its row, pauses via the player UI toggle, presses the seek surface past its middle — the custom `player-seek` slider when the player bar is present, otherwise the native timeline (never assigning `currentTime`, never a test-issued Range GET) — and requires the still-paused position the player renders to land in the proof region for that click (30–95% at the 0.55 click) with a `seeked` event fired — while paused only the seek can move it — then resumes via the player UI toggle and requires the position to keep advancing from the seek point (the resume floor is seeded with the seek position and takes the min over `timeupdate` events plus every poll sample, so a restart-from-zero replay fails it), with no media or page errors. Paused seek is what keeps the assertion non-vacuous on the short staged tone. The dual-generation player-UI driver and seek verdict live in `e2e/helpers/player-ui.ts`, pinned offline by `e2e/tests/player-ui.spec.ts` (surface choice, proof region, resume floor, pointer geometry), so the custom player bar removing native controls does not change this row's verdicts. Queue order is asserted separately (`e2e/tests/player-queue-order.spec.ts:136`, active `test`, no longer `test.fixme`): its ingest leg (`e2e/tests/player-queue-order.spec.ts:74` "NZB fixture ingests and appears in the library") uploads the single staged secret-held real NZB into its own account (one job, one library row). Both legs are parked by name under TWO-1635 — user NZB ingest is retired, so the ≥2-track assertion waits for admin ingest to seed curated tracks on staging (the RAR-set park under TWO-1174 additionally stands until RAR-set playback + multi-track staging land) — with an inline ≥2-track API precondition once un-parked. Adding the rendered library tracks top-to-bottom to the queue must fill it in exactly that order, and the Next track button must surface the second selected track — any divergence fails by name (`e2e/helpers/queue-order.ts`). This proves queue state and selection order, not audible playback. The wiring is pinned offline in `e2e/tests/queue-order.spec.ts:21` "ingest resolves and uploads the staged real NZB in the same account", `:39` "queue-order is active when configured and parked by name in real-NZB mode", and `:53` "distinct-track precondition fails by name before browser queue waits"; the existing verdict cases still cover missing, reversed, duplicate, shorter and longer queues. Selectable rows (#570), queue hooks (#574) and library wiring (#590) are merged. Subject to the global caveat above: without configured staging both live legs still skip, which is not exit evidence; a post-deploy run on a staging build carrying that wiring must supply the live PASS. No staging configuration or live acceptance is claimed here. The meter test still treats the player as an additional signal only (`ingest-play-meter.spec.ts:378`). The ingest-completion, reload, Range, meter, playback, seek, Media Session and queue-order legs skip by name instead — user NZB ingest is retired (TWO-1630), so they wait for admin ingest to seed a curated track on staging — while recording_mbids stays fixme-listed, the stream plan-limit refusal leg parks with them and the provider 430 control still runs (see row 8 for the gate budget). Retired two-track synthetic wiring (helper, spec and self-check script deleted under TWO-1169) is replaced by live provider proof that costs almost nothing: `e2e/tests/provider-430-control.spec.ts:82` "provider answers 430 for a never-posted article on one connection" opens exactly one direct NNTP connection to the real provider, asserts a minted never-posted probe ID answers 430, fails fast with no retry on 502, closes the socket in a `finally`, and attaches counts-only evidence (peak connections, bytes fetched) — the per-run connection budget behind it (`E2E_NNTP_MAX_CONNECTIONS`, default 2, hard max 10) is pinned offline by `e2e/tests/provider-budget.spec.ts` via `e2e/helpers/provider-budget.ts`. |
-| 5 | Access enforcement | COVERED | With-credentials side: every live spec, e.g. `assertNoAccessWall` in `e2e/tests/health.spec.ts:37`, `:75`, `:124`; anonymous side: `health.spec.ts:90` (`/api/health`) and `:100` (`/api/ready`) via `anonymousApiGet` (`e2e/helpers/accounts.ts:319`) plus `health.spec.ts:148` (anonymous `GET /`, denied not served) via `anonymousGet` (`e2e/helpers/accounts.ts:393`), all classified by `assertAccessWall` on the shared joint predicate (`isAccessWall`, `e2e/helpers/access.ts:86`); fail-closed config in `e2e/playwright.config.ts` (pair validated at load), pinned offline by `e2e/tests/helpers.spec.ts:118` and both modes of the shared preflight in `e2e/tests/workflows.spec.ts:47`, the anonymous matrix by `e2e/tests/helpers.spec.ts:265` (denial shapes), `:390` (cross-predicate agreement) and `:410` (no-credentials/no-follow server proof), plus the credential-free/no-follow pin at `workflows.spec.ts:223` | A green live run proves the journey passes **with Access enabled** and a valid QA service token: any wall response (401/403/302 with Access markers) fails the step by name instead of masquerading as an app failure, and configured staging without the full credential pair fails before any request. It also proves Access **denies anonymous traffic to `/api/health`, `/api/ready` and the app shell `/`**: each is requested with no Access headers or credentials in an isolated request context (no-follow), and only an Access-specific denial passes — an application `ok:true` answer, a served 200 app shell, or a bare app error/redirect without Access markers fails. The credentialed API checks and the app-shell smoke (`health.spec.ts:110`) stay as the authorized controls on the same paths. Diagnostics stay names-only (fixed context + status; no URL, header or body values). Subject to the global caveat: until staging is configured every anonymous spec skips like every live spec, so live denial evidence exists only from a configured-staging run. |
+| 4 | Play / seek | PARTIAL | Seek (API): `e2e/tests/ingest-play-meter.spec.ts:214` "streaming answers byte Ranges with 206 + Content-Range". Play: `e2e/tests/ingest-play-meter.spec.ts:336` "ingested audio actually plays in the browser". Player-UI seek: `e2e/tests/ingest-play-meter.spec.ts:426` "player UI seek moves the active audio position and playback continues". Media Session: `e2e/tests/ingest-play-meter.spec.ts:582` "Media Session metadata reflects the playing ingested track" (last in the journey serial). Queue order: `e2e/tests/player-queue-order.spec.ts:88` "player queue advances in library-selection order" (verdict `e2e/helpers/queue-order.ts`, pinned offline by `e2e/tests/queue-order.spec.ts`) | Two API Range GETs (`bytes=0-8`, `bytes=9-17`) must return 206 with `Content-Range` (and length 9 for the first), as the ingesting account — a lower-level stream control, not UI evidence. All three browser specs run at the end of the journey serial (before the isolated plan-limit group, which mints its own capped accounts, so a browser failure cannot skip the meter verdicts and a plan-limit failure cannot skip the browser verdicts), with playback first, player-UI seek second, and Media Session last, so a Media Session failure cannot skip the play or seek verdicts: the staged ingested track's row Play button (and the player's own play control when that only loads it) must put the `<audio>` element into the playing state with an advancing position and no page error — a 206 alone cannot pass (`e2e/helpers/playback.ts`, pinned offline by `e2e/tests/playback.spec.ts`). During browser playback the OS-visible Media Session metadata must match the ingested track: title/artist from the library API plus non-empty absolute-https artwork (the artwork-malformed guard, `e2e/helpers/media-session.ts`, pinned offline by `e2e/tests/media-session.spec.ts`), with no page errors. The UI-seek spec plays the ingested track from its row, pauses via the player UI toggle, presses the seek surface past its middle — the custom `player-seek` slider when the player bar is present, otherwise the native timeline (never assigning `currentTime`, never a test-issued Range GET) — and requires the still-paused position the player renders to land in the proof region for that click (30–95% at the 0.55 click) with a `seeked` event fired — while paused only the seek can move it — then resumes via the player UI toggle and requires the position to keep advancing from the seek point (the resume floor is seeded with the seek position and takes the min over `timeupdate` events plus every poll sample, so a restart-from-zero replay fails it), with no media or page errors. Paused seek is what keeps the assertion non-vacuous on the short staged tone. The dual-generation player-UI driver and seek verdict live in `e2e/helpers/player-ui.ts`, pinned offline by `e2e/tests/player-ui.spec.ts` (surface choice, proof region, resume floor, pointer geometry), so the custom player bar removing native controls does not change this row's verdicts. Queue order is asserted separately (`e2e/tests/player-queue-order.spec.ts:88`, active `test`, no longer `test.fixme`): its ingest leg (`e2e/tests/player-queue-order.spec.ts:43` "NZB fixture ingests and appears in the library") uploads the single staged secret-held real NZB into its own account (one job, one library row). Both legs are parked by name under TWO-1635 — user NZB ingest is retired, so the ≥2-track assertion waits for admin ingest to seed curated tracks on staging (the RAR-set park under TWO-1174 additionally stands until RAR-set playback + multi-track staging land) — with an inline ≥2-track API precondition once un-parked. Adding the rendered library tracks top-to-bottom to the queue must fill it in exactly that order, and the Next track button must surface the second selected track — any divergence fails by name (`e2e/helpers/queue-order.ts`). This proves queue state and selection order, not audible playback. The wiring is pinned offline in `e2e/tests/queue-order.spec.ts:8` "ingest resolves and uploads the staged real NZB in the same account", `:23` "queue-order is active when configured and parked by name in real-NZB mode", and `:32` "distinct-track precondition fails by name before browser queue waits"; the existing verdict cases still cover missing, reversed, duplicate, shorter and longer queues. Selectable rows (#570), queue hooks (#574) and library wiring (#590) are merged. Subject to the global caveat above: without configured staging both live legs still skip, which is not exit evidence; a post-deploy run on a staging build carrying that wiring must supply the live PASS. No staging configuration or live acceptance is claimed here. The meter test still treats the player as an additional signal only (`ingest-play-meter.spec.ts:309`). The ingest-completion, reload, Range, meter, playback, seek, Media Session and queue-order legs skip by name instead — user NZB ingest is retired (TWO-1630), so they wait for admin ingest to seed a curated track on staging — while recording_mbids stays fixme-listed, the stream plan-limit refusal leg parks with them and the provider 430 control still runs (see row 8 for the gate budget). Retired two-track synthetic wiring (helper, spec and self-check script deleted under TWO-1169) is replaced by live provider proof that costs almost nothing: `e2e/tests/provider-430-control.spec.ts:55` "provider answers 430 for a never-posted article on one connection" opens exactly one direct NNTP connection to the real provider, asserts a minted never-posted probe ID answers 430, fails fast with no retry on 502, closes the socket in a `finally`, and attaches counts-only evidence (peak connections, bytes fetched) — the per-run connection budget behind it (`E2E_NNTP_MAX_CONNECTIONS`, default 2, hard max 10) is pinned offline by `e2e/tests/provider-budget.spec.ts` via `e2e/helpers/provider-budget.ts`. |
+| 5 | Access enforcement | COVERED | With-credentials side: every live spec, e.g. `assertNoAccessWall` in `e2e/tests/health.spec.ts:29`, `:59`, `:95`; anonymous side: `health.spec.ts:63` (`/api/health`) and `:100` (`/api/ready`) via `anonymousApiGet` (`e2e/helpers/accounts.ts:203`) plus `health.spec.ts:115` (anonymous `GET /`, denied not served) via `anonymousGet` (`e2e/helpers/accounts.ts:256`), all classified by `assertAccessWall` on the shared joint predicate (`isAccessWall`, `e2e/helpers/access.ts:50`); fail-closed config in `e2e/playwright.config.ts` (pair validated at load), pinned offline by `e2e/tests/helpers.spec.ts:114` and both modes of the shared preflight in `e2e/tests/workflows.spec.ts:44`, the anonymous matrix by `e2e/tests/helpers.spec.ts:261` (denial shapes), `:377` (cross-predicate agreement) and `:394` (no-credentials/no-follow server proof), plus the credential-free/no-follow pin at `workflows.spec.ts:185` | A green live run proves the journey passes **with Access enabled** and a valid QA service token: any wall response (401/403/302 with Access markers) fails the step by name instead of masquerading as an app failure, and configured staging without the full credential pair fails before any request. It also proves Access **denies anonymous traffic to `/api/health`, `/api/ready` and the app shell `/`**: each is requested with no Access headers or credentials in an isolated request context (no-follow), and only an Access-specific denial passes — an application `ok:true` answer, a served 200 app shell, or a bare app error/redirect without Access markers fails. The credentialed API checks and the app-shell smoke (`health.spec.ts:83`) stay as the authorized controls on the same paths. Diagnostics stay names-only (fixed context + status; no URL, header or body values). Subject to the global caveat: until staging is configured every anonymous spec skips like every live spec, so live denial evidence exists only from a configured-staging run. |
 
 | 6 | Rollback evidence | GAP | none in `e2e/` | Record the last-good staging SHA and its successful push deploy before promotion. There is no staging deploy any more; production is fix-forward or revert on `main` ([Production deploys](ops.md#production-deploys)), then verify the deploy's own smoke check and serving SHA. Each Worker needs its own executed deployment, identity and rollback evidence. The post-rollback health check uses row 7. |
 | 7 | Exact-head deploy (exit wrapper) | RETIRED | `.github/workflows/deploy-production.yml` smoke step (`bin/smoke.mjs --expected-sha`), pinned offline by `e2e/tests/deploy-production.spec.ts` | Staging is gone: every merge to `main` deploys production, and the deploy's own smoke check proves the serving SHA. |
@@ -72,10 +72,10 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
   SQL visibility, isolation and publish-once proof run separately in
   `workers/api/tests/sql/library_catalogue.sql` under exact-head migration CI.
 
-- Usage meter increase + plan metadata (`ingest-play-meter.spec.ts:333`
+- Usage meter increase + plan metadata (`ingest-play-meter.spec.ts:268`
   "usage meter increases after streaming and shows plan metadata",
   parked by name under TWO-1635)
-  and over-limit refusal — stream (`ingest-play-meter.spec.ts:926`
+  and over-limit refusal — stream (`ingest-play-meter.spec.ts:711`
   "over-limit staging account is refused with a plan-limit status"), on a
   separately minted capped account in an isolated plan-limit group after the
   browser legs — belong to the metering milestone, not the M1 exit list. The stream leg
@@ -87,14 +87,14 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
   `retry-after`), the status-consistent limit code with a present,
   status-consistent retryable flag, the upgrade CTA pointer (a matching key
   whose value points at `/pricing`), and no secret leakage — pinned offline
-  by `e2e/tests/helpers.spec.ts:1399` (plan-limit refusal verdict).
-- Ingested-track recording MBIDs (`ingest-play-meter.spec.ts:513`
+  by `e2e/tests/helpers.spec.ts:1343` (plan-limit refusal verdict).
+- Ingested-track recording MBIDs (`ingest-play-meter.spec.ts:402`
   "ingested track carries recording_mbids", currently `test.fixme`) belong
   to the MB-match milestone, not the M1 exit list: after the journey
   completes, the library track must carry a non-empty `recording_mbids`
   list filled by the release-to-recordings route, pinned offline by
-  `e2e/tests/helpers.spec.ts:1323` (`isMbid`), `:1344`
-  (`extractLibraryItems`) and `:1366` (`extractRecordingMbids`). The live
+  `e2e/tests/helpers.spec.ts:1267` (`isMbid`), `:1288`
+  (`extractLibraryItems`) and `:1310` (`extractRecordingMbids`). The live
   leg is FIXMEd until the staging MB mirror is proven to match a staged
   ingested track (see the spec comment for the un-fixme path); it sits
   below playback in the journey serial, FIXMEd so it can never fail or skip
@@ -104,23 +104,23 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
   support for row 4's pinned synthetic WAV, not an M1 exit step. The formula
   is pinned offline in that file and runs in `test:unit`; the demo route is
   member-only, so there is no sessionless live leg.
-- Returning-user login magic link (`e2e/tests/login-magic-link.spec.ts:46`
+- Returning-user login magic link (`e2e/tests/login-magic-link.spec.ts:26`
   "returning user signs in with an emailed magic link and lands on the library",
-  `:118` "login shows the same generic sent state for an unknown address",
-  `:139` "login surfaces a generic error when the magic-link request fails") is
+  `:84` "login shows the same generic sent state for an unknown address",
+  `:103` "login surfaces a generic error when the magic-link request fails") is
   auth-journey support, not an M1 exit step: the live case mints the returning
   account via `POST /api/test-accounts` (`tryMintTestAccount`,
-  `e2e/helpers/accounts.ts:521`), submits the real `/login` form from a null
+  `e2e/helpers/accounts.ts:329`), submits the real `/login` form from a null
   identity (Access pair only, so the form is the only sign-in path), requires
   the generic sent state, retrieves the issued code from the staging-only
   `POST /api/test-codes` seam through the shared reader (`retrieveStagedSignupCode`,
-  `e2e/helpers/accounts.ts:732`; path pinned in `e2e/helpers/contract.ts`), confirms
+  `e2e/helpers/accounts.ts:478`; path pinned in `e2e/helpers/contract.ts`), confirms
   on `/auth/magic` (which never redeems on load) and requires `/library`
   plus the Library heading as the session proof — a failed
   finish stays on `/auth/magic` with the generic error, so arrival is the
   verdict — with
   names-only diagnostics throughout (pinned offline by
-  `e2e/tests/workflows.spec.ts:404`, `:447`, plus the no-follow list). The
+  `e2e/tests/workflows.spec.ts:314`, `:345`, plus the no-follow list). The
   unknown-address case submits a never-registered mailbox and requires the
   identical sent copy (a distinct answer would be an enumeration oracle; no seam
   needed). The error case forces the backend failure with a local route stub and
@@ -183,15 +183,15 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
   closed once configured. Credential hardening, not journey coverage.
 - `e2e/tests/bot-contract.spec.ts` pins the bot-contract conformance
   corpus (spec section 5) offline on every PR via `test:unit`: the checker
-  passes each corpus (`:82` "checker passes every grant vector", `:190`
-  "checker passes every signed-url vector", `:282` "checker passes every
+  passes each corpus (`:67` "checker passes every grant vector", `:171`
+  "checker passes every signed-url vector", `:263` "checker passes every
   matrix row"), each mutation battery fails its broken shapes by name
-  (`:130` "grant mutants fail by name", `:200` "signed-url mutants fail by
-  name", `:292` "matrix mutants fail by name"), and the stable IDs plus
-  typed codes match their pinned sources (`:447`, `:469`, `:483`, `:493`).
+  (`:111` "grant mutants fail by name", `:181` "signed-url mutants fail by
+  name", `:273` "matrix mutants fail by name"), and the stable IDs plus
+  typed codes match their pinned sources (`:421`, `:443`, `:457`, `:467`).
   No live legs: the B8 staging harness feeds these vectors to staging
   later (`e2e/fixtures/bot-contract/`). Test infra, not journey coverage.
-- `e2e/tests/security-sign-out-everywhere.spec.ts:137`
+- `e2e/tests/security-sign-out-everywhere.spec.ts:82`
   "sign-out-everywhere revokes the session and closes follow-up checks" pins
   live sign-out-everywhere revocation behind the security page: it mints via
   `POST /api/test-accounts`, opens a second concurrent session for the same
@@ -225,20 +225,20 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
 - `e2e/tests/api-worker-anonymous.spec.ts` pins the anonymous API Worker
   contract both offline and live: the offline describe pins the verdict
   shapes on every PR via `test:unit` with no staging
-  (`e2e/tests/api-worker-anonymous.spec.ts:316` "generic 401 verdict accepts the documented shape and rejects the rest",
-  `e2e/tests/api-worker-anonymous.spec.ts:438` "not_found verdict accepts the envelope and rejects the rest",
-  `e2e/tests/api-worker-anonymous.spec.ts:494` "edge preflight verdict accepts the bare Access 403 and rejects Worker answers",
-  `e2e/tests/api-worker-anonymous.spec.ts:565` "probe paths stay pinned to the anonymous Worker contract",
-  `e2e/tests/api-worker-anonymous.spec.ts:577` "preflight probes cover liveness and the authed surface"),
+  (`e2e/tests/api-worker-anonymous.spec.ts:243` "generic 401 verdict accepts the documented shape and rejects the rest",
+  `e2e/tests/api-worker-anonymous.spec.ts:357` "not_found verdict accepts the envelope and rejects the rest",
+  `e2e/tests/api-worker-anonymous.spec.ts:411` "edge preflight verdict accepts the bare Access 403 and rejects Worker answers",
+  `e2e/tests/api-worker-anonymous.spec.ts:480` "probe paths stay pinned to the anonymous Worker contract",
+  `e2e/tests/api-worker-anonymous.spec.ts:492` "preflight probes cover liveness and the authed surface"),
   while the staging legs prove liveness and fail-closed denial behind the
   Access edge with the Access pair only and no app session
-  (`e2e/tests/api-worker-anonymous.spec.ts:583` "GET /healthz answers 200 with ok:true and no session",
-  `e2e/tests/api-worker-anonymous.spec.ts:618` "anonymous GET /v1/plans answers the generic 401",
-  `e2e/tests/api-worker-anonymous.spec.ts:618` "anonymous GET /api/library answers the generic 401",
-  `e2e/tests/api-worker-anonymous.spec.ts:631` "anonymous POST /v1/session/refresh answers the generic 401",
-  `e2e/tests/api-worker-anonymous.spec.ts:658` "anonymous POST /v1/session/revoke-all answers the generic 401",
-  `e2e/tests/api-worker-anonymous.spec.ts:682` "GET unknown worker path answers the 404 not_found envelope",
-  `e2e/tests/api-worker-anonymous.spec.ts:701` "anonymous OPTIONS preflight is answered by Access and never reaches the Worker"):
+  (`e2e/tests/api-worker-anonymous.spec.ts:498` "GET /healthz answers 200 with ok:true and no session",
+  `e2e/tests/api-worker-anonymous.spec.ts:529` "anonymous GET /v1/plans answers the generic 401",
+  `e2e/tests/api-worker-anonymous.spec.ts:529` "anonymous GET /api/library answers the generic 401",
+  `e2e/tests/api-worker-anonymous.spec.ts:542` "anonymous POST /v1/session/refresh answers the generic 401",
+  `e2e/tests/api-worker-anonymous.spec.ts:569` "anonymous POST /v1/session/revoke-all answers the generic 401",
+  `e2e/tests/api-worker-anonymous.spec.ts:590` "GET unknown worker path answers the 404 not_found envelope",
+  `e2e/tests/api-worker-anonymous.spec.ts:609` "anonymous OPTIONS preflight is answered by Access and never reaches the Worker"):
   `GET /healthz` answers 200 with ok true, the plans and Library reads and both
   session mutations answer the generic 401 without an app cookie, and the unknown path
   answers the not_found envelope — each leg first clears the Access-wall
@@ -260,20 +260,20 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
   The separate Worker probe above requires `/api/library` to return the
   generic 401 without a session binding. These are route contract checks.
 - `e2e/tests/demo-audio-contract.spec.ts` pins the synthetic demo-audio
-  contract offline: `:24` "default body is a 256 KiB deterministic WAV" plus
+  contract offline: `:20` "default body is a 256 KiB deterministic WAV" plus
   the sample-formula and track-salt pins, run on every PR via `test:unit` with
   no staging. Demo hardening, not journey coverage.
 - `e2e/tests/served-routes.spec.ts` pins served web routes that otherwise
-  have no staging spec: `e2e/tests/served-routes.spec.ts:31` "GET
+  have no staging spec: `e2e/tests/served-routes.spec.ts:19` "GET
   /manifest.webmanifest serves application/manifest+json" (the
   `apps/web/tests/pwa-manifest.spec.ts` unit pin is not staging evidence),
-  `e2e/tests/served-routes.spec.ts:67` "GET /api/demo/artwork is denied to
+  `e2e/tests/served-routes.spec.ts:55` "GET /api/demo/artwork is denied to
   a guest (401)",
-  `e2e/tests/served-routes.spec.ts:83` "GET /onboarding/provider and
+  `e2e/tests/served-routes.spec.ts:71` "GET /onboarding/provider and
   /onboarding/byop resolve to not-found (404)" (user provider setup is
   retired — the legacy redirect entry point and the wizard both resolve to
   the app 404, never a credential form), and
-  `e2e/tests/served-routes.spec.ts:128` "GET /pricing sends a signed-out visitor to the sign-in page".
+  `e2e/tests/served-routes.spec.ts:114` "GET /pricing sends a signed-out visitor to the sign-in page".
   All four probes carry the Access pair only (never an account session) with
   names-only diagnostics, and the paths live in `e2e/helpers/contract.ts`
   (`manifest`, `demoArtwork`, `onboardingProvider`, `pricing`), so a rename
@@ -294,12 +294,12 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
   the row 4 provider 430 control, not an M1 exit step.
 - `e2e/tests/cost-basis.spec.ts` pins the cost-basis worksheet arithmetic
   offline (run on every PR via `test:unit` with no staging):
-  `e2e/tests/cost-basis.spec.ts:189` "§8 illustrative volumes total $6.00"
+  `e2e/tests/cost-basis.spec.ts:143` "§8 illustrative volumes total $6.00"
   plus the sibling §8 row totals ($15.45 R2, $3.00 KV, $2.00 Queues, $0.50
   prospective Analytics Engine, $3.00 prospective Workers Logs, $13.75
   PlanetScale storage, $6.60 egress, $56.80 current total / $57.30 with
   prospective AE / $60.30 with all prospectives) and the
-  allowance-boundary cases, with `e2e/tests/cost-basis.spec.ts:479`
+  allowance-boundary cases, with `e2e/tests/cost-basis.spec.ts:412`
   "expected totals cover §8 services only — no §10 measured rows" pinning
   that the §10 measured bill stays evidence, not asserted arithmetic. Cost
   documentation, not journey coverage.
@@ -409,9 +409,9 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
     secrets/hostnames/binding material, and the health endpoint still
     reports exactly `{ ok, version }` (regression guard).
 
-- CC0 fixture-audio helper (`e2e/tests/cc0-fixture.spec.ts:22`
+- CC0 fixture-audio helper (`e2e/tests/cc0-fixture.spec.ts:14`
   "unconfigured environment skips with a reason, never fails", plus the
-  manifest-error pin at `e2e/tests/cc0-fixture.spec.ts:30`) is offline
+  manifest-error pin at `e2e/tests/cc0-fixture.spec.ts:22`) is offline
   test infrastructure for the CC0-only fixture rule
   (`docs/fixture-audio-licences.md`): it proves the TS fetch-by-key
   helper reports a skip — not a failure — when R2 read access is not

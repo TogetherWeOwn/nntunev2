@@ -50,20 +50,14 @@ beforeEach(async () => {
 	session = memoryStorage();
 	local = memoryStorage();
 	vi.stubGlobal('window', { sessionStorage: session, localStorage: local });
-	// Most tests are about the device copy; the account is unreachable for them.
 	accountServer([]).down();
 	session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-a');
 	saved.reload();
-	// The first read of the account loads the API client on first use, which can outlast a tick:
-	// wait out the tick, then the read itself.
 	await settle();
 	await saved.settled();
 });
 
 afterEach(async () => {
-	// The store is a singleton and every test shares one context key: a save from this test that is still
-	// being sent would otherwise fail against the next test's server and put its item back there. The
-	// timer tick runs every queued write step (the client is loaded by then); `settled` covers the read.
 	await settle();
 	await saved.settled();
 	vi.unstubAllGlobals();
@@ -199,7 +193,6 @@ describe('saved items', () => {
 	});
 });
 
-/** The account library as the API serves it: one fetch stub holding the rows and the calls made. */
 function accountServer(rows: Record<string, unknown>[], refuse?: { status: number; code: string }) {
 	const calls: { method: string; path: string; body: unknown }[] = [];
 	let up = true;
@@ -300,6 +293,25 @@ describe('saved items on the account', () => {
 		await vi.waitFor(() => expect(saved.has('album', uuid(2))).toBe(false));
 		expect(readToasts().map((toast) => toast.message)).toEqual(['Your library is full. Remove something to save more.']);
 	});
+	it('sends a save only after the account copy has been read', async () => {
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'queued');
+		const server = accountServer([]);
+		const respond = globalThis.fetch, read = Promise.withResolvers<void>();
+		vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+			if (!init.method || init.method === 'GET') await read.promise;
+			return respond(url, init);
+		});
+		saved.reload();
+		saved.toggle(album(uuid(1)));
+		try {
+			await settle();
+			expect(server.calls).toEqual([]);
+		} finally {
+			read.resolve();
+		}
+		await vi.waitFor(() => expect(server.calls.map((call) => call.method)).toContain('PUT'));
+		expect(server.calls[0]?.method).toBe('GET');
+	});
 	it('keeps a save made after a failed write, even though the account is read again first', async () => {
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'after-failure');
 		const server = accountServer([]);
@@ -334,6 +346,14 @@ describe('saved items on the account', () => {
 		saved.acquire();
 		await vi.waitFor(() => expect(saved.has('album', uuid(1))).toBe(true));
 		expect(server.calls[0]).toMatchObject({ method: 'GET' });
+	});
+	it('asks for a device scope only from the Library page, never on a plain sync', async () => {
+		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
+		saved.reload();
+		vi.mocked(ensureLibraryScope).mockClear();
+		saved.sync();
+		await settle();
+		expect(ensureLibraryScope).not.toHaveBeenCalled();
 	});
 	it('asks for a device scope again on the next sync after a failed attempt', async () => {
 		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);

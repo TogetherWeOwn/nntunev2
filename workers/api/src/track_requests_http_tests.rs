@@ -7,7 +7,6 @@ const SONG_A: &str = "7a1c0e1e-0000-4000-8000-0000000000a1";
 const SONG_B: &str = "7a1c0e1e-0000-4000-8000-0000000000b1";
 const SONG_C: &str = "7a1c0e1e-0000-4000-8000-0000000000c1";
 
-/// Every route of the surface, with a body that would otherwise pass.
 fn routes() -> Vec<(&'static str, String, Option<String>)> {
     vec![
         ("GET", "/v1/me/track-requests".into(), None),
@@ -59,7 +58,6 @@ fn paid(h: &Harness, user: &str, plan: &str) {
     );
 }
 
-/// Flag on, seeded plan features and a small mirror.
 fn enabled() -> Harness {
     let mut h = harness();
     h.config.track_requests = true;
@@ -90,7 +88,6 @@ fn enabled() -> Harness {
     h
 }
 
-/// Every track-request route needs the page's session binding.
 fn call(h: &Harness, method: &str, path: &str, payload: Option<serde_json::Value>, cookie: &str, binding: Option<&str>) -> Response {
     let req = Request {
         method: method.into(),
@@ -108,7 +105,6 @@ fn send(h: &Harness, method: &str, path: &str, payload: Option<serde_json::Value
     call(h, method, path, payload, cookie, Some(&binding_of(h, cookie)))
 }
 
-/// The binding the session endpoint hands this cookie's page.
 fn binding_of(h: &Harness, cookie: &str) -> String {
     let session = h.call_full("GET", "/v1/me/likes/session", None, Some(cookie.to_string()), Some(ORIGIN));
     body(&session)["session_binding"].as_str().unwrap().to_string()
@@ -166,11 +162,9 @@ fn eligibility_follows_admin_role_and_entitled_paid_plan() {
     paid(&h, "plus1", "plus");
     paid(&h, "max1", "max");
 
-    // Anonymous: the generic auth failure, never a store read.
     let anon = h.call_full("GET", "/v1/me/track-requests", None, None, None);
     assert_eq!(anon.status, 401, "{}", anon.body);
 
-    // No subscription, or a plan whose feature is switched off.
     for cookie in [&free, &max] {
         let me = send(&h, "GET", "/v1/me/track-requests", None, cookie);
         assert_eq!(me.status, 200, "{}", me.body);
@@ -188,7 +182,6 @@ fn eligibility_follows_admin_role_and_entitled_paid_plan() {
         );
         assert_eq!(search.status, 403);
     }
-    // A lapsed subscription is not entitled.
     h.store
         .playback_subscriptions
         .borrow_mut()
@@ -203,12 +196,10 @@ fn eligibility_follows_admin_role_and_entitled_paid_plan() {
     assert_eq!(body(&me)["quota"]["limit"], 1);
     assert_eq!(body(&me)["quota"]["remaining"], 1);
 
-    // Admins need no plan and have no limit.
     let me = send(&h, "GET", "/v1/me/track-requests", None, &admin);
     assert_eq!(body(&me)["eligible"], true);
     assert_eq!(body(&me)["quota"]["limit"], serde_json::Value::Null);
 
-    // A presented bearer never reaches member routes.
     let mut req = Request {
         method: "GET".into(),
         path: "/v1/me/track-requests".into(),
@@ -219,7 +210,6 @@ fn eligibility_follows_admin_role_and_entitled_paid_plan() {
         body: Vec::new(),
     };
     assert_eq!(block_on(handle(&h.ctx(), &req)).status, 404);
-    // Mutations need the exact origin.
     req.method = "POST".into();
     req.path = "/v1/track-requests".into();
     req.authorization = None;
@@ -248,7 +238,6 @@ fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
     assert_eq!(body(&created)["title"], "Song A");
     let id = body(&created)["id"].as_str().unwrap().to_string();
 
-    // Plus (quota 1) is spent: the plan-limit wire, nothing written.
     let refused = ask(&h, &plus, "recording", SONG_B);
     assert_eq!(refused.status, 402, "{}", refused.body);
     assert_eq!(body(&refused)["code"], "plan_limit_exceeded");
@@ -259,7 +248,6 @@ fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
     assert!(refused
         .extra_headers
         .contains(&("x-plan-reset".into(), "billing-period".into())));
-    // Re-asking for what they already support costs nothing.
     let repeat = ask(&h, &plus, "recording", SONG_A);
     assert_eq!(
         (
@@ -273,7 +261,6 @@ fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
     assert_eq!(me["quota"]["used"], 1);
     assert_eq!(me["quota"]["remaining"], 0);
 
-    // Pro (quota 2): joining the open request spends one unit.
     let joined = ask(&h, &pro, "recording", SONG_A);
     assert_eq!(
         (joined.status, body(&joined)["id"].clone()),
@@ -284,12 +271,10 @@ fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
     assert_eq!(ask(&h, &pro, "recording", SONG_B).status, 402);
     assert_eq!(h.store.track_requests.borrow().len(), 2);
 
-    // Admins: unlimited.
     for song in [SONG_B, SONG_C] {
         assert_eq!(ask(&h, &admin, "recording", song).status, 201);
     }
 
-    // Validation, unknown mirror ids and already-available targets.
     assert_eq!(ask(&h, &admin, "artist", SONG_A).status, 422);
     assert_eq!(ask(&h, &admin, "recording", "not-an-mbid").status, 422);
     assert_eq!(
@@ -330,10 +315,8 @@ fn admin_usage_reads_one_members_window_and_admins_are_unlimited() {
     assert_eq!((&member["user_id"], &member["used"], &member["limit"]), (&json!("plus1"), &json!(1), &json!(1)));
     let (start, end) = (member["period_start"].as_u64().unwrap(), member["period_end"].as_u64().unwrap());
     assert!(start <= NOW && NOW < end, "{member}");
-    // Admins and the owner never have a cap.
     let unlimited = body(&usage("admin1"));
     assert_eq!((&unlimited["used"], &unlimited["limit"]), (&json!(0), &json!(null)));
-    // A member without a paid plan has a limit of 0; an unknown id is a 422 and a malformed one the unknown path.
     seed_user(&h, "free1", "free@example.com");
     assert_eq!(body(&usage("free1"))["limit"], json!(0));
     assert_eq!(usage("nobody").status, 422);
@@ -355,7 +338,6 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
         .to_string();
     let unknown = h.call_full("GET", "/v1/no-such-route", None, None, None);
 
-    // Members see the admin namespace as the unknown path.
     for (method, path, payload) in routes()
         .into_iter()
         .filter(|r| r.1.starts_with("/v1/admin/"))
@@ -376,7 +358,6 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
     let item = format!("/v1/admin/track-requests/{id}");
     let bad = put(&h, &item, Some(json!({"status": "done", "expected_status": "open", "expected_revision": 0})), &admin);
     assert_eq!(bad.status, 422);
-    // Positional arrays are not the object contract.
     let array = put(&h, &item, Some(json!(["declined"])), &admin);
     assert_eq!(array.status, 422);
     let declined = put(&h, &item,
@@ -390,11 +371,9 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
         &admin,
     );
     assert_eq!(missing.status, 404);
-    // The member sees the outcome.
     let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &plus));
     assert_eq!(me["requests"][0]["status"], "declined");
 
-    // Auto-fulfil: shared audio lands, the next queue read sweeps.
     assert_eq!(
         put(&h, &item,
             Some(json!({"status": "open", "expected_status": "declined", "expected_revision": 1})),
@@ -410,10 +389,8 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
     let queue = body(&send(&h, "GET", "/v1/admin/track-requests", None, &admin));
     assert_eq!(queue["requests"][0]["status"], "fulfilled");
     assert_eq!(queue["requests"][0]["resolved_at"], NOW);
-    // Decline, reopen and the sweep each bumped the revision.
     assert_eq!(queue["requests"][0]["revision"], 3);
 
-    // Plan features: list, write, validation.
     let plans = body(&send(&h, "GET", "/v1/admin/plan-features", None, &admin));
     assert_eq!(plans["plans"][1]["plan_id"], "plus");
     assert_eq!(
@@ -461,7 +438,6 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
         let resp = put(&h, path, Some(payload), &admin);
         assert_eq!(resp.status, status, "{path}: {}", resp.body);
     }
-    // Switching a tier off removes eligibility immediately.
     let off = put(&h, path,
         Some(json!({"enabled": false, "monthly_quota": 7, "expected_revision": 1})),
         &admin,
@@ -477,9 +453,6 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
             crate::track_requests::PLAN_FEATURE_CHANGED_AUDIT_ACTION,
         ]
     );
-    // A deletion-fenced admin's queue read is the plain 404 and sweeps
-    // nothing: an open request whose shared audio has landed stays open
-    // at its revision.
     assert_eq!(ask(&h, &admin, "recording", SONG_B).status, 201);
     h.store.track_shared_audio.borrow_mut().insert(SONG_B.to_string());
     let open_b = |h: &Harness| {
@@ -520,23 +493,17 @@ fn admin_writes_refuse_a_stale_revision() {
         )
     };
     assert_eq!(revision(), 0);
-    // Another tab declines and reopens: each change bumps the revision.
     assert_eq!(write("declined", "open", 0).status, 200);
     assert_eq!(write("open", "declined", 1).status, 200);
     assert_eq!(revision(), 2);
-    // A tab that last saw it open at revision 0 cannot decline it, though
-    // the status reads open again: nothing written or audited.
     let audits = h.store.track_audit.borrow().len();
     let stale = write("declined", "open", 0);
     assert_eq!((stale.status, body(&stale)["code"].clone()), (409, json!("conflict")));
     assert_eq!(h.store.track_requests.borrow()[0].status, "open");
     assert_eq!(h.store.track_audit.borrow().len(), audits);
-    // The current revision applies and bumps it.
     assert_eq!(write("declined", "open", 2).status, 200);
     assert_eq!(revision(), 3);
 
-    // One tab turns plus off; a tab still showing it on edits only the
-    // quota at the old revision and cannot re-enable it.
     let plan = "/v1/admin/plan-features/plus/track_requests";
     let plan_revision = || {
         body(&send(&h, "GET", "/v1/admin/plan-features", None, &admin))["plans"][1]["features"]
@@ -592,8 +559,6 @@ fn member_reads_sweep_at_most_four_times_a_minute_but_always_list() {
         let me = send(&h, "GET", "/v1/me/track-requests", None, &admin);
         assert_eq!(body(&me)["requests"][0]["status"], "open");
     }
-    // Audio lands, but this minute's sweeps are spent: the fifth read
-    // still lists the request, unswept.
     h.store
         .track_shared_audio
         .borrow_mut()
@@ -603,7 +568,6 @@ fn member_reads_sweep_at_most_four_times_a_minute_but_always_list() {
     assert_eq!(body(&fifth)["requests"][0]["status"], "open");
 }
 
-/// Rate slots any track-request route claimed.
 fn track_slots(h: &Harness) -> usize {
     h.store.rate_limit_slots.borrow().keys().filter(|key| key.1.starts_with("track_requests.")).count()
 }
@@ -612,8 +576,6 @@ fn payload_of(raw: Option<String>) -> Option<serde_json::Value> {
     raw.map(|raw| serde_json::from_str(&raw).unwrap())
 }
 
-/// Pins no rate slot, sweep or write before the binding check. Reads are
-/// not instrumented, and admin authentication reads the role first.
 #[test]
 fn every_route_refuses_a_missing_or_replaced_binding_before_any_slot_sweep_or_write() {
     let h = enabled();
@@ -622,10 +584,8 @@ fn every_route_refuses_a_missing_or_replaced_binding_before_any_slot_sweep_or_wr
     let plus = magic_login(&h, "plus@example.com");
     let admin = seed_admin(&h, "admin1", "admin@example.com");
     assert_eq!(ask(&h, &plus, "recording", SONG_A).status, 201);
-    // A replacement session's binding does not bind the original cookie.
     let plus_other = binding_of(&h, &magic_login(&h, "plus@example.com"));
     let admin_other = binding_of(&h, &magic_login(&h, "admin@example.com"));
-    // Audio lands: any sweep that ran would fulfil the request.
     h.store.track_shared_audio.borrow_mut().insert(SONG_A.to_string());
     h.store.rate_limit_slots.borrow_mut().clear();
     for (method, path, payload) in routes() {
@@ -645,7 +605,6 @@ fn every_route_refuses_a_missing_or_replaced_binding_before_any_slot_sweep_or_wr
     assert_eq!(h.store.track_requests.borrow().len(), 1);
     assert_eq!(h.store.track_supporters.borrow().len(), 1);
     assert!(h.store.track_audit.borrow().is_empty());
-    // The bound summary then sweeps as usual.
     let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &plus));
     assert_eq!(me["requests"][0]["status"], "fulfilled");
 }
@@ -687,10 +646,8 @@ fn a_fenced_member_who_lost_eligibility_gets_account_deleting_and_claims_no_slot
     };
     h.store.deleting_users.borrow_mut().insert("plus1".into());
     h.store.rate_limit_slots.borrow_mut().clear();
-    // The plan lapses: the deletion fence still answers first.
     h.store.playback_subscriptions.borrow_mut().remove("plus1");
     refused("plan lapsed", 409, "account_deleting");
-    // The plan returns, but its tier is switched off.
     paid(&h, "plus1", "plus");
     for row in h.store.track_plan_features.borrow_mut().iter_mut() {
         row.enabled = false;
@@ -698,7 +655,6 @@ fn a_fenced_member_who_lost_eligibility_gets_account_deleting_and_claims_no_slot
     refused("tier disabled", 409, "account_deleting");
     assert_eq!(track_slots(&h), 0);
     assert!(h.store.track_supporters.borrow().is_empty());
-    // Unfenced, the same ineligible member is refused as ineligible.
     h.store.deleting_users.borrow_mut().clear();
     refused("not fenced", 403, "forbidden");
     assert_eq!(track_slots(&h), 0);
@@ -741,7 +697,6 @@ fn paid_mode_opens_requests_to_paid_members_and_counts_them_down() {
     assert_eq!(me["requests"][0]["progress"], "queued");
     let spent = ask(&h, &member, "recording", SONG_B);
     assert_eq!((spent.status, body(&spent)["code"].clone()), (402, json!("plan_limit_exceeded")));
-    // Retry stays the owner's alone.
     let retry = json!({"id": me["requests"][0]["id"], "expected_version": 1});
     assert_eq!(send(&h, "POST", "/v1/track-requests/retry", Some(retry), &member).status, 404);
 }
@@ -762,17 +717,14 @@ fn paid_mode_keeps_admin_routes_and_owner_limits_with_the_owner() {
     let tier = json!({"enabled": true, "monthly_quota": 5, "expected_revision": 0});
     let set = put(&h, "/v1/admin/plan-features/max/track_requests", Some(tier), &owner);
     assert_eq!(set.status, 200, "{}", set.body);
-    // A member's open request is not the owner's to join.
     assert_eq!(ask(&h, &member, "recording", SONG_A).status, 201);
     let shared = ask(&h, &owner, "recording", SONG_A);
     assert_eq!((shared.status, body(&shared)["code"].clone()), (409, json!("conflict")));
-    // Member progress follows the request's fulfilment job.
     let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &member));
     let id = me["requests"][0]["id"].as_str().unwrap().to_string();
     h.store.track_job_states.borrow_mut().insert(id, "pulling".into());
     let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &member));
     assert_eq!(me["requests"][0]["progress"], "fetching");
-    // Once that fetch fails, a later member is refused without paying.
     let id = me["requests"][0]["id"].as_str().unwrap().to_string();
     h.store.track_job_states.borrow_mut().insert(id, "failed".into());
     seed_user(&h, "plus2", "paid2@example.test");
@@ -836,9 +788,7 @@ fn seed_route_takes_only_the_key_and_queues_idempotently_as_the_owner() {
     h.config.track_requests_owner = Some("admin1".into());
     let release = json!({"kind": "release", "mbid": RELEASE});
 
-    // No key configured: even the right-looking bearer is the unknown path.
     assert_eq!(seed_call(&h, Some(SEED_KEY), release.clone()).status, 404);
-    // A configured key under the minimum length is as good as none.
     h.config.track_requests_seed_key = Some("short".into());
     assert_eq!(seed_call(&h, Some("short"), release.clone()).status, 404);
     h.config.track_requests_seed_key = Some(SEED_KEY.into());
@@ -899,7 +849,6 @@ fn seed_key_issues_and_revokes_a_service_account_credential() {
         }
     }
     assert!(h.store.native_credentials.borrow().is_empty());
-    // Only a service account takes a key.
     let plain = service_call(&h, Some(SEED_KEY), "POST", LIST, json!({"user_id": "member1"}));
     assert_eq!(plain.status, 404);
     let extra = service_call(&h, Some(SEED_KEY), "POST", LIST, json!({"user_id": "bot1", "scopes": ["ingest:submit"]}));
@@ -1036,7 +985,6 @@ fn a_service_key_files_and_reads_requests_as_its_own_account() {
     assert_eq!(listed["requests"][0]["mbid"], SONG_A);
     assert_eq!(listed["requests"][0]["progress"], "queued");
 
-    // The scope, the account kind and the owner gate still apply.
     assert_eq!(key_call(&h, &read_key, "POST", "/v1/track-requests", Some(ask.clone())).status, 403);
     assert_eq!(key_call(&h, &plain_key, "POST", "/v1/track-requests", Some(ask)).status, 404);
     assert_eq!(key_call(&h, &key, "POST", "/v1/track-requests/search", Some(json!({"query": "fixture"}))).status, 404);
@@ -1062,7 +1010,6 @@ fn a_service_key_is_charged_against_its_monthly_allowance() {
     assert_eq!(ask(&h, SONG_B).status, 201);
 }
 
-/// A bot with a `requests:write` key under the owner gate, and the mirror's song A.
 fn live_bot() -> (Harness, String) {
     let mut h = enabled();
     h.config = h.config.with_native_rest_pepper(vec![7u8; 32], 1);

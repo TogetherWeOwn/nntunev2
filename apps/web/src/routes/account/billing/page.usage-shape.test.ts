@@ -5,13 +5,6 @@ import type { PageData } from './$types';
 
 useSessionFixture();
 
-/**
- * Protected acceptance surface: a valid subscription plus a malformed
- * successful (HTTP 200) usage payload must land on the billing page's
- * existing recoverable loader path — notice + Retry, no usage scoring,
- * no NaN output, no render failure — and a later valid payload recovers.
- */
-
 const ACTIVE_SUBSCRIPTION = {
 	state: 'active',
 	planId: 'plus',
@@ -51,7 +44,6 @@ function fetchWithUsage(usageBody: unknown, usageStatus = 200): typeof fetch {
 	});
 }
 
-/** The loader never returns void; assert it so svelte-check narrows the type. */
 async function loadPage(fetchFn: typeof fetch) {
 	const data = await load({ fetch: fetchFn } as never);
 	expect(data).toBeDefined();
@@ -81,14 +73,10 @@ describe('billing loader with malformed successful usage', () => {
 		async (_label, usageBody) => {
 			const data = await loadPage(fetchWithUsage(usageBody));
 
-			// The confirmed plan is untouched; only usage failed.
 			expect(data.planUnknown).toBe(false);
 			expect(data.signedOut).toBe(false);
-			// Malformed data reaches neither evaluation nor rendering, and
-			// no zero usage is fabricated in its place.
 			expect(data.usage).toBeNull();
 			expect(data.usageStatus).toBeNull();
-			// Existing recoverable path: notice + Retry.
 			expect(data.loadError).toMatch(/could not load usage/i);
 			expect(data.hadFetchError).toBe(true);
 		}

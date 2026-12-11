@@ -1,7 +1,6 @@
 <script lang="ts">
 	import type { DeviceKind } from './devicesApi.js';
 
-	// Drawn here, not in `design/icons.ts`, so the shared icon table stays out of Connect's way.
 	let { kind = 'desktop', size = 18 }: { kind?: DeviceKind; size?: number } = $props();
 </script>
 

@@ -1,4 +1,3 @@
-//! The current browser play's immutable pins live on the same row as its lease.
 use super::*;
 use crate::slow_steps::{mark, timed, Steps};
 use crate::{
@@ -34,13 +33,10 @@ pub struct BrowserStart {
     #[serde(default, deserialize_with = "present_id")]
     pub play_id: Option<String>,
     pub request_id: Option<String>,
-    /// The player moved on by itself, so it must not displace another tab.
     #[serde(default)]
     pub auto_advance: bool,
-    /// Turnstile answer, read only for a new start while the play switch is on.
     #[serde(default)]
     pub challenge: Option<crate::handlers::PlayChallenge>,
-    /// The browser's key-agreement public key; a protected start.
     pub client_pub: Option<String>,
 }
 
@@ -93,14 +89,11 @@ impl PlaybackCaller {
     fn expires_at(&self) -> u64 {
         match self {
             Self::Browser(claims) => claims.expires_at,
-            // Every resolve re-checks the key and the owner's admission.
             Self::ServiceKey(_) => u64::MAX,
         }
     }
 }
 
-/// Slot zero and its receipt in one statement. The receipt is read only
-/// when the play is a browser play.
 async fn current(
     db: &impl PgQuery,
     user: &str,
@@ -126,7 +119,6 @@ async fn current(
     matching_pins(lease, raw)
 }
 
-/// The receipt only when its play, holder, epoch and expiry match the lease.
 fn matching_pins(
     lease: LeaseRow,
     raw: Option<&str>,
@@ -142,10 +134,6 @@ fn matching_pins(
         .then_some((lease, pins)))
 }
 
-/// The receipt held by `play` in an extra lease slot (migration 0071). The
-/// slot is found from base lease columns first, so a play that holds no
-/// extra slot (every browser play) never reads the receipt
-/// column, which the scoped self-host trial role cannot select.
 async fn current_slot(
     db: &impl PgQuery,
     user: &str,
@@ -177,19 +165,14 @@ async fn current_slot(
     Ok(matching_pins(lease, raw.as_deref())?.map(|(lease, pins)| (slot, lease, pins)))
 }
 
-/// The outcome of a service-key private play start.
 pub enum ServiceOpen<R = PrivateReceipt> {
-    /// Not a service account: the ordinary play path applies.
     NotService,
     Opened(R),
-    /// Every stream the service plan allows is live.
     Held {
         max_streams: u32,
         retry_after_secs: u64,
     },
-    /// A renewal: a service-key play has one fixed track window.
     Renewal,
-    /// Not admitted to this account, or not playable now.
     Refused,
 }
 
@@ -211,10 +194,6 @@ impl<R> ServiceOpen<R> {
     }
 }
 
-/// The service plan's stream cap, or `None` for an ordinary account. With
-/// `lock` (after the account fence, in the deletion lock order) the row stays
-/// share-locked until the admission commits, so a concurrent cap change
-/// waits rather than letting this start count against the old cap.
 pub(crate) async fn service_streams(
     db: &impl PgQuery,
     user: &str,
@@ -236,9 +215,8 @@ pub(crate) async fn service_streams(
     Ok(Some(u32::try_from(streams).map_err(|_| StoreError)?))
 }
 
-/// Ends a refused start's transaction and waits for it. A dropped transaction
-/// sends its ROLLBACK without waiting, and the live fallback opens the next
-/// transaction on this connection at once, behind the account fence still held.
+// tokio-postgres sends a dropped transaction's ROLLBACK without waiting, and the next
+// transaction on this connection would queue behind the account fence it still holds.
 pub(crate) async fn refuse<R>(
     tx: PgTransaction<'_>,
     outcome: ServiceOpen<R>,
@@ -254,17 +232,12 @@ fn duration(row: &tokio_postgres::Row) -> Result<Option<NonZeroU64>, StoreError>
         .and_then(NonZeroU64::new))
 }
 
-/// A receipt's three independent reads: caller authorization, the privacy
-/// mark and the pinned publication.
 type ReceiptReads = (
     Result<bool, StoreError>,
     Result<bool, StoreError>,
     Result<Option<(ResolvedMusic, tokio_postgres::Row)>, StoreError>,
 );
 
-/// Pipelined on one connection, so a caller may send them in the same flight
-/// as the lease write they check. The receipt needs all three, and
-/// authorization is read first.
 #[allow(clippy::too_many_arguments)]
 async fn receipt_reads(
     db: &impl PgQuery,
@@ -341,7 +314,6 @@ impl PrivatePlayback<'_> {
         self.finish_receipt(caller, user, lease, pins, scope, private, publication)
     }
 
-    /// The bounds a receipt must meet before caller authorization.
     fn receipt_policy(
         &self,
         caller: &PlaybackCaller,
@@ -363,8 +335,6 @@ impl PrivatePlayback<'_> {
         Some(policy)
     }
 
-    /// Match an authorized receipt's privacy mark and pinned publication,
-    /// then mint its grant.
     #[allow(clippy::too_many_arguments)]
     fn finish_receipt(
         &self,
@@ -424,9 +394,6 @@ impl PrivatePlayback<'_> {
         }))
     }
 
-    /// Recover the caller only from the committed receipt and bind it to the
-    /// exact reconstructed bearer. Service-key receipts and extra lease slots require
-    /// headless playback.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn load_for_stream(
         &self,
@@ -480,7 +447,6 @@ impl PrivatePlayback<'_> {
             return Ok(None);
         };
         receipt.slot = slot;
-        // Reread only after the publication and access checks.
         let lease = if extra_slot {
             current_slot(db, &user, &play)
                 .await?
@@ -508,7 +474,6 @@ impl PrivatePlayback<'_> {
         Self::browser_caller(&row, user, session).map(Some)
     }
 
-    /// A browser caller from its live `public.sessions` row.
     fn browser_caller(
         row: &tokio_postgres::Row,
         user: &str,
@@ -535,15 +500,9 @@ impl PrivatePlayback<'_> {
     }
 
     pub(crate) fn catalogue_reference(receipt: &PrivateReceipt) -> [u8; 16] {
-        // This is the canonical track in the pinned publication, independent
-        // of the later protected-read projection.
         receipt.music.target.reference
     }
 
-    /// Issue under the privacy/deletion fence, or retry the exact current
-    /// receipt. An expired receipt can be reissued under the same play
-    /// identity after reauthorizing its pinned publication, up to the
-    /// original session and policy cutoff.
     pub(crate) async fn open_browser(
         &self,
         db: &mut impl PgConnect,
@@ -566,10 +525,6 @@ impl PrivatePlayback<'_> {
         .await
     }
 
-    /// Start a service account's key play in one of its plan's lease slots.
-    /// Each start is a new play with a fixed track window: the client ends
-    /// nothing and renews nothing, and the same `session` replaces its own
-    /// slot. The owner's admission and the key are re-checked on every read.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn open_service_key(
         &self,
@@ -614,11 +569,7 @@ impl PrivatePlayback<'_> {
             let Some(requested) = requested else {
                 return Ok(ServiceOpen::Refused);
             };
-            // Each sequential statement costs a Hyperdrive round trip, so the
-            // admission reads and writes go in ordered flights on this
-            // transaction. The order is the lock order: account fence, key
-            // check, plan row, publication, then the lease writes. Any refusal
-            // below drops the transaction, rolling those writes back.
+            // Each sequential statement costs a Hyperdrive round trip, so these go in one flight.
             let (timeout, service, locked, matching) = join4(
                 tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS),
                 service_streams(&tx, user, false),
@@ -668,8 +619,6 @@ impl PrivatePlayback<'_> {
                     service_streams(&tx, user, true),
                     lookup_scoped(&tx, track, scope.publication, None, None),
                 ),
-                // A revoked, expired or descoped key's plays stop resolving at
-                // once; free their streams too, so a replacement key is not held.
                 join3(
                     tx.execute_typed(&revoke_zero, &revoke_params),
                     tx.execute_typed(&revoke_extra, &revoke_params),
@@ -720,7 +669,6 @@ impl PrivatePlayback<'_> {
             )
             .min(policy.expires_at)
             .min(start.saturating_add(crate::play_grant::MAX_GRANT_TTL));
-            // The privacy mark joins the lease write; a held slot rolls both back.
             let (acquired, marked) = join(
                 acquire_chosen_lease_slot(
                     &tx,
@@ -782,8 +730,6 @@ impl PrivatePlayback<'_> {
             };
             let json = serde_json::to_string(&pins).map_err(|_| StoreError)?;
             let slot = i32::try_from(slot).map_err(|_| StoreError)?;
-            // The receipt write and its re-check share a flight; a refused
-            // re-check drops the transaction before COMMIT.
             let (receipt, written) = join(
                 self.receipt_for(&tx, &caller, user, lease, &pins, scope, seconds(now())?),
                 tx.execute_typed(
@@ -917,7 +863,6 @@ impl PrivatePlayback<'_> {
                     continuation = Some(pins);
                 }
             }
-            // A rejected continuation never falls through to lease acquisition.
             let mut marked_new_play = false;
             let mut pins = if let Some(pins) = continuation {
                 pins
@@ -959,8 +904,6 @@ impl PrivatePlayback<'_> {
                     private,
                 }
             };
-            // Older receipts remain readable until expiry, but cannot prove
-            // the original renewal cutoff once the lease has expired.
             let Some(renew_until) = pins.renew_until else {
                 return Ok(None);
             };
@@ -979,13 +922,10 @@ impl PrivatePlayback<'_> {
             .min(start.saturating_add(crate::play_grant::MAX_GRANT_TTL));
             sealed_zero.map_err(|_| StoreError)?;
             sealed_extra.map_err(|_| StoreError)?;
-            // An extra slot still live from a multi-stream plan holds the stream.
             if extra_slots_live?.is_some() {
                 return Ok(None);
             }
             pins.expires_at = end;
-            // The receipt is bounded before it is written; the epoch is the
-            // lease write's own.
             let Some(policy) = self.receipt_policy(&caller, end, end, &pins, seconds(now())?)
             else {
                 return Ok(None);
@@ -993,14 +933,8 @@ impl PrivatePlayback<'_> {
             let json = serde_json::to_string(&pins).map_err(|_| StoreError)?;
             let key =
                 derive_play_idempotency_key(user, track, &pins.play).map_err(|_| StoreError)?;
-            // A member's newest press wins the account's stream. A protected
-            // start is always a press: it owns the one stream.
             let takeover = matches!(caller, PlaybackCaller::Browser(_))
                 && (!input.auto_advance || input.client_pub.is_some());
-            // Native <audio> has no heartbeat. Bound this immutable grant
-            // and lease to one track's window and the existing v4 TTL cap.
-            // The lease write carries the receipt; its re-checks and the
-            // privacy mark share its flight, and COMMIT follows them.
             let (marked, acquired, reads) = futures_util::future::join3(
                 async {
                     if marked_new_play {
@@ -1046,7 +980,6 @@ impl PrivatePlayback<'_> {
     }
 }
 
-/// The signed `(user, track, play)` of a live v4 browser-shaped grant.
 fn stream_grant_user(secret: &[u8], bearer: &str, now: u64) -> Option<(String, String, String)> {
     if bearer.len() > 1800 {
         return None;

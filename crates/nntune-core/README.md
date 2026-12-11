@@ -14,10 +14,6 @@ batch jobs).
 | `transcode` | Local: the `opus-64` profile contract (pinned ffmpeg argv, Ogg serial normaliser, content-addressed artifact keys) |
 | `original_source` (+ `reader`) | Local: original-source references and the segment reader built on `nzb` and `yenc` |
 
-`src/provider_authority_store.rs` is an inert model, not a module: only
-`tests/provider_authority_store_acceptance.rs` includes it (see
-`docs/design/provider-authority-store/README.md`).
-
 ## The velmora pin
 
 `Cargo.toml` pins velmora by an immutable git `rev`, never a branch or tag;

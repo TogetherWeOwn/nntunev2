@@ -1,5 +1,3 @@
-//! Production catalogue reads with only connection acquisition injected.
-//! CI's disposable PostgreSQL owns the app rows; no mirror service is required.
 use nntune_api::catalogue::{assemble_library_rows, LibraryPageRow};
 use nntune_api::catalogue_detail::Kind;
 use nntune_api::handlers::{Store, StoreError};
@@ -23,8 +21,6 @@ async fn client(populated: bool) -> Client {
         "CREATE TEMP TABLE library (user_id TEXT, job_id TEXT, release_mbid TEXT, recording_mbids TEXT[], idempotency_key TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text)",
     ).await.unwrap();
     if populated {
-        // Duplicate recordings and malformed stored MBIDs must survive library
-        // degradation. The other user's row must never become membership.
         client
             .execute(
                 "INSERT INTO library VALUES ('u1','job-1',$1,ARRAY[$2,$2,'stored-invalid']),
@@ -482,7 +478,6 @@ async fn private_session_upsert_rolls_back_after_mutation() {
             if outcome.is_err() != inject || reached.get() != inject {
                 return Err(format!("unexpected outcome or hook reachability for expiry {expiry}"));
             }
-            // The observer fence waits for rollback/commit before reading committed rows.
             observer.batch_execute("BEGIN").await.map_err(|e| e.to_string())?;
             observer.query_one("SELECT id FROM public.users WHERE id = $1 FOR UPDATE", &[&owner]).await.map_err(|e| e.to_string())?;
             let rows = observer.query("SELECT user_id,session_id,expires_at FROM public.private_sessions WHERE user_id IN ($1,$2) ORDER BY user_id,session_id", &[&owner, &other]).await.map_err(|e| e.to_string())?;
@@ -507,7 +502,6 @@ async fn private_session_upsert_rolls_back_after_mutation() {
                 return Err("invalid or missing-account upsert succeeded".into());
             }
         }
-        // Lock only the session row, so the writer's account fence succeeds but its mutation times out.
         observer.batch_execute("BEGIN").await.map_err(|e| e.to_string())?;
         observer.query_one("SELECT session_id FROM public.private_sessions WHERE user_id = $1 AND session_id = 'target' FOR UPDATE", &[&owner]).await.map_err(|e| e.to_string())?;
         let failed_mutation = private_client().await?;
@@ -550,7 +544,6 @@ async fn private_session_upsert_rolls_back_after_mutation() {
         if cases.len() != 2 { return Err("case-distinct sessions did not coexist".into()); }
         Ok(())
     }.await;
-    // Also release a failed observer transaction before fixture cleanup.
     let _ = observer.batch_execute("ROLLBACK").await;
     accounts.cleanup().await;
     result.unwrap();
@@ -577,8 +570,6 @@ async fn private_session_blocked_mutation_releases_account_fence() {
         if !matches!(tokio::time::timeout(std::time::Duration::from_secs(20), upsert).await, Ok(Err(StoreError))) {
             return Err("blocked mutation did not return a bounded opaque error".into());
         }
-        // The session lock is still held; acquiring the account fence proves the
-        // writer has released its transaction independently of that lock.
         observer.batch_execute("BEGIN; SET LOCAL lock_timeout = '2s'").await.map_err(|e| e.to_string())?;
         observer.query_one("SELECT id FROM public.users WHERE id = $1 FOR UPDATE", &[&owner]).await.map_err(|e| e.to_string())?;
         let expiry: i64 = observer.query_one("SELECT expires_at FROM public.private_sessions WHERE user_id = $1 AND session_id = 'target'", &[&owner]).await.map_err(|e| e.to_string())?.get(0);
@@ -634,8 +625,6 @@ async fn private_session_upsert_respects_account_fence() {
         expected.sort();
         if actual != expected { return Err("unexpected rows after fence controls".into()); }
 
-        // Hold an actual writer after its mutation; a distinct absent session must
-        // wait on that writer rather than merely on an externally held lock.
         let first_client = private_client().await?;
         let first_pid: i32 = first_client.query_one("SELECT pg_backend_pid()", &[]).await.map_err(|e| e.to_string())?.get(0);
         let first = catalogue_store_for_postgres_test(first_client, false, Err(StoreError), Rc::new(Cell::new(0)));
@@ -811,7 +800,6 @@ async fn member_target_queries_isolate_caller_and_kind() {
             "{kind:?} {target}"
         );
         assert_eq!(attempts.get(), 0);
-        // The third-party playback gate counts only the caller's own rows.
         if matches!(kind, TargetKind::Track) {
             let shared = matches!(
                 target,
@@ -1058,7 +1046,6 @@ async fn taste_get_reads_only_exact_owner_kind_and_identity() {
 async fn taste_upsert_replays_and_fails_closed() {
     use nntune_api::target_identity::TargetKind::{Release, Track};
     use nntune_api::taste_signal::TasteSignal::{Ban, Love, Snooze};
-    // Each injection supplies one connection to the production method.
     for (existing, kind, signal, until, now, created, expiry) in [
         (None, Track, Love, None, 10, 10, None),
         (
@@ -1525,8 +1512,6 @@ async fn configured_library_connect_and_statement_failures_never_degrade() {
     let (s, attempts) = store(true, true).await;
     assert!(s.catalogue_library("u1").await.is_err());
     assert_eq!(attempts.get(), 1);
-    // A connected mirror without its required tables must propagate the real
-    // statement failure, not serve the same null-enriched rows as absence.
     let attempts = Rc::new(Cell::new(0));
     let s = catalogue_store_for_postgres_test(
         client(true).await,
@@ -1540,9 +1525,6 @@ async fn configured_library_connect_and_statement_failures_never_degrade() {
 
 const SNAPSHOT_ARTIST: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
-/// Mirror-cluster client: the `mb_*` temp tables the
-/// production mirror statements query, on a second disposable connection
-/// (temp tables are per-session, so app and mirror stay separate).
 async fn mirror_client() -> Client {
     let client = disposable_accounts::connect_guarded().await.unwrap();
     client
@@ -1597,8 +1579,6 @@ async fn library_batches_independent_mirror_hits() {
 #[tokio::test]
 async fn album_page_lists_each_edition_and_opens_the_one_asked_for() {
     const GROUP: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
-    // RELEASE and its same-year reprint are one edition; the later reissue of
-    // that tracklist and the remaster with a bonus track are two more.
     const REPRINT: &str = "11111111-1111-4111-8111-111111111111";
     const REISSUE: &str = "22222222-2222-4222-8222-222222222222";
     const REMASTER: &str = "33333333-3333-4333-8333-333333333333";
@@ -1688,9 +1668,6 @@ async fn artist_page_lists_each_edition_as_its_own_card() {
     const UNDATED: &str = "33333333-3333-4333-8333-333333333333";
     const NEWER: &str = "44444444-4444-4444-8444-444444444444";
     const BONUS: &str = "55555555-5555-4555-8555-555555555555";
-    // RELEASE and PRESSING are one edition, shown as its first release; the
-    // deluxe reissue and the undated copy of the original tracklist are two
-    // more, in a group older than NEWER_GROUP's only edition.
     let seed = format!(
             "CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
              INSERT INTO mb_artist (mbid, name) VALUES ('{SNAPSHOT_ARTIST}', 'Artist');
@@ -1706,7 +1683,6 @@ async fn artist_page_lists_each_edition_as_its_own_card() {
                  ('{DELUXE}', '{RECORDING}', 1, 1), ('{DELUXE}', '{BONUS}', 1, 2),
                  ('{UNDATED}', '{RECORDING}', 1, 1), ('{NEWER}', '{OTHER_RELEASE}', 1, 1);"
     );
-    // The store hands out its one mirror connection once, so each read has its own.
     let cards = async |only: Option<&[String]>| {
         let mirror = mirror_client().await;
         mirror.batch_execute(&seed).await.unwrap();
@@ -1764,7 +1740,6 @@ async fn artist_page_lists_each_edition_as_its_own_card() {
         ]))
         .unwrap()
     );
-    // Only an edition holding a playable recording stays, and only its group.
     let playable = [BONUS.to_owned()];
     let only = cards(Some(&playable)).await;
     assert_eq!(only.len(), 1);
@@ -1853,7 +1828,6 @@ async fn private_session_delete_is_scoped_and_rolls_back() {
         if !matches!(store.delete_private_session(&owner, "A").await, Err(StoreError)) || !reached.get() {
             return Err("delete rollback injection was not reached".into());
         }
-        // Acquire the account fence before checking the rollback.
         observer.batch_execute("BEGIN").await.map_err(|e| e.to_string())?;
         observer.query_one("SELECT id FROM public.users WHERE id = $1 FOR UPDATE", &[&owner]).await.map_err(|e| e.to_string())?;
         let count: i64 = observer.query_one("SELECT count(*) FROM public.private_sessions WHERE user_id = $1 AND session_id = 'A'", &[&owner]).await.map_err(|e| e.to_string())?.get(0);
@@ -1927,7 +1901,6 @@ async fn private_session_delete_respects_account_fence() {
     result.unwrap();
 }
 
-/// Position `n` is release `n / 10`, medium 1, track `n % 10`.
 fn keyset_ids(n: u32) -> (String, String) {
     (
         format!("{:08x}-0000-4000-8000-00000000abcd", n / 10),
@@ -1935,7 +1908,6 @@ fn keyset_ids(n: u32) -> (String, String) {
     )
 }
 
-/// A fresh production store over `(owner, position, recording)` rows.
 /// Temp tables are per-session, so every read reseeds new connections.
 async fn keyset_store(rows: &[(&str, u32, u32)]) -> impl Store {
     let (app, mirror) = (client(false).await, mirror_client().await);
@@ -1948,7 +1920,7 @@ async fn keyset_store(rows: &[(&str, u32, u32)]) -> impl Store {
             &[owner, &format!("job-{position}"), &release, &recording],
         ).await.unwrap();
         if (700..800).contains(position) {
-            continue; // Ledger-only: the mirror has no occurrence.
+            continue;
         }
         mirror.batch_execute(&format!(
             "INSERT INTO mb_release VALUES ('{release}', 'Album', NULL, NULL, NULL) ON CONFLICT DO NOTHING;
@@ -1967,7 +1939,6 @@ fn own(owner: &'static str, positions: &[u32]) -> Vec<(&'static str, u32, u32)> 
 async fn tracks_page_store_sweeps_by_keyset_without_duplicates_or_gaps() {
     let original = [11, 12, 21, 31, 32, 33, 51, 801];
     let mut members = original.to_vec();
-    // 13/61 land ahead, 14/22 behind; 41 is u2's; 70..72 are ledger-only.
     let mut inserts = [13, 61, 14, 22].into_iter();
     let extra = [own("u1", &[701, 711, 721]), own("u2", &[41])].concat();
     let (mut seen, mut cursor, mut pages, mut skipped) = (Vec::new(), None, 0, false);
@@ -2010,8 +1981,6 @@ async fn tracks_page_store_sweeps_by_keyset_without_duplicates_or_gaps() {
 
 #[tokio::test]
 async fn track_read_store_returns_the_first_member_occurrence_only() {
-    // Recording 77 sits at positions 35 and 25 for u1 and at 11 for u2:
-    // the read returns u1's lowest key (25), never u2's release.
     let rows = [
         ("u1", 35, 77),
         ("u1", 25, 77),
@@ -2037,7 +2006,6 @@ async fn track_read_store_returns_the_first_member_occurrence_only() {
             .unwrap();
         assert_eq!(found, None, "{missing}");
     }
-    // The test store hands out its one mirror client once, so each read needs its own store.
     let other = keyset_store(&rows)
         .await
         .mirror_track(&keyset_ids(12).1)
@@ -2077,8 +2045,6 @@ async fn credits_mirror() -> Client {
         ))
         .await
         .unwrap();
-    // Eight other artists' albums, each holding one recording `me` is credited on;
-    // `other` shares the first two of them and `third` the first.
     let n = |kind: &str, n: &str| {
         format!("('{kind}0000000-0000-4000-8000-' || lpad({n}::text, 12, '0'))::uuid")
     };
@@ -2203,8 +2169,6 @@ async fn artist_pick_needs_two_members_and_ignores_private_plays() {
         let track = |name: &str| format!("pick-{first}-{name}");
         let play = |user: &str, name: &str, n: u32| format!("play:{user}:{}:{n}", track(name));
         let insert = "INSERT INTO public.stream_play_ledger (idempotency_key,user_id,track_id,period_month,stream_seconds,bytes_served,recorded_at) VALUES ($1,$2,$3,'2026-11',12,100,10)";
-        // `shared` has two members and three plays, `single` one member with five,
-        // `hidden` two members one of whom marked the play private, `quiet` two members.
         for (name, user, n) in [
             ("shared", &first, 1), ("shared", &first, 2), ("shared", &second, 3),
             ("single", &first, 1), ("single", &first, 2), ("single", &first, 3), ("single", &first, 4), ("single", &first, 5),
@@ -2274,8 +2238,6 @@ async fn member_library_keeps_saves_pins_and_the_cap_per_member() {
     };
     let result: Result<(), String> = async {
         let (album, artist, playlist) = (LibraryKind::Album, LibraryKind::Artist, LibraryKind::Playlist);
-        // A save stamps saved_at; saving again and pinning keep it, and a
-        // re-save keeps the pin.
         let first = fresh().await?.library_save(&owner, &draft(album, 1, "One", None)).await.map_err(|_| "save")?.ok_or("full")?;
         let pinned = fresh().await?.library_pin(&owner, album, &id(1), true).await.map_err(|_| "pin")?.ok_or("pin missing")?;
         let again = fresh().await?.library_save(&owner, &draft(album, 1, "Renamed", None)).await.map_err(|_| "re-save")?.ok_or("full")?;
@@ -2290,14 +2252,12 @@ async fn member_library_keeps_saves_pins_and_the_cap_per_member() {
         if repinned.pinned_at != pinned.pinned_at || unpinned.pinned_at.is_some() {
             return Err("pin is not idempotent".into());
         }
-        // Pinning what is not saved, or someone else's item, finds nothing.
         for (user, kind, n) in [(&owner, album, 9), (&owner, artist, 1), (&other, album, 1)] {
             if fresh().await?.library_pin(user, kind, &id(n), true).await.map_err(|_| "pin absent")?.is_some() {
                 return Err("pinned an item the member has not saved".into());
             }
         }
         fresh().await?.library_save(&owner, &draft(playlist, 2, "Mix", None)).await.map_err(|_| "playlist")?;
-        // Import keeps device times, adds only what is absent and never overwrites.
         let imported = fresh().await?.library_import(&owner, &[
             draft(album, 1, "Device copy", Some(5)),
             draft(artist, 3, "Band", Some(300)),
@@ -2315,8 +2275,6 @@ async fn member_library_keeps_saves_pins_and_the_cap_per_member() {
         if list != imported || !fresh().await?.library_list(&other).await.map_err(|_| "other list")?.is_empty() {
             return Err("list differs from import or leaks across members".into());
         }
-        // The cap: a new item is refused at 500, a held one still updates, and
-        // import fills only what room is left.
         let cap = LIBRARY_MAX_ITEMS;
         db.execute("DELETE FROM public.member_library_items WHERE user_id = $1", &[&owner]).await.map_err(|e| e.to_string())?;
         db.execute("INSERT INTO public.member_library_items (user_id, kind, item_id, title, subtitle, saved_at) SELECT $1, 'album', gen_random_uuid()::text, 'x', '', n FROM generate_series(1, $2::int - 1) AS n", &[&owner, &(cap as i32)]).await.map_err(|e| e.to_string())?;
@@ -2340,7 +2298,6 @@ async fn member_library_keeps_saves_pins_and_the_cap_per_member() {
         if after.len() != cap as usize || after[0].id != id(7) || after.iter().any(|i| i.id == id(8)) {
             return Err("import did not take only what fits, newest first".into());
         }
-        // A deleting account takes no writes; deleting the account removes the rows.
         db.execute("UPDATE public.users SET deleting_at = now() WHERE id = $1", &[&other]).await.map_err(|e| e.to_string())?;
         if fresh().await?.library_save(&other, &draft(album, 1, "Late", None)).await.is_ok()
             || fresh().await?.library_import(&other, &[draft(album, 1, "Late", Some(1))]).await.is_ok()
@@ -2390,7 +2347,6 @@ async fn member_devices_sync_command_cap_and_isolation() {
             }
         };
         let ids = |reply: &SyncReply| reply.devices.iter().map(|d| d.device_id.clone()).collect::<Vec<_>>();
-        // Every call reads "now" from the database, so age rows by moving them back.
         let both = vec![alice.clone(), bob.clone()];
         let age = |seconds: f64| {
             let both = &both;
@@ -2401,7 +2357,6 @@ async fn member_devices_sync_command_cap_and_isolation() {
             }
         };
 
-        // A first device sees only itself and polls slowly.
         let first = run(&alice, "d-a", true).await?;
         if ids(&first) != ["d-a"] || first.poll_hint_ms() != 15_000 || !first.devices[0].is_self {
             return Err("first sync should list only itself".into());
@@ -2411,13 +2366,10 @@ async fn member_devices_sync_command_cap_and_isolation() {
             return Err("state not stored".into());
         }
 
-        // A second device sees both, without state, and both poll fast.
         let second = run(&alice, "d-b", false).await?;
         if ids(&second) != ["d-a", "d-b"] || second.poll_hint_ms() != 2_000 || second.devices[1].state.is_some() {
             return Err("second device view wrong".into());
         }
-        // The same device again within 250 ms writes nothing (a seen_at in the
-        // future keeps this independent of how fast the test runs).
         db.execute("UPDATE public.member_devices SET seen_at = now() + interval '10 seconds' WHERE user_id = $1 AND device_id = 'd-b'", &[&alice]).await.map_err(|e| e.to_string())?;
         let again = fresh().await?.device_sync(&alice, &sync("d-b", false)?).await.map_err(|_| "resync failed")?;
         if again != SyncOutcome::Throttled {
@@ -2426,7 +2378,6 @@ async fn member_devices_sync_command_cap_and_isolation() {
         db.execute("UPDATE public.member_devices SET seen_at = now() - interval '2 seconds' WHERE user_id = $1 AND device_id = 'd-b'", &[&alice]).await.map_err(|e| e.to_string())?;
         age(2.0).await?;
 
-        // Another member never sees, commands or is commanded by these devices.
         let stranger = run(&bob, "d-x", true).await?;
         if ids(&stranger) != ["d-x"] {
             return Err("account isolation: foreign devices listed".into());
@@ -2442,7 +2393,6 @@ async fn member_devices_sync_command_cap_and_isolation() {
             return Err("unknown target accepted".into());
         }
 
-        // A command is delivered once, to its target only.
         if !fresh().await?.device_command(&alice, "d-b", &volume).await.map_err(|_| "cmd")? {
             return Err("command to a live device refused".into());
         }
@@ -2460,7 +2410,6 @@ async fn member_devices_sync_command_cap_and_isolation() {
             return Err("command delivered twice".into());
         }
 
-        // A command older than 30 s is ignored and purged.
         let transfer = Command::parse(br#"{"kind":"transfer","args":{"track_id":"t","position_ms":1,"paused":true,"queue":["u"]}}"#)
             .ok_or("transfer")?;
         fresh().await?.device_command(&alice, "d-b", &transfer).await.map_err(|_| "cmd")?;
@@ -2474,7 +2423,6 @@ async fn member_devices_sync_command_cap_and_isolation() {
             return Err("expired command not purged".into());
         }
 
-        // A device unseen for 45 s is gone: not listed, not commandable.
         db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '60 seconds' WHERE user_id = $1 AND device_id = 'd-a'", &[&alice]).await.map_err(|e| e.to_string())?;
         if fresh().await?.device_command(&alice, "d-a", &volume).await.map_err(|_| "cmd")? {
             return Err("a dead device accepted a command".into());
@@ -2484,7 +2432,6 @@ async fn member_devices_sync_command_cap_and_isolation() {
             return Err("a dead device was listed".into());
         }
 
-        // The ninth live device evicts the one seen longest ago.
         for id in ["e-1", "e-2", "e-3", "e-4", "e-5", "e-6"] {
             run(&alice, id, false).await?;
             age(1.0).await?;
@@ -2502,7 +2449,6 @@ async fn member_devices_sync_command_cap_and_isolation() {
             return Err("surplus device rows kept".into());
         }
 
-        // Removal is scoped to the caller.
         fresh().await?.device_remove(&bob, "e-8").await.map_err(|_| "remove")?;
         let kept = db.query("SELECT 1 FROM public.member_devices WHERE user_id = $1 AND device_id = 'e-8'", &[&alice]).await.map_err(|e| e.to_string())?;
         if kept.len() != 1 {
@@ -2514,7 +2460,6 @@ async fn member_devices_sync_command_cap_and_isolation() {
             return Err("remove did not delete the device".into());
         }
 
-        // A deleting account cannot sync, and its rows go with the account.
         db.execute("UPDATE public.users SET deleting_at = now() WHERE id = $1", &[&bob]).await.map_err(|e| e.to_string())?;
         if fresh().await?.device_sync(&bob, &sync("d-x", false)?).await.is_ok() {
             return Err("a deleting account synced".into());
@@ -2529,6 +2474,194 @@ async fn member_devices_sync_command_cap_and_isolation() {
         }
         Ok(())
     }.await;
+    accounts.cleanup().await;
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn taste_exclusion_put_waits_for_the_account_fence_and_loses_to_deletion() {
+    use nntune_api::preference_rows::ExclusionKind;
+    let accounts = disposable_accounts::Accounts::new(1).await;
+    let owner = accounts.id(0).to_owned();
+    let observer = &accounts.observer;
+    let locker = client(false).await;
+    let result: Result<(), String> = async {
+        locker
+            .batch_execute("BEGIN")
+            .await
+            .map_err(|e| e.to_string())?;
+        locker
+            .execute(
+                "UPDATE public.users SET deleting_at=now() WHERE id=$1",
+                &[&owner],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let locker_pid: i32 = locker
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .map_err(|e| e.to_string())?
+            .get(0);
+        let writer = private_client().await?;
+        let writer_pid: i32 = writer
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .map_err(|e| e.to_string())?
+            .get(0);
+        let store = catalogue_store_for_postgres_test(
+            writer,
+            false,
+            Err(StoreError),
+            Rc::new(Cell::new(0)),
+        );
+        let put = store.taste_exclusion_put(&owner, ExclusionKind::Track, "excluded-track", 1);
+        tokio::pin!(put);
+        blocker_observer::observe_blocked(observer, locker_pid, writer_pid, put.as_mut()).await?;
+        locker
+            .batch_execute("COMMIT")
+            .await
+            .map_err(|e| e.to_string())?;
+        if put.await.is_ok() {
+            return Err("a deleting account wrote a taste exclusion".into());
+        }
+        let count: i64 = observer
+            .query_one(
+                "SELECT count(*) FROM public.taste_exclusions WHERE user_id=$1",
+                &[&owner],
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .get(0);
+        if count != 0 {
+            return Err("taste exclusion persisted for a deleting account".into());
+        }
+        Ok(())
+    }
+    .await;
+    let _ = locker.batch_execute("ROLLBACK").await;
+    accounts.cleanup().await;
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn account_export_reads_only_the_callers_hidden_items() {
+    let accounts = disposable_accounts::Accounts::new(2).await;
+    let (owner, other) = (accounts.id(0).to_owned(), accounts.id(1).to_owned());
+    let observer = &accounts.observer;
+    let result: Result<(), String> = async {
+        for (user, title) in [(&owner, "Mine"), (&other, "Theirs")] {
+            observer
+                .execute(
+                    "INSERT INTO public.member_hidden (user_id, kind, mbid, title, artist, created_at) \
+                     VALUES ($1, 'track', gen_random_uuid(), $2, 'Artist', 1)",
+                    &[user, &title],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        let store = catalogue_store_for_postgres_test(private_client().await?, false, Err(StoreError), Rc::new(Cell::new(0)));
+        let export = store
+            .account_export_data(&owner)
+            .await
+            .map_err(|_| "export failed")?
+            .ok_or("export found no account")?;
+        let titles: Vec<&str> = export.hidden.iter().map(|item| item.title.as_str()).collect();
+        if titles != ["Mine"] {
+            return Err(format!("export carried another member's hidden items: {titles:?}"));
+        }
+        Ok(())
+    }
+    .await;
+    accounts.cleanup().await;
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn ripping_log_writes_only_while_on_and_never_for_a_service_account() {
+    use nntune_api::ripping::Signal;
+    let accounts = disposable_accounts::Accounts::new(2).await;
+    let (member, service) = (accounts.id(0).to_owned(), accounts.id(1).to_owned());
+    let observer = &accounts.observer;
+    let key = nntune_api::admin::SettingKey::RippingDetector.as_str();
+    let result: Result<(), String> = async {
+        observer
+            .execute(
+                "INSERT INTO public.service_accounts (user_id, created_at) VALUES ($1, 1)",
+                &[&service],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let set = async |on: bool| {
+            observer
+                .execute(
+                    "INSERT INTO public.app_settings (key, value, updated_at) VALUES ($1, $2, 1) \
+                     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                    &[&key, &if on { "1" } else { "0" }],
+                )
+                .await
+                .map_err(|e| e.to_string())
+        };
+        // The switch is cached for a minute: the second signal rereads it and
+        // the last two run on the cached "on", so only the SQL can refuse them.
+        let record = async |user: &str, play: &str, seconds: u64| {
+            let store = catalogue_store_for_postgres_test(
+                private_client().await?,
+                false,
+                Err(StoreError),
+                Rc::new(Cell::new(0)),
+            );
+            let now_ms = 4_000_000_000_000 + seconds * 1000;
+            let signal = Signal {
+                user_id: user,
+                track_id: "track",
+                play_id: play,
+                now_ms,
+                range_start: 0,
+                asn: None,
+            };
+            store
+                .record_play_signal(&signal)
+                .await
+                .map_err(|_| "signal write failed".to_owned())
+        };
+        let logged = async |play: &str| -> Result<i64, String> {
+            Ok(observer
+                .query_one(
+                    "SELECT count(*) FROM public.play_signals WHERE play_id = $1",
+                    &[&play],
+                )
+                .await
+                .map_err(|e| e.to_string())?
+                .get(0))
+        };
+        let off = format!("rip-off-{member}");
+        let on = format!("rip-on-{member}");
+        let headless = format!("rip-service-{service}");
+        let stale = format!("rip-stale-{member}");
+        set(false).await?;
+        record(&member, &off, 0).await?;
+        set(true).await?;
+        record(&member, &on, 61).await?;
+        record(&service, &headless, 62).await?;
+        set(false).await?;
+        record(&member, &stale, 63).await?;
+        let counts = (
+            logged(&off).await?,
+            logged(&on).await?,
+            logged(&headless).await?,
+            logged(&stale).await?,
+        );
+        if counts != (0, 1, 0, 0) {
+            return Err(format!(
+                "wrong signal rows (off, on, service, switched off): {counts:?}"
+            ));
+        }
+        Ok(())
+    }
+    .await;
+    let _ = observer
+        .execute("DELETE FROM public.app_settings WHERE key = $1", &[&key])
+        .await;
     accounts.cleanup().await;
     result.unwrap();
 }

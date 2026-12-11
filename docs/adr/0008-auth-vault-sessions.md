@@ -21,12 +21,12 @@
 ## Status note — 2026-10-19: slice 2 shipped
 
 Slice 2 is implemented at `origin/main`: the Worker HTTP entry
-(`workers/api/src/worker_entry.rs:1888`, `pub async fn dispatch`,
+(`workers/api/src/worker_entry.rs:1547`, `pub async fn dispatch`,
 reachable from the `#[worker::event(fetch)]` entry in
 `workers/api/src/lib.rs`) serves auth traffic over the Hyperdrive
 Postgres store, and WebAuthn signature verification is live via
-`workers/api/src/webauthn.rs:444` (`verify_attestation`) and
-`workers/api/src/webauthn.rs:505` (`verify_assertion`), called from the
+`workers/api/src/webauthn.rs:386` (`verify_attestation`) and
+`workers/api/src/webauthn.rs:440` (`verify_assertion`), called from the
 passkey handlers. The "no Worker runtime yet" / "follow-up slice"
 statements in Context/Decision/Consequences below describe slice-1 time
 and are superseded by this note; each carries a pointer back here.

@@ -1,28 +1,4 @@
 #!/usr/bin/env python3
-"""Acceptance tests: duplicate JSON member names in config parity inputs.
-
-Contract for the Builder: a duplicate member name in any input document
-(schema, staging fixture, or prod fixture), at any object depth, makes
-that document unusable input: the CLI exits 2 (the same class as
-malformed JSON), before any semantic parity checks run. Semantic drift
-stays exit 1 and valid parity stays exit 0.
-
-Diagnostics for a duplicate must name the input role (schema / staging /
-prod) and the duplicate-member category, and must not print member
-values, raw JSON, or exception content. A member name may be shown only
-escaped and length-bounded.
-
-All fixtures below are raw JSON text (never dicts via json.dumps): a
-serialized dict cannot carry duplicate member names. Every duplicate
-fixture is written so the LAST value wins under ordinary json.load and
-validates cleanly -- so before the fix these inputs are silently
-accepted (exit 0), which is exactly the defect.
-
-Run from the repo root:
-
-  python3 .github/scripts/test_config_duplicate_members.py
-"""
-
 import json
 import subprocess
 import sys
@@ -70,9 +46,6 @@ VALID_PROD = """{
 
 def run_check(tmp, schema_text=VALID_SCHEMA, staging_text=VALID_STAGING,
               prod_text=VALID_PROD):
-    # Role-neutral file names: the diagnostic must name the input role
-    # itself — the tmp path is echoed after the message, so a role token
-    # matching only the file name would let a labelless diagnostic pass.
     schema = Path(tmp) / "input-a.json"
     staging = Path(tmp) / "input-b.json"
     prod = Path(tmp) / "input-c.json"
@@ -103,8 +76,6 @@ class DuplicateMemberTests(unittest.TestCase):
         for value in forbidden:
             self.assertNotIn(value, out)
 
-    # -- duplicates in environment fixtures ------------------------------
-
     def test_duplicate_staging_member_with_valid_final_value_rejected(self):
         staging = """{
   "auth.rp_id": "sentinel-first-value-7f3a",
@@ -121,9 +92,6 @@ class DuplicateMemberTests(unittest.TestCase):
         )
 
     def test_escape_encoded_duplicate_member_name_rejected(self):
-        # "session.ttl\\u005fsecs" decodes to the same member name as
-        # "session.ttl_secs"; duplicate means equal after JSON decoding,
-        # not byte-equal raw text.
         staging = (
             '{\n'
             '  "session.ttl_secs": 30,\n'
@@ -137,8 +105,6 @@ class DuplicateMemberTests(unittest.TestCase):
             code, out, ("staging",),
             forbidden=("staging.example.invalid",),
         )
-
-    # -- duplicates in the schema ----------------------------------------
 
     def test_duplicate_schema_version_with_valid_final_value_rejected(self):
         schema = VALID_SCHEMA.replace(
@@ -172,15 +138,7 @@ class DuplicateMemberTests(unittest.TestCase):
             code, out = run_check(tmp, schema_text=schema)
         self.assert_duplicate_input_error(code, out, ("schema",))
 
-    # -- diagnostic safety -------------------------------------------------
-
     def test_diagnostic_bounds_and_escapes_long_control_member_name(self):
-        # A duplicated member name that is very long and, after JSON
-        # decoding, contains a newline and a quote. If the diagnostic
-        # shows the name at all, it must be escaped (the decoded raw
-        # name, with its literal newline, must not appear) and bounded
-        # (the full 300-char run must not appear). Its values must not
-        # be printed either.
         long_run = "x" * 300
         raw_name = f'bad\\nname\\"{long_run}'
         decoded_name = 'bad\nname"' + long_run
@@ -201,18 +159,9 @@ class DuplicateMemberTests(unittest.TestCase):
                        decoded_name,
                        long_run),
         )
-        # The escaped, bounded rendering must actually be shown: absence
-        # assertions alone pass even when the name is never displayed.
-        # (32 mirrors MEMBER_NAME_DISPLAY_MAX in config_parity_check.py;
-        # changing the bound must update this expectation deliberately.)
         self.assertIn(json.dumps(decoded_name[:32]) + "...", out)
 
-    # -- controls: existing exit-code contract is preserved ---------------
-
     def test_valid_distinct_per_environment_values_accepted(self):
-        # Positive control. Also proves scope: the same member names in
-        # different objects ("type"/"default" in each keys spec) and in
-        # different files (staging vs prod) are not duplicates.
         with tempfile.TemporaryDirectory() as tmp:
             code, out = run_check(tmp)
         self.assertEqual(code, 0, out)

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""UTC normalization failures must not create or replace curated snapshots."""
 
 import os
 from pathlib import Path

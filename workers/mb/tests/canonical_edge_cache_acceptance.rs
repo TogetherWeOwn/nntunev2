@@ -1,68 +1,3 @@
-//! Pin the edge Cache API key on the canonical request — wiring + grounding.
-//!
-//! The KV layer already keys one search under one entry:
-//! `handle_search_paged` normalizes `q` (`normalize_query`: trimmed,
-//! lowercased, interior whitespace collapsed), clamps/defaults `limit`,
-//! defaults `offset`, and keys `search_paged_cache_key(kind, normalized_q,
-//! effective_limit, effective_offset)` (`workers/mb/src/lib.rs:692`). The
-//! edge layer does not: `edge_hit` (`lib.rs:1160-1163`) and `serve`
-//! (`lib.rs:1150-1158`) key the Cache API by the RAW request URL, so the
-//! same search under different `q` case, param order, limit form or offset
-//! form mints a separate edge entry for every spelling and misses the copy
-//! a sibling spelling already stored.
-//!
-//! ## Wished-for implementation (Builder contract)
-//!
-//! Add ONE pure, transport-neutral helper in the core of
-//! `workers/mb/src/lib.rs` — outside the wasm-only `http_layer` module,
-//! beside `normalize_query` / `search_paged_cache_key`, so the native
-//! vector suite can link it — with exactly this signature:
-//!
-//! ```ignore
-//! pub fn canonical_edge_url(url: &str) -> String
-//! ```
-//!
-//! `pub` for the integration pins, following the `MAX_PAGE_SIZE` /
-//! `MAX_SEARCH_OFFSET` precedent in the same file. Nothing in this
-//! contract renames routes, query parameters, response bodies or KV keys.
-//!
-//! The helper takes the absolute request URL exactly as `edge_hit`/`serve`
-//! see it (`Request::url()` rendered with `to_string()`) and returns the
-//! ONE URL both must key on. The full input→output contract is pinned
-//! behaviorally in the sibling target `canonical_edge_url_vectors.rs`;
-//! in short: a served search (path exactly `/v1/mb/search`, handler-valid
-//! `q`/`type`/`limit`/`offset`) rewrites to
-//! `<scheme>://<host>/v1/mb/search?q=<normalized q>&type=<kind>&limit=<effective limit>&offset=<effective offset>`
-//! and EVERYTHING else returns the input unchanged — a safety property,
-//! because `edge_hit` runs before validation and must never be able to
-//! serve a request the handler would reject, nor a real page's body for an
-//! above-cap offset.
-//!
-//! `edge_hit` and `serve` must both route their Cache API key through the
-//! helper (`serve` canonicalizing its `req_url` argument itself, so no
-//! call site can forget); `serve` keeps its success-only guard
-//! (`api.cache_ttl.is_some()`). Lookup/recordings routes keep raw-URL
-//! keys (their only variance, MBID case, is out of scope here).
-//!
-//! ## How this file pins it
-//!
-//! - Source pins: the Cache API needs the Workers runtime, so get/put
-//!   wiring cannot execute natively; the pins slice each function body the
-//!   way `trace_propagation_acceptance.rs` pins the wasm-only trace
-//!   adapter. These are ASSERTION-red on the current head.
-//! - Handler grounding: the REAL `handle_search_paged` facts the
-//!   canonical coordinates must mirror (normalized `q`, effective
-//!   limit/offset echoes, the 400 set, the above-cap empty page, one KV
-//!   entry across spellings). Green today; if the handler's normalization
-//!   drifts from the vectors, these go red together with them instead of
-//!   the two layers silently diverging.
-//!
-//! Out of scope (per the card): KV-layer normalization (already
-//! canonical), TTL/SWR policy, the offset bound itself (landed #545),
-//! lookup/recordings edge keys.
-//!
-//! Standalone integration target: no existing suite is edited.
-
 use nntune_mb::{
     handle_search_paged, Entity, Kind, MbRepo, Recording, RepoError, SearchHit, SuccessCache,
     MAX_PAGE_SIZE, MAX_SEARCH_OFFSET,
@@ -74,10 +9,6 @@ use std::task::{Context, Poll, Waker};
 
 const LIB_RS: &str = include_str!("../src/lib.rs");
 
-// ---------------------------------------------------------------------------
-// Source pins: edge get and put both go through the one canonical key
-// ---------------------------------------------------------------------------
-
 fn production_source() -> &'static str {
     LIB_RS
         .split_once("#[cfg(test)]")
@@ -85,9 +16,6 @@ fn production_source() -> &'static str {
         .0
 }
 
-/// Slice one function body out of the production source, from its `fn`
-/// signature to the matching closing brace (brace-depth scan; the sliced
-/// functions carry no braces inside string literals).
 fn fn_body(source: &str, signature: &str) -> String {
     let rest = source
         .split_once(signature)
@@ -111,9 +39,6 @@ fn fn_body(source: &str, signature: &str) -> String {
     rest[..end].to_string()
 }
 
-/// Whitespace-free view for token matching: rustfmt may break a method
-/// chain across lines (`Cache::default()\n.put(`), and the pins care
-/// about the tokens, not the layout.
 fn squashed(source: &str) -> String {
     source.chars().filter(|c| !c.is_whitespace()).collect()
 }
@@ -137,8 +62,6 @@ fn edge_hit_keys_its_get_through_the_canonical_url() {
 fn serve_keys_its_put_through_the_canonical_url() {
     let source = production_source();
     let body = fn_body(source, "async fn serve(");
-    // `serve` takes `req_url: String` and must canonicalize that argument
-    // itself — one chokepoint, so no call site can forget.
     assert!(
         body.contains("canonical_edge_url"),
         "serve must key its Cache API put through canonical_edge_url, \
@@ -154,12 +77,6 @@ fn serve_keys_its_put_through_the_canonical_url() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Handler grounding: the canonical coordinates mirror what the handler
-// actually serves (normalized q, effective limit/offset echoes, 400 set)
-// ---------------------------------------------------------------------------
-
-/// Minimal executor: the fakes below complete on first poll.
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -222,13 +139,8 @@ impl SuccessCache for FakeCache {
     }
 }
 
-/// The echoed body coordinates are the ground truth the canonical URL
-/// must encode: normalized `q`, clamped/defaulted `limit`, defaulted
-/// `offset`. One served body per canonical key group in the vector
-/// target.
 #[test]
 fn handler_echoes_the_coordinates_the_canonical_url_encodes() {
-    // (raw q, raw limit, raw offset) -> (echoed q, echoed limit, echoed offset)
     type EchoCase = (
         &'static str,
         Option<u32>,
@@ -270,20 +182,14 @@ fn handler_echoes_the_coordinates_the_canonical_url_encodes() {
         assert_eq!(body["limit"], limit, "q={raw_q:?} limit={raw_limit:?}");
         assert_eq!(body["offset"], offset, "q={raw_q:?} offset={raw_offset:?}");
         assert_eq!(body["type"], "artist");
-        // And the KV layer stores exactly one entry for the search.
         assert_eq!(*cache.puts.borrow(), 1, "q={raw_q:?}");
         assert_eq!(cache.stored.borrow().len(), 1, "q={raw_q:?}");
     }
 }
 
-/// The vector target's unchanged-URL set is exactly what the handler does
-/// not serve as a cacheable search success: the 400s, plus the above-cap
-/// synthetic page (200, but zero cache access — there is no stored body
-/// an edge hit may replay for a different offset).
 #[test]
 fn unserved_set_matches_the_handlers_reject_and_short_circuit_sets() {
     let long_q = "a".repeat(101);
-    // (raw q, raw type, raw limit) -> handler must 400 with no cache use.
     let reject: Vec<(String, Option<String>, Option<u32>)> = vec![
         (String::new(), Some("artist".to_string()), None),
         ("  ".to_string(), Some("artist".to_string()), None),
@@ -317,7 +223,6 @@ fn unserved_set_matches_the_handlers_reject_and_short_circuit_sets() {
         assert_eq!(*cache.puts.borrow(), 0, "q={raw_q:?}");
     }
 
-    // Above-cap offset: 200 empty page, still zero cache access.
     let repo = CountingRepo::default();
     let cache = FakeCache::default();
     let resp = block_on(handle_search_paged(

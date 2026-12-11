@@ -62,8 +62,6 @@ fn nonce(index: u32) -> [u8; 12] {
     bytes
 }
 
-/// The AAD binds the whole header, the sub-chunk index and whether it is the
-/// last one, so truncation, reordering and splicing across pieces fail.
 fn aad(header: &[u8], index: u32, last: bool) -> Vec<u8> {
     let mut aad = header.to_vec();
     aad.extend_from_slice(&index.to_be_bytes());
@@ -162,7 +160,6 @@ impl<'a> SealedPiece<'a> {
         PieceKey::derive(transport, expected, &self.header.salt)
     }
 
-    /// Decrypt sub-chunk `index`, one unit of work for one render quantum.
     pub fn open_subchunk(&self, key: &PieceKey, index: u32) -> Result<Vec<u8>> {
         if index >= self.count {
             return Err(Error::OutOfRange);
@@ -176,7 +173,6 @@ impl<'a> SealedPiece<'a> {
     }
 }
 
-/// Open every sub-chunk and return the whole plaintext.
 pub fn open_piece(sealed: &[u8], key: &PieceKey) -> Result<Vec<u8>> {
     let piece = SealedPiece::parse(sealed)?;
     let mut out = Vec::new();

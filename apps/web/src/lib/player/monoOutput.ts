@@ -1,6 +1,5 @@
 type Listener = (on: boolean) => void;
 
-/** Whether the member listens in mono. The audio graph mixes both ears into one signal while this is on. */
 function createMonoOutput() {
 	let on = false;
 	const listeners = new Set<Listener>();

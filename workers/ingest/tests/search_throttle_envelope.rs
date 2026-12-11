@@ -1,56 +1,6 @@
-//! Search-throttle 429 as the standard error envelope (tests-only).
-//!
-//! Contract under test: a throttled Newznab search must answer 429 with
-//! the worker's standard error envelope (`docs/api-errors.md`, rendered by
-//! `workers/ingest/src/api_error.rs`):
-//!
-//! ```json
-//! {"code": "rate_limited", "message": "too many requests", "retryable": true}
-//! ```
-//!
-//! plus the `Retry-After` header, and zero identity material (no IP,
-//! account, indexer key, or query) anywhere in the body.
-//!
-//! Defect pinned here: `search_rate_limited_body()`
-//! (`workers/ingest/src/rate_limit.rs`) still returns the legacy shape
-//! `{"error":"too many requests"}`, which carries neither `code` nor
-//! `retryable`. The live route renders exactly that body
-//! (`search_rate_limited_response` in `workers/ingest/src/lib.rs`), so the
-//! paired fix is to make `search_rate_limited_body()` return the envelope
-//! (e.g. `ApiError::rate_limited("too many requests").body_json()`) while
-//! keeping the status, the `Retry-After` header, and the user-facing
-//! wording unchanged.
-//!
-//! Builder note (pre-existing pin, not this file):
-//! `rate_limited_body_is_generic_and_leaks_nothing` in
-//! `tests/search_rate_limits_acceptance.rs` asserts the legacy
-//! `parsed["error"]` shape. It predates this card and contradicts the
-//! envelope contract, so the paired build must update that one assertion
-//! to the envelope shape; its leak canaries stay valid. This file itself
-//! is acceptance-owned: do not edit it to make the build pass.
-//!
-//! RED/GREEN expectation: on the pre-fix tree the envelope tests below
-//! fail by assertion (missing `code`/`retryable`, legacy `error` key);
-//! the status, `Retry-After`, determinism, and no-leak controls already
-//! pass and must keep passing after the fix. Everything uses the
-//! existing public API, so RED is an assertion failure, never a compile
-//! error.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cd workers/ingest && cargo test --locked --test search_throttle_envelope
-//! ```
-//!
-//! Canaries are synthetic (`203.0.113.9` TEST-NET-3, fake account/key/query
-//! strings): no real IPs or credential material anywhere in this file.
-
 use nntune_ingest::api_error::ApiError;
 use nntune_ingest::rate_limit::search_rate_limited_body;
 
-/// The 429 body, parsed. Every assertion works on the parsed value so a
-/// formatting-only difference (key order, spacing) cannot mask a shape
-/// change or fake one.
 fn parsed_body() -> serde_json::Value {
     let body = search_rate_limited_body();
     serde_json::from_str(&body).expect("throttle 429 body must be JSON")
@@ -58,8 +8,6 @@ fn parsed_body() -> serde_json::Value {
 
 #[test]
 fn body_matches_the_canonical_api_error_envelope() {
-    // The throttle body must be the same envelope every other ingest
-    // error renders, not a second hand-rolled shape that can drift.
     let canonical = ApiError::rate_limited("too many requests");
     assert_eq!((canonical.status, canonical.retryable), (429, true));
     let canonical_body: serde_json::Value =
@@ -71,13 +19,8 @@ fn body_matches_the_canonical_api_error_envelope() {
     );
 }
 
-// --- Zero identity material (controls) ----------------------------------------
-
 #[test]
 fn body_carries_zero_identity_material() {
-    // Zero-arg by construction: the vault-resolved indexer key, the query,
-    // and the caller identity cannot flow into this body. These canaries
-    // pin the rendered text, not just the signature.
     let body = search_rate_limited_body();
     for canary in [
         "203.0.113.9",

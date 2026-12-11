@@ -1,11 +1,3 @@
-"""Unit tests for docs_citation_lint.
-
-Fixture repos under fixtures/docs-citations/ are shared with the CI job:
-``match`` must pass; ``broken-path``, ``broken-eof``, ``broken-order`` and
-``broken-symbol`` must fail, each with its own reason. The remaining cases
-build throwaway mini-repos in a temp directory.
-"""
-
 import contextlib
 import io
 import os

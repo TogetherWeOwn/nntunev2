@@ -16,7 +16,6 @@ async function probe(url, request, init = {}) {
 export async function verifyPublicHomes(request = fetch) {
   const apex = await probe(APEX + '/', request, { method: 'HEAD' });
   if (apex.status !== 200) throw new Error(`${APEX}/: expected 200, got ${apex.status}`);
-  // www serves no app: it is a permanent redirect to the apex that keeps path and query.
   const www = 'https://www.nntune.com/';
   const response = await probe(www + '?smoke=1', request, { method: 'HEAD' });
   if (response.status !== 301) throw new Error(`${www}: expected 301, got ${response.status}`);

@@ -45,7 +45,6 @@ test('a private handoff that loses the network keeps its successor and retries t
 		ended.finish();
 		await vi.waitFor(() => expect(requests()).toHaveLength(3));
 		await vi.waitFor(() => expect(player.queueAnnouncement.text).toBe('Could not start the next track. Choose a track to continue.'));
-		// The ended track stays selected and its play is not reopened while offline.
 		expect([queue.snapshot.currentIndex, src(), media.audio]).toEqual([0, first, ended]);
 
 		network.restore();
@@ -54,7 +53,6 @@ test('a private handoff that loses the network keeps its successor and retries t
 		expect([queue.snapshot.currentIndex, successor === (ended as unknown), successor.currentTime, successor.paused])
 			.toEqual([1, false, 0, false]);
 
-		// A later reconnect cannot start another grant or reopen the previous track's play.
 		network.drop();
 		network.restore();
 		await Promise.resolve();
@@ -195,7 +193,6 @@ test('a mid-request drop that reconnects before grant rejection still retries on
 		expect([queue.snapshot.currentIndex, successor === (ended as unknown), successor.currentTime, successor.paused])
 			.toEqual([1, false, 0, false]);
 
-		// A later reconnect cannot trigger a second retry or reopen the previous track's play.
 		network.drop();
 		network.restore();
 		await Promise.resolve();
@@ -221,7 +218,6 @@ test('native replay while the reconnect retry grant is in flight retires the rev
 		const retryGrant = delayGrant();
 		network.restore();
 		await retryGrant.started;
-		// User replays the ended track natively while the reconnect grant is still pending.
 		ended.ended = false;
 		ended.paused = false;
 		ended.dispatchEvent(new Event('play'));
@@ -229,7 +225,6 @@ test('native replay while the reconnect retry grant is in flight retires the rev
 		await vi.waitFor(() => expect(player.queueAnnouncement.text).toBe('Playback stopped. Press Play to continue.'));
 		expect([queue.snapshot.currentIndex, src(), media.audio]).toEqual([0, '', undefined]);
 
-		// Pressing Play requests a fresh valid grant for track 1 instead of reusing the revoked play ID.
 		await media.playCurrent();
 		expect([requests().length, queue.snapshot.currentIndex, src()]).toEqual([5, 0, `/v1/plays/media/first/${tab}/play-3`]);
 	} finally {

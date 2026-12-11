@@ -24,10 +24,6 @@ function aboutSection(html: string): string {
 	return html.slice(start);
 }
 
-// The visible page is the About section minus the machine-readable JSON
-// provenance block, which stays in the page but is not user-visible. Absence
-// assertions must run against this so inactive entries and compliance
-// guidance that live only in the JSON do not count as rendered.
 function visibleAbout(html: string): string {
 	return aboutSection(html).replace(
 		/<script type="application\/json" id="nntune-attribution-inventory">[\s\S]*?<\/script>/,
@@ -50,31 +46,20 @@ describe('settings About NNTune (licences/about)', () => {
 			expect(about, entry.id).toContain(entry.name);
 			expect(about, entry.id).toContain(entry.notice);
 			expect(about, entry.id).toContain(`href="${entry.sourceUrl}"`);
-			// Link names are unique per entry so link lists never repeat.
 			expect(about, entry.id).toContain(`>Source — ${entry.name}</a>`);
 			if (entry.id === 'figtree') {
-				// The Figtree entry carries its source link only; the licence
-				// link lives in the Typeface intro sentence (same-origin).
 				expect(about).not.toContain(`href="${entry.licenseUrl}"`);
 			} else {
 				expect(about, entry.id).toContain(`href="${entry.licenseUrl}"`);
 				expect(about, entry.id).toContain(`>MIT License — ${entry.name}</a>`);
 			}
-			// Entry obligations are internal compliance guidance: they stay in
-			// the JSON provenance and never render to users.
 			expect(visible, entry.id).not.toContain(entry.obligations);
 		}
-		// No "Planned sources" list and no compliance-dashboard text anywhere
-		// on the visible page.
 		expect(visible).not.toContain('Planned sources');
 		expect(visible).not.toContain('Retain the upstream copyright');
 		expect(visible).not.toContain('This summary does not replace the licence');
-		// Original icon work, never a third-party icon-set credit.
 		expect(about).not.toContain('Lucide');
 		expect(about).toContain('NNTune uses original inline SVG stencils');
-		// Approved licence intro lines from the design spec: "MIT License"
-		// links the repository licence file (public repo) and "Open Font
-		// License" links the shipped same-origin copy.
 		expect(about).toContain(
 			'NNTune is open source under the <a href="https://github.com/TogetherWeOwn/nntunev2/blob/main/LICENSE">MIT License</a>.'
 		);
@@ -85,26 +70,18 @@ describe('settings About NNTune (licences/about)', () => {
 
 	it('omits planned sources from the visible page entirely, keeping them in provenance only', () => {
 		const visible = visibleAbout(body());
-		// The visible list is the active licence entries only, in inventory
-		// order.
 		expect(attributionIds(body())).toEqual(
 			activeAttributions
 				.filter((entry) => entry.kind !== 'data' && entry.kind !== 'artwork')
 				.map((entry) => entry.id)
 		);
-		// No inactive source name, notice or id renders visibly: the accurate
-		// inactive treatment is absence (no "coming soon" entries, no greyed
-		// entries, no roadmap lists).
 		for (const entry of plannedAttributions) {
 			expect(visible, entry.id).not.toContain(`data-attribution-id="${entry.id}"`);
 			expect(visible, entry.id).not.toContain(entry.name);
 			expect(visible, entry.id).not.toContain(entry.notice);
 		}
-		// Raw unresolved-rights licence markers only ever existed on planned
-		// entries; they must not appear on the visible page.
 		expect(visible).not.toContain('third-party-rights');
 		expect(visible).not.toContain('not-assessed');
-		// No "Data sources" h3 while no data source is active.
 		expect(visible).not.toContain('settings-about-sources-heading');
 		expect(
 			plannedAttributions.every(
@@ -128,16 +105,11 @@ describe('settings About NNTune (licences/about)', () => {
 		expect(validateAttributionInventory(parsed)).toEqual([]);
 		expect(parsed).toEqual(attributionInventory);
 		expect(html.toLowerCase()).not.toContain('lrclib');
-		// The JSON block keeps the full inventory, including planned entries
-		// and obligations: the visible lists render only the active entries
-		// derived from the same object.
 		expect(parsed.entries.filter((entry) => entry.status === 'planned').map((entry) => entry.id))
 			.toEqual(plannedAttributions.map((entry) => entry.id));
 		expect(attributionIds(body()).sort()).toEqual(
 			parsed.entries.filter((entry) => entry.status === 'active').map((entry) => entry.id).sort()
 		);
-		// Obligations stay machine-readable: present in the JSON, absent from
-		// the visible page.
 		for (const entry of parsed.entries) {
 			expect(payload, entry.id).toContain(entry.obligations);
 		}

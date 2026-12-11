@@ -7,8 +7,6 @@ export const LIVE = Boolean(process.env.NNTUNE_LIVE_STATE);
 type Call = { path: string; status: number; requestId: string | null; traceId: string | null };
 type Journey = { step: <T>(name: string, run: () => Promise<T>) => Promise<T>; attach: (name: string, data: unknown) => Promise<void> };
 
-// Every step records its wall time and the API calls (path only, no query,
-// no body) that completed while it ran, so a slow step can be traced server-side.
 export const test = base.extend<{ journey: Journey }>({
   journey: async ({ page }, use, testInfo) => {
     const calls: Call[] = [];
@@ -40,7 +38,6 @@ export const test = base.extend<{ journey: Journey }>({
   }
 });
 
-/** Declares a suite that skips as a whole, without launching a browser, when no session file is configured. */
 export function liveSuite(title: string, body: () => void) {
   test.describe(title, () => {
     test.skip(!LIVE, 'NNTUNE_LIVE_STATE is not set');
@@ -48,7 +45,6 @@ export function liveSuite(title: string, body: () => void) {
   });
 }
 
-/** Client-side navigation: a full page load would stop the audio the journey is checking. */
 export const navigate = (page: Page, path: string) =>
   page.evaluate((href) => {
     const link = Object.assign(document.createElement('a'), { href });
@@ -59,7 +55,6 @@ export const navigate = (page: Page, path: string) =>
 
 export const audio = (page: Page) => page.locator('audio[data-testid="audio-player"]:not([data-retiring])');
 
-/** Opens an album, starts its first playable track and waits until it has audibly advanced. Returns the track title. */
 export async function playAlbum(page: Page, path: string): Promise<string> {
   await page.goto(path);
   const row = page.getByRole('button', { name: /^\d+\. Play / }).first();
@@ -71,7 +66,6 @@ export async function playAlbum(page: Page, path: string): Promise<string> {
 
 export const playLover = (page: Page) => playAlbum(page, LOVER);
 
-/** Every image is a real cover (decoded, not the placeholder fallback); failing images are attached by URL path. */
 export async function expectCovers(journey: Journey, name: string, images: Locator) {
   const failing = () => images.evaluateAll((all) => all.filter((img) => !((img as HTMLImageElement).naturalWidth > 0 && img.getAttribute('data-fallback') !== 'true'))
     .map((img) => ({ src: new URL((img as HTMLImageElement).currentSrc || (img as HTMLImageElement).src, location.href).pathname.slice(0, 200), alt: img.getAttribute('alt'), fallback: img.getAttribute('data-fallback'), naturalWidth: (img as HTMLImageElement).naturalWidth })));

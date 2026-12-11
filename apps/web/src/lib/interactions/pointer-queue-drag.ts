@@ -4,14 +4,12 @@ import { createTrackGhost } from './track-drag.js';
 interface QueueDragOptions {
 	ids: () => string[];
 	list: () => HTMLElement | null;
-	/** Replacing the authorized arrangement cancels a captured touch intent. */
 	version: unknown;
 	hover: (target: Element, y: number) => void;
 	drop: (ids: string[], target: Element, y: number) => void;
 	cancel: () => void;
 }
 
-/** Touch/pen dragging is grip-only; the rest of the list retains native scrolling. */
 export function pointerQueueDrag(node: HTMLElement, initial: QueueDragOptions) {
 	let options = initial;
 	let pointer: number | null = null;
@@ -32,7 +30,6 @@ export function pointerQueueDrag(node: HTMLElement, initial: QueueDragOptions) {
 		lastFrame = time;
 		const bounds = list.getBoundingClientRect();
 		if (position.x >= bounds.left && position.x <= bounds.right) {
-			// Prefer the nearest scrolling pane, then its ancestors at an edge.
 			for (let element: HTMLElement | null = list; element; element = element.parentElement) {
 				const page = element === document.scrollingElement;
 				if (!page && !/(auto|scroll)/.test(getComputedStyle(element).overflowY)) continue;

@@ -4,7 +4,6 @@
 	import type { PlaylistSummary } from '#lib/api/playlist-client.js';
 
 	type Found = { results: SearchResults; lyrics: CatalogueTrack[]; playlists: PlaylistSummary[] };
-	// Repeating a query (backspace then retype, Back to the results) costs no request.
 	const CACHE_MS = 15 * 60_000, CACHE_SIZE = 30;
 	const caches = new WeakMap<object, Map<string, { at: number; found: Found }>>();
 	const resultsCache = (owner: object) => caches.get(owner) ?? caches.set(owner, new Map()).get(owner)!;
@@ -110,7 +109,6 @@
 		const { signal } = controller;
 		phase = 'loading';
 		reference = undefined;
-		// Lyrics and playlist search are their own calls: on All they never hide the other results, and on their own tab they are the page.
 		const lyricsTab = active.id === 'lyrics', playlistsTab = active.id === 'playlists', lyricsWanted = lyricsSearchable(q) && (lyricsTab || active.id === 'all');
 		read(signal, async (client, owner) => {
 			const playableOnly = await catalogueVisibility.playableOnly();
@@ -199,7 +197,6 @@
 			<button type="button" class="nt-button" onclick={() => attempt++}>Try again</button>
 		</div>
 	{:else if view && query.length >= QUERY_MIN}
-		<!-- A recent search is one the member opened a result from, not every prefix typed. -->
 		<div class="results" aria-busy={phase === 'loading'} onclickcapture={(event) => { if ((event.target as Element).closest('a, button')) keepRecent(); }}>
 			{#if total}
 				<SearchResultsView results={view} {lyrics} {playlists} tab={tab.id} {tabHref} {playingId} playing={player.transportStatus === 'playing'} onplay={play} />

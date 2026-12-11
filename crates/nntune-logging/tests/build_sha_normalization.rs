@@ -1,37 +1,9 @@
-//! Build-SHA normalization contract pin.
-//!
-//! Contract under test (`crates/nntune-logging/src/lib.rs:194,201-221`
-//! `BUILD_SHA_UNKNOWN`, `parse_build_sha`, `is_build_sha_known`):
-//!
-//! - a 40-char lowercase hex commit SHA passes through byte-identical and
-//!   reports known;
-//! - anything else — absent (`None`), empty, truncated (39-char), over-long
-//!   (41-char), uppercase, non-hex — normalizes to exactly `"unknown"` and
-//!   reports not-known;
-//! - `"unknown"` itself is not known (it is the absence marker, not an
-//!   identity);
-//! - invalid input is never echoed back: the output is either the valid
-//!   input unchanged or the `"unknown"` sentinel, so a bad candidate can
-//!   never leak into a log line as a fake identity.
-//!
-//! Sensitivity: fails under a length-relaxation mutant (e.g. `>= 40` instead
-//! of `== 40` accepts the 41-char case), a case-folding mutant (accepting
-//! uppercase hex), a non-hex-accepting mutant, a `None`-passthrough mutant,
-//! or an echo-back mutant returning the raw candidate on invalid input.
-//! The `unknown`-is-not-known assertion fails under a sentinel-accepting
-//! mutant (`sha == BUILD_SHA_UNKNOWN => true`).
-//!
-//! Implementation is untouched by this pin; this file exercises only the
-//! public `parse_build_sha` / `is_build_sha_known` surface.
-
 use nntune_logging::{is_build_sha_known, parse_build_sha, BUILD_SHA_UNKNOWN};
 
 const VALID_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const VALID_SHA_ALL_F: &str = "ffffffffffffffffffffffffffffffffffffffff";
 
-/// 39-char truncation of [`VALID_SHA`] (one char short).
 const SHA_39: &str = "0123456789abcdef0123456789abcdef0123456";
-/// 41-char extension of [`VALID_SHA`] (one char over).
 const SHA_41: &str = "0123456789abcdef0123456789abcdef012345670";
 const SHA_UPPER: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
 const SHA_NON_HEX: &str = "0123456789abcdef0123456789abcdef0123456g";
@@ -48,7 +20,6 @@ fn valid_40_char_lowercase_hex_round_trips() {
 
 #[test]
 fn absent_empty_and_malformed_normalize_to_unknown() {
-    // (candidate, label) pairs; `None` is the absent-candidate shape.
     let cases: &[(Option<&str>, &str)] = &[
         (None, "absent"),
         (Some(""), "empty"),

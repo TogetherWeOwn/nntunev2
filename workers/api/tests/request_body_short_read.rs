@@ -1,5 +1,3 @@
-//! Short-read regression tests for `collect_body`.
-//!
 //! The runtime byte-stream adapter maps a client abort to a clean
 //! end-of-stream below the collection seam, so an aborted upload is only
 //! detectable at this seam when a `Content-Length` was declared: a stream

@@ -1,11 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-/**
- * Builder-owned review-round pins for per-entry demo history management.
- * The paired bank remains acceptance-owned with authorized retirement amendments.
- * This file pins surviving action names, retired action absence, and
- * narrow-screen touch targets.
- */
 type Entry = { trackId: string; playedAt: number };
 type OpenOptions = {
 	history?: Entry[];
@@ -39,8 +33,6 @@ async function open(page: Page, baseURL: string, options: OpenOptions = {}): Pro
 			return route.abort();
 		}
 		if (target.pathname === '/api/demo/audio') return;
-		// Page-embedded image GETs (demo artwork placeholders) are static assets, not
-		// backend calls; only mutating or xhr/fetch requests count, as in the sibling spec.
 		if (request.method() !== 'GET' || ['xhr', 'fetch'].includes(request.resourceType())) {
 			calls.push(`${request.method()} ${target.pathname}`);
 			return route.abort();

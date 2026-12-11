@@ -1,34 +1,5 @@
 import { expect, test, type ElementHandle, type Page } from '@playwright/test';
 
-/**
- * TRACK-TIME protected, test-first browser contract. No production hook required.
- * - track-time-mode: native select, accessible name "Time display", values
- *   elapsed/remaining with human-readable options; keyboard focus is visible.
- * - track-time-summary: visible application-owned text naming Elapsed/Remaining,
- *   selected coordinate and total duration. Unknown totals say "Duration unavailable";
- *   unknown remaining says "Remaining unavailable". Empty queue: "No track selected".
- * - No live-region ancestor/descendant for the per-second summary.
- * - Choice survives source/retry changes on this page, not teardown/reload. No
- *   storage write or transport side effect is caused by switching the choice.
- *
- * Unit contract and commands: src/lib/track-time.test.ts. From repository root:
- *   CI=1 pnpm --dir apps/web exec playwright test tests/track-time.spec.ts --workers=1
- * Existing regression commands (do not weaken these suites):
- *   pnpm --dir apps/web test
- *   CI=1 pnpm --dir apps/web exec playwright test tests/player-lifecycle.spec.ts tests/player-comforts.spec.ts tests/radio-continue.spec.ts tests/player-queue.spec.ts tests/media-session-artwork-errors.spec.ts --workers=1
- *   CI=1 pnpm --dir apps/web exec playwright test tests/player-shortcuts.spec.ts tests/player-shortcuts-builder.spec.ts --workers=1
- *   pnpm --dir apps/web check
- * CI=1 refuses another checkout's preview on port 4173; use an isolated local
- * port/config if occupied. Never attach to a different worktree's preview.
- * Real-decoder regression (local generated audio, no provider):
- *   CI=1 pnpm --dir apps/web exec playwright test tests/player-browser-contract.spec.ts tests/player-range-seek.spec.ts --workers=1
- *
- * Synthetic media stays pending, following player-lifecycle.spec.ts; only the
- * fixture sets time/duration/paused and emits events. No decoder, wall-clock
- * advance, backend duration, stream provider, production or secret is needed.
- * This catches omitted listeners, stale element reads, non-finite formatting,
- * rate-divided coordinates, transport-on-toggle and per-second announcements.
- */
 type Frame = { time: number; duration: number; paused: boolean; currentSrc?: string };
 type Harness = {
 	frame: (audio: HTMLMediaElement) => Frame;
@@ -119,7 +90,6 @@ async function transport(page: Page) {
 }
 
 async function leavePlayer(page: Page) {
-	// Exercise actual SPA teardown while retaining the old element's JS realm.
 	await page.evaluate(() => {
 		const link = document.createElement('a');
 		link.href = '/';
@@ -150,7 +120,6 @@ async function remaining(page: Page) {
 async function known(page: Page, coordinate: string, duration: string, label = 'Elapsed') {
 	await expect(summary(page)).toBeVisible();
 	await expect(summary(page)).toContainText(label);
-	// Ordered coordinate then total, allowing punctuation/wording between them.
 	const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	await expect(summary(page)).toContainText(new RegExp(`${literal(coordinate)}\\D+${literal(duration)}`));
 	await expect(summary(page)).not.toContainText(/unavailable|NaN|Infinity/i);
@@ -185,7 +154,6 @@ for (const playing of [false, true]) {
 		expect(await transport(page)).toEqual(before);
 		await expect(page.getByTestId('player-status')).toHaveText(`Status: ${playing ? 'playing' : 'paused'}`);
 		if (!playing) {
-			// A late event must not undo the user's pause intent after a UI toggle.
 			await page.getByTestId('demo-audio').dispatchEvent('playing');
 			await expect(page.getByTestId('player-status')).toHaveText('Status: paused');
 			expect(await transport(page)).toEqual(before);

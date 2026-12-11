@@ -2,8 +2,6 @@ use super::*;
 use crate::digest_geometry::DigestGeometry;
 use crate::flac_frame_header::{FrameHeader, Position};
 
-// Synthetic 1 kHz mono silence, 16-bit PCM. The libFLAC-generated frames
-// cover four 2,500-sample blocks and a 2,000-sample tail; each is 14 bytes.
 const STREAMINFO: &[u8] = b"fLaC\x00\x00\x00\x22\x09\xc4\x09\xc4\x00\x00\x0e\x00\x00\x0e\
     \x00\x3e\x80\xf0\x00\x00\x2e\xe0\xc3\x0c\x3f\x99\xee\xbe\x77\xa5\x0c\xbd\x1e\xf6\xef\x15\xa3\x4b";
 const AUDIO: &[u8] = b"\xff\xf8\x7c\x08\x00\x09\xc3\x01\x42\x00\x00\x00\xd0\xe9\
@@ -72,13 +70,10 @@ fn rewrites_metadata_and_keeps_layout_and_exact_audio_frames() {
 #[test]
 fn seeks_in_prepared_plaintext_and_maps_complete_sealed_chunks() {
     let input = fixture(OLD_TITLE);
-    // Large replacement tags put the third frame across a sealed chunk cut.
     let title = "a".repeat(65_373);
     let prepared = prepare(&input, &[("TITLE", &title)], spans()).unwrap();
     assert_eq!(prepared.preamble.len(), 65_501);
     assert_eq!(prepared.plaintext_range(0..5000), Some(65_501..65_529));
-    // A request inside the unindexed second frame starts at the first anchor
-    // and covers both complete frames before the next anchor.
     assert_eq!(prepared.plaintext_range(2501..2502), Some(65_501..65_529));
     assert_eq!(prepared.plaintext_range(5000..10_000), Some(65_529..65_557));
     assert_eq!(prepared.plaintext_range(4999..5001), Some(65_501..65_557));
@@ -109,8 +104,6 @@ fn seeks_in_prepared_plaintext_and_maps_complete_sealed_chunks() {
 fn streamed_seek_ignores_source_offsets_at_every_input_split() {
     let mut input = STREAMINFO.to_vec();
     block_header(&mut input, 0x83, 36);
-    // Well-formed entries. The second offset points to frame 1, but sample
-    // 5000 starts at frame 2, byte 28 relative to the audio.
     for (sample, offset) in [(0_u64, 0_u64), (5000, 14)] {
         input.extend_from_slice(&sample.to_be_bytes());
         input.extend_from_slice(&offset.to_be_bytes());
@@ -160,7 +153,7 @@ fn refuses_truncated_metadata_missing_frames_and_inconsistent_geometry() {
     let mut gap = spans();
     gap[1].bytes.start += 1;
     assert_bad_geometry(&input, gap);
-    input[25] += 1; // Change only STREAMINFO's declared total: 12,000 -> 12,001.
+    input[25] += 1;
     assert_bad_geometry(&input, spans());
 }
 

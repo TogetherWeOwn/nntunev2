@@ -1,6 +1,3 @@
-//! HTTP client core: request building, bounded retries and status mapping.
-//! The [`crate::MusicSource`] operations live in `client_ops`.
-
 use std::cell::RefCell;
 
 use serde::de::DeserializeOwned;
@@ -42,7 +39,6 @@ impl<T: HttpTransport> HttpMusicSource<T> {
         &self.config
     }
 
-    /// Authenticated JSON request to `base_url + path_and_query`.
     pub(crate) fn request(&self, method: Method, path_and_query: &str) -> HttpRequest {
         HttpRequest {
             method,
@@ -58,9 +54,6 @@ impl<T: HttpTransport> HttpMusicSource<T> {
         }
     }
 
-    /// Send with bounded retries on transient failures only. Only for
-    /// calls that are safe to repeat: reads, and job starts (which carry
-    /// an idempotency key).
     pub(crate) async fn call<R: DeserializeOwned>(
         &self,
         request: HttpRequest,
@@ -68,7 +61,6 @@ impl<T: HttpTransport> HttpMusicSource<T> {
         self.send_json(request, self.config.max_attempts()).await
     }
 
-    /// Send exactly once, for calls the contract does not make idempotent.
     pub(crate) async fn call_once<R: DeserializeOwned>(
         &self,
         request: HttpRequest,
@@ -104,8 +96,6 @@ impl<T: HttpTransport> HttpMusicSource<T> {
 }
 
 fn decode<R: DeserializeOwned>(response: &HttpResponse) -> Result<R, MusicSourceError> {
-    // Status first, so an oversized error body never hides a retry signal;
-    // the size cap applies only before a body is parsed.
     let fits = response.body.len() <= MAX_RESPONSE_BYTES;
     let retry_after_s = response
         .header("Retry-After")

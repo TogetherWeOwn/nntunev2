@@ -18,13 +18,10 @@ export const releaseFilters = [
 	{ id: 'singles', label: 'Singles and EPs', match: (album: CatalogueAlbum) => album.type === 'Single' || album.type === 'EP' }
 ];
 
-/** An edition card opens its own release; a card with none opens its album. */
 export const cardId = (album: CatalogueAlbum) => album.release_mbid ?? album.mbid;
 
-/** An album's first edition saves as the album, as every other page saves it, in any filter; later editions save as their releases. */
 export const saveId = (album: CatalogueAlbum) => (album.original ? album.mbid : cardId(album));
 
-/** Cards of one album that share a title and year add their song counts, so they can be told apart. */
 export function cardLines(albums: readonly CatalogueAlbum[]) {
 	const key = (album: CatalogueAlbum) => `${album.title}\n${album.year}`;
 	const seen = new Map<string, number>();
@@ -35,7 +32,6 @@ export function cardLines(albums: readonly CatalogueAlbum[]) {
 	];
 }
 
-/** The artist page and its Discography page load the same artist and filter the same releases. */
 export function artistView(mbid: () => string) {
 	let view = $state.raw<ArtistView>({ kind: 'loading' });
 	let attempt = $state(0);

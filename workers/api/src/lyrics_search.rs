@@ -1,9 +1,3 @@
-//! `GET /v1/search/lyrics`: tracks whose lyrics hold every word of the query.
-//!
-//! The words live in `public.track_lyrics_index` (migration 0090) in the app
-//! database, the track facts in the mirror, so the store reads one then the
-//! other. Nothing is cached: a hit must never outlive a takedown.
-
 use serde::Serialize;
 use tokio_postgres::types::Type;
 
@@ -16,19 +10,15 @@ use crate::{
 
 const MIN_WORDS: usize = 3;
 const MAX_LIMIT: usize = 10;
-/// Longest matching line shown; a track page has the lyrics themselves.
 const SNIPPET_CHARS: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LyricsQuery {
-    /// The letters and digits of `q`, as the index's `simple` parser splits them.
     pub words: Vec<String>,
     pub limit: usize,
-    /// `playable=1`: only what the caller can play now.
     pub playable: bool,
 }
 
-/// A track and the one line of its lyrics that matched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LyricsHit {
     #[serde(flatten)]
@@ -46,9 +36,6 @@ impl Credited for LyricsHit {
     }
 }
 
-/// Parse the raw query string: `q` once (2 to 100 characters, no control
-/// characters, at least three words), `limit` once (1 to 10, default 5),
-/// `playable` once (`1`); anything else is refused.
 pub fn parse_lyrics_query(raw: &str) -> Option<LyricsQuery> {
     let (mut q, mut limit, mut playable) = (None, None, false);
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
@@ -76,11 +63,6 @@ pub fn parse_lyrics_query(raw: &str) -> Option<LyricsQuery> {
     })
 }
 
-/// Rank by `ts_rank` over the lyrics that hold every word; the snippet is the
-/// line holding most of them. Only the first 200 matches are ranked: ranking
-/// re-parses each body, so a query of common words ("the of and") would rank
-/// the whole table. Takedowns and the lyrics switch are checked
-/// again here, so a purge that a late write raced still hides its text.
 const MATCH_SQL: &str = "\
 WITH q AS (SELECT to_tsquery('simple', $1) AS every, to_tsquery('simple', $2) AS some)
 SELECT i.track_id::text AS track_id, coalesce(line.text, '') AS snippet
@@ -104,7 +86,6 @@ LEFT JOIN LATERAL (
     LIMIT 1) line ON true
 ORDER BY i.rank DESC, i.track_id";
 
-/// The matching recordings, best first, with their snippets: `(mbid, snippet)`.
 pub(crate) async fn matches(
     db: &impl PgQuery,
     query: &LyricsQuery,
@@ -133,8 +114,6 @@ pub(crate) async fn matches(
         .map_err(|_| StoreError)
 }
 
-/// Attach each match's track from the mirror, keeping the match order; a
-/// track the mirror does not know is dropped.
 pub(crate) async fn with_tracks(
     mirror: &impl PgQuery,
     found: Vec<(String, String)>,

@@ -1,6 +1,3 @@
-//! Mirror-evidence retrieval: hinted recordings bind only to their exact
-//! digest-verified snapshot; missing or unhinted rows are all-local;
-//! invalid snapshots refuse the whole derivation.
 use nntune_ingest::{
     audio_manifest::AcceptedAudioManifest,
     audio_mirror_evidence::{
@@ -121,6 +118,31 @@ fn conflicting_duplicate_recording_refuses() {
         derive_evidence(&hinted(), |_| Some(bad.clone())),
         Err(EvidenceError::Snapshot)
     );
+}
+
+#[test]
+fn one_release_resolves_from_one_snapshot_per_derivation() {
+    let second = "bbbbbbbb-2222-4222-8222-222222222222";
+    let manifest = manifest_with(vec![
+        json!({"title": "a", "release_mbid": RELEASE, "recording_mbid": RECORDING}),
+        json!({"title": "b", "release_mbid": RELEASE, "recording_mbid": second}),
+    ]);
+    let moved = vec![recording(RECORDING, 1, 4), recording(second, 1, 5)];
+    let later = MirrorSnapshot {
+        snapshot_sha256: mirror_snapshot_digest(RELEASE, &moved),
+        release_mbid: RELEASE.into(),
+        recordings: moved,
+    };
+    let lookups = std::cell::Cell::new(0);
+    let got = derive_evidence(&manifest, |_| {
+        lookups.set(lookups.get() + 1);
+        Some(if lookups.get() == 1 {
+            snapshot()
+        } else {
+            later.clone()
+        })
+    });
+    assert_eq!(got, Err(EvidenceError::Snapshot));
 }
 
 #[test]

@@ -1,7 +1,3 @@
-//! `POST /v1/live-requests`: a service account asks to play a recording the
-//! library lacks. The track is matched strictly, charged like a request, and
-//! fetched now while the normal fulfilment pipeline ingests it.
-
 use super::track_requests_http::{coded, eligible_post};
 use super::*;
 use crate::request_fulfilment::{Admission, LiveMatch, LiveStart};
@@ -10,9 +6,6 @@ use crate::track_requests::{self as tr, Allowance, CreateOutcome, RequestTarget,
 
 pub(super) const PATH: &str = "/v1/live-requests";
 const LIVE_REQUESTS_PER_MINUTE: u64 = 30;
-/// TWO Music abandons a live request after 15 s, counted from before the bearer check,
-/// which this clock misses. Past the first cutoff a request is not charged; past the second,
-/// after a slow charge, the request it made is declined before the source start.
 const CHARGE_CUTOFF_MS: f64 = 12_000.0;
 const START_CUTOFF_MS: f64 = 13_000.0;
 
@@ -50,7 +43,6 @@ fn track(
     })
 }
 
-/// `bearer` is the service key's user and credential id.
 pub(super) async fn create<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -100,7 +92,6 @@ where
         Ok(None) => return not_found(),
         Err(_) => return internal(),
     };
-    // Outer `Some` = playable; inner `Some(row)` only when the service query answered.
     let playable = || async {
         let bearer = Some((user_id.as_str(), credential));
         let query = crate::private_library::ServiceTrackQuery {
@@ -127,7 +118,6 @@ where
         });
         answer("available", Some(track(&target, album, duration)))
     };
-    // `Err` is the answer when the account can already have the track.
     let checks = async {
         match timed(steps, "playable_ms", playable()).await {
             Ok(Some(row)) => return Err(held(row)),
@@ -136,8 +126,6 @@ where
         }
         let admission = ctx.store.admit_service_recording(&user_id, &mbid);
         match timed(steps, "admission_ms", admission).await {
-            // An admitted file can still be quarantined or out of scope; only the
-            // play read's own answer makes it `available`.
             Ok(Admission::Admitted) => Err(match timed(steps, "rechecked_ms", playable()).await {
                 Ok(Some(row)) => held(row),
                 Ok(None) => answer("not_available", None),
@@ -149,7 +137,6 @@ where
         }
     };
     let now = i64::try_from(ctx.now).unwrap_or(i64::MAX);
-    // The source match only reads, so it runs alongside the checks and is dropped if they answer.
     let matching = async { Ok(timed(steps, "match_ms", ctx.store.live_match(&mbid, now)).await) };
     let matched = match futures_util::future::try_join(checks, matching).await {
         Ok(((), matched)) => matched,

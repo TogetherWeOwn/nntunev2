@@ -1,8 +1,3 @@
-//! `GET /v1/share/{kind}/{mbid}`: the few catalogue facts a link preview
-//! needs, for a signed-out caller. One primary-key or index read of the
-//! MusicBrainz mirror per request; nothing about a member and nothing about
-//! what is playable.
-
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -32,7 +27,6 @@ impl Kind {
         }
     }
 
-    /// The `/v1/art` entity whose cover the card shows.
     fn art(self) -> &'static str {
         match self {
             Kind::Track => "release",
@@ -42,7 +36,6 @@ impl Kind {
     }
 }
 
-/// A validated share path: a known kind and a lowercase MBID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub kind: Kind,
@@ -50,8 +43,6 @@ pub struct Target {
 }
 
 impl Target {
-    /// The kind is a recording, release group or artist MBID. Anything else,
-    /// including a further segment, is not a share path.
     pub fn parse(path: &str) -> Option<Self> {
         let (kind, mbid) = path.strip_prefix(PREFIX)?.split_once('/')?;
         let kind = [Kind::Track, Kind::Album, Kind::Artist]
@@ -79,20 +70,14 @@ pub struct Share {
     pub art_url: String,
 }
 
-// Every statement answers title, artist, album, year and the MBID whose
-// cover the card shows, so one row mapper serves all three kinds.
 const ARTIST_SQL: &str = "SELECT name AS title, NULL::text AS artist, NULL::text AS album, \
      NULL::smallint AS year, mbid::text AS art FROM mb_artist WHERE mbid = $1::text::uuid";
-// A version page shares its release id; the card names the album.
 const ALBUM_SQL: &str = "SELECT g.name AS title, a.name AS artist, NULL::text AS album, \
      (SELECT min(r.year) FROM mb_release r WHERE r.release_group_mbid = g.mbid) AS year, \
      g.mbid::text AS art FROM mb_release_group g LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
      WHERE g.mbid = COALESCE((SELECT release_group_mbid FROM mb_release WHERE mbid = $1::text::uuid), \
        $1::text::uuid)";
 
-/// The recording's earliest release by year gives the album, year and cover.
-/// Its artist is the one the member catalogue names, so a card never reads
-/// "Various Artists" where the track has a performer.
 fn track_sql() -> &'static str {
     static SQL: OnceLock<String> = OnceLock::new();
     with_artist_join(
@@ -106,7 +91,6 @@ fn track_sql() -> &'static str {
     )
 }
 
-/// `None` when the MBID is unknown.
 pub async fn read(db: &impl PgQuery, target: &Target) -> Result<Option<Share>, Error> {
     let sql = match target.kind {
         Kind::Track => track_sql(),

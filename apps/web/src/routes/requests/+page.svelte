@@ -26,9 +26,7 @@
 	const refreshFailed = 'Requested. Couldn’t refresh the release; try again shortly.';
 	const sessionChanged = 'Your session changed. Reload this page to continue.';
 	let owner: Fence | undefined;
-	/** The session every track-request call is bound to, read before the first summary. */
 	let binding: string | undefined;
-	/** `restart` reloads after a 412; `restarted` stays set until that reload shows a summary. */
 	let restart = false, restarted = false, resetTried = 0;
 	let summary = $state.raw<TrackRequestSummary | null>(null);
 	let request = $state<AbortController>();
@@ -63,7 +61,6 @@
 		error = message;
 	}
 
-	/** Failures that end the page: sign-in, switch-off, account deletion. */
 	function fatal(cause: unknown): boolean {
 		if (!(cause instanceof ApiError)) return false;
 		if (cause.status === 401) return clear('Sign in to request missing tracks.', true), true;
@@ -73,7 +70,6 @@
 		return false;
 	}
 
-	/** The server saw another session: drop every account view and the quota prompt, then reread once. */
 	function invalidate() {
 		withdrawPaywall();
 		if (restarted) return clear(sessionChanged);
@@ -81,14 +77,12 @@
 		restart = restarted = true;
 	}
 
-	// A spent month unlocks at `resets_at`: refresh then while the tab is visible, and again on its return.
 	$effect(() => {
 		const at = (summary?.quota?.resets_at ?? 0) * 1000;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const check = () => untrack(() => {
 			clearTimeout(timer);
 			if (!at || document.visibilityState !== 'visible') return;
-			// Retry at most once a minute while the server still reports the passed reset.
 			const wait = Math.max(at - Date.now(), resetTried + 60_000 - Date.now());
 			if (wait > 0 || request || !owner) return void (timer = setTimeout(check, Math.min(Math.max(wait, 1_000), 2 ** 31 - 1)));
 			resetTried = Date.now();
@@ -105,11 +99,6 @@
 		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
 
-	/**
-	 * Read the session binding if none is held, then the summary under it. A 404 means the
-	 * feature is switched off and clears the page; with `kept`, other failures call it instead
-	 * of clearing. A summary read under another session invalidates every account view.
-	 */
 	async function load(fence: Fence | undefined, kept?: () => void) {
 		const fail = (cause: unknown) => {
 			if (fatal(cause)) return;
@@ -128,18 +117,15 @@
 		await run(fence, (client, signal) => client.readTrackRequests(signal), (data, guard) => {
 			if (binding !== expected || data.binding !== expected) return invalidate();
 			owner = guard;
-			// Allowance is back (the monthly reset): withdraw the refusal and the paywall a 402 showed.
 			if (limitHit && !quotaSpent(data.quota)) { limitHit = false; withdrawPaywall(TRACK_REQUESTS_DIMENSION); if (actionError === spentText) actionError = ''; }
 			summary = data;
 			restarted = false;
 		}, fail);
 	}
 
-	/** A 404, a transport failure with no status or the request deadline may mean the feature was switched off. */
 	const needsRecheck = (cause: unknown) => cause instanceof TypeError ||
 		(cause instanceof ApiError && (cause.status === 404 || !cause.status || cause.code === 'request_timeout'));
 
-	/** After an item 404 or transport failure, check whether the feature was switched off; a failed check hides the page too. */
 	async function recheck(fence: Fence) {
 		if (owner === fence) await load(fence);
 	}
@@ -151,7 +137,6 @@
 		request = attempt;
 		try {
 			const guard = fence ?? await account.capture();
-			// Box the settled outcome: hold the auth lock for dispatch, not the network wait.
 			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
 				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: guard, binding } }), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
@@ -172,11 +157,9 @@
 		}
 	}
 
-	/** Shared handling for search, release and create failures that keep the page. */
 	function inlineFailure(cause: unknown, fallback: string) {
 		if (fatal(cause)) return;
 		if (cause instanceof ApiError) {
-			// A plan disabled or lapsed mid-session: show the paid-plan state.
 			if (cause.status === 403 && cause.code === 'forbidden' && summary) {
 				summary = { ...summary, eligible: false, quota: null };
 				results = release = null;
@@ -195,7 +178,6 @@
 		const text = query.trim();
 		if (!isTrackRequestQuery(text)) {
 			queryError = queryRule;
-			// Focus the field after a failed submit so its error is announced with it.
 			return void queryInput?.focus();
 		}
 		queryError = actionError = notice = '';
@@ -211,10 +193,6 @@
 		if (check) await recheck(fence);
 	}
 
-	/**
-	 * Open a release from the results, or with `focus` false refresh the one shown after a request.
-	 * A refresh applies only while that release is still open, and reports `failed` when non-empty.
-	 */
 	async function openRelease(hit: TrackRequestReleaseHit, focus = true, failed = '') {
 		if (request || !owner) return;
 		const fence = owner;
@@ -232,7 +210,6 @@
 			}
 		}, (cause) => {
 			check = needsRecheck(cause);
-			// A failed refresh never reverts the request already confirmed on screen.
 			if (!focus) return void (fatal(cause) || (failed && (actionError = failed)));
 			if (cause instanceof ApiError && cause.status === 404) return void (actionError = 'That release is no longer in the catalogue.');
 			inlineFailure(cause, 'Couldn’t open that release. Try again.');
@@ -240,7 +217,6 @@
 		if (check) await recheck(fence);
 	}
 
-	/** Close the release and return focus to the result that opened it. */
 	async function backToResults() {
 		release = null;
 		await tick();
@@ -257,7 +233,6 @@
 		actionError = notice = '';
 		const fence = owner;
 		const shown = release.release;
-		// Only a confirmed write may report "Requested"; failures keep their own message.
 		let confirmed = false, check = false;
 		await run(fence, (client, signal) => client.createTrackRequest(kind, mbid, signal), (created) => {
 			confirmed = true;
@@ -277,8 +252,6 @@
 			}
 			inlineFailure(cause, 'The request wasn’t confirmed. Check “Your requests” before trying again.');
 		});
-		// Refresh quota and your list, then the release's states if it is still open; never resend the write.
-		// The summary refresh also clears the page when the feature was switched off.
 		if (owner !== fence) return;
 		await load(fence, check ? undefined : () => { if (confirmed) actionError = refreshFailed; });
 		if (owner === fence && summary?.eligible && release?.release.mbid === shown.mbid)
@@ -506,7 +479,6 @@
 	.banner.spent > :global(svg) { color: var(--nt-accent); }
 	main.requests form [role='alert'] { padding: 0; background: none; }
 	.notice:not(:empty) { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
-	/* An empty live region must stay in the DOM; cancel the stack gap it would otherwise add. */
 	.notice:empty { margin-block-start: calc(-1 * var(--nt-space-px-12)); }
 	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
 	.field { position: relative; flex: 1 1 16rem; display: flex; align-items: center; }

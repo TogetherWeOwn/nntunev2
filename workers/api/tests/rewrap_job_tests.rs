@@ -1,17 +1,3 @@
-//! Bounded/resumable KEK re-wrap job over a synthetic staging-equivalent
-//! store (`workers/api/src/rotation.rs`,
-//! `docs/security/kek-rotation.md` §6).
-//!
-//! These are the implementer's integration tests: a rusqlite fixture stands
-//! in for the PlanetScale/Hyperdrive vault (same `provider_vaults` columns
-//! via migrations 0002 + 0015, same claim/CAS semantics), and the fake
-//! executes the historical fixture SQL. Drift from the original runbook
-//! SQL fails loudly. Fixtures are synthetic only (public repo: never
-//! real secrets, never real user ids); keys are random per test.
-//!
-//! Independent acceptance coverage lives with the Test Author; this file
-//! must not collide with their `*_acceptance.rs` files.
-
 #[path = "support/historical_vault_rotation_sql.rs"]
 mod historical_vault_rotation_sql;
 
@@ -72,8 +58,6 @@ fn fixture_db() -> Connection {
     // only (the acceptance file pins the raw Postgres text).
     db.execute_batch(&follow_up.replace("ADD COLUMN IF NOT EXISTS ", "ADD COLUMN "))
         .expect("apply KEK rotation follow-up migration");
-    // The job's progress DDL must execute verbatim on the fixture: it is
-    // written against the Postgres/sqlite overlap on purpose.
     db.execute_batch(ROTATION_RUNS_DDL)
         .expect("rotation_runs DDL must execute on the fixture");
     db
@@ -136,7 +120,6 @@ fn count_where(db: &Connection, predicate: &str) -> i64 {
     .expect("count vault rows")
 }
 
-/// Synthetic key set for the job: random per-test keys, no fixture reuse.
 struct FakeKeks {
     keys: HashMap<u32, [u8; 32]>,
 }
@@ -158,20 +141,12 @@ impl KekSource for FakeKeks {
     }
 }
 
-/// Concurrent-write injector: before the CAS for `user_id`, either replace
-/// the row envelope (fresh DEK + payload under the configured PUT version,
-/// as a vault PUT would) or delete the row outright, `remaining` times. A
-/// same-version racing PUT loses the CAS by design; a PUT already at the
-/// target version (or a delete) exercises the Gone path instead.
 struct ContentionRule {
     user_id: String,
     remaining: u64,
     delete: bool,
 }
 
-/// rusqlite-backed [`RewrapStore`]: executes the job's SQL consts with
-/// `$name` placeholders substituted positionally, so the consts stay pinned
-/// to real behavior rather than drifting from it.
 struct SqliteRewrapStore<'a> {
     db: &'a Connection,
     run_seq: Cell<u64>,
@@ -254,10 +229,6 @@ impl<'a> SqliteRewrapStore<'a> {
 }
 
 fn sqlite_of(template: &str, bindings: &[(&str, String)]) -> (String, Vec<rusqlite::types::Value>) {
-    // Substitute `$name` placeholders positionally; an unknown placeholder
-    // fails loudly so a renamed binding cannot silently change the SQL.
-    // All-digit bindings ride as integers (versions, limits, timestamps);
-    // everything else rides as text (user ids, wrap ciphertext).
     let mut sql = String::new();
     let mut values: Vec<rusqlite::types::Value> = Vec::new();
     let mut rest = template;
@@ -342,8 +313,6 @@ impl RewrapStore for SqliteRewrapStore<'_> {
         rewrapped: &RewrappedEnvelope,
         now_secs: u64,
     ) -> Result<CasRewrapOutcome, StoreError> {
-        // A test-configured racing write lands between the claim read and
-        // the CAS write, exactly the interleaving the CAS guard exists for.
         self.maybe_race(user_id);
         let (sql, values) = sqlite_of(
             CAS_REWRAP_SQL,
@@ -376,7 +345,6 @@ impl RewrapStore for SqliteRewrapStore<'_> {
         to_version: u32,
         now_secs: u64,
     ) -> Result<RunRecord, JobError> {
-        // Every backend enforces the shared run shape before inserting.
         nntune_api::rotation::validate_new_run(env, from_version, to_version)?;
         let seq = self.run_seq.get() + 1;
         self.run_seq.set(seq);
@@ -409,8 +377,6 @@ impl RewrapStore for SqliteRewrapStore<'_> {
                 updated_at: now_secs,
                 finished_at: None,
             }),
-            // The partial-unique open-run index fired: a pass is already
-            // running for this (env, target). Any other outcome is a bug.
             _ => Err(JobError::PassAlreadyRunning),
         }
     }
@@ -476,8 +442,6 @@ impl RewrapStore for SqliteRewrapStore<'_> {
         if changed == 1 {
             Ok(())
         } else {
-            // Zero rows: the run closed (or never existed) under this pass.
-            // Fail closed rather than report progress into the void.
             Err(StoreError)
         }
     }
@@ -489,8 +453,6 @@ impl RewrapStore for SqliteRewrapStore<'_> {
                 params![now_secs as i64, run_id],
             )
             .map_err(|_| StoreError)?;
-        // Idempotent: a double close (crash between close and ack) is a
-        // no-op, never an error.
         Ok(())
     }
 }
@@ -535,8 +497,6 @@ fn job_sql_consts_match_the_runbook_claim_and_cas_contract() {
     let runbook = runbook_text();
     let section_6 = runbook_section(&runbook, "## 6.");
 
-    // The claim SELECT is normative §6 text with a bound batch size (`LIMIT
-    // $3`, §6: batch ≤ 100 rows); the job const must carry it verbatim.
     let claim_start = section_6
         .find("SELECT user_id, kek_version, dek_wrapped, dek_wrapped_nonce")
         .expect("runbook §6 must document the claim SELECT");
@@ -642,7 +602,6 @@ fn pass_resumes_from_persisted_cursor_without_rewrapping_twice() {
     let store = SqliteRewrapStore::new(&db, old_kek, OLD_VERSION);
     let mut run =
         block_on(store.open_run("staging", OLD_VERSION, NEW_VERSION, NOW)).expect("open run");
-    // Pass 1: one batch of two rows, then the bound stops the pass.
     let first = block_on(nntune_api::rotation::run_rewrap_pass(
         &store,
         &keks,
@@ -658,8 +617,6 @@ fn pass_resumes_from_persisted_cursor_without_rewrapping_twice() {
     assert!(!first.complete, "the bound must stop the pass early");
     assert_eq!(run.cursor.as_deref(), Some("user-01"));
 
-    // A fresh pass handle resumes the SAME run from the persisted cursor
-    // (Worker-eviction shape: no in-memory cursor survives).
     let mut resumed = block_on(store.load_open_run("staging", NEW_VERSION))
         .expect("load run")
         .expect("run persists across passes");
@@ -715,7 +672,6 @@ fn persistent_contention_defers_the_row_for_a_later_run() {
     );
 
     let store = SqliteRewrapStore::new(&db, old_kek, OLD_VERSION);
-    // Every CAS attempt for the hot row loses to a fresh PUT.
     store.contend("hot-user", u64::MAX);
     let mut run =
         block_on(store.open_run("staging", OLD_VERSION, NEW_VERSION, NOW)).expect("open run");
@@ -736,14 +692,11 @@ fn persistent_contention_defers_the_row_for_a_later_run() {
         "the deferred row keeps its version for a later run"
     );
     assert_eq!(hot_rewrapped_at, None);
-    // The racing PUTs (not the stale rewraps) own the row: it decrypts
-    // under the OLD key with the racing payload intact.
     assert_eq!(
         decrypt_vault(&old_kek, "hot-user", &hot_after).expect("hot row intact"),
         b"racing payload for hot-user"
     );
 
-    // A later run (contention gone) picks the deferred row up.
     block_on(store.close_run(&run.id, NOW + 1)).expect("close run");
     *store.contention.borrow_mut() = None;
     let mut later = block_on(store.open_run("staging", OLD_VERSION, NEW_VERSION, NOW + 2))
@@ -776,15 +729,11 @@ fn poison_rows_are_counted_and_skipped_without_aborting_the_pass() {
         b"good synthetic credentials",
     );
 
-    // Poison 1: malformed wrapped DEK (not base64).
     seed_user(&db, "corrupt-user");
     let mut corrupt = encrypt_vault(&old_kek, OLD_VERSION, "corrupt-user", b"corrupt").unwrap();
     corrupt.dek_wrapped_b64url = "!!!not-base64!!!".to_string();
     insert_vault_row(&db, "corrupt-user", &corrupt, 20);
 
-    // Poison 2: KEK version with no provisioned key. Version 0 claims
-    // (0 < to_version) but no key set provisions it, so the version-pinned
-    // selector fails the row without attempting crypto.
     seed_vault_row(
         &db,
         "unknown-user",
@@ -793,7 +742,6 @@ fn poison_rows_are_counted_and_skipped_without_aborting_the_pass() {
         b"unknown-version synthetic",
     );
 
-    // Poison 3: tampered wrap tag (valid alphabet, wrong ciphertext).
     seed_user(&db, "tampered-user");
     let mut tampered = encrypt_vault(&old_kek, OLD_VERSION, "tampered-user", b"tampered").unwrap();
     let mut chars: Vec<char> = tampered.dek_wrapped_b64url.chars().collect();
@@ -860,7 +808,6 @@ fn second_full_pass_is_a_noop() {
     assert_eq!((first.done, first.complete), (1, true));
     block_on(store.close_run(&run.id, NOW + 1)).expect("close run");
 
-    // The §5 invariant-3 second pass: a fresh run finds nothing left.
     let mut second_run = block_on(store.open_run("staging", OLD_VERSION, NEW_VERSION, NOW + 2))
         .expect("open second run");
     let second = block_on(nntune_api::rotation::run_rewrap_pass(
@@ -896,7 +843,6 @@ fn invalid_params_are_rejected_before_any_write() {
     );
     let store = SqliteRewrapStore::new(&db, old_kek, OLD_VERSION);
 
-    // open_run rejects a non-rotation (from >= to) and an empty env.
     assert!(matches!(
         block_on(store.open_run("staging", NEW_VERSION, NEW_VERSION, NOW)),
         Err(JobError::InvalidParams(_))
@@ -927,7 +873,6 @@ fn invalid_params_are_rejected_before_any_write() {
             max_batches: 0,
             ..params_for(NEW_VERSION)
         },
-        // Target mismatch between the pass and its run: fail closed.
         RewrapParams {
             to_version: NEW_VERSION + 1,
             ..params_for(NEW_VERSION + 1)
@@ -943,8 +888,6 @@ fn invalid_params_are_rejected_before_any_write() {
             "params must be rejected before any claim"
         );
     }
-    // A live pass over a transient (never-opened) run is a caller bug: the
-    // pass must refuse rather than rewrap rows it cannot record.
     let mut transient = RunRecord::transient("staging", OLD_VERSION, NEW_VERSION, NOW);
     assert!(matches!(
         block_on(nntune_api::rotation::run_rewrap_pass(
@@ -977,7 +920,6 @@ fn unknown_target_key_fails_closed_before_any_claim() {
         OLD_VERSION,
         b"key synthetic credentials",
     );
-    // The key set holds OLD + NEW only; the run targets an unprovisioned 3.
     let store = SqliteRewrapStore::new(&db, old_kek, OLD_VERSION);
     let mut run = block_on(store.open_run("staging", OLD_VERSION, 3, NOW)).expect("open run");
     let outcome = block_on(nntune_api::rotation::run_rewrap_pass(
@@ -1014,9 +956,7 @@ fn second_open_run_for_same_env_and_target_is_rejected() {
         ),
         "a second pass for the same (env, target) must be refused"
     );
-    // A different environment is an independent rotation.
     let prod = block_on(store.open_run("prod", OLD_VERSION, NEW_VERSION, NOW)).expect("prod run");
-    // A different target is an independent rotation.
     let v3 = block_on(store.open_run("staging", NEW_VERSION, 3, NOW)).expect("v3 run");
     block_on(store.close_run(&run.id, NOW + 1)).expect("close run");
     block_on(store.close_run(&run.id, NOW + 1)).expect("double close is a no-op");
@@ -1024,8 +964,6 @@ fn second_open_run_for_same_env_and_target_is_rejected() {
         .expect("reopen after close");
     assert_ne!(reopened.id, run.id);
 
-    // The singleton is per (env, target): the prod and v3 runs neither see
-    // staging rows (all fixtures target v2) nor disturb them.
     let _ = (keks, prod, v3);
 }
 
@@ -1087,8 +1025,6 @@ fn claim_and_envelope_debug_redacts_wrap_ciphertext() {
         !dumped.contains(sentinel_wrapped) && !dumped.contains(sentinel_nonce),
         "envelope Debug must never carry wrap ciphertext: {dumped}"
     );
-    // The alternate format must redact too: `{:#?}` leaks through a
-    // derived pretty printer when only `{}` is manual.
     let pretty = format!("{claim:#?}");
     assert!(
         !pretty.contains(sentinel_wrapped) && !pretty.contains(sentinel_nonce),
@@ -1115,7 +1051,6 @@ fn job_module_emits_no_log_calls_and_errors_carry_no_ciphertext() {
             "job module must not contain {forbidden} (ciphertext must have no log path)"
         );
     }
-    // Job errors are scalar-only: no variant can format a blob.
     let sentinel = "c2VudGluZWwtY2lwaGVydGV4dA";
     for error in [
         JobError::InvalidParams("synthetic reason"),
@@ -1149,9 +1084,6 @@ fn worker_config_serves_as_the_job_key_source() {
     )
     .expect("valid synthetic config")
     .with_prior_keks(vec![(OLD_VERSION, old_kek)]);
-    // The job resolves row keys through the version-pinned selector: the
-    // current key for the write version, retained priors otherwise, and no
-    // fallback for unknown versions.
     assert_eq!(KekSource::kek(&config, NEW_VERSION), Some(&new_kek));
     assert_eq!(KekSource::kek(&config, OLD_VERSION), Some(&old_kek));
     assert_eq!(KekSource::kek(&config, 99), None);
@@ -1182,12 +1114,6 @@ fn worker_config_serves_as_the_job_key_source() {
     );
 }
 
-/// A multi-batch dry-run must page through every batch exactly once: five
-/// rows with `batch_limit: 2` report scanned/done 5/5 and complete, while
-/// the run record (cursor, counts) and every vault byte stay untouched.
-///
-/// Mutant killed: a cursor that only advances for live passes re-claims
-/// the first batch forever (scanned/done 20/20, complete false).
 #[test]
 fn dry_run_multi_batch_paginates_and_leaves_the_run_untouched() {
     let db = fixture_db();
@@ -1256,12 +1182,6 @@ fn dry_run_multi_batch_paginates_and_leaves_the_run_untouched() {
     );
 }
 
-/// A row PUT at the target version between claim and CAS is Gone: it
-/// counts scanned-only (no done/failed/deferred), still advances the
-/// cursor, and the newer envelope survives untouched.
-///
-/// Mutant killed: treating the reload-at-target arm as Failed (or
-/// retrying it) turns this pass red.
 #[test]
 fn row_put_at_target_mid_pass_counts_gone_and_keeps_the_newer_envelope() {
     let db = fixture_db();
@@ -1274,8 +1194,6 @@ fn row_put_at_target_mid_pass_counts_gone_and_keeps_the_newer_envelope() {
         b"stale synthetic credentials",
     );
 
-    // The racing PUT lands at the TARGET version: by CAS time this row no
-    // longer needs the pass.
     let store = SqliteRewrapStore::new(&db, new_kek, NEW_VERSION);
     store.contend("gone-user", 1);
     let mut run =
@@ -1314,11 +1232,6 @@ fn row_put_at_target_mid_pass_counts_gone_and_keeps_the_newer_envelope() {
     );
 }
 
-/// A row deleted between claim and CAS is Gone: it counts scanned-only,
-/// siblings still rewrap, and the cursor ends past the surviving row.
-///
-/// Mutant killed: treating the reload-None arm as Failed (or retrying
-/// it) turns this pass red.
 #[test]
 fn row_deleted_mid_pass_counts_gone_without_touching_siblings() {
     let db = fixture_db();

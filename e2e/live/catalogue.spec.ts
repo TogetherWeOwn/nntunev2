@@ -2,12 +2,10 @@ import { audio, expect, expectCovers, liveSuite, LOVER, playAlbum, playLover, te
 
 const ARTIST = '/artist/20244d07-534f-4eff-b4d4-930878889970';
 const LOVER_RELEASE = '/album/1390df0b-e470-426d-bec6-8ba50190fdaa';
-// In Flames "Clayman": the 2000 album and its 2020 20th Anniversary Edition share recordings but not audio.
 const CLAYMAN = '/album/088345b2-2604-344d-bf53-0fc1628629b8';
 const CLAYMAN_2020 = '/album/2db7d61a-b687-4956-b67c-105a56011bef';
 const results = (q: string, type: string) => `/search?${new URLSearchParams({ q, type })}`;
 const cards = (page: import('@playwright/test').Page, kind: 'artist' | 'album') => page.locator(`main article a.title[href^="/${kind}/"]`);
-// The member request list returns the newest rows only, with no cursor to read the rest.
 const REQUEST_LIST_MAX = 100;
 
 type MemberRequest = { kind: 'release' | 'recording'; mbid: string; title: string; progress: string };
@@ -15,7 +13,6 @@ type Track = { mbid: string; title: string; available: boolean };
 type Tracks = { tracks: Track[] };
 const titleKey = (title: string) => title.trim().toLowerCase();
 
-/** A same-origin GET from the signed-in page, so it carries the member's session. */
 const read = <T>(page: import('@playwright/test').Page, url: string, headers: Record<string, string> = {}) =>
   page.evaluate(async ([target, sent]) => {
     const response = await fetch(target, { headers: sent, cache: 'no-store' });
@@ -159,7 +156,6 @@ liveSuite('live catalogue', () => {
       const card = page.locator('main article').first();
       const empty = page.getByRole('heading', { name: 'No new releases yet' });
       const more = page.getByRole('button', { name: 'Show more' });
-      // Releases we can't play are hidden, so a page can hold none and still continue.
       for (let hop = 0; hop < 5; hop++) {
         await expect(card.or(empty).or(more).first()).toBeVisible();
         if ((await card.isVisible()) || !(await more.isVisible())) break;
@@ -225,7 +221,6 @@ liveSuite('live catalogue', () => {
           unplayable.push(`unplayable: ${title}: no tracks (HTTP ${release.status})`);
           continue;
         }
-        // Opened by its release id, the album page shows the requested edition.
         const shown = await read<Tracks>(page, `/v1/release-groups/${mbid}`);
         const playable = shown?.body?.tracks.filter((track) => track.available) ?? [];
         const recordings = new Set(playable.map((track) => track.mbid));

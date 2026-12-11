@@ -17,9 +17,6 @@ from pathlib import Path
 
 from etl import COPY_ENCODE, MAX_COPY_ROW, NULL, decode_copy_text, validate_timestamp
 
-# Parent-first for upserts, reverse for deletes. These are the ten projections
-# consumed by import.sh. Audit columns are deliberately excluded from the keys
-# and row comparisons.
 TABLES = {
     "artist": ("mbid name sort_name \"type\" country", (0,), (3, 4)),
     "release_group": ("mbid name artist_mbid \"type\"", (0,), (2, 3)),
@@ -37,7 +34,7 @@ LAG_LIMIT_SECONDS = 96 * 60 * 60
 STATE = "public.mb_cc0_refresh_state"
 SEARCH_VIEWS_INTERVAL = 24 * 60 * 60
 SEARCH_VIEWS = ["public.mb_search_artist", "public.mb_search_album", "public.mb_search_track"]
-SEARCH_VIEWS_TIMEOUT = 3300000  # Under psql()'s one hour subprocess limit.
+SEARCH_VIEWS_TIMEOUT = 3300000
 
 
 class RefreshError(Exception):
@@ -228,11 +225,6 @@ def psql(*, statement=None, script=None, statement_timeout=300000):
 
 
 def refresh_search_views(work):
-    """Rebuild and vacuum the mb_search_* views (0077) if the last rebuild is over a day old.
-
-    Popularity moves slowly and a rebuild reads the whole mirror, so each job
-    stamps its own work directory. The first call also populates them.
-    """
     stamp = work / "search-views.refreshed"
     if stamp.exists() and time.time() - stamp.stat().st_mtime < SEARCH_VIEWS_INTERVAL:
         return False

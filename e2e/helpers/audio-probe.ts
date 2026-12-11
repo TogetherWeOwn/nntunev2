@@ -3,12 +3,9 @@ export interface ProbeEvent { t: number; type: 'playing' | 'pause' | 'ended'; sr
 export interface Probe { taps: number; windowMs: number; samples: ProbeSample[]; events: ProbeEvent[] }
 export interface Silence { startT: number; ms: number }
 export interface Handover {
-  /** Longest silence around the hand-over, 0 when there is none. */
   gapMs: number;
-  /** How long the two tracks were both playing; 0 for a plain hand-over. */
   overlapMs: number;
   steadyDb: number;
-  /** Lowest and highest smoothed level around the hand-over, relative to the steady level. */
   minDb: number;
   maxDb: number;
   peak: number;
@@ -24,13 +21,11 @@ const power = (sample: ProbeSample) => sample.rms * sample.rms;
 const inside = (samples: readonly ProbeSample[], from: number, to: number) => samples.filter(({ t }) => t >= from && t <= to);
 const mean = (values: readonly number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 
-/** Level of the audible samples between two times, in dBFS RMS. */
 export function levelDb(samples: readonly ProbeSample[], from: number, to: number, floorDb = SILENCE_DB) {
   const audible = inside(samples, from, to).filter((sample) => toDb(power(sample)) > floorDb);
   return audible.length ? toDb(mean(audible.map(power))) : FLOOR_DB;
 }
 
-/** Silences with sound on both sides, so the quiet before the first and after the last track never counts. */
 export function silences(probe: Probe, from: number, to: number, floorDb = SILENCE_DB, minMs = 25): Silence[] {
   const samples = inside(probe.samples, from, to);
   const quiet = (sample: ProbeSample) => toDb(power(sample)) <= floorDb;
@@ -61,11 +56,6 @@ function eventTime(probe: Probe, type: ProbeEvent['type'], src: string) {
   return event.t;
 }
 
-/**
- * Judges the change from one source to the next from the output samples and the media events.
- * The steady level is the mean of what played just before and just after, so two tracks of equal
- * loudness make `minDb` and `maxDb` read as the dip and the bump of the blend itself.
- */
 export function analyseHandover(probe: Probe, outgoing: string, incoming: string, steadyMs = 1200): Handover {
   const ended = eventTime(probe, 'ended', outgoing);
   const started = eventTime(probe, 'playing', incoming);

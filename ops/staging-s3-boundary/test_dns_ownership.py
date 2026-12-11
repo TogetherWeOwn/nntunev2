@@ -1,5 +1,3 @@
-"""Exercise DNS cleanup selection with synthetic provider readbacks."""
-
 from dataclasses import replace
 import unittest
 

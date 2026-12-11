@@ -136,3 +136,18 @@ fn error_codes_use_public_messages_and_registry_status() {
     assert_eq!((refusal.status, refusal.api_error.status), (503, 503));
     assert_eq!(refusal.retry_after.as_deref(), Some("2"));
 }
+
+#[test]
+fn enrolled_playback_charges_the_clock_log_only_after_the_response() {
+    let worker: String = include_str!("../src/enrolled_playback/route/worker.rs")
+        .split_whitespace()
+        .collect();
+    let played = worker.find("select(pin!(").expect("the play future");
+    let charged = worker.find("admit_log_only(").expect("the log-only charge");
+    assert!(
+        played < charged
+            && worker.contains("cost_ms:range_cost_ms(interval.len(),")
+            && worker.contains("enforce:false,"),
+        "charge the bytes actually written, after the client is done, without refusing playback"
+    );
+}

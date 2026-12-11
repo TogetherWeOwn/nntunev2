@@ -1,9 +1,3 @@
-/**
- * Hosts the mini player in its own small window: a Document Picture-in-Picture
- * window where the browser has one, otherwise a small popup. Opening never
- * throws; it answers false when no window could be made.
- */
-
 type DocumentPip = { requestWindow(options?: { width?: number; height?: number }): Promise<Window> };
 
 const POPUP_NAME = 'nntune-mini-player';
@@ -14,7 +8,6 @@ function documentPip(): DocumentPip | undefined {
 	return (globalThis as { documentPictureInPicture?: DocumentPip }).documentPictureInPicture;
 }
 
-/** Document Picture-in-Picture anywhere, or a popup on a device with a mouse; phones and tablets get neither. */
 export function miniPlayerSupported(): boolean {
 	if (typeof window === 'undefined') return false;
 	return !!documentPip() || (typeof matchMedia === 'function' && matchMedia('(pointer: fine)').matches);
@@ -52,7 +45,7 @@ function mirrorAppearance(from: Document, to: Document): () => void {
 async function requestWindow(): Promise<Window | null> {
 	const pip = documentPip();
 	if (pip) {
-		try { return await pip.requestWindow(SIZE); } catch { /* Fall back to a popup. */ }
+		try { return await pip.requestWindow(SIZE); } catch {}
 	}
 	try {
 		return window.open('', POPUP_NAME, `popup,width=${SIZE.width},height=${SIZE.height}`);
@@ -60,16 +53,11 @@ async function requestWindow(): Promise<Window | null> {
 }
 
 export interface MiniPlayerHost {
-	/** Opens the window, or focuses it when it is already open. Resolves false when none could open. */
 	open(): Promise<boolean>;
 	close(): void;
 	destroy(): void;
 }
 
-/**
- * `mount` draws into the new window's root element and returns how to take it
- * down. `onchange` reports every open/closed transition.
- */
 export function createMiniPlayerHost(
 	mount: (root: HTMLElement, target: Window) => () => void,
 	onchange: (open: boolean) => void
@@ -90,7 +78,7 @@ export function createMiniPlayerHost(
 		const win = await requestWindow();
 		if (!win) return false;
 		if (destroyed) {
-			try { win.close(); } catch { /* Nothing left to close. */ }
+			try { win.close(); } catch {}
 			return false;
 		}
 		try {
@@ -114,8 +102,8 @@ export function createMiniPlayerHost(
 				win.removeEventListener('pagehide', release);
 				window.removeEventListener('pagehide', release);
 				stopMirroring();
-				try { unmount(); } catch { /* The window is already gone. */ }
-				try { if (!win.closed) win.close(); } catch { /* Closing is best effort. */ }
+				try { unmount(); } catch {}
+				try { if (!win.closed) win.close(); } catch {}
 			};
 			win.addEventListener('pagehide', release);
 			window.addEventListener('pagehide', release);
@@ -123,7 +111,7 @@ export function createMiniPlayerHost(
 			onchange(true);
 			return true;
 		} catch {
-			try { win.close(); } catch { /* Nothing left to close. */ }
+			try { win.close(); } catch {}
 			return false;
 		}
 	}
@@ -132,7 +120,7 @@ export function createMiniPlayerHost(
 		async open() {
 			if (destroyed) return false;
 			if (active && !active.win.closed) {
-				try { active.win.focus(); } catch { /* Focus is a hint. */ }
+				try { active.win.focus(); } catch {}
 				return true;
 			}
 			release();

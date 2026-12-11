@@ -1,9 +1,5 @@
 const SIDE = 24;
 
-/**
- * The cover's dominant colour from RGBA pixels: the most populated 4-bit colour bucket, with
- * greys and near-blacks/whites ignored so a mostly-white sleeve still yields its accent.
- */
 export function dominantColour(pixels: Uint8ClampedArray): string | null {
 	const buckets = new Map<number, { count: number; r: number; g: number; b: number }>();
 	for (let i = 0; i + 3 < pixels.length; i += 4) {
@@ -22,14 +18,10 @@ export function dominantColour(pixels: Uint8ClampedArray): string | null {
 	return `#${hex(best.r)}${hex(best.g)}${hex(best.b)}`;
 }
 
-/**
- * Samples a cover on a canvas. Resolves null, never rejects, when the image will not load or its
- * pixels are off limits (a cross-origin cover without CORS headers taints the canvas), so callers
- * fall back to the accent tint. Same-origin covers are read as-is; cross-origin ones ask for CORS.
- */
 export async function sampleCoverColour(src: string, signal?: AbortSignal): Promise<string | null> {
 	try {
 		const image = new Image();
+		// A cross-origin cover without CORS headers taints the canvas, and getImageData then throws.
 		if (new URL(src, window.location.href).origin !== window.location.origin) image.crossOrigin = 'anonymous';
 		image.src = src;
 		await image.decode();

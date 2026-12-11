@@ -1,4 +1,3 @@
-/** Device-local sound only: no track, provider or account identity. */
 export interface SoundPreference {
 	volume: number;
 	muted: boolean;
@@ -14,7 +13,6 @@ function defaults(): SoundPreference {
 function validSound(value: unknown): value is SoundPreference {
 	if (typeof value !== 'object' || !value) return false;
 	const sound = value as Partial<SoundPreference>;
-	// The closed interval also rejects NaN and both infinities.
 	return typeof sound.volume === 'number' && sound.volume >= 0 &&
 		sound.volume <= 1 && typeof sound.muted === 'boolean';
 }
@@ -25,9 +23,7 @@ export function parseSoundPreference(raw: string | null, fallback = defaults()):
 		if (validSound(value) && (value as { version?: unknown }).version === 1) {
 			return { volume: value.volume, muted: value.muted };
 		}
-	} catch {
-		// Ignore the entire malformed record without clearing storage.
-	}
+	} catch {}
 	return fallback;
 }
 
@@ -47,9 +43,7 @@ export function loadSoundPreference(storage: SoundStorage, fallback = defaults()
 export function saveSoundPreference(storage: SoundStorage, value: SoundPreference): void {
 	try {
 		storage?.setItem(SOUND_PREFERENCE_STORAGE_KEY, serializeSoundPreference(value));
-	} catch {
-		// Quota/privacy failures never prevent live controls or transport.
-	}
+	} catch {}
 }
 
 /** Read back actual values: some platforms throw or silently ignore volume writes. */
@@ -59,9 +53,7 @@ export function applySoundPreference(
 ): SoundPreference & { restricted: boolean } {
 	try {
 		if (element.volume !== preference.volume) element.volume = preference.volume;
-	} catch {
-		// System-controlled volume: leave transport and the chosen mute alone.
-	}
+	} catch {}
 	try {
 		if (element.muted !== preference.muted) element.muted = preference.muted;
 	} catch {

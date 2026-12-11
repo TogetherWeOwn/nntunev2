@@ -1,7 +1,3 @@
-//! OriginalSourceV1: one backed file in a shared `track_sources` row.
-//! This is private source metadata, not a media cipher or a public manifest.
-//! The API owns seal/open; ingest and stream never receive its keys.
-
 use std::collections::HashSet;
 use std::fmt;
 
@@ -22,7 +18,6 @@ pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 pub const MAX_ARTICLES: usize = 4096;
 pub const MAX_REFERENCE_BYTES: usize = 998;
 
-// Each article contributes a nonempty decoded part bounded by its wire cap.
 fn extent_fits_articles(bytes: u64, count: usize) -> bool {
     let count = count as u64;
     bytes >= count
@@ -31,7 +26,6 @@ fn extent_fits_articles(bytes: u64, count: usize) -> bool {
             .is_some_and(|max| bytes <= max)
 }
 
-/// Errors intentionally never carry a source value or a parser diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceError {
     Shape,
@@ -107,7 +101,6 @@ impl Article {
     }
 }
 
-/// No Debug or public Deserialize: callers cannot bypass the bounded parser.
 #[derive(Clone, Serialize)]
 pub struct OriginalSource {
     track_id: String,
@@ -184,8 +177,6 @@ fn bounded_articles<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Article>, D::
             f.write_str("bounded article sequence")
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            // Never reserve a stored size_hint/count. A rejected extra element
-            // is bounded independently and never grows the sequence past N.
             let mut out = Vec::new();
             while let Some(article) = seq.next_element()? {
                 if out.len() == MAX_ARTICLES {
@@ -243,7 +234,6 @@ impl OriginalSource {
             if s.ordinal != i || s.number != i + 1 {
                 return Err(SourceError::Shape);
             }
-            // Check before cloning even a caller-constructed parser File.
             if s.message_id.len() > MAX_REFERENCE_BYTES {
                 return Err(SourceError::Bounds);
             }
@@ -326,8 +316,6 @@ impl OriginalSource {
                 return Err(SourceError::Bounds);
             }
         }
-        // A bad hint is discarded by the reader, not confused with corrupt
-        // actual media. It cannot influence allocation or direct slicing.
         Ok(())
     }
 
@@ -340,8 +328,6 @@ impl OriginalSource {
         Ok(bytes)
     }
 
-    /// Fixed-shape parsing after authenticated open. Lexical preflight caps
-    /// strings (including escaped input) and depth before serde can allocate.
     pub fn parse(
         format: i16,
         bytes: &[u8],
@@ -391,8 +377,6 @@ fn preflight_json(bytes: &[u8]) -> Result<(), SourceError> {
                         break;
                     }
                     if b == b'\\' {
-                        // Skip one escaped byte only; serde validates Unicode
-                        // and escapes in this bounded token below.
                         i = i
                             .checked_add(1)
                             .filter(|&n| n <= bytes.len())

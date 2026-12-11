@@ -1,20 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Lifecycle acceptance, independent of redeem failure classification.
- *
- * Removing the post-await mounted/operation guard must fail the abandonment
- * cases: a late success must not redirect the new page, replace its account
- * label, or invalidate its library. Late errors must not render old recovery
- * UI or a paywall over the new page. The fetch double deliberately ignores
- * AbortSignal: cancelling transport alone is not a post-await lifecycle guard.
- *
- * Removing branch-entry focus must fail the focus cases. Focus may land on a
- * heading or alert, not on body after the previously focused button disappears;
- * ordinary keyboard interaction must not keep resetting focus to that target.
- * All tokens, accounts and library rows are synthetic. No backend is contacted.
- */
-
 const MAGIC_URL = '/auth/magic?token=fixture-lifecycle-token';
 const LABEL_KEY = 'nntune:signed-in-email';
 const CONTEXT_KEY = 'nntune.library.auth-context.v1';
@@ -40,7 +25,6 @@ declare global {
 	}
 }
 
-/** Hold only the external request; keep the API helper and all UI logic real. */
 async function deferRequest(page: Page, endpoint: string, outcome: Outcome): Promise<void> {
 	await page.addInitScript(
 		({ path, result }) => {
@@ -87,8 +71,6 @@ async function deferRequest(page: Page, endpoint: string, outcome: Outcome): Pro
 }
 
 async function flushRendering(page: Page): Promise<void> {
-	// A controlled response, its JSON body and Svelte's microtask flush settle
-	// before these frames. No wall-clock sleep races the held network request.
 	await page.evaluate(
 		() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
 	);
@@ -104,9 +86,6 @@ async function releaseRequest(page: Page): Promise<void> {
 	try {
 		await flushRendering(page);
 	} catch (error) {
-		// A buggy late redirect (or the live success control) can replace the
-		// document during the frame barrier. Let URL/storage assertions report
-		// that behavior rather than an evaluate-context teardown error.
 		if (!(error instanceof Error) || !error.message.includes('Execution context was destroyed')) {
 			throw error;
 		}
@@ -152,7 +131,7 @@ async function storedAccount(page: Page): Promise<(string | null)[][]> {
 	);
 }
 
-/** Real SvelteKit link navigation, NOT page.goto (which destroys pending JS). */
+/** Real SvelteKit link navigation, not page.goto, which destroys pending JS. */
 async function leaveMagic(page: Page): Promise<void> {
 	await page.evaluate(() => {
 		window.__magicDocument = 'same-document-fixture';
@@ -176,7 +155,6 @@ for (const outcome of [200, 401, 429, 'network-error'] as const) {
 		await page.getByRole('button', { name: /sign in with this link/i }).click();
 		await waitForRequest(page);
 		await leaveMagic(page);
-		// A new route/account owns this state before the old request settles.
 		await seedCurrentAccount(page);
 		const before = await storedAccount(page);
 		const destination = await page.locator('main').innerText();

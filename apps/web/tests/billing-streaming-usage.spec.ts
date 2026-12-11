@@ -13,7 +13,6 @@ async function mockBilling(
 		plans = null as Array<Record<string, unknown>> | null
 	} = {}
 ): Promise<void> {
-	// No unmocked billing/provider requests may leave the browser.
 	await page.route('**/v1/**', (route) => route.abort());
 	await page.route('**/v1/me/subscription', (route) =>
 		route.fulfill({
@@ -40,8 +39,6 @@ async function mockBilling(
 			})
 		})
 	);
-	// Registered last so it wins over the abort-all route above. Without
-	// `plans` the hydration read aborts and the static mirror stands.
 	if (plans) {
 		await page.route('**/v1/plans', (route) =>
 			route.fulfill({
@@ -119,11 +116,6 @@ for (const { label, options, notice } of [
 	});
 }
 
-// Regression: the meter and the 80%/95% warnings must score against the
-// cap hydrated from GET /v1/plans, not the static mirror (Plus = 100 h).
-// 90 h used crosses 80% of the mirror but only 45% of a 200 h live cap,
-// so deleting the hydration effect turns every assertion here red: the
-// meter would read 90/100 and an 80% warning would show and persist.
 test('meter and warnings score against the /v1/plans cap, not the mirror', async ({ page }) => {
 	await mockBilling(page, { streamSecondsMonth: 90 * 3600, plans: planRows(200) });
 	await page.goto('/account/billing');
@@ -135,8 +127,6 @@ test('meter and warnings score against the /v1/plans cap, not the mirror', async
 		'Streaming: 90.0 / 200 hrs (45%)'
 	);
 	await expect(page.locator('main')).not.toContainText("You've crossed 80%");
-	// The warning check runs only after hydration settles; the meter above
-	// already proves it has, so no shown-flag may exist for this period.
 	const shown = await page.evaluate(() => localStorage.getItem('nntune:usage-warning:2026-10:80'));
 	expect(shown).toBeNull();
 });

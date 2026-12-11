@@ -12,7 +12,6 @@ export type BrowserPlaybackSource = QueuedPlaySource & {
 	readonly trackId: string;
 	readonly playId: string;
 	readonly expired?: () => boolean;
-	/** Set when the engine, not an <audio> element, plays this grant. Its stream URL is only a marker. */
 	readonly protectedPlay?: ProtectedPlay;
 };
 
@@ -20,7 +19,6 @@ function validId(value: unknown): value is string {
 	return typeof value === 'string' && /^[A-Za-z0-9_-]{1,512}$/.test(value);
 }
 
-/** Expose only the media locator and duration for one verified account and tab. */
 export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding: string, prepare?: Prepare, playbackSessionId: string = crypto.randomUUID()) {
 	const lifetime = new AbortController();
 	let opening = false;
@@ -39,8 +37,6 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 			opening = true;
 			let discardProtected: (() => void) | undefined;
 			try {
-				// Hold the auth fence for dispatch and publication. The transport
-				// observes cancellation while its response is pending.
 				const dispatched = await owner.run(() => current() && {
 					pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(autoAdvance && { autoAdvance }) }, signal).catch(() => undefined)
 				});
@@ -55,7 +51,6 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 				return (await owner.run(() => {
 					if (!ownsAccount()) return false;
 					if (!isCurrent()) {
-						// The verified new receipt may already have replaced the previous lease.
 						onDiscarded?.();
 						return false;
 					}

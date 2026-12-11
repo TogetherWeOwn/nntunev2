@@ -1,79 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Acceptance: session-local demo recently-played list (test half).
- *
- * OWNERSHIP: this file is acceptance-owned. The paired build half continues
- * this branch and must make these tests pass WITHOUT editing this file; a
- * wrong test comes back to the acceptance card instead.
- *
- * Surface: `/demo/player` is the only surface with real media events, so the
- * list is pinned here over the 3-track demo catalogue. Media loading is held
- * pending (route-held, never fulfilled) and `play()` is stubbed to resolve,
- * so flows are driven by synthetic media events with no network beyond the
- * local preview server (the radio-continue-spec pattern).
- *
- * Contract seams the build half implements:
- * - `recently-played`: the section, headed `Recently played`, demo-labeled
- *   (its text matches /demo/i) and never mentioning library tracks.
- * - `recently-played-empty`: honest empty state, visible iff the list is
- *   empty, with non-empty text.
- * - `recent-item[data-track-id]`: one per entry, most-recent-first, showing
- *   the demo track title.
- * - `recent-played-at-{id}`: non-empty relative played-at label per entry.
- * - `recent-replay-{id}`: replay action per entry; activating it selects
- *   the track (now-playing names it) and moves it to the front without
- *   duplicating. Keyboard operable.
- * - `recently-played-clear`: explicit Clear; empties the list, persists `[]`,
- *   and its section copy documents the queue semantics (matches /queue/i):
- *   clearing the queue never wipes history — explicit Clear only.
- * - Storage: sessionStorage under `nntune:demo-recently-played:v1` holds a
- *   JSON array of `{ trackId, playedAt }` (the unit half pins the exact
- *   shape, cap and corrupt fallback in
- *   `src/lib/player/recentlyPlayed.acceptance.test.ts`).
- *
- * What's pinned: completed plays (natural `ended`) record the COMPLETED
- * track; explicit plays (queue select, Next/Previous, play-press, replay)
- * record the newly playing track; list is capped at 10 distinct with
- * replay-to-front dedupe; seeks, retries, pauses and queue edits never
- * append; reload persists within the session; corrupt storage falls back to
- * the empty state with the page usable; entries reference demo tracks only;
- * flows make zero backend calls.
- *
- * Locked decisions (so the builder never guesses):
- * - Auto-advance after a natural end records nothing extra: the completed
- *   track's entry covers the listen, so select+ended yields exactly ONE
- *   entry. The auto-advanced track earns its entry when IT completes or is
- *   explicitly played. The same holds for radio passes.
- * - An explicit pick that fails to play still records (the gesture was an
- *   explicit play); only the RETRY afterwards must not append.
- * - Radio completions record like queue completions (a completed demo play
- *   is a completed demo play); radio badge/behavior is otherwise untouched.
- * - Pause records nothing; play-after-pause dedupes to the single entry.
- *
- * Out of scope (not pinned): library/private history, cross-device sync,
- * play counts, scrobbling, exact relative-label wording (non-empty only),
- * unknown-id rendering (storage assertions carry the cap), reduced-motion
- * internals (no-new-timers is a builder code-review check).
- *
- * CASE INDEX (stable IDs; RP-U-* live in the unit acceptance file):
- * RP-B-01 empty state, RP-B-02 completion appends, RP-B-03 Next appends,
- * RP-B-04 selection appends, RP-B-05 play-press appends, RP-B-06 dedupe,
- * RP-B-07 seeks, RP-B-08 retry, RP-B-09 queue edits, RP-B-10 queue-clear
- * keeps history, RP-B-11 replay, RP-B-12 replay keyboard, RP-B-13 Clear,
- * RP-B-14 corrupt storage, RP-B-15 reload persistence, RP-B-16 cap,
- * RP-B-17 demo-only, RP-B-18 zero backend calls, RP-B-19 pause,
- * RP-B-20 comforts, RP-B-21 radio completion, RP-B-22 keyboard retry,
- * RP-B-23 MediaSession retry, RP-B-24 explicit MediaSession play,
- * RP-B-25 native play, RP-B-26 keyboard Next/Previous and resume.
- */
-
 const STORAGE_KEY = 'nntune:demo-recently-played:v1';
 
 async function openPlayer(page: Page, url = '/demo/player'): Promise<void> {
-	// Hold media loading synthetic and pending (the radio-spec pattern):
-	// fulfilling garbage bytes would fire a native error event on the real
-	// element. Only fixture events settle playback.
+	// Hold media pending: fulfilling garbage bytes would fire a native error event on the real element.
 	await page.route('**/api/demo/audio**', () => {});
 	await page.addInitScript(() => {
 		HTMLMediaElement.prototype.play = function () {
@@ -151,8 +81,6 @@ test('RP-B-06 re-plays dedupe to the front; auto-advance appends nothing extra',
 	await page.getByTestId('queue-select-demo-track').click();
 	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
 
-	// The completed track's entry covers the listen: the auto-advanced
-	// track earns its entry only when IT completes or is explicit.
 	await naturalEnd(page);
 	expect(await recentIds(page)).toEqual(['demo-track']);
 	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
@@ -163,7 +91,6 @@ test('RP-B-06 re-plays dedupe to the front; auto-advance appends nothing extra',
 	await page.getByTestId('player-prev').click();
 	expect(await recentIds(page)).toEqual(['second-signal', 'third-light', 'demo-track']);
 
-	// Replaying the oldest moves it to the front without duplicating.
 	await page.getByTestId('queue-select-demo-track').click();
 	expect(await recentIds(page)).toEqual(['demo-track', 'second-signal', 'third-light']);
 });
@@ -194,7 +121,6 @@ test('RP-B-10 clearing the queue keeps history and the copy says so', async ({ p
 
 	await expect(page.getByTestId('player-status')).toHaveText('Status: empty');
 	expect(await recentIds(page)).toEqual(['demo-track']);
-	// Explicit Clear only: the section documents the queue semantics.
 	await expect(page.getByTestId('recently-played')).toContainText(/queue/i);
 });
 
@@ -255,12 +181,10 @@ test('RP-B-14 corrupt storage falls back to the empty state with the page usable
 	});
 	await page.goto('/demo/player');
 
-	// The page renders and plays despite the corrupt list store.
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
 	await expect(page.getByTestId('recently-played-empty')).toBeVisible();
 	await expect(page.getByTestId('recent-item')).toHaveCount(0);
 
-	// And the store recovers on the next play.
 	await page.getByTestId('queue-select-demo-track').click();
 	expect(await recentIds(page)).toEqual(['demo-track']);
 });
@@ -369,7 +293,6 @@ async function failAutoAdvance(page: Page): Promise<void> {
 }
 
 test.describe('review regressions', () => {
-	// No retry, native control or shortcut may send history to a backend.
 	const backendCalls = new WeakMap<Page, string[]>();
 	test.beforeEach(async ({ page }) => {
 		const calls: string[] = [];
@@ -400,7 +323,6 @@ test.describe('review regressions', () => {
 			const before = await storedEntries(page);
 			expect(before[0]?.playedAt).toBe(new Date('2026-01-01T12:00:00Z').getTime());
 
-			// A distinct clock value catches timestamp-only rewrites as well as appends.
 			await page.clock.setFixedTime(new Date('2026-01-01T12:01:00Z'));
 			await page.evaluate(() => {
 				(window as unknown as { __recentReviewMedia: ReviewMedia }).__recentReviewMedia.mode = 'resolve';

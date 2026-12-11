@@ -15,13 +15,6 @@ import {
 	recentFindsKey
 } from './recent-finds.js';
 
-/**
- * Builder-owned pins for device-local recent library find queries. The
- * paired acceptance bank (`tests/library-recent-find.spec.ts`) stays
- * byte-identical; this file covers review-found gaps around the length
- * bound, stored-array filtering and the auth-boundary purge entry points.
- */
-
 function memoryStorage(seed: Record<string, string> = {}): SnapshotStorage {
 	const map = new Map(Object.entries(seed));
 	return {
@@ -73,8 +66,6 @@ describe('loadRecentFinds', () => {
 			])
 		});
 
-		// 6 raw entries would read as empty via the over-cap rule; the
-		// filter contract below applies to arrays of 5 or fewer.
 		expect(loadRecentFinds(session, local)).toEqual([]);
 		local.setItem(scopedKey('account-a'), JSON.stringify(['beta', 'beta', ' padded ', '', 42]));
 		expect(loadRecentFinds(session, local)).toEqual(['beta']);

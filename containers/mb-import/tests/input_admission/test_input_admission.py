@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Run the real importer at its process boundary, with no live services.
-
-Breaks caught: following a replaced publication link, checking later files or
-DUMP_SEQ after a mutation, accepting overflowing sequence arithmetic, ignoring
-saved cursors, dropping poison/FK routing, or pruning an unfinished track tail.
-Database execution semantics remain the responsibility of test-import.sh.
-"""
 import hashlib
 import json
 import os
@@ -54,7 +47,6 @@ def make_dump(path, label="A", count=2):
             if fields is not None:
                 rows.append("\t".join(fields) + "\n")
         if table == "recording_music_video":
-            # One row per unordered recording pair, canonically ordered.
             recs = [uid(200 + j) for j in range(1, count + 1)]
             for a in range(len(recs)):
                 for b in range(a + 1, len(recs)):
@@ -107,7 +99,6 @@ class InputAdmission(unittest.TestCase):
             "HOME": str(self.root / "home"), "TMPDIR": str(self.root / "tmp"),
             "INPUT_ADMISSION_CAPTURE": str(self.root), "MB_VALIDATE_BIN": str(self.root / "bin" / "mb-validate"),
             "MB_IMPORT_CHUNK_LINES": "2", "LC_ALL": "C",
-            # Synthetic .invalid endpoint: only the local psql double can run.
             "DATABASE_URL": "postgresql://fixture@database.invalid/fixture",
         }
         if sequence is not None:
@@ -129,7 +120,6 @@ class InputAdmission(unittest.TestCase):
 
     def assert_refused_without_writes(self, result, before):
         mutations = [event for event in self.events() if event["mutation"]]
-        # Check attempts first: a later psql refusal/rollback is not admission.
         self.assertEqual(len(mutations), 0,
                          f"preflight must precede every mutation; observed {len(mutations)} mutation attempts")
         self.assertNotEqual(result.returncode, 0, "invalid input was reported as a successful import")
@@ -198,7 +188,6 @@ class InputAdmission(unittest.TestCase):
         self.assertEqual((self.root / "switched").read_text(), point, "synchronization hook never ran")
         self.assertEqual(self.link.resolve(), self.b)
         first = self.events("chunks")
-        # Subsequent run must resolve afresh, rather than cache A globally.
         self.assert_success(self.run_import())
         second = self.events("chunks")[len(first):]
         self.assert_loaded_publication(first, self.a)
@@ -248,13 +237,11 @@ class InputAdmission(unittest.TestCase):
         newer = self.events("chunks")[len(first):]
         self.assert_loaded_publication(newer, self.b)
         self.assertEqual(len(self.state()["cursors"]), 2 * len(TABLES))
-        # Contract emitted to PostgreSQL, not a claim of emulated DB semantics.
         for chunk in newer:
             self.assertIn(f"WHERE mb_{chunk['table']}.updated_at < EXCLUDED.updated_at", chunk["sql"])
 
     def test_interrupted_track_tail_resumes_without_replaying_or_early_prune(self):
         self.config["fail_track_tail"] = True
-        # Three track rows force two chunks; three linked rows in each table.
         result = self.run_import(sequence="100", directory=self.b)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("injected validator failure on track tail", result.stderr)
@@ -266,8 +253,6 @@ class InputAdmission(unittest.TestCase):
         self.config.clear()
         self.assert_success(self.run_import(sequence="100", directory=self.b))
         resumed = self.events("chunks")[len(first):]
-        # Track sits mid-order, so the resume replays its tail chunk first,
-        # then the tables the interrupted run never reached (3 rows each).
         expected = [("track", 2, 3)]
         for table in ("url", "artist_url", "recording_url",
                       "recording_music_video", "recording_isrc"):

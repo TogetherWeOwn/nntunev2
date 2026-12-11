@@ -1,10 +1,3 @@
-"""Pure offline account projection. No collectors, authorization, I/O or app wiring.
-
-Inputs are deliberately NOT database models. Adapters must explicitly select public
-identity and account-scoped fields. See docs/account-export-format.md for the v1
-contract, coverage semantics and the integration/security work this does not do.
-"""
-
 from __future__ import annotations
 
 import csv
@@ -21,7 +14,7 @@ from typing import Generic, TypeVar, get_args, get_origin, get_type_hints
 
 
 class ExportError(ValueError):
-    """Invalid or incomplete input; no archive is returned. Contains no source data."""
+    pass
 
 
 T = TypeVar("T")
@@ -116,8 +109,6 @@ class Playlist:
     is_public: bool
     created_at: datetime
     entries: Section[PlaylistEntry]
-    # Legacy storage is a list of public identity strings, not arbitrary objects.
-    # Unknown legacy shapes must fail rather than exporting unchecked JSONB.
     legacy_items: tuple[str, ...]
 
 
@@ -196,8 +187,6 @@ class LegacyProviderVault:
     updated_at: datetime
 
 
-# Explicit projection allowlists. Extra attributes on source subclasses are ignored.
-# No asdict(), __dict__, debug serialization, or arbitrary JSON passthrough.
 FIELDS = {
     Account: "id email created_at deleting_at",
     SignInMethod: "cred_id registered_at sign_count",
@@ -220,8 +209,6 @@ FIELDS = {
     LegacyProviderVault: "exists updated_at",
 }
 
-# Every source is mandatory, even when explicitly not collected. Future sources
-# have no accepted row schema yet and cannot be claimed as collected.
 SECTIONS = {
     "sign_in_methods": SignInMethod,
     "sessions": Session,
@@ -256,7 +243,6 @@ class Snapshot:
 
 
 def utc_from_epoch(seconds: int) -> datetime:
-    """Convert legacy epoch seconds at the adapter/DTO boundary (not milliseconds)."""
     if type(seconds) is not int:
         raise ExportError("invalid epoch seconds")
     try:
@@ -330,7 +316,6 @@ class _Projection:
         if expected is Session:
             row["id"] = row["id"][:8]
         if expected is Playlist:
-            # Preserve legacy public identity strings exactly, never media locators.
             if any(not item or "://" in item or item.lstrip().startswith("//") for item in row["legacy_items"]):
                 raise ExportError("unsupported legacy identity")
         if expected is Track:
@@ -360,7 +345,6 @@ class _Projection:
                 raise ExportError("missing ownership")
             if owned.owner_user_id is not None and (type(owned.owner_user_id) is not str or not owned.owner_user_id):
                 raise ExportError("invalid ownership identity")
-            # Shared rows and other principals never enter the projection.
             if owned.owner_user_id == self.owner:
                 rows.append(self.value(owned.value, expected))
         rows.sort(key=_canonical)
@@ -383,7 +367,6 @@ def _canonical(value) -> str:
 
 
 def project(snapshot: Snapshot) -> dict:
-    """Allowlist and filter a complete snapshot; this is NOT authorization."""
     if type(snapshot) is not Snapshot or not isinstance(snapshot.account, Account):
         raise ExportError("account absent or erased")
     if type(snapshot.sections) is not dict or snapshot.sections.keys() != SECTIONS.keys():
@@ -398,7 +381,6 @@ def project(snapshot: Snapshot) -> dict:
 
 
 def _display(value) -> str:
-    # Escape controls visibly; do not silently lose the original source text.
     text = str(value) if value is not None else ""
     return "".join(f"\\u{ord(c):04x}" if unicodedata.category(c).startswith("C") and c not in "\r\n" else c for c in text)
 
@@ -414,8 +396,6 @@ class _Utf8Buffer:
         self.out = io.BytesIO()
 
     def write(self, text):
-        # Check even before encoding, then charge actual UTF-8 bytes before retaining
-        # them. Repeated identifiers in CSV must not amplify into unbounded output.
         if len(text) > self.budget.remaining:
             raise ExportError("archive size limit exceeded")
         encoded = text.encode("utf-8")
@@ -461,7 +441,6 @@ def _playlist_name(index: int, name: str) -> str:
 
 
 def export_archive(snapshot: Snapshot) -> bytes:
-    """Return a complete deterministic STORE ZIP, or raise ExportError; never write files."""
     data = project(snapshot)
     budget = _OutputBudget()
     encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, indent=2)

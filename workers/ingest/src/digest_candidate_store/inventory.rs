@@ -7,7 +7,6 @@ use tokio_postgres::{
 use super::{candidate_hashes, uuid, CandidateIntent, LOCK_SQL};
 use crate::multipart::readback_inventory::{ReadbackScope, VerifiedCompletedReadback};
 
-// The claim FK binds the digest, and ordered hashes bind the constrained map pages.
 const MATCH_SQL: &str = "WITH matching_candidate AS MATERIALIZED (
     SELECT m.map_id, r.object_id, r.environment_id, r.library_id, r.plaintext_bytes,
            r.plaintext_sha256, r.expires_at
@@ -35,7 +34,6 @@ const APPEND_SQL: &str =
                       WHERE w.object_id = c.object_id)
     RETURNING 1";
 
-// A conflicting object or active scoped winner violates the existing unique keys.
 const STAGE_WINNER_SQL: &str = "INSERT INTO public.storage_validated_digest_winners
         (object_id, environment_id, library_id, plaintext_bytes, plaintext_sha256,
          root_version_id, retain_until)
@@ -79,13 +77,6 @@ enum Write {
     StageWinner(i64),
 }
 
-/// Stage an inactive inventory row in the caller's READ COMMITTED write transaction.
-/// The caller must already authorize the exact candidate and supply independently
-/// established bucket/configuration custody. This helper takes or retains the
-/// digest reservation lock and checks the live holder before appending.
-/// The caller owns deadlines and commit. Roll back on cancellation or an
-/// indeterminate result. Success only stages a row. Failures grant no retry,
-/// reuse or publication authority.
 pub async fn append_inventory(
     tx: &mut Transaction<'_>,
     intent: &CandidateIntent,
@@ -95,12 +86,6 @@ pub async fn append_inventory(
     write_verified(tx, intent, scope, verified, Write::AppendInventory).await
 }
 
-/// Stage a validated winner in the caller's READ COMMITTED write transaction.
-/// The caller must authorize the exact intent, bucket/configuration and root
-/// custody, establish the separate session fence, and supply the authorized
-/// retention deadline. The inventory may already be staged in this transaction.
-/// The caller owns prior effects, deadlines and the transaction outcome.
-/// Roll back the outer transaction on cancellation or an indeterminate result.
 pub async fn stage_validated_winner(
     tx: &mut Transaction<'_>,
     intent: &CandidateIntent,
@@ -118,12 +103,6 @@ pub async fn stage_validated_winner(
     .await
 }
 
-/// Stage the exact receipt pins and their winner as one unit. The caller must
-/// already hold the authorized upload session fence, acquired before the
-/// digest reservation, and supply trusted custody and retention. Use a bounded
-/// READ COMMITTED transaction and roll it back on cancellation or uncertainty.
-/// Success is staged only. The caller must record the scoped session outcome
-/// and recheck its fences before committing the outer transaction.
 pub async fn stage_completed_candidate(
     tx: &mut Transaction<'_>,
     intent: &CandidateIntent,
@@ -138,8 +117,6 @@ pub async fn stage_completed_candidate(
     let result = async {
         check_retention(&staged, retain_until_unix_seconds).await?;
         match append_inventory(&mut staged, intent, scope, verified).await {
-            // The winner guard below compares every pin, including when the
-            // append reports a pre-existing inventory row.
             Ok(()) | Err(InventoryAppendError::Conflict) => {}
             Err(error) => return Err(error),
         }

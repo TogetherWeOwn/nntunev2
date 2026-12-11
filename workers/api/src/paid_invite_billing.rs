@@ -13,7 +13,6 @@ struct Checkout {
     plan_id: String,
 }
 
-// Keep checkout's large future off the shared dispatcher's stack frame.
 #[inline(never)]
 pub(super) fn browser_purchase<'a, S, M, D, N>(
     ctx: &'a Ctx<'_, S, M, D, N>,
@@ -110,8 +109,6 @@ async fn portal_for<S: Store + SingleUseStore, M: Mailer, D: Dialer, N: AsyncDns
     }
 }
 
-/// The one selectable price for `plan` among the bindings of the worker's
-/// Stripe mode (`livemode`): none or several fail closed.
 pub(super) fn selectable_price<'a>(
     bindings: &'a [crate::billing_reconcile::PriceBinding],
     livemode: bool,

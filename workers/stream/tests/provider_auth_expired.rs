@@ -1,7 +1,3 @@
-//! S7 RED: forced NNTP 480/481 on the miss path must surface the
-//! documented `provider_auth_expired` code as an inline re-auth signal,
-//! never a quarantined outage and never credential material.
-
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,7 +24,6 @@ fn nntp_auth_expired_is_not_a_quarantineable_provider_failure() {
     assert_eq!(err.code(), "provider_auth_expired");
 }
 
-/// Fake NNTP server that greets, then answers every `BODY` with `reply`.
 struct AuthRejectingNntp {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -95,12 +90,6 @@ impl Drop for AuthRejectingNntp {
 
 #[test]
 fn fake_480_481_replies_drive_play_to_provider_auth_expired_without_quarantine() {
-    // Mutant-killing: real 480/481 status lines travel through
-    // NntpClient::article -> play. Mapping either code to any other
-    // NntpError/PlayError, quarantining on it, or parking the stale
-    // connection warm (idle != 0 / reused on the second play) fails here.
-    // 480 is the standard BODY reply for a no-longer-authenticated
-    // session; 482 on BODY is out-of-sequence and remains a generic error.
     for reply in [
         "480 authentication required\r\n",
         "481 authentication rejected\r\n",
@@ -123,10 +112,7 @@ fn fake_480_481_replies_drive_play_to_provider_auth_expired_without_quarantine()
             now_unix: 1_700_000_000,
             up_next: None,
         };
-        // Two plays against the same pool: the stale connection must be
-        // dropped, never parked warm and reused.
         for play_no in 1..=2 {
-            // PlayResponse is not Debug, so no expect_err here.
             let err = match play(&mut pool, &mut cache, &mut meter, SECRET, &input) {
                 Ok(_) => panic!("stale credentials must fail the play"),
                 Err(e) => e,

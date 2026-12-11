@@ -33,7 +33,6 @@
 	}
 
 	function claimShareEntry(libraryShareOwner: string, restoredQueue: boolean): boolean {
-		// Existing history entries may still carry the marker in page.state.
 		const previous = shareEntryOwner ?? page.state.libraryShareOwner;
 		if (previous === libraryShareOwner) return false;
 		shareEntryOwner = libraryShareOwner;
@@ -42,10 +41,6 @@
 
 	type Appearance = 'system' | 'light' | 'dark';
 
-	// Device-local appearance choice. Only the raw validated enum is ever
-	// stored — no identity, no backend contact. Missing, malformed or
-	// unreadable storage means Dark; System is an explicit choice that
-	// follows the OS.
 	const APPEARANCE_KEY = 'nntune:appearance:v1';
 	const APPEARANCE_ATTRIBUTE = 'data-appearance';
 
@@ -78,18 +73,10 @@
 		applyAppearance(value);
 		try {
 			window.localStorage.setItem(APPEARANCE_KEY, value);
-		} catch {
-			// Storage refused: the in-memory choice still applies for this
-			// session; the next load falls back to Dark.
-		}
+		} catch {}
 	}
 
 	$effect(() => {
-		// Client-only ($effect never runs during SSR): restore the saved
-		// choice over the server-rendered Dark default, then track OS
-		// changes while System is selected. Exactly one media listener for
-		// the layout's lifetime — choices and client navigations never add
-		// more, and unmount removes it.
 		const initial = readStoredAppearance();
 		appearance = initial;
 		applyAppearance(initial);
@@ -115,18 +102,13 @@
 		canGoForward = forward;
 	}));
 
-	// Hydration marker for browser tests ($effect never runs during SSR, and
-	// effects flush only after the whole tree has attached its handlers).
-	// Without it a test can click a server-rendered form before hydration and
-	// trigger a native GET submit instead of the client handler. Carries no state.
+	// $effect skips SSR and runs only after every handler attaches, so browser tests wait
+	// for this before clicking a server-rendered form, which would otherwise submit as a native GET.
 	$effect(() => {
 		document.documentElement.setAttribute('data-hydrated', '');
 	});
 
-	// Any 402/429 limit response from an API client lands here as a paywall
-	// modal (upgrade CTA, not a dead-end toast). See planLimit.ts.
 	let paywall = $state<PaywallModel | null>(null);
-	// The dialog and the auth fence load with the first limit response.
 	let PaywallModal = $state.raw<typeof import('#lib/billing/PaywallModal.svelte').default | null>(null);
 	let pendingPaywall: PaywallModel | null = null;
 	let fenceSubscribed = false;
@@ -136,7 +118,6 @@
 	let restoreAfterNavigation = false;
 
 	$effect(() => {
-		// Remember focus before an in-flight action disables its own control.
 		const rememberFocus = (event: FocusEvent) => {
 			if (event.target instanceof HTMLElement && event.target !== document.body && !event.target.closest('dialog')) {
 				lastFocused = event.target;
@@ -146,8 +127,6 @@
 		const lifetime = new AbortController();
 		const unsubscribe = onPaywall((model) => {
 			pendingPaywall = model;
-			// A limit belongs to the account that hit it: an invalidated or switched session drops the modal.
-			// Both chunks are in hand before the dialog opens, so no invalidation is missed.
 			void Promise.all([import('#lib/billing/PaywallModal.svelte'), import('#lib/auth-fence.js')]).then(([modal, fence]) => {
 				if (lifetime.signal.aborted || pendingPaywall !== model) return;
 				pendingPaywall = null;
@@ -190,43 +169,26 @@
 	async function dismissPaywall(retry?: () => void, navigating = false) {
 		paywall = null;
 		restoreAfterNavigation = navigating;
-		// Let Retry update the opener's disabled state before choosing a focus
-		// target, rather than focusing a control that immediately disables.
 		retry?.();
 		await tick();
-		if (paywall !== null) return; // A new limit response now owns focus.
+		if (paywall !== null) return;
 		restoreFocus();
 	}
 
-	// Closing without a user action (auth boundary, withdrawal) unmounts the
-	// dialog too, so focus goes back the same way it does on dismissal.
 	function closePaywall(): void {
 		if (untrack(() => paywall) !== null) void dismissPaywall();
 	}
 
-	// App shell (roadmap W10): a top bar, the Your Library pane and the main
-	// view on desktop; a compact top bar, the main view, a mini-player and a
-	// tab bar on narrow screens. Public routes (landing, auth, plans, demos) render
-	// a slim public header instead — never the Primary landmark. Static
-	// native links only: the shell never fetches, uploads or processes
-	// anything by itself; the only request it can ever send is the sign-out
-	// POST behind the account menu's Sign out control.
 	const isPublicRoute = $derived(isPublicPath(page.route.id ?? page.url.pathname));
 	let retainedPlayer = $state.raw<LayoutProps['data']['shellPlayer']>(null);
 	const AppPlayer = $derived(data?.shellPlayer ?? retainedPlayer);
 	$effect.pre(() => {
-		// The shell owns the player lifetime. A member route can carry loader
-		// data without a player, including navigation from a preload.
 		if (isPublicRoute || page.route.id === null) retainedPlayer = null;
 		else if (data?.shellPlayer) retainedPlayer = data.shellPlayer;
 	});
 
 	type PrimaryDestination = 'home' | 'search' | 'library';
 
-	// Longest base first so nested destinations win: exactly the
-	// most-specific boundary match carries aria-current. Entity routes,
-	// boundary look-alikes (/library2, /accountant) and everything outside
-	// the three destinations mark nothing.
 	const primaryDestination = $derived.by((): PrimaryDestination | null => {
 		const pathname = page.url.pathname;
 		if (matchesBoundary(pathname, '/home')) return 'home';
@@ -235,8 +197,6 @@
 		return null;
 	});
 
-	// Account and settings are not primary destinations: their marker lives
-	// on the opened account menu's entry, never on the primary navigation.
 	const accountEntryCurrent = $derived.by((): boolean =>
 		matchesBoundary(page.url.pathname, '/account')
 	);
@@ -244,7 +204,6 @@
 		matchesBoundary(page.url.pathname, '/settings')
 	);
 
-	// Closed menus contribute no tab stops or accessible controls.
 	let openMenu = $state<'account' | null>(null);
 	let menuOpener = $state<HTMLElement | null>(null);
 
@@ -256,8 +215,6 @@
 		} else {
 			openMenu = kind;
 			menuOpener = trigger;
-			// Move focus from the trigger into the menu so keyboard users
-			// land on the first item instead of tabbing from the button.
 			await tick();
 			member?.focusFirstMenuItem('nt-account-menu');
 		}
@@ -277,8 +234,6 @@
 	function onMenuFocusOut(event: FocusEvent): void {
 		const root = event.currentTarget as HTMLElement;
 		const next = event.relatedTarget as Node | null;
-		// Focus left the menu root entirely (Tab out, pointer elsewhere):
-		// drop the menu rather than leaving a detached panel behind.
 		if (!next || !root.contains(next)) {
 			openMenu = null;
 			menuOpener = null;
@@ -287,8 +242,6 @@
 
 	function onDocumentClick(event: MouseEvent): void {
 		if (!openMenu) return;
-		// Button toggles own their clicks; menu-item clicks navigate (which
-		// closes via afterNavigate). Anything else dismisses the menu.
 		if ((event.target as HTMLElement).closest('[data-menu-root]')) return;
 		openMenu = null;
 		menuOpener = null;
@@ -297,7 +250,6 @@
 	let playerOpener: string | undefined;
 	let expandedFromOpener = false;
 
-	// Keep the anchor's normal behavior for modified clicks and new tabs.
 	function ordinaryLinkClick(event: MouseEvent): boolean {
 		return !event.defaultPrevented && event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 	}
@@ -311,7 +263,6 @@
 		void goto('/now-playing', { state: { nowPlayingFromMini: true, ...lyrics } });
 	}
 
-	// Any navigation drops an open menu. Restore focus after Kit's own focus reset.
 	afterNavigate((navigation) => {
 		openMenu = null;
 		menuOpener = null;
@@ -327,32 +278,23 @@
 				document.getElementById('nt-player-track')
 			].find((link) => link?.getClientRects().length);
 			opener?.focus({ preventScroll: true });
-			// Auth teardown can remove both openers.
 			if (document.activeElement !== opener) focusMain();
 		}
 	});
 
-	// Shell display state, bridged from the shell stores into renderable
-	// $state. Subscriptions live for the layout's lifetime.
 	let toasts = $state<Toast[]>([]);
 	let rightSnippet: Snippet | null = $state(null);
 
-	// Undo closures and paywalls can belong to the previous account.
-	// Drop them on auth transitions in this tab or another tab.
 	function clearShellAtAuthBoundary(): void {
 		clearToasts();
 		closePaywall();
 	}
 
-	// A purge interrupted by a closed tab leaves a marker in session storage;
-	// load the cache module only when one exists.
 	$effect(() => {
 		try {
 			const marked = Object.keys(window.sessionStorage).some((key) => key.startsWith(`${LIBRARY_FAVORITES_KEY}.`));
 			if (marked) void import('#lib/library/cache.js').then((cache) => cache.resumeFavoritesPurges(), () => {});
-		} catch {
-			// Storage is unavailable: nothing was marked.
-		}
+		} catch {}
 	});
 
 	$effect(() => {
@@ -375,7 +317,6 @@
 		};
 	});
 
-	// Each route supplies its own main landmark.
 	function focusMain(event?: MouseEvent): void {
 		const main = document.querySelector('main');
 		if (!main) return;
@@ -524,10 +465,8 @@
 {/snippet}
 
 {#if toasts.length > 0}
-	{#await import('#lib/shell/ToastHost.svelte') then { default: ToastHost }}
-		<ToastHost {toasts} />
-	{:catch}
-		<!-- An offline chunk miss drops the toast instead of throwing an unhandled rejection. -->
+	{#await import('#lib/shell/ToastHost.svelte').catch(() => null) then loaded}
+		{#if loaded}<loaded.default {toasts} />{/if}
 	{/await}
 {/if}
 

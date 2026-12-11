@@ -1,22 +1,9 @@
 #!/usr/bin/env python3
 """Stream the CC0 core dump tar and keep only the tables etl.py reads.
 
-Usage: lbzip2 -dc mbdump.tar.bz2 | ./stream_extract.py [--extras] <out-dir>
-
-`--extras` keeps only EXTRAS_TABLES, the inputs etl.py reads with
-MB_ETL_KEEP_DIR; it skips `track` and the other legacy-only tables.
-
-Reads the uncompressed `mbdump.tar` stream on stdin in one pass. Each
-member that etl.py needs (`mbdump/<table>`, the keys of
-`etl.FIELD_COUNTS`) is written to `<out-dir>/<table>.gz` (gzip level 1,
-so the raw dump never lands on disk uncompressed); every other member is
-discarded while streaming. The dump's `TIMESTAMP`, `SCHEMA_SEQUENCE` and
-`REPLICATION_SEQUENCE` go to `<out-dir>/dump-meta.json`. A missing
-required table fails the run (exit 1) and removes its outputs.
-
 Only the CC0 core archive (`mbdump.tar.bz2`) is ever fed here: the
 NC-licensed archives (`mbdump-derived`, `mbdump-edit`, ...) and
-replication packets are never downloaded by the spike workflow, and no
+replication packets are never fed here, and no
 table outside the curated allowlist is written even if one appeared.
 """
 
@@ -30,7 +17,6 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-# Must equal etl.FIELD_COUNTS keys (pinned by tests/test_stream_extract.py).
 REQUIRED_TABLES = (
     "artist", "artist_alias", "artist_type", "area", "iso_3166_1", "artist_credit_name",
     "release", "release_alias", "release_group", "release_group_alias", "release_group_primary_type",
@@ -40,14 +26,9 @@ REQUIRED_TABLES = (
     "l_recording_url", "l_recording_recording", "l_recording_work",
     "isrc", "work", "work_alias", "work_type", "label", "label_alias", "label_type", "release_label",
     "recording_gid_redirect", "artist_gid_redirect",
-    # Extras (MB_ETL_KEEP_DIR) inputs.
     "l_artist_artist", "l_genre_url", "genre",
     "release_group_secondary_type", "release_group_secondary_type_join",
 )
-# What `--extras` admits: exactly the inputs etl.py reads with MB_ETL_KEEP_DIR
-# (pinned by tests/test_stream_extract.py). It leaves out track (~100M rows),
-# medium, isrc, credits, redirects and the other tables only the legacy
-# sidecars read.
 EXTRAS_TABLES = (
     "artist", "artist_alias", "area", "iso_3166_1",
     "release", "release_group", "release_country", "release_unknown_country", "recording", "url",

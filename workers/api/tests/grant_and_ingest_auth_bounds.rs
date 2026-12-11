@@ -33,6 +33,14 @@ fn ingest_grant_requires_a_positive_lifetime_and_expires_at_the_deadline() {
 }
 
 #[test]
+fn ingest_route_body_cap_admits_every_document_the_intake_accepts() {
+    assert!(
+        nntune_api::handlers::max_body_bytes("POST", "/api/ingest")
+            >= nntune_ingest::nzb_intake::MAX_NZB_BYTES
+    );
+}
+
+#[test]
 fn ingest_session_bearer_is_nonempty_and_valid_only_in_its_lifetime() {
     let peppers = [Pepper {
         version: 7,

@@ -1,5 +1,3 @@
-//! Compose the guarded programmatic upload and verified digest admission.
-
 use std::time::{Duration, UNIX_EPOCH};
 
 use nntune_core::{
@@ -44,7 +42,6 @@ pub struct CompleteStorage<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum CompletionError {
     Upload(UploadError),
-    /// The final commit, publication included, after a verified readback.
     Publish(UploadError),
     InvalidMedia,
     Authentication,

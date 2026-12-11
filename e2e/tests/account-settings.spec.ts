@@ -2,8 +2,6 @@ import { test, expect, type Page } from '@playwright/test';
 import { stagingBaseUrl } from '../helpers/access.js';
 import { applyAccountToPage, requireApiAccount, tryMintTestAccount, waitForHydration } from '../helpers/accounts.js';
 
-// Account settings journey: profile, notification and privacy choices and the audio settings are saved by
-// the real API and read back after a reload, and "Download your data" delivers a zip.
 test.skip(
   !process.env.STAGING_BASE_URL,
   'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.',

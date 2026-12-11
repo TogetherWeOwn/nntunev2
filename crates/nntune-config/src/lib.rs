@@ -1,26 +1,8 @@
-//! Typed accessor for the versioned KV config schema.
-//!
-//! The schema source of truth is `config/schema.json`: every key declares
-//! its type, default, and env-overridability. Workers must read config keys
-//! through [`Config`], never with raw stringly KV lookups on config paths:
-//! [`Config::load`] validates the whole key set at once (defaults applied,
-//! missing required keys rejected, type mismatches rejected, undeclared keys
-//! rejected), and [`Config::apply_env`] layers the documented per-key
-//! environment overrides on top for local dev and `wrangler [vars]`.
-//!
-//! Secret values are never config keys: Worker secrets and rotation live
-//! outside KV config entirely.
-//!
-//! Native + wasm32 compatible.
-
 use std::collections::HashMap;
 use std::fmt;
 
-/// Version of `config/schema.json` this accessor implements. Bump together
-/// with the schema file; the cross-check test fails on drift.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// Declared type of one config key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigType {
     U64,
@@ -38,10 +20,6 @@ impl fmt::Display for ConfigType {
     }
 }
 
-/// Static spec for one config key. `default` is the raw KV text form;
-/// `None` means the key has no default and must be set per environment when
-/// `required`. `env_var` names the override variable and is `Some` exactly
-/// when `env_overridable`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeySpec {
     pub name: &'static str,
@@ -53,13 +31,6 @@ pub struct KeySpec {
 }
 
 impl KeySpec {
-    /// Parse one raw KV text value into the declared type. Numbers and bools
-    /// tolerate surrounding whitespace; strings are kept exact (a hostname
-    /// with a stray space must fail where it is used, not be silently fixed
-    /// here) but empty/whitespace-only strings are rejected, matching the CI
-    /// parity checker (`config_parity_check.py`), which rejects empty
-    /// required strings. Bools accept only `true`/`false`
-    /// (case-insensitive).
     fn parse(&self, raw: &str) -> Result<Value, ConfigError> {
         let invalid = || ConfigError::InvalidType {
             key: self.name,
@@ -85,9 +56,6 @@ impl KeySpec {
     }
 }
 
-/// The full key table, mirroring `config/schema.json`. Adding a key means
-/// updating the schema file, both env fixtures, and this table together
-/// (see `config/README.md`); the schema cross-check test enforces it.
 pub static KEYS: &[KeySpec] = &[
     KeySpec {
         name: "auth.challenge_ttl_secs",
@@ -215,7 +183,6 @@ fn spec_for(name: &str) -> Option<&'static KeySpec> {
     KEYS.iter().find(|spec| spec.name == name)
 }
 
-/// Typed config value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     U64(u64),
@@ -223,8 +190,6 @@ pub enum Value {
     Str(String),
 }
 
-/// Fail-closed load/overlay errors. Key names are reported; values never
-/// are, so error text is safe for CI logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
     MissingRequired(&'static str),
@@ -252,16 +217,12 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// Validated, typed view over one environment's KV config.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     values: HashMap<String, Value>,
 }
 
 impl Config {
-    /// Load and validate a full KV key set at once: undeclared keys fail,
-    /// defaults fill unset keys, required keys without a default must be
-    /// present, and every value must parse as its declared type.
     pub fn load(kv: &HashMap<String, String>) -> Result<Self, ConfigError> {
         for name in kv.keys() {
             if spec_for(name).is_none() {
@@ -286,13 +247,6 @@ impl Config {
         Ok(Config { values })
     }
 
-    /// Layer per-key environment overrides on top of KV. Only keys declared
-    /// `env_overridable` are consulted, and only through their documented
-    /// `env_var` name; every other entry in `env` is ignored. Precedence is
-    /// KV first, environment second (local dev and `wrangler [vars]` win).
-    /// The overlay is atomic: every override is parsed first and the config
-    /// is only mutated when all of them are valid, so a failing overlay
-    /// leaves the previous values untouched (fail-closed).
     pub fn apply_env(&mut self, env: &HashMap<String, String>) -> Result<(), ConfigError> {
         let mut staged = Vec::new();
         for spec in KEYS.iter().filter(|spec| spec.env_overridable) {
@@ -308,9 +262,6 @@ impl Config {
         Ok(())
     }
 
-    /// Typed getters. `None` means the key is absent (only possible for
-    /// non-required keys without a default) or held under another type,
-    /// which cannot happen after [`Config::load`] validated the set.
     pub fn get_u64(&self, key: &str) -> Option<u64> {
         match self.values.get(key) {
             Some(Value::U64(value)) => Some(*value),
@@ -344,7 +295,6 @@ mod tests {
             .collect()
     }
 
-    /// Minimal valid KV: the two identity keys, which have no defaults.
     fn identity() -> HashMap<String, String> {
         kv(&[
             ("auth.rp_id", "staging.nntune.com"),
@@ -389,7 +339,6 @@ mod tests {
 
     #[test]
     fn invalid_types_rejected() {
-        // u64 keys reject non-numeric, fractional, negative, and empty text.
         for bad in ["not-a-number", "86.4", "-1", ""] {
             let mut raw = identity();
             raw.insert("session.ttl_secs".to_string(), bad.to_string());
@@ -457,9 +406,7 @@ mod tests {
             ("SOME_UNRELATED_VAR", "ignored"),
         ]);
         config.apply_env(&env).expect("overlay applies");
-        // Declared overridable: env wins over KV/default.
         assert_eq!(config.get_u64("session.ttl_secs"), Some(3600));
-        // Not overridable: the env entry is ignored, default stands.
         assert_eq!(config.get_u64("mb.search_limit"), Some(25));
     }
 
@@ -474,14 +421,11 @@ mod tests {
                 expected: ConfigType::U64,
             }),
         );
-        // The failed overlay leaves the previous value in place.
         assert_eq!(config.get_u64("session.ttl_secs"), Some(86400));
     }
 
     #[test]
     fn env_overlay_is_atomic_across_vars() {
-        // One good override plus one bad override: the whole overlay fails
-        // and NONE of the values change (no partial application).
         let mut config = Config::load(&identity()).expect("identity loads");
         let env = kv(&[("RP_ID", "evil"), ("SESSION_TTL_SECS", "soon")]);
         assert_eq!(
@@ -501,8 +445,6 @@ mod tests {
 
     #[test]
     fn empty_and_blank_strings_rejected() {
-        // The CI parity checker rejects empty required strings; the typed
-        // accessor must agree so a blank KV value cannot load at runtime.
         for bad in ["", "   ", "\t\n "] {
             let mut raw = identity();
             raw.insert("auth.rp_id".to_string(), bad.to_string());
@@ -525,7 +467,6 @@ mod tests {
                 "blank rp_origin {bad:?} must fail"
             );
         }
-        // Blank env overrides fail closed too, without mutating anything.
         let mut config = Config::load(&identity()).expect("identity loads");
         let env = kv(&[("RP_ID", "   ")]);
         assert_eq!(
@@ -540,8 +481,6 @@ mod tests {
 
     #[test]
     fn synthetic_bool_key_parses_and_is_read_by_get_bool() {
-        // Keep Bool parsing/getter coverage even while the shipped schema has
-        // no bool key; this synthetic spec must not become a production key.
         let spec = KeySpec {
             name: "test.bool_flag",
             ty: ConfigType::Bool,
@@ -631,8 +570,6 @@ mod tests {
                 }
                 other => panic!("bad env_var shape for {}: {other:?}", spec.name),
             }
-            // The declared default must re-parse through the same typed
-            // path the accessor uses at load time.
             match (entry.get("default"), spec.default) {
                 (Some(serde_json::Value::Null) | None, None) => {}
                 (Some(json_default), Some(raw_default)) => {
@@ -659,10 +596,6 @@ mod tests {
         }
     }
 
-    /// Load one checked-in environment fixture (`config/{env}.json`) and
-    /// convert each value into the exact string-valued KV input representation
-    /// [`Config::load`] consumes: JSON strings stay exact, numbers/bools use
-    /// their canonical text form (what KV would hold on the wire).
     fn fixture_kv(env: &str) -> HashMap<String, String> {
         let path = format!("{}/../../config/{env}.json", env!("CARGO_MANIFEST_DIR"));
         let text = std::fs::read_to_string(&path).expect("fixture readable");
@@ -686,8 +619,6 @@ mod tests {
     fn shipped_fixtures_load_through_typed_getters() {
         for env in ["staging", "prod"] {
             let kv = fixture_kv(env);
-            // Every declared key must be present in the fixture and no extra
-            // keys may ship: future additions fail here until covered.
             let fixture_names: std::collections::HashSet<_> =
                 kv.keys().map(String::as_str).collect();
             let code_names: std::collections::HashSet<_> =
@@ -697,8 +628,6 @@ mod tests {
                 "{env} fixture key set drift vs code table"
             );
             let config = Config::load(&kv).expect("shipped fixture loads");
-            // Every declared fixture value round-trips through its correct
-            // typed getter via the same parse path `load` uses.
             for spec in KEYS {
                 let raw = kv
                     .get(spec.name)
@@ -728,11 +657,6 @@ mod tests {
             }
         }
 
-        // Intentional staging/production identity divergence. Per
-        // config/README.md, values may otherwise differ (per-env tuning is
-        // the point) and the parity checker stays green on value-only drift,
-        // so this test pins only the identity values plus literal spot
-        // values — it must not require cross-env sameness.
         let staging = Config::load(&fixture_kv("staging")).expect("staging loads");
         let prod = Config::load(&fixture_kv("prod")).expect("prod loads");
         assert_eq!(staging.get_str("auth.rp_id"), Some("staging.nntune.com"));
@@ -742,10 +666,6 @@ mod tests {
             Some("https://staging.nntune.com")
         );
         assert_eq!(prod.get_str("auth.rp_origin"), Some("https://nntune.com"));
-        // Literal anchors (not derived from `spec.parse`): a parser mutant
-        // returning n+1 must fail here. Both envs currently share these
-        // tuning values; if per-env tuning intentionally diverges, split the
-        // pins per env rather than reintroducing a blanket sameness loop.
         const EXPECTED_U64: &[(&str, u64)] = &[
             ("auth.challenge_ttl_secs", 300),
             ("auth.invite_redemption_max_attempts", 10),
@@ -773,7 +693,6 @@ mod tests {
 
     #[test]
     fn shipped_fixture_mutations_fail_closed() {
-        // In-memory mutations only; the shipped JSON files stay untouched.
         for env in ["staging", "prod"] {
             let missing_identity = {
                 let mut kv = fixture_kv(env);

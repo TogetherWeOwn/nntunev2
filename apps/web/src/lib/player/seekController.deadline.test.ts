@@ -2,29 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { SeekController, type SeekFetch } from './seekController.js';
 
-/**
- * Deadline acceptance for Range seeks (`seekController.deadline`).
- *
- * Today's `SeekController.seek` aborts only when a newer seek supersedes it.
- * If headers or the body never complete, the seek stays pending forever.
- * The constructor-injected deadline under test closes that hang: a seek that
- * outlives its deadline must reject with a `DOMException` named
- * `TimeoutError`, abort its request signal, and release its unread body.
- *
- * RED notes (no timer implemented yet):
- * - The deadline is injected as a third constructor argument
- *   `{ deadlineMs }`. `SeekController` takes only `(url, fetchFn)` today, so
- *   the suite reaches the future constructor through a cast: typecheck stays
- *   green while the extra argument is ignored at runtime and every hang case
- *   fails at the assertion level.
- * - Every hang case races the seek against a wall-clock guard
- *   (`withGuard`). When today's code never times out, the guard expires and
- *   the test fails with `test guard expired ...` instead of hanging the
- *   vitest process. After the timer lands, the seek must reject with
- *   `TimeoutError` long before the guard fires.
- * - Nothing here inspects source text or edits existing seek suites.
- */
-
 type DeadlineOptions = { deadlineMs: number };
 type SeekControllerWithDeadline = new (
 	url: string,
@@ -38,7 +15,6 @@ function withDeadline(url: string, fetchFn: SeekFetch, deadlineMs: number): Seek
 	});
 }
 
-/** Race a seek against a wall-clock guard so a missing deadline fails instead of hanging. */
 function withGuard<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const guard = new Promise<never>((_resolve, reject) => {
@@ -69,7 +45,6 @@ function rangeResponse(header: string): Response {
 	});
 }
 
-/** A fetch whose headers never arrive; it settles only when its signal aborts. */
 function headerHangFetch(signals: AbortSignal[]): SeekFetch {
 	return (_url, { signal }) => {
 		signals.push(signal);
@@ -116,7 +91,6 @@ describe('SeekController deadline', () => {
 			controller.abort();
 		}
 
-		// Distinguishable: TimeoutError, not supersede-AbortError nor an HTTP error.
 		expect(error).toBeInstanceOf(DOMException);
 		expect((error as DOMException).name).toBe('TimeoutError');
 		expect((error as DOMException).name).not.toBe('AbortError');
@@ -131,9 +105,7 @@ describe('SeekController deadline', () => {
 	it('releases the unread body when the body never completes', async () => {
 		let cancels = 0;
 		const stream = new ReadableStream<Uint8Array>({
-			pull() {
-				// Never enqueue and never close: `read()` pends until the deadline fires.
-			},
+			pull() {},
 			cancel() {
 				cancels += 1;
 				return undefined;
@@ -165,7 +137,6 @@ describe('SeekController deadline', () => {
 		expect((error as Error).message).not.toMatch(/HTTP/);
 		expect(signals).toHaveLength(1);
 		expect(signals[0].aborted).toBe(true);
-		// The unread body must be released, not left streaming into nothing.
 		await vi.waitFor(() => expect(cancels).toBeGreaterThanOrEqual(1), {
 			timeout: GUARD_MS,
 			interval: 10
@@ -178,9 +149,7 @@ describe('SeekController deadline', () => {
 	it('releases a hanging open-ended 206 body on deadline (reader-cancelled, unlocked)', async () => {
 		let cancels = 0;
 		const stream = new ReadableStream<Uint8Array>({
-			pull() {
-				// Never enqueue and never close: `read()` pends until the deadline fires.
-			},
+			pull() {},
 			cancel() {
 				cancels += 1;
 				return undefined;
@@ -211,8 +180,6 @@ describe('SeekController deadline', () => {
 		expect((error as DOMException).name).toBe('TimeoutError');
 		expect(signals).toHaveLength(1);
 		expect(signals[0].aborted).toBe(true);
-		// The stalled unbounded read must be cancelled through its reader,
-		// not left buffering behind the TimeoutError.
 		await vi.waitFor(() => expect(cancels).toBeGreaterThanOrEqual(1), {
 			timeout: GUARD_MS,
 			interval: 10
@@ -225,9 +192,7 @@ describe('SeekController deadline', () => {
 	it('releases a hanging full 200 body on deadline (reader-cancelled, unlocked)', async () => {
 		let cancels = 0;
 		const stream = new ReadableStream<Uint8Array>({
-			pull() {
-				// Never enqueue and never close: `read()` pends until the deadline fires.
-			},
+			pull() {},
 			cancel() {
 				cancels += 1;
 				return undefined;

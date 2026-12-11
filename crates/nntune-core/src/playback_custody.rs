@@ -1,5 +1,3 @@
-//! Internal API-to-Stream projection of a committed receipt's protected read.
-
 use std::{
     num::NonZeroU64,
     time::{Duration, UNIX_EPOCH},
@@ -29,7 +27,6 @@ pub const LEASE_SLOT_HEADER: &str = "x-nntune-lease-slot";
 /// The track's length in milliseconds, on the resolve reply only.
 pub const TRACK_DURATION_HEADER: &str = "x-nntune-track-duration-ms";
 
-/// What Stream's listening clock needs to price a range of this play.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayClock {
     pub slot: u32,

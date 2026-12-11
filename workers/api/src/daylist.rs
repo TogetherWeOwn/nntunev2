@@ -1,8 +1,3 @@
-//! `GET /v1/me/daylist?utc_offset=<minutes>`: tracks for this part of the
-//! member's day, from their own plays. Cookie session only, computed
-//! on read, nothing stored. Off with `tailored_recommendations`; plays of
-//! taste-excluded tracks and playlists never count.
-
 use super::*;
 use crate::daylist_plan::{self as plan, Slot};
 

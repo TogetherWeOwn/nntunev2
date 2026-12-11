@@ -1,6 +1,3 @@
-//! Explicit release admission for a selected private-listening invite.
-//! The protected caller supplies the authorized issuer and publisher result.
-
 use serde::Deserialize;
 use tokio_postgres::{types::Type, Transaction};
 
@@ -48,9 +45,6 @@ pub struct Admission<'a> {
     pub plaintext_sha256: &'a [u8; 32],
 }
 
-/// Call from the protected issuer flow with the exact publisher result.
-/// The caller owns step-up, transaction deadlines and commit. A successful
-/// result is usable only after commit. A refusal leaves admission unchanged.
 pub async fn stage_admission(
     tx: &Transaction<'_>,
     policy: Option<&PrivateListening>,
@@ -92,10 +86,6 @@ pub async fn stage_admission(
     .map_err(|_| StoreError)
 }
 
-/// A service account's live `stream:read` native key may play only the
-/// tracks the owner admitted to that account, under the same invitation,
-/// publication and retention rules as a member's own playback. Member upload
-/// namespaces never match (`owner_id IS NULL`).
 pub(crate) async fn service_key_access(
     db: &impl PgQuery,
     user: &str,
@@ -255,11 +245,6 @@ pub(crate) async fn art_releases(
     .collect()
 }
 
-/// A published track of the one shared catalogue, by its track id or its recording MBID, as
-/// browser play opens it: whoever published it, with no per-member admission. The earliest
-/// publication wins, so a recording keeps one cache key. `None` when nothing matches. A winner's
-/// `retain_until` only guards its deletion (ingest sets it a day out), and browser play ignores it,
-/// so this does too.
 #[cfg(any(
     target_arch = "wasm32",
     all(test, feature = "postgres-tests", feature = "encrypted-upload-caller")
@@ -295,8 +280,6 @@ pub(crate) async fn page(
     max_title_bytes: Option<i32>,
     track_id: Option<&str>,
 ) -> Result<Option<Vec<LibraryEntry>>, StoreError> {
-    // The owner reads their own verified publications. Invitees still need
-    // a separate admission for the exact publication they were granted.
     let statement = if user == policy.owner_user_id {
         concat!(
             "WITH access(allowed) AS (",
@@ -312,8 +295,6 @@ pub(crate) async fn page(
             "WITH access(allowed) AS (",
             include_str!("private_listening_access.sql"),
             "), page AS (",
-            // The source title is NOT NULL. A NULL projection rejects the
-            // page without transferring an oversized title to the Worker.
             include_str!("private_library_projection.sql"),
             ", a.accepted_seq, a.track_id ",
             include_str!("private_library_page.sql"),
@@ -369,8 +350,6 @@ async fn read_page(
     entries(&rows)
 }
 
-/// Library entries from a page statement's rows. `None` when the caller has no access; an empty
-/// list for an authorized caller with nothing visible.
 fn entries(rows: &[tokio_postgres::Row]) -> Result<Option<Vec<LibraryEntry>>, StoreError> {
     let first = rows.first().ok_or(StoreError)?;
     if !first
@@ -379,8 +358,6 @@ fn entries(rows: &[tokio_postgres::Row]) -> Result<Option<Vec<LibraryEntry>>, St
     {
         return Ok(None);
     }
-    // The left join supplies one row with a null track ID for an authorized
-    // account with no visible publications.
     if first
         .try_get::<_, Option<&str>>(0)
         .map_err(|_| StoreError)?

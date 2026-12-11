@@ -1,20 +1,3 @@
-//! Native HTTP server for the par2 repair Container.
-//!
-//! The Container holds no vault, NNTP or R2 credentials and has no
-//! outbound network: the repair Worker streams staged scratch objects in
-//! (`PUT /jobs/{job}/r{round}/in/{key}`), asks for one bounded repair
-//! (`POST /repair`, executed by
-//! [`nntune_core::par2::repair::repair_with_limits`] against the
-//! image-pinned `par2` binary), and streams outputs back
-//! (`GET /jobs/{job}/r{round}/out/{key}`). A repeated `(job_id, round)`
-//! request for the same staging returns the stored result without
-//! running `par2` again; the same file set under a new `staging_id`
-//! is a new generation and reruns on the re-staged inputs; a
-//! different file set for the same round is a conflict (the Worker
-//! cleans the round first when it means to replace the set). Errors
-//! are stable machine-readable codes; logs carry job
-//! ids and counts only, never file names.
-
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -31,18 +14,11 @@ use nntune_core::par2::scratch::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Port the Container listens on (the repair Worker fetches it through
-/// the Durable Object's TCP port handle).
 pub const SERVER_PORT: u16 = 8080;
-/// Hard cap on a JSON request body.
 const MAX_JSON_BYTES: u64 = 1 << 20;
-/// Hard cap on the HTTP header block.
 const MAX_HEADER_BYTES: usize = 16 << 10;
-/// Default and maximum repair wall-clock budget (the core ceiling).
 const MAX_TIMEOUT_SECS: u64 = 120;
 
-/// Server configuration: where staged bytes live and which pinned
-/// binary repairs them. Both come from the image, never from requests.
 pub struct ServerConfig {
     pub scratch_root: PathBuf,
     pub par2_bin: PathBuf,
@@ -89,7 +65,6 @@ pub struct OutputFile {
     pub size: u64,
 }
 
-/// Terminal repair outcome, also stored as `result.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepairJobResult {
     pub status: RepairStatus,
@@ -130,10 +105,7 @@ impl From<io::Error> for ApiError {
     }
 }
 
-/// Validate a repair request against the scratch contract. Every field
-/// is untrusted NZB-derived metadata until it passes here.
 pub fn validate_request(req: &RepairJobRequest) -> Result<(), ApiError> {
-    // The canonical-prefix builder doubles as the job/round validator.
     if nntune_core::par2::scratch::scratch_prefix(&req.job_id, req.round).is_none() {
         return Err(ApiError::invalid());
     }
@@ -180,10 +152,6 @@ fn job_dir(config: &ServerConfig, job_id: &str, round: u32) -> PathBuf {
     config.scratch_root.join(job_id).join(format!("r{round}"))
 }
 
-/// Execute one repair request against already-staged inputs. Terminal
-/// results are persisted under the job directory so a repeated request
-/// is idempotent; transient failures (timeout, resource ceilings)
-/// persist nothing and may be retried.
 pub fn run_repair(
     config: &ServerConfig,
     req: &RepairJobRequest,
@@ -202,15 +170,7 @@ pub fn run_repair(
                     .map_err(|_| ApiError::new(500, "repair_unavailable"))?;
                 return Ok(result);
             }
-            // Same staging, no terminal result yet: fall through and
-            // (re)run on the re-staged inputs.
         } else if stored_req.staging_id != req.staging_id && stored_req.files == req.files {
-            // New staging of the same file set: the bytes under `in/`
-            // were just re-staged by the Worker and may differ, so
-            // the old staging's verdict and outputs must not replay.
-            // Discard them and run fresh as the new generation. (A
-            // different file *set* still conflicts below: replacing
-            // the set goes through the Worker's explicit cleanup.)
             let _ = fs::remove_file(&result_path);
             let _ = fs::remove_dir_all(dir.join("out"));
             write_atomic(&request_path, &serde_json::to_vec(req).unwrap())?;
@@ -242,9 +202,8 @@ pub fn run_repair(
                 }
                 fs::rename(&staged, work.join(&file.file_name))?;
             }
-            Err(_) if file.role == FileRole::Data && file.size == 0 => {
-                // Missing target: par2 recreates it from recovery blocks.
-            }
+            // Missing target: par2 recreates it from recovery blocks.
+            Err(_) if file.role == FileRole::Data && file.size == 0 => {}
             Err(_) => return Err(ApiError::new(400, "scratch_input_mismatch")),
         }
         if file.role == FileRole::Par2 {
@@ -281,8 +240,6 @@ pub fn run_repair(
                 .map_err(|_| ApiError::new(500, "repair_output_missing"))?
                 .len();
             let out_key = object_key_for_file_name(&file.file_name);
-            // Move, don't copy: the work dir is recreated fresh on
-            // the next run and out/ is only read back out.
             fs::rename(&repaired, out_dir.join(&out_key))?;
             outputs.push(OutputFile {
                 file_name: file.file_name.clone(),
@@ -338,8 +295,6 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Stage one input object from a request body reader. The aggregate
-/// cap is enforced against what is already staged for the round.
 fn store_input(
     config: &ServerConfig,
     job_id: &str,
@@ -395,8 +350,6 @@ fn store_input(
     Ok(written)
 }
 
-// --- HTTP/1.1 plumbing (std only; one job at a time per Container) ---
-
 struct Request {
     method: String,
     path: String,
@@ -404,8 +357,6 @@ struct Request {
     chunked: bool,
 }
 
-/// Read the header block, leaving any already-buffered body bytes in
-/// `leftover` for the body reader.
 fn read_head(stream: &mut impl Read) -> Result<(Request, Vec<u8>), ApiError> {
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
@@ -444,8 +395,6 @@ fn read_head(stream: &mut impl Read) -> Result<(Request, Vec<u8>), ApiError> {
             }
         }
     }
-    // The head reader consumes byte-by-byte, so nothing past the header
-    // terminator has been read yet.
     Ok((
         Request {
             method,
@@ -457,8 +406,6 @@ fn read_head(stream: &mut impl Read) -> Result<(Request, Vec<u8>), ApiError> {
     ))
 }
 
-/// Body reader over a socket: fixed-length or chunked, always bounded
-/// by the caller through `limit`.
 struct BodyReader<'a> {
     stream: &'a mut dyn Read,
     mode: BodyMode,
@@ -666,7 +613,6 @@ fn handle(stream: &mut std::net::TcpStream, config: &ServerConfig, gate: &RwLock
                 let _guard = gate.write().unwrap_or_else(|e| e.into_inner());
                 let dir = job_dir(config, &cleanup.job_id, cleanup.round);
                 let _ = fs::remove_dir_all(&dir);
-                // Remove the now-empty per-job parent too (best effort).
                 let _ = fs::remove_dir(dir.parent().unwrap_or(&dir));
                 respond_json(stream, 200, br#"{"ok":true}"#)?;
             }
@@ -713,9 +659,6 @@ fn handle(stream: &mut std::net::TcpStream, config: &ServerConfig, gate: &RwLock
     }
 }
 
-/// Serve until the listener fails. Connections run on their own
-/// threads; mutating routes serialise behind one gate because a
-/// Container serves exactly one job at a time.
 pub fn serve(listener: TcpListener, config: Arc<ServerConfig>) -> io::Result<()> {
     fs::create_dir_all(&config.scratch_root)?;
     let gate = Arc::new(RwLock::new(()));

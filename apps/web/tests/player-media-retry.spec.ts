@@ -51,7 +51,7 @@ test('keyboard Retry resumes real audio on the same decoder without automatic or
 			element.load = () => {
 				element.dataset.loads = String(Number(element.dataset.loads ?? '0') + 1);
 				load();
-				element.playbackRate = 1; // Make the reload reset explicit in the fixture.
+				element.playbackRate = 1;
 			};
 		});
 		await expect(speed).toHaveValue('0.25');
@@ -120,7 +120,6 @@ for (const boundary of ['new selection', 'auth transition'] as const) {
 		await page.route(coralMedia, async (route) => {
 			requested.resolve();
 			await release.promise;
-			// The old decoder is removed before the blocked response is released.
 			await route.fulfill({ status: 200, contentType: 'audio/wav', body: 'stale response' }).catch(() => {});
 			responded.resolve();
 		}, { times: 1 });
@@ -141,7 +140,6 @@ for (const boundary of ['new selection', 'auth transition'] as const) {
 				await page.getByTestId('queue-item').getByRole('button', { name: queuedPlayName('Moss') }).click();
 				await expect(audio).toHaveAttribute('src', moss.streamUrl);
 			} else {
-				// Deliver the same browser signal another tab publishes on sign-out.
 				await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', {
 					key: 'nntune.library.auth-transition.v1'
 				})));

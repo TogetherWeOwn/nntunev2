@@ -40,9 +40,7 @@ function toPlaylistDetail(value: unknown, status: number): PlaylistDetail {
 
 const PLAYLISTS = '/v1/me/playlists';
 const PLAYLIST_FOLDERS = '/v1/me/playlist-folders';
-/** The member's playlists and folders. Its own module, so the pages that only sign in never load it. */
 export class PlaylistClient extends ApiClient {
-	/** Everything under `/v1/me/playlists` is the signed-in member's own; the Worker checks session and Origin. */
 	private async playlistJson<T>(path: string, method: string, body?: unknown): Promise<T> {
 		return this.request<T>(path, body === undefined ? { method } : {
 			method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
@@ -67,12 +65,10 @@ export class PlaylistClient extends ApiClient {
 		return toPlaylistDetail(await this.get<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}`, undefined, signal), 200);
 	}
 
-	/** A public playlist reads for any signed-in member; a private one is the same 404 as a missing one. */
 	async readPublicPlaylist(id: string, signal?: AbortSignal): Promise<PlaylistDetail> {
 		return toPlaylistDetail(await this.get<unknown>(`/v1/public-playlists/${encodeURIComponent(id)}`, undefined, signal), 200);
 	}
 
-	/** Public playlists whose name holds every word of `q`; no owner is named. */
 	async searchPublicPlaylists(q: string, limit: number, signal?: AbortSignal): Promise<PlaylistSummary[]> {
 		const items = record(await this.get<unknown>(`/v1/search/playlists?${new URLSearchParams({ q, limit: String(limit) })}`, undefined, signal))?.items;
 		const rows = Array.isArray(items) ? items.map(toPlaylist) : null;
@@ -96,7 +92,6 @@ export class PlaylistClient extends ApiClient {
 		return row;
 	}
 
-	/** Tracks already in the playlist are skipped by the Worker. */
 	async addPlaylistTracks(id: string, track_mbids: readonly string[]): Promise<void> {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks`, 'POST', { track_mbids });
 	}
@@ -105,12 +100,10 @@ export class PlaylistClient extends ApiClient {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/${encodeURIComponent(mbid)}`, 'DELETE');
 	}
 
-	/** The new order must hold exactly the tracks the playlist has, or the Worker answers 409. */
 	async reorderPlaylistTracks(id: string, track_mbids: readonly string[]): Promise<void> {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/order`, 'PUT', { track_mbids });
 	}
 
-	/** `cover` is an already cropped 512x512 JPEG; null removes the cover. */
 	async writePlaylistCover(id: string, cover: Blob | null): Promise<void> {
 		const path = `${PLAYLISTS}/${encodeURIComponent(id)}/cover`;
 		if (!cover) return void await this.playlistJson<unknown>(path, 'DELETE');
@@ -135,7 +128,6 @@ export class PlaylistClient extends ApiClient {
 		await this.playlistJson<unknown>(`${PLAYLIST_FOLDERS}/${encodeURIComponent(id)}`, 'DELETE');
 	}
 
-	/** Safe to repeat: the Worker keeps one playlist per `local_id`. */
 	async importPlaylists(playlists: readonly LocalPlaylist[]): Promise<void> {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/import`, 'POST', { playlists });
 	}

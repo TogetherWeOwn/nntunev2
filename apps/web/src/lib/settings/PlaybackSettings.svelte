@@ -21,7 +21,7 @@
 		const rate = Number(value);
 		chosen = rate;
 		if (player) player.media.speed.setDefault(rate);
-		else try { browserStorage('local')?.setItem(PLAYBACK_SPEED_STORAGE_KEY, String(rate)); } catch { /* This visit still follows the choice. */ }
+		else try { browserStorage('local')?.setItem(PLAYBACK_SPEED_STORAGE_KEY, String(rate)); } catch {}
 	}
 </script>
 

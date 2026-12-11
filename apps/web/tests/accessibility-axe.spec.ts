@@ -8,19 +8,6 @@ import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.
 import { test as invitedLibraryTest } from './helpers/private-music-fixture.js';
 import { queueSong } from './helpers/library-page.js';
 
-/**
- * Axe accessibility gate: each scanned route must report zero serious or
- * critical axe violations. The full default axe ruleset runs; lower-severity
- * (minor/moderate) findings are attached to the test report as warnings but
- * do not fail the gate. Known moderate best-practice findings at introduction:
- * the layout skip link targets `#main-content`, which no page renders yet
- * (`skip-link`), and the skip link plus appearance control sit outside a
- * landmark (`region`). Visual-regression screenshot baselines are deferred
- * until the next shell rebuild lands; this file asserts semantics only.
- *
- * Shell route scans mock API routes to fail closed with 503. Player scans
- * use the invited Library fixture to load synthetic audio through the relay.
- */
 const ROUTES = [
 	'/',
 	'/login',
@@ -45,10 +32,6 @@ async function mockApi(page: Page, route: string) {
 	await page.route('**/v1/**', (r) =>
 		r.fulfill({ status: 503, contentType: 'application/json', body: '{}' })
 	);
-	// The library renders its row controls only with tracks present; scan that
-	// populated state instead of the empty list. Search and Liked render
-	// their result rows and remove controls only from the same rows, so
-	// they scan populated too.
 	const library =
 		route === '/library/tracks' || route === '/search' || route === '/library/liked'
 			? [
@@ -89,11 +72,8 @@ async function expectNoSeriousOrCriticalViolations(page: Page, route: string) {
 
 async function visit(page: Page, route: string) {
 	await mockApi(page, route);
-	// Search renders results only for an applied query; drive the populated
-	// state through the URL the top-bar search and the page share (?q=).
 	const url = route === '/search' ? '/search?q=Fjord' : route;
 	if (route === '/library/liked') {
-		// Liked Songs lists the account's hearts joined to the library rows.
 		const binding = 'A'.repeat(43);
 		await page.addInitScript((binding) => {
 			sessionStorage.setItem('nntune.library.auth-context.v1', 'axe-populated');
@@ -172,7 +152,6 @@ invitedLibraryTest.describe('Library player', () => {
 			await expect(audio).toHaveJSProperty('paused', true);
 			await expect(play).toBeVisible();
 			const seek = player.getByRole('slider', { name: 'Seek', exact: true });
-			// The phone mini player shows a progress line; seek and volume live in the full player there.
 			if (viewport.width >= 800) {
 				await expect(seek).toBeVisible();
 				await expect(seek).toBeEnabled();

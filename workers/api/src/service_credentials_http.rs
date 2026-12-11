@@ -5,7 +5,6 @@ use crate::native_rest::{Scope, MAX_CREDENTIAL_TTL_SECS};
 pub(super) const PATH: &str = "/v1/internal/service-credentials";
 pub(super) const REVOKE_PATH: &str = "/v1/internal/service-credentials/revoke";
 
-/// What a music bot needs: search and browse, stream, and file requests.
 const SCOPES: [Scope; 3] = [Scope::LibraryRead, Scope::StreamRead, Scope::RequestsWrite];
 const ISSUES_PER_MINUTE: u64 = 6;
 
@@ -30,9 +29,6 @@ fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
     parse_body::<T>(req)
 }
 
-/// `GET /v1/internal/service-credentials` — each service account with its
-/// credentials' routing facts (never a secret), so the operator can pick
-/// the account and tell the old key from the new one.
 pub(super) async fn list<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -57,9 +53,6 @@ where
     json_response(200, serde_json::json!({ "accounts": accounts }))
 }
 
-/// `POST /v1/internal/service-credentials` — mint a key for an existing
-/// service account with the fixed bot scopes and the longest lifetime. The
-/// secret is in this 201 body only.
 pub(super) async fn issue<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -136,8 +129,6 @@ where
     )
 }
 
-/// `POST /v1/internal/service-credentials/revoke` — revoke one credential
-/// of a service account, for retiring the old key once the new one works.
 pub(super) async fn revoke<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,

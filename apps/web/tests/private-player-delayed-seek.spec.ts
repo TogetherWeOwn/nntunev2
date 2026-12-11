@@ -45,7 +45,6 @@ test('a delayed private seek completion leaves the replacement seek pending', as
 						const callbacks = queued.splice(0);
 						const aborted = callbacks.every((callback) => callback.signal.aborted);
 						let delivered = 0;
-						// Deliver the already captured callbacks with the original target and currentTarget.
 						add.call(this, 'seeked', (event) => {
 							for (const callback of callbacks) {
 								callback.listener.call(this, event);
@@ -121,7 +120,6 @@ test('a delayed private seek completion leaves the replacement seek pending', as
 				const before = read();
 				if (!before.status?.startsWith('Seeking to ')) return;
 				observer.disconnect();
-				// Replay after the pending UI renders, in the same turn as the seek.
 				try {
 					const delivery = (old as DelayedSeekAudio).releaseSeeked!();
 					queueMicrotask(() => resolve({ before, after: read(), delivery }));
@@ -140,7 +138,6 @@ test('a delayed private seek completion leaves the replacement seek pending', as
 			}
 			let before: ReturnType<typeof read> | undefined;
 			node.addEventListener('seeked', () => { before = read(); }, { capture: true, once: true });
-			// This listener is registered after the player's seeked handlers.
 			node.addEventListener('seeked', (event) => {
 				const trusted = event.isTrusted;
 				queueMicrotask(() => {

@@ -5,8 +5,6 @@ import type { SolveChallenge } from '../turnstile.js';
 import { onPaywall, type PaywallModel } from '../billing/planLimit.js';
 import { KNOWN_ERROR_CODES } from './errors.js';
 import apiErrorsRaw from '../../../../../docs/api-errors.md?raw';
-// Canonical web/Worker contract, shared with the Rust handlers suite (which
-// asserts every route is served). Change both sides in the same PR.
 import contractRaw from '../../../../../workers/api/tests/fixtures/api-web-contract.json?raw';
 
 interface ContractRoute {
@@ -129,9 +127,6 @@ describe('ApiClient', () => {
 	});
 
 	it('preserves server retryable:false on corrupt_content@502 where status fallback would retry', async () => {
-		// `retryableFromStatus(502)` is `true`, so a client that ignored the
-		// server flag and derived retryability from status would retry corrupt
-		// content forever. The server flag (`false`) must win.
 		const fetchFn = vi.fn(async () =>
 			jsonResponse(
 				{ code: 'corrupt_content', message: 'segment could not be decoded', retryable: false },
@@ -200,20 +195,12 @@ describe('ApiClient', () => {
 	});
 
 	it('matches the canonical web/Worker contract fixture', async () => {
-		// The same fixture file the Rust handlers suite consumes: every
-		// `web` entry pins the exact method, path and wire body the client
-		// must send. Drift in either direction fails here.
 		expect(contract.version).toBe(1);
-		// Every body-bearing route must be pinned from the web side; a route
-		// with a wire body but no `web` builder can drift silently.
 		for (const route of contract.routes) {
 			if (route.wire !== undefined) {
 				expect(route.web, `${route.id} has a wire body but no web builder`).toBeDefined();
 			}
 		}
-		// Retired user-vault builders: the web client no longer implements
-		// them, and the API removal card deletes the fixture rows (the
-		// fixture is owned by workers/api and still carries them).
 		const retiredWebBuilders = new Set(['testProviderConnection', 'saveProviderConfig']);
 		for (const route of contract.routes) {
 			if (route.web === undefined || route.input === undefined || route.wire === undefined) {
@@ -225,9 +212,6 @@ describe('ApiClient', () => {
 			const seen: { url: unknown; init: RequestInit }[] = [];
 			const fetchFn = (async (url: unknown, init: RequestInit) => {
 				seen.push({ url, init });
-				// The passkey-start calls shape-check their success body, so
-				// their rows need shape-valid bodies; every other route still
-				// accepts the generic envelope.
 				if (String(url).endsWith('/v1/auth/passkey/register/start')) {
 					return jsonResponse({
 						challenge: 'AQID',
@@ -380,7 +364,6 @@ describe('play-start challenge', () => {
 		const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding }, solveChallenge: solve });
 		vi.useFakeTimers();
 		await start(client);
-		// A 1000 ms track is short, so the next challenge is solved at once; a long one waits until near its end.
 		await vi.advanceTimersByTimeAsync(0);
 		expect(solve).toHaveBeenCalledWith('site-key', 'play');
 		vi.useRealTimers();
@@ -409,5 +392,51 @@ describe('play-start challenge', () => {
 		await expect(start(client)).rejects.toMatchObject({ code: 'turnstile_required' });
 		expect(solve).not.toHaveBeenCalled();
 		vi.unstubAllGlobals();
+	});
+});
+
+describe('one-shot writes', () => {
+	const binding = 'A'.repeat(43);
+	const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async <T>(work: () => T) => work() };
+	const signal = () => new AbortController().signal;
+	const code = 'C'.repeat(22);
+	const writes: [string, (api: ApiClient) => Promise<unknown>, unknown][] = [
+		['issueAdminInvite', (api) => api.issueAdminInvite({}, signal()),
+			{ code, invite: { id: 1, kind: 'admin', status: 'active', expires_at: 1_800_000_000 } }],
+		['issueAdminInviteBatch', (api) => api.issueAdminInviteBatch({ count: 1 }, signal()), { codes: [code], expires_at: 1_800_000_000 }],
+		['writeInvitePolicy', (api) => api.writeInvitePolicy('invite_member_per_window', 3, signal()), null],
+		['issueMemberInvite', (api) => api.issueMemberInvite(signal()), { code, expires_at: 1_800_000_000 }],
+		['createTrackRequest', (api) => api.createTrackRequest('recording', 'a1b2c3d4-e5f6-4789-8abc-def012345678', signal()), null],
+		['setAdminTrackRequestStatus', (api) => api.setAdminTrackRequestStatus('r1', 'fulfilled', { status: 'open', revision: 1 }, signal()), null],
+		['setRippingDetector', (api) => api.setRippingDetector(true, signal()), null],
+		['setApiPlaybackApproval', (api) => api.setApiPlaybackApproval('u1', true, signal()), null],
+		['setApiPlaybackSwitch', (api) => api.setApiPlaybackSwitch(true, signal()), null],
+		['writeAdminPlanFeature', (api) => api.writeAdminPlanFeature('pro', { enabled: true, monthly_quota: 5, expected_revision: 1 }, signal()), null],
+		['mintCredential', (api) => api.mintCredential({ scopes: ['library:read'], ttlSecs: 3600 }),
+			{ id: 'k1', secret: 'S'.repeat(40), key_prefix: 'k', scopes: ['library:read'], expires_at: 1_800_000_000 }]
+	];
+
+	it.each(writes.flatMap(([name, write]) => [
+		[name, 'a lost response', write, () => Promise.reject(new TypeError('Failed to fetch'))],
+		[name, 'a retryable 503', write, async () => jsonResponse({ code: 'unavailable', message: 'try later', retryable: true }, 503)]
+	] as const))('%s sends once after %s', async (_name, _failure, write, respond) => {
+		const fetchFn = vi.fn<typeof fetch>(respond);
+		await expect(write(new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } }))).rejects.toBeInstanceOf(Error);
+		expect(fetchFn).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(writes.filter(([, , issued]) => issued !== null))('%s keeps the one-time secret out of browser storage', async (_name, write, issued) => {
+		const stored: string[] = [];
+		const storage = { getItem: () => null, setItem: (key: string, value: string) => void stored.push(key, value), removeItem: () => {} };
+		vi.stubGlobal('localStorage', storage);
+		vi.stubGlobal('sessionStorage', storage);
+		vi.stubGlobal('window', { localStorage: storage, sessionStorage: storage });
+		vi.stubGlobal('caches', { open: async (name: string) => { stored.push(name); return { put: async () => {} }; } });
+		try {
+			const fetchFn = vi.fn<typeof fetch>(async () => jsonResponse(issued, 201));
+			const result = await write(new ApiClient({ baseUrl: '', fetchFn }));
+			expect(JSON.stringify(result)).toMatch(/CCCC|SSSS/);
+			expect(stored.join('\n')).not.toMatch(/CCCC|SSSS/);
+		} finally { vi.unstubAllGlobals(); }
 	});
 });

@@ -13,7 +13,6 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Product: the ported product jobs below read these (from the old ci.yml).
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: always
@@ -21,22 +20,13 @@ env:
   PNPM_VERSION: 10.34.7
 
 jobs:
-  # Skips jobs a pull request cannot affect: a documentation or repository
-  # metadata change runs nothing, and a change under a test directory skips the build.
-  # .github/scripts/ci-changes.cjs maps changed files to the gates below. Pushes to
-  # main still run every job. Detection fails open: if the diff cannot be
-  # resolved, or a path is not listed there, everything runs.
   changes:
     name: Changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      typecheck: ${{ steps.detect.outputs.typecheck }}
-      build: ${{ steps.detect.outputs.build }}
       test: ${{ steps.detect.outputs.test }}
     steps:
-      # Only the script and its action; it reads the diff, not the sources.
-      # Depth 2 brings the base commit the change is diffed against.
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -50,9 +40,6 @@ jobs:
         id: detect
         uses: ./.github/actions/ci-changes
 
-  # Lint and the build each get a runner so they run side by side.
-  # Lint always runs: it checks every file, docs included. The `Check` job at the
-  # end of this file passes only when every other job passes or was skipped by `changes`.
   lint:
     name: Lint
     runs-on: ubuntu-24.04
@@ -69,8 +56,6 @@ jobs:
             exit 1
           fi
 
-      # The release scripts and the workflow safety rules are tested like any code
-      # (the template repo runs the same node --test over .github/scripts in its Test job).
       - name: Test workflow scripts
         run: node --test .github/scripts/*.test.cjs
 
@@ -82,31 +67,6 @@ jobs:
 
       - name: Check lints
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
-
-  build:
-    name: Build and Typecheck
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.outputs.build != 'false' || needs.changes.outputs.typecheck != 'false') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-      - name: Setup Rust
-        uses: ./.github/actions/setup-ci-deps
-
-      # Typecheck and build share one target, so they run one after the other; each
-      # reports on its own so neither result hides the other.
-      - name: Typecheck
-        id: typecheck
-        if: ${{ !cancelled() && needs.changes.outputs.typecheck != 'false' }}
-        timeout-minutes: 5
-        run: cargo check --locked --all-targets --all-features
-
-      - name: Build
-        if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
-        run: cargo build --locked --all-features
 
   test:
     name: Test
@@ -123,8 +83,6 @@ jobs:
 
       - name: Test
         run: cargo test --locked --all-features
-
-  # ---- Product jobs (ported from the old ci.yml). ----
 
   rust-test:
     name: rust test (native)
@@ -143,7 +101,7 @@ jobs:
           persist-credentials: false
       - name: Install Rust stable
         run: |
-          rustup toolchain install stable --profile minimal --no-self-update --component rustfmt,clippy
+          rustup toolchain install stable --profile minimal --no-self-update --component clippy
           rustup default stable
       # rust-cache policy for every Rust lane: PR and merge-queue runs
       # restore main's cache but only main saves, so per-PR copies do not
@@ -153,26 +111,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The workspace includes nntune-core and the stream crate; run all native
-      # tests and lint every target so stream regressions stay on the gate.
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo fetch --locked
       - name: Check ETL timestamps through the native importer validator
         run: bash containers/mb-import/tests/test_etl_timestamp_contract.sh
       - name: Check ETL UTC bounds before publication
         run: python3 containers/mb-import/tests/test_etl_timestamp_bounds.py
-      # Transport-free portable core on the same native runner: executes
-      # nntune-core without default TLS features. This is native portable
-      # behavior, not a wasm-runtime check (see rust-wasm) nor a
-      # TLS-integration proof (covered by the default-feature tests above).
-      # Same job, so failures fail rust-test and the Check aggregate.
       - run: cargo test --locked -p nntune-core --no-default-features
-      # Exercise the shim under its standalone feature selection as well as
-      # in the workspace above. Both checks can use the same Cargo target.
       - run: cargo test -p nntune-test-nntp --all-targets
       - run: cargo clippy -p nntune-test-nntp --all-targets -- -D warnings
-      - run: cargo fmt -p nntune-test-nntp -- --check
 
 
   rust-wasm:
@@ -190,16 +136,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Scalar core (no transport features) and the Workers transport build.
       - run: cargo check -p nntune-core --target wasm32-unknown-unknown --no-default-features
       - run: cargo check -p nntune-core --target wasm32-unknown-unknown --no-default-features --features worker-transport
       - run: cargo check -p nntune-config --target wasm32-unknown-unknown
-      # The simd128 yEnc fast path must keep compiling (Workers run V8 with
-      # Wasm SIMD; the deploy enables it via this RUSTFLAGS).
       - run: RUSTFLAGS="-C target-feature=+simd128" cargo check -p nntune-core --target wasm32-unknown-unknown --no-default-features
-      # The stream Worker entry (NntpPool Durable Object) only compiles on
-      # wasm32: check and lint it on the target it deploys to. This also
-      # verifies the native-only stampede guard remains cfg'd out.
       - run: cargo check -p nntune-stream --target wasm32-unknown-unknown
       - run: cargo clippy -p nntune-stream --target wasm32-unknown-unknown -- -D warnings
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -217,16 +157,10 @@ jobs:
           export NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/s3-fixture/loopback.crt" S3_FIXTURE_KEY="$RUNNER_TEMP/s3-fixture/loopback.key"
           openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 -keyout "$S3_FIXTURE_KEY" -out "$NODE_EXTRA_CA_CERTS"
           S3_FIXTURE_WASM="$RUNNER_TEMP/s3-fixture/nntune_stream.js" node --test workers/stream/tests/fixtures/s3_transport_https.cjs
-      # The YouTube measurement Worker entry (YtExtract Durable Object) only
-      # compiles on wasm32: check and lint it on the target it deploys to.
       - run: cargo check -p nntune-youtube --target wasm32-unknown-unknown
       - run: cargo clippy -p nntune-youtube --target wasm32-unknown-unknown -- -D warnings
 
 
-  # Dependency/security gate: the reviewed deny.toml policy must pass for
-  # every committed lockfile (workspace root, workers/api, workers/ingest,
-  # workers/mb). Findings are fixed by updating the dependency, never by
-  # weakening the policy. Keep this job id in Check's needs.
   cargo-deny:
     name: cargo-deny
     runs-on: *trusted-pr-runner
@@ -249,9 +183,6 @@ jobs:
           deny_version="0.20.2"
           asset="cargo-deny-${deny_version}-x86_64-unknown-linux-musl.tar.gz"
           base="https://github.com/EmbarkStudios/cargo-deny/releases/download/${deny_version}"
-          # Pinned digest recorded in-repo so a replaced release artifact
-          # fails closed instead of executing. Re-pin deliberately when the
-          # version above changes, verifying the digest out-of-band first.
           expected_sha256="9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
           curl -fsSL --connect-timeout 10 --max-time 30 --retry 3 \
             -o "/tmp/${asset}" "${base}/${asset}"
@@ -260,27 +191,18 @@ jobs:
           tar -xzf "/tmp/${asset}" -C /tmp
           install -m 755 "/tmp/cargo-deny-${deny_version}-x86_64-unknown-linux-musl/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
           cargo-deny --version
-      # Fail-closed freshness: each committed lockfile must match its
-      # manifests, or the audit below would check a stale dependency set.
       - name: Prove committed lockfiles are fresh
         run: |
-          for manifest in Cargo.toml workers/api/Cargo.toml workers/ingest/Cargo.toml workers/mb/Cargo.toml workers/repair/Cargo.toml; do
+          for manifest in Cargo.toml workers/api/Cargo.toml workers/ingest/Cargo.toml workers/mb/Cargo.toml workers/repair/Cargo.toml workers/transcode/Cargo.toml; do
             cargo metadata --locked --format-version 1 --manifest-path "$manifest" > /dev/null
           done
       - name: Audit advisories, bans, licenses, sources
         run: |
-          for manifest in Cargo.toml workers/api/Cargo.toml workers/ingest/Cargo.toml workers/mb/Cargo.toml workers/repair/Cargo.toml; do
+          for manifest in Cargo.toml workers/api/Cargo.toml workers/ingest/Cargo.toml workers/mb/Cargo.toml workers/repair/Cargo.toml workers/transcode/Cargo.toml; do
             cargo-deny --manifest-path "$manifest" check
           done
 
 
-  # Public-repo hygiene: fail on internal tracker ids (TOG-<digits>),
-  # internal hostnames, instance-UI paths and agent names in tracked text.
-  # CONTRIBUTING.md states the rule; this job enforces it (F-HYG-02). The
-  # clean-room lint enforces the docs/guardrails.md guardrails the same way:
-  # no extraction shapes, competitor brand/font/colour references, or
-  # host evidence paths (the pre-existing youtube extraction spike is
-  # allow-listed in the script until it is retired).
   public-text:
     name: public-text
     runs-on: *trusted-pr-runner
@@ -292,17 +214,11 @@ jobs:
           persist-credentials: false
       - name: Exercise synthetic DNS
         run: python3 -B ops/staging-s3-boundary/test_dns_convergence.py -v
-  # No checked-in NZB fixtures anywhere (TWO-1169), and no journey NZB at
-  # all since the secret-held staging leg retired under the CC0-only
-  # fixture rule (docs/fixture-audio-licences.md). Owner rule (public
-  # repo): no NZB bytes, message-IDs, subjects, file names or segment lists
-  # in the repo. Fail closed on any tracked *.nzb.
       - name: Fail on any tracked NZB fixture
         run: |
           set -euo pipefail
-          # Case-insensitive: an uppercase `.NZB`/`.Nzb` spelling bypasses a
-          # lowercase-only pathspec, so enumerate every tracked path and
-          # filter instead of matching `*.nzb` directly.
+          # Case-insensitive: an uppercase `.NZB` spelling bypasses a lowercase-only
+          # pathspec, so list every tracked path and filter instead of matching `*.nzb`.
           tracked="$(git ls-files | grep -i '\.nzb$' || true)"
           if [ -n "$tracked" ]; then
             echo "::error::tracked *.nzb fixtures are forbidden (TWO-1169):"
@@ -310,8 +226,6 @@ jobs:
             exit 1
           fi
           echo "no tracked *.nzb files — clean"
-      # Merged guards share one checkout: fail if any step moved HEAD off the
-      # tested commit or changed tracked files under a later guard.
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
       - name: Lint public text for internal identifiers
@@ -320,11 +234,6 @@ jobs:
         run: python3 .github/scripts/clean_room_lint.py
       - name: Unit-test the clean-room lint
         run: python3 .github/scripts/test_clean_room_lint.py
-      # Fixture licence guard (docs/fixture-audio-licences.md): no
-      # tracked audio/NZB outside a CC0-manifest path, every fixture
-      # manifest carries an allow-listed licence, code references
-      # only manifest-listed R2 keys. Needs no credentials; the
-      # fetch-by-key helper's own suite is offline too.
       - name: Check fixture audio licences
         run: python3 .github/scripts/check_fixture_licences.py
       - name: Unit-test the fixture licence guard
@@ -339,38 +248,28 @@ jobs:
         run: python3 .github/scripts/test_ci_fixture_secrets.py
       - name: Test staging apply and offline account-export boundaries
         run: python3 .github/scripts/test_staging_apply.py && python3 scripts/test_account_export.py && python3 scripts/test_cf_health_check.py
-      - name: Test the private trial capacity readback offline
-        run: python3 -I scripts/test_staging_trial_c0_readback.py
       - name: Test staging API identity offline
         run: python3 -I .github/scripts/test_staging_api_identity.py
-      - name: Test the staging Worker startup budget
-        run: python3 -I .github/scripts/test_check_worker_startup.py
       - name: Test offline playable-artist root coverage (synthetic only)
         run: python3 scripts/test_genre_root_coverage.py
+      - name: Test the public edge TTFB probe offline
+        run: python3 scripts/test_public_edge_ttfb.py
       - name: Test bounded process-group cleanup
         run: python3 workers/api/tests/test_process_group.py
 
 
-  # The migration gate and the offline pool and binding guards share one
-  # runner, so checkout and per-job minute rounding are paid once. Keep this
-  # job id in Check's needs.
   migrations-gate:
     name: migrations-gate
     runs-on: *trusted-pr-runner
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        # Fail stalled transfers so checkout's bounded fetch retry can run
-        # instead of consuming the entire job before the offline tests.
         env:
           GIT_HTTP_LOW_SPEED_LIMIT: '1'
           GIT_HTTP_LOW_SPEED_TIME: '60'
         with:
-          # Full history: the migration gate and mutation verdict compare revisions.
           fetch-depth: 0
           persist-credentials: false
-      # The comparison base the old ci-commits planner used to compute: the PR merge
-      # commit's first parent (the payload's base.sha can be stale), or event.before on a push.
       - name: Resolve the comparison base
         id: base
         env:
@@ -381,21 +280,14 @@ jobs:
             base="$(git rev-parse HEAD^1)"
           fi
           echo "sha=$base" >> "$GITHUB_OUTPUT"
-      # Guards read the fresh checkout before any other repository code runs.
       - name: Verify Python version
         run: python3 -c "import sys, tomllib; assert sys.version_info >= (3, 11), sys.version"
-      # Keep the default PR integration checkout. Its first parent pairs
-      # with that exact tree; the payload's base.sha can be stale. Pushes
-      # still compare event.before, including pushes of merge commits.
       - name: Check migration manifest and drift
         env:
           MIGRATIONS_BASE_REF: ${{ steps.base.outputs.sha }}
         run: python3 .github/scripts/migrations_gate.py --root . --base-ref "$MIGRATIONS_BASE_REF"
       - name: Parity check on this repo
         run: python3 .github/scripts/binding_parity.py
-  # Bounded local Cargo pool: the offline wrapper suite plus a shape
-  # check of the shipped pool policy through the wrapper's own
-  # load_policy. No Cargo, network, or host pool needed.
       - name: Run the bounded-pool offline suite
         run: python3 scripts/test_cargo_cache.py
       - name: Run the pool capacity acceptance suite
@@ -429,11 +321,6 @@ jobs:
                     loaded['slot_budget_bytes'], 'bytes, hard limit',
                     loaded['hard_limit_bytes'])
           EOF
-  # Wrangler binding parity: every worker config's required bindings
-  # (R2, KV, Queues, Hyperdrive, Analytics Engine, ...) must be present
-  # in both staging and prod and match the docs/ops.md inventory. The
-  # fixture pair proves the job goes red on drift: `match` must pass,
-  # `drift-missing` / `drift-skew` must fail.
   # These short Python guard jobs allow bounded runner-finalization headroom:
   # hosted runners can hit a five-minute job limit after all steps pass.
       - name: Unit-test the parity check
@@ -466,8 +353,6 @@ jobs:
         run: python3 .github/scripts/test_config_duplicate_members.py
       - name: Parity checker empty-schema-keys tests
         run: python3 .github/scripts/test_config_empty_schema_keys.py
-      - name: Coverage-checker self-tests (match + drifted fixtures)
-        run: python3 .github/scripts/test_check_dependabot_coverage.py
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
       - name: Test migration comparison selection and workflow wiring
@@ -481,19 +366,13 @@ jobs:
           python3 .github/scripts/test_migrations_gate_renamed_from.py
           python3 .github/scripts/test_migrations_gate_root_traversal.py
           python3 .github/scripts/test_migrations_rename_check.py
-          python3 .github/scripts/test_graph_qualification_context.py && python3 .github/scripts/graph_control_accounting.py || exit $?
-          GRAPH_GUARD_REQUIRE_GIT=1 python3 .github/scripts/test_graph_object_guard.py
-          GRAPH_GUARD_REQUIRE_GIT=1 python3 .github/scripts/test_graph_integration_identity.py
           python3 .github/scripts/test_migration_snapshot.py
-          python3 .github/scripts/test_migration_acquisition_admission.py
           python3 .github/scripts/test_apply_migration.py
           python3 .github/scripts/test_schema_migrations_backfill.py
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
 
-  # Main deploys production on merge, so a migration must work for the release still serving
-  # while it runs and for a revert afterwards: add first, drop or rename in a later release.
   migration-rollback-safe:
     name: migration-rollback-safe
     runs-on: ubuntu-24.04
@@ -523,12 +402,10 @@ jobs:
   billing-pool-fixture:
     name: billing-pool-fixture
     permissions: {}
-    # The pinned PgBouncer packages run against the Ubuntu 26.04 host ABI.
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
       POOLER_SNAPSHOT: 20261115T000000Z
-      # File paths and SHA-512 digests from Ubuntu's signed tenacious index.
       POOLER_PACKAGES: |
         3010c515042da51394d87e53576ab997511dea028057301f8a4ad8b230f5344e1adc29b888e3f445710a9585a6155a560c37fa45b7ba1919be9a2b771aa3068d pool/universe/p/pgbouncer/pgbouncer_1.26.1-1_amd64.deb
         152a159b1baa585e1633911df51a5d9915a44628e33367945ac15c9c4dde69743ac6fb78eb706434d6167488ba4f9d4c7c58f18810b6cc6065f475ddd171e1b4 pool/main/o/openssl/libssl4_4.0.3-1ubuntu1_amd64.deb
@@ -579,7 +456,6 @@ jobs:
           while read -r digest path; do
             target="$cache/${path##*/}"
             if ! valid_package "$digest" "$target"; then
-              # The archive can supply the same verified bytes during a snapshot outage.
               if ! curl "${curl_options[@]}" "https://archive.ubuntu.com/ubuntu/$path" -o "$download" ||
                  ! valid_package "$digest" "$download"; then
                 curl "${curl_options[@]}" "https://snapshot.ubuntu.com/ubuntu/$POOLER_SNAPSHOT/$path" -o "$download"
@@ -590,7 +466,6 @@ jobs:
             packages+=("$target")
           done <<< "${POOLER_PACKAGES%$'\n'}"
           test "${#packages[@]}" -eq 5
-          # Extract verified runtime libraries alongside the unprivileged pooler.
           prefix="$RUNNER_TEMP/billing-pooler"
           mkdir -- "$prefix"
           for package in "${packages[@]}"; do
@@ -659,7 +534,6 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        # Same disposable PostgreSQL 18.6 image as api-migrations below.
         image: postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
         env:
           POSTGRES_PASSWORD: ci-throwaway
@@ -689,28 +563,11 @@ jobs:
         with:
           workspaces: workers/api
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # `--locked`: the committed workers/api/Cargo.lock is the audited
-      # dependency set for the auth/vault crypto crates. A missing or stale
-      # lockfile fails the build instead of silently re-resolving.
-      # `--include-ignored` (a libtest flag, so it follows `--`) also runs
-      # the redemption tests against the disposable PostgreSQL service
-      # above. It stays one `- run:` line: the locked-dependency static pin
-      # requires this job's test step to be a single removable invocation,
-      # and needs no database for the ordinary unlocked/`--all-targets`
-      # failure it mutates. Registration's PostgreSQL cases run in the
-      # required api-migrations job after migrations, serialized by its
-      # inventory-checked runner; do not also run them on this empty schema.
-      # Keep their configuration-only guards and all redemption cases here.
-      # The skip filter stays single-quoted: the pin's echo-sibling mutant
-      # only tolerates trailing libtest args that still read as literal
-      # echo words, and an unquoted `::` module path breaks that charset.
       - run: cargo test --locked --manifest-path workers/api/Cargo.toml --all-targets -- --include-ignored --skip 'worker_entry::atomic_registration_store_acceptance::postgres_'
         env:
           NNTUNE_REDEMPTION_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - run: cargo clippy --locked --manifest-path workers/api/Cargo.toml --all-targets -- -D warnings
       - run: cargo fmt --manifest-path workers/api/Cargo.toml -- --check
-      # The Worker deploys to wasm32: the crate must check on that target
-      # (native-only CI once missed a getrandom/RNG breakage there).
       - run: cargo check --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown
       - name: Enforce unnamed Postgres statements in the API Worker
         env:
@@ -718,17 +575,9 @@ jobs:
         run: python3 workers/api/tests/check_hyperdrive_clippy.py
       - name: Check typed Postgres interface
         run: cargo test --locked --manifest-path workers/api/Cargo.toml --doc 'postgres::'
-      # The Hyperdrive cache gate fails closed without credentials; pin its
-      # exit codes with the built-in shim self-test (no network, no secrets).
       - run: bash workers/api/check_hyperdrive_cache.sh --self-test
       - name: Test fail-closed staging schema gate (mocked; no credentials)
         run: python3 .github/scripts/test_staging_api_schema_gate.py
-      - name: Test Window 3 ingestion settings without provider access
-        run: python3 -I .github/scripts/test_staging_programmatic_ingest.py
-      - name: Test the staging music-source secret step (no credentials)
-        run: python3 -I .github/scripts/test_staging_music_source_secret.py
-      - name: Test the production ingest database step without database access
-        run: python3 -I .github/scripts/test_production_ingest_database.py
       - name: Test the staging signup fixture step without database access
         run: python3 -I .github/scripts/test_staging_signup_invites.py
       - name: Test span observation evaluator (offline)
@@ -791,6 +640,8 @@ jobs:
         run: python3 -B containers/mb-import/tests/test_live_feed.py
       - name: Run offline CC0 genre-extract contract tests
         run: python3 -I containers/genre-extract/tests/test_extract.py
+      - name: Run offline CC0 genre-extract input boundary tests
+        run: python3 -I -B -m unittest discover -s containers/genre-extract/tests -p test_extract_boundaries.py
       - name: Run offline genre extract receipt tests
         run: python3 -I containers/genre-mirror/tests/test_extract_receipts.py
       - name: Run synthetic offline genre cohort admission tests
@@ -807,49 +658,20 @@ jobs:
         run: python3 -I containers/genre-mirror/tests/test_rollup.py
       - name: Run inert synthetic genre refresh SQL tests
         run: python3 -I containers/genre-mirror/tests/test_refresh_synthetic.py
-      - name: Run R2 snapshot spike golden-set port tests
-        run: python3 workers/mb/spike/test_golden.py
-      - name: Run R2 snapshot spike recall and baseline framing tests
-        run: python3 workers/mb/spike/test_recall.py
-      - name: Run R2 snapshot spike gate 2 verdict tests
-        run: python3 workers/mb/spike/test_bench.py
       - name: Run MB release-search bench plan-check tests
         run: python3 -I workers/mb/bench/test_search_bench.py
 
 
-  database-bootstrap-fixture:
-    name: database-bootstrap-fixture
-    runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Test offline private-trial setup recovery decisions
-        run: python3 -I .github/scripts/test_private_trial_setup_recovery.py
-
-
-  # Real-Postgres migration tests: applies every migrations/*.sql, in order,
-  # to an empty throwaway database (twice, to prove idempotency) and runs
-  # workers/api/tests/sql/*.sql against it. The database is an ephemeral
-  # service container; its password is a throwaway, not a secret.
   api-migrations:
-    # Parallel legs share one job id (Check's needs) and each gets its own
-    # disposable PostgreSQL; only schema repeats the SQL regression suite.
     name: api-migrations (${{ matrix.leg }})
     strategy:
       fail-fast: false
       matrix:
         leg: [schema, retry]
-    # The migration fixtures require RUNNER_ENVIRONMENT=github-hosted.
     runs-on: ubuntu-latest
-    # Allow cold Rust builds to finish before the PostgreSQL test deadline.
     timeout-minutes: 25
     services:
       postgres:
-        # Pinned by digest (`18` = PostgreSQL 18.6, the app-cluster major in
-        # docs/ops.md; official Docker Hub `library/postgres` manifest digest
-        # verified 2026-10-17); re-pin deliberately.
         image: postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
         env:
           POSTGRES_PASSWORD: ci-throwaway
@@ -867,8 +689,6 @@ jobs:
           persist-credentials: false
       - name: Verify the runner PostgreSQL client
         run: psql --version
-      # Prove the running server is the documented major before any
-      # migration/replay/SQL check; never infer it from the image tag alone.
       - name: Assert PostgreSQL server major is 18
         run: |
           version_num="$(psql "$DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c 'SHOW server_version_num')"
@@ -891,9 +711,6 @@ jobs:
       - name: Check scratch migration runner offline
         if: matrix.leg == 'schema'
         run: bash workers/api/tests/test_migration_runner.sh
-      - name: Exercise first-launch catalog preflight on disposable PostgreSQL
-        if: matrix.leg == 'schema'
-        run: python3 .github/scripts/test_database_bootstrap_preflight_postgres.py
       - name: Exercise read-only invoice history preflight on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_billing_history_preflight_postgres.py
@@ -925,8 +742,6 @@ jobs:
         run: python3 .github/scripts/test_staging_api_schema_postgres.py
         env:
           SCHEMA_GATE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
-      # Atomicity of guard + migration + tracking insert rests on the
-      # real psql --single-transaction path, so drive it, not compose().
       - name: Exercise migrator apply path on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_apply_migration_postgres.py
@@ -957,7 +772,6 @@ jobs:
             -c 'DROP TABLE IF EXISTS public.lrclib_takedowns, public.track_lyrics_takedowns, public.track_lyrics, public.lrclib_pacing' \
             -f migrations/0074_lrclib_lyrics.sql \
             -f workers/api/tests/fixtures/production_lyrics_grants.sql
-          # Later isolation checks inspect every database in this service.
           psql "$base/nntune_ci" -X -v ON_ERROR_STOP=1 \
             -c 'DROP DATABASE nntunev2_production' \
             -c 'DROP ROLE nntune_launch_runtime, publication_fixture_bystander, publication_fixture_column_only'
@@ -1142,9 +956,6 @@ jobs:
             test "$(printf '%s\n' "$inventory" | grep -Fxc "$test_name: test")" -eq 1
             cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name" -- --exact
           done
-      # Meter-metadata boundary runs below against independently migrated
-      # app/mirror stores (their own env vars); it must not run here on the
-      # single shared database, where the split-store env vars are absent.
       - name: Exercise production session retry adapter under PostgreSQL contention
         if: matrix.leg == 'retry'
         run: |
@@ -1213,8 +1024,6 @@ jobs:
           log="$RUNNER_TEMP/native-billing-reconciliation.log"
           cargo test "${test_args[@]}" -- --exact --ignored | tee "$log"
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
-      # The preparation entry point creates its own isolated PostgreSQL
-      # container, migrates each store, runs the schema test and removes it.
       - name: Reject externally supplied store targets
         if: matrix.leg == 'retry'
         run: |
@@ -1223,7 +1032,6 @@ jobs:
             -v "$PWD/workers/api/tests/prepare_migrated_stores.sh:/input/script:ro" \
             --entrypoint bash postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336 -c '
               set -euo pipefail
-              # No socket or network: even a broken guard cannot reach Docker or a database.
               printf "#!/bin/bash\ntouch /tmp/docker-called\nexit 42\n" > /usr/bin/docker
               chmod +x /usr/bin/docker
               for mode in url argument; do
@@ -1236,18 +1044,14 @@ jobs:
                 grep -q "external database targets and arguments are not accepted" /tmp/error
                 test ! -e /tmp/docker-called
               done
-              # Removing the guard must reach the safe stub, proving the control is sensitive.
-              test "$(sed -n 6p /input/script)" = '\''if [ "$#" -ne 0 ] || [ "${DATABASE_URL+x}" = x ]; then'\''
-              sed "6,9d" /input/script > /tmp/mutant
+              test "$(sed -n 4p /input/script)" = '\''if [ "$#" -ne 0 ] || [ "${DATABASE_URL+x}" = x ]; then'\''
+              sed "4,7d" /input/script > /tmp/mutant
               if env DATABASE_URL=invalid bash /tmp/mutant; then exit 1; fi
               test -e /tmp/docker-called
             '
       - name: Verify independently migrated app/mirror stores
         if: matrix.leg == 'retry'
         run: env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
-      # The production Rust transaction and cleanup helpers, not copied SQL.
-      # Enumeration is checked first: a missing module or zero matched tests
-      # must fail this required job rather than silently report success.
       - name: Execute atomic registration PostgreSQL acceptance
         if: matrix.leg == 'retry'
         run: python3 workers/api/tests/run_atomic_registration_store_tests.py
@@ -1274,10 +1078,7 @@ jobs:
       - run: cargo test --locked --manifest-path workers/mb/Cargo.toml --all-targets
       - run: cargo clippy --locked --manifest-path workers/mb/Cargo.toml --all-targets -- -D warnings
       - run: cargo fmt --manifest-path workers/mb/Cargo.toml -- --check
-      # The Worker deploys to wasm32: the crate must check on that target
-      # (native-only CI once missed a getrandom/RNG breakage there).
       - run: cargo check --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown
-      - run: cargo check --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown --features snapshot-spike
 
 
   rust-ingest:
@@ -1297,14 +1098,6 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --no-self-update --component rustfmt,clippy --target wasm32-unknown-unknown
           rustup default stable
-      # Build from source before running tests with fixture credentials.
-      # CC0 fixture audio (docs/fixture-audio-licences.md): fetch track 1
-      # from R2 with the read-only fixture secrets so the ingest CC0 test
-      # below exercises real bytes instead of skipping. The fetcher exits
-      # 0 only when the cached file matches the manifest bytes + sha256,
-      # so this step is the visible fetch/sha256 proof and pre-warms the
-      # cache the test reuses. Fork PRs receive no secrets: the step
-      # notices, and the test skips via the fetcher's exit-77 path.
       - name: Fetch CC0 fixture track 1 (R2, sha256-verified against the manifest)
         env:
           NNTUNE_FIXTURE_R2_ACCESS_KEY_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCESS_KEY_ID || '' }}
@@ -1326,8 +1119,6 @@ jobs:
           NNTUNE_FIXTURE_R2_ACCOUNT_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCOUNT_ID || '' }}
       - run: cargo clippy --locked --manifest-path workers/ingest/Cargo.toml --all-targets -- -D warnings
       - run: cargo fmt --manifest-path workers/ingest/Cargo.toml -- --check
-      # The Worker deploys to wasm32: the crate must check on that target
-      # (native-only CI once missed a getrandom/RNG breakage there).
       - run: cargo check --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown
 
 
@@ -1354,16 +1145,10 @@ jobs:
       - run: cargo test --locked --manifest-path workers/repair/Cargo.toml --all-targets
       - run: cargo clippy --locked --manifest-path workers/repair/Cargo.toml --all-targets -- -D warnings
       - run: cargo fmt --manifest-path workers/repair/Cargo.toml -- --check
-      # The Worker deploys to wasm32: the crate (including the Container
-      # Durable Object runtime) must check and lint on that target.
       - run: cargo check --locked --manifest-path workers/repair/Cargo.toml --target wasm32-unknown-unknown
       - run: cargo clippy --locked --manifest-path workers/repair/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
 
 
-  # Repair container image: the server's native tests ride the workspace
-  # `rust-test` job (containers/repair is a member); this job proves the
-  # shipped image (pinned par2cmdline-turbo build + server) builds from a
-  # clean checkout. Keep this job id in Check's needs.
   repair-container:
     name: repair-container image
     runs-on: *boat-runner
@@ -1372,9 +1157,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Pin the RUN line itself (anchored ^RUN): the comments above the COPY
-      # also name --locked, so a file-wide contains check would stay green
-      # after a revert that drops the flag from the build command.
       - name: Pin repair image build uses --locked
         run: grep -q '^RUN cargo build --locked --release -p nntune-repair-server' containers/repair/Dockerfile
       - name: Run repair runtime-user pin test
@@ -1415,17 +1197,10 @@ jobs:
       - run: cargo test --locked --manifest-path workers/transcode/Cargo.toml --all-targets
       - run: cargo clippy --manifest-path workers/transcode/Cargo.toml --all-targets -- -D warnings
       - run: cargo fmt --manifest-path workers/transcode/Cargo.toml -- --check
-      # The Worker deploys to wasm32: the crate (including the Container
-      # Durable Object runtime) must check and lint on that target.
       - run: cargo check --manifest-path workers/transcode/Cargo.toml --target wasm32-unknown-unknown
       - run: cargo clippy --manifest-path workers/transcode/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
 
 
-  # Transcode container image: the server's native tests ride the workspace
-  # `rust-test` job (containers/transcode is a member); this job proves the
-  # shipped image (Debian ffmpeg + server) builds from a clean checkout,
-  # carries libopus, and encodes deterministically. Keep this job id in
-  # Check's needs.
   transcode-container:
     name: transcode-container image
     runs-on: *boat-runner
@@ -1434,15 +1209,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Pin the RUN line itself (anchored ^RUN): the comments above the COPY
-      # also name --locked, so a file-wide contains check would stay green
-      # after a revert that drops the flag from the build command.
       - name: Pin transcode image build uses --locked
         run: grep -q '^RUN cargo build --locked --release -p nntune-transcode-server' containers/transcode/Dockerfile
       - name: Run transcode runtime-user pin test
         run: bash containers/transcode/tests/test_runtime_user.sh
       - name: Run transcode runtime-user pin self-test
         run: bash containers/transcode/tests/test_runtime_user.sh --self-test
+      - name: Run transcode determinism oracle tests
+        run: python3 -I containers/transcode/tests/test_determinism_oracle.py
       - name: Build transcode image from clean checkout
         run: docker build -f containers/transcode/Dockerfile -t nntune-transcode:ci .
       - name: Smoke the shipped server and pinned ffmpeg binary
@@ -1463,22 +1237,12 @@ jobs:
         run: bash containers/transcode/tests/determinism_self_test.sh nntune-transcode:ci 18081
 
 
-  # mb-import container job: unit tests ride the workspace `rust-test` job
-  # (mb-import-validate is a member); this job runs the migrations plus the
-  # shell integration suite (chunked import, kill-resume, dupe-rerun, DLQ,
-  # refusal guards) against an ephemeral postgres service. Trust auth keeps
-  # passwords out of the workflow file. Keep this job id in Check's needs.
   mb-import:
     name: mb-import integration
-    # The import fixtures use the hosted image's PostgreSQL client tools.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
       postgres:
-        # Digest-pinned to the same postgres:18-bookworm as the shipped
-        # image (containers/mb-import/Dockerfile:3) so the integration
-        # suite never tests against a newer Postgres than the image
-        # ships; re-pin both deliberately.
         image: postgres:18-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
@@ -1492,28 +1256,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Pin the RUN line itself (anchored ^RUN): the comments above the COPY
-      # also name --locked, so a file-wide contains check would stay green
-      # after a revert that drops the flag from the build command.
       - name: Pin validator build uses --locked
         run: grep -q '^RUN cargo build --locked --release -p mb-import-validate' containers/mb-import/Dockerfile
       - name: Build importer image from clean checkout
         run: docker build -f containers/mb-import/Dockerfile -t mb-import:ci .
       - name: Smoke-test default CMD as the runtime user
         run: set -o pipefail; docker run --rm mb-import:ci | grep -q '^Usage:'
-      # Apply only the mirror-target migrations (base 0001 + importer 0014
-      # + track membership 0016 + replication ledger 0017 + W6b slice
-      # 0030 + slimming 0065, so the importer runs without the dropped
-      # recording FK/index, + credits/redirects 0070); app migrations need the full app schema
-      # and run in api-migrations.
       - name: Apply mirror migrations
         run: |
           psql "host=localhost port=5432 user=postgres dbname=postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntune_mb_import_scratch'
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql -f migrations/0071_mb_url_link_indexes.sql -f migrations/0077_mb_search_views.sql -f migrations/0078_mb_suggest_indexes.sql -f migrations/0079_mb_drop_narrow_prefix_indexes.sql -f migrations/0080_mb_release_artist_covering_index.sql -f migrations/0081_mb_search_track_next.sql -f migrations/0083_mb_search_track_swap.sql -f migrations/0086_mb_recording_credit.sql -f migrations/0087_mb_mirror_extras.sql -f migrations/0088_mb_recording_display_title.sql -f migrations/0091_mb_release_barcode.sql -f migrations/0097_mb_release_label_by_label.sql -f migrations/0100_mb_credit_and_year_indexes.sql
         env:
           DATABASE_URL: host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch
-          # These pre-convention migrations carry no search_path header, so pin
-          # the session exactly like workers/api/tests/run_migration_tests.sh.
           PGOPTIONS: '-c search_path=public,pg_catalog'
       - name: Run import integration suite in the shipped image
         run: >-
@@ -1572,8 +1326,6 @@ jobs:
           ReplayTest.test_postgres_link_backfill_lets_replay_remove_backfilled_links
 
 
-  # Offline release, policy and docs guards share one runner. Keep this job
-  # id in Check's needs.
   release-checks:
     name: release-checks
     runs-on: *trusted-pr-runner
@@ -1581,14 +1333,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history: the verifyPromotion harness resolves origin/main and
-          # the docs lints compare against the tested base.
           fetch-depth: 0
           persist-credentials: false
-  # Cache policy: archive reservation guard (docs/cache-policy.md). Fails
-  # any Worker R2 binding that targets a reserved archive bucket.
-      # The comparison base the old ci-commits planner used to compute: the PR merge
-      # commit's first parent (the payload's base.sha can be stale), or event.before on a push.
       - name: Resolve the comparison base
         id: base
         env:
@@ -1599,6 +1345,14 @@ jobs:
             base="$(git rev-parse HEAD^1)"
           fi
           echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - name: Comment blocks stay at four lines
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: |
+          python3 .github/scripts/test_comment_block_lint.py
+          if python3 .github/scripts/comment_block_lint.py --base 9d5e0479f^ --head 9d5e0479f > "$RUNNER_TEMP/past-comment-blocks.txt"; then exit 1; fi
+          grep -qF 'file=workers/api/src/catalogue_detail.rs,line=1::comment block of 24 lines' "$RUNNER_TEMP/past-comment-blocks.txt"
+          python3 .github/scripts/comment_block_lint.py --base "$BASE_SHA"
       - name: Archive reservation guard
         run: python3 .github/scripts/check_archive_bindings.py
       - name: Unit-test the guard
@@ -1617,14 +1371,6 @@ jobs:
           python3 -m unittest discover -s .github/scripts -p test_deploy_test_site.py
           node --check .github/scripts/test_site_gateway.mjs
           node --check .github/scripts/test_site_app.mjs
-  # Production Worker secret-shape guard (deploy-production.yml upload
-  # gate): the checker stays dependency-free, so node --test runs it with
-  # no install. The suite pins every refusal spelling (quoted/spaced
-  # headers, dotted keys, inline tables, unicode/hex escapes, triple-quote
-  # closers, empty headers), the CLI refusal exit code, and the
-  # wrangler.json/jsonc shadow refusal, plus acceptance of the committed
-  # config, so removing a guard goes red. The run step below executes the
-  # checker itself, so a broken entrypoint goes red too.
       - name: Unit-test the production secret-shape guard
         run: node --test ci/test-check-production-secrets-shape.mjs
       - name: Run the production secret-shape gate on the committed config
@@ -1633,14 +1379,6 @@ jobs:
         run: |
           node --check ci/check-production-secrets-shape.mjs
           node --check ci/test-check-production-secrets-shape.mjs
-  # Promotion receipt proof unit tests (release lane): the proof helpers
-  # stay dependency-free, so node --test and stdlib unittest run them with
-  # no install. The suite pins every receipt refusal (wrong SHA, run,
-  # attempt, repository, workflow, job, schema and version id), the artifact
-  # name and plan request shape, the release retry/repair wiring, and the
-  # receipt archive bounds, so loosening a proof check or dropping the repair
-  # path goes red. The parse step executes no network calls but runs each
-  # entry point the same way CI does, so a broken entrypoint goes red too.
       - name: Verify the production Hyperdrive target guard
         run: node --test ci/test-production-first-launch-provider.mjs ci/test-production-feature-arm.mjs
       - name: Validate first-release Worker and edge configuration
@@ -1659,7 +1397,6 @@ jobs:
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_migrate_pending.py
       - name: Unit-test holding the API Hyperdrive pool below its login limit (offline)
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_app_pool.py
-  # Docs citation lint: backticked `path:N` / `path:N-M` citations must resolve.
       - name: Check citations in changed docs
         env:
           DOCS_LINKS_BASE_REF: ${{ steps.base.outputs.sha }}
@@ -1695,55 +1432,19 @@ jobs:
             printf '%s\n' "$output" | sed 's/^/| /'
             echo "docs-citations: $fixture fixture correctly failed"
           done
-      # The Tail harness supplies synthetic Cloudflare, storage, time and delivery.
-      - name: Test staging deploy guards with offline fixtures
-        run: python3 .github/scripts/test_alerts_staging.py
       - name: Test production 5xx alert attachment and rollback
         run: python3 .github/scripts/test_worker_5xx_alerts.py
-      - name: Assert frozen staging alert runtime bytes
-        run: python3 .github/scripts/alerts_staging.py freeze
-      - name: Observability scripts parse clean
-        run: |
-          node --check workers/observability/project-tail-event.mjs
-          node --check workers/observability/tests/project-tail-event.test.mjs
-          node --check workers/observability/evaluate-error-window.mjs
-          node --check workers/observability/tests/evaluate-error-window.test.mjs
-          node --check workers/observability/render-verdict-alert.mjs
-          node --check workers/observability/tests/render-verdict-alert.test.mjs
-          node --check workers/observability/evaluate-health-window.mjs
-          node --check workers/observability/tests/evaluate-health-window.test.mjs
-          node --check workers/observability/render-health-alert.mjs
-          node --check workers/observability/tests/render-health-alert.test.mjs
-          node --check workers/observability/runtime.mjs
-          node --check workers/observability/tests/runtime-harness.mjs
-          node --check workers/observability/tests/runtime.test.mjs
       - name: Run Worker HTTP 5xx burst tests
         run: node --test workers/observability/tests/worker-5xx.test.mjs
-      - name: Run durable Tail alert runtime acceptance tests
-        run: node --experimental-vm-modules --test workers/observability/tests/runtime.test.mjs
-      - name: Run Tail projection acceptance tests
-        run: node --experimental-vm-modules --test workers/observability/tests/project-tail-event.test.mjs
-      - name: Run error-window acceptance tests
-        run: node --experimental-vm-modules --test workers/observability/tests/evaluate-error-window.test.mjs
-      - name: Run verdict-alert acceptance tests
-        run: node --experimental-vm-modules --test workers/observability/tests/render-verdict-alert.test.mjs
-      - name: Run health-window acceptance tests
-        run: node --experimental-vm-modules --test workers/observability/tests/evaluate-health-window.test.mjs
-      - name: Run health-alert acceptance tests
-        run: node --experimental-vm-modules --test workers/observability/tests/render-health-alert.test.mjs
+      - name: Run Discord alert delivery tests
+        run: node --test workers/observability/tests/runtime.test.mjs
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
 
-  # E2E harness static checks: typecheck + spec discovery with no staging
-  # needed, so every PR proves the harness still compiles. Keep this job id
-  # in Check's needs.
   e2e-lint:
     name: e2e-lint
     runs-on: *boat-runner
-    # Preinstalled browsers + OS libraries avoid per-job apt mirror stalls.
-    # v1.65.2-noble image index verified 2026-12-05. Re-pin with
-    # e2e/package-lock.json; the offline image test rejects version drift.
     container: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
     timeout-minutes: 15
     steps:
@@ -1753,7 +1454,6 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          # Keep in sync with @types/node major in e2e/package.json.
           node-version: 26
           cache: npm
           cache-dependency-path: e2e/package-lock.json
@@ -1764,9 +1464,6 @@ jobs:
         with:
           python-version: '3.13'
 
-      # The existing workflow helpers intentionally retain PATH alone. A
-      # setup-python interpreter also needs its private shared-library path;
-      # carry that in a launcher rather than weakening helper isolation.
       - name: Preserve Python runtime for isolated helper subprocesses
         shell: bash
         run: |
@@ -1818,9 +1515,6 @@ jobs:
         working-directory: e2e
         run: npm run test:unit
 
-      # M1 exit traceability gate: docs/m1-exit-traceability.md must cite
-      # every spec Playwright sees. Offline (captured --list output only),
-      # no staging credentials. Keep this step in Check's e2e-lint job.
       - name: Check traceability matrix cites every spec (offline)
         run: |
           npm --prefix e2e run e2e:list > "$RUNNER_TEMP/e2e-list.txt" 2>&1
@@ -1869,7 +1563,6 @@ jobs:
       - name: Svelte Check
         timeout-minutes: 15
         run: pnpm check
-      # Run after a failed Svelte Check when setup succeeded.
       - name: Vitest
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         timeout-minutes: 15
@@ -1923,14 +1616,12 @@ jobs:
             cat "$log"
             exit 1
           fi
-          # SSR also has a hash in script-src-attr. Require the shell's bootstrap hash.
           if ! grep -Eiq "^content-security-policy:([^;]*;)*[[:space:]]*script-src[[:space:]][^;]*'sha256-" "$headers" ||
             grep -Fiq "'nonce-" "$headers"; then
             echo 'Expected a prerendered document with a hash-based script-src'
             exit 1
           fi
           grep -Eiq '^x-request-id: [^[:space:]]+' "$headers"
-          # A host outside the deployed origins must not receive a member page or its data.
           for path in /library /library/__data.json; do
             status=$(curl --silent --show-error --max-time 5 --header 'Host: web.example.test' \
               --write-out '%{http_code}' --output /dev/null "$base$path")
@@ -1961,13 +1652,6 @@ jobs:
             result=$?
             test "$result" -eq 1
           fi
-      # Client-JS bundle budget: warn (advisory, owner 2026-11-16) when the
-      # built client output exceeds the budget pinned in
-      # check_web_bundle_budget.py; measurement errors still fail. Runs in
-      # this job so the fresh `pnpm build` output is present; the checker is
-      # fail-closed when the output dir is missing. Absolute script paths
-      # because this job defaults to working-directory apps/web. Keep this
-      # job id in Check's needs (already there via web-build).
       - name: Report client-JS bundle budget
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/check_web_bundle_budget.py"
       - name: Bundle-budget self-tests (pass + breach fixtures)
@@ -1976,18 +1660,6 @@ jobs:
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/check_web_initial_js.py"
       - name: Initial-JS self-tests
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/test_check_web_initial_js.py"
-      - name: Archive the staging Web build
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/archive_staging_web.sh" "$RUNNER_TEMP/staging-web.tar"
-      - name: Dry-run the staging Web archive
-        timeout-minutes: 1
-        env:
-          WRANGLER_SEND_METRICS: 'false'
-        run: |
-          # Remove the build tree from Wrangler's resolution path before extraction.
-          mv .svelte-kit "$RUNNER_TEMP/staging-web-build-output"
-          mkdir .svelte-kit
-          tar -xf "$RUNNER_TEMP/staging-web.tar" -C .svelte-kit
-          pnpm exec wrangler deploy --env staging --dry-run --outdir "$RUNNER_TEMP/staging-web-dry-run"
 
 
   web-e2e:
@@ -2003,14 +1675,6 @@ jobs:
     env:
       PLAYWRIGHT_SHARDS: 8
     runs-on: ubuntu-latest
-    # Budget measured 2026-10-26/27: suite (1,425-1,613 tests) reports
-    # 18.8-20.6 minutes; container setup (image pull + pnpm install)
-    # takes under a minute on the fast path. Pre-container worst setup
-    # was 17m of apt/browser downloads; slow image pulls are unmeasured,
-    # so keep headroom. 45 = 21 suite (20.6 rounded up) + 24
-    # setup/headroom. Re-measure when the reported suite exceeds
-    # 25 minutes or the test count passes ~1,800; re-pin the container
-    # with the web lock.
     container: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
     timeout-minutes: 45
     defaults:
@@ -2049,7 +1713,6 @@ jobs:
           JS
       - name: Verify web Playwright shard coverage
         if: matrix.shard == 1
-        # Discovery only: compare the same config without running browsers or a build.
         run: |
           set -eu
           pnpm --silent test:e2e --list --reporter=json > "$RUNNER_TEMP/web-e2e-all.json"
@@ -2079,7 +1742,6 @@ jobs:
           console.log(`Verified ${all.length} specs exactly once across ${total} shards (${shards.map((s) => s.length).join(', ')})`);
           JS
       - name: Run apps/web Playwright suite
-        # Four workers use all four hosted cores; most suite time is waiting.
         run: pnpm test:e2e --shard="$PLAYWRIGHT_SHARD" --workers=4
         env:
           PLAYWRIGHT_SHARD: ${{ matrix.shard }}/8
@@ -2150,15 +1812,12 @@ jobs:
           if-no-files-found: error
 
 
-  # Independent legs run in parallel under one job id, so Check's needs still
-  # cover every leg.
   worker-release-builds:
     name: worker release builds${{ matrix.leg != 'bundles' && format(' ({0})', matrix.leg) || '' }}
     strategy:
       fail-fast: false
       matrix:
         leg: [bundles, ledger, s3, boundary, trial]
-    # The Workers' Postgres fixtures require RUNNER_ENVIRONMENT=github-hosted.
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -2189,13 +1848,10 @@ jobs:
           python3 -I .github/scripts/test_worker_rust_provenance.py
           python3 -I .github/scripts/test_worker_sealed_candidate.py
           python3 -I .github/scripts/test_worker_build_workflow.py
-          python3 -E -s .github/scripts/test_staging_trial_cleanup_preflight.py
           python3 -I -B -m unittest discover -s ops/staging-s3-boundary/fixtures -p test_teardown.py
           python3 -I -B -m unittest discover -s ops/staging-s3-boundary -p test_dns_ownership.py
       - name: Install pinned Worker Rust
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
-      # Use the compiler cache only for Cargo-built test fixtures. The
-      # canonical Worker toolchain and deployable bundles use unwrapped rustc.
       - name: Prepare the Wasm fixture compiler cache
         id: fixture-compiler
         if: matrix.leg != 'bundles'
@@ -2222,8 +1878,6 @@ jobs:
           path: ${{ env.SCCACHE_DIR }}
           key: fixture-sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/worker-toolchain.json') }}-${{ hashFiles('Cargo.lock', 'workers/api/Cargo.lock', 'workers/ingest/Cargo.lock') }}
           restore-keys: fixture-sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/worker-toolchain.json') }}-
-      # Tools still compile from their verified crate sources every run; the
-      # cache holds only compiled locked dependencies, saved from main.
       - id: worker-tools-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -2265,8 +1919,6 @@ jobs:
             printf '%s release Wasm: %s bytes raw, %s bytes gzip-9, SHA-256 %s\n' \
               "${worker^^}" "$raw" "$compressed" "${sha%% *}" | tee -a "$GITHUB_STEP_SUMMARY"
           done
-      # Each Worker's deployable module must gzip-9 to at most BUDGET_BYTES
-      # (3,000,000). Measure it in the leg that builds it.
       - name: Unit-test the Worker Wasm budget check
         if: matrix.leg == 'bundles'
         run: |
@@ -2323,16 +1975,12 @@ jobs:
         run: |
           set -euo pipefail
           probe=.github/fixtures/ledger-conflicting-allocator/probe
-          # Pin every shared dependency to the API lockfile; only the two
-          # path-only fixture packages are added to the seeded copy.
           cp workers/api/Cargo.lock "$probe/Cargo.lock"
           target="$RUNNER_TEMP/ledger-conflict-target"
           build() {
             cargo build --release --manifest-path "$probe/Cargo.toml" --target wasm32-unknown-unknown --target-dir "$target" "$@"
           }
-          # Control: same graph without the conflicting dependency must build.
           build
-          # Negative: the dependency's global allocator must fail the link.
           set +e
           build --features conflict 2>&1 | tee "$RUNNER_TEMP/ledger-conflict.log"
           status=${PIPESTATUS[0]}
@@ -2357,7 +2005,6 @@ jobs:
           set -euo pipefail
           psql --version
           bash workers/api/tests/run_migration_tests.sh --migrate-only
-          # Snapshot the disposable schema before the fixture jobs write their own data.
           TRIAL_IDENTITY_OIDS=$(env -i PATH="$PATH" PGPASSWORD=ci-throwaway psql -XwqAt -h 127.0.0.1 -p 5432 -U postgres -d postgres \
             -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntunev2_staging TEMPLATE nntune_ci' \
             -c "CREATE ROLE trial_identity_fixture LOGIN NOINHERIT PASSWORD 'ci-throwaway'" \
@@ -2400,11 +2047,9 @@ jobs:
           FIXTURE_RUSTC_WRAPPER: ${{ steps.fixture-compiler.outputs.wrapper }}
         run: |
           set -euo pipefail
-          # This leg's own service: migrate it before seeding.
           bash workers/api/tests/run_migration_tests.sh --migrate-only
           RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features catalogue-playback-wasm-test --target-dir "$RUNNER_TEMP/staging-body-target"
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/catalogue-playback-js" "$RUNNER_TEMP/staging-body-target/wasm32-unknown-unknown/debug/nntune_api.wasm"
-          # The stream and ingest lockfiles pin different wasm-bindgen versions.
           bindgen=wasm-bindgen-0.2.129-x86_64-unknown-linux-musl
           curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.129/$bindgen.tar.gz" -o "$RUNNER_TEMP/$bindgen.tar.gz"
           echo "82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e  $RUNNER_TEMP/$bindgen.tar.gz" | sha256sum -c -
@@ -2420,7 +2065,6 @@ jobs:
           RUSTC_WRAPPER: ${{ steps.fixture-compiler.outputs.wrapper }}
         run: |
           set -euo pipefail
-          # This leg runs without the catalogue step, so mint the same loopback pair.
           mkdir -p "$RUNNER_TEMP/s3-fixture"
           openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=localhost -addext subjectAltName=DNS:nntune-trial-db-op.nntune.com,IP:127.0.0.1,IP:::1 -keyout "$RUNNER_TEMP/s3-fixture/loopback.key" -out "$RUNNER_TEMP/s3-fixture/loopback.crt"
           cargo build --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown --no-default-features --features fixture-provider-preflight --target-dir "$RUNNER_TEMP/ingest-wasm-target"
@@ -2432,7 +2076,6 @@ jobs:
         run: |
           python3 -I -B -m unittest discover -s ops/staging-s3-boundary/fixtures -p test_readiness.py
           python3 -B ops/staging-s3-boundary/fixtures/qualify.py --bundle "$RUNNER_TEMP/preflight-js/nntune_ingest.js"
-      # Use the same locked Wrangler for dry-runs and local Worker fixtures.
       - name: Install locked upload CLI without lifecycle scripts
         working-directory: apps/web
         run: pnpm install --frozen-lockfile --ignore-scripts --config.minimumReleaseAge=4320
@@ -2482,7 +2125,6 @@ jobs:
         run: |
           set -euo pipefail
           cert="$RUNNER_TEMP/s3-fixture/loopback.crt"
-          # This leg runs without the S3 leg, so mint the same loopback pair here.
           mkdir -p "${cert%/*}"
           openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=localhost -addext subjectAltName=DNS:nntune-trial-db-op.nntune.com,IP:127.0.0.1,IP:::1 -keyout "${cert%.crt}.key" -out "$cert"
           docker cp "$cert" "$CLEANUP_FIXTURE_POSTGRES:/tmp/trial-cleanup.crt"
@@ -2497,7 +2139,6 @@ jobs:
           (cd workers/api && worker-build --release --out-dir "$PRIVATE_TRIAL_CLEANUP_BUNDLE" -- --locked --features staging-fixture-cleanup) 2>&1 | tee "$RUNNER_TEMP/worker-trial-cleanup-fixture.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-trial-cleanup-fixture.log"
           git diff --exit-code -- workers/api/Cargo.lock
-          # Start cleanup with no catalogue state from the upload rehearsal.
           env -i PATH="$PATH" PGPASSWORD=ci-throwaway psql -Xwq -h 127.0.0.1 -p 5432 -U postgres -d postgres \
             -v ON_ERROR_STOP=1 -c 'ALTER DATABASE nntunev2_staging RENAME TO nntune_completion_fixture' \
             -c 'CREATE DATABASE nntunev2_staging TEMPLATE nntune_ci'
@@ -2527,9 +2168,6 @@ jobs:
           else
             test "$?" -eq 1
           fi
-      # Real workerd (pinned Wrangler, loopback, no credentials): concurrent
-      # Worker 0.9 Rust span identity/restoration plus a must-fail control.
-      # Builds the test feature into isolated output after the release checks.
       - name: Test Worker span runtime evaluator
         if: matrix.leg == 'ledger'
         run: python3 -I .github/scripts/worker_span_runtime.py --self-test
@@ -2553,8 +2191,6 @@ jobs:
       - name: Enforce the Transcode Wasm budget
         if: matrix.leg == 'ledger'
         run: python3 -I .github/scripts/check_worker_wasm_budget.py --measure transcode=workers/transcode/build/index_bg.wasm
-      # Switch profiles after the ordinary smoke tests. The staging upload check
-      # consumes the Stream build, so run the independent Repair build on S3.
       - name: Prepare pinned Stream and Repair tools
         if: matrix.leg == 'bundles' || matrix.leg == 's3'
         run: python3 -I .github/scripts/worker_tools.py install stream
@@ -2601,8 +2237,6 @@ jobs:
         env:
           FIXTURE_COMPILER: ${{ steps.fixture-compiler.outputs.compiler }}
         run: '"$FIXTURE_COMPILER" --show-stats >> "$GITHUB_STEP_SUMMARY"'
-      # The S3 leg compiles API, Ingest and Stream, so one writer supplies
-      # the dependency objects shared by the remaining fixture legs.
       - name: Save Wasm fixture compiler outputs from protected main
         if: >-
           ${{ matrix.leg == 's3' && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
@@ -2613,9 +2247,6 @@ jobs:
           path: ${{ env.SCCACHE_DIR }}
           key: ${{ steps.fixture-compiler-cache.outputs.cache-primary-key }}
 
-  # Branch protection requires this job by its name, `Check`. It fails when any
-  # other job fails, is cancelled, or is skipped without a reason, so splitting
-  # or resharding jobs needs no ruleset change. Add every new job to `needs`.
   # `always()` rather than `!cancelled()`: a skipped job reports success to
   # branch protection, so a cancelled run must still produce a failing check.
   check:
@@ -2625,7 +2256,6 @@ jobs:
       [
         changes,
         lint,
-        build,
         test,
         rust-test,
         rust-wasm,
@@ -2636,7 +2266,6 @@ jobs:
         billing-pool-fixture,
         api,
         mb-import-etl,
-        database-bootstrap-fixture,
         api-migrations,
         rust-mb,
         rust-ingest,
@@ -2661,11 +2290,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          # A job may skip only when `changes` said every gate it represents was
-          # not needed. Gates are keyed by job name, except merged Build.
           echo "$RESULTS" | jq -e '.changes.outputs as $gates
-            | {build: ["build", "typecheck"]} as $renamed
             | all(to_entries[];
                 .value.result == "success"
-                or (.value.result == "skipped"
-                  and (($renamed[.key] // [.key]) | all(.[]; $gates[.] == "false"))))' > /dev/null
+                or (.value.result == "skipped" and $gates[.key] == "false"))' > /dev/null

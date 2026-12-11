@@ -1,17 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Acceptance (mocked browser): a MediaMetadata construction failure for
- * one track must not stop Media Session controls from updating to that
- * track, must not surface as an uncaught page error, and must not break
- * the queue. All media responses are mocked and every non-local request
- * is aborted; no real artwork/backend request leaves the page.
- *
- * The fixed demo catalogue cannot carry a malformed artworkUrl, so the
- * failure is injected at the same seam the malformed URL hits in
- * production: `new MediaMetadata(...)` throws for the second track.
- */
-
 type CapturedState = {
 	handlers: Map<string, (() => void) | null>;
 	registrations: number;
@@ -21,7 +9,6 @@ async function openPlayer(page: Page, failMetadataForTitle: string | null): Prom
 	const pageErrors: string[] = [];
 	page.on('pageerror', (error) => pageErrors.push(error.message));
 
-	// Intercept everything: synthetic audio/artwork locally, abort the rest.
 	await page.route('**/*', (route) => {
 		const url = new URL(route.request().url());
 		if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
@@ -102,30 +89,23 @@ async function metadataTitle(page: Page): Promise<string | null> {
 test('metadata construction failure does not strand Media Session controls', async ({ page }) => {
 	const pageErrors = await openPlayer(page, 'Second Signal');
 
-	// Track 1 applies normally.
 	await expect.poll(() => metadataTitle(page)).toBe('Demo track');
 	const registrationsForFirstTrack = await registrationCount(page);
 	expect(registrationsForFirstTrack).toBeGreaterThan(0);
 
-	// Move to the track whose MediaMetadata construction throws.
 	await page.getByTestId('player-next').click();
 	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
 
-	// Controls must be re-registered for the new track despite the failure:
-	// stale handlers from the previous track are not an acceptable outcome.
 	await expect
 		.poll(() => registrationCount(page))
 		.toBeGreaterThan(registrationsForFirstTrack);
 
-	// The OS next handler captured for the second track advances the queue.
 	await invokeHandler(page, 'nexttrack');
 	await expect(page.getByTestId('now-playing')).toContainText('Third Light');
 
-	// Metadata recovers on the next good track, and OS previous works.
 	await expect.poll(() => metadataTitle(page)).toBe('Third Light');
 	await invokeHandler(page, 'previoustrack');
 	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
 
-	// The construction failure never escaped as an uncaught page error.
 	expect(pageErrors).toEqual([]);
 });

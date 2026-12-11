@@ -1,5 +1,3 @@
-//! Unmounted, protected lookup for a previously authorized playback reference.
-
 use nntune_core::{digest_geometry::DigestGeometry, digest_read_snapshot::DigestReadSnapshot};
 use std::time::SystemTime;
 use tokio_postgres::types::{FromSql, Type};
@@ -31,7 +29,6 @@ pub struct DigestReadPins {
     pub usable_until: SystemTime,
 }
 
-/// The target and pins cannot be replaced or constructed outside this store.
 pub struct CommittedDigestRead {
     target: DigestReadTarget,
     pins: DigestReadPins,
@@ -46,7 +43,6 @@ impl CommittedDigestRead {
         &self.pins
     }
 
-    /// Borrow the pins for playback; the consumer still checks the deadline.
     pub fn playback_snapshot(&self) -> Result<DigestReadSnapshot<'_>, StoreError> {
         Ok(DigestReadSnapshot {
             environment_id: self.target.environment,
@@ -66,10 +62,6 @@ impl CommittedDigestRead {
     }
 }
 
-/// `authorize` is the trusted caller's independent grant/reference check, not
-/// a winner lookup or an input supplied by a client. It returns the exact
-/// target's authorization cutoff, or `None`. Use a fresh clock on each call;
-/// returned pins cease to be usable at `usable_until`.
 pub async fn protect_digest_read(
     client: &mut impl PgConnect,
     target: DigestReadTarget,

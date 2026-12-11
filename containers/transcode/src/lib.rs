@@ -1,33 +1,3 @@
-//! Native HTTP server for the `opus-64` transcode Container.
-//!
-//! The Container holds no vault, NNTP or R2 credentials and has no
-//! outbound network: the transcode Worker stages one verified audio
-//! object in (`PUT /jobs/{job}/t/{staging}/in/{key}`), asks for one
-//! bounded encode (`POST /transcode`, executed with the pinned argv
-//! from [`nntune_core::transcode::ffmpeg_argv`] against the
-//! image-pinned `ffmpeg` binary, then normalised with
-//! [`nntune_core::transcode::normalize_ogg_serial`] so the bytes are
-//! identical whichever path produced them), and streams the artifact
-//! back (`GET /jobs/{job}/t/{staging}/out/artifact.ogg`). A repeated
-//! `(job_id, staging_id)` request returns the stored result without
-//! running `ffmpeg` again; the same input under a new `staging_id`
-//! is a new generation and reruns on the re-staged bytes; a different
-//! input for the same staging is a conflict (the Worker cleans the
-//! staging first when it means to replace it). Errors are stable
-//! machine-readable codes; logs carry job ids and counts only, never
-//! file names.
-//!
-//! Shape mirrors the repair Container server
-//! (`containers/repair/src/lib.rs`): std-only HTTP/1.1, one job at a
-//! time behind a gate, atomic result writes. Differences are the
-//! transcode domain: single-input requests namespaced by content
-//! `staging_id` instead of multi-file repair rounds, an in-process
-//! wall-clock encode budget instead of the par2 resource runner
-//! (inputs are verified-intact audio under
-//! [`MAX_TRANSCODE_INPUT_BYTES`], not hostile damage, so a wall
-//! timeout plus the instance memory bound the cost), and
-//! content-hash verification of the staged input before every run.
-
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -43,40 +13,19 @@ use nntune_core::transcode::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Port the Container listens on (the transcode Worker fetches it
-/// through the Durable Object's TCP port handle).
 pub const SERVER_PORT: u16 = 8080;
-/// Hard cap on a JSON request body.
 const MAX_JSON_BYTES: u64 = 1 << 20;
-/// Hard cap on the HTTP header block.
 const MAX_HEADER_BYTES: usize = 16 << 10;
-/// Default encode wall-clock budget. Opus encodes far faster than
-/// realtime; the budget covers a slow Container start and a long
-/// track, not a slow codec.
 const DEFAULT_TIMEOUT_SECS: u64 = 300;
-/// Maximum encode wall-clock budget a request may ask for.
 const MAX_TIMEOUT_SECS: u64 = 600;
-/// Largest staged input: verify assembles single objects up to 32
-/// MiB, so anything larger is not this pipeline's verified audio and
-/// is refused rather than encoded.
 const MAX_TRANSCODE_INPUT_BYTES: u64 = 64 << 20;
-/// Aggregate staged bytes per staging (one input plus its artifact):
-/// the PUT stream is refused past what is already staged plus this.
 const MAX_TRANSCODE_TOTAL_BYTES: u64 = 128 << 20;
-/// Largest publishable artifact: 64 kbps over a 60-minute track is
-/// ~28.8 MB plus Ogg framing. An encode emitting more is not this
-/// profile's output and is untranscodable, never published.
 const MAX_ARTIFACT_BYTES: u64 = 32 << 20;
-/// Fixed output object name under `out/`.
 const ARTIFACT_NAME: &str = "artifact.ogg";
-/// Encode-process poll interval while waiting out the wall budget.
 const ENCODE_POLL_INTERVAL: Duration = Duration::from_millis(100);
-/// Bound teardown of requests rejected before their bodies were consumed.
 const CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_CLOSE_DRAIN_BYTES: usize = 1 << 20;
 
-/// Server configuration: where staged bytes live and which pinned
-/// binary encodes them. Both come from the image, never from requests.
 pub struct ServerConfig {
     pub scratch_root: PathBuf,
     pub ffmpeg_bin: PathBuf,
@@ -151,11 +100,6 @@ impl From<io::Error> for ApiError {
     }
 }
 
-/// Job-id alphabet: the pipeline shape (same rule the ingest job
-/// machine accepts) — non-empty, at most 64 chars, URL/key-safe.
-/// Duplicated from the core scratch contract, whose validator is
-/// private to it; the staging-id and input-key rules are shared
-/// instead of duplicated.
 fn validate_job_id(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= 64
@@ -164,8 +108,6 @@ fn validate_job_id(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Validate a transcode request. Every field is untrusted
-/// pipeline-derived metadata until it passes here.
 pub fn validate_request(req: &TranscodeJobRequest) -> Result<(), ApiError> {
     if !validate_job_id(&req.job_id) {
         return Err(ApiError::invalid());
@@ -191,10 +133,6 @@ fn staging_dir(config: &ServerConfig, job_id: &str, staging_id: &str) -> PathBuf
     config.scratch_root.join(job_id).join("t").join(staging_id)
 }
 
-/// Run `ffmpeg_bin` with `argv`, killing it past `timeout`. A process
-/// that exits by itself reports its status; a kill reports a timeout.
-/// Stderr is discarded (`-v error` keeps it diagnostic-only, and
-/// captured diagnostics would risk echoing staged paths into logs).
 fn run_bounded(ffmpeg_bin: &Path, argv: &[String], timeout: Duration) -> Result<ExitStatus, ()> {
     let mut child = Command::new(ffmpeg_bin)
         .args(argv)
@@ -217,10 +155,6 @@ fn run_bounded(ffmpeg_bin: &Path, argv: &[String], timeout: Duration) -> Result<
     }
 }
 
-/// Execute one transcode request against the already-staged input.
-/// Terminal results are persisted under the staging directory so a
-/// repeated request is idempotent; transient failures (timeout,
-/// resource ceilings) persist nothing and may be retried.
 pub fn run_transcode(
     config: &ServerConfig,
     req: &TranscodeJobRequest,
@@ -239,20 +173,11 @@ pub fn run_transcode(
                     .map_err(|_| ApiError::new(500, "transcode_unavailable"))?;
                 return Ok(result);
             }
-            // Same staging, no terminal result yet: fall through and
-            // (re)run on the re-staged input.
         } else if stored_req.input_key != req.input_key
             || stored_req.source_sha256 != req.source_sha256
         {
-            // A different input for the same staging is a conflict:
-            // replacing the input goes through the Worker's explicit
-            // cleanup. (A new staging id is a new directory, so it
-            // never reaches this branch.)
             return Err(ApiError::new(409, "transcode_input_conflict"));
         } else {
-            // Same input, only the timeout differs: re-run; the old
-            // staging's verdict and outputs must not replay for a
-            // request that changed the budget.
             let _ = fs::remove_file(&result_path);
             let _ = fs::remove_dir_all(dir.join("out"));
             write_atomic(&request_path, &serde_json::to_vec(req).unwrap())?;
@@ -262,10 +187,6 @@ pub fn run_transcode(
         write_atomic(&request_path, &serde_json::to_vec(req).unwrap())?;
     }
 
-    // The staged input must exist at the declared size and hash: the
-    // Worker re-stages from R2 before each call, and a redrive that
-    // re-staged different bytes under the same names must fail here,
-    // never encode (or replay) the wrong bytes.
     let staged = dir.join("in").join(&req.input_key);
     let input_len = fs::metadata(&staged)
         .map_err(|_| ApiError::new(400, "scratch_input_mismatch"))?
@@ -293,7 +214,6 @@ pub fn run_transcode(
         }
     };
     let exit_code = status.code();
-    // A signal kill (OOM, limit) is retryable: nothing is persisted.
     if exit_code.is_none() {
         let _ = fs::remove_file(&raw_out);
         return Err(ApiError::new(503, "transcode_resource"));
@@ -305,9 +225,6 @@ pub fn run_transcode(
         byte_size: None,
     };
     if !status.success() {
-        // Deterministic for these bytes (same input encodes
-        // identically), so a nonzero exit is terminal for the file,
-        // never a retry.
         let _ = fs::remove_file(&raw_out);
         let result = untranscodable(exit_code);
         write_atomic(&result_path, &serde_json::to_vec(&result).unwrap())?;
@@ -358,8 +275,6 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Stage one input object from a request body reader. The aggregate
-/// cap is enforced against what is already staged for the staging.
 fn store_input(
     config: &ServerConfig,
     job_id: &str,
@@ -420,8 +335,6 @@ fn store_input(
     Ok(written)
 }
 
-// --- HTTP/1.1 plumbing (std only; one job at a time per Container) ---
-
 struct Request {
     method: String,
     path: String,
@@ -480,8 +393,6 @@ fn read_head(stream: &mut impl Read) -> Result<Request, ApiError> {
     })
 }
 
-/// Body reader over a socket: fixed-length or chunked, always bounded
-/// by the caller through `limit`.
 struct BodyReader<'a> {
     stream: &'a mut dyn Read,
     mode: BodyMode,
@@ -672,8 +583,6 @@ fn parse_job_path(path: &str) -> Option<(String, String, &'static str, String)> 
 }
 
 fn close_connection(stream: &mut TcpStream) {
-    // Deliver response EOF before draining. Waiting for a rejected request's
-    // declared body first would deadlock clients already waiting for the reply.
     if stream.shutdown(Shutdown::Write).is_err() {
         return;
     }
@@ -731,8 +640,6 @@ fn handle(stream: &mut TcpStream, config: &ServerConfig, gate: &RwLock<()>) {
                         return Err(err.into());
                     }
                 }
-                // Remove the now-empty parents too (best effort): the
-                // `t/` lane dir, then the per-job dir.
                 if let Some(lane) = dir.parent() {
                     let _ = fs::remove_dir(lane);
                     if let Some(job) = lane.parent() {
@@ -791,7 +698,6 @@ fn handle(stream: &mut TcpStream, config: &ServerConfig, gate: &RwLock<()>) {
     if let Err(err) = result {
         let _ = respond_error(stream, &err);
     }
-    // Route guards have dropped, so teardown never holds the mutation gate.
     close_connection(stream);
 }
 
@@ -799,7 +705,6 @@ fn invalid_framing() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP framing")
 }
 
-/// Read one line without consuming body bytes. The shared budget includes CRLF.
 fn read_crlf_line(stream: &mut dyn Read, line: &mut Vec<u8>, budget: &mut usize) -> io::Result<()> {
     line.clear();
     let mut byte = [0u8; 1];
@@ -833,9 +738,6 @@ fn split_field(line: &str) -> Option<(&str, &str)> {
     is_token(name).then(|| (name, value.trim_matches([' ', '\t'])))
 }
 
-/// Serve until the listener fails. Connections run on their own
-/// threads; mutating routes serialise behind one gate because a
-/// Container serves exactly one job at a time.
 pub fn serve(listener: TcpListener, config: Arc<ServerConfig>) -> io::Result<()> {
     fs::create_dir_all(&config.scratch_root)?;
     let gate = Arc::new(RwLock::new(()));
@@ -939,7 +841,6 @@ mod tests {
                 "artifact.ogg".to_string()
             ))
         );
-        // Repair-shaped paths, missing segments and unknown lanes fail.
         assert_eq!(parse_job_path("/jobs/job_01/r1/in/abc"), None);
         assert_eq!(parse_job_path("/jobs/job_01/t/staging_09/in"), None);
         assert_eq!(parse_job_path("/jobs/job_01/t/staging_09/tmp/abc"), None);

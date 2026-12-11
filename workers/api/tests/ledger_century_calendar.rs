@@ -1,33 +1,7 @@
-//! Gregorian-century month attribution pins for the usage ledger.
-//!
-//! The ledger attributes months with a dependency-free civil-date conversion
-//! (Hinnant's algorithm with the 100/400-year correction). These vectors pin
-//! the century exceptions the neighboring suites do not cover: 2000 and 2400
-//! are leap years (February 29 exists), 2100 is not (February has 28 days).
-//!
-//! Timestamps below are literal UTC epoch seconds, independently verified
-//! against the standard calendar — NOT calculated with `civil_from_days` or
-//! the function under test. Generation command (Python stdlib only):
-//!
-//! ```sh
-//! python3 -c "import datetime;
-//! cases = ['2000-02-29T00:00:00Z','2000-02-29T23:59:59Z','2000-03-01T00:00:00Z','2100-02-28T00:00:00Z','2100-02-28T23:59:59Z','2100-03-01T00:00:00Z','2400-02-29T00:00:00Z','2400-02-29T23:59:59Z','2400-03-01T00:00:00Z'];
-//! [print(c, int(datetime.datetime.strptime(c, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc).timestamp())) for c in cases]"
-//! ```
-//!
-//! Cross-checked with `calendar.timegm` (same values) and `date -u -d` for
-//! the leap-day existence question (`date -u -d 2000-02-29` succeeds,
-//! `date -u -d 2100-02-29` is rejected as invalid).
-
 use nntune_api::ledger::{fold_monthly_totals, prepare_play_ledger_row};
-
-// --- Fold: February and March stay separate, totals preserved -----------------
 
 #[test]
 fn fold_separates_february_and_march_at_century_boundaries() {
-    // One valid intent on each side of each boundary. Distinct play ids give
-    // distinct `play:` keys; positive user handles and byte controls keep
-    // every row prepare-valid (seconds = ceil(bytes / rate)).
     let feb_2000 = prepare_play_ledger_row(
         "user-century",
         "track-century",
@@ -94,9 +68,6 @@ fn fold_separates_february_and_march_at_century_boundaries() {
     let rows = vec![feb_2000, mar_2000, feb_2100, mar_2100, feb_2400, mar_2400];
     let totals = fold_monthly_totals(&rows);
     assert_eq!(totals.len(), 6, "one bucket per century month: {totals:?}");
-    // Every bucket must carry its exact expected month: the per-bucket totals
-    // below cannot catch a mislabeled month on their own (any non-February
-    // label lands in the March arm with matching totals).
     let mut months: Vec<&str> = totals.iter().map(|t| t.period_month.as_str()).collect();
     months.sort_unstable();
     assert_eq!(
@@ -105,17 +76,14 @@ fn fold_separates_february_and_march_at_century_boundaries() {
         "fold must preserve each century month: {totals:?}"
     );
     for total in &totals {
-        // One row per bucket here: exactly 1 s / 48_000 B in February buckets,
-        // 2 s / 96_000 B in March buckets.
         if total.period_month.ends_with("-02") {
             assert_eq!((total.stream_seconds, total.bytes_served), (1, 48_000));
         } else {
             assert_eq!((total.stream_seconds, total.bytes_served), (2, 96_000));
         }
     }
-    // Totals preserved across the fold.
     let bytes: u64 = totals.iter().map(|t| t.bytes_served).sum();
     let seconds: u64 = totals.iter().map(|t| t.stream_seconds).sum();
     assert_eq!(bytes, 48_000 * 3 + 96_000 * 3);
-    assert_eq!(seconds, 9); // 3 x 1 s February rows + 3 x 2 s March rows.
+    assert_eq!(seconds, 9);
 }

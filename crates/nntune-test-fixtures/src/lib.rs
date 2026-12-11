@@ -1,19 +1,3 @@
-//! CC0 fixture-audio access for Rust tests.
-//!
-//! All dev/test audio is CC0 1.0 (or a reviewed equal), recorded in a
-//! committed manifest under `fixtures/cc0/` — see
-//! `docs/fixture-audio-licences.md`. The audio bytes live in the R2
-//! staging bucket, not in git. This crate is the Rust side of the
-//! fetch-by-key helper: it drives `fixtures/cc0/fetch_fixture.py`
-//! (stdlib-only Python; the TS helper in `e2e/helpers/` drives the
-//! same script, so both languages share one implementation, one cache
-//! and one verification path).
-//!
-//! Skip semantics: when R2 read access is not configured in the
-//! environment (the normal case in CI today), the fetcher exits 77 and
-//! this crate returns [`Fixture::Skipped`] with the reason. Tests must
-//! treat that as "skip this case", never as a failure:
-//!
 //! ```no_run
 //! use nntune_test_fixtures::{cc0_track, Fixture};
 //!
@@ -30,14 +14,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Exit code the Python fetcher uses for "skip: not configured here".
 const FETCHER_SKIP_EXIT: i32 = 77;
 const FETCHER_RELATIVE_PATH: &str = "fixtures/cc0/fetch_fixture.py";
 const REPO_ROOT_ENV: &str = "NNTUNE_FIXTURE_REPO_ROOT";
 
-/// Environment variables that configure the fetcher's R2 transport.
-/// Tests clear these for the child process to observe the skip path
-/// deterministically; nothing else should need the list.
 const FETCHER_CONFIG_ENV: [&str; 7] = [
     "NNTUNE_FIXTURE_BASE_URL",
     "NNTUNE_FIXTURE_R2_ACCESS_KEY_ID",
@@ -48,38 +28,16 @@ const FETCHER_CONFIG_ENV: [&str; 7] = [
     "NNTUNE_FIXTURE_CACHE_DIR",
 ];
 
-/// Outcome of a fixture request: verified bytes on disk, or a skip.
 #[derive(Debug)]
 pub enum Fixture {
-    /// Absolute path of the verified cached file (bytes + sha256
-    /// already checked against the manifest by the fetcher).
     Ready(PathBuf),
-    /// R2 read access is not configured (or `python3` is missing); the
-    /// string is the fetcher's human-readable reason. Skip, don't fail.
     Skipped(String),
 }
 
-/// Fetch track `position` from the default CC0 fixture album
-/// (HoliznaCC0, *Busted Guitar (JAZZ)*; see the committed manifest).
-///
-/// # Errors
-///
-/// Returns the fetcher's stderr text when it fails for a real reason
-/// (bad position, network error, manifest mismatch). "Not configured"
-/// is **not** an error: it comes back as [`Fixture::Skipped`].
 pub fn cc0_track(position: u32) -> Result<Fixture, String> {
     run_fetcher(&["--position", &position.to_string()], false)
 }
 
-/// Fetch one file from a specific manifest, addressed by the track
-/// `file` value exactly as the manifest lists it (e.g.
-/// `"flac/01 - 1 (jazz).flac"`). `manifest` is repo-relative, e.g.
-/// `"fixtures/cc0/<album>/manifest.json"`. The fetcher refuses files
-/// the manifest does not list.
-///
-/// # Errors
-///
-/// Same contract as [`cc0_track`].
 pub fn cc0_file(manifest: &str, file: &str) -> Result<Fixture, String> {
     run_fetcher(&["--manifest", manifest, file], false)
 }
@@ -95,9 +53,6 @@ fn repo_root() -> Result<PathBuf, String> {
             root.display()
         ));
     }
-    // This crate lives at crates/nntune-test-fixtures, so the repo
-    // root is two directories up from its manifest dir. Walk up anyway
-    // so a future move does not silently break the lookup.
     let mut dir = Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf();
     loop {
         if dir.join(FETCHER_RELATIVE_PATH).is_file() {
@@ -124,9 +79,6 @@ fn run_fetcher(args: &[&str], clear_config_env: bool) -> Result<Fixture, String>
         for var in FETCHER_CONFIG_ENV {
             command.env_remove(var);
         }
-        // Also point the cache at an empty dir: a verified cache hit
-        // needs no transport and would make the skip test flaky on a
-        // machine where a real fetch already happened.
         command.env(
             "NNTUNE_FIXTURE_CACHE_DIR",
             std::env::temp_dir().join(format!("nntune-test-fixtures-{}", std::process::id())),
@@ -172,8 +124,6 @@ mod tests {
 
     #[test]
     fn unconfigured_environment_skips_with_a_reason() {
-        // Clear the fetcher's config for the child process only, so the
-        // skip path is what every environment without R2 creds sees.
         match run_fetcher(&["--position", "1"], true) {
             Ok(Fixture::Skipped(reason)) => {
                 assert!(reason.contains("skipped"), "reason: {reason}");
@@ -187,8 +137,6 @@ mod tests {
 
     #[test]
     fn unknown_position_is_an_error_not_a_skip() {
-        // Position 99 is rejected from the manifest before any
-        // transport is needed, so this is deterministic offline.
         let err = run_fetcher(&["--position", "99"], true).expect_err("unknown position must fail");
         assert!(err.contains("position 99"), "error: {err}");
     }

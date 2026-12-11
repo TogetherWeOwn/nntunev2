@@ -1,43 +1,3 @@
-//! Play path: authorize → cache hit → `200`/`206`; miss → lease a pool
-//! connection → fetch segments one at a time → yEnc → decrypt → stream each
-//! to the client while staging the R2 multipart write, then prefetch the
-//! next track.
-//!
-//! Decryption here is a demo XOR stream cipher standing in for the
-//! ingest-owned content encryption (key delivery via the BYOP vault is a
-//! sibling card). The byte flow — fetch, decode, decrypt, fan out to client
-//! chunks *and* the multipart upload — is the production shape.
-//!
-//! Miss-path streaming: [`play`] fetches only one segment up front (its
-//! yEnc `=ybegin size=` reveals the file size, so `Range`/`206` resolves
-//! before a byte is sent); later segments are fetched lazily as the client
-//! pulls [`PlayStream`] chunks. Which segment comes first depends on
-//! [`PlayInput::segment_ranges`]: with per-segment byte ranges (NZB
-//! metadata) a mid-track `Range` fetches the *covering* article directly —
-//! one `BODY` to first byte — while without them the play path keeps the
-//! prefix walk from segment 0, since the covering article cannot be
-//! addressed (see the README TTFB notes). Ranges are a verified hint: a
-//! ranges-only `416`, ranges that fail validation, or a covering article
-//! that disagrees with its declared range all drop the hint and fall back
-//! to the prefix walk, so wrong NZB metadata cannot make a playable track
-//! unplayable. Memory is the staged write (which R2 holds in production)
-//! plus one decoded segment at a time: the covering segment is the only
-//! one ever held out of order, because the skipped prefix is backfilled
-//! in file order before serving advances past it — staging only ever
-//! receives the contiguous prefix, flushed into multipart parts as it
-//! grows.
-//! [`PlayStream::finalize`] drains any segments the client's range did not
-//! need — including a skipped prefix — so the cache still gets the whole
-//! track, then completes the upload and hands the healthy connection back
-//! to the pool. [`PlayStream::abort`] returns the connection without
-//! caching (client went away).
-//!
-//! Failure handling: only connection-level trouble (I/O, protocol errors,
-//! read timeouts) counts toward the pool circuit breaker (3-in-30s opens for
-//! 30s; the open breaker maps to `503` + `Retry-After`, see
-//! [`PlayError::http_status`]). A missing article or a bad segment fails that
-//! play alone — the connection is fine and goes back to the pool warm.
-
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -56,63 +16,27 @@ use crate::prefetch::should_prefetch;
 use crate::range::{self, RangeOutcome};
 use crate::yenc::{self, Decoded, YencError};
 
-/// Client chunk size for served streams.
 const CHUNK: usize = 16 * 1024;
 
-/// Documented worker/API error code for stale provider credentials (S7).
-/// The API worker returns this code (HTTP 401) and the web app renders an
-/// inline re-auth prompt on it instead of a generic error page.
 pub const PROVIDER_AUTH_EXPIRED_CODE: &str = "provider_auth_expired";
 
-/// Why a play failed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PlayError {
     Unauthorized(GrantError),
     WrongTrack,
     RangeUnsatisfiable,
     PoolExhausted,
-    /// The provider rejected our credentials (`480`/`481` → re-auth prompt).
-    /// This never quarantines the pool: retrying with the same stale secret
-    /// cannot succeed, and a quarantine would hide the re-auth signal behind
-    /// a `PoolQuarantined` outage. The stale connection is dropped, not
-    /// parked warm, so the next play dials a fresh session. Carries no
-    /// credential material.
     ProviderAuthExpired,
-    PoolQuarantined {
-        retry_after_ms: u64,
-    },
-    /// An article is gone (`430`/`423`): this track fails, the pool is fine.
+    PoolQuarantined { retry_after_ms: u64 },
     ArticleMissing(String),
-    /// Track metadata failed validation — a segment id outside the shared
-    /// identity rule, or an empty segment list — and was never sent to the
-    /// provider: this track fails final (400), the pool is fine.
     InvalidSegment(String),
-    /// The provider connection failed or misbehaved (quarantines the pool).
     Upstream(String),
-    /// One article exceeded the article byte cap: only this fetch is
-    /// refused, with the corrupt-content envelope and a `SizeRefused` meter
-    /// signal. The provider is healthy so the pool is never quarantined;
-    /// the desynchronized connection is dropped. Carries the segment id for
-    /// debugging; it never reaches the wire (see [`PlayError::api_error`]).
     ArticleTooLarge(String),
-    /// The pinned NNTP endpoint policy refused the play's provider dial on
-    /// an off-allowlist port before any TCP dial. A local policy verdict,
-    /// not provider ill-health — the provider was never contacted — so the
-    /// pool is never quarantined and no provider-error meter fires (like
-    /// [`PlayError::ProviderAuthExpired`); redialing the same endpoint can
-    /// never succeed, so the envelope is non-retryable. Carries the
-    /// offending port (addressing only); it never reaches the wire (see
-    /// [`PlayError::api_error`]).
     TransportPortNotAllowed(u16),
-    /// A segment could not be decoded (corrupt or mis-placed yEnc part).
     Decode(YencError),
 }
 
 impl PlayError {
-    /// The shared user-facing envelope for this failure (see
-    /// `docs/api-errors.md`). Variant payloads (provider replies,
-    /// message-ids, decode detail) deliberately never reach the wire:
-    /// every message here is static per code.
     pub fn api_error(&self) -> ApiError {
         match self {
             PlayError::Unauthorized(_) => ApiError::unauthorized(),
@@ -129,10 +53,6 @@ impl PlayError {
         }
     }
 
-    /// The stable Analytics Engine / log code for pool-level failures
-    /// (`blob4` / `pool_error_code` in [`crate::observability`]); `None` for
-    /// every non-pool failure. This is the single definition of the
-    /// `POOL_*` strings the dashboard groups by.
     pub fn pool_error_code(&self) -> Option<&'static str> {
         match self {
             PlayError::PoolQuarantined { .. } => Some("POOL_QUARANTINED"),
@@ -141,11 +61,6 @@ impl PlayError {
         }
     }
 
-    /// HTTP status for the Worker shim: an open breaker is `503` (with
-    /// [`PlayError::retry_after_header`]); an exhausted pool is `429`
-    /// (`rate_limited`); auth, range, missing-article, and invalid-segment
-    /// failures use their shared-envelope statuses; provider failures and
-    /// the endpoint-policy port refusal are `502`.
     pub fn http_status(&self) -> u16 {
         match self {
             PlayError::Unauthorized(_) | PlayError::ProviderAuthExpired => 401,
@@ -162,10 +77,6 @@ impl PlayError {
         }
     }
 
-    /// Value for the HTTP `Retry-After` response header (whole seconds,
-    /// rounded up): `Some` only for [`PlayError::PoolQuarantined`]. The Worker
-    /// shim sends `503` + this header instead of hanging a play on a dead
-    /// upstream.
     pub fn retry_after_header(&self) -> Option<String> {
         match self {
             PlayError::PoolQuarantined { retry_after_ms } => {
@@ -175,9 +86,6 @@ impl PlayError {
         }
     }
 
-    /// Stable worker/API code for stale provider credentials and the
-    /// endpoint-policy port refusal (which reuses the pinned-transport code
-    /// by construction, so the play path and the pool path cannot drift).
     pub fn code(&self) -> &'static str {
         match self {
             PlayError::ProviderAuthExpired => PROVIDER_AUTH_EXPIRED_CODE,
@@ -189,79 +97,35 @@ impl PlayError {
     }
 }
 
-/// Whole-second `Retry-After` for a millisecond wait, rounded up.
 fn retry_after_secs(retry_after_ms: u64) -> u64 {
     retry_after_ms.div_ceil(1000)
 }
-/// Everything the play path needs, by reference.
-///
-/// `UpstreamTimeouts` stay out of this struct on purpose: adding a required
-/// field here breaks every existing `PlayInput` literal (including grant-TTL
-/// acceptance helpers on `main`). Per-play timeouts go through
-/// [`play_with_timeouts`]; [`play`] uses `UpstreamTimeouts::default()`.
 pub struct PlayInput<'a> {
-    /// Signed grant from the `api` Worker.
     pub token: &'a str,
     pub track_id: &'a str,
-    /// Value of the HTTP `Range` header, if any.
     pub range: Option<&'a str>,
-    /// Provider NNTP address (a pooled connection dials this).
     pub server_addr: SocketAddr,
-    /// Ordered segment message-IDs composing the track.
     pub segments: &'a [String],
-    /// Per-segment plaintext byte ranges, `(start, end_exclusive)` in
-    /// `segments` order, when NZB metadata carries them. `Some` (and valid:
-    /// one range per segment, contiguous from 0) lets a mid-track `Range`
-    /// fetch its covering segment first; `None` or invalid keeps the
-    /// prefix-walk fallback from segment 0.
     pub segment_ranges: Option<&'a [(u64, u64)]>,
-    /// Demo cipher key (see module docs).
     pub cipher_key: u8,
-    /// Current time, unix seconds (grant expiry check).
     pub now_unix: u64,
-    /// Next track in the queue, for prefetch.
     pub up_next: Option<&'a str>,
-    /// Optional inbound `x-trace-id` for log correlation. Accepted only when
-    /// it is 32 lowercase hex chars; anything else is dropped (never trusted
-    /// or logged) and the play runs untraced. Never affects authorization,
-    /// pooling, caching, or metering decisions — and never enters the
-    /// Analytics Engine row.
     pub trace_id: Option<&'a str>,
 }
 
-/// A servable play: status line, headers and a chunk stream.
 pub struct PlayResponse {
-    /// 200 (full) or 206 (partial).
     pub status: u16,
-    /// `Content-Range` value for 206 responses.
     pub content_range: Option<String>,
-    /// Bytes this response will serve.
     pub body_len: u64,
     pub cache_hit: bool,
-    /// `Cache-Status` value pinning how the cache served this play (`HIT`
-    /// fresh, `STALE` served-while-revalidating, `MISS` fetched upstream).
     pub cache_status: CacheStatus,
-    /// Seconds since the serving entry was written (0 on a miss).
     pub age_secs: u64,
-    /// True when a stale entry served immediately *and* this response
-    /// claimed the track's one background revalidation (see
-    /// `ContentCache::try_begin_revalidate`): the worker entry point must
-    /// re-fetch upstream and rewrite the entry while the client already has
-    /// its bytes, or release the claim with `finish_revalidate` if that
-    /// re-fetch fails, passing the `now_unix` value used to claim it. Claims
-    /// expire after their bounded TTL if the owner disappears. Concurrent
-    /// stale readers get `false` — one refresh per stale entry, not one per
-    /// reader.
     pub needs_revalidate: bool,
     pub stream: PlayStream,
-    /// Normalized request trace for log correlation (`None` when the play
-    /// carried no valid trace). The transport stamps this ID in every
-    /// six-key log line for the play; it never enters the AE row.
     pub trace_id: Option<String>,
 }
 
 impl PlayResponse {
-    /// `Cache-Status` + `Age` response headers for this play.
     pub fn cache_headers(&self) -> [(String, String); 2] {
         [
             (
@@ -273,10 +137,6 @@ impl PlayResponse {
     }
 }
 
-/// What settle does with the connection behind a failed play: only a
-/// provider-level failure quarantines/meters, but a stale-auth connection
-/// is also dropped (never returned warm — it would be reused forever,
-/// answering `480`/`481` on every subsequent play).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Conn {
     KeepWarm,
@@ -286,47 +146,22 @@ enum Conn {
 
 type Failure = (PlayError, Conn);
 
-/// The pool that [`play`] drives.
 pub type StreamPool = Pool<NntpClient>;
 
-/// Chunked body. Pull chunks with [`Iterator::next`], then call
-/// [`PlayStream::finalize`] (or [`PlayStream::abort`]) so the lease returns
-/// to the pool and, on a miss, the cache write completes. Dropping the
-/// stream instead is still safe: the slot is freed, the half-read
-/// connection is discarded, and served bytes are metered on the next
-/// `play`/`finalize` — but the cache write is lost, so prefer `finalize`.
-/// `abort` likewise meters the bytes served so far. Either way the hit path
-/// (which holds no lease) is metered exactly like a miss.
 pub struct PlayStream {
     user_id: String,
     track_id: String,
-    /// Analytics Engine row status for [`PlayStream::observe_event`]: fresh
-    /// serves project as `Hit`, misses as `Miss`, and stale-while-revalidate
-    /// serves as `Stale` so the row agrees with the `Cache-Status` header.
     observe_status: ObserveStatus,
-    /// Next absolute byte to emit, and the exclusive end of the response.
     pos: u64,
     end: u64,
     served: u64,
-    /// Normalized request trace for log correlation. Carried alongside the
-    /// lease so `finalize`/`abort`/`Drop` meter the same play's bytes under
-    /// the same trace; never enters the AE row.
     trace_id: Option<String>,
-    /// `None` once `finalize`/`abort` consumed the stream (or it was dropped).
     source: Option<Source>,
-    /// Pool-level orphan queue: `Drop` pushes an [`OrphanedPlay`] here when
-    /// a mid-flight stream served bytes, on either the miss or the hit path.
     orphans: Arc<Mutex<Vec<OrphanedPlay>>>,
 }
 
 impl Drop for PlayStream {
     fn drop(&mut self) {
-        // Only fires mid-flight: finalize/abort took `source` first. The
-        // lease guard's Drop frees the slot and the half-read client is
-        // discarded with `live` (its buffered position is untrustworthy, so
-        // it is never re-parked warm). Served bytes ride the pool-level
-        // orphan queue so the pool owner can still meter them — for `Live`
-        // and `Cached` alike. The trace rides along for log correlation.
         if self.source.take().is_some() && self.served > 0 {
             if let Ok(mut orphaned) = self.orphans.lock() {
                 orphaned.push(OrphanedPlay {
@@ -345,39 +180,19 @@ enum Source {
     Live(Box<Live>),
 }
 
-/// A miss in flight: the leased connection, the segment cursor and the
-/// staged cache write.
 struct Live {
     client: NntpClient,
     lease: Lease,
     segments: Vec<String>,
-    /// Next segment to fetch for the *client* (serving cursor). Starts at
-    /// the covering segment; `finalize` separately fetches whatever
-    /// `seg_done` still lacks (e.g. a skipped prefix).
     next_seg: usize,
     seg_done: Vec<bool>,
-    /// `(offset, len)` each fetched article declared for itself, once
-    /// placed. Placement is proven by chaining these together (see
-    /// `ingest`), never by the NZB ranges hint.
     seg_placed: Vec<Option<(u64, u64)>>,
     cipher_key: u8,
-    /// `PlayInput::now_unix` at play time: the cache write stamped on
-    /// `finalize`, so the SWR clock runs from when the bytes were fetched.
     started_at: u64,
-    /// File size for the play: the first fetched segment's declared size,
-    /// or the ranges total when a disagreeing segment 0 was refetched and
-    /// segment 1 corroborated the ranges over a self-inconsistent provider.
     total: u64,
-    /// Segment prefetched while resolving a disagreeing segment 0 (the
-    /// corroborating segment 1): the next `load` for its index ingests it
-    /// instead of fetching it a second time.
     prefetched: Option<(usize, Decoded)>,
-    /// The most recently decoded segment, shared with `pending` (no copy).
     buf: Arc<[u8]>,
     buf_start: u64,
-    /// Decoded segments not yet staged: `upload` only ever receives the
-    /// contiguous prefix (`staged_seg..`), so a covering segment fetched
-    /// ahead of its prefix waits here until `load_next` or `finalize` fills the gap.
     pending: BTreeMap<usize, Arc<[u8]>>,
     staged_seg: usize,
     staged_bytes: u64,
@@ -387,14 +202,11 @@ struct Live {
     last_success_epoch: Option<u64>,
 }
 
-/// Result of starting a play with its early-failure observability projection.
 pub struct ObservedPlayAttempt {
     pub result: Result<PlayResponse, PlayError>,
-    /// Present for a pool acquisition error, which returns before a stream exists.
     pub error_event: Option<CacheObserveEvent>,
 }
 
-/// Serve `track_id` to its granted owner (default upstream timeouts).
 pub fn play(
     pool: &mut StreamPool,
     cache: &mut ContentCache,
@@ -412,10 +224,6 @@ pub fn play(
     )
 }
 
-/// Serve `track_id` with explicit per-upstream dial/read timeouts.
-///
-/// `connect` bounds a new dial and `read` bounds each article op (idle-read
-/// limit plus total status-plus-body deadline); see `UpstreamTimeouts`.
 pub fn play_with_timeouts(
     pool: &mut StreamPool,
     cache: &mut ContentCache,
@@ -428,9 +236,6 @@ pub fn play_with_timeouts(
     play_authorized(pool, cache, meter, input, &user, timeouts)
 }
 
-/// Start a play and project early pool-acquisition errors while the verified
-/// user identity is still available. `ttft_ms` and bytes are zero because no
-/// first byte can be served on this path.
 pub fn play_with_observe_event(
     pool: &mut StreamPool,
     cache: &mut ContentCache,
@@ -476,8 +281,6 @@ fn authorized_user(
     let grant = match grant::verify_with_user(input.token, secret, input.now_unix) {
         Ok(grant) => grant,
         Err((err, signed_user)) => {
-            // Expiry and excessive-expiry rejections carry the verified user;
-            // malformed and bad-signature tokens remain silent.
             let kind = match err {
                 GrantError::Expired => Some(MeterKind::GrantRejectedExpired),
                 GrantError::TtlTooLong => Some(MeterKind::GrantRejectedExcessiveExpiry),
@@ -514,23 +317,13 @@ fn play_authorized(
     user: &str,
     timeouts: UpstreamTimeouts,
 ) -> Result<PlayResponse, PlayError> {
-    // Normalize first: an invalid trace is dropped before pool, cache, or
-    // meter can observe it. The trace never affects those decisions; it only
-    // rides along for log correlation.
     let trace_id = crate::trace::normalize_trace_id(input.trace_id);
     flush_orphaned(pool, meter);
     meter.emit(ev(MeterKind::PlayStart, user, input.track_id, 0));
 
-    // Fresh entries serve as-is; stale entries serve immediately while owing
-    // a background revalidation (see `needs_revalidate`). Expired entries
-    // read as `None` and fall through to the miss path below.
     if let Some((full, serve)) = cache.get_track_at(input.track_id, input.now_unix) {
         meter.emit(ev(MeterKind::CacheHit, user, input.track_id, 0));
         let window = resolve_range(full.len() as u64, input.range)?;
-        // A stale serve owes one background revalidation per entry, not one
-        // per reader: only the response that claims it reports
-        // `needs_revalidate`. Claimed only once the serve is known-good, so
-        // a failed range never strands the claim with no one told to act.
         let needs_revalidate =
             serve.needs_revalidate() && cache.try_begin_revalidate(input.track_id, input.now_unix);
         return Ok(respond(
@@ -548,14 +341,8 @@ fn play_authorized(
 
     meter.emit(ev(MeterKind::CacheMiss, user, input.track_id, 0));
     if input.segments.is_empty() {
-        // Local metadata verdict, like a bad segment id below: final 400,
-        // never a retryable 502 — nothing about the provider failed, so the
-        // pool stays untouched (no lease, no dial, no quarantine, no
-        // provider-error meter).
         return Err(PlayError::InvalidSegment("track has no segments".into()));
     }
-    // Fail fast on hostile metadata: no lease, no dial, nothing on the wire.
-    // (`NntpClient::article` re-validates as defense in depth.)
     if let Some(bad) = input
         .segments
         .iter()
@@ -563,13 +350,6 @@ fn play_authorized(
     {
         return Err(PlayError::InvalidSegment(bad.clone()));
     }
-    // Covering-segment plan: ranges are a *hint*, never trusted blindly.
-    // Valid-shape ranges tentatively resolve the range so the first fetch
-    // is the article covering its start — but a ranges-only 416, or a
-    // covering article that disagrees with its declared range (checked
-    // below), drops the hint and keeps the prefix walk, so wrong NZB
-    // metadata can never make a playable track unplayable. Absent/invalid
-    // ranges plan nothing and the prefix walk behaves exactly as before.
     let mut ranges = valid_ranges(input.segment_ranges, input.segments.len());
     let mut first_seg = 0;
     if let Some(r) = ranges {
@@ -597,25 +377,12 @@ fn play_authorized(
             ))
         }
     };
-    // Corroborated first-segment agreement: segment 0 alone cannot tell a
-    // lying provider `size=` (ranges win) from lying NZB ranges (provider
-    // wins) — offset and length agree either way. A covering `!= 0`
-    // disagreement refetches the different segment 0 and keeps its declared
-    // size, as before. A `== 0` disagreement refetches the same article
-    // (the discard-and-prefix-walk) and breaks the tie with segment 1: only
-    // when segment 1 corroborates the ranges total against a
-    // self-inconsistent provider does the ranges total define the 206
-    // window; otherwise the provider total stands, so wrong ranges can
-    // never make a playable track unplayable. Single-segment plays keep the
-    // legacy adopt (no second article exists to corroborate).
     let mut prefetched: Option<(usize, Decoded)> = None;
     if let Some(r) = ranges {
         let agrees = first.file_size == r[r.len() - 1].1
             && first.offset == r[first_seg].0
             && first.data.len() as u64 == r[first_seg].1 - r[first_seg].0;
         if !agrees && first_seg != 0 {
-            // The hint lied about the covering article: discard it and
-            // restart as a prefix walk on the same connection.
             match fetch_segment(&mut client, &input.segments[0]) {
                 Ok(decoded) => {
                     first = decoded;
@@ -651,9 +418,6 @@ fn play_authorized(
                 }
             }
         } else if !agrees && first_seg == 0 && input.segments.len() > 1 {
-            // Same-article refetch, then corroborate with segment 1 on the
-            // same connection. A tie-break failure keeps the legacy provider
-            // path so the later walk surfaces it exactly as before.
             match fetch_segment(&mut client, &input.segments[0]) {
                 Ok(decoded) => {
                     first = decoded;
@@ -692,18 +456,11 @@ fn play_authorized(
                 Ok(second) => {
                     let first_size = first.file_size;
                     if second.file_size == ranges_total && first_size != ranges_total {
-                        // Segment 1 corroborates the ranges against a
-                        // self-inconsistent provider: ground truth wins and the
-                        // lying `size=` never defines the window.
                         first.file_size = ranges_total;
                     }
                     if second.file_size == ranges_total || second.file_size == first_size {
-                        // Worth one save: the walk consumes this instead of a
-                        // second fetch of segment 1.
                         prefetched = Some((1, second));
                     }
-                    // Else all three sizes disagree: drop it and let the walk
-                    // refetch segment 1 on the provider total as before.
                 }
                 Err(SegmentError::Nntp(e)) => {
                     let failure = nntp_failure(e, &input.segments[1]);
@@ -718,13 +475,8 @@ fn play_authorized(
                             input.track_id,
                         ));
                     }
-                    // Article-local failure: the client is still framed, so
-                    // fall through and let the walk refetch segment 1.
                 }
-                Err(SegmentError::Decode(_)) => {
-                    // Undecodable bytes leave the connection framed; fall
-                    // through and let the walk refetch segment 1.
-                }
+                Err(SegmentError::Decode(_)) => {}
             }
             first_seg = 0;
         }
@@ -738,8 +490,6 @@ fn play_authorized(
             0,
         ));
     }
-    // A first segment settles a half-open probe but preserves a closed-state
-    // failure streak so later segment failures still count toward the breaker.
     if pool.record_probe_success_for(lease.id) {
         meter.emit(ev_pool(
             MeterKind::QuarantineExited,
@@ -777,7 +527,6 @@ fn play_authorized(
     let window = match resolve_range(live.total, input.range) {
         Ok(window) => window,
         Err(e) => {
-            // The connection is healthy; hand it back warm.
             pool.release(live.lease, Some(live.client));
             return Err(e);
         }
@@ -800,10 +549,6 @@ fn play_authorized(
     ))
 }
 
-/// Accept `segment_ranges` only in the exact shape the covering fetch can
-/// trust: one non-empty range per segment, contiguous from byte 0.
-/// Anything else returns `None` and the caller keeps the prefix walk —
-/// suspect NZB metadata must never make a playable track unplayable.
 fn valid_ranges(ranges: Option<&[(u64, u64)]>, segments: usize) -> Option<&[(u64, u64)]> {
     let ranges = ranges?;
     if ranges.len() != segments || ranges.first().map(|r| r.0) != Some(0) {
@@ -816,15 +561,10 @@ fn valid_ranges(ranges: Option<&[(u64, u64)]>, segments: usize) -> Option<&[(u64
     Some(ranges)
 }
 
-/// Index of the segment whose range covers `start` (`start` < file size,
-/// as resolved ranges guarantee).
 fn covering_segment(ranges: &[(u64, u64)], start: u64) -> usize {
     ranges.partition_point(|&(_, end)| end <= start)
 }
 
-/// Dial or reuse a connection and fetch + decode segment `idx` (segment 0
-/// on the prefix walk, the covering segment when ranges are present). A
-/// warm connection the provider silently closed is redialed once.
 fn open_and_fetch(
     pool: &mut StreamPool,
     input: &PlayInput<'_>,
@@ -869,8 +609,6 @@ fn open_and_fetch(
                     && attempt == 0
                     && (e.is_provider_failure() || matches!(e, NntpError::AuthExpired)) =>
             {
-                // A stale provider session, including expired auth, is dropped
-                // and redialed once. Meter only after replacement fetch succeeds.
                 redialed = true;
                 continue;
             }
@@ -914,16 +652,8 @@ fn fetch_segment_with_deadline(
 
 fn nntp_failure(e: NntpError, message_id: &str) -> Failure {
     let conn = match e {
-        // Stale auth: drop the connection (it is no longer authenticated)
-        // without quarantining or metering a provider outage.
         NntpError::AuthExpired => Conn::Drop,
-        // Oversize article: the connection desynchronized mid-dot-block so
-        // it is dropped, but the provider is healthy so the pool is never
-        // quarantined (unlike a true provider failure).
         NntpError::ArticleTooLarge => Conn::Drop,
-        // Endpoint-policy refusal: no dial happened, so there is nothing to
-        // park warm; the provider was never contacted, so the pool is never
-        // quarantined and no provider-error meter fires.
         NntpError::PortNotAllowed(_) => Conn::Drop,
         ref other if other.is_provider_failure() => Conn::ProviderFailure,
         _ => Conn::KeepWarm,
@@ -939,15 +669,6 @@ fn nntp_failure(e: NntpError, message_id: &str) -> Failure {
     (err, conn)
 }
 
-/// Return the lease (and the connection, if still healthy) and account for
-/// the failure: only provider-level trouble quarantines the pool; a stale
-/// auth session is dropped without either. Local port-policy refusals do not
-/// record provider recovery. Terminal content failures
-/// (`ArticleMissing`/`Decode`) emit their meter-only signal here — one event
-/// per terminal play — on every `settle` path (first-segment `play()` errors
-/// and later-segment `finalize` errors alike). Background fill work never
-/// reaches `settle` (it finalizes `Ok`), so non-terminal fill failures stay
-/// silent.
 fn settle(
     pool: &mut StreamPool,
     meter: &mut dyn Meter,
@@ -981,10 +702,6 @@ fn settle(
             ));
         }
     } else if !matches!(err, PlayError::TransportPortNotAllowed(_)) {
-        // A port-policy refusal never reached the provider, so it must not
-        // settle a half-open probe as successful provider contact.
-        // One oversize article refuses only its fetch: signal it without
-        // touching the breaker (no `ProviderError`, no quarantine entry).
         if matches!(err, PlayError::ArticleTooLarge(_)) {
             meter.emit(ev(MeterKind::SizeRefused, user, track, 0));
         }
@@ -997,15 +714,6 @@ fn settle(
 }
 
 impl Live {
-    /// Take one decoded segment: check its placement, decrypt, stage it
-    /// (flushing the contiguous prefix into the upload) and make it the
-    /// current buffer. Placement is proven from the articles themselves,
-    /// in any fetch order: the first segment anchors at 0, the last ends
-    /// at the declared file size, and every segment must chain exactly
-    /// onto any already-placed neighbour. The NZB ranges hint plays no
-    /// part here (it only chose the covering segment in `play`, where the
-    /// covering article is cross-checked against it), so wrong interior
-    /// boundaries in the hint can never fail a playable track.
     fn ingest(&mut self, idx: usize, mut d: Decoded) -> Result<(), Failure> {
         let multi_segment = self.segments.len() > 1;
         let len = d.data.len() as u64;
@@ -1025,8 +733,6 @@ impl Live {
         if misplaced {
             return Err((PlayError::Decode(YencError::BadPart), Conn::KeepWarm));
         }
-        // Demo cipher (see module docs): the production content key arrives
-        // via the BYOP vault and the ingest-owned envelope.
         for b in d.data.iter_mut() {
             *b ^= self.cipher_key;
         }
@@ -1053,9 +759,6 @@ impl Live {
         Ok(())
     }
 
-    /// Fetch + ingest segment `idx`, wherever it sits in the file. A segment
-    /// prefetched during disagreement resolution is ingested without a
-    /// second fetch; anything else goes to the wire as before.
     fn load(&mut self, idx: usize) -> Result<(), Failure> {
         if self
             .prefetched
@@ -1063,8 +766,6 @@ impl Live {
             .is_some_and(|(pidx, _)| *pidx == idx)
         {
             let (_, decoded) = self.prefetched.take().expect("prefetch checked");
-            // The prefetch happened before `Live` was built; the epoch
-            // recorded at construction already bounds it.
             self.ingest(idx, decoded)?;
             return Ok(());
         }
@@ -1081,14 +782,6 @@ impl Live {
         }
     }
 
-    /// Fetch + ingest the next segment the client needs. A covering fetch
-    /// first backfills the prefix it skipped, in file order: the covering
-    /// segment then flushes out of `pending` into the staged upload, so at
-    /// most one segment ever waits out of order (the staged 5 MiB part plus
-    /// one segment bound holds however long the client's range runs). On
-    /// the prefix walk every earlier segment is already done and this is a
-    /// plain sequential fetch. `finalize` backfills the same way when the
-    /// client's range ends inside the covering segment.
     fn load_next(&mut self) -> Result<(), Failure> {
         for idx in 0..self.next_seg {
             if !self.seg_done[idx] {
@@ -1101,7 +794,6 @@ impl Live {
         Ok(())
     }
 
-    /// Release the lease for good, returning how the play ended.
     fn settle(
         self,
         pool: &mut StreamPool,
@@ -1124,7 +816,6 @@ impl Live {
     }
 }
 
-/// `(status, content_range, start, end_exclusive)` for a body of `len`.
 type Window = (u16, Option<String>, u64, u64);
 
 fn resolve_range(len: u64, range: Option<&str>) -> Result<Window, PlayError> {
@@ -1140,11 +831,6 @@ fn resolve_range(len: u64, range: Option<&str>) -> Result<Window, PlayError> {
     }
 }
 
-/// `serve` pins the `Cache-Status`/`Age` headers: `Some` serve (fresh or
-/// stale) for cache hits, `None` for a miss (fetched upstream).
-/// `needs_revalidate` is the caller's already-claimed revalidation flag
-/// (see [`play`]); it is *not* derived from `serve` here, so concurrent
-/// stale serves cannot each demand a refresh.
 #[allow(clippy::too_many_arguments)]
 fn respond(
     (status, content_range, start, end): Window,
@@ -1161,9 +847,6 @@ fn respond(
         Some(serve) => (serve.cache_status(), serve.age_secs()),
         None => (CacheStatus::Miss, 0),
     };
-    // The observability row distinguishes stale from fresh: both are cache
-    // hits on the wire path (`cache_hit`), but the row must agree with the
-    // `Cache-Status` header, so a stale serve projects as `Stale`, not `Hit`.
     let observe_status = match serve {
         Some(CacheServe::Fresh { .. }) => ObserveStatus::Hit,
         Some(CacheServe::Stale { .. }) => ObserveStatus::Stale,
@@ -1204,8 +887,6 @@ fn ev(kind: MeterKind, user: &str, track: &str, bytes: u64) -> MeterEvent {
     }
 }
 
-/// A pool-health event (quarantine entry/exit, warm redial): carries the
-/// lane of the call it belongs to and, for quarantine entry, the backoff.
 fn ev_pool(kind: MeterKind, user: &str, track: &str, lane: Lane, backoff_ms: u64) -> MeterEvent {
     MeterEvent {
         lane: Some(lane),
@@ -1214,7 +895,6 @@ fn ev_pool(kind: MeterKind, user: &str, track: &str, lane: Lane, backoff_ms: u64
     }
 }
 
-/// Emit `BytesServed` for plays that were dropped before `finalize` ran.
 fn flush_orphaned(pool: &mut StreamPool, meter: &mut dyn Meter) {
     for orphan in pool.take_orphaned() {
         meter.emit(ev(
@@ -1227,43 +907,23 @@ fn flush_orphaned(pool: &mut StreamPool, meter: &mut dyn Meter) {
 }
 
 impl PlayStream {
-    /// True on the miss path (chunks feed a staged multipart upload).
     pub fn is_writeback(&self) -> bool {
         matches!(self.source, Some(Source::Live(_)))
     }
 
-    /// Normalized request trace for log correlation (`None` when the play
-    /// carried no valid trace). The transport stamps this ID in the six-key
-    /// log envelope; it never enters the Analytics Engine row.
     #[must_use]
     pub fn trace_id(&self) -> Option<&str> {
         self.trace_id.as_deref()
     }
 
-    /// Bytes served to the client so far.
     pub fn served_bytes(&self) -> u64 {
         self.served
     }
 
-    /// The half-open byte span `[start, end)` of the track handed to the
-    /// client so far — the delivered-byte interval the play route reports
-    /// for hour-meter accounting (`crate::delivered`). `pos` starts at the
-    /// resolved range start and advances only by chunks the iterator
-    /// yields, so `start = pos - served` holds at every pull; the
-    /// cache-fill drain inside [`PlayStream::finalize`] loads segments
-    /// directly and never moves this span. Read it before `finalize` /
-    /// `abort` consumes the stream.
     pub fn delivered_span(&self) -> (u64, u64) {
         (self.pos - self.served, self.pos)
     }
 
-    /// Project this play to its cache-observability event (Analytics Engine
-    /// row + log line; see [`crate::observability`]). The caller — the
-    /// Worker/DO entry point, which owns the request id and the clock —
-    /// supplies `request_id` and the `ttft_ms` it measured around the first
-    /// chunk; status, served bytes, hashed identity and any pool error
-    /// code come from the play itself. Call before `finalize`/`abort`
-    /// consumes the stream.
     pub fn observe_event(&self, request_id: impl Into<String>, ttft_ms: u64) -> CacheObserveEvent {
         CacheObserveEvent::from_play(
             request_id,
@@ -1275,7 +935,6 @@ impl PlayStream {
         )
     }
 
-    /// Why the stream stopped early, if it did (miss path only).
     pub fn error(&self) -> Option<&PlayError> {
         match &self.source {
             Some(Source::Live(live)) => live.failed.as_ref().map(|(e, _)| e),
@@ -1283,16 +942,6 @@ impl PlayStream {
         }
     }
 
-    /// Finish the play: meter the bytes served, and on a miss pull any
-    /// segments the client's range skipped, complete the staged write into
-    /// `cache` and return the connection to `pool`. Serve-phase errors (a
-    /// gone article, a bad segment, a dead connection before the client got
-    /// its bytes) keep the exact `settle` behavior and leave the cache
-    /// untouched. Post-range fill errors — the client already has its full
-    /// `206` and `error()` is `None` — are background work: they return
-    /// `Ok`, never quarantine the breaker, never cache a partial track, and
-    /// drop a desynchronized (provider-failure) connection instead of
-    /// parking it warm.
     pub fn finalize(
         mut self,
         pool: &mut StreamPool,
@@ -1312,19 +961,8 @@ impl PlayStream {
             Some(Source::Live(live)) => live,
             _ => return Ok(()),
         };
-        // Whether serving itself already failed before the fill runs. The
-        // iterator records serve-phase failures on `live.failed`; the fill
-        // loop below only runs when that is still `None`, so any failure it
-        // raises is background work, never a serve failure. Only a
-        // fully-drained play (`pos >= end`, the client has its full `206`)
-        // gets the background-fill treatment — an unread (`served == 0`) or
-        // partially-drained stream keeps the exact `settle` behavior, so the
-        // existing `stale_auth_midstream` finalize expectation holds.
         let serve_failed = live.failed.is_some();
         let fully_served = self.pos >= self.end;
-        // Fetch whatever serving skipped — segments past the client's
-        // range, plus the prefix a covering fetch jumped over — in file
-        // order, so staging flushes the whole track into the upload.
         let mut idx = 0;
         while live.failed.is_none() && idx < live.segments.len() {
             if !live.seg_done[idx] {
@@ -1359,14 +997,6 @@ impl PlayStream {
                 cache.put_track_at(&self.track_id, upload.complete(), started_at);
                 Ok(())
             }
-            // Background fill failure on a fully-served, error-free play: the
-            // client already has its full `206`, so this is meter-only. Never
-            // touch the breaker (no `record_provider_error_for`, no
-            // `QuarantineEntered`) and never cache the partial track. A
-            // provider-failure connection timed out mid-BODY and is
-            // desynchronized, so it is dropped rather than parked warm; any
-            // other connection reuses `settle`'s warm/drop decision without
-            // its breaker accounting.
             Some((err, conn)) if !serve_failed && fully_served => {
                 let live = *live;
                 if conn == Conn::ProviderFailure {
@@ -1377,9 +1007,6 @@ impl PlayStream {
                         0,
                     ));
                 }
-                // Background-fill refusal of one over-cap article: the client
-                // already has its `206`, so this is meter-only — one
-                // `SizeRefused`, never a breaker signal (mirrors `settle`).
                 if matches!(err, PlayError::ArticleTooLarge(_)) {
                     meter.emit(ev(MeterKind::SizeRefused, &self.user_id, &self.track_id, 0));
                 }
@@ -1409,11 +1036,6 @@ impl PlayStream {
         }
     }
 
-    /// The client went away: return the connection without caching. Bytes
-    /// already served are still metered: they ride the pool-level orphan
-    /// queue and are emitted as `BytesServed` on the next `play`/`finalize`
-    /// — on the hit path (which holds no lease) exactly like on a miss.
-    /// `source` is taken first so `Drop` cannot record the same bytes twice.
     pub fn abort(mut self, pool: &mut StreamPool) {
         let source = self.source.take();
         if self.served > 0 {
@@ -1425,21 +1047,15 @@ impl PlayStream {
             });
         }
         if let Some(Source::Live(live)) = source {
-            // A failed aborted stream affects the breaker just like finalize;
-            // auth/article-local failures settle a probe without quarantining.
             let live = *live;
             let conn = live.failed.as_ref().map(|(_, conn)| *conn);
             if conn == Some(Conn::ProviderFailure) {
                 pool.record_provider_error_for(live.lease.id);
             } else if let Some((err, _)) = &live.failed {
-                // Local port refusals prove nothing about provider recovery.
                 if !matches!(err, PlayError::TransportPortNotAllowed(_)) {
                     pool.record_non_provider_result_for(live.lease.id);
                 }
             } else if live.last_success_epoch == Some(pool.provider_error_epoch()) {
-                // Clean abort: the first segment served fine and no later
-                // fetch failed, so clear a closed-state failure streak unless
-                // a newer provider failure arrived while this play was live.
                 pool.record_success_for(live.lease.id);
             }
             let healthy = !matches!(conn, Some(Conn::Drop | Conn::ProviderFailure));
@@ -1457,9 +1073,6 @@ impl Iterator for PlayStream {
         }
         let chunk = match self.source.as_mut() {
             Some(Source::Cached(bytes)) => {
-                // Offsets stay `u64` until the final bounded index: narrowing
-                // `pos`/`end` to `usize` first would truncate multi-GiB file
-                // offsets on 32-bit targets before the clamp.
                 let buf_len = bytes.len() as u64;
                 let start_u64 = self.pos.min(self.end).min(buf_len);
                 let end_u64 = self.end.min(buf_len).max(start_u64);
@@ -1475,9 +1088,6 @@ impl Iterator for PlayStream {
                 let buf_len = live.buf.len() as u64;
                 let buf_end = live.buf_start + buf_len;
                 if self.pos >= live.buf_start && self.pos < buf_end {
-                    // Differences stay `u64` and clamp against the in-memory
-                    // buffer length in `u64`; only the bounded locals become
-                    // `usize` slice indices.
                     let from_u64 = self.pos - live.buf_start;
                     let avail = buf_len - from_u64;
                     let remaining = self.end.saturating_sub(self.pos).min(avail);
@@ -1495,7 +1105,6 @@ impl Iterator for PlayStream {
                     return None;
                 }
             },
-            // finalize/abort consumed the stream; `next` after that is empty.
             None => return None,
         };
         self.pos += chunk.len() as u64;
@@ -1511,8 +1120,6 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::thread::{self, JoinHandle};
 
-    /// Grant expiry for these fixtures: `test_input` verifies at `now_unix`
-    /// = 1, so a 900 s lifetime stays inside the 15-minute grant TTL cap.
     const GRANT_EXP_UNIX: u64 = 901;
 
     fn serve_article(
@@ -1572,8 +1179,6 @@ mod tests {
         split_parts(&[b"small audio ", b"payload"])
     }
 
-    /// One multipart yEnc article per chunk; the whole-file CRC rides the
-    /// last part only, like real posters.
     fn split_parts(chunks: &[&[u8]]) -> (Vec<u8>, Vec<Vec<u8>>) {
         let plain = chunks.concat();
         let crc = yenc::crc32(&plain);
@@ -1629,8 +1234,6 @@ mod tests {
 
     #[test]
     fn play_errors_map_to_the_shared_envelope() {
-        // Representative play failures across auth, range, limits, and
-        // upstream paths; payloads must not leak into the wire message.
         let cases: Vec<(PlayError, &'static str, u16, bool)> = vec![
             (
                 PlayError::Unauthorized(GrantError::Expired),
@@ -1713,8 +1316,6 @@ mod tests {
     #[test]
     fn wrong_track_grant_is_rejected() {
         let secret = b"s";
-        // Within the TTL cap (`now` is 1 below) so the test exercises track
-        // binding rather than the over-cap rejection.
         let token = grant::issue("u", "track-a", 1 + grant::MAX_GRANT_TTL, secret);
         let mut pool = Pool::new(1);
         let mut cache = ContentCache::new();
@@ -1864,8 +1465,6 @@ mod tests {
         let input = test_input(&token, "track", address, &segments);
         let mut response = play(&mut pool, &mut cache, &mut meter, secret, &input)
             .expect("initial segment fetched");
-        // A successful first segment settles its probe immediately. Give the
-        // abort fixture a fresh, unresolved probe after that provider contact.
         for _ in 0..CIRCUIT_FAILURE_THRESHOLD {
             pool.record_provider_error();
         }
@@ -1898,13 +1497,11 @@ mod tests {
         };
         assert_eq!(err.http_status(), 503);
         assert_eq!(err.retry_after_header().as_deref(), Some("30"));
-        // A probe-in-flight rejection asks clients to wait before retrying.
         let probe = PlayError::PoolQuarantined {
             retry_after_ms: crate::pool::HALF_OPEN_PROBE_RETRY_MS,
         };
         assert_eq!(probe.http_status(), 503);
         assert_eq!(probe.retry_after_header().as_deref(), Some("1"));
-        // Other failures keep their own statuses, never 503.
         assert_eq!(
             PlayError::Unauthorized(GrantError::Malformed).http_status(),
             401
@@ -1920,7 +1517,6 @@ mod tests {
 
         let secret = b"s";
         let now_unix = 1_000 + CACHE_FRESH_TTL_SECS + 1;
-        // Within the TTL cap so the test exercises the cache path.
         let token = grant::issue("u", "track-swr", now_unix + 60, secret);
         let mut pool = Pool::new(1);
         let mut cache = ContentCache::new();
@@ -1953,10 +1549,6 @@ mod tests {
             "later stale readers must not each trigger a refresh"
         );
 
-        // The claim carries the serving time, not a constant: past the
-        // claim TTL the abandoned claim expires and a later stale serve
-        // re-claims. If play passed a fixed time, this serve would see
-        // the first claim as still owned and report no revalidation.
         let later_unix = now_unix + REVALIDATE_CLAIM_TTL_SECS;
         let later_token = grant::issue("u", "track-swr", later_unix + 60, secret);
         let later_input = PlayInput {
@@ -1979,8 +1571,6 @@ mod tests {
             "past the claim TTL a stale serve must re-claim the revalidation"
         );
 
-        // The revalidation rewrite landing releases the claim and the entry
-        // serves fresh again.
         cache.put_track_at("track-swr", b"0123456789".to_vec(), input.now_unix);
         let third = play(&mut pool, &mut cache, &mut meter, secret, &input).expect("fresh serves");
         assert_eq!(third.cache_status, CacheStatus::Hit);
@@ -1993,7 +1583,6 @@ mod tests {
 
         let secret = b"s";
         let now_unix = 1_000 + CACHE_FRESH_TTL_SECS + CACHE_SWR_WINDOW_SECS + 1;
-        // Within the TTL cap so the test exercises the cache path.
         let token = grant::issue("u", "track-swr", now_unix + 60, secret);
         let mut pool = Pool::new(1);
         let mut cache = ContentCache::new();
@@ -2013,8 +1602,6 @@ mod tests {
             now_unix,
             up_next: None,
         };
-        // Empty segments fail on the miss path with the final metadata
-        // verdict: proof the expired entry did not serve.
         assert!(matches!(
             play(&mut pool, &mut cache, &mut meter, secret, &input),
             Err(PlayError::InvalidSegment(_))
@@ -2029,7 +1616,6 @@ mod tests {
         use std::net::TcpListener;
         use std::thread;
 
-        // One-segment track, identity cipher (key 0 is a no-op xor).
         let plain = b"stamp-me".to_vec();
         let mid = "t1-seg0@unit.test".to_string();
         let article = yenc::encode_part(
@@ -2043,8 +1629,6 @@ mod tests {
                 file_crc: Some(yenc::crc32(&plain)),
             },
         );
-        // Minimal single-article NNTP stub (mirrors the integration fake's
-        // dot-stuffing so `decode_part` sees the exact encoded bytes).
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub NNTP");
         let addr = listener.local_addr().expect("stub addr");
         let server = thread::spawn(move || {
@@ -2072,7 +1656,6 @@ mod tests {
         });
 
         let secret = b"s";
-        // Within the TTL cap so the test exercises the miss path.
         let token = grant::issue("u", "track-t1", 5_000 + 60, secret);
         let mut pool = Pool::new(1);
         let mut cache = ContentCache::new();
@@ -2113,7 +1696,6 @@ mod tests {
             .expect("finalize");
         server.join().expect("stub served one article");
 
-        // The write is stamped with the play time, so the SWR clock runs.
         let (_, serve) = cache
             .get_track_at("track-t1", 5_000)
             .expect("just-written entry serves");
@@ -2163,10 +1745,6 @@ mod tests {
         }
     }
 
-    /// A segment fetched after the interleaved error leaves
-    /// `last_success_epoch` equal to the pool's epoch, so the epoch check
-    /// alone would let a play that later fails clear the quarantine; only the
-    /// `live.failed` guard in `finalize` stops it.
     #[test]
     fn late_decode_failure_after_post_error_success_does_not_clear_quarantine() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind NNTP server");
@@ -2274,8 +1852,6 @@ mod tests {
     fn ranges_validate_only_in_covering_shape() {
         let good = [(0, 10), (10, 25), (25, 30)];
         assert_eq!(valid_ranges(Some(&good), 3), Some(&good[..]));
-        // Absent, wrong arity, non-zero start, a gap, an empty segment:
-        // all fall back to the prefix walk instead of failing the play.
         assert_eq!(valid_ranges(None, 3), None);
         assert_eq!(valid_ranges(Some(&good), 2), None);
         assert_eq!(valid_ranges(Some(&[(1, 10)]), 1), None);
@@ -2334,7 +1910,6 @@ mod tests {
             let resp = play(&mut pool, &mut cache, &mut meter, secret, &input).expect("hit play");
             assert_eq!(resp.trace_id, None, "invalid trace must not survive");
             assert_eq!(resp.stream.trace_id(), None);
-            // The invalid value never reaches a renderable envelope.
             assert!(
                 crate::trace::normalize_trace_id(bad).is_none(),
                 "invalid trace must not normalize"
@@ -2369,13 +1944,6 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
 
-        // Two-segment track (total 200): segment 0 is a small valid yEnc
-        // part covering bytes 0-99; segment 1 is served as a finite over-cap
-        // dot-block (never decoded — refused during the article read). A
-        // `bytes=0-99` play is fully served from segment 0, so the over-cap
-        // is first hit by `finalize`'s post-range background fill, which must
-        // stay `Ok` and meter exactly one `SizeRefused` (never a breaker
-        // signal) per the `SizeRefused` once-per-refusal contract.
         const SEG0_LEN: usize = 100;
         const TOTAL: u64 = 200;
         const LINE: usize = 8192;
@@ -2435,8 +2003,6 @@ mod tests {
                         break;
                     }
                 } else {
-                    // Finite over-cap dot-block: `LINE`-byte lines until the
-                    // client-side counted size passes the article cap.
                     if writer
                         .write_all(b"222 0 <fill-cap-seg1@unit.test> follows\r\n")
                         .is_err()

@@ -1,6 +1,3 @@
-//! FLAC stream and optional STREAMINFO PCM checksum checks. This does not
-//! establish authenticated transport EOF or produce a publication receipt.
-
 use crate::flac_continuity::FrameContinuity;
 use crate::flac_frame::FrameReader;
 use crate::flac_preamble::FlacPreamble;
@@ -61,7 +58,6 @@ impl FlacStream {
         let frame_sizes = self.preamble.frame_sizes();
         while let Some((&byte, rest)) = input.split_first() {
             if let Some(frame) = &mut self.frame {
-                // Limit what the frame reader can consume, including its footer.
                 let available = (*frame_sizes.end() - self.frame_bytes).min(input.len() as u64);
                 let mut frame_input = &input[..available as usize];
                 let complete = frame.read(&mut frame_input)?;
@@ -85,8 +81,6 @@ impl FlacStream {
                     seek.record_frame(header.block_size, frame_end)?;
                 }
             } else {
-                // Feed only header bytes into scratch. The body always starts
-                // in the original input, even when its header crossed a split.
                 *self.header.get_mut(self.filled).ok_or(())? = byte;
                 self.filled += 1;
                 input = rest;
@@ -115,8 +109,6 @@ impl FlacStream {
         self.finish_with_index().map(|_| ())
     }
 
-    /// Call only once the outer reader has confirmed EOF. Partial metadata,
-    /// headers, subframes and footers cannot count as a finished stream.
     pub(crate) fn finish_with_index(self) -> Result<Option<FlacSeekIndex>, ()> {
         if self.failed || self.filled != 0 || self.frame.is_some() {
             return Err(());
@@ -151,7 +143,6 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::{collections::HashSet, fs, path::Path};
 
-    // Synthetic 16-sample mono constant frame followed by a three-sample tail.
     const FIRST: &[u8] = &[255, 248, 105, 2, 0, 15, 183, 0, 42, 122, 221];
     const TAIL: &[u8] = &[255, 248, 105, 2, 1, 2, 129, 0, 42, 157, 29];
 
@@ -190,8 +181,6 @@ mod tests {
         let limit = FIRST.len() - 1;
         let mut wire = metadata(19);
         wire[17] = limit as u8;
-        // Leave out the last CRC byte so EOF and the final frame length cannot
-        // account for the refusal. The decoder must fail during this push.
         wire.extend_from_slice(&FIRST[..limit]);
         for split in 0..wire.len() {
             let mut stream = FlacStream::new(true);
@@ -301,9 +290,6 @@ mod tests {
 
     #[test]
     fn verifies_signed_interleaved_pcm_at_every_input_split() {
-        // Independent 12-bit stereo: (1451, -1484), 192 times. Coupled
-        // 4-bit left/side: (-8, 7), (7, -8), alternating for 16 samples.
-        // Coupled 32-bit mid/side: (i32::MIN, i32::MAX), 16 times.
         let cases: &[(u8, u16, u128, &[u8])] = &[
             (
                 12,

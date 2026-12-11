@@ -1,9 +1,3 @@
-//! Unmounted persistence of inactive sealer-origin candidate hashes.
-//!
-//! This seam does not authorize a namespace, publish a map, or enable reuse.
-//! Callers must obtain identities from an authorized immutable intent, not from
-//! a provider or an untrusted request.
-
 use nntune_core::digest_enrollment::OriginManifest;
 
 mod inventory;
@@ -12,13 +6,11 @@ pub use inventory::{
     append_inventory, stage_completed_candidate, stage_validated_winner, InventoryAppendError,
 };
 
-// Not wired until authority and custody can be established by the caller.
 #[allow(dead_code)]
 mod reconciliation;
 #[cfg(test)]
 mod reconciliation_tests;
 
-// Lock the whole digest key before looking at holder, generation, or expiry.
 const LOCK_SQL: &str = "SELECT 1 FROM public.storage_digest_reservations
  WHERE environment_id = $1::text::uuid AND library_id = $2::text::uuid
    AND plaintext_sha256 = $3 AND plaintext_bytes = $4 FOR UPDATE";
@@ -49,18 +41,6 @@ pub(crate) fn uuid(id: &[u8; 16]) -> String {
     id.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// A single statement locks the digest-keyed reservation, matches the immutable
-/// DB intent, and invokes the fenced candidate function. This lock is not an
-/// authoritative reconciliation fence or proof of key custody.
-///
-/// Pass a dedicated, freshly connected client in autocommit mode, with no open
-/// transaction and no other statements using the connection. Only under this
-/// precondition does `Ok(())` confirm the candidate write committed. This
-/// function does not commit a caller's explicit transaction.
-///
-/// The owned client is dropped on timeout, but that does not prove rollback:
-/// `UnknownCommit` requires reconciliation before retry. Returned errors
-/// never expose DB details.
 pub async fn store(
     client: tokio_postgres::Client,
     intent: &CandidateIntent,
@@ -157,7 +137,6 @@ mod tests {
         assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1)), (0, 0));
     }
 
-    // Runs only against the migrated disposable Actions database.
     #[tokio::test]
     #[ignore = "requires a migrated disposable PostgreSQL database"]
     async fn postgres_candidate_adapter_fences_and_persists() {
@@ -200,7 +179,6 @@ mod tests {
             ids[0], ids[1], ids[2], ids[3], ids[4], hex::encode(header), hex::encode(manifest.plaintext_sha256())
         )).await.unwrap();
 
-        // A manifest mismatch must be rejected before persistence.
         intent.plaintext_len = 2;
         assert_eq!(
             store_with_deadline(
@@ -215,7 +193,6 @@ mod tests {
         assert_no_candidate(&db, &ids[2], &uuid(&intent.map_id)).await;
         intent.plaintext_len = 1;
 
-        // An already-fired deadline must report uncertainty, not authorize a retry.
         assert_eq!(
             store_with_deadline(
                 connect(&url).await,
@@ -228,8 +205,6 @@ mod tests {
         );
         assert_no_candidate(&db, &ids[2], &uuid(&intent.map_id)).await;
 
-        // An independently sealed manifest with the same identities must not
-        // match an intent bound to a different origin header.
         let mut other_origin = DigestEnrollment::new(1, identities, id(26)).unwrap();
         let other_header = other_origin.header().to_bytes();
         assert_ne!(other_header, header);
@@ -274,7 +249,6 @@ mod tests {
         );
         assert_no_candidate(&db, &ids[2], &uuid(&intent.map_id)).await;
 
-        // Match the sealed header and every DB identity except provider version.
         other_ids[2] = id(28);
         other_ids[3] = id(29);
         let other_strings = other_ids.map(|value| uuid(&value));
@@ -314,8 +288,6 @@ mod tests {
         );
         assert_no_candidate(&db, &other_strings[2], &uuid(&provider_intent.map_id)).await;
 
-        // All other identities match, but the persisted assertion is not the
-        // digest produced from the sealer's plaintext.
         let mismatch_ids = [id(37), id(38), id(39), id(40), id(41)];
         let mismatch_strings = mismatch_ids.map(|value| uuid(&value));
         let mut mismatch_builder = DigestEnrollment::new(1, mismatch_ids, id(42)).unwrap();
@@ -390,7 +362,6 @@ mod tests {
             .unwrap()
             .get(0);
         assert_eq!(reacquired, 2);
-        // Reacquisition must fence the previous holder even though the lease is live again.
         assert_eq!(
             store_with_deadline(
                 connect(&url).await,
@@ -404,8 +375,6 @@ mod tests {
         assert_no_candidate(&db, &ids[2], &uuid(&intent.map_id)).await;
         intent.reservation_generation = 2;
 
-        // Hold an uncommitted successor on the same digest key. The actual
-        // adapter must wait on that row rather than writing beside it.
         let locker = connect(&url).await;
         locker.batch_execute("BEGIN").await.unwrap();
         locker.execute("UPDATE public.storage_digest_reservations SET expires_at = clock_timestamp() - interval '1 second' WHERE object_id = $1::text::uuid", &[&ids[2]]).await.unwrap();
@@ -478,7 +447,6 @@ mod tests {
             candidate_hashes(&intent, &manifest).unwrap()[0]
         );
 
-        // A duplicate is a refusal, not evidence that an ambiguous write is safe to retry.
         assert_eq!(
             store_with_deadline(
                 connect(&url).await,
@@ -489,8 +457,6 @@ mod tests {
             .await,
             Err(CandidateError::Permanent)
         );
-        // An expired or fenced reservation also returns Permanent. Check the lease
-        // after the call so that path cannot satisfy the duplicate assertion.
         let reservation_is_live: bool = db.query_one(
             "SELECT EXISTS (SELECT FROM public.storage_digest_reservations WHERE object_id = $1::text::uuid AND environment_id = $2::text::uuid AND library_id = $3::text::uuid AND generation = $4 AND expires_at > clock_timestamp())",
             &[&ids[2], &ids[0], &ids[1], &intent.reservation_generation],
@@ -507,8 +473,6 @@ mod tests {
         assert_eq!(persisted.get::<_, i64>(1), 1);
         assert_eq!(persisted.get::<_, Vec<u8>>(2), rows[0].get::<_, Vec<u8>>(3));
 
-        // Exercise the actual adapter across a page boundary, including the
-        // partial final page, rather than only the one-page case above.
         let multi_ids = [id(31), id(32), id(33), id(34), id(35)];
         let multi_uuids = multi_ids.map(|value| uuid(&value));
         let length = 256 * 65536 + 1;

@@ -32,11 +32,11 @@ export function createLivePlaybackSpeed(target: () => RateTarget | undefined) {
 			}
 		};
 		try {
-			if (inherited != null) { // Live handoff, not a preference write.
+			if (inherited != null) {
 				if (read(current) !== inherited) writePort.playbackRate = inherited;
 			} else if (request === undefined) preference?.apply();
 			else preference?.set(request);
-		} catch { /* Still show native readback if the setter throws. */ } finally {
+		} catch {} finally {
 			writePort = previousPort;
 		}
 		const rate = observed === undefined ? read(current) : observed;
@@ -51,7 +51,6 @@ export function createLivePlaybackSpeed(target: () => RateTarget | undefined) {
 		restore(storage: PlaybackSpeedDeps['storage'] | null): void {
 			preference = createPlaybackSpeed({
 				audio: () => writePort,
-				// The shared preference retains its live rate when browser storage is blocked.
 				storage: storage ?? { getItem: () => null, setItem() {}, removeItem() {} }
 			});
 			write();
@@ -71,7 +70,6 @@ export function createLivePlaybackSpeed(target: () => RateTarget | undefined) {
 			if (preference && !writePort) write(rate);
 			return get(state).rate;
 		},
-		/** Settings can choose the speed before anything is loaded; a loaded source follows at once. */
 		setDefault(rate: number): void {
 			if (target()) this.set(rate);
 			else if (!writePort) preference?.set(rate);
@@ -79,7 +77,6 @@ export function createLivePlaybackSpeed(target: () => RateTarget | undefined) {
 		observe(current = target()): number | null {
 			if (!current || writePort) return null;
 			const rate = read(current);
-			// Same-rate events include the queued event from our own write. Keep its feedback.
 			if (!preference || rate === null || rate === get(state).rate) return rate;
 			preference.adoptNativeRate(rate);
 			if (current.matches()) state.set({ rate, feedback: '' });

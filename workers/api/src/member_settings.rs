@@ -1,8 +1,3 @@
-//! `GET` and `PUT /v1/me/settings`: the member's saved choices. Cookie session
-//! only. A member who never saved anything reads every default. `PUT` is a
-//! partial update; unknown keys, an empty object and `null` on a column that
-//! cannot clear are all refused.
-
 use super::*;
 use crate::preference_rows::{Gender, MemberSettings, SettingsPatch, StreamingQuality};
 
@@ -35,7 +30,6 @@ struct Body {
     autoplay: Option<bool>,
 }
 
-// A key that is present must carry a value; an explicit null is not "unset".
 fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<T>, D::Error> {
@@ -52,8 +46,6 @@ fn valid_country(value: &str) -> bool {
     value.len() == 2 && value.bytes().all(|b| b.is_ascii_uppercase())
 }
 
-/// `YYYY-MM-DD`, a real calendar day between 1900-01-01 and `today`. The
-/// fixed-width form makes the string comparison a date comparison.
 fn valid_birthday(value: &str, today: &str) -> bool {
     let b = value.as_bytes();
     if b.len() != 10
@@ -79,7 +71,6 @@ fn valid_birthday(value: &str, today: &str) -> bool {
     (1..=days).contains(&day) && (EARLIEST_BIRTHDAY..=today).contains(&value)
 }
 
-/// Parse and validate a `PUT` body; `None` is a 422.
 fn parse_patch(raw: &[u8], now: u64) -> Option<SettingsPatch> {
     // Serde structs also accept positional arrays without this object check.
     if raw.iter().copied().find(|b| !b.is_ascii_whitespace()) != Some(b'{') {

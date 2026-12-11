@@ -1,10 +1,3 @@
-//! Cleanup isolation tests for the repair Container server, in a
-//! distinct target from the framing tests in `repair_server.rs`.
-//!
-//! Pins the existing `/cleanup` wire semantics: removing one round
-//! removes only that round, repeat cleanup keeps the success envelope,
-//! invalid job/round is a stable 400 that preserves valid data, and
-//! cleanup never runs `par2` again.
 #![cfg(target_os = "linux")]
 
 use std::fs;
@@ -138,7 +131,6 @@ impl Fixture {
         (status, value)
     }
 
-    /// Stage one damaged data file + one par2 file and return the request.
     fn staged_request(&self, job: &str, round: u32) -> serde_json::Value {
         assert_eq!(self.put_in(job, round, "track.flac", b"DAMAGED"), 201);
         assert_eq!(self.put_in(job, round, "set.par2", b"PAR2DATA"), 201);
@@ -166,7 +158,6 @@ const JOB: &str = "job_0123456789abcdef";
 fn cleanup_removes_only_selected_round_and_is_repeatable() {
     let f = Fixture::new("printf 'GOODBYTES' > track.flac\nprintf 'Repair complete.\\n'");
 
-    // Stage inputs and repaired outputs for two rounds.
     let req1 = f.staged_request(JOB, 1);
     let req2 = f.staged_request(JOB, 2);
     let (s1, r1) = f.post_repair(&req1);
@@ -181,7 +172,6 @@ fn cleanup_removes_only_selected_round_and_is_repeatable() {
     assert_eq!(out1, b"GOODBYTES");
     assert_eq!(out2, b"GOODBYTES");
 
-    // Cleanup round 1 removes only that round.
     let (status, body) = f.post_cleanup(&serde_json::json!({"job_id": JOB, "round": 1}));
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["ok"], true);
@@ -190,13 +180,10 @@ fn cleanup_removes_only_selected_round_and_is_repeatable() {
     let (status, _) = f.get_out(JOB, 1, "track.flac");
     assert_eq!(status, 404);
 
-    // The other round's output bytes are unchanged.
     let (status, kept) = f.get_out(JOB, 2, "track.flac");
     assert_eq!(status, 200);
     assert_eq!(kept, out2);
 
-    // Repeat cleanup keeps the existing success envelope and still
-    // runs no par2.
     let (status, body) = f.post_cleanup(&serde_json::json!({"job_id": JOB, "round": 1}));
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["ok"], true);
@@ -205,13 +192,11 @@ fn cleanup_removes_only_selected_round_and_is_repeatable() {
     assert_eq!(status, 200);
     assert_eq!(kept_again, out2);
 
-    // Cleanup of a never-used but valid round tolerates the absent path.
     let (status, body) = f.post_cleanup(&serde_json::json!({"job_id": JOB, "round": 9}));
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["ok"], true);
     assert_eq!(f.invocations(), 2);
 
-    // Invalid job or round is a stable 400 and preserves valid data.
     let (status, body) = f.post_cleanup(&serde_json::json!({"job_id": "../evil", "round": 2}));
     assert_eq!(status, 400, "{body}");
     assert_eq!(body["error"], "invalid_request");

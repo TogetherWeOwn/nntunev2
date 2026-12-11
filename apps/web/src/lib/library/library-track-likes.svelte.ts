@@ -17,7 +17,6 @@ function readPreferences(client: ApiClient, binding: string) {
 	};
 }
 
-/** One owner per verified Library listing, shared by Tracks and Queue. */
 export function createLibraryTrackLikes(onInvalidated?: () => void) {
 	const retry = 'Account likes are unavailable. Refresh the library to try again.';
 	let active: AbortController | undefined;
@@ -54,7 +53,6 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 		const controller = new AbortController();
 		const result = accountSession.run(() => {
 			if (refreshing !== overlap || writes.has(binding)) return;
-			// Only a confirmation after these reads start can be newer than their snapshot.
 			overlap.confirmed.clear();
 			const session = { owner: accountSession, binding };
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, signal: controller.signal, session });
@@ -74,8 +72,6 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 		const overlap = refreshing;
 		const { sessionBinding: binding, accountSession, runIfCurrent: run } = receipt;
 		if (!binding || !accountSession || !run || !receipt.isCurrent() || !receipt.authoritative || receipt.authBoundary) return retire();
-		// A pending or failed write needs a new read after it settles. A different
-		// account always gets its own read after the catalogue has been verified.
 		const started = overlap?.owner.binding === binding && overlap.owner.accountSession === accountSession &&
 			!overlap.failed && !writes.has(binding) ? overlap.read : undefined;
 		retire(started?.controller);
@@ -86,8 +82,6 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 			if (!signal.aborted && receipt.isCurrent()) return work();
 		});
 		try {
-			// Retire the old owner immediately, but let its already-dispatched
-			// writes settle before reading the same account again.
 			await Promise.all(writes.get(binding) ?? []);
 			const early = await started?.result;
 			const read = early ?? await guarded(() => readPreferences(readClient, binding));
@@ -102,9 +96,7 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 			await guarded(() => {
 				const targets = new Map(items.map(({ id, like_target_id }) => [id, trackLikeTarget(id, like_target_id)]));
 				const liked = new Set(list.items.filter((item) => item.kind === 'track').map((item) => item.targetId));
-				// A full response cannot prove the absence of an older like.
 				const unlisted = list.items.length < MAX_LIKES ? false : undefined;
-				// Explicit taste rows and confirmed writes take precedence over the Likes snapshot.
 				const preferences = new SvelteMap<string, TrackTaste | null>(saved?.tracks);
 				if (early && overlap) {
 					for (const target of targets.values()) {
@@ -113,8 +105,6 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 						if (confirmed !== undefined) preferences.set(target, confirmed);
 					}
 				}
-				// A pending listing request does not revoke verified Like targets. Retiring
-				// this owner still fences them on publication, failure, or auth change.
 				const likeReceipt: LibraryRefreshUpdate = {
 					...receipt,
 					isCurrent: () => !signal.aborted && accountSession.isCurrent() &&

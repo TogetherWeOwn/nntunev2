@@ -1,4 +1,3 @@
-//! Feature-gated real-workerd observations for the Worker span regression.
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,

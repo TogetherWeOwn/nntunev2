@@ -1,7 +1,3 @@
-//! The app-database half of `GET /v1/radio`: the ingested recordings with
-//! the facts already cached for them (migration 0099), and the upsert that
-//! caches more. Nothing here touches the mirror, so both statements are fast.
-
 use tokio_postgres::{types::Type, Error};
 
 use crate::{
@@ -10,8 +6,6 @@ use crate::{
     radio::{Candidate, Features},
 };
 
-/// The shared library's recordings, stable and capped, each with its cached
-/// row when there is one (`filled_at` is NULL when there is not).
 const INGESTED_SQL: &str = "SELECT i.mbid::text AS recording_mbid, f.filled_at, \
      f.release_mbid::text AS release_mbid, f.title, f.duration_ms, f.medium_no, f.track_no, \
      f.release_title, f.artist_mbid::text AS artist_mbid, f.artist_name, \
@@ -40,7 +34,6 @@ const UPSERT_SQL: &str = "INSERT INTO public.radio_track_features \
       year = EXCLUDED.year, country = EXCLUDED.country, artist_type = EXCLUDED.artist_type, \
       filled_at = EXCLUDED.filled_at";
 
-/// Every ingested recording, with its cached song when it has one.
 pub(crate) async fn ingested(db: &impl PgQuery) -> Result<Vec<(String, Option<Candidate>)>, Error> {
     let rows = db.query_typed(INGESTED_SQL, &[]).await?;
     rows.iter()
@@ -74,12 +67,10 @@ pub(crate) async fn ingested(db: &impl PgQuery) -> Result<Vec<(String, Option<Ca
         .collect()
 }
 
-/// Cache `songs`, one statement; a song already cached is overwritten.
 pub(crate) async fn store(db: &impl PgQuery, songs: &[Candidate]) -> Result<(), Error> {
     if songs.is_empty() {
         return Ok(());
     }
-    // Concurrent requests upsert overlapping ids; one lock order keeps them from deadlocking.
     let mut songs: Vec<&Candidate> = songs.iter().collect();
     songs.sort_by(|a, b| a.track.recording_mbid.cmp(&b.track.recording_mbid));
     let column =

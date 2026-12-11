@@ -16,14 +16,6 @@
 		alive = false;
 	});
 
-	/**
-	 * A qualifying security result crosses the auth boundary whether this
-	 * route is live or abandoned: drop this tab's library snapshots and
-	 * identity label, broadcast the transition so other open tabs stop
-	 * showing them, and notify mounted same-window consumers. Never
-	 * navigates and never throws; every UI/navigation continuation below
-	 * stays behind its own liveness guard.
-	 */
 	function crossAuthBoundary() {
 		const purge = invalidateLibraryCache();
 		clearSignedInEmail();
@@ -49,8 +41,6 @@
 			await client.logout();
 		} catch (error) {
 			if (error instanceof ApiError && error.status === 401) {
-				// Qualifying 401: this session is confirmed gone. Cross the
-				// boundary even when abandoned; navigation stays live-only.
 				await crossAuthBoundary();
 				redirectToLogin();
 				return;
@@ -62,7 +52,6 @@
 		} finally {
 			if (!alive) busy = null;
 		}
-		// Fulfilled success is qualifying live or abandoned.
 		await crossAuthBoundary();
 		redirectToLogin();
 	}
@@ -80,13 +69,6 @@
 			if (!revoked) { busy = null; return; }
 		} catch (error) {
 			if (error instanceof ApiError && error.status === 401) {
-				// A 401 means this request was rejected before any session
-				// was revoked, so staying here with an explicit message keeps
-				// the failure distinguishable from a successful revocation
-				// (which navigates to /login with no message). The local
-				// session is confirmed gone, so local library snapshots
-				// still cross the auth boundary and are invalidated here —
-				// even when abandoned, but then with no message or redirect.
 				crossAuthBoundary();
 				if (!alive) return;
 				actionError =
@@ -102,7 +84,6 @@
 		} finally {
 			if (!alive) busy = null;
 		}
-		// Fulfilled success is qualifying live or abandoned.
 		await crossAuthBoundary();
 		redirectToLogin();
 	}

@@ -1,10 +1,3 @@
-"""Offline publisher-admission fixture for the dormant Phase 2 slice.
-
-This test models only the immutable inventory and manifest boundary from the
-signed proposal. It never contacts a provider, writes a pointer, or invokes a
-generator. The real publication path remains absent and default-off.
-"""
-
 from __future__ import annotations
 
 import hashlib

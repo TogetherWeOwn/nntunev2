@@ -1,12 +1,7 @@
-//! The chart statements on the disposable Actions database, in a transaction
-//! that is rolled back. One connection answers for the app and the mirror,
-//! which that database holds side by side.
-
 use super::*;
 use crate::listen_history::postgres_tests::connect;
 use tokio_postgres::Transaction;
 
-/// Far from any other test's rows, which sit near epoch 1000.
 const NOW: u64 = 4_000_000_000;
 const DAY: i64 = 86_400;
 
@@ -72,7 +67,6 @@ async fn seed_track(
     .unwrap();
 }
 
-/// One ledger play of `track_n` by member `user`.
 async fn play(
     tx: &Transaction<'_>,
     user: u8,
@@ -124,14 +118,12 @@ async fn charts_count_public_plays_of_enough_members_and_nothing_else() {
         .await
         .unwrap();
     }
-    // Member 6 is a bot: its plays never count toward the floor.
     tx.execute(
         "INSERT INTO public.service_accounts (user_id, created_at) VALUES ('chart-u6', 1)",
         &[],
     )
     .await
     .unwrap();
-    // The table exists only in production's database; the statements read these two columns.
     tx.batch_execute("CREATE TABLE public.catalogue_s3_sources (track_id uuid PRIMARY KEY, accepted_seq bigint NOT NULL)")
         .await
         .unwrap();
@@ -147,7 +139,6 @@ async fn charts_count_public_plays_of_enough_members_and_nothing_else() {
     )
     .await
     .unwrap();
-    // Releases 1 and 6 are two editions of the group; the others stand alone.
     for (n, group) in [
         (1u8, Some(1u8)),
         (6, Some(1)),
@@ -183,9 +174,6 @@ async fn charts_count_public_plays_of_enough_members_and_nothing_else() {
             .unwrap();
         }
     }
-    // Track 1: three members today, two older plays, a skip that is too short.
-    // Track 2: two members. Track 3: two members. Track 4: three members, one private.
-    // Track 5: new, never played. Track 6 is not published. Track 7 is on the other edition, with three members.
     seed_track(&tx, 1, 1, true, Some(1)).await;
     seed_track(&tx, 2, 1, true, Some(20)).await;
     seed_track(&tx, 3, 2, true, Some(5)).await;
@@ -198,9 +186,9 @@ async fn charts_count_public_plays_of_enough_members_and_nothing_else() {
         play(&tx, user, 6, 200, 0, false).await;
         play(&tx, user, 7, 200, 0, false).await;
     }
-    play(&tx, 1, 1, 200, 1, false).await; // yesterday: inside the week only
-    play(&tx, 4, 1, 200, 2, false).await; // inside the week only
-    play(&tx, 5, 1, 5, 0, false).await; // a skip
+    play(&tx, 1, 1, 200, 1, false).await;
+    play(&tx, 4, 1, 200, 2, false).await;
+    play(&tx, 5, 1, 5, 0, false).await;
     for user in [1, 4] {
         play(&tx, user, 2, 200, 0, false).await;
     }
@@ -211,10 +199,9 @@ async fn charts_count_public_plays_of_enough_members_and_nothing_else() {
         play(&tx, user, 4, 200, 0, false).await;
     }
     play(&tx, 3, 4, 200, 0, true).await;
-    play(&tx, 6, 4, 200, 0, false).await; // a bot is no third member
+    play(&tx, 6, 4, 200, 0, false).await;
 
     let tracks_day = read_tracks(&tx, &tx, Chart::TracksDay, NOW).await.unwrap();
-    // Only recordings of at least three members, however many plays the rest have.
     assert_eq!(
         shown(&tracks_day, |hit| &hit.title),
         [("Track 1".into(), 3), ("Track 7".into(), 3)]
@@ -227,16 +214,12 @@ async fn charts_count_public_plays_of_enough_members_and_nothing_else() {
     );
 
     let albums = read_albums(&tx, &tx, Chart::AlbumsDay, NOW).await.unwrap();
-    // Release 1 has four members across its tracks (track 2 alone has two), and its
-    // other edition has three: one album. The two-member releases stay out.
     assert_eq!(shown(&albums, |hit| &hit.title), [("Group".into(), 5 + 3)]);
     assert_eq!(
         albums.entries[0].recordings,
         [recording(1), recording(2), recording(7)]
     );
 
-    // Trending lists what arrived in 14 days with the shown counts: a recording under
-    // three members shows 0, so the order carries nothing about it. Newest first after that.
     let trending = read_tracks(&tx, &tx, Chart::Trending, NOW).await.unwrap();
     assert_eq!(
         shown(&trending, |hit| &hit.title),

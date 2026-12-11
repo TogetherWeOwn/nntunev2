@@ -1,23 +1,17 @@
-//! The protected piece player's switch and the API-to-Stream open call
-//! (`docs/playback-leases.md`, "Protected pieces").
-
 use crate::handlers::Store;
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL: u8 = 2;
 
-/// `PROTECTED_PLAYER`: who may start protected plays and read pieces.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ProtectedPlayer {
     #[default]
     Off,
-    /// Admins, and the user ids in `PROTECTED_PLAYER_ALLOW`.
     Admin(Vec<String>),
     On,
 }
 
 impl ProtectedPlayer {
-    /// Anything but an exact `admin` or `on` reads as off.
     pub fn parse(mode: Option<&str>, allow: Option<&str>) -> Self {
         match mode {
             Some("admin") => Self::Admin(
@@ -38,7 +32,6 @@ impl ProtectedPlayer {
         *self == Self::Off
     }
 
-    /// The role is read fresh and a failed read refuses.
     pub(crate) async fn allows(&self, store: &impl Store, user_id: &str) -> bool {
         match self {
             Self::Off => false,
@@ -54,15 +47,12 @@ impl ProtectedPlayer {
     }
 }
 
-/// A public key as lowercase hex of the 65-byte uncompressed SEC1 point.
-/// Stream checks the point itself.
 pub fn is_public_key_hex(text: &str) -> bool {
     text.len() == 130
         && text.starts_with("04")
         && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The body of `POST /internal/play-open`, which Stream verifies byte for byte.
 #[derive(Serialize)]
 pub struct PlayOpen<'a> {
     pub user_id: &'a str,
@@ -73,7 +63,6 @@ pub struct PlayOpen<'a> {
     pub expires_at: u64,
 }
 
-/// Stream's `200` reply, reduced to the key it must hand the client.
 pub fn server_pub(reply: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     struct Opened {

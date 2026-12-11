@@ -8,7 +8,7 @@ export interface RecentPlay {
 
 const MAX_PLAYS = 50;
 const PLAY_ID = /^[A-Za-z0-9_-]{1,512}$/;
-const MAX_UNIX_SECONDS = 253_402_300_799; // Last second with a four-digit ISO year.
+const MAX_UNIX_SECONDS = 253_402_300_799;
 
 function isId(value: unknown): value is string {
 	return typeof value === 'string' && PLAY_ID.test(value);
@@ -34,14 +34,12 @@ export async function loadRecentPlays(client: {
 	});
 }
 
-/** Catalogue rows only label confirmed plays; they never create history entries. */
 export function recentPlayItems(payload: unknown): Map<string, LibraryItem> {
 	const found = new Map<string, { item: LibraryItem; title: string }>();
 	const ambiguous = new Set<string>();
 	for (const row of toLibraryItems(payload) ?? []) {
 		const title = typeof row.title === 'string' ? row.title.trim() : '';
 		if (!title) continue;
-		// The full job membership is present even when other occurrences fall off the page.
 		const recordings = row.recording_mbids;
 		const jobId = Array.isArray(recordings) && recordings.length === 1 && recordings[0] === row.id
 			&& typeof row.occurrence_key === 'string' ? row.occurrence_key.split(':')[0] : '';

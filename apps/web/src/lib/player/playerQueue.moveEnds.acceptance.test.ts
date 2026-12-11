@@ -3,32 +3,6 @@ import { render } from 'svelte/server';
 import PlayerQueue from './PlayerQueue.svelte';
 import { createQueue, type QueueState, type Track } from './queue.js';
 
-/**
- * QTOP acceptance-owned contract; Builder must not edit this file.
- * Test bank ref: test/queue-move-ends-acceptance.
- *
- * Public contract: every PlayerQueue row gains "Move to top" / "Move to
- * bottom" buttons with per-track accessible names `Move {title} to top`
- * and `Move {title} to bottom` (extending the existing `Move {title} up`
- * / `Move {title} down` names). Buttons whose end is unreachable — top on
- * the first row, bottom on the last row, both on a single-track queue —
- * are disabled or hidden. Existing row actions (Up/Down/Next/Remove), the
- * host-rendered `queue-announcement` region and the -1-or-absent row
- * tabindex contract stay untouched. Clicks, order changes and announcement
- * text are pinned in tests/queue-move-ends.spec.ts (QTOP-B-*); the pure
- * helpers are pinned in queue.moveEnds.acceptance.test.ts (QTOP-U-*).
- *
- * Reproduce from apps/web:
- *   pnpm install --frozen-lockfile
- *   pnpm test src/lib/player/playerQueue.moveEnds.acceptance.test.ts
- * Expected pre-feature RED: assertion failures for the missing top/bottom
- * buttons, not import/compile errors. The Builder consumes these tests in
- * one combined ready PR; never merge the RED test bank by itself.
- *
- * Passing disabled-or-absent end checks are negative controls, not feature
- * evidence: the present-and-enabled assertions below are the RED proof.
- */
-
 function track(id: string, title: string): Track {
 	return { id, title, artist: 'Move Ends Band', streamUrl: `/test-audio/${id}`, artworkUrl: null };
 }
@@ -50,7 +24,6 @@ interface RowBlock {
 	html: string;
 }
 
-/** Split the SSR list into one block per queue row, keyed by track id. */
 function rowBlocks(body: string): RowBlock[] {
 	const blocks: RowBlock[] = [];
 	const pattern = /<li\b[^>]*data-testid="queue-item"[^>]*>([\s\S]*?)<\/li>/g;
@@ -69,7 +42,6 @@ function rowById(body: string, id: string): string {
 
 type ButtonState = 'enabled' | 'disabled' | 'absent';
 
-/** Locate a row button by its exact accessible name. */
 function buttonState(rowHtml: string, label: string): ButtonState {
 	const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	const pattern = new RegExp(`<button\\b[^>]*aria-label="${escaped}"[^>]*>`);

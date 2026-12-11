@@ -1,52 +1,8 @@
-//! Acceptance tests for "mb: search pagination, limits and empty-query
-//! handling" (the search-paging slice of the project roadmap).
-//!
-//! Acceptance-owned: the build slice builds on this branch and **never edits
-//! on this branch and **never edits this file** (nor the golden fixture in
-//! `../testdata/`): make the tests below pass by changing non-test code only.
-//! Keep the `#[cfg(test)] mod search_pagination_acceptance;` line in
-//! `lib.rs`.
-//!
-//! ## Contract the Builder implements (all in non-test code)
-//!
-//! 1. `const MAX_PAGE_SIZE: usize = 25;` — the documented max page size.
-//!    It matches the existing trigram `LIMIT 25` and the README's `LIMIT 25`.
-//! 2. `async fn handle_search_paged<R: MbRepo, C: SuccessCache>(repo: &R,
-//!    cache: &C, raw_kind: Option<String>, raw_q: &str, limit: Option<u32>,
-//!    offset: Option<u32>) -> ApiResponse` — additive; the existing
-//!    4-argument `handle_search` keeps working untouched.
-//!    - `limit`: `None` defaults to `MAX_PAGE_SIZE`; `Some(0)` is rejected
-//!      with 400 (mirrors ingest's `limit must be 1..=100`); `1..=MAX` is
-//!      honored; anything above is **clamped** to `MAX_PAGE_SIZE`, never
-//!      rejected. The effective value is echoed as the numeric `limit` field
-//!      in the success body.
-//!    - `offset`: `None`/unparsable defaults to `0`; an offset past the end
-//!      of the result set is a 200 with `"results": []`, never an error and
-//!      never a scan. The effective value is echoed as `offset`.
-//!    - Success body: `{"q", "type", "limit", "offset", "results"}` — the
-//!      existing `q` (normalized)/`type`/`results` keys plus the echoes.
-//! 3. `MbRepo::search` gains the page: `async fn search(&self, kind: Kind,
-//!    normalized_q: &str, limit: u32, offset: u32) -> ...` so SQL applies
-//!    `LIMIT`/`OFFSET` (the handler still truncates defensively, mirroring
-//!    the existing `hits.truncate(SEARCH_LIMIT)`). The handler forwards the
-//!    clamped limit and the requested offset.
-//! 4. Empty or whitespace-only queries return **400** with the stable
-//!    envelope `{"code": "MB_SEARCH_EMPTY_QUERY", "message": <non-empty>,
-//!    "retryable": false}` (register the code in `docs/api-errors.md` under
-//!    the shared API error catalog), `no-store`, without touching the
-//!    repo (never a scan) or the cache. The empty check runs before `type`
-//!    validation, so the code is stable regardless of `type`.
-//!
-//! These tests FAIL on the pre-build head (the paged entry point, the const
-//! and the trait widening do not exist yet; the empty path has no `code`)
-//! and pass once the build card implements the contract above.
-
 use super::{Entity, Kind, MbRepo, Recording, RepoError, SearchHit, SuccessCache};
 use std::cell::RefCell;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
-/// Minimal executor: the fakes below complete on first poll.
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -59,9 +15,6 @@ fn block_on<F: Future>(future: F) -> F::Output {
     panic!("test future did not complete");
 }
 
-/// Golden pagination corpus: 50 deterministic rows, strictly decreasing
-/// scores so the documented order (score DESC, label ASC, mbid ASC) is total
-/// without depending on tiebreaks.
 const GOLDEN_JSON: &str = include_str!("../testdata/search_pagination_golden.json");
 
 #[derive(serde::Deserialize)]
@@ -86,8 +39,6 @@ fn golden_hits() -> Vec<SearchHit> {
         .collect()
 }
 
-/// Fake repo that honors the paged contract the way SQL `LIMIT`/`OFFSET`
-/// will: slice `[offset..offset+limit]` over the fixture hits.
 #[derive(Default)]
 struct FakePagedRepo {
     hits: Vec<SearchHit>,
@@ -167,8 +118,6 @@ fn result_mbids(body: &serde_json::Value) -> Vec<String> {
 fn empty_query_returns_stable_4xx_code() {
     for (kind, q) in [
         (Some("artist".to_string()), ""),
-        // The empty check runs before `type` validation: the code is stable
-        // even without a valid type.
         (None, ""),
         (Some("track".to_string()), ""),
     ] {
@@ -186,7 +135,6 @@ fn empty_query_returns_stable_4xx_code() {
         );
         assert_eq!(body["retryable"], false, "q={q:?}");
         assert_eq!(resp.cache_ttl, None, "q={q:?}");
-        // Never a scan, never cached.
         assert_eq!(*repo.search_calls.borrow(), 0, "q={q:?}");
         assert_eq!(*cache.puts.borrow(), 0, "q={q:?}");
     }
@@ -216,7 +164,6 @@ fn golden_pages_one_and_two_are_stable_and_disjoint() {
     assert_eq!(first_body["limit"], 25);
     assert_eq!(first_body["offset"], 0);
     assert_eq!(result_mbids(&first_body), page_one_mbids);
-    // Artist hits answer `name`, matching the lookup field name.
     assert_eq!(first_body["results"][0]["name"], "Golden Song 001");
 
     let second = block_on(super::handle_search_paged(
@@ -232,7 +179,6 @@ fn golden_pages_one_and_two_are_stable_and_disjoint() {
     assert_eq!(second_body["offset"], 25);
     assert_eq!(result_mbids(&second_body), page_two_mbids);
 
-    // Pages are disjoint: no mbid appears on both.
     let first_set: std::collections::HashSet<&str> =
         page_one_mbids.iter().map(String::as_str).collect();
     assert!(
@@ -242,7 +188,6 @@ fn golden_pages_one_and_two_are_stable_and_disjoint() {
         "pages 1 and 2 must be disjoint"
     );
 
-    // A small window inside the corpus pages the same rows.
     let window = block_on(super::handle_search_paged(
         &repo,
         &cache,
@@ -261,7 +206,6 @@ fn golden_pages_one_and_two_are_stable_and_disjoint() {
         "offset window must slice the same order"
     );
 
-    // Stability: repeating page 1 returns byte-identical results.
     let repeat = block_on(super::handle_search_paged(
         &repo,
         &cache,

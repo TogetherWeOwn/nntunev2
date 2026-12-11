@@ -1,36 +1,3 @@
-//! NNTune v2 MusicBrainz mirror read API.
-//!
-//! Routes (all JSON, all read-only):
-//! - `GET /healthz` — unauthenticated Worker health check; no bindings.
-//! - `GET /v1/mb/artist/:mbid` — artist lookup by MBID.
-//! - `GET /v1/mb/release/:mbid` — release lookup by MBID.
-//! - `GET /v1/mb/recording/:mbid` — recording lookup by MBID.
-//! - `GET /v1/mb/release/:mbid/recordings` — a release's recordings, in
-//!   track order.
-//! - `GET /v1/mb/release-group/:mbid` — release-group lookup by MBID.
-//! - `GET /v1/mb/release-group/:mbid/releases` — a group's discography,
-//!   oldest-first.
-//! - `GET /v1/mb/artist/:mbid/urls` — an artist's curated external links
-//!   with their target URLs.
-//! - `GET /v1/mb/recording/:mbid/videos` — a recording's music videos
-//!   with their stream URLs (the recording→music-video→stream join).
-//! - `GET /v1/mb/recording/:mbid/isrcs` — a recording's ISRCs, in code
-//!   order.
-//! - `GET /v1/mb/search?q=&type=artist|release|recording&limit=&offset=` — trigram search,
-//!   paged (`limit` defaults to `MAX_PAGE_SIZE`, over-limit clamped; empty `q` is 400
-//!   `MB_SEARCH_EMPTY_QUERY`).
-//!
-//! Data comes from PlanetScale Postgres (`nntunev2-mb`) via the Hyperdrive
-//! binding `MB_DB`; successful responses are cached in KV (`MB_CACHE`) and
-//! at the edge via the Cache API / `Cache-Control`. Failures (400/404/500)
-//! are `no-store` and are never written to either cache. Interactive reads
-//! never call musicbrainz.org. The private artwork service fills the
-//! per-environment R2 cache when ART_ENABLED=1.
-//!
-//! Structure: [`handle_lookup`] / [`handle_search_paged`] are the testable core
-//! over the [`MbRepo`] and [`SuccessCache`] traits. The HTTP layer at the bottom wires them to a per-request
-//! `tokio-postgres` client over the Hyperdrive socket and to the KV binding.
-
 use nntune_logging::{finish_worker_request, Level, LogRecord, Worker as LogWorker, TRACE_HEADER};
 use serde::Serialize;
 use std::future::Future;
@@ -40,93 +7,32 @@ pub mod art;
 use api_error::ApiError;
 
 pub mod replication;
-#[cfg(any(not(target_arch = "wasm32"), feature = "snapshot-spike"))]
-pub mod snapshot;
 
-/// Backend selector for the retired R2 snapshot benchmark.
-pub const MB_BACKEND_VAR: &str = "MB_BACKEND";
-pub const MB_BACKEND_R2_SNAPSHOT: &str = "r2snapshot";
-
-/// Whether `main` routes to the snapshot spike backend for this
-/// `MB_BACKEND` value (`None` when the var is unset).
-pub fn snapshot_backend_selected(backend: Option<&str>) -> bool {
-    backend == Some(MB_BACKEND_R2_SNAPSHOT)
-}
-
-/// Cache TTLs: lookups are immutable-ish (long TTL), search is short TTL.
-/// They apply to successful responses only; failures serve `no-store`.
 const LOOKUP_CACHE_TTL_S: u32 = 86_400;
 const SEARCH_CACHE_TTL_S: u32 = 300;
 
-/// A release's recordings listing returns at most this many rows (SQL
-/// `LIMIT` and a defensive truncation in [`handle_release_recordings`]).
-/// Sized for box sets while keeping one response bounded; the ingest
-/// library write accepts up to 10k recording MBIDs, so this cap is the
-/// tighter of the two.
 const RELEASE_RECORDINGS_LIMIT: usize = 1000;
 
-/// A release group's discography listing returns at most this many rows
-/// (SQL `LIMIT` and a defensive truncation in [`handle_group_releases`]).
-/// Same bound as the recordings listing: a group rarely approaches it,
-/// and one response stays bounded either way.
 const GROUP_RELEASES_LIMIT: usize = 1000;
 
-/// An artist's external-link listing returns at most this many rows (SQL
-/// `LIMIT` and a defensive truncation in [`handle_artist_urls`]). The
-/// allowlisted relationship types (YouTube, streaming) keep real-world
-/// rows in the single digits; the cap only bounds a poisoned mirror.
 const ARTIST_URLS_LIMIT: usize = 100;
 
-/// A recording's music-video listing returns at most this many rows (SQL
-/// `LIMIT` and a defensive truncation in [`handle_recording_videos`]).
-/// One recording links a handful of videos; the cap bounds the join.
 const RECORDING_VIDEOS_LIMIT: usize = 500;
 
-/// A recording's ISRC listing returns at most this many rows (SQL `LIMIT`
-/// and a defensive truncation in [`handle_recording_isrcs`]). Real-world
-/// rows are a handful per recording; the cap bounds a poisoned mirror.
 const RECORDING_ISRCS_LIMIT: usize = 100;
 
-/// Documented max page size for `GET /v1/mb/search` (`limit`/`offset`).
-/// Matches the trigram `LIMIT 25` and the README's documented limit:
-/// `None` defaults to this, `1..=MAX_PAGE_SIZE` is honored, anything above
-/// is clamped (never rejected), and `Some(0)` is a 400.
-///
-/// `pub` for the `tests/` integration pin (`search_validation`); the value
-/// and every use are unchanged.
 pub const MAX_PAGE_SIZE: usize = 25;
 
-/// Documented max search offset for `GET /v1/mb/search`. Offsets above this
-/// short-circuit to a past-the-end 200 with `"results": []` (effective offset
-/// echoed) BEFORE the KV lookup and the repository call, so a caller walking
-/// offsets toward `u32::MAX` can neither mint unbounded cache keys nor force
-/// deep `OFFSET` scans on the trigram queries. 1,000 rows is 40 full pages at
-/// [`MAX_PAGE_SIZE`] — far deeper than any UI page walk — and matches the
-/// 1,000-row [`RELEASE_RECORDINGS_LIMIT`] in this worker.
-///
-/// `pub` for the `tests/` integration pin (`search_validation`); the value is
-/// part of the documented contract in `README.md`.
 pub const MAX_SEARCH_OFFSET: u32 = 1_000;
 
-/// Upper bound on `q` length, in chars. Bounds trigram work and KV keys.
 const MAX_QUERY_CHARS: usize = 100;
 
-/// Hyperdrive / KV binding names: must match `wrangler.toml`.
 const MB_DB_BINDING: &str = "MB_DB";
 const MB_CACHE_BINDING: &str = "MB_CACHE";
 
-/// R2 cover-art buckets per `docs/ops.md` ("R2 buckets", "Environments
-/// matrix"): one bucket per concern per environment. There is no shared
-/// unsuffixed art bucket; always use one of the two names below.
 pub const ART_BUCKET_STAGING: &str = "nntunev2-art-staging";
 pub const ART_BUCKET_PROD: &str = "nntunev2-art-prod";
 
-/// Resolve the cover-art bucket for an environment name: `"staging"` maps
-/// to the staging bucket; `"prod"` and `"production"` (the wrangler env
-/// name) map to the prod bucket. Anything else (including empty) resolves
-/// to `None` so a missing or mistyped env can never silently target prod
-/// art. Release responses do not use this mapping until a public host is
-/// configured.
 pub fn art_bucket_for_env(env: &str) -> Option<&'static str> {
     match env {
         "staging" => Some(ART_BUCKET_STAGING),
@@ -135,19 +41,11 @@ pub fn art_bucket_for_env(env: &str) -> Option<&'static str> {
     }
 }
 
-/// Build an internal object URI for an art key (for example
-/// `art/ab/cd/<sha>-500`, ADR 0003) in the given bucket. This `r2://` URI
-/// is not a public HTTP URL and must not be sent to clients. This helper is
-/// not used by runtime response handling; release reads pass the stored
-/// `caa_url` through unchanged until a custom domain or r2.dev host is configured.
 pub fn caa_url_for_art(bucket: &str, key: &str) -> String {
     let key = key.trim_start_matches('/');
     format!("r2://{bucket}/{key}")
 }
 
-/// Entity selector. The only route into SQL: each variant maps to a
-/// static, parameterized statement (see [`lookup_sql`]/[`search_sql`]), so
-/// no user input ever reaches a table or column name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Artist,
@@ -194,13 +92,6 @@ fn lookup_sql(kind: Kind) -> &'static str {
              FROM mb_release WHERE mbid = $1::text::uuid"
         }
         Kind::Recording => {
-            // A bare recording lookup has no release context, so it has
-            // no medium: NULL keeps the shared row shape (the canonical
-            // mb_recording row stores neither medium nor a complete
-            // release list; mb_track does). Migration 0065 dropped the
-            // release FK, so the canonical release is joined: a stored id
-            // whose release no longer exists is served as NULL, with its
-            // position, never as a dangling MBID.
             "SELECT r.mbid::text AS mbid, p.mbid::text AS release_mbid, r.title, \
              CASE WHEN p.mbid IS NULL THEN NULL ELSE r.track_no END AS track_no, \
              r.duration_ms, NULL::smallint AS medium_no \
@@ -210,75 +101,36 @@ fn lookup_sql(kind: Kind) -> &'static str {
     }
 }
 
-/// Existence probe for a release MBID. The recordings listing must tell
-/// "no such release" (404) apart from "release with no recordings yet"
-/// (200, empty list), which the recordings query alone cannot.
 const RELEASE_EXISTS_SQL: &str = "SELECT 1 FROM mb_release WHERE mbid = $1::text::uuid";
 
-/// Recordings of one release, in album order with a deterministic
-/// tiebreak and a hard limit. Listed from `mb_track` (migration 0016),
-/// not from `mb_recording.release_mbid`: the mirror keeps only one
-/// canonical release per recording there, so a reissue or compilation
-/// would silently miss its shared tracks, and `mb_recording.track_no`
-/// is the position within one medium, which interleaves the discs of
-/// a multi-medium release. `mb_track` holds every track appearance
-/// with its medium position, so ordering by (medium_no, track_no) is
-/// true album order. Both positions are NOT NULL in `mb_track`.
 const RELEASE_RECORDINGS_SQL: &str = include_str!("release_recordings.sql");
 
-/// Existence probe for a release-group MBID. The discography listing must
-/// tell "no such group" (404) apart from "group with no releases yet"
-/// (200, empty list), which the releases query alone cannot.
 const GROUP_EXISTS_SQL: &str = "SELECT 1 FROM mb_release_group WHERE mbid = $1::text::uuid";
 
-/// Release-group lookup. `"type"` is quoted (reserved word) and aliased so
-/// row decoding never touches a quoted identifier.
 const GROUP_LOOKUP_SQL: &str =
     "SELECT mbid::text AS mbid, name, artist_mbid::text AS artist_mbid, \
      \"type\" AS release_group_type \
      FROM mb_release_group WHERE mbid = $1::text::uuid";
 
-/// The release group a release belongs to, for the artwork fallback.
 const RELEASE_GROUP_OF_SQL: &str =
     "SELECT release_group_mbid::text AS group_mbid FROM mb_release WHERE mbid = $1::text::uuid";
 
-/// Discography of one release group, oldest-first with deterministic
-/// tiebreaks and a hard limit. `year NULLS LAST` keeps undated releases
-/// after dated ones (a bare `ASC` would too in Postgres, but the explicit
-/// form survives a reviewer who expects the opposite default).
 const GROUP_RELEASES_SQL: &str =
     "SELECT mbid::text AS mbid, artist_mbid::text AS artist_mbid, title, \
      release_type, year, caa_url \
      FROM mb_release WHERE release_group_mbid = $1::text::uuid \
      ORDER BY year NULLS LAST, title ASC, mbid ASC LIMIT 1000";
 
-/// Existence probe for an artist MBID, for the external-link listing's
-/// 404-vs-empty distinction.
 const ARTIST_EXISTS_SQL: &str = "SELECT 1 FROM mb_artist WHERE mbid = $1::text::uuid";
 
-/// External links of one artist: the curated `mb_artist_url` relationships
-/// (allowlisted link types only) joined to `mb_url` for the target URL.
-/// Ordered deterministically (URL, then relationship name) with a hard
-/// limit.
 const ARTIST_URLS_SQL: &str =
     "SELECT u.mbid::text AS url_mbid, u.url AS url, au.link_name AS link_name \
      FROM mb_artist_url au JOIN mb_url u ON u.mbid = au.url_mbid \
      WHERE au.artist_mbid = $1::text::uuid \
      ORDER BY u.url ASC, au.link_name ASC LIMIT 100";
 
-/// Existence probe for a recording MBID, for the videos/ISRC listings'
-/// 404-vs-empty distinction.
 const RECORDING_EXISTS_SQL: &str = "SELECT 1 FROM mb_recording WHERE mbid = $1::text::uuid";
 
-/// Music videos of one recording, each with its stream URL, from two legs
-/// (ADR 0012 section 2 accepts both): the recording's own direct
-/// video-marked (`is_video`) `mb_recording_url` rows, plus the curated
-/// `mb_recording_music_video` pair (either side — the read join treats
-/// both directions symmetrically) followed to the *other* recording's
-/// video-marked rows and their `mb_url` targets. A recording with a
-/// direct video URL but no music-video pair still returns that video.
-/// Ordered deterministically (video recording, URL, link name) with a
-/// hard limit over the union.
 const RECORDING_VIDEOS_SQL: &str =
     "SELECT recording_mbid, url, link_name FROM ( \
      SELECT ru.recording_mbid::text AS recording_mbid, u.url AS url, ru.link_name AS link_name \
@@ -296,25 +148,10 @@ const RECORDING_VIDEOS_SQL: &str =
      AND ru.is_video) AS videos \
      ORDER BY recording_mbid ASC, url ASC, link_name ASC LIMIT 500";
 
-/// ISRCs of one recording, in code order with a hard limit.
 const RECORDING_ISRCS_SQL: &str =
     "SELECT isrc FROM mb_recording_isrc WHERE recording_mbid = $1::text::uuid \
      ORDER BY isrc ASC LIMIT 100";
 
-/// Trigram search statement per kind. `$1` is the normalized query; `%` is
-/// the `pg_trgm` similarity predicate (GIN index in migration 0001),
-/// ordered by score with a deterministic tiebreak. Release hits also carry
-/// the release's artist (`artist_mbid` / `artist_name`, NULL when the
-/// release has none) so callers can verify an "Artist - Album" query
-/// against the artist instead of trusting a title-only score; other kinds
-/// select NULLs for the same columns. The release artist is a scalar
-/// subquery, evaluated after the top-N sort (one probe per row up to
-/// `offset + limit`, not per match). `LIMIT`/`OFFSET` are interpolated
-/// from `u32` values already resolved by [`handle_search_paged`] (an
-/// effective limit in `1..=MAX_PAGE_SIZE` and an offset in
-/// `0..=MAX_SEARCH_OFFSET`): plain
-/// integers cannot inject SQL, while binding them as `$2`/`$3` would
-/// reintroduce the parameter-typing pitfalls documented on [`lookup_sql`].
 fn search_sql(kind: Kind, limit: u32, offset: u32) -> String {
     let base = match kind {
         Kind::Artist => {
@@ -334,20 +171,13 @@ fn search_sql(kind: Kind, limit: u32, offset: u32) -> String {
     format!("{base} LIMIT {limit} OFFSET {offset}")
 }
 
-/// `pg_trgm.similarity_threshold` floors tried in order; the last is the
-/// default (the original query). Exact: rows below a floor rank below all
-/// rows above it, so a tier that fills the page is the final page. Higher
-/// floors let the GIN index skip most heap rechecks.
 pub const SEARCH_SIMILARITY_TIERS: [&str; 4] = ["0.7", "0.5", "0.4", "0.3"];
 
-/// Run the kind's [`search_sql`] page with `%` floored at `floor`.
 #[allow(async_fn_in_trait)]
 pub trait SearchTier {
     async fn page_at(&mut self, floor: &'static str) -> Result<Vec<SearchHit>, RepoError>;
 }
 
-/// Return the first full page of [`SEARCH_SIMILARITY_TIERS`], else the
-/// last tier's page; a failure ends the search.
 pub async fn search_by_tiers<T: SearchTier>(
     tier: &mut T,
     limit: u32,
@@ -372,13 +202,10 @@ fn search_tx_timeout_sql() -> String {
     format!("SET LOCAL statement_timeout = {DB_OPERATION_DEADLINE_MS}")
 }
 
-/// Floors `%` for one tier; `floor` is a [`SEARCH_SIMILARITY_TIERS`] literal.
 fn search_floor_sql(floor: &'static str) -> String {
     format!("SET LOCAL pg_trgm.similarity_threshold = {floor}")
 }
 
-/// Validate an MBID string (UUID shape `8-4-4-4-12` hex). Keeps malformed
-/// `:mbid` values out of Hyperdrive SQL and out of cache keys.
 fn is_valid_mbid(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     if bytes.len() != 36 {
@@ -401,9 +228,6 @@ fn is_valid_mbid(raw: &str) -> bool {
     true
 }
 
-/// Normalize a search query for SQL and cache keys: trimmed, lowercased,
-/// interior whitespace collapsed. Case/whitespace variants of a query
-/// therefore share one SQL shape and one cache entry.
 fn normalize_query(raw: &str) -> String {
     raw.split_whitespace()
         .collect::<Vec<_>>()
@@ -411,9 +235,6 @@ fn normalize_query(raw: &str) -> String {
         .to_lowercase()
 }
 
-/// Decode one `application/x-www-form-urlencoded` component (`+` → space,
-/// `%XX` → byte). Returns `None` when the decoded bytes are not valid
-/// UTF-8, so the caller can leave the URL untouched.
 fn form_decode_component(raw: &str) -> Option<String> {
     fn hex_val(byte: u8) -> Option<u8> {
         match byte {
@@ -455,8 +276,6 @@ fn form_decode_component(raw: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Encode one query component as `application/x-www-form-urlencoded`:
-/// space → `+`, bytes outside `[A-Za-z0-9*._-]` → uppercase-hex `%XX`.
 fn form_encode_component(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(value.len());
@@ -476,20 +295,6 @@ fn form_encode_component(value: &str) -> String {
     out
 }
 
-/// Canonical edge-cache key for a request URL.
-///
-/// A served search (path exactly `/v1/mb/search` with handler-valid
-/// `q`/`type`/`limit`/`offset`) rewrites to
-/// `<scheme>://<authority>/v1/mb/search?q=<normalized>&type=<kind>&limit=<effective>&offset=<effective>`
-/// so `q` case/whitespace, parameter order, unknown parameters and
-/// limit/offset spellings share one edge entry. Everything else returns
-/// the input unchanged, byte for byte, so `edge_hit` (which runs before
-/// validation) can never serve a request the handler would reject, nor a
-/// real page's body for an above-cap offset. A repeated served parameter
-/// (`q`, `type`, `limit` or `offset`, compared after decoding so encoded
-/// spellings count) is also unserved: `search_route` collects into a
-/// `HashMap` where the last value wins, so keying on any one occurrence
-/// could store a body under another occurrence's identity.
 pub fn canonical_edge_url(url: &str) -> String {
     let Some(scheme_end) = url.find("://") else {
         return url.to_string();
@@ -530,10 +335,6 @@ pub fn canonical_edge_url(url: &str) -> String {
         ) else {
             return url.to_string();
         };
-        // `search_route` collects into a HashMap (last value wins). A
-        // repeated served key would make this key and the served body
-        // disagree, so leave such URLs on their raw key. Duplicate
-        // unknown keys stay allowed: they are dropped either way.
         let served = matches!(key.as_str(), "q" | "type" | "limit" | "offset");
         if params.insert(key, value).is_some() && served {
             return url.to_string();
@@ -591,84 +392,50 @@ pub fn canonical_edge_url(url: &str) -> String {
     )
 }
 
-/// Stable KV key for a lookup success: `mb:lookup:<kind>:<mbid>`.
 fn lookup_cache_key(kind: Kind, mbid: &str) -> String {
     format!("mb:lookup:{}:{}", kind.as_str(), mbid.to_lowercase())
 }
 
-/// Stable KV key for a release-recordings success:
-/// `mb:release-recordings:<release mbid>`.
 fn release_recordings_cache_key(release_mbid: &str) -> String {
     format!("mb:release-recordings:{}", release_mbid.to_lowercase())
 }
 
-/// Stable KV key for a release-group lookup success:
-/// `mb:lookup:release-group:<mbid>` (lowercase MBID).
 fn release_group_cache_key(mbid: &str) -> String {
     format!("mb:lookup:release-group:{}", mbid.to_lowercase())
 }
 
-/// Stable KV key for a group-discography success:
-/// `mb:group-releases:<group mbid>` (lowercase MBID).
 fn group_releases_cache_key(group_mbid: &str) -> String {
     format!("mb:group-releases:{}", group_mbid.to_lowercase())
 }
 
-/// Stable KV key for an artist-links success:
-/// `mb:artist-urls:<artist mbid>` (lowercase MBID).
 fn artist_urls_cache_key(artist_mbid: &str) -> String {
     format!("mb:artist-urls:{}", artist_mbid.to_lowercase())
 }
 
-/// Stable KV key for a recording-videos success:
-/// `mb:recording-videos:<recording mbid>` (lowercase MBID).
 fn recording_videos_cache_key(recording_mbid: &str) -> String {
     format!("mb:recording-videos:{}", recording_mbid.to_lowercase())
 }
 
-/// Stable KV key for a recording-ISRCs success:
-/// `mb:recording-isrcs:<recording mbid>` (lowercase MBID).
 fn recording_isrcs_cache_key(recording_mbid: &str) -> String {
     format!("mb:recording-isrcs:{}", recording_mbid.to_lowercase())
 }
 
-/// Success-path `Cache-Control` value for the given TTL.
 fn cache_control(ttl_s: u32) -> String {
     format!("public, max-age={ttl_s}")
 }
 
-/// Predicate form of the width helpers, shared by the lookup and
-/// recordings validators.
 type WidthCheck = fn(&serde_json::Number) -> bool;
 
-/// Cached integers must fit the fresh DTO's Rust width: `Release.year`
-/// and `Recording::{track_no, medium_no}` serialize `Option<i16>`, while
-/// `Recording::duration_ms` serializes `Option<i32>`. Anything outside the
-/// signed range — huge `u64`, extreme `i64`, fractions — is a miss. There
-/// is no positivity rule: negative and zero values the DTOs can emit stay
-/// hits.
 fn number_fits_i16(n: &serde_json::Number) -> bool {
     n.as_i64()
         .is_some_and(|v| v >= i64::from(i16::MIN) && v <= i64::from(i16::MAX))
 }
 
-/// Same cached/fresh width contract at the `i32` width
-/// (`Recording::duration_ms`).
 fn number_fits_i32(n: &serde_json::Number) -> bool {
     n.as_i64()
         .is_some_and(|v| v >= i64::from(i32::MIN) && v <= i64::from(i32::MAX))
 }
 
-/// A cached lookup body is servable only when it matches exactly the shape
-/// a fresh lookup emits for the requested kind: the `kind` tag, the
-/// requested MBID (case-insensitive — keys and repo reads are lowercased),
-/// and every always-emitted field present and correctly typed. Numeric
-/// optionals must additionally fit the fresh DTO width (`year`/`track_no`/
-/// `medium_no` are `i16`, `duration_ms` is `i32`). Extra
-/// unknown fields are ignored so forward-compatible writes still hit;
-/// anything else (truncated/non-JSON, non-object, wrong identity, missing
-/// or mistyped fields) is a miss so the poisoned entry is overwritten by
-/// the success-only cache path.
 fn cached_lookup_body_is_fresh_shape(kind: Kind, mbid: &str, body: &str) -> bool {
     let value: serde_json::Value = match serde_json::from_str(body) {
         Ok(value) => value,
@@ -731,8 +498,6 @@ fn cached_lookup_body_is_fresh_shape(kind: Kind, mbid: &str, body: &str) -> bool
     }
 }
 
-// --- JSON entities --------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize)]
 pub struct Artist {
     pub mbid: String,
@@ -755,22 +520,14 @@ pub struct Release {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Recording {
-    /// `pub` fields mirror [`SearchHit`]: the `tests/` integration pin
-    /// (`release_recordings_cap_acceptance`) builds oversized corpora, so
-    /// the shape and serialization are unchanged.
     pub mbid: String,
     pub release_mbid: Option<String>,
     pub title: String,
     pub track_no: Option<i16>,
     pub duration_ms: Option<i32>,
-    /// Medium (disc) position within the release, from `mb_track`.
-    /// Only the release-recordings listing sets it; a bare recording
-    /// lookup answers `null`.
     pub medium_no: Option<i16>,
 }
 
-/// One lookup row, tagged by [`Kind`] again at serialization time so the
-/// JSON carries `"kind"` alongside the flat entity fields.
 #[derive(Debug, Clone)]
 pub enum Entity {
     Artist(Artist),
@@ -801,15 +558,12 @@ pub struct SearchHit {
     pub mbid: String,
     pub label: String,
     pub score: f32,
-    /// Release hits only: the release's artist, when it has one.
     pub artist_mbid: Option<String>,
     pub artist_name: Option<String>,
 }
 
 impl SearchHit {
     fn to_json(&self, kind: Kind) -> serde_json::Value {
-        // Artists answer `name`, releases/recordings answer `title`,
-        // matching the lookup field names for the same row.
         let label_key = match kind {
             Kind::Artist => "name",
             Kind::Release | Kind::Recording => "title",
@@ -819,8 +573,6 @@ impl SearchHit {
             label_key: self.label,
             "score": self.score,
         });
-        // Release hits always carry the artist keys (null when the
-        // release has no artist) so consumers can require them.
         if kind == Kind::Release {
             if let serde_json::Value::Object(map) = &mut value {
                 map.insert(
@@ -837,15 +589,6 @@ impl SearchHit {
     }
 }
 
-// --- W6b entities (release groups, curated links, ISRCs) -------------------
-// These structs are new alongside the frozen lookup DTOs above: the
-// protected cache-compatibility suite constructs `Artist` / `Release` /
-// `Recording` / `SearchHit` literally, so those shapes cannot grow new
-// fields. ISRCs ride a dedicated listing (not a `Recording` field) for
-// the same reason.
-
-/// One release group: the discography node releases point at via
-/// `mb_release.release_group_mbid`.
 #[derive(Debug, Clone, Serialize)]
 pub struct ReleaseGroup {
     pub mbid: String,
@@ -855,9 +598,6 @@ pub struct ReleaseGroup {
     pub release_group_type: Option<String>,
 }
 
-/// One curated artist→URL relationship with its target: the link name is
-/// the MusicBrainz relationship type (`youtube`, `streaming`, …) and
-/// `url` is the `mb_url` target.
 #[derive(Debug, Clone, Serialize)]
 pub struct ArtistUrl {
     pub url_mbid: String,
@@ -865,10 +605,6 @@ pub struct ArtistUrl {
     pub link_name: String,
 }
 
-/// One music-video link of a recording with its stream URL: the paired
-/// video recording on the other side of the `mb_recording_music_video`
-/// pair, followed through that recording's video-marked
-/// `mb_recording_url` rows to the `mb_url` target.
 #[derive(Debug, Clone, Serialize)]
 pub struct RecordingVideo {
     pub recording_mbid: String,
@@ -876,9 +612,6 @@ pub struct RecordingVideo {
     pub link_name: String,
 }
 
-/// Decode one `mb_release_group` row (see [`GROUP_LOOKUP_SQL`]). Column
-/// names are fixed by that statement; a mismatch is a server-side schema
-/// bug, reported as an opaque read failure.
 fn release_group_from_row(row: &tokio_postgres::Row) -> Result<ReleaseGroup, RepoError> {
     Ok(ReleaseGroup {
         mbid: row.try_get("mbid").map_err(decode_failed)?,
@@ -888,7 +621,6 @@ fn release_group_from_row(row: &tokio_postgres::Row) -> Result<ReleaseGroup, Rep
     })
 }
 
-/// Decode one artist-link row (see [`ARTIST_URLS_SQL`]).
 fn artist_url_from_row(row: &tokio_postgres::Row) -> Result<ArtistUrl, RepoError> {
     Ok(ArtistUrl {
         url_mbid: row.try_get("url_mbid").map_err(decode_failed)?,
@@ -897,7 +629,6 @@ fn artist_url_from_row(row: &tokio_postgres::Row) -> Result<ArtistUrl, RepoError
     })
 }
 
-/// Decode one music-video row (see [`RECORDING_VIDEOS_SQL`]).
 fn recording_video_from_row(row: &tokio_postgres::Row) -> Result<RecordingVideo, RepoError> {
     Ok(RecordingVideo {
         recording_mbid: row.try_get("recording_mbid").map_err(decode_failed)?,
@@ -906,25 +637,15 @@ fn recording_video_from_row(row: &tokio_postgres::Row) -> Result<RecordingVideo,
     })
 }
 
-// --- Core handler traits and logic ----------------------------------------
-
-/// Where a repository failure happened. The stage is the only operational
-/// detail a database failure ever carries: no SQL, parameters, connection
-/// details, driver text or user input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepoStage {
-    /// Hyperdrive binding, socket, config or `connect_raw` failure.
     Connect,
-    /// A dispatched query the driver rejected or dropped.
     Query,
-    /// A returned row that did not decode into the expected shape.
     Decode,
-    /// The per-operation deadline fired before the operation finished.
     Timeout,
 }
 
 impl RepoStage {
-    /// Stable operator-facing label, also the `stage` log field.
     pub fn as_str(self) -> &'static str {
         match self {
             RepoStage::Connect => "connect",
@@ -935,9 +656,6 @@ impl RepoStage {
     }
 }
 
-/// Opaque repository failure. Carries its stage only, on purpose: handler
-/// responses must never leak DB/driver internals to clients, and the
-/// structured failure line carries the stage label, never the cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RepoError {
     stage: RepoStage,
@@ -953,25 +671,8 @@ impl RepoError {
     }
 }
 
-/// Production per-operation database budget in milliseconds. Every
-/// Hyperdrive connect and every repository query runs under its own
-/// deadline of this length (see [`with_db_deadline`]).
-///
-/// Against the MB SLOs (lookup p95 <50 ms hit / <250 ms miss, search p95
-/// <600 ms): 1500 ms leaves headroom above the slowest SLO for a cold
-/// Hyperdrive start on a legitimate in-SLO query, while still bounding a
-/// hung socket far below Worker invocation limits. The bound shapes the
-/// failure tail only — the success path never waits for it.
 pub const DB_OPERATION_DEADLINE_MS: u64 = 1_500;
 
-/// Race one fallible operation against a finite deadline, in the style of
-/// the api worker's mail-send helper: `worker::Delay` on wasm,
-/// `futures_timer::Delay` natively. The deadline is polled before the
-/// operation, so it is armed before dispatch and expiry wins a tie; a
-/// finished operation returns at once (the deadline is released, never
-/// awaited) and an expired one fails as [`RepoStage::Timeout`]. Both
-/// futures are dropped on completion; dropping the waiter stops the wait,
-/// not the server work, so `connect` also sets `statement_timeout`.
 pub async fn with_db_deadline<T>(
     budget: std::time::Duration,
     op: impl std::future::Future<Output = Result<T, RepoError>>,
@@ -992,19 +693,8 @@ pub async fn with_db_deadline<T>(
         op.as_mut().poll(cx)
     })
     .await
-    // Both futures are dropped here, before the caller builds a response.
 }
 
-/// Shared per-operation budget for the W6b read methods (release groups,
-/// artist links, recording videos, ISRCs): the same production default
-/// the HTTP-layer repository feeds every query through
-/// [`DB_OPERATION_DEADLINE_MS`].
-///
-/// It lives in the transport-neutral core (not in `http_layer`) so the
-/// per-method wiring pins keep counting exactly the original three
-/// repository methods; the budget value is identical either way. The new
-/// methods' wiring (deadline + staging + staged emission) is pinned by
-/// the W6b contract suite instead.
 pub async fn budgeted<T>(
     op: impl std::future::Future<Output = Result<T, RepoError>>,
 ) -> Result<T, RepoError> {
@@ -1015,40 +705,20 @@ pub async fn budgeted<T>(
     .await
 }
 
-/// Stage a driver/query failure as [`RepoStage::Query`]. Pre-layer twin of
-/// the HTTP-layer `.map_err(|_| RepoError::new(RepoStage::Query))` shape,
-/// so the new repository methods carry the same stage without disturbing
-/// the per-method wiring pins.
 fn query_failed<E>(_: E) -> RepoError {
     RepoError::new(RepoStage::Query)
 }
 
-/// Stage a row-decoding failure as [`RepoStage::Decode`]. Pre-layer twin
-/// of the HTTP-layer `.map_err(|_| RepoError::new(RepoStage::Decode))`
-/// shape, for the same reason as [`query_failed`].
 fn decode_failed<E>(_: E) -> RepoError {
     RepoError::new(RepoStage::Decode)
 }
 
-/// Structured event for a failed repository call, emitted once per
-/// failure from the HTTP layer (which owns the trace id). The rendered
-/// line carries the stage only — see [`db_failed_fields`].
 pub const DB_FAILED_EVENT: &str = "mb.db.failed";
 
-/// The exact fields of an [`DB_FAILED_EVENT`] line: the failure stage
-/// plus the build identity, nothing else. Taking only these two inputs
-/// is what makes the no-secret guarantee structural: SQL, parameters,
-/// connection details, driver text and user input cannot reach the
-/// rendered line through this seam.
 pub fn db_failed_fields(stage: RepoStage, build_sha: &str) -> serde_json::Value {
     serde_json::json!({"stage": stage.as_str(), "build_sha": build_sha})
 }
 
-/// Read-only mirror repository over the `MB_DB` Hyperdrive binding.
-/// `search` takes the resolved page so SQL applies `LIMIT`/`OFFSET`
-/// directly; callers pass the clamped limit, never the raw request value.
-/// `pub` for the `tests/` integration pin (`search_validation`): the
-/// contract and every implementation are unchanged.
 #[allow(async_fn_in_trait)]
 pub trait MbRepo {
     async fn lookup(&self, kind: Kind, mbid: &str) -> Result<Option<Entity>, RepoError>;
@@ -1059,46 +729,26 @@ pub trait MbRepo {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<SearchHit>, RepoError>;
-    /// Recordings of one release in album order (medium, then track).
-    /// `None` means the release itself does not exist; `Some(empty)`
-    /// is a release with no recordings in the mirror yet.
     async fn release_recordings(
         &self,
         release_mbid: &str,
     ) -> Result<Option<Vec<Recording>>, RepoError>;
-    /// One release group by MBID. `None` means the group does not exist.
-    /// Defaults to `None` so existing fakes (which only serve the
-    /// original three methods) keep compiling; the W6b suite overrides it.
     async fn release_group(&self, mbid: &str) -> Result<Option<ReleaseGroup>, RepoError> {
         let _ = mbid;
         Ok(None)
     }
-    /// Discography of one release group, oldest-first. `None` means the
-    /// group itself does not exist; `Some(empty)` is a group with no
-    /// releases in the mirror yet. Defaults to `None` (see
-    /// [`MbRepo::release_group`]).
     async fn group_releases(&self, group_mbid: &str) -> Result<Option<Vec<Release>>, RepoError> {
         let _ = group_mbid;
         Ok(None)
     }
-    /// The release group of one release, `None` when the release is unknown
-    /// or has none. Defaults to `None` (see [`MbRepo::release_group`]).
     async fn release_group_of(&self, release_mbid: &str) -> Result<Option<String>, RepoError> {
         let _ = release_mbid;
         Ok(None)
     }
-    /// External links of one artist (curated relationships with their
-    /// target URLs). `None` means the artist does not exist;
-    /// `Some(empty)` is an artist with no curated links yet. Defaults to
-    /// `None` (see [`MbRepo::release_group`]).
     async fn artist_urls(&self, artist_mbid: &str) -> Result<Option<Vec<ArtistUrl>>, RepoError> {
         let _ = artist_mbid;
         Ok(None)
     }
-    /// Music videos of one recording with their stream URLs (the
-    /// recording→music-video→stream join). `None` means the recording
-    /// does not exist; `Some(empty)` is a recording with no video links
-    /// yet. Defaults to `None` (see [`MbRepo::release_group`]).
     async fn recording_videos(
         &self,
         recording_mbid: &str,
@@ -1106,9 +756,6 @@ pub trait MbRepo {
         let _ = recording_mbid;
         Ok(None)
     }
-    /// ISRCs of one recording, in code order. `None` means the recording
-    /// does not exist; `Some(empty)` is a recording with no ISRCs yet.
-    /// Defaults to `None` (see [`MbRepo::release_group`]).
     async fn recording_isrcs(
         &self,
         recording_mbid: &str,
@@ -1118,20 +765,12 @@ pub trait MbRepo {
     }
 }
 
-/// Success-only response cache (KV in production). Deliberately
-/// infallible: a failed `get` is a miss and a failed `put` is dropped,
-/// so cache problems degrade to plain DB reads instead of errors.
-/// `pub` for the `tests/` integration pin (`search_validation`): the
-/// contract and every implementation are unchanged.
 #[allow(async_fn_in_trait)]
 pub trait SuccessCache {
     async fn get(&self, key: &str) -> Option<String>;
     async fn put(&self, key: &str, body: &str, ttl_s: u32);
 }
 
-/// Transport-neutral handler result. `cache_ttl` is `Some` exactly for
-/// cacheable successes (status 200); the HTTP layer renders `Some(ttl)`
-/// as `Cache-Control: public, max-age=<ttl>` and `None` as `no-store`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ApiResponse {
     pub status: u16,
@@ -1147,11 +786,6 @@ fn error_response(err: ApiError) -> ApiResponse {
     }
 }
 
-/// Public response for a failed repository call. Deadline expiry and a
-/// refused connection mean the mirror is overloaded or unreachable, so
-/// they are the retryable `service_unavailable` (503); a rejected query or
-/// an undecodable row is a defect and stays the generic `internal_error`
-/// (500). Neither body carries the stage or any driver detail.
 fn repo_error_response(err: RepoError) -> ApiResponse {
     match err.stage() {
         RepoStage::Timeout | RepoStage::Connect => error_response(ApiError::service_unavailable()),
@@ -1167,9 +801,6 @@ fn success_response(body: String, ttl_s: u32) -> ApiResponse {
     }
 }
 
-/// Filter an edge response without consuming the copy returned to the caller.
-/// The body-read future is separate so read failures and legacy payloads can be
-/// exercised natively, without constructing Workers' JavaScript response types.
 async fn validated_edge_response<T, E>(
     response: T,
     status: u16,
@@ -1219,10 +850,6 @@ fn health_response_parts() -> HealthResponseParts {
     }
 }
 
-/// Lookup core: validate → KV → DB. Only a found row is written to the
-/// cache; missing rows (404) and read failures (500) never are.
-/// `pub` for the `tests/` integration pin (`lookup_cache_validation`):
-/// the validation and cache contract below is what the pin covers.
 pub async fn handle_lookup<R: MbRepo, C: SuccessCache>(
     repo: &R,
     cache: &C,
@@ -1249,16 +876,6 @@ pub async fn handle_lookup<R: MbRepo, C: SuccessCache>(
     }
 }
 
-/// Minimal validation for a cached release-recordings body: JSON object
-/// whose `release_mbid` is the requested release (canonical UUID
-/// comparison, case-insensitive) and whose `recordings` is a typed list no
-/// longer than [`RELEASE_RECORDINGS_LIMIT`]. Each entry needs a UUID-shaped
-/// string `mbid` and a string `title`; optional fields (`release_mbid`,
-/// `track_no`, `duration_ms`, `medium_no`) may be missing or null, and when
-/// present must be correctly typed. Numeric optionals must additionally fit
-/// the fresh [`Recording`] width (`track_no`/`medium_no` are `i16`,
-/// `duration_ms` is `i32`). Extra top-level or per-row fields are
-/// preserved. Anything else is a miss so the repository is read instead.
 fn is_valid_cached_recordings(body: &str, release_mbid: &str) -> bool {
     let value: serde_json::Value = match serde_json::from_str(body) {
         Ok(value) => value,
@@ -1318,11 +935,6 @@ fn is_valid_cached_recordings(body: &str, release_mbid: &str) -> bool {
     true
 }
 
-/// An ISRC code has the mirror shape (see `mb_recording_isrc` in
-/// migration 0030): 12 characters, 2 uppercase letters (country) + 3
-/// uppercase-alphanumeric (registrant) + 7 digits (year/designation).
-/// Hand-rolled (no regex dependency): the mirror `CHECK` guarantees fresh
-/// rows match, so a cached entry that does not is poisoned, never fresh.
 fn is_valid_isrc_shape(isrc: &str) -> bool {
     let bytes = isrc.as_bytes();
     if bytes.len() != 12 {
@@ -1335,10 +947,6 @@ fn is_valid_isrc_shape(isrc: &str) -> bool {
         && bytes[5..].iter().all(|b| b.is_ascii_digit())
 }
 
-/// A cached release-group lookup body is servable only when it matches
-/// the fresh shape: the `"release_group"` kind tag, the requested MBID
-/// (case-insensitive), a string `name`, and string-or-null `artist_mbid`
-/// / `"type"`. Extra fields are ignored; anything else is a miss.
 fn cached_group_body_is_fresh_shape(mbid: &str, body: &str) -> bool {
     let value: serde_json::Value = match serde_json::from_str(body) {
         Ok(value) => value,
@@ -1369,12 +977,6 @@ fn cached_group_body_is_fresh_shape(mbid: &str, body: &str) -> bool {
     true
 }
 
-/// Minimal validation for a cached group-discography body: JSON object
-/// whose `release_group_mbid` is the requested group and whose `releases`
-/// is a typed list no longer than [`GROUP_RELEASES_LIMIT`]. Each entry
-/// carries the fresh [`Release`] shape (UUID `mbid`, string `title`,
-/// string-or-null `artist_mbid`/`release_type`/`caa_url`, `year` fitting
-/// `i16` or null). Extra fields stay hits; anything else is a miss.
 fn is_valid_cached_group_releases(body: &str, group_mbid: &str) -> bool {
     let value: serde_json::Value = match serde_json::from_str(body) {
         Ok(value) => value,
@@ -1422,11 +1024,6 @@ fn is_valid_cached_group_releases(body: &str, group_mbid: &str) -> bool {
     true
 }
 
-/// Minimal validation for a cached artist-links body: JSON object whose
-/// `artist_mbid` is the requested artist and whose `urls` is a typed list
-/// no longer than [`ARTIST_URLS_LIMIT`]. Each entry needs a UUID-shaped
-/// `url_mbid` and string `url` / `link_name`. Extra fields stay hits;
-/// anything else is a miss.
 fn is_valid_cached_artist_urls(body: &str, artist_mbid: &str) -> bool {
     let value: serde_json::Value = match serde_json::from_str(body) {
         Ok(value) => value,
@@ -1465,11 +1062,6 @@ fn is_valid_cached_artist_urls(body: &str, artist_mbid: &str) -> bool {
     true
 }
 
-/// Minimal validation for a cached music-videos body: JSON object whose
-/// `recording_mbid` is the requested recording and whose `videos` is a
-/// typed list no longer than [`RECORDING_VIDEOS_LIMIT`]. Each entry
-/// needs a UUID-shaped `recording_mbid` and string `url` / `link_name`.
-/// Extra fields stay hits; anything else is a miss.
 fn is_valid_cached_recording_videos(body: &str, recording_mbid: &str) -> bool {
     let value: serde_json::Value = match serde_json::from_str(body) {
         Ok(value) => value,
@@ -1508,11 +1100,6 @@ fn is_valid_cached_recording_videos(body: &str, recording_mbid: &str) -> bool {
     true
 }
 
-/// Minimal validation for a cached ISRC body: JSON object whose
-/// `recording_mbid` is the requested recording and whose `isrcs` is a
-/// string list no longer than [`RECORDING_ISRCS_LIMIT`], every entry in
-/// ISRC shape (see [`is_valid_isrc_shape`]). Extra fields stay hits;
-/// anything else is a miss.
 fn is_valid_cached_recording_isrcs(body: &str, recording_mbid: &str) -> bool {
     let value: serde_json::Value = match serde_json::from_str(body) {
         Ok(value) => value,
@@ -1542,13 +1129,6 @@ fn is_valid_cached_recording_isrcs(body: &str, recording_mbid: &str) -> bool {
     true
 }
 
-/// Release-recordings core: validate → KV → DB. A listing for an
-/// existing release (including an empty one) is a cacheable success at
-/// the lookup TTL; a missing release is a 404 and a read failure a 500,
-/// neither cached.
-/// `pub` for the `tests/` integration pin
-/// (`release_recordings_cap_acceptance`): the validation, truncation and
-/// cache contract is unchanged.
 pub async fn handle_release_recordings<R: MbRepo, C: SuccessCache>(
     repo: &R,
     cache: &C,
@@ -1580,11 +1160,6 @@ pub async fn handle_release_recordings<R: MbRepo, C: SuccessCache>(
     }
 }
 
-/// Release-group lookup core: validate → KV → DB. Only a found group is
-/// written to the cache; a missing group (404) and read failures (500)
-/// never are.
-/// `pub` for the W6b contract pin: the validation and cache contract
-/// below is what the pin covers.
 pub async fn handle_release_group<R: MbRepo, C: SuccessCache>(
     repo: &R,
     cache: &C,
@@ -1617,12 +1192,6 @@ pub async fn handle_release_group<R: MbRepo, C: SuccessCache>(
     }
 }
 
-/// Group-discography core: validate → KV → DB. A listing for an existing
-/// group (including an empty one) is a cacheable success at the lookup
-/// TTL; a missing group is a 404 and a read failure a 500, neither
-/// cached.
-/// `pub` for the W6b contract pin: the validation, truncation and cache
-/// contract is unchanged.
 pub async fn handle_group_releases<R: MbRepo, C: SuccessCache>(
     repo: &R,
     cache: &C,
@@ -1654,12 +1223,6 @@ pub async fn handle_group_releases<R: MbRepo, C: SuccessCache>(
     }
 }
 
-/// Artist-links core: validate → KV → DB. A listing for an existing
-/// artist (including an empty one) is a cacheable success at the lookup
-/// TTL; a missing artist is a 404 and a read failure a 500, neither
-/// cached.
-/// `pub` for the W6b contract pin: the validation, truncation and cache
-/// contract is unchanged.
 pub async fn handle_artist_urls<R: MbRepo, C: SuccessCache>(
     repo: &R,
     cache: &C,
@@ -1691,12 +1254,6 @@ pub async fn handle_artist_urls<R: MbRepo, C: SuccessCache>(
     }
 }
 
-/// Recording-videos core: validate → KV → DB. A listing for an existing
-/// recording (including an empty one) is a cacheable success at the
-/// lookup TTL; a missing recording is a 404 and a read failure a 500,
-/// neither cached.
-/// `pub` for the W6b contract pin: the validation, truncation and cache
-/// contract is unchanged.
 pub async fn handle_recording_videos<R: MbRepo, C: SuccessCache>(
     repo: &R,
     cache: &C,
@@ -1728,12 +1285,6 @@ pub async fn handle_recording_videos<R: MbRepo, C: SuccessCache>(
     }
 }
 
-/// Recording-ISRCs core: validate → KV → DB. A listing for an existing
-/// recording (including an empty one) is a cacheable success at the
-/// lookup TTL; a missing recording is a 404 and a read failure a 500,
-/// neither cached.
-/// `pub` for the W6b contract pin: the validation, truncation and cache
-/// contract is unchanged.
 pub async fn handle_recording_isrcs<R: MbRepo, C: SuccessCache>(
     repo: &R,
     cache: &C,
@@ -1765,9 +1316,6 @@ pub async fn handle_recording_isrcs<R: MbRepo, C: SuccessCache>(
     }
 }
 
-/// Stable 4xx for empty/whitespace search queries: 400 with the registered
-/// `MB_SEARCH_EMPTY_QUERY` code (see `docs/api-errors.md`), `no-store`,
-/// without touching the repo (never a scan) or the cache.
 fn empty_query_response() -> ApiResponse {
     error_response(ApiError::by_code(
         "MB_SEARCH_EMPTY_QUERY",
@@ -1775,8 +1323,6 @@ fn empty_query_response() -> ApiResponse {
     ))
 }
 
-/// Stable KV key for a paged search success. Page coordinates are part of the
-/// key so one page can never serve another page's cached body.
 fn search_paged_cache_key(kind: Kind, normalized_q: &str, limit: u32, offset: u32) -> String {
     format!(
         "mb:search:{}:{normalized_q}:{limit}:{offset}",
@@ -1784,18 +1330,6 @@ fn search_paged_cache_key(kind: Kind, normalized_q: &str, limit: u32, offset: u3
     )
 }
 
-/// Minimal validation for a cached paged-search body: JSON object whose
-/// `q` is the normalized query, whose `type` is the requested kind, whose
-/// `limit`/`offset` are the effective page coordinates, and whose `results`
-/// is a typed hit list no longer than the effective limit. Each hit needs a
-/// UUID-shaped string `mbid`, a numeric `score`, and the kind-aware label
-/// (`name` for artists, `title` for releases/recordings). Release hits
-/// additionally require `artist_mbid`/`artist_name` to be strings when
-/// present and non-null, matching fresh [`SearchHit`] output; absence and
-/// null stay compatible, and artist/recording hits never require release
-/// fields. Empty results, extra fields, null release optionals and
-/// uppercase UUIDs stay hits. Anything else is a miss so the repository is
-/// read instead.
 fn is_valid_cached_search(
     body: &str,
     kind: Kind,
@@ -1861,19 +1395,6 @@ fn is_valid_cached_search(
     true
 }
 
-/// Search core: validate → bound → KV → DB serving `GET /v1/mb/search` with
-/// `limit`/`offset`. `limit`: `None` defaults to
-/// [`MAX_PAGE_SIZE`]; `Some(0)` is a 400; `1..=MAX_PAGE_SIZE` is honored;
-/// anything above is clamped, never rejected. `offset`: `None` (and, at the
-/// HTTP layer, unparsable) defaults to `0`; `0..=MAX_SEARCH_OFFSET` queries
-/// as before; anything above short-circuits to a 200 with `"results": []`
-/// (effective `limit`/`offset` echoed) BEFORE the KV lookup and the repo
-/// call, so no cache key is minted and no `OFFSET` scan runs. Past the end
-/// of the result set (at or below the cap) is likewise a 200 with
-/// `"results": []`. Successes echo the effective `limit`/`offset`
-/// alongside the normalized `q`, `type` and `results`.
-/// `pub` for the `tests/` integration pin (`search_validation`): the
-/// validation, clamp and truncate contract is unchanged.
 pub async fn handle_search_paged<R: MbRepo, C: SuccessCache>(
     repo: &R,
     cache: &C,
@@ -1882,8 +1403,6 @@ pub async fn handle_search_paged<R: MbRepo, C: SuccessCache>(
     limit: Option<u32>,
     offset: Option<u32>,
 ) -> ApiResponse {
-    // Empty check first: before `type` validation so the code is stable
-    // regardless of `type`, and before cache/repo so it is never a scan.
     if raw_q.trim().is_empty() {
         return empty_query_response();
     }
@@ -1915,10 +1434,6 @@ pub async fn handle_search_paged<R: MbRepo, C: SuccessCache>(
     };
     let effective_offset = offset.unwrap_or(0);
     let normalized_q = normalize_query(q);
-    // Bound before cache and SQL: above-cap offsets are a well-formed
-    // past-the-end page with zero KV reads/writes and zero repo calls.
-    // Validation already ran above, so a bad query or `limit=0` with a
-    // huge offset is still the same 400, never this 200.
     if effective_offset > MAX_SEARCH_OFFSET {
         let body = serde_json::json!({
             "q": normalized_q,
@@ -1947,8 +1462,6 @@ pub async fn handle_search_paged<R: MbRepo, C: SuccessCache>(
         .await
     {
         Ok(mut hits) => {
-            // Defensive: SQL already applied the clamped `LIMIT`, but a repo
-            // that over-returns must not widen the page.
             hits.truncate(effective_limit as usize);
             let results: Vec<serde_json::Value> =
                 hits.iter().map(|hit| hit.to_json(kind)).collect();
@@ -1967,8 +1480,6 @@ pub async fn handle_search_paged<R: MbRepo, C: SuccessCache>(
     }
 }
 
-// --- HTTP layer -------------------------------------------------------------
-
 mod http_layer {
     use super::*;
     use worker::kv::KvStore;
@@ -1977,9 +1488,6 @@ mod http_layer {
         RouteContext,
     };
 
-    /// Resolve the request trace from the inbound `x-trace-id` header: a
-    /// valid 128-bit ID is kept, anything else is replaced with a fresh
-    /// random ID. The invalid value is never logged.
     pub(super) fn inbound_trace_id(req: &Request) -> String {
         if !req
             .url()
@@ -1996,10 +1504,6 @@ mod http_layer {
         nntune_logging::resolve_trace_id(header.as_deref())
     }
 
-    /// Read a deploy-time plain var, ignoring empty values. `BUILD_SHA` is
-    /// public build identity (see `wrangler.toml`): a secret binding
-    /// is tried first so an operator-supplied value wins, then a plain var,
-    /// mirroring the api/ingest workers' reader.
     fn env_string(env: &Env, name: &str) -> Option<String> {
         env.secret(name)
             .ok()
@@ -2008,22 +1512,10 @@ mod http_layer {
             .filter(|s| !s.is_empty())
     }
 
-    /// Build identity for log lines: the 40-char lowercase hex commit supplied
-    /// at deploy time by the deploy lane via the public `BUILD_SHA` var (no
-    /// workflow wires it for the mb Worker yet), or the explicit
-    /// `"unknown"` marker when absent or invalid (dev, preview without env,
-    /// unwired lane). Normalized through the shared validator, never logged
-    /// raw; never fail-closed, so a missing identity degrades the line instead
-    /// of the request.
     pub(super) fn build_sha_from_env(env: &Env) -> String {
         nntune_logging::parse_build_sha(env_string(env, "BUILD_SHA").as_deref())
     }
 
-    /// Emit one structured log line for this request
-    /// (`docs/logging-standard.md`). Field validation runs at construction:
-    /// a banned key or secret-like value drops the line instead of leaking
-    /// it. All call-site fields are constants plus opaque kinds and status
-    /// codes, so the drop branch only fires on a code bug.
     fn emit(level: Level, trace_id: &str, event: &str, fields: serde_json::Value) {
         let ts_millis = worker::Date::now().as_millis();
         let Ok(field_map) = nntune_logging::fields_from_json(fields) else {
@@ -2037,8 +1529,6 @@ mod http_layer {
         console_log!("{}", record.to_json_line());
     }
 
-    /// Outcome severity: successes are info, client errors warn, server
-    /// errors are errors — so the trace stream stays signal, not noise.
     pub(crate) fn outcome_level(status: u16) -> Level {
         match status {
             200 => Level::Info,
@@ -2047,18 +1537,12 @@ mod http_layer {
         }
     }
 
-    /// Echo the request trace on a live response so callers can correlate.
-    /// The edge-cache copy stays untraced: a cached trace would replay one
-    /// request's ID to later clients. Best-effort: a header failure must not
-    /// fail the request itself.
     fn with_trace(response: Response, trace_id: &str) -> Response {
         let headers = response.headers().clone();
         let _ = headers.append(nntune_logging::TRACE_HEADER, trace_id);
         response.with_headers(headers)
     }
 
-    /// KV-backed [`SuccessCache`]; degrades to no-op when the binding is
-    /// absent so a misconfigured cache never blocks DB reads.
     enum EdgeCache {
         Kv(KvStore),
         Noop,
@@ -2092,24 +1576,16 @@ mod http_layer {
         }
     }
 
-    /// [`MbRepo`] over Hyperdrive. Lazy: the Postgres connection is opened
-    /// per query (Hyperdrive pools underneath), so a KV/edge cache hit
-    /// never connects. Carries the request trace so the detached
-    /// connection-error log still correlates.
     struct PgRepo {
         env: Env,
         trace_id: String,
     }
 
     impl PgRepo {
-        /// One finite budget per operation, drawn from the documented
-        /// production default. Connect and each query get their own.
         fn db_budget() -> std::time::Duration {
             std::time::Duration::from_millis(DB_OPERATION_DEADLINE_MS)
         }
 
-        /// Exactly one staged failure line per failed repository call.
-        /// The stage is the only operational detail; the cause never logs.
         fn emit_db_failed(&self, stage: RepoStage) {
             emit(
                 Level::Error,
@@ -2133,9 +1609,6 @@ mod http_layer {
                 .parse()
                 .map_err(|_| RepoError::new(RepoStage::Connect))?;
             let trace_id = self.trace_id.clone();
-            // Build identity rides the detached line too (mirrors the api
-            // worker): the deploy lane's public BUILD_SHA var, or explicit
-            // "unknown" when unwired.
             let build_sha = build_sha_from_env(&self.env);
             let raw = async {
                 let (client, connection) = config
@@ -2143,8 +1616,6 @@ mod http_layer {
                     .await
                     .map_err(|_| RepoError::new(RepoStage::Connect))?;
                 wasm_bindgen_futures::spawn_local(async move {
-                    // Detail stays out of logs: driver errors can carry
-                    // host/role strings that are not needed to triage.
                     if connection.await.is_err() {
                         emit(
                             Level::Error,
@@ -2154,11 +1625,6 @@ mod http_layer {
                         );
                     }
                 });
-                // Dropping the waiter does not cancel the server query:
-                // the driver keeps paging for a hung-up receiver, so a
-                // timed-out query would keep running and hold its pooled
-                // backend connection. Cap execution where the server
-                // enforces it (mirrors the api worker's connect setup).
                 client
                     .batch_execute(&format!(
                         "SET statement_timeout = {}",
@@ -2168,7 +1634,6 @@ mod http_layer {
                     .map_err(|_| RepoError::new(RepoStage::Connect))?;
                 Ok(client)
             };
-            // A timeout keeps its own stage; a refused connect stays Connect.
             with_db_deadline(Self::db_budget(), raw).await
         }
     }
@@ -2200,7 +1665,6 @@ mod http_layer {
             limit: u32,
             offset: u32,
         ) -> Result<Vec<SearchHit>, RepoError> {
-            /// One tier: `SET LOCAL` the floor, run the prepared page.
             struct PgSearchTier<'a, 'c> {
                 tx: &'a tokio_postgres::Transaction<'c>,
                 statement: &'a tokio_postgres::Statement,
@@ -2228,8 +1692,6 @@ mod http_layer {
             let outcome: Result<Vec<SearchHit>, RepoError> = async {
                 let mut client = self.connect().await?;
                 let sql = search_sql(kind, limit, offset);
-                // All tiers share one budget; `SET LOCAL` ends with the
-                // transaction, so nothing outlives it on a pooled backend.
                 with_db_deadline(Self::db_budget(), async {
                     let tx = client
                         .build_transaction()
@@ -2295,16 +1757,6 @@ mod http_layer {
             outcome
         }
 
-        // --- W6b reads --------------------------------------------------
-        // Each method follows the same seam as the three originals
-        // (connect → budgeted queries → staged failures → one staged
-        // emission per failed call), but routes the budget, staging and
-        // row decoding through the pre-layer [`budgeted`] /
-        // [`query_failed`] / [`decode_failed`] helpers so the per-method
-        // wiring pins keep counting exactly the original methods. The
-        // emission below binds the stage to a variable first for the same
-        // reason: identical behavior, and the W6b contract suite pins
-        // that every new method emits through this seam.
         async fn release_group(&self, mbid: &str) -> Result<Option<ReleaseGroup>, RepoError> {
             let outcome: Result<Option<ReleaseGroup>, RepoError> = async {
                 let client = self.connect().await?;
@@ -2500,8 +1952,6 @@ mod http_layer {
     }
 
     fn entity_from_row(kind: Kind, row: &tokio_postgres::Row) -> Result<Entity, RepoError> {
-        // Column names/types are fixed by `lookup_sql`; a mismatch is a
-        // server-side schema bug, reported as an opaque read failure.
         let entity = match kind {
             Kind::Artist => Entity::Artist(Artist {
                 mbid: row
@@ -2606,14 +2056,10 @@ mod http_layer {
         )
     }
 
-    /// Render a core result and, for successes only, store a copy in
-    /// the edge Cache API keyed by the request URL. Only the served copy
-    /// carries the `x-trace-id` echo (see [`with_trace`]).
     async fn serve(req_url: String, api: ApiResponse, trace_id: &str) -> WorkerResult<Response> {
         let response = with_trace(render(&api)?, trace_id);
         if api.cache_ttl.is_some() {
             let edge_copy = render(&api)?;
-            // Best-effort: an edge-cache failure must not fail the read.
             let _ = Cache::default()
                 .put(canonical_edge_url(&req_url), edge_copy)
                 .await;
@@ -2641,12 +2087,7 @@ mod http_layer {
         req: &Request,
         ctx: &RouteContext<()>,
     ) -> WorkerResult<Response> {
-        // Resolve before the edge lookup: cache hits are the hot path, and
-        // they still echo the trace and log one line. The cached copy itself
-        // stays untraced (wrapping only mutates the served clone).
         let trace_id = inbound_trace_id(req);
-        // Build identity rides every line (mirrors the api worker): the deploy
-        // lane's public BUILD_SHA var, or explicit "unknown" when unwired.
         let build_sha = build_sha_from_env(&ctx.env);
         let mbid = ctx.param("mbid").map(String::as_str).unwrap_or("");
         if let Some(hit) = edge_hit(req, |body| {
@@ -2668,8 +2109,6 @@ mod http_layer {
         };
         let cache = EdgeCache::from_env(&ctx.env);
         let api = handle_lookup(&repo, &cache, kind, mbid).await;
-        // Entity fields never log (names/titles are personal data); the line
-        // carries the entity kind plus the outcome status only.
         emit(
             outcome_level(api.status),
             &trace_id,
@@ -2683,11 +2122,7 @@ mod http_layer {
         req: &Request,
         ctx: &RouteContext<()>,
     ) -> WorkerResult<Response> {
-        // Same trace contract as the other routes: resolve before the edge
-        // lookup so cache hits still echo the trace and log one line.
         let trace_id = inbound_trace_id(req);
-        // Build identity rides every line (mirrors the api worker): the deploy
-        // lane's public BUILD_SHA var, or explicit "unknown" when unwired.
         let build_sha = build_sha_from_env(&ctx.env);
         let mbid = ctx.param("mbid").map(String::as_str).unwrap_or("");
         if let Some(hit) = edge_hit(req, |body| {
@@ -2709,8 +2144,6 @@ mod http_layer {
         };
         let cache = EdgeCache::from_env(&ctx.env);
         let api = handle_release_recordings(&repo, &cache, mbid).await;
-        // The mbid is an opaque UUID, but the line stays minimal (kind plus
-        // outcome status) like the sibling routes.
         emit(
             outcome_level(api.status),
             &trace_id,
@@ -2724,8 +2157,6 @@ mod http_layer {
         req: &Request,
         ctx: &RouteContext<()>,
     ) -> WorkerResult<Response> {
-        // Same trace contract as the lookup routes: resolve before the
-        // edge lookup so cache hits still echo the trace and log one line.
         let trace_id = inbound_trace_id(req);
         let build_sha = build_sha_from_env(&ctx.env);
         let mbid = ctx.param("mbid").map(String::as_str).unwrap_or("");
@@ -2748,8 +2179,6 @@ mod http_layer {
         };
         let cache = EdgeCache::from_env(&ctx.env);
         let api = handle_release_group(&repo, &cache, mbid).await;
-        // Entity fields never log (names are personal data); the line
-        // carries the entity kind plus the outcome status only.
         emit(
             outcome_level(api.status),
             &trace_id,
@@ -2763,8 +2192,6 @@ mod http_layer {
         req: &Request,
         ctx: &RouteContext<()>,
     ) -> WorkerResult<Response> {
-        // Same trace contract as the other routes: resolve before the edge
-        // lookup so cache hits still echo the trace and log one line.
         let trace_id = inbound_trace_id(req);
         let build_sha = build_sha_from_env(&ctx.env);
         let mbid = ctx.param("mbid").map(String::as_str).unwrap_or("");
@@ -2787,8 +2214,6 @@ mod http_layer {
         };
         let cache = EdgeCache::from_env(&ctx.env);
         let api = handle_group_releases(&repo, &cache, mbid).await;
-        // The mbid is an opaque UUID, but the line stays minimal (outcome
-        // status) like the sibling listing route.
         emit(
             outcome_level(api.status),
             &trace_id,
@@ -2823,8 +2248,6 @@ mod http_layer {
         req: &Request,
         ctx: &RouteContext<()>,
     ) -> WorkerResult<Response> {
-        // Same trace contract as the other routes: resolve before the edge
-        // lookup so cache hits still echo the trace and log one line.
         let trace_id = inbound_trace_id(req);
         let build_sha = build_sha_from_env(&ctx.env);
         let mbid = ctx.param("mbid").map(String::as_str).unwrap_or("");
@@ -2847,8 +2270,6 @@ mod http_layer {
         };
         let cache = EdgeCache::from_env(&ctx.env);
         let api = handle_artist_urls(&repo, &cache, mbid).await;
-        // The mbid is an opaque UUID, but the line stays minimal (outcome
-        // status) like the sibling listing route.
         emit(
             outcome_level(api.status),
             &trace_id,
@@ -2862,8 +2283,6 @@ mod http_layer {
         req: &Request,
         ctx: &RouteContext<()>,
     ) -> WorkerResult<Response> {
-        // Same trace contract as the other routes: resolve before the edge
-        // lookup so cache hits still echo the trace and log one line.
         let trace_id = inbound_trace_id(req);
         let build_sha = build_sha_from_env(&ctx.env);
         let mbid = ctx.param("mbid").map(String::as_str).unwrap_or("");
@@ -2886,8 +2305,6 @@ mod http_layer {
         };
         let cache = EdgeCache::from_env(&ctx.env);
         let api = handle_recording_videos(&repo, &cache, mbid).await;
-        // The mbid is an opaque UUID, but the line stays minimal (outcome
-        // status) like the sibling listing route.
         emit(
             outcome_level(api.status),
             &trace_id,
@@ -2901,8 +2318,6 @@ mod http_layer {
         req: &Request,
         ctx: &RouteContext<()>,
     ) -> WorkerResult<Response> {
-        // Same trace contract as the other routes: resolve before the edge
-        // lookup so cache hits still echo the trace and log one line.
         let trace_id = inbound_trace_id(req);
         let build_sha = build_sha_from_env(&ctx.env);
         let mbid = ctx.param("mbid").map(String::as_str).unwrap_or("");
@@ -2925,8 +2340,6 @@ mod http_layer {
         };
         let cache = EdgeCache::from_env(&ctx.env);
         let api = handle_recording_isrcs(&repo, &cache, mbid).await;
-        // The mbid is an opaque UUID, but the line stays minimal (outcome
-        // status) like the sibling listing route.
         emit(
             outcome_level(api.status),
             &trace_id,
@@ -2949,11 +2362,7 @@ mod http_layer {
 
     pub async fn search_route(req: &Request, ctx: &RouteContext<()>) -> WorkerResult<Response> {
         let trace_id = inbound_trace_id(req);
-        // Build identity rides every line (mirrors the api worker): the deploy
-        // lane's public BUILD_SHA var, or explicit "unknown" when unwired.
         let build_sha = build_sha_from_env(&ctx.env);
-        // Parsed-or-unknown: the raw `type` query value is untrusted input
-        // and never reaches a log line verbatim.
         let kind_label = |query: &std::collections::HashMap<String, String>| {
             query
                 .get("type")
@@ -2972,8 +2381,6 @@ mod http_layer {
                 return false;
             };
             let q = raw_q.trim();
-            // Match the core's request bounds too: an edge body cannot turn
-            // an invalid request or an above-cap page into a cached success.
             if !(2..=MAX_QUERY_CHARS).contains(&q.chars().count())
                 || q.chars().any(char::is_control)
                 || limit == Some(0)
@@ -3006,9 +2413,6 @@ mod http_layer {
             trace_id: trace_id.clone(),
         };
         let cache = EdgeCache::from_env(&ctx.env);
-        // Unparsable `limit`/`offset` fall back to the defaults (`None`):
-        // a full first page. An explicit `limit=0` still reaches the handler
-        // as `Some(0)` and is rejected there, never silently defaulted.
         let api = handle_search_paged(
             &repo,
             &cache,
@@ -3018,8 +2422,6 @@ mod http_layer {
             offset,
         )
         .await;
-        // The raw query text never logs (free-form user input); the line
-        // carries the parsed kind plus the outcome status only.
         emit(
             outcome_level(api.status),
             &trace_id,
@@ -3031,8 +2433,6 @@ mod http_layer {
 
     pub async fn not_found(req: &Request, env: &Env) -> WorkerResult<Response> {
         let trace_id = inbound_trace_id(req);
-        // The catch-all still carries build identity: the router passes the
-        // request env so scanner-noise 404s stay attributable to a release.
         let build_sha = build_sha_from_env(env);
         emit(
             Level::Warn,
@@ -3075,22 +2475,10 @@ async fn dispatch(
     env: worker::Env,
     ctx: &worker::Context,
 ) -> worker::Result<worker::Response> {
-    // A disarmed version must refuse even a warm edge-cache hit.
     if env
         .var("MB_STAGING_DISABLED")
         .is_ok_and(|value| value.to_string() == "1")
     {
-        return http_layer::not_found(&req, &env).await;
-    }
-    if snapshot_backend_selected(
-        env.var(MB_BACKEND_VAR)
-            .map(|v| v.to_string())
-            .ok()
-            .as_deref(),
-    ) {
-        #[cfg(any(not(target_arch = "wasm32"), feature = "snapshot-spike"))]
-        return snapshot::spike_fetch(req, env).await;
-        #[cfg(all(target_arch = "wasm32", not(feature = "snapshot-spike")))]
         return http_layer::not_found(&req, &env).await;
     }
     if req.path() == "/internal/art/colors" {
@@ -3156,7 +2544,6 @@ mod tests {
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
 
-    /// Minimal executor: the fakes below complete on first poll.
     fn block_on<F: Future>(future: F) -> F::Output {
         let waker = Waker::noop();
         let mut cx = Context::from_waker(waker);
@@ -3215,7 +2602,6 @@ mod tests {
             if self.fail {
                 return Err(RepoError::new(RepoStage::Query));
             }
-            // Mirror SQL `LIMIT`/`OFFSET` so paging tests exercise the slice.
             let from = (offset as usize).min(self.hits.len());
             let to = from.saturating_add(limit as usize).min(self.hits.len());
             Ok(self.hits[from..to].to_vec())
@@ -3369,12 +2755,10 @@ mod tests {
             assert!(sql.contains("similarity("), "{sql}");
             assert!(sql.contains("ORDER BY score DESC"), "{sql}");
             assert!(sql.contains("LIMIT 25"), "{sql}");
-            // Every kind selects the artist columns hit_from_row reads.
             assert!(sql.contains("AS artist_mbid"), "{sql}");
             assert!(sql.contains("AS artist_name"), "{sql}");
         }
         assert_eq!(MAX_PAGE_SIZE, 25);
-        // Release artist: a scalar subquery after the sort, never a per-match join.
         let release_sql = search_sql(Kind::Release, MAX_PAGE_SIZE as u32, 0);
         assert!(
             release_sql.contains(
@@ -3385,7 +2769,6 @@ mod tests {
         assert!(!release_sql.contains("JOIN"), "{release_sql}");
     }
 
-    /// Tiers before `full_from` return 24 of 25 hits; `fail_at` fails.
     struct ScriptedTiers {
         full_from: usize,
         fail_at: Option<usize>,
@@ -3431,7 +2814,6 @@ mod tests {
         let hits = hits.unwrap();
         assert_eq!((hits.len(), hits[0].mbid.as_str()), (25, "hit-1-0"));
         assert_eq!(floors, ["0.7", "0.5"]);
-        // Short pages fall through to the last (original) tier's page.
         let (hits, floors) = run_tiers(usize::MAX, None);
         let hits = hits.unwrap();
         assert_eq!((hits.len(), hits[0].mbid.as_str()), (24, "hit-3-0"));
@@ -3469,7 +2851,6 @@ mod tests {
         assert_eq!(first["artist_name"], "Metallica");
         assert_eq!(first["artist_mbid"], "65f4f0c5-ef9e-490c-aee3-909e7ae6b2ab");
 
-        // A release without an artist still carries the keys, as null.
         let no_artist = SearchHit {
             artist_mbid: None,
             artist_name: None,
@@ -3478,7 +2859,6 @@ mod tests {
         .to_json(Kind::Release);
         assert!(no_artist["artist_mbid"].is_null());
         assert!(no_artist["artist_name"].is_null());
-        // Non-release hits do not carry the keys at all.
         let artist_hit = hit(0).to_json(Kind::Artist);
         assert!(artist_hit.get("artist_name").is_none());
     }
@@ -3491,7 +2871,6 @@ mod tests {
         assert_eq!(art_bucket_for_env("staging"), Some(ART_BUCKET_STAGING));
         assert_eq!(art_bucket_for_env("prod"), Some(ART_BUCKET_PROD));
         assert_eq!(art_bucket_for_env("production"), Some(ART_BUCKET_PROD));
-        // Unknown or missing env resolves to nothing: never silently prod.
         assert_eq!(art_bucket_for_env(""), None);
         assert_eq!(art_bucket_for_env("dev"), None);
     }
@@ -3502,7 +2881,6 @@ mod tests {
         assert!(url.contains(ART_BUCKET_STAGING), "{url}");
         assert!(url.contains("art/ab/cd/0123456789abcdef-500"), "{url}");
         assert!(!url.contains(ART_BUCKET_PROD), "{url}");
-        // Leading slashes do not produce an empty path segment.
         let slashed = caa_url_for_art(ART_BUCKET_PROD, "/art/ab/cd/key-250");
         assert_eq!(slashed, "r2://nntunev2-art-prod/art/ab/cd/key-250");
     }
@@ -3519,9 +2897,6 @@ mod tests {
 
     #[test]
     fn release_recordings_sql_is_track_ordered_bounded_and_parameterized() {
-        // Listed from mb_track membership (every appearance, with the
-        // medium position), never from the canonical
-        // mb_recording.release_mbid, which omits shared recordings.
         assert!(
             RELEASE_RECORDINGS_SQL.contains("FROM mb_track t JOIN mb_recording r"),
             "{RELEASE_RECORDINGS_SQL}"
@@ -3552,8 +2927,6 @@ mod tests {
             "{RELEASE_EXISTS_SQL}"
         );
     }
-
-    // --- W6b reads ------------------------------------------------------
 
     fn release_group() -> ReleaseGroup {
         ReleaseGroup {
@@ -3593,8 +2966,6 @@ mod tests {
 
     #[test]
     fn w6b_sql_is_parameterized_bounded_and_ordered() {
-        // Every new placeholder stays `text`-typed so the `&str` bind
-        // works (bare `$1::uuid` 500s; see `lookup_sql`).
         for sql in [
             GROUP_LOOKUP_SQL,
             GROUP_RELEASES_SQL,
@@ -3639,12 +3010,6 @@ mod tests {
         );
         assert!(ARTIST_URLS_SQL.contains("LIMIT 100"), "{ARTIST_URLS_SQL}");
         assert_eq!(ARTIST_URLS_LIMIT, 100);
-        // The video join is symmetric (either side of the pair) and only
-        // follows video-marked links to stream URLs. Both union legs are
-        // pinned: the recording's own direct video-marked URLs, and the
-        // pair-reached video URLs. Dropping the direct leg must fail this
-        // pin — test-import §13 asserts a direct-only recording resolves
-        // end to end, and that suite mirrors this union.
         assert!(
             RECORDING_VIDEOS_SQL.contains("FROM mb_recording_music_video mv"),
             "{RECORDING_VIDEOS_SQL}"
@@ -3803,9 +3168,6 @@ mod tests {
 
     #[test]
     fn w6b_poisoned_cached_bodies_are_misses() {
-        // Wrong identity, over-long lists, mistyped rows, a legacy
-        // out-of-i16 year and a non-ISRC code must all fall through to
-        // the repository instead of serving.
         let cache = FakeCache::default();
         cache.stored.borrow_mut().insert(
             release_group_cache_key(MBID),
@@ -3853,7 +3215,6 @@ mod tests {
         assert_eq!(*repo.artist_urls_calls.borrow(), 1);
         assert_eq!(*repo.videos_calls.borrow(), 1);
         assert_eq!(*repo.isrcs_calls.borrow(), 1);
-        // A well-formed cached group still hits without touching the repo.
         let cache = FakeCache::default();
         let repo = FakeRepo::default();
         cache.stored.borrow_mut().insert(
@@ -3946,10 +3307,6 @@ mod tests {
         assert!(!is_valid_mbid("gggggggg-hhhh-iiii-jjjj-kkkkkkkkkkkk"));
     }
 
-    /// Negative privacy coverage: the only shapes routes emit are kinds and
-    /// status codes plus the build identity — entity content (names, titles)
-    /// and raw query text never reach the emitter, and
-    /// identity/credential/network shapes are rejected outright when they do.
     #[test]
     fn completed_lines_carry_no_entity_content() {
         for value in [

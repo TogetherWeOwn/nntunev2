@@ -1,35 +1,11 @@
-//! Worker sockets cannot be constructed natively. These source pins prove every
-//! PgStore statement runs inside the per-method bound, complementing the
-//! connect-time pins in hyperdrive_store_deadline_wiring.rs (which this file
-//! must not duplicate: connect keeps its own dial/total budgets plus SET).
-//!
-//! Builder contract: PgStore::bounded(operation, timeout_ms) races one store
-//! operation against the shared with_deadline helper, expiring to the opaque
-//! StoreError. Every `Store for PgStore` method and `SingleUseStore::claim`
-//! must await exactly one Self::bounded call with TOTAL_TIMEOUT_MS whose
-//! async block contains that method's connects — self.connect(), the
-//! self.connect_mirror() the catalogue reads use, or (catalogue_library)
-//! both — plus all of its statements (connects and statements share one
-//! bound: finishing one statement must not unbind a later stalled one).
-//! Signup lookup then resolves explicit expiry through a separately bounded
-//! best-effort audit, so audit failure cannot overwrite a completed denial.
 //! Hyperdrive RESETs pooled backends, so these races bound statements where
 //! they run.
-//!
-//! Breaks caught: a new Store method that connects without the seam, a
-//! method that bounds an empty block while its statements run outside it,
-//! a client that escapes the seam for a later statement, a rate-limit
-//! pair that compensates in Rust instead of one transaction, a fresh
-//! timeout literal instead of the vault total, or expiry that formats
-//! driver detail instead of returning the opaque error.
 
 fn production() -> String {
     let source = include_str!("../src/worker_entry.rs")
         .split_once("#[cfg(test)]")
         .expect("worker_entry test-module boundary")
         .0;
-    // Keep string literals intact while removing comments, then normalize
-    // whitespace. Quotes are still tracked by the delimiter scanner below.
     let bytes = source.as_bytes();
     let mut out = String::new();
     let mut i = 0;
@@ -77,8 +53,6 @@ struct Call<'a> {
     after: &'a str,
 }
 
-// Split Rust call arguments on top-level commas only. Nested async blocks,
-// json!/format! strings, and closures with nested calls remain single arguments.
 fn calls<'a>(source: &'a str, name: &str) -> Vec<Call<'a>> {
     let needle = format!("{name}(");
     source
@@ -178,31 +152,26 @@ fn assert_bounded(piece: &str, name: &str) {
             "client.transaction()",
         )
     } else if name == "catalogue_suggest" {
-        // Typeahead gives up early; the statement timeout matches the race.
         (
             "Self::bounded",
             "suggest_cache::BUDGET_MS",
             "self.connect()",
         )
     } else if name == "play_counts" {
-        // Counts are optional on a page, so a slow read gives up early.
         (
             "Self::bounded",
             "crate::play_counts::READ_TIMEOUT_MS",
             "self.connect()",
         )
     } else if name == "record_play_signal" {
-        // The detector's write rides beside the Stream fetch and gives up early.
         (
             "Self::bounded",
             "crate::ripping::SIGNAL_TIMEOUT_MS",
             "self.connect()",
         )
     } else if name == "group_editions" {
-        // Card covers only add to a list, so a slow read gives up early.
         ("Self::bounded", "COVER_READ_MS", "self.connect_mirror()")
     } else if name == "live_match" {
-        // TWO Music abandons a live request after 8 s.
         ("Self::bounded", "LIVE_MATCH_TIMEOUT_MS", "self.connect()")
     } else {
         ("Self::bounded", "TOTAL_TIMEOUT_MS", "self.connect()")
@@ -223,9 +192,6 @@ fn assert_bounded(piece: &str, name: &str) {
         call.args[0].starts_with("async{"),
         "{name} must bound one async operation"
     );
-    // App-only, mirror-only, or (catalogue_library) both: every connect
-    // the method runs must sit inside the bound operation, sharing the one
-    // TOTAL_TIMEOUT_MS race with the statements.
     assert!(
         call.args[0].contains(connection)
             || (connection == "self.connect()"
@@ -238,11 +204,6 @@ fn assert_bounded(piece: &str, name: &str) {
         call.after.starts_with(".await"),
         "{name} must await the bound operation"
     );
-    // Placement: every connect runs inside the bounded argument (the
-    // remainder check below forbids both connect spellings outside it),
-    // and no statement runs outside it either. A client that escapes the
-    // seam — an extra connect, or a query/execute/transaction after the
-    // awaited bound — fails here, not in production.
     let arg = call.args[0];
     let arg_start = arg.as_ptr() as usize - piece.as_ptr() as usize;
     let remainder = format!("{}{}", &piece[..arg_start], &piece[arg_start + arg.len()..]);
@@ -257,8 +218,6 @@ fn assert_bounded(piece: &str, name: &str) {
         ".simple_query",
         ".commit(",
         ".rollback(",
-        // Statement helpers are statement calls too: a client escaping
-        // the seam into a helper is invisible to the driver markers.
         "claim_rate_limit_slot(",
         "rate_limit_exhausted(",
         "claim_open_rate_limit_slot(",
@@ -269,11 +228,6 @@ fn assert_bounded(piece: &str, name: &str) {
             "{name} must run no statement outside the bound operation ({marker} escapes the seam)"
         );
     }
-    // Durable escape rule: every statement, direct or via helper, needs an
-    // await. The remainder keeps exactly one `.await` (the bounded call's
-    // own: signatures cannot await, so the first one is it); strip it and
-    // forbid any further await plus any handle use, so moving a helper
-    // call after the awaited bound fails here, not in production.
     let awaited = ".await";
     let await_pos = remainder
         .find(awaited)
@@ -325,7 +279,6 @@ fn every_store_method_races_its_statements_through_the_shared_seam() {
     pieces.next().expect("preamble before the first method");
     let pieces: Vec<&str> = pieces.collect();
     let names: Vec<&str> = pieces.iter().map(|piece| method_name(piece)).collect();
-    // Anchors prove the splitter saw the whole impl, first method to last.
     for anchor in [
         "user_by_email",
         "replace_session_after_reauthentication",
@@ -380,9 +333,6 @@ fn every_store_method_races_its_statements_through_the_shared_seam() {
                 "acquire_private_aware_lease",
             );
         } else if name == "open_protected_play" {
-            // A Stream service-binding call, not a statement: no database
-            // client exists to escape the seam, so the whole body must be
-            // the one bounded call.
             let body = function_body(piece, name);
             assert!(
                 body.ends_with(
@@ -438,13 +388,6 @@ fn single_use_claim_races_its_statement_and_keeps_the_invalid_mapping() {
 
 #[test]
 fn rate_limit_pair_commits_both_claims_in_one_cancellation_safe_transaction() {
-    // Deadline expiry drops the raced future, so an Err-arm release written
-    // inside it can never run: the pair must commit its delete plus both
-    // claims in one database transaction (a dropped tokio-postgres
-    // transaction rolls back) instead of compensating in Rust. PgStore
-    // needs a Worker Env, so this source pin plus the seam drop test in
-    // worker_entry.rs are the native proof; the drop itself is pinned by
-    // hyperdrive_deadline.rs against the shared helper.
     let source = production();
     let store = source
         .split_once("implStoreforPgStore{")
@@ -515,7 +458,6 @@ fn account_deleting_probe_runs_unnamed_with_a_text_owner() {
 
 #[test]
 fn private_trial_ingest_statements_run_unnamed() {
-    // The API Clippy check covers the caller, but does not lint its ingest dependency.
     for (module, source) in [
         (
             "upload handoff",
@@ -556,11 +498,9 @@ fn private_trial_ingest_statements_run_unnamed() {
 
 #[test]
 fn mint_path_statements_run_unnamed_through_query_typed() {
-    // TWO-222: tokio-postgres names prepared statements `sN` per isolate, and
-    // a named statement can collide on, or go missing from, a
-    // Hyperdrive-pooled backend between round-trips. The mint seam's three
-    // statements must stay unnamed (`query_typed`); reverting any of them to
-    // a named-preparing call fails here, not as a staging 500.
+    // tokio-postgres names prepared statements `sN` per isolate, and a named
+    // statement can collide on, or go missing from, a Hyperdrive-pooled
+    // backend between round-trips.
     let source = production();
     let store = source
         .split_once("implStoreforPgStore{")
@@ -606,12 +546,6 @@ fn mint_path_statements_run_unnamed_through_query_typed() {
 
 #[test]
 fn signup_path_statements_run_unnamed_through_query_typed() {
-    // TWO-434: after the mint path went unnamed, staging `register/start`
-    // still answered 500 through Hyperdrive. Every statement the public
-    // signup start and finish, its mail issuance and the code seam run must
-    // stay unnamed too: the Store methods below plus the shared free helpers
-    // they call (the reaper, the challenge prune, the rate-limit slot
-    // claims and the registration transaction with its single-use claims).
     let source = production();
     let store = source
         .split_once("implStoreforPgStore{")
@@ -675,15 +609,6 @@ fn signup_path_statements_run_unnamed_through_query_typed() {
 
 #[test]
 fn magic_finish_path_statements_run_unnamed_through_query_typed() {
-    // TWO-539: after the signup path went unnamed, staging magic-link
-    // finish still answered 500 through Hyperdrive (login-magic-link and
-    // sign-out-everywhere on run 41278067667). Every statement those two
-    // legs run must stay unnamed too: the redemption transaction's claim,
-    // session insert and audit insert (in `magic_redemption.rs`, not
-    // `worker_entry.rs`), plus the Store methods the legs hit next —
-    // the session read behind `authenticate`,
-    // and the two revoke-all sweeps. The finish path's rate-limit claim
-    // and `magic_by_hash` are already pinned by the signup test above.
     const NAMED: [&str; 7] = [
         ".query(",
         ".query_one(",
@@ -728,10 +653,6 @@ fn magic_finish_path_statements_run_unnamed_through_query_typed() {
             );
         }
     }
-    // The production redemption transaction lives outside worker_entry:
-    // slice its `PgTransaction` impl (comments stripped,
-    // whitespace normalized, like `production()` above) and pin the
-    // same rule. The wrapper owns the fixed `SET LOCAL` command.
     let redemption: String = include_str!("../src/magic_redemption.rs")
         .split_once("#[cfg(all(test,")
         .expect("magic_redemption test-module boundary")

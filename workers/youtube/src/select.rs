@@ -1,43 +1,14 @@
-//! Official-media selection: OMV/ATV gating for the YouTube backend.
-//!
-//! Host research (2026-10-21) selection rules, encoded as pure decision
-//! logic (no network; the Worker entry does the I/O):
-//!
-//! - Key each recording by MBID + ISRC; resolve the ISRC first to the
-//!   canonical artist, title and duration.
-//! - Search YouTube Music `songs` and `videos`, keeping only
-//!   `musicVideoType` OMV (official music video) and ATV (the official
-//!   audio track), read from
-//!   `watchEndpointMusicConfig.musicVideoType`.
-//! - Gate by a `channelId` allowlist plus the official-artist/verified
-//!   badges. NEVER "Vevo"/"Topic" substring matching.
-//! - Prefer the ATV's `/next` counterpart as the OMV; otherwise take the
-//!   top OMV passing duration (≈±5 s) and denylist checks.
-//! - MusicBrainz video-recording links and Wikidata P1651 count only
-//!   after a liveness check plus OMV re-verification. IMVDb is a
-//!   candidate source and is always re-verified.
-//! - Audio: the exact-recording ATV at the best available Opus (expect
-//!   itag 251 for non-premium). Never take audio from the OMV. YouTube
-//!   never beats NNTP FLAC; use it only where FLAC is missing.
-//! - Caching: MBID→selection about 30 days, videoId→metadata about 7
-//!   days. Revalidate on MusicBrainz edits or dead IDs.
-
 use crate::{client::is_video_id, player::StreamFormat};
 
-/// Duration match tolerance: ±5 s against the canonical recording
-/// duration. Anything further out is a different recording (or edit).
 pub const DURATION_TOLERANCE_SECS: u64 = 5;
 
-/// MBID→selection cache TTL: about 30 days.
 pub const SELECTION_TTL_SECS: u64 = 30 * 24 * 3600;
 
-/// videoId→metadata cache TTL: about 7 days.
 pub const METADATA_TTL_SECS: u64 = 7 * 24 * 3600;
 
 /// Preferred audio itag: Opus, expected for non-premium extractions.
 pub const PREFERRED_AUDIO_ITAG: i64 = 251;
 
-/// YouTube Music official-artist badge icon type.
 const OFFICIAL_ARTIST_BADGE: &str = "OFFICIAL_ARTIST_BADGE";
 
 /// Verified-channel badge icon type on music shelves. Badge shapes vary
@@ -45,20 +16,14 @@ const OFFICIAL_ARTIST_BADGE: &str = "OFFICIAL_ARTIST_BADGE";
 /// measurement run.
 const VERIFIED_BADGE: &str = "CHECK_CIRCLE_THICK";
 
-/// `watchEndpointMusicConfig.musicVideoType` classification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MusicVideoType {
-    /// Official music video.
     Omv,
-    /// Official audio track (auto-generated exact recording).
     Atv,
-    /// Any other declared type (UGC, live, ...), kept for logging.
     Other(String),
-    /// Missing or unparseable.
     Unknown,
 }
 
-/// Parse `musicVideoType` out of a `watchEndpointMusicConfig` object.
 pub fn parse_music_video_type(config: &serde_json::Value) -> MusicVideoType {
     match config
         .get("musicVideoType")
@@ -71,27 +36,16 @@ pub fn parse_music_video_type(config: &serde_json::Value) -> MusicVideoType {
     }
 }
 
-/// One YouTube Music `songs`/`videos` search result, parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchCandidate {
-    /// `watchEndpoint.videoId` (falling back to `playlistItemData`).
     pub video_id: String,
-    /// Unique `UC*` browse ID in the subtitle runs, when present.
     pub channel_id: Option<String>,
-    /// OMV/ATV/other from `watchEndpointMusicConfig`.
     pub music_video_type: MusicVideoType,
-    /// Carries the official-artist badge.
     pub official_artist: bool,
-    /// Carries a verified-channel badge.
     pub verified: bool,
-    /// Shelf duration in seconds, when the shelf shows one.
     pub duration_secs: Option<u64>,
 }
 
-/// Parse one YTM search result (a bare renderer or one wrapped in
-/// `musicResponsiveListItemRenderer` / `musicTwoRowItemRenderer`).
-/// Returns `None` for missing, malformed or conflicting video IDs. Unknown
-/// channel, badge or duration evidence fails closed in [`gate_candidate`].
 pub fn parse_search_candidate(item: &serde_json::Value) -> Option<SearchCandidate> {
     let renderer = item
         .get("musicResponsiveListItemRenderer")
@@ -121,7 +75,6 @@ pub fn parse_search_candidate(item: &serde_json::Value) -> Option<SearchCandidat
     })
 }
 
-/// A single distinct channel in the flex columns can prove ownership.
 fn channel_from_runs(renderer: &serde_json::Value) -> Option<String> {
     let mut channels = renderer
         .get("flexColumns")?
@@ -146,8 +99,6 @@ fn channel_from_runs(renderer: &serde_json::Value) -> Option<String> {
     channels.all(|id| id == first).then(|| first.to_string())
 }
 
-/// Badge icon types from `badges`, `subtitleBadges` (inline music
-/// badges) and `ownerBadges` (metadata badges).
 fn badge_icon_types(renderer: &serde_json::Value) -> Vec<&str> {
     let mut icons = Vec::new();
     for key in ["badges", "subtitleBadges"] {
@@ -176,7 +127,6 @@ fn badge_icon_types(renderer: &serde_json::Value) -> Vec<&str> {
     icons
 }
 
-/// All run texts in one column kind, in shelf order.
 fn column_texts<'a>(
     renderer: &'a serde_json::Value,
     columns_key: &str,
@@ -204,8 +154,6 @@ fn column_texts<'a>(
     texts
 }
 
-/// Use agreeing duration values from the fixed columns, falling back to
-/// clock values from the flex columns when the fixed columns have none.
 fn duration_from_renderer(renderer: &serde_json::Value) -> Option<u64> {
     let fixed = column_texts(
         renderer,
@@ -229,7 +177,6 @@ fn duration_from_renderer(renderer: &serde_json::Value) -> Option<u64> {
     clocks.all(|duration| duration == first).then_some(first)
 }
 
-/// Parse a shelf duration (`m:ss`, `h:mm:ss` or bare seconds).
 pub fn parse_duration(text: &str) -> Option<u64> {
     let text = text.trim();
     if text.is_empty() {
@@ -250,40 +197,23 @@ pub fn parse_duration(text: &str) -> Option<u64> {
     Some(total)
 }
 
-/// The allow/deny inputs to [`gate_candidate`]. Slices borrow the
-/// Worker's KV-backed config; the spike hard-codes a small allowlist.
 #[derive(Debug, Clone, Copy)]
 pub struct SelectionPolicy<'a> {
-    /// Channel IDs eligible for official selection.
     pub allowed_channels: &'a [&'a str],
-    /// Video IDs that must never be selected.
     pub denylisted_videos: &'a [&'a str],
-    /// Channel IDs that must never be selected.
     pub denylisted_channels: &'a [&'a str],
 }
 
-/// Why a candidate was rejected. Order is deliberate: type first (the
-/// NEVER-substring-match rule means type is the only membership proof),
-/// then denylist, channel, badges, duration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
-    /// Not OMV/ATV. Title/author substrings ("VEVO", "- Topic") never
-    /// count; only `musicVideoType` admits a candidate.
     WrongType,
-    /// Missing or malformed video ID.
     InvalidVideoId,
-    /// Channel missing or outside the allowlist.
     ChannelNotAllowed,
-    /// Neither the official-artist nor a verified badge.
     MissingBadge,
-    /// Duration unknown or further than ±5 s from canonical.
     DurationMismatch,
-    /// On the video or channel denylist.
     Denylisted,
 }
 
-/// Gate one candidate against the selection rules. `expected_duration_secs`
-/// is the ISRC-resolved canonical duration; unknown durations fail closed.
 pub fn gate_candidate(
     candidate: &SearchCandidate,
     expected_duration_secs: Option<u64>,
@@ -305,9 +235,6 @@ pub fn gate_candidate(
         return Err(Rejection::Denylisted);
     }
     if let Some(channel) = candidate.channel_id.as_deref() {
-        // Denylist first: a denylisted channel reports Denylisted even
-        // when it is outside the allowlist, so the rejection label stays
-        // truthful for the per-layer hit/escape telemetry.
         if policy.denylisted_channels.contains(&channel) {
             return Err(Rejection::Denylisted);
         }
@@ -326,9 +253,6 @@ pub fn gate_candidate(
     }
 }
 
-/// Pick the OMV for a recording: the ATV's `/next` counterpart when it
-/// re-verifies as an OMV, else the top-ranked OMV passing the gate.
-/// `candidates` must be in shelf rank order.
 pub fn select_omv<'a>(
     counterpart: Option<&'a SearchCandidate>,
     candidates: &'a [SearchCandidate],
@@ -347,21 +271,13 @@ pub fn select_omv<'a>(
     })
 }
 
-/// Provenance of an out-of-band video hint. Every source re-verifies;
-/// there is no trusted shortcut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalHintSource {
-    /// MusicBrainz recording→video URL relationship.
     MusicBrainzLink,
-    /// Wikidata P1651 (music-video role) statement.
     WikidataP1651,
-    /// IMVDb match (key required, beta).
     Imvdb,
 }
 
-/// Admit an external hint only after a liveness check plus OMV
-/// re-verification. The `source` pins the call site's provenance for
-/// logging; the rule is the same for all three.
 pub fn admit_external_hint(
     _source: &ExternalHintSource,
     liveness_ok: bool,
@@ -370,20 +286,12 @@ pub fn admit_external_hint(
     liveness_ok && omv_reverified
 }
 
-/// Which video the audio formats were extracted from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioSource {
-    /// The exact-recording ATV: audio allowed.
     Atv,
-    /// The OMV: audio never taken from here.
     Omv,
 }
 
-/// Pick the audio format: the best available Opus from the ATV
-/// (itag 251 first, else the highest-bitrate Opus format; a missing
-/// bitrate sorts as 0 and ties keep shelf order). Requires plain URLs
-/// and an explicit Opus audio codec. Returns `None`
-/// for an OMV source or when no fetchable Opus format exists.
 pub fn select_audio_format(formats: &[StreamFormat], source: AudioSource) -> Option<&StreamFormat> {
     if !matches!(source, AudioSource::Atv) {
         return None;
@@ -419,12 +327,10 @@ fn opus_audio(mime: &str) -> Option<bool> {
     )
 }
 
-/// MBID→selection cache key (TTL [`SELECTION_TTL_SECS`]).
 pub fn selection_cache_key(mbid: &str, isrc: &str) -> String {
     format!("yt:sel:{mbid}:{isrc}")
 }
 
-/// videoId→metadata cache key (TTL [`METADATA_TTL_SECS`]).
 pub fn metadata_cache_key(video_id: &str) -> String {
     format!("yt:meta:{video_id}")
 }
@@ -435,9 +341,6 @@ mod tests {
     use crate::player::StreamFormat;
     use serde_json::json;
 
-    /// A shape-faithful YouTube Music `songs`-shelf list item. Badge icon
-    /// strings and the fixed-column duration are the live-shape guesses to
-    /// confirm against real YTM search responses during measurement.
     fn omv_item() -> serde_json::Value {
         json!({
             "musicResponsiveListItemRenderer": {
@@ -494,8 +397,6 @@ mod tests {
 
     #[test]
     fn fixed_duration_wins_over_numeric_flex_runs() {
-        // A bare-number flex run (year metadata) must not shadow the
-        // fixed-column shelf duration.
         let mut item = omv_item();
         item["musicResponsiveListItemRenderer"]["flexColumns"][1]
             ["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
@@ -525,7 +426,6 @@ mod tests {
 
     #[test]
     fn substring_matching_never_accepts() {
-        // "VEVO" in the title with no OMV type: rejected.
         let vevo = SearchCandidate {
             video_id: "vevo1234567".to_string(),
             channel_id: Some("UCchannel12345678901234".to_string()),
@@ -538,7 +438,6 @@ mod tests {
             gate_candidate(&vevo, Some(225), &policy()),
             Err(Rejection::WrongType)
         );
-        // "- Topic" author shape with no ATV type: rejected.
         let topic = SearchCandidate {
             video_id: "topic1234567".to_string(),
             channel_id: Some("UCchannel12345678901234".to_string()),
@@ -587,7 +486,6 @@ mod tests {
             gate_candidate(&candidate, Some(231), &policy()),
             Err(Rejection::DurationMismatch)
         );
-        // Unknown durations fail closed: cannot prove same recording.
         let mut unknown = candidate.clone();
         unknown.duration_secs = None;
         assert_eq!(
@@ -685,8 +583,6 @@ mod tests {
 
     #[test]
     fn audio_falls_back_to_highest_bitrate_opus() {
-        // Shelf order carries no bitrate guarantee: the best wins, not
-        // the first. A missing bitrate sorts as 0, below any present one.
         let formats = vec![
             opus_format(249, Some(50_000)),
             opus_format(250, None),

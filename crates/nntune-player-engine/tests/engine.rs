@@ -1,6 +1,3 @@
-//! Behaviour of the engine against real FLAC bytes sealed by the shared piece
-//! protocol. Expected audio comes from claxon decoding the same file directly.
-
 mod support;
 
 use nntune_piece::SUBCHUNK_BYTES;
@@ -8,7 +5,6 @@ use nntune_player_engine::{Fault, Identity, Session, State, Unit};
 use support::*;
 
 const TONE: &[u8] = include_bytes!("../../../fixtures/cc0/player-engine-tone/tone.flac");
-/// Output skipped before comparing, so the start-up fade is not compared.
 const AFTER_FADE: usize = 600;
 
 fn assert_audio_eq(got: &[[f32; 2]], want: &[[f32; 2]], what: &str) {
@@ -127,7 +123,6 @@ fn seek_discards_to_the_exact_sample_and_reports_the_position() {
     let server = Server::new();
     let pieces = server.pieces(&bytes, 100_000);
     let mut s = server.open(6000, 44_100);
-    // STREAMINFO arrives with piece 0.
     s.push_piece(0, pieces[0].clone(), NOW).unwrap();
     s.set_playing(true);
     for _ in 0..40 {
@@ -161,7 +156,6 @@ fn a_seek_that_lands_late_asks_for_the_earlier_piece_and_then_lands_exactly() {
         s.work_unit();
     }
 
-    // Piece 2 starts well after 1 s, so aiming at 1 s with it lands late.
     s.seek(1_000.0, false).unwrap();
     s.push_piece(2, pieces[2].clone(), NOW).unwrap();
     let mut late = None;
@@ -395,7 +389,6 @@ fn an_underrun_buffers_then_resumes_when_the_next_piece_lands() {
     heard.extend(run.out);
     assert_eq!(s.state(), State::Ended);
     assert_eq!(heard.len(), want.len());
-    // Playback fades back in over a few ms after the stall.
     for i in AFTER_FADE..want.len() {
         if !(stalled_at..stalled_at + 300).contains(&i) {
             assert_eq!(heard[i], want[i], "frame {i}");
@@ -487,7 +480,6 @@ fn opens_the_shared_protocol_vectors() {
     session
         .push_piece(2, hex(&case["sealed"]), expires)
         .unwrap();
-    // The vector's epoch (3) and key chain are the engine's only way to open this.
     assert!(matches!(
         session.work_unit(),
         Unit::Decrypted { bytes: 16_384 }

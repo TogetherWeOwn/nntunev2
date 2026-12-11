@@ -22,8 +22,6 @@ for (const phase of ['start', 'finish'] as const) {
 				challenge: 'YQ', credentialId: 'fixture', authenticatorData: 'Aw', clientDataJson: 'Ag', signature: 'BA'
 			}, controller.signal)).catch((error: unknown) => error);
 		controller.abort(new DOMException('fixture navigation', 'AbortError'));
-		// Settle the synthetic transport even when testing an implementation
-		// that fails to forward cancellation, so RED leaves no hanging timer.
 		settle(new Response(JSON.stringify(phase === 'start' ? { challenge: 'YQ', rp_id: 'example.test' } : { ok: true })));
 		const received = await result;
 		expect((requestSignal as AbortSignal | null)?.aborted).toBe(true);

@@ -1,7 +1,3 @@
-// Cost numbers for the protected player engine, in headless Chromium:
-//   node tests/player-engine/run-bench.mjs
-// Needs ffmpeg for the fixtures. It makes 60 s FLAC tracks in a private temp directory, serves
-// them with the committed artifact, and prints process() timing and time to first sound.
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,7 +20,6 @@ function track(name, rate, bits) {
 track('cd.flac', 44_100, 16);
 track('hires.flac', 96_000, 24);
 
-// The glue is the front of the worklet file, before the processor class.
 const manifest = JSON.parse(readFileSync(join(appRoot, 'static/player-engine/manifest.json'), 'utf8'));
 const worklet = readFileSync(join(appRoot, 'static/player-engine', manifest.worklet), 'utf8');
 writeFileSync(join(dir, 'glue.mjs'), `${worklet.slice(0, worklet.indexOf('const STATE ='))}\nexport { initSync, Engine };\n`);

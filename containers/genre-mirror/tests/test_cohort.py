@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Synthetic cohort admission contract tests."""
 
 import json
 from pathlib import Path

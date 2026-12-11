@@ -1,10 +1,3 @@
-"""Bounded offline ancestry traversal for the genre resolver.
-
-Inputs are validated by the caller: parents maps each QID to its sorted,
-deduplicated parent QIDs, and the traversal limits are positive integers.
-"""
-
-
 class Graph:
     def __init__(self, parents, barriers, max_depth, max_nodes):
         self.parents = parents
@@ -13,11 +6,6 @@ class Graph:
         self.max_nodes = max_nodes
 
     def reach(self, start):
-        """Return the visited closure, whether it was capped, and cycle presence.
-
-        The start counts toward the node budget. Barriers are neither visited
-        nor expanded. Sorted parent lists make truncation deterministic.
-        """
         if start in self.barriers:
             return (frozenset(), False, False)
         visited = {start}
@@ -40,7 +28,7 @@ class Graph:
         return (frozenset(visited), capped, self._has_cycle(start, visited))
 
     def _has_cycle(self, start, visited):
-        state = {start: 1}  # 1 = on stack, 2 = done
+        state = {start: 1}
         stack = [(start, iter(self.parents.get(start, ())))]
         while stack:
             node, parents = stack[-1]

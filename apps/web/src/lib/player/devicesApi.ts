@@ -1,12 +1,9 @@
-// Only imported with `import()` (or as a type): Connect must stay out of the first-load chunks.
 import { ApiError, type ApiClient } from '../api/client.js';
 
 export type DeviceKind = 'desktop' | 'phone' | 'tablet';
-/** What one player is doing; `volume` is 0 to 100. */
 export type DeviceState = { track_id: string | null; position_ms: number; paused: boolean; volume: number };
 export type MemberDevice = {
 	device_id: string; label: string; kind: DeviceKind; is_self: boolean; seen_ago_ms: number;
-	/** `state_ago_ms` is the age of the report, which `position_ms` was true at. */
 	state: (DeviceState & { state_ago_ms: number }) | null;
 };
 export type DeviceCommand =
@@ -42,7 +39,6 @@ function parseDeviceCommand(value: unknown): DeviceSync['commands'][number] | nu
 	return null;
 }
 
-/** Rows or commands this app cannot read are dropped, so a newer server never breaks the player. */
 function parseDeviceSync(value: unknown): DeviceSync {
 	if (!isRecord(value) || !Array.isArray(value.devices) || !Array.isArray(value.commands) || !isAmount(value.poll_hint_ms)) {
 		throw new ApiError(502, 'request_failed', 'Invalid devices response');
@@ -59,16 +55,13 @@ function parseDeviceSync(value: unknown): DeviceSync {
 
 export function createDevicesApi(client: ApiClient) {
 	return {
-		/** Reports this player and returns the member's other live players plus any commands waiting for it. */
 		async syncDevices(body: { device_id: string; label: string; kind: DeviceKind; state?: DeviceState }, signal?: AbortSignal): Promise<DeviceSync> {
 			return parseDeviceSync(await client.post<unknown>(`${DEVICES}/sync`, body, signal));
 		},
-		/** Queues a command for one of the member's other players. 404 means that player is gone. */
 		async sendDeviceCommand(deviceId: string, command: DeviceCommand): Promise<void> {
 			const { kind, ...rest } = command;
 			await client.post<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}/commands`, { kind, args: 'args' in rest ? rest.args : {} });
 		},
-		/** Best effort when the page closes; `keepalive` lets the request outlive it. */
 		async forgetDevice(deviceId: string): Promise<void> {
 			await client.delete<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}`, undefined, undefined, true);
 		}

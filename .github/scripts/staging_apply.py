@@ -1,24 +1,5 @@
 #!/usr/bin/env python3
-"""Agent-dispatchable staging migration apply driver.
-
-Called by .github/scripts/production_migrate.py and the staging migration
-workflows. The caller checks out two roots: ``--data-root`` (the dispatch-supplied ref, which
-supplies only migration bytes, the manifest and migration SQL) and
-``--trusted-root`` (the workflow's own ref, which supplies this driver,
-apply_migration.py and migration_history.py). Only the trusted root's
-Python code is ever executed; data-root code is never imported or run,
-so a dispatch-supplied ref cannot hand the migrator credential to
-attacker code. The credential is read only from the job environment
-inside the workflow job, normalized to sslmode=verify-full, and passed
-to the trusted migrator through an allowlisted child environment.
-
-Modes: ``single`` applies one manifest-checked ``app`` entry; refusal of
-a non-``app`` target happens before connecting. ``all-pending`` walks
-the app entries up to the input file in manifest order and stops at the
-first failure, reporting the applied prefix as evidence.
-Selecting ``private-trial`` or ``programmatic-ingest`` installs a staging-only overlay
-outside the ordinary app manifest and ledger.
-"""
+"""Agent-dispatchable staging migration apply driver."""
 import argparse
 import datetime
 import hashlib
@@ -36,9 +17,6 @@ FILE_RE = migration_history.FILE_RE
 SECRET_ENV = "PLANETSCALE_MIGRATOR_URL_STAGING"
 PROGRAMMATIC_SECRET_ENV = "PLANETSCALE_PROGRAMMATIC_INGEST_MIGRATOR_URL_STAGING"
 TRUSTED_DIRNAME = ".github/scripts"
-# Names a trusted-code child is allowed to inherit. DATABASE_URL is
-# added explicitly; everything else (including any dispatcher-supplied
-# environment) is dropped before the migrator runs.
 CHILD_ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR")
 
 
@@ -51,17 +29,11 @@ def _env(environ):
 
 
 def normalize_url(raw, expected_database):
-    """Validate the migrator URL and force sslmode=verify-full.
-
-    Shared by the apply and evidence phases so both accept exactly the
-    same secrets: for any valid sslmode (or if it is omitted), the
-    connection is verify-full in both.
-    """
     if not raw:
         raise StagingApplyError("staging migrator secret is missing")
     try:
         url = urllib.parse.urlsplit(raw)
-        url.port  # raises on a malformed port
+        url.port
         query = urllib.parse.parse_qs(url.query, strict_parsing=True, keep_blank_values=True)
     except ValueError:
         raise StagingApplyError("staging migrator URL is malformed") from None
@@ -84,8 +56,6 @@ def normalize_url(raw, expected_database):
 
 
 def allowlisted_child_env(database_url, environ=None):
-    """Minimal environment for trusted code: allowlisted host names
-    plus the derived DATABASE_URL, never the inherited environment."""
     source = _env(environ)
     child = {key: source[key] for key in CHILD_ENV_ALLOWLIST if key in source}
     child["DATABASE_URL"] = database_url
@@ -103,7 +73,6 @@ def load_entries(data_root):
 
 
 def entry_names(entry):
-    """Every recorded name for an entry: current name plus renamed_from."""
     names = [entry["file"]]
     names += [alias["file"] for alias in entry.get("renamed_from", [])]
     return names
@@ -117,8 +86,6 @@ def find_entry(entries, filename):
 
 
 def plan_files(entries, migration_file, mode):
-    """Return the app files to apply, refusing a non-app target upfront
-    (before any connection) in both single and all-pending mode."""
     if not FILE_RE.fullmatch(migration_file):
         raise StagingApplyError("file must be a migration basename")
     app = [entry for entry in entries if entry.get("target") == "app"]
@@ -172,15 +139,6 @@ def apply_overlay(args):
 
 def apply_files(trusted_root, data_root, migration_file, applied_by, mode,
                 expected_database, environ=None):
-    """Apply the planned files with the trusted migrator.
-
-    Returns the list of applied filenames (the successful prefix). The
-    prefix is written to GITHUB_OUTPUT even on first-failure refusal, so
-    the evidence phase reports it on a red run.
-    """
-    # Resolve roots before any cwd shift: the workflow passes them
-    # relative to the workspace, but the child runs with cwd=trusted_root
-    # and must see absolute script/file/manifest paths.
     trusted_root = str(Path(trusted_root).resolve())
     data_root = str(Path(data_root).resolve())
     source = _env(environ)
@@ -200,9 +158,6 @@ def apply_files(trusted_root, data_root, migration_file, applied_by, mode,
         for filename in files:
             if not FILE_RE.fullmatch(filename):
                 raise StagingApplyError("manifest carries a malformed migration filename")
-            # In-flight marker on the shared job filesystem: if the job
-            # times out, the evidence step can still name the file whose
-            # commit outcome is unknown instead of silently omitting it.
             with open(progress_path, "w") as handle:
                 handle.write(filename)
             # -E -s ignores PYTHONPATH and the user site-packages but
@@ -216,7 +171,6 @@ def apply_files(trusted_root, data_root, migration_file, applied_by, mode,
                     "--expect-database", expected_database]
             result = subprocess.run(argv, capture_output=True, text=True,
                                     env=child, timeout=180, cwd=trusted_root)
-            # apply_migration.py output is fixed, non-secret text.
             if result.stdout:
                 print(result.stdout, end="")
             if result.returncode != 0:
@@ -234,11 +188,9 @@ def apply_files(trusted_root, data_root, migration_file, applied_by, mode,
 
 
 def evidence_child_env(raw, expected_database):
-    """Read-only libpq env from the normalized URL; credentials stay
-    env-side, never in argv or output."""
     url = urllib.parse.urlsplit(normalize_url(raw, expected_database))
     database = urllib.parse.unquote(url.path.removeprefix("/"))
-    url.port  # raises on a malformed port
+    url.port
     return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": os.environ.get("HOME", "/home/runner"),
@@ -260,8 +212,6 @@ def quote_literal(name):
 
 
 def read_row(child, entry):
-    """Return the recorded row for an entry under any of its names
-    (current name or a renamed_from alias), mirroring entry identity."""
     names = entry_names(entry)
     in_list = ", ".join(quote_literal(name) for name in names)
     sql = ("SELECT file, sha256, applied_at, applied_by "
@@ -330,11 +280,6 @@ def run_evidence(data_root, migration_file, applied_files, apply_outcome,
 
 
 def validate_ledger_audit(entries, rows, cutoff):
-    """Validate a complete app ledger against the pinned manifest prefix.
-
-    The caller must obtain rows from one read-only snapshot. A successful
-    comparison proves neither allocation nor writer exclusion.
-    """
     if not FILE_RE.fullmatch(cutoff):
         raise StagingApplyError("invalid ledger audit cutoff")
     app = [entry for entry in entries if entry.get("target") == "app"]
@@ -368,7 +313,6 @@ def validate_ledger_audit(entries, rows, cutoff):
         if identity is None or identity[1] != digest or identity[0] in seen:
             raise StagingApplyError("ledger audit does not match manifest")
         seen.add(identity[0])
-        # Actor text is unrestricted and must not cross the evidence boundary.
         records.append(dict(zip(("file", "sha256", "applied_at", "applied_by"),
                                 (filename, digest, applied_at, "[redacted]"))))
     if len(seen) != len(expected):
@@ -396,7 +340,6 @@ COMMIT;
 
 
 def run_ledger_audit(trusted_root, data_root, filename, expected_sha, expected_database, environ=None):
-    """Read a complete, bounded snapshot; never assert a writer window."""
     source = _env(environ)
     if (expected_database != "nntunev2_staging" or not FILE_RE.fullmatch(filename)
             or not re.fullmatch(r"[0-9a-f]{64}", expected_sha)):
@@ -453,7 +396,6 @@ def run_ledger_audit(trusted_root, data_root, filename, expected_sha, expected_d
 
 
 def run_readback(data_root, filename, expected_sha, expected_database, environ=None):
-    """Observe one exact ledger row; this path never invokes the migrator."""
     source = _env(environ)
     if (not FILE_RE.fullmatch(filename) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha)
             or expected_database != "nntunev2_staging"):
@@ -486,8 +428,6 @@ CENSUS_GUARD = (
     "10c9e67b73c59efed95c2c693fd2fd1971dbf2e6",
     "ccd14876ce8ed7379c0a03ad1fb4404f12b32f0d31cb470b6b9f1817c8b0e0ca",
 )
-# A reviewed (observation-only secret env name, staging app host, port, role)
-# must be pinned in source and wired only into the protected census step.
 CENSUS_BINDING = None
 CENSUS_SQL = r"""BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL row_security = off;

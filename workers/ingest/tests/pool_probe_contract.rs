@@ -53,10 +53,6 @@ fn provider_unavailable_reply_retries_without_a_healthy_outcome() {
 fn unauthorized_and_forbidden_replies_are_rejected_not_retried() {
     let req = request();
 
-    // A 401/403 is the pool refusing this caller, not a transient
-    // provider state: redelivering the same message would only repeat
-    // the refusal, so the outcome is `Rejected` whatever body or
-    // retry hint accompanies the status.
     for (status, retry_after, body) in [
         (401, None, r#"{"error":"unauthorized"}"#),
         (403, None, r#"{"error":"forbidden"}"#),

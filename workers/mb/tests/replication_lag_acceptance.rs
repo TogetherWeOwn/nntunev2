@@ -1,7 +1,3 @@
-//! Acceptance contract for the replication-lag SLO probe.
-//!
-//! The builder owns the implementation; this file deliberately imports the
-//! public contract that implementation must provide.
 use nntune_mb::replication::{PacketLedger, ReplicationSloProbe};
 
 const TWO_HOURS_SECS: i64 = 2 * 60 * 60;

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Tests for the inert pinned-build to sealed-consumer experiment."""
 import os
 import shlex
 import subprocess
@@ -77,7 +76,6 @@ class BuildSealedTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_probe_does_not_authenticate_path_consumers(self):
-        # Real executables can ignore the sealed input and report success.
         def build(*, env):
             artifact = Path(env["RUNNER_TEMP"]) / "ledger-target/wasm32-unknown-unknown/release/nntune_api.wasm"
             artifact.parent.mkdir(parents=True)

@@ -13,7 +13,6 @@ export interface QueuedPlaySource {
 
 export type QueueCommitKind = 'replace' | 'move' | 'remove' | 'clear' | 'select' | 'trim';
 
-/** Owns the route's queue and fences both queue operations and playback attempts. */
 export function createQueueController(initial: QueueState) {
 	let snapshot = initial;
 	let librarySources: LibrarySources = new Map();
@@ -36,7 +35,6 @@ export function createQueueController(initial: QueueState) {
 		get purging() { return purging; },
 		get revision() { return revision.revision; },
 		subscribe: store.subscribe,
-		// The layout can outlive the route and its refresh receipts.
 		setLibraryBinding(binding: string): boolean {
 			const replaced = libraryBinding !== undefined && libraryBinding !== binding;
 			libraryBinding = binding;
@@ -61,7 +59,6 @@ export function createQueueController(initial: QueueState) {
 				sources.set(item.id, urls);
 			}
 			const currentId = currentTrack(snapshot)?.id;
-			// Refresh controls membership and fallback evidence, not a surviving slot's source.
 			const tracks = snapshot.tracks.filter((track) => sources.has(track.id));
 			if (tracks.length === snapshot.tracks.length) {
 				return { next: snapshot, sources };
@@ -69,7 +66,6 @@ export function createQueueController(initial: QueueState) {
 			const selected = tracks.findIndex((track) => track.id === currentId);
 			return { next: { tracks, currentIndex: tracks.length ? Math.max(0, selected) : -1 }, sources };
 		},
-		/** Catalogue tracks play without a Library listing; the play grant checks access. */
 		adoptCatalogueTracks(ids: readonly string[]): void {
 			if (!alive || purging) return;
 			librarySources = new Map([...librarySources, ...ids.filter((id) => !librarySources.has(id)).map((id) => [id, new Set([''])] as const)]);
@@ -93,7 +89,6 @@ export function createQueueController(initial: QueueState) {
 		},
 		publish(next: QueueState, receipt: number, sources?: LibrarySources): void {
 			if (!isCurrentOperation(receipt)) return;
-			// Evidence is visible with the new queue, including to reentrant subscribers.
 			if (sources) librarySources = sources;
 			if (snapshot === next) return;
 			if (currentTrack(snapshot)?.id !== currentTrack(next)?.id) selectionGeneration++;
@@ -112,7 +107,6 @@ export function createQueueController(initial: QueueState) {
 			const previous = snapshot;
 			selectionGeneration++;
 			if (previous.tracks.length || previous.currentIndex !== -1) snapshot = createQueue([]);
-			// Native cleanup sees the empty snapshot; subscribers only see it after cleanup.
 			try {
 				retirePlayer();
 			} finally {

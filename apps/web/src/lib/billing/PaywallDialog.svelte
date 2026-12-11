@@ -33,7 +33,6 @@
 	<p id="paywall-detail">{model.detail}</p>
 
 	{#if model.kind === 'retryable' && countdownText}
-		<!-- role="timer" (not aria-live): a per-second announcement would spam SR users. -->
 		<p class="paywall-countdown" role="timer" data-testid="paywall-countdown">{countdownText}</p>
 	{/if}
 

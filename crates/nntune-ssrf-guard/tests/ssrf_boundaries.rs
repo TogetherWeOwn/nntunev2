@@ -64,3 +64,31 @@ fn ipv6_nonpublic_and_transition_addresses_stay_blocked() {
     }
     assert!(!ip_is_forbidden(&"2001:4860:4860::8888".parse().unwrap()));
 }
+
+#[test]
+fn the_forbidden_predicate_has_one_owner() {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut dirs: Vec<_> = ["workers", "crates"]
+        .iter()
+        .flat_map(|top| std::fs::read_dir(repo.join(top)).unwrap())
+        .map(|entry| entry.unwrap().path().join("src"))
+        .collect();
+    let mut owners = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.map(Result::unwrap) {
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                if text.contains("fn ip_is_forbidden(") || text.contains("fn v4_is_forbidden(") {
+                    owners.push(path);
+                }
+            }
+        }
+    }
+    assert_eq!(owners, [repo.join("crates/nntune-ssrf-guard/src/lib.rs")]);
+}

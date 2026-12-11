@@ -1,16 +1,5 @@
 #!/usr/bin/env python3
-"""Build the protected player's engine artifact.
-
-Compiles crates/nntune-player-engine for wasm32 through the bounded Cargo pool,
-runs wasm-bindgen, and writes into apps/web/static/player-engine/:
-
-  engine.<sha8>.wasm          the engine
-  engine.worklet.<sha8>.js    wasm-bindgen glue + the AudioWorkletProcessor
-  manifest.json               {wasm, worklet, protocol, sha256, workletSha256}
-
-The output is committed because the web build job has no Rust toolchain. Rerun
-this after any change under crates/nntune-player-engine or crates/nntune-piece.
-"""
+"""Build the protected player's engine artifact."""
 
 import argparse
 import glob

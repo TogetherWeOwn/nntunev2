@@ -1,20 +1,5 @@
-//! Account-deletion persistence contract for ADR 0002 rule 3.
-//!
-//! These parameterized statements define the data-model boundary only; HTTP
-//! routes and execution are implemented by later slices. Scheduling atomically
-//! marks the user and creates (or returns) the unique account operation. Cancel
-//! and executor start race on the same `state = 'scheduled'` row: their
-//! compare-and-set writes are mutually exclusive, so only one can win.
-
-/// The cancellable account-deletion grace period defined by ADR 0002 rule 3.
 pub const GRACE_SECONDS: i64 = 86_400;
 
-/// Atomically fence the user and create, or return, the unique account operation.
-///
-/// `$1` is the TEXT user id. The operation's 24-hour deadline is based on the
-/// database clock sampled after acquiring the user lock, and a retry returns
-/// the existing operation id without extending its deadline. A zero-row result
-/// means the user does not exist.
 pub const SCHEDULE_ACCOUNT_DELETION_SQL: &str = r#"
 WITH locked_user AS MATERIALIZED (
     SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE
@@ -38,23 +23,10 @@ DO UPDATE SET id = delete_operations.id
 RETURNING id
 "#;
 
-/// Take a transaction-scoped lock on the account owner row before cancellation.
-///
-/// `$1` is the TEXT user id. The caller must keep this lock while executing the
-/// cancellation statement, so schedule and cancel acquire user before operation.
 pub const LOCK_ACCOUNT_DELETION_USER_SQL: &str = r#"
 SELECT id FROM users WHERE id = $1 FOR UPDATE
 "#;
 
-/// Cancel only the owner's still-scheduled operation and clear its user fence.
-///
-/// `$1` is the operation UUID and `$2` is the TEXT user id. The caller must first
-/// execute `LOCK_ACCOUNT_DELETION_USER_SQL` for `$2` in the same transaction,
-/// then verify the operation exists and belongs to that user before mapping a
-/// zero-row result. Deleting the scheduled row is the cancellation compare-and-set;
-/// if executor start has changed its state to `running`, this statement returns
-/// no row and leaves the fence in place (ADR 0002 rule 3). With that prior
-/// owner-scoped check, zero rows means the ADR's 409 outcome.
 pub const CANCEL_ACCOUNT_DELETION_SQL: &str = r#"
 WITH cancelled AS (
     DELETE FROM delete_operations
@@ -68,11 +40,6 @@ WHERE users.id = cancelled.user_id
 RETURNING users.id
 "#;
 
-/// Start erasure only for a fenced owner after the grace deadline.
-///
-/// `$1` is the operation UUID. A zero-row result never authorizes erasure.
-/// Cancel clears the fence only after deleting this same scheduled row, so
-/// this compare-and-set still serializes start with cancel (ADR 0002 rule 3).
 pub const START_ACCOUNT_ERASURE_SQL: &str = r#"
 UPDATE delete_operations
 SET state = 'running', heartbeat_at = now()
@@ -83,7 +50,6 @@ WHERE id = $1 AND scope = 'account' AND state = 'scheduled' AND erase_after <= n
 RETURNING id
 "#;
 
-/// Return an operation only to its owning user (`$1` operation UUID, `$2` user id).
 pub const OPERATION_STATUS_SQL: &str = r#"
 SELECT id, scope, container_id, cursor, state, erase_after,
        heartbeat_at, consecutive_failures, last_error, started_at
@@ -91,17 +57,13 @@ FROM delete_operations
 WHERE id = $1 AND user_id = $2
 "#;
 
-/// Result of the account-deletion cancellation compare-and-set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelOutcome {
-    /// The scheduled row was claimed by executor start (or was not cancellable).
     ErasureStarted,
-    /// Cancellation removed the scheduled operation and cleared its fence.
     Cancelled,
 }
 
 impl CancelOutcome {
-    /// HTTP status for the later cancel-deletion route.
     pub const fn http_status(self) -> u16 {
         match self {
             Self::ErasureStarted => 409,
@@ -110,7 +72,6 @@ impl CancelOutcome {
     }
 }
 
-/// Map the affected-row count of the cancellation CAS to its stable outcome.
 pub const fn cancel_outcome(affected_rows: u64) -> CancelOutcome {
     if affected_rows == 0 {
         CancelOutcome::ErasureStarted
@@ -119,70 +80,29 @@ pub const fn cancel_outcome(affected_rows: u64) -> CancelOutcome {
     }
 }
 
-// --- Writer fence (ADR 0002 rule 3) --------------------------------------------
-//
-// Every writer that can create or restore user-owned state takes
-// `SELECT ... FOR SHARE` on the owner's `users` row and rejects a non-NULL
-// `deleting_at`, inside the same statement/transaction as its write, so the
-// scheduling `UPDATE users SET deleting_at = ...` (which needs the row lock)
-// either waits for an in-flight writer or fences every later one. Auth/session
-// writers needed to cancel during grace are exempt only while the account
-// operation is `state = 'scheduled'`; the executor's own cursor/state writes
-// are exempt outright. Everything else fails closed with the stable
-// `account_deleting` code (HTTP 409) and never queues behind the delete.
-
-/// Stable wire/job code for a write rejected by the account-deletion fence.
 pub const ACCOUNT_DELETING_CODE: &str = "account_deleting";
 
-/// Probe the fence state of one user (`$1` TEXT user id) without locking.
-///
-/// Writers use this only to classify a fenced write that affected zero rows
-/// (row vanished vs. fence closed); it is never the fence itself. Zero rows
-/// means the user no longer exists.
 pub const ACCOUNT_DELETING_PROBE_SQL: &str = r#"
 SELECT (deleting_at IS NOT NULL) AS deleting FROM users WHERE id = $1
 "#;
 
-/// Lock a non-deleting user row `FOR SHARE` for the rest of the transaction.
-///
-/// `$1` is the TEXT user id. Returns one row only when the fence is open;
-/// zero rows means the user is deleting (or gone) and the writer must fail
-/// with [`ACCOUNT_DELETING_CODE`]. Single-statement writers embed the same
-/// subquery (`FROM (SELECT id FROM users WHERE id = $n AND deleting_at IS
-/// NULL FOR SHARE) AS writer_fence`) instead of running this separately, so
-/// the fence and the write stay atomic under transaction-mode pooling.
 pub const WRITER_FENCE_USER_SQL: &str = r#"
 SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE
 "#;
 
-/// Exclusively lock a non-deleting account for a private-session transaction.
 /// `NO KEY` lets foreign-key checks pass: another transaction adding a child
 /// row must not hold up this account's plays.
-///
-/// `$1` is the TEXT user id. Keep the lock until the transaction commits or
-/// rolls back; zero rows means the account is absent or deleting and the caller
-/// must refuse the mutation. All competing private-session writers must take
-/// this fence before touching session rows, including for absent sessions.
 pub const PRIVATE_SESSION_ACCOUNT_FENCE_SQL: &str = r#"
 SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE
 "#;
 
-/// Outcome of a fenced write after combining the write's affected-row count
-/// with an [`ACCOUNT_DELETING_PROBE_SQL`] classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FencedWriteOutcome {
-    /// The write landed; the fence was open for its whole statement.
     Written,
-    /// The fence is closed: deletion is scheduled for this account.
     AccountDeleting,
-    /// No row was written and the fence is open (target row vanished or
-    /// never existed); callers map this to their usual not-found outcome.
     NoRow,
 }
 
-/// Classify a fenced write. `account_deleting` is the probe result
-/// (`None` when the user row no longer exists); it is consulted only when
-/// the write affected zero rows, so a landed write is never reclassified.
 pub const fn classify_fenced_write(
     affected_rows: u64,
     account_deleting: Option<bool>,
@@ -210,10 +130,6 @@ mod tests {
 
     #[test]
     fn writer_fence_locks_only_a_non_deleting_user_row() {
-        // The fence must take FOR SHARE (conflicts with the scheduling
-        // UPDATE, not with sibling writers) and must return no row once
-        // deleting_at is set; either weakening lets a write commit behind
-        // the marker.
         let sql = normalize(WRITER_FENCE_USER_SQL);
         assert_eq!(
             sql, "selectidfromuserswhereid=$1anddeleting_atisnullforshare",
@@ -225,8 +141,6 @@ mod tests {
 
     #[test]
     fn probe_reads_the_marker_without_locking() {
-        // The classifier probe must never take the fence itself: a locking
-        // probe would queue behind the delete it is only classifying.
         let sql = normalize(ACCOUNT_DELETING_PROBE_SQL);
         assert_eq!(
             sql, "select(deleting_atisnotnull)asdeletingfromuserswhereid=$1",
@@ -238,7 +152,6 @@ mod tests {
 
     #[test]
     fn fenced_write_classification_is_stable() {
-        // A landed write is never reclassified by a later probe.
         for probe in [Some(true), Some(false), None] {
             assert_eq!(
                 classify_fenced_write(1, probe),
@@ -246,8 +159,6 @@ mod tests {
                 "{probe:?}"
             );
         }
-        // Zero rows + a set marker is the typed fence rejection; zero rows
-        // with the fence open (or the user gone) stays not-found.
         assert_eq!(
             classify_fenced_write(0, Some(true)),
             FencedWriteOutcome::AccountDeleting

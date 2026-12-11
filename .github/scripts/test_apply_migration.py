@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Dry-run tests for the migrator apply script (no database)."""
 import hashlib
 import os
 import pathlib
@@ -179,15 +178,12 @@ class ComposeTests(unittest.TestCase):
             self.compose("0007_stray.sql")
 
     def test_renamed_from_alias_applies_under_original_name(self):
-        # Renames are byte-identical: the alias file has the same bytes
-        # (hence the same sha) as the current name.
         body = "CREATE TABLE t (id int);\n"
         self.fixture(alias=("0001_alpha_old.sql", body))
         (self.root / "0001_alpha_old.sql").write_text(body, encoding="utf-8")
         sql, filename, _, _ = self.compose("0001_alpha_old.sql")
         self.assertEqual(filename, "0001_alpha_old.sql")
         self.assertIn("VALUES (\n    '0001_alpha_old.sql',", sql)
-        # The guard checks the whole identity, new name included.
         self.assertIn("'0002_alpha.sql'", sql)
 
     def test_safe_outer_envelope_preserves_original_receipt(self):
@@ -281,6 +277,11 @@ class ComposeTests(unittest.TestCase):
         self.assertIn("standard_conforming_strings=on", child["PGOPTIONS"])
         self.assertIn("statement_timeout=", child["PGOPTIONS"])
         self.assertIn("lock_timeout=", child["PGOPTIONS"])
+        import subprocess
+        done = subprocess.CompletedProcess(["psql"], 0, stdout="", stderr="")
+        with patch.object(apply_migration.subprocess, "run", return_value=done) as run:
+            apply_migration.psql({"PGOPTIONS": "-c search_path=hostile"}, "SELECT 1;")
+        self.assertEqual(run.call_args.kwargs["env"]["PGOPTIONS"], apply_migration.SESSION_OPTIONS)
 
     def test_timeout_error_is_redacted_and_requires_reconciliation(self):
         from unittest.mock import patch
@@ -344,20 +345,13 @@ class ComposeTests(unittest.TestCase):
                          f'sha256 = "{sha}"\n')
         (self.root / "manifest.toml").write_text(manifest, encoding="utf-8")
         sql, *_ = self.compose("0003_beta.sql")
-        # 0002 (same target) must be recorded first; the earlier mirror
-        # entry is a different target and is not this guard's business.
         self.assertIn(apply_migration.MISSING_PRIOR, sql)
         self.assertIn("'0002_alpha.sql'", sql)
         self.assertNotIn("'0001_mirror_first.sql'", sql)
-        # The first app entry has no same-target priors to require.
         sql, *_ = self.compose("0002_alpha.sql")
         self.assertNotIn(apply_migration.MISSING_PRIOR, sql)
 
     def write_manifest(self, entries):
-        """entries: (name, target, body, [alias names], [(old, new) edges]).
-
-        Aliases share the entry's bytes; edges are nested under their entry.
-        """
         manifest = ""
         for name, target, body, aliases, *rest in entries:
             (self.root / name).write_text(body, encoding="utf-8")
@@ -406,7 +400,6 @@ class ComposeTests(unittest.TestCase):
                                  f'file = "0001_old.sql", sha256 = "{bad_sha}"'))
                 with self.assertRaises(apply_migration.ApplyError):
                     self.compose("0002_alpha.sql")
-        # A mirror entry is validated the same way as an app entry.
         self.write_manifest([("0001_m.sql", "mirror", body, ["0001_m.sql"]),
                              ("0002_alpha.sql", "app", body, [])])
         with self.assertRaises(apply_migration.ApplyError):

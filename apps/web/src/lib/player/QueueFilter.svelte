@@ -38,14 +38,11 @@
 		border-radius: var(--nt-radius);
 	}
 
-	/* Visible keyboard focus ring even where the app stylesheet is absent
-	 * (mounted test parent); the app's own :focus-visible agrees with this. */
 	.queue-filter input:focus-visible {
 		outline: 2px solid var(--nt-accent);
 		outline-offset: 2px;
 	}
 
-	/* Touch-sized clear action matching the input row. */
 	.queue-filter button {
 		min-height: 2.75rem;
 		padding: var(--nt-space-2) var(--nt-space-3);

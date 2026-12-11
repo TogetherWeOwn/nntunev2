@@ -17,15 +17,12 @@
 	let saved = $state(false);
 	let edited = false;
 	let failure = $state<{ reference?: string } | null>(null);
-	// The API checks the birthday against today in UTC, so the picker stops there too.
 	const today = new Date().toISOString().slice(0, 10);
 
 	onMount(() => {
 		countries = countryOptions();
 		void memberSettings.load().then(() => (settled = true));
 	});
-	// Fill the form from whichever account's settings are loaded now, so a switch of account never keeps the old fields.
-	// Edits in progress stay put when a failed save rolls the stored values back.
 	$effect(() => {
 		if (!memberSettings.loaded) {
 			edited = false;

@@ -1,18 +1,3 @@
-//! Acceptance tests: env-specific cover-art bucket mapping and interim CAA behavior.
-//!
-//! Authoritative bucket inventory: `docs/ops.md` ("R2 buckets", "Environments
-//! matrix"). There is no bucket named `nntunev2-art`; staging uses
-//! `nntunev2-art-staging` and prod uses `nntunev2-art-prod`.
-//!
-//! `caa_url_for_art` returns an internal `r2://` object URI. Until a public
-//! R2 custom domain or `r2.dev` URL is configured, the Worker preserves stored
-//! `caa_url` values unchanged. The internal object URI is not client-facing,
-//! and these tests do not claim a release response uses it or that a public
-//! URL is environment-correct before activation.
-//!
-//! No production writes, no secrets, no staging dependency: pure unit and
-//! source-text assertions only.
-
 use nntune_mb::{art_bucket_for_env, ART_BUCKET_PROD, ART_BUCKET_STAGING};
 
 #[test]

@@ -14,7 +14,6 @@ const tracks = [
 
 function delayedAudio() {
 	const tone = privateStagingAudio().find(({ file }) => file === 'tone-a.flac')!.body;
-	// The first 80 KiB contain about six seconds of the 14-second tone.
 	const prefixSize = 80 * 1024;
 	const tail = Promise.withResolvers<void>();
 	let authorizedPath: string | undefined;
@@ -32,7 +31,6 @@ function delayedAudio() {
 			response.end(bytes);
 			return;
 		}
-		// Keep the response open and deliver the rest of the same valid range on demand.
 		response.write(bytes.subarray(0, available));
 		void tail.promise.then(() => {
 			if (!response.destroyed) response.end(bytes.subarray(available));
@@ -133,7 +131,6 @@ for (const pauseDuringBuffering of [true, false]) {
 				}).toBe(true);
 				await expect(play).toBeEnabled();
 				await play.evaluate((button, { node, events }) => {
-					// Observe the decoder at the trusted gesture, before the Player handles the click.
 					button.addEventListener('click', (event) => {
 						if (!event.isTrusted) return;
 						events.resumeClick = {

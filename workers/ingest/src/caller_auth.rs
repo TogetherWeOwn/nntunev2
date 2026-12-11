@@ -1,77 +1,42 @@
-//! Caller authentication for every `/v1/ingest/*` route.
-//!
-//! The ingest Worker serves no end users directly: the `api` Worker
-//! authenticates the session and mints a short-lived caller grant scoped
-//! [`INGEST_WRITE_SCOPE`], sent as `Authorization: Bearer <grant>`. The
-//! grant's signed `user_id` is the only identity a route acts on — a body
-//! `user_id` is never trusted (see [`bind_body_user`]).
-//!
-//! Token shape: `v1.<hex(payload)>.<hex(hmac-sha256(payload_hex))>` where the
-//! payload is `user_id|scope|exp_unix`, signed with the shared
-//! [`CALLER_SECRET_VAR`] Worker secret. Same scheme and lifetime caps as the
-//! stream Worker's play grants (`workers/stream/src/grant.rs`), hex instead
-//! of base64url so this crate needs no new dependency.
-//!
-//! Invalid grants map to one generic 401 (`unauthorized`). Unconfigured
-//! authentication fails closed with 503. Every route authenticates before
-//! reading the body or touching the queue, KV, rate limiter, ledger or meter.
-
 use sha2::{Digest, Sha256};
 
 use crate::dispatch::validate_user_id;
 
-/// Worker secret holding the HMAC key shared with the `api` Worker
-/// (`wrangler secret put INGEST_CALLER_SECRET`; never a `[vars]` entry).
 pub const CALLER_SECRET_VAR: &str = "INGEST_CALLER_SECRET";
 
-/// Minimum accepted secret length in bytes: a shorter (or absent) secret is
-/// a misconfiguration and fails closed for every caller.
 pub const MIN_SECRET_BYTES: usize = 32;
 
-/// The only scope the ingest routes accept.
 pub const INGEST_WRITE_SCOPE: &str = "ingest:write";
 
-/// Maximum grant lifetime: 15 minutes, matching the stream play grant.
 pub const MAX_GRANT_TTL: u64 = 900;
 
-/// Issuer clock skew tolerated on top of [`MAX_GRANT_TTL`].
 pub const CLOCK_SKEW_SECS: u64 = 60;
 
 const BEARER_PREFIX: &str = "Bearer ";
-// A 128-byte user id, the longest current scope and a 20-digit expiry,
-// hex-encoded and framed with the version and SHA-256 signature, fit here.
 const MAX_AUTHORIZATION_BYTES: usize = 512;
 
-/// The authenticated caller a route acts for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
     pub user_id: String,
 }
 
-/// Why authentication failed. Grant failures share one public response.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthError {
-    /// No `Authorization: Bearer` header.
     Missing,
     Malformed,
     BadSignature,
     WrongScope,
     Expired,
     TtlTooLong,
-    /// The Worker secret is absent or shorter than [`MIN_SECRET_BYTES`].
     NotConfigured,
 }
 
-/// Mint a caller grant. The production issuer lives in the `api` Worker;
-/// this byte-exact signer exists for tests and that issuer's vectors.
 pub fn issue(user_id: &str, scope: &str, exp_unix: u64, secret: &[u8]) -> String {
     let payload_hex = hex::encode(format!("{user_id}|{scope}|{exp_unix}"));
     let sig = hmac_sha256(secret, payload_hex.as_bytes());
     format!("v1.{payload_hex}.{}", hex::encode(sig))
 }
 
-/// Authenticate a request from its `Authorization` header value and the
-/// configured secret at `now_unix`.
 pub fn authenticate(
     authorization: Option<&str>,
     secret: Option<&str>,
@@ -95,7 +60,6 @@ pub(crate) fn authenticate_scoped(
     )
 }
 
-/// Verify one grant token.
 pub fn verify(token: &str, secret: &[u8], now_unix: u64) -> Result<Caller, AuthError> {
     verify_scoped(Some(token), secret, now_unix, INGEST_WRITE_SCOPE)
 }
@@ -144,7 +108,6 @@ fn verify_scoped(
     if now_unix >= exp_unix {
         return Err(AuthError::Expired);
     }
-    // `now_unix < exp_unix` here, so the subtraction cannot underflow.
     if exp_unix - now_unix > MAX_GRANT_TTL + CLOCK_SKEW_SECS {
         return Err(AuthError::TtlTooLong);
     }
@@ -153,9 +116,6 @@ fn verify_scoped(
     })
 }
 
-/// Bind a request body's optional `user_id` to the authenticated caller.
-/// Absent is fine (the caller's id is used); a present value that differs
-/// is a spoof attempt and is refused before anything is built or queued.
 pub fn bind_body_user(caller: &Caller, body_user_id: Option<&str>) -> Result<(), &'static str> {
     match body_user_id {
         Some(claimed) if claimed != caller.user_id => {
@@ -165,7 +125,6 @@ pub fn bind_body_user(caller: &Caller, body_user_id: Option<&str>) -> Result<(),
     }
 }
 
-/// Job ownership: a checkpoint is visible only to the user it belongs to.
 pub fn owns_job(caller: &Caller, job_user_id: &str) -> bool {
     constant_time_eq_str(&caller.user_id, job_user_id)
 }
@@ -182,7 +141,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// HMAC-SHA256 (RFC 2104) over the crate's existing `sha2` dependency.
 fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut key_block = [0u8; 64];
     if key.len() > 64 {
@@ -210,6 +168,11 @@ mod tests {
 
     fn bearer(user_id: &str, scope: &str, exp: u64) -> String {
         format!("Bearer {}", issue(user_id, scope, exp, SECRET.as_bytes()))
+    }
+
+    #[test]
+    fn caller_secret_is_never_a_plain_wrangler_var() {
+        assert!(!include_str!("../wrangler.toml").contains(CALLER_SECRET_VAR));
     }
 
     #[test]
@@ -372,8 +335,6 @@ mod tests {
         );
     }
 
-    /// TWO-331: the api Worker's minter (`workers/api/src/ingest_grant.rs`)
-    /// pins the same file, so both sides agree byte for byte.
     #[test]
     fn shared_api_vectors_reproduce_and_verify() {
         let doc: serde_json::Value = serde_json::from_str(include_str!(

@@ -1,9 +1,3 @@
-//! Checked geometry for the digest-page format, not an authority or verifier.
-//!
-//! These calculations alone do not enroll origin bytes, validate a page, or
-//! authorize serving. Empty input is supported for codec/restore fixtures only;
-//! admission of new media remains the responsibility of the origin sealer.
-
 use crate::media::{chunk_offset, PLAIN_CHUNK_SIZE as CHUNK};
 use std::ops::{Range, RangeInclusive};
 
@@ -13,7 +7,6 @@ const PAGE_ENTRIES: u32 = 256;
 const PAGE_HEADER: u32 = 92;
 pub const MAX_PAGE_ENCODED_LEN: u32 = PAGE_HEADER + PAGE_ENTRIES * 32;
 
-/// Bounded geometry computed from a trusted application plaintext length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DigestGeometry {
     plaintext_len: u64,
@@ -22,7 +15,6 @@ pub struct DigestGeometry {
     pages: u32,
 }
 
-/// The one canonical partition for a page in a digest map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PageGeometry {
     pub index: u32,
@@ -72,9 +64,6 @@ impl RangeGeometry {
         Some(self.sealed_chunk(first)?.ciphertext.start..self.sealed_chunk(last)?.ciphertext.end)
     }
 
-    /// Inclusive one-based R2 upload parts intersecting the ciphertext span.
-    /// Parts partition the whole object (starting with the header) and may
-    /// split a chunk or tag. They are not authentication or GET boundaries.
     pub fn r2_parts(self) -> Option<RangeInclusive<u64>> {
         let span = self.ciphertext_span()?;
         Some(
@@ -100,7 +89,6 @@ impl RangeGeometry {
         self.chunks
     }
 
-    /// Returns a selection only for a chunk belonging to this range.
     pub fn chunk(self, index: u32) -> Option<RangeChunk> {
         let (first, last) = self.chunks?;
         if index < first || index > last {
@@ -198,7 +186,6 @@ impl DigestGeometry {
         })
     }
 
-    /// Complete sealed chunk length, including its tag, and finality.
     pub fn chunk(self, index: u32) -> Option<(u32, bool)> {
         if index >= self.chunks {
             return None;
@@ -287,7 +274,6 @@ mod tests {
 
     #[test]
     fn sealed_coverage_for_every_final_chunk_size() {
-        // The wire chunk size is fixed; exhaust every possible final length.
         for tail in 1..=65_536_u64 {
             let last = [1, 79, 256, 131_071][(tail % 4) as usize];
             let offset = u64::from(last) * 65_536;

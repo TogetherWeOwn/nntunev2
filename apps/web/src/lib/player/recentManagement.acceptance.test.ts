@@ -2,19 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { createRecentlyPlayedStore, type RecentEntry } from './recentlyPlayed.js';
 import { addTrack, currentTrack, type QueueState, type Track } from './queue.js';
 
-/**
- * Acceptance-owned; the paired implementation must not edit this file.
- * New minimal public interface: the EXISTING recently-played store gains
- * `forget(trackId: string): void`. Remove that ID only, retain the current
- * visit's result even when persistence fails, and best-effort persist the
- * same array schema. No new module, result type, controller or transport API.
- * Queue cases exercise existing addTrack semantics, not a new wrapper.
- *
- * Breaks caught: removing the wrong row/by index, timestamp rewrites, stale
- * reads resurrecting a forgotten row, loss on storage error, duplicate queue
- * append, stealing current identity, or changing the input arrangement.
- * Missing forget is a descriptive assertion, never an import/TypeError RED.
- */
 const KEY = 'nntune:demo-recently-played:v1';
 const SEED: RecentEntry[] = [
 	{ trackId: 'third-light', playedAt: 300 },
@@ -45,7 +32,6 @@ function storageFixture() {
 function setup() {
 	const fixture = storageFixture();
 	const store = createRecentlyPlayedStore({ storage: fixture.storage, now: () => 999 });
-	// Read the visit's current list before storage can become unavailable.
 	expect(store.entries()).toEqual(SEED);
 	return { ...fixture, store };
 }
@@ -102,7 +88,6 @@ describe('recent entry removal', () => {
 	});
 });
 
-// Literal synthetic tracks: no live providers or remote audio.
 const first: Track = { id: 'a', title: 'A', artist: 'Fixture', streamUrl: '/fixture/a' };
 const second: Track = { id: 'b', title: 'B', artist: 'Fixture', streamUrl: '/fixture/b' };
 const third: Track = { id: 'c', title: 'C', artist: 'Fixture', streamUrl: '/fixture/c' };

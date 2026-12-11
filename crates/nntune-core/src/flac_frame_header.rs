@@ -29,9 +29,6 @@ fn crc8(bytes: &[u8]) -> u8 {
 }
 
 impl FrameHeader {
-    /// `None` needs more bytes (a header is at most 16 bytes). This never
-    /// scans for another sync marker or consumes the following subframes.
-    /// Continuity and short-final-block checks belong to the frame stream.
     pub(crate) fn parse(bytes: &[u8], info: &StreamInfo) -> Result<Option<Self>, ()> {
         let Some(&[sync, strategy, codes, format, first, ..]) = bytes.get(..5) else {
             return Ok(None);
@@ -58,7 +55,6 @@ impl FrameHeader {
             6 => 24,
             _ => 32,
         };
-        // This stream uses a single PCM format and a single seek timebase.
         if channels != info.channels || bits_per_sample != info.bits_per_sample {
             return Err(());
         }
@@ -201,14 +197,14 @@ mod tests {
         corrupt[5] ^= 1;
         assert_eq!(FrameHeader::parse(&corrupt, &INFO), Err(()));
         for mut bad in [
-            vec![0, 0xf8, 0x89, 8, 0],                // wrong sync
-            vec![0xff, 0xf8, 0x89, 9, 0],             // reserved bit
-            vec![0xff, 0xf8, 0x89, 6, 0],             // reserved depth
-            vec![0xff, 0xf8, 0x8c, 8, 0, 0],          // zero audio rate
-            vec![0xff, 0xf8, 0x89, 0xb8, 0],          // reserved channels
-            vec![0xff, 0xf8, 0x89, 8, 0xc0, 0x80],    // overlong zero
-            vec![0xff, 0xf8, 0x89, 8, 0xc2, 0x40],    // bad continuation
-            vec![0xff, 0xf8, 0x79, 8, 0, 0xff, 0xff], // 65536 samples
+            vec![0, 0xf8, 0x89, 8, 0],
+            vec![0xff, 0xf8, 0x89, 9, 0],
+            vec![0xff, 0xf8, 0x89, 6, 0],
+            vec![0xff, 0xf8, 0x8c, 8, 0, 0],
+            vec![0xff, 0xf8, 0x89, 0xb8, 0],
+            vec![0xff, 0xf8, 0x89, 8, 0xc0, 0x80],
+            vec![0xff, 0xf8, 0x89, 8, 0xc2, 0x40],
+            vec![0xff, 0xf8, 0x79, 8, 0, 0xff, 0xff],
         ] {
             bad.push(crc8(&bad));
             bad.extend_from_slice(&FIXED);

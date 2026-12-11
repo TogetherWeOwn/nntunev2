@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Offline admission checks: the stub never contacts PostgreSQL.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 dir="$(mktemp -d)"

@@ -13,27 +13,6 @@ import {
   type TestAccount,
 } from '../helpers/accounts.js';
 
-// Scoped native REST credentials (ADR 0010, paired acceptance card,
-// paired build card): mint → library search 404 (data route pending)
-// → revoke → 404 (revoked/unknown bearers are the same plain 404
-// as header-absent callers — uniform posture, no existence oracle),
-// scope-matrix denials by name, header-only transport, names-only
-// diagnostics.
-//
-// NO file-level skip here by design: the
-// offline describe pins the contract table on every PR (via
-// `npm run test:unit`) with no staging, while each live test skips green
-// when STAGING_BASE_URL is unset and fails closed once it is configured.
-//
-// Native base: NATIVE_REST_BASE_URL when set (https only), else the staging
-// base (same-origin /v1 routing). Pre-implementation both are unset, so the
-// live legs skip; once configured they prove the worker surface.
-//
-// Names-only rule for this file: credential and session VALUES are compared
-// in memory only. Failure messages name statuses, route keys and field
-// names — never interpolate a response body (it may carry the one-time
-// secret) or a credential value.
-
 const SCOPES = [
   'library:read',
   'playlists:write',
@@ -45,7 +24,6 @@ const SCOPES = [
 
 type Scope = (typeof SCOPES)[number];
 
-/** Scope-gate route per scope, not a promise of handler authentication/support. */
 const CANONICAL_ROUTE: Record<Scope, { method: 'GET' | 'POST'; path: string }> = {
   'library:read': { method: 'GET', path: '/v1/playlists' },
   'playlists:write': { method: 'POST', path: '/v1/playlists' },
@@ -55,7 +33,6 @@ const CANONICAL_ROUTE: Record<Scope, { method: 'GET' | 'POST'; path: string }> =
   'requests:write': { method: 'POST', path: '/v1/track-requests' },
 };
 
-/** Routes no bearer credential may ever reach (session-only per ADR 0010). */
 const SESSION_ONLY_PATHS = [
   '/v1/me',
   '/v1/indexers',
@@ -64,16 +41,8 @@ const SESSION_ONLY_PATHS = [
   '/v1/credentials',
 ];
 
-/** Issuance surface the paired build implements (session-authenticated). */
 const ISSUE_PATH = '/v1/credentials';
 
-/**
- * Headless playback arm the same-run staging-api deploy shipped
- * (`API_HEADLESS_PLAYBACK`, read from its generated config). Empty means
- * the API did not deploy this run, so the arm is unknown. Empty after a
- * reported deploy (`API_DEPLOY_OUTCOME=deployed`) and any other value fail
- * closed.
- */
 type HeadlessArm = 'armed' | 'off' | 'unknown';
 function deployedHeadlessArm(env: NodeJS.ProcessEnv = process.env): HeadlessArm {
   const raw = env.API_HEADLESS_PLAYBACK ?? '';
@@ -96,21 +65,9 @@ type MatrixCase = {
   path: string;
   expectedStatus: 401 | 403 | 404;
   reason: string;
-  /** The verdict depends on the headless arm (see liveMatrixCase). */
   armDependent?: true;
 };
 
-/**
- * Bearer-only route/stage matrix (explicit, exact statuses, no accepted
- * lists). The requests under test carry the bearer and nothing else.
- *  - plays:write on POST /v1/plays: headless playback off, grant issuance
- *    there is session-only, so a bearer with no Origin/session is rejected
- *    401 at that stage. Armed, the grant takes stream:read, so plays:write
- *    is refused 403 by name at the scope gate.
- *  - library:read on GET /v1/playlists: scope gate passes, data route is
- *    still the plain 404 (route-stage verdict, not a feature acceptance).
- *  - wrong scope on either route: 403 by name.
- */
 function bearerOnlyMatrix(headlessArmed: boolean): ReadonlyArray<MatrixCase> {
   return [
     {
@@ -167,14 +124,6 @@ function bearerOnlyMatrix(headlessArmed: boolean): ReadonlyArray<MatrixCase> {
 const LIVE_HEADLESS_ARM = deployedHeadlessArm();
 const BEARER_ONLY_MATRIX = bearerOnlyMatrix(LIVE_HEADLESS_ARM === 'armed');
 
-/**
- * The case a live response is judged against. A known arm keeps its own
- * exact verdict. With the arm unknown (staging-api did not deploy this
- * run, so an earlier Worker serves), an arm-dependent leg is held to the
- * exact refusal of whichever mode the status names: 403 must be the armed
- * scope-gate body, anything else the headless-off 401 grant-stage body.
- * Either way a grant never passes.
- */
 function liveMatrixCase(c: MatrixCase, arm: HeadlessArm, status: number): MatrixCase {
   if (!c.armDependent || arm !== 'unknown') return c;
   return matrixCase(bearerOnlyMatrix(status === 403), c.id);
@@ -192,15 +141,10 @@ async function assertMatrixRefusal(
 ): Promise<void> {
   const bodyText = await readApiBody(res, c.path, 'scoped-credentials-matrix');
   expect(res.status(), c.reason).toBe(c.expectedStatus);
-  // Match the real route's refusal, not just its status. Keep parsing and
-  // comparisons in memory: neither JSON errors nor matcher diffs may echo
-  // an untrusted body, field name or value into the evidence output.
   let body: unknown;
   try {
     body = JSON.parse(bodyText);
-  } catch {
-    // The fixed, names-only failure below also covers non-JSON responses.
-  }
+  } catch {}
   const expected: Record<string, unknown> =
     c.expectedStatus === 401
       ? { error: 'check your email and try again' }
@@ -243,7 +187,6 @@ function bearerHeaders(secret: string): Record<string, string> {
   return { ...accessHeaders(), Authorization: `Bearer ${secret}` };
 }
 
-/** Raw session value for cookie transport (names-only failure, never the value). */
 function sessionValue(account: TestAccount | null): string {
   const value = account?.session;
   if (typeof value !== 'string' || value.trim() === '') {
@@ -254,11 +197,6 @@ function sessionValue(account: TestAccount | null): string {
   return value;
 }
 
-/**
- * Session-cookie headers for the issuance surface (mint/revoke): the
- * privileged gate reads the session cookie plus the exact configured
- * Origin and ignores the Authorization bearer entirely.
- */
 function privilegedHeaders(
   account: TestAccount | null,
   webBase: string,
@@ -270,7 +208,6 @@ function privilegedHeaders(
   };
 }
 
-/** Session-cookie headers for the list surface (ordinary session, no Origin gate). */
 function sessionCookieHeaders(account: TestAccount | null): Record<string, string> {
   return {
     ...accessHeaders(),
@@ -281,16 +218,6 @@ function sessionCookieHeaders(account: TestAccount | null): Record<string, strin
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * Issuance with bounded retry over transient store blips: the mint path
- * 500s when its session/credential store call fails, and a brief store
- * outage 500s every mint attempt inside a test window (observed on the
- * staging journey — two independent mints 500ing seconds after a healthy
- * mint, then recovery). Bounded to 3 attempts with ~5s/~10s waits (inside
- * the 120s test timeout), covering 500/503 only; any 4xx verdict fails
- * fast and is never retried. Intermediate bodies are never read (only the
- * 201 body is parsed); assertions name statuses only.
- */
 async function mintCredential(
   request: APIRequestContext,
   nativeBase: string,
@@ -335,8 +262,6 @@ async function mintCredential(
     }
   }
   expect(lastStatus, 'issuance must answer 201 (4xx fails fast; 500/503 retried 3x)').toBe(201);
-  // Unreachable (the expect above throws on any non-201): satisfies the
-  // return type only, never a second failure path.
   throw new Error('[scoped-credentials] unreachable issuance fallthrough (names only).');
 }
 
@@ -387,7 +312,6 @@ test.describe('credential contract table (offline, no staging)', () => {
       expect(new Set(matrix.map((c) => c.id)).size).toBe(matrix.length);
       expect(matrix.filter((c) => c.armDependent).map((c) => c.id)).toEqual(['plays-own']);
     }
-    // Unknown arm: judged by the refusal it names, never accepting a grant.
     const playsOff = matrixCase(bearerOnlyMatrix(false), 'plays-own');
     const playsArmed = matrixCase(bearerOnlyMatrix(true), 'plays-own');
     for (const status of [200, 201, 401, 404, 500]) {
@@ -398,7 +322,6 @@ test.describe('credential contract table (offline, no staging)', () => {
     expect(liveMatrixCase(playsOff, 'armed', 403)).toBe(playsOff);
     const search = matrixCase(bearerOnlyMatrix(false), 'search-own');
     expect(liveMatrixCase(search, 'unknown', 403)).toBe(search);
-    // The arm is unknown only when the API did not deploy this run.
     expect(deployedHeadlessArm({ API_HEADLESS_PLAYBACK: 'true', API_DEPLOY_OUTCOME: 'deployed' })).toBe('armed');
     expect(deployedHeadlessArm({ API_HEADLESS_PLAYBACK: 'false', API_DEPLOY_OUTCOME: 'deployed' })).toBe('off');
     expect(deployedHeadlessArm({ API_DEPLOY_OUTCOME: 'unconfigured' })).toBe('unknown');
@@ -495,17 +418,12 @@ test.describe('staging credential lifecycle', () => {
       return;
     }
     requireApiAccount(account, 'scoped-credentials-lifecycle');
-    // Issuance is session-cookie + exact Origin (the bearer header is
-    // ignored there).
     const mintHeaders = {
       ...privilegedHeaders(account, webBase),
       'Content-Type': 'application/json',
     };
     const revokeHeaders = privilegedHeaders(account, webBase);
 
-    // Mint a library:read credential (one-time secret). The helper
-    // checks the access wall on every attempt and retries boundedly
-    // over transient store-blip 500s.
     const { secret: secretValue, id: idValue } = await mintCredential(
       request,
       nativeBase,
@@ -515,12 +433,6 @@ test.describe('staging credential lifecycle', () => {
       'scoped-credentials-mint',
     );
 
-    // Scoped route: the bearer passes the gate, then lands on the
-    // documented 404 until the data routes land. Presented-but-invalid
-    // bearers are the SAME plain 404 (uniform posture per ADR 0010 — a
-    // distinct status would be a route-existence oracle), so 404 here
-    // proves the gate passed only together with the wrong-scope 403
-    // pinned in the matrix test below.
     const scoped = await apiGet(
       request,
       `${nativeBase}${CANONICAL_ROUTE['library:read'].path}`,
@@ -535,7 +447,6 @@ test.describe('staging credential lifecycle', () => {
       404,
     );
 
-    // Revoke via the session-cookie + Origin surface.
     const revokeRes = await request.delete(`${nativeBase}${ISSUE_PATH}/${idValue}`, {
       headers: revokeHeaders,
       timeout: 30_000,
@@ -543,11 +454,6 @@ test.describe('staging credential lifecycle', () => {
     });
     expect(revokeRes.status(), 'revocation must answer 200 once implemented').toBe(200);
 
-    // The revoked credential fails closed with the same plain 404 as a
-    // header-absent caller (uniform posture per ADR 0010 — revoked,
-    // expired, and unknown bearers must not disclose route existence;
-    // only a valid credential on the wrong scope is the distinct 403) —
-    // and the denial names nothing.
     const denied = await apiGet(
       request,
       `${nativeBase}${CANONICAL_ROUTE['library:read'].path}`,
@@ -572,15 +478,9 @@ test.describe('staging credential lifecycle', () => {
     }
     const target = `${nativeBase}${CANONICAL_ROUTE['library:read'].path}`;
 
-    // No credential at all: header-absent callers skip the bearer gate
-    // and land on the plain 404 until the data routes land (fail-closed
-    // either way).
     const bare = await apiGet(request, target, accessHeaders(), 'scoped-credentials-bare');
     expect(bare.status(), 'bare call must fail closed with exactly 404').toBe(404);
 
-    // Garbage bearer: an unknown credential is the same plain 404 as a
-    // header-absent caller (uniform posture per ADR 0010 — only
-    // wrong-scope is the distinct 403).
     const garbage = await apiGet(
       request,
       target,
@@ -589,9 +489,6 @@ test.describe('staging credential lifecycle', () => {
     );
     expect(garbage.status(), 'unknown credential must fail closed with 404').toBe(404);
 
-    // Session cookie WITHOUT an Authorization bearer: credential routes
-    // must not fall back to the cookie (plain 404 until the data routes
-    // land with their session-or-bearer dispatch — fail-closed either way).
     const cookieOnly = await request.get(target, {
       headers: { ...accessHeaders(), Cookie: '__Host-nntune-session=e2e-synthetic-session' },
       timeout: 30_000,
@@ -602,9 +499,6 @@ test.describe('staging credential lifecycle', () => {
       'cookie-only call on a credential route must fail closed with exactly 404',
     ).toBe(404);
 
-    // Query-string bearer is rejected (query strings land in logs); with no
-    // Authorization header the probe lands on the plain 404 until the data
-    // routes land — fail-closed either way.
     const query = await apiGet(
       request,
       `${target}?apiKey=ntk_query-string-probe-00000000000000000`,
@@ -617,13 +511,6 @@ test.describe('staging credential lifecycle', () => {
     ).toBe(404);
   });
 
-  // Route/stage-specific matrix. Each leg mints its OWN credential (the
-  // session cookie + exact Origin are used for MINT ONLY) and then calls
-  // the route under test bearer-only: no Cookie, no Origin, on a fresh
-  // request context so no stored cookie can leak in. Legs are independent
-  // tests, so an own-scope failure never hides a wrong-scope result.
-  // A 404/401 here is a route/stage verdict only; it is NOT acceptance of
-  // grant issuance or of any native feature.
   for (const c of BEARER_ONLY_MATRIX) {
     test(`bearer-only ${c.name}`, async ({ request, playwright }) => {
       const webBase = stagingBaseUrl('skip', 'scoped-credentials-matrix');
@@ -643,7 +530,6 @@ test.describe('staging credential lifecycle', () => {
       }
       requireApiAccount(account, 'scoped-credentials-matrix');
 
-      // MINT ONLY uses the session surface (bounded retry over store blips).
       const { secret } = await mintCredential(
         request,
         nativeBase,
@@ -693,10 +579,8 @@ test.describe('staging credential lifecycle', () => {
       return;
     }
     requireApiAccount(account, 'scoped-credentials-list');
-    // List is an ordinary session-cookie surface (no Origin gate, no bearer).
     const listHeaders = sessionCookieHeaders(account);
 
-    // Issuance itself requires a session: bearer and anonymous callers fail.
     const anonIssue = await apiPost(
       request,
       `${nativeBase}${ISSUE_PATH}`,

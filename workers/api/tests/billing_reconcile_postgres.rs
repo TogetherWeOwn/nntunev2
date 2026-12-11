@@ -1,4 +1,3 @@
-//! Baseline reconciliation selection controls on disposable PostgreSQL.
 #![cfg(feature = "postgres-tests")]
 
 use nntune_api::billing_reconcile::{
@@ -25,7 +24,6 @@ const CUS: &str = "cus_a";
 const PRICE: &str = "price_plus_test";
 
 fn paid_coverage_fixture_migration() -> &'static str {
-    // Keep DDL in the fixture's isolated schema rather than public.
     include_str!("../../../migrations/0059_paid_invoice_covered_periods.sql")
         .strip_prefix("SET search_path = public, pg_catalog;")
         .expect("migration must pin its production search path")
@@ -211,7 +209,6 @@ impl Fx {
             live: self.live(user).await,
             bindings: bindings(),
         };
-        // Observe after the second invoice is paid, before its period ends.
         reconcile_subscription(&input, remote, T + P + 1)
     }
 
@@ -453,7 +450,6 @@ async fn exact_paid_periods_preserve_gaps_and_only_hydrate_owned_history() {
         Some(true)
     );
 
-    // Simulate a pre-migration row with different stored reporting metadata.
     fx.db
         .execute(
             "UPDATE paid_invoice_history SET covered_periods = NULL,
@@ -656,7 +652,6 @@ async fn explicit_stale_suppresses_every_update_whatever_the_evidence_end() {
         assert_eq!(fx.snap("sub_a").await, Some(stored.clone()), "{end:?}");
         assert_eq!(fx.history_rows("sub_a").await, 3);
     }
-    // Suppression also prevents an insert when the target does not exist.
     stale.row.stripe_subscription_id = "sub_missing".into();
     stale.history.clear();
     fx.put("u1", &stale).await;
@@ -1020,7 +1015,6 @@ async fn retained_subscription_rows_follow_existing_upsert_guards() {
     let mut fx = Fx::new().await;
     fx.add_user("u1").await;
     fx.add_user("u2").await;
-    // A and B are outside the live-slot index; fake displacement is not SQL selection.
     let mut a = fx.fold("u1", &remote("sub_test_1", &[])).await;
     a.history.clear();
     a.row.stripe_customer_id = "cus_test_1".into();
@@ -1107,8 +1101,6 @@ async fn retained_subscription_rows_follow_existing_upsert_guards() {
     assert_eq!(fx.history_rows("sub_test_1").await, 0);
     assert_eq!(fx.rows("u1").await, 2);
 
-    // The handler test exercises the same cases against the legacy upsert.
-    // The owned transaction refuses changed terminal proof before that write.
     for case in [
         "valid",
         "shared",
@@ -1203,8 +1195,6 @@ async fn retained_subscription_rows_follow_existing_upsert_guards() {
     fx.cleanup().await;
 }
 
-// The fixture relation is migrated in a private, generated schema. These
-// clients never lock or write the public production-named relation.
 #[tokio::test]
 async fn table_exclusion_blocks_raw_writer_but_not_plain_reader() {
     use std::time::Duration;
@@ -1240,7 +1230,6 @@ async fn table_exclusion_blocks_raw_writer_but_not_plain_reader() {
         db.batch_execute(&format!("CREATE ROLE {role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT; CREATE ROLE {read_role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT; GRANT USAGE ON SCHEMA {schema} TO {role}, {read_role}; GRANT SELECT, INSERT, UPDATE, DELETE ON {schema}.subscriptions TO {role}; GRANT SELECT ON {schema}.subscriptions TO {read_role}; SET search_path TO {schema}; COMMIT")).await
     }).await;
     if !matches!(setup, Ok(Ok(()))) {
-        // Close an uncertain transaction before trying to remove a possibly committed schema.
         drop(db);
         driver.abort();
         let cleanup = timeout(Duration::from_secs(5), async {
@@ -1260,7 +1249,6 @@ async fn table_exclusion_blocks_raw_writer_but_not_plain_reader() {
     let mut pending = None;
     let mut drivers = vec![driver];
 
-    // Keep all phases below the holder's five-second idle timeout.
     let result: Result<(), String> = timeout(Duration::from_secs(4), async {
         let (writer, writer_connection) = timeout(Duration::from_secs(5), config.connect(NoTls)).await.map_err(|_| "writer connection timed out".to_string())?.map_err(|e| e.to_string())?;
         drivers.push(tokio::spawn(writer_connection));
@@ -1276,7 +1264,6 @@ async fn table_exclusion_blocks_raw_writer_but_not_plain_reader() {
             .err().and_then(|e| e.code().cloned())
             .filter(|code| code == &tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
             .ok_or_else(|| "lock denial was not insufficient_privilege".to_string())?;
-        // Commit the DML probe first so its row and table locks cannot mask exclusion.
         fx.db.batch_execute(&format!("BEGIN; SET LOCAL ROLE {role}; SET LOCAL statement_timeout = '3s'")).await.map_err(|e| e.to_string())?;
         let updated = fx.db.execute(&format!("UPDATE {schema}.subscriptions SET cancel_at_period_end = false WHERE stripe_subscription_id = 'sub_lock'"), &[]).await.map_err(|e| e.to_string())?;
         if updated != 1 { return Err(format!("restricted update affected {updated} rows")); }
@@ -1342,7 +1329,6 @@ async fn table_exclusion_blocks_raw_writer_but_not_plain_reader() {
     for driver in drivers {
         driver.abort();
     }
-    // The holder can have been terminated by a server timeout; do not reuse it.
     let cleanup = timeout(Duration::from_secs(5), async {
         let (cleanup_db, cleanup_connection) = config.connect(NoTls).await?;
         let cleanup_driver = tokio::spawn(cleanup_connection);
@@ -1357,9 +1343,6 @@ async fn table_exclusion_blocks_raw_writer_but_not_plain_reader() {
     result.expect("contention phases failed");
 }
 
-// A writer that does not take the advisory lock may commit or roll back while
-// the table lock is waiting. The subsequent READ COMMITTED statement must see
-// the resulting state; a pre-lock observation is not ownership evidence.
 #[tokio::test]
 async fn table_exclusion_classifies_after_writer_commit_or_rollback() {
     snapshot_fixture(false)
@@ -1420,13 +1403,13 @@ async fn snapshot_fixture(force_early_completion: bool) -> Result<(), String> {
             ).await;
             if let Err(error) = wait {
                 if error == "lock finished before wait barrier" {
-                    pending.pop(); // The helper consumed this handle's output.
+                    pending.pop();
                 }
                 return Err(error);
             }
             writer.batch_execute(if commit { "COMMIT" } else { "ROLLBACK" }).await.map_err(|e| e.to_string())?;
             let completed = timeout(Duration::from_secs(5), pending.last_mut().unwrap()).await.map_err(|_| "lock did not resume".to_string())?;
-            pending.pop(); // The handle has been consumed, even if the task failed.
+            pending.pop();
             let (reader, lock) = completed.map_err(|e| e.to_string())?;
             lock.map_err(|e| e.to_string())?;
             let after = reader.query_opt(&format!("SELECT user_id FROM {schema}.subscriptions WHERE stripe_subscription_id = 'sub'"), &[]).await.map_err(|e| e.to_string())?;
@@ -1467,8 +1450,6 @@ async fn snapshot_fixture(force_early_completion: bool) -> Result<(), String> {
     result
 }
 
-// These are server-side expiry controls on a disposable relation, not proof of
-// production pooling, role privileges, version support, or driver cancellation.
 #[tokio::test]
 async fn abandoned_table_lock_expires_and_rollback_cleans_local_settings() {
     use std::time::Duration;
@@ -1487,7 +1468,6 @@ async fn abandoned_table_lock_expires_and_rollback_cleans_local_settings() {
         drivers.push(tokio::spawn(connection));
         observer.batch_execute(&format!("SET statement_timeout = '4s'; CREATE SCHEMA {schema}; CREATE TABLE {schema}.subscriptions (id integer PRIMARY KEY, value integer NOT NULL); INSERT INTO {schema}.subscriptions VALUES (1, 0)")).await.map_err(|e| e.to_string())?;
 
-        // Acknowledged rollback on a surviving connection is distinct from expiry.
         let baseline: String = observer.query_one("SHOW lock_timeout", &[]).await.map_err(|e| e.to_string())?.get(0);
         let pid: i32 = observer.query_one("SELECT pg_backend_pid()", &[]).await.map_err(|e| e.to_string())?.get(0);
         observer.batch_execute(&format!("BEGIN; SET LOCAL lock_timeout = '1s'; LOCK TABLE {schema}.subscriptions IN SHARE ROW EXCLUSIVE MODE; UPDATE {schema}.subscriptions SET value = 99; ROLLBACK")).await.map_err(|e| e.to_string())?;
@@ -1513,7 +1493,6 @@ async fn abandoned_table_lock_expires_and_rollback_cleans_local_settings() {
             let sql = format!("UPDATE {schema}.subscriptions SET value = value + 1 WHERE id = 1");
             pending.push(tokio::spawn(async move { writer.execute(&sql, &[]).await }));
             let task = pending.last_mut().unwrap();
-            // Observe the actual wait before allowing the server timeout to end it.
             let relation = format!("{schema}.subscriptions");
             let params: [&(dyn ToSql + Sync); 3] = [&holder_pid, &writer_pid, &relation];
             timeout(Duration::from_secs(2), async {
@@ -1529,7 +1508,6 @@ async fn abandoned_table_lock_expires_and_rollback_cleans_local_settings() {
                 Ok::<(), String>(())
             }).await.map_err(|_| format!("{expiry} wait barrier timed out"))??;
             let expiry_error = if expiry == "transaction" {
-                // Keep the client alive even if the statement unexpectedly succeeds.
                 let (send, receive) = tokio::sync::oneshot::channel();
                 pending.push(tokio::spawn(async move {
                     let result = holder.batch_execute("SELECT pg_sleep(6)").await;
@@ -1541,7 +1519,6 @@ async fn abandoned_table_lock_expires_and_rollback_cleans_local_settings() {
                 }));
                 Some(receive)
             } else {
-                // Keep the client alive but issue no command while the idle timer runs.
                 pending.push(tokio::spawn(async move { std::future::pending::<()>().await; drop(holder); Ok::<u64, tokio_postgres::Error>(0) }));
                 None
             };
@@ -1606,8 +1583,6 @@ fn coupled_sql_relation_is_transformed_only_for_the_trusted_schema() {
     );
 }
 
-// A raw writer does not take the fixture's advisory lock. Its uncommitted
-// insert must finish before the fixture can classify the global target.
 #[tokio::test]
 async fn coupled_fixture_waits_for_raw_insert_commit_or_rollback() {
     use std::time::Duration;
@@ -1680,8 +1655,6 @@ async fn coupled_fixture_waits_for_raw_insert_commit_or_rollback() {
     result.expect("raw writer exclusion failed");
 }
 
-// A raw parent delete reaches the FK cascade without participating in the
-// fixture's locking convention. Observe the child relation wait before release.
 #[tokio::test]
 async fn parent_delete_waits_for_subscription_exclusion() {
     use std::time::Duration;
@@ -1761,15 +1734,12 @@ async fn coupled_transaction_matrix_and_rollback_on_disposable_schema() {
     fx.add_user("u1").await;
     fx.add_user("u2").await;
     let schema = fx.schema.clone();
-    // Non-explicit guarded upsert: exact RETURNING, then an equal-end replay.
     let snapshot = remote("sub_a", &[invoice("sub_a", 1), invoice("sub_a", 2)]);
     let first = fx.fold_target("u1", &snapshot).await;
     let mut terminal = snapshot.clone();
     terminal.subscription.status = "canceled".into();
     let mut without_read = fx.fold_target("u1", &terminal).await;
     assert!(!without_read.explicit_stale && without_read.read_plan.is_none());
-    // The terminal fold itself emits no history. Supply a fresh, attributed
-    // item so a mistaken history-only success is also observable.
     let mut late_history = first.history[0].clone();
     late_history.stripe_invoice_id = "inv_late_terminal".into();
     without_read.history.push(late_history);
@@ -1801,14 +1771,12 @@ async fn coupled_transaction_matrix_and_rollback_on_disposable_schema() {
     let mut extra = stale.history[0].clone();
     extra.stripe_invoice_id = "inv_extra".into();
     stale.history.push(extra);
-    // Explicit stale: own succeeds and keeps history; the row never changes.
     assert!(matches!(
         run(&mut fx.db, &schema, "u1", &stale).await,
         Ok(Class::OwnStale)
     ));
     assert_eq!(fx.snap("sub_a").await, Some(stored.clone()));
     assert_eq!(fx.history_rows("sub_a").await, 3);
-    // Foreign owner rejects whatever the history, and leaves no history.
     let mut foreign = stale.clone();
     foreign.history[1].stripe_invoice_id = "inv_foreign".into();
     for history_empty in [false, true] {
@@ -1827,7 +1795,6 @@ async fn coupled_transaction_matrix_and_rollback_on_disposable_schema() {
         Err(billing_transaction_fixture::FixtureError::Refusal(message)) if message == "foreign or mismatched target")
     );
     assert_eq!(fx.history_rows("sub_a").await, 3);
-    // Absent: empty explicit stale succeeds without a row; with history rejects.
     let mut absent = stale.clone();
     absent.row.stripe_subscription_id = "sub_missing".into();
     for h in &mut absent.history {
@@ -1845,7 +1812,6 @@ async fn coupled_transaction_matrix_and_rollback_on_disposable_schema() {
         Ok(Class::AbsentEmpty)
     ));
     assert!(fx.snap("sub_missing").await.is_none());
-    // Zero rows from a non-explicit write are recognized only as own PG-stale.
     let mut unflagged = stale.clone();
     unflagged.explicit_stale = false;
     assert!(matches!(
@@ -1853,7 +1819,6 @@ async fn coupled_transaction_matrix_and_rollback_on_disposable_schema() {
         Ok(Class::OwnStale)
     ));
     assert_eq!(fx.snap("sub_a").await, Some(stored.clone()));
-    // A history SQL failure after a successful write rolls the write back.
     let mut failing = fx
         .fold("u2", &remote("sub_r", &[invoice("sub_r", 1)]))
         .await;

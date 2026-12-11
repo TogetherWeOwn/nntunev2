@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""stream_extract.py and the etl.py disk-bounded mode (R2 snapshot spike).
-
-Run from the repository root: python3 containers/mb-import/tests/test_stream_extract.py
-"""
 
 import gzip
 import importlib.util
@@ -277,7 +273,6 @@ class ArtistAliasProjectionTest(ProjectionTestCase):
         plain = self.run_etl(self.raw)
         self.assertEqual(plain.returncode, 0, plain.stderr)
         members = {f"mbdump/{p.name}": p.read_bytes() for p in self.raw.iterdir() if p.is_file()}
-        # The winner must come from the same source row, even with reversed ties.
         members["mbdump/artist_alias"] = b"".join(reversed(self.aliases.read_bytes().splitlines(keepends=True)))
         packed = self.tmp / "packed"
         extract = subprocess.run([sys.executable, str(EXTRACT), str(packed)],
@@ -327,8 +322,6 @@ class RecordingAliasProjectionTest(ProjectionTestCase):
     output = "mbdump-recording_alias.tsv"
 
     def test_decoded_keys_and_raw_winners_match_streamed_gzip(self):
-        # Both English aliases survive: echo reprise sorts before Écho only
-        # after decoding the latter's escaped COPY spelling.
         self.assert_alias_output_matches_in_both_modes()
 
     def test_conflicting_primaries_break_ties_by_sort_name_then_id(self):
@@ -338,7 +331,6 @@ class RecordingAliasProjectionTest(ProjectionTestCase):
         # the curator's fallback ordering separately from the normal fixture.
         for index, row in enumerate(rows):
             if row.startswith(b"708\t"):
-                # Echo\101 ranks below Echo\tMix raw, but above it decoded.
                 row = row.replace(b"\tAlternate\t", b"\tEcho\\101\t", 1)
             if row.startswith((b"708\t", b"710\t")):
                 rows[index] = row.removesuffix(b"f\tf\n") + b"t\tf\n"
@@ -459,8 +451,6 @@ class ReleaseAliasProjectionTest(AliasProjectionTestCase):
     entity = "release"
 
     def test_decoded_keys_and_raw_winners_match_streamed_gzip(self):
-        # English tests primary preference and preserves two distinct names;
-        # French tests raw sort-name order, then lowest ID for tied rows.
         self.assert_plain_and_streamed_output((ROOT / "tests" / "expected" / self.output).read_bytes())
         self.assertEqual(self.curated_mbids("release_alias"), self.curated_mbids("release"))
 
@@ -522,7 +512,6 @@ class ReleaseGroupAliasProjectionTest(AliasProjectionTestCase):
         groups = group_file.read_bytes()
         for path, changed, error in (
             (alias_file, b"broken\n", "expected 16 fields"),
-            # 31 exists as a release, not as a release group.
             (alias_file, aliases.replace(b"910\t41\t", b"910\t31\t", 1),
              "release_group_alias references missing release_group 31"),
             (alias_file, aliases.replace(b"\tt\tf\n", b"\ttrue\tf\n", 1), "invalid primary_for_locale"),
@@ -567,7 +556,6 @@ class WorkAliasProjectionTest(AliasProjectionTestCase):
             (None, "missing input file:"),
             (b"broken\n", "expected 16 fields"),
             (aliases + first_row, "UNIQUE constraint failed: work_alias.id"),
-            # 51 exists as a recording, not as a work. Keep valid aliases too.
             (aliases.replace(b"920\t80\t", b"920\t51\t", 1), "work_alias references missing work 51"),
             (aliases.replace(b"\tt\tf\n", b"\ttrue\tf\n", 1), "invalid primary_for_locale"),
             (aliases.replace(rb"\303\x89tude", rb"\303tude", 1), "invalid COPY text in name or locale"),
@@ -646,7 +634,6 @@ class WorkProjectionTest(ProjectionTestCase):
                     path.unlink()
                 else:
                     path.write_bytes(changed)
-                # Use a fresh timestamp except when testing the reuse check.
                 mode = {} if error.startswith("already has") else {"DUMP_TS": "2025-02-04T04:05:06Z"}
                 refused = self.run_etl(self.raw, **mode)
                 path.write_bytes(work if table == "work" else lookup)
@@ -678,7 +665,6 @@ class RecordingWorkProjectionTest(ProjectionTestCase):
                 b"404\t216\t50\t80", b"405\t216\t50\t81",
             )
         ))
-        # Referencing 216 above must not admit it to the URL slice.
         with (self.raw / "l_recording_url").open("ab") as relations:
             relations.write(b"499\t216\t50\t999\t0\t" + timestamp + b"\t0\t\\N\t\\N\n")
 
@@ -801,13 +787,12 @@ class RecordingRecordingProjectionTest(ProjectionTestCase):
         edges = self.raw / self.source
         row = edges.read_bytes().splitlines(keepends=True)[-2]
         with edges.open("ab") as out:
-            out.write(row.replace(b"323\t214", b"325\t216", 1))  # Equivalent type name.
-            out.write(row.replace(b"323\t214", b"327\t217", 1))  # Distinct type, same pair.
+            out.write(row.replace(b"323\t214", b"325\t216", 1))
+            out.write(row.replace(b"323\t214", b"327\t217", 1))
             out.write(row.replace(b"323\t214\t50\t51", b"326\t214\t50\t52", 1))
         a = b"88888888-8888-4888-8888-888888888888"
         b = b"DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD"
         tail = b"\t2025-02-03T04:05:06Z\n"
-        # Decoded 'alternate take' sorts before 'cover', unlike the raw COPY spellings.
         expected = (a + b"\t" + b + b"\talternate take" + tail + a + b"\t" + b + b"\t\\143over" + tail
                     + a + b"\t" + third_mbid + b"\tcover" + tail + b + b"\t" + a + b"\tcover" + tail)
         video = (ROOT / "tests" / "expected" / self.video).read_bytes()
@@ -860,8 +845,6 @@ class RecordingRecordingProjectionTest(ProjectionTestCase):
                 self.assertEqual({p.name: p.read_bytes() for p in self.curated.iterdir()}, expected)
 
     def test_invalid_references_refuse_without_changing_published_snapshot(self):
-        # Recording 52 is referenced only by a video edge, never by an alias
-        # or a song relation that could mask missing video validation.
         video_mbid = b"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         recording = (self.raw / "recording").read_bytes().splitlines(keepends=True)[-1]
         with (self.raw / "recording").open("ab") as out:
@@ -926,7 +909,6 @@ class ArtistRelationProjectionTest(ProjectionTestCase):
             ))
             name = f"mbdump-artist_{target}.tsv"
             self.expected[target] = (ROOT / "tests" / "expected" / name).read_bytes()
-        # A sidecar-only link must not admit an otherwise orphaned URL edge.
         for table, entity in (("l_artist_url", 10), ("l_recording_url", 50)):
             with (self.raw / table).open("a") as rows:
                 rows.write(f"800\t700\t{entity}\t999{self.edge_tail}")
@@ -1055,7 +1037,6 @@ class LabelAliasProjectionTest(AliasProjectionTestCase):
             (None, "missing input file:"),
             (b"broken\n", "expected 16 fields"),
             (aliases + first_row, "UNIQUE constraint failed: label_alias.id"),
-            # 30 exists as a release, not as a label. Other aliases stay valid.
             (aliases.replace(b"930\t71\t", b"930\t30\t", 1), "label_alias references missing label 30"),
             (aliases.replace(b"\tt\tf\n", b"\ttrue\tf\n", 1), "invalid primary_for_locale"),
             (aliases.replace(rb"\303\x89tiquette", rb"\303tiquette", 1), "invalid COPY text in name or locale"),
@@ -1076,7 +1057,6 @@ class LabelAliasProjectionTest(AliasProjectionTestCase):
 
 class LabelProjectionTest(ProjectionTestCase):
     def test_labels_and_decoded_edges_match_streamed_gzip(self):
-        # 255 decoded characters, but more than 255 COPY bytes.
         boundary = "é" * 254 + r"\t"
         types = self.raw / "label_type"
         types.write_bytes(types.read_bytes().replace(rb"Original\tProduction", boundary.encode()))
@@ -1092,7 +1072,6 @@ class LabelProjectionTest(ProjectionTestCase):
         for table in tables:
             key = f"mbdump/{table}"
             members[key] = b"".join(reversed(members[key].splitlines(keepends=True)))
-        # The streamed copy has only the alternate spelling for this edge.
         key = "mbdump/release_label"
         members[key] = b"".join(line for line in members[key].splitlines(keepends=True)
                                 if not line.startswith((b"5\t", b"7\t")))
@@ -1158,14 +1137,12 @@ class LabelProjectionTest(ProjectionTestCase):
 
 
 class ExtrasProjectionTest(ProjectionTestCase):
-    """MB_ETL_KEEP_DIR: the parity mirror sidecars, scoped to the keep lists."""
 
     def setUp(self):
         super().setUp()
         self.keep = ROOT / "tests" / "fixtures" / "keep"
         self.expected = ROOT / "tests" / "expected" / "extras"
         ts = "\t0\t2025-01-01 00:00:00+00\t0\t\t\n"
-        # Link 278/279 are two instrument links of one artist-recording pair; 280 has no attributes.
         for table, rows in (
             ("l_artist_recording", ((600, 278, 10, 50), (601, 279, 10, 50), (602, 280, 10, 50), (603, 280, 20, 51))),
             ("l_recording_work", ((610, 281, 50, 80), (611, 281, 51, 81))),

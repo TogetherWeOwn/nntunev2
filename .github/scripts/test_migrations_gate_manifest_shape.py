@@ -1,28 +1,3 @@
-"""Pin migrations-gate manifest-shape exit-2 mapping.
-
-Contract under test (lines refer to migrations_gate.py at ba9820c8):
-
-* A manifest with zero ``[[migration]]`` tables exits 2 with
-  ``must contain [[migration]] tables`` on stderr (load_manifest at :53).
-* An entry missing ``sha256`` exits 2 with
-  ``requires file, target, and sha256`` on stderr (load_manifest at :55-56).
-* An entry with a non-string field exits 2 with
-  ``fields must be strings`` on stderr (load_manifest at :57-58).
-* An unlistable migrations dir exits 2 with ``cannot list migrations``
-  on stderr (check_manifest at :75).
-* Each shape case routes through ``main()`` (:244-246) returning exactly 2,
-  leaving stdout empty and emitting no traceback: a malformed manifest must
-  never render as "0 violations, exit 0" nor as confusable drift (exit 1).
-* Exit 2 is distinct from the exit-1 verdicts: a checksum mismatch exits 1
-  with a ``migrations-gate:`` verdict line on stdout.
-
-Seam notes: temporary fixture trees only (tempfile, never the real
-``migrations/`` tree). The unlistable-dir failure is injected with
-``mock.patch`` on ``Path.rglob`` because permission bits are not portable
-(a root-run CI ignores ``chmod 0``). Only the listing raises; manifest and
-SQL reads use the real implementation.
-"""
-
 import contextlib
 import hashlib
 import io
@@ -89,7 +64,6 @@ class ManifestShapeTestCase(unittest.TestCase):
         )
 
     def run_gate_inprocess(self, *args, rglob_failure=None):
-        """Run migrations_gate.main with stdout/stderr captured."""
         stdout_buf = io.StringIO()
         stderr_buf = io.StringIO()
         patcher = (

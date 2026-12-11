@@ -1,15 +1,3 @@
-//! `mb-validate`: stdin/file TSV validator for the mb-import container job.
-//!
-//! Validate mode reads one curated dump file (or chunk of it), writes the
-//! normalized valid rows for `COPY` and the poison rows for the dead-letter
-//! table, and prints a `valid=<n> poison=<m>` summary. Poison rows are
-//! expected data, so they never change the exit code.
-//!
-//! Plan mode prints the 1-based inclusive chunk ranges still pending after
-//! the resume cursor, one `start-end` per line.
-//!
-//! Exit codes: 0 success, 2 usage or I/O error.
-
 use mb_import_validate::{escape_poison_field, plan_chunks, reason, Table};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -91,9 +79,6 @@ fn run_validate(args: &[String]) {
             std::process::exit(2);
         });
 
-    // Split on LF only: a raw CR stays inside the field (COPY text data),
-    // matching how Postgres reads the same file. A trailing newline ends
-    // the last line; it is not an extra empty line.
     let mut parts: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
     if bytes.last() == Some(&b'\n') {
         parts.pop();
@@ -102,8 +87,6 @@ fn run_validate(args: &[String]) {
         parts.clear();
     }
 
-    // Both COPY outputs store line_no as a Postgres BIGINT. Check the full
-    // range before touching the output files, including rows that are poison.
     if !parts.is_empty() && offset.saturating_add(parts.len() as u64) > i64::MAX as u64 {
         eprintln!("mb-validate: line numbers exceed the Postgres BIGINT range");
         std::process::exit(2);
@@ -123,10 +106,6 @@ fn run_validate(args: &[String]) {
     let mut poison_n: u64 = 0;
     for (idx, chunk) in parts.iter().enumerate() {
         let line_no = offset + idx as u64 + 1;
-        // Every write below is checked: a short valid.tsv (disk full,
-        // closed pipe) must exit 2, never print counts that claim the chunk
-        // validated cleanly — import.sh advances the cursor on those counts,
-        // so a silent short write would skip rows forever on rerun.
         match String::from_utf8(chunk.to_vec()) {
             Err(_) => {
                 let lossy = String::from_utf8_lossy(chunk);
@@ -144,8 +123,6 @@ fn run_validate(args: &[String]) {
                 poison_n += 1;
             }
             Ok(line) => {
-                // Strip one trailing CR from CRLF input so CRLF dumps
-                // validate like the LF dumps COPY would read line-wise.
                 let line = line.strip_suffix('\r').unwrap_or(&line);
                 match mb_import_validate::validate_line(table, line_no, line) {
                     Ok(normalized) => {

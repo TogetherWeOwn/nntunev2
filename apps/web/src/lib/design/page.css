@@ -1,9 +1,3 @@
-/* The page template for everything that is not a collection: Settings, Account, Requests, Admin,
- * and (as .nt-auth) the sign-in pages outside the app shell. Flat sections on
- * the pane, elevated panels for grouped content, pill buttons, filled fields, chips for tabs and
- * one table look shared with the track table. Palette tokens only.
- */
-
 .nt-page {
 	display: grid;
 	align-content: start;
@@ -22,7 +16,6 @@
 .nt-page a:not(.nt-button, .nt-chip, .nt-row) { color: var(--nt-fg); text-underline-offset: 0.2em; }
 .nt-page a:not(.nt-button, .nt-chip, .nt-row):hover { color: var(--nt-accent); }
 
-/* A group of rows: label and detail on the left, a control or chevron on the right. */
 .nt-rows { display: grid; margin: 0; padding: 0; list-style: none; }
 .nt-row {
 	display: flex;
@@ -38,7 +31,6 @@
 .nt-row:is(:hover, :focus-within) { background: var(--nt-shell-hover); }
 .nt-row small, .nt-row p { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 
-/* Grouped content that needs a surface: a plan summary, a form, a notice. */
 .nt-panel, .nt-page [role='alert']:not(:empty) {
 	display: grid;
 	gap: var(--nt-space-px-12);
@@ -50,7 +42,6 @@
 .nt-page [role='alert']:not(:empty) { color: var(--nt-bad-text); }
 .nt-empty { padding: var(--nt-space-px-32) var(--nt-space-px-16); color: var(--nt-fg-muted); text-align: center; }
 
-/* Chips: tabs and filters. */
 .nt-chips { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
 .nt-chip {
 	display: inline-flex;
@@ -69,7 +60,6 @@
 .nt-chip:hover { background: var(--nt-shell-hover); }
 .nt-chip:is([aria-current='page'], [aria-pressed='true']) { background: var(--nt-fg); color: var(--nt-bg); }
 
-/* Buttons are pills. Primary is the accent; ghost is an outline. */
 .nt-page .nt-button, .nt-auth .nt-button {
 	display: inline-flex;
 	align-items: center;
@@ -94,7 +84,6 @@
 .nt-page .nt-button:disabled, .nt-auth .nt-button:disabled { opacity: 0.55; cursor: default; }
 .nt-actions { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-12); }
 
-/* Fields: a label over a filled input. */
 .nt-field { display: grid; gap: var(--nt-space-px-8); font-weight: var(--nt-weight-strong); }
 :is(.nt-page, .nt-auth) :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea, select) {
 	inline-size: 100%;
@@ -113,7 +102,6 @@
 :is(.nt-page, .nt-auth) :is(input, textarea, select)[aria-invalid='true'] { border-color: var(--nt-bad-text); }
 :is(.nt-page, .nt-auth) :is(input, textarea, select):hover:not(:disabled) { border-color: var(--nt-fg); }
 
-/* Tables look like the track table: a quiet sticky header, 56px rows, a hover fill. */
 .nt-table-wrap { max-inline-size: 100%; overflow-x: auto; }
 .nt-table { inline-size: 100%; border-collapse: collapse; }
 .nt-table thead th {
@@ -135,7 +123,6 @@
 .nt-table tbody th { padding: var(--nt-space-px-8) var(--nt-space-px-16); font-weight: var(--nt-weight-body); text-align: start; }
 .nt-table .nt-num { text-align: end; font-variant-numeric: tabular-nums; }
 
-/* The sign-in pages: one centred card on the page. */
 .nt-auth {
 	display: grid;
 	gap: var(--nt-space-px-24);

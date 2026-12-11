@@ -1,10 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Builder-owned regressions complementing the protected demo-tab-title bank.
- * Catch a raw-status title predicate and missing real-page teardown cleanup.
- * Only native media is mocked; title writes and SvelteKit lifecycles stay real.
- */
 const STATIC_TITLE = 'NNTune — player resilience demo';
 const SECOND_TITLE = 'Second Signal — Fixture Band';
 const PRICING_TITLE = 'Plans and pricing — NNTune v2';
@@ -28,8 +23,6 @@ async function openPlayer(page: Page): Promise<void> {
 }
 
 async function navigateWithinDocument(page: Page, path: string): Promise<void> {
-	// An ordinary same-origin anchor exercises the real client router, unlike
-	// page.goto (which destroys the document and hides component cleanup).
 	await page.evaluate((href) => {
 		const link = document.createElement('a');
 		link.id = 'tab-title-navigation';

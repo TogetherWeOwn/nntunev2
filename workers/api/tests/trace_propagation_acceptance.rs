@@ -1,15 +1,3 @@
-//! Acceptance tests: api worker structured logging + trace-ID propagation.
-//!
-//! Pins the runtime contract from `docs/logging-standard.md`: the api emitter
-//! renders the exact six-key envelope through the real constructor, inbound
-//! `x-trace-id` values are kept only when valid (otherwise a fresh 128-bit ID
-//! is generated and the invalid value is never trusted or logged), and
-//! credential-shaped fields never become log lines.
-//!
-//! These tests link the shared emitter through the api crate's `logging`
-//! re-export, so they fail without the worker-logging runtime and pass with it.
-//! Static fixtures only: no live Cloudflare tail, no network.
-
 use nntune_api::logging::{fields_from_json, Level, LogRecord, Worker, TRACE_HEADER};
 
 const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";

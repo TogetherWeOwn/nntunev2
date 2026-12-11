@@ -52,8 +52,6 @@ def withdrawal_sql(pins, stage, cleanup_oid=None):
         sql += "SELECT pg_stat_clear_snapshot();\n" + drained
     if stage == "withdraw":
         sql += drained
-        # Leave the committed fence in place if teardown must stop. Only
-        # ACL revocation is allowed, even on this disposable cluster.
         sql += require(f"""NOT EXISTS (SELECT FROM pg_shdepend
             WHERE refclassid = 'pg_authid'::regclass AND refobjid IN ({ids})
               AND NOT (deptype = 'a' AND dbid IN (0, {pins['database_oid']})))""")

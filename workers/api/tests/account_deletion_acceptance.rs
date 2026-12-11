@@ -1,9 +1,3 @@
-//! Test-only contract pins for scheduled account deletion.
-//!
-//! These checks read migration/SQL text and exercise only pure outcome
-//! mapping. They do not contact a database or network. The implementation
-//! belongs in the API module and a forward-only migration.
-
 use nntune_api::account_deletion::{
     CANCEL_ACCOUNT_DELETION_SQL, LOCK_ACCOUNT_DELETION_USER_SQL, OPERATION_STATUS_SQL,
     START_ACCOUNT_ERASURE_SQL,

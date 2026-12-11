@@ -1,25 +1,3 @@
-//! `GET /v1/artists/{mbid}` and `GET /v1/release-groups/{mbid}`: artist and
-//! album pages over the whole MusicBrainz mirror.
-//!
-//! Every lookup is a primary-key or `mb_release` index read (`artist_mbid`,
-//! `release_group_mbid`); `mb_release_group` has no artist index, so an
-//! artist's albums are found through their releases. Each edition of an album
-//! (the rule below) is its own card on the artist page, opened by one of its
-//! releases and showing that release's cover. MusicBrainz has no
-//! popularity data: top tracks are the ones the caller can already play,
-//! then the recordings of the artist's earliest Album-type releases. The
-//! candidates are the first few editions of each album group: every edition of
-//! a prolific artist would crowd a published album out, but editions share only
-//! some recordings, so one is not enough. Candidates carry no titles; only the
-//! ten shown are read from `mb_recording` and `mb_release`, because joining all
-//! of them there is most of a first visit's time.
-//!
-//! An album page shows one edition of its release group. Releases with the
-//! same tracklist in the same year are pressings of one edition (country
-//! reprints, CD and digital). Anything else is its own edition, listed under
-//! "versions" and opened by its release id: another tracklist, or the same one
-//! reissued in a later year, which may be remastered. A release without a year
-//! cannot be shown to match, so it stands alone.
 //! MusicBrainz gives a remaster the original's recording MBIDs, so an edition
 //! never plays a copy published under another edition of the same album.
 
@@ -47,12 +25,6 @@ const TOP_TRACKS: usize = 10;
 pub(crate) const ARTIST_SQL: &str =
     "SELECT mbid::text AS mbid, name, type, country::text AS country \
      FROM mb_artist WHERE mbid = $1::text::uuid";
-// A card per edition, by the album page's rule (see `GROUP_EDITIONS_SQL`), for
-// the newest 200 groups (with ties) and at most 500 cards, the web's `ROW_LIMIT`.
-// Only those groups are joined to `mb_release_group`; a prolific artist has up
-// to thousands. A card is the edition's first release, so `reissue` marks one
-// dated after its group's earliest edition. `$2` is the recordings the caller
-// can play, or NULL for every edition: only groups and editions holding one stay.
 const ARTIST_ALBUMS_SQL: &str =
     "WITH grp AS (SELECT g.mbid, g.name, g.\"type\", g.artist_mbid, h.year \
        FROM (SELECT gid, year FROM (SELECT r.release_group_mbid AS gid, min(r.year) AS year, \
@@ -91,16 +63,9 @@ pub(crate) const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, relea
      SELECT t.recording_mbid::text AS mbid, rel.mbid::text AS release_mbid, rel.year \
      FROM rel JOIN mb_track t ON t.release_mbid = rel.mbid \
      ORDER BY rel.ord ASC, t.medium_no ASC, t.track_no ASC LIMIT 2000";
-// The recordings on the artist's own releases, so a playable-only page asks the private
-// catalogue about these and not the other way round. The limit counts track rows, not
-// recordings: the join streams, so a "Various Artists"-sized release list stops early
-// instead of sorting every row, and a normal artist (Taylor Swift: 27k rows) fits whole.
 const ARTIST_RECORDINGS_SQL: &str = "SELECT t.recording_mbid::text AS mbid \
      FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
      WHERE r.artist_mbid = $1::text::uuid LIMIT 50000";
-// One "recording release" string per shown track, not two arrays: a second
-// array's code pushed the browser playback Worker over its Wasm ceiling.
-// The artist's playable recordings, on the earliest release that holds each.
 const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
        (SELECT DISTINCT ON (t.recording_mbid) t.recording_mbid::text AS mbid, \
          t.release_mbid::text AS release_mbid, r.year \
@@ -109,8 +74,6 @@ const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
        ORDER BY t.recording_mbid, (r.release_type = 'Album') DESC NULLS LAST, \
          r.year ASC NULLS LAST, r.mbid ASC) p \
      ORDER BY year ASC NULLS LAST, release_mbid ASC, mbid ASC LIMIT 2000";
-// The release artists of the given recordings, most represented first. A
-// "Various Artists" compilation is not an artist to recommend from.
 #[cfg(not(feature = "browser-playback-worker"))]
 const PLAYLIST_ARTISTS_SQL: &str = "SELECT r.artist_mbid::text AS mbid FROM mb_track t \
      JOIN mb_release r ON r.mbid = t.release_mbid \
@@ -127,8 +90,6 @@ const TITLES_SQL: &str = concat!(
     display_title_join!()
 );
 
-/// What a shown track still needs from the mirror: its title and length and
-/// its release's title, by recording.
 pub type Titles = HashMap<String, (String, Option<i32>, String)>;
 const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
      (SELECT min(r.year) FROM mb_release r WHERE r.release_group_mbid = g.mbid) AS year, \
@@ -136,13 +97,6 @@ const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\
      FROM mb_release_group g LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
      WHERE g.mbid = COALESCE((SELECT release_group_mbid FROM mb_release WHERE mbid = $1::text::uuid), \
        $1::text::uuid)";
-// Every release of the group, grouped into editions, then the tracks of each
-// edition's first release: up to 200 whole editions and 6000 tracks, the
-// edition of `$2` (the id the page was opened by) first. Its longest title
-// names an edition: "Clayman (20th Anniversary Edition)" over a plain
-// "Clayman". The first row also lists every release of the group, so a copy on
-// an edition past the cut still counts as the album's.
-// Warm this is 1-9 ms on the mirror; a 216-release group reads 380 ms cold.
 const GROUP_EDITIONS_SQL: &str = concat!(
     "WITH rel AS (SELECT r.mbid, r.title, r.year, i.country, \
          array_agg(t.recording_mbid ORDER BY t.medium_no, t.track_no) AS recordings \
@@ -167,10 +121,6 @@ const GROUP_EDITIONS_SQL: &str = concat!(
     display_title_join!(),
     " ORDER BY kept.year ASC NULLS LAST, kept.releases[1], t.medium_no, t.track_no"
 );
-// The same editions as `GROUP_EDITIONS_SQL`, for many groups at once and with the
-// recordings of each edition in place of its tracks' titles: only the album
-// page's choice of cover reads it, so the grouping, the cap and the order must
-// stay identical to that statement.
 const GROUPS_EDITIONS_SQL: &str = "WITH rel AS (SELECT r.release_group_mbid AS gid, r.mbid, r.year, \
          array_agg(t.recording_mbid ORDER BY t.medium_no, t.track_no) AS recordings \
        FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
@@ -185,31 +135,24 @@ const GROUPS_EDITIONS_SQL: &str = "WITH rel AS (SELECT r.release_group_mbid AS g
        CASE WHEN kept.k = 1 THEN (SELECT array_agg(mbid::text) FROM rel WHERE rel.gid = kept.gid) END AS album \
      FROM kept ORDER BY kept.gid, kept.year ASC NULLS LAST, kept.releases[1]";
 
-/// One discography card: an edition of `hit`'s release group, opened by
-/// `release_mbid`, with its own title, year and cover.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtistAlbum {
     #[serde(flatten)]
     pub hit: AlbumHit,
     pub release_mbid: String,
     pub track_count: i32,
-    /// Dated after the group's earliest edition.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reissue: bool,
-    /// The group's first edition, whatever the playable filter drops.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub original: bool,
 }
 
-/// An artist with their albums and the tracks `top_tracks` ranks. Cached as
-/// [`StoredArtist`]: a candidate is only its recording, release and year.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "StoredArtist", into = "StoredArtist")]
 pub struct ArtistPage {
     pub artist: ArtistHit,
     pub albums: Vec<ArtistAlbum>,
     pub candidates: Vec<TrackHit>,
-    /// The recordings monthly listeners count over: the same set whatever `playable` says.
     pub pool: Vec<String>,
 }
 
@@ -217,9 +160,7 @@ pub struct ArtistPage {
 struct StoredArtist {
     artist: ArtistHit,
     albums: Vec<ArtistAlbum>,
-    /// Recording, release, year.
     tracks: Vec<(String, String, Option<i16>)>,
-    /// `None` when the pool is the candidates' recordings, as on a plain page.
     pool: Option<Vec<String>>,
 }
 
@@ -279,7 +220,6 @@ fn candidate(
 }
 
 impl ArtistPage {
-    /// Playable tracks first, then the rest in release order, up to ten.
     fn top_tracks(&self, available: &Playable) -> Vec<TrackHit> {
         let mut tracks = self.candidates.clone();
         tracks.iter_mut().for_each(|t| t.set_playable(available));
@@ -309,14 +249,10 @@ pub struct AlbumTrack {
     pub available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_id: Option<String>,
-    /// Not on this edition, but another version of the album plays it: a
-    /// request for it is a request for this edition.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub other_version: bool,
 }
 
-/// One version of an album: the releases sharing one tracklist and year, by
-/// id, and that tracklist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edition {
     pub releases: Vec<String>,
@@ -326,7 +262,6 @@ pub struct Edition {
     pub tracks: Vec<AlbumTrack>,
 }
 
-/// An entry of the page's "versions" list; `release_mbid` opens it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Version {
     pub release_mbid: String,
@@ -337,21 +272,15 @@ pub struct Version {
     pub playable_count: usize,
 }
 
-/// An album with every edition of its release group, earliest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlbumPage {
     pub album: AlbumInfo,
-    /// The release the page was opened by, when it was one.
     pub requested: Option<String>,
     pub editions: Vec<Edition>,
-    /// Every release of the group, also those of editions past the cut.
     pub group: Vec<String>,
 }
 
 impl Edition {
-    /// The copy this edition plays for `recording`: its own, else one from
-    /// outside the album (a single, a compilation). A copy published under
-    /// another edition of the album is different audio and never counts.
     pub fn audio<'a>(
         &self,
         available: &'a Playable,
@@ -373,7 +302,6 @@ impl Edition {
 }
 
 impl AlbumPage {
-    /// The recordings the shown edition plays.
     pub fn playable_tracks(self, available: &Playable) -> HashSet<String> {
         let (_, tracks, _) = self.resolve(available);
         tracks
@@ -388,12 +316,10 @@ impl AlbumPage {
         editions.chain(&self.group).cloned().collect()
     }
 
-    /// Every recording of every edition, which is what the page asks about.
     fn track_mbids(&self) -> impl Iterator<Item = &str> {
         (self.editions.iter()).flat_map(|e| e.tracks.iter().map(|t| t.mbid.as_str()))
     }
 
-    /// The distinct recordings of every edition, sorted.
     pub(crate) fn recordings(&self) -> Vec<&str> {
         let mut mbids: Vec<&str> = self.track_mbids().collect();
         mbids.sort_unstable();
@@ -401,17 +327,10 @@ impl AlbumPage {
         mbids
     }
 
-    /// The release whose cover the page shows, opened without a release: a
-    /// list card that shows it agrees with the page it opens. `None` for an
-    /// album with no edition, which keeps the group's cover.
     pub fn shown_release(self, available: &Playable) -> Option<String> {
         self.resolve(available).0.release_mbid
     }
 
-    /// The opened release's edition, else the one with the most playable
-    /// tracks, then the fewest unplayable, then the earliest. With nothing
-    /// playable only the date counts, or the shortest sampler would stand for
-    /// the album.
     fn resolve(mut self, available: &Playable) -> (AlbumInfo, Vec<AlbumTrack>, Vec<Version>) {
         let album = self.releases();
         let mut editions = std::mem::take(&mut self.editions);
@@ -443,7 +362,6 @@ impl AlbumPage {
                 (Reverse(playable), (playable > 0).then_some(missing), i)
             })
         });
-        // An opened pressing keeps its own id, so the link it came from holds.
         let link = |i: usize, e: &Edition| match (opened == Some(i), &self.requested) {
             (true, Some(r)) => r.clone(),
             _ => e.releases.first().cloned().unwrap_or_default(),
@@ -491,14 +409,12 @@ pub enum Page {
     Album(AlbumPage),
 }
 
-/// A row with its play count, when enough members played it.
 #[derive(Serialize)]
 struct Played<T> {
     #[serde(flatten)]
     row: T,
     #[serde(skip_serializing_if = "Option::is_none")]
     plays: Option<i64>,
-    /// Every credited artist of an album row, when the mirror holds them.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     credit: Option<Credit>,
 }
@@ -519,8 +435,6 @@ fn plays_of(plays: &Plays, track_id: &Option<String>) -> Option<i64> {
 }
 
 impl Page {
-    /// The playable track ids a page may show a count for, and the artist's
-    /// own, whose listeners make `monthly_listeners`.
     pub fn play_targets(&self, available: &Playable) -> (Vec<String>, Vec<String>) {
         let ids = |mbids: Vec<&str>| -> Vec<String> {
             let copies = mbids.into_iter().flat_map(|mbid| available.copies(mbid));
@@ -538,7 +452,6 @@ impl Page {
         }
     }
 
-    /// The recordings whose full artist credit the response shows.
     pub fn credit_targets(&self, available: &Playable) -> Vec<String> {
         match self {
             Self::Artist(page) => page
@@ -550,7 +463,6 @@ impl Page {
         }
     }
 
-    /// The distinct recordings whose `available` flag the response needs.
     pub fn recordings(&self) -> Vec<&str> {
         let mut mbids: Vec<&str> = match self {
             Self::Artist(page) => page.candidates.iter().map(|t| t.mbid.as_str()).collect(),
@@ -561,9 +473,6 @@ impl Page {
         mbids
     }
 
-    /// The shown tracks whose titles are not read yet, each as "recording
-    /// release": only the page's few top tracks, so the mirror's recording and
-    /// release tables are read for ten rows, not for every candidate.
     pub fn untitled(&self, available: &Playable) -> Vec<String> {
         match self {
             Self::Artist(page) => page
@@ -576,7 +485,6 @@ impl Page {
         }
     }
 
-    /// `playable_only` drops an album's tracks the caller cannot play.
     pub fn render(
         self,
         available: &Playable,
@@ -588,7 +496,6 @@ impl Page {
         match self {
             Self::Artist(page) => {
                 let mut tracks = page.top_tracks(available);
-                // The artist's own tracks; a recording with credit rows is overwritten below.
                 let credit = Credit::single(Some(&page.artist.mbid), Some(&page.artist.name));
                 for track in &mut tracks {
                     track.set_credit(credit.clone());
@@ -639,7 +546,6 @@ pub(crate) fn param<'a>(mbid: &'a &str) -> (&'a (dyn ToSql + Sync), Type) {
     (mbid, Type::TEXT)
 }
 
-/// Titles for the few tracks a page shows, given as "recording release".
 pub(crate) async fn titles(db: &impl PgQuery, wanted: &[String]) -> Result<Titles, Error> {
     let rows = db
         .query_typed(TITLES_SQL, &[(&wanted, Type::TEXT_ARRAY)])
@@ -658,7 +564,6 @@ pub(crate) async fn titles(db: &impl PgQuery, wanted: &[String]) -> Result<Title
         .collect()
 }
 
-/// The artists a set of recordings is most often released by.
 #[cfg(not(feature = "browser-playback-worker"))]
 pub(crate) async fn playlist_artists(
     db: &impl PgQuery,
@@ -670,7 +575,6 @@ pub(crate) async fn playlist_artists(
     rows.iter().map(|row| row.try_get("mbid")).collect()
 }
 
-/// Read a page on one mirror transaction; `None` when the id is unknown.
 pub(crate) async fn read(
     db: &impl PgQuery,
     kind: Kind,
@@ -728,7 +632,6 @@ async fn artist_page(
             row.try_get("year")?,
         ));
     }
-    // A playable-only page lists other recordings than the plain one; listeners count over the plain set either way.
     let pool = match only {
         None => candidates.iter().map(|t| t.mbid.clone()).collect(),
         Some(_) => {
@@ -765,9 +668,6 @@ async fn artist_page(
     }))
 }
 
-/// The editions of each of `groups` as the album page builds them, without
-/// titles or countries: enough to say which edition the page shows. A group the
-/// mirror lacks, or one with no release holding tracks, is absent.
 pub(crate) async fn group_editions(
     db: &impl PgQuery,
     groups: &[&str],
@@ -831,8 +731,6 @@ pub(crate) async fn group_editions(
     Ok(pages)
 }
 
-/// `mbid` is a release group or one of its releases; the page names the group
-/// and shows the edition of the release it was opened by.
 async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>, Error> {
     let found = db.query_typed(GROUP_SQL, &[param(mbid)]).await?;
     let Some(group) = found.first() else {
@@ -900,8 +798,6 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
 mod tests {
     use super::*;
 
-    // A page the edge cache cannot read back is a silent miss, so every cached
-    // shape must survive its own round trip.
     #[test]
     fn cached_pages_read_back_as_written() {
         let artist = ArtistHit {

@@ -1,12 +1,3 @@
-//! Independently owned live-loader capacity-derivation acceptance tests.
-//! Oracle: pinned seam S:343 (whole-object deny, never truncate), S:345-354
-//! (bounds table), S:353/P1:226 (90% refusal, no live eviction), S:360/P2:404
-//! (<=50 cap, playback-first headroom, quarantine, metering, backpressure),
-//! P1:184 (cap formula, disabled-plan denial before clamp). See
-//! loader-slice-acceptance.md for the oracle, seam, matrix and proof limits.
-//! This handoff is intentionally RED until the portable seam exists.
-//! All inputs are inert synthetic counts/sizes; no clock, DB, vault or pool.
-
 use nntune_stream::loader::{
     derive_capacity, CapacityGrant, CapacityRequest, LoaderDenial, MAX_ACTION_ROWS,
     MAX_AUDIT_OUTBOX, MAX_EFFECTIVE_CONNECTIONS, MAX_GLOBAL_SCOPES,
@@ -74,9 +65,6 @@ fn effective_cap_is_the_minimum_clamped_to_fifty() {
 
 #[test]
 fn nonpositive_or_oversize_caps_deny_before_any_clamp() {
-    // P1:184: validate each cap positive and the provider cap at most 50
-    // before the min/50 clamp. A zero plan is disabled entitlement, denied
-    // as authorization; unusable stored values deny as unavailable.
     for (provider, plan) in [(0, 5), (5, 0), (0, 0), (-1, 5), (5, -1), (-3, -3)] {
         let mut req = request();
         req.provider_cap = provider;
@@ -107,9 +95,6 @@ fn whole_object_bound_compares_the_full_width() {
 
 #[test]
 fn disabled_plan_denial_precedes_the_existing_clamp_helper() {
-    // The existing pool helper clamps zero to one; the loader must never
-    // route a disabled plan through it. This pins the contrast so a future
-    // refactor cannot silently delegate.
     assert_eq!(effective_cap(0, 0), 1);
     assert_eq!(effective_cap(0, 5), 1);
     let mut req = request();
@@ -121,8 +106,6 @@ fn disabled_plan_denial_precedes_the_existing_clamp_helper() {
 #[test]
 fn global_ninety_percent_refusal_without_live_eviction() {
     assert_eq!(REFUSAL_USE_PERMILLE, 900);
-    // 90% is refusal; just below admits. No eviction input exists: the
-    // derivation only denies new work, never frees live records.
     let mut admit = request();
     admit.global_used = 89_999;
     admit.global_bound = MAX_RETAINED_JTIS;
@@ -131,7 +114,6 @@ fn global_ninety_percent_refusal_without_live_eviction() {
     refuse.global_used = 90_000;
     refuse.global_bound = MAX_RETAINED_JTIS;
     deny_unavailable(&refuse);
-    // Saturated counters must fail closed, never wrap to admit.
     let mut saturated = request();
     saturated.global_used = u64::MAX;
     saturated.global_bound = MAX_RETAINED_JTIS;
@@ -166,8 +148,6 @@ fn per_owner_ceilings_deny_at_the_bound() {
 
 #[test]
 fn second_resolve_attempt_for_a_jti_only_denies() {
-    // S:353: two resolve attempts per JTI are retained, but the second can
-    // only deny, so any recorded prior attempt fails a new one closed.
     let mut first = request();
     first.resolve_used = 0;
     grant(&first);
@@ -187,8 +167,6 @@ fn quarantine_denies_before_slot_accounting() {
 
 #[test]
 fn playback_takes_the_last_slot_while_other_lanes_keep_headroom() {
-    // Mirrors the pool's reserve rule exactly: Playback reserve 0,
-    // Prefetch/Ingest reserve 1 (playback-first headroom).
     let mut last = request();
     last.provider_cap = 4;
     last.plan_cap = 4;

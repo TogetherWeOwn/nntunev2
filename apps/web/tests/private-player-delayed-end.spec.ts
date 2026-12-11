@@ -47,7 +47,6 @@ test('a delayed private track end leaves the selected replacement playing until 
 						const retired = !this.isConnected;
 						const aborted = callbacks.every(({ signal }) => signal.aborted);
 						let settlement: Promise<unknown[]> | undefined;
-						// Redispatch on the retired element so each callback sees its original currentTarget.
 						add.call(this, 'ended', (event) => {
 							settlement = Promise.all(callbacks.map(({ listener }) => listener.call(this, event)));
 						}, { once: true });
@@ -79,7 +78,6 @@ test('a delayed private track end leaves the selected replacement playing until 
 			node.addEventListener('ended', (event) => resolve({
 				trusted: event.isTrusted, source: node.currentSrc, at: event.timeStamp
 			}), { once: true });
-			// Leave two seconds for the decoder to play through to its native end.
 			node.currentTime = node.duration - 2;
 		}));
 	};
@@ -90,7 +88,6 @@ test('a delayed private track end leaves the selected replacement playing until 
 	for (const track of tracks) {
 		await queueSong(page.getByTestId(library.item).filter({ hasText: track.title }));
 	}
-	// The fixture learns the media path's session ID when it issues the first grant.
 	const [firstGrant] = await Promise.all([
 		page.waitForResponse((response) => response.url() === grantUrl && response.request().method() === 'POST' &&
 			response.request().postDataJSON()?.track_id === first.id),

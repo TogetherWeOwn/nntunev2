@@ -1,12 +1,7 @@
-//! `GET /v1/admin/ripping-suspects`: the log-only detector's findings. It
-//! reads only; no route here changes an account.
-
 use super::*;
 
 pub(super) const ADMIN_PATH: &str = "/v1/admin/ripping-suspects";
 
-/// The setting, the window, and the members whose last week of plays shows a
-/// pattern, each with the patterns named.
 pub(super) async fn overview<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,

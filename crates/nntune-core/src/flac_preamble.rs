@@ -51,15 +51,10 @@ fn fill(input: &mut &[u8], dst: &mut [u8], filled: &mut usize) -> bool {
 }
 
 impl FlacPreamble {
-    /// STREAMINFO byte bounds are available once the preamble reaches audio.
-    /// Zero in either size field means that bound is unknown.
     pub(crate) fn frame_sizes(&self) -> &RangeInclusive<u64> {
         &self.frame_sizes
     }
 
-    /// `None` means more metadata is needed; EOF in this state is invalid.
-    /// The returned audio tail borrows the original input, including on the
-    /// call where the final metadata block ends. No payload is buffered.
     pub(crate) fn push<'a>(
         &mut self,
         bytes: &'a [u8],

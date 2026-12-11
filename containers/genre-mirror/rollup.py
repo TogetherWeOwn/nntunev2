@@ -1,9 +1,3 @@
-"""Resolve supplied genre and artist rows offline; callers own all IO.
-
-Manual precedence is a resolution rule, not authorization to ingest manual
-or file-tag data. Inputs must be appropriately licensed and bounded by callers.
-"""
-
 from graph import Graph
 from overrides import Overrides
 from roots import Roots
@@ -17,7 +11,6 @@ def _qkey(qid):
 
 
 def resolve(genres, parents, memberships, config):
-    """Return deterministic genre/artist roots and per-genre diagnostics."""
     validate_config(config, genres)
     present = _present_set(genres)
     if type(parents) is not list or type(memberships) is not list:

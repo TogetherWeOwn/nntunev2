@@ -1,8 +1,3 @@
-//! `GET /internal/v1/live-play`: the Stream Worker's relay to the music
-//! source's live bytes for a play the account has a live grant for. The grant
-//! authorises the read; the source key stays here and never reaches Stream
-//! or the client. Only the Stream service binding's host is served.
-
 use std::{pin::Pin, task::Context, task::Poll, time::Duration};
 
 use futures_util::future::{select, Either};
@@ -15,10 +10,8 @@ use crate::play_grant::{verify_live, LiveGrant, PLAY_GRANT_SECRET_VAR};
 
 pub const RELAY_PATH: &str = "/internal/v1/live-play";
 const SERVICE_HOST: &str = "nntune-api";
-/// The source holds a request open up to 25 s for the first bytes.
 const OPEN_MS: u64 = 30_000;
 
-/// The verified grant of a relay call, or 401.
 pub(crate) fn grant_of(
     secret: &[u8],
     authorization: Option<&str>,
@@ -30,8 +23,6 @@ pub(crate) fn grant_of(
         .ok_or(401)
 }
 
-/// The checked source request for a verified grant, or 416 for a range the
-/// source is never asked for.
 pub(crate) fn plan(
     config: &MusicSourceConfig,
     grant: &LiveGrant,
@@ -41,8 +32,6 @@ pub(crate) fn plan(
     live_request(config, &job, range).map_err(|_| 416u16)
 }
 
-/// The status Stream sees for the source's answer. A rejected source key is
-/// never surfaced as such.
 pub(crate) fn relayed_status(source: u16) -> u16 {
     match source {
         200 | 206 | 416 => source,
@@ -52,8 +41,6 @@ pub(crate) fn relayed_status(source: u16) -> u16 {
     }
 }
 
-/// The response headers worth passing: the stable total and length, the
-/// type, and the retry hint on a refusal.
 pub(crate) const PASSED_HEADERS: [&str; 5] = [
     "content-type",
     "content-range",
@@ -75,22 +62,20 @@ impl<S: Stream> Stream for Guarded<S> {
     }
 }
 
+fn on_service_host(url: &url::Url) -> bool {
+    url.host_str() == Some(SERVICE_HOST)
+}
+
 fn status_only(status: u16) -> worker::Result<worker::Response> {
     Ok(worker::Response::empty()?.with_status(status))
 }
 
-/// `lease_held` says whether the grant's play still holds a lease slot
-/// (`None`: the check could not run). Every read re-checks it, so a play
-/// that was replaced, ended or lapsed stops streaming at its next read.
 pub(crate) async fn relay(
     req: &worker::Request,
     env: &worker::Env,
     lease_held: impl AsyncFnOnce(&LiveGrant) -> Option<bool>,
 ) -> worker::Result<worker::Response> {
-    let on_service_host = req
-        .url()
-        .is_ok_and(|url| url.host_str() == Some(SERVICE_HOST));
-    if !on_service_host || req.method() != worker::Method::Get {
+    if !req.url().is_ok_and(|url| on_service_host(&url)) || req.method() != worker::Method::Get {
         return status_only(404);
     }
     let header = |name| req.headers().get(name).ok().flatten();
@@ -193,7 +178,6 @@ mod tests {
         assert!(request
             .headers
             .contains(&("Range".into(), "bytes=1048576-".into())));
-        // The read follows the signed job, whatever the caller sends.
         let other = bearer("job_8", SECRET);
         let grant = grant_of(SECRET, Some(&other), NOW).unwrap();
         let request = plan(&config(), &grant, None).unwrap();
@@ -231,5 +215,23 @@ mod tests {
         assert!(!PASSED_HEADERS
             .iter()
             .any(|h| h.contains("auth") || h.contains("cookie")));
+    }
+
+    #[test]
+    fn only_the_stream_service_host_is_served() {
+        for (url, served) in [
+            ("https://nntune-api/internal/v1/live-play", true),
+            ("https://nntune.com/internal/v1/live-play", false),
+            (
+                "https://nntune-api.example.com/internal/v1/live-play",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                on_service_host(&url::Url::parse(url).unwrap()),
+                served,
+                "{url}"
+            );
+        }
     }
 }

@@ -1,10 +1,3 @@
-//! Security regression acceptance tests for the auth/session/vault core.
-//!
-//! Expectations come from the security contract, not implementation helpers.
-//! DNS and conditional storage are deterministic fakes; no network or database
-//! is contacted. These tests do not verify HTTP adapters, database concurrency,
-//! WebAuthn signatures, or connection-time DNS pinning.
-
 use base64::Engine as _;
 use hmac::{Hmac, KeyInit, Mac};
 use nntune_api::{auth, session, vault};
@@ -63,11 +56,6 @@ fn assert_rejected_targets(addresses: &[&str]) {
     );
 }
 
-/// Shared vectors (single owner `nntune_ssrf_guard`): every required
-/// family is rejected by both the provider and indexer validators, and
-/// every public control validates. No literal here may be copied from the
-/// shared table: forbidden and public addresses come from the imports
-/// above; the family-specific tests below keep only non-overlapping variants.
 #[test]
 fn shared_vectors_reject_forbidden_and_allow_public() {
     for raw in FORBIDDEN_VECTORS {
@@ -88,8 +76,6 @@ fn shared_vectors_reject_forbidden_and_allow_public() {
 
 #[test]
 fn targets_reject_mixed_public_and_private_dns_answers() {
-    // Public controls and the shared 6to4 vector come from the shared
-    // table (no literal copies); the private partners stay literal.
     for addresses in [
         [PUBLIC_CONTROL_VECTORS[0], "10.0.0.5"],
         ["10.0.0.5", PUBLIC_CONTROL_VECTORS[0]],
@@ -108,11 +94,6 @@ fn targets_reject_empty_dns_answers() {
 
 #[test]
 fn nntp_port_allowlist_rejects_non_allowlisted_public_ports() {
-    // F-VAULT-03 Gap 1: only 119/563 (plus documented alternates) may be
-    // saved or dialed. A public-host answer on any other port is Invalid
-    // at both save time (`validate`) and the pool dial site
-    // (`authorize_pool_dial`) — otherwise `test connection` is a port-scan
-    // primitive aimed at 22/25/3306/6379/....
     let public = dns(&["93.184.216.34"]);
     for port in [119u16, 563] {
         let cfg = vault::ProviderConfig { port, ..provider() };
@@ -142,13 +123,9 @@ fn nntp_port_allowlist_rejects_non_allowlisted_public_ports() {
 
 #[test]
 fn pool_dial_guard_rejects_bad_shape_and_private_targets_at_connect_time() {
-    // The dial-site guard re-enforces the full invariant: DNS that changed
-    // after save (now private) and malformed hosts fail even on allowlisted
-    // ports.
     let public = dns(&["93.184.216.34"]);
     assert!(vault::authorize_pool_dial("https://service.example.com/", 563, &public).is_err());
     assert!(vault::authorize_pool_dial("", 563, &public).is_err());
-    // Shared 6to4 vector comes from the shared table (no literal copy).
     for private in [["10.0.0.5"], ["127.0.0.1"], ["::1"], [FORBIDDEN_VECTORS[1]]] {
         assert!(
             vault::authorize_pool_dial(HOST, 119, &dns(&private)).is_err(),
@@ -161,9 +138,6 @@ fn pool_dial_guard_rejects_bad_shape_and_private_targets_at_connect_time() {
 
 #[test]
 fn test_connection_rate_limit_and_concurrency_trip() {
-    // F-VAULT-03 Gap 2: per-user sliding window + concurrency cap. The
-    // timestamps here stand in for rows from the shared store (Postgres/KV);
-    // the gate itself is pure so the Worker wiring stays thin.
     let recent: Vec<u64> = (0..5).map(|i| NOW - i).collect();
     assert!(
         !vault::test_attempt_allowed(&recent, NOW),
@@ -196,8 +170,6 @@ fn test_connection_rate_limit_and_concurrency_trip() {
 
 #[test]
 fn targets_preserve_hostname_and_every_vetted_public_address() {
-    // Shared public controls come from the shared table (no literal
-    // copies); the other two public addresses stay literal.
     let addresses = [
         PUBLIC_CONTROL_VECTORS[0],
         "8.8.8.8",
@@ -214,8 +186,6 @@ fn targets_preserve_hostname_and_every_vetted_public_address() {
     }
 }
 
-// Independent HMAC fixture signer. It intentionally does not use the issuer,
-// which clamps TTLs and therefore cannot produce the over-age regression token.
 fn base64url(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
@@ -237,8 +207,6 @@ fn signed_session(created_at: u64, issued_at: u64, expires_at: u64) -> String {
 
 #[test]
 fn session_rejects_signed_expiry_beyond_authentication_age_limit() {
-    // Issuance is fresh and its own TTL is only 61 seconds: authentication age,
-    // not signature, current expiry, or issuance-relative TTL, must reject it.
     let token = signed_session(NOW, NOW + ONE_DAY - 60, NOW + ONE_DAY + 1);
     assert_eq!(
         session::verify_session(SECRET, &token, NOW + ONE_DAY - 30),
@@ -387,7 +355,6 @@ fn stored_session_rejects_mismatched_identity_and_expiry() {
     }
 }
 
-// Literal digests independently computed with SHA-256 over the UTF-8 fixtures.
 const MAGIC_TOKEN: &str = "acceptance-magic-token";
 const MAGIC_HASH: &str = "0b3af4fd85f42c8834c75383107f0b8cebf7e7acdce918cd1cf5b041b5ef22f6";
 const INVITE_CODE: &str = "acceptance-invite-code";
@@ -507,7 +474,6 @@ impl auth::SingleUseStore for RecordingStore {
     }
 }
 
-// The only awaited operation is our immediately-ready, in-memory store.
 fn ready<F: Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -648,8 +614,6 @@ fn origins_reject_noncanonical_forms_and_nonexact_rp_bindings() {
             auth::AuthError::Misconfigured,
             "noncanonical origin/RP accepted: {rp:?}, {origin:?}"
         );
-        // Present hostile origins/RP IDs against a valid, origin-bound
-        // challenge; rejection must happen before a conditional storage claim.
         let record = challenge_record();
         let store = RecordingStore::new(Ok(1));
         assert_eq!(

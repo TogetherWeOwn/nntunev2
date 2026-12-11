@@ -1,5 +1,4 @@
 #!/usr/bin/python3 -I
-"""Root-owned forced SSH command for the isolated staging mirror."""
 
 import fcntl
 import hashlib
@@ -37,8 +36,6 @@ TABLES = ("artist", "release_group", "release", "recording", "track", "url", "ar
 CURSORS = """pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     SELECT string_agg(concat_ws('|',table_name,dump_id,lines_done), E'\n' ORDER BY table_name COLLATE "C")
     FROM public.mb_import_cursor), 'UTF8')), 'hex')"""
-# Digest of the public.mb_* schema (columns, constraints, indexes, triggers) after each mirror migration,
-# taken with search_path=pg_catalog after applying the exact manifest files in order to an empty PostgreSQL 18 database.
 MIRROR_SCHEMA = {
     "0064_mb_cc0_refresh_state.sql": "01c4e5389b2a8f7a3c06e3d72e45a4e8e65818b8861f720574b123182b440df9",
     "0065_mb_mirror_slim.sql": "c0e8c4fe4c13a9fe1f0255d93fcd115cd7a879906d3503844def8132b285a93d",
@@ -268,7 +265,6 @@ def mirror_entries(read):
 
 
 def mirror_plan(env, entries):
-    """Read-only: map the live schema and receipts onto the manifest's mirror entries."""
     # A fixed search_path keeps deparsed names (public.gin_trgm_ops) independent of the role's default.
     exists, seeded, schema, size, largest = sql(env, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='15s';
         SET LOCAL search_path = pg_catalog;
@@ -285,7 +281,6 @@ def mirror_plan(env, entries):
     files = [file for file, _ in entries]
     state = next((file for file in files[max(len(recorded) - 1, 0):] if MIRROR_SCHEMA.get(file) == schema), None)
     require(state in files, "unexpected_mirror_schema")
-    # 0001 also seeds the import singleton; a schema-only match must not certify it.
     require(seeded == "1", "import_state_singleton_missing")
     done = files.index(state) + 1
     require(recorded == entries[:len(recorded)] and len(recorded) <= done, "ledger_does_not_match_schema")
@@ -296,7 +291,6 @@ def mirror_plan(env, entries):
 
 
 def apply_migration(read, ref, env, file, record_only):
-    """Run the tracked runner from the exact revision; it refuses gaps, drift and conflicting receipts."""
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         for path in (*RUNNER, f"migrations/{file}"):
@@ -319,7 +313,6 @@ def quiet(migrator, remote):
 
 
 def approved(read, mode, digest, planned_ref):
-    """The release approval for this exact plan and candidate SHA merges to main through a reviewed PR."""
     def unique(pairs):
         keys = [key for key, _ in pairs]
         require(len(keys) == len(set(keys)), "invalid_approvals")
@@ -338,16 +331,13 @@ def approved(read, mode, digest, planned_ref):
 
 
 def applier_locks():
-    """Hold the appliers' own host locks, so neither can start until the step ends."""
     stack = ExitStack()
     for path, unit in zip(APPLIER_LOCKS, (SERVICE, "nntunev2-mb-refresh.service")):
         if not path.parent.is_dir():
-            # Without its state directory a job can only start if its unit is installed.
             state = command("systemctl", "show", "--property=LoadState", unit).decode().strip()
             require(state == "LoadState=not-found", "applier_lock_unavailable")
         else:
             handle = stack.enter_context(path.open("a"))
-            # A lock created here must stay usable by the applier that owns the state directory.
             os.fchown(handle.fileno(), path.parent.stat().st_uid, path.parent.stat().st_gid)
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -358,13 +348,11 @@ def applier_locks():
 
 
 def mirror(mode, ref, proof, read, migrator):
-    # The installed command must be the reviewed one at this SHA; its bytes join the plan digest.
     require(Path(__file__).read_bytes() == read(SELF),
             "installed_command_differs_from_main")
     receipt = DEPLOY / "mirror-plan.json"
     issued = {"nonce": os.urandom(16).hex(), "ref": ref}
     if mode != "mirror-plan":
-        # Each issuance is unique and consumed by the first write attempt, so any refusal needs a new approval.
         require(receipt.is_file(), "stale_plan")
         issued = json.loads(receipt.read_text())
         require(proof == issued["plan"], "stale_plan")
@@ -381,7 +369,6 @@ def locked_mirror(mode, ref, read, migrator, issued, receipt):
     plan = mirror_plan(migrator, entries)
     sizes = ("database_bytes", "largest_table_bytes")
     state = {key: value for key, value in plan.items() if key not in sizes}
-    # Bound to the code that writes, not the SHA, so an approval can merge before the write.
     code = [hashlib.sha256(read(path)).hexdigest() for path in (*RUNNER, SELF)]
     branch = [migrator["PGHOST"], migrator["PGUSER"]]
     digest = hashlib.sha256(json.dumps(
@@ -400,7 +387,6 @@ def locked_mirror(mode, ref, read, migrator, issued, receipt):
         after = mirror_plan(migrator, entries)
         require(after["schema"] == (plan["schema"] if mode == "mirror-record" else file) and
                 after["recorded"][-1:] == [(file, sha)], "readback_mismatch")
-    # An applier started mid-step breaks the backup and replay-state pairing; never report success.
     quiet(migrator, remote)
     print(json.dumps({"applied": [file for file, _ in step], **after}))
 

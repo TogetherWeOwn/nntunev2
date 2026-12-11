@@ -115,7 +115,6 @@ async fn signed_grant_cannot_outlive_its_receipt_lease() {
     let resolve = async |db: &mut PgClient, receipt: &BrowserReceipt| {
         private_catalogue_read::resolve(db, receipt, &pins, SECRET, now).await
     };
-    // The consistent receipt reaches the deliberately disconnected store.
     assert!(resolve(&mut db, &receipt).await.is_err());
     receipt.lease.expires_at -= 1;
     assert!(matches!(resolve(&mut db, &receipt).await, Ok(None)));

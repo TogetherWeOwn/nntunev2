@@ -1,32 +1,7 @@
 #!/usr/bin/env node
-/**
- * Build the staging-only real-NZB fixture from the secret-held full NZB.
- *
- * The full secret NZB references thousands of segments (~1.57 GB); ingesting
- * it whole on every push cannot pass the journey's ingest-status timeout and
- * would pull the full release through the provider each run. This script
- * writes a single-file subset — the first non-PAR2 `<file>` block, verbatim,
- * with all of its segments — so the journey ingests one whole data file
- * (whole-file: a partial file would trip the verify/repair path) and proves
- * provider reachability, intake acceptance, segment presence (no 430) and
- * matching, without the full download.
- *
- * Owner rule (public repo): no NZB bytes, message-IDs, subjects, file names
- * or segment lists in the repo or public logs. This script upholds it:
- *   - paths travel as argv only (`--input`, `--output`); content is never
- *     printed — stdout carries only the input/output FILE counts (bare
- *     integers, never IDs, subjects, names or segment lists);
- *   - failures name the check that failed (byte cap, no file blocks, empty
- *     subset, write error) with counts only, never content.
- *
- * Usage (CI `RUNNER_TEMP` only, values never echoed):
- *   node e2e/scripts/prepare-real-nzb.mjs --input "$RUNNER_TEMP/test.nzb" \
- *     --output "$RUNNER_TEMP/staging-real.nzb"
- */
 
 import { readFileSync, writeFileSync } from 'node:fs';
 
-/** Largest accepted input: NZBs are XML metadata, never content (mirrors the intake guard). */
 const MAX_INPUT_BYTES = 2 * 1024 * 1024;
 
 function usage() {
@@ -56,30 +31,16 @@ function parseArgs(argv) {
   return out;
 }
 
-/** Split the document into its `<head>` block and ordered `<file>` blocks. */
 function splitNzb(xml) {
   const head = xml.match(/<head>[\s\S]*?<\/head>/);
   const files = xml.match(/<file\b[\s\S]*?<\/file>/g) ?? [];
   return { head: head ? head[0] : null, files };
 }
 
-/**
- * True when a `<file>` block is a PAR2 file: a `.par2` extension appears in
- * its subject value (case-insensitive). The subject region is sliced from
- * `subject=` to the end of the opening tag, so inner-quoted indexer file
- * names (`... - "name.par2" yEnc`) match as well as bare ones
- * (`name.par2`); a naive `subject="([^"]*)"` capture stops at the first
- * inner quote and would miss both. Extension check only — the name itself
- * is never extracted or printed.
- */
 function isPar2File(fileBlock) {
   const tag = fileBlock.match(/<file\b[\s\S]*?>/);
   if (!tag || !tag[0].includes('subject=')) return false;
   const region = tag[0].slice(tag[0].indexOf('subject='));
-  // The lookahead admits `&` because well-formed NZB XML escapes inner
-  // quotes as `&quot;` — a `.par2` name is usually `...&quot;name.par2&quot;`,
-  // so without `&` the PAR2 index would stage as the data file (its name
-  // sorts before any `.part01.rar`).
   return /\.par2(?=["'\s()\]&]|$)/i.test(region);
 }
 
@@ -122,7 +83,6 @@ function main() {
     process.stderr.write(`cannot write output (${err.code ?? 'write error'}): names only.\n`);
     process.exit(1);
   }
-  // Counts only — never IDs, subjects, file names or segment lists.
   process.stdout.write(`prepared staging NZB: input files=${files.length}, output files=1\n`);
 }
 

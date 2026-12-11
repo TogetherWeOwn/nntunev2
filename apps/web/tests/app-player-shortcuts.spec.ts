@@ -53,13 +53,11 @@ test('app shortcuts act once on the live native audio from any focus, across rou
 	expect(await native.evaluate((node: HTMLAudioElement) =>
 		node === document.querySelector('audio') && node.controls && node.paused)).toBe(true);
 
-	// A focused button keeps its own Space: it presses Restart once at the start and does not toggle play.
 	await restart.focus();
 	await page.keyboard.press('Space');
 	await expect(restartStatus).toHaveText('Already at the start of Keys Coral.');
 	await expect(status(page)).toHaveText('Paused');
 
-	// Typing in search never reaches the player.
 	await page.keyboard.press('/');
 	await expect(search(page)).toBeFocused();
 	await page.keyboard.type('kjl ');
@@ -76,7 +74,6 @@ test('app shortcuts act once on the live native audio from any focus, across rou
 	await page.keyboard.press('Escape');
 	await expect(dialog).toHaveCount(0);
 
-	// The same dialog opens from the Playback options menu and gives focus back to it.
 	await openPlaybackOptions(page);
 	await page.getByRole('button', { name: 'Keyboard shortcuts', exact: true }).click();
 	await expect(dialog).toBeVisible();
@@ -94,7 +91,6 @@ test('app shortcuts act once on the live native audio from any focus, across rou
 	expect(await keyPasses(page, '0')).toBe(true);
 	expect(await time(page)).toBeCloseTo(7);
 	await expect(restartStatus).toHaveText('Already at the start of Keys Coral.');
-	// A delegated link leaves the app shell without replacing the JS realm.
 	await page.evaluate(() => {
 		const exit = document.createElement('a');
 		exit.href = '/pricing';

@@ -1,5 +1,3 @@
-//! Synthetic media only. The engine owns crypto; these checks pin the NNTune
-//! profile and article coordinates at the shim/preparation integration boundary.
 use nntune_core::{
     media::{self, ContentIdentity, FileKey, KeyMode, Profile, Sealer, VerifiedHeader},
     media_layout::plan_articles,

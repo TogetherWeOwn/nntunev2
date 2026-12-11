@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Report cover-art errors, art edge cache hits, API latency and Worker errors from Cloudflare.
-
-Reads CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and NNTUNE_ZONE_ID from the environment.
-Exit 0 when no threshold is breached, 1 on a breach, 2 on bad usage.
-"""
+"""Report cover-art errors, art edge cache hits, API latency and Worker errors from Cloudflare."""
 
 import argparse
 from collections import Counter
@@ -21,7 +17,6 @@ ART_PATHS = ("/v1/art/%", "/v1/release-groups/%/art", "/v1/releases/%/art", "/v1
 CACHEABLE = {"hit", "miss", "expired", "revalidated", "updating", "stale"}
 ART_ROUTE = r"(/artwork$|/v1/art/)"
 NOT_MEMBER = ("/internal/", "unknown", "/healthz")
-# (flag, section, key, "max" or "min"); a missing value passes a max and fails a min.
 LIMITS = (
     ("max_art_5xx", "art_edge", "rate_5xx", "max"),
     ("max_art_5xx", "art_api", "rate_5xx", "max"),

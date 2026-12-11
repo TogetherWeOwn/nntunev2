@@ -1,9 +1,4 @@
-# guards: required:CodeQL
 name: codeql
-
-# CodeQL scans JavaScript/TypeScript and GitHub Actions; CodeQL has no Rust support.
-# Rust coverage comes from cargo audit/clippy jobs the scaffold card adds.
-# Feeds the `CodeQL` code_scanning rule on main.
 
 # No path filters: the `baseline-codeql` ruleset requires CodeQL results on
 # every PR once main has analyses, so a filtered-out PR (Rust or docs only)
@@ -12,8 +7,7 @@ name: codeql
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-  # Merge queue validation: report on merge_group so the code_scanning rule
-  # never stalls the queue.
+  # Report on merge_group so the code_scanning rule never stalls the queue.
   merge_group:
   schedule:
     - cron: '23 3 * * 1'
@@ -32,9 +26,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      actions: read # CodeQL reads workflow-run metadata when uploading results.
+      actions: read
       contents: read
-      security-events: write # Publish CodeQL SARIF to code scanning.
+      security-events: write
     strategy:
       fail-fast: false
       matrix:

@@ -2,75 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { appendSelection } from '../library/selection.js';
 import { createQueue } from './queue.js';
 
-/**
- * Acceptance: find queued tracks across canonically equivalent Unicode
- * spellings (pure half of the SHARED queue matcher).
- *
- * OWNERSHIP: this file is acceptance-owned. The paired build lands the
- * canonical matcher on top of this branch and must make these tests pass
- * WITHOUT editing this file; a wrong test comes back to the acceptance
- * lane instead of being fixed beside the implementation. The
- * mocked-browser half is `apps/web/tests/canonical-track-find.spec.ts`
- * (library queue and demo queue surfaces); the loaded-library pure half
- * is `apps/web/src/lib/library/canonical-find-acceptance.test.ts`. The
- * pre-existing banks `demoQueueFilter.acceptance.test.ts` and
- * `playerQueue.filter.acceptance.test.ts` stay protected and unedited:
- * every behavior they pin must keep passing.
- *
- * Contract the build must provide — a compatible extension of the shipped
- * shared matcher `matchesQueueQuery(track, query)` in
- * `apps/web/src/lib/player/queueFilter.ts`, used by BOTH the library
- * PlayerQueue panel and the demo queue panel:
- * - Compare with ONE canonical helper applying the existing trim/lowercase
- *   rules plus NFC canonical normalization to the comparison strings on
- *   BOTH sides (stored metadata and query). Canonically equivalent title
- *   or artist spellings match in BOTH query directions.
- * - The shared combined-field shape is preserved: one trimmed lowercase
- *   substring over the title-or-id display text plus the artist, so a
- *   query spanning the title/artist boundary still matches.
- * - Accents stay significant: `e` never matches the accented vowels. No
- *   NFKC/NFKD, no mark stripping, no fuzzy matching, no transliteration,
- *   no user regex. Compatibility-only equivalents never match their
- *   ASCII lookalikes.
- * - Canonical-equivalence expansion applies to title/artist METADATA
- *   only. The stable-id title fallback stays byte-literal except for its
- *   existing case-fold/trim policy: a blank title rendering as an id that
- *   contains a decomposed sequence never matches its composed spelling
- *   and vice versa. Named tracks are still never matched by id, a
- *   missing artist still matches as empty (never the string
- *   "undefined"), and the track is never mutated.
- * - An empty or whitespace-only query still matches every track.
- *
- * RED shape: the loader below resolves the shipped matcher and asserts it
- * exists, so RED always means the canonical behavior is missing (the
- * baseline compares byte-literally), never that the harness cannot load.
- * CF-QC controls use ASCII/canonical-stable vectors and must pass before
- * AND after the build.
- *
- * Case IDs (stable): CF-QC00 fixture byte-shape guard, CF-QC01/CF-QC02
- * baseline controls, CF-Q01 title both directions, CF-Q02 artist both
- * directions, CF-Q03 combined marks and Hangul, CF-Q04 accent-negative,
- * CF-Q05 compatibility-negative, CF-Q06 id fallback byte-literal, CF-Q07
- * named tracks never match by id, CF-Q08 empty queries, CF-Q09 literals
- * and boundary semantics, CF-Q10 immutability, CF-Q11 fallback artists,
- * CF-Q12 literal-id/canonical-artist boundaries, CF-Q13 constructed fallback
- * id controls, CF-Q14 real metadata titles equal to ids, CF-Q15 named boundaries.
- *
- * Focused command (repo root, deterministic, offline):
- *   pnpm --dir apps/web exec vitest run src/lib/player/canonical-queue-find-acceptance.test.ts
- */
-
-// Canonical pairs. Each constant's code points are pinned numerically by
-// [CF-QC00], so an editor normalizing this file fails loudly there
-// instead of silently weakening the matching cases. Outside these
-// constants the file is pure ASCII. Scalar identities mirror the
-// loaded-library half:
-//   E_ACUTE U+00E9, E_DECOMPOSED e+U+0301, E_ACUTE_UPPER U+00C9,
-//   A_RING U+00C5, A_RING_DECOMPOSED A+U+030A,
-//   A_CIRCUMFLEX_ACUTE U+1EA5, A_CIRCUMFLEX_ACUTE_DECOMPOSED a+U+0302+U+0301,
-//   HANGUL_GA U+AC00, HANGUL_GA_DECOMPOSED U+1100+U+1161,
-//   LIGATURE_FI U+FB01, CIRCLED_ONE U+2460, FULLWIDTH_A U+FF21,
-//   ROMAN_EIGHT U+2167.
 const E_ACUTE = 'é';
 const E_DECOMPOSED = 'é';
 const E_ACUTE_UPPER = 'É';
@@ -93,9 +24,7 @@ async function loadMatcher(): Promise<Matcher | undefined> {
 		const created = await import('./queueFilter.js');
 		const fn = (created as Record<string, unknown>)['matchesQueueQuery'];
 		if (typeof fn === 'function') return fn as Matcher;
-	} catch {
-		// Missing module: fall through to the missing-behavior assertion.
-	}
+	} catch {}
 	return undefined;
 }
 

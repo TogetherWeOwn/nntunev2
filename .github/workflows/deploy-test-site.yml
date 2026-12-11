@@ -1,10 +1,5 @@
 name: deploy-test-site
 
-# Labeling a same-repository PR `preview:site` deploys its head to a disposable workers.dev
-# site, `ts-nntunev2-pr<n>`, and redeploys it on every push. There is no staging: this
-# is where a change runs before merge. Same-repository PRs only (the label needs write
-# access), and the `staging` Environment holds only these preview credentials, never
-# production ones. Teardown is test-site-sweep.yml and never runs PR code.
 on:
   pull_request:
     types: [labeled, synchronize, reopened]

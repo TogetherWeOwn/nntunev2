@@ -1,8 +1,3 @@
-//! Bounded, source-only range opening against sealer-origin evidence.
-//!
-//! This does not authorize serving or load provider data. The caller supplies
-//! each complete page and chunk in order; a failed chunk releases no plaintext.
-
 pub use crate::digest_chunk::OpenPart;
 use crate::digest_chunk::{open_chunk_part, ChunkError};
 use crate::digest_cursor::{CursorError, RangeCursor};
@@ -32,7 +27,6 @@ enum RangeKey<'a> {
     Enrolled(FileKey),
 }
 
-/// Sequential range cursor, retaining no page or plaintext between calls.
 pub struct DigestRange<'a> {
     manifest: &'a OriginManifest,
     key: RangeKey<'a>,

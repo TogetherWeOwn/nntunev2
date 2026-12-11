@@ -1,16 +1,3 @@
-//! One transaction owns the magic-link claim, session insert and commit.
-//! Kept independent of the Worker runtime so failure-after-claim tests execute
-//! the same orchestration against a real, injectable database transaction.
-//!
-//! Expiry is evaluated by the database when the claim executes, never from a
-//! request-admission timestamp: the claim statement carries the backend's own
-//! clock expression in its single dialect slot. The same slot carries the
-//! user-row lock, taken before the token row lock so redemption and the
-//! `register_start` reaper (user row, then its cascading token rows) acquire
-//! locks in one consistent order. Parameter values and their bind order come
-//! from the shared builders below, so the PostgreSQL and fixture bindings
-//! cannot drift apart.
-
 use crate::auth::MagicLinkRecord;
 use crate::handlers::StoreError;
 use crate::postgres::{PgQuery, PgTransaction};
@@ -19,9 +6,6 @@ use crate::vault::AuditEvent;
 use tokio_postgres::types::Type;
 
 pub(crate) trait RedemptionTransaction: Sized {
-    /// Bound statement execution on the database side, inside this
-    /// transaction, so a stalled claim or insert cannot hold the token row
-    /// past the response deadline after the client future is dropped.
     async fn apply_statement_timeout(&self) -> Result<(), StoreError>;
     async fn claim(&self, magic: &MagicLinkRecord) -> Result<usize, StoreError>;
     async fn insert_session(&self, session: &SessionRecord) -> Result<(), StoreError>;
@@ -30,9 +14,6 @@ pub(crate) trait RedemptionTransaction: Sized {
     async fn rollback(self) -> Result<(), StoreError>;
 }
 
-/// One ordered bind value. The builders below are the single source of
-/// parameter order and integer conversion for every backend; each backend
-/// only maps this representation onto its own driver types.
 #[derive(Debug, PartialEq, Eq)]
 enum Param<'a> {
     Text(&'a str),
@@ -70,15 +51,6 @@ fn audit_params(event: &AuditEvent) -> Result<[Param<'_>; 5], StoreError> {
     ])
 }
 
-/// The conditional single-use claim as one template. `db_now` is the
-/// backend's own current-time expression (seconds), evaluated when the claim
-/// executes; `user_row_lock` is the backend's user-row locking clause (empty
-/// where the backend has no row locks). The user existence predicate doubles
-/// as the lock-order anchor: the user row is locked by the uncorrelated
-/// subquery before the token row is updated, matching the reaper's
-/// user-then-token order. Outside those two dialect slots the predicates and
-/// parameter positions are exactly the canonical
-/// [`crate::auth::SingleUseClaim`] magic-link statement (pinned by test).
 fn claim_statement(db_now: &str, user_row_lock: &str) -> String {
     format!(
         "UPDATE magic_link_tokens SET used = TRUE \
@@ -99,12 +71,8 @@ const INSERT_AUDIT: &str =
 const PG_DB_NOW: &str = "FLOOR(EXTRACT(EPOCH FROM clock_timestamp()))::BIGINT";
 const PG_USER_ROW_LOCK: &str = " FOR KEY SHARE";
 
-/// Typed binds for unnamed `query_typed` execution (TWO-539, same
-/// Hyperdrive reason as the mint and signup paths): one unnamed
-/// Parse/Bind/Execute/Sync round-trip per statement, so no `sN`
-/// prepared-statement name can collide on, or go missing from, a
-/// pooled backend. Each variant's `Type` matches the migration column
-/// it binds (0002: TEXT/BIGINT/INTEGER/BOOLEAN).
+// Hyperdrive pools backends between round trips, so a named prepared statement
+// (`sN`) can collide or vanish; these binds feed unnamed `query_typed` calls.
 fn pg_params<'a>(
     params: &'a [Param<'a>],
 ) -> Vec<(&'a (dyn tokio_postgres::types::ToSql + Sync), Type)> {
@@ -133,9 +101,6 @@ fn pg_params<'a>(
 
 impl RedemptionTransaction for PgTransaction<'_> {
     async fn apply_statement_timeout(&self) -> Result<(), StoreError> {
-        // `SET LOCAL` is scoped to this transaction, so it lands on the one
-        // backend the transaction pins — unlike the connect-time `SET`,
-        // which transaction-mode pooling may apply to a different backend.
         self.set_local_statement_timeout(crate::vault::TOTAL_TIMEOUT_MS)
             .await
             .map_err(|_| StoreError)
@@ -184,8 +149,6 @@ pub(crate) async fn redeem(
     session: &SessionRecord,
     audit: Option<&AuditEvent>,
 ) -> Result<bool, StoreError> {
-    // The insert writes an active row, so reject malformed input before
-    // claiming the link or attributing a success audit to another user.
     if session.user_id != magic.user_id
         || session.user_id.is_empty()
         || session.id.is_empty()
@@ -217,17 +180,12 @@ pub(crate) async fn redeem(
         transaction.rollback().await?;
         return Err(StoreError);
     }
-    // The success audit commits with the claim and the session, so no store
-    // operation remains between this commit and the cookie response; an
-    // audit failure rolls everything back and leaves the link retryable.
     if let Some(event) = audit {
         if transaction.insert_audit(event).await.is_err() {
             transaction.rollback().await?;
             return Err(StoreError);
         }
     }
-    // Drop also rolls back on cancellation. Never reset a spent token with a
-    // compensating write, nor reopen it after an ambiguous COMMIT response.
     transaction.commit().await?;
     Ok(true)
 }
@@ -245,9 +203,6 @@ mod tests {
     use std::task::{Context, Poll, Waker};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    /// SQLite's own clock, the fixture's counterpart of `PG_DB_NOW`: expiry
-    /// is evaluated when the claim executes, so fixture rows use real
-    /// wall-clock-relative timestamps below.
     const SQLITE_DB_NOW: &str = "CAST(strftime('%s', 'now') AS INTEGER)";
 
     fn sqlite_values(params: &[Param<'_>]) -> Vec<rusqlite::types::Value> {
@@ -281,8 +236,6 @@ mod tests {
     impl RedemptionTransaction for SqliteTransaction<'_> {
         async fn apply_statement_timeout(&self) -> Result<(), StoreError> {
             self.events.borrow_mut().push("bound");
-            // SQLite has no per-statement server timeout; its busy timeout is
-            // the fixture's bound on lock waits, applied before any write.
             self.transaction
                 .execute_batch(&format!(
                     "PRAGMA busy_timeout = {}",
@@ -293,8 +246,6 @@ mod tests {
 
         async fn claim(&self, magic: &MagicLinkRecord) -> Result<usize, StoreError> {
             self.events.borrow_mut().push("claim");
-            // No row-lock clause: SQLite has no `FOR KEY SHARE`; the user
-            // existence predicate and the database clock still execute.
             let statement = claim_statement(SQLITE_DB_NOW, "");
             let params = claim_params(magic)?;
             let mut statement = self
@@ -311,8 +262,6 @@ mod tests {
 
         async fn insert_session(&self, session: &SessionRecord) -> Result<(), StoreError> {
             self.events.borrow_mut().push("insert");
-            // Observe the successful claim INSIDE this transaction before the
-            // trigger aborts insertion; an early-return fake cannot pass here.
             let used: bool = self
                 .transaction
                 .query_row("SELECT used FROM magic_link_tokens", [], |row| row.get(0))
@@ -351,8 +300,6 @@ mod tests {
     }
 
     fn fixture() -> (Connection, MagicLinkRecord, SessionRecord) {
-        // The claim reads the database clock, so fixture timestamps are
-        // relative to the real wall clock, not a captured request time.
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -379,7 +326,7 @@ mod tests {
             email: "a@example.com".into(),
             issued_at: now,
             expires_at: now + 900,
-            used: true, // The handler passes the prepared record, not storage's unused row.
+            used: true,
         };
         let session = SessionRecord {
             id: "session".into(),
@@ -477,9 +424,6 @@ mod tests {
 
     #[test]
     fn claim_evaluates_expiry_against_the_database_clock() {
-        // The seam takes no admission timestamp at all: a link that has
-        // expired by the database's own clock at claim time loses, even
-        // though its snapshot was issued while valid.
         let (mut db, mut magic, session) = fixture();
         let expired_at = magic.issued_at - 1;
         db.execute(
@@ -535,8 +479,6 @@ mod tests {
                 Param::Int64(i64::try_from(magic.issued_at).unwrap()),
             ]
         );
-        // Out-of-range values fail closed in the builder, before any backend
-        // can bind a truncated integer.
         let mut wide = magic.clone();
         wide.expires_at = u64::MAX;
         assert!(claim_params(&wide).is_err());
@@ -574,9 +516,6 @@ mod tests {
             .split_once("asyncfnsession_by_id(")
             .unwrap()
             .0;
-        // Each production redemption entry point hands its one owned
-        // transaction to the seam the SQLite fixture executes; neither may
-        // run statements around it.
         let (plain, audited) = methods
             .split_once("asyncfnredeem_magic_link_and_audit(")
             .unwrap();
@@ -593,7 +532,15 @@ mod tests {
             assert!(method
                 .contains("lettransaction=client.transaction().await.map_err(|_|StoreError)?;"));
             assert!(method.contains(call));
-            for bypass in [".query(", ".execute(", ".commit(", ".rollback("] {
+            for bypass in [
+                ".query(",
+                ".execute(",
+                ".commit(",
+                ".rollback(",
+                ".query_typed",
+                ".execute_typed",
+                ".batch_execute",
+            ] {
                 assert!(
                     !method.contains(bypass),
                     "redemption bypasses the shared transaction seam"

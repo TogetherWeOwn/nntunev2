@@ -1,21 +1,3 @@
-//! `GET /v1/search`: popularity-ranked search over the MusicBrainz mirror.
-//!
-//! Hits come from the `mb_search_*` views (migration 0077), scored by trigram
-//! similarity of the title and "title artist" text plus the log of the
-//! entity's release count. Entities below the views' release-count cut-offs
-//! are not searchable: the whole-mirror trigram search that once filled short
-//! pages took seconds. Each statement scores the 300 most released names that
-//! start with the query, read from the covering prefix indexes without visiting
-//! the heap (a trigram match costs a random heap read per row, ~0.7 ms cold);
-//! trigram matches join them only where the `.sql` file says. The handler adds
-//! `available`.
-//!
-//! `q` may carry tags (see [`Filters`]); they narrow the same views and the
-//! rest of `q` is the free text. A kind a tag cannot describe yields no rows:
-//! `track:` has no artists or albums, `label:`, `year:` and `tag:new` have no
-//! artists. A genre belongs to an artist, so `genre:` keeps the artist's albums
-//! and tracks too.
-
 use futures_util::future::{try_join3, try_join4};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::{
@@ -34,9 +16,6 @@ mod filters;
 pub use filters::Filters;
 
 const SEARCH_MAX_LIMIT: usize = 25;
-/// A `playable=1` search reads this many of the best matches, keeps the ones the caller can
-/// play and trims to `limit`. The playable lookup then covers only those recordings, never the
-/// whole catalogue, and the read is the same cached one every caller shares.
 pub(crate) const PLAYABLE_WINDOW: usize = 100;
 const ARTISTS_SQL: &str = include_str!("catalogue_search/artists.sql");
 const ALBUMS_SQL: &str = include_str!("catalogue_search/albums.sql");
@@ -45,21 +24,17 @@ const RECORDINGS_SQL: &str = include_str!("catalogue_search/recordings.sql");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
-    /// The whole query as typed, tags included.
     pub q: String,
-    /// `q` without its tags.
     pub text: String,
     pub filters: Filters,
     pub artists: bool,
     pub albums: bool,
     pub tracks: bool,
     pub limit: usize,
-    /// `playable=1`: only what the caller can play now.
     pub playable: bool,
 }
 
 impl SearchQuery {
-    /// Everything [`search_mirror`] reads, and nothing about the caller.
     pub(crate) fn cache_key(&self) -> String {
         let kinds: String = [self.artists, self.albums, self.tracks]
             .map(|wanted| if wanted { '1' } else { '0' })
@@ -99,10 +74,6 @@ impl SearchQuery {
     }
 }
 
-/// Parse the raw query string: `q` once (2 to 100 characters, no control
-/// characters), `type` any number of times (`artist`, `album`, `track`; none
-/// means all), `limit` once (1 to 25, default 10), `playable` once (`1`);
-/// anything else is refused.
 pub fn parse_search_query(raw: &str) -> Option<SearchQuery> {
     let (mut q, mut limit, mut types, mut playable) = (None, None, Vec::new(), false);
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
@@ -135,8 +106,6 @@ pub fn parse_search_query(raw: &str) -> Option<SearchQuery> {
         })
 }
 
-/// The release groups and artists that hold any of some recordings: the albums
-/// and artists a playable-only read keeps.
 pub(crate) struct Only {
     pub recordings: Vec<String>,
     pub groups: Vec<String>,
@@ -191,10 +160,8 @@ pub struct TrackHit {
     pub title: String,
     pub artist_mbid: Option<String>,
     pub artist: Option<String>,
-    /// Every credited artist, in order; `artist` stays the release artist.
     #[serde(default)]
     pub artists: Vec<CreditedArtist>,
-    /// `artists` as MusicBrainz writes them: "A, B & C".
     #[serde(default)]
     pub artist_credit: Option<String>,
     pub release_mbid: Option<String>,
@@ -205,7 +172,6 @@ pub struct TrackHit {
     pub available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_id: Option<String>,
-    /// Applied per request after the shared cache, never stored in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explicit: Option<bool>,
 }
@@ -227,8 +193,6 @@ impl TrackHit {
     }
 }
 
-/// Playable tracks first, each group kept in order. A stable sort on the flag
-/// would add a whole sort instantiation to the browser playback Wasm.
 pub(crate) fn playable_first(tracks: Vec<TrackHit>) -> Vec<TrackHit> {
     let (mut playable, rest): (Vec<_>, Vec<_>) = tracks.into_iter().partition(|t| t.available);
     playable.extend(rest);
@@ -276,7 +240,6 @@ impl Kind {
     }
 }
 
-/// `%value%` as an ILIKE pattern, punctuation as `_` like [`like_pattern`].
 fn contains(value: &str) -> String {
     format!("%{}%", like_pattern(value))
 }
@@ -300,11 +263,8 @@ async fn run<T>(
     let (from, to) = filters.years.map_or((None, None), |(from, to)| {
         (Some(i32::from(from)), Some(i32::from(to)))
     });
-    // With a tag the text may sit anywhere in "title artist": the tag has
-    // already cut the candidates down.
     let wide = (!filters.is_empty() && !query.text.is_empty()).then(|| contains(&query.text));
     let new = filters.new;
-    // A genre or label is a whole name, so no `%`.
     let [genre, label] =
         [&filters.genre, &filters.label].map(|value| value.as_deref().map(like_pattern));
     let base = [
@@ -399,7 +359,6 @@ pub(crate) fn track(row: &Row) -> Result<TrackHit, Error> {
     })
 }
 
-/// The recordings among `mbids` that the mirror knows, as search hits.
 pub(crate) async fn recordings(
     db: &impl PgQuery,
     mbids: &[String],
@@ -424,11 +383,6 @@ async fn word_floor(db: &impl PgQuery, floor: Option<&str>) -> Result<(), StoreE
         .map_err(|_| StoreError)
 }
 
-/// Search the kinds `query` asks for on one mirror transaction, each pass in
-/// one flight: the floor is sent first, so it applies to the searches behind
-/// it. Several words try a high `<%` floor first: at the 0.6 default "love me"
-/// scored 14k albums and 40k tracks (1.3 s). A short page retries at the
-/// default.
 pub(crate) async fn search_mirror(
     db: &impl PgQuery,
     query: &SearchQuery,
@@ -471,7 +425,6 @@ pub(crate) async fn search_mirror(
         albums,
         tracks,
     };
-    // A widened `playable=1` page must not run the second pass for rows nobody will see.
     let page = query.limit.min(SEARCH_MAX_LIMIT);
     let short_albums = wants_albums && results.albums.len() < page;
     let short_tracks = wants_tracks && results.tracks.len() < page;

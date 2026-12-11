@@ -25,7 +25,7 @@ metering primitives below are built to support them from day one.
 
 | Concern | Choice |
 |---|---|
-| Backend | **Rust** (`workers-rs` → `wasm32`) for backend Workers, including Durable Objects; the staging Tail alert Worker (`workers/observability`) is JavaScript |
+| Backend | **Rust** (`workers-rs` → `wasm32`) for backend Workers, including Durable Objects; the alerts Worker (`workers/observability`) is JavaScript |
 | Shared core | `crates/nntune-core`: transitional NNTP re-export shim for [velmora](https://github.com/TogetherWeOwn/velmora), currently pinned by git `rev`. Remove the shim only after its last caller is gone; the approved target ([ADR 0015](docs/adr/0015-standard-s3-storage-boundary.md)) is a plain standard S3 client, not yet migrated |
 | Frontend | **SvelteKit** on Cloudflare (`adapter-cloudflare`) |
 | Relational data | **PlanetScale Postgres via Cloudflare Hyperdrive** for ALL relational data, including our own MusicBrainz mirror |

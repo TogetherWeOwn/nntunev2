@@ -1,5 +1,3 @@
-//! PostgreSQL credential/session writes, shared by Hyperdrive and native tests.
-
 use crate::account_deletion::WRITER_FENCE_USER_SQL;
 use crate::handlers::{NativeCredentialRow, StoreError};
 use crate::postgres::{PgConnect, PgQuery, PgTransaction};
@@ -15,10 +13,6 @@ const REVOKE_SESSIONS_SQL: &str = "UPDATE sessions SET revoked = TRUE WHERE user
 const REVOKE_NATIVE_CREDENTIALS_SQL: &str = "UPDATE native_rest_credentials SET revoked_at = $2 \
      WHERE user_id = $1 AND revoked_at IS NULL RETURNING id";
 
-/// Retain the account-deletion fence before locking the issuing session. Both
-/// locks live through commit. A session check without a conflicting row lock
-/// would only validate a snapshot, not serialize the write with revocation.
-/// The locked session must be live at the server's credential issuance time.
 pub async fn insert_native_credential(
     client: &mut impl PgConnect,
     row: &NativeCredentialRow,
@@ -97,10 +91,6 @@ async fn insert_credential_row(
     Ok(())
 }
 
-/// Insert a credential for a service account with no browser session to
-/// lock. The caller is the seed-key route, which has already named the
-/// account. The account must still exist, not be deleting, and hold a
-/// `service_accounts` row, all checked under the same fence as issuance.
 pub async fn insert_service_credential(
     client: &mut impl PgConnect,
     row: &NativeCredentialRow,
@@ -156,6 +146,37 @@ pub async fn revoke_sessions_and_native_credentials(
 mod tests {
     use super::*;
     use rusqlite::{named_params, Connection};
+
+    #[test]
+    fn service_credential_fence_needs_a_live_service_account() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE users (id TEXT PRIMARY KEY, deleting_at INTEGER);
+             CREATE TABLE service_accounts (user_id TEXT PRIMARY KEY);
+             INSERT INTO users VALUES ('bot', NULL), ('deleting-bot', 5), ('member', NULL);
+             INSERT INTO service_accounts VALUES ('bot'), ('deleting-bot');",
+        )
+        .unwrap();
+        let mut lookup = db
+            .prepare(
+                SERVICE_ACCOUNT_FENCED_SQL
+                    .strip_suffix(" FOR SHARE OF u")
+                    .unwrap(),
+            )
+            .unwrap();
+        for (id, expected) in [
+            ("bot", true),
+            ("deleting-bot", false),
+            ("member", false),
+            ("missing", false),
+        ] {
+            assert_eq!(
+                lookup.exists(named_params! { "$1": id }).unwrap(),
+                expected,
+                "{id}"
+            );
+        }
+    }
 
     #[test]
     fn issuing_session_lookup_requires_owner_lifetime_and_no_revocation() {

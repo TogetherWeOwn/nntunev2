@@ -93,7 +93,7 @@ describe('coordinated favorites mutations', () => {
 		local.setItem(key, '["old"]');
 		const verification = Promise.withResolvers<boolean>();
 		const holding = updateStoredFavorites(session, local, key, () => ['unexpected'], () => verification.promise);
-		await Promise.resolve(); // Enter verification before revoking the scope.
+		await Promise.resolve();
 		const purge = clearFavoritesAtAuthBoundary(session, local);
 		clearSnapshot(session);
 		expect(local.getItem(key)).toBe('["old"]');

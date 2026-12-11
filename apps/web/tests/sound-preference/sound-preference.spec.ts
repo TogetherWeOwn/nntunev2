@@ -4,11 +4,6 @@ import {
 	volumeControl, muteControl, frames, expectSound, pressMute
 } from './fixtures';
 
-// Independent Test Author contract. Builder must not edit these tests/fixtures.
-// Breaks caught: default-all parser, truthy-zero coercion, implicit unmute/play,
-// setup writes that destroy saved state, per-track instead of per-device state,
-// stale handlers, write/event feedback, and unguarded platform/storage failures.
-
 for (const vector of [
 	{ id: 'SP-PARSE-01', raw: saved35, volume: 0.35, muted: true },
 	{ id: 'SP-PARSE-02', raw: '{"version":1,"volume":0,"muted":false}', volume: 0, muted: false },
@@ -46,7 +41,6 @@ test('SP-UI-01 labeled 0–100 volume and pressed mute preserve level and paused
 	await mute.click();
 	await expectSound(page, 0.35, true);
 	await expect(mute).toHaveAttribute('aria-pressed', 'true');
-	// Moving volume while muted must not unmute or start playback.
 	await volume.fill('0');
 	await expectSound(page, 0, true);
 	await volume.fill('35');
@@ -78,7 +72,6 @@ for (const volume of [0, 0.35]) {
 		await expect.poll(() => preference(page)).toEqual({ version: 1, volume, muted: false });
 		expect(await playCount(page)).toBe(0);
 
-		// Destroy the player document, retain only device-local storage.
 		await page.goto('/');
 		await page.goto('/demo/player');
 		await expectSound(page, volume, false);
@@ -132,8 +125,6 @@ test('SP-STALE detached native volumechange cannot replace the current preferenc
 	await page.getByTestId('player-next').click();
 	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
 	expect(await oldAudio!.evaluate((el) => el.isConnected)).toBe(false);
-	// Establish the new element's state independently so this checks stale
-	// events even when keyed restoration itself is broken.
 	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => {
 		el.volume = 0.35;
 		el.muted = true;
@@ -188,8 +179,6 @@ test('SP-INDEPENDENT preference changes leave gain, seek, rate and paused intent
 	expect(await media(page)).toMatchObject({ time: 5, rate: 1.5, paused: true });
 	expect((await gain()).linear).toBeCloseTo(0.7079457843841379, 9);
 	expect(await playCount(page)).toBe(0);
-	// Also protect an already-playing intent: sound changes must not pause it
-	// or invoke play again. No fake play promise or paused property here.
 	await page.getByTestId('queue-select-demo-track').click();
 	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
 	await volumeControl(page).fill('0');

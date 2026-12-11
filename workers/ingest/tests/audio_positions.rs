@@ -1,4 +1,3 @@
-//! All-local occurrence preparation only; no mirror identity or writer.
 use nntune_ingest::{
     audio_grouping::prepare_manifest,
     audio_manifest::{AcceptedAudioManifest, AudioHints},

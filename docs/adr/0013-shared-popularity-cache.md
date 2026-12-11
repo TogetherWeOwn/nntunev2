@@ -193,7 +193,7 @@ popularity cache first, then NNTP through the provider pool — then the
 YouTube embed, then unavailable**. Unavailable tracks are hidden by
 default. YouTube is also the music-video source for every track,
 including ones streamed from this cache, as a separate visible playback
-under the YouTube embed rules in `AGENTS.md` (visible official IFrame
+under the [YouTube embed rules](../guardrails.md#youtube-embed-only) (visible official IFrame
 player, never audio-only or background playback). The PlayableSource
 record (ADR 0012) is accepted and published (merged in #886) and is
 the authoritative home for this order; the order stated above matches

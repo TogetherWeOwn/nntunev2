@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""release_barcode_load.py extract: padding, free text, and the real barcodes of three releases.
-
-Run from the repository root: python3 containers/mb-import/tests/test_release_barcode_load.py
-"""
 
 import bz2
 import gzip
@@ -32,7 +28,6 @@ DUMP = {
     "release": (row(ZAMA, "193436474290") + row(ATAKE, "075679820310") + row(NEXT, "0602577497452")
                 + row(NONE_, "\\N") + row(TEXT, "none 12") + row(SHORT, "123")),
 }
-# UPC-A and EAN-13 spellings of one product pad to the same 14 digits.
 EXPECTED = (f"{ZAMA}\t00193436474290\n{ATAKE}\t00075679820310\n{NEXT}\t00602577497452\n")
 
 

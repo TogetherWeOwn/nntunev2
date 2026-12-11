@@ -1,5 +1,3 @@
-//! Signed multipart requests against the trusted ingest provider and bucket.
-
 use std::{
     borrow::Cow,
     fmt::Write as _,
@@ -73,7 +71,6 @@ pub enum HeadConfirmationError {
     Receipt(HeadReceiptError),
 }
 
-/// The caller must reconcile the sidecar write before sending it again.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SidecarDispatchError {
     Transport,
@@ -88,14 +85,12 @@ pub struct S3CompletionSender {
     media_address: Option<String>,
 }
 
-/// A bearer capability for one immutable ciphertext part. Do not log the URL.
 pub struct PresignedUploadPart {
     pub url: String,
     pub ciphertext_bytes: usize,
     pub expires_at: u64,
 }
 
-/// The API has compared the receipt checksum to the persisted part commitment.
 pub struct ProgrammaticPartReceipt<'a> {
     pub etag: &'a str,
     pub checksum: [u8; 32],
@@ -106,7 +101,6 @@ impl S3CompletionSender {
         self.configuration == configuration && self.bucket == bucket
     }
 
-    /// Issue only after the scoped part checksum and durable target are committed.
     pub fn presign_part(
         &self,
         upload: &DurableUpload<'_>,
@@ -147,7 +141,6 @@ impl S3CompletionSender {
             .ok()?
             .as_secs();
         let ttl_seconds = cutoff.checked_sub(now)?.min(300) as u32;
-        // Round the signing time down, so expiry never exceeds either cutoff.
         let date = js_sys::Date::new(&JsValue::from_f64(now as f64 * 1000.0));
         let iso = date.to_iso_string().as_string()?;
         let date = format!("{}Z", iso.get(..19)?.replace(['-', ':'], ""));
@@ -177,7 +170,6 @@ impl S3CompletionSender {
         })
     }
 
-    /// Load a canonical HTTPS origin and credentials from trusted configuration.
     pub fn new(
         configuration: [u8; 16],
         bucket: String,
@@ -203,9 +195,6 @@ impl S3CompletionSender {
         })
     }
 
-    /// Open or recover the durable target before constructing a part plan.
-    /// Supply the authorized scope, trusted sealer intent, current lease and
-    /// its caller deadline on a dedicated writer connection.
     pub async fn open_upload<'a>(
         &'a self,
         db: &mut tokio_postgres::Client,
@@ -302,8 +291,6 @@ impl S3CompletionSender {
             .await
     }
 
-    /// Complete once under the durable upload lease. Retry only by reading
-    /// back the completed object when the transport loses the response.
     pub async fn complete(
         &self,
         upload: &DurableUpload<'_>,
@@ -316,7 +303,6 @@ impl S3CompletionSender {
             .dispatch_durable(
                 upload,
                 async |request, until| {
-                    // Leave time for reconciliation without extending the lease.
                     let remaining = until.duration_since(now()).unwrap_or_default();
                     self.send(request, until - (remaining / 4).min(Duration::from_secs(5)))
                         .await
@@ -326,8 +312,6 @@ impl S3CompletionSender {
             .await
     }
 
-    /// Require a fresh provider observation of every part with its exact
-    /// length, ETag and committed SHA-256 before constructing completion.
     pub async fn confirm_programmatic_parts<'a>(
         &self,
         upload: &DurableUpload<'_>,
@@ -439,8 +423,6 @@ impl S3CompletionSender {
         })
     }
 
-    /// Confirm metadata for the immutable completed version. Publication still
-    /// requires authenticated ciphertext readback.
     pub async fn confirm_head(
         &self,
         completed: &CompletedVersionedMedia,
@@ -519,8 +501,6 @@ impl S3CompletionSender {
             .map_err(Receipt)
     }
 
-    /// Write one sealer-derived digest page and capture the returned version
-    /// for authenticated readback. The caller authorizes the live session.
     pub async fn put_sidecar<'a>(
         &self,
         put: SidecarPut<'a>,
@@ -567,8 +547,6 @@ impl S3CompletionSender {
         .map_err(SidecarDispatchError::Receipt)
     }
 
-    /// Upload a locally sealed part to the committed target. The caller must
-    /// still own the checkpoint lease and retain exact ciphertext for recovery.
     pub async fn put_part<'a>(
         &self,
         binding: ResumeBinding<'a>,

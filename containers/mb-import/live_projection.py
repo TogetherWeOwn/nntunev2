@@ -1,5 +1,3 @@
-"""Recompute the ten Rank 157 projections for the source owners a packet touches."""
-
 from etl import (
     ALLOWLISTED_LINKS, ARTIST_URL_FREE_STREAMING_GID, ARTIST_URL_STREAMING_GID, ARTIST_URL_YOUTUBE_GID,
     ARTIST_URL_YOUTUBE_MUSIC_GID, COPY_ENCODE, MUSIC_VIDEO_LINK_GID, NULL,
@@ -9,8 +7,6 @@ from refresh import RefreshError, TABLES, normalized_row
 
 LINKS = tuple(ALLOWLISTED_LINKS)
 LINK_GIDS = ",".join(f"'{gid}'" for gid in LINKS)
-# The link types the mirror held before link-type backfills existed. A source
-# store without a projection_link table has published exactly these.
 LEGACY_LINKS = (
     ARTIST_URL_FREE_STREAMING_GID, ARTIST_URL_STREAMING_GID, ARTIST_URL_YOUTUBE_GID,
     ARTIST_URL_YOUTUBE_MUSIC_GID, RECORDING_URL_FREE_STREAMING_GID, MUSIC_VIDEO_LINK_GID,
@@ -153,7 +149,6 @@ def project(db, scope, timestamp):
 
 
 def link_rows(db, gids, timestamp):
-    """Stream each URL table's rows for links of these types, for a link-type backfill."""
     check_lookups(db)
     queries = projection_sql("(SELECT id FROM url)", ",".join(f"'{gid}'" for gid in gids))
     for table in BACKFILL_TABLES:

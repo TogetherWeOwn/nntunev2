@@ -1,21 +1,3 @@
-//! Contract acceptance for the W6b reads: release groups, artist links,
-//! recording music-videos and recording ISRCs.
-//!
-//! What this file pins, beyond the in-module handler suite:
-//!
-//! - the five new [`MbRepo`] methods carry **defaults** (`Ok(None)`), so
-//!   the existing fakes — including the protected cache-compatibility
-//!   suite — keep compiling and read "missing" (404) without a repo call;
-//! - the shared [`budgeted`] seam applies the production
-//!   [`DB_OPERATION_DEADLINE_MS`] budget: a fast operation keeps its own
-//!   result and stage, a hung operation fails as `Timeout`;
-//! - the five routes are registered on the production router ahead of the
-//!   catch-all, each dispatching to its handler;
-//! - the listing envelopes, TTLs and canonical KV keys the W13 consumer
-//!   depends on.
-//!
-//! Standalone integration target: no existing suite is edited.
-
 use nntune_mb::{
     handle_artist_urls, handle_group_releases, handle_recording_isrcs, handle_recording_videos,
     handle_release_group, ArtistUrl, Entity, Kind, MbRepo, RecordingVideo, Release, ReleaseGroup,
@@ -26,8 +8,6 @@ use std::future::Future;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
-/// Minimal parking executor: polls until ready, parking the thread in
-/// between so timer-backed futures (the deadline seam) can wake it.
 struct Parker(std::thread::Thread);
 
 impl Wake for Parker {
@@ -71,8 +51,6 @@ impl SuccessCache for FakeCache {
     }
 }
 
-/// Full fake for the new surface: one found row per listing plus the
-/// group, so envelope shapes, TTLs and keys are pinned end to end.
 #[derive(Default)]
 struct W6bRepo {
     fail: Option<RepoStage>,
@@ -168,8 +146,6 @@ impl MbRepo for W6bRepo {
     }
 }
 
-/// The five routes exist on the production router ahead of the
-/// catch-all, each dispatching to its handler.
 #[test]
 fn router_registers_the_w6b_routes_before_the_catchall() {
     let production = LIB_RS
@@ -180,8 +156,6 @@ fn router_registers_the_w6b_routes_before_the_catchall() {
         .split_once("worker::Router::new()")
         .expect("worker entrypoint must exist")
         .1;
-    // Collapse whitespace: rustfmt may wrap long route registrations, and
-    // the pin is about registration order, not line layout.
     let flat: String = router.split_whitespace().collect();
     let router = flat.as_str();
     let catchall = router
@@ -220,8 +194,6 @@ fn router_registers_the_w6b_routes_before_the_catchall() {
     }
 }
 
-/// Overload (deadline, connect) is the retryable 503; defects (query,
-/// decode) stay the generic 500. Failures are never cached.
 fn assert_w6b_failures(stage: RepoStage, status: u16, code: &str) {
     let repo = W6bRepo { fail: Some(stage) };
     let cache = FakeCache::default();

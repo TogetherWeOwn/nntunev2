@@ -168,16 +168,12 @@ def install_crate(name: str, pin: dict, dl, root: Path, tool_root: Path, run=sub
         raise ValueError("crate manifest disagrees with selected tool")
     if not (source / "Cargo.lock").is_file():
         raise ValueError("selected tool must ship Cargo.lock")
-    # Install the verified source, keeping the process cwd outside downloaded files.
-    # The shared target dir beside the tool roots lets CI restore compiled
-    # locked dependencies; the tool crate itself always rebuilds from source.
     run(["cargo", "install", "--path", str(source), "--locked",
          "--root", str(tool_root), "--target-dir", str(root.parent / "worker-tools-target")],
         cwd=ROOT, check=True)
 
 
 def unpack_crate(archive: bytes, destination: Path, directory: str) -> Path:
-    """Write bounded regular files below the expected crate root; never follow links."""
     seen = set()
     total = 0
     with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
@@ -206,7 +202,6 @@ def unpack_crate(archive: bytes, destination: Path, directory: str) -> Path:
 
 
 def read_member(archive: bytes, member_name: str, limit: int) -> bytes:
-    """Return the content of exactly one named regular file; never extract paths."""
     with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
         member = bundle.getmember(member_name)
         if not member.isfile() or member.size > limit:
@@ -237,7 +232,6 @@ def install_wasm_opt(pins: dict, dl, root: Path, tool_root: Path) -> Path:
 
 
 def install_esbuild(pins: dict, dl, root: Path, tool_root: Path) -> Path:
-    """Standalone npm linux-x64 tarball: no package manager, scripts or install step."""
     version = pins["runtime"]["esbuild"]
     package = pins["esbuild-npm"]["package"]
     leaf = package.split("/")[-1]
@@ -264,7 +258,7 @@ def install(env=os.environ, dl=download, run=subprocess.run, profile: str = "ord
     check_locks(pins, workers=workers)
     root_name = "worker-tools" if profile == "ordinary" else f"worker-tools-{profile}"
     root = Path(env["RUNNER_TEMP"]) / root_name
-    root.mkdir()  # A reused or nonempty root is not admissible.
+    root.mkdir()
     tool_root = root / "installed"
     for name in ("worker-build", "wasm-bindgen-cli"):
         install_crate(name, pins[name], dl, root, tool_root, run)

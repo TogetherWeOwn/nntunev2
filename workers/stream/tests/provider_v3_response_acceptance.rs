@@ -1,7 +1,3 @@
-//! Independently owned inert L0 contract tests. Parsing is NOT authorization.
-//! Oracle: pinned seam S §§2, 6.1, 6.2, 8; see provider-v3-acceptance.md.
-//! This handoff is intentionally RED until the portable seam exists. No runtime wiring.
-
 use nntune_stream::provider_response::{
     validate_provider_response, ExpectedProviderResponse, KeyBinding, Provider3Success,
     ProviderOnly,
@@ -19,7 +15,6 @@ const CONTEXT_DIGEST: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 const PLAN_DIGEST: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 const SAFE_MAX: u64 = 9_007_199_254_740_991;
 
-// Shape-only invented IDs/digests/key labels; no keys, tokens, signatures or cryptographic fixtures.
 fn expected() -> ExpectedProviderResponse {
     ExpectedProviderResponse {
         request_id: REQUEST.into(),
@@ -67,7 +62,6 @@ fn accept(value: &Value, binding: &ExpectedProviderResponse) {
     let Ok(parsed) = validate_provider_response(&bytes(value), binding) else {
         panic!("valid inert shape denied");
     };
-    // Inert decoded views, never an authority handle. No output field may be defaulted.
     assert!(parsed.bindings() == binding);
     assert!(parsed.provider().username() == value["provider"]["username"].as_str().unwrap());
     assert!(parsed.provider().password() == value["provider"]["password"].as_str().unwrap());
@@ -93,7 +87,6 @@ fn deny_raw(raw: &[u8], binding: &ExpectedProviderResponse) -> String {
         Ok(_) => panic!("invalid inert shape accepted"),
         Err(error) => {
             let rendered = error.to_string();
-            // S §8 permits fixed denial/unavailability, never raw parser/provider diagnostics.
             assert!(
                 matches!(
                     rendered.as_str(),
@@ -149,7 +142,6 @@ fn every_object_is_recursively_closed_and_required() {
         extra.pointer_mut(pointer).unwrap()["unexpected_inert_field"] = json!(true);
         deny(&extra);
     }
-    // Legacy/combined fields must never be ignored or adopted.
     for key in [
         "indexer",
         "content_key_b64",
@@ -520,7 +512,6 @@ fn safe_epoch_and_time_maxima_and_key_label_boundaries_are_representable() {
     value["issuer_key"]["kid"] = json!("a_0-".repeat(16));
     binding.issuer_key.kid = "a_0-".repeat(16);
     accept(&value, &binding);
-    // M2 §1.2 Time includes zero. This is lexical/static validity, NOT a live lease.
     value["lease_until"] = json!(0);
     binding.lease_until = 0;
     accept(&value, &binding);
@@ -556,7 +547,6 @@ fn provider_field_byte_bounds_no_normalization_or_truncation() {
             deny(&value);
         }
     }
-    // Legal DNS labels at the exact total bound, not an oversized label.
     let max_host = format!(
         "{}.{}.{}.{}.invalid",
         "a".repeat(63),
@@ -629,7 +619,6 @@ fn whole_response_eight_kib_boundary_is_refusal_not_truncation() {
     );
     raw.push(b' ');
     deny_raw(&raw, &expected());
-    // A useful valid prefix cannot be returned when the entire body is oversized.
     raw.extend_from_slice(b"inert-invalid-tail");
     deny_raw(&raw, &expected());
 }
@@ -646,7 +635,6 @@ fn malformed_credentials_never_appear_in_fixed_error_output() {
     );
 }
 
-// Stable negative trait assertion: inference becomes ambiguous if Debug is implemented.
 macro_rules! assert_not_debug {
     ($ty:ty) => {
         const _: fn() = || {

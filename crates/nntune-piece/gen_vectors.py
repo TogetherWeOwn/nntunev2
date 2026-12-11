@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""Regenerates vectors.json with Python `cryptography`, not with this crate.
-
-    python3 -I crates/nntune-piece/gen_vectors.py > crates/nntune-piece/vectors.json
-"""
 import json
 import struct
 

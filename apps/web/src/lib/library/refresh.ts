@@ -19,7 +19,6 @@ export const LIBRARY_REQUEST_TIMEOUT_MS = 10_000;
 export const LIBRARY_ACCESS_REFUSED_EVENT = 'nntune:library-access-refused';
 const legacyFixture = () => import.meta.env.MODE === 'test' || import.meta.env.MODE === 'browser-fixtures';
 
-/** Largest library JSON body retained in memory (1 MiB, counted in UTF-8 bytes). */
 export const LIBRARY_BODY_MAX_BYTES = 1_048_576;
 
 export interface LibraryRefreshState {
@@ -33,28 +32,20 @@ export interface LibraryRefreshState {
 }
 
 export interface LibraryRefreshUpdate {
-	/** False after another request, an auth transition, or disposal. */
 	isCurrent: () => boolean;
-	/** A successful response or an explicit invalidation, never cached fallback. */
 	authoritative: boolean;
-	/** Library access is suspended or the scope was revoked. */
 	authBoundary: boolean;
-	sessionBinding?: string; // Verified label for the rows, not import provenance.
+	sessionBinding?: string;
 	accountSession?: AccountSession;
 	storageScope?: SnapshotStorage | null;
-	deviceScope?: string; // Exact localStorage key eligible for the verified binding.
-	/** Run collection dispatch/publication only for the current listing. */
+	deviceScope?: string;
 	runIfCurrent?: <T>(work: () => T) => Promise<T | undefined>;
 }
 
 export interface LibraryRefresherDeps {
-	/** Session-scoped snapshot storage, or null when storage is unavailable. */
 	sessionStorage: () => SnapshotStorage | null;
-	/** Clears every snapshot area and tells other tabs the session ended. */
 	invalidateLibraryCache: () => void;
-	/** Override the same-tab refusal signal when the route owns its local cleanup. */
 	onAccessRefused?: () => void;
-	/** Called after state mutations so the page can mirror them reactively. */
 	onStateChange?: (state: LibraryRefreshState, update: LibraryRefreshUpdate) => void;
 	timeoutMs?: number;
 }
@@ -63,21 +54,11 @@ export interface LibraryRefresher {
 	readonly state: LibraryRefreshState;
 	refresh: (fetchFn?: typeof fetch) => Promise<void>;
 	handleAuthTransition: (event: Pick<StorageEvent, 'key'>) => void;
-	/** Same reset as a delivered transition, for same-window dispatch. */
 	handleLocalAuthTransition: () => void;
-	/** Hide unverified data without dropping the scope needed for Retry or purge. */
 	suspendVerification: () => void;
 	dispose: () => void;
 }
 
-/**
- * The library page's refresh state machine, extracted unchanged from
- * `routes/library/tracks/+page.svelte` so its fetch/timeout/generation races can be
- * driven by injected fetches in tests. Losing race branches (timeout wins or
- * a newer generation supersedes the request) cancel the in-flight response
- * body instead of abandoning it; the page mirrors `state` into its reactive
- * fields via `onStateChange`.
- */
 export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefresher {
 	const timeoutMs = deps.timeoutMs ?? LIBRARY_REQUEST_TIMEOUT_MS;
 	const state: LibraryRefreshState = {
@@ -125,9 +106,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 				if (!body) return;
 				const result = body.cancel();
 				if (result instanceof Promise) result.catch(() => {});
-			} catch {
-				// A failing body cancel must never surface or corrupt state.
-			}
+			} catch {}
 		}
 
 		function cancelReader(
@@ -137,9 +116,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			try {
 				const result = reader.cancel();
 				if (result instanceof Promise) result.catch(() => {});
-			} catch {
-				// A failing reader cancel must never surface or corrupt state.
-			}
+			} catch {}
 		}
 
 		function cancelActiveResponse(): void {
@@ -153,10 +130,6 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 		async function readJsonBody(resp: Response): Promise<unknown> {
 			const body = resp.body;
 			if (!body) {
-				// No readable stream to bound; fall back to a length-checked
-				// read so an over-cap payload cannot bypass the cap via
-				// `resp.json()`. Rejects through the same failure shape as a
-				// timeout so the refresher falls back to unreachable/snapshot.
 				if (typeof resp.arrayBuffer === 'function') {
 					const buffer = await resp.arrayBuffer();
 					if (buffer.byteLength > LIBRARY_BODY_MAX_BYTES) {
@@ -164,10 +137,6 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 					}
 					return JSON.parse(new TextDecoder().decode(new Uint8Array(buffer)));
 				}
-				// Runtimes (and injected test fetches) without `arrayBuffer`
-				// cannot be measured before parsing; enforce the cap on the
-				// serialized UTF-8 byte size instead so this path matches the
-				// byte-counted streamed and arrayBuffer paths.
 				const data = await resp.json();
 				const serialized = JSON.stringify(data) ?? '';
 				if (new TextEncoder().encode(serialized).length > LIBRARY_BODY_MAX_BYTES) {
@@ -186,12 +155,6 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 					if (value) {
 						totalLength += value.length;
 						if (totalLength > LIBRARY_BODY_MAX_BYTES) {
-							// Stop at the cap: cancel the reader so the
-							// producer stops and the trailing bytes are never
-							// retained, then reject through the same failure
-							// shape as a timeout (first load: unreachable;
-							// after an authenticated success: snapshot
-							// fallback). Chunk lengths are UTF-8 bytes.
 							cancelReader(reader);
 							throw new Error('library request timed out');
 						}
@@ -209,9 +172,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 				if (activeReader === reader) activeReader = null;
 				try {
 					reader.releaseLock();
-				} catch {
-					// The stream may already be closed or cancelled.
-				}
+				} catch {}
 			}
 		}
 
@@ -219,8 +180,6 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 		const aborted = new Promise<never>((_, reject) => {
 			abortReject = reject;
 		});
-		// Avoid an unhandled rejection when the abort fires after the races
-		// already settled (the races themselves observe it when pending).
 		aborted.catch(() => {});
 		const onAbort = (): void => {
 			cancelActiveResponse();
@@ -252,7 +211,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 				authoritative, authBoundary: false, sessionBinding, deviceScope, accountSession: fence, storageScope,
 				runIfCurrent: authoritative && authenticatedThisLoad ? async (work) => {
 					const commit = () => isCurrent() ? work() : undefined;
-					return fence ? fence.run(commit) : commit(); // Headerless test fixtures only.
+					return fence ? fence.run(commit) : commit();
 				} : undefined
 			});
 		}
@@ -282,11 +241,6 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 				credentials: 'include',
 				signal: controller.signal
 			});
-			// A response that materializes after its race was already lost
-			// (timeout won, or a newer generation aborted us) holds an open
-			// stream the winner never reads. Release it instead of abandoning
-			// it. Injected fetches deliberately ignore the abort signal, so
-			// the signal alone cannot release a late-arriving body.
 			void fetchPromise.then(
 				(lateResponse) => {
 					if (
@@ -307,16 +261,12 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			}
 			activeResponse = response;
 			if (!response.ok) {
-				// Refusal bodies are never read. Detach before best-effort cleanup
-				// so abort/disposal cannot cancel them again; never await cleanup.
 				activeResponse = null;
 				cancelResponse(response);
 				if (!isCurrent()) return;
 			}
 			if (response.status === 404) {
 				if (state.verificationSuspended) return void refuse();
-				// The list endpoint has not landed yet. Do not treat a 404 as
-				// session verification or expose a previously saved snapshot.
 				authenticatedThisLoad = false;
 				inMemorySnapshot = null;
 				state.items = [];
@@ -360,11 +310,10 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 				authoritative = true;
 			};
 			if (!label) return commit();
-			// Start verification under the lock, but never hold it over the wire.
 			if (!fence) return void refuse();
 			const started = await runBeforeDeadline(fence, () => {
 				const result = Promise.race([verifyLibrarySession(label, controller.signal, fence), timeout, aborted]);
-				void result.catch(() => {}); // The lock request may resolve after the verifier.
+				void result.catch(() => {});
 				return { result };
 			});
 			if (!started) return void refuse();
@@ -385,7 +334,6 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			if (authenticatedThisLoad && verified) {
 				const restore = () => { restoreSnapshot(); publish(); return true; };
 				if (timeoutFired && awaitingListing) {
-					// Only a listing with no headers gets a separate budget for the old receipt.
 					let open = true;
 					const expired = new Promise<void>((resolve) => { timeoutId = setTimeout(() => { open = false; resolve(); }, 500); });
 					if (await Promise.race([verified.fence.run(() => open && isCurrent() && restore()), expired])) return;
@@ -402,10 +350,6 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 		}
 	}
 
-	/**
-	 * Invalidate the old receipt before purging and publishing the reset.
-	 * Only HTTP refusal notifies other tabs; a delivered transition never rebroadcasts.
-	 */
 	function applyAuthTransition(replaced = true, notify = false, status?: number): void {
 		if (disposed) return;
 		const isCurrent = startReceipt();

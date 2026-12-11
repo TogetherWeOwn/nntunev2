@@ -54,7 +54,6 @@ function textArray(value: unknown): boolean {
 	return true;
 }
 
-/** Stable, ordered diagnostics; pure validation with no network or filesystem access. */
 export function validateAttributionInventory(value: unknown): string[] {
 	if (!object(value)) return ['inventory must be an object'];
 	const errors: string[] = [];

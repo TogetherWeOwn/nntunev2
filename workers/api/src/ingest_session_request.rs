@@ -1,12 +1,9 @@
-//! Inactive request validation and idempotency comparison; no upload or storage.
-
 use sha2::{Digest, Sha256};
 
 const MAX_REQUEST_METADATA_BYTES: usize = 16 * 1024;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_KEY_BYTES: usize = 128;
 
-/// A claimed plaintext digest binds the request, not proof of uploaded bytes.
 pub struct Request<'a> {
     pub file_bytes: u64,
     pub content_sha256: [u8; 32],
@@ -15,7 +12,6 @@ pub struct Request<'a> {
     pub album: Option<&'a str>,
 }
 
-/// Fingerprints are sensitive and deliberately do not implement Debug.
 #[derive(PartialEq, Eq)]
 pub struct Fingerprint([u8; 32]);
 
@@ -69,9 +65,6 @@ impl Request<'_> {
     }
 }
 
-/// Invoke after authorization and scoped lookup by environment, library,
-/// principal and key. A future store must atomically reserve that tuple.
-/// A matching create retry returns an identity, not permission to reuse bytes.
 pub fn replay<'a>(
     key: &str,
     request: &Fingerprint,

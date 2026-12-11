@@ -1,7 +1,3 @@
-// Runs in the browser. A second, independent implementation of the piece
-// protocol (WebCrypto) and a FLAC writer, so the engine is checked against
-// bytes it did not make. The label and version come from the engine's manifest.
-
 const enc = new TextEncoder();
 const SUBCHUNK = 16 * 1024;
 
@@ -31,7 +27,6 @@ function utf8Number(n) {
 	return out;
 }
 
-/** A FLAC of one sine per channel (stereo unless `channels` says otherwise), written with verbatim subframes. `rate`, `bits` 16 or 24. */
 export function flac({ rate = 44100, bits = 16, seconds, hzLeft = 440, hzRight = 880, block = 4096, channels = 2 }) {
 	const total = Math.floor(rate * seconds);
 	const width = bits / 8;
@@ -94,7 +89,6 @@ const be = (value, bytes) => {
 };
 const lp = (bytes) => concat(be(bytes.length, 4), bytes);
 
-/** What the stream Worker does: agree a key with the engine's public key, then seal pieces. */
 export class Sealer {
 	constructor(transport, serverPub, label, version, play, epoch) {
 		Object.assign(this, { transport, serverPub, label, version, play, epoch });
@@ -134,11 +128,6 @@ export class Sealer {
 	}
 }
 
-/**
- * A `fetchPiece` like the real route's. Pieces are cut by byte offset at the average
- * bitrate, so a frame straddles each cut. `script(n, attempt)` can answer something other
- * than the piece, such as `{ kind: 'budget', retryAfterSeconds: 1 }`.
- */
 export function pieceSource({ sealer, file, durationMs, script = () => null, delayMs = 0 }) {
 	const pieceBytes = Math.floor((file.length * 10_000) / durationMs);
 	const count = Math.ceil(file.length / pieceBytes);
@@ -165,7 +154,6 @@ export function pieceSource({ sealer, file, durationMs, script = () => null, del
 	return { fetchPiece, log, count };
 }
 
-/** Records what the engine renders, per channel, through the page's own graph. */
 export function capture(context, node) {
 	const processor = context.createScriptProcessor(4096, 2, 2);
 	const left = [];
@@ -199,7 +187,6 @@ export function capture(context, node) {
 
 export const rms = (samples) => Math.sqrt(samples.reduce((s, v) => s + v * v, 0) / Math.max(1, samples.length));
 
-/** Frequency from upward zero crossings; the stretch must be steady audio. */
 export function frequency(samples, rate) {
 	let crossings = 0;
 	let first = -1;
@@ -214,7 +201,6 @@ export function frequency(samples, rate) {
 	return crossings > 1 ? ((crossings - 1) * rate) / (last - first) : 0;
 }
 
-/** The longest run of exact zeros, as a gap in the audio. */
 export function longestSilence(samples) {
 	let best = 0;
 	let run = 0;
@@ -236,10 +222,6 @@ export async function until(check, ms = 8000, step = 20) {
 	return false;
 }
 
-/**
- * A loaded engine playing a fixture track, with the rendered audio captured. `engine` plays on one
- * that is already loaded; `beforeOpen` runs between `begin` and `open`, as the start request does.
- */
 export async function session(engineModule, { seconds = 25, rate = 44100, bits = 16, channels = 2, script, delayMs = 0, protocol, engine: loaded, playId, beforeOpen } = {}) {
 	const manifest = await (await fetch('/player-engine/manifest.json')).json();
 	const engine = loaded ?? (await engineModule.loadEngine());
@@ -262,10 +244,8 @@ export async function session(engineModule, { seconds = 25, rate = 44100, bits =
 }
 
 /**
- * Plays a one-piece fixture track through an OfflineAudioContext, which needs no audio device,
- * so the same decode runs in a browser on a machine without sound. Firefox has no
- * OfflineAudioContext suspend or resume, so rendering is not chunked: the piece is handed over
- * before rendering starts and the engine plays it to the end by itself.
+ * Firefox has no OfflineAudioContext suspend or resume, so rendering is not chunked: the piece
+ * is handed over before rendering starts and the engine plays it to the end by itself.
  */
 export async function offlineOnce(engineModule, { seconds = 8, rate = 44100, bits = 16 } = {}) {
 	const manifest = await (await fetch('/player-engine/manifest.json')).json();

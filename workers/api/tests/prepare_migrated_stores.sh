@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Run the schema boundary test against a container created solely for this run.
-# No externally supplied database connection is accepted.
 set -euo pipefail
 
 if [ "$#" -ne 0 ] || [ "${DATABASE_URL+x}" = x ]; then
@@ -65,7 +63,6 @@ while IFS=$'\t' read -r target name; do
 done < "$tmp/migrations"
 
 fixtures="$root/workers/api/tests/fixtures"
-# Commit multi-session fixtures only in a throwaway clone; the meter test uses the original.
 psql_run -d nntune_ci -c 'CREATE DATABASE nntune_playlist_ci TEMPLATE nntune_app_ci'
 psql_run -d nntune_playlist_ci \
   -v corpus="$(<"$fixtures/legacy-playlists-v1.json")" \
@@ -73,7 +70,6 @@ psql_run -d nntune_playlist_ci \
   -v playlist_crud="$(<"$fixtures/private_playlist_crud.sql")" \
   < "$fixtures/private_playlist_rehearsal.sql"
 
-# Both rehearsals roll back the unregistered locator schema and fixture rows.
 locator_schema="$(<"$fixtures/storage_s3_locator_schema.sql")"
 locator_fixture="$fixtures/storage_s3_locator_upgrade.sql"
 echo 'test (populated upgrade): storage_s3_locator_upgrade.sql'
@@ -86,7 +82,6 @@ port="$(docker_clean port "$id" 5432/tcp)"
 port="${BASH_REMATCH[1]}"
 playlist_test=(--locked --manifest-path "$root/workers/api/Cargo.toml" --features postgres-tests --lib)
 playlist_marker="$(psql_run -d nntune_playlist_ci -Atc 'SELECT token FROM private_playlist_rehearsal.marker')"
-# The store rehearsal fences the fixture owner, so read the repeated entries first.
 for test_name in repeated_entries_read owned_library_playlist_reload owner_scope_and_fences_via_route postgres_store_rehearsal; do
   NNTUNE_TEST_PRIVATE_PLAYLIST_PORT="$port" \
   NNTUNE_TEST_PRIVATE_PLAYLIST_MARKER="$playlist_marker" \

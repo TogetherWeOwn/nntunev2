@@ -1,19 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { expectRepeat, nextButton, queueClick, queueSong, setRepeat } from './helpers/library-page.js';
 
-/**
- * What the player bar's repeat button (off, queue, one) does when a track ends
- * naturally on New on NNTune. All API and media traffic is synthetic: `play`
- * is stubbed and `ended` is dispatched by hand.
- *
- * Off advances then stops truthfully at the queue end, One replays the current
- * track from zero, Queue wraps to the first track. A manual pause, a stale or
- * detached `ended` and a stop never advance, explicit Next stays clamped, the
- * native `loop` stays off, and each automatic advance makes one short polite
- * announcement. `library-repeat-lifecycle.spec.ts` covers native settings,
- * pending autoplay and persisted-mode corruption.
- */
-
 const ITEMS = [
 	{ id: 'lib-coral', title: 'Coral Night', artist: 'Mira', streamUrl: '/test-audio/lib-coral' },
 	{ id: 'lib-pine', title: 'Pine Morning', artist: 'North', streamUrl: '/test-audio/lib-pine' },
@@ -46,7 +33,6 @@ async function openLibrary(page: Page, library: { current: unknown[] } = { curre
 	await expect(page.getByTestId('library-item')).toHaveCount(library.current.length);
 }
 
-/** Queues songs in order; the first one becomes the current track. */
 async function enqueue(page: Page, ids = ITEMS.map((item) => item.id)) {
 	for (const id of ids) await queueSong(page.locator(`[data-testid="library-item"][data-id="${id}"]`));
 	await expect(page.getByTestId('queue-item')).toHaveCount(ids.length);
@@ -57,7 +43,6 @@ const plays = (page: Page) => page.evaluate(() => (window as unknown as { __play
 const playCount = (page: Page) => plays(page).then((requests) => requests.length);
 const nowPlaying = (page: Page) => page.getByTestId('now-playing');
 
-/** Shell queue rows run from the current track to the end. */
 const queueOrder = (page: Page) =>
 	page.getByTestId('queue-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-track-id')));
 
@@ -76,7 +61,6 @@ async function fireEnded(page: Page, state: 'completed' | 'stale' = 'completed')
 	}, state === 'completed');
 }
 
-/** Two frames let synchronous handlers and Svelte effects run before asserting that nothing happened. */
 const settle = (page: Page) =>
 	page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 

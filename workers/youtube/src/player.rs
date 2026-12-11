@@ -1,17 +1,7 @@
-//! `/player` response parsing: playability, stream URLs, `ip=` extraction.
-//!
-//! The Day-1 measurement records, per video, the player `status` (usually
-//! `OK`, or `LOGIN_REQUIRED` when the extraction IP is bot-walled) and the
-//! `ip=` query value of the returned stream URLs, then fetches byte ranges
-//! from Worker egress. This module parses that record out of the raw
-//! `/player` JSON. It never fetches; the Worker entry does the I/O.
-
 use crate::client::is_url_token;
 
-/// Playability classes the gate cares about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Playability {
-    /// `status == "OK"`: the response may carry stream URLs.
     Ok,
     /// `status == "LOGIN_REQUIRED"`: the extraction IP is bot-walled (or
     /// the video needs auth); retry through the proxy for `/player`.
@@ -19,13 +9,11 @@ pub enum Playability {
     /// `status == "ERROR"`: the video is unavailable (deleted, private,
     /// region-blocked); no retry.
     Error,
-    /// Any other or missing status.
     #[default]
     Unknown,
 }
 
 impl Playability {
-    /// Classify a raw `playabilityStatus.status` string.
     pub fn from_status(status: &str) -> Self {
         match status {
             "OK" => Playability::Ok,
@@ -36,26 +24,18 @@ impl Playability {
     }
 }
 
-/// One parsed stream URL with the flags the gate correlates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamFormat {
-    /// Innertube itag (0 when the response omits it).
     pub itag: i64,
-    /// Innertube `bitrate` in bits per second, when present. The audio
-    /// selector ranks fallback Opus formats by this.
     pub bitrate: Option<u64>,
-    /// MIME type with codecs, when present.
     pub mime: Option<String>,
     /// Plain stream URL; `None` when the format only carries a
     /// `signatureCipher` (VISIONOS must never hit that path).
     pub url: Option<String>,
-    /// The format carries a `signatureCipher` instead of (or besides) a URL.
     pub has_signature_cipher: bool,
     /// The URL carries an `n` parameter (throttling challenge).
     pub has_n_param: bool,
-    /// The URL looks like SABR (see [`is_sabr_url`]).
     pub has_sabr: bool,
-    /// The URL's `ip=` query value (extraction-IP echo).
     pub ip: Option<String>,
 }
 
@@ -72,20 +52,14 @@ impl StreamFormat {
     }
 }
 
-/// The parsed per-video extraction record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlayerOutcome {
-    /// Raw `playabilityStatus.status` (`"UNKNOWN"` when missing).
     pub status: String,
-    /// Classified playability.
     pub playability: Playability,
-    /// `playabilityStatus.reason`, when the response gives one.
     pub reason: Option<String>,
-    /// `streamingData.formats` then `streamingData.adaptiveFormats`.
     pub formats: Vec<StreamFormat>,
 }
 
-/// Parse a `/player` JSON response into the Day-1 measurement record.
 pub fn parse_player_response(body: &serde_json::Value) -> PlayerOutcome {
     let status = body
         .get("playabilityStatus")
@@ -180,7 +154,6 @@ fn stream_ip(url: &str) -> Option<String> {
     ips.next().is_none().then(|| ip.to_string())
 }
 
-/// First raw value of query parameter `key`, with a bare key treated as empty.
 pub fn query_param(url: &str, key: &str) -> Option<String> {
     query_pairs(url)
         .find(|(name, _)| *name == key)

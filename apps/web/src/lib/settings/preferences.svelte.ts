@@ -1,7 +1,5 @@
 import { isLocale, translate, type Locale, type MessageKey } from '../i18n/messages.js';
 
-// Browser-local choices, like Appearance: no account, no network. `explicit` is stored for the
-// explicit flag on tracks; the Now playing view reads `showNowPlaying` when it opens.
 const KEY = 'nntune:preferences:v1';
 
 type Preferences = { explicit: boolean; showNowPlaying: boolean; locale: Locale };
@@ -38,7 +36,6 @@ function createPreferences() {
 		get locale() {
 			return current.locale;
 		},
-		/** Reads the saved choices once, on the client, over the server-rendered defaults. */
 		load() {
 			if (loaded) return;
 			loaded = true;
@@ -48,14 +45,11 @@ function createPreferences() {
 			current = { ...current, ...patch };
 			try {
 				window.localStorage.setItem(KEY, JSON.stringify(current));
-			} catch {
-				// Storage refused: the choice still applies until the page closes.
-			}
+			} catch {}
 		}
 	};
 }
 
 export const preferences = createPreferences();
 
-/** Looks up a string in the member's language. Reactive: reads `preferences.locale`. */
 export const t = (key: MessageKey): string => translate(preferences.locale, key);

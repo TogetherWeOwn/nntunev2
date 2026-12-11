@@ -5,13 +5,11 @@ import { pushToast } from '../shell/toasts.js';
 
 const keyOf = (kind: TasteKind, id: string) => `${kind}:${id}`;
 
-/** The songs and playlists the member keeps out of their taste profile, read once per account. */
 function createTasteExclusions() {
 	let excluded = $state.raw<ReadonlySet<string>>(new Set());
 	let loaded = $state(false);
 	let pending: Promise<void> | undefined;
 	let epoch = 0;
-	// Changes run one after another so the last click is the state the server keeps.
 	let saves: Promise<unknown> = Promise.resolve();
 
 	const account = observeAccountSession(() => {
@@ -35,7 +33,6 @@ function createTasteExclusions() {
 		excluded = next;
 	};
 
-	// Only a 401 is remembered; any other failure is tried again on the next call.
 	function load() {
 		account.prepare();
 		return (pending ??= (async () => {
@@ -53,13 +50,11 @@ function createTasteExclusions() {
 	}
 
 	return {
-		/** True once the exclusions were read, which is only for a signed-in member. */
 		get loaded() {
 			return loaded;
 		},
 		load,
 		has: (kind: TasteKind, id: string) => excluded.has(keyOf(kind, id)),
-		/** Applies the change at once, saves it, and tells the member how it went. */
 		async set(kind: TasteKind, id: string, on: boolean) {
 			const run = epoch;
 			const key = keyOf(kind, id);

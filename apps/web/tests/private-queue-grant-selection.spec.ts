@@ -53,7 +53,6 @@ test('the newest private queue choice wins while an earlier grant is pending', a
 		}
 		const isEarlier = target === earlier;
 		const playId = isEarlier ? earlierPlayId : latestPlayId;
-		// The server replaces the lease before its response reaches the browser.
 		activeMedia = `${mediaPrefix}${track_id}/${session_id}/${playId}`;
 		await (isEarlier ? releaseEarlier.promise : releaseLatest.promise);
 		return route.fulfill({ json: {
@@ -114,7 +113,6 @@ test('the newest private queue choice wins while an earlier grant is pending', a
 			node.currentSrc === url && !node.paused && !node.error && node.currentTime > 0.2, origin + path)).toBe(true);
 		await expect.poll(queueIds).toEqual(catalogue.map(({ id }) => id).slice(catalogue.findIndex(({ id }) => id === latest.id)));
 		expect(requestedGrants()).toEqual([firstGrant, secondGrant]);
-		// Compare both requests on the same browser clock, including the gap after releaseEarlier.
 		const timings = await page.evaluate((url) => performance.getEntriesByName(url, 'resource')
 			.filter((entry): entry is PerformanceResourceTiming => entry instanceof PerformanceResourceTiming)
 			.map(({ startTime, responseEnd }) => ({ startTime, responseEnd })), playsUrl);

@@ -74,8 +74,6 @@ test('Library and Demo speed labels each target their own select in a shared doc
 	await openPlaybackOptions(page);
 	const library = page.getByTestId('library-playback-speed');
 	const libraryField = field('library-playback-speed');
-	// The public Demo unmounts the Library player. Insert the actual rendered
-	// Demo field before the live Library control to test native label association.
 	await libraryField.evaluate((node, markup) => node.insertAdjacentHTML('beforebegin', markup), demoMarkup);
 
 	await expect(demo).toHaveAccessibleName('Playback speed');

@@ -3,7 +3,6 @@
 	import MediaCard from './MediaCard.svelte';
 	import { releaseLine, type CatalogueRelease } from './new-releases.js';
 
-	/** A new release as a shared card: plays when it can, otherwise offers Request. */
 	let { release, onplay }: { release: CatalogueRelease; onplay?: (release: CatalogueRelease) => void } = $props();
 </script>
 

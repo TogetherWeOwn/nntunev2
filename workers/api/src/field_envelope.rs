@@ -1,6 +1,3 @@
-//! API-owned v2 field envelope. Callers pin the table/field/scope/row;
-//! payload AAD excludes KEK version so rotation can remain wrap-only.
-
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce, A_MAX, P_MAX,
@@ -12,7 +9,6 @@ use crate::vault::VaultError;
 const DEK_LEN: usize = 32;
 const TAG_LEN: usize = 16;
 
-/// Stored bytes only; never a plaintext DEK. Deliberately no Debug.
 #[derive(Clone)]
 pub struct FieldEnvelope {
     pub dek_wrapped_nonce: [u8; 12],
@@ -24,7 +20,6 @@ pub struct FieldEnvelope {
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct Dek([u8; DEK_LEN]);
 
-/// Expected identity comes from the selected row, not ciphertext claims.
 pub(crate) struct Context<'a> {
     pub table: &'a str,
     pub field: &'a str,

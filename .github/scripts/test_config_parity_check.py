@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Self-tests for config_parity_check.py using the shipped fixtures.
-
-Matching fixtures stay green (including the values-differ pair, which
-proves per-environment values never fail parity); each drifted fixture
-fails with exit 1. Run from the repo root:
-
-  python3 .github/scripts/test_config_parity_check.py
-"""
-
 import json
 import os
 import subprocess
@@ -48,7 +39,6 @@ def write_json(path, obj):
 
 class ParityCheckTests(unittest.TestCase):
     def test_differing_values_stay_green(self):
-        # Values may differ per environment; only keys and types must match.
         code, out, _ = run_check(STAGING, FIXTURES / "values-differ-prod.json")
         self.assertEqual(code, 0, out)
 
@@ -63,9 +53,6 @@ class ParityCheckTests(unittest.TestCase):
         self.assertIn("session.ttl_secs", out)
 
     def test_matching_type_errors_on_both_sides_fail(self):
-        # Both sides carry the SAME wrong type (string where u64 belongs),
-        # so the staging-vs-prod type-diff fallback cannot see it: only the
-        # per-side schema validation catches this. Pins check_value.
         code, out, _ = run_check(
             FIXTURES / "drift-type-mismatch.json",
             FIXTURES / "drift-type-mismatch.json",
@@ -79,12 +66,6 @@ class ParityCheckTests(unittest.TestCase):
         self.assertIn("undeclared key", out)
 
     def test_key_set_asymmetry_fails(self):
-        # Validation errors return before the parity block, so an
-        # undeclared extra key can never exercise it. Use an OPTIONAL
-        # schema key present on one side only: both sides validate, and
-        # only the parity block can fail. Assert the exact "parity: key"
-        # line (a bare "parity:" prefix matches every "config-parity:"
-        # status line and proves nothing).
         schema = load_schema()
         schema["keys"]["mb.search_limit"]["required"] = False
         staging = json.loads((ROOT / "config" / "staging.json").read_text(encoding="utf-8"))
@@ -102,7 +83,6 @@ class ParityCheckTests(unittest.TestCase):
         self.assertIn("parity: key mb.search_limit", out)
 
     def test_bad_schema_fails(self):
-        # Pins validate_schema: neutering it must not turn these green.
         cases = {
             "bad version": ("schema_version", 2),
             "boolean version": ("schema_version", True),
@@ -141,7 +121,6 @@ class ParityCheckTests(unittest.TestCase):
             self.assertIn("env_var", out)
 
     def test_bool_schema_type_accepts_boolean_and_rejects_integer(self):
-        # Exercise bool validation without adding a bool key to the shipped schema.
         schema = load_schema()
         schema["keys"]["test.bool_flag"] = {
             "type": "bool",
@@ -172,9 +151,6 @@ class ParityCheckTests(unittest.TestCase):
         self.assertIn("expected bool, got int", out)
 
     def test_check_value_verdict_table(self):
-        # Direct-call pin for every check_value arm (config_parity_check.py:
-        # 96-111): each case asserts the exact error string or None, so a
-        # weakened validator cannot stay green.
         cases = [
             ("u64 bool is not a u64", "k", "u64", True,
              "k: expected u64, got bool"),
@@ -201,9 +177,6 @@ class ParityCheckTests(unittest.TestCase):
                 self.assertEqual(want, check_value(key, declared, value))
 
     def test_malformed_staging_json_is_input_error(self):
-        # Truncated staging JSON must exit 2 with an input error naming the
-        # file, never a traceback or a pass. Tmp-dir fixture only; the
-        # shipped config/ fixtures stay read-only.
         with tempfile.TemporaryDirectory() as tmp:
             bad_staging = Path(tmp) / "staging.json"
             bad_staging.write_text('{"schema_version": 1, "keys": {', encoding="utf-8")

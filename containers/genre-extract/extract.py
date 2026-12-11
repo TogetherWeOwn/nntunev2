@@ -39,8 +39,6 @@ class ArgumentParser(argparse.ArgumentParser):
 
 
 class BzipReader(io.RawIOBase):
-    """Read every bzip2 member, including any following the final JSON record."""
-
     def __init__(self, source):
         self.source = source
         self.decoder = bz2.BZ2Decompressor()
@@ -108,7 +106,6 @@ def entities(stream, args, identity: dict, counts: dict):
     comma = False
     seen = False
     for line_number in range(1, args.max_entities + 4):
-        # The extra byte detects oversized records without allocating a whole line.
         raw = stream.readline(min(args.max_line_bytes, args.max_input_bytes - size) + 1)
         if not raw:
             break
@@ -226,7 +223,6 @@ def load(db: sqlite3.Connection, stream, args, identity: dict, counts: dict) -> 
         qid = entity.get("id")
         if entity.get("type") != "item" or not isinstance(qid, str) or not QID.fullmatch(qid):
             raise Refused("invalid item identity")
-        # A repeated item is ambiguous even if its selected statements happen to agree.
         db.execute("INSERT INTO nodes VALUES (?, ?)", (qid, label(entity, args.language)))
         for parent in claims(entity, "P279", counts):
             db.execute("INSERT OR IGNORE INTO parents VALUES (?, ?)", (qid, parent))
@@ -281,8 +277,6 @@ def extract(args) -> None:
 
 
 def project(args, stream) -> None:
-    # Reserving the destination exclusively prevents replacing even an empty directory.
-    # Consumers admit it only after manifest.json appears as the final completion marker.
     args.output.mkdir()
     try:
         with tempfile.TemporaryDirectory(prefix=".genre-extract-", dir=args.output.parent) as scratch:
@@ -340,7 +334,6 @@ def project(args, stream) -> None:
             finally:
                 db.close()
     except BaseException:
-        # The directory was created by this run; never touch a pre-existing output.
         shutil.rmtree(args.output)
         raise
 
@@ -371,7 +364,6 @@ def main() -> int:
     try:
         extract(args)
     except (OSError, ValueError, sqlite3.Error, EOFError, RecursionError, MemoryError, zlib.error) as exc:
-        # Only our own fixed diagnostics may be shown, never parser/SQL/path details.
         reason = str(exc) if isinstance(exc, Refused) else type(exc).__name__
         print(f"genre-extract: refused ({reason})", file=sys.stderr)
         return 1

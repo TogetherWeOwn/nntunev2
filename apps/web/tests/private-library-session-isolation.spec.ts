@@ -190,7 +190,6 @@ test('private Library and playback stay isolated when another invitee signs out'
 			const before = await playbackState(other);
 			expect(before.time).toBeGreaterThan(1);
 
-			// Use ordinary sign-out in a second tab of the first invitee's browser.
 			const security = await context.newPage();
 			await security.goto(`${origin}/account/security`);
 			const logout = security.waitForResponse(`${origin}${logoutPath}`);
@@ -206,7 +205,6 @@ test('private Library and playback stay isolated when another invitee signs out'
 			await expect(other.locator(player.currentQueueItem)).toHaveAttribute(player.queueId, second.tracks[0].item.id);
 			expect(await playbackState(other)).toEqual(before);
 
-			// Sample media events before clicking Play so a restart cannot catch up between polls.
 			const resume = await other.evaluateHandle(({ testId, time }) => {
 				const evidence = { minimumTime: time };
 				const sample = ({ target }: Event) => {
@@ -256,7 +254,6 @@ for (const { name, leakDenial } of [
 			const [revokedSession, activeSession] = await openInviteePages(page, other, origin, revoked, active,
 				(invitee) => revokedAccount !== undefined && (invitee.account === revokedAccount || leakDenial));
 			expect(activeSession).not.toBe(revokedSession);
-			// The revoked queue already has a successor. Keep its switch tied to the queue action.
 			await toggle(page, 'Pause').click();
 			await expect.poll(async () => (await playbackState(page)).paused).toBe(true);
 			const activePlayback = await other.getByTestId(player.audio).evaluateHandle((audio: HTMLAudioElement) => {
@@ -267,7 +264,6 @@ for (const { name, leakDenial } of [
 			const originalSource = mediaPath(revoked.tracks[0], revokedSession);
 			const sources = await observeMediaSources(page);
 
-			// Model revocation only at new grant issuance. Existing media and sessions remain valid in the fixture.
 			revokedAccount = revoked.account;
 			const denial = await playQueuedTrack(page, origin, revokedNext.item.title);
 			expect(denial.request().postDataJSON()).toEqual({ track_id: revokedNext.item.id, session_id: revokedSession });
@@ -283,7 +279,6 @@ for (const { name, leakDenial } of [
 			), { message: 'The active invitee keeps playing through the revoked grant' }).toBe(true);
 			await activePlayback.dispose();
 
-			// Pause before revealing the successor so natural end cannot start the switch.
 			await toggle(other, 'Pause').click();
 			const activeBefore = await playbackState(other);
 			expect(activeBefore.paused).toBe(true);
@@ -296,7 +291,6 @@ for (const { name, leakDenial } of [
 			const grantFailure = 'Active invitee should obtain a fresh playback grant';
 			const expectActiveGrant = () => expect(switched.status(), grantFailure).toBe(200);
 			if (leakDenial) {
-				// Inject the same denial into the active grant and require the normal assertion to reject it.
 				expect(switched.status()).toBe(403);
 				expect(await switched.json()).toEqual(privateListeningRefusal);
 				await expectPlaybackRefusal(other);

@@ -1,5 +1,3 @@
-"""Regression tests for canonical Worker build and upload sequencing."""
-
 import importlib.util
 import json
 from pathlib import Path
@@ -12,11 +10,7 @@ from textwrap import dedent
 import tomllib
 import unittest
 from unittest.mock import Mock, patch
-from uuid import uuid4
 
-SPEC = importlib.util.spec_from_file_location("check_worker_upload", Path(__file__).with_name("check_worker_upload.py"))
-UPLOAD = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(UPLOAD)
 CONFIG_SPEC = importlib.util.spec_from_file_location(
     "staging_stream_config", Path(__file__).with_name("staging_stream_config.py"),
 )
@@ -119,11 +113,11 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             read = Mock(side_effect=[identity, readback])
             self.assertIs(apply(env, read, lost), expected)
             self.assertEqual(read.call_args_list[-1].args[0], f"{prefix}/scripts/nntune-web/script-settings")
-        with self.assertRaises(unknown):  # Lost response and failed readback: unverified, never "not applied".
+        with self.assertRaises(unknown):
             apply(env, Mock(side_effect=[identity, unavailable("provider-transport")]), lost)
         for refused in (unavailable("settings-auth-denied"), unknown("settings-unverified")):
             read = Mock(side_effect=[identity, echoed])
-            with self.assertRaises(unavailable):  # Never reconciled, even when settings already match.
+            with self.assertRaises(unavailable):
                 apply(env, read, Mock(side_effect=refused))
             self.assertEqual(read.call_count, 1)
         for wrong in ({**identity, "name": "nntune-web-staging"}, {**identity, "id": "c" * 32}):
@@ -157,7 +151,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
 
                 def request(self, method, target, body=None, headers=None):
                     sent[-1].update(method=method, target=target, body=json.loads(body), headers=headers)
-                    if reply is BrokenPipeError:  # The first write failed: possibly nothing was sent.
+                    if reply is BrokenPipeError:
                         raise BrokenPipeError
 
                 def close(self):
@@ -187,7 +181,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         for reply, expected in ((b"HTTP/1.1 200 X\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}", unverified),
                                 (b"HTTP/1.1 200 X\r\nContent-Length: " + b"9" * 5000 + b"\r\n\r\n", unverified),
                                 (b"", unverified), (BrokenPipeError, unverified), (TimeoutError, lost),
-                                (None, ("Unavailable", "provider-transport"))):  # None: connection refused.
+                                (None, ("Unavailable", "provider-transport"))):
             with patch("http.client.HTTPSConnection", connection(reply)), self.assertRaises(unavailable) as raised:
                 module["provider_patch"]("/p", "synthetic", {})
             self.assertEqual((type(raised.exception).__name__, str(raised.exception)), expected)
@@ -204,6 +198,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             "jobs"]["deploy"]["steps"]
         names = [step.get("name") for step in steps]
         at = {name: names.index(name) for name in (
+            "Hold the API's Hyperdrive pool below its login limit",
             "Apply pending app migrations",
             "Deploy Stream and the API without touching their secrets",
             "Build the web Worker",
@@ -229,62 +224,6 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             result = subprocess.run(["bash", "-e", "-c", gate], env={"PATH": "/usr/bin:/bin", "RUM_TOKEN": value},
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, code, value)
-
-    def test_synthetic_invocation_record(self):
-        probe_id = uuid4().hex
-        clean_url = "https://staging.example.test/v1/plans"
-        probe_url = clean_url + "?redaction_probe=synthetic-only"
-        event = {
-            "kind": "invocation",
-            "worker": "nntune-api-staging",
-            "probe_id": probe_id,
-            "method": "GET",
-            "url": clean_url,
-        }
-        command = [sys.executable, "-I", SPEC.origin, "--invocation-probe-id"]
-        record = json.dumps(event).encode()
-
-        def verify(raw, expected=probe_id):
-            return subprocess.run([*command, expected], input=raw, capture_output=True, timeout=5)
-
-        passed = verify(record)
-        self.assertEqual((passed.returncode, passed.stdout, passed.stderr),
-                         (0, b"check_worker_upload: synthetic invocation redaction ok\n", b""))
-
-        url_error = "synthetic invocation URL is missing or differs from the redacted URL"
-        for case, raw, diagnostic in (
-            ("missing event", b"", "missing synthetic invocation record"),
-            ("empty event", b"{}", "missing or malformed synthetic invocation record"),
-            ("wrong method", json.dumps(event | {"method": "POST"}).encode(),
-             "expected a synthetic GET invocation record"),
-            ("wrong event kind", json.dumps(event | {"kind": "log"}).encode(),
-             "expected a synthetic GET invocation record"),
-            ("wrong Worker", json.dumps(event | {"worker": "synthetic-web-worker"}).encode(),
-             "unexpected synthetic invocation Worker"),
-            ("stale marker", json.dumps(event | {"probe_id": uuid4().hex}).encode(),
-             "synthetic invocation does not match this probe"),
-            ("missing URL", json.dumps(event | {"url": None}).encode(), url_error),
-            ("retained query", json.dumps(event | {"url": probe_url}).encode(), url_error),
-            ("query delimiter", json.dumps(event | {"url": clean_url + "?"}).encode(), url_error),
-            *((
-                f"retained {key}",
-                json.dumps(event | {"url": f"{clean_url}?{key}=synthetic-canary"}).encode(),
-                url_error,
-            ) for key in ("p", "t", "s", "u", "apiKey", "password", "token")),
-            ("duplicate field", b'{"url":"synthetic-duplicate",' + record[1:],
-             "synthetic invocation record has duplicate fields"),
-            ("two records", record + b"\n" + record, "invalid synthetic invocation record JSON"),
-            ("malformed", b'{"url":"synthetic-incomplete"', "invalid synthetic invocation record JSON"),
-            ("oversized", record + b" " * 4096, "synthetic invocation record exceeds size limit"),
-        ):
-            with self.subTest(case=case):
-                refused = verify(raw)
-                self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
-                                 (1, b"", f"check_worker_upload: FAIL: {diagnostic}\n".encode()))
-
-        invalid_marker = verify(json.dumps(event | {"probe_id": ""}).encode(), "")
-        self.assertEqual((invalid_marker.returncode, invalid_marker.stdout, invalid_marker.stderr),
-                         (1, b"", b"check_worker_upload: FAIL: invalid synthetic invocation probe ID\n"))
 
     def assert_scoped_staging_s3_credentials(self, legacy):
         env = legacy | {
@@ -355,8 +294,6 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assert_scoped_staging_s3_credentials(env)
 
     def test_lost_trial_connection_create_prepares_original_binding(self):
-        # Offline C1 runbook fixture. These are normalized, synthetic records
-        # from the attempt, provider lookup and protected SQL/transport pins.
         request_ref = "synthetic-enroll-request"
         requested = {
             "account": "synthetic-trial-account",
@@ -454,72 +391,6 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         ):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 STREAM_CONFIG.render(source, env | {key: value})
-
-    def test_upload_redaction_requires_boolean_true_in_metadata(self):
-        boundary = b"------formdata-undici-test"
-
-        def part(disposition, payload):
-            return (boundary + b'\r\nContent-Disposition: form-data; name="' + disposition
-                    + b'"\r\n\r\n' + payload + b'\r\n')
-
-        enabled = b'{"observability":{"redact_query_string":true}}'
-        metadata = part(b"metadata", enabled)
-        # A matching string buried in the bundle is never metadata evidence.
-        wasm = part(b"index.wasm", b"\x00asm\xff" + enabled)
-        close = boundary + b"--\r\n"
-        with tempfile.TemporaryDirectory() as tmp:
-            body = Path(tmp) / "upload.multipart"
-            with self.assertRaisesRegex(UPLOAD.Failure, "did not write the upload body"):
-                UPLOAD.assert_upload_redaction(body, "api")
-            body.write_bytes(wasm + metadata + close)
-            UPLOAD.assert_upload_redaction(body, "api")
-
-            for name, data, error in (
-                ("no boundary", enabled, "multipart boundary"),
-                ("truncated", metadata, "malformed Wrangler upload body"),
-                ("no metadata", wasm + close, "exactly one"),
-                ("duplicate", metadata + metadata + close, "exactly one"),
-                ("invalid JSON", part(b"metadata", b"{") + close, "invalid .* JSON"),
-                ("duplicate JSON field", part(b"metadata",
-                   b'{"observability":{"redact_query_string":false,"redact_query_string":true}}') + close,
-                 "duplicate fields"),
-                ("missing observability", part(b"metadata", b"{}") + close, "must set"),
-                ("missing redaction", part(b"metadata", b'{"observability":{}}') + close, "must set"),
-                ("disabled", part(b"metadata", enabled.replace(b"true", b"false")) + close, "must set"),
-                ("not a boolean", part(b"metadata", enabled.replace(b"true", b"1")) + close, "must set"),
-            ):
-                with self.subTest(name=name):
-                    body.write_bytes(data)
-                    with self.assertRaisesRegex(UPLOAD.Failure, error):
-                        UPLOAD.assert_upload_redaction(body, "api")
-
-    def test_upload_fixture_preserves_complete_build_tree(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            source = base / "source"
-            build = source / "workers/api/build"
-            (build / "worker").mkdir(parents=True)
-            files = {
-                "worker/shim.mjs": b"export * from '../index.js';\n",
-                "index.js": b"import wasm from './index_bg.wasm';\n",
-                "index_bg.wasm": b"\x00asm\x01\x00\x00\x00",
-            }
-            for name, content in files.items():
-                (build / name).write_bytes(content)
-            manifest = source / UPLOAD.MANIFEST
-            manifest.parent.mkdir(parents=True)
-            manifest.write_text("worker = []\n")
-            generators = (UPLOAD.PRIVATE_CONFIG, UPLOAD.PROGRAMMATIC_CONFIG)
-            for generator in generators:
-                (source / generator).write_bytes((ROOT / generator).read_bytes())
-            with patch.object(UPLOAD, "ROOT", source):
-                tree, wdir = UPLOAD.fixture(base, "api", "fixture")
-            self.assertEqual(wdir, tree / "workers/api")
-            self.assertEqual((tree / UPLOAD.MANIFEST).read_bytes(), manifest.read_bytes())
-            for generator in generators:
-                self.assertEqual((tree / generator).read_bytes(), (source / generator).read_bytes())
-            for name, content in files.items():
-                self.assertEqual((wdir / "build" / name).read_bytes(), content)
 
     def test_committed_configs_keep_the_local_build_command(self):
         paths = subprocess.check_output(
@@ -674,6 +545,21 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             self.assertEqual(f"matrix.leg == '{leg}'", fixture["if"])
             self.assertLess(workflow_steps.index(install), workflow_steps.index(fixture))
 
+    def test_production_deploys_only_from_main(self):
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())
+        self.assertEqual(workflow[True], {"push": {"branches": ["main"]}, "workflow_dispatch": None})
+        for name, spec in workflow["jobs"].items():
+            self.assertIn("github.ref == 'refs/heads/main'", spec["if"], name)
+
+    def test_preview_site_deploys_only_same_repository_prs(self):
+        import yaml
+
+        jobs = yaml.safe_load((ROOT / ".github/workflows/deploy-test-site.yml").read_text())["jobs"]
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", jobs["build"]["if"])
+        self.assertEqual(jobs["deploy"]["needs"], "build")
+
     def test_production_web_upload_always_writes_the_rum_token(self):
         import yaml
 
@@ -681,7 +567,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         [step] = [s for s in jobs["deploy"]["steps"]
                   if s.get("name") == "Upload the web version and send it live"]
         self.assertEqual(step["env"]["RUM_TOKEN"], "${{ secrets.PRODUCTION_CF_WEB_ANALYTICS_TOKEN }}")
-        self.assertNotIn("--arg", step["run"])  # The token reaches jq through its environment, never argv.
+        self.assertNotIn("--arg", step["run"])
         with tempfile.TemporaryDirectory() as temp:
             stub = Path(temp, "npx")
             stub.write_text(

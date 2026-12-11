@@ -1,4 +1,3 @@
-"""Run the separately built owned-transport WASM Worker on hosted Actions only."""
 import hashlib
 import hmac
 import importlib.util
@@ -33,7 +32,6 @@ def parse_pids(status, body, marker, count):
 
 
 def wait_for_sessions(settings, pids, *, clock=time.monotonic, sleep=time.sleep, observer=routing.psql):
-    # Like the native contention checks, this observer is not a participant.
     ids = ",".join(str(int(pid)) for pid in pids)
     deadline = clock() + 10
     while True:

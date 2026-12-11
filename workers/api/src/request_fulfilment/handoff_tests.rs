@@ -18,8 +18,6 @@ fn clock() -> u64 {
     CLOCK.with(Cell::get)
 }
 
-/// Serves `bodies` last first, then `abc`; each transfer takes 65 s, longer
-/// than the 60 s test grant.
 #[derive(Default)]
 struct FakeDownload {
     opened: RefCell<Vec<HttpRequest>>,
@@ -36,7 +34,6 @@ impl Download for FakeDownload {
     }
 }
 
-/// Grants `/f/2` for 60 s from `now`, or `stale` already expired.
 #[derive(Default)]
 struct FakeRegrant {
     asked: RefCell<Vec<String>>,
@@ -57,7 +54,6 @@ impl Regrant for FakeRegrant {
     }
 }
 
-/// Aborts on a body error, as the contract requires.
 #[derive(Default)]
 struct FakeSink {
     accepted: RefCell<Vec<(String, VerifiedFile, Vec<u8>)>>,

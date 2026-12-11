@@ -1,11 +1,8 @@
-//! Offline release-to-label joins over the two curated CC0 label sidecars.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{decode_copy_field, decode_required, is_curated_timestamp, is_uuid, reason, FieldKind};
 
-/// Uncompressed byte limit per artifact; not intended for full dumps.
 pub const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -18,7 +15,6 @@ pub struct Label {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReleaseLabel {
-    /// Shared across edges so a label's text is not copied per catalogue number.
     pub label: Arc<Label>,
     pub catalogue_number: String,
 }
@@ -38,10 +34,6 @@ pub enum ReadError {
     InvalidRow(Artifact, usize, &'static str),
 }
 
-/// Join `mbdump-release_label.tsv` to `mbdump-label.tsv` by exact canonicalized
-/// MBID. Validate both artifacts in full even if the release has no edges.
-/// Results sort by lowercase label MBID and literal decoded catalogue number
-/// (which may be empty). No edges means no match in this artifact pair.
 pub fn lookup(
     labels: &[u8],
     release_labels: &[u8],
@@ -147,7 +139,6 @@ fn optional<T>(
 }
 
 fn timestamp(token: &str) -> Result<(), &'static str> {
-    // Report poison escapes before enforcing the producer's literal timestamp.
     decode_required(token)?;
     is_curated_timestamp(token)
         .then_some(())

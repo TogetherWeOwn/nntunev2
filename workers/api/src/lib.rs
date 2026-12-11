@@ -1,11 +1,5 @@
-//! NNTune v2 accounts/auth/session/vault/library: security-critical core
-//! (`auth`, `session`, `vault`, `webauthn`, `library`), the
-//! framework-agnostic HTTP handlers (`handlers`, native-tested against
-//! fake stores) and the Worker + Hyperdrive entry (`worker_entry`).
-
 // The synthetic ledger artifact selects the pinned wasm System allocator. A
 // second active Rust global allocator in its linked graph is a compiler error.
-// This feature is not the ordinary Worker build or an admission certificate.
 #[cfg(all(
     feature = "ledger-wasm-test",
     target_arch = "wasm32",
@@ -149,11 +143,6 @@ pub mod vault;
 pub mod webauthn;
 pub mod worker_entry;
 
-/// Structured log emitter and trace-ID propagation shared with the other
-/// workers (`docs/logging-standard.md`). The api Worker's HTTP entry
-/// (`worker_entry::dispatch`) resolves inbound `x-trace-id`s through this
-/// emitter and records every served request plus startup/database failures;
-/// the contract tests below pin the envelope this entry programs against.
 pub use nntune_logging as logging;
 
 #[cfg(test)]
@@ -162,8 +151,6 @@ mod logging_tests {
 
     const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
 
-    /// The api emitter renders the standard six-key envelope through the
-    /// REAL constructor, not a hand-written fixture.
     #[test]
     fn api_emitter_renders_standard_record() {
         let record = LogRecord::new(
@@ -187,7 +174,6 @@ mod logging_tests {
     }
 }
 
-// Test-only real-workerd span probe; absent unless `span-runtime-test` is on.
 #[cfg(all(target_arch = "wasm32", feature = "span-runtime-test"))]
 mod span_runtime_probe;
 
@@ -247,8 +233,6 @@ pub async fn main(
             return worker_entry::forward_general_api(&req, &env).await;
         }
         let response = boxed(worker_entry::dispatch(req, env.clone())).await;
-        // The browser playback Worker forwards catalogue reads to the general
-        // API and stays under a Wasm size ceiling, so it never fills flags.
         #[cfg(not(feature = "browser-playback-worker"))]
         {
             let misses = explicit_flag::take_misses();
@@ -282,7 +266,6 @@ pub async fn billing_schedule(
 ) {
     #[cfg(feature = "encrypted-upload-caller")]
     if event.cron() == request_fulfilment::runtime::CRON {
-        // Before the tick, which then starts any follow-up the check queued.
         if request_fulfilment::ready_check::on_the_hour(event.schedule()) {
             request_fulfilment::ready_check::run(&env).await;
         }
@@ -292,8 +275,6 @@ pub async fn billing_schedule(
         return;
     }
 
-    // Popular feed (161p): until its seams (c-f) are wired to call
-    // `popular_feed_run::run_scheduled` here, an armed cron only logs.
     let feed_flag = env.var("POPULAR_FEED_CRON").ok().map(|v| v.to_string());
     if popular_feed_run::cron_armed(feed_flag.as_deref()) {
         worker::console_log!("popular feed cron armed; feed seams not wired yet");
@@ -308,7 +289,6 @@ pub async fn billing_schedule(
     }
 }
 
-// This entry exists only in the separately bundled runtime-test Worker.
 #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
 #[worker::event(fetch)]
 pub async fn billing_owned_test_entry(

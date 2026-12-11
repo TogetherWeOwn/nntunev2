@@ -19,7 +19,6 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    // Keep cursor values out of URLs and require the cookie's exact Origin.
     if req.authorization.is_some() {
         return not_found();
     }

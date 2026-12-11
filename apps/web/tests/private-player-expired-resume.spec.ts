@@ -16,7 +16,7 @@ async function startPrivatePlayback({ page, context, origin }: InvitedPage) {
 	const tone = privateStagingAudio().find(({ file }) => file === 'tone-a.flac')!;
 	const member = 'synthetic-listener', binding = 'A'.repeat(43), playId = `private_browser_${'a'.repeat(22)}`;
 	const playsUrl = origin + player.plays;
-	const grantLifetime = 134_000; // 14 seconds of media plus the private browser window's slack.
+	const grantLifetime = 134_000;
 	let now = Date.UTC(2026, 0, 1);
 	const clockSkew = 12 * 60 * 60 * 1000;
 	let expiresAt = 0, sessionId = '';
@@ -140,7 +140,6 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 
 	await expireGrant();
 	if (!navigateWhileHeld) {
-		// A matching Play action on an already-playing decoder does not renew or restart it.
 		const activeAt = await probe.evaluate(({ node }) => node.currentTime);
 		await mediaAction('play');
 		await expect(pause).toBeVisible();
@@ -178,7 +177,6 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 	try {
 		await play.click();
 		await expect.poll(() => plays).toEqual([initial, continuation]);
-		// The compact transport shows Play while the native decoder is paused.
 		await mediaAction('pause');
 		await expectPausedDecoder();
 		if (navigateWhileHeld) {
@@ -207,7 +205,6 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 	await expectPausedDecoder();
 	expect(plays).toEqual([initial, continuation]);
 
-	// Capture the state at each trusted Play gesture while waiting for the previous attempt to clear.
 	await play.evaluate((button, observation) => {
 		button.addEventListener('click', (event) => {
 			observation.pausedAtGesture.push(event.isTrusted && observation.node.paused && observation.starts.length === 0);
@@ -216,8 +213,6 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 	const expectedPlays = [initial, continuation, continuation];
 	const releaseResume = holdRenewal();
 	try {
-		// A response can finish before the Player clears its pending renewal. Only an
-		// accepted Play can send the next continuation. Hold that reply during the poll.
 		await expect.poll(async () => {
 			if (plays.length === 2) await play.click();
 			return plays;

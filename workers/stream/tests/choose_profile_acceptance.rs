@@ -1,24 +1,3 @@
-//! Profile-artifact selection acceptance: the pure opus-64 chooser.
-//!
-//! Pins `nntune_stream::choose::choose_profile_artifact` over caller-supplied
-//! `MediaRow` values mirroring `track_media(format, bitrate, content_hash)`
-//! (see the oracle doc `choose-slice-acceptance.md` for the transcribed
-//! contract and decision table). Vectors only: no DB, R2, grants, HTTP,
-//! sockets, clock or network. The hashes below are inert synthetic fixtures,
-//! not authorized artifacts, and a well-shaped row grants no authority to
-//! serve bytes.
-//!
-//! Failing command (worktree root):
-//! `python3 scripts/cargo_cache.py run -- test -p nntune-stream --test choose_profile_acceptance`
-//!
-//! Sensitivity: returning the first row instead of scanning the ladder must
-//! fail `exact_profile_hit_wins_regardless_of_order` and
-//! `ladder_fallback_takes_first_opus_row_in_candidate_order`; accepting a
-//! malformed row must fail `malformed_rows_are_skipped_for_well_formed_opus`
-//! and `all_malformed_set_returns_malformed_miss`; serving a cross-profile
-//! row must fail `cross_profile_rows_are_never_served`; swapping any miss
-//! code or next action must fail the code asserts in the miss tests.
-
 use nntune_stream::choose::{
     choose_profile_artifact, ChoiceMiss, MatchLevel, MediaRow, NextAction, StreamProfile,
 };
@@ -39,7 +18,6 @@ fn row<'a>(format: &'a str, bitrate: i32, content_hash: &'a str) -> MediaRow<'a>
     }
 }
 
-/// An exact opus-64 row wins even when it is not first in candidate order.
 #[test]
 fn exact_profile_hit_wins_regardless_of_order() {
     for rows in [
@@ -71,8 +49,6 @@ fn exact_profile_hit_wins_regardless_of_order() {
     }
 }
 
-/// Without an exact row, the first well-formed opus row in candidate order is
-/// the documented fallback; candidate order, not bitrate, breaks ties.
 #[test]
 fn ladder_fallback_takes_first_opus_row_in_candidate_order() {
     let rows = [
@@ -103,8 +79,6 @@ fn ladder_fallback_takes_first_opus_row_in_candidate_order() {
     assert_eq!(chosen.match_level, MatchLevel::Fallback);
 }
 
-/// An empty candidate set is a final typed miss: nothing exists to lease,
-/// dial or fetch before the choice.
 #[test]
 fn empty_candidate_set_returns_final_empty_miss() {
     let rows: &[MediaRow<'_>] = &[];
@@ -118,8 +92,6 @@ fn empty_candidate_set_returns_final_empty_miss() {
     }
 }
 
-/// Well-formed rows outside the opus family are never served for an opus-64
-/// request: cross-profile serve is refused with a typed miss.
 #[test]
 fn cross_profile_rows_are_never_served() {
     for rows in [
@@ -141,8 +113,6 @@ fn cross_profile_rows_are_never_served() {
     }
 }
 
-/// Malformed rows are skipped: a malformed opus-64-shaped row must not shadow
-/// a well-formed one, in either position.
 #[test]
 fn malformed_rows_are_skipped_for_well_formed_opus() {
     let malformed_exact = row("opus", 64, "");
@@ -168,8 +138,6 @@ fn malformed_rows_are_skipped_for_well_formed_opus() {
     assert_eq!(chosen.match_level, MatchLevel::Fallback);
 }
 
-/// Every malformation shape on its own yields the malformed miss, and so does
-/// a set where no row is well-formed.
 #[test]
 fn all_malformed_set_returns_malformed_miss() {
     const CASES: &[(&str, &str, i32, &str)] = &[
@@ -219,8 +187,6 @@ fn all_malformed_set_returns_malformed_miss() {
     }
 }
 
-/// A well-formed cross-profile row beats malformed opus-shaped rows: the
-/// actionable "source exists, transcode it" verdict wins over "repair".
 #[test]
 fn well_formed_cross_profile_beats_malformed_opus() {
     let rows = [row("opus", 64, ""), row("flac", 1411, FLAC_HASH)];
@@ -234,7 +200,6 @@ fn well_formed_cross_profile_beats_malformed_opus() {
     }
 }
 
-/// Pure choice is deterministic: the same slice chooses the same outcome.
 #[test]
 fn choice_is_deterministic() {
     let rows = [row("flac", 1411, FLAC_HASH), row("opus", 64, OPUS_64_HASH)];

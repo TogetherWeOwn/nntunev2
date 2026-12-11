@@ -1,7 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openQueue, queueSong } from './helpers/library-page.js';
 
-/** Song share links: what a row's "Copy link" writes, and what opening one does. */
 const ITEMS = [
 	{ id: 'share-coral', title: 'Coral Night', artist: 'Mira', streamUrl: '/test-audio/share-coral' },
 	{ id: 'share-pine', title: 'Pine Morning', artist: 'North', streamUrl: '/test-audio/share-pine' }
@@ -53,7 +52,6 @@ test('copy writes only the song and its live position, and changes nothing', asy
 	await expect(page.getByTestId('toast').filter({ hasText: 'Link copied.' })).toBeVisible();
 	await copyLink(page, 'share-pine');
 
-	// A song that is not current is never stamped with another song's position.
 	await expect.poll(() => copied(page)).toEqual([
 		`${origin}/library/tracks?track=share-coral&t=95`,
 		`${origin}/library/tracks?track=share-pine&t=0`

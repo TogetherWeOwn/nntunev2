@@ -8,7 +8,6 @@
 		actions?: readonly ShortcutAction[];
 		buttonClass?: string;
 		trigger?: boolean;
-		/** Where focus goes when the control that opened the dialog can no longer take it. */
 		fallback?: () => HTMLElement | null;
 	} = $props();
 	const headingId = $props.id();

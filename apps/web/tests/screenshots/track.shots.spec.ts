@@ -21,7 +21,6 @@ const test = base.extend<object, { origin: string }>({
 	}, { scope: 'worker' }]
 });
 
-/** The mock serves a member's own row only for a track that is in the catalogue; the other two are staged here. */
 const available = tracks[0]!;
 const unavailable = tracks[2]!;
 const { available: _flag, ...unavailableRow } = unavailable;

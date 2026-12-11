@@ -1,38 +1,3 @@
-//! Curated mbdump TSV validation for the mb-import container job.
-//!
-//! The importer chunks each dump file and applies one chunk per database
-//! transaction. This crate decides, per physical line, whether the line is
-//! safe to feed to Postgres `COPY (FORMAT text)` plus the typed upsert, and
-//! if not, why it belongs in the dead-letter table. It never touches the
-//! database: `import.sh` drives it as the `mb-validate` binary.
-//!
-//! Curated column contracts (see `containers/mb-import/import.sh`):
-//! - artist:               mbid, name, sort_name, type, country, updated_at
-//! - release_group:        mbid, name, artist_mbid, group_type, updated_at
-//! - release: mbid, artist_mbid, title, release_type, year, caa_url,
-//!   release_group_mbid, updated_at
-//! - recording:            mbid, release_mbid, title, track_no, duration_ms, updated_at
-//! - track:                release_mbid, recording_mbid, medium_no, track_no, updated_at
-//! - url:                  mbid, url, updated_at
-//! - artist_url:           artist_mbid, url_mbid, link_name, updated_at
-//! - recording_url:         recording_mbid, url_mbid, link_name, is_video, updated_at
-//! - recording_music_video: recording_a_mbid, recording_b_mbid, updated_at
-//! - recording_isrc:        recording_mbid, isrc, updated_at
-//! - recording_artist:      recording_mbid, position, artist_mbid, updated_at
-//! - recording_redirect:    old_mbid, recording_mbid, updated_at
-//! - artist_redirect:       old_mbid, artist_mbid, updated_at
-//!
-//! Normalization: empty nullable fields are rewritten to the `COPY` null
-//! marker `\N`; typed columns are validated on their COPY-decoded value
-//! and emitted canonical and COPY-safe (lowercase UUIDs, plain integers,
-//! re-escaped countries, decoded timestamps); and the 1-based dump line
-//! number is appended as the final column (the loader COPYs it into
-//! `line_no`). Text columns pass through byte-equal: Postgres decodes COPY
-//! text escapes on import, so a `SELECT` after import returns the decoded
-//! meaning of the dump's encoded bytes. Poison rows always keep the exact
-//! original dump bytes.
-
-/// Which curated dump file a line comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Table {
     Artist,
@@ -51,7 +16,6 @@ pub enum Table {
 }
 
 impl Table {
-    /// Parse the `--table` CLI value.
     pub fn parse(raw: &str) -> Option<Table> {
         match raw {
             "artist" => Some(Table::Artist),
@@ -71,7 +35,6 @@ impl Table {
         }
     }
 
-    /// Expected field count for one TSV line.
     pub fn fields(self) -> usize {
         match self {
             Table::Artist => 6,
@@ -89,7 +52,6 @@ impl Table {
         }
     }
 
-    /// Table name as stored in the cursor and dead-letter tables.
     pub fn as_str(self) -> &'static str {
         match self {
             Table::Artist => "artist",
@@ -129,11 +91,6 @@ pub mod reason {
     pub const BAD_VIDEO_PAIR: &str = "bad_video_pair";
 }
 
-/// Validate one physical dump line.
-///
-/// `line_no` is the 1-based dump line number, including the chunk offset.
-/// Returns normalized COPY fields plus `line_no`, with no trailing newline,
-/// or `(reason, line_no)` for the dead-letter table.
 pub fn validate_line(table: Table, line_no: u64, raw: &str) -> Result<String, (&'static str, u64)> {
     let err = |why: &'static str| Err((why, line_no));
     if raw.is_empty() {
@@ -144,7 +101,6 @@ pub fn validate_line(table: Table, line_no: u64, raw: &str) -> Result<String, (&
         return err(reason::COLUMN_COUNT);
     }
     let mut out: Vec<String> = Vec::with_capacity(fields.len());
-    // (field index, kind) per table; kinds below are the only ones COPY needs.
     let spec: &[(FieldKind, bool)] = match table {
         Table::Artist => &[
             (FieldKind::Uuid, true),
@@ -231,8 +187,6 @@ pub fn validate_line(table: Table, line_no: u64, raw: &str) -> Result<String, (&
     Ok(out.join("\t"))
 }
 
-/// Escape a poison raw line so `reason \t line_no \t raw` round-trips
-/// through `COPY (FORMAT text)`: backslash first, then tab/CR/LF and NUL.
 pub fn escape_poison_field(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for c in raw.chars() {
@@ -248,10 +202,6 @@ pub fn escape_poison_field(raw: &str) -> String {
     out
 }
 
-/// Chunk ranges still pending, as 1-based inclusive `(start, end)` line
-/// spans over the whole dump file. `completed` is the cursor value
-/// (lines already committed); `total` the current file line count.
-/// The iterator computes each range when the caller requests it.
 pub fn plan_chunks(completed: u64, total: u64, size: u64) -> ChunkPlan {
     ChunkPlan {
         completed,
@@ -260,7 +210,6 @@ pub fn plan_chunks(completed: u64, total: u64, size: u64) -> ChunkPlan {
     }
 }
 
-/// Allocation-free iterator over the pending chunk ranges.
 #[derive(Clone, Debug)]
 pub struct ChunkPlan {
     completed: u64,
@@ -268,9 +217,6 @@ pub struct ChunkPlan {
     size: u64,
 }
 
-/// Column kinds the importer validates before COPY. Every `Ok` value is
-/// already COPY-safe (empty nullable values are rewritten to `\N`); every
-/// `Err` is a `reason::` poison code for the dead-letter table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FieldKind {
     Uuid,
@@ -300,31 +246,15 @@ impl FieldKind {
             }
             return Ok("\\N".to_string());
         }
-        // One bounded COPY text decoder feeds both jobs: it rejects
-        // malformed/unsupported escapes (plus NUL and non-UTF-8 decodings)
-        // exactly as before, and its decoded value is what the typed
-        // checks below validate, so `\x55S` and `US` take the same path.
-        // Only `\\`, `\b`, `\f`, `\n`, `\r`, `\t`, `\v`, octal `\` + 1-3
-        // octal digits, and hex `\x` + 1-2 hex digits may follow a
-        // backslash, else the row would load mangled or was never a
-        // canonical dump escape. (Run before numeric/uuid/timestamp checks
-        // so a bad escape reports as an escape, not as a bad value.)
         let decoded = decode_copy_field(value)?;
         if decoded.is_empty() {
             if not_null {
-                // `updated_at` defaults to now() on NOT NULL violation inside
-                // COPY, which would silently stamp rows: poison instead so
-                // the dump stays explicit. Text NOT NULL columns take "".
                 return match self {
                     FieldKind::Timestamp => Err(reason::BAD_TIMESTAMP),
                     FieldKind::Uuid => Err(reason::BAD_UUID),
-                    // An empty NOT NULL numeric would COPY as "" and abort
-                    // the chunk transaction; poison it like a bad value.
                     FieldKind::Smallint | FieldKind::Duration | FieldKind::Position => {
                         Err(reason::BAD_INT)
                     }
-                    // An empty NOT NULL bool or ISRC has no empty meaning:
-                    // poison with the kind's own code.
                     FieldKind::Bool => Err(reason::BAD_BOOL),
                     FieldKind::Isrc => Err(reason::BAD_ISRC),
                     _ => Ok(String::new()),
@@ -332,11 +262,6 @@ impl FieldKind {
             }
             return Ok("\\N".to_string());
         }
-        // Typed columns validate the DECODED value and emit it canonical
-        // and COPY-safe, so every spelling of one value (literal, octal,
-        // hex, padded, cased) loads the same key Postgres would store.
-        // Semantic failures keep the literal reason taxonomy; only text
-        // keeps the original token.
         match self {
             FieldKind::Uuid => {
                 if is_uuid(&decoded) {
@@ -350,8 +275,6 @@ impl FieldKind {
                 Err(_) => Err(reason::BAD_INT),
             },
             FieldKind::Timestamp => {
-                // A validated timestamp holds no backslash, tab, CR or LF,
-                // so the decoded value is already COPY-safe as emitted.
                 if is_timestamp(&decoded) {
                     Ok(decoded)
                 } else {
@@ -359,28 +282,16 @@ impl FieldKind {
                 }
             }
             FieldKind::Country => {
-                // Character count on the DECODED value: `\x55S` is the two
-                // characters `US`, while `\t` is one character and poison.
-                // Re-escape so the decoded meaning round-trips through COPY
-                // instead of becoming a separator or NULL: a decoded tab
-                // emits as `\t`, a decoded backslash-N as `\\N`.
                 if decoded.chars().count() == 2 {
                     Ok(escape_copy_text(&decoded))
                 } else {
                     Err(reason::BAD_COUNTRY)
                 }
             }
-            // `is_video` is always the literal `true` or `false` the ETL
-            // emits; anything else (including `1`, `t`, `TRUE`) is poison
-            // so the dump stays explicit.
             FieldKind::Bool => match decoded.as_str() {
                 "true" | "false" => Ok(decoded),
                 _ => Err(reason::BAD_BOOL),
             },
-            // ISRCs canonicalize to uppercase whatever the dump spelling,
-            // mirroring UUIDs: the mirror CHECK requires the 12-character
-            // uppercase form `CCOOOYYYYYYY` (2-letter country, 3-char
-            // registrant, 7-digit year/designation).
             FieldKind::Isrc => {
                 let canonical = decoded.to_ascii_uppercase();
                 if is_isrc(&canonical) {
@@ -394,9 +305,6 @@ impl FieldKind {
                 Ok(_) => Err(reason::NEGATIVE_DURATION),
                 Err(_) => Err(reason::BAD_INT),
             },
-            // Medium/track positions: SMALLINT in the schema, and a
-            // negative position would trip the mb_track CHECK inside the
-            // chunk transaction, so it is poison here instead.
             FieldKind::Position => match decoded.parse::<i16>() {
                 Ok(n) if n >= 0 => Ok(n.to_string()),
                 Ok(_) => Err(reason::NEGATIVE_POSITION),
@@ -411,21 +319,9 @@ impl FieldKind {
     }
 }
 
-/// Decode one `COPY (FORMAT text)` field, mirroring exactly what `COPY
-/// FROM` documents: `\b \f \n \r \t \v \\`, backslash plus 1-3 octal
-/// digits, and `\x` plus 1-2 hex digits. Anything else after a backslash
-/// (including a dangling backslash, `\o`, `\u`, a bare `\x`, or `\x` with
-/// no hex digits) is poison: COPY would either load a different value than
-/// the dump holds (`\q` loads as `q`, dropping the backslash) or the row
-/// was never a canonical dump escape, so it goes to the dead-letter table
-/// for operator review instead of being mangled into the mirror.
-/// Deliberately stricter than COPY, which accepts any other backslashed
-/// character as itself: the importer only passes through escapes whose
-/// stored value is the documented control character or byte.
-///
-/// The single decoder feeds both byte safety and typed validation: text
-/// columns validate through it and keep the original token, while typed
-/// columns validate the decoded value it returns.
+/// Deliberately stricter than `COPY (FORMAT text)`, which loads any other backslashed
+/// character as itself (`\q` loads as `q`): only the documented control-character,
+/// octal and hex escapes pass; anything else is poison for the dead-letter table.
 fn decode_copy_field(value: &str) -> Result<String, &'static str> {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -452,7 +348,6 @@ fn decode_copy_field(value: &str) -> Result<String, &'static str> {
             b'v' => decoded.push(0x0b),
             b'\\' => decoded.push(b'\\'),
             b'0'..=b'7' => {
-                // Octal byte: up to 3 octal digits total (COPY is greedy).
                 let mut byte = (bytes[i] - b'0') as u32;
                 i += 1;
                 for _ in 0..2 {
@@ -470,7 +365,6 @@ fn decode_copy_field(value: &str) -> Result<String, &'static str> {
                 continue;
             }
             b'x' => {
-                // Hex byte: `\x` requires 1-2 hex digits.
                 i += 1;
                 let start = i;
                 let mut byte = 0;
@@ -494,11 +388,6 @@ fn decode_copy_field(value: &str) -> Result<String, &'static str> {
     String::from_utf8(decoded).map_err(|_| reason::BAD_ESCAPE)
 }
 
-/// Re-escape a decoded typed value so it round-trips through
-/// `COPY (FORMAT text)` as data: backslash, tab, LF, CR and the other C0
-/// controls COPY names get their short spellings, everything else
-/// (including multi-byte UTF-8) passes through raw. NUL cannot appear:
-/// the decoder already refused it.
 fn escape_copy_text(decoded: &str) -> String {
     let mut out = String::with_capacity(decoded.len());
     for c in decoded.chars() {
@@ -516,7 +405,6 @@ fn escape_copy_text(decoded: &str) -> String {
     out
 }
 
-/// Lowercase or uppercase hex UUID `8-4-4-4-12`, no braces, no `urn:`.
 fn is_uuid(value: &str) -> bool {
     const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
     let parts: Vec<&str> = value.split('-').collect();
@@ -529,8 +417,6 @@ fn is_uuid(value: &str) -> bool {
         .all(|(p, n)| p.len() == n && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Canonical 12-character ISRC `CCOOOYYYYYYY`: 2-letter country, 3-character
-/// registrant, 7-digit year/designation. Already uppercased by the caller.
 fn is_isrc(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.len() != 12 {
@@ -546,11 +432,7 @@ fn is_isrc(value: &str) -> bool {
         && designation.iter().all(|b| b.is_ascii_digit())
 }
 
-/// Timestamps COPY accepts for `timestamptz`: date, or date + time, with an
-/// optional zone (`Z` or `±hh[:mm]`). Rejects impossible months/days and
-/// leap-day on non-leap years so poison never reaches the typed upsert.
 fn is_timestamp(value: &str) -> bool {
-    // Split optional zone: trailing Z, or ±hh[:mm].
     let bare = match split_zone(value) {
         Some(bare) => bare,
         None => return false,
@@ -572,19 +454,15 @@ fn is_timestamp(value: &str) -> bool {
     }
 }
 
-/// Strip one trailing `Z` or `±hh[:mm]` zone; `None` means malformed zone.
 fn split_zone(value: &str) -> Option<String> {
     if let Some(bare) = value.strip_suffix('Z').or_else(|| value.strip_suffix('z')) {
         return Some(bare.to_string());
     }
-    // Find a trailing ±hh or ±hh:mm, scanning from the end.
     let bytes = value.as_bytes();
     let mut i = bytes.len();
     while i > 0 && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b':') {
         i -= 1;
     }
-    // A zone only follows a time: without a `T`/space separator the trailing
-    // `-DD` is the date's own day (e.g. `2024-05-01`), never a zone offset.
     if i > 0 && (bytes[i - 1] == b'+' || bytes[i - 1] == b'-') && i > 1 {
         let bare = &value[..i - 1];
         if !bare.bytes().any(|b| b == b'T' || b == b't' || b == b' ') {
@@ -650,9 +528,6 @@ fn is_date(date: &str) -> bool {
 }
 
 fn is_time(time: &str) -> bool {
-    // Canonical dump shape requires seconds (`HH:MM:SS[.ffffff]`); a bare
-    // `HH:MM` is valid Postgres but not a shape the dumps emit, so it goes
-    // to the dead-letter table for operator review instead.
     if !time
         .bytes()
         .all(|b| b.is_ascii_digit() || matches!(b, b':' | b'.'))
@@ -673,7 +548,6 @@ fn is_time(time: &str) -> bool {
         return false;
     }
     {
-        // Seconds with optional fractional part.
         let (sec, frac) = match p[2].split_once('.') {
             Some((s, f)) => (s, Some(f)),
             None => (p[2], None),
@@ -725,7 +599,6 @@ fn copy_line_number(table: Table, line_no: u64, fields: &[String]) -> Result<Str
     if !(1..=i64::MAX as u64).contains(&line_no) {
         return Err(reason::BAD_LINE_NUMBER);
     }
-    // The producer excludes self-pairs. Compare the decoded, canonical UUIDs.
     if table == Table::RecordingMusicVideo && fields[0] == fields[1] {
         return Err(reason::BAD_VIDEO_PAIR);
     }
@@ -739,7 +612,6 @@ fn decode_required(token: &str) -> Result<String, &'static str> {
     decode_copy_field(token)
 }
 
-// The producer's UTC datetime omits the fractional part when it is zero.
 fn is_curated_timestamp(timestamp: &str) -> bool {
     timestamp.strip_suffix('Z').is_some_and(|utc| {
         matches!(utc.len(), 19 | 26)
@@ -802,16 +674,15 @@ mod tests {
 
     #[test]
     fn isrc_canonicalizes_and_bad_codes_are_poison() {
-        // Lowercase dump spellings canonicalize to the uppercase mirror form.
         let raw = format!("{}\tusabc2400001\t{}", MBID, TS);
         let want = format!("{}\tUSABC2400001\t{}\t1", MBID, TS);
         assert_eq!(validate_line(Table::RecordingIsrc, 1, &raw), Ok(want));
         for bad in [
-            "USABC240001",   // 11 chars
-            "USABC24000012", // 13 chars
-            "12ABC2400001",  // digits in the country
-            "USABC240000x",  // letter in the designation
-            "USABC24000",    // 10 chars
+            "USABC240001",
+            "USABC24000012",
+            "12ABC2400001",
+            "USABC240000x",
+            "USABC24000",
         ] {
             let raw = format!("{}\t{}\t{}", MBID, bad, TS);
             assert_eq!(
@@ -820,13 +691,11 @@ mod tests {
                 "{bad:?}"
             );
         }
-        // An empty NOT NULL ISRC is poison with the kind's own code.
         let raw = format!("{}\t\t{}", MBID, TS);
         assert_eq!(
             validate_line(Table::RecordingIsrc, 1, &raw),
             Err((reason::BAD_ISRC, 1))
         );
-        // Raw `\N` in the NOT NULL ISRC column is poison, not NULL.
         let raw = format!("{}\t\\N\t{}", MBID, TS);
         assert_eq!(
             validate_line(Table::RecordingIsrc, 1, &raw),
@@ -851,12 +720,10 @@ mod tests {
             validate_line(Table::Release, 1, &raw),
             Err((reason::BAD_INT, 1))
         );
-        // i16 bounds are the schema bounds (SMALLINT).
         let raw = format!("{}\t\\N\tT\tAlbum\t32767\t\\N\t\\N\t{}", MBID2, TS);
         assert!(validate_line(Table::Release, 1, &raw).is_ok());
         let raw = format!("{}\t\\N\tT\tAlbum\t-32768\t\\N\t\\N\t{}", MBID2, TS);
         assert!(validate_line(Table::Release, 1, &raw).is_ok());
-        // A bad release-group UUID is poison, not a silent NULL.
         let raw = format!("{}\t\\N\tT\tAlbum\t2024\t\\N\tnot-a-uuid\t{}", MBID2, TS);
         assert_eq!(
             validate_line(Table::Release, 1, &raw),
@@ -891,7 +758,7 @@ mod tests {
             "2024-05-01T12:00:00+0530",
             "2024-05-01T12:00:00+05:30",
             "2024-05-01T12:00:00.123456Z",
-            "2024-02-29T00:00:00Z", // 2024 is a leap year
+            "2024-02-29T00:00:00Z",
         ] {
             assert!(
                 validate_line(Table::Artist, 1, &artist_line(MBID, ts)).is_ok(),
@@ -928,12 +795,9 @@ mod tests {
 
     #[test]
     fn poison_escape_round_trips_copy() {
-        // Tab, CR, LF and backslash in raw lines must survive the poison
-        // file's COPY load and come back byte-equal.
         let raw = "x\\\ty\r\nz";
         let esc = escape_poison_field(raw);
         assert!(!esc.contains('\t') && !esc.contains('\n') && !esc.contains('\r'));
-        // Unescape the way COPY (FORMAT text) would.
         let mut back = String::new();
         let mut it = esc.chars();
         while let Some(c) = it.next() {
@@ -973,7 +837,6 @@ mod tests {
 
     #[test]
     fn copy_field_decoder_vectors() {
-        // The one decoder both byte safety and typed checks share.
         for (token, want) in [
             ("plain", "plain"),
             (r"\141", "a"),

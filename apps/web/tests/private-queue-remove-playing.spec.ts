@@ -26,7 +26,6 @@ function serveFlac(route: Route, body: Buffer) {
 
 const test = base.extend<{ origin: string }>({
 	origin: async ({}, use) => {
-		// Arm private browser playback only for the loopback browser-fixtures build.
 		const previous = process.env['PUBLIC_BROWSER_PLAYBACK'];
 		process.env['PUBLIC_BROWSER_PLAYBACK'] = '1';
 		const server = await preview({
@@ -178,7 +177,6 @@ test('removing the upcoming private track preserves the playing receipt and skip
 	}), beforeRemoval)).toEqual({ connected: true, source: origin + firstSource, advancing: true });
 	expect(grants.map((request) => request.postDataJSON())).toEqual([{ track_id: first.id, session_id: tab }]);
 
-	// Let Chromium play the first FLAC all the way to its own ended event.
 	await expect(active).toHaveAttribute(contract.queueId, survivor.id, { timeout: 18_000 });
 	await expect(player.getByTestId('library-now-playing')).toHaveText(survivor.title);
 	await expect(audio).toHaveAttribute('src', mediaPath(survivor, tab));

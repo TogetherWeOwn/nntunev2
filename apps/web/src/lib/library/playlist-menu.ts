@@ -6,18 +6,15 @@ import { pushToast } from '../shell/toasts.js';
 import { memberPlaylists } from './member-playlists.svelte.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 
-/** Past this many playlists the submenu gets a search box. */
 const SEARCHABLE_FROM = 8;
 
 export const playlistHref = (id: string) => `/playlist/${encodeURIComponent(id)}`;
 
-/** Makes the next “My playlist #N” and opens it. */
 export async function createPlaylistAndOpen(folder?: string) {
 	const row = await memberPlaylists.create({ folder });
 	if (row) await goto(playlistHref(row.id));
 }
 
-/** “Make this a playlist” on Liked Songs: one create call holding the songs in the order shown, then its page. */
 export async function playlistFromLiked(ids: readonly string[]) {
 	await memberPlaylists.load();
 	const row = await memberPlaylists.create({ name: memberPlaylists.freeName('Liked Songs'), tracks: ids });
@@ -27,7 +24,6 @@ export async function playlistFromLiked(ids: readonly string[]) {
 export const createFolder = () =>
 	playlistDialogs.folder({ title: 'Create folder', label: 'Name', initial: 'New folder', submit: (name) => void memberPlaylists.createFolder(name) });
 
-/** One entry for every track menu: pick a playlist, or start a new one with these tracks. */
 export function addToPlaylistAction(ids: readonly string[]): MenuAction {
 	void memberPlaylists.load();
 	const create = async () => {
@@ -35,7 +31,6 @@ export function addToPlaylistAction(ids: readonly string[]): MenuAction {
 		if (row) pushToast(`Added to ${row.name}`, { action: { label: 'View', run: () => void goto(playlistHref(row.id)) } });
 	};
 	const { playlists } = memberPlaylists;
-	// A one-choice submenu is inlined by the menu, so say what the single choice does.
 	if (!playlists.length) return { label: 'Add to new playlist', run: () => void create() };
 	return {
 		label: 'Add to playlist',
@@ -59,7 +54,6 @@ function folderAction(playlist: PlaylistSummary): MenuAction {
 	}) };
 	const others = memberPlaylists.folders.filter(({ id }) => id !== playlist.folder_id).map(({ id, name }) => ({ label: name, run: move(id) }));
 	const label = playlist.folder_id ? 'Move to folder' : 'Add to folder';
-	// A one-choice submenu is inlined by the menu, so say what the single choice does.
 	if (!others.length && !playlist.folder_id) return { ...fresh, label: 'Add to new folder' };
 	return { label, children: [...(playlist.folder_id ? [{ label: 'Your Library', run: move(null) }] : []), ...others, fresh] };
 }
@@ -73,7 +67,6 @@ async function copyLink(id: string) {
 	}
 }
 
-/** The ⋯ menu of a playlist: on its page, in the sidebar and in Your Library. `leave` runs after a confirmed delete. */
 export function playlistActions(playlist: PlaylistSummary, leave?: () => void): MenuAction[] {
 	const { id, is_public } = playlist;
 	return [

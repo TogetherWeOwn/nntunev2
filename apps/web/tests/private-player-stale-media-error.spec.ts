@@ -42,8 +42,6 @@ test('invited playback ignores a retired audio error and retries a current audio
 				const listeners = captured.get(this) ?? [];
 				listeners.push(listener);
 				captured.set(this, listeners);
-				// The player and Media Session both observe errors. Keep every callback
-				// and replay it with the original currentTarget after normal teardown.
 				this.replayCapturedErrors ??= () => {
 					let delivered = 0;
 					add.call(this, 'error', (event) => {
@@ -125,7 +123,6 @@ test('invited playback ignores a retired audio error and retries a current audio
 		[first.id, undefined], [second.id, undefined]
 	]);
 
-	// Force an uncached read on the current element and let Chromium report the media failure.
 	failSecond = true;
 	const failedLoad = page.waitForResponse((response) => response.url() === origin + fixture.mediaPath(second.id));
 	await replacement.evaluate((node: HTMLAudioElement) => node.load());

@@ -18,7 +18,6 @@ mod reconcile;
 #[path = "../../tests/fixtures/multipart_reconcile_postgres.rs"]
 mod reconcile_tests;
 
-/// Internal scope from an authorized session; UUIDs use the hyphenated form.
 #[derive(Clone, Copy)]
 pub struct CleanupScope<'a> {
     pub environment_id: &'a str,
@@ -34,9 +33,6 @@ pub enum DispatchError {
     Handoff(HandoffError),
 }
 
-/// Inactive seam. Requires a dedicated connection to the trusted writer DB.
-/// Stop on uncertainty: outstanding claims can be recovered after lease expiry.
-/// No database transaction stays open across a queue send.
 pub async fn dispatch_scope(
     env: &Env,
     mut db: Client,
@@ -52,9 +48,6 @@ pub async fn dispatch_scope(
     .await
 }
 
-/// Dormant staging entry point. Bind the provider and environment from the
-/// isolated upload configuration. A failed reconciliation leaves the outbox
-/// claim retryable after expiry, with no queue acknowledgement.
 #[cfg(target_arch = "wasm32")]
 pub async fn dispatch_multipart_scope(
     env: &Env,
@@ -138,7 +131,6 @@ impl CleanupScope<'_> {
     async fn claim(&self, db: &mut Client) -> Result<Vec<CleanupClaim>, ()> {
         let tx = begin(db).await?;
         let rows = tx.query(CLAIM, &self.params()).await.map_err(|_| ())?;
-        // No caller receives a sendable claim unless COMMIT returned success.
         tx.commit().await.map_err(|_| ())?;
         rows.iter()
             .map(|row| {

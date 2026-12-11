@@ -14,7 +14,6 @@
 	import LyricsPanel, { type TrackLyrics } from '#lib/player/LyricsPanel.svelte';
 	import { getShellAppearance } from '#lib/shell/appearance.js';
 
-	// A loader can supply verified local cues for the current queue entry.
 	let { lyrics = null }: { lyrics?: TrackLyrics | null } = $props();
 
 	const player = getAppPlayer();
@@ -27,7 +26,6 @@
 	const paused = $derived(player.transportStatus === 'paused');
 	const artist = $derived(track ? displayArtist(track) : null);
 	const songId = $derived(recordingIds([track ?? undefined])[0]);
-	// The entry's showLyrics opens lyrics for the track playing on arrival only, not every later track.
 	const arrivedOn = player.selection.track?.id;
 	let controls = $state.raw<typeof import('#lib/player/appPlayerControls.js')>();
 	let controlsUnavailable = $state(false);
@@ -63,7 +61,6 @@
 			fullscreenActive = active;
 			fullscreenFailure = '';
 			if (!surface.isConnected || (!active && doc.fullscreenElement)) return;
-			// On exit without a track the control will unmount, even if it is still visible now.
 			const control = active || track ? fullscreenButton : undefined;
 			const focusTarget = control?.getClientRects().length ? control : heading;
 			focusTarget?.focus({ preventScroll: true });
@@ -87,10 +84,9 @@
 				if (exiting) await doc.exitFullscreen();
 				else if (!doc.fullscreenElement) await surface.requestFullscreen();
 			} catch {
-				// A browser-driven change may have won the race. Read the actual owner below.
+				// A browser-driven change (Esc, surface removal) may have won the race; read the owner below.
 			}
 			if (disposed) {
-				// A request that settled after teardown must not retain the surface.
 				void releaseFullscreen();
 				return;
 			}
@@ -111,9 +107,6 @@
 		};
 	}
 
-	// Entering from another route hands focus to the heading. A superseded navigation
-	// (Back then Forward before Back commits) reports `from` as this route even though
-	// the user is returning, and Kit's focus reset has already dropped focus to the body.
 	afterNavigate(({ from }) => {
 		const focusReset = !document.activeElement || document.activeElement === document.body;
 		if (from && (from.route.id !== '/now-playing' || focusReset)) heading?.focus();
@@ -215,7 +208,6 @@
 		line-height: normal;
 		overflow-wrap: anywhere;
 	}
-	/* The shell paints every <main> with the pane colour, so the accent gradient sits behind the content instead. */
 	.expanded::before {
 		content: '';
 		position: absolute;

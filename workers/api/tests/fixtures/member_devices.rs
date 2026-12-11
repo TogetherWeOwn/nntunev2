@@ -74,3 +74,26 @@ fn member_device_routes_are_cookie_only_and_validate_before_the_store() {
         assert_eq!(resp.status, 404, "{path}");
     }
 }
+
+#[test]
+fn member_device_sync_polls_never_touch_the_slot_store() {
+    let (h, cookie, _) = play_bearer_harness("library:read", false);
+    let slots = || h.store.rate_limit_slots.borrow().len();
+    let before = slots();
+    let sync_body = r#"{"device_id":"tab-1","label":"Chrome on Mac","kind":"desktop"}"#;
+    for _ in 0..3 {
+        let resp = h.call_full(
+            "POST",
+            "/v1/me/devices/sync",
+            Some(sync_body.to_string()),
+            Some(cookie.clone()),
+            Some(ORIGIN),
+        );
+        assert_eq!(resp.status, 503);
+    }
+    assert_eq!(
+        slots(),
+        before,
+        "sync polls must not reserve rate-limit slots"
+    );
+}

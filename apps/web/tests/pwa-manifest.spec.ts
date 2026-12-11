@@ -1,16 +1,5 @@
 import { expect, test } from '@playwright/test';
 
-// Paired acceptance spec for the build card. The Builder builds on
-// this branch and never edits this file. Contract pinned here:
-// - GET /manifest.webmanifest serves application/manifest+json with name,
-//   short_name, start_url, display: standalone, theme_color, and reachable
-//   192px + 512px icons.
-// - App head links the manifest and sets a matching theme-color meta.
-// - Manifest description, home meta description, and the landing paragraph
-//   describe invite-only registration and avoid promising unwired capabilities.
-// Theme color #0b0d12 matches --nt-bg (dark default) in
-// src/lib/design/tokens.css. Name "NNTune" matches the landing heading.
-
 const EXPECTED_MANIFEST = {
 	name: 'NNTune',
 	short_name: 'NNTune',
@@ -31,8 +20,6 @@ function expectHonestPublicCopy(copy: unknown, surface: string): void {
 	const text = (copy as string).replace(/\s+/g, ' ').trim();
 	const sentences = text.split(/[.!?;]+/).filter((sentence) => sentence.trim());
 
-	// Every capability mention needs its own sentence-local disclosure. A
-	// disclaimer elsewhere must not hide an old affirmative product claim.
 	for (const [capability, pattern] of UNWIRED_CAPABILITIES) {
 		const mentions = sentences.filter((sentence) => pattern.test(sentence));
 		for (const sentence of mentions) {
@@ -50,10 +37,6 @@ function expectHonestPublicCopy(copy: unknown, surface: string): void {
 }
 
 test('rejects the old streams headline prepended to otherwise honest copy', async () => {
-	// Survivor regression: /\bstreaming\b/i missed the exact old
-	// affirmative headline below, so the mutant was accepted. The
-	// streaming pattern must catch every stream verb form (streams,
-	// streaming, streamed) while honest copy still passes.
 	const honest =
 		'NNTune: search, streaming, library management and offline caching are not wired yet. NNTune is invite-only. Register with an invite code.';
 	const mutant = `NNTune streams your music on Cloudflare. ${honest}`;
@@ -62,8 +45,6 @@ test('rejects the old streams headline prepended to otherwise honest copy', asyn
 	expect(() => expectHonestPublicCopy(mutant, 'regression mutant')).toThrow();
 });
 
-// Exercise the real helper, not the regexes in isolation: an honest
-// disclaimer must not excuse a separate affirmative sibling word form.
 for (const [capability, wording, claim] of [
 	['search', 'search', 'NNTune search finds music on Usenet.'],
 	['search', 'searching', 'NNTune is searching Usenet for your music.'],
@@ -150,8 +131,7 @@ test('/manifest.webmanifest serves a valid PWA manifest with reachable icons', a
 		512
 	);
 
-	// Every declared icon src must resolve to a real 200 response. The
-	// >=192px and >=512px entries are the installability gate, so fetch at
+	// The >=192px and >=512px entries are the installability gate, so fetch at
 	// least one icon at each threshold explicitly.
 	const iconSrcs = icons!
 		.map((icon) => icon.src)
@@ -197,9 +177,6 @@ test('home landing paragraph describes invite-only registration', async ({ page 
 });
 
 test('app head links the manifest and sets the matching theme-color', async ({ page }) => {
-	// Layout-level contract: both the landing page and a second route must
-	// carry the same head entries, proving they come from the app shell
-	// (app.html / root layout), not a single page.
 	for (const route of ['/', '/login']) {
 		await page.goto(route);
 

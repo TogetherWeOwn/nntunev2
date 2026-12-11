@@ -1,5 +1,3 @@
-//! Durable ciphertext checksum registration before issuing an S3 capability.
-
 use nntune_ingest::multipart::{session_upload::begin, PART_BYTES};
 use tokio_postgres::{types::Type, Client};
 
@@ -32,9 +30,6 @@ pub struct PartCommitment {
     pub checksum: [u8; 32],
 }
 
-/// Lock a current owned session and bind this part to its first checksum.
-/// Return the fresh cutoff only after commit. The caller also needs a
-/// confirmed durable S3 target, and cannot issue a URL on an uncertain commit.
 pub async fn register(
     writer: &mut Client,
     auth: Authorization<'_>,

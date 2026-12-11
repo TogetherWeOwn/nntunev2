@@ -1,6 +1,3 @@
-//! Test rig: a FLAC writer, a server that seals pieces the way the stream
-//! Worker does, and a loop that drives a session the way the worklet does.
-
 #![allow(dead_code)]
 
 use nntune_piece::{
@@ -72,9 +69,7 @@ pub struct Spec {
     pub channels: u8,
     pub bits: u8,
     pub seconds: f64,
-    /// Block sizes cycled through; more than one size makes a variable-size stream.
     pub blocks: Vec<u16>,
-    /// Bytes of a PADDING metadata block between STREAMINFO and the audio.
     pub padding: usize,
     pub known_total: bool,
 }
@@ -97,7 +92,6 @@ impl Spec {
     }
 }
 
-/// The sample a channel holds at index `i`: two sines, a different pitch per channel.
 pub fn sample(spec: &Spec, ch: u8, i: u64) -> i32 {
     let hz = 440.0 + 220.0 * f64::from(ch);
     let amp = f64::from((1u32 << (spec.bits - 1)) - 1) * 0.5;
@@ -178,7 +172,6 @@ pub fn flac(spec: &Spec) -> Vec<u8> {
     out
 }
 
-/// What claxon itself decodes from the whole file, as the f32 the engine should emit.
 pub fn reference(bytes: &[u8]) -> Vec<[f32; 2]> {
     let mut reader = claxon::FlacReader::new(std::io::Cursor::new(bytes)).unwrap();
     let info = reader.streaminfo();
@@ -275,7 +268,6 @@ impl Server {
         .unwrap()
     }
 
-    /// Cut at fixed byte offsets, like the real route, so frames straddle pieces.
     pub fn pieces(&self, flac: &[u8], piece_bytes: usize) -> Vec<Vec<u8>> {
         flac.chunks(piece_bytes)
             .enumerate()
@@ -291,8 +283,6 @@ pub struct Run {
     pub quanta: u64,
 }
 
-/// Plays like the worklet: each quantum renders 128 frames, then does one unit.
-/// Pieces are pushed, in order from `first`, whenever the decoder is starved.
 pub fn play(session: &mut Session, pieces: &[Vec<u8>], first: usize, max_quanta: u64) -> Run {
     let mut next = first;
     let mut run = Run {

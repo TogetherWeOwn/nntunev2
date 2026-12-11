@@ -7,19 +7,14 @@ import { enqueueTracks, playTracks, shuffled } from './play.js';
 
 export type RadioSeed = { kind: 'track' | 'artist' | 'album'; mbid: string };
 
-/** The most seeds `GET /v1/radio` takes. */
 const MAX_SEEDS = 10;
 const RADIO_LENGTH = 50;
-/** The most songs `GET /v1/radio` answers with. */
 const MAX_LIMIT = 100;
-/** Smart Shuffle puts one suggestion after every this many songs of the playlist. */
 const SMART_SHUFFLE_EVERY = 3;
 
-/** Up to ten of the recordings, picked at random so a long playlist is not represented by its first songs. */
 export const trackSeeds = (mbids: readonly string[]): RadioSeed[] =>
 	shuffled([...new Set(mbids)].filter(isMbid)).slice(0, MAX_SEEDS).map((mbid) => ({ kind: 'track', mbid }));
 
-/** Playable songs that sound like the seeds. Throws when the API refuses. */
 export async function readRadio(seeds: readonly RadioSeed[], limit = RADIO_LENGTH, signal?: AbortSignal): Promise<CatalogueTrack[]> {
 	const seed = seeds.slice(0, MAX_SEEDS).map(({ kind, mbid }) => `${kind}:${mbid}`).join(',');
 	const api = await memberPlaylists.client();
@@ -27,7 +22,6 @@ export async function readRadio(seeds: readonly RadioSeed[], limit = RADIO_LENGT
 	return parseTracks(body?.items).filter((track) => track.available);
 }
 
-/** Replaces what plays with a radio for the seeds, starting with its first song. */
 export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[], name: string): Promise<void> {
 	if (!seeds.length) return void pushToast('There is nothing to start a radio from.');
 	player.announceQueue(`Starting ${name} radio.`, true);
@@ -40,14 +34,12 @@ export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[],
 	}
 }
 
-/** The songs in a random order with a radio song after every few of them. */
 export function weave(songs: readonly CatalogueTrack[], suggestions: readonly CatalogueTrack[]): CatalogueTrack[] {
 	const known = new Set(songs.map((song) => song.mbid));
 	const fresh = suggestions.filter((song) => !known.has(song.mbid));
 	return shuffled(songs).flatMap((song, index) => (index % SMART_SHUFFLE_EVERY === SMART_SHUFFLE_EVERY - 1 && fresh.length ? [song, fresh.shift()!] : [song]));
 }
 
-/** Shuffles `songs` and plays them with radio suggestions woven in, each marked in the queue. */
 export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueTrack[]): Promise<void> {
 	const playable = songs.filter((song) => song.available);
 	if (!playable.length) return;
@@ -63,20 +55,15 @@ export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueT
 	await playTracks(player, mixed, 0, marks);
 }
 
-/** Autoplay: queues radio songs after the last one, marked as autoplay. A failure leaves the queue as it is. */
 export async function continueWithRadio(player: AppPlayer, recordings: readonly string[], lastId: string): Promise<void> {
 	try {
 		const songs = await readRadio(recordings.map((mbid) => ({ kind: 'track', mbid })));
-		// The member may have started something else while this loaded.
 		if (player.queue.snapshot.tracks.at(-1)?.id === lastId) await enqueueTracks(player, songs, 'autoplay');
-	} catch {
-		// The music just ends, as it did before Autoplay.
-	}
+	} catch {}
 }
 
 const ENHANCE_ADDS = 10;
 
-/** Enhance: puts radio songs into the playlist, one after every second song, and offers Undo. */
 export async function enhancePlaylist(id: string): Promise<void> {
 	const before = memberPlaylists.tracksOf(id) ?? [];
 	if (!before.length) return void pushToast('Add a few songs first, then Enhance can suggest more.');

@@ -1,20 +1,3 @@
-// Production Worker secret-shape check for the web frontend's wrangler config.
-//
-// Offline policy gate (no credentials, no network). Production allows its
-// name, reviewed observability settings and the exact session service binding.
-// The upload gate validates redaction.
-// Anything beyond refuses with a pointer to this file, so a config that grows
-// a production vars/secrets table is reviewed here first. Names only; values
-// are never read or printed.
-//
-// Usage: node ci/check-production-secrets-shape.mjs [--root <repo-root>]
-// (exit 0 ok, 1 refuse). --root exists for the CLI-level suite, which
-// spawns the checker against temp trees; the deploy step passes no args
-// and the checker resolves its own repo root. Refuses when a
-// wrangler.json/jsonc shadows apps/web/wrangler.toml (wrangler prefers
-// JSON over TOML, searching parent directories), so an unreviewed JSON
-// production config can never slip past the TOML shape check.
-// Tested by ci/test-check-production-secrets-shape.mjs (node --test, no install).
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -63,7 +46,6 @@ function decodeTomlKeyEscape(text, i) {
       try {
         return { char: String.fromCodePoint(parseInt(hex, 16)), nextIndex: i + 2 + width };
       } catch {
-        // Invalid scalar: fall through to literal.
       }
     }
   } else if (TOML_SHORT_ESCAPES[next] !== undefined) {
@@ -138,10 +120,6 @@ function consumeTripleCloser(line, closer, quote) {
   return end;
 }
 
-// Strip a `#` comment and drop triple-quoted multi-line strings (values are
-// opaque to the shape check). `state.long` persists across lines: it holds
-// the `"""`/`'''` opener when a previous line left a string unclosed, so an
-// unbalanced quote inside a multi-line value cannot desync later lines.
 function stripTomlComment(line, state) {
   let out = "";
   let i = 0;
@@ -189,7 +167,6 @@ function stripTomlComment(line, state) {
   return out;
 }
 
-// First "=" outside quotes and outside nested tables/arrays.
 function splitTomlAssignment(statement) {
   let quote = null;
   let depth = 0;
@@ -208,8 +185,6 @@ function splitTomlAssignment(statement) {
   return null;
 }
 
-// Join lines while inside a multi-line inline table/array so every
-// statement parses whole. Comment stripping is quote-aware per line.
 function joinTomlStatements(text) {
   const statements = [];
   let buf = "";
@@ -252,9 +227,6 @@ function assignTomlPath(root, segments, value) {
   node[segments[segments.length - 1]] = value;
 }
 
-// Structural value parse: inline tables become key objects (recursively,
-// honouring dotted keys); everything else is opaque. Only key names are
-// ever inspected; values are never read or printed.
 function parseTomlValue(text) {
   const trimmed = text.trim();
   if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return { scalar: true };
@@ -385,11 +357,6 @@ export function assertProductionSecretsShape(configText) {
 // searching parent directories from the invocation cwd).
 const SHADOW_CONFIG_NAMES = ["wrangler.json", "wrangler.jsonc"];
 
-// Mirror wrangler's upward config search (deploy-production.yml runs
-// wrangler without --config from apps/web): any JSON config in appDir or
-// an ancestor up to and including stopDir shadows the TOML shape check.
-// Returns the shadowing path, or null when the TOML is authoritative.
-// Paths only; file bodies are never read here.
 export function findShadowWranglerConfig(appDir, stopDir) {
   let dir = resolve(appDir);
   const stop = resolve(stopDir);
@@ -432,7 +399,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     assertProductionSecretsShape(readFileSync(join(appDir, "wrangler.toml"), "utf8"));
     console.log("Production Worker secret shape ok: no production vars or secret tables");
   } catch (error) {
-    // Names only: never print values or file bodies on a failed check.
     console.error(`::error::${error.message}`);
     process.exitCode = 1;
   }

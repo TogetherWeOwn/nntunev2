@@ -1,4 +1,3 @@
-//! Lock-observed ordering of Store acquisition and session writers.
 use super::{blocker_observer::observe_blocked, disposable_accounts};
 use nntune_api::handlers::{Store, StoreError};
 use nntune_api::playback::LeaseAcquire::Acquired;
@@ -70,7 +69,6 @@ async fn ordering_case(enable: bool, toggle_first: bool) -> Result<(), String> {
         let outcome = outcome.map_err(|_| "acquisition failed")?;
         let expected_private = if toggle_first { enable } else { !enable };
         if outcome != (Acquired { epoch: 2 }) { return Err(format!("wrong ordering: {outcome:?}")); }
-        // Toggle after the grant, then exercise the existing continuation touch.
         if toggle_first {
             let later = catalogue_store_for_postgres_test(disposable_accounts::connect_guarded().await.map_err(|e| e.to_string())?, false, Err(StoreError), Rc::new(Cell::new(0)));
             if enable { later.delete_private_session(&user, "session").await.map_err(|_| "later disable failed")?; }

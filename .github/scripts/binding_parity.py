@@ -1,68 +1,5 @@
 #!/usr/bin/env python3
-"""Wrangler binding parity check: workers x environments x ops inventory.
-
-Binding skew is the classic staging-green/prod-red cause: a worker declares
-a binding in one environment (or one example file) and not the other, or a
-wrangler config drifts away from the provisioned resource inventory. This
-script makes that drift a CI failure instead of a deploy-time surprise.
-
-Three facts are diffed, for staging AND prod:
-
-  1. The manifest (``binding_manifest.toml`` next to this script) maps each
-     worker config to the bindings it is required to declare, by binding
-     name and type (R2, KV, Queues, Hyperdrive, Analytics Engine, Durable
-     Objects, services, assets, D1). Standard TOML, JSON and JSONC Wrangler
-     config filenames under ``workers/`` and ``apps/`` must be mapped. This
-     checker currently parses TOML only; JSON/JSONC configs fail closed until
-     parser support is added. Every active binding in a parsed config must be
-     claimed by the manifest.
-  2. The wrangler configs themselves. Cloudflare environment bindings are
-     non-inheritable: staging and production must each declare their own
-     bindings. The top-level ``assets`` binding is the documented exception.
-     Example templates retain their template-level declarations. The binding
-     (name, type) sets must be identical across staging and prod — any
-     difference is reported as staging/prod skew.
-  3. The provisioned inventory in ``docs/ops.md``. Where the manifest names
-     the expected resource for an environment, that resource must appear in
-     that environment's ops inventory (the Environments matrix for resource
-     names; environment-scoped KV/Hyperdrive rows for ids), and a
-     non-placeholder resource value in the wrangler config must equal it.
-
-Template configs (``wrangler.toml.example``) may declare a binding in a
-commented-out block and use ``<placeholder>`` resource values; both count
-as "declared" there, because the template is the deploy contract and real
-ids are filled in outside the repo. Commented-out declarations never trigger
-the unexpected-binding check (a documented not-yet block is not a binding).
-In a real ``wrangler.toml``, a commented-out or placeholder binding is drift.
-
-Pre-existing resource-name drift whose fix is owned elsewhere (see the
-reconciliation table in ``docs/ops.md``) is recorded in the manifest as
-``[[known_drift]]`` entries. An entry only ever suppresses the exact
-(worker, env, binding, actual, expected) mismatch it names; when the value
-is fixed the entry goes stale and this check fails until it is removed.
-Known-drift entries are rejected for id-typed bindings (KV, Hyperdrive).
-
-A manifest binding may declare ``absent_in = ["staging"]`` (or ``"prod"``)
-for bindings that must not exist in that environment (e.g. a service
-binding whose target is not deployed there). Absence is enforced strictly
-in both directions, and the staging/prod skew check ignores exactly the
-manifest-declared absences.
-
-This script checks binding *presence, shape, resource values and inventory
-membership*, and not KV keys. For real configs, top-level bindings are also
-checked against production because a default ``wrangler deploy`` uses them.
-Drift output names the worker, environment and binding; for id-typed
-bindings it never prints the actual or expected id, so no credential-like
-value reaches a (public) CI log.
-
-Usage:
-  python3 .github/scripts/binding_parity.py [--root DIR]
-      [--manifest PATH] [--ops PATH]
-  Paths are resolved relative to --root (default: repo root, i.e. the
-  current directory). Exit 0 = parity (known-drift warnings may print),
-  1 = drift found, 2 = a manifest, inventory or config file could not
-  be parsed or has a wrongly typed field (fail closed, no traceback).
-"""
+"""Wrangler binding parity check: workers x environments x ops inventory."""
 
 import argparse
 import re
@@ -73,7 +10,6 @@ from pathlib import Path
 ENVS = ("staging", "prod")
 ENV_ALIASES = {"staging": "staging", "prod": "prod", "production": "prod"}
 
-# Binding type -> wrangler key holding the bound resource.
 RESOURCE_KEY = {
     "r2": "bucket_name",
     "kv": "id",
@@ -87,8 +23,6 @@ RESOURCE_KEY = {
     "d1": "database_name",
 }
 
-# Types whose resource value is an opaque id. Ids are compared but never
-# printed: CI logs on this repo are public.
 ID_TYPES = frozenset({"kv", "hyperdrive"})
 
 CONFIG_ROOTS = ("workers", "apps")
@@ -98,7 +32,7 @@ WRANGLER_CONFIG_NAMES = frozenset(
 
 
 class ParityError(Exception):
-    """A manifest, inventory or config file could not be parsed."""
+    pass
 
 
 def _entry(table, item, type_name, binding_key):
@@ -145,7 +79,6 @@ def _binding_array(scope, key, table):
 
 
 def extract_bindings(data):
-    """Return {(type, binding): entry} for one wrangler table level."""
     if not isinstance(data, dict):
         raise ParityError("wrangler table level is not a table")
     out = {}
@@ -199,9 +132,6 @@ def extract_bindings(data):
         raise ParityError("assets must be a table")
     if "binding" in assets:
         add(_entry("assets", assets, "assets", "binding"))
-    # Fail closed on binding-shaped tables this script does not model
-    # (a new Cloudflare binding kind): surface them as unknown types so
-    # the unexpected-binding check flags them instead of ignoring them.
     unknown_tables = [
         (key, value)
         for key, value in data.items()
@@ -246,9 +176,6 @@ def extract_bindings(data):
     return out
 
 
-# Commented-out declarations in *.example templates: a small line scanner.
-# Only known table headers open a block; only string key = "value" lines for
-# binding/resource keys are read inside one. Prose comments never match.
 _COMMENT_TABLES = {
     "r2_buckets": ("r2", "binding"),
     "kv_namespaces": ("kv", "binding"),
@@ -269,9 +196,8 @@ _COMMENT_KEY = re.compile(
 
 
 def extract_commented_bindings(text):
-    """Return {(type, binding): entry} from commented-out example blocks."""
     out = {}
-    current = None  # (type_name, binding_key, fields)
+    current = None
 
     def flush():
         nonlocal current
@@ -299,7 +225,7 @@ def extract_commented_bindings(text):
     for raw_line in text.split("\n"):
         line = raw_line.strip()
         if not line.startswith("#"):
-            if line:  # real TOML ends any commented block being scanned
+            if line:
                 flush()
             continue
         body = line[1:].strip()
@@ -320,7 +246,6 @@ def extract_commented_bindings(text):
 
 
 def parse_config(path):
-    """Return ({env: effective bindings}, [unknown env names], top-level bindings)."""
     if path.name not in {"wrangler.toml", "wrangler.toml.example"}:
         raise ParityError(f"{path}: unsupported wrangler config format; TOML is required")
     try:
@@ -359,7 +284,6 @@ def parse_config(path):
 
 
 def parse_ops_inventory(text, source="docs/ops.md"):
-    """Return resource names and type/environment-scoped ids from ops tables."""
     match = re.search(r"^## Environments matrix\s*$", text, re.MULTILINE)
     if not match:
         raise ParityError(f"{source}: no '## Environments matrix' section")
@@ -515,7 +439,6 @@ def parse_ops_inventory(text, source="docs/ops.md"):
 
 
 def _manifest_str(path, where, table, key, required=True):
-    """Return table[key], which must be a non-empty string (or absent if optional)."""
     value = table.get(key)
     if value is None and not required:
         return None
@@ -525,7 +448,6 @@ def _manifest_str(path, where, table, key, required=True):
 
 
 def _manifest_tables(path, container, key, where):
-    """Return container[key], which must be an array of tables (or absent)."""
     value = container.get(key, [])
     if not isinstance(value, list) or not all(isinstance(t, dict) for t in value):
         raise ParityError(f"{path}: {where} must be an array of tables")
@@ -648,7 +570,6 @@ def _fmt(worker, env, binding, type_name, message):
 
 
 def check(root, manifest_path, ops_path):
-    """Return (drifts, warnings, worker_count). Raises ParityError."""
     root = Path(root)
     workers, known_drift = load_manifest(manifest_path)
     try:

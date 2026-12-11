@@ -1,11 +1,3 @@
-//! Dormant plan-upgrade primitives (ADR 0005, "Plan changes and subsequent
-//! purchases"). Nothing here dispatches a request or touches the store: the
-//! builder renders the one pending-update call the ADR allows, and the
-//! classifier reads the response without trusting it. Every missing or
-//! unexpected shape is `None`, so the caller keeps the operation unresolved
-//! and reconciles. It never falls back to `default_incomplete` or a second
-//! subscription.
-//!
 //! Caller contract. Refuse the upgrade before calling when the subscription
 //! is not `active` or has a scheduled cancellation or paused collection: the
 //! classifier cannot resolve those responses. `Applied` is not proof of payment, and neither
@@ -25,17 +17,10 @@ use super::{form_encode, form_escape, StripeRequest};
 /// absorbs clock skew between this Worker and Stripe.
 const PENDING_MAX_SECS: i64 = 23 * 3600 + 300;
 
-/// Idempotency key for the upgrade call, derived from the billing operation
-/// id so a retry or lost response replays the same pending update.
 pub(crate) fn upgrade_idempotency_key(operation_id: &str) -> String {
     format!("subscription-upgrade:{operation_id}")
 }
 
-/// `POST /v1/subscriptions/{id}`: switch the existing item to the mapped
-/// price as one pending update. `proration_behavior=none` and
-/// `payment_behavior=pending_if_incomplete` are the ADR's exact parameters.
-/// `None` if any id is not a plain Stripe id or the operation id is not a
-/// short token.
 pub(crate) fn upgrade_subscription_request(
     operation_id: &str,
     subscription_id: &str,
@@ -67,21 +52,12 @@ pub(crate) fn upgrade_subscription_request(
     })
 }
 
-/// What a verified upgrade response says happened.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum UpgradeOutcome {
-    /// The item already carries the requested price and no update is pending.
     Applied,
-    /// Payment is outstanding: the applied price is unchanged. The caller
-    /// persists the invoice and deadline on the operation row.
     Pending { invoice_id: String, expires_at: i64 },
 }
 
-/// Classify a subscription response to the upgrade call. The response must
-/// be the same `active` subscription in the expected mode with exactly one item, the
-/// expected item id, and no scheduled cancellation or paused collection. Applied and pending are
-/// the only accepted states; anything else, including a silently ignored
-/// update, is `None`.
 pub(crate) fn classify_upgrade_response(
     livemode: bool,
     now: i64,
@@ -124,7 +100,6 @@ pub(crate) fn classify_upgrade_response(
     }
 }
 
-/// The price id of the sole item in `items`, which must carry `item_id`.
 fn only_item_price<'a>(items: &'a Value, item_id: &str) -> Option<&'a str> {
     let [item] = items.as_array()?.as_slice() else {
         return None;

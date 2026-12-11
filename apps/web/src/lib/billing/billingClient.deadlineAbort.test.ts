@@ -11,17 +11,6 @@ import {
 } from './billingClient';
 import { onPaywall, type PaywallModel } from './planLimit';
 
-/**
- * Pin the JSON-body deadline races in `billingClient.requestJson`.
- *
- * The protected deadline suite's `stalledBody` fixture errors its own stream
- * from the abort signal, so settlement there is supplied by
- * `controller.abort()` and the `Promise.race([res.json(), deadline])` reads
- * are never exercised. These cases use abort-ignoring body streams — a
- * partial chunk is enqueued and the stream never listens to the signal, never
- * closes and never errors — so only the deadline race can settle the caller.
- * Removing either body race hangs these cases past the observation cap.
- */
 const OBSERVATION_CAP_MS = 600_000;
 const CHECKOUT_URL = 'https://checkout.stripe.com/c/pay_deadline_fixture';
 const PORTAL_URL = 'https://billing.stripe.com/p/deadline_fixture';
@@ -78,7 +67,6 @@ function track(promise: Promise<unknown>) {
 	return state;
 }
 
-/** Body stream that ignores the abort signal: only the deadline race settles the caller. */
 function abortIgnoringBody(status: number) {
 	let controller!: ReadableStreamDefaultController<Uint8Array>;
 	let released = false;
@@ -96,9 +84,7 @@ function abortIgnoringBody(status: number) {
 		released = true;
 		try {
 			controller.error(new Error('fixture cleanup'));
-		} catch {
-			/* stream already disturbed by the reader; cleanup only */
-		}
+		} catch {}
 	};
 	cleanup.push(release);
 	return {

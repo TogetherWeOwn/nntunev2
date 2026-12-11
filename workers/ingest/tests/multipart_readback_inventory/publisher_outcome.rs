@@ -177,8 +177,6 @@ pub(super) async fn prove(
         .await
         .unwrap();
 
-    // The winner INSERT follows inventory staging and the initial session check.
-    // Expire the session inside the savepoint just before the outcome write.
     let mut tx = writer.transaction().await.unwrap();
     tx.batch_execute(&format!(
         "CREATE FUNCTION pg_temp.expire_upload_after_winner() RETURNS trigger LANGUAGE plpgsql AS $$

@@ -1,5 +1,3 @@
-"""Synthetic-only coverage and CLI contract tests; run in GitHub Actions."""
-
 import json
 import os
 from pathlib import Path
@@ -59,7 +57,6 @@ class CoverageTests(unittest.TestCase):
                 self.assertEqual(result["threshold_met"], met)
                 self.assertEqual(result["percentage_exact"], exact)
                 self.assertEqual(result["percentage_display"], display)
-        # Immediately below, at and above the fixed threshold.
         for count, met in [(79, False), (80, True), (81, True)]:
             self.assertEqual(coverage.calculate(document(count, 100))["threshold_met"], met)
 

@@ -54,8 +54,6 @@ impl FillRandom for Fixed {
     }
 }
 
-/// Synthetic evidence for empty objects or deliberately incorrect finality.
-/// It does not represent an enrolled origin and is only available to tests.
 pub(crate) fn synthetic_single_chunk(length: u64, final_chunk: bool) -> Fixture {
     assert!(length <= 65_536);
     let key = FileKey::from_bytes([5; 32]);

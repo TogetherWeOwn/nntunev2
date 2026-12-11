@@ -31,13 +31,11 @@ pub(super) mod replay;
 #[path = "worker.rs"]
 pub(crate) mod worker;
 
-// SHA-256 of the original CC0 tone-a.flac in the private staging manifest.
 pub(super) const FIXTURE_DIGEST: [u8; 32] = [
     0xc9, 0x35, 0xd3, 0x36, 0x8a, 0x1f, 0x2f, 0x22, 0xca, 0x87, 0xb8, 0xcc, 0xfa, 0x6b, 0x9f, 0xac,
     0xae, 0x07, 0x0e, 0x6e, 0x07, 0xbe, 0x1e, 0x16, 0xab, 0xff, 0x51, 0x38, 0x35, 0xa5, 0xf2, 0x59,
 ];
 
-// SHA-256 of the separately prepublished CC0 companion in the same manifest.
 const COMPANION_DIGEST: [u8; 32] = [
     0x28, 0x2e, 0x10, 0xc5, 0x19, 0x71, 0x56, 0x69, 0x14, 0xe5, 0x76, 0xc6, 0xf5, 0x62, 0xab, 0x02,
     0x22, 0x61, 0x86, 0xba, 0xd3, 0xa5, 0x91, 0x17, 0x4e, 0xc1, 0xd4, 0xf3, 0x5f, 0x73, 0x2f, 0x37,
@@ -82,7 +80,6 @@ fn fixture_body_must_match_the_selected_tone() {
     assert!(!Fixture::ToneB.matches(&vec![0; b.len()]));
 }
 
-/// Selected in protected Worker configuration independently of the request.
 #[derive(Clone, Copy)]
 pub struct Target<'a> {
     pub invite_id: i64,
@@ -111,8 +108,6 @@ pub struct CommittedPublication {
     digest: [u8; 32],
 }
 
-/// Mount with a separately armed synthetic target and trusted upload adapter.
-/// The default dispatcher leaves this route off.
 pub async fn upload<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -216,15 +211,12 @@ impl Permit<'_> {
         .map_err(|_| Unconfirmed)
     }
 
-    /// Recheck live account, exact redeemed invite and owner session before opening S3.
     pub async fn preflight(&self, publication_writer: &mut Client) -> Result<(), TrialError> {
         let tx = begin(publication_writer).await.map_err(|_| Unconfirmed)?;
         self.recipient(&tx).await?;
         tx.rollback().await.map_err(|_| Unconfirmed)
     }
 
-    /// Publish one exact authenticated FLAC and admit it atomically. The upload writer
-    /// and current authorization reader are separate from the publication connection.
     pub async fn publish(
         self,
         publication_writer: &mut Client,
@@ -378,7 +370,6 @@ impl Permit<'_> {
         {
             return Err(Refused);
         }
-        // Recheck the wall-clock deadlines after staging and before the commit.
         self.recipient(&tx).await?;
         tx.commit().await.map_err(|_| Unconfirmed)?;
         Ok(CommittedPublication {

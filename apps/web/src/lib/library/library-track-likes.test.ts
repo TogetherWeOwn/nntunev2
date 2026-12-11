@@ -80,12 +80,24 @@ it.each([A, B])('fences an earlier write when refreshing with binding %s', async
 		expect(likes.controls(track)).toBeUndefined();
 		expect(likes.feedback).toContain('Refresh the library');
 	} else {
-		await refresh; // The new account must not wait for the previous one.
+		await refresh;
 	}
 	result.resolve(Response.json({ target_id: track, liked_at: 1 }));
 	await Promise.all([toggle, refresh]);
 	expect(likes.controls(track)?.liked).toBe(sameAccount);
 	expect(likes.feedback).toBe('');
+	expect(fetcher).toHaveBeenCalledTimes(5);
+});
+
+it('reads Likes again for a different account instead of reusing the refresh read', async () => {
+	const { likes, fetcher } = setup();
+	fetcher.mockResolvedValueOnce(list(A)).mockResolvedValueOnce(session(A));
+	await likes.publish(listing(A), [{ id: track }]);
+	fetcher.mockResolvedValueOnce(list(A, [liked]));
+	likes.beginRefresh();
+	fetcher.mockResolvedValueOnce(list(B)).mockResolvedValueOnce(session(B));
+	await likes.publish(listing(B), [{ id: track }]);
+	expect(likes.controls(track)).toMatchObject({ liked: false, pending: false });
 	expect(fetcher).toHaveBeenCalledTimes(5);
 });
 

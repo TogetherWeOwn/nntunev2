@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest';
 import { CLOUDFLARE_BEACON_SRC } from './web-analytics.js';
 
 const LOADER = readFileSync(new URL('../../../static/rum-init.js', import.meta.url), 'utf8');
-// Low-entropy synthetic site token: 32 lowercase hex characters.
 const TOKEN = 'ef'.repeat(16);
 
 interface Appended {

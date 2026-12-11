@@ -1,7 +1,3 @@
-//! RSS-style JSON chart (`feed.results`, most played first). Rows carry
-//! only artist and title, so they go through the request matcher. Every
-//! level must be a JSON object.
-
 use crate::{clean, Entry, FeedError, Obj, MAX_BODY, MAX_CHART};
 use serde::Deserialize;
 

@@ -1,5 +1,4 @@
 <script lang="ts">
-	/** The “Recommended” block under a playlist: songs that fit it, each with an Add that moves it into the playlist. */
 	import Icon from '../design/Icon.svelte';
 	import type { CatalogueTrack } from '../catalogue/client.js';
 	import Artwork from '../player/Artwork.svelte';

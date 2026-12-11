@@ -1,41 +1,3 @@
-"""Acceptance tests: public-text scanning fails when an input cannot be read.
-
-Contract under test (the Builder implements against this file; this file
-is test-only and must not be edited by the Builder):
-
-* Any input read/scan failure makes the command return nonzero, even
-  when every other input is clean.
-* Scanning continues for the remaining inputs, so a failure never hides
-  findings in other files, and every failure is reported.
-* Failure diagnostics are GitHub ``::error`` annotations that identify
-  the failed input and a stable failure category token (for example
-  ``read-error``, ``unreadable`` or the exception class name). OS error
-  text is locale-dependent and is not a stable category.
-* Diagnostics never emit file contents or raw exception details
-  (no exception message, no ``Errno`` text, no decode reason).
-* Unusual filenames are rendered safely for GitHub annotations: a raw
-  newline (or other control character) in a filename must not split
-  the annotation or spoof a second workflow command. Escaped forms
-  such as ``%0A`` or a ``repr``-style backslash escape are acceptable.
-* The summary distinguishes successfully scanned files from failures:
-  an unreadable input is never counted as scanned, and the failure
-  count is reported.
-* Existing pattern rules, allowlists, exclusions, binary scanning and
-  findings are preserved (positive controls below).
-
-Seam contract (already present on main; the Builder must preserve it):
-``public_text_lint.main(argv) -> int`` prints diagnostics to stdout and
-returns the exit code; ``public_text_lint.scan_path(path)`` returns
-``[(lineno, rule_id)]`` and lets ``OSError``/``UnicodeError`` propagate.
-Injected-error tests patch ``scan_path`` because permission bits are
-not portable (a root-run CI ignores them) and the current latin-1
-decode cannot raise ``UnicodeError`` from real bytes.
-
-This file is itself scanned by the lint, so manufactured violations
-are built by concatenation and never written as banned literals.
-No tracker ids, internal hosts or agent names appear in this file.
-"""
-
 import contextlib
 import io
 import os
@@ -52,12 +14,9 @@ import public_text_lint
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "public_text_lint.py")
 
-# Manufactured violation, assembled so this file stays lint-clean.
 VIOLATION = "TO" + "G-" + "12345"
 CLEAN_TEXT = "ordinary public text with nothing banned\n"
 
-# Synthetic sentinels: if any of these appear in scanner output, raw
-# exception details or file contents leaked into a public CI log.
 EXC_SENTINEL = "SYNTHETIC-EXCEPTION-DETAIL-7f3a9c"
 CONTENT_SENTINEL = "SYNTHETIC-FILE-CONTENT-41b2d8"
 
@@ -77,7 +36,6 @@ def write_file(directory, name, data):
 
 
 def run_main(paths, fake_scan=None):
-    """Run main() over explicit paths; return (exit_code, stdout_text)."""
     buf = io.StringIO()
     if fake_scan is None:
         ctx = contextlib.nullcontext()
@@ -89,7 +47,6 @@ def run_main(paths, fake_scan=None):
 
 
 def raising_scan(failures):
-    """Build a scan_path stand-in raising for {path: exception} only."""
     real_scan = public_text_lint.scan_path
 
     def _scan(path):
@@ -151,11 +108,9 @@ class TestPositiveControls(unittest.TestCase):
             code, output = run_main([bad])
             self.assertNotEqual(0, code, output)
             self.assertIn("tog-id", output)
-            # Findings name file:line + rule only, never matched bytes.
             self.assertNotIn(VIOLATION, output)
 
 class TestRealReadFailures(unittest.TestCase):
-    """Deterministic offline failures from the real filesystem."""
 
     def test_missing_input_with_only_clean_files_exits_nonzero(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -179,8 +134,6 @@ class TestRealReadFailures(unittest.TestCase):
                 any(CATEGORY_RE.search(line) for line in lines),
                 f"diagnostic must carry a stable failure category:\n{output}",
             )
-            # Raw exception details are not a stable category and must
-            # never reach a public CI log.
             self.assertNotIn("Errno", output)
             self.assertNotIn("No such file or directory", output)
 
@@ -202,7 +155,6 @@ class TestInjectedReadFailures(unittest.TestCase):
                 self.assertNotIn(CONTENT_SENTINEL, output)
 
 class TestMixedInputsKeepScanning(unittest.TestCase):
-    """A failure must not hide findings, wherever it sits in the list."""
 
     def test_failure_first_still_reports_later_finding(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -216,15 +168,12 @@ class TestMixedInputsKeepScanning(unittest.TestCase):
             self.assertTrue(diagnostic_lines_for(output, "missing.txt"), output)
 
 class TestSafeDiagnostics(unittest.TestCase):
-    """Unusual filenames must not break or spoof GitHub annotations."""
 
     def test_newline_in_filename_cannot_spoof_annotation(self):
         with tempfile.TemporaryDirectory() as tmp:
             weird = os.path.join(tmp, "weird\n::error file=spoof.txt::fake.txt")
             code, output = run_main([weird])
             self.assertNotEqual(0, code, output)
-            # The raw newline from the filename must not appear: the
-            # annotation stays one line and no spoofed command is born.
             self.assertNotIn("weird\n", output)
             for line in output.splitlines():
                 self.assertFalse(
@@ -237,7 +186,6 @@ class TestSafeDiagnostics(unittest.TestCase):
             )
 
 class TestSummaryCounts(unittest.TestCase):
-    """Unreadable inputs are failures, never counted as scanned."""
 
     def test_summary_excludes_failed_input_from_scanned_count(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -249,7 +197,6 @@ class TestSummaryCounts(unittest.TestCase):
             assert_summary_counts(self, output, scanned=2, failed=1)
 
 class TestCommandLine(unittest.TestCase):
-    """End-to-end: the actual command CI runs, exit code included."""
 
     def run_cli(self, paths, cwd):
         return subprocess.run(

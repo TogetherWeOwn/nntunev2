@@ -6,7 +6,6 @@ export type Tile = { key: string; title: string; href: string; art: string | nul
 const likedTile: Tile = { key: 'liked', title: 'Liked songs', href: '/library/liked', art: null, liked: true };
 const savedPath = { album: '/album/', artist: '/artist/' } as const;
 
-/** Liked songs first, then the playlists and saved items the member touched most recently, then recent plays to fill the grid. */
 export function quickTiles(saved: readonly SavedItem[], playlists: readonly PlaylistSummary[], recent: readonly Tile[], max = 8): Tile[] {
 	const kept = [
 		...saved.map((item) => ({ at: item.savedAt, tile: {

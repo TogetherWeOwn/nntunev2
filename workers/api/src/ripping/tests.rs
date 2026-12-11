@@ -1,14 +1,9 @@
-//! Replay of synthetic ripper patterns and of real-member listening shapes
-//! through the evaluator. The members are invented: no real data is used.
-
 use super::*;
 
 const HOME: u32 = 7922;
 const CLOUD: u32 = 16509;
-/// 2026-12-01 00:00 UTC.
 const T0: u64 = 1_795_996_800_000;
 
-/// Small deterministic generator so the replays never change between runs.
 struct Rng(u64);
 
 impl Rng {
@@ -43,7 +38,6 @@ fn patterns(samples: &[PlaySample], user: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// `count` tracks played back to back from `start_ms`, each `seconds` long.
 fn run(
     user: &str,
     label: &str,
@@ -75,24 +69,19 @@ fn range_start_reads_the_first_byte_of_a_range() {
     assert_eq!(range_start(Some("items=9-")), 0);
 }
 
-// ---- the six ripper patterns -------------------------------------------------
-
 fn ripper_round_the_clock() -> Vec<PlaySample> {
-    // 30 minutes of audio every hour for three days: 24 hours each day, 12 h of audio.
     (0..72)
         .map(|hour| play("r1", &format!("t{hour}"), T0 + hour * HOUR_MS, 1800, HOME))
         .collect()
 }
 
 fn ripper_all_day() -> Vec<PlaySample> {
-    // 21 hours of back-to-back audio a day for three days, with a rest each night.
     (0..3)
         .flat_map(|day| run("r2", &format!("d{day}"), T0 + day * DAY_MS, 252, 300, HOME))
         .collect()
 }
 
 fn ripper_sequential_albums() -> Vec<PlaySample> {
-    // Eight 10-track albums in a day, each track played whole and in order.
     let mut plays = Vec::new();
     let mut at = T0;
     for release in 0..8 {
@@ -112,7 +101,6 @@ fn ripper_sequential_albums() -> Vec<PlaySample> {
 }
 
 fn ripper_no_breaks() -> Vec<PlaySample> {
-    // Six hours a day for seven days: every track once, nothing sought or paused.
     let mut rng = Rng(7);
     let mut plays = Vec::new();
     for day in 0..7 {
@@ -135,7 +123,6 @@ fn ripper_no_breaks() -> Vec<PlaySample> {
 }
 
 fn ripper_machine_regular() -> Vec<PlaySample> {
-    // A track every 31 seconds, give or take a few milliseconds of timer noise.
     let mut rng = Rng(11);
     (0..130)
         .map(|i| {
@@ -193,7 +180,6 @@ fn all_six_patterns_in_one_window_are_each_attributed_to_their_member() {
     }
     let suspects = evaluate(&samples);
     assert_eq!(suspects.len(), 6);
-    // Strong suspects come first.
     let strong: Vec<bool> = suspects.iter().map(|s| s.strong).collect();
     assert!(
         strong.windows(2).all(|pair| pair[0] >= pair[1]),
@@ -211,10 +197,7 @@ fn a_single_hosting_network_pattern_is_weak_and_the_day_rules_are_strong() {
     assert!(strong[0].strong);
 }
 
-// ---- real-member listening, which must flag nothing -------------------------
-
 fn commuter() -> Vec<PlaySample> {
-    // Two 40-minute rides a day, a small set of favourites on repeat.
     let mut rng = Rng(3);
     let mut plays = Vec::new();
     for day in 0..7 {
@@ -234,7 +217,6 @@ fn commuter() -> Vec<PlaySample> {
 }
 
 fn desk_listener() -> Vec<PlaySample> {
-    // Eight working hours a day with pauses of minutes, skips, seeks and repeats.
     let mut rng = Rng(5);
     let mut plays = Vec::new();
     for day in 0..5 {
@@ -256,7 +238,6 @@ fn desk_listener() -> Vec<PlaySample> {
 }
 
 fn album_listener() -> Vec<PlaySample> {
-    // One whole album every evening, in order, and nothing else.
     let mut plays = Vec::new();
     for day in 0..7 {
         let mut at = T0 + day * DAY_MS + 20 * HOUR_MS;
@@ -276,7 +257,6 @@ fn album_listener() -> Vec<PlaySample> {
 }
 
 fn sleeper() -> Vec<PlaySample> {
-    // A playlist all night (8 h) plus a few hours in the evening, every day.
     let mut rng = Rng(9);
     let mut plays = Vec::new();
     for day in 0..7 {
@@ -300,7 +280,6 @@ fn sleeper() -> Vec<PlaySample> {
 }
 
 fn weekend_binger() -> Vec<PlaySample> {
-    // Fourteen hours on each of two days with breaks, from a consumer VPN network.
     let mut rng = Rng(13);
     let mut plays = Vec::new();
     for day in [5u64, 6] {
@@ -366,7 +345,6 @@ fn a_pause_clears_the_no_breaks_pattern() {
 #[test]
 fn an_album_played_out_of_order_or_part_way_is_not_counted() {
     let mut shuffled = ripper_sequential_albums();
-    // Swap two tracks of every album so none plays in release order.
     for release in 0..8 {
         shuffled.swap(release * 10 + 2, release * 10 + 3);
         let (a, b) = (
@@ -404,7 +382,6 @@ fn hosting_share_needs_enough_plays_and_half_of_them() {
 
 #[test]
 fn two_listening_patterns_at_once_is_strong() {
-    // Twelve whole albums back to back at an even pace: albums and timing.
     let mut samples = Vec::new();
     let mut at = T0;
     for release in 0..12 {
@@ -440,7 +417,6 @@ fn a_hosting_network_adds_no_strength() {
 
 #[test]
 fn even_spacing_is_judged_per_run() {
-    // Two short evenly spaced runs a day apart are not one 100-start run.
     let mut samples = Vec::new();
     for run in 0..2 {
         for n in 0..60 {

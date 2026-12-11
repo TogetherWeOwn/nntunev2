@@ -53,9 +53,7 @@
 	const order = $derived(shown.map((row) => trackOf.get(row.key)!));
 	const startAt = (track = order[firstPlayIndex(order)]) => track && playTracks(player, order, order.indexOf(track));
 	const songs = (n: number) => `${n} ${n === 1 ? 'song' : 'songs'}`;
-	// A page opened by a release saves and shares that edition, not the album's default.
 	const pageId = (album: AlbumDetail['album']) => (mbid.toLowerCase() === album.mbid ? album.mbid : (album.release_mbid ?? album.mbid));
-	// A song request fills the recording's home release, the earliest version; a later one asks for itself.
 	const laterVersion = ({ album, versions }: AlbumDetail) => versions.length > 1 && versions[0]?.release_mbid !== album.release_mbid;
 	const versionLines = (v: AlbumVersion) => [[v.year, songs(v.track_count)].filter(Boolean).join(' · '), v.countries.join(', ')].filter(Boolean);
 
@@ -83,7 +81,6 @@
 			if (signal.aborted) return;
 			view = { kind: 'ready', data: detail };
 			const { album } = detail;
-			// The shelf is a bonus: a failed read just leaves it out.
 			if (album.artist_mbid) {
 				void readArtist(client, album.artist_mbid, signal, playableOnly).then(
 					(artist) => { if (!signal.aborted) more = artist.albums.filter((other, i, all) => other.mbid !== album.mbid && all.findIndex((o) => o.mbid === other.mbid) === i).slice(0, 12); },

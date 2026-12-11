@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Project official MusicBrainz COPY files into curated, disk-backed TSVs."""
 
 from __future__ import annotations
 
@@ -52,9 +51,7 @@ LINK_ATTR_LINK_ID, LINK_ATTR_ATTR_TYPE_ID = 1, 2
 L_ARTIST_URL_LINK_ID, L_ARTIST_URL_ARTIST_ID, L_ARTIST_URL_URL_ID = 2, 3, 4
 L_RECORDING_URL_LINK_ID, L_RECORDING_URL_RECORDING_ID, L_RECORDING_URL_URL_ID = 2, 3, 4
 RELATION_LINK_ID, RELATION_ENTITY0_ID, RELATION_ENTITY1_ID = 2, 3, 4
-# Fixed SQL dispatch: never infer these identifiers from dump data.
 ENTITY_RELATIONS = (("artist", "recording"), ("artist", "release"), ("artist", "work"), ("recording", "work"))
-# Read only with MB_ETL_KEEP_DIR (see EXTRAS below).
 EXTRA_RELATIONS = (("artist", "artist"),)
 EXTRA_TABLES = ("genre", "release_group_secondary_type", "release_group_secondary_type_join", "l_genre_url")
 ISRC_RECORDING_ID, ISRC_CODE = 2, 3
@@ -95,11 +92,9 @@ FIELD_COUNTS = {
     "genre": 6,
     "release_group_secondary_type": 6,
     "release_group_secondary_type_join": 3,
-    # Upstream isrc is (id, recording, isrc, edits_pending, created): five
-    # columns since upstream dropped `source` (the real 20261104 dump has
-    # five). The curated projection only keeps the (recording, isrc) pair
-    # (positions 2, 3), but the row validator must accept the full
-    # upstream width or the first real ISRC row aborts the ETL.
+    # Upstream isrc has five columns (id, recording, isrc, edits_pending, created)
+    # since upstream dropped `source`; accept the full width or the first real ISRC
+    # row aborts the ETL.
     "isrc": 5,
     "work": 7,
     "work_alias": 16,
@@ -108,7 +103,6 @@ FIELD_COUNTS = {
     "label_alias": 16,
     "label_type": 6,
     "release_label": 5,
-    # (gid, new_id, created): MBIDs merged away and the entity they now name.
     "recording_gid_redirect": 3,
     "artist_gid_redirect": 3,
 }
@@ -133,8 +127,6 @@ RECORDING_URL_FREE_STREAMING_GID = "7e41ef12-a124-4324-afdb-fdbae687a89c"
 ARTIST_URL_WIKIDATA_GID = "689870a4-a1e4-4912-b17f-7b2664215698"
 ARTIST_URL_IMAGE_GID = "221132e9-e30e-43f2-a741-15afc4c5fa7c"
 MUSIC_VIDEO_LINK_GID = "ce3de655-7451-44d1-9224-87eb948c205d"
-# Every allowlisted link type, by GID, with its MusicBrainz relationship
-# family and link_type.name (the projected link_name).
 ALLOWLISTED_LINKS = {
     ARTIST_URL_YOUTUBE_GID: ("artist-url", "youtube"),
     ARTIST_URL_YOUTUBE_MUSIC_GID: ("artist-url", "youtube music"),
@@ -150,7 +142,7 @@ ALLOWLISTED_LINKS = {
 VIDEO_ATTR_GID = "112054d5-e706-4dd8-99ea-09aabee36cd6"
 NULL = r"\N"
 BATCH_SIZE = 5000
-MAX_COPY_ROW = 1 << 20  # Bytes, including the line ending.
+MAX_COPY_ROW = 1 << 20
 
 
 def get(row: list[str], position: int) -> str:
@@ -172,39 +164,20 @@ def required_int(field: str, context: str) -> int:
     raise ValueError(f"{context}: invalid 32-bit integer")
 
 
-# Disk-bounded mode (R2 snapshot spike, `stream_extract.py`): inputs may be
-# `<table>.gz` instead of `<table>`, MB_ETL_CONSUME_INPUTS=1 deletes each
-# input once it is fully loaded, and MB_ETL_GZIP_OUTPUT=1 writes the curated
-# files as `mbdump-<table>.tsv.gz`. All three are off by default, so the
-# importer's plain-file contract is unchanged.
 CONSUME_INPUTS = os.environ.get("MB_ETL_CONSUME_INPUTS") == "1"
 GZIP_OUTPUT = os.environ.get("MB_ETL_GZIP_OUTPUT") == "1"
 IMPORT_ONLY = os.environ.get("MB_ETL_IMPORT_ONLY") == "1"
 OUTPUT_SUFFIX = ".tsv.gz" if GZIP_OUTPUT else ".tsv"
-# Extras mode (parity mirror tables): MB_ETL_KEEP_DIR names a directory of
-# artists.txt, release_groups.txt and recordings.txt (lowercase MBIDs, one per
-# line, taken from the live mirror's search views). Only with it are the new
-# sidecars written, and the scoped ones (artist_alias, label, release_label,
-# work, artist_recording, artist_work, recording_work) are limited to it and
-# change shape. Without it the ETL writes exactly the legacy sidecar set, so a
-# new sidecar can never silently be written at full dump scale.
 KEEP_DIR = os.environ.get("MB_ETL_KEEP_DIR") or None
 EXTRAS = KEEP_DIR is not None
 KEEP_FILES = {"artist": "artists.txt", "release_group": "release_groups.txt", "recording": "recordings.txt"}
 
-# bit = 1 << (release_group_secondary_type.id - 1) in release_group_info
-# (smallint, so ids 1..15). The dump must carry exactly these id/name pairs;
-# a new upstream type refuses publication until this table, the API and the
-# docs are extended together.
 SECONDARY_TYPE_NAMES = {
     1: "Compilation", 2: "Soundtrack", 3: "Spokenword", 4: "Interview", 5: "Audiobook", 6: "Live",
     7: "Remix", 8: "DJ-mix", 9: "Mixtape/Street", 10: "Demo", 11: "Audio drama", 12: "Field recording",
 }
-# Artist-URL link_type.name -> mb_artist_link.kind, pinned against dump 20261205.
-# Owner scope: only the official site is kept, so every other artist-URL type
-# (and every deprecated one) is dropped. More kinds return by extending this map.
 ARTIST_LINK_KINDS = {"official homepage": "official_site"}
-ARTIST_LINK_CAP = 40  # per artist, lowest URL text first
+ARTIST_LINK_CAP = 40
 WIKIDATA_URL = re.compile(r"https?://(?:www\.)?wikidata\.org/(?:wiki|entity)/(Q[1-9][0-9]*)")
 MBID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
@@ -230,7 +203,6 @@ def open_input(path: Path):
 
 def open_output(path: Path):
     if GZIP_OUTPUT:
-        # mtime=0 keeps the bytes reproducible for the same-DUMP_TS reuse check.
         packed = gzip.GzipFile(path, "wb", compresslevel=1, mtime=0)
         return io.TextIOWrapper(packed, encoding="utf-8", newline="")
     return path.open("w", encoding="utf-8", newline="")
@@ -278,14 +250,6 @@ def load(db: sqlite3.Connection, path: Path, expected: int, select_positions: tu
 
 
 def load_filtered(db: sqlite3.Connection, path: Path, expected: int, select_positions: tuple[int, ...], table: str, columns: str, keep, convert=None) -> int:
-    """Like `load`, but only rows where `keep(selected)` is true are stored.
-
-    `keep` sees the selected raw strings (None for \\N) before conversion,
-    so giant upstream tables (link, link_attribute, l_*, url) can be
-    streamed once while only the allowlisted relationship slice lands in
-    the disk-backed projection. Field counts are still validated for
-    every row by `rows()`; `convert` runs only on kept rows.
-    """
     count = 0
     batch = []
     statement = f"INSERT INTO {table} ({columns}) VALUES ({','.join('?' for _ in select_positions)})"
@@ -315,7 +279,6 @@ def as_ints(context: str, integer_fields: tuple[int, ...], nullable_fields: tupl
             if item is not None:
                 converted[index] = required_int(item, f"{context} row {line_number}")
         if mark_canonical_id:
-            # Keep legacy integer joins; the sidecar already bounds referenced IDs.
             converted.append(str(converted[0]) == values[0])
         return tuple(converted)
     return convert
@@ -414,9 +377,6 @@ def load_aliases(db: sqlite3.Connection, dump_dir: Path, entity: str) -> int:
 
 def project_aliases(db: sqlite3.Connection, entity: str, output_dir: Path, updated_at: str, scope: str = "") -> int:
     table = f"{entity}_alias"
-    # Pick a whole raw COPY row for each decoded key. Prefer a primary
-    # alias, then the greatest raw sort name, then the lowest alias ID.
-    # Match the corresponding curated entity's MBID spelling.
     gid = "LOWER(e.gid)" if entity == "recording" else "e.gid"
     query = f"""
         WITH ranked AS (
@@ -443,7 +403,6 @@ def project_aliases(db: sqlite3.Connection, entity: str, output_dir: Path, updat
 
 
 def positive_key(field: str | None, context: str, column: str) -> int:
-    # COPY emits positive serial keys in canonical decimal form.
     if field is not None and re.fullmatch(r"[1-9][0-9]{0,9}", field):
         number = int(field)
         if number <= 2**31 - 1:
@@ -503,9 +462,7 @@ def relation_joins(source, target):
 
 
 def check_entity_relation(db, source, target):
-    """Refuse a relation family with a dangling endpoint, link or link type, or the wrong direction."""
     family = f"l_{source}_{target}"
-    # Work IDs are already validated by the work loader.
     valid_target = "1" if target == "work" else "t.canonical_id"
     joins = relation_joins(source, target)
     bad = db.execute(f"""
@@ -535,8 +492,6 @@ def project_entity_relation(db, source, target, output_dir, updated_at):
     joins = relation_joins(source, target)
     check_entity_relation(db, source, target)
 
-    # Decode only referenced type names. The URL/video projections still use
-    # the raw name and GID, never this sidecar-only key.
     for type_id, name in db.execute("""
         SELECT DISTINCT lt.id, lt.name FROM entity_relation_link k
         JOIN link_type lt ON lt.id=k.link_type
@@ -553,8 +508,6 @@ def project_entity_relation(db, source, target, output_dir, updated_at):
                 raise ValueError(f"{family}: invalid {entity} MBID")
         return row
 
-    # Collapse directed triples by decoded type name; retain deterministic
-    # COPY spelling rather than emitting decoded tabs/newlines.
     query = f"""
         SELECT s.gid,t.gid,MIN(lt.name)
         {joins}
@@ -613,8 +566,6 @@ def release_label_output(row):
     return release_gid, label_gid, number_key.translate(COPY_ENCODE)
 
 
-# ---- Extras mode: sidecars for the parity mirror tables (MB_ETL_KEEP_DIR) ----
-
 EXTRA_SCHEMA = """
     CREATE TABLE genre (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL);
     CREATE TABLE secondary_type (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
@@ -624,15 +575,12 @@ EXTRA_SCHEMA = """
     CREATE TABLE l_artist_link (artist INTEGER NOT NULL, url INTEGER NOT NULL, type INTEGER NOT NULL);
     CREATE TABLE link_url (id INTEGER PRIMARY KEY, url TEXT NOT NULL);
 """
-# Fixed SQL: scoped relation sidecar -> (source, target, scope on the kept_* tables, joins attribute names).
 SCOPED_RELATIONS = {
     "artist_recording": ("artist", "recording", "t.id IN (SELECT id FROM kept_recording)", True),
     "artist_work": ("artist", "work", "t.id IN (SELECT id FROM kept_work)", False),
     "recording_work": ("recording", "work", "s.id IN (SELECT id FROM kept_recording)", False),
 }
-# Earliest release event first: padded date, then finer precision.
 EARLIEST = "y, COALESCE(m,1), CASE WHEN m IS NULL THEN 1 ELSE COALESCE(d,1) END, m IS NULL, d IS NULL"
-# Releases and groups dated by their earliest release_country / release_unknown_country event.
 RELEASE_GROUP_INFO_QUERY = f"""
     WITH ev AS (
         SELECT r.group_id AS grp, c.year AS y, c.month AS m, c.day AS d
@@ -669,7 +617,6 @@ RELEASE_INFO_QUERY = f"""
 
 
 class RowSink:
-    """Batched INSERTs into one side table."""
 
     def __init__(self, db, table, width):
         self.db, self.rows = db, []
@@ -687,13 +634,12 @@ class RowSink:
 
 
 def date_fields(year, month, day, context):
-    """(date, precision) for COPY year/month/day fields: the date is padded to a full day, precision is 4, 7 or 10."""
     if year is None:
         return None, None
     try:
         number = lambda field: field if isinstance(field, int) else required_int(field, context)
         y = number(year)
-        if y < 1:  # BC years (a dozen artists) do not fit the mirror's date column
+        if y < 1:
             return None, None
         m = None if month is None else number(month)
         d = None if day is None or m is None else number(day)
@@ -739,7 +685,6 @@ def stage_keep(db):
 
 
 def build_kept(db):
-    """Dump ids of the keep-list entities; releases follow their release group."""
     for kind in KEEP_FILES:
         db.execute(f"CREATE TABLE kept_{kind} (id INTEGER PRIMARY KEY)")
         db.execute(f"INSERT INTO kept_{kind} SELECT e.id FROM {kind} e JOIN keep_{kind} k ON k.gid=lower(e.gid)")
@@ -779,7 +724,6 @@ def load_extra_inputs(db, dump_dir, counts):
 
 
 def check_extras(db):
-    """Dangling references among the extras inputs refuse publication."""
     checks = (
         ("artist {} references missing begin area {}", """
             SELECT x.id,x.begin_area FROM artist x LEFT JOIN area a ON a.id=x.begin_area
@@ -823,7 +767,6 @@ def genre_wikidata_type(db):
 
 
 def project_scoped_relation(db, source, target, output_dir, updated_at, scope, detail):
-    """Directed (source, target, upstream link_type.id) rows within the keep scope; detail joins attribute names."""
     check_entity_relation(db, source, target)
     attributes = ("LEFT JOIN link_attribute la ON la.link=l.link "
                   "LEFT JOIN link_attribute_type lat ON lat.id=la.attribute_type") if detail else ""
@@ -846,7 +789,6 @@ def project_scoped_relation(db, source, target, output_dir, updated_at, scope, d
 
 
 def artist_links(db):
-    """At most ARTIST_LINK_CAP unique URLs per artist, with the kind its link type maps to."""
     query = """
         SELECT a.gid,lt.name,u.url FROM l_artist_link x
         JOIN artist a ON a.id=x.artist JOIN link_type lt ON lt.id=x.type JOIN link_url u ON u.id=x.url
@@ -859,7 +801,6 @@ def artist_links(db):
 
 
 def wikidata_ids(rows, context):
-    """Dedup (MBID, Q-id) rows ordered by MBID; the URL must be a canonical Wikidata entity page."""
     for gid, group in itertools.groupby(rows, key=lambda row: row[0]):
         ids = set()
         for _, url in group:
@@ -872,7 +813,6 @@ def wikidata_ids(rows, context):
 
 
 def write_extras(db, output_dir, updated_at):
-    """Write the new sidecars (everything but the scoped relation sidecars); returns row counts."""
     out = lambda name: output_dir / curated_name(name)
     counts = {}
 
@@ -964,7 +904,6 @@ def main() -> int:
         else:
             families = () if IMPORT_ONLY else ENTITY_RELATIONS
         if CONSUME_INPUTS:
-            # Reject incomplete or ambiguous relationship inputs before rows() can unlink anything.
             for source, target in (*families, *(() if EXTRAS else (("recording", "recording"),))):
                 resolve_input(dump_dir / f"l_{source}_{target}")
             for table in EXTRA_TABLES if EXTRAS else ():
@@ -1069,8 +1008,6 @@ def main() -> int:
                     stage_keep(db)
 
                 counts = {}
-                # Extras mode skips every input only a legacy sidecar reads
-                # (track alone is ~100M rows in the full dump).
                 if not EXTRAS:
                     counts["artist_type"] = load(db, dump_dir / "artist_type", FIELD_COUNTS["artist_type"], (ARTIST_TYPE_LOOKUP_ID, ARTIST_TYPE_NAME), "artist_type", "id,name", as_ints("artist_type.id", (0,)))
                 counts["area"] = load(db, dump_dir / "area", FIELD_COUNTS["area"], (AREA_ID, AREA_GID, AREA_NAME), "area", "id,gid,name", as_ints("area.id", (0,)))
@@ -1134,12 +1071,6 @@ def main() -> int:
                 if EXTRAS:
                     build_kept(db)
                     kept_artist_ids = {row[0] for row in db.execute("SELECT id FROM kept_artist")}
-                # Relationship slice: resolve the allowlisted link-type and
-                # attribute GIDs to table ids (fail closed when a pinned GID
-                # is absent), then stream the giant link tables once, keeping
-                # only allowlisted links. The kept-link id set is small
-                # (allowlisted types only), so the downstream membership
-                # filters are set lookups, not joins.
                 counts["link_type"] = load(
                     db, dump_dir / "link_type", FIELD_COUNTS["link_type"],
                     (LINK_TYPE_ID, LINK_TYPE_GID, LINK_TYPE_NAME, LINK_TYPE_ENTITY0, LINK_TYPE_ENTITY1, LINK_TYPE_DEPRECATED),
@@ -1154,7 +1085,6 @@ def main() -> int:
                     return found[0]
 
                 if EXTRAS:
-                    # Only artist_wikidata reads the URL slice.
                     allowlisted_type_ids = {link_type_id(ARTIST_URL_WIKIDATA_GID, "artist-url wikidata")}
                 else:
                     music_video_type_id = link_type_id(MUSIC_VIDEO_LINK_GID, "recording-recording music video")
@@ -1174,9 +1104,6 @@ def main() -> int:
                     counts["l_recording_recording"] = load_entity_relation(db, dump_dir, "recording", "recording")
                 db.execute("CREATE INDEX entity_relation_link_lookup ON entity_relation(link, family)")
                 db.execute("CREATE INDEX entity_relation_family ON entity_relation(family)")
-                # Extras: link ids the scan below must remember. Artist-URL links of
-                # non-deprecated types feed artist_link; links of genre URLs feed
-                # genre_wikidata; attributes of artist-recording links feed `detail`.
                 artist_link_types: dict[int, int] = {}
                 detail_link_ids: set[int] = set()
                 genre_url_link_ids: set[int] = set()
@@ -1197,8 +1124,6 @@ def main() -> int:
                 def stage_link_and_keep_allowlisted(selected) -> bool:
                     link_id = required_int(selected[0], "link.id")
                     type_id = required_int(selected[1], "link.link_type")
-                    # Resolve sidecar links during the same scan, but never
-                    # add them to the URL/music-video allowlist by reference.
                     if any_relations and 0 < link_id <= 2**31 - 1:
                         referenced = db.execute(
                             "SELECT family FROM entity_relation WHERE link=? LIMIT 1", (link_id,),
@@ -1284,18 +1209,11 @@ def main() -> int:
                         link_url_sink.add((url_id, selected[2]))
                     return url_id in referenced_url_ids
 
-                # Only URLs targeted by a kept relationship row are stored:
-                # the upstream url table is far larger than the allowlisted
-                # slice the mirror serves. Extras also keep the URL text of
-                # artist links and genre links in a side table.
                 counts["url"] = load_filtered(
                     db, dump_dir / "url", FIELD_COUNTS["url"], (URL_ID, URL_GID, URL_URL),
                     "url", "id,gid,url", keep_url, as_ints("url.id", (0,)),
                 )
                 link_url_sink.flush()
-                # ISRCs load whole (like track/medium): the recording join in
-                # the projection drops codes for unknown recordings, and the
-                # validator rejects malformed codes row by row downstream.
                 if not EXTRAS:
                     counts["isrc"] = load(
                         db, dump_dir / "isrc", FIELD_COUNTS["isrc"], (ISRC_RECORDING_ID, ISRC_CODE),
@@ -1398,11 +1316,6 @@ def main() -> int:
                 bad_l_recording = db.execute("SELECT l.recording FROM l_recording_url l LEFT JOIN recording r ON r.id=l.recording WHERE r.id IS NULL LIMIT 1").fetchone()
                 if bad_l_recording:
                     raise ValueError(f"recording-url link references missing recording {bad_l_recording[0]}")
-                # Dangling URL targets fail closed like every other orphan
-                # above: the url load only keeps IDs referenced by kept
-                # links, so a kept edge whose URL row is absent from the
-                # dump would otherwise be silently dropped by the inner
-                # joins in the projection queries below.
                 bad_l_artist_url = db.execute("SELECT l.url FROM l_artist_url l LEFT JOIN url u ON u.id=l.url WHERE u.id IS NULL LIMIT 1").fetchone()
                 if bad_l_artist_url:
                     raise ValueError(f"artist-url link references missing url {bad_l_artist_url[0]}")
@@ -1410,13 +1323,10 @@ def main() -> int:
                 if bad_l_recording_url:
                     raise ValueError(f"recording-url link references missing url {bad_l_recording_url[0]}")
                 if not EXTRAS:
-                    # Validate only referenced MBIDs, before either projection filters edges.
                     mbid_pattern = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
                     db.create_function("is_recording_mbid", 1,
                                        lambda gid: gid is not None and mbid_pattern.fullmatch(gid) is not None,
                                        deterministic=True)
-                    # Import-only loads only the pinned video relation. Unresolved
-                    # link/type rows still fail because their scope is unknown.
                     bad_l_rr = db.execute("""
                         SELECT CASE
                             WHEN r0.id IS NULL OR r1.id IS NULL THEN
@@ -1468,7 +1378,6 @@ def main() -> int:
                     bad_recording_credit = db.execute("SELECT r.id FROM recording r LEFT JOIN artist_credit_name c ON c.credit=r.credit WHERE c.credit IS NULL LIMIT 1").fetchone()
                     if bad_recording_credit:
                         raise ValueError(f"recording {bad_recording_credit[0]} has no artist-credit-name rows")
-                    # mb_recording_artist.position is a non-negative SMALLINT.
                     bad_position = db.execute("SELECT r.id,c.position FROM recording r JOIN artist_credit_name c ON c.credit=r.credit WHERE c.position > 32767 LIMIT 1").fetchone()
                     if bad_position:
                         raise ValueError(f"recording {bad_position[0]} credit position {bad_position[1]} exceeds 32767")
@@ -1522,8 +1431,6 @@ def main() -> int:
                     )
                     if not IMPORT_ONLY:
                         release_alias_count = project_aliases(db, "release", output_dir, updated_at)
-                        # Release-group-only credits do not project here. Preserve
-                        # the credited spelling and join phrase as upstream COPY text.
                         release_credit_query = """
                             SELECT r.gid,c.position,a.gid,c.name,c.join_phrase
                             FROM release r
@@ -1560,13 +1467,6 @@ def main() -> int:
                     if missing_release:
                         raise ValueError(f"recording {missing_release[0]} resolves to missing release {missing_release[1]}")
                     recording_count = insert_select(db, recording_query, output_dir / curated_name("recording"), updated_at)
-                    # Every track appearance becomes one membership row, unlike
-                    # the canonical single release on the recording row above:
-                    # a recording shared with a reissue/compilation is listed
-                    # under each release, and the medium position keeps
-                    # multi-medium releases in album order downstream. The
-                    # joins are total: bad_track/bad_medium_release above
-                    # already rejected orphans.
                     track_query = """
                         SELECT rel.gid,rec.gid,m.position,t.position
                         FROM track t
@@ -1576,17 +1476,10 @@ def main() -> int:
                         ORDER BY rel.id,m.position,t.position,t.id
                     """
                     track_count = insert_select(db, track_query, output_dir / curated_name("track"), updated_at)
-                    # URLs: only the allowlisted relationship targets the `url`
-                    # load kept.
                     url_query = """
                         SELECT gid,url FROM url ORDER BY id
                     """
                     url_count = insert_select(db, url_query, output_dir / curated_name("url"), updated_at)
-                    # Relationship pairs, deduplicated: one curated row per
-                    # (entity, url, link type). The joins are total: the
-                    # reference checks above already rejected orphans, and every
-                    # kept link resolves to an allowlisted link type by
-                    # construction of the kept-link set.
                     artist_url_query = """
                         SELECT DISTINCT a.gid,u.gid,lt.name
                         FROM l_artist_url l
@@ -1597,12 +1490,6 @@ def main() -> int:
                         ORDER BY a.gid,u.gid,lt.name
                     """
                     artist_url_count = insert_select(db, artist_url_query, output_dir / curated_name("artist_url"), updated_at)
-                    # is_video marks links carrying the "video" attribute: the
-                    # music-video -> stream join follows only those URLs. One row
-                    # per (recording, url, link type): when the same triple is
-                    # linked twice with and without the attribute, ANY video flag
-                    # wins, so the curated key can never duplicate (the importer
-                    # refuses duplicate keys within a dump).
                     recording_url_query = """
                         SELECT rec.gid,u.gid,lt.name,
                                MAX(CASE WHEN la.attribute_type IS NOT NULL THEN 1 ELSE 0 END)
@@ -1621,10 +1508,6 @@ def main() -> int:
                             is_video = "true" if row[3] else "false"
                             output.write("\t".join(NULL if item is None else str(item) for item in (*row[:3], is_video, updated_at)) + "\n")
                             recording_url_count += 1
-                    # Music-video pairs, canonically ordered by (lowercased) GID
-                    # so one undirected link is one row whichever side the dump
-                    # lists first. The read join treats both sides
-                    # symmetrically.
                     music_video_query = f"""
                         SELECT DISTINCT
                                CASE WHEN lower(r0.gid)<lower(r1.gid) THEN r0.gid ELSE r1.gid END,
@@ -1642,8 +1525,6 @@ def main() -> int:
                         WHERE l.family='l_recording_recording' AND k.link_type=?
                     """, (music_video_type_id,)).fetchone()[0]
                     if not IMPORT_ONLY:
-                        # Exclude by type, not endpoints: a pair can have a video and
-                        # a separate directed song relation. Keep raw COPY spelling.
                         recording_recording_query = f"""
                             SELECT r0.gid,r1.gid,MIN(lt.name)
                             FROM entity_relation l
@@ -1659,8 +1540,6 @@ def main() -> int:
                             db, recording_recording_query, output_dir / curated_name("recording_recording"),
                             updated_at,
                         )
-                    # ISRCs, deduplicated and uppercased (the mirror CHECK
-                    # requires the canonical 12-character uppercase form).
                     isrc_query = """
                         SELECT DISTINCT rec.gid,UPPER(i.code)
                         FROM isrc i
@@ -1668,7 +1547,6 @@ def main() -> int:
                         ORDER BY rec.gid,2
                     """
                     isrc_count = insert_select(db, isrc_query, output_dir / curated_name("recording_isrc"), updated_at)
-                    # Every position of the recording's own credit (not the release's).
                     recording_artist_query = """
                         SELECT rec.gid,c.position,a.gid
                         FROM recording rec
@@ -1679,7 +1557,6 @@ def main() -> int:
                     recording_artist_count = insert_select(
                         db, recording_artist_query, output_dir / curated_name("recording_artist"), updated_at,
                     )
-                    # Merged-away MBID -> current MBID; bad_redirect made the joins total.
                     redirect_counts = {
                         entity: insert_select(
                             db, f"SELECT r.gid,e.gid FROM {entity}_gid_redirect r JOIN {entity} e ON e.id=r.new_id ORDER BY r.gid",
@@ -1727,8 +1604,6 @@ def main() -> int:
                     if not EXTRAS:
                         label_alias_count = project_aliases(db, "label", output_dir, updated_at)
 
-                    # An absent label is not an edge. A real label with no number
-                    # uses empty text. Sort and deduplicate before re-escaping COPY.
                     release_label_query = f"""
                         SELECT DISTINCT LOWER(r.gid),l.gid,rl.number_key
                         FROM release_label rl
@@ -1743,12 +1618,10 @@ def main() -> int:
                     )
 
                 else:
-                    # The shared count checks treat omitted sidecars as empty.
                     work_count = label_count = recording_recording_count = 0
                     artist_alias_count = release_alias_count = release_group_alias_count = 0
                     work_alias_count = label_alias_count = recording_alias_count = 0
 
-                # Scoped work and label sidecars are subsets by design.
                 extras_counts = write_extras(db, output_dir, updated_at) if EXTRAS else {}
                 if EXTRAS:
                     for table in ("area", "genre", "link_type"):
@@ -1773,8 +1646,6 @@ def main() -> int:
                             raise ValueError(f"{table} input is non-empty but curated output is empty")
                         if input_count != output_count:
                             raise ValueError(f"{table} input/output row count mismatch: {input_count} != {output_count}")
-                    # Deduplicated projections: only the empty-output guard
-                    # applies (dedup legitimately shrinks the row count).
                     for table, input_count, output_count in (
                         ("artist_alias", counts.get("artist_alias", 0), artist_alias_count),
                         ("release_alias", counts.get("release_alias", 0), release_alias_count),
@@ -1794,10 +1665,6 @@ def main() -> int:
             finally:
                 db.close()
 
-            # Publish a complete snapshot by swapping one symlink; immutable
-            # snapshots avoid a killed ETL leaving a mixed set of TSV versions.
-            # Reuse the snapshot for the same dump timestamp only if every output
-            # is byte-identical; changed inputs require a new DUMP_TS.
             timestamp_key = hashlib.sha256(updated_at.encode("utf-8")).hexdigest()[:20]
             snapshot_name = f".curated-{timestamp_key}" + ("-import" if IMPORT_ONLY else "")
             snapshot = dump_dir / snapshot_name

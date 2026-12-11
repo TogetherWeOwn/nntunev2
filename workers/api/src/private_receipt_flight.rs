@@ -6,7 +6,6 @@ use super::*;
 use crate::worker_entry::playback_lease_from_row;
 use tokio_postgres::{types::ToSql, Error, Row};
 
-/// Slot zero and its receipt, only while `play` holds it.
 const LEASE_RECEIPT: &str = concat!(
     "SELECT session_id, track_id, play_id, epoch, expires_at, ",
     "COALESCE(CASE WHEN continuation_epoch = epoch THEN continuation_deadline END, expires_at) ",
@@ -14,19 +13,14 @@ const LEASE_RECEIPT: &str = concat!(
     "FROM public.playback_leases WHERE user_id = $1 AND play_id = $2"
 );
 
-/// The live session named by that receipt. The caller checks that the
-/// returned ID matches the pins read above.
 const RECEIPT_SESSION: &str = concat!(
     "SELECT id, created_at, expires_at, rotation_counter FROM public.sessions ",
     "WHERE id = (SELECT browser_receipt->>'account_session' FROM public.playback_leases ",
     "WHERE user_id = $1 AND play_id = $2) AND user_id = $1 AND NOT revoked"
 );
 
-/// What [`PrivatePlayback::slot_zero_stream_receipt`] settled.
 pub(super) enum StreamLoad {
     Answered(Option<PrivateReceipt>),
-    /// Outside the slot-zero browser case. `slot_zero` holds the pins already
-    /// read, or `None` when only a headless extra slot can hold the play.
     Serial {
         user: String,
         play: String,
@@ -34,7 +28,6 @@ pub(super) enum StreamLoad {
     },
 }
 
-/// One flight's replies, all still unchecked.
 struct Flight<C> {
     lease: Result<Option<Row>, Error>,
     caller: C,
@@ -43,7 +36,6 @@ struct Flight<C> {
     current: Result<Option<LeaseRow>, StoreError>,
 }
 
-/// `track` only selects reads. The caller must bind it to the lease it reads.
 async fn flight<C>(
     db: &impl PgQuery,
     user: &str,
@@ -53,7 +45,6 @@ async fn flight<C>(
     caller: impl std::future::Future<Output = C>,
 ) -> Result<Flight<C>, StoreError> {
     let key = derive_play_idempotency_key(user, track, play).map_err(|_| StoreError)?;
-    // Boxed: these query futures inline would grow every caller's stack frame.
     let ((lease, caller, private), (publication, current)) = Box::pin(async {
         futures_util::future::join(
             futures_util::future::join3(
@@ -62,8 +53,6 @@ async fn flight<C>(
                 playback_privacy_mark(db, user, &key),
             ),
             futures_util::future::join(
-                // Every join in this read is on a primary key, so the track
-                // has at most one row. `pinned` checks it against the receipt.
                 lookup_scoped(db, track, scope.publication, None, None),
                 query_playback_lease_row(db, user),
             ),
@@ -103,8 +92,6 @@ fn pinned(
 }
 
 impl PrivatePlayback<'_> {
-    /// The member's receipt for the media `path`, with the lease row read
-    /// after every check for the relay's own continuation test.
     pub(crate) async fn load_browser(
         &self,
         db: &impl PgQuery,
@@ -131,7 +118,6 @@ impl PrivatePlayback<'_> {
         let Some((lease, pins)) = slot_zero(read.lease)? else {
             return Ok(None);
         };
-        // The exact match binds the path's track and tab to the lease.
         if path != format!("{}/{}/{}", lease.track_id, lease.session_id, lease.play_id) {
             return Ok(None);
         }
@@ -165,8 +151,6 @@ impl PrivatePlayback<'_> {
         Ok(Some((receipt, read.current?)))
     }
 
-    /// Stream's receipt for a slot-zero browser play. Extra slots and
-    /// service-key receipts are left to the serial path.
     pub(super) async fn slot_zero_stream_receipt(
         &self,
         db: &impl PgQuery,
@@ -181,12 +165,9 @@ impl PrivatePlayback<'_> {
         else {
             return Ok(REFUSED);
         };
-        // Without a policy, every caller's receipt is refused.
         let Some(policy) = self.policy else {
             return Ok(REFUSED);
         };
-        // The minted grant must match the bearer, which binds the grant's
-        // track to the lease's track.
         let session: [(&(dyn ToSql + Sync), Type); 2] = [(&user, Type::TEXT), (&play, Type::TEXT)];
         let access: [(&(dyn ToSql + Sync), Type); 3] = [
             (&user, Type::TEXT),
@@ -200,7 +181,6 @@ impl PrivatePlayback<'_> {
         let read = flight(db, &user, &track, &play, scope, session_and_access).await?;
         let (lease, pins) = match slot_zero(read.lease)? {
             Some((lease, pins)) if pins.service_credential.is_none() => (lease, pins),
-            // An extra slot may still hold a play that slot zero does not.
             None if !headless_enabled => return Ok(REFUSED),
             slot_zero => {
                 return Ok(StreamLoad::Serial {

@@ -64,26 +64,26 @@ passes on identical fixtures or fixtures that differ in values only.
   (Config KV row).
 - Schema shape: `config/schema.json:2` (version), key blocks e.g. `:5-12`,
   null-default identity keys `:37-52`. Allowed types per
-  `.github/scripts/config_parity_check.py:29` (`TYPES`) and
-  `crates/nntune-config/src/lib.rs:24-39` (`ConfigType`); no shipped key
+  `.github/scripts/config_parity_check.py:8` (`TYPES`) and
+  `crates/nntune-config/src/lib.rs:6-21` (`ConfigType`); no shipped key
   currently uses `bool` — covered synthetically in both suites.
-- Parity semantics: `config_parity_check.py:171-195` (keys and types
+- Parity semantics: `config_parity_check.py:133-156` (keys and types
   compared, values never compared); exit codes `:12-14`.
 - Fixture roles: identity divergence in `config/staging.json:6-7` vs
   `config/prod.json:6-7`; pins in
-  `.github/scripts/test_config_parity_check.py:45-108` (asymmetry
-  synthetic `:87-108`).
-- Accessor: `lib.rs:21` (version), `:46-53` (`KeySpec`), `:91-212`
+  `.github/scripts/test_config_parity_check.py:36-88` (asymmetry
+  synthetic `:69-88`).
+- Accessor: `lib.rs:4` (version), `:46-53` (`KeySpec`), `:91-212`
   (`KEYS`), `:265-287` (`load`), `:296-309` (`apply_env`), `:314-333`
   (getters), `:238-251` (key-names-only errors); cross-checks `:558-638`
   and `:664-750`. `env_var`-exactly-when-overridable per
-  `config_parity_check.py:144-148` and `lib.rs:43-44`.
+  `config_parity_check.py:107-111`.
 - CI: the config-parity steps of the `migrations-gate` job in
-  `.github/workflows/ci.yml`; `cargo test --workspace` in `rust-test` covers
+  `.github/workflows/ci.yml`; `cargo test` in the `test` job covers
   `crates/nntune-config` (workspace member per `Cargo.toml:2`).
-- Indexer redirect example: `workers/api/src/vault.rs:51-52`
+- Indexer redirect example: `workers/api/src/vault.rs:18`
   (`INDEXER_ALLOW_REDIRECTS = false`),
   `docs/security/threat-model.md:61` (F-INGEST-01 requires redirects to be
   forbidden; the fetch-policy model follows up to 3 re-validated redirects —
   unresolved discrepancy, see also `:193`); rejected-as-unknown-key pin at
-  `lib.rs:417-425`.
+  `lib.rs:366-374`.

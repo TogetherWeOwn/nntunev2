@@ -1,5 +1,3 @@
-//! Standalone provider check. The reserved object ID is only for disposable versions.
-
 use std::time::Duration;
 
 use serde::Deserialize;

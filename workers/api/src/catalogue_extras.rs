@@ -1,15 +1,3 @@
-//! Artist facts, related artists, genres, release facts and track credits,
-//! read from the `mb_*` extras tables (the `load_extras.py` loader), never from
-//! musicbrainz.org.
-//!
-//! One request enum and one reply `Value` keep these six routes behind a
-//! single `Store` method, like `catalogue_detail::Kind` does for the artist
-//! and album pages. Every read is a primary-key or index read, except the
-//! genre list and one genre's artists, which scan that genre's rows.
-//! Dates are stored as a full day plus a precision (4, 7 or 10 characters of
-//! `YYYY-MM-DD`); the wire format cuts them back to that precision.
-
-// The browser playback Worker serves no catalogue pages; its build drops the reads.
 #![cfg_attr(feature = "browser-playback-worker", allow(dead_code, unused_imports))]
 
 use std::collections::HashMap;
@@ -30,8 +18,6 @@ use crate::{
 const RELATED_MAX: i64 = 30;
 const GENRE_ARTISTS_MAX: i64 = 60;
 
-/// MusicBrainz link-type name to the wire role; unknown names are `other`.
-/// Recording-artist and work-artist relationship names share the table.
 const ROLES: &[(&str, &str)] = &[
     ("performer", "performer"),
     ("performing orchestra", "performer"),
@@ -62,7 +48,6 @@ const ROLES: &[(&str, &str)] = &[
     ("librettist", "lyricist"),
     ("writer", "writer"),
 ];
-/// The order roles are listed in; `other` is last.
 const ROLE_ORDER: &[&str] = &[
     "performer",
     "vocal",
@@ -105,7 +90,6 @@ fn role(name: &str) -> &'static str {
         .unwrap_or("other")
 }
 
-/// `YYYY`, `YYYY-MM` or `YYYY-MM-DD` from a full day and its precision.
 fn partial_date(day: Option<String>, precision: Option<i16>) -> Option<String> {
     let day = day?;
     let len = match precision {
@@ -116,9 +100,6 @@ fn partial_date(day: Option<String>, precision: Option<i16>) -> Option<String> {
     day.get(..len).map(str::to_owned)
 }
 
-/// Keyset position after one listed artist: its name and MBID. Opaque on the
-/// wire; anything that does not re-encode to the same string is refused, so a
-/// forged cursor never reaches SQL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
     name: String,
@@ -162,7 +143,6 @@ pub enum Extra {
     Credits(String),
 }
 
-/// A served path, before its id or query is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Route<'a> {
     ArtistAbout(&'a str),
@@ -201,7 +181,6 @@ impl<'a> Route<'a> {
         }
     }
 
-    /// The log-safe path: ids never reach the log.
     pub(crate) fn template(self) -> &'static str {
         match self {
             Self::ArtistAbout(_) => "/v1/artists/{mbid}/about",
@@ -213,13 +192,10 @@ impl<'a> Route<'a> {
         }
     }
 
-    /// Whether the route reads a query string (`route_path` restores it).
     pub(crate) fn has_query(self) -> bool {
         matches!(self, Self::ArtistRelated(_) | Self::GenreArtists(_))
     }
 
-    /// The request for a checked id and query string; `None` when the query
-    /// has an unknown, repeated, empty or out-of-range parameter.
     pub(crate) fn extra(self, query: &str) -> Option<Extra> {
         let key = |id: &str| id.to_ascii_lowercase();
         match self {
@@ -296,9 +272,6 @@ const GENRES_SQL: &str = "SELECT g.mbid::text AS mbid, g.name FROM mb_artist_gen
 const LINKS_SQL: &str = "SELECT kind, url FROM mb_artist_link \
      WHERE artist_mbid = $1::text::uuid AND kind = 'official_site' ORDER BY url LIMIT 40";
 const ARTIST_EXISTS_SQL: &str = "SELECT 1 AS one FROM mb_artist WHERE mbid = $1::text::uuid";
-// Direct relations first (a person's bands, a band's members, collaborations),
-// then other bands that share a member, most shared members first. At most
-// 200 members are followed, so a large orchestra stays cheap.
 const RELATED_SQL: &str = "WITH t AS (SELECT id, name FROM mb_link_type \
        WHERE name IN ('member of band', 'collaboration')), \
      members AS MATERIALIZED (SELECT r.source_mbid AS id FROM mb_artist_relation r \
@@ -325,8 +298,6 @@ const GENRE_SQL: &str = "SELECT mbid::text AS mbid, name FROM mb_genre WHERE mbi
 const GENRE_LIST_SQL: &str = "SELECT g.mbid::text AS mbid, g.name, count(*) AS artist_count \
      FROM mb_genre g JOIN mb_artist_genre ag ON ag.genre_mbid = g.mbid \
      GROUP BY g.mbid, g.name ORDER BY g.name, g.mbid";
-// The artists of one genre in name order, `$2` and `$3` the name and MBID
-// after which the page starts (NULL for the first), `$4` the page size + 1.
 const GENRE_ARTISTS_SQL: &str =
     "SELECT a.mbid::text AS mbid, a.name, a.type, a.country::text AS country \
      FROM mb_artist_genre ag JOIN mb_artist a ON a.mbid = ag.artist_mbid \
@@ -339,7 +310,6 @@ const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.\"type\" AS primary_type
      FROM mb_release_group g LEFT JOIN mb_release_group_info gi ON gi.release_group_mbid = g.mbid \
      WHERE g.mbid = COALESCE((SELECT release_group_mbid FROM mb_release WHERE mbid = $1::text::uuid), \
        $1::text::uuid)";
-// The release asked for when `$2` is one of the group's, else its earliest.
 const RELEASE_SQL: &str =
     "SELECT r.mbid::text AS mbid, to_char(ri.release_date, 'YYYY-MM-DD') AS date, \
      ri.release_prec AS prec, ri.country::text AS country \
@@ -365,7 +335,6 @@ const WRITERS_SQL: &str = "SELECT aw.work_mbid::text AS work_mbid, t.name AS lin
      JOIN mb_artist a ON a.mbid = aw.artist_mbid \
      WHERE aw.work_mbid = ANY($1::text[]::uuid[]) ORDER BY a.name, a.mbid, aw.work_mbid, aw.link_type LIMIT 300";
 
-/// `{mbid, name, iso_3166_1}` for the area columns under `prefix`, or `None`.
 fn area(row: &Row, prefix: &str) -> Result<Option<Value>, Error> {
     let col = |name: &str| format!("{prefix}{name}");
     let mbid: Option<String> = row.try_get(col("mbid").as_str())?;
@@ -390,7 +359,6 @@ fn name_refs(rows: &[Row]) -> Result<Vec<Value>, Error> {
         .collect()
 }
 
-/// Read one answer on one mirror transaction; `None` when the id is unknown.
 pub(crate) async fn read(db: &impl PgQuery, extra: &Extra) -> Result<Option<Value>, Error> {
     match extra {
         Extra::ArtistAbout(mbid) => about(db, mbid).await,
@@ -597,7 +565,6 @@ async fn credits(db: &impl PgQuery, mbid: &str) -> Result<Option<Value>, Error> 
     if known.is_empty() {
         return Ok(None);
     }
-    // One entry per person and role; a person's details in one role are joined.
     let mut people: Vec<(&str, String, String, Option<String>)> = Vec::new();
     for row in &credited {
         let role = role(&row.try_get::<_, String>("link")?);
@@ -669,7 +636,6 @@ fn join_detail(a: Option<String>, b: Option<String>) -> Option<String> {
     }
 }
 
-/// The route's id is a catalogue MBID, or the route has none.
 pub(crate) fn id_is_valid(route: Route<'_>) -> bool {
     route.id().is_none_or(is_catalogue_mbid)
 }
@@ -729,7 +695,6 @@ mod tests {
             raw(&format!("c1:{}:", mbid)),
             raw(&format!("c1:{}:A\0B", mbid)),
             raw(&format!("c1:{}A", mbid)),
-            // An uppercase MBID has a second spelling.
             raw(&format!("c1:{}:A", mbid.to_ascii_uppercase())),
         ] {
             assert_eq!(Cursor::decode(&bad), None, "{bad}");

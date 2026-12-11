@@ -1,6 +1,3 @@
-//! Synthetic Random/NNTune vectors from the independently generated corpus at
-//! velmora pin a0a9694dca3244f4bdd2e890395d3735a198ce90. The source corpus
-//! SHA-256 is eb34d6920bf094f36d07c2e147f776c489cbd9a5f1b19d976d64daf46c07443b.
 use nntune_core::{
     media::{ContentIdentity, FileKey, KeyMode, Profile, Sealer, VerifiedHeader},
     rng::FillRandom,

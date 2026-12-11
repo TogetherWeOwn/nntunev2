@@ -5,20 +5,15 @@ import { createProtectedPlay, type ProtectedPlay } from './play.js';
 export type StartReply = { status: number; data: unknown; headers: Headers };
 export type StartRequest = { trackId: string; playbackSessionId: string; playId?: string };
 export type ProtectedStart = {
-	/** What `POST /v1/plays` answered, without the protected fields. */
 	reply: StartReply;
-	/** Absent when this play runs on the old player. */
 	play?: ProtectedPlay;
-	/** Frees a new play that was never published. A renewal has nothing to free. */
 	discard?: () => void;
 };
 type FetchPiece = (trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal) => Promise<PlayPiece>;
 
-// Only these mean "this browser cannot run the engine"; the member still hears the track on the old player.
 const BROWSER_CANNOT = new Set(['unsupported', 'wasm_failed', 'worklet_failed']);
 const cannotRun = (error: unknown) => error instanceof Error && 'code' in error && typeof error.code === 'string' && BROWSER_CANNOT.has(error.code);
 
-// Remembered for the page session, so one failure is not repeated on every play.
 let useOldPlayer = false;
 
 const withoutProtectedFields = (data: unknown): unknown =>
@@ -42,12 +37,7 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 	}
 
 	return {
-		/**
-		 * Starts a play on the engine, or returns undefined when the old player should start it. `post` sends
-		 * `POST /v1/plays` with the given `client_pub`, or none.
-		 */
 		async start({ trackId, playbackSessionId, playId }: StartRequest, post: (clientPub?: string) => Promise<StartReply>): Promise<ProtectedStart | undefined> {
-			// A play that began on the old player renews there.
 			const renewing = playId === undefined ? undefined : plays.get(playId);
 			if (disposed || (playId !== undefined && !renewing) || (useOldPlayer && !renewing)) return;
 			let starting: Promise<PlayerEngine>, loaded: PlayerEngine, shown: ProtectedPlay['view'], clientPub: string;
@@ -65,7 +55,6 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 				({ clientPub } = await loaded.begin());
 			} catch (error) {
 				if (!cannotRun(error)) throw error;
-				// A crashed engine answers nothing again: drop it so the next start builds a new one.
 				if (engine === starting) {
 					engine = undefined;
 					loaded.dispose();
@@ -77,7 +66,6 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 			try {
 				reply = await post(clientPub);
 			} catch (error) {
-				// A server that no longer allows this account answers "not found": ask again as an old-player start.
 				if (!(error instanceof ApiError) || error.status !== 404 || renewing) throw error;
 				const plain = await post();
 				useOldPlayer = true;
@@ -95,7 +83,6 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 					fetchPiece: (n, signal) => fetchPiece(trackId, playbackSessionId, answer.playId, n, signal) });
 			} catch (error) {
 				if (!cannotRun(error) || renewing) throw error;
-				// An unsupported stream is this track's format, not this browser: later tracks still try the engine.
 				return oldPlayer(reply, !(error instanceof Error && 'code' in error && error.code === 'unsupported'));
 			}
 			if (disposed) {

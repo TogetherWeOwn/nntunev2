@@ -1,6 +1,3 @@
-// Every user-facing string that has been moved behind `t()` lives here. To translate more of the
-// app, add the key to `en` first: the other locales are typed `Record<MessageKey, string>`, so a
-// missing translation fails the type check instead of showing a blank.
 export const LOCALES = [
 	['en', 'English'],
 	['es', 'Español'],

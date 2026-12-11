@@ -1,4 +1,3 @@
-/** The last few sealed pieces, so a short seek back costs no listening budget. */
 export const CACHE_PIECES = 6;
 export const CACHE_BYTES = 32 * 1024 * 1024;
 
@@ -6,7 +5,6 @@ export class PieceCache {
 	private readonly pieces = new Map<number, ArrayBuffer>();
 	private bytes = 0;
 
-	/** Keeps `piece` itself, so pass a copy if the caller transfers the original. */
 	put(n: number, piece: ArrayBuffer): void {
 		this.delete(n);
 		this.pieces.set(n, piece);

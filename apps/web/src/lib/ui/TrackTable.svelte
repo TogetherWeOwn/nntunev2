@@ -1,23 +1,4 @@
 <script lang="ts">
-	/**
-	 * The one song table (album, playlist, Liked Songs, New on NNTune, search): a sticky header and
-	 * one row per `TrackRow`. It plays nothing itself; the page owns the player.
-	 *
-	 * rows        what to show, already filtered and sorted (see `arrangeRows`)
-	 * label       accessible name of the list
-	 * onplay      play from this row: double-click, Enter, the hover glyph, or a tap on touch
-	 * playingId   id of the current queue track: accent title, and bars while `playing`
-	 * highlightId a deep-linked row: tinted, and scrolled into view once it exists
-	 * view        'list' (56px rows with cover art) or 'compact' (40px, artist inline)
-	 * likes       a row's account heart; omit it, or return undefined, where a row cannot be liked
-	 * onqueue / onradio / oncopylink / onshare  menu entries, shown only when given
-	 * onmove      reorders the list: each row gets a grip (drag, or Alt+Up and Alt+Down) and Move up / Move down in
-	 *             its menu; the page passes it only where the rows are in the list's own order
-	 * extraActions  page-specific menu entries, added after the standard ones
-	 * dateLabel   the date column's header, "Date added" unless the list's dates mean something else
-	 * request     what an unplayable row shows in place of play (a Request button)
-	 * listTestId / itemTestId  `data-testid` for the list and its rows, for pages that keep a hook
-	 */
 	import { onMount, tick, type Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
 	import Icon from '../design/Icon.svelte';
@@ -58,7 +39,6 @@
 	const tabKey = $derived(rows.some((row) => row.key === selectedKey) ? selectedKey : rows[0]?.key);
 	let list = $state<HTMLOListElement>();
 	let menu = $state.raw<MenuRequest | null>(null);
-	// A menu snapshots account state, so it closes when that row's account controls are withdrawn.
 	let menuHeartRow = $state.raw<TrackRow>();
 	$effect(() => {
 		if (menu && menuHeartRow && !likes?.(menuHeartRow)) menu = null;
@@ -76,7 +56,6 @@
 	});
 
 	const target = (row: TrackRow) => ({ recordingMbid: row.recordingMbid, artistMbid: row.artistMbid });
-	// An unhide undoes whatever hides the row: the song itself, else its artist.
 	const unhide = (row: TrackRow) => void (hidden.isTrackHidden(target(row)) ? hidden.unhideTrack(row.recordingMbid!) : hidden.unhideArtist(row.artistMbid!));
 
 	const addedOn = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
@@ -131,7 +110,6 @@
 		return below < 0 ? items.length : below;
 	}
 
-	// The nearest ancestor that scrolls takes the drag: it moves while the pointer sits near its edge.
 	function scrollParent(node: HTMLElement | null) {
 		for (let at = node?.parentElement; at; at = at.parentElement) if (/(auto|scroll)/.test(getComputedStyle(at).overflowY) && at.scrollHeight > at.clientHeight) return at;
 		return document.scrollingElement;

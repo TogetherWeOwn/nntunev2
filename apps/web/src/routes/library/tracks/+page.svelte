@@ -49,10 +49,9 @@
 
 	const VIEW_KEY = 'nntune:density:v1';
 	$effect(() => {
-		try { window.localStorage.setItem(VIEW_KEY, view === 'compact' ? 'compact' : 'comfortable'); } catch { /* the choice holds for this visit */ }
+		try { window.localStorage.setItem(VIEW_KEY, view === 'compact' ? 'compact' : 'comfortable'); } catch {}
 	});
 
-	// A link is consumed once per navigation: refreshing the list never replays it.
 	function applyShareLink(restoredQueue = false): void {
 		if (!listing.alive || listing.loading || listing.loadError || listing.unavailable) return;
 		const { pathname, search } = window.location;
@@ -90,7 +89,7 @@
 	});
 
 	onMount(() => {
-		try { view = window.localStorage.getItem(VIEW_KEY) === 'compact' ? 'compact' : 'list'; } catch { /* storage is blocked */ }
+		try { view = window.localStorage.getItem(VIEW_KEY) === 'compact' ? 'compact' : 'list'; } catch {}
 		return listing.start();
 	});
 

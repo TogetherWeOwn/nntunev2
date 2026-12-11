@@ -9,24 +9,20 @@ use serde::{de::DeserializeOwned, Serialize};
 
 pub(super) const LOOKUP_TTL_SECS: u32 = 86_400;
 pub(super) const SEARCH_TTL_SECS: u32 = 300;
-/// Artist, album and new-release reads: the mirror replays hourly, and a cold
-/// read of these costs seconds.
 pub(super) const PAGE_TTL_SECS: u32 = 3_600;
 
-/// `None` (native tests) turns the cache off. The build is part of the key,
-/// so a release never reads an older shape or ranking.
 pub(super) fn key(env: Option<&Env>, path: &str) -> Option<String> {
-    let build = build_sha_from_env(env?);
-    Some(format!("https://mirror.cache.invalid/{build}/{path}"))
+    Some(key_at(&build_sha_from_env(env?), path))
 }
 
-/// A request-supplied value as one key path segment: `%`, `?`, `#`, `/` and
-/// spaces are escaped, so distinct values never share or truncate a key.
+fn key_at(build: &str, path: &str) -> String {
+    format!("https://mirror.cache.invalid/{build}/{path}")
+}
+
 pub(super) fn segment(raw: &str) -> String {
     url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
 }
 
-/// A miss and a failed read are the same: ask the mirror.
 pub(super) async fn get<T: DeserializeOwned>(key: Option<&str>) -> Option<T> {
     // Bound first: `Cache::default()` itself needs the Workers runtime.
     let key = key?;
@@ -49,8 +45,6 @@ pub(super) async fn put(key: Option<&str>, ttl_secs: u32, value: &impl Serialize
     }
 }
 
-/// Read through the cache. Only a found value is kept: an unknown id may be
-/// loaded later.
 pub(super) async fn through<T: Serialize + DeserializeOwned, E>(
     key: Option<&str>,
     ttl_secs: u32,
@@ -68,7 +62,7 @@ pub(super) async fn through<T: Serialize + DeserializeOwned, E>(
 
 #[cfg(test)]
 mod tests {
-    use super::segment;
+    use super::{key_at, segment};
 
     #[test]
     fn request_values_never_share_or_truncate_a_key() {
@@ -84,5 +78,10 @@ mod tests {
         let keys: std::collections::HashSet<_> = values.iter().map(|v| segment(v)).collect();
         assert_eq!(keys.len(), values.len());
         assert!(keys.iter().all(|k| !k.contains(['#', '?', '/', ' '])));
+    }
+
+    #[test]
+    fn a_release_never_reads_an_older_key() {
+        assert_ne!(key_at("build-a", "search/x"), key_at("build-b", "search/x"));
     }
 }

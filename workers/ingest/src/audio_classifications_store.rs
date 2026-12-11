@@ -1,11 +1,3 @@
-//! Durable first acceptance for classification checkpoints (ADR 0002 §6).
-//!
-//! Unmounted preparation: the production consumer must load the returned
-//! database winner, never its own reselection, before publishing positions or
-//! mirror snapshots. Only checkpoints classified from an accepted manifest
-//! qualify; legacy unfrozen manifests produce no checkpoint through any other
-//! path. This seam grants no membership, catalogue or playback authority.
-
 use crate::audio_classifications::ClassificationCheckpoint;
 use crate::audio_manifest::{valid_identity, MAX_AUDIO_ENTRIES, MAX_MANIFEST_BYTES};
 
@@ -50,7 +42,6 @@ struct CheckpointVersion {
 }
 
 fn supported_encoding(raw: &str) -> bool {
-    // The checkpoint column has the same byte cap as the manifest column.
     raw.len() <= MAX_MANIFEST_BYTES
         && serde_json::from_str::<CheckpointVersion>(raw).is_ok_and(|root| root.version == 1)
 }
@@ -112,10 +103,6 @@ fn encode_candidate(checkpoint: &ClassificationCheckpoint) -> Result<String, Sto
         .ok_or(StoreError::Permanent)
 }
 
-/// Only a present, owner/digest-bound original whose checkpoint is SQL NULL
-/// returns None. Missing originals, deletion fences and invalid records refuse
-/// rather than authorizing regeneration. The returned checkpoint is immutable;
-/// this read grants neither membership nor permission to publish after deletion.
 pub async fn load(
     client: tokio_postgres::Client,
     job_id: &str,
@@ -153,13 +140,8 @@ pub async fn load(
     .await
 }
 
-/// One autocommit statement serializes contenders on the retained original row.
 /// PostgreSQL re-evaluates COALESCE after a concurrent updater commits, returning
-/// that first winner rather than an earlier statement-snapshot read. No fallback
-/// to the candidate is allowed on a missing row, malformed winner or DB failure.
-/// The owned client is dropped on deadline; an uncertain commit is safe to retry
-/// through this same seam. No driver detail or checkpoint reaches errors/logs.
-/// The caller opens the client through `library_db_client`'s bounded connect.
+/// that first winner rather than an earlier statement-snapshot read.
 pub async fn freeze(
     client: tokio_postgres::Client,
     checkpoint: &ClassificationCheckpoint,
@@ -325,5 +307,8 @@ mod tests {
         assert!(FREEZE_SQL.contains("RETURNING original.accepted_audio_classifications_v1"));
         assert!(!FREEZE_SQL.contains("DO NOTHING"));
         assert!(LOAD_SQL.contains("accepted_audio_classifications_v1"));
+        assert!(LOAD_SQL.contains("owner.deleting_at IS NULL"));
+        assert!(LOAD_SQL.contains("job.user_id = $2"));
+        assert!(LOAD_SQL.contains("original.content_sha256 = $3"));
     }
 }

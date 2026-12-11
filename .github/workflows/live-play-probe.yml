@@ -1,10 +1,5 @@
 name: live-play-probe
 
-# Runs the music bot's live-play API calls against production with a
-# temporary key on the bot's service account, revoked before the job ends
-# (scripts/live_play_probe.py). `start` plays recordings the library doesn't
-# have yet and times them; `verify` replays them from the library later;
-# `lyrics` plays the first hit for each query as the bot does, then reads its lyrics.
 on:
   workflow_dispatch:
     inputs:

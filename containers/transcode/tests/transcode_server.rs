@@ -1,11 +1,3 @@
-//! HTTP-level transcode roundtrips against a live server with a stub
-//! encoder. The stub stands in for the image's `ffmpeg`: it copies a
-//! canned Ogg page (or junk, or nothing) to the output path
-//! (`ffmpeg_argv`'s last argv) and exits per its mode file, so every
-//! terminal and transient server outcome is exercised without an
-//! encoder binary. Real-`ffmpeg` determinism is proven by the image
-//! self-test (`tests/determinism_self_test.sh` in CI).
-
 mod common;
 
 use common::*;
@@ -33,7 +25,6 @@ fn put_post_get_roundtrip_normalises_and_hashes() {
         h.get_bytes(&format!("/jobs/job_roundtrip01/t/{HEX_A}/out/artifact.ogg"));
     assert_eq!(status, 200);
     assert_eq!(fetched, expected);
-    // Fixed serial, idempotent normalisation.
     assert_eq!(&fetched[14..18], &1u32.to_le_bytes());
     assert_eq!(
         normalize_ogg_serial(&fetched, OGG_FIXED_SERIAL).unwrap(),
@@ -105,14 +96,12 @@ fn different_input_for_one_staging_conflicts() {
 #[test]
 fn missing_or_wrong_input_fails_the_staging_check() {
     let h = Harness::start();
-    // No PUT at all.
     let (status, reply) = h.post_json(
         "/transcode",
         &transcode_body("job_nostage01", HEX_A, &sha256_hex(b"bytes"), None),
     );
     assert_eq!(status, 400);
     assert_eq!(reply["error"], "scratch_input_mismatch");
-    // Staged bytes whose hash the request misstates.
     let source = stage_input(&h, "job_badhash01", HEX_A, b"bytes");
     assert_ne!(source, HEX_B);
     let (status, reply) = h.post_json(
@@ -141,6 +130,22 @@ fn nonzero_exit_is_terminal_and_replayed() {
     assert_eq!(h.invocation_count(), 1);
     let (status, _) = h.get_bytes(&format!("/jobs/job_untrans01/t/{HEX_A}/out/artifact.ogg"));
     assert_eq!(status, 404);
+}
+
+#[test]
+fn a_changed_timeout_reruns_instead_of_replaying() {
+    let h = Harness::start();
+    h.set_mode("fail");
+    let source = stage_input(&h, "job_budget01", HEX_A, b"bytes");
+    for timeout in [None, Some(60)] {
+        let (status, reply) = h.post_json(
+            "/transcode",
+            &transcode_body("job_budget01", HEX_A, &source, timeout),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(reply["status"], "untranscodable");
+    }
+    assert_eq!(h.invocation_count(), 2);
 }
 
 #[test]
@@ -178,8 +183,6 @@ fn encode_timeout_is_retryable_and_persists_nothing() {
     assert_eq!(reply["error"], "transcode_timeout");
     let (status, _) = h.get_bytes(&format!("/jobs/job_timeout01/t/{HEX_A}/out/artifact.ogg"));
     assert_eq!(status, 404);
-    // The timed-out run persisted no verdict: the same staging encodes
-    // once the encoder is fast again.
     h.set_mode("ok");
     let (status, reply) = h.post_json(
         "/transcode",

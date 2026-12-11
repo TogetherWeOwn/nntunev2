@@ -1,48 +1,25 @@
-/**
- * Sleep timer: wall-clock or track-count arming that pauses playback without
- * touching the queue. Pure state machine over an injectable clock so the page
- * and the tests drive the same `tick`/`trackEnded` path.
- */
-
 export type SleepTimerMode =
 	| { kind: 'duration'; ms: number }
 	| { kind: 'end-of-track' }
 	| { kind: 'stop-after-tracks'; count: number };
 
 export interface SleepTimerDeps {
-	/** Wall clock in ms; the page injects `Date.now` plus the test hook offset. */
 	now: () => number;
-	/** Called exactly once when the timer fires (the page pauses playback). */
 	onFire: () => void;
 }
 
-/** Read-only remaining-state snapshot; see `SleepTimer.progress`. */
 export type SleepTimerProgress =
 	| { kind: 'duration'; remainingMs: number }
 	| { kind: 'end-of-track' }
 	| { kind: 'stop-after-tracks'; remainingTracks: number };
 
 export interface SleepTimer {
-	/** The armed mode, or null when disarmed. */
 	readonly mode: SleepTimerMode | null;
-	/** Track ends observed since arming (duration timers never count). */
 	readonly tracksElapsed: number;
-	/**
-	 * Detached read-only snapshot of the remaining sleep state, derived
-	 * from the existing arming clock (`armedAt` plus `mode.ms`) and the
-	 * injected `now()`. Reading never ticks, fires, re-arms or schedules:
-	 * duration clamps at zero past the deadline, end-of-track carries no
-	 * fictitious time/count, and stop-after-N reports natural completions
-	 * left. Null when disarmed.
-	 */
 	readonly progress: SleepTimerProgress | null;
-	/** Arm (replaces any armed timer, resetting progress). Validates first. */
 	start(mode: SleepTimerMode): void;
-	/** Disarm; later ticks/ends are inert. */
 	cancel(): void;
-	/** Advance wall-clock state; true only from the call that fires. */
 	tick(nowMs?: number): boolean;
-	/** Observe one track end; true only from the call that fires. */
 	trackEnded(): boolean;
 }
 
@@ -87,8 +64,6 @@ export function createSleepTimer({ now, onFire }: SleepTimerDeps): SleepTimer {
 			};
 		},
 		start(next: SleepTimerMode) {
-			// Validate before touching state: a rejected start leaves the
-			// previous arming (if any) untouched.
 			validateMode(next);
 			mode = next;
 			armedAt = now();

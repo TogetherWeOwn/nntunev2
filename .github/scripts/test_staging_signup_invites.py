@@ -1,4 +1,3 @@
-"""Offline tests for the protected staging signup fixture step."""
 import json
 from pathlib import Path
 import subprocess
@@ -45,7 +44,6 @@ class SignupFixtureTests(unittest.TestCase):
             self.assertNotIn(fixture["code"], self.sql)
 
     def test_issuer_email_can_never_be_named_by_a_sign_in_request(self):
-        # Mirrors workers/api normalize_email: whitespace or no "@" is refused.
         email = step.ISSUER_EMAIL
         self.assertTrue(any(c.isspace() for c in email) or "@" not in email)
 

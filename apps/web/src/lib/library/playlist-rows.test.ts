@@ -13,7 +13,6 @@ it('moves one entry and leaves the list alone when the move goes nowhere', () =>
 
 const MBID = 'b1a9c0e9-d55b-4e5c-8b5d-3b6a1f0c2d41';
 const LIBRARY_TRACK = '11111111-2222-4333-8444-555555555555';
-// With browser playback on, the player id is the library track id, not the recording.
 const song = { ...unavailable(MBID), title: 'Song', available: true, track_id: LIBRARY_TRACK };
 
 it('adds the recording MBID, not the player id, from every kind of row and from the queue', () => {

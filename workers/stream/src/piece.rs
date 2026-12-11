@@ -1,11 +1,3 @@
-//! Protected-player pieces on the Stream side: the per-play key agreed with the
-//! browser (`POST /play-open` on the `NntpPool` Durable Object), the key for
-//! one piece behind the listening clock (`POST /piece`), and the cut of a
-//! piece out of the track.
-//!
-//! Portable core. The wasm adapters only supply entropy, storage and the
-//! Worker routes around it, so the whole release path runs natively in tests.
-
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
@@ -33,15 +25,11 @@ use crate::meter::is_valid_key_field;
 use crate::original_play::OriginalWriter;
 use crate::probe::{ProbeError, ProbeReply, MAX_USER_ID_LEN};
 
-/// Plays an account can hold open at once.
 pub const MAX_OPEN_PLAYS: usize = 8;
-/// How far ahead of now a play may expire.
 pub const MAX_OPEN_SECS: u64 = 24 * 60 * 60;
 pub const MAX_PLAY_OPEN_REQUEST_BYTES: usize = MAX_PLAY_OPEN_BODY_BYTES;
 pub const MAX_PIECE_REQUEST_BYTES: usize = 2 * MAX_DELIVERED_REQUEST_BYTES;
-/// Most plaintext one piece may carry; the Worker holds it whole to seal it.
 pub const MAX_PIECE_PLAINTEXT_BYTES: u64 = 8 << 20;
-/// How long a sealed piece's header tells the engine it may be used.
 pub const PIECE_ADVISORY_SECS: u64 = 30;
 const OPEN_PLAY_VERSION: u8 = 2;
 
@@ -49,7 +37,6 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Lowercase hex of exactly `N` bytes.
 pub fn hex_decode<const N: usize>(text: &str) -> Option<[u8; N]> {
     if text.len() != 2 * N || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
@@ -61,10 +48,6 @@ pub fn hex_decode<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
-/// Seals a play's transport key before it goes to Durable Object storage,
-/// under a key derived from a Worker secret, so what storage holds opens
-/// nothing without the Worker. Each record gets its own salt and is bound to
-/// its play, so one cannot be moved onto another.
 pub struct AtRest(Zeroizing<Vec<u8>>);
 
 const AT_REST_LABEL: &[u8] = b"nntune-open-play-at-rest-v1";
@@ -138,7 +121,6 @@ fn decode_hex_vec(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// What a sealed key is bound to.
 struct Bound<'a> {
     play_id: &'a str,
     epoch: u64,
@@ -159,15 +141,12 @@ impl Bound<'_> {
     }
 }
 
-/// One open play: the key its pieces are sealed under, kept in DO storage.
 #[derive(Serialize, Deserialize)]
 pub struct OpenPlay {
     pub version: u8,
     pub play_id: String,
     pub epoch: u64,
     pub track_id: String,
-    /// The transport key as [`AtRest`] sealed it, in hex. A record from an
-    /// older version has none and is dropped by version, not by failing the load.
     #[serde(default)]
     pub sealed_key: String,
     pub expires_at: u64,
@@ -184,12 +163,10 @@ impl OpenPlay {
     }
 }
 
-/// The account's open plays, oldest first, never more than [`MAX_OPEN_PLAYS`].
 #[derive(Default, Serialize, Deserialize)]
 pub struct OpenPlays(Vec<OpenPlay>);
 
 impl OpenPlays {
-    /// Drop what has expired; whether anything went.
     pub fn prune(&mut self, now_unix: u64) -> bool {
         let before = self.0.len();
         self.0
@@ -197,7 +174,6 @@ impl OpenPlays {
         self.0.len() != before
     }
 
-    /// Expired plays go first, then the oldest; a reopened play id replaces itself.
     fn insert(&mut self, play: OpenPlay, now_unix: u64) {
         self.prune(now_unix);
         self.0.retain(|open| open.play_id != play.play_id);
@@ -225,7 +201,6 @@ impl OpenPlays {
     }
 }
 
-/// A validated `POST /play-open` body.
 pub struct PlayOpen {
     pub user_id: String,
     pub play_id: String,
@@ -236,7 +211,6 @@ pub struct PlayOpen {
 }
 
 impl PlayOpen {
-    /// The Durable Object id is the user id; a body naming anyone else is refused.
     pub fn check_owner(&self, pool_user: &str) -> Result<(), ProbeError> {
         if self.user_id == pool_user {
             Ok(())
@@ -319,8 +293,6 @@ fn ephemeral_key(
     None
 }
 
-/// Agree the play's key with the client and store it. `fill` is the runtime's
-/// entropy; it reports whether it could fill the buffer.
 pub fn open_play(
     plays: &mut OpenPlays,
     at_rest: &AtRest,
@@ -371,7 +343,6 @@ pub fn open_play(
     })
 }
 
-/// One piece's release, as the Worker asks the Durable Object for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PieceRequest {
@@ -380,7 +351,6 @@ pub struct PieceRequest {
     pub epoch: u64,
     pub n: u32,
     pub cost_ms: u64,
-    /// The piece's plaintext interval; admit is the meter for a piece play.
     pub delivered: DeliveredInterval,
 }
 
@@ -403,7 +373,6 @@ pub fn parse_piece_request(body: &[u8], pool_user: &str) -> Result<PieceRequest,
     Ok(request)
 }
 
-/// The salt and key one piece is sealed under.
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub struct PieceReply {
     pub salt: String,
@@ -431,11 +400,8 @@ impl PieceReply {
 #[derive(Debug, PartialEq, Eq)]
 pub enum PieceOutcome {
     Granted(PieceReply),
-    /// No open play for this id and epoch, or it has expired.
     NoPlay,
-    Exhausted {
-        retry_after_ms: u64,
-    },
+    Exhausted { retry_after_ms: u64 },
     Failed(ProbeError),
 }
 
@@ -475,11 +441,6 @@ fn piece_key(transport: &TransportKey, request: &PieceRequest, salt: &Salt) -> O
     PieceKey::derive(transport, &slot, salt).ok()
 }
 
-/// Release one piece's key: the play must be open for the track asked, then the clock is checked
-/// without spending, the interval recorded, and only then the clock debited,
-/// as `POST /admit` does, so a retry after a busy answer never pays twice.
-///
-/// `clocks` is borrowed only between awaits, never across `record`.
 pub async fn admit_piece(
     plays: &OpenPlays,
     at_rest: &AtRest,
@@ -495,7 +456,6 @@ pub async fn admit_piece(
     else {
         return PieceOutcome::NoPlay;
     };
-    // A key this Worker cannot open, such as after its secret changed, is no play.
     let Some(transport) = at_rest.open(&play.bound(), &play.sealed_key) else {
         return PieceOutcome::NoPlay;
     };
@@ -530,13 +490,8 @@ pub async fn admit_piece(
     })
 }
 
-/// Longest a pass is held: most tracks, and a bound on a stale lease check.
 pub const PASS_SECS: u64 = 300;
 
-/// What the first piece of a play proved, held for the pieces after it until
-/// the grant or [`PASS_SECS`] ends. Like the API's piece pass: a replaced lease
-/// stops new passes at once, and a pass already held runs to its end. Per
-/// isolate and best effort; another isolate just checks again.
 pub struct Passes<V> {
     held: std::collections::HashMap<[u8; 32], (V, u64)>,
 }
@@ -552,7 +507,6 @@ impl<V> Default for Passes<V> {
 impl<V> Passes<V> {
     const MAX: usize = 64;
 
-    /// Keyed by the digest of the play's own bearer, so only that bearer finds it.
     pub fn get_mut(&mut self, key: &[u8; 32], now_unix: u64) -> Option<&mut V> {
         self.held
             .get_mut(key)
@@ -571,7 +525,6 @@ impl<V> Passes<V> {
     }
 }
 
-/// Which bytes of the track one piece is, and what they cost the clock.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PiecePlan {
     pub range: Range<u64>,
@@ -579,7 +532,6 @@ pub struct PiecePlan {
 }
 
 impl PiecePlan {
-    /// The synthetic `Range` the range route reads the piece with.
     pub fn range_header(&self) -> String {
         format!("bytes={}-{}", self.range.start, self.range.end - 1)
     }
@@ -599,7 +551,6 @@ pub fn plan_piece(geometry: &PieceGeometry, n: u32) -> Result<PiecePlan, ApiErro
     })
 }
 
-/// Seal one piece's plaintext under the key the Durable Object released.
 pub fn seal(
     play_id: &str,
     epoch: u64,
@@ -621,8 +572,6 @@ pub fn seal(
     seal_piece(&header, &key, plaintext).ok()
 }
 
-/// Collects a range response in memory instead of sending it, so a piece can
-/// be sealed whole. The cap is the range length the route announced.
 pub struct CollectingWriter {
     out: Rc<RefCell<Vec<u8>>>,
     cap: usize,
@@ -700,7 +649,6 @@ mod tests {
         }
     }
 
-    /// The browser side: its own key pair and the transport key it derives.
     struct Client {
         secret: [u8; 32],
         public: PublicKey,
@@ -724,7 +672,6 @@ mod tests {
             }
         }
 
-        /// Open a play on the server and derive the same key from its reply.
         fn open(&self, rig: &mut Rig, play: &str, epoch: u64, now_ms: u64) -> TransportKey {
             let request = self.open_request(play, epoch, now_ms / 1000 + 900);
             let reply = open_play(
@@ -753,7 +700,6 @@ mod tests {
         }
     }
 
-    /// Opens like the engine: the key comes from the header against the piece asked for.
     fn decrypt(
         transport: &TransportKey,
         play: &str,
@@ -776,7 +722,6 @@ mod tests {
     }
 
     impl Track {
-        /// 240 s of 2 kB/s "audio": 24 pieces of 20 000 bytes, two sub-chunks each.
         fn new() -> Self {
             let plaintext: Vec<u8> = (0..480_000u32).map(|i| (i * 7 + 3) as u8).collect();
             let geometry = PieceGeometry::new(plaintext.len() as u64, 240_000).expect("geometry");
@@ -787,7 +732,6 @@ mod tests {
         }
     }
 
-    /// The Durable Object's state, as one account's pool holds it.
     struct Rig {
         plays: OpenPlays,
         clocks: RefCell<Clocks>,
@@ -812,7 +756,6 @@ mod tests {
         NoPlay,
     }
 
-    /// The exact path a piece takes: geometry, clock, salt and key, seal.
     async fn fetch(
         rig: &mut Rig,
         now_ms: u64,
@@ -871,7 +814,6 @@ mod tests {
         while now < HOUR_MS {
             let play = format!("play-{tracks}");
             let transport = client.open(&mut rig, &play, 4, now);
-            // The key lives in storage: a stored and restored account hears the same.
             rig.plays = serde_json::from_str(&serde_json::to_string(&rig.plays).expect("saves"))
                 .expect("loads");
             let mut heard = Vec::new();
@@ -926,7 +868,6 @@ mod tests {
             client.open(rig, &id, 1, now);
             fetch(rig, now, &track, (&id, 1, 0, 0)).await.0
         };
-        // The current piece and five skips, then the bucket is empty.
         for _ in 0..6 {
             assert!(matches!(skip(&mut rig, 0).await, Fetch::Sealed(_)));
         }
@@ -1015,7 +956,6 @@ mod tests {
         assert!(plain == decrypt(&key_a, "play-a", 1, 2, &again).expect("opens"));
         assert!(plain[..] == track.plaintext[40_000..60_000]);
 
-        // Play B's key neither opens A's piece nor lets a header lie about its play.
         assert_eq!(
             decrypt(&key_b, "play-a", 1, 2, &first),
             Err(PieceError::Auth)
@@ -1044,19 +984,16 @@ mod tests {
             open(&mut rig, &format!("p{i}"), 1_000 + 100 * i as u64, 0);
         }
         assert_eq!(rig.plays.len(), MAX_OPEN_PLAYS);
-        // p0 and p1 have expired at 1_150: they go, nothing live does.
         open(&mut rig, "new", 5_000, 1_150);
         assert!(
             rig.plays.find("p0", 1, 1_150).is_none() && rig.plays.find("p2", 1, 1_150).is_some()
         );
         assert_eq!(rig.plays.len(), MAX_OPEN_PLAYS - 1);
-        // All live and full: the oldest goes.
         open(&mut rig, "newer", 5_000, 1_150);
         open(&mut rig, "newest", 5_000, 1_150);
         assert!(
             rig.plays.find("p2", 1, 1_150).is_none() && rig.plays.find("p3", 1, 1_150).is_some()
         );
-        // Reopening a play id replaces it rather than taking a second place.
         open(&mut rig, "newest", 5_000, 1_150);
         assert_eq!(rig.plays.len(), MAX_OPEN_PLAYS);
         assert!(rig.plays.prune(1_450));
@@ -1151,7 +1088,6 @@ mod tests {
         assert_eq!(ProbeReply::from(outcome).status, 503);
     }
 
-    /// A request for piece 0 of `play`, naming `track_id` as the track.
     fn piece_zero(track: &Track, play: &str, track_id: &str) -> PieceRequest {
         let plan = plan_piece(&track.geometry, 0).expect("piece");
         PieceRequest {
@@ -1201,7 +1137,6 @@ mod tests {
             PieceOutcome::Granted(_)
         ));
 
-        // Another secret, a key moved onto another play, or an edited record opens nothing.
         let other = AtRest::new(&[9; 32]).expect("long enough");
         assert_eq!(
             ask(&mut rig, &other, &piece_zero(&track, "play-a", "track-1")).await,
@@ -1277,7 +1212,6 @@ mod tests {
             passes.insert([i; 32], 1, 1_000, 500);
         }
         assert!(passes.held.len() <= Passes::<u32>::MAX);
-        // Expired passes go before a live one is dropped.
         let mut book = Passes::<u32>::default();
         for i in 0..Passes::<u32>::MAX as u8 {
             book.insert([i; 32], 0, 10, 0);
@@ -1348,7 +1282,6 @@ mod tests {
             Some(ApiError::not_found())
         );
 
-        // A 100 MB track of 100 s makes 10 MB pieces: refused, not buffered.
         let huge = PieceGeometry::new(100_000_000, 100_000).expect("geometry");
         assert_eq!(
             plan_piece(&huge, 0).err(),
@@ -1374,5 +1307,28 @@ mod tests {
         assert_eq!(out.borrow().as_slice(), b"abcde");
         writer.abort();
         assert!(out.borrow().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_busy_record_spends_nothing_so_the_retry_pays_once() {
+        let (mut rig, client, track) = (Rig::new(), Client::new(16), Track::new());
+        client.open(&mut rig, "play-a", 1, 0);
+        let mut request = piece_zero(&track, "play-a", "track-1");
+        request.cost_ms = u64::from(BUCKET_CAP_MS);
+        let outcome = admit_piece(
+            &rig.plays,
+            &at_rest(),
+            &rig.clocks,
+            0,
+            &request,
+            &mut |b| rig.rng.fill(b),
+            async |_| Err(busy()),
+        )
+        .await;
+        assert_eq!(outcome, PieceOutcome::Failed(busy()));
+        assert!(matches!(
+            ask(&mut rig, &at_rest(), &request).await,
+            PieceOutcome::Granted(_)
+        ));
     }
 }

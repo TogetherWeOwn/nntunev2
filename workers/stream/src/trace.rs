@@ -1,58 +1,16 @@
-//! Stream trace correlation: optional 128-bit trace IDs threaded through the
-//! play path, plus a hand-written six-key JSON log envelope.
-//!
-//! This module renders the envelope by hand (no `serde`, no `nntune-logging`
-//! in `trace.rs`). The `stream` crate itself already uses `serde`/`serde_json`
-//! for the pool-probe and body JSON (`probe.rs`, `body.rs`) but does not
-//! depend on `nntune-logging`. Trace IDs are therefore validated and rendered
-//! by hand here; a future production Worker transport would reuse the same IDs
-//! by constructing `nntune_logging::LogRecord::new(Worker::Stream, ...)` with
-//! the trace ID this module normalizes. The two renderers agree on the contract in
-//! `docs/logging-standard.md`: `stream` records carry the six shared fields
-//! (`ts`, `level`, `worker`, `trace_id`, `event`, `fields`) as a superset —
-//! legacy extras allowed — with the legacy lowercase `[a-z0-9_.]` event
-//! vocabulary (no dot required).
-//!
-//! Analytics Engine shape is untouched: [`crate::meter::MeterEvent`] gains no
-//! field. Trace correlation lives in the log envelope and in the
-//! [`NormalizedTrace`] plumbing below (`PlayInput` → `PlayStream` → orphan
-//! queue), so AE rows keep their exact fields while log lines sharing one
-//! `trace_id` correlate grant authorize, pool lease, cache/miss and meter
-//! emission for a single play.
-//!
-//! Privacy: `fields` carry only operational facts (opaque IDs, counters,
-//! fixed labels). Construction rejects banned keys and secret/personal
-//! values with [`FieldRejection`] — a rejected record is never a log line,
-//! never an echoed value.
-
-/// Worker name stamped in every envelope rendered here.
 pub const WORKER_NAME: &str = "stream";
 
-/// Replacement marker for a value that must be represented for diagnosis but
-/// may contain secret or personal data. Callers substitute before logging;
-/// the renderer never invents redaction at the sink.
 pub const REDACTED: &str = "[REDACTED]";
 
-/// Legacy stream log events (lowercase `[a-z0-9_.]`, no dot required). These
-/// mirror the [`crate::meter::MeterKind`] vocabulary without renaming it:
-/// the AE event set is unchanged, these are the log-envelope names.
 pub mod event {
-    /// Grant verified, play admitted (mirrors `MeterKind::PlayStart`).
     pub const PLAY_START: &str = "play_start";
-    /// Served from cache (mirrors `MeterKind::CacheHit`).
     pub const CACHE_HIT: &str = "cache_hit";
-    /// Cache missed, pool path taken (mirrors `MeterKind::CacheMiss`).
     pub const CACHE_MISS: &str = "cache_miss";
-    /// Bytes handed to the client (mirrors `MeterKind::BytesServed`).
     pub const BYTES_SERVED: &str = "bytes_served";
-    /// Next-track prefetch queued (mirrors `MeterKind::PrefetchEnqueued`).
     pub const PREFETCH_ENQUEUED: &str = "prefetch_enqueued";
-    /// Provider connection failed (mirrors `MeterKind::ProviderError`).
     pub const PROVIDER_ERROR: &str = "provider_error";
 }
 
-/// A validated trace ID: exactly 32 lowercase hexadecimal characters
-/// (128 bits). Anything else is invalid and must never be trusted or logged.
 #[must_use]
 pub fn is_valid_trace_id(raw: &str) -> bool {
     raw.len() == 32
@@ -61,10 +19,6 @@ pub fn is_valid_trace_id(raw: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-/// Accept an inbound trace ID only when valid; otherwise drop it (return
-/// `None`) so the caller generates or omits instead of logging garbage.
-/// Mirrors `nntune_logging::resolve_trace_id` without the RNG: ID generation
-/// belongs at the HTTP transport, which owns entropy.
 #[must_use]
 pub fn normalize_trace_id(raw: Option<&str>) -> Option<String> {
     match raw {
@@ -73,16 +27,8 @@ pub fn normalize_trace_id(raw: Option<&str>) -> Option<String> {
     }
 }
 
-/// Marker for a log record whose build identity is unwired: the transport did
-/// not supply a build SHA, so the line carries no release attribution.
-/// Mirrors `nntune_logging::BUILD_SHA_UNKNOWN` — same literal, agreed by
-/// contract instead of shared (the `stream` crate does not depend on
-/// `nntune-logging`).
 pub const BUILD_SHA_UNKNOWN: &str = "unknown";
 
-/// True when the SHA is a real 40-char lowercase hex build identity, false
-/// for [`BUILD_SHA_UNKNOWN`] and anything else unparseable.
-/// Mirrors `nntune_logging::is_build_sha_known` exactly.
 #[must_use]
 pub fn is_build_sha_known(sha: &str) -> bool {
     sha.len() == 40
@@ -91,12 +37,6 @@ pub fn is_build_sha_known(sha: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-/// Normalize a candidate build SHA to the log-safe form: a 40-char lowercase
-/// hex commit SHA passes through, anything else (absent, empty, truncated,
-/// uppercase, non-hex) becomes [`BUILD_SHA_UNKNOWN`]. Never logs the raw
-/// candidate; an invalid value is dropped, never trusted. Mirrors
-/// `nntune_logging::parse_build_sha`; a future stream transport calls this on
-/// its build-SHA var before inserting `build_sha` into [`LogFields`].
 #[must_use]
 pub fn normalize_build_sha(raw: Option<&str>) -> String {
     match raw {
@@ -105,9 +45,6 @@ pub fn normalize_build_sha(raw: Option<&str>) -> String {
     }
 }
 
-/// Stream event rule from the standard: lowercase `[a-z0-9_.]`, non-empty, no
-/// leading/trailing `.`/`_`, max 96 chars. No dot required (legacy
-/// vocabulary such as `play_start` stays valid).
 #[must_use]
 pub fn is_valid_event(event: &str) -> bool {
     !event.is_empty()
@@ -119,15 +56,11 @@ pub fn is_valid_event(event: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
 }
 
-/// Level names from the standard.
 #[must_use]
 pub fn is_valid_level(level: &str) -> bool {
     matches!(level, "debug" | "info" | "warn" | "error")
 }
 
-/// Timestamp shape gate: RFC 3339 UTC ending in `Z` with a `T` separator.
-/// Full calendar validation lives in the acceptance tests; this keeps a
-/// malformed caller timestamp from becoming a conforming-looking line.
 #[must_use]
 pub fn is_valid_ts(ts: &str) -> bool {
     let bytes = ts.as_bytes();
@@ -175,9 +108,6 @@ const BANNED_NAME_PARTS: &[&str] = &[
     "surname",
 ];
 
-/// A `fields` key is banned when it names personal data or credentials. Same
-/// rule as the shared emitter: an `ip` path component (without flagging
-/// `ship_id`/`zip_code`), a name component, or any credential fragment.
 #[must_use]
 pub fn is_banned_field_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
@@ -203,7 +133,6 @@ const SECRET_VALUE_PREFIXES: &[&str] = &[
 const SECRET_VALUE_MARKERS: &str =
     "password= password: secret= secret: apikey= api_key= authorization: authorization=";
 
-/// Reject known credential prefixes and inline credential markers.
 #[must_use]
 pub fn looks_like_secret_value(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
@@ -217,14 +146,12 @@ pub fn looks_like_secret_value(value: &str) -> bool {
         .any(|marker| lower.contains(marker))
 }
 
-/// True for dotted-quad IPv4 values with in-range octets.
 #[must_use]
 pub fn looks_like_ipv4_value(value: &str) -> bool {
     let parts: Vec<&str> = value.split('.').collect();
     parts.len() == 4 && parts.iter().all(|part| part.parse::<u8>().is_ok())
 }
 
-/// An `addr@domain.tld` shape is an email address and is rejected.
 #[must_use]
 pub fn looks_like_email_value(value: &str) -> bool {
     let mut parts = value.split('@');
@@ -236,13 +163,11 @@ pub fn looks_like_email_value(value: &str) -> bool {
     }
 }
 
-/// True for IPv6 literals, including IPv4-mapped addresses.
 #[must_use]
 pub fn looks_like_ipv6_value(value: &str) -> bool {
     value.parse::<std::net::Ipv6Addr>().is_ok()
 }
 
-/// Why a field was refused, without echoing rejected input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FieldRejection {
     BannedKey(String),
@@ -252,7 +177,6 @@ pub enum FieldRejection {
     Limit,
 }
 
-/// A flat `fields` value: strings, integers, booleans, or null. No nesting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FieldValue {
     Str(String),
@@ -262,7 +186,6 @@ pub enum FieldValue {
     Null,
 }
 
-/// A flat field map validated at insertion.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LogFields {
     fields: Vec<(String, FieldValue)>,
@@ -390,13 +313,6 @@ fn push_quoted(text: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Render one newline-delimited JSON log line (no trailing newline) with
-/// exactly the six schema keys in canonical order:
-/// `ts`, `level`, `worker`, `trace_id`, `event`, `fields`.
-///
-/// Returns `None` — never a line — when the trace ID, event, level,
-/// timestamp, or any field fails validation. `fields` were already checked
-/// at insert time, so `None` here means a bad envelope argument.
 #[must_use]
 pub fn render_log_line(
     ts: &str,
@@ -442,12 +358,12 @@ mod tests {
         assert!(is_valid_trace_id("00000000000000000000000000000000"));
         for bad in [
             "",
-            "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6",      // 31 chars
-            "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c0",    // 33 chars
-            "9F3A4C2E1B5D4F6A8C7E9D0B1A2F4E6C",     // uppercase
-            "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6g",     // non-hex
-            "9f3a4c2e-1b5d-4f6a-8c7e-9d0b1a2f4e6c", // dashes
-            " Bearer abc123",                       // credential-like
+            "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6",
+            "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c0",
+            "9F3A4C2E1B5D4F6A8C7E9D0B1A2F4E6C",
+            "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6g",
+            "9f3a4c2e-1b5d-4f6a-8c7e-9d0b1a2f4e6c",
+            " Bearer abc123",
         ] {
             assert!(!is_valid_trace_id(bad), "accepted {bad}");
         }

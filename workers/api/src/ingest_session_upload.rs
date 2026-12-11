@@ -1,5 +1,3 @@
-//! Recover a committed programmatic upload intent and its scoped write lease.
-
 use nntune_core::media_envelope::{matches_scheme2, EnvelopeContext};
 use nntune_ingest::multipart::{session_outcome::CompletionScope, session_upload::begin};
 use tokio_postgres::{types::Type, Client};
@@ -27,8 +25,6 @@ impl From<UploadError> for PartError {
     }
 }
 
-/// Exact durable inputs. The provider ID is recovered separately through the
-/// handoff and only the holder of the current scoped authority may use these.
 pub struct UploadIntent {
     pub context: EnvelopeContext,
     pub record: [u8; 230],

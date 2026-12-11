@@ -1,5 +1,3 @@
-// Post-launch production feature arm: programmatic ingest Hyperdrives, Stream and API arm readback and apex smoke.
-// All diagnostics are fixed strings. Never print provider objects or secret-bearing exception text.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -28,7 +26,6 @@ const STREAM = 'nntune-stream';
 const MB = 'nntune-mb-production';
 const LEGACY_MB_HYPERDRIVES = ['f446a99b2ae147549049d6d02298eb48', '1c6460d5112448888031973c87f671bc'];
 const KOFRA = { bucket: 'nntune-prod', endpoint: 'https://s3.kofra.app', regions: ['auto', 'us-east-1'] };
-// Shared custody both Workers need while playback is armed. Stream alone holds the read-only pair.
 const PLAYBACK_SECRETS = ['PRIVATE_PLAYBACK_ROOT_KEY', 'PRIVATE_PLAYBACK_CUSTODY_SECRET', 'PLAY_GRANT_SECRET',
   'METER_SINK_SECRET'];
 const STREAM_READ_SECRETS = ['PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID', 'PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY'];
@@ -38,7 +35,6 @@ const STREAM_NEVER = ['PRIVATE_PLAYBACK_READ_OBSERVATION', 'PRIVATE_PRODUCTION_S
 const API_NEVER_READ = [...STREAM_READ_SECRETS, 'PRIVATE_PLAYBACK_S3_ACCESS_KEY_ID',
   'PRIVATE_PLAYBACK_S3_SECRET_ACCESS_KEY'];
 const FINGERPRINT = /^[0-9a-f]{64}$/;
-// Headless `ntk_` playback rides on an API arm whose ingest and playback arms are both on.
 const STREAM_ORIGIN = 'https://stream.' + DOMAIN;
 const ART_ORIGIN = 'https://art.' + DOMAIN;
 const HEADLESS = { HEADLESS_PLAYBACK: '1', STREAM_PUBLIC_ORIGIN: STREAM_ORIGIN };
@@ -77,14 +73,12 @@ export async function checkStreamDomain(api, account, zone) {
     !routes.some(route => routeCoversPlay(route?.pattern, host)), 'Production stream domain differs');
 }
 
-// The armed Worker must carry the custody fingerprint this job rendered, when the job rendered one.
 function fingerprint(byName, env) {
   const value = byName.get('PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT')?.text;
   return FINGERPRINT.test(value ?? '') && (!env.EXPECTED_CUSTODY_FINGERPRINT ||
     value === env.EXPECTED_CUSTODY_FINGERPRINT) ? value : null;
 }
 
-// The protected Environment's playback pins. Only an explicit `true` arms playback.
 function playback(env) {
   if (env.PRIVATE_PLAYBACK_PRODUCTION_ENABLED !== 'true') return null;
   const pins = Object.fromEntries(['ENVIRONMENT', 'LIBRARY', 'S3_CONFIGURATION', 'ROOT_VERSION']
@@ -122,7 +116,6 @@ async function mbPrior(api, account, recovering = false) {
   const inventory = await api(path, 'GET', undefined, true);
   if (!inventory) return { version: 'absent' };
   const active = inventory.result?.deployments?.[0];
-  // A known split rollout triggers recovery but cannot count as a confirmed serving version.
   if (recovering && UUID.test(active?.id) && active.strategy === 'percentage' &&
     Array.isArray(active.versions) && active.versions.length > 1 &&
     active.versions.every(row => UUID.test(row?.version_id) && Number.isFinite(row.percentage) &&
@@ -149,7 +142,7 @@ async function checkMusicBrainzWorker(api, env, armed) {
   const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, PRODUCTION_ZONE_ID: zone } = env;
   await checkMusicBrainzBoundary(api, account, zone);
   const { live, byName } = await versionBindings(api, account, MB);
-  requireMatch(text(byName, { BUILD_SHA: sha, ENVIRONMENT: 'production' }) && !byName.has('MB_BACKEND') && (armed
+  requireMatch(text(byName, { BUILD_SHA: sha, ENVIRONMENT: 'production' }) && (armed
     ? text(byName, { ART_ENABLED: '1' }) && !byName.has('MB_STAGING_DISABLED') &&
       byName.get('MB_DB')?.type === 'hyperdrive' && byName.get('MB_DB').id === env.PRODUCTION_MB_HYPERDRIVE_ID &&
       byName.get('MB_CACHE')?.type === 'kv_namespace' &&
@@ -242,7 +235,6 @@ export async function setArtworkRoute(api, env, armed, request = fetch, wait = d
   } catch (error) {
     if (!prior) {
       try {
-        // The serialized phase confirmed absence before POST. Recover a lost response by exact ownership.
         const id = created ?? (await find())?.id;
         if (id) await api(routesPath + '/' + id, 'DELETE', undefined, true);
         requireMatch(!await find(), 'Production artwork route still serves');
@@ -254,7 +246,6 @@ export async function setArtworkRoute(api, env, armed, request = fetch, wait = d
   }
 }
 
-// Read back the serving Stream version for the exact build and playback state.
 export async function checkFeatureStream(api, env, armed) {
   const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha } = env;
   const pins = armed ? playback(env) : null;
@@ -290,8 +281,6 @@ function ingestTarget(env, binding) {
   return { id, user, kind, name: `nntune-ingest-${kind.toLowerCase()}-production` };
 }
 
-// Reviewed per-login role CONNECTION LIMIT and Hyperdrive pool cap. verify-logins proves the live role limit.
-// Read lazily, inside the CLI's fixed-text handler, so modes that never check an ingest pool never depend on it.
 const PLAN_PATH = new URL('./production-ingest-connection-plan.json', import.meta.url);
 
 // Hyperdrive's origin_connection_limit is a soft cap (Window 3 saw it overshoot by one), and its default of 60
@@ -314,7 +303,6 @@ export async function checkMusicBrainzHyperdrive(api, env) {
     appBranch && readerBranch !== appBranch && database === 'postgres',
   'Production MusicBrainz reader pins differ');
   const config = await checkHyperdrive(api, { account, hyperdrive, host, user, database }, env);
-  // The provisioning plan gives this role six connections, allowing one beyond the pool cap.
   const reviewedCap = 5;
   requireMatch(env.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT === String(reviewedCap) && config.origin_connection_limit === reviewedCap,
     'Production MusicBrainz pool differs');
@@ -327,14 +315,12 @@ export function ingestConnectionPlan(kind, plan = JSON.parse(readFileSync(PLAN_P
   return { pool: login.hyperdrive_origin_connection_limit, role: login.role_connection_limit, headroom: plan.headroom };
 }
 
-// The create request for one login: cache-disabled, verify-full and capped at the reviewed pool.
 function ingestHyperdriveRequest(env, binding, { host, mtls, password }) {
   const { user, kind, name } = ingestTarget(env, binding);
   return { name, mtls, caching: { disabled: true }, origin_connection_limit: ingestConnectionPlan(kind).pool,
     origin: { database: 'nntunev2_production', scheme: 'postgres', host, port: 5432, user, password } };
 }
 
-// The shared checks, then the live pool cap against the login's reviewed role limit.
 async function checkIngestHyperdrive(api, target, env, kind) {
   const config = await checkHyperdrive(api, target, env);
   const { role, headroom } = ingestConnectionPlan(kind);
@@ -350,7 +336,6 @@ async function checkFulfilmentHyperdrive(api, account, env) {
   await checkIngestHyperdrive(api, { account, host: env.PRODUCTION_DB_HOST, user, hyperdrive }, env, 'WRITER');
 }
 
-// Two separate cache-disabled verify-full configurations, one per dedicated login.
 export async function provisionIngestHyperdrives(api, { account, host }, env) {
   const mtls = hyperdriveTlsPolicy(env);
   await checkHyperdriveCa(api, account, mtls.ca_certificate_id);
@@ -381,8 +366,6 @@ function checkApiMusicBrainzBinding(byName, mirror) {
     : binding === undefined, 'Production API MusicBrainz binding differs');
 }
 
-// Read back the serving API version for the exact build and arm state.
-// Playback rides on the API arm only while the protected Environment enables it; disarm turns it off.
 export async function checkFeatureApi(api, env, armed) {
   const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, PRODUCTION_API_HYPERDRIVE_ID: app } = env;
   const pins = armed ? playback(env) : null;
@@ -415,7 +398,6 @@ export async function checkFeatureApi(api, env, armed) {
       PRIVATE_PLAYBACK_S3_CONFIGURATION: pins.S3_CONFIGURATION, PRIVATE_PLAYBACK_ROOT_VERSION: pins.ROOT_VERSION,
     }) && byName.get('STREAM')?.type === 'service' && byName.get('STREAM').service === STREAM &&
       secrets(byName, [...PLAYBACK_SECRETS, 'PRIVATE_LISTENING_COHORT']), 'Production API playback arm differs');
-    // The serving Stream must still be the same-build arm holding the same custody set.
     const stream = await checkFeatureStream(api, env, true);
     requireMatch(fingerprint(byName, env) === stream.fingerprint, 'Production API playback arm differs');
   } else {
@@ -453,7 +435,6 @@ export async function checkFeatureApi(api, env, armed) {
   return live;
 }
 
-// Through the Access service token while Access guards the apex: health at the exact build and, when armed, ingest authority.
 export async function smokeApex(env, armed, request = fetch, wait = delay) {
   const base = 'https://' + DOMAIN;
   const healthPath = '/healthz';
@@ -466,15 +447,12 @@ export async function smokeApex(env, armed, request = fetch, wait = delay) {
         signal: AbortSignal.timeout(5000) });
       const body = health.ok ? await health.json() : null;
       requireMatch(body?.ok === true && body.build_sha === env.DEPLOY_SHA, 'Production API build differs');
-      // The workflow checks the disarmed flag and bindings on the serving version before smoke.
       if (armed) {
         const create = await request(base + ingestPath, { method: 'POST', redirect: 'manual',
           cache: 'no-store', signal: AbortSignal.timeout(5000), headers: { ...headers, 'content-type': 'application/json' },
           body: '{}' });
         const reply = await create.json().catch(() => null);
         requireMatch(create.status === 401 && reply?.error === 'unauthenticated', 'Production ingest route state differs');
-        // The admitted credential authenticates through both logins and the policy, then a
-        // library outside the policy is refused before any session or storage write.
         const bearer = env.PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER;
         requireMatch(/^ntk_[A-Za-z0-9]{43}$/.test(bearer ?? ''), 'Production ingest smoke bearer missing');
         const scoped = await request(base + ingestPath, { method: 'POST', redirect: 'manual',
@@ -485,7 +463,6 @@ export async function smokeApex(env, armed, request = fetch, wait = delay) {
             title: 'smoke', artist: 'smoke' }) });
         const refused = await scoped.json().catch(() => null);
         requireMatch(scoped.status === 403 && refused?.error === 'forbidden', 'Production ingest authority differs');
-        // A fresh session ID passes scope authorization and reaches the writer's status lookup.
         const status = await request(base + ingestPath + '/' + randomUUID(), { method: 'GET', redirect: 'manual',
           cache: 'no-store', signal: AbortSignal.timeout(10_000),
           headers: { ...headers, authorization: 'Bearer ' + bearer } });
@@ -493,7 +470,6 @@ export async function smokeApex(env, armed, request = fetch, wait = delay) {
         requireMatch(status.status === 404 && missing?.error === 'not_found', 'Production ingest writer lookup differs');
       }
       if (headless(env, armed)) {
-        // The advertised origin is attached and refuses a request without a grant. Not a playback proof.
         const play = await request(STREAM_ORIGIN + '/play/feature-arm-smoke', { redirect: 'manual', cache: 'no-store',
           signal: AbortSignal.timeout(5000) });
         requireMatch(play.status === 401, 'Production stream origin differs');
@@ -525,7 +501,6 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     return null;
   }
   if (mode === 'hyperdrive') return provisionIngestHyperdrives(api, { account, host: env.PRODUCTION_DB_HOST }, env);
-  // The serving version before a deploy is the same-job rollback target.
   if (mode === 'prior') return serving(api, account, API);
   if (mode === 'api-mb-readback') {
     const { byName } = await versionBindings(api, account, API);
@@ -535,8 +510,6 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     return null;
   }
   if (mode === 'prior-mb') return mbPrior(api, account, true);
-  // A first launch admitted on a staging receipt never seeded Stream: no rollback target exists, and
-  // nothing routes to it until an API playback arm reads it back armed.
   if (mode === 'prior-stream') {
     const deployments = `/accounts/${account}/workers/scripts/${STREAM}/deployments`;
     if (!(await api(deployments, 'GET', undefined, true))) return { version: 'absent' };
@@ -566,22 +539,18 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
       const db = byName.get('MB_DB');
       requireMatch(live.version === prior.version && (!db || db.type === 'hyperdrive' && approvedMirrorId(db.id, env)),
         'Prior MusicBrainz version changed or binds an unapproved Hyperdrive');
-      requireMatch(!byName.has('MB_BACKEND'), 'Prior MusicBrainz version binds a snapshot selector');
     }
     return prior;
   }
-  // Immediately before an armed headless deploy: the stream host is still the production Stream's alone.
   if (check === 'stream-domain') {
     requireMatch(state === 'arm' && headless(env, true), 'Production headless playback is not enabled');
     return checkStreamDomain(api, account, zone);
   }
-  // Before an API playback deploy: the rendered custody must already match the serving Stream.
   if (check === 'custody') {
     requireMatch(state === 'arm' && playback(env) && FINGERPRINT.test(env.EXPECTED_CUSTODY_FINGERPRINT ?? ''),
       'Production playback is not enabled');
     return checkFeatureStream(api, env, true);
   }
-  // After an API deploy without playback: remove an inherited cohort. The delete deploys a new version.
   if (check === 'drop-music-fixture') {
     requireMatch(state === 'off' && env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED !== 'true', 'Unsupported feature mode');
     const { live, byName } = await versionBindings(api, account, API);
@@ -599,8 +568,6 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     }
     return null;
   }
-  // Stream changes shared custody, so both Stream phases need the API playback route already off.
-  // An API playback arm needs the same-build Stream armed with the same storage configuration.
   if (check === 'stream-verify') {
     requireMatch(state === 'off' || playback(env), 'Production playback is not enabled');
     const apiLive = await versionBindings(api, account, API);

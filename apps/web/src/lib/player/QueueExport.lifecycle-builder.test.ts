@@ -8,11 +8,6 @@ const sources = import.meta.glob('./QueueExport.svelte', {
 }) as Record<string, string>;
 const QUEUE = createQueue([{ id: 'one', title: 'Title', artist: 'Artist', streamUrl: '' }]);
 
-/** Run the real component handlers/effects, replacing only Svelte cells and
- * browser I/O. Protected browser acceptance covers actual effect scheduling,
- * rendered controls, clipboard contents and downloaded bytes. These cases
- * catch leaked Blob URLs and stale settlements across auth/action/teardown.
- */
 function component() {
 	const source = sources['./QueueExport.svelte'];
 	const script = source.slice(source.indexOf('>') + 1, source.indexOf('</script>'));

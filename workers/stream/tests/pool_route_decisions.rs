@@ -1,18 +1,5 @@
-//! Pool route-decision matrix: refusals happen before any dial.
-//!
-//! Pins `decide_pool_action` over method x path x owner-name: wrong method,
-//! unknown path, owner-less right route (refused before any dial), and the
-//! six named-route successes (`POST /probe` -> `RunProbe`,
-//! `POST /body` -> `RunBody`, `POST /delivered` -> `RunDelivered`,
-//! `POST /admit` -> `RunAdmit`, `POST /play-open` -> `RunPlayOpen`,
-//! `POST /piece` -> `RunPiece`). Every refusal yields `Respond(..)` and never
-//! a `Run*` action; the three `ProbeDecision` renderings (status/body)
-//! are pinned so a swapped matrix or a `503 -> 200` mutant turns this suite
-//! red. Pure calls only: no sockets, providers, or Durable Objects.
-
 use nntune_stream::routes::{decide_pool_action, PoolAction, ProbeDecision};
 
-/// One matrix cell: input triple plus the exact expected action.
 struct Cell {
     method: &'static str,
     path: &'static str,
@@ -22,7 +9,6 @@ struct Cell {
 
 fn matrix() -> Vec<Cell> {
     vec![
-        // Named routes with an owner name: the only cells that run.
         Cell {
             method: "POST",
             path: "/probe",
@@ -83,7 +69,6 @@ fn matrix() -> Vec<Cell> {
             has_owner: true,
             expected: PoolAction::Respond(ProbeDecision::NotFound),
         },
-        // Owner-less right route: refused before any dial.
         Cell {
             method: "POST",
             path: "/probe",
@@ -114,9 +99,6 @@ fn matrix() -> Vec<Cell> {
             has_owner: true,
             expected: PoolAction::Respond(ProbeDecision::NotFound),
         },
-        // Wrong method on right paths: 404 even with (and without) owner.
-        // Method/path is checked before ownership, so an owner-less
-        // wrong-method request is NotFound, not OwnerMissing.
         Cell {
             method: "GET",
             path: "/probe",
@@ -177,7 +159,6 @@ fn matrix() -> Vec<Cell> {
             has_owner: true,
             expected: PoolAction::Respond(ProbeDecision::NotFound),
         },
-        // Unknown path with the right method: 404 either way.
         Cell {
             method: "POST",
             path: "/",

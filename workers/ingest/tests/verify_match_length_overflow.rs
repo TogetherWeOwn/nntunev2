@@ -1,24 +1,3 @@
-//! Regression: ingest verify length-fallback overflow fails closed.
-//!
-//! The length fallback in `match_set_file` must never panic on segment-size
-//! overflow (debug) nor match a wrapped length (release). The loader's
-//! checked geometry fold already rejects overflowing part geometry with the
-//! permanent `"file geometry out of bounds"` error before any allocation;
-//! the matcher must agree by refusing to compute an unchecked sum.
-//!
-//! Both cases drive the public `run_verifying_step` with bounded,
-//! metadata-only spool records and tiny present scratch objects — no
-//! buffers of the declared enormous sizes are ever allocated:
-//!
-//! - overflow: three all-present segments sized `[2^63, 2^63, 1]` whose
-//!   true sum overflows `u64` (wrapping to `1` in release). The par2 set
-//!   covers a 1-byte file, so a wrapped sum would falsely match. The step
-//!   must return the exact permanent geometry error, never panic and never
-//!   stage a wrapped-length match.
-//! - control: one all-present 1-byte segment over the same 1-byte par2 set
-//!   with an obfuscated name. The unique length match still applies and the
-//!   step completes healthy, proving valid matching is unchanged.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -41,8 +20,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
     h.update(bytes);
     hex::encode(h.finalize())
 }
-
-// --- par2 set builder (same wire rules as the verifying e2e) ---
 
 fn packet(set_id: &[u8; 16], kind: &[u8; 16], body: &[u8]) -> Vec<u8> {
     let mut aligned = body.to_vec();
@@ -115,9 +92,6 @@ fn par2_set(name: &str, data: &[u8], recovery_blocks: u32) -> Vec<u8> {
     set
 }
 
-// --- driver doubles ---
-
-/// No fetch may happen: every segment is pre-spooled, so any fetch is a bug.
 struct NoFetch;
 
 impl BodySource for NoFetch {
@@ -186,7 +160,6 @@ fn parsed(name: &str, is_par2: bool, segments: usize) -> ParsedFile {
     }
 }
 
-/// Stage the par2 index as one assembled object so `load_sets` parses it.
 fn stage_par2(scratch: &MemoryScratch, progress: &mut VerifyProgress, set_bytes: &[u8]) {
     let key = VerifyProgress::file_key(JOB, 0, 0, PAR2_NAME);
     let staged = StagedFile {
@@ -207,8 +180,6 @@ fn stage_par2(scratch: &MemoryScratch, progress: &mut VerifyProgress, set_bytes:
     progress.staged.insert(0, staged);
 }
 
-/// Pre-spool the data file (index 1) with the given declared sizes, each
-/// backed by a tiny present scratch object. Returns the declared sizes.
 fn prespool(
     scratch: &MemoryScratch,
     progress: &mut VerifyProgress,
@@ -228,8 +199,6 @@ fn prespool(
             size_refused: false,
         });
     }
-    // The scratch objects stay tiny: the test never materializes the
-    // declared enormous lengths.
     let total_staged: usize = scratch
         .objects
         .borrow()
@@ -257,11 +226,6 @@ fn files_for(segments: usize) -> Vec<ParsedFile> {
 
 #[tokio::test]
 async fn match_length_overflow_fails_closed_with_geometry_error() {
-    // A 1-byte file: its recovery entry has length 1, exactly the value a
-    // wrapping `[2^63, 2^63, 1]` sum would falsely produce in release
-    // (2^63 + 2^63 wraps to 0, + 1 = 1). The step must not panic (debug)
-    // nor claim that wrapped match (release); it must report the loader's
-    // exact permanent geometry error.
     let data = b"X".to_vec();
     let set_bytes = par2_set(REAL_NAME, &data, 1);
     let scratch = MemoryScratch::default();
@@ -293,7 +257,6 @@ async fn match_length_overflow_fails_closed_with_geometry_error() {
         Err(VerifyError::Permanent(GEOMETRY_ERROR.into())),
         "overflowing match length must fail closed with the exact geometry error"
     );
-    // Nothing staged for the overflowing file: no wrapped-length match.
     assert!(
         !progress.staged.contains_key(&1),
         "the overflowing file must not stage"
@@ -302,8 +265,6 @@ async fn match_length_overflow_fails_closed_with_geometry_error() {
 
 #[tokio::test]
 async fn non_overflow_length_match_still_completes() {
-    // Control over the same 1-byte set: one present 1-byte segment with an
-    // obfuscated name still matches by unique length and stages healthy.
     let data = b"X".to_vec();
     let set_bytes = par2_set(REAL_NAME, &data, 1);
     let scratch = MemoryScratch::default();

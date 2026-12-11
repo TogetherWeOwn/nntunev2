@@ -1,4 +1,3 @@
-/** Route-owned authority for queue edits and explicit playback attempts. */
 export function createQueueRevision() {
 	let revision = 0;
 	let alive = true;

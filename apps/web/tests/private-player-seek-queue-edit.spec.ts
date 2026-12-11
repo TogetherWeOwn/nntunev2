@@ -14,7 +14,7 @@ const prefixBytes = 512 * 1024;
 
 function silentWav() {
 	const sampleRate = 48_000;
-	const bytesPerFrame = 4; // Stereo 16-bit PCM.
+	const bytesPerFrame = 4;
 	const bytesPerSecond = sampleRate * bytesPerFrame;
 	const dataBytes = duration * bytesPerSecond;
 	const wav = Buffer.alloc(44 + dataBytes);
@@ -53,7 +53,6 @@ for (const paused of [false, true]) {
 				if (start > end) return route.fulfill({ status: 416, headers: { 'content-range': `bytes */${wav.length}` } });
 				if (request.url().startsWith(`${playsUrl}/media/${current.id}/`)) {
 					if (!range) return route.fulfill({ status: 416 });
-					// Hold sequential prefetch so a distant seek must open its own Range request.
 					if (start > 0 && start <= prefixBytes) return;
 					if (start === 0) end = Math.min(end, prefixBytes - 1);
 					else {

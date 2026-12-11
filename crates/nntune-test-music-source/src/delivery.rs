@@ -1,5 +1,3 @@
-//! Short-lived signed file links and signed completion callbacks.
-
 use std::collections::BTreeMap;
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -9,7 +7,6 @@ use sha2::Sha256;
 use crate::jobs::hex;
 use crate::{error, respond, MusicSourceStub, Response, State};
 
-/// A completion callback the stub wants delivered to `url`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Callback {
     pub url: String,
@@ -23,8 +20,6 @@ fn hmac_hex(key: &[u8], message: &[u8]) -> String {
     hex(&mac.finalize().into_bytes())
 }
 
-/// `sha256=<hex HMAC-SHA256(key, "<timestamp>.<body>")>`, the value of
-/// `X-Music-Source-Signature`.
 pub fn callback_signature(key: &str, timestamp: u64, body: &[u8]) -> String {
     let mut message = format!("{timestamp}.").into_bytes();
     message.extend_from_slice(body);
@@ -32,8 +27,6 @@ pub fn callback_signature(key: &str, timestamp: u64, body: &[u8]) -> String {
 }
 
 impl MusicSourceStub {
-    /// Callbacks of jobs terminal at `now`, each yielded exactly once and
-    /// timestamped and signed at `now`, when it is released for delivery.
     pub fn take_callbacks(&self, now: u64) -> Vec<Callback> {
         let mut state = self.state.lock().unwrap();
         let mut callbacks = Vec::new();
@@ -65,8 +58,6 @@ impl MusicSourceStub {
         hmac_hex(&self.config.link_secret, message.as_bytes())
     }
 
-    /// `GET /v1/jobs/{id}/files`: every stored file with a signed URL that
-    /// shares one expiry. Empty until the job is `done`.
     pub(crate) fn files(&self, state: &State, key: &str, job_id: &str, now: u64) -> Response {
         let Some(job) = self.find(state, key, job_id) else {
             return error(404, "not_found", "unknown job");
@@ -89,8 +80,6 @@ impl MusicSourceStub {
         )
     }
 
-    /// Serves a stored file for a valid link before `expires`. Like every
-    /// other route it also needs the key that owns the job.
     pub(crate) fn file(
         &self,
         state: &State,

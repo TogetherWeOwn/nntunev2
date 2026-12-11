@@ -1,10 +1,3 @@
-//! Per-member approval for API-key playback (migration 0101).
-//!
-//! While the `api_playback_approval_required` setting is on, a member's
-//! `stream:read` key may start a play only when an admin approved that member.
-//! A service account is never gated. Heartbeat and end are never gated, so a
-//! play in flight finishes.
-
 use serde::Serialize;
 use tokio_postgres::types::Type;
 
@@ -12,7 +5,6 @@ use crate::admin::SettingKey;
 use crate::handlers::{AdminWriteOutcome, StoreError};
 use crate::postgres::{PgConnect, PgQuery};
 
-/// Most holders one overview lists; the totals still count every holder.
 const LIST_LIMIT: i64 = 200;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -36,9 +28,6 @@ fn count(value: i64) -> Result<u64, StoreError> {
     u64::try_from(value).map_err(|_| StoreError)
 }
 
-/// Whether `user_id` may start a play with an API key now: always while the
-/// switch is off, and for a service account or an approved member while on.
-/// One query, and the CASE keeps the lookups off the path while it is off.
 pub(crate) async fn allowed_on(client: &impl PgQuery, user_id: &str) -> Result<bool, StoreError> {
     let key = SettingKey::ApiPlaybackApprovalRequired.as_str();
     let row = client
@@ -53,9 +42,6 @@ pub(crate) async fn allowed_on(client: &impl PgQuery, user_id: &str) -> Result<b
     Ok(row.try_get::<_, bool>(0)?)
 }
 
-/// The switch, the members whose keys the switch would gate, and the approved
-/// members, at `now`. A holder is a non-service member with an active
-/// `stream:read` key, or any approved member. No key material is read.
 pub(crate) async fn overview_on(client: &impl PgQuery, now: u64) -> Result<Overview, StoreError> {
     let key = SettingKey::ApiPlaybackApprovalRequired.as_str();
     let now = i64::try_from(now).map_err(|_| StoreError)?;
@@ -95,7 +81,6 @@ pub(crate) async fn overview_on(client: &impl PgQuery, now: u64) -> Result<Overv
     let first = rows.first().ok_or(StoreError)?;
     let mut holders = Vec::with_capacity(rows.len());
     for row in &rows {
-        // The totals row has no holder when nothing is listed.
         let Some(user_id) = row.try_get::<_, Option<String>>("user_id")? else {
             continue;
         };
@@ -118,10 +103,6 @@ pub(crate) async fn overview_on(client: &impl PgQuery, now: u64) -> Result<Overv
     })
 }
 
-/// Approve or revoke one member in one transaction, like the role and
-/// settings writes: serialize admin writes, re-read the actor's role, fence
-/// a missing or deleting subject, then write and audit. Asking for the state
-/// the member already has writes and audits nothing.
 pub(crate) async fn set_approval_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,

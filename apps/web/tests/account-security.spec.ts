@@ -34,8 +34,6 @@ test('account security confirms before revoking sessions and redirects after suc
 	const revoke = page.getByRole('button', { name: /sign out everywhere/i });
 	await expect(revoke).toBeVisible();
 
-	// The first confirmation is declined; no session-revocation request may
-	// be sent until the user explicitly accepts the destructive action.
 	await Promise.all([page.waitForEvent('dialog').then((dialog) => dialog.dismiss()), revoke.click()]);
 	expect(revokePosts).toBe(0);
 

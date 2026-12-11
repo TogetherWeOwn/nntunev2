@@ -1,67 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-/**
- * RED acceptance for the session-local demo recently-played list.
- *
- * OWNERSHIP: Test-Author owned. The paired Builder implements
- * `apps/web/src/lib/player/recentlyPlayed.ts` to satisfy this file and must
- * not edit it; a wrong test comes back to the acceptance card instead.
- *
- * RED MECHANISM: the module under test does not exist yet, so it is loaded
- * through a variable-specifier dynamic import (a static import would fail
- * `pnpm check` with TS2307 and fail vitest at collection — both are
- * import failures, not assertion RED). Every case gates on `requireModule`,
- * whose `not.toBeNull()` assertion names the case ID: on current code each
- * case fails as an assertion with expected (the locked contract) vs actual
- * (module missing). After the build the same assertions run against the
- * real module with no edits here.
- *
- * LOCKED CONTRACT (`apps/web/src/lib/player/recentlyPlayed.ts`):
- * - `RECENTLY_PLAYED_STORAGE_KEY = 'nntune:demo-recently-played:v1'`.
- * - `MAX_RECENTLY_PLAYED = 10`.
- * - `interface RecentEntry { trackId: string; playedAt: number }` where
- *   `playedAt` is a unix-epoch-milliseconds timestamp.
- * - `createRecentlyPlayedStore({ storage, storageKey?, now? })` where
- *   `storage` is `Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>`,
- *   `storageKey` defaults to `RECENTLY_PLAYED_STORAGE_KEY`, and `now`
- *   defaults to `Date.now`. All storage access is fail-soft: throwing or
- *   corrupt stores degrade to "no entries", never throw.
- * - `store.entries()`: entries most-recent-first as a snapshot (mutating
- *   the returned array never corrupts the store).
- * - `store.record(trackId, playedAt = now())`: prepends
- *   `{ trackId, playedAt }`, moving an existing entry for the track to the
- *   front with the new timestamp (replay-to-front dedupe, never a
- *   duplicate), then caps to `MAX_RECENTLY_PLAYED` distinct tracks by
- *   dropping the oldest. `playedAt` is stored verbatim (no rounding).
- *   Empty/blank track ids and non-finite or negative `playedAt` values are
- *   ignored (no write, no throw).
- * - `store.replay(trackId)`: moves the existing entry for the track to the
- *   front with a refreshed `now()` timestamp. Unknown or blank ids are a
- *   no-op: replay never invents an entry (the page only renders replay
- *   actions for listed entries).
- * - `store.clear()`: empties the list and persists `[]`. Never throws.
- * - Serialized shape (pinned so the browser suite can seed deterministically
- *   and the page shares one reader): the key holds a JSON array of
- *   `{ trackId, playedAt }`, most-recent-first, e.g.
- *   `[{"trackId":"demo-track","playedAt":1729600000000}]`. Non-array JSON
- *   falls back to empty; malformed entries inside the array (non-object,
- *   blank/non-string id, non-finite/negative playedAt) are skipped;
- *   repeated ids dedupe keeping the first (most recent); loads cap at 10.
- * - `formatRecentPlayedAt(playedAt, now)`: relative label — under 60s is
- *   `'just now'` (future timestamps clamp here too), under 60min is
- *   `'<N> min ago'`, under 24h is `'<N> hr ago'`, otherwise `'<N> d ago'`.
- *
- * CASE INDEX (stable IDs; RP-B-* live in tests/demo-recently-played.spec.ts):
- * RP-U-01 storage key pin, RP-U-02 cap pin, RP-U-03 record shape/order,
- * RP-U-04 default playedAt, RP-U-05 most-recent-first, RP-U-06 re-record
- * dedupe, RP-U-07 cap eviction, RP-U-08 replay to front, RP-U-09 replay
- * unknown no-op, RP-U-10 blank id ignored, RP-U-11 bad playedAt ignored,
- * RP-U-12 clear, RP-U-13 clear empty, RP-U-14 entries snapshot, RP-U-15
- * serialized shape, RP-U-16 reload round-trip, RP-U-17 corrupt fallback,
- * RP-U-18 malformed entries skipped, RP-U-19 load dedupe, RP-U-20 load cap,
- * RP-U-21 throwing storage, RP-U-22 custom key, RP-U-23 relative labels.
- */
-
 interface RecentEntry {
 	trackId: string;
 	playedAt: number;
@@ -85,12 +23,6 @@ interface RecentlyPlayedModule {
 	formatRecentPlayedAt(playedAt: number, now: number): string;
 }
 
-/**
- * Deliberately typed `string` (not a literal): TypeScript resolves
- * literal dynamic imports at typecheck time, which would fail `pnpm check`
- * while the module does not exist yet. A `string` specifier defers to the
- * runtime, where vitest throws a catchable resolution error on RED.
- */
 const MODULE_SPECIFIER: string = './recentlyPlayed.js';
 
 async function loadModule(): Promise<RecentlyPlayedModule | null> {

@@ -1,10 +1,5 @@
-# guards: paths
 name: test-site-sweep
 
-# Tears down site `ts-nntunev2-pr<n>` when `preview:site` is removed or the PR closes, and
-# the hourly sweep retires any site whose PR is closed, merged, idle or expired. This runs
-# under pull_request_target, so the workflow and the sweep come from the default branch and
-# no PR code runs here.
 on:
   pull_request:
     paths:
@@ -23,8 +18,8 @@ on:
         default: ''
 
 permissions:
-  contents: read # Check out the sweep implementation.
-  pull-requests: read # Read the state of each test site's PR.
+  contents: read
+  pull-requests: read
 
 concurrency:
   group: test-site-sweep-${{ github.event.pull_request.number || 'protected' }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}

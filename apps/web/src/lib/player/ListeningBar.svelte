@@ -22,7 +22,6 @@
 		return () => { live = false; };
 	});
 
-	// Position moves between syncs; this only repaints it.
 	$effect(() => {
 		if (!playing) return;
 		const tick = setInterval(() => { now = performance.now(); }, 1000);
@@ -82,7 +81,6 @@
 		background: var(--nt-accent);
 		color: var(--nt-accent-fg);
 	}
-	/* The bar sits on top of whatever player bar is showing, and the page reserves room for both. */
 	:global(html:has(.nt-listening-bar)) { --nt-active-player-h: 2.75rem; }
 	:global(html:has(.nt-listening-bar):has(.nt-track-entry)) { --nt-active-player-h: 5.5rem; }
 	:global(html:has(.nt-listening-bar):has(.nt-player-row.sticky)) { --nt-active-player-h: calc(var(--nt-player-h) + 2.75rem); }
@@ -114,7 +112,6 @@
 	.volume input { inline-size: 6rem; accent-color: currentColor; }
 	@media (max-width: 799px) {
 		.nt-listening-bar { inset-inline: var(--nt-space-2); gap: var(--nt-space-1); border-radius: var(--nt-radius-pane); padding-inline: var(--nt-space-2); }
-		/* The name and the buttons need the room more than the leading glyph does. */
 		.nt-listening-bar > :global(svg:first-child) { display: none; }
 		.volume { display: none; }
 	}

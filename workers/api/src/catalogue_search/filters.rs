@@ -1,21 +1,11 @@
-//! Query tags: `artist:`, `album:`, `track:`, `genre:`, `label:`, `year:` and `tag:new` inside `q`.
-
-/// What the tags of a query ask for. A word that is not a well-formed tag
-/// (`foo:bar`, `year:97`, `artist:`) stays free text, so no query is refused
-/// for its tags.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filters {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub track: Option<String>,
-    /// The whole name of an artist's MusicBrainz genre.
     pub genre: Option<String>,
-    /// The whole name of a label that released the album.
     pub label: Option<String>,
-    /// `year:YYYY` or `year:YYYY-YYYY`, inclusive.
     pub years: Option<(i16, i16)>,
-    /// `tag:new`: released this calendar year. The mirror keeps only a year, so
-    /// this widens beyond "the last two weeks" until it holds a release date.
     pub new: bool,
 }
 
@@ -24,7 +14,6 @@ impl Filters {
         *self == Self::default()
     }
 
-    /// Only an artist's name and genres say anything about an artist.
     pub(super) fn fits_artists(&self) -> bool {
         self.album.is_none()
             && self.track.is_none()
@@ -33,13 +22,10 @@ impl Filters {
             && !self.new
     }
 
-    /// A track title says nothing about an album.
     pub(super) fn fits_albums(&self) -> bool {
         self.track.is_none()
     }
 
-    /// A year, genre or label alone would probe every recording in the mirror,
-    /// which takes seconds; tracks need a word, a name or a title to start from.
     pub(super) fn fits_tracks(&self, text: &str) -> bool {
         let broad =
             self.years.is_some() || self.new || self.genre.is_some() || self.label.is_some();
@@ -50,7 +36,6 @@ impl Filters {
             || self.track.is_some()
     }
 
-    /// Take the tags out of `q`; the rest, single-spaced, is the free text.
     pub(super) fn split(q: &str) -> (Self, String) {
         let mut filters = Self::default();
         let mut text: Vec<&str> = Vec::new();
@@ -69,8 +54,6 @@ impl Filters {
         (filters, text.join(" "))
     }
 
-    /// Read one tag from the start of `rest`; the text after it, or `None` when
-    /// `rest` does not open with a usable tag.
     fn take_tag<'a>(&mut self, rest: &'a str) -> Option<&'a str> {
         let (key, value) = rest.split_once(':')?;
         let key = key.to_ascii_lowercase();
