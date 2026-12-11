@@ -133,6 +133,22 @@ fn nonzero_exit_is_terminal_and_replayed() {
 }
 
 #[test]
+fn a_changed_timeout_reruns_instead_of_replaying() {
+    let h = Harness::start();
+    h.set_mode("fail");
+    let source = stage_input(&h, "job_budget01", HEX_A, b"bytes");
+    for timeout in [None, Some(60)] {
+        let (status, reply) = h.post_json(
+            "/transcode",
+            &transcode_body("job_budget01", HEX_A, &source, timeout),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(reply["status"], "untranscodable");
+    }
+    assert_eq!(h.invocation_count(), 2);
+}
+
+#[test]
 fn non_ogg_and_oversize_outputs_are_untranscodable() {
     let h = Harness::start();
     h.set_mode("junk");
