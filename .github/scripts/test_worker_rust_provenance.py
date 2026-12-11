@@ -371,6 +371,13 @@ class RustPin(unittest.TestCase):
                 wt.build_ledger({"RUNNER_TEMP": tmp, "HOME": tmp, "RUSTUP_TOOLCHAIN": "1.98.1"},
                                 run=lambda *args, **kwargs: self.fail("build ran"))
 
+        with patch.object(wt, "require_actions"), patch.object(wt, "verify_rust_boundary") as verify:
+            with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "RUSTFLAGS may change"):
+                wt.build_ledger({"RUNNER_TEMP": tmp, "HOME": tmp, "RUSTFLAGS": "-Cdebug-assertions",
+                                 "RUSTUP_TOOLCHAIN": wt.load_pins()["rust"]["version"]},
+                                run=lambda *args, **kwargs: self.fail("build ran"))
+            verify.assert_not_called()
+
     def test_std_archive_refuses_ambiguous_or_incomplete_members(self):
         def archive(entries):
             output = io.BytesIO()
