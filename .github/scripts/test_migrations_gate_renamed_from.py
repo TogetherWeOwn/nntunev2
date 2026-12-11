@@ -61,6 +61,15 @@ class RenamedFromTests(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertIn("bad-rename", output)
 
+    def test_one_old_name_cannot_satisfy_two_entries(self):
+        (self.migrations / "0004_beta_copy.sql").write_bytes(b"-- beta\n")
+        alias = self.alias_line("0001_beta_old.sql")
+        manifest = (self.manifest(alias) + '[[migration]]\nfile = "0004_beta_copy.sql"\n'
+                    f'target = "app"\nsha256 = "{self.sha}"\n{alias}')
+        code, output = self.run_gate(manifest)
+        self.assertEqual(code, 1, output)
+        self.assertIn("already used by 0003_beta.sql", output)
+
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.root, check=True,
                               text=True, capture_output=True)

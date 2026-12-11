@@ -277,6 +277,11 @@ class ComposeTests(unittest.TestCase):
         self.assertIn("standard_conforming_strings=on", child["PGOPTIONS"])
         self.assertIn("statement_timeout=", child["PGOPTIONS"])
         self.assertIn("lock_timeout=", child["PGOPTIONS"])
+        import subprocess
+        done = subprocess.CompletedProcess(["psql"], 0, stdout="", stderr="")
+        with patch.object(apply_migration.subprocess, "run", return_value=done) as run:
+            apply_migration.psql({"PGOPTIONS": "-c search_path=hostile"}, "SELECT 1;")
+        self.assertEqual(run.call_args.kwargs["env"]["PGOPTIONS"], apply_migration.SESSION_OPTIONS)
 
     def test_timeout_error_is_redacted_and_requires_reconciliation(self):
         from unittest.mock import patch

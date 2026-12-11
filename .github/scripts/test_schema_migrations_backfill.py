@@ -36,5 +36,12 @@ class BackfillTests(unittest.TestCase):
         self.assertTrue(gate.compare(expected, rendered_rows("app")))
         self.assertEqual(len(rendered_rows("app")), 25)
 
+    def test_dated_artifacts_never_change(self):
+        artifacts = sorted(REPO.glob("docs/ops/schema-migrations-backfill-2026-11-03-*.sql"))
+        self.assertEqual(len(artifacts), 4)
+        for path in artifacts:
+            target = path.stem.removeprefix("schema-migrations-backfill-2026-11-03-")
+            self.assertEqual(backfill.main(["--target", target, "--check", str(path)]), 0, path.name)
+
 if __name__ == "__main__":
     unittest.main()
