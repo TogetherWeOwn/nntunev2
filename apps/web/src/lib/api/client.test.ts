@@ -394,3 +394,49 @@ describe('play-start challenge', () => {
 		vi.unstubAllGlobals();
 	});
 });
+
+describe('one-shot writes', () => {
+	const binding = 'A'.repeat(43);
+	const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async <T>(work: () => T) => work() };
+	const signal = () => new AbortController().signal;
+	const code = 'C'.repeat(22);
+	const writes: [string, (api: ApiClient) => Promise<unknown>, unknown][] = [
+		['issueAdminInvite', (api) => api.issueAdminInvite({}, signal()),
+			{ code, invite: { id: 1, kind: 'admin', status: 'active', expires_at: 1_800_000_000 } }],
+		['issueAdminInviteBatch', (api) => api.issueAdminInviteBatch({ count: 1 }, signal()), { codes: [code], expires_at: 1_800_000_000 }],
+		['writeInvitePolicy', (api) => api.writeInvitePolicy('invite_member_per_window', 3, signal()), null],
+		['issueMemberInvite', (api) => api.issueMemberInvite(signal()), { code, expires_at: 1_800_000_000 }],
+		['createTrackRequest', (api) => api.createTrackRequest('recording', 'a1b2c3d4-e5f6-4789-8abc-def012345678', signal()), null],
+		['setAdminTrackRequestStatus', (api) => api.setAdminTrackRequestStatus('r1', 'fulfilled', { status: 'open', revision: 1 }, signal()), null],
+		['setRippingDetector', (api) => api.setRippingDetector(true, signal()), null],
+		['setApiPlaybackApproval', (api) => api.setApiPlaybackApproval('u1', true, signal()), null],
+		['setApiPlaybackSwitch', (api) => api.setApiPlaybackSwitch(true, signal()), null],
+		['writeAdminPlanFeature', (api) => api.writeAdminPlanFeature('pro', { enabled: true, monthly_quota: 5, expected_revision: 1 }, signal()), null],
+		['mintCredential', (api) => api.mintCredential({ scopes: ['library:read'], ttlSecs: 3600 }),
+			{ id: 'k1', secret: 'S'.repeat(40), key_prefix: 'k', scopes: ['library:read'], expires_at: 1_800_000_000 }]
+	];
+
+	it.each(writes.flatMap(([name, write]) => [
+		[name, 'a lost response', write, () => Promise.reject(new TypeError('Failed to fetch'))],
+		[name, 'a retryable 503', write, async () => jsonResponse({ code: 'unavailable', message: 'try later', retryable: true }, 503)]
+	] as const))('%s sends once after %s', async (_name, _failure, write, respond) => {
+		const fetchFn = vi.fn<typeof fetch>(respond);
+		await expect(write(new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } }))).rejects.toBeInstanceOf(Error);
+		expect(fetchFn).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(writes.filter(([, , issued]) => issued !== null))('%s keeps the one-time secret out of browser storage', async (_name, write, issued) => {
+		const stored: string[] = [];
+		const storage = { getItem: () => null, setItem: (key: string, value: string) => void stored.push(key, value), removeItem: () => {} };
+		vi.stubGlobal('localStorage', storage);
+		vi.stubGlobal('sessionStorage', storage);
+		vi.stubGlobal('window', { localStorage: storage, sessionStorage: storage });
+		vi.stubGlobal('caches', { open: async (name: string) => { stored.push(name); return { put: async () => {} }; } });
+		try {
+			const fetchFn = vi.fn<typeof fetch>(async () => jsonResponse(issued, 201));
+			const result = await write(new ApiClient({ baseUrl: '', fetchFn }));
+			expect(JSON.stringify(result)).toMatch(/CCCC|SSSS/);
+			expect(stored.join('\n')).not.toMatch(/CCCC|SSSS/);
+		} finally { vi.unstubAllGlobals(); }
+	});
+});
