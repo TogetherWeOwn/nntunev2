@@ -291,6 +291,19 @@ mod tests {
     }
 
     #[test]
+    fn failed_finish_leaves_no_manifest() {
+        let dir =
+            std::env::temp_dir().join(format!("nntune-backup-test-{}-{}", std::process::id(), 9));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut w = writer_in(&dir);
+        w.stage_file("blobs/x.bin", b"secretbox-bytes").unwrap();
+        std::fs::remove_file(dir.join("blobs/x.bin")).unwrap();
+        assert!(w.finish().is_err());
+        assert!(!dir.join(MANIFEST_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn round_trip_and_verify() {
         let dir =
             std::env::temp_dir().join(format!("nntune-backup-test-{}-{}", std::process::id(), 1));

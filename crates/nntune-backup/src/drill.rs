@@ -480,6 +480,19 @@ mod tests {
     }
 
     #[test]
+    fn recovered_keys_cannot_be_printed_or_serialized() {
+        // Ambiguous, so a compile error, once a key type gains a second impl.
+        trait Leaks<Via> {
+            fn probe() {}
+        }
+        impl<T: ?Sized> Leaks<()> for T {}
+        impl<T: ?Sized + std::fmt::Debug> Leaks<u8> for T {}
+        impl<T: ?Sized + Serialize> Leaks<u16> for T {}
+        let _ = <KeyringRecovery as Leaks<_>>::probe;
+        let _ = <crate::verify::Keyring as Leaks<_>>::probe;
+    }
+
+    #[test]
     fn synthetic_drill_hash_matches() {
         let pt = fixture_bytes();
         let (ev, bundle_dir, restore_dir) = run_synthetic_drill(&pt, "test").unwrap();
