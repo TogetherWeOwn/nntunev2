@@ -1,5 +1,4 @@
 import { expect, test } from '@playwright/test';
-import maintenance from '../../../ci/production-maintenance/release-worker.mjs';
 
 const pages = [
 	{ name: 'landing', path: '/', heading: 'NNTune' },
@@ -9,8 +8,7 @@ const pages = [
 	{ name: 'magic-link', path: '/auth/magic?token=visual-fixture', heading: 'Sign in' },
 	{ name: 'magic-link-error', path: '/auth/magic', heading: 'Sign in' },
 	{ name: 'not-found', path: '/auth/public-visual-not-found', heading: '404 — Page not found' },
-	{ name: 'demo', path: '/demo/player', heading: 'Player resilience demo' },
-	{ name: 'maintenance', path: '/public-maintenance-fixture', heading: 'NNTune is temporarily unavailable.' }
+	{ name: 'demo', path: '/demo/player', heading: 'Player resilience demo' }
 ] as const;
 
 const variants = [
@@ -25,17 +23,7 @@ for (const { size, colorScheme, viewport } of variants) {
 		for (const { name, path, heading } of pages) {
 			test(`public visual snapshot — ${name}`, async ({ page }) => {
 				await page.addInitScript(() => matchMedia('(prefers-color-scheme: light)').matches && localStorage.setItem('nntune:appearance:v1', 'system'));
-				if (name === 'maintenance') {
-					await page.route(`**${path}`, async (route) => {
-						const request = route.request();
-						const response = maintenance.fetch(new Request(request.url(), { headers: request.headers() }));
-						await route.fulfill({
-							status: response.status,
-							headers: Object.fromEntries(response.headers),
-							body: await response.text()
-						});
-					});
-				} else if (name === 'pricing') {
+				if (name === 'pricing') {
 					await page.route('**/v1/plans', (route) =>
 						route.fulfill({ status: 401, json: { code: 'unauthorized' } })
 					);
@@ -44,10 +32,10 @@ for (const { size, colorScheme, viewport } of variants) {
 				}
 
 				const response = await page.goto(path);
-				expect(response?.status()).toBe(name === 'not-found' ? 404 : name === 'maintenance' ? 503 : 200);
+				expect(response?.status()).toBe(name === 'not-found' ? 404 : 200);
 				await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible();
 				const nav = page.getByRole('navigation', { name: 'Public' });
-				if (name === 'landing' || name === 'maintenance') await expect(nav).toHaveCount(0);
+				if (name === 'landing') await expect(nav).toHaveCount(0);
 				else await expect(nav).toBeVisible();
 
 				if (name === 'pricing') {

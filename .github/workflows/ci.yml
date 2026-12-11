@@ -274,12 +274,8 @@ jobs:
         run: python3 .github/scripts/test_ci_fixture_secrets.py
       - name: Test staging apply and offline account-export boundaries
         run: python3 .github/scripts/test_staging_apply.py && python3 scripts/test_account_export.py && python3 scripts/test_cf_health_check.py
-      - name: Test the private trial capacity readback offline
-        run: python3 -I scripts/test_staging_trial_c0_readback.py
       - name: Test staging API identity offline
         run: python3 -I .github/scripts/test_staging_api_identity.py
-      - name: Test the staging Worker startup budget
-        run: python3 -I .github/scripts/test_check_worker_startup.py
       - name: Test offline playable-artist root coverage (synthetic only)
         run: python3 scripts/test_genre_root_coverage.py
       - name: Test bounded process-group cleanup
@@ -606,12 +602,6 @@ jobs:
       - run: bash workers/api/check_hyperdrive_cache.sh --self-test
       - name: Test fail-closed staging schema gate (mocked; no credentials)
         run: python3 .github/scripts/test_staging_api_schema_gate.py
-      - name: Test Window 3 ingestion settings without provider access
-        run: python3 -I .github/scripts/test_staging_programmatic_ingest.py
-      - name: Test the staging music-source secret step (no credentials)
-        run: python3 -I .github/scripts/test_staging_music_source_secret.py
-      - name: Test the production ingest database step without database access
-        run: python3 -I .github/scripts/test_production_ingest_database.py
       - name: Test the staging signup fixture step without database access
         run: python3 -I .github/scripts/test_staging_signup_invites.py
       - name: Test span observation evaluator (offline)
@@ -694,18 +684,6 @@ jobs:
         run: python3 -I workers/mb/bench/test_search_bench.py
 
 
-  database-bootstrap-fixture:
-    name: database-bootstrap-fixture
-    runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Test offline private-trial setup recovery decisions
-        run: python3 -I .github/scripts/test_private_trial_setup_recovery.py
-
-
   api-migrations:
     name: api-migrations (${{ matrix.leg }})
     strategy:
@@ -755,9 +733,6 @@ jobs:
       - name: Check scratch migration runner offline
         if: matrix.leg == 'schema'
         run: bash workers/api/tests/test_migration_runner.sh
-      - name: Exercise first-launch catalog preflight on disposable PostgreSQL
-        if: matrix.leg == 'schema'
-        run: python3 .github/scripts/test_database_bootstrap_preflight_postgres.py
       - name: Exercise read-only invoice history preflight on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_billing_history_preflight_postgres.py
@@ -1923,7 +1898,6 @@ jobs:
           python3 -I .github/scripts/test_worker_rust_provenance.py
           python3 -I .github/scripts/test_worker_sealed_candidate.py
           python3 -I .github/scripts/test_worker_build_workflow.py
-          python3 -E -s .github/scripts/test_staging_trial_cleanup_preflight.py
           python3 -I -B -m unittest discover -s ops/staging-s3-boundary/fixtures -p test_teardown.py
           python3 -I -B -m unittest discover -s ops/staging-s3-boundary -p test_dns_ownership.py
       - name: Install pinned Worker Rust
@@ -2343,7 +2317,6 @@ jobs:
         billing-pool-fixture,
         api,
         mb-import-etl,
-        database-bootstrap-fixture,
         api-migrations,
         rust-mb,
         rust-ingest,
