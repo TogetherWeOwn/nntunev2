@@ -423,3 +423,37 @@ async fn search_lists_only_public_playlists_without_their_owner() {
         .unwrap()
         .is_empty());
 }
+
+#[tokio::test]
+async fn a_deleting_account_writes_no_playlist() {
+    let mut db = connect().await;
+    let id: String = db
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let owner = format!("pl-del-{id}");
+    seed_owner(&db, &owner).await;
+    done(&mut db, &owner, new_playlist("Kept", mbids(1..3))).await;
+    db.execute(
+        "UPDATE users SET deleting_at = now() WHERE id = $1",
+        &[&owner],
+    )
+    .await
+    .unwrap();
+    assert!(is(
+        run(&mut db, &owner, new_playlist("Late", mbids(1..3))).await,
+        "not_found"
+    ));
+    let names: Vec<String> = db
+        .query(
+            "SELECT name FROM member_playlists WHERE user_id = $1",
+            &[&owner],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(names, ["Kept"]);
+}
