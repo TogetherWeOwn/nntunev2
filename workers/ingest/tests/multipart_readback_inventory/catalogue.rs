@@ -140,7 +140,6 @@ pub(super) async fn exercise(
     tx.rollback().await.unwrap();
     assert!(db.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
 
-    // Fulfilment locks the owner at its end, so staging leaves plays free.
     let mut tx = writer.transaction().await.unwrap();
     stage_before_owner_fence(&mut tx, &first_match, &old, None)
         .await

@@ -1,32 +1,3 @@
-//! Pool retry-after default and ceiling pins (tests-only).
-//!
-//! Contract under test (`workers/ingest/src/pool_probe.rs:23,26` +
-//! `classify_reply`; `workers/ingest/src/pool_body.rs:28,31` +
-//! `classify_body_reply`):
-//!
-//! - `DEFAULT_RETRY_SECS == 5` and `MAX_RETRY_SECS == 300` on BOTH the probe
-//!   and body paths (the two modules each declare their own pair);
-//! - a missing or unparsable `Retry-After` yields exactly 5s;
-//! - an excessive value (e.g. `3600`) clamps to exactly 300s;
-//! - `0` clamps to exactly 1s.
-//!
-//! Sensitivity (what each pin kills; implementation stays untouched):
-//!
-//! - changing either `DEFAULT_RETRY_SECS` (e.g. `5` -> `6`) fails the literal
-//!   pin and every missing/garbage case on that path;
-//! - changing either `MAX_RETRY_SECS` (e.g. `300` -> `301`) fails the literal
-//!   pin and the excessive-value clamp on that path;
-//! - dropping the lower clamp (`clamp(1, ..)`) lets `0` yield a `0`-second
-//!   retry instead of `1`, failing the zero-floor cases;
-//! - dropping the upper clamp lets `3600` escape `300`, failing the
-//!   excessive-value cases.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --locked -p nntune-ingest --test pool_retry_clamp_acceptance
-//! ```
-
 use nntune_ingest::pool_probe::{classify_reply, PoolProbeError as ProbeError};
 use nntune_ingest::probe::ProbeRequest;
 
@@ -53,8 +24,6 @@ fn probe_after_secs(retry_after: Option<&str>) -> u32 {
 
 #[test]
 fn probe_missing_or_garbage_retry_after_yields_default() {
-    // Missing, empty, non-numeric, negative and trailing-junk headers all
-    // fail the `u32` parse and must fall back to exactly 5s.
     for header in [
         None,
         Some(""),
@@ -73,7 +42,6 @@ fn probe_missing_or_garbage_retry_after_yields_default() {
 
 #[test]
 fn probe_excessive_clamps_to_ceiling_and_zero_floors_to_one() {
-    // In-range control: the clamp passes ordinary values through untouched.
     assert_eq!(
         probe_after_secs(Some("17")),
         17,

@@ -1,8 +1,3 @@
-//! Verifying end to end against the synthetic NNTP server: real `BODY`
-//! fetches, real yEnc articles, a real par2 recovery set built in-test,
-//! driven through `verify::run_verifying_step` with an in-memory scratch
-//! store standing in for R2.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -23,8 +18,6 @@ const BLOCK: u64 = 256;
 const DATA_NAME: &str = "track01.flac";
 const PAR2_NAME: &str = "track01.par2";
 
-// --- deterministic payload ---------------------------------------------------
-
 fn payload(seed: u64, len: usize) -> Vec<u8> {
     let mut x = seed;
     (0..len)
@@ -36,8 +29,6 @@ fn payload(seed: u64, len: usize) -> Vec<u8> {
         })
         .collect()
 }
-
-// --- par2 set builder (same wire rules as the core test builder) -------------
 
 fn packet(set_id: &[u8; 16], kind: &[u8; 16], body: &[u8]) -> Vec<u8> {
     let mut aligned = body.to_vec();
@@ -63,8 +54,6 @@ fn ptype(suffix: &[u8]) -> [u8; 16] {
     t
 }
 
-/// A recovery set over `data` named `name`, with `recovery_blocks` distinct
-/// recovery-slice packets. Returns (set bytes, set-id hex).
 fn par2_set(name: &str, data: &[u8], recovery_blocks: u32) -> (Vec<u8>, String) {
     let whole_md5 = md5::compute(data).0;
     let first16k = md5::compute(&data[..data.len().min(16 * 1024)]).0;
@@ -112,10 +101,6 @@ fn par2_set(name: &str, data: &[u8], recovery_blocks: u32) -> (Vec<u8>, String) 
     (set, hex::encode(set_id))
 }
 
-/// The same set split across an index file (metadata packets only) and a
-/// volume file carrying *only* recovery-slice packets, so the volume does
-/// not parse standalone (no Main packet) and only contributes its slices
-/// when merged with the index.
 fn par2_set_split(name: &str, data: &[u8], recovery_blocks: u32) -> (Vec<u8>, Vec<u8>, String) {
     let (full, set_hex) = par2_set(name, data, recovery_blocks);
     let (index, _) = par2_set(name, data, 0);
@@ -130,8 +115,6 @@ fn par2_set_split(name: &str, data: &[u8], recovery_blocks: u32) -> (Vec<u8>, Ve
     debug_assert_eq!(full.len(), index.len() + vol.len());
     (index, vol, set_hex)
 }
-
-// --- article + NZB construction ----------------------------------------------
 
 fn yenc_article(
     id: &str,
@@ -163,11 +146,9 @@ fn encoded_len(params: &SegmentParams, data: &[u8]) -> usize {
     body.len()
 }
 
-/// One servable file: (nzb file name, [(message-id, yEnc segment data)]),
-/// plus the articles to configure on the server.
 struct ServableFile {
     name: String,
-    segments: Vec<(String, usize)>, // (message-id, encoded bytes)
+    segments: Vec<(String, usize)>,
 }
 
 fn nzb_xml(files: &[ServableFile]) -> String {
@@ -198,8 +179,6 @@ async fn spawn(articles: Vec<Article>) -> TestNntpServer {
     config.articles = articles;
     TestNntpServer::spawn(config).await
 }
-
-// --- driver doubles ------------------------------------------------------------
 
 struct NntpSource {
     client: NntpClient<NativeTlsTransport>,
@@ -235,9 +214,6 @@ impl BodySource for NntpSource {
         match self.client.body_to(segment_id, &mut out).await {
             Ok(()) => Ok(ArticleFetch::Present(out)),
             Err(nntune_core::Error::ArticleNotFound(_)) => Ok(ArticleFetch::Missing),
-            // The client's own read limit: per-article data (judged
-            // absent), mirroring the pool route's `413` — never a
-            // transient that redelivers the same article forever.
             Err(nntune_core::Error::Io(e))
                 if nntune_core::transport::is_article_limit_error(&e) =>
             {
@@ -253,8 +229,6 @@ struct MemoryScratch {
     objects: RefCell<HashMap<String, (Vec<u8>, StagedFile)>>,
     heads: RefCell<usize>,
     gets: RefCell<usize>,
-    /// Objects that vanish at the next `get` (the mid-walk race a real
-    /// bucket can present between cursor validation and read-back).
     vanish_on_get: RefCell<Vec<String>>,
 }
 
@@ -349,8 +323,6 @@ async fn run_step_with_deadline(
     (outcome, source.fetches)
 }
 
-/// A canned body source for behaviors the synthetic server cannot
-/// produce (a specific article refused as too large).
 struct StubSource {
     too_large: Vec<String>,
 }
@@ -365,7 +337,6 @@ impl BodySource for StubSource {
     }
 }
 
-/// Single-part data file + its par2 file, both servable.
 fn complete_case(data: &[u8], recovery_blocks: u32) -> (Vec<Article>, String, String) {
     let (set_bytes, set_hex) = par2_set(DATA_NAME, data, recovery_blocks);
     let data_params = SegmentParams::single(DATA_NAME);
@@ -398,8 +369,6 @@ fn complete_case(data: &[u8], recovery_blocks: u32) -> (Vec<Article>, String, St
     ]);
     (articles, nzb, set_hex)
 }
-
-// --- acceptance cases -----------------------------------------------------------
 
 #[tokio::test]
 async fn complete_set_verifies_stages_and_writes_the_manifest() {
@@ -438,9 +407,6 @@ async fn complete_set_verifies_stages_and_writes_the_manifest() {
         .iter()
         .any(|e| e["file_name"] == PAR2_NAME && e["role"] == "par2"));
 
-    // Rewriting the manifest over identical staged bytes keeps the
-    // staging id (content-derived); evicting and refetching a damaged
-    // file's staging mints a different one.
     let (outcome, _) = run_step(
         &server,
         &nzb,
@@ -459,8 +425,6 @@ async fn complete_set_verifies_stages_and_writes_the_manifest() {
 async fn one_corrupt_block_needs_repair_with_the_exact_count() {
     let data = payload(11, 1000);
     let (mut articles, nzb, set_hex) = complete_case(&data, 1);
-    // Serve the data with one byte flipped inside block 2 (bytes 256..512):
-    // the yEnc article is internally valid, the par2 block CRC is not.
     let mut corrupt = data.clone();
     corrupt[300] ^= 0xff;
     articles[0] = yenc_article(
@@ -493,8 +457,6 @@ async fn one_corrupt_block_needs_repair_with_the_exact_count() {
     assert_eq!(progress.missing_blocks, 1);
 }
 
-/// Two-part data file (512 B parts, 256 B blocks): the second part's state
-/// decides between Repairing (recovery 2) and Failed (recovery 1).
 fn two_part_case(serve_second: bool, recovery_blocks: u32) -> (Vec<Article>, String, Vec<u8>) {
     let data = payload(23, 1024);
     let (set_bytes, _hex) = par2_set(DATA_NAME, &data, recovery_blocks);
@@ -586,7 +548,6 @@ async fn capped_step_resumes_without_refetching_staged_files() {
     let scratch = MemoryScratch::default();
     let mut progress = VerifyProgress::new(0);
 
-    // One file per delivery: the par2 file is fetched and staged first.
     let caps = VerifyCaps {
         max_files_per_delivery: 1,
         ..VerifyCaps::default()
@@ -596,7 +557,6 @@ async fn capped_step_resumes_without_refetching_staged_files() {
     assert_eq!(first_fetches, ["p1@synthetic.invalid"]);
     assert_eq!(progress.staged.len(), 1);
 
-    // The redelivery finishes the job and never refetches the par2 segment.
     let (outcome, second_fetches) = run_step(
         &server,
         &nzb,
@@ -624,8 +584,6 @@ async fn lost_progress_is_rebuilt_from_staged_object_metadata() {
     let (outcome, _) = run_step(&server, &nzb, &caps, &mut progress, &scratch).await;
     assert_eq!(outcome, VerifyOutcome::Incomplete);
 
-    // The progress write is lost (fresh value): the staged par2 object's
-    // metadata is adopted, so its segment is still never refetched.
     let mut fresh = VerifyProgress::new(0);
     let (outcome, fetches) =
         run_step(&server, &nzb, &VerifyCaps::default(), &mut fresh, &scratch).await;
@@ -636,16 +594,12 @@ async fn lost_progress_is_rebuilt_from_staged_object_metadata() {
 
 #[tokio::test]
 async fn volume_only_recovery_slices_merge_with_the_index_set() {
-    // Data file loses its second 512 B part (2 blocks); the index .par2
-    // carries no recovery slices and the vol file carries only slices
-    // (unparseable alone). The merged set covers the damage.
     let (articles, _nzb, data) = two_part_case(false, 0);
     let (index_bytes, vol_bytes, _hex) = par2_set_split(DATA_NAME, &data, 2);
     let index_params = SegmentParams::single(PAR2_NAME);
     let vol_name = "track01.vol01+02.par2";
     let vol_params = SegmentParams::single(vol_name);
     let mut articles = articles;
-    // Replace the single par2 article from two_part_case with index+vol.
     articles.retain(|a| a.message_id != "<p1@synthetic.invalid>");
     articles.push(yenc_article(
         "p1@synthetic.invalid",
@@ -718,11 +672,6 @@ async fn volume_only_recovery_slices_merge_with_the_index_set() {
 
 #[tokio::test]
 async fn staged_par2_streams_packet_by_packet_past_any_aggregate_bound() {
-    // Staged par2 streams into the set builder packet by packet, so the
-    // aggregate across files/deliveries is never capped (and never a
-    // permanent failure): here the staged set (~3 KiB over 8 recovery
-    // slices) far exceeds the 1 KiB per-packet bound, yet the corrupt
-    // block is still found and counted.
     let data = payload(43, 1000);
     let (mut articles, nzb, _hex) = complete_case(&data, 8);
     let mut corrupt = data.clone();
@@ -748,9 +697,6 @@ async fn staged_par2_streams_packet_by_packet_past_any_aggregate_bound() {
         other => panic!("expected repair via streamed par2, got {other:?}"),
     }
 
-    // With a per-packet bound below every packet, the set is unusable
-    // in-Worker — but a healthy release still verifies (uncovered and
-    // complete) instead of failing permanently for par2 size.
     let data = payload(47, 1000);
     let (articles, nzb, _hex) = complete_case(&data, 1);
     let server = spawn(articles).await;
@@ -766,11 +712,6 @@ async fn staged_par2_streams_packet_by_packet_past_any_aggregate_bound() {
 
 #[tokio::test]
 async fn evicted_staged_record_releases_its_par2_claim_on_refetch() {
-    // A data file is staged and judged RepairNeeded; its staged object
-    // then disappears. The refetch must be judged against its own par2
-    // entry again — if the evicted record's claim leaked, the file
-    // would be judged "uncovered: healthy iff every segment decoded"
-    // and the corrupt block would pass as Complete.
     let data = payload(53, 1000);
     let (mut articles, nzb, _hex) = complete_case(&data, 1);
     let mut corrupt = data.clone();
@@ -831,7 +772,6 @@ async fn evicted_staged_record_releases_its_par2_claim_on_refetch() {
     );
 }
 
-/// Three-part data file (256 B parts) + its par2 file.
 fn three_part_case(data: &[u8]) -> (Vec<Article>, String) {
     let (set_bytes, _hex) = par2_set(DATA_NAME, data, 1);
     let part = |n: u32, begin: u64, end: u64| SegmentParams {
@@ -878,19 +818,12 @@ fn three_part_case(data: &[u8]) -> (Vec<Article>, String) {
 
 #[tokio::test]
 async fn file_spanning_deliveries_resumes_at_the_segment_cursor() {
-    // The data file has more segments than one delivery's budget: the
-    // first delivery durably spools a prefix and stops mid-file, and
-    // the next resumes at the cursor — the already-spooled segment is
-    // never refetched (before the cursor, every delivery refetched the
-    // same prefix, made no staged progress, and burned the attempt
-    // budget until quarantine).
     let data = payload(59, 768);
     let (articles, nzb) = three_part_case(&data);
     let server = spawn(articles).await;
     let scratch = MemoryScratch::default();
     let mut progress = VerifyProgress::new(0);
 
-    // Two segments per delivery: par2 (1) + first data segment, then stop.
     let caps = VerifyCaps {
         max_segments_per_delivery: 2,
         ..VerifyCaps::default()
@@ -930,10 +863,6 @@ async fn file_spanning_deliveries_resumes_at_the_segment_cursor() {
 
 #[tokio::test]
 async fn file_over_the_in_memory_cap_is_judged_and_staged_from_its_spool() {
-    // A file larger than max_file_bytes is ordinary (a FLAC track), not
-    // a permanent failure: it is judged by streaming its spooled
-    // segments and staged as the spool itself, with the manifest
-    // carrying the segment keys for the repair handoff.
     let data = payload(61, 1000);
     let (articles, nzb, _hex) = complete_case(&data, 1);
     let server = spawn(articles).await;
@@ -973,10 +902,6 @@ async fn file_over_the_in_memory_cap_is_judged_and_staged_from_its_spool() {
 
 #[tokio::test]
 async fn duplicate_name_files_do_not_share_a_staged_object() {
-    // Two NZB files resolve to the same name; only the first is servable.
-    // The second must be fetched and judged on its own segments — if it
-    // adopted the first file's staged object (same name, same key), the
-    // step would wrongly return Complete.
     let data = payload(41, 500);
     let params = SegmentParams::single(DATA_NAME);
     let articles = vec![yenc_article(
@@ -1022,9 +947,6 @@ async fn duplicate_name_files_do_not_share_a_staged_object() {
 
 #[tokio::test]
 async fn cursor_validation_lists_and_truncates_at_a_vanished_object() {
-    // Segment 2's spool object is deleted between deliveries: cursor
-    // validation truncates at it via one listing (no per-segment
-    // HEADs), it refetches, and the file completes healthy.
     let data = payload(73, 768);
     let (articles, nzb) = three_part_case(&data);
     let server = spawn(articles).await;
@@ -1060,9 +982,6 @@ async fn cursor_validation_lists_and_truncates_at_a_vanished_object() {
 
 #[tokio::test]
 async fn spooled_counter_counts_a_range_that_vanishes_mid_walk() {
-    // Corrupt first block forces the block-counter walk; segment 2's
-    // spool object vanishes at its read during that walk and counts
-    // as a second bad block (2 missing > 1 recovery slice).
     let data = payload(101, 768);
     let (mut articles, nzb) = three_part_case(&data);
     let mut corrupt_chunk = data[..256].to_vec();
@@ -1099,9 +1018,6 @@ async fn spooled_counter_counts_a_range_that_vanishes_mid_walk() {
 
 #[tokio::test]
 async fn assembled_file_with_a_vanished_spool_object_is_damaged() {
-    // Symmetric assembled-path case: segment 2 vanishes at assembly
-    // read-back, zero-fills, and the block counter (not the decode-time
-    // precheck) judges it.
     let data = payload(79, 768);
     let (articles, nzb) = three_part_case(&data);
     let server = spawn(articles).await;
@@ -1130,13 +1046,6 @@ async fn assembled_file_with_a_vanished_spool_object_is_damaged() {
 
 #[tokio::test]
 async fn deadline_stopped_judging_resumes_and_finishes() {
-    // Same damaged oversize file, but every delivery gets the same
-    // one-segment read budget that stopped the walk above. With the
-    // persisted judging cursor each delivery advances the walk one
-    // more segment (cursor `pos` strictly grows — the progress the
-    // consumer settles on), and the file is judged within a few
-    // deliveries instead of restarting until the attempt budget
-    // runs out.
     let data = payload(83, 768);
     let (mut articles, nzb) = three_part_case(&data);
     let mut corrupt_chunk = data[..256].to_vec();
@@ -1168,8 +1077,6 @@ async fn deadline_stopped_judging_resumes_and_finishes() {
     let mut final_outcome = None;
     for _ in 0..6 {
         let gets_before = scratch.get_count();
-        // Par2 restore reads once per delivery; the walk then gets
-        // exactly one more segment read before the deadline trips.
         let deadline = || scratch.get_count() >= gets_before + 2;
         let (outcome, _) =
             run_step_with_deadline(&server, &nzb, &caps, &mut progress, &scratch, &deadline).await;
@@ -1200,9 +1107,6 @@ async fn deadline_stopped_judging_resumes_and_finishes() {
 
 #[tokio::test]
 async fn too_large_article_counts_only_its_own_segment() {
-    // Middle article refused as too large: it records missing *plus*
-    // size-refused, the cursor advances, and the other two segments
-    // still fetch and vouch for their blocks.
     let data = payload(89, 768);
     let (articles, nzb) = three_part_case(&data);
     let server = spawn(articles).await;
@@ -1211,7 +1115,6 @@ async fn too_large_article_counts_only_its_own_segment() {
     let est = estimate_nzb(&nzb).expect("intake");
     let files = parse_upload_files(nzb.as_bytes(), &est).expect("parse files");
 
-    // Spool the par2 and first data segment through the real server.
     let caps = VerifyCaps {
         max_segments_per_delivery: 2,
         ..VerifyCaps::default()
@@ -1219,8 +1122,6 @@ async fn too_large_article_counts_only_its_own_segment() {
     let (outcome, _) = run_step(&server, &nzb, &caps, &mut progress, &scratch).await;
     assert_eq!(outcome, VerifyOutcome::Incomplete);
 
-    // Middle article refuses as too large; the third fetches for real
-    // via a fresh server-backed source on the last delivery.
     let mut stub = StubSource {
         too_large: vec!["d2@synthetic.invalid".into()],
     };
@@ -1250,10 +1151,6 @@ async fn too_large_article_counts_only_its_own_segment() {
     )
     .await;
     assert_eq!(fetches, ["d3@synthetic.invalid"]);
-    // A refetch would be refused identically, so the round concludes
-    // terminally instead of spending a repair round: Unrecoverable with
-    // only the refused segment's block counted, and the refusal total
-    // surfaced in the outcome.
     assert!(
         matches!(
             outcome,
@@ -1270,10 +1167,6 @@ async fn too_large_article_counts_only_its_own_segment() {
 
 #[tokio::test]
 async fn corrupt_par2_stream_does_not_silence_the_set() {
-    // A second par2 file of the same set is served with a corrupt
-    // recovery packet (fails builder validation); only that stream
-    // drops — the index file's own slice still covers the corrupt
-    // data block.
     let data = payload(97, 1000);
     let (mut articles, _nzb, _hex) = complete_case(&data, 1);
     let mut corrupt = data.clone();
@@ -1287,7 +1180,7 @@ async fn corrupt_par2_stream_does_not_silence_the_set() {
     );
     let (_index_bytes, mut vol_bytes, _hex) = par2_set_split(DATA_NAME, &data, 1);
     let last = vol_bytes.len() - 10;
-    vol_bytes[last] ^= 0xff; // breaks the packet's own MD5
+    vol_bytes[last] ^= 0xff;
     let vol_name = "track01.vol01+01.par2";
     let vol_params = SegmentParams::single(vol_name);
     articles.push(yenc_article(
@@ -1347,10 +1240,6 @@ async fn corrupt_par2_stream_does_not_silence_the_set() {
 
 #[tokio::test]
 async fn spooled_adoption_is_refused_when_a_spool_object_vanished() {
-    // Lost-progress twin of the resume re-check: with a fresh progress
-    // value, the staged spool index is only adopted while its segment
-    // objects still exist; a vanished one refuses adoption and the
-    // segment refetches through the cursor path.
     let data = payload(107, 1000);
     let (articles, nzb, _hex) = complete_case(&data, 1);
     let server = spawn(articles).await;

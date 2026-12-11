@@ -1,5 +1,3 @@
-//! Offline coverage for dormant audio acceptance and publication boundaries.
-
 use std::future::pending;
 
 use futures_util::{future::LocalBoxFuture, stream, stream::LocalBoxStream, StreamExt};

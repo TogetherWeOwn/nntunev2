@@ -1,4 +1,3 @@
-//! Unmounted job-local grouping; no mirror claims, SQL or membership.
 use nntune_ingest::{
     audio_grouping::{prepare_manifest, GroupingError},
     audio_manifest::{AcceptedAudioManifest, AudioHints},
@@ -157,8 +156,6 @@ fn conflicting_artist_mbids_use_various_and_album_artist_mbid_has_precedence() {
     hints[2].album_artist_mbid = Some(ARTIST_A.into());
     let manifest = grouped(hints.clone());
     assert_eq!(refs(&manifest), vec![(1, 1), (1, 1), (1, 1)]);
-    // A second release with that same album-artist key shares the artist only
-    // after all entries in the first release agree on that key.
     hints[1].album_artist_mbid = Some(ARTIST_A.into());
     hints[2].release_mbid = Some(RELEASE_B.into());
     assert_eq!(refs(&grouped(hints)), vec![(1, 1), (1, 1), (1, 3)]);

@@ -106,7 +106,6 @@ async fn retry_fences_side_effects_and_recovers_a_lost_response() {
     let reads = Cell::new(0);
     let stored = Cell::new(("v1", 1));
     let returned_row = RefCell::new(None);
-    // Return the owned row even for a foreign query to test the operation's fence.
     let get = async |_: &str, _: &str| Ok(Some(job(current.get())));
     let verify = async |owner: &str, _: &ObjectRef| {
         assert_eq!(owner, "owner");
@@ -120,7 +119,7 @@ async fn retry_fences_side_effects_and_recovers_a_lost_response() {
             return Ok(row);
         }
         assert_eq!(current.replace(Published), NeedsReview);
-        Err(BoundaryError::Unavailable) // Lost response after commit.
+        Err(BoundaryError::Unavailable)
     };
     let run = async |owner, scope, body| {
         let bearer = grant(owner, scope);

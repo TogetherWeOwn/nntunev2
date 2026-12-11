@@ -1,6 +1,3 @@
-//! Mirror-evidence retrieval: hinted recordings bind only to their exact
-//! digest-verified snapshot; missing or unhinted rows are all-local;
-//! invalid snapshots refuse the whole derivation.
 use nntune_ingest::{
     audio_manifest::AcceptedAudioManifest,
     audio_mirror_evidence::{

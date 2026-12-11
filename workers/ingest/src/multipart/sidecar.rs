@@ -1,5 +1,3 @@
-//! Pin one versioned sidecar PUT; stored bytes still need full readback.
-
 use nntune_core::{
     digest_enrollment::OriginManifest, digest_page::page_hash, media_envelope::EnvelopeContext,
 };
@@ -28,10 +26,6 @@ pub struct SidecarPut<'a> {
     origin_hash: [u8; 32],
 }
 
-/// Authenticated transport must correlate this reply to the exact request,
-/// using its actual configured bucket, logical key and configuration, not
-/// provider-echoed or user fields. Supply the full response body, its declared
-/// length if present, and raw version header occurrences.
 pub struct SidecarPutReply<'a> {
     pub configuration: [u8; 16],
     pub bucket: &'a str,
@@ -60,8 +54,6 @@ impl<'a> CompletedSidecar<'a> {
 }
 
 impl<'a> SidecarPut<'a> {
-    /// Use the authorized profile bucket and immutable intent; the key is
-    /// profile-relative. Only the sealer manifest supplies the expected hash.
     pub fn new(
         bucket: &'a str,
         context: &'a EnvelopeContext,
@@ -75,7 +67,6 @@ impl<'a> SidecarPut<'a> {
             .candidate_page_hashes(&identities, context.plaintext_len, &map_id, &context.header)
             .and_then(|rows| rows.get(index as usize))
             .ok_or(SidecarError::Origin)?;
-        // The origin hash binds both the exact encoded length and the bytes.
         if page_hash(body).as_ref() != Some(expected) {
             return Err(SidecarError::Origin);
         }
@@ -116,8 +107,6 @@ impl<'a> SidecarPut<'a> {
         Ok(self.bind_pin(pin))
     }
 
-    /// Consume the plan and record only the opaque version from its successful
-    /// PUT. No HEAD/GET or ETag fallback, and no assumed checksum echo.
     pub fn verify_reply(self, reply: SidecarPutReply<'_>) -> Result<CompletedSidecar<'a>> {
         if reply.configuration != self.target.context.identities[5]
             || reply.bucket != self.target.bucket
@@ -273,7 +262,6 @@ mod tests {
             .err()
         };
         assert!(assemble_error(&completed).is_none());
-        // Preserve every other receipt field to isolate the assembly check.
         completed.origin_hash[0] ^= 1;
         assert_eq!(assemble_error(&completed), Some(InventoryError::Sidecars));
 

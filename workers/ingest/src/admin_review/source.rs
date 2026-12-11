@@ -1,5 +1,3 @@
-//! Unmounted selection of the current published source for a review job.
-
 use nntune_core::s3_locator::S3Locator;
 use tokio_postgres::{types::Type, Client, IsolationLevel, Transaction};
 
@@ -9,8 +7,6 @@ use crate::{
     queue::validate_mbid,
 };
 
-/// The job revision and canonical track selected by the operator. The serving
-/// environment and library must come from trusted caller configuration.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Selection<'a> {
     pub job_id: &'a str,
@@ -20,17 +16,11 @@ pub struct Selection<'a> {
     pub library: [u8; 16],
 }
 
-/// An internal selection. Playback still requires its own authorization,
-/// storage reference and protection for the exact version.
 pub struct PublishedSource<'a> {
     pub selection: Selection<'a>,
     pub locator: S3Locator,
 }
 
-/// Use a bounded connection. The review reader must check current admin
-/// authority and use the supplied read-only snapshot for the owner,
-/// environment, library and job. Reloading the same selection checks the
-/// current publication again before returning a locator.
 pub async fn select<'a>(
     auth: &Authorization<'_>,
     client: &mut Client,

@@ -1,4 +1,3 @@
-//! Classification checkpoint preparation only; no writer or publication.
 use nntune_ingest::{
     audio_classifications::{
         classify_entries, ClassError, ClassKind, ClassifiedEntry, MirrorEvidence,
@@ -128,9 +127,6 @@ fn fully_verified_release_takes_positions_from_evidence_and_dedups() {
 
 #[test]
 fn retrieved_same_recording_in_two_releases_both_survive_publication() {
-    // End-to-end through the retrieval seam: hinting the same recording
-    // under two releases whose snapshots both place it at (1, 1) yields
-    // one verified slot per entry, and neither may collapse the other.
     let mut hints = vec![hint(Some(1), "A", None), hint(Some(1), "A", None)];
     hints[0].recording_mbid = Some(REC_A.into());
     hints[0].release_mbid = Some(RELEASE.into());
@@ -220,7 +216,6 @@ fn evidence_release_contradicting_the_entry_hint_is_refused() {
         .unwrap_err(),
         ClassError::Evidence
     );
-    // A matching hint (compared case-insensitively) is accepted.
     for h in &mut hints {
         h.release_mbid = Some(RELEASE.to_ascii_uppercase());
     }

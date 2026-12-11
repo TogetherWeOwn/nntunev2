@@ -1,12 +1,9 @@
-//! In-memory comparison for the diagnostics-disabled trusted-map profile.
-
 use nntune_core::{media_envelope::EnvelopeContext, s3_locator::S3MediaMetadata};
 
 use super::{Plan, UploadedPart};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ResumeBinding<'a> {
-    /// Binds the upload target, exact wire header and object lengths.
     pub plan: Plan<'a>,
     pub configuration: [u8; 16],
     pub environment: &'a str,
@@ -38,7 +35,6 @@ pub struct CheckpointPart<'a> {
     pub number: u32,
     pub len: usize,
     pub etag: &'a str,
-    /// SHA-256 of the exact ciphertext part bytes, not the ETag or a plaintext digest.
     pub digest: [u8; 32],
 }
 
@@ -48,9 +44,6 @@ pub struct ResumeCheckpoint<'a> {
 }
 
 impl ResumeCheckpoint<'_> {
-    /// Compare the entire observed sequence with the saved prefix. Pass parts
-    /// in their original order, including repeated entries across pages.
-    /// An observation never supplies verified receipts or authorizes resume.
     pub(crate) fn matches_parts<'a>(
         &'a self,
         observed: impl IntoIterator<Item = CheckpointPart<'a>>,
@@ -59,9 +52,6 @@ impl ResumeCheckpoint<'_> {
     }
 }
 
-/// Match the caller's local binding and verified receipt prefix against a checkpoint.
-/// Neither input may be reconstructed from provider state. A match only makes
-/// resume worth considering; it does not validate sealer state or authorize any action.
 pub fn matches_checkpoint(
     expected: ResumeBinding<'_>,
     receipts: &[UploadedPart<'_>],

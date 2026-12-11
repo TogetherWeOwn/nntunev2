@@ -1,4 +1,3 @@
-//! Bounded tag-reader component; no network, art staging or catalog authority.
 use nntune_ingest::{
     audio_manifest::AudioHints,
     audio_tags::{read_flac_hints, TagReadError, MAX_TAG_PREFIX_BYTES},
@@ -19,7 +18,7 @@ fn streaminfo() -> Vec<u8> {
 }
 
 fn comments(fields: &[&str]) -> Vec<u8> {
-    let mut body = vec![0; 4]; // empty vendor
+    let mut body = vec![0; 4];
     body.extend_from_slice(&(fields.len() as u32).to_le_bytes());
     for field in fields {
         body.extend_from_slice(&(field.len() as u32).to_le_bytes());

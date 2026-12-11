@@ -1,6 +1,3 @@
-//! Manifest acceptance orchestration: identity gate, read-first winner, producer
-//! only on a confirmed miss, and the freezer's winner (never the candidate) as the
-//! sole result. A recording fake store stands in for the database; no I/O occurs.
 use std::cell::RefCell;
 
 use nntune_ingest::{

@@ -1,6 +1,3 @@
-//! Verified-candidate producer: owner/job/digest gates before any I/O, bound
-//! scratch reads, bounded hints and full manifest grouping. A fake store stands
-//! in for scratch; no network, spool, catalogue or position work happens.
 use std::{cell::RefCell, collections::HashMap, future::Future, rc::Rc};
 
 use futures_util::{
@@ -94,7 +91,6 @@ impl Fixture {
 
 struct Store {
     reads: Rc<RefCell<Vec<String>>>,
-    /// 0-based read number that fails with a transport error.
     fail_read: Option<usize>,
     objects: HashMap<String, Vec<u8>>,
 }
@@ -157,7 +153,6 @@ fn tagged(album: &str, disc: &str) -> Vec<u8> {
 
 #[tokio::test]
 async fn two_flac_candidate_preserves_ordinals_selectors_groups_and_discs() {
-    // PAR2/NFO extras are skipped but keep their original document positions.
     let fx = fixture(vec![
         ("a.par2", b"par".to_vec()),
         ("one.flac", tagged("Same Album", "1")),

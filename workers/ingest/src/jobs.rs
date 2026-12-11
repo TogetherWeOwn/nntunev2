@@ -1,25 +1,11 @@
-//! User-scoped ingest job state machine: idempotent and resumable.
-//!
-//! A job moves `Queued -> Searching|Parsing -> Probing -> Verifying
-//! -> (Repairing -> Verifying)? -> Matching -> Transcoding -> Writing -> Done`.
-//! Any step may move to `Failed` with a reason; `Done`/`Failed` are
-//! terminal. Workers persist the [`JobCheckpoint`] after every step, so a
-//! crashed or evicted run resumes from the last checkpoint instead of
-//! restarting (Queue redelivery + Workflow step replay both converge here).
-
 use serde::{Deserialize, Serialize};
 
 use crate::probe::ProbeTally;
 
-/// How many times a single job may attempt a step before it is `Failed`.
 pub const MAX_ATTEMPTS: u32 = 5;
 
-/// How many `Verifying -> Repairing` rounds one job may start before a
-/// still-failing verify fails the job instead of dispatching another paid
-/// Container repair (see [`advance_checkpoint`]).
 pub const MAX_REPAIR_ROUNDS: u32 = 3;
 
-/// All ingest stages. Serialized snake_case for Queue/Workflow payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobState {
@@ -36,7 +22,6 @@ pub enum JobState {
     Failed,
 }
 
-/// How the job's NZB entered the pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobSource {
@@ -44,13 +29,6 @@ pub enum JobSource {
     NzbUpload,
 }
 
-/// Durable resume point written after every completed step.
-///
-/// `attempt` is the Queue-delivery attempt (1-based), persisted by the
-/// consumer in `INGEST_STATE`; Queue message bodies are immutable on redelivery.
-/// [`advance`] never touches it, so per-state retries cannot silently reset the
-/// job-level budget. `repair_rounds` counts started `Verifying -> Repairing` rounds and
-/// bounds the verify↔repair loop (see [`advance_checkpoint`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobCheckpoint {
     pub job_id: String,
@@ -59,53 +37,23 @@ pub struct JobCheckpoint {
     pub source: JobSource,
     pub state: JobState,
     pub attempt: u32,
-    /// Repair rounds started so far. `#[serde(default)]` keeps checkpoints
-    /// written before this field existed readable (they resume with 0).
     #[serde(default)]
     pub repair_rounds: u32,
-    /// Probe answers collected while `Probing`, keyed by batch index (see
-    /// [`ProbeTally`](crate::probe::ProbeTally)). The completed tally is
-    /// retained into `Verifying` (its missing-segment total is that step's
-    /// input) and cleared on redrive; `None` before `Probing` is first
-    /// entered. `#[serde(default)]` keeps pre-tally checkpoints readable
-    /// (a crash before this field existed resumes probing from batch zero).
     #[serde(default)]
     pub probe_tally: Option<ProbeTally>,
-    /// PAR2 set covering the damaged files, recorded by `Verifying`
-    /// before it hands off to `Repairing`. `None` until verify runs;
-    /// `#[serde(default)]` keeps pre-existing checkpoints readable.
     #[serde(default)]
     pub par2_set_id: Option<String>,
-    /// Blocks verify found missing, recorded alongside `par2_set_id`;
-    /// the `Repairing` step dispatches exactly this repair request.
     #[serde(default)]
     pub missing_blocks: u32,
-    /// Stable machine-readable failure category, retained for DLQ redelivery.
     #[serde(default)]
     pub failure_code: Option<String>,
     pub failure_reason: Option<String>,
-    /// Pool-fetch attribution (see [`QueueMsg::provider_id`](crate::queue::QueueMsg::provider_id)).
-    /// Projected from the message at admission and carried as the live
-    /// copy thereafter: Queue bodies are immutable on redelivery, so the
-    /// checkpoint — not the redelivered message — is what the grant
-    /// publication reads. `#[serde(default)]` keeps pre-attribution
-    /// checkpoints readable (they resume unattributed).
     #[serde(default)]
     pub provider_id: Option<String>,
-    /// Verified audio inputs awaiting `Transcoding`, recorded by
-    /// `Verifying` on `Complete` (see
-    /// [`TranscodeInput`](crate::transcode::TranscodeInput)). Empty
-    /// until verify runs; `#[serde(default)]` keeps pre-existing
-    /// checkpoints readable (they record on their next verify).
     #[serde(default)]
     pub transcode_inputs: Vec<crate::transcode::TranscodeInput>,
-    /// Index of the next input `Transcoding` must encode. Advances
-    /// past each published artifact; `#[serde(default)]` restarts
-    /// pre-existing checkpoints at the first input.
     #[serde(default)]
     pub transcode_next: usize,
-    /// Private frozen producer input. Missing on legacy checkpoints does not
-    /// authorize deriving occurrences from the old recording array.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) accepted_audio_manifest_v1: Option<crate::audio_manifest::AcceptedAudioManifest>,
 }
@@ -115,8 +63,6 @@ impl JobCheckpoint {
         self.accepted_audio_manifest_v1.as_ref()
     }
 
-    /// First acceptance belongs to Matching before any mirror call. Replays
-    /// accept only the identical frozen value, including after manual redrive.
     pub fn freeze_audio_manifest(
         &mut self,
         manifest: crate::audio_manifest::AcceptedAudioManifest,
@@ -145,7 +91,6 @@ impl JobCheckpoint {
         Ok(())
     }
 
-    /// Preserve the legacy status shape, without serializing private selectors.
     pub fn public_status(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(self).expect("checkpoint serializes");
         value
@@ -156,7 +101,6 @@ impl JobCheckpoint {
     }
 }
 
-/// Advance one step on success. `repair_needed` is only read in `Verifying`.
 pub fn advance(state: JobState, source: JobSource, repair_needed: bool) -> JobState {
     match state {
         JobState::Queued => match source {
@@ -182,15 +126,6 @@ pub fn advance(state: JobState, source: JobSource, repair_needed: bool) -> JobSt
     }
 }
 
-/// Advance a checkpointed job one step, bounding the verify↔repair loop.
-///
-/// Every transition except `Verifying` with `repair_needed` delegates to
-/// [`advance`]. A repair start increments `repair_rounds` and moves to
-/// `Repairing` while `repair_rounds < MAX_REPAIR_ROUNDS`; once the budget is
-/// spent the job moves to `Failed` with `failure_reason` set instead of
-/// dispatching another Container repair. A par2 set with too few recovery
-/// blocks therefore terminates instead of cycling forever. `attempt` is left
-/// alone (it belongs to Queue redelivery, not to in-job loops).
 pub fn advance_checkpoint(cp: &mut JobCheckpoint, repair_needed: bool) -> JobState {
     match cp.state {
         JobState::Verifying if repair_needed => {
@@ -210,7 +145,6 @@ pub fn advance_checkpoint(cp: &mut JobCheckpoint, repair_needed: bool) -> JobSta
     cp.state
 }
 
-/// Move to `Failed`, unless already terminal (terminal states stick).
 pub fn fail(state: JobState) -> JobState {
     match state {
         JobState::Done | JobState::Failed => state,
@@ -218,28 +152,14 @@ pub fn fail(state: JobState) -> JobState {
     }
 }
 
-/// Terminal states need no further work and free the user's job slot.
 pub fn is_terminal(state: JobState) -> bool {
     matches!(state, JobState::Done | JobState::Failed)
 }
 
-/// True when another attempt is allowed (`attempt` is 1-based).
 pub fn can_retry(attempt: u32) -> bool {
     (1..MAX_ATTEMPTS).contains(&attempt)
 }
 
-/// Build the idempotency key for a job: `ingest:{user}:{sha}:{ref}`.
-///
-/// - `content_sha256_hex`: sha256 of the canonical NZB bytes (upload) or of
-///   the indexer's GUID URL (search); 64 hex chars, case-insensitive on input
-///   and normalised to lowercase in the key.
-/// - `source_ref`: `"upload"` or the indexer-bound search ref, binding the key
-///   to the exact release so a retry of the same content reuses the job row.
-///
-/// `:` is the field delimiter, so `user_id` and `source_ref` must not contain
-/// it (nor NUL): without that check two different
-/// `(user, sha, ref)` triples can format to the same key and two unrelated
-/// jobs would converge on one library row.
 pub fn derive_idempotency_key(
     user_id: &str,
     content_sha256_hex: &str,
@@ -268,7 +188,6 @@ pub fn derive_idempotency_key(
     ))
 }
 
-/// Job ids travel in URLs (`GET /v1/ingest/jobs/:id`): keep them narrow.
 pub fn validate_job_id(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= 64
@@ -358,8 +277,6 @@ mod tests {
 
     #[test]
     fn idempotency_key_rejects_delimiter_confusion() {
-        // Two different triples must never format to the same key: ':' is the
-        // field delimiter, so it is rejected in both variable fields.
         let s1 = "c".repeat(64);
         let s2 = "d".repeat(64);
         assert!(derive_idempotency_key("u", &s1, "x/y/S2/r").is_ok());
@@ -397,8 +314,6 @@ mod tests {
             assert_eq!(advance_checkpoint(&mut cp, true), JobState::Repairing);
             assert_eq!(advance_checkpoint(&mut cp, false), JobState::Verifying);
         }
-        // Budget spent: the next failing verify fails the job, and attempt is
-        // untouched (it belongs to Queue redelivery, not to this loop).
         assert_eq!(advance_checkpoint(&mut cp, true), JobState::Failed);
         assert_eq!(cp.attempt, 1);
         assert_eq!(cp.repair_rounds, MAX_REPAIR_ROUNDS);
@@ -422,9 +337,6 @@ mod tests {
 
     #[test]
     fn checkpoint_carries_the_probe_tally_with_legacy_default() {
-        // The tally must survive a crash mid-Probing: it rides the
-        // checkpoint, and checkpoints written before the field existed
-        // still decode (tally empty, probing resumes from batch zero).
         use crate::probe::ProbeTally;
 
         let mut cp = checkpoint_at(JobState::Probing);
@@ -450,10 +362,6 @@ mod tests {
 
     #[test]
     fn checkpoint_carries_provider_attribution_with_legacy_default() {
-        // Attribution rides the checkpoint as the live copy (the grant
-        // publication reads it from here, not from the immutable Queue
-        // body), and checkpoints written before the field existed still
-        // decode (unattributed).
         let mut cp = checkpoint_at(JobState::Verifying);
         assert!(cp.provider_id.is_none());
         cp.provider_id = Some("11111111-1111-4111-8111-111111111111".to_string());

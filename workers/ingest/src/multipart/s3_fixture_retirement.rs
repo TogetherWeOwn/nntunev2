@@ -1,5 +1,3 @@
-//! Exact version deletion for the dedicated staging fixture bucket.
-
 use super::{
     encode_query_value, Digest, S3CompletionSender, Sha256, SignedReply, SignedRequest, SystemTime,
 };
@@ -17,8 +15,6 @@ pub enum FixtureRetirementError {
     Unconfirmed,
 }
 
-/// Construct only from the dedicated staging cleanup credential. The caller
-/// establishes its committed SQL retirement fence before passing version pins.
 pub struct FixtureVersionRemover(S3CompletionSender);
 
 impl FixtureVersionRemover {
@@ -45,13 +41,10 @@ impl FixtureVersionRemover {
         .map_err(|_| FixtureRetirementError::Refused)
     }
 
-    /// Check the runner's selected bucket before it commits the SQL fence.
     pub fn matches_bucket(&self, bucket: &str) -> bool {
         self.0.matches_storage(self.0.configuration, bucket)
     }
 
-    /// Delete and confirm absence of the same version. Repeating an exact
-    /// delete is safe after an interruption.
     pub async fn delete_and_confirm(
         &self,
         bucket: &str,

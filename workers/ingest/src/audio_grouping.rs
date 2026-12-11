@@ -1,10 +1,3 @@
-//! Unmounted, job-local manifest candidate assembly (ADR 0002 §6).
-//!
-//! This bounded first implementation handles ASCII grouping text only, where
-//! lowercase is case-folding. Non-ASCII grouping text refuses the candidate;
-//! Unicode lowercasing alone would silently violate the grouping contract.
-//! No mirror identity, positions, dedup, art or membership is inferred here.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
@@ -129,12 +122,6 @@ fn artist_text(hints: &GroupHints, fallback: &ArtistKey) -> ArtistKey {
         .unwrap_or_else(|| fallback.clone())
 }
 
-/// Build a candidate, not a first-accepted winner. The caller must persist it
-/// through the fenced durable store and consume the returned winner before any
-/// mirror lookup or KV save. No caller of this seam is mounted in production.
-/// Selections must exactly cover the digest-bound plan; grouping cannot reorder,
-/// omit or merge audio files. Art extraction/staging and post-match positions
-/// remain separate prerequisites before a production producer can be enabled.
 pub fn prepare_manifest(
     job_id: &str,
     user_id: &str,
@@ -185,8 +172,6 @@ pub fn prepare_manifest(
                             .unwrap_or_else(|| artist_text(&hints[i], &fallback))
                     })
                     .collect::<BTreeSet<_>>();
-                // Missing keys use the text rule, not an invented MBID alias.
-                // Conflicts share Various without splitting the release.
                 let artist = if artists.len() == 1 {
                     artists.into_iter().next().unwrap()
                 } else {

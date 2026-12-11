@@ -1,14 +1,3 @@
-//! Read the durable classification before minting fresh evidence.
-//!
-//! Unmounted until the publication consumer is ready. Only a present,
-//! owner/job/digest-bound checkpoint permits skipping evidence retrieval; a
-//! missing checkpoint, fenced original or read error refuses rather than
-//! authorizing regeneration. The classification checkpoint is consumed only
-//! when it was derived from the accepted manifest winner and frozen through
-//! the store, and only the database winner leaves this seam. KV is never
-//! acceptance authority, and classification grants no membership, catalogue
-//! or playback authority.
-
 use std::future::Future;
 
 use crate::{
@@ -49,12 +38,6 @@ fn bound(checkpoint: &ClassificationCheckpoint, job: &str, owner: &str, hash: &s
     checkpoint.is_for(job, owner) && checkpoint.original_content_sha256() == hash
 }
 
-/// A lazy evidence producer is invoked only for a confirmed miss, never for
-/// read errors, a persisted checkpoint or redelivery of an accepted
-/// classification. A concurrent first classification can beat our candidate:
-/// return that winner, not the candidate. The accepted manifest itself is
-/// identity-checked before any store access. Legacy rows stay unchanged;
-/// position consumers must still refuse unfrozen manifest geometry.
 pub async fn accept_classifications<S, F, Fut>(
     store: &S,
     manifest: &AcceptedAudioManifest,
@@ -98,8 +81,6 @@ where
     Ok(winner)
 }
 
-/// No Debug: the environment can hold secret-bearing bindings. Construction
-/// opens no connection; each operation uses the existing bounded connector.
 pub struct PgClassificationAcceptanceStore<'a> {
     pub env: &'a worker::Env,
     pub trace_id: &'a str,

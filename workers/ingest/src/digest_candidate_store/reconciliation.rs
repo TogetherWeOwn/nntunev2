@@ -1,5 +1,3 @@
-//! Database evidence only; there is deliberately no runtime caller.
-
 use std::future::Future;
 
 use tokio_postgres::{Client, Error, IsolationLevel, Row};
@@ -33,17 +31,11 @@ const OBSERVE_SQL: &str = "SELECT r.generation,
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum DatabaseOutcome {
-    /// Exact inactive record under the live holder; not a receipt for a specific writer.
     MatchingCandidate,
-    /// Neither identity has a candidate and a newer generation fences the old writer.
     FencedAbsent,
     Indeterminate,
 }
 
-/// Requires a fresh, dedicated autocommit connection to the trusted writer DB
-/// with current append-only history, and the original sealer's manifest. These
-/// observations cannot establish that trust or authenticated custody, and grant
-/// no retry (including under a fresh generation), publication or reuse authority.
 pub(super) async fn observe_with_deadline<D: Future<Output = ()>>(
     mut client: Client,
     intent: &CandidateIntent,
@@ -121,8 +113,6 @@ fn classify(
     };
     let generation: i64 = first.try_get(0)?;
     if rows.len() == 1 && !first.try_get::<_, bool>(2)? {
-        // Expiry alone is not monotonic: trusted lease writers may extend it
-        // without changing generation. Only an observed successor proves a fence.
         return Ok(if generation > intent.reservation_generation {
             FencedAbsent
         } else {

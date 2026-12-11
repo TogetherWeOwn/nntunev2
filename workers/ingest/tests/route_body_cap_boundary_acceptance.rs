@@ -1,55 +1,9 @@
-//! Search/upload route body-cap boundary pins (tests-only).
-//!
-//! Contract under test (`workers/ingest/src/lib.rs:68,72`, enforced at
-//! `:1157`/`:1220` via `read_capped_text` → `check_declared_len` + `push_chunk`
-//! at `:353-377`):
-//!
-//! - `MAX_SEARCH_BODY_BYTES == 16_384` (16 KiB: a search body is a query plus
-//!   a short category list, never content);
-//! - `MAX_UPLOAD_BODY_BYTES == 13_631_488` (13 MiB: the wire cap covers ~6x
-//!   JSON escaping inflation over the 2 MiB decoded-NZB cap, see `:68-71`);
-//! - exactly-at-cap bodies pass the size gate while cap+1 fails closed with
-//!   the documented `413 payload_too_large` (`"request body too large"`)
-//!   rejection;
-//! - `MAX_UPLOAD_BODY_BYTES >= MAX_NZB_BYTES` is recorded with the headroom
-//!   that justifies it.
-//!
-//! The gate helpers (`check_declared_len`, `push_chunk`, `read_capped_text`)
-//! are private to `lib.rs` and this card forbids implementation changes, so
-//! the boundary arithmetic below mirrors their exact predicates
-//! (`declared.is_some_and(|len| len > cap)`; running
-//! `buf.len().saturating_add(chunk.len()) > cap`) while every value, wiring,
-//! and rejection assertion goes through the public surface: the `MAX_*`
-//! constants, the `read_capped_text(req, MAX_*)` call sites (pinned by source
-//! text), and `ApiError::payload_too_large` — the exact constructor the size
-//! gate uses at `:389` and `:398`.
-//!
-//! Sensitivity (what each pin kills; implementation stays untouched):
-//!
-//! - raising/lowering either cap flips its literal pin (verified by mutation,
-//!   restored);
-//! - moving either route off its cap (or dropping the gate) flips the wiring
-//!   pin;
-//! - changing the rejection code, status, or message flips the 413 pins;
-//! - shrinking the upload cap below `MAX_NZB_BYTES` flips the relationship
-//!   pin (an escaped 2 MiB NZB would no longer fit the wire).
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cd workers/ingest && cargo test --locked --test route_body_cap_boundary_acceptance
-//! ```
-
 use nntune_ingest::api_error::{spec, ApiError};
 use nntune_ingest::nzb_intake::MAX_NZB_BYTES;
 use nntune_ingest::{MAX_SEARCH_BODY_BYTES, MAX_UPLOAD_BODY_BYTES};
 
-/// Documented rejection message the size gate returns at `lib.rs:389,398`.
 const TOO_LARGE_MESSAGE: &str = "request body too large";
 
-/// Mirror of `check_declared_len` (`lib.rs:352-360`): reject an over-cap
-/// declared `Content-Length` before any byte is buffered. Local copy because
-/// the helper is private; the predicate is transcribed exactly.
 fn gate_declared_len(declared_len: Option<usize>, cap: usize) -> Result<(), &'static str> {
     if declared_len.is_some_and(|len| len > cap) {
         return Err(TOO_LARGE_MESSAGE);
@@ -57,10 +11,6 @@ fn gate_declared_len(declared_len: Option<usize>, cap: usize) -> Result<(), &'st
     Ok(())
 }
 
-/// Mirror of `push_chunk` (`lib.rs:366-376`): reject the chunk that would push
-/// the running buffered total over `cap`. Length-only so the 13 MiB upload
-/// boundary is exercised without a 13 MiB allocation; the predicate is
-/// transcribed exactly (`saturating_add`, strict `>`).
 fn gate_push_chunk(buf_len: usize, chunk_len: usize, cap: usize) -> Result<(), &'static str> {
     if buf_len.saturating_add(chunk_len) > cap {
         return Err(TOO_LARGE_MESSAGE);
@@ -68,8 +18,6 @@ fn gate_push_chunk(buf_len: usize, chunk_len: usize, cap: usize) -> Result<(), &
     Ok(())
 }
 
-/// The mirrored message must fail closed through the exact public constructor
-/// the route gate uses: 413 `payload_too_large`, never a 400/500.
 fn assert_fail_closed_413(message: &str) {
     let err = ApiError::payload_too_large(message);
     assert_eq!(err.status, 413, "size-gate rejection must be HTTP 413");
@@ -99,11 +47,8 @@ fn assert_fail_closed_413(message: &str) {
 fn search_exact_cap_passes_both_gates() {
     assert!(gate_declared_len(Some(MAX_SEARCH_BODY_BYTES), MAX_SEARCH_BODY_BYTES).is_ok());
     assert!(gate_declared_len(None, MAX_SEARCH_BODY_BYTES).is_ok());
-    // Exact fit on the running total is accepted (strict `>` in push_chunk).
     assert!(gate_push_chunk(MAX_SEARCH_BODY_BYTES - 1, 1, MAX_SEARCH_BODY_BYTES).is_ok());
     assert!(gate_push_chunk(MAX_SEARCH_BODY_BYTES, 0, MAX_SEARCH_BODY_BYTES).is_ok());
-    // Byte-exact control with a real buffer at search scale: 16 KiB of body
-    // accumulates, and the capped prefix is what the 413 path would hold.
     let mut buf = Vec::new();
     let chunk = vec![b'x'; 1024];
     for _ in 0..16 {
@@ -116,17 +61,13 @@ fn search_exact_cap_passes_both_gates() {
 
 #[test]
 fn search_cap_plus_one_fails_closed_413() {
-    // Declared-length fast path: cap+1 never buffers a byte.
     let err =
         gate_declared_len(Some(MAX_SEARCH_BODY_BYTES + 1), MAX_SEARCH_BODY_BYTES).unwrap_err();
     assert_eq!(err, TOO_LARGE_MESSAGE);
     assert_fail_closed_413(err);
-    // Streaming path with a lying/missing Content-Length: the chunk that
-    // would cross the cap fails while only the capped prefix is buffered.
     let err = gate_push_chunk(MAX_SEARCH_BODY_BYTES, 1, MAX_SEARCH_BODY_BYTES).unwrap_err();
     assert_eq!(err, TOO_LARGE_MESSAGE);
     assert_fail_closed_413(err);
-    // Registry cross-check: the documented code maps to 413, non-retryable.
     let entry = spec("payload_too_large");
     assert_eq!(
         (entry.code, entry.status, entry.retryable),
@@ -140,8 +81,6 @@ fn upload_exact_cap_passes_both_gates() {
     assert!(gate_declared_len(None, MAX_UPLOAD_BODY_BYTES).is_ok());
     assert!(gate_push_chunk(MAX_UPLOAD_BODY_BYTES - 1, 1, MAX_UPLOAD_BODY_BYTES).is_ok());
     assert!(gate_push_chunk(MAX_UPLOAD_BODY_BYTES, 0, MAX_UPLOAD_BODY_BYTES).is_ok());
-    // A full-size decoded NZB (2 MiB) is far under the wire cap, so even the
-    // largest legitimate payload clears both gates with room to spare.
     assert!(gate_declared_len(Some(MAX_NZB_BYTES), MAX_UPLOAD_BODY_BYTES).is_ok());
     assert!(gate_push_chunk(MAX_NZB_BYTES, 0, MAX_UPLOAD_BODY_BYTES).is_ok());
 }

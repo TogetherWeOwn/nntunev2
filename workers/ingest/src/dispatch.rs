@@ -1,13 +1,3 @@
-//! Enqueue-time dispatch: build [`QueueMsg`] values with user-bound idempotency.
-//!
-//! Routes validate the contract, then call the builders here and `send` the
-//! result to the `INGEST_QUEUE` binding (see `wrangler.toml`). The
-//! builders are pure so the idempotency story — same user + same content +
-//! same source ref converges on one job — is unit-tested, not mocked.
-//!
-//! `user_id` is the authenticated caller from `crate::caller_auth`, never a
-//! request-body claim; the key format binds that user.
-
 use sha2::{Digest, Sha256};
 
 use crate::jobs::{derive_idempotency_key, JobSource, JobState};
@@ -15,25 +5,12 @@ use crate::newznab::{MAX_CATEGORIES, MAX_LIMIT, MAX_PAGE};
 use crate::nzb_intake::estimate_nzb;
 use crate::queue::{validate_indexer_ref, QueueMsg};
 
-/// Queue binding name: must match `[[queues.producers]]` in
-/// `wrangler.toml`.
 pub const INGEST_QUEUE_BINDING: &str = "INGEST_QUEUE";
-/// Legacy single-name queue identity, pinned by unit tests (see the
-/// `INGEST_QUEUE_NAME` assertion in `src/dispatch.rs` tests): it is NOT the
-/// deploy contract. The real per-environment queue names live in
-/// `[[queues.producers]]` in `wrangler.toml` (`nntunev2-ingest-staging` /
-/// `nntunev2-ingest-prod`); job code that must name a queue is out of scope
-/// for the staging-lane card and keeps using this const.
 pub const INGEST_QUEUE_NAME: &str = "nntune-ingest-jobs";
-/// KV binding holding uploaded NZB bytes keyed by [`payload_ref`](QueueMsg::payload_ref).
 pub const PAYLOAD_KV_BINDING: &str = "INGEST_PAYLOADS";
-/// Prefix for content-addressed upload payload keys (`nzb:sha256:<hex>`).
 pub const PAYLOAD_KEY_PREFIX: &str = "nzb:sha256:";
 /// Payload KV time-to-live: 30 days, comfortably longer than a full Queue
-/// retention window plus consumer backoff. A payload stored before a failed
-/// enqueue, or for a job that later fails or finishes, expires on its own —
-/// and no consumer may delete on completion, because the key is shared by
-/// every user and job that uploads the same bytes.
+/// retention window plus consumer backoff.
 pub const PAYLOAD_TTL_SECS: u64 = 30 * 24 * 3_600;
 /// Documented KV read lag the payload retry schedule must absorb: reads are
 /// eventually consistent across locations (up to ~60 s), and a first-read
@@ -42,24 +19,10 @@ pub const PAYLOAD_TTL_SECS: u64 = 30 * 24 * 3_600;
 /// miss and fails a job whose bytes are stored.
 pub const PAYLOAD_KV_READ_LAG_MS: u64 = 60_000;
 
-/// Payload-fetch retries the consumer may spend: must match
-/// `[[queues.consumers]] max_retries` in `wrangler.toml` (and
-/// `jobs::MAX_ATTEMPTS - 1` redeliveries) so every retry has a slot.
 pub const PAYLOAD_RETRY_ATTEMPTS: u32 = 4;
 
-/// Ceiling for [`payload_retry_delay_ms`]: the longest single wait, equal to
-/// [`PAYLOAD_KV_READ_LAG_MS`] so the tail retry lands after the cached miss
-/// has expired.
 pub const MAX_PAYLOAD_RETRY_DELAY_MS: u64 = 60_000;
 
-/// Backoff for the Queue consumer's payload fetch: a KV miss right after the
-/// route's write proves nothing (cross-location visibility lags and the miss
-/// itself is edge-cached), so the consumer retries on this schedule instead
-/// of failing the job: 5 s, 15 s, 30 s, 60 s (cumulative 110 s, covering the
-/// documented ~60 s lag). Saturating, so any `u32` attempt maps to a sane
-/// delay. The consumer fetches with the minimum `cacheTtl` (30 s) so a
-/// cached miss expires before the later retries, and keeps
-/// `max_retries = PAYLOAD_RETRY_ATTEMPTS` so the full window is usable.
 pub fn payload_retry_delay_ms(attempt: u32) -> u64 {
     match attempt {
         0 => 5_000,
@@ -69,21 +32,14 @@ pub fn payload_retry_delay_ms(attempt: u32) -> u64 {
     }
 }
 
-/// User handles are 1..=128 chars without `:` (the idempotency key
-/// delimiter). Callers' grants are checked against this too
-/// (`crate::caller_auth::verify`), so a signed id always forms a valid key.
 pub fn validate_user_id(raw: &str) -> bool {
     !raw.is_empty() && raw.len() <= 128 && !raw.contains(':') && !raw.contains('\0')
 }
 
-/// Lowercase sha256 hex of canonical content bytes.
 pub fn content_sha256_hex(canonical: &[u8]) -> String {
     hex::encode(Sha256::digest(canonical))
 }
 
-/// Deterministic job handle: `job_` + 16 hex chars of FNV-1a64 over the
-/// idempotency material, so redelivered enqueues converge on one job row.
-/// Provisional until Hyperdrive assigns row ids; always URL-safe.
 pub fn make_job_id(user_id: &str, content_sha256_hex: &str, source_ref: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in user_id
@@ -115,8 +71,6 @@ fn dispatch(
         state: JobState::Queued,
         attempt: 1,
         repair_rounds: 0,
-        // The HTTP route stamps the resolved inbound trace after building;
-        // builders stay trace-free so dispatch math is unaffected.
         trace_id: None,
         query: None,
         indexer_ref: None,
@@ -124,23 +78,10 @@ fn dispatch(
         limit: None,
         page: None,
         payload_ref: None,
-        // No pool attribution at admission: the stream pool's provider
-        // wiring does not exist yet, so every job starts unattributed
-        // and the first fetch records the id on the checkpoint.
         provider_id: None,
     })
 }
 
-/// Build the enqueue message for `POST /v1/ingest/search`.
-///
-/// The message carries the full search input (query, indexer handle,
-/// categories, limit, page) so the consumer can run it with no second fetch.
-/// The idempotency key and job id bind *all* of those: page 1 and page 2 of
-/// one query — or one query in different categories — are different jobs.
-///
-/// The GUID is unknown until the workflow's `Searching` step runs, so the
-/// source ref binds the indexer handle plus the request parameters (in
-/// colon-free form); the workflow re-keys on the GUID before `Parsing`.
 pub fn build_search_dispatch(
     user_id: &str,
     query: &str,
@@ -165,7 +106,6 @@ pub fn build_search_dispatch(
     if page > MAX_PAGE {
         return Err("page out of range");
     }
-    // Order-independent: the same set in a different order is the same job.
     let mut cats = categories.to_vec();
     cats.sort_unstable();
     let cats_str = cats
@@ -188,17 +128,6 @@ pub fn build_search_dispatch(
     Ok(msg)
 }
 
-/// Build the enqueue message for `POST /v1/ingest/nzb`.
-///
-/// Runs the intake guard first so oversize/non-NZB bytes never reach the
-/// Queue, let alone provider connections. The message carries a
-/// content-addressed [`payload_ref`](QueueMsg::payload_ref); the route
-/// writes the bytes to the payload KV under that key before enqueueing
-/// (the bytes cannot ride in the Queue message: 2 MiB vs the 128 KB limit).
-///
-/// An NZB with no files or segments is rejected here, not enqueued: it
-/// yields zero probe batches, so no outcome would ever arrive and the job
-/// would sit in `Probing` forever.
 pub fn build_upload_dispatch(user_id: &str, nzb_xml: &str) -> Result<QueueMsg, &'static str> {
     let est = estimate_nzb(nzb_xml).map_err(|_| "nzb_xml failed the intake guard")?;
     if est.file_count == 0 || est.segment_count == 0 {
@@ -231,20 +160,15 @@ mod tests {
         assert_eq!(a.state, crate::jobs::JobState::Queued);
         assert_eq!(a.attempt, 1);
         assert_eq!(a.source, crate::jobs::JobSource::IndexerSearch);
-        // The consumer can run the job from the message alone.
         assert_eq!(a.query.as_deref(), Some("dark side"));
         assert_eq!(a.indexer_ref.as_deref(), Some(INDEXER));
         assert_eq!((a.limit, a.page), (Some(25), Some(0)));
         assert!(a.payload_ref.is_none());
-        // No pool attribution at admission: the stream pool's provider
-        // wiring does not exist yet, so every job starts unattributed.
         assert!(a.provider_id.is_none());
     }
 
     #[test]
     fn search_dispatch_separates_pages_categories_and_limits() {
-        // Same query, different page: different jobs (no silent drop after
-        // the first request). Same for categories and limit.
         let p0 = build_search_dispatch(USER, "dark side", INDEXER, &[], 25, 0).unwrap();
         let p1 = build_search_dispatch(USER, "dark side", INDEXER, &[], 25, 1).unwrap();
         assert_ne!(p0.idempotency_key, p1.idempotency_key);
@@ -255,7 +179,6 @@ mod tests {
         let l0 = build_search_dispatch(USER, "dark side", INDEXER, &[], 25, 0).unwrap();
         let l1 = build_search_dispatch(USER, "dark side", INDEXER, &[], 50, 0).unwrap();
         assert_ne!(l0.idempotency_key, l1.idempotency_key);
-        // Category order is irrelevant: same set, same job.
         let o1 = build_search_dispatch(USER, "q", INDEXER, &[3040, 3000], 10, 0).unwrap();
         let o2 = build_search_dispatch(USER, "q", INDEXER, &[3000, 3040], 10, 0).unwrap();
         assert_eq!(o1, o2);
@@ -276,7 +199,6 @@ mod tests {
         assert!(build_search_dispatch(USER, "q", INDEXER, &[], 0, 0).is_err());
         assert!(build_search_dispatch(USER, "q", INDEXER, &[], 101, 0).is_err());
         assert!(build_search_dispatch(USER, "q", INDEXER, &[], 10, 101).is_err());
-        // ':' would collide idempotency fields.
         assert!(bad_user("user:01"));
     }
 
@@ -289,8 +211,6 @@ mod tests {
         assert_eq!(a.source, crate::jobs::JobSource::NzbUpload);
         assert!(a.idempotency_key.starts_with("ingest:user_01:"));
         assert!(a.idempotency_key.ends_with(":upload"));
-        // Content-addressed payload handle for the route's KV write; the
-        // search input stays empty on upload jobs.
         let payload = a.payload_ref.expect("upload must carry a payload ref");
         assert!(payload.starts_with(PAYLOAD_KEY_PREFIX));
         assert!(a.query.is_none());
@@ -316,11 +236,6 @@ mod tests {
 
     #[test]
     fn payload_retry_backoff_is_bounded_and_increasing() {
-        // The consumer retries a KV miss against this schedule instead of
-        // failing the job: KV reads are eventually consistent across
-        // locations (~60 s), and a first-read miss is cached at the edge for
-        // the cacheTtl window, so the cumulative delay across the allowed
-        // retries must cover the documented lag.
         assert_eq!(payload_retry_delay_ms(0), 5_000);
         assert_eq!(payload_retry_delay_ms(1), 15_000);
         assert_eq!(payload_retry_delay_ms(2), 30_000);
@@ -339,13 +254,8 @@ mod tests {
             payload_retry_delay_ms(1_000_000),
             MAX_PAYLOAD_RETRY_DELAY_MS
         );
-        // Retry budget matches the Queue consumer's max_retries and the
-        // job-level attempt budget (MAX_ATTEMPTS - 1 redeliveries).
         assert_eq!(PAYLOAD_RETRY_ATTEMPTS, 4);
         assert_eq!(PAYLOAD_RETRY_ATTEMPTS, crate::jobs::MAX_ATTEMPTS - 1);
-        // Cumulative delay across the allowed retries covers the documented
-        // KV read lag, so a job whose bytes are stored is not failed on a
-        // cached miss (5 + 15 + 30 + 60 = 110 s >= 60 s).
         let total: u64 = (0..PAYLOAD_RETRY_ATTEMPTS)
             .map(payload_retry_delay_ms)
             .sum();
@@ -357,8 +267,6 @@ mod tests {
 
     #[test]
     fn upload_dispatch_rejects_zero_segment_nzb() {
-        // An NZB with no files or segments yields zero probe batches, so no
-        // outcome ever arrives and the job would sit in Probing forever.
         assert!(build_upload_dispatch(USER, "<nzb></nzb>").is_err());
         assert!(build_upload_dispatch(USER, "<nzb>  </nzb>").is_err());
     }

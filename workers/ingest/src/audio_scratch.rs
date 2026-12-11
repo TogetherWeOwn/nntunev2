@@ -1,9 +1,3 @@
-//! Bound direct-file scratch reader for manifest candidate production.
-//!
-//! This adapter is not mounted by Matching yet. It consumes only assembled,
-//! healthy files from one verified round; spools are refused, not omitted.
-//! Scratch metadata is internal verification evidence, never mirror authority.
-
 use std::future::Future;
 
 use futures_util::{future::LocalBoxFuture, stream::LocalBoxStream, StreamExt};
@@ -21,7 +15,6 @@ const MAX_ASSEMBLED_BYTES: u64 = 32 << 20;
 const MAX_PREFIX_CHUNKS: usize = 4096;
 pub const SCRATCH_PREFIX_DEADLINE_MS: u64 = 30_000;
 
-/// No Debug: object keys and private source selectors stay out of diagnostics.
 pub struct ScratchPrefixResponse<'a> {
     pub staged: StagedFile,
     pub object_size: u64,
@@ -30,8 +23,6 @@ pub struct ScratchPrefixResponse<'a> {
     pub body: LocalBoxStream<'a, Result<Vec<u8>, ()>>,
 }
 
-/// The returned body must cancel on drop. One response binds metadata and bytes
-/// atomically; a separate HEAD followed by an unconditional GET is not enough.
 pub trait ScratchPrefixStore {
     fn read<'a>(
         &'a self,
@@ -48,9 +39,6 @@ pub struct ScratchAudioReader<S, D> {
 }
 
 impl<S: ScratchPrefixStore, D: Future<Output = ()> + Unpin> ScratchAudioReader<S, D> {
-    /// Recheck the original before deriving any scratch address. The caller
-    /// supplies the accepted digest and the completed round's private progress,
-    /// not an arbitrary key or a client-supplied URL. No I/O occurs on refusal.
     pub fn bind(
         job_id: &str,
         original: &str,
@@ -169,12 +157,9 @@ impl<S: ScratchPrefixStore, D: Future<Output = ()> + Unpin> PrefixReader
                 }
                 prefix.extend_from_slice(&chunk);
             }
-            // A whole-object read can also confirm the digest from verification.
             if length as u64 == expected.size && content_sha256_hex(&prefix) != expected.sha256 {
                 return Err(());
             }
-            // No EOF poll after the exact range: dropping the stream cancels
-            // any unread tail, including a store that ignored its range.
             Ok(prefix)
         })
         .boxed_local()
@@ -223,9 +208,6 @@ fn r2_metadata_requires_exact_verification_fields_without_legacy_defaults() {
     assert!(metadata_matches(&metadata, &no_set));
 }
 
-/// R2 implementation using one ranged GET, not a buffered whole-object read.
-/// Construction adds no route or network call. A future producer passes one
-/// Delay for the whole extraction, never a fresh timeout for every file/chunk.
 pub struct R2ScratchPrefixes {
     bucket: worker::Bucket,
 }
@@ -270,8 +252,6 @@ impl ScratchPrefixStore for R2ScratchPrefixes {
                 .await
                 .map_err(|_| ())?
                 .ok_or(())?;
-            // Acquire the cancelling reader before inspecting metadata: even
-            // a rejected response must release/cancel its body, not leak it.
             let body = object.body().ok_or(())?.stream().map_err(|_| ())?;
             let metadata = object.custom_metadata().map_err(|_| ())?;
             if !metadata_matches(&metadata, expected) {

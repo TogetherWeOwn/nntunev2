@@ -1,6 +1,3 @@
-//! Inactive producer for committed multipart cleanup claims. No route or
-//! consumer calls this adapter yet. Queue acceptance is not a cleanup receipt.
-
 use std::future::Future;
 
 use serde::Serialize;
@@ -36,7 +33,6 @@ pub struct CleanupClaim {
 }
 
 impl CleanupClaim {
-    /// Build only from a trusted, committed outbox row, never a request body.
     pub fn from_committed_row(
         session_id: String,
         kind: CleanupKind,
@@ -76,9 +72,6 @@ pub enum HandoffError {
     AckNotConfirmed,
 }
 
-/// Use the existing ingest queue. The caller binds `ack` to the trusted
-/// environment/library/principal and executes the scoped claim CAS. False or
-/// error is unconfirmed; leave retries to the outbox, never resend inline.
 pub async fn enqueue_claim<A: Future<Output = Result<bool, ()>>>(
     env: &Env,
     claim: CleanupClaim,

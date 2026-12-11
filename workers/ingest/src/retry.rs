@@ -1,39 +1,3 @@
-//! Queue retry budget + DLQ quarantine for poison messages.
-//!
-//! One poison NZB must never wedge the ingest queue forever (per-environment
-//! queues in `wrangler.toml`; the legacy single-name consts below are pinned
-//! by unit tests and are not the deploy contract). Every
-//! delivery settles **per message** (ack on success, delayed retry while
-//! budget remains, DLQ quarantine on exhaustion), so a failing job ahead of
-//! valid ones costs retries, never head-of-line blocking.
-//!
-//! Three budgets agree by construction (see the `const` asserts below):
-//! - [`crate::jobs::MAX_ATTEMPTS`] (5): deliveries per job, gated by
-//!   [`crate::jobs::can_retry`]. The 1-based attempt in `INGEST_STATE` is
-//!   authoritative; Cloudflare redelivers the Queue body unchanged.
-//! - [`CONSUMER_MAX_RETRIES`] (4): `[[queues.consumers]] max_retries` in
-//!   `wrangler.toml` — the native redelivery slots.
-//! - [`crate::dispatch::PAYLOAD_RETRY_ATTEMPTS`] (4): payload-fetch retries,
-//!   so every redelivery has a KV-read slot.
-//!
-//! Backoff ([`retry_delay_secs`]) mirrors the payload-fetch schedule
-//! (5/15/30/60 s): redeliveries stay spaced across the documented ~60 s KV
-//! read lag instead of hot-looping. Exhaustion sends a [`DlqEntry`] — the
-//! original message plus machine-readable `error_code` and `attempts` body
-//! fields — to [`DLQ_QUEUE_NAME`]; the operator redrives with [`redrive`]
-//! (see README).
-//!
-//! One settlement sits outside that budget on purpose: a *progress
-//! continuation* ([`JobError::progress`] -> [`Disposition::Continue`]). A
-//! step that folded new durable progress into the checkpoint but stopped
-//! on its own per-delivery budget (the probe driver in
-//! `queue_consumer`) has not failed, so it spends neither the checkpoint
-//! attempt nor a native `max_retries` slot: the handler persists, sends
-//! a fresh copy of the message, and acks the original. Continuations
-//! terminate because each one must carry new progress toward a finite
-//! total; a step that stops without progress is an ordinary transient
-//! failure and burns the budget as above.
-
 use serde::{Deserialize, Serialize};
 
 use crate::dispatch::{payload_retry_delay_ms, PAYLOAD_RETRY_ATTEMPTS};
@@ -41,31 +5,12 @@ use crate::jobs::{can_retry, is_terminal, JobCheckpoint, JobSource, JobState, MA
 use crate::newznab::redact_api_key;
 use crate::queue::QueueMsg;
 
-/// Queue binding the consumer uses to send quarantine entries (see
-/// `[[queues.producers]]` in `wrangler.toml`).
 pub const DLQ_QUEUE_BINDING: &str = "INGEST_DLQ";
-/// Legacy single-name quarantine identity, pinned by unit tests (see the
-/// `DLQ_QUEUE_NAME` assertion in `src/retry.rs` tests): it is NOT the deploy
-/// contract. The real per-environment DLQ names live in
-/// `[[queues.producers]]` in `wrangler.toml` (`nntunev2-ingest-dlq-staging` /
-/// `nntunev2-ingest-dlq-prod`); job code that must name a queue is out of scope
-/// for the staging-lane card and keeps using this const.
 pub const DLQ_QUEUE_NAME: &str = "nntune-ingest-dlq";
-/// Native consumer redeliveries per message. Must equal `[[queues.consumers]]
-/// max_retries` in `wrangler.toml` and `MAX_ATTEMPTS - 1`, so the
-/// job-level budget and the Queue-level slots describe the same 1 + 4
-/// deliveries.
 pub const CONSUMER_MAX_RETRIES: u32 = 4;
-/// Ceiling for [`retry_delay_secs`]: the longest single wait between
-/// redeliveries.
 pub const MAX_RETRY_DELAY_SECS: u32 = 60;
-/// Ceiling for a boundary-supplied retry hint ([`JobError::transient_after`],
-/// e.g. the pool probe's `Retry-After`): a hint may lengthen the shared
-/// backoff up to this, never shorten it.
 pub const MAX_HINTED_RETRY_DELAY_SECS: u32 = 300;
 
-/// Deterministic step failures, classified so the consumer knows whether a
-/// redelivery could ever succeed.
 pub const ERR_SEARCH_FAILED: &str = "search_failed";
 pub const ERR_PAYLOAD_MISSING: &str = "payload_missing";
 pub const ERR_PARSE_FAILED: &str = "parse_failed";
@@ -75,26 +20,16 @@ pub const ERR_REPAIR_FAILED: &str = "repair_failed";
 pub const ERR_MATCH_FAILED: &str = "match_failed";
 pub const ERR_TRANSCODE_FAILED: &str = "transcode_failed";
 pub const ERR_WRITE_FAILED: &str = "write_failed";
-/// The job owner's account is being deleted, so the library write is
-/// fenced off (ADR 0002 rule 3). Permanent: a fenced writer fails closed
-/// and never queues behind the delete.
 pub const ERR_ACCOUNT_DELETING: &str = "account_deleting";
 
-// Compile-time: the three budgets describe the same 1 + 4 deliveries (see
-// module docs). Breaks the build if MAX_ATTEMPTS or the payload budget moves
-// without updating CONSUMER_MAX_RETRIES and wrangler's max_retries together.
 const _: () = assert!(CONSUMER_MAX_RETRIES == MAX_ATTEMPTS - 1);
 const _: () = assert!(CONSUMER_MAX_RETRIES == PAYLOAD_RETRY_ATTEMPTS);
 
-/// Backoff before the next redelivery, keyed on the attempt just spent
-/// (1-based). Uses the payload-fetch schedule's matching zero-based index.
 pub fn retry_delay_secs(attempt: u32) -> u32 {
     let retry_index = attempt.saturating_sub(1);
     (payload_retry_delay_ms(retry_index) / 1000) as u32
 }
 
-/// Parse a delta-seconds header without letting integer overflow shorten
-/// the delay. A malformed header falls back to the caller's default.
 pub(crate) fn pool_retry_after(header: Option<&str>, default: u32, cap: u32) -> u32 {
     let digits = header.unwrap_or_default().trim_matches([' ', '\t']);
     if digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
@@ -110,7 +45,6 @@ pub(crate) fn pool_retry_after(header: Option<&str>, default: u32, cap: u32) -> 
         .clamp(1, cap)
 }
 
-/// Character limit for untrusted failure detail stored in the DLQ.
 pub const MAX_DLQ_DETAIL_CHARS: usize = 512;
 
 fn bounded_redacted_detail(detail: &str) -> String {
@@ -124,32 +58,12 @@ fn bounded_redacted_detail(detail: &str) -> String {
     }
 }
 
-/// One failed step run. `transient` failures may succeed on redelivery (pool
-/// 430s, KV lag, Container 500s); permanent ones never will (bytes that fail
-/// the intake guard, an unparseable NZB), so they skip the budget and go
-/// straight to the DLQ. A `made_progress` transient is not a failure at
-/// all: the step durably advanced its resumable state and only needs the
-/// next delivery to continue, so it must not spend the retry budget — a
-/// large valid job whose step is capped per delivery would otherwise be
-/// quarantined while every delivery succeeds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobError {
     pub code: &'static str,
     pub transient: bool,
     pub detail: String,
-    /// Boundary-supplied minimum wait before redelivery (e.g. a busy
-    /// pool's `Retry-After`). [`decide_checkpoint`] honors it only as a
-    /// floor under the shared backoff, clamped to
-    /// [`MAX_HINTED_RETRY_DELAY_SECS`]; `None` is the plain backoff.
     pub retry_after_secs: Option<u32>,
-    /// The step stopped *on purpose* after folding new durable progress
-    /// into the checkpoint (a budget-capped probe delivery), not because
-    /// anything failed. [`decide_checkpoint`] maps it to
-    /// [`Disposition::Continue`]: no attempt is spent and the budget can
-    /// never quarantine it. Only construct via [`JobError::progress`],
-    /// and only when the checkpoint about to be persisted really carries
-    /// new progress, so every continuation strictly shrinks the work
-    /// that remains and the job still terminates.
     pub made_progress: bool,
 }
 
@@ -164,8 +78,6 @@ impl JobError {
         }
     }
 
-    /// A transient failure whose boundary named a minimum wait before the
-    /// next attempt could succeed.
     pub fn transient_after(code: &'static str, detail: impl Into<String>, after_secs: u32) -> Self {
         Self {
             code,
@@ -176,10 +88,6 @@ impl JobError {
         }
     }
 
-    /// A deliberate, progress-carrying stop: the step folded new durable
-    /// progress into the checkpoint and stopped on a budget so the
-    /// delivery finishes well inside the consumer invocation limit.
-    /// Settles as [`Disposition::Continue`], never as a spent attempt.
     pub fn progress(code: &'static str, detail: impl Into<String>) -> Self {
         Self {
             code,
@@ -201,32 +109,14 @@ impl JobError {
     }
 }
 
-/// What the consumer must do with one delivered message. The live
-/// `#[worker::event(queue)]` handler maps these onto `ack()`,
-/// `retry_with_options(delay)`, and `INGEST_DLQ.send(entry)` + `ack()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Disposition {
     Ack,
-    /// Progress continuation ([`JobError::progress`]): the handler
-    /// persists the checkpoint, enqueues a *fresh* copy of the message,
-    /// and acks the original. The fresh body restarts the native
-    /// `max_retries` count — a native retry instead would still bound a
-    /// progressing job to 1 + 4 deliveries — and the checkpoint's
-    /// attempt counter is untouched. If the enqueue fails, the handler
-    /// falls back to a native retry so the persisted progress is still
-    /// picked up by a redelivery.
     Continue,
-    Retry {
-        delay_secs: u32,
-    },
-    /// Boxed: the entry carries the whole original message, ~64x the other
-    /// variants (see `large_enum_variant`).
+    Retry { delay_secs: u32 },
     Quarantine(Box<DlqEntry>),
 }
 
-/// A quarantined message: the original [`QueueMsg`] (with `attempt` = the
-/// spent delivery count) plus the machine reason for quarantine. Serialized
-/// as the DLQ queue body, so redrive needs no second fetch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DlqEntry {
     pub message: QueueMsg,
@@ -235,9 +125,6 @@ pub struct DlqEntry {
     pub reason: String,
 }
 
-/// Record the next Queue redelivery in the durable checkpoint before invoking
-/// the platform retry operation. Persist the returned checkpoint to
-/// `INGEST_STATE` atomically with the job id before returning Retry.
 pub fn record_redelivery(cp: &mut JobCheckpoint) -> Option<u32> {
     if !can_retry(cp.attempt) || is_terminal(cp.state) {
         return None;
@@ -247,9 +134,6 @@ pub fn record_redelivery(cp: &mut JobCheckpoint) -> Option<u32> {
     Some(retry_delay_secs(spent_attempt))
 }
 
-/// Mark a quarantined checkpoint terminal before acknowledging the source
-/// message. The handler persists this value to `INGEST_STATE` before sending
-/// the DLQ entry; a failed checkpoint write must leave the source unacked.
 pub fn fail_checkpoint(cp: &mut JobCheckpoint, code: &str, reason: &str) {
     if !is_terminal(cp.state) {
         cp.state = JobState::Failed;
@@ -258,9 +142,6 @@ pub fn fail_checkpoint(cp: &mut JobCheckpoint, code: &str, reason: &str) {
     }
 }
 
-/// Reset a checkpoint before re-enqueuing a manually redriven job. Preserve
-/// its identity, source, and all input references; persist the returned state
-/// under the same job id before sending the redriven QueueMsg.
 pub fn redrive_checkpoint(cp: &mut JobCheckpoint) {
     cp.state = JobState::Queued;
     cp.attempt = 1;
@@ -272,10 +153,6 @@ pub fn redrive_checkpoint(cp: &mut JobCheckpoint) {
     cp.missing_blocks = 0;
 }
 
-/// Decide one message's fate from its durable checkpoint and step result.
-/// The checkpoint, not the immutable Queue body, is authoritative for retry
-/// budget. A job-id mismatch returns an error without mutation. The caller
-/// persists mutations before retrying or acknowledging.
 pub fn decide_checkpoint(
     msg: &QueueMsg,
     cp: &mut JobCheckpoint,
@@ -298,12 +175,6 @@ pub fn decide_checkpoint(
             fail_checkpoint(cp, e.code, &e.detail);
             Disposition::Quarantine(Box::new(quarantine(msg, cp.attempt, &e)))
         }
-        // Deliberate progress stop: no attempt is recorded, so a job
-        // that keeps advancing can never quarantine mid-step — even at
-        // the budget ceiling, where a genuine transient failure would.
-        // Checked after the permanent arm, so a hand-built permanent
-        // error can never smuggle itself into a continuation. A corrupt
-        // attempt outside the delivery budget still quarantines.
         Err(e) if e.made_progress => {
             if !(1..=MAX_ATTEMPTS).contains(&cp.attempt) {
                 fail_checkpoint(cp, e.code, &e.detail);
@@ -359,11 +230,6 @@ fn quarantine(msg: &QueueMsg, attempts: u32, err: &JobError) -> DlqEntry {
     }
 }
 
-/// Build a redrive message and reset its matching Failed checkpoint after the
-/// cause is fixed. The job id must match; non-Failed checkpoints are rejected
-/// to prevent resetting active work. Caller must persist the mutated checkpoint
-/// to `INGEST_STATE` before enqueueing this message; if that write fails, do not
-/// enqueue. A still-poison message burns the fresh budget and quarantines again.
 pub fn redrive(entry: &DlqEntry, cp: &mut JobCheckpoint) -> Result<QueueMsg, RetryError> {
     if entry.message.job_id != cp.job_id {
         return Err(RetryError::CheckpointJobMismatch);
@@ -379,9 +245,6 @@ pub fn redrive(entry: &DlqEntry, cp: &mut JobCheckpoint) -> Result<QueueMsg, Ret
     Ok(msg)
 }
 
-/// Error returned for mismatched message/checkpoint pairs, invalid batch
-/// pairing, or redrive attempts from non-Failed state. Errors do not mutate a
-/// checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryError {
     CheckpointCountMismatch,
@@ -389,10 +252,6 @@ pub enum RetryError {
     CheckpointNotFailed,
 }
 
-/// Redrive a raw [`QueueMsg`] that reached the native DLQ (handler panic or
-/// timeout: Cloudflare moves the body without a reason envelope). Requires a
-/// matching Failed checkpoint; persist the reset before enqueue. For handling
-/// a nonterminal checkpoint, see README "Redrive".
 pub fn redrive_raw(msg: &QueueMsg, cp: &mut JobCheckpoint) -> Result<QueueMsg, RetryError> {
     if msg.job_id != cp.job_id {
         return Err(RetryError::CheckpointJobMismatch);
@@ -408,10 +267,6 @@ pub fn redrive_raw(msg: &QueueMsg, cp: &mut JobCheckpoint) -> Result<QueueMsg, R
     Ok(next)
 }
 
-/// Per-message settlement report for one consumed batch. The consumer acks
-/// successes, retries failures with backoff, and quarantines exhaustion —
-/// each message on its own, never a batch-level throw, so one poison job
-/// cannot wedge the valid jobs behind it.
 #[derive(Debug, Default)]
 pub struct BatchReport {
     pub acked: usize,
@@ -419,9 +274,6 @@ pub struct BatchReport {
     pub quarantined: Vec<DlqEntry>,
 }
 
-/// Settle a batch using the matching durable checkpoint for each Queue body.
-/// The caller persists each mutated checkpoint before applying the returned
-/// settlement (retry, DLQ send, or ack).
 pub fn drive_batch<F>(
     msgs: &[QueueMsg],
     checkpoints: &mut [JobCheckpoint],
@@ -451,8 +303,6 @@ where
             .expect("checkpoint pairing was validated before batch processing");
         match disposition {
             Disposition::Ack => report.acked += 1,
-            // A continuation redelivers the job on a fresh message copy,
-            // so the batch report counts it with the retries.
             Disposition::Continue | Disposition::Retry { .. } => report.retried += 1,
             Disposition::Quarantine(entry) => report.quarantined.push(*entry),
         }
@@ -460,21 +310,13 @@ where
     Ok(report)
 }
 
-/// A well-formed job whose processing always fails — the shared poison
-/// fixture for retry/DLQ tests (and the future consumer E2E). Built through
-/// the real upload dispatch so it carries a valid key and payload ref; only
-/// its *processing* is poisoned, by the test's `run` closure.
 pub fn poison_fixture(user_id: &str) -> QueueMsg {
     crate::dispatch::build_upload_dispatch(user_id, crate::fixtures::SMALL_NZB)
         .expect("poison fixture must pass the intake guard")
 }
 
-/// Source tag used by [`poison_fixture`] callers that share one batch.
 pub const POISON_USER: &str = "poison_user";
 
-/// Builds the `Queued` upload message behind [`poison_fixture`]; exposed so
-/// tests assert the fixture passes intake (valid key, payload ref) rather
-/// than smuggling in a malformed message.
 pub fn poison_source() -> JobSource {
     JobSource::NzbUpload
 }
@@ -530,9 +372,6 @@ mod tests {
         assert_eq!(retry_delay_secs(u32::MAX), MAX_RETRY_DELAY_SECS);
         assert!(retry_delay_secs(2) > retry_delay_secs(1));
         assert!(retry_delay_secs(3) > retry_delay_secs(2));
-        // Spacing across the redelivery slots covers the documented KV read
-        // lag, so retries are spaced past the edge-cached miss window instead
-        // of hot-looping inside it.
         let total_ms: u64 = (1..=CONSUMER_MAX_RETRIES)
             .map(|a| retry_delay_secs(a) as u64 * 1000)
             .sum();
@@ -576,10 +415,6 @@ mod tests {
                 "verifying in progress",
             ))
         };
-        // More progress deliveries than the whole budget: never an
-        // increment, never a quarantine, state untouched. The fresh-copy
-        // continuation (not a native retry) is what lets a capped step
-        // run past the queue's native max_retries as well.
         for _ in 0..MAX_ATTEMPTS + 2 {
             match decide_checkpoint(&msg, &mut cp, progress()).unwrap() {
                 Disposition::Continue => {
@@ -589,15 +424,12 @@ mod tests {
                 d => panic!("progress must continue, got {d:?}"),
             }
         }
-        // Even at the ceiling, progress continues where a plain transient
-        // failure would quarantine.
         cp.attempt = MAX_ATTEMPTS;
         assert!(matches!(
             decide_checkpoint(&msg, &mut cp, progress()).unwrap(),
             Disposition::Continue
         ));
         assert_eq!(cp.attempt, MAX_ATTEMPTS);
-        // A corrupt attempt 0 still quarantines instead of looping.
         let msg0 = msg_at(0);
         let mut cp0 = checkpoint_for(&msg0);
         assert!(matches!(
@@ -818,8 +650,6 @@ mod tests {
 
     #[test]
     fn hinted_retry_never_shortens_the_backoff_and_honors_a_longer_wait() {
-        // A boundary hint (e.g. the pool's Retry-After) may only lengthen
-        // the shared backoff, never shorten it, and is clamped.
         let msg = msg_at(1);
         let mut cp = checkpoint_for(&msg);
         let short = JobError::transient_after(ERR_PROBE_FAILED, "busy", 2);
@@ -848,10 +678,6 @@ mod tests {
 
     #[test]
     fn progress_error_continues_without_spending_the_attempt_budget() {
-        // A step that persisted new progress but deliberately stopped
-        // (probe budget) is not a failure: it continues with the attempt
-        // counter untouched, even on the last budgeted attempt, because
-        // the remaining work shrinks with every continuation.
         for attempt in [1, MAX_ATTEMPTS] {
             let msg = msg_at(1);
             let mut cp = checkpoint_for(&msg);

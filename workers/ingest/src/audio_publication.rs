@@ -1,18 +1,3 @@
-//! Publication planning from durable classification winners (ADR 0002 §6).
-//!
-//! Unmounted: no caller, SQL writer, KV publication or membership is enabled
-//! here. This seam joins the accepted manifest winner with the classification
-//! checkpoint winner and emits only the surviving entries (entries whose
-//! `duplicate_of` is `None`), in audio-ordinal order, each bound to its fixed
-//! source selector, job-local hints and classified positions. Losing
-//! duplicates write no track, source, membership or media row. Hinted MBIDs
-//! stay claims, never mirror authority: positions come only from the
-//! checkpoint, and a checked-in checkpoint whose entries disagree with the
-//! manifest refuses whole rather than guessing. The future normalized
-//! publisher must use this plan from the database winners before any SQL or KV
-//! publication; KV is never acceptance authority, and classification grants
-//! no membership, catalogue or playback authority.
-
 use std::{collections::BTreeMap, fmt};
 
 use crate::{
@@ -23,20 +8,12 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicationError {
-    /// The checkpoint is not bound to the manifest job, owner or digest.
     Identity,
-    /// Manifest and checkpoint entries disagree in count, ordinal or group.
     Mismatch,
-    /// A position, duplicate linkage or survivor conflict is invalid.
     Positions,
-    /// The manifest is a legacy unfrozen selection.
     Unfrozen,
 }
 
-/// One surviving entry that a future normalized publisher may write, in
-/// ordinal order. Losers (`duplicate_of: Some`) never appear here.
-/// Selectors and hints stay redacted in Debug output, matching the
-/// manifest's redaction policy.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PublicationEntry {
     pub audio_ordinal: u32,
@@ -55,9 +32,6 @@ impl fmt::Debug for PublicationEntry {
     }
 }
 
-/// Preparation result only, not a durable publication record. Production
-/// must load the database winners before planning; rescanning current tags
-/// or minting a fresh classification here would not be accepted.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PublicationPlan(Vec<PublicationEntry>);
 
@@ -68,17 +42,11 @@ impl fmt::Debug for PublicationPlan {
 }
 
 impl PublicationPlan {
-    /// Includes only surviving entries, in audio-ordinal order.
     pub fn entries(&self) -> &[PublicationEntry] {
         &self.0
     }
 }
 
-/// Join the accepted manifest winner with the classification checkpoint
-/// winner. Total over well-formed winners (the classifications seam
-/// guarantees every entry is classified once); any disagreement returns no
-/// partial plan. Legacy unfrozen manifests refuse rather than regenerate a
-/// position.
 pub fn prepare_publication(
     manifest: &AcceptedAudioManifest,
     checkpoint: &ClassificationCheckpoint,
@@ -137,8 +105,6 @@ pub fn prepare_publication(
         }
     }
     if classified.iter().any(|row| row.kind == ClassKind::AllLocal) {
-        // Check the durable local decisions against the frozen selection
-        // before a structurally valid loser link can suppress a track.
         let local =
             prepare_all_local_occurrences(manifest).map_err(|_| PublicationError::Positions)?;
         for (row, expected) in classified.iter().zip(local.entries()) {

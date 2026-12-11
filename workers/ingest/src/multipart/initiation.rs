@@ -1,5 +1,3 @@
-//! Scope-bound receipt from a single S3 CreateMultipartUpload response.
-
 use xml::reader::XmlEvent::*;
 
 use super::{
@@ -7,7 +5,6 @@ use super::{
     Result, UploadTarget, S3_XML_NAMESPACE,
 };
 
-/// The provider configuration and exact target associated with this upload ID.
 pub struct InitiatedUpload<'a> {
     configuration: [u8; 16],
     bucket: &'a str,
@@ -50,8 +47,6 @@ impl<'a> InitiatedUpload<'a> {
             return Err(InitiationReceipt);
         }
         let mut reader = s3_receipt_reader(body).map_err(|_| InitiationReceipt)?;
-        // The shared reader coalesces text across ignored comments. Require
-        // receipt field values to come from uninterrupted XML text.
         if body.windows(4).any(|bytes| bytes == b"<!--") {
             return Err(InitiationReceipt);
         }

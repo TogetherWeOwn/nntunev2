@@ -1,35 +1,3 @@
-//! S12 acceptance: ingest meter edge-write never silently drops.
-//!
-//! Slice contract (roadmap S12): stage-transition
-//! events are written through the `INGEST_METER` dataset binding at enqueue;
-//! a missing or failing binding surfaces a retryable failure (HTTP 503 +
-//! `Retry-After`, never 202-and-dropped); the event shape stays owned by
-//! `metering.rs`; the stage allowlist (`WORKFLOW_STEPS`) is unchanged.
-//!
-//! Meter builder and delivery contract:
-//!
-//! 1. `pub fn meter_write_body(event: &MeterEvent) -> serde_json::Value` —
-//!    the exact wire body for one event. It must round-trip back to the same
-//!    `MeterEvent` and carry exactly the shape `meter_event` built.
-//! 2. `MeterWriteError` uses fixed reasons and maps to 503 or 400.
-//! 3. `MeterSink::send` returns `Result<u16, MeterTransportReason>` for the
-//!    named dataset; the `u16` is the HTTP-equivalent status of the dataset
-//!    write and `Err` means the binding/transport failed before any status
-//!    existed. (At the edge this is the `INGEST_METER` binding call; a native
-//!    binding success maps to 2xx.)
-//! 4. `pub fn emit_meter<S: MeterSink>(sink: &mut S, msg: &QueueMsg, stage:
-//!    &str, outcome: MeterOutcome) -> Result<(), MeterWriteError>` — build the
-//!    event with `meter_event` (unknown stage returns `UnknownStage` BEFORE
-//!    touching the sink), deliver exactly one body shaped like the
-//!    `MeterEvent`, and classify the result: 2xx is `Ok`, anything else
-//!    (transport `Err` or non-2xx) is a retryable `Err`. Never `Ok`
-//!    on failure: a dropped event must never look accepted.
-//!
-//! These tests speak plain HTTP to a fake dataset-binding endpoint
-//! (std-only `TcpListener`, no new dependencies): the fake asserts the exact
-//! `MeterEvent` bytes crossed the wire, counts attempts, and scripts success
-//! (200), failure (500), or absence (closed port) per case.
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{
@@ -53,9 +21,6 @@ struct Received {
     body: String,
 }
 
-/// Fake dataset-binding HTTP endpoint: records every POST, answers every
-/// request with the scripted status. std-only so the contract is provable in
-/// CI with no staging dependency.
 struct FakeDatasetEndpoint {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -161,8 +126,6 @@ impl Drop for FakeDatasetEndpoint {
     }
 }
 
-/// Minimal HTTP client: the test-side half of the `MeterSink` contract, so the
-/// wire shape is asserted over a real socket, not an in-memory stub.
 fn post_json(addr: SocketAddr, path: &str, body: &str) -> Result<u16, String> {
     let mut stream =
         TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
@@ -228,7 +191,6 @@ fn meter_success_delivers_exact_event_shape() {
 
     emit_meter(&mut sink, &msg, "probe", MeterOutcome::Ok).expect("200 must be Ok");
 
-    // The write targeted this dataset, exactly once.
     assert_eq!(sink.last_dataset.as_deref(), Some(METER_DATASET));
     assert_eq!(server.hits(), 1, "one stage transition writes exactly once");
     let received = server.received.lock().expect("received lock");
@@ -236,7 +198,6 @@ fn meter_success_delivers_exact_event_shape() {
     assert_eq!(received[0].method, "POST");
     assert_eq!(received[0].path, format!("/{METER_DATASET}/write"));
 
-    // The bytes on the wire are exactly the MeterEvent metering.rs owns.
     let expected = serde_json::to_value(meter_event(&msg, "probe", MeterOutcome::Ok).unwrap())
         .expect("event serializes");
     let actual: serde_json::Value =
@@ -246,7 +207,6 @@ fn meter_success_delivers_exact_event_shape() {
         "wire body must be the exact MeterEvent shape"
     );
 
-    // The body builder agrees: it round-trips to the same event.
     let event = meter_event(&msg, "probe", MeterOutcome::Ok).unwrap();
     let rebuilt: nntune_ingest::metering::MeterEvent =
         serde_json::from_value(meter_write_body(&event)).expect("body round-trips");
@@ -263,8 +223,6 @@ fn meter_failing_write_surfaces_retryable_failure() {
         .expect_err("a 500 dataset write must never report success");
 
     assert_eq!(err, MeterWriteError::Rejected { status: 500 });
-    // The write WAS attempted with the exact shape — then surfaced, not
-    // dropped: 202-and-dropped would have returned Ok here.
     assert_eq!(
         server.hits(),
         1,

@@ -84,7 +84,6 @@ pub(super) async fn exercise(
         })
         .to_string();
         let mut tx = writer.transaction().await.unwrap();
-        // The API tests inherit this database and select their fixture by job ID.
         tx.execute(
             "INSERT INTO public.ingest_jobs (id, user_id, idempotency_key, status)
              VALUES ($1, $2, $1, 'done')",

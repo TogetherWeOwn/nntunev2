@@ -1,4 +1,3 @@
-//! Contract preparation only: no tag reader, mirror lookup or normalized writer.
 use nntune_ingest::{
     audio_manifest::{AcceptedAudioManifest, ManifestError, MAX_MANIFEST_BYTES},
     checkpoint,

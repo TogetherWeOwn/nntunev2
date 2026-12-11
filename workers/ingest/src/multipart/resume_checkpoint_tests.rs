@@ -94,7 +94,6 @@ fn requires_exact_upload_session_and_object_binding() {
     let mut other_upload = binding;
     other_upload.plan.target.upload_id = "other";
     assert!(!matches(other_upload));
-    // Even with matching bindings, receipts must belong to that plan.
     assert!(!matches_checkpoint(
         other_upload,
         &receipts,
@@ -184,8 +183,6 @@ fn late_confirmation_cannot_replace_the_current_part() {
             binding,
             parts: &[saved_first, saved_current],
         };
-        // The late reply is valid for the abandoned request. On resume it
-        // even covers the same bytes and upload ID as the current reply.
         let (late, _) = confirm(&original_parts[1], "opaque-abandoned");
         assert_eq!(
             SessionCompletion::prepare(binding, &context, vec![first().0, late], &checkpoint).err(),

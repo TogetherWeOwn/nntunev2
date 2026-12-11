@@ -1,19 +1,3 @@
-//! Mirror-evidence retrieval for classification (ADR 0002 §6).
-//!
-//! Unmounted: no caller, transport or publisher is enabled here. For each
-//! accepted manifest entry carrying both a recording-MBID and a
-//! release-MBID hint, this seam binds the hinted recording to one exact
-//! mirror snapshot — the release-recordings projection whose SHA-256 digest
-//! the snapshot carries — and returns digest-bound [`MirrorEvidence`] the
-//! classification seam can consume. An entry without both hints, or whose
-//! recording is absent from the hinted release's snapshot, yields `None`
-//! (all-local); the classifier, not this seam, decides positions. An
-//! invalid snapshot (malformed MBIDs, non-positive positions, conflicting
-//! recordings or positions, digest mismatch, release mismatch) refuses the
-//! whole derivation rather than guessing. Hinted MBIDs are claims, never
-//! proof: only presence in the digest-bound snapshot counts. This seam
-//! grants no membership, catalogue, KV or playback authority.
-
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -21,8 +5,6 @@ use crate::{
     queue::validate_mbid,
 };
 
-/// One verified mirror occurrence row: a recording's position within one
-/// release of one mirror snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirrorRecording {
     pub recording_mbid: String,
@@ -30,10 +12,6 @@ pub struct MirrorRecording {
     pub track_no: i32,
 }
 
-/// One exact mirror snapshot: the release-recordings projection of one
-/// release, plus the hex SHA-256 digest of that projection. The digest is
-/// verified against [`mirror_snapshot_digest`] before any evidence is
-/// derived; a caller-supplied digest that does not match refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirrorSnapshot {
     pub release_mbid: String,
@@ -43,18 +21,11 @@ pub struct MirrorSnapshot {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvidenceError {
-    /// A snapshot carries a malformed MBID or non-positive position.
     Identity,
-    /// A snapshot conflicts with itself or its release hint (duplicate
-    /// recording with conflicting positions, or release mismatch).
     Snapshot,
-    /// The supplied digest does not match the snapshot projection.
     Digest,
 }
 
-/// Canonical hex SHA-256 of one snapshot projection: the lowercased
-/// release MBID, then one `recording|medium|track` line per recording
-/// (lowercased MBIDs, sorted), joined by newlines under a version tag.
 pub fn mirror_snapshot_digest(release_mbid: &str, recordings: &[MirrorRecording]) -> String {
     let mut lines: Vec<String> = recordings
         .iter()
@@ -114,11 +85,6 @@ fn validate_snapshot(snapshot: &MirrorSnapshot) -> Result<(), EvidenceError> {
     Ok(())
 }
 
-/// Derive one evidence slot per accepted entry, indexed by
-/// `audio_ordinal - 1` and aligned with `classify_entries`. `snapshot_for`
-/// returns the exact mirror snapshot for a hinted release MBID, or `None`
-/// when the mirror has no snapshot for it. A release's digest (or absence)
-/// must remain consistent throughout derivation. Any refusal returns no partial vector.
 pub fn derive_evidence<F>(
     manifest: &AcceptedAudioManifest,
     snapshot_for: F,

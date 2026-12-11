@@ -1,5 +1,3 @@
-//! Inert S3 contract. Transport checksums do not authenticate media or authorize publication.
-
 use base64::{engine::general_purpose::STANDARD, Engine};
 use nntune_core::media::{ciphertext_size, Header, HEADER_SIZE, PLAIN_CHUNK_SIZE, TAG_SIZE};
 use nntune_core::media_envelope::EnvelopeContext;
@@ -44,7 +42,6 @@ pub enum MultipartError {
 
 type Result<T> = std::result::Result<T, MultipartError>;
 
-/// Opaque provider identity supplied by the caller; not an authorization check.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct UploadTarget<'a> {
     pub bucket: &'a str,
@@ -88,7 +85,6 @@ impl<'a> Plan<'a> {
         self.ciphertext_len.div_ceil(PART_BYTES as u64) as u32
     }
 
-    /// Exact byte length of the one-based part in the ciphertext object.
     pub fn ciphertext_part_len(self, number: u32) -> Option<usize> {
         let start = u64::from(number.checked_sub(1)?) * PART_BYTES as u64;
         (start < self.ciphertext_len).then(|| Self::part_len(self.ciphertext_len - start))
@@ -121,7 +117,6 @@ impl<'a> Plan<'a> {
     }
 }
 
-/// Partitions the wire header and ordered ciphertext-and-tag chunks, without map access.
 pub struct Partition<'a> {
     plan: Plan<'a>,
     remaining: u64,
@@ -160,7 +155,6 @@ impl<'a> Partition<'a> {
     }
 }
 
-/// Keep this request for retries: target, part number, body and checksum are immutable.
 pub struct UploadPart<'a> {
     plan: Plan<'a>,
     number: u32,
@@ -181,7 +175,6 @@ impl<'a> UploadPart<'a> {
         }
     }
 
-    /// Target, one-based part number, body, and `x-amz-checksum-sha256`.
     pub fn request(&self) -> (UploadTarget<'a>, u32, &[u8], &str) {
         (self.plan.target, self.number, &self.body, &self.checksum)
     }
@@ -213,7 +206,6 @@ pub struct UploadedPart<'a> {
 }
 
 impl UploadedPart<'_> {
-    /// The opaque provider tag from the validated part receipt.
     pub fn etag(&self) -> &str {
         &self.etag
     }
@@ -225,9 +217,6 @@ pub struct Completion<'a> {
     checksum: String,
 }
 
-/// One response to the exact completion request. The transport supplies the
-/// configuration it used, not a value taken from a response header or the caller.
-/// Pass raw `x-amz-version-id` occurrences from this response, not a HEAD or GET.
 pub struct VersionedCompletionReply<'a> {
     pub configuration: [u8; 16],
     pub status: u16,
@@ -235,8 +224,6 @@ pub struct VersionedCompletionReply<'a> {
     pub version_headers: &'a [&'a str],
 }
 
-/// Media portion of a completed inventory. Does not establish sidecar
-/// completion, byte validity, provider qualification, or publication authority.
 pub struct CompletedVersionedMedia(S3MediaMetadata);
 
 impl CompletedVersionedMedia {
@@ -246,26 +233,20 @@ impl CompletedVersionedMedia {
 }
 
 impl<'a> Completion<'a> {
-    /// Target and exact total ciphertext length for the completion request.
     pub fn object(&self) -> (UploadTarget<'a>, u64) {
         (self.plan.target, self.plan.ciphertext_len)
     }
 
-    /// Ordered completion manifest: part number, opaque ETag, part checksum.
     pub fn manifest(&self) -> impl Iterator<Item = (u32, &str, &str)> + use<'_, 'a> {
         self.parts
             .iter()
             .map(|p| (p.number, p.etag.as_str(), p.checksum.as_str()))
     }
 
-    /// Verify the bounded receipt's composite checksum and any included bucket/key.
     pub fn verify_reply(&self, status: u16, body: &[u8]) -> Result<()> {
         self.verify_reply_target(status, body).map(|_| ())
     }
 
-    /// Capture the exact version returned by a successful multipart completion.
-    /// The caller must dispatch this plan against the authorized configuration
-    /// and supply the unmodified response for that request with a trusted intent.
     pub fn verify_versioned_reply(
         &self,
         context: &EnvelopeContext,
@@ -294,8 +275,6 @@ impl<'a> Completion<'a> {
         completed_media(target, ciphertext_len, context, version)
     }
 
-    // Returns whether both target fields were present, in addition to the
-    // existing checksum and identity checks applied to all replies.
     fn verify_reply_target(&self, status: u16, body: &[u8]) -> Result<bool> {
         if status != 200 {
             return Err(MultipartError::CompletionStatus);
@@ -353,8 +332,6 @@ fn completed_media(
     version: &str,
 ) -> Result<CompletedVersionedMedia> {
     use MultipartError::{CompletionIdentity, CompletionVersion};
-    // Bound the allocation and refuse coalesced field values. Do not trim,
-    // decode or replace an opaque version (including with an ETag).
     if version.len() > 1024 || version.contains(',') {
         return Err(CompletionVersion);
     }
@@ -382,7 +359,6 @@ fn s3_receipt_reader(body: &[u8]) -> Result<xml::EventReader<&[u8]>> {
         return Err(CompletionBody);
     }
     let body = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
-    // Allow only the element's own S3 namespace declaration, before resolution.
     let mut tokens = quick_xml::Reader::from_reader(body);
     loop {
         let at_start = tokens.buffer_position() == 0;

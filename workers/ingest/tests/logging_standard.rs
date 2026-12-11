@@ -1,10 +1,3 @@
-//! Acceptance tests: per-worker structured logging standard with trace IDs.
-//!
-//! Slice contract for the `ingest` worker. The fixture is illustrative; this test
-//! validates only the documented logging envelope and obvious privacy hazards.
-//!
-//! Static fixtures only: no live Cloudflare tail, no network, and no new deps.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -283,8 +276,6 @@ fn parse_line(line: &str) -> BTreeMap<String, JsonValue> {
     object
 }
 
-/// The local matcher must agree with the shared emitter (`nntune-logging`)
-/// on every prohibited and acceptable key, so the two cannot drift apart.
 #[test]
 fn banned_key_lists_agree_with_shared_validator() {
     for key in [
@@ -344,33 +335,12 @@ fn banned_key_lists_agree_with_shared_validator() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Structured-emission migration: every formerly raw console line in the
-// fetch paths (`src/lib.rs`) and the queue consumer
-// (`src/queue_consumer.rs`) must go through the existing structured
-// emitter with one of the stable event names below, the build SHA, and
-// the trace already in scope at the site (the fetch trace, or the queue
-// message's trace in the consumer). Failure detail (Debug payloads,
-// free-form error text, URLs, credentials, NZB content, provider hosts,
-// user input) must never reach an emitted field or a returned error
-// string: failures log names and categories only.
-//
-// `src/repair.rs` is owned by a separate slice and is excluded from the
-// scans below; every other production file in this crate is covered.
-// The production paths are wasm-only, so wiring is pinned by source scan
-// (the established pattern in this crate) and the envelope itself is
-// exercised behaviorally through the shared emitter the production
-// `emit()` renders with.
-// ---------------------------------------------------------------------------
-
 const MIGRATION_TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
 const MIGRATION_BUILD_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const LIB_RS: &str = "src/lib.rs";
 const QUEUE_CONSUMER_RS: &str = "src/queue_consumer.rs";
 
-/// One stable event per migrated raw call site: (event, file that emits it).
 const MIGRATED_EVENTS: &[(&str, &str)] = &[
-    // Fetch paths.
     ("ingest.queue.enqueue_failed", LIB_RS),
     ("ingest.queue.binding_missing", LIB_RS),
     ("ingest.meter.binding_missing", LIB_RS),
@@ -385,8 +355,6 @@ const MIGRATED_EVENTS: &[(&str, &str)] = &[
     ("ingest.payload.write_failed", LIB_RS),
     ("ingest.payload.put_failed", LIB_RS),
     ("ingest.payload.binding_missing", LIB_RS),
-    // Queue consumer. `ingest.payload.binding_missing` is shared with the
-    // fetch payload store: same binding, same failure, same event.
     ("ingest.payload.read_failed", QUEUE_CONSUMER_RS),
     ("ingest.payload.binding_missing", QUEUE_CONSUMER_RS),
     ("ingest.verify.size_refused_terminal", QUEUE_CONSUMER_RS),
@@ -438,10 +406,6 @@ fn render_migrated_line(event: &str, fields: serde_json::Value) -> String {
 fn hostile_sentinels_never_reach_a_migrated_event_line() {
     let lib = production_source(LIB_RS);
     let consumer = production_source(QUEUE_CONSUMER_RS);
-    // Synthetic hostile inputs only: credential-shaped values, a URL with
-    // an embedded credential marker, personal data, and IP addresses must
-    // be refused at field validation (the production emitter drops the
-    // whole line), and a newline must never forge a second log line.
     let hostile_values = [
         "Bearer SENTINEL9f3a",
         "tok_SENTINEL9f3a",
@@ -478,8 +442,6 @@ fn hostile_sentinels_never_reach_a_migrated_event_line() {
                 "{event} must refuse the banned field key {banned_key}"
             );
         }
-        // A newline-bearing value may only ever appear escaped inside the
-        // one JSON object; it must not split or forge log lines.
         let line = render_migrated_line(
             event,
             serde_json::json!({

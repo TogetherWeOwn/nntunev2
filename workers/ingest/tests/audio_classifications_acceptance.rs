@@ -1,7 +1,3 @@
-//! Classification acceptance orchestration: identity gate, read-first winner,
-//! evidence retrieval only on a confirmed miss, classification, and the
-//! freezer's winner (never the candidate) as the sole result. A recording
-//! fake store stands in for the database; no I/O occurs.
 use std::cell::RefCell;
 
 use nntune_ingest::{
@@ -224,8 +220,6 @@ async fn producer_failure_does_not_freeze() {
 
 #[tokio::test]
 async fn classification_refusal_does_not_freeze() {
-    // Evidence length mismatch and mixed verified/all-local in one release
-    // both refuse the whole checkpoint before any freeze.
     let cases = [
         (vec!["A"], vec![]),
         (vec!["A", "B"], vec![Some(verified(RECORDING)), None]),

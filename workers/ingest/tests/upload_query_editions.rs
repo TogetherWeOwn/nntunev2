@@ -1,41 +1,3 @@
-//! Edition-suffix preservation in uploaded-release queries (tests-only).
-//!
-//! Contract under test (`workers/ingest/src/matching.rs`,
-//! `derive_upload_query` then `pick_release_mbid`):
-//!
-//! - A *recognized numeric part counter* is a trailing bracketed or
-//!   parenthesized `digits/digits` group (the documented `[01/05]` /
-//!   `(1/3)` scene forms), possibly repeated, stacked with the other
-//!   bracket form, or wrapped in one extra matching bracket pair.
-//!   Recognized counters and a trailing `yEnc` token are stripped.
-//! - Everything else trailing is part of the release identity and is
-//!   preserved verbatim: edition suffixes such as `(Live)`, `(Deluxe)`
-//!   and `[Remastered]`, disc markers, years, and malformed
-//!   counter look-alikes (`[aa/bb]`, `[01/]`, `[1/2/3]`,
-//!   `[01/05 Live]`, a bare `(2024)` with no slash).
-//! - Stripping is trailing-only: a counter that an edition suffix
-//!   follows is interior text and is not excavated.
-//! - Feeding the derived query to `pick_release_mbid`, a live (or
-//!   deluxe / remastered) subject must never silently select the
-//!   studio release: it either selects the edition-matching release
-//!   or stays unmatched (`None`) — no fuzzy fallback, no loosened
-//!   score thresholds, no widened query budget.
-//! - Malformed or empty subjects derive no query at all.
-//!
-//! Sensitivity: the baseline strips *every* trailing bracketed /
-//! parenthesized group, so each edition-preservation test and each
-//! derive-then-pick test below fails on the baseline (the derived
-//! query loses the edition, and the pick then returns the studio
-//! MBID). Counter-only and malformed-input guards already pass and
-//! pin behavior the correction must not regress.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --locked --manifest-path workers/ingest/Cargo.toml \
-//!     --test upload_query_editions
-//! ```
-
 use nntune_ingest::matching::{derive_upload_query, pick_release_mbid, MbSearchHit};
 
 const STUDIO: &str = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -64,10 +26,6 @@ fn studio_hit() -> MbSearchHit {
 fn live_hit() -> MbSearchHit {
     hit(LIVE, "Album (Live)", Some("Artist"), 0.8)
 }
-
-// ---------------------------------------------------------------------
-// derive_upload_query: edition suffixes survive counter stripping
-// ---------------------------------------------------------------------
 
 #[test]
 fn live_suffix_survives_bracket_counter() {
@@ -133,10 +91,6 @@ fn repeated_and_stacked_counters_all_strip() {
     );
 }
 
-// ---------------------------------------------------------------------
-// derive_upload_query: malformed / empty inputs derive nothing
-// ---------------------------------------------------------------------
-
 #[test]
 fn empty_and_identity_free_subjects_derive_no_query() {
     assert_eq!(derive_upload_query(&[]), None, "no subjects at all");
@@ -168,18 +122,12 @@ fn empty_and_identity_free_subjects_derive_no_query() {
     );
 }
 
-// ---------------------------------------------------------------------
-// derive_upload_query -> pick_release_mbid: never the studio release
-// ---------------------------------------------------------------------
-
 #[test]
 fn live_subject_picks_the_live_release_not_the_studio_one() {
     let query = derive_upload_query(&subjects(
         r#"Artist - Album (Live) [01/05] - "01.flac" yEnc (1/3)"#,
     ))
     .expect("live subject must derive a query");
-    // Studio hit deliberately scores higher: the verified
-    // "Artist - Album" path must still never land on it.
     let hits = vec![studio_hit(), live_hit()];
     assert_eq!(
         pick_release_mbid(&query, &hits).as_deref(),
@@ -223,9 +171,6 @@ fn live_subject_with_two_live_releases_stays_unmatched() {
 
 #[test]
 fn remastered_plain_title_subject_picks_the_remaster_not_the_plain_album() {
-    // No "Artist - " shape: the scored plain-title path must compare
-    // against the full "Album [Remastered]" title, so the higher
-    // scoring plain "Album" hit is not an exact-title candidate.
     let query = derive_upload_query(&subjects(r#"Album [Remastered] [01/05] - "01.flac""#))
         .expect("remastered subject must derive a query");
     let hits = vec![
@@ -241,7 +186,6 @@ fn remastered_plain_title_subject_picks_the_remaster_not_the_plain_album() {
 
 #[test]
 fn counter_only_studio_subject_still_picks_the_studio_release() {
-    // Guard: preserving editions must not break the ordinary path.
     let query = derive_upload_query(&subjects(
         r#"Artist - Album [01/05] - "01.flac" yEnc (1/3)"#,
     ))

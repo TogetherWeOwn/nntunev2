@@ -1,31 +1,9 @@
-//! Builder-owned pins for the structured-emission migration.
-//!
-//! The paired logging-standard acceptance file (Test Author-owned, protected)
-//! pins the envelope shape and the migration at file granularity. These pins
-//! bind the four properties review showed were still mutable without a red
-//! suite (PR findings 1-4): the crate-wide raw-console scan must see
-//! production code that lives *after* a test module (`main()` sits between
-//! two of them in `lib.rs`); every migrated event must fire from its own
-//! call site with the exact trace expression in scope there; the
-//! size-refused terminal emit must keep its `> 0` guard; and returned
-//! error strings must never be built from an error value via `to_string()`.
-//! Round 2 hardens the pins themselves: the `{}` sink shape is allow-listed
-//! by exact spelling, file, and crate-wide count (a second sink-shaped line
-//! anywhere is a violation), and multi-event functions pin their event
-//! source order (swapping two names inside one function keeps every count
-//! at 1 but flips an adjacent pair).
-//!
-//! This file is intentionally separate from the protected acceptance
-//! file: it strengthens the same claims without touching Test Author tests.
-
 use std::path::{Path, PathBuf};
 
 fn manifest_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
 
-/// Match a delimiter pair without counting comment or string contents.
-/// (Same proven shape as the admission guards' scanner.)
 fn balanced_end(source: &str, open: usize, left: u8, right: u8) -> Option<usize> {
     let bytes = source.as_bytes();
     let mut depth = 0usize;
@@ -79,17 +57,10 @@ fn balanced_end(source: &str, open: usize, left: u8, right: u8) -> Option<usize>
     None
 }
 
-/// Remove every `#[cfg(test)] mod … { … }` span, brace-matched, keeping
-/// production code on both sides (including `main()`, which lives after
-/// the first test module in `lib.rs`). A `#[cfg(test)]` marker that is
-/// not followed by a module (e.g. inside a string literal) is skipped.
 fn strip_test_modules(source: &str) -> String {
     let mut kept = String::with_capacity(source.len());
     let mut rest = source;
     while let Some(attr) = rest.find("#[cfg(test)]") {
-        // Do not treat the marker inside a string literal or comment as an
-        // attribute: only accept it when the text before it on its line is
-        // blank (attributes sit on their own line in this crate).
         let line_start = rest[..attr].rfind('\n').map_or(0, |pos| pos + 1);
         if !rest[line_start..attr].trim().is_empty() {
             kept.push_str(&rest[..attr + "#[cfg(test)]".len()]);
@@ -105,7 +76,6 @@ fn strip_test_modules(source: &str) -> String {
                 break;
             }
         };
-        // Only a module attribute (whitespace between marker and `mod`).
         if !after[..mod_kw].trim().is_empty() {
             kept.push_str(&rest[..attr + "#[cfg(test)]".len()]);
             rest = after;
@@ -120,7 +90,6 @@ fn strip_test_modules(source: &str) -> String {
                 break;
             }
         };
-        // The module name sits between `mod` and `{` with nothing else.
         if after_mod[..open_rel]
             .trim()
             .chars()
@@ -159,9 +128,6 @@ fn compact(source: &str) -> String {
     source.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-/// Byte start of a look-behind window of `len` bytes ending at `end`,
-/// aligned up to a char boundary so slicing never panics on multibyte
-/// text (em-dashes in comments) above the call.
 fn window_start(slice: &str, end: usize, len: usize) -> usize {
     let mut start = end.saturating_sub(len);
     while !slice.is_char_boundary(start) {
@@ -170,8 +136,6 @@ fn window_start(slice: &str, end: usize, len: usize) -> usize {
     start
 }
 
-/// Collect the `emit(` call(s) in `slice` carrying `event`, balanced-paren
-/// matched so the whole call (level, trace, name, fields) is pinned at once.
 fn emit_calls_with<'a>(slice: &'a str, event: &str) -> Vec<&'a str> {
     let needle = format!("\"{event}\"");
     slice
@@ -190,13 +154,6 @@ fn emit_calls_with<'a>(slice: &'a str, event: &str) -> Vec<&'a str> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// Finding 1: the crate-wide raw-console scan must see production code that
-// lives after a test module.
-// ---------------------------------------------------------------------------
-
-/// A raw console line added to production after the first test module
-/// (e.g. in `main()`) must fail the scan: regression fixture first.
 #[test]
 fn test_module_stripping_keeps_later_production() {
     let fixture = "\
@@ -227,14 +184,6 @@ pub async fn main() {
 
 #[test]
 fn no_raw_console_anywhere_in_production() {
-    // The only permitted console emissions in production are the two
-    // structured-sink lines, pinned by exact spelling and file: `emit()`
-    // in lib.rs renders the six-key record; the verify helper renders the
-    // size-refused line. Exempting the `{}` shape alone lets a raw
-    // `console_log!("{}", req.path())` pass anywhere (e.g. in `main()`),
-    // so any other console line — including a second sink-shaped line —
-    // is a violation, and the crate-wide sink count is pinned at 2.
-    // `src/repair.rs` is excluded: a separate slice owns that file.
     const LIB_SINK: &str = "console_log!(\"{}\", record.to_json_line());";
     const VERIFY_SINK: &str = "worker::console_log!(\"{}\", line);";
     const CONSOLE_MACROS: &[&str] = &[
@@ -279,8 +228,6 @@ fn no_raw_console_anywhere_in_production() {
         }
     }
     assert!(scanned >= 10, "scan must cover the crate sources");
-    // The scan is only stronger than a truncate-at-first-test-module scan
-    // if post-test-module production is actually in the scanned text.
     assert!(
         production("src/lib.rs").contains("pub async fn main"),
         "lib.rs main() (after the test modules) must be part of the scan"
@@ -297,14 +244,6 @@ fn no_raw_console_anywhere_in_production() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Finding 2: every migrated event is pinned to its call site with the exact
-// trace expression in scope there (not "event string somewhere in the file"
-// plus "the word trace somewhere in the window").
-// ---------------------------------------------------------------------------
-
-/// (event, file, enclosing fn, exact compacted trace argument).
-/// `mark_queued`/`upsert` resolve inside their Edge/Pg impl slices (see below).
 const SITE_PINS: &[(&str, &str, &str, &str)] = &[
     (
         "ingest.queue.enqueue_failed",
@@ -477,8 +416,6 @@ const SITE_PINS: &[(&str, &str, &str, &str)] = &[
 ];
 
 fn site_slice<'a>(production: &'a str, func: &str) -> &'a str {
-    // `mark_queued`/`upsert` exist in several impls: resolve inside the
-    // production impl slice, mirroring the admission guards.
     if func == "mark_queued" {
         let after_impl = production
             .split_once("impl AdmissionLedger for PgAdmissionLedger")
@@ -545,16 +482,6 @@ fn migrated_events_fire_from_their_own_call_site_with_its_trace() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Round 2: two event names inside one multi-event function can still be
-// swapped undetected: every per-function count stays 1 when both sites
-// share the function, the trace argument, and identical fields (e.g. the
-// write/put pair in `store_upload_payload`). The source order of the
-// pinned events per function closes it: any swap flips an adjacent pair.
-// Single-event functions need no entry: count == 1 already pins them.
-// ---------------------------------------------------------------------------
-
-/// (file, enclosing fn, pinned events in source order).
 const ORDER_PINS: &[(&str, &str, &[&str])] = &[
     (
         "src/lib.rs",
@@ -660,12 +587,6 @@ fn multi_event_functions_keep_their_source_order() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Finding 3: the size-refused terminal emit fires exactly for a terminal
-// size refusal (guarded by `*size_refused_blocks > 0` in the Unrecoverable
-// arm), never for a zero-refusal outcome.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn size_refused_terminal_keeps_its_positive_refusal_guard() {
     let consumer = production("src/queue_consumer.rs");
@@ -681,7 +602,6 @@ fn size_refused_terminal_keeps_its_positive_refusal_guard() {
         call.contains("\"size_refused_blocks\":"),
         "the terminal event must carry the refusal count: {call}"
     );
-    // The guard precedes the call: inverting `> 0` to `== 0` must fail.
     let call_start = slice.find(calls[0]).expect("call must sit in its slice");
     let guard_window = compact(&slice[window_start(slice, call_start, 900)..call_start]);
     assert!(
@@ -695,11 +615,6 @@ fn size_refused_terminal_keeps_its_positive_refusal_guard() {
         &guard_window[window_start(&guard_window, guard_window.len(), 160)..]
     );
 }
-
-// ---------------------------------------------------------------------------
-// Finding 4: returned error strings are fixed categories, never built from
-// an error value (`e.to_string()` bypasses a `format!`-only scan).
-// ---------------------------------------------------------------------------
 
 #[test]
 fn migrated_files_never_serialize_an_error_value_into_a_string() {
@@ -718,7 +633,6 @@ fn migrated_files_never_serialize_an_error_value_into_a_string() {
             );
         }
     }
-    // Both transport reason codes stay pinned at the typed boundary.
     let metering = production("src/metering.rs");
     assert_eq!(
         metering.matches("\"meter_write_failed\"").count(),

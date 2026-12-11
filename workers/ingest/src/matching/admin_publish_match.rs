@@ -1,5 +1,3 @@
-//! Off-route MusicBrainz evidence for an admin publish decision.
-
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -13,11 +11,9 @@ use crate::queue::validate_mbid;
 
 const MAX_RELEASE_CANDIDATES: usize = 25;
 const MAX_LABEL_BYTES: usize = 4096;
-// The mirror truncates listings at this length.
 pub(crate) const RECORDINGS_LIMIT: usize = 1000;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 
-/// Fixed reasons suitable for a future needs_review outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NeedsReview {
@@ -30,7 +26,6 @@ pub enum NeedsReview {
     PositionMismatch,
 }
 
-/// Exact-title scope and scoring query for the trusted mirror lookup.
 #[derive(PartialEq, Eq)]
 pub struct ReleaseLookup {
     pub normalized_title: String,
@@ -56,8 +51,6 @@ pub fn release_lookup(query: &str) -> Result<ReleaseLookup, NeedsReview> {
     })
 }
 
-/// Every release with this normalized title from a trusted CC0 mirror lookup.
-/// Pass no evidence for failed lookups or trigram pages, which can omit rivals.
 pub struct CompleteReleaseCandidates<'a> {
     pub lookup: &'a ReleaseLookup,
     pub hits: Vec<MbSearchHit>,
@@ -72,7 +65,6 @@ impl ReleaseCandidate {
     }
 }
 
-/// Select a release from complete title evidence for this query.
 pub fn select_release(
     query: &str,
     evidence: Option<CompleteReleaseCandidates<'_>>,
@@ -106,9 +98,6 @@ pub fn select_release(
         }
     }
     let mbid = pick_release_mbid(query.trim(), &hits).ok_or(NeedsReview::ReleaseUnresolved)?;
-    // The shared artist/title picker requires a unique identity and ignores
-    // similarity. Admin evidence scores the album title separately, so check
-    // the winner's score after resolving identity against all candidates.
     if !hits
         .iter()
         .any(|hit| hit.mbid == mbid && hit.score >= MIN_MATCH_SCORE)
@@ -131,9 +120,6 @@ struct RecordingRow {
     recording: MbRecording,
 }
 
-/// The caller passes the explicit track and optional disc number for each
-/// verified audio file, in pairing order. Decimal digits with zero padding
-/// are accepted. A missing disc must represent an absent claim.
 #[derive(Clone, Copy)]
 pub struct FileNumbering<'a> {
     pub disc: Option<&'a str>,
@@ -147,8 +133,6 @@ fn parse_number(raw: &str) -> Result<i16, NeedsReview> {
         .ok_or(NeedsReview::FileNumbering)
 }
 
-/// Exact release and occurrences in pairing order. The publisher must bind
-/// them to the immutable inputs in an authorized atomic transaction.
 pub struct PublishMatch {
     release: ReleaseCandidate,
     recordings: Vec<MbRecording>,
@@ -164,7 +148,6 @@ impl PublishMatch {
     }
 }
 
-/// Check the original recording rows in wire order for the selected release.
 pub fn decide_publish_match(
     release: ReleaseCandidate,
     audio_file_count: usize,

@@ -21,7 +21,6 @@ pub enum OutcomeError {
     Indeterminate,
 }
 
-/// Exact committed pins with a bounded fence against winner deletion.
 pub struct ProtectedReuse {
     outcome: CommittedOutcome,
     usable_until: SystemTime,
@@ -60,12 +59,6 @@ impl CompletionScope<'_> {
     }
 }
 
-/// Use a dedicated READ COMMITTED transaction. Prior writes may advance the
-/// same scoped checkpoint and obtain its final lease. Lock the session before
-/// touching the digest reservation.
-/// Supply authorized scope, a live lease, custody and retention. Report success after outer commit.
-/// Roll back the outer transaction on error or cancellation. Reconcile an ambiguous commit
-/// through the scoped reader.
 pub async fn stage_completion(
     tx: &mut Transaction<'_>,
     scope: &CompletionScope<'_>,
@@ -117,8 +110,6 @@ pub async fn stage_completion(
     }
 }
 
-/// Use the writer connection to lock the session and recheck live authorization under that lock.
-/// Replay expires with authorization, the session or retention. A scoped absence stops completion.
 pub async fn read_completion(
     db: &mut Client,
     scope: &CompletionScope<'_>,
@@ -151,11 +142,6 @@ async fn begin(db: &mut Client) -> Result<Transaction<'_>, OutcomeError> {
     Ok(tx)
 }
 
-/// Protect the exact winner of an authorized completed session. Authenticate
-/// the caller before entering, then use `authorize` for a current reuse grant
-/// and its expiry after both locks. The callback can also reject incompatible
-/// pins before the fence is written. Pins confer no provider access or authority
-/// to bind another reference. Consumers must stop at the returned deadline.
 pub async fn protect_completion_reuse(
     db: &mut Client,
     scope: &CompletionScope<'_>,

@@ -1,63 +1,10 @@
-//! Pool-probe reply size-cap acceptance (tests-only).
-//!
-//! Contract under test (`workers/ingest/src/pool_probe.rs:112`):
-//!
-//! - New ingest `MAX_PROBE_REPLY_BYTES == 1024 * 1024` (1 MiB), separate from
-//!   the stream request cap `MAX_PROBE_BODY_BYTES`
-//!   (`workers/stream/src/probe.rs:50`). A normal outcome is `batch_index`
-//!   plus `present` and `missing`; a small one must keep folding through
-//!   `check_outcome`.
-//! - `call_pool_probe` bounds the reply read with that cap before
-//!   classification: no unbounded `response.text().await` retention. The
-//!   byte/chunk that would cross the cap fails closed as
-//!   `PoolProbeError::Rejected` before any JSON parse.
-//! - An oversize body is `Rejected` because more bytes existed — never parsed
-//!   from a truncated prefix. A cap-length prefix that alone would classify
-//!   `Ok` must still reject when the full body is over cap.
-//! - Classifier controls: a small JSON outcome still folds through
-//!   `check_outcome`; a `200` that is not JSON is `Rejected`.
-//! - `MAX_PROBE_SEGMENTS` stays 500; `workers/stream/src/probe.rs` is untouched.
-//!
-//! Sensitivity (what each pin kills; implementation stays untouched):
-//!
-//! - removing the `MAX_PROBE_REPLY_BYTES` declaration (or changing its value
-//!   or expression) fails `reply_cap_constant_is_1_mib_separate_from_stream_cap`;
-//!   a comment that merely mentions the cap does not count (comments are
-//!   stripped before every source pin);
-//! - restoring the unbounded `response.text().await` read, dropping the
-//!   `> MAX_PROBE_REPLY_BYTES` comparison, mapping oversize to anything but
-//!   `Rejected`, or moving the cap after the `classify_reply` call fails
-//!   `call_pool_probe_bounds_the_read_before_classification`;
-//! - parsing a truncated prefix (slice/`truncate` the oversize body then
-//!   classify the prefix) fails `oversize_must_not_parse_from_truncated_prefix`
-//!   (the prefix alone is `Ok`, the full body must be `Rejected`) and the
-//!   no-truncation pins;
-//! - weakening the comparison to `>=` rejects the exactly-at-cap body, failing
-//!   `exact_cap_wellformed_is_admitted`;
-//! - breaking the small-outcome or non-JSON mappings fails the control pins.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --locked -p nntune-ingest --test pool_probe_reply_cap
-//! ```
-
 use nntune_ingest::pool_probe::{check_outcome, classify_reply, PoolProbeError};
 use nntune_ingest::probe::ProbeRequest;
 
-/// Expected reply cap: `MAX_PROBE_REPLY_BYTES = 1024 * 1024` (1 MiB).
 const EXPECTED_CAP_BYTES: usize = 1024 * 1024;
 
-/// The crate source under test. Reply-cap wiring is pinned here because
-/// `call_pool_probe` takes a live Worker `Env` (no native constructor), so
-/// the bounded read itself cannot be executed outside the Worker runtime —
-/// like `route_body_cap_boundary_acceptance`, values and call-site wiring are
-/// pinned by source text while every verdict assertion goes through the
-/// public classifier (`classify_reply` / `check_outcome`).
 const POOL_PROBE_RS: &str = include_str!("../src/pool_probe.rs");
 
-/// Production source before the unit-test module: pins below must match the
-/// shipped code, never this file's own literals.
 fn production_source() -> &'static str {
     POOL_PROBE_RS
         .split_once("#[cfg(test)]")
@@ -65,9 +12,6 @@ fn production_source() -> &'static str {
         .0
 }
 
-/// Strip `//` line comments and `/* */` block comments (string-aware, so
-/// `"https://…"` URLs inside literals survive). A comment that mentions the
-/// cap therefore cannot satisfy any source pin below.
 fn strip_comments(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let bytes = source.as_bytes();
@@ -80,7 +24,6 @@ fn strip_comments(source: &str) -> String {
                 in_block = false;
                 i += 2;
             } else {
-                // Keep newlines so line numbers survive; drop comment bytes.
                 if bytes[i] == b'\n' {
                     out.push('\n');
                 }
@@ -108,7 +51,6 @@ fn strip_comments(source: &str) -> String {
             continue;
         }
         if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            // Skip to end of line (keep the newline).
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
@@ -125,14 +67,10 @@ fn strip_comments(source: &str) -> String {
     out
 }
 
-/// Code-only production source: comments stripped, so prose about the cap
-/// never counts as the cap.
 fn code_source() -> String {
     strip_comments(production_source())
 }
 
-/// Body of `call_pool_probe` out of the code-only production source, bounded
-/// by the test module, so wiring pins cannot match a neighboring function.
 fn call_probe_body() -> String {
     let code = code_source();
     let after = code
@@ -169,11 +107,6 @@ fn valid_body(req: &ProbeRequest) -> String {
     .to_string()
 }
 
-/// Valid small outcome plus trailing spaces to exactly `total_len` bytes.
-/// Trailing whitespace keeps the JSON well-formed, so the cap-length prefix of
-/// an oversize body of this shape is itself a valid outcome: a truncating
-/// implementation would parse the prefix as `Ok`, while the correct verdict
-/// for the full oversize body is `Rejected` because more bytes existed.
 fn trailing_spaces_body(req: &ProbeRequest, total_len: usize) -> String {
     let base = valid_body(req);
     assert!(
@@ -195,15 +128,11 @@ fn oversize_must_not_parse_from_truncated_prefix() {
         1_048_576 + 1,
         "pin body must be exactly cap + 1"
     );
-    // The cap-length prefix alone is a valid outcome: a truncating
-    // implementation would read this prefix and classify `Ok`.
     let prefix = &oversize[..EXPECTED_CAP_BYTES];
     assert_eq!(prefix.len(), 1_048_576);
     let prefix_outcome =
         classify_reply(&req, 200, None, prefix).expect("cap-length prefix parses as Ok");
     assert_eq!(check_outcome(&req, &prefix_outcome), Ok(()));
-    // The full oversize body must still reject: the verdict comes from the
-    // extra byte existing, not from parsing the prefix.
     assert_eq!(
         classify_reply(&req, 200, None, &oversize),
         Err(PoolProbeError::Rejected),
@@ -252,10 +181,6 @@ fn call_pool_probe_bounds_the_read_before_classification() {
         cap < classify,
         "the size cap must apply before classification, not after parsing"
     );
-    // Pin the in-loop streaming ceiling: the chunk that would cross the cap
-    // fails closed before it is retained. Deleting the three-line
-    // `saturating_add` guard leaves only the buffered-fallback comparison, so
-    // the loop guard itself must be pinned here, not just any cap comparison.
     assert!(
         body.lines().any(|line| line.contains("saturating_add")
             && (line.contains("reply_cap") || line.contains("MAX_PROBE_REPLY_BYTES"))),
@@ -273,10 +198,6 @@ fn call_pool_probe_bounds_the_read_before_classification() {
         "the in-loop saturating_add cap check must precede extend_from_slice, \
          so the over-cap chunk is rejected before it is retained"
     );
-    // Pin the non-200 early return: a non-200 verdict never reads the body.
-    // Deleting the `status != 200` early return would send every status through
-    // the streaming read, so the branch, its position before the stream, and
-    // the `from_utf8` decode after the stream must all be pinned.
     let status_branch = body
         .find("status != 200")
         .or_else(|| body.find("status!=200"))
@@ -303,11 +224,6 @@ fn call_pool_probe_bounds_the_read_before_classification() {
         "the non-200 branch must return classify_reply with an empty body, \
          never the streamed bytes"
     );
-    // Pin the over-cap Rejected passthrough: the raced 200 body read fails
-    // closed as Rejected when more bytes existed; transport failure and expiry
-    // share the expired Retry. Deleting this arm sends an over-cap 200 through
-    // the wildcard expiry arm as expired Retry (redelivered + re-probed)
-    // instead of permanent Rejected.
     let body_race = body
         .find("race_against_deadline(body_read")
         .expect("the bounded 200 read must race body_read against the shared deadline");

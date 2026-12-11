@@ -1,5 +1,3 @@
-//! Elided `n` remains a separate word when apostrophes are normalized.
-
 use nntune_ingest::matching::{pick_release_mbid, MbSearchHit};
 
 const MBID_A: &str = "aaaaaaaa-1111-4111-8111-111111111111";
