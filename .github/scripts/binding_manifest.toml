@@ -178,8 +178,8 @@ type = "assets"
 [[worker.binding]]
 binding = "SESSION_API"
 type = "service"
-staging = "nntune-api-staging"
 prod = "nntune-api"
+absent_in = ["staging"]
 
 [[worker]]
 name = "youtube"

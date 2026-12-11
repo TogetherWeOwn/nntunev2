@@ -14,16 +14,6 @@ traces = { enabled = true }
 binding = "ASSETS"
 directory = ".svelte-kit/cloudflare"
 
-[env.staging]
-name = "nntune-web-staging"
-[[env.staging.routes]]
-pattern = "staging.nntune.com/*"
-zone_name = "nntune.com"
-
-[[env.staging.services]]
-binding = "SESSION_API"
-service = "nntune-api-staging"
-
 [env.production]
 name = "nntune-web"
 

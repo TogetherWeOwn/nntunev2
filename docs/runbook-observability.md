@@ -79,8 +79,7 @@ staging uses the same site token. To switch production RUM on:
    are absent.
 
 To switch RUM off, clear the secret, promote a new commit and confirm that
-pages carry no `rum-init.js` loader. Staging has no rollback verifier: from
-`apps/web`, run `npx wrangler secret put CF_WEB_ANALYTICS_TOKEN --env staging`.
+pages carry no `rum-init.js` loader.
 
 Read [Cloudflare Billable Usage](https://developers.cloudflare.com/observability/pricing/)
 before release. Workers Logs and Traces share 50 GB of ingestion and 10 GB-month
