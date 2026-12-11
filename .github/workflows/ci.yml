@@ -193,12 +193,12 @@ jobs:
           cargo-deny --version
       - name: Prove committed lockfiles are fresh
         run: |
-          for manifest in Cargo.toml workers/api/Cargo.toml workers/ingest/Cargo.toml workers/mb/Cargo.toml workers/repair/Cargo.toml; do
+          for manifest in Cargo.toml workers/api/Cargo.toml workers/ingest/Cargo.toml workers/mb/Cargo.toml workers/repair/Cargo.toml workers/transcode/Cargo.toml; do
             cargo metadata --locked --format-version 1 --manifest-path "$manifest" > /dev/null
           done
       - name: Audit advisories, bans, licenses, sources
         run: |
-          for manifest in Cargo.toml workers/api/Cargo.toml workers/ingest/Cargo.toml workers/mb/Cargo.toml workers/repair/Cargo.toml; do
+          for manifest in Cargo.toml workers/api/Cargo.toml workers/ingest/Cargo.toml workers/mb/Cargo.toml workers/repair/Cargo.toml workers/transcode/Cargo.toml; do
             cargo-deny --manifest-path "$manifest" check
           done
 

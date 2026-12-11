@@ -590,6 +590,38 @@ test.describe('locked-dependency ci builds (static pin)', () => {
       expect(() => assertLocked(lockedFmt), `${job} fmt must not gain --locked`).toThrow();
     }
   });
+
+  test('cargo-deny proves fresh and audits every committed Cargo.lock', () => {
+    const root = new URL('../../', import.meta.url);
+    const manifests = ['Cargo.toml', ...readdirSync(new URL('workers/', root))
+      .filter((worker) => existsSync(new URL(`workers/${worker}/Cargo.lock`, root)))
+      .map((worker) => `workers/${worker}/Cargo.toml`)].sort();
+    const loops = [...jobSection(ciCode, 'cargo-deny').matchAll(/for manifest in ([^;]+); do\n\s+(.+)\n/g)];
+    expect(loops.map((loop) => loop[2]!.trim())).toEqual([
+      'cargo metadata --locked --format-version 1 --manifest-path "$manifest" > /dev/null',
+      'cargo-deny --manifest-path "$manifest" check',
+    ]);
+    for (const loop of loops) expect(loop[1]!.trim().split(/\s+/).sort()).toEqual(manifests);
+  });
+
+  test('container images build only the locked, audited dependency set', () => {
+    const containers = new URL('../../containers/', import.meta.url);
+    const builds = readdirSync(containers)
+      .filter((name) => existsSync(new URL(`${name}/Dockerfile`, containers)))
+      .flatMap((name) => readFileSync(new URL(`${name}/Dockerfile`, containers), 'utf8')
+        .match(/\bcargo (?:build|install)\b[^\n]*/g) ?? []);
+    expect(builds.length).toBeGreaterThan(0);
+    for (const build of builds) expect(hasLockedFlag(build), build).toBe(true);
+  });
+});
+
+test('every ci.yml job is a need of Check', () => {
+  const ids = [...ciWorkflow.split(/^jobs:\n/m)[1]!.matchAll(/^ {2}([\w-]+):\n/gm)]
+    .map((match) => match[1]!)
+    .filter((id) => id !== 'check');
+  const needs = /needs:\s*\[([^\]]*)\]/.exec(jobSection(ciWorkflow, 'check'))![1]!
+    .split(',').map((id) => id.trim()).filter(Boolean);
+  expect(needs.sort()).toEqual(ids.sort());
 });
 
 test.describe('deployed-build identity wiring (static pin)', () => {
