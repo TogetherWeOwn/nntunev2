@@ -416,6 +416,7 @@ pub fn ledger_select_by_key_statement() -> &'static str {
     "SELECT idempotency_key, user_id, track_id, period_month, stream_seconds, bytes_served, recorded_at FROM stream_play_ledger WHERE idempotency_key = $1"
 }
 
+// Postgres `SUM` over BIGINT returns NUMERIC; the casts keep both totals integers.
 pub fn ledger_monthly_total_statement() -> &'static str {
     "SELECT COALESCE(SUM(stream_seconds), 0)::BIGINT AS stream_seconds, COALESCE(SUM(bytes_served), 0)::BIGINT AS bytes_served FROM stream_play_ledger WHERE user_id = $1 AND period_month = $2"
 }

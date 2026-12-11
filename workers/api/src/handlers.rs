@@ -2452,6 +2452,7 @@ where
     }
 
     let invalid = || validation_failed("invalid private session request");
+    // Serde derives also accept a positional array for a struct; require an object.
     if req.body.iter().copied().find(|b| !b.is_ascii_whitespace()) != Some(b'{') {
         return invalid();
     }
@@ -2888,6 +2889,7 @@ where
     }
 
     let invalid = || validation_failed("invalid taste signal request");
+    // Serde derives also accept a positional array for a struct; require an object.
     if req.body.iter().copied().find(|b| !b.is_ascii_whitespace()) != Some(b'{') {
         return invalid();
     }
@@ -2965,6 +2967,7 @@ where
         target_id: String,
     }
 
+    // Serde derives also accept a positional array for a struct; require an object.
     if req.body.iter().copied().find(|b| !b.is_ascii_whitespace()) != Some(b'{') {
         return validation_failed("invalid taste clear body");
     }
@@ -7393,6 +7396,7 @@ async fn admin_invite_batch_issue(
         Ok(claims) => claims,
         Err(response) => return response,
     };
+    // Serde derives also accept a positional array for a struct; require an object.
     if req.body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return validation_failed("invalid request");
     }
@@ -10026,6 +10030,8 @@ where
     }
 }
 
+// A plain fn returning the boxed future: `Box::pin` of an `async fn` call builds the
+// whole future on the caller's stack first, which overflowed the 2 MiB debug test stack.
 #[inline(never)]
 fn dispatch_playback<'a, S, M, D, N>(
     ctx: &'a Ctx<'_, S, M, D, N>,

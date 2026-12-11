@@ -262,6 +262,8 @@ mod provider {
         }
     }
 
+    // MusicBrainz writes `’` and keeps a trailing `?` where LRCLIB often has `'` or nothing,
+    // so names compare by their letters and digits when they have any.
     fn same_name(expected: &str, actual: &str) -> bool {
         let fold = |name: &str| -> String {
             name.chars()
