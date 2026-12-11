@@ -1343,6 +1343,14 @@ jobs:
             base="$(git rev-parse HEAD^1)"
           fi
           echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - name: Comment blocks stay at four lines
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: |
+          python3 .github/scripts/test_comment_block_lint.py
+          if python3 .github/scripts/comment_block_lint.py --base 9d5e0479f^ --head 9d5e0479f > "$RUNNER_TEMP/past-comment-blocks.txt"; then exit 1; fi
+          grep -qF 'file=workers/api/src/catalogue_detail.rs,line=1::comment block of 24 lines' "$RUNNER_TEMP/past-comment-blocks.txt"
+          python3 .github/scripts/comment_block_lint.py --base "$BASE_SHA"
       - name: Archive reservation guard
         run: python3 .github/scripts/check_archive_bindings.py
       - name: Unit-test the guard

@@ -80,7 +80,7 @@ def main():
                     found += 1
                     print(
                         f"::error file={path},line={first}::comment block of {last - first + 1} lines; "
-                        f"AGENTS.md allows {MAX_LINES}. Say it with a name, a type or a check, "
+                        f"the limit is {MAX_LINES}. Say it with a name, a type or a check, "
                         f"or cut it to the constraint the code cannot show."
                     )
     except subprocess.CalledProcessError as exc:
