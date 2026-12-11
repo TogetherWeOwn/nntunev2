@@ -92,11 +92,11 @@ fn ogg_crc(data: &[u8]) -> u32 {
     })
 }
 
+/// `UnsupportedVersion`: the page is not RFC 3533 version 0, the only version this parser reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OggNormalizeError {
     Empty,
     BadCapture { offset: usize },
-    /// Page version is not the RFC 3533 version 0 this parser reads.
     UnsupportedVersion { offset: usize, version: u8 },
     Truncated { offset: usize },
 }
