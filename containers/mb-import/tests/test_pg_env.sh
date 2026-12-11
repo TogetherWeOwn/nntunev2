@@ -14,7 +14,8 @@ check_eq() {
 }
 
 err_file="$(mktemp)"
-trap 'rm -f "$err_file"' EXIT
+stub_dir="$(mktemp -d)"
+trap 'rm -f "$err_file"; rm -rf "$stub_dir"' EXIT
 
 run_ok() {
   export DATABASE_URL
@@ -285,6 +286,29 @@ DATABASE_URL='postgres://u:p@h?application_name=a@b'
 run_ok "pathless URI with '@' in a query value"
 check_eq "pathless query host" 'h' "${PGHOST-}"
 check_eq "'@' in query value kept" 'a@b' "${PGAPPNAME-}"
+
+# test-import.sh truncates the mirror tables, so it must refuse before psql
+# runs unless ALLOW_TEST_TRUNCATE=1 and the loopback scratch database are set.
+printf '#!/bin/sh\ntouch "%s/psql-ran"\nexit 99\n' "$stub_dir" >"$stub_dir/psql"
+chmod +x "$stub_dir/psql"
+scratch='host=127.0.0.1 port=5432 user=mb dbname=nntune_mb_import_scratch'
+import_refuses() {
+  local label="$1" want="$2"
+  shift 2
+  if env -i PATH="$stub_dir:$PATH" MB_VALIDATE_BIN=/bin/true "$@" \
+    bash "$script_dir/../test-import.sh" >/dev/null 2>"$err_file"; then
+    bad "test-import $label: ran but must refuse"
+  elif grep -Fq -- "$want" "$err_file" && [[ ! -e "$stub_dir/psql-ran" ]]; then
+    ok "test-import $label: refused before psql"
+  else
+    bad "test-import $label: no refusal before psql ($(cat "$err_file"))"
+  fi
+}
+import_refuses "without ALLOW_TEST_TRUNCATE" 'ALLOW_TEST_TRUNCATE=1' DATABASE_URL="$scratch"
+import_refuses "on a remote host" 'non-disposable' ALLOW_TEST_TRUNCATE=1 \
+  DATABASE_URL="${scratch/127.0.0.1/db.example.com}"
+import_refuses "on another database" 'non-disposable' ALLOW_TEST_TRUNCATE=1 \
+  DATABASE_URL="${scratch/nntune_mb_import_scratch/nntunev2_production}"
 
 echo
 echo "test-pg-env: $passes passed, $failures failed"
