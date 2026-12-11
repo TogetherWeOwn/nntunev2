@@ -311,7 +311,7 @@ wrapping, ranged decrypt and `segment_ranges` are separate contracts. Dialing
 and ingress remain compile-time disabled. No real-provider operation,
 credential access, content publication or deployment is authorized here.
 
-AGENTS.md **Clean-room, YouTube and MetaBrainz guardrails** apply. This change
+The [Clean-room, YouTube and MetaBrainz guardrails](guardrails.md) apply. This change
 introduces no competitor material, YouTube playback, artwork caching, media
 content fixtures or supplementary non-CC0 catalogue data.
 

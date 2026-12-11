@@ -1006,20 +1006,20 @@ configs. It builds and dry-runs Stream, Repair and Transcode through their
 committed configs without deployment credentials or container rollouts, as a
 PR-time check independent of the production deploy job above.
 Its negative tests cover changed archives, missing overrides,
-fallbacks, cache contents and workflow/config agreement. After building,
-`check_worker_upload.py` runs the actual config generators and pinned
-Wrangler upload argv with `--dry-run`, including both API mirror states.
-Poisoned build tools refuse any second build; a restored custom-build
-negative control must invoke that refusal. No live deployment is performed.
-The CLI reuses the web lockfile, with lifecycle scripts disabled and a
-three-day resolution age policy; existing lock entries are not a
-retrospective publication audit. No lifecycle-script exemption is granted.
-Retain the exact-head Actions job link and build-log artifact with review
-evidence; a skipped step is not deployment evidence.
+fallbacks, cache contents
+and workflow/config agreement.
+No live deployment is performed.
+Wrangler reuses the web lockfile,
+with lifecycle scripts disabled and a three-day resolution age policy;
+existing lock entries are not a retrospective publication audit.
+No lifecycle-script exemption is granted.
+Retain the exact-head Actions job link and build-log artifact
+with review evidence;
+a skipped step is not deployment evidence.
 
-The API's observability block (`redact_query_string = true`) is checked by
-this same CI job against an offline synthetic invocation record, and
-separately by `deploy-production.yml`'s own redaction step
+The API's observability block
+(`redact_query_string = true`) is checked by
+`deploy-production.yml`'s own redaction step
 (`.github/scripts/production_web_redaction.py`), which applies the
 reviewed block with the
 [script settings API][worker-settings] (Wrangler `versions upload` omits

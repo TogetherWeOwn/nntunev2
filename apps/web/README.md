@@ -25,9 +25,7 @@ Local tests are only for focused reproduction of one failing Actions test;
 select that test, not the entire frontend or Playwright suite. Heavy focused
 reproduction/builds use the guarded `boat` PATH wrapper with `--no-env`,
 source-only export and verified cleanup, never a heavy raw-host fallback.
-See AGENTS.md "Verifying" for limits and exact-head Actions run/job
-evidence. Playwright's browser
-and system-library requirements remain in `playwright.config.ts`.
+Playwright's browser and system-library requirements remain in `playwright.config.ts`.
 
 ## Bundle budget
 

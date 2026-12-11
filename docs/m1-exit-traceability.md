@@ -12,8 +12,8 @@ passing post-deploy run and successful rollback.
 
 The provider-connect step is retired. Users bring no provider credentials
 or NZBs. See the [roadmap](../ROADMAP.md#storage-direction) for curated ingest
-under the S3 target and the [handoff](handoff.md#release) for a
-dated evidence readout. Update this matrix when the specs change.
+under the S3 target.
+Update this matrix when the specs change.
 
 Current status of the journey's later legs: user NZB ingest is retired, so
 the playback, Range, usage-meter and plan-limit legs are parked by name (see

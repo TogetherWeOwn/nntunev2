@@ -66,8 +66,7 @@ fixture result **does not pass the actual-ingested-set gate**.
 Actions runs `scripts/test_genre_root_coverage.py` in the `public-text` job: fixture equality, duplicates, reordered inputs, multi-root, unknown and
 non-playable memberships, empty denominator, malformed input, CLI exits, exact
 fractional percentages and below/at/above threshold boundaries. Full verification
-runs on GitHub Actions under [CONTRIBUTING.md](../CONTRIBUTING.md#verification-github-actions-first),
-not as a local suite or CI mirror.
+runs on GitHub Actions, not as a local suite or CI mirror.
 
 ## Later real-data measurement and guardrails
 
@@ -83,7 +82,7 @@ Below the real-data gate, retain curated-shelf degradation; this tool activates 
 Play-weighted coverage is a separate future metric requiring actual play data, which
 this contract deliberately does not accept or infer.
 
-Follow AGENTS.md **“Clean-room, YouTube and MetaBrainz guardrails”**: CC0 inputs only;
+Follow the [Clean-room, YouTube and MetaBrainz guardrails](guardrails.md): CC0 inputs only;
 no MusicBrainz genre/tag assignments, NC supplementary data, MLHD+, competitor
 taxonomy/copy/assets, live query services or production reads. File-tag/manual ingest
 authorization remains outside this work. REA angle: reuse the W6b offline dump-tooling

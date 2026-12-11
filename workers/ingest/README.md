@@ -245,7 +245,7 @@ Tag/fingerprint extraction, the specified grouping/dedup algorithm, persisted
 classifications and trusted mirror snapshots, original-selector resolution,
 normalized SQL publication, retention cleanup and lifetime source sealing remain
 integration work. No membership, cover-art byte acquisition or caching is added.
-AGENTS.md — Clean-room, YouTube and MetaBrainz guardrails apply.
+The [Clean-room, YouTube and MetaBrainz guardrails](../../docs/guardrails.md) apply.
 
 ## Security rules
 
@@ -771,8 +771,7 @@ probe; rerun it explicitly after checking the local/staging worker.
 python3 scripts/cargo_cache.py run -- test --manifest-path workers/ingest/Cargo.toml
 ```
 
-Exit 75 means the pool refused the run: retry later. Checkouts with no pool
-follow the root [README](../../README.md#test).
+Exit 75 means the pool refused the run: retry later.
 
 Pure modules carry inline unit tests; handlers stay thin so the contract
 is reviewed, not mocked.

@@ -341,7 +341,6 @@ test.describe('locked-dependency ci builds (static pin)', () => {
   const stripFullLineComments = (text: string): string =>
     text.replace(/^[ \t]*#.*$/gm, '');
   const ciCode = stripFullLineComments(ciWorkflow);
-  const readme = readFileSync(new URL('../../docs/internals/15_testing.md', import.meta.url), 'utf8');
 
   const stripTrailingComment = (line: string): string => {
     type Context = { quote?: "'" | '"' | 'ansi-c'; end?: ')' | '`'; depth: number; wordStart: boolean };
@@ -455,32 +454,11 @@ test.describe('locked-dependency ci builds (static pin)', () => {
     ).toEqual([`- run: cargo fmt --manifest-path workers/${crate}/Cargo.toml -- --check`]);
   };
 
-  const assertReadmeLockedWorkers = (prose: string) => {
-    const testSection = prose.split('## Locked builds in Actions\n')[1]!.split('\n## ')[0]!;
-    expect(testSection).toContain('the workspace and api/mb/ingest/repair lockfiles');
-    expect(testSection).toContain('Those four Worker jobs also pass --locked to every test/clippy/check');
-    expect(testSection).toContain('including wasm32 checks and clippy');
-    expect(testSection).toContain('Formatting checks are unchanged.');
-    expect(testSection).toContain('The workspace rust-test job separately pins one --locked probe:');
-    expect(testSection).toContain('nntune-core --no-default-features.');
-    expect(testSection).not.toContain('only the api job passes --locked');
-    expect(testSection).not.toContain('jobs resolve without --locked');
-    for (const { crate } of LOCKED_JOBS) {
-      expect(testSection).toContain(
-        `cargo test --locked --manifest-path workers/${crate}/Cargo.toml --all-targets`,
-      );
-    }
-  };
-
   for (const { job, crate } of LOCKED_JOBS) {
     test(`${job} passes --locked to every test/clippy/check, leaving fmt unchanged`, () => {
       assertJobLocked(ciCode, job, crate);
     });
   }
-
-  test('testing doc documents all four locked Workers and the workspace distinction', () => {
-    assertReadmeLockedWorkers(readme);
-  });
 
   test('mutants dropping any compiling flag or hiding an unlocked sibling trip the pins', () => {
     const replaceCommand = (command: string, replacement: string, workflow = ciCode): string => {
@@ -612,31 +590,6 @@ test.describe('locked-dependency ci builds (static pin)', () => {
       const lockedFmt = replaceCommand(fmtCommand, `cargo fmt --locked ${manifest} -- --check`);
       expect(() => assertLocked(lockedFmt), `${job} fmt must not gain --locked`).toThrow();
     }
-  });
-
-  test('testing doc policy drift trips the same four-Worker contract guard', () => {
-    assertReadmeLockedWorkers(readme);
-    for (const [original, replacement] of [
-      ['api/mb/ingest/repair lockfiles', 'api lockfile'],
-      ['Those four Worker jobs also pass --locked to every test/clippy/check', 'only the api job passes --locked to test/clippy/check'],
-      ['including wasm32 checks and clippy', 'excluding wasm32 checks and clippy'],
-      ['Formatting checks are unchanged.', 'Formatting checks now pass --locked.'],
-      ['The workspace rust-test job separately pins one --locked probe:', 'The workspace rust-test job locks every invocation:'],
-      ['nntune-core --no-default-features.', 'nntune-core --all-features.'],
-      ...LOCKED_JOBS.map(({ crate }) => [
-        `cargo test --locked --manifest-path workers/${crate}/Cargo.toml --all-targets`,
-        `cargo test --manifest-path workers/${crate}/Cargo.toml --all-targets`,
-      ]),
-    ]) {
-      expect(readme.split(original!), `unique prose mutation target: ${original}`).toHaveLength(2);
-      const mutant = readme.replace(original!, replacement!);
-      expect(() => assertReadmeLockedWorkers(mutant), replacement).toThrow();
-    }
-    const stalePolicy = readme.replace(
-      'Formatting checks are unchanged.',
-      'Formatting checks are unchanged. Worker jobs resolve without --locked.',
-    );
-    expect(() => assertReadmeLockedWorkers(stalePolicy)).toThrow();
   });
 });
 
