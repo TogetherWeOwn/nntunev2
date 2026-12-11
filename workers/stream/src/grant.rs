@@ -142,7 +142,8 @@ pub fn verify_live(token: &str, secret: &[u8], now_unix: u64) -> Result<LiveGran
     }
     let sig = base64url_decode(sig_b64).ok_or(GrantError::Malformed)?;
     let expected = hmac_sha256(secret, &token.as_bytes()[..3 + payload_b64.len()]);
-    if sig.len() != 32 || !constant_time_eq(&sig, &expected) {
+    let sig: [u8; 32] = sig.try_into().map_err(|_| GrantError::BadSignature)?;
+    if !constant_time_eq(&sig, &expected) {
         return Err(GrantError::BadSignature);
     }
     let payload = base64url_decode(payload_b64)
@@ -213,9 +214,9 @@ fn verify_signed(
         return Err((GrantError::Malformed, None));
     }
     let sig = base64url_decode(sig_b64).ok_or((GrantError::Malformed, None))?;
-    if sig.len() != 32 {
-        return Err((GrantError::BadSignature, None));
-    }
+    let sig: [u8; 32] = sig
+        .try_into()
+        .map_err(|_| (GrantError::BadSignature, None))?;
     let mac_input = if version >= 3 {
         &token[..3 + payload_b64.len()]
     } else {
@@ -293,7 +294,7 @@ fn parse_decimal(s: &str) -> Option<u64> {
     s.parse().ok()
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
     let mut diff = 0u8;
     for (x, y) in a.iter().zip(b.iter()) {
         diff |= x ^ y;
