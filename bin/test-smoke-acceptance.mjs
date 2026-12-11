@@ -31,7 +31,7 @@ async function withFixture(routes, fn) {
   const hits = [];
   const server = createServer((req, res) => {
     const path = new URL(req.url, "http://127.0.0.1").pathname;
-    hits.push({ path, headers: req.headers });
+    hits.push({ path, method: req.method, headers: req.headers });
     const override = routes[path];
     if (override) {
       override(req, res);
@@ -377,6 +377,7 @@ describe("retained contract", () => {
       assert.equal(failures, 0, lines.join("\n"));
       assert.equal(hits.length, 6, "single attempt: exactly one hit per route");
       assert.equal(new Set(hits.map((h) => h.path)).size, 6);
+      assert.deepEqual(new Set(hits.map((h) => h.method)), new Set(["GET"]), "production probes are GET-only");
     });
   });
 
