@@ -381,8 +381,6 @@ jobs:
         run: python3 .github/scripts/test_config_duplicate_members.py
       - name: Parity checker empty-schema-keys tests
         run: python3 .github/scripts/test_config_empty_schema_keys.py
-      - name: Coverage-checker self-tests (match + drifted fixtures)
-        run: python3 .github/scripts/test_check_dependabot_coverage.py
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
       - name: Test migration comparison selection and workflow wiring

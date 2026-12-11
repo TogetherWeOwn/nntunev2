@@ -20,7 +20,7 @@ import sys
 
 sys.path.insert(0, os.environ["PIN_DC_SCRIPTS"])
 try:
-    import check_dependabot_coverage as dc
+    import dockerfile_lines as dl
 except ImportError as exc:
     print(f"FAIL: cannot load Dockerfile line model: {exc}")
     sys.exit(1)
@@ -834,7 +834,7 @@ def scan(dockerfile):
         text = handle.read().decode("utf-8")
     if text.startswith("\ufeff"):
         text = text[1:]
-    physical = dc._physical_lines(text)
+    physical = dl.physical_lines(text)
     escape, directive_error = parse_escape_directive(physical)
     pending = []
     seen_runtime = False
@@ -857,30 +857,30 @@ def scan(dockerfile):
             i += 1
             continue
         lineno = i + 1
-        content, continued = dc._strip_continuation(first)
+        content, continued = dl.strip_continuation(first)
         chunks = [content]
         while continued:
             i += 1
             if i >= len(physical):
                 break
             nxt = physical[i]
-            if dc._COMMENT_RE.match(nxt) or nxt.strip() == "":
+            if dl.COMMENT_RE.match(nxt) or nxt.strip() == "":
                 continue
-            content, continued = dc._strip_continuation(nxt)
+            content, continued = dl.strip_continuation(nxt)
             chunks.append(content)
         i += 1
         logical = "".join(chunks)
-        from_match = dc.FROM_RE.match(logical)
+        from_match = dl.FROM_RE.match(logical)
         if from_match is not None:
             if seen_runtime:
                 post_from_line = lineno
                 break
             rest = from_match.group(1).strip()
-            staged = dc.FROM_STAGE_RE.search(rest)
+            staged = dl.FROM_STAGE_RE.search(rest)
             if staged is not None and staged.group(1).lower() == "runtime":
                 seen_runtime = True
             continue
-        for name, chomp in dc._heredoc_openers(logical):
+        for name, chomp in dl.heredoc_openers(logical):
             pending.append((name, chomp))
         if not seen_runtime:
             continue
