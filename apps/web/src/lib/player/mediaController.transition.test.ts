@@ -24,7 +24,6 @@ test('a buffered track hands over to its successor with one early grant and keep
 	advance(first, 116.8);
 	await vi.waitFor(() => expect(media.transition.phase).toBe('armed'));
 	expect(early()).toHaveLength(1);
-	// Still the old track: the early grant alone changes neither the queue nor the decoder.
 	expect([queue.snapshot.currentIndex, first.pause.mock.calls.length]).toEqual([0, 0]);
 
 	advance(first, 118);
@@ -33,7 +32,6 @@ test('a buffered track hands over to its successor with one early grant and keep
 	expect(successor).not.toBe(first);
 	advance(first, 119.95);
 	await vi.waitFor(() => expect(successor.play).toHaveBeenCalledOnce());
-	// The old element was handed over, not paused, and its end no longer reaches the controller.
 	expect(first.pause).not.toHaveBeenCalled();
 	const before = requests().length;
 	first.ended = true;
@@ -52,7 +50,6 @@ test('a refused early grant changes nothing, and the ordinary end of track asks 
 	await vi.waitFor(() => expect(early()).toHaveLength(1));
 	await vi.waitFor(() => expect(media.transition.phase).toBe('idle'));
 	expect([queue.snapshot.currentIndex, first.pause.mock.calls.length, player.queueAnnouncement.text]).toEqual([0, 0, announcement]);
-	// It is not asked for again while the same element plays on.
 	advance(first, 119.5);
 	await Promise.resolve();
 	expect(early(2)).toHaveLength(1);

@@ -122,7 +122,6 @@ for (const continuation of [false, true]) test(`ignores a late ${continuation ? 
 	else await lookup(page, branch);
 	await expect(page.getByText('No direct invitees.')).toBeVisible();
 	hold.resolve();
-	// Wait for JS delivery, then verify the client discarded it without reading its body.
 	await page.waitForFunction(() => !!Reflect.get(window, 'lateInviteResponse'));
 	expect(await page.evaluate(() => Reflect.get(window, 'lateInviteResponse').bodyUsed)).toBe(false);
 	await expect(page.getByText(branch, { exact: true })).toBeVisible();
@@ -133,7 +132,6 @@ for (const continuation of [false, true]) test(`ignores a late ${continuation ? 
 for (const status of [0, 422, 401, 403, 404, 409]) test(`clears IDs after a failed continuation (${status || 'network'})`, async ({ page }) => {
 	const next = `${tree(root)}?cursor=${cursor}`;
 	if ([401, 403, 404, 409].includes(status)) {
-		// Route fixtures supply the HTTP status; replace denial bodies with streams that never close.
 		await page.addInitScript((next) => {
 			const fetchNormally = window.fetch.bind(window);
 			window.fetch = async (input, init) => {

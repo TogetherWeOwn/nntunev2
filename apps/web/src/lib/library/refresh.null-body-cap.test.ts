@@ -2,12 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import { createLibraryRefresher } from './refresh.js';
 
-/**
- * Null-body fallback cap: runtimes without a readable stream (`body: null`)
- * must enforce `LIBRARY_BODY_MAX_BYTES` via a length-checked `arrayBuffer`
- * read instead of an unbounded `resp.json()`.
- */
-
 const CAP = 1024 * 1024;
 const SLOW_TIMEOUT_MS = 5_000;
 
@@ -26,9 +20,6 @@ function nullBodyResponse(payloadText: string): Response {
 		status: 200,
 		headers: { 'content-type': 'application/json' }
 	});
-	// Simulate a runtime with no readable stream: the streamed reader path
-	// is unavailable, so `readJsonBody` must take the length-checked
-	// `arrayBuffer` fallback.
 	Object.defineProperty(resp, 'body', { value: null, configurable: true });
 	return resp;
 }
@@ -39,12 +30,6 @@ function nullBodyFetch(payloadText: string): typeof fetch {
 }
 
 describe('library refresh null-body cap', () => {
-	/**
-	 * Legacy fallback: a response with neither a readable stream nor
-	 * `arrayBuffer` (e.g. an injected fetch mock, as in the auth-transition
-	 * e2e spec) still parses via `resp.json()` so in-flight bodies settle
-	 * through the normal generation race — but stays bounded by the cap.
-	 */
 	function jsonOnlyFetch(payloadText: string): typeof fetch {
 		const data = JSON.parse(payloadText) as unknown;
 		const resp = {

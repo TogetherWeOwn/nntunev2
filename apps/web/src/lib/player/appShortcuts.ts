@@ -20,7 +20,6 @@ const visible = <T extends Element>(scope: Document, selector: string) => {
 };
 const go = (href: string): Handler => () => void goto(href);
 
-// The Library sidebar's chips filter in place; without them the plain Library page opens.
 const libraryChip = (label: string): Handler => (_player, _help, scope) => {
 	const chip = () => visible<HTMLButtonElement>(scope, `[aria-label="Filter library"] [aria-label="Filter ${label}"]`);
 	if (!chip()) {

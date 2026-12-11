@@ -10,21 +10,17 @@
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import { TRACK_REQUEST_STATUS_LABELS } from '#lib/trackRequests.js';
 
-	/** `stale`: a write moved or may have moved this plan's revision; its controls wait for a fresh read. */
 	type Plan = PlanTrackRequestFeature & { draftEnabled: boolean; draft: string; error: string; saved: boolean; stale: boolean };
 	const account = observeAccountSession(clear);
 	const unavailable = 'Track requests are unavailable. Reload this page to check access again.';
 	const reauth = 'Sign out and sign in again, then reopen this page to make changes.';
 	const sessionChanged = 'Your session changed. Reload this page to continue.';
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
-	/** Quota periods start and end at UTC instants, so their dates are shown in UTC. */
 	const periodFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
 	const UNLIMITED = String(TRACK_REQUEST_QUOTA_UNLIMITED);
 	let owner: Fence | undefined;
 	let queue = $state.raw<TrackRequest[] | null>(null);
-	/** The session binding read before the queue; every read and write echoes it. */
 	let binding: string | undefined;
-	/** Rows written since the last queue read; their actions wait for a reload with the new revision. */
 	let unsettled = $state.raw<string[]>([]);
 	let plans = $state<Plan[]>([]);
 	let request = $state<AbortController>();
@@ -51,24 +47,20 @@
 		error = message;
 	}
 
-	/** Shared admin denial handling: hide everything on 401/403/404 or a stale session. */
 	function denied(cause: unknown): boolean {
 		if (!(cause instanceof ApiError)) return false;
 		if (cause.code === 'reauth_required') return clear(reauth), true;
 		if ([401, 403, 404].includes(cause.status)) return clear(), true;
-		// A replaced session: drop the queue and plan drafts rather than reload them under another admin.
 		if (cause.status === 412) return clear(sessionChanged), true;
 		return false;
 	}
 
-	/** Every read must come from the session the binding read saw; another one clears the page. */
 	function sameSession(read: { binding: string }): boolean {
 		if (read.binding === binding) return true;
 		clear(sessionChanged);
 		return false;
 	}
 
-	/** Replace the plans with a fresh read, keeping unsaved drafts only for plans that didn't change. */
 	function applyPlans(read: { plans: PlanTrackRequestFeature[]; binding: string }) {
 		if (!sameSession(read)) return;
 		plans = read.plans.map((row) => {
@@ -86,7 +78,6 @@
 		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
 
-	/** Read a fresh session binding, then the queue and plans under it. */
 	async function load() {
 		await run(undefined, (client, signal) => client.readSessionBinding(signal), (read, fence) => {
 			owner = fence;
@@ -107,9 +98,7 @@
 		request = attempt;
 		try {
 			const guard = fence ?? await account.capture();
-			// Box the settled outcome: hold the auth lock for dispatch, not the network wait.
 			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
-				// Same origin: the API refuses cross-origin preflights for the admin namespace.
 				result: send(new ApiClient({ baseUrl: '', session: { owner: guard, binding } }), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
 			});
@@ -138,7 +127,6 @@
 		const fence = owner;
 		queueError = notice = '';
 		busy = `${row.id}:${next}`;
-		// Lock the row until the queue reloads: any write, confirmed or not, may move its revision.
 		unsettled = [...unsettled, row.id];
 		await run(fence, (client, signal) => client.setAdminTrackRequestStatus(row.id, next, row, signal), () => {
 			queue = queue?.map((item) => item.id === row.id ? { ...item, status: next } : item) ?? null;
@@ -152,7 +140,6 @@
 		if (owner === fence) await reloadQueue(fence);
 	}
 
-	/** `-1` is the unlimited allowance; the plan's Unlimited checkbox sets it. */
 	const parseDraft = (draft: string) => /^(-1|[0-9]+)$/.test(draft) ? Number(draft) : NaN;
 	const isFree = (plan: Plan) => plan.plan_id === 'free';
 	const dirty = (plan: Plan) => plan.draftEnabled !== plan.enabled || parseDraft(plan.draft) !== (plan.monthly_quota ?? 0);
@@ -172,7 +159,6 @@
 		plan.saved = false;
 		busy = `plan:${plan.plan_id}`;
 		const enabled = plan.draftEnabled;
-		// Sent from the revision shown; locked until a fresh read replaces it, since any write may move it.
 		const input = { enabled, monthly_quota: quota, expected_revision: plan.revision };
 		plan.stale = true;
 		await run(fence, (client, signal) => client.writeAdminPlanFeature(plan.plan_id, input, signal), (saved) => {
@@ -196,7 +182,6 @@
 			(cause) => { if (!denied(cause)) plansError = 'Couldn’t refresh the plans. Reload to see current values.'; });
 	}
 
-	/** Read-only usage for one member, from the invite tree's member ID. */
 	async function lookup(event: SubmitEvent) {
 		event.preventDefault();
 		const id = memberId.trim();
@@ -279,7 +264,6 @@
 							<legend id={`plan-${plan.plan_id}-legend`}>{plan.plan_id}</legend>
 							{#if isFree(plan)}<p id={`plan-${plan.plan_id}-help`}>The free plan can’t request tracks.</p>{/if}
 							<div class="check">
-								<!-- Locked while this plan saves and until a fresh read, so a response can't overwrite a newer edit. -->
 								<input id={`plan-${plan.plan_id}-enabled`} type="checkbox" bind:checked={plan.draftEnabled}
 									disabled={locked(plan)} onchange={() => { plan.saved = false; }} />
 								<label for={`plan-${plan.plan_id}-enabled`}>Requests enabled</label>

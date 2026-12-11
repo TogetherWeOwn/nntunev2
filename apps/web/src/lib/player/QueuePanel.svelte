@@ -13,7 +13,6 @@
 	const titleId = $props.id();
 	let root = $state<HTMLElement>();
 	let tab = $state<'queue' | 'recent'>('queue');
-	// The queue already knows what this session played, most recent first.
 	const played = $derived($queue.tracks.slice(0, Math.max(0, $queue.currentIndex)).reverse());
 
 	function close(): void {

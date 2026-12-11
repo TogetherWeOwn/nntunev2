@@ -18,21 +18,18 @@ export function queuedRow(row: TrackRow): Track {
 	};
 }
 
-/** A queue entry keeping the stream URL the listing gave for this song, if it gave one. */
 export function playableRow(player: Player, row: TrackRow): Track {
 	return { ...queuedRow(row), streamUrl: player.queue.sourceForQueuedPlay(row.id)?.streamUrl ?? '' };
 }
 
 const unique = (rows: readonly TrackRow[]) => [...new Map(rows.filter((row) => row.playable).map((row) => [row.id, row])).values()];
 
-/** Plays `rows` from the one with `startId`, else the first that is not hidden; the rest queue up behind it. */
 export async function playRows(player: Player, rows: readonly TrackRow[], startId?: string): Promise<void> {
 	const playable = unique(rows);
 	const start = playable.find((row) => row.id === startId) ?? playable.find((row) => !hidden.isBlocked(row)) ?? playable[0];
 	if (start) await playQueue(player, playable.map(queuedRow), start.id);
 }
 
-/** Appends the songs that are not queued yet, leaving what is playing alone. */
 export function addRowsToQueue(player: Player, rows: readonly TrackRow[]): void {
 	const playable = unique(rows);
 	player.queue.adoptCatalogueTracks(playable.map((row) => row.id));
@@ -43,7 +40,6 @@ export function addRowsToQueue(player: Player, rows: readonly TrackRow[]): void 
 	pushToast(added === 1 ? 'Added to queue.' : `Added ${added} songs to queue.`);
 }
 
-/** Copies a link that opens this song in New on NNTune, at the playing position if it is current. */
 export async function copyRowLink(player: Player, row: TrackRow): Promise<void> {
 	const seconds = currentTrack(player.queue.snapshot)?.id === row.id ? player.media.sharePosition() ?? 0 : 0;
 	try {

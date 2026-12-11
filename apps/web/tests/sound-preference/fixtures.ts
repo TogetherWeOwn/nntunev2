@@ -1,6 +1,5 @@
 import { expect, type Page } from '@playwright/test';
 
-// Public wire contract, not an implementation import. Keep fixtures literal.
 export const SOUND_KEY = 'nntune:sound-preference:v1';
 export const OTHER_KEY = 'acceptance:unrelated-setting';
 export const saved35 = '{"version":1,"volume":0.35,"muted":true}';
@@ -26,8 +25,6 @@ declare global {
 	}
 }
 
-// Real browser media with a local, generated 16-second silent PCM WAV. No
-// backend/provider or copyrighted track, and no fake volume/muted properties.
 function silentWav(): Buffer {
 	const size = 16 * 8_000 * 2;
 	const wav = Buffer.alloc(44 + size);
@@ -74,7 +71,6 @@ export async function openPlayer(page: Page, options: Options = {}) {
 		const backing = window.localStorage;
 		const get = Storage.prototype.getItem;
 		const set = Storage.prototype.setItem;
-		// Seed only once, so reopening/reloading tests the app's own write.
 		if (!sessionStorage.getItem('acceptance:sound-seeded')) {
 			sessionStorage.setItem('acceptance:sound-seeded', '1');
 			set.call(backing, other, 'keep-me');
@@ -112,8 +108,6 @@ export async function openPlayer(page: Page, options: Options = {}) {
 			return play.call(this);
 		};
 		document.addEventListener('volumechange', () => { probe.events += 1; }, true);
-		// Fault injection only in SP-SETTER cases. All other tests keep native
-		// media accessors and native volumechange event scheduling untouched.
 		if (options.volumeSetter) {
 			const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'volume')!;
 			Object.defineProperty(HTMLMediaElement.prototype, 'volume', {
@@ -129,7 +123,6 @@ export async function openPlayer(page: Page, options: Options = {}) {
 	}, { options, key: SOUND_KEY, other: OTHER_KEY });
 	await page.goto(options.url ?? '/demo/player');
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-	// Existing mount-only hook is a hydration barrier, not a new source stub.
 	await page.waitForFunction(() =>
 		typeof (window as unknown as { __levelingProbe?: unknown }).__levelingProbe === 'function'
 	);

@@ -1,6 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/** Keep media loading synthetic and pending; only fixture events settle playback. */
 async function openPlayer(page: Page) {
 	await page.route('**/api/demo/audio**', () => {});
 	await page.addInitScript(() => {
@@ -35,7 +34,6 @@ async function openPlayer(page: Page) {
 
 async function event(page: Page, type: string) {
 	await page.getByTestId('demo-audio').evaluate((el, name) => {
-		// Native play events observe paused=false; pause observes paused=true.
 		if (name === 'play' || name === 'pause') {
 			Object.defineProperty(el, 'paused', { value: name === 'pause', configurable: true });
 		}
@@ -76,14 +74,11 @@ test('Media Session pause wins over pending success and stale playing or ended',
 		control.handlers.get('pause')!();
 	});
 	await settle(page, 'resolve');
-	// A queued play event can arrive after pause; unlike a genuine resume,
-	// it observes the element still paused and must not reopen loading.
 	await page.getByTestId('demo-audio').evaluate((el) => el.dispatchEvent(new Event('play')));
 	await event(page, 'playing');
 	await event(page, 'ended');
 	await expect(page.getByTestId('player-status')).toHaveText('Status: paused');
 	await expect(page.getByTestId('now-playing')).toContainText('Demo track');
-	// Native controls can resume the same source via play/playing events.
 	await event(page, 'play');
 	await event(page, 'playing');
 	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
@@ -140,16 +135,12 @@ test('natural pause-before-ended advances each track and starts radio at the end
 		await settle(page, 'resolve');
 		await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
 	}
-	// Queue exhausted by natural ends: radio continues with a seeded mix
-	// (auto-continue radio intentionally replaced end-of-queue idling here;
-	// explicit Next past the end still stops — see player-queue.spec.ts).
 	await naturalEnd(page);
 	await expect(page.getByTestId('radio-badge')).toBeVisible();
 	await expect(page.getByTestId('player-status')).toHaveText('Status: loading');
 	await settle(page, 'resolve');
 	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
 	await expect.poll(() => playCalls(page)).toBe(4);
-	// Stopping radio returns to the established end-of-queue idle state.
 	await page.getByTestId('radio-stop').click();
 	await expect(page.getByTestId('radio-badge')).toHaveCount(0);
 	await expect(page.getByTestId('player-status')).toHaveText('Status: ended');

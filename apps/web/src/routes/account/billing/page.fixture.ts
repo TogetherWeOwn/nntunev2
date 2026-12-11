@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, vi } from 'vitest';
 import * as authFence from '#lib/auth-fence.js';
 
-/** The billing page runs only in a browser. Unit loads supply its captured owner. */
 export function useSessionFixture() {
 	let restore: (() => void) | undefined;
 	beforeEach(() => {

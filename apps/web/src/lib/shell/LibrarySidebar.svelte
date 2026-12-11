@@ -47,7 +47,6 @@
 	const groups = $derived(groupLibrary(memberPlaylists.folders, library, filter, prefs.sort, opened, query));
 	const showLiked = $derived((!filter || filter === 'playlist') && (!query.trim() || 'liked songs'.includes(query.trim().toLowerCase())));
 
-	// The account context appears after sign-in and on the first Library visit.
 	function refresh(external = false) {
 		if (external) saved.reload();
 		else saved.sync();
@@ -55,7 +54,6 @@
 		void memberPlaylists.load();
 	}
 
-	// Opening a saved item is what Recents sorts by.
 	function noteVisit(pathname: string) {
 		const [, kind, id] = pathname.match(/^\/(album|artist|playlist)\/([^/]+)/) ?? [];
 		if (!kind || !id) return;
@@ -290,7 +288,6 @@
 	.tool.icon { padding: 0; inline-size: var(--nt-control-sm); justify-content: center; }
 	.sr { position: absolute; clip-path: inset(50%); }
 	.tools { position: relative; justify-content: flex-start; }
-	/* Anchored to the row: a menu anchored to its own button can leave the screen. */
 	.tools .menu-root { position: static; }
 	.tools .menu.end { inset-inline-end: var(--nt-space-px-8); }
 	.tools > .tool.icon { margin-inline-end: auto; }

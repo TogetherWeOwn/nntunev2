@@ -42,9 +42,7 @@ export function createPendingShareSeek() {
 				writing = true;
 				try { element.currentTime = seconds; } finally { writing = false; }
 				if (known && current() && !hasRetry?.()) clear();
-			} catch {
-				// Native getters and setters may refuse until metadata is available.
-			}
+			} catch {}
 		},
 		observeSeeking(element: PlaybackElement) {
 			const target = pending, expectedRevision = revision;
@@ -56,7 +54,7 @@ export function createPendingShareSeek() {
 				if (!current()) return;
 				const position = element.currentTime;
 				if (current() && position !== target.appliedSeconds) clear();
-			} catch { /* retry later */ }
+			} catch {}
 		}
 	};
 }

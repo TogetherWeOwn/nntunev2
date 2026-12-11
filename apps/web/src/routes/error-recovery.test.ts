@@ -1,24 +1,6 @@
 import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
 
-/**
- * Acceptance: error-page recovery for non-404 errors.
- *
- * The non-404 copy already says "Try again" but offers no way to do so.
- * For non-404 statuses the page must offer a working Reload action (a
- * button whose handler reloads / re-runs the route) and must draw
- * attention to the failure — focus moved to the heading
- * (`tabindex="-1"` / autofocus on the `<h1>`) or an announcement via
- * `role="alert"`. The 404 page keeps its current navigation (library
- * and sign-in links, no Reload). No raw error text from `page.error`
- * is ever rendered, at any status.
- *
- * Status and error are supplied through both SvelteKit page seams
- * (`$app/state`, which `+error.svelte` already reads, and the legacy
- * `$app/stores` page store) so the test pins rendered behavior, not
- * the chosen import. The Builder must not edit this file.
- */
-
 const RAW_ERROR_SENTINEL = 'RAW-ERROR-SENTINEL-7f3a-do-not-render';
 
 const pageState = vi.hoisted(() => ({
@@ -84,7 +66,6 @@ function renderError(status: number): string {
 	return render(ErrorPage).body;
 }
 
-/** Text of every rendered `<button>`, tags stripped. */
 function buttonTexts(body: string): string[] {
 	return [...body.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)].map((match) =>
 		(match[1] ?? '')
@@ -110,7 +91,6 @@ describe('error page recovery (non-404)', () => {
 		const source = Object.values(errorSources)[0] ?? '';
 
 		expect(source.length).toBeGreaterThan(0);
-		// Any real reload mechanism counts; a dead button does not.
 		expect(source).toMatch(
 			/location\s*\.\s*reload\s*\(|invalidateAll\s*\(|location\s*\.\s*(?:href|assign|replace)\b/
 		);

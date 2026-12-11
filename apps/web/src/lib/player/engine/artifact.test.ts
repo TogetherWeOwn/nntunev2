@@ -36,7 +36,6 @@ describe('the committed engine artifact', () => {
 		const exported = WebAssembly.Module.exports(new WebAssembly.Module(read(manifest.wasm))).map((e) => e.name);
 		const source = text(manifest.worklet);
 		const reached = new Set([...source.matchAll(/\bwasm\.([A-Za-z0-9_$]+)/g)].map((m) => m[1]));
-		// Memory, and the two hooks wasm-bindgen exports for `panic = "abort"`; nothing else is exported.
 		for (const name of ['memory', '__abort_handler', '__instance_terminated']) reached.add(name);
 		expect(exported.sort()).toEqual([...reached].sort());
 	});

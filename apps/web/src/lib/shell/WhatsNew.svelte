@@ -13,13 +13,10 @@
 	import { requestLibraryHref } from '../trackRequests.js';
 	import { loadSeenAt, loadSeenReleases, rememberReleases, saveSeenAt, saveSeenReleases, unreadCount, unreadReleases } from './whats-new.js';
 
-	// Both lists are null until read, and stay null when a read fails; `loaded` tells those apart.
 	let releases = $state.raw<CatalogueRelease[] | null>(null);
 	let ready = $state.raw<TrackRequest[] | null>(null);
-	// Requests are unread by time; releases by id, because the feed has no usable release time.
 	let seenAt = $state<number | null>(null);
 	let seenReleases = $state.raw<string[] | null>(null);
-	// What the member had already seen when they opened the panel, so its new items can say so.
 	let since = $state<{ at: number | null; releases: string[] | null } | null>(null);
 	let loaded = $state(false);
 	let open = false;
@@ -33,7 +30,6 @@
 	const freshRequest = (row: TrackRequest) => since?.at != null && requestTime(row) > since.at;
 	const following = $derived(saved.list('artist').length > 0);
 
-	// The requests API answers 404 while the feature is off: nothing to show, not a failure.
 	async function readReady(api: ApiClient, owner: AccountSession, signal: AbortSignal) {
 		try {
 			const binding = await api.readSessionBinding(signal);
@@ -45,7 +41,6 @@
 		}
 	}
 
-	// The quiet check behind the unread dot reads only the release feed; opening the panel reads the requests too.
 	async function refresh(withRequests: boolean) {
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
@@ -61,7 +56,6 @@
 		const owner = await account.capture();
 		if (!owner || signal.aborted) return;
 		const api = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-		// The feed takes at most 50 artists: the most recently followed (the saved list is newest first).
 		const artists = saved.list('artist').slice(0, 50).map((row) => row.id);
 		const [feed, requests] = await Promise.all([
 			artists.length
@@ -75,13 +69,11 @@
 		const session = browserStorage('session');
 		seenAt ??= loadSeenAt(session);
 		seenReleases ??= loadSeenReleases(session);
-		// A device that has never opened the panel starts from what is there now, so the first visit shows no backlog as new.
 		if (seenAt === null) saveSeenAt(session, (seenAt = Date.now()));
 		if (seenReleases === null && releases) saveSeenReleases(session, (seenReleases = rememberReleases(null, releases.map((row) => row.mbid))));
 		if (open) markSeen();
 	}
 
-	// Everything on screen counts as seen, including what a refresh brings in while the panel stays open.
 	function markSeen() {
 		const session = browserStorage('session');
 		saveSeenAt(session, (seenAt = Date.now()));
@@ -91,7 +83,6 @@
 	async function toggled(event: ToggleEvent) {
 		open = event.newState === 'open';
 		if (!open) return;
-		// An open before the first refresh finishes must still start from the stored marks, not overwrite them.
 		await ensureLibraryScope();
 		if (!open) return;
 		const session = browserStorage('session');
@@ -102,8 +93,6 @@
 		void refresh(true);
 	}
 
-	// Members who follow no artist have nothing to check quietly: the panel reads on first open, so a page
-	// that never shows it makes no request. Following artists is the only thing the unread dot waits on.
 	$effect(() => {
 		void catalogueVisibility.version;
 		if (following) untrack(() => void refresh(false).catch(() => {}));
@@ -112,7 +101,6 @@
 </script>
 
 <button type="button" class="bell" popovertarget={id} aria-label={unread ? `What’s new, ${unread} unread` : 'What’s new'}>
-	<!-- Drawn here, not in the shared icon set, so the bell stays out of the first-load bundle. -->
 	<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6" /><path d="M10 20a2 2 0 0 0 4 0" /></svg>
 	{#if unread}<span class="dot" aria-hidden="true"></span>{/if}
 </button>

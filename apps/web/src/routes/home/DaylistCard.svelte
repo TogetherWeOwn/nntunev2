@@ -8,7 +8,6 @@
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { artAt } from '#lib/library/art.js';
 
-	// An extra shelf: no history, signed out or a failed read all hide it.
 	let daylist = $state.raw<Daylist | null>(null);
 	let attempt = $state(0);
 

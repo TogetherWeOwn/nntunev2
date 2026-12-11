@@ -16,12 +16,6 @@ export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
 const cleanName = (name: string) => name.trim().slice(0, MAX_PLAYLIST_NAME);
 const now = () => Math.floor(Date.now() / 1000);
 
-/**
- * The signed-in member's playlists and folders. The list is read once per account and every change
- * shows at once; a change the server refuses is reported and the list is read again, so what the
- * screen shows is what the account holds. Ordered tracks are kept only for playlists that were opened
- * or added to in this visit.
- */
 function createMemberPlaylists() {
 	let playlists = $state.raw<PlaylistSummary[]>([]);
 	let folders = $state.raw<PlaylistFolder[]>([]);
@@ -33,7 +27,6 @@ function createMemberPlaylists() {
 	let loading: Promise<void> | undefined;
 	let refreshing: Promise<void> | undefined;
 	let importing = false;
-	// Writes to one playlist go out one after another, so an order never overtakes the removal before it.
 	const lanes = new Map<string, Promise<unknown>>();
 
 	const account = observeAccountSession(() => {
@@ -54,7 +47,6 @@ function createMemberPlaylists() {
 
 	function fail(cause: unknown, message: string) {
 		if (cause instanceof DOMException && cause.name === 'AbortError') return;
-		// A server error already raised its own reference toast.
 		const requestId = cause instanceof ApiError && cause.status < 500 ? cause.requestId : undefined;
 		pushToast(message, { requestId });
 	}
@@ -70,9 +62,7 @@ function createMemberPlaylists() {
 			try {
 				const library = await (await client()).listPlaylists();
 				if (at === epoch) apply(library);
-			} catch {
-				// The list on screen stays; the next change or visit reads it again.
-			} finally {
+			} catch {} finally {
 				if (at === epoch) refreshing = undefined;
 			}
 		})());
@@ -91,18 +81,12 @@ function createMemberPlaylists() {
 				void importLegacy();
 			} catch {
 				if (at !== epoch) return;
-				// The rail and menus fall back to an empty list; a page that needs the account reports its own error.
 				loading = undefined;
 				status = 'error';
 			}
 		})());
 	}
 
-	/**
-	 * Playlists an earlier version kept on this device or in the account's saved list move over once. Each part
-	 * leaves the saved list only after the account has confirmed it; the import keeps one playlist per `local_id`,
-	 * so a part that is sent twice changes nothing.
-	 */
 	async function importLegacy() {
 		if (importing || status !== 'ready') return;
 		importing = true;
@@ -110,7 +94,6 @@ function createMemberPlaylists() {
 		try {
 			saved.sync();
 			await saved.settled();
-			// The account takes a body of 320 KiB; a library of long playlists goes up in parts.
 			const parts: LocalPlaylist[][] = [];
 			let size = 0;
 			for (const { id, title, trackIds } of saved.legacyPlaylists) {
@@ -129,9 +112,7 @@ function createMemberPlaylists() {
 				saved.dropLegacy(part.map(({ local_id }) => local_id));
 			}
 			if (parts.length) await refresh();
-		} catch {
-			// Kept where it is and tried again on the next visit.
-		} finally {
+		} catch {} finally {
 			importing = false;
 		}
 	}
@@ -146,7 +127,6 @@ function createMemberPlaylists() {
 	const patchRow = (id: string, change: Partial<PlaylistSummary>) =>
 		(playlists = playlists.map((row) => (row.id === id ? { ...row, ...change } : row)));
 
-	/** Shows `change` now, sends `send`, and reads the list again if the server said no. */
 	async function change(message: string, show: () => void, send: (api: PlaylistClient) => Promise<unknown>, lane?: string): Promise<boolean> {
 		const at = epoch;
 		show();
@@ -163,7 +143,6 @@ function createMemberPlaylists() {
 		}
 	}
 
-	/** `base`, or `base 2`, `base 3` … when the member already has a playlist by that name. */
 	function freeName(base: string) {
 		const taken = new Set(playlists.map((row) => row.name));
 		let n = 1;
@@ -186,16 +165,11 @@ function createMemberPlaylists() {
 		get status() { return status; },
 		get: (id: string) => playlists.find((row) => row.id === id),
 		freeName,
-		/** Reads the list once per account, and moves any device-local playlists over. */
 		load,
-		/** The account's API client, for pages that read their own data. */
 		client,
-		/** The ordered tracks of a playlist opened or added to in this visit, or undefined. */
 		tracksOf: (id: string): readonly string[] | undefined => tracks.get(id),
-		/** Whether a playlist is known to hold the track; unknown counts as no. */
 		holds: (id: string, mbid: string) => tracks.get(id)?.includes(mbid) ?? false,
 
-		/** Your own playlist, or a public one of another member; null when neither exists. */
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
 			const api = await client();
 			try {
@@ -219,7 +193,6 @@ function createMemberPlaylists() {
 			return parseTracks(body?.tracks);
 		},
 
-		/** Makes “My playlist #N” on the account and returns it; the caller opens it. */
 		async create(options: { name?: string; tracks?: readonly string[]; folder?: string } = {}): Promise<PlaylistSummary | undefined> {
 			const at = epoch;
 			try {
@@ -262,7 +235,6 @@ function createMemberPlaylists() {
 			}
 		},
 
-		/** A track appears once per playlist; ones already in are skipped. Ids that are not recordings are ignored. */
 		async add(id: string, ids: readonly string[]): Promise<boolean> {
 			const mbids = [...new Set(ids.filter(isMbid))];
 			if (!mbids.length) {
@@ -300,7 +272,6 @@ function createMemberPlaylists() {
 			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => api.reorderPlaylistTracks(id, order), id);
 		},
 
-		/** A cropped JPEG, or null to remove the cover. */
 		async setCover(id: string, cover: Blob | null) {
 			const done = await change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id);
 			if (done) await refresh();

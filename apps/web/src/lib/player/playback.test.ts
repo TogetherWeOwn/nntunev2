@@ -18,7 +18,6 @@ function fakeAudio(overrides: Partial<AudioLike> = {}) {
 
 describe('createPlayback', () => {
 	it('plays only after the pending src update has been flushed', async () => {
-		// Models the race: play() before the flush hits the *old* source.
 		let srcApplied = false;
 		const seenAtPlay: boolean[] = [];
 		const { audio } = fakeAudio({
@@ -94,8 +93,6 @@ describe('endedForCurrent', () => {
 	});
 
 	it('ignores a late end from a superseded track', () => {
-		// Queue already moved to the third track; the element still carries
-		// the second track's src until Svelte flushes.
 		const { audio } = fakeAudio({ getAttribute: () => '/api/demo/audio?track=second-signal' });
 		expect(endedForCurrent(audio, '/api/demo/audio?track=third-light')).toBe(false);
 	});

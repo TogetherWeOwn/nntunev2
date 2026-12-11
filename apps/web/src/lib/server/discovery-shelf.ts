@@ -2,8 +2,6 @@ import type { LibraryItem } from '../library/cache.js';
 
 const SHELF_LIMIT = 5;
 
-// The caller supplies mirror-enriched catalogue rows in catalogue order, with
-// the original ledger owner. The account Library response omits that owner.
 export interface DiscoveryCandidate {
 	readonly user_id: string | null;
 	readonly id: string;
@@ -18,7 +16,6 @@ export type DiscoveryTrack = Pick<LibraryItem, 'id' | 'title' | 'artist'>;
 
 export function toPublicDiscoveryTrack(candidate: DiscoveryCandidate): DiscoveryTrack | undefined {
 	const { user_id, id, release_mbid, recording_mbids, track_no, title, artist } = candidate;
-	// A track position is present only for an exact mirror release/recording match.
 	if (
 		user_id !== null || !release_mbid || track_no === null ||
 		!recording_mbids.includes(id) || !title?.trim()
@@ -26,7 +23,6 @@ export function toPublicDiscoveryTrack(candidate: DiscoveryCandidate): Discovery
 	return { id: id.toLowerCase(), title, artist: artist ?? undefined };
 }
 
-/** Select one entry per recording from shared, mirror-matched catalogue rows. */
 export function selectDiscoveryTracks(candidates: readonly DiscoveryCandidate[]): DiscoveryTrack[] {
 	const tracks = new Map<string, DiscoveryTrack>();
 	for (const candidate of candidates) {

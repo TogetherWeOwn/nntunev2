@@ -18,14 +18,9 @@ export interface SavedItem {
 	subtitle: string;
 	artPath: string | null;
 	savedAt: number;
-	/** When the member pinned it to the top of their library; absent when not pinned. */
 	pinnedAt?: number;
 }
 
-/**
- * A playlist an earlier version kept in this browser, or that the account's saved list holds. Playlists live
- * in the member-playlists store now: these move there once and are then dropped from here.
- */
 export interface LegacyPlaylist {
 	id: string;
 	title: string;
@@ -80,12 +75,10 @@ function parseStored(raw: string | null): { items: SavedItem[]; legacy: LegacyPl
 }
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-// Albums and artists are stored by lowercase MusicBrainz id, whatever case the page URL used.
 const norm = (id: string) => id.toLowerCase();
 const sameItem = (kind: SavedKind, id: string) => (entry: SavedItem) => entry.kind === kind && entry.id === id;
 const IMPORTED_KEY = 'nntune.library.saved-imported.v1';
 
-/** The account's saved list also holds playlists synced by an earlier version; those go to `legacy`. */
 function fromWire(rows: readonly MemberLibraryItem[]): { items: SavedItem[]; legacy: LegacyPlaylist[] } {
 	return {
 		items: rows.flatMap((row) => row.kind === 'playlist' ? [] : [{
@@ -102,14 +95,12 @@ const toWire = (item: SavedItem): MemberLibraryWrite => ({
 	art_path: item.artPath && item.artPath.length <= 512 ? item.artPath : null
 });
 
-/** Only what the account would accept; one bad row must not sink the whole import. */
 const importable = (item: SavedItem) => item.title !== '' && item.title.length <= 300 && UUID.test(item.id);
 
 const LIBRARY_FULL = 'Your library is full. Remove something to save more.';
 const failure = (cause: unknown) =>
 	(cause as { code?: unknown } | null)?.code === 'library_full' ? LIBRARY_FULL : 'Could not update your library. Try again.';
 
-// The account refuses an import body over 320 KiB, so a library full of long playlists goes up in parts.
 const IMPORT_BATCH_BYTES = 200_000;
 function importBatches<T>(rows: readonly T[]): T[][] {
 	const batches: T[][] = [];
@@ -135,16 +126,12 @@ function createSavedStore() {
 	let loadedKey: string | null = null;
 	let watching = false;
 	let unsavedGeneration: string | undefined;
-	// The account copy is read once per local context; writes queue behind that read and each other.
 	let hydratedKey: string | null = null;
 	let ready: Promise<unknown> = Promise.resolve();
 	let writes: Promise<unknown> = Promise.resolve();
 	let touched = false;
 	const account = observeAccountSession(() => (hydratedKey = null));
 
-	// Changes made before the tab has an account context only exist in memory; `adopt` keeps
-	// them when the first context appears under the same auth generation (a page restored from
-	// the back/forward cache can miss the transition signal). A transition always drops them.
 	function reload(adopt = false) {
 		if (!adopt) attempted = false;
 		const sameAccount = unsavedGeneration === undefined || unsavedGeneration === authGeneration();
@@ -165,7 +152,6 @@ function createSavedStore() {
 		hydrate();
 	}
 
-	// An auth boundary revokes the context; both same-tab and cross-tab signals re-read it.
 	function watch() {
 		if (watching || typeof window === 'undefined') return;
 		watching = true;
@@ -175,7 +161,6 @@ function createSavedStore() {
 		});
 	}
 
-	// Loaded on use: it needs the app environment, which shared components and first loads skip.
 	let scoping: Promise<string | undefined> | undefined;
 	const ensureScope = () =>
 		(scoping ??= import('./scope.js').then((scope) => scope.ensureLibraryScope()).finally(() => (scoping = undefined)));
@@ -196,15 +181,9 @@ function createSavedStore() {
 		try {
 			const stored = [...items, ...legacy.map(({ id, title, trackIds }) => ({ kind: 'playlist', id, title, trackIds }))];
 			browserStorage('local')?.setItem(loadedKey, JSON.stringify(stored));
-		} catch {
-			// Quota or privacy mode: memory stays authoritative for this visit.
-		}
+		} catch {}
 	}
 
-	/**
-	 * Called once the member's playlists have the ones in `ids`. They leave this device and the account's saved
-	 * list, so they do not show twice; a delete that fails is repeated by the next read, which brings them back.
-	 */
 	function dropLegacy(ids: readonly string[]) {
 		sync();
 		legacy = legacy.filter((playlist) => !ids.includes(playlist.id));
@@ -227,9 +206,6 @@ function createSavedStore() {
 		else hydrate();
 	}
 
-	// A browser with no device scope yet (a new tab or device) gets one here, so the account copy loads
-	// without waiting for a save. Only the Library page asks: every other page would add a request.
-	// A failed or signed-out attempt may run again on the next visit.
 	let attempted = false;
 	function acquire() {
 		if (loadedKey || attempted || typeof window === 'undefined') return;
@@ -242,13 +218,9 @@ function createSavedStore() {
 		account.prepare();
 		const owner = await account.capture();
 		if (!owner) throw new Error('No account session');
-		// Loaded on use: the API client and app environment stay out of every page that only reads the list.
 		return (await import('./saved-account.js')).accountApi(owner);
 	}
 
-	// Signed in means a local context exists. The account copy replaces the local one, after the
-	// first read per context sends up whatever only this device had. A failed read is retried on the
-	// next sync and leaves the local copy as it was.
 	function hydrate() {
 		const key = loadedKey;
 		if (!key || key === hydratedKey || typeof window === 'undefined') return;
@@ -271,7 +243,6 @@ function createSavedStore() {
 					session?.setItem(imported, '1');
 				}
 				if (loadedKey !== key) return;
-				// An edit made while the read was out is newer than it; read again after that edit is sent.
 				if (touched) hydratedKey = null;
 				else {
 					const list = fromWire(rows);
@@ -285,8 +256,6 @@ function createSavedStore() {
 		})();
 	}
 
-	// Sends the change to the account after the read above and the writes before it. A refusal puts
-	// the item back as it was and says so; the next sync reads the account copy again.
 	function push(kind: SavedKind, id: string, before: SavedItem | undefined, send: (api: ApiClient) => Promise<unknown>) {
 		const key = loadedKey;
 		if (!key) return;
@@ -352,7 +321,6 @@ function createSavedStore() {
 			return legacy;
 		},
 		dropLegacy,
-		/** Settles once the account's copy has been read (or the read failed). */
 		settled: () => ready.then(() => undefined),
 		list: (kind?: SavedKind) => (kind ? items.filter((entry) => entry.kind === kind) : [...items]),
 		has,

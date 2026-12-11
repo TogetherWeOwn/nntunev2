@@ -1,10 +1,5 @@
 import { expect, test } from '@playwright/test';
 
-/**
- * Retired user-provider setup: the onboarding wizard, its legacy redirect
- * and the account provider page are gone. Each path must resolve to the
- * app not-found page and never render a credential form.
- */
 const RETIRED_ROUTES = ['/onboarding/byop', '/onboarding/provider', '/account/provider'] as const;
 
 for (const href of RETIRED_ROUTES) {

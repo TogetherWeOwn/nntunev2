@@ -3,19 +3,6 @@ import { render } from 'svelte/server';
 import PlayerQueue from './PlayerQueue.svelte';
 import { createQueue, type QueueState, type Track } from './queue.js';
 
-/**
- * Builder-owned zero-visible pins for remove/clear focus recovery.
- *
- * The protected QF-U bank pins the empty-queue target; this file pins the
- * sibling contract the pre-review found missing: when a filter hides every
- * surviving track, the no-matches status (not the "Queue is empty" target,
- * which would misannounce a nonempty queue) is the stable programmatically
- * focusable recovery target. Never a control, tab stop or modal.
- *
- * Reproduce from apps/web:
- *   pnpm test src/lib/player/playerQueue.zeroVisibleFocus.test.ts
- */
-
 function track(id: string, title: string): Track {
 	return {
 		id,
@@ -39,7 +26,6 @@ function renderQueue(value: QueueState, filterQuery = ''): string {
 	return render(PlayerQueue, { props: { state: value, announcement: '', filterQuery } }).body;
 }
 
-/** Extract a hook's complete element, allowing nested elements of the same tag. */
 function hook(body: string, testId: string): string | null {
 	const opening = new RegExp(`<([a-zA-Z][\\w-]*)\\b[^>]*data-testid="${testId}"[^>]*>`).exec(
 		body
@@ -85,7 +71,6 @@ describe('remove/clear focus recovery — zero-visible fallback', () => {
 		expect(tabindexOf(opening)).toBe('-1');
 		expect(opening).not.toMatch(/\bautofocus\b/);
 		expect(text(target)).toMatch(/no matches/i);
-		// Negative: the empty-queue target must not render for a nonempty queue.
 		expect(hook(body, 'queue-empty-focus')).toBeNull();
 	});
 

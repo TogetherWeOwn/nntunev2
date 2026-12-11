@@ -1,10 +1,7 @@
-// Runs in the browser, loaded by run-bench.mjs. Times the engine's process() call, the one
-// the AudioWorklet makes every 128 frames, over a long sealed track.
 import { Sealer, pieceSource } from '/support.mjs';
 
 const quantile = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))];
 
-/** Plays `seconds` of the FLAC at `url` through process() as fast as it will go, timing every call. */
 export async function processTiming({ url, seconds, outRate }) {
 	const glue = await import('/bench/glue.mjs');
 	const manifest = await (await fetch('/player-engine/manifest.json')).json();
@@ -61,7 +58,6 @@ export async function processTiming({ url, seconds, outRate }) {
 	};
 }
 
-/** Real worklet: open() to the first rendered audio, with a fetch that answers at once. */
 export async function firstSample(engineModule, { seconds = 20 } = {}) {
 	const support = await import('/support.mjs');
 	const manifest = await (await fetch('/player-engine/manifest.json')).json();

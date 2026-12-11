@@ -6,12 +6,10 @@
 	import { saved, type SavedKind, type SavedTarget } from '../library/saved.svelte.js';
 	import RequestButton from './RequestButton.svelte';
 
-	// `save` puts a Save or Follow toggle on the art; `pin` puts a Pin toggle there for an item that is already saved.
 	let { title, lines = [], art = null, color = null, href, round = false, available = true, onplay, request, save, pin, cover }: {
 		title: string; lines?: readonly string[]; art?: string | null; color?: string | null; href: string; round?: boolean; available?: boolean;
 		onplay?: () => void; request?: { kind: TrackRequestKind; mbid: string };
 		save?: SavedTarget; pin?: { kind: SavedKind; id: string };
-		/** Replaces the artwork, for a cover that is drawn rather than fetched. */
 		cover?: Snippet;
 	} = $props();
 	const isSaved = $derived(!!save && saved.has(save.kind, save.id));

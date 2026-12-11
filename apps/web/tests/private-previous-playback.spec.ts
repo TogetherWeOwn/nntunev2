@@ -143,8 +143,6 @@ for (const [scenario, title] of Object.entries(scenarios)) {
 		const native = await audio.elementHandle();
 		if (restart) await expect.poll(() => native.evaluate((node: HTMLAudioElement) => node.currentTime)).toBeGreaterThan(4);
 		const before = await native.evaluate(async (node: HTMLAudioElement, restart) => {
-			// Reordering can take long enough to cross the cutoff on a busy runner.
-			// Seek back and dispatch Previous in the same browser turn once it lands.
 			if (!restart) await new Promise<void>((resolve) => {
 				node.addEventListener('seeked', () => resolve(), { once: true });
 				node.currentTime = 0.5;

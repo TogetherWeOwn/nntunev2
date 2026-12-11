@@ -43,9 +43,7 @@
 			try {
 				outcome = file.size && /\.flac$/i.test(file.name)
 					? await requests.upload(file, signal) : 'invalid';
-			} catch {
-				// The next file has an independent outcome.
-			}
+			} catch {}
 			if (signal.aborted) return;
 			uploads[index].message = uploadMessage(outcome);
 			completed++;

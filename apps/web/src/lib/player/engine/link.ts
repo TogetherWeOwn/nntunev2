@@ -1,25 +1,19 @@
 import { EngineError } from './errors.js';
 
-/** What the worklet reports about the open play, about every 250 ms and on any change. */
 export interface WorkletStatus {
 	state: 'paused' | 'playing' | 'buffering' | 'ended' | 'faulted' | 'closed';
 	fault: number;
 	positionMs: number;
 	decodedUntilMs: number;
 	hasInfo: boolean;
-	/** The decoder is waiting for a piece nobody has pushed. */
 	starved: boolean;
 	queued: number;
 	seekReady: boolean;
-	/** The `seq` of the last seek the worklet took; `seekReady`, `starved` and `queued` answer that seek. */
 	seekSeq: number;
-	/** Where a seek landed after its target, or -1. */
 	lateMs: number;
-	/** The worklet's `currentTime` when it reported. */
 	at: number;
 }
 
-/** Everything but `begin` carries the `session` of the open it is for; the worklet drops a message for any other. */
 type Outgoing =
 	| { type: 'begin'; seed: ArrayBuffer }
 	| { type: 'open'; session: number; playId: Uint8Array; trackId: Uint8Array; serverPub: Uint8Array; durationMs: number }
@@ -45,7 +39,6 @@ export interface LinkHandlers {
 	onCrash(): void;
 }
 
-/** The page's end of the worklet's message port: request and reply calls plus the status stream. */
 export class WorkletLink {
 	handlers: LinkHandlers | null = null;
 	private nextId = 1;
@@ -83,7 +76,6 @@ export class WorkletLink {
 		this.ready.catch(() => {});
 	}
 
-	/** The protocol version the wasm engine speaks, once the processor is running. */
 	started(timeoutMs = 5000): Promise<number> {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const timeout = new Promise<number>((_, reject) => {

@@ -9,10 +9,8 @@
 	import { isMemberInviteCode } from '#lib/api/invites.js';
 	import { stashSignedInEmail } from '#lib/signed-in-email.js';
 
-	// By name: the error class loads with the API client, after the first request.
 	const isApiError = (error: unknown): error is ApiError => error instanceof Error && error.name === 'ApiError';
 
-	// Teardown is permanent even when a transport or authenticator ignores abort.
 	const attempt = new AbortController();
 	onDestroy(() => attempt.abort());
 	let emailInput = $state<HTMLInputElement>();
@@ -55,7 +53,6 @@
 		} catch {
 			return;
 		}
-		// Sending an email code may validate the invite. Only enrollment spends it.
 		if (!attempt.signal.aborted && window.location.href === url.href &&
 			!finishLocked && codes.length === 1 && isMemberInviteCode(codes[0])) {
 			inviteCode = codes[0];
@@ -102,12 +99,6 @@
 		const attemptedEmail = email.trim();
 		const attemptedInvite = inviteCode.trim() || undefined;
 		try {
-			// The API answers the same shape for every email (never an
-			// existence oracle) and mails an inbox-proof code when the
-			// address can still enroll.
-			// The passkey helpers load now so the later passkey prompt (after the
-			// emailed code) runs inside the same user gesture with no fetch. A failed prefetch
-			// must not block the emailed code; the passkey step loads them again.
 			const [{ ApiClient }] = await Promise.all([import('#lib/api/client.js'), webauthnModule().catch(() => {})]);
 			if (attempt.signal.aborted) return;
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
@@ -143,9 +134,6 @@
 
 	async function startOver() {
 		if (attempt.signal.aborted || status === 'working' || status === 'finishing') return;
-		// Back to the email step with a clean slate: the recovery path
-		// when a failure after the single-use claims (expired challenge,
-		// duplicate credential) means this attempt can never succeed.
 		pending = null;
 		magicCode = '';
 		inviteCode = '';
@@ -170,9 +158,6 @@
 		try {
 			// Already loaded by startAccount; awaiting a settled promise keeps the click's gesture.
 			const { serializePublicKeyCredential, toCreationOptions, toRegistrationOptions } = await webauthnModule();
-			// The server returns only {challenge, user_id, rp_id}; the full
-			// creation options are assembled client-side (see
-			// toRegistrationOptions).
 			const credential = await navigator.credentials.create({
 				signal: attempt.signal,
 				publicKey: toCreationOptions(
@@ -195,9 +180,6 @@
 			) {
 				throw new Error('credential missing attestation fields');
 			}
-			// Exact finish shape (the API rejects unknown fields): the
-			// emailed code proves inbox control before the key enrolls.
-			// Load the purge before the request: a failed import must not follow a created account.
 			const [{ ApiClient }, { invalidateLibraryCache }] = await Promise.all([
 				import('#lib/api/client.js'),
 				import('#lib/library/cache.js')
@@ -228,17 +210,13 @@
 		} catch (error) {
 			if (attempt.signal.aborted) return;
 			if (isApiError(error) && error.paywall) {
-				// Keep the retryable code form and single-use challenge available.
 				status = 'code-sent';
 				return;
 			}
 			if (isPasskeyDismissal(error)) {
-				// Interrupted before any finish call: keep the typed code
-				// and the pending challenge so the user retries in place.
 				status = 'dismissed';
 				return;
 			}
-			// Keep non-invite errors generic and stay on the code step.
 			inviteError = inviteRejection(error);
 			status = 'code-error';
 		}

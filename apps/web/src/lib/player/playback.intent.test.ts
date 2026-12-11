@@ -1,23 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createPlayback, type AudioLike } from './playback.js';
 
-/**
- * Acceptance contract: the *latest* playback intent wins across delayed
- * flushes. `play()` and `unload()` await `flush()` before touching the
- * element again; if a newer operation superseded them while they waited,
- * their continuation must be inert. Resolving an older flush must never
- * resurrect a stale `play()` or `load()`.
- *
- * Determinism: every `flush()` call returns its own individually controlled
- * promise, resolved by the test in the exact interleaving under test. No
- * timers, no real media, no DOM.
- */
-
 interface ControlledFlush {
 	flush: () => Promise<void>;
-	/** Resolve the flush promise handed out on call `index` (0-based). */
 	release: (index: number) => void;
-	/** Number of times `flush()` has been called so far. */
 	callCount: () => number;
 }
 
@@ -67,8 +53,6 @@ describe('latest playback intent across delayed flushes', () => {
 		gate.release(0);
 		await pendingPlay;
 
-		// The pause is the latest intent: the older flush resolving must not
-		// resume playback.
 		expect(calls).toEqual(['pause']);
 		expect(audio.play).not.toHaveBeenCalled();
 	});
@@ -78,16 +62,14 @@ describe('latest playback intent across delayed flushes', () => {
 		const gate = controlledFlush();
 		const playback = createPlayback({ audio: () => audio, flush: gate.flush });
 
-		const pendingPlay = playback.play(); // flush #0
-		const pendingUnload = playback.unload(); // pauses now, flush #1
+		const pendingPlay = playback.play();
+		const pendingUnload = playback.unload();
 		expect(calls).toEqual(['pause']);
 
-		// The stale play's flush resolves first: still no play().
 		gate.release(0);
 		await pendingPlay;
 		expect(calls).toEqual(['pause']);
 
-		// The unload is the latest intent, so its own continuation runs.
 		gate.release(1);
 		await pendingUnload;
 		expect(calls).toEqual(['pause', 'load']);
@@ -98,12 +80,10 @@ describe('latest playback intent across delayed flushes', () => {
 		const gate = controlledFlush();
 		const playback = createPlayback({ audio: () => audio, flush: gate.flush });
 
-		const pendingUnload = playback.unload(); // pauses now, flush #0
-		const pendingPlay = playback.play(); // flush #1
+		const pendingUnload = playback.unload();
+		const pendingPlay = playback.play();
 		expect(calls).toEqual(['pause']);
 
-		// The unload's flush resolves after a newer play intent appeared:
-		// load() here would release the source the play is about to start.
 		gate.release(0);
 		await pendingUnload;
 		expect(calls).toEqual(['pause']);
@@ -119,11 +99,9 @@ describe('latest playback intent across delayed flushes', () => {
 		const gate = controlledFlush();
 		const playback = createPlayback({ audio: () => audio, flush: gate.flush });
 
-		const first = playback.play(); // flush #0
-		const second = playback.play(); // flush #1
+		const first = playback.play();
+		const second = playback.play();
 
-		// The newer flush lands first and plays; the older flush landing
-		// afterwards must not play a second time.
 		gate.release(1);
 		await second;
 		expect(calls).toEqual(['play']);
@@ -139,16 +117,14 @@ describe('latest playback intent across delayed flushes', () => {
 		const gate = controlledFlush();
 		const playback = createPlayback({ audio: () => audio, flush: gate.flush });
 
-		const firstPlay = playback.play(); // flush #0
+		const firstPlay = playback.play();
 		playback.pause();
-		const secondPlay = playback.play(); // flush #1
+		const secondPlay = playback.play();
 
 		gate.release(0);
 		await firstPlay;
 		expect(calls).toEqual(['pause']);
 
-		// A pause invalidates only the play that preceded it; a play issued
-		// after the pause is the latest intent and must still run.
 		gate.release(1);
 		await secondPlay;
 		expect(calls).toEqual(['pause', 'play']);

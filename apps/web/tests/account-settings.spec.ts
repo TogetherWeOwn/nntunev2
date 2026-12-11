@@ -1,6 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-// A stateful stand-in for GET/PUT /v1/me/settings and POST /v1/me/export, so a reload reads what was saved.
 async function mockAccount(page: Page) {
 	const settings: Record<string, unknown> = {
 		show_unavailable: true, tailored_recommendations: true, streaming_quality: 'auto', mono_audio: false,

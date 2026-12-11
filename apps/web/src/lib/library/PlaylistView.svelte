@@ -43,7 +43,6 @@
 	let query = $state('');
 	let sort = $state<SortId>('custom');
 	let view = $state<'list' | 'compact'>('list');
-	// Availability is per member, so the cache lives and dies with this visit.
 	const cache = new Map<string, CatalogueTrack | null>();
 	const account = observeAccountSession(() => { abort?.abort(); read = null; status = { kind: 'signin' }; });
 	onDestroy(() => { abort?.abort(); account.dispose(); });
@@ -62,13 +61,10 @@
 	const playable = $derived(shown.filter((track) => track.available));
 	const inPlaylist = $derived(playable.some((track) => playId(track) === playingId));
 	const playing = $derived(inPlaylist && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
-	// Dragging only means something where the rows sit in the playlist's own order.
 	const reorderable = $derived(own && sort === 'custom' && !query.trim() && rows.length > 1);
 	const covers = $derived([...new Set(entries.flatMap((track) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
-	// The cover is a playlist cover path, not a catalogue art path, so only art is resized.
 	const headArt = $derived(playlist?.cover_url ?? artAt(covers[0] ?? null, 250));
 
-	// Folders and the other playlists feed the menus, and phones have no sidebar to load them.
 	onMount(() => { void memberPlaylists.load(); void tasteExclusions.load(); });
 
 	$effect(() => {
@@ -77,7 +73,6 @@
 		untrack(() => void open(wanted));
 	});
 
-	// A change the server refused clears the shown order; read it again.
 	$effect(() => {
 		if (own && status.kind === 'ready' && memberPlaylists.tracksOf(id) === undefined) untrack(() => attempt++);
 	});
@@ -92,9 +87,7 @@
 			const api = await memberPlaylists.client();
 			await readTracks(api, wanted, abort?.signal ?? new AbortController().signal, cache);
 			resolved = new Map(cache);
-		} catch {
-			// Rows stay as unavailable until the next visit.
-		}
+		} catch {}
 	}
 
 	async function open(wanted: string) {
@@ -127,9 +120,7 @@
 		try {
 			const found = await memberPlaylists.recommendations(id, abort?.signal);
 			if (!abort?.signal.aborted) recommended = found.filter(({ mbid }) => !trackIds.includes(mbid));
-		} catch {
-			// The block is a bonus; the playlist works without it.
-		} finally {
+		} catch {} finally {
 			refreshing = false;
 		}
 	}

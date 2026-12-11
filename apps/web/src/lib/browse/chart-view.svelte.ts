@@ -5,7 +5,6 @@ import { observeAccountSession } from '../auth-fence.js';
 
 export type ChartView<T> = { kind: 'loading' | 'signin' } | { kind: 'ready'; items: T[] } | { kind: 'error'; reference?: string };
 
-/** Reads one chart for the mounted page and reloads when `key` changes or `retry` is called. */
 export function loadChart<K, T>(key: () => K, read: (client: ApiClient, key: K, signal: AbortSignal) => Promise<T[]>) {
 	let view = $state.raw<ChartView<T>>({ kind: 'loading' });
 	let attempt = $state(0);

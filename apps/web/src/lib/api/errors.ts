@@ -1,33 +1,12 @@
-/**
- * Shared parsing for the workers' structured error envelope
- * (`{code, message, retryable}`, registered in `docs/api-errors.md`),
- * plus the one client-local code below that the web clients emit
- * themselves and never receive from a worker.
- *
- * Unknown codes fall back to the documented generic (`request_failed`
- * client-side) while keeping the server `message` for display. Legacy
- * `{"error": "..."}` bodies are still accepted during migration: the code
- * is then derived from the HTTP status.
- */
-
 import type { PaywallModel } from '../billing/planLimit.js';
 
 export class ApiError extends Error {
 	readonly status: number;
-	/** Registry code from the error envelope (`docs/api-errors.md`). */
 	readonly code: string;
-	/**
-	 * Paywall model for 402/429 plan-limit responses (already shown via the
-	 * layout listener); null for every other failure. Callers that also
-	 * render an inline error can use this to avoid duplicating the paywall.
-	 */
 	readonly paywall: PaywallModel | null;
-	/** Whether retrying the same request may succeed (envelope flag). */
 	readonly retryable: boolean;
-	/** The `Retry-After` header, in seconds, when the response carried a whole number. */
 	retryAfterSeconds?: number;
 	requestId?: string;
-	/** Public Turnstile site key, carried by `turnstile_required`. */
 	siteKey?: string;
 
 	constructor(
@@ -46,7 +25,6 @@ export class ApiError extends Error {
 	}
 }
 
-/** Every code in the `docs/api-errors.md` registry. */
 export const KNOWN_ERROR_CODES = new Set([
 	'unauthorized',
 	'invalid_invite',
@@ -77,19 +55,6 @@ export const KNOWN_ERROR_CODES = new Set([
 	'piece_budget_exhausted'
 ]);
 
-/**
- * Client-local codes the web app emits itself and never receives from a
- * worker: `request_timeout` from `ApiClient.timeoutError()` (and the same
- * code from `billingClient.requestJson`'s deadline) at status 504,
- * retryable, never a paywall or auth classification.
- *
- * Intentionally NOT in `docs/api-errors.md` nor `KNOWN_ERROR_CODES`:
- * no worker emits it, so there is no owning worker and no `Adding a
- * code` worker-registry entry to keep in drift. `parseErrorBody`
- * round-trips these codes with the same retryable rule as registered
- * codes (explicit boolean wins, otherwise the status policy, which is
- * retryable at 504); every other code keeps its existing behavior.
- */
 export const CLIENT_LOCAL_ERROR_CODES = new Set(['request_timeout']);
 
 export interface ParsedApiError {
@@ -98,7 +63,6 @@ export interface ParsedApiError {
 	retryable: boolean;
 }
 
-/** Code derived from status alone for legacy bodies without a code. */
 export function codeFromStatus(status: number): string {
 	if (status === 400) return 'invalid_request';
 	if (status === 401) return 'unauthorized';
@@ -114,12 +78,10 @@ export function codeFromStatus(status: number): string {
 	return 'request_failed';
 }
 
-/** Retry policy derived from status when the body carries none. */
 export function retryableFromStatus(status: number): boolean {
 	return status === 429 || status >= 500;
 }
 
-/** Parse an already-decoded error body for `status`. */
 export function parseErrorBody(body: unknown, status: number): ParsedApiError {
 	const fallback: ParsedApiError = {
 		code: codeFromStatus(status),
@@ -146,10 +108,8 @@ export function parseErrorBody(body: unknown, status: number): ParsedApiError {
 			code === 'provider_auth_expired' || code === 'indexer_auth_expired';
 		return { code: known && (!authCode || status === 401) ? code : 'request_failed', message, retryable };
 	}
-	// Legacy credential refresh signals apply only to a 401 without a string code.
 	if (status === 401 && (legacy === 'provider_auth_expired' || legacy === 'indexer_auth_expired')) {
 		return { code: legacy, message, retryable };
 	}
-	// Legacy body without a code: derive category and retry policy from status.
 	return { code: fallback.code, message, retryable: fallback.retryable };
 }

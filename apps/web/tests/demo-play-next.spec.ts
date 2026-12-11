@@ -1,48 +1,5 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 
-/**
- * Acceptance-owned RED bank: demo queue Play next. Do not edit in the build half.
- *
- * Builder-owned implementation / protected from this test-only change:
- *   apps/web/src/routes/demo/player/+page.svelte
- *   apps/web/src/lib/player/queue.ts (reuse playNext; no new queue algorithm)
- * Existing queue suites and library files remain unchanged.
- *
- * GREEN contract:
- * - Every demo row has a native button, queue-play-next-{track.id}, with
- *   accessible name "Play {title} next". Like library rows, current/already-next
- *   buttons remain enabled; invoking them is a silent no-op.
- * - Invoke the existing pure playNext(queue, index). Literal tables below pin
- *   the observable semantics independently of that helper: preserve current
- *   identity, move only the requested track, preserve every other relative order.
- * - queue-announcement is a polite live region in the demo queue panel (role
- *   status supplies implicit polite). Moves name the track and "position N of M";
- *   no exact sentence is required. No-ops leave text AND live-region mutations
- *   untouched, including when a previous move's announcement is still present.
- * - Keyed row focus stays on the SAME invoking control, even when it moves into
- *   the already-next slot. No selecting, restarting, seeking or recording plays.
- * - Enter/Space and narrow touch work without horizontal page overflow.
- *
- * Only media loading/play/pause are doubled; real queue, DOM, persistence and
- * event delivery run. These are synthetic local demo flows, never production.
- * Missing controls yield ordinary expected/actual assertion RED, not click
- * timeouts. Each case emits one compact JSON receipt and attaches it to its
- * Playwright result (expected/actual/status/error_code/next_action).
- *
- * Focused, offline after cached dependencies are installed:
- *   pnpm --dir apps/web exec playwright test tests/demo-play-next.spec.ts --workers=1
- * Existing pure-helper regression control (expected GREEN before and after):
- *   pnpm --dir apps/web exec vitest run src/lib/player/queue.test.ts
- * The standard Playwright config builds/serves its own local app. When port 4173
- * is occupied by another worktree, use a run-owned config with a free port and
- * reuseExistingServer:false; never test a different checkout's preview.
- *
- * Breaks caught: absent/wrong handler; move-to-top instead of after-current;
- * stale row indexes; stolen selection/restarted media; duplicate tracks;
- * chatter on no-op; missing/wrong position announcement; lost keyed focus;
- * mouse-only control; narrow-screen overflow. No source-text pins.
- */
-
 const IDS = ['demo-track', 'second-signal', 'third-light'];
 const TITLES: Record<string, string> = {
 	'demo-track': 'Demo track',
@@ -63,7 +20,6 @@ async function openPlayer(page: Page, order = IDS, currentId = 'demo-track'): Pr
 	await page.goto('/demo/player');
 	await expect(page.getByTestId('queue-item')).toHaveCount(order.length);
 	await expect(page.getByTestId(`queue-select-${currentId}`)).toHaveAttribute('aria-current', 'true');
-	// A client effect publishes MediaSession metadata only after hydration.
 	await expect.poll(() => page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe(TITLES[currentId]);
 	await expect(page.getByTestId('recently-played-empty')).toBeVisible();
 }
@@ -194,8 +150,6 @@ for (const scenario of [
 	});
 }
 
-// Observe actual DOM writes, not just final text: clearing then restoring the
-// same announcement is chatter too. All existing demo live regions are watched.
 async function observeLiveMutations(page: Page): Promise<void> {
 	await page.evaluate(() => {
 		const changes: string[] = [];
@@ -214,7 +168,6 @@ async function liveMutations(page: Page): Promise<string[]> {
 }
 
 async function settle(page: Page): Promise<void> {
-	// Bounded negative-observation window, not an external-service polling loop.
 	await page.waitForTimeout(200);
 }
 

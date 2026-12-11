@@ -15,9 +15,6 @@ const libModules = import.meta.glob('./build.ts', { eager: true }) as Record<
 	}
 >;
 
-// Local replica of the contract validators so the documented shape is pinned
-// even before the Builder lands `src/lib/build.ts`. The wiring suite below
-// asserts the real module matches this same behavior.
 const SHA40 = /^[0-9a-f]{40}$/;
 function contractParse(value: unknown): string {
 	return typeof value === 'string' && SHA40.test(value) ? value : 'unknown';
@@ -51,7 +48,6 @@ describe('build-identity wiring (Builder implements)', () => {
 		).toBeDefined();
 		expect(text).toMatch(/export\s+(const|async\s+function)\s+GET/);
 		expect(text).toMatch(/BUILD_SHA|parseBuildSha|build/i);
-		// Exactly { sha }: no version/ok/hostname/secret keys on this surface.
 		expect(text).not.toMatch(/APP_VERSION|hostname|secret|token|binding/i);
 	});
 
@@ -68,10 +64,6 @@ describe('build-identity wiring (Builder implements)', () => {
 		expect(mod.isBuildShaKnown('b'.repeat(40))).toBe(true);
 		expect(mod.isBuildShaKnown('unknown')).toBe(false);
 		expect(mod.BUILD_SHA === 'unknown' || SHA40.test(mod.BUILD_SHA)).toBe(true);
-		// Exact-head guard (review): when the test environment carries a
-		// build SHA, the baked BUILD_SHA must equal it — otherwise a dropped
-		// `__BUILD_SHA__` define would stay green while staging serves
-		// "unknown". Same env chain as vite.config.ts; no node types.
 		const testEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } })
 			.process?.env;
 		const expectedSha = testEnv?.BUILD_SHA || testEnv?.GITHUB_SHA || undefined;

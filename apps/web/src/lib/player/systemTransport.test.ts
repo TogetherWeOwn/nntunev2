@@ -78,7 +78,7 @@ test('the native attachment publishes only Play/Pause and updates its current me
 	expect(media.audio).toBe(audio.element);
 
 	play();
-	await media.playCurrent(); // Also a compact Play: no second native request.
+	await media.playCurrent();
 	expect(audio.play).toHaveBeenCalledOnce();
 	expect(status()).toBe('playing');
 	handler('pause')!();
@@ -133,7 +133,6 @@ test.each(['replacement', 'detach', 'account purge', 'destroy'])('revokes captur
 		const next = createQueue([moss]);
 		queue.publish(next, queue.begin(next, 'replace'));
 		media.attach(newer.element);
-		// The retired DOM attachment's eventual cleanup must not clear its successor.
 		detach();
 		expect(session.metadata).toMatchObject({ title: moss.id, artist: '' });
 		expect(session.metadata).not.toHaveProperty('album');
@@ -272,7 +271,7 @@ test.each([['seekto', 0, false], ['seekto', 1, false], ['seekforward', 1, false]
 	['seekto', 0, true], ['seekto', 1, true], ['seekto', 2, true], ['seekforward', 1, true]
 ] as const)('%s retires after loss (%i valid reads, competing intent: %s)', (action, validReads, competing) => {
 	const { audio, media, handler, fire } = setup();
-	fire('seekforward', { seekOffset: 1 }); // Seed a prior success message.
+	fire('seekforward', { seekOffset: 1 });
 	audio.position = 20;
 	const retired = actions.map((action) => handler(action)!), ranges = audio.seekable;
 	let reads = 0;
@@ -288,7 +287,7 @@ test.each([['seekto', 0, false], ['seekto', 1, false], ['seekforward', 1, false]
 	if (validReads && !competing && action === 'seekto') expect(get(media.absoluteSeek).feedback).toBe('That position is not seekable yet.');
 	if (validReads && !competing && action === 'seekforward') expect(get(media.seekFeedback).jumpStatus).toBe('Cannot jump: this track cannot seek yet.');
 	seekable.mockRestore();
-	audio.setReady(); // No native event ever published the loss.
+	audio.setReady();
 	for (const [i, action] of actions.entries()) {
 		retired[i]!({ action, seekTime: 10, seekOffset: 1 });
 		expect(audio.currentTime).toBe(position);
@@ -303,14 +302,14 @@ test.each(['seekto', 'seekforward'] as const)('%s respects registration and inte
 	const compact = (target: number) => media.seek(get(media.absoluteSeek).attachment, target), system = () => fire(action, { seekTime: 10, seekOffset: 5 });
 	audio.beforeRead = () => { audio.beforeRead = undefined; compact(30); };
 	system();
-	expect(audio.currentTime).toBe(30); // Preflight cannot supersede the newer compact write.
+	expect(audio.currentTime).toBe(30);
 	audio.write.mockClear().mockImplementationOnce((seconds) => {
 		system();
 		audio.setReady([]); audio.setReady();
 		audio.position = seconds;
 	});
 	compact(40);
-	expect(audio.write.mock.calls).toEqual([[40]]); // Recovery did not revive the queued write.
+	expect(audio.write.mock.calls).toEqual([[40]]);
 });
 
 test('late publication binds supported seek actions and preserves both Play controls', async () => {
@@ -333,12 +332,12 @@ test.each(['decoder', 'source', 'auth', 'detach'])('fences all queued callbacks 
 	if (boundary === 'auth') {
 		queue.purgeAtAuthBoundary(() => media.purgeAtAuthBoundary(() => {}));
 		select(coral);
-	} else if (boundary === 'source') select(moss); // Source changes before the old audio detaches.
+	} else if (boundary === 'source') select(moss);
 	else if (boundary === 'detach') detach();
 	const current = boundary === 'source' ? audio : new Decoder(coral.streamUrl);
 	if (current !== audio) media.attach(current.element);
 	for (const action of actions) expect(handler(action)).toBeNull();
-	if (boundary === 'source') select(coral); // Round-trip must not revive old callbacks.
+	if (boundary === 'source') select(coral);
 	current.setReady();
 	for (const [i, action] of actions.entries()) {
 		retired[i]!({ action, seekTime: 2, seekOffset: 5 });

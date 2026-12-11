@@ -1,15 +1,8 @@
-/**
- * Cloudflare Turnstile widget loader. The API asks for a challenge only while
- * an admin switch is on, and answers `turnstile_required` with the public
- * site key; this module turns that key into a token. The widget stays hidden
- * unless Cloudflare needs the member to interact.
- */
 export const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
 const SCRIPT_SRC = `${TURNSTILE_ORIGIN}/turnstile/v0/api.js?render=explicit`;
 const SOLVE_TIMEOUT_MS = 120_000;
 
 export type ChallengeAction = 'signin' | 'play';
-/** Solve one challenge and resolve with its single-use token. */
 export type SolveChallenge = (siteKey: string, action: ChallengeAction) => Promise<string>;
 
 interface WidgetApi {

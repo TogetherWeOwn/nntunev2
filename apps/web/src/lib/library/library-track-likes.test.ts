@@ -80,7 +80,7 @@ it.each([A, B])('fences an earlier write when refreshing with binding %s', async
 		expect(likes.controls(track)).toBeUndefined();
 		expect(likes.feedback).toContain('Refresh the library');
 	} else {
-		await refresh; // The new account must not wait for the previous one.
+		await refresh;
 	}
 	result.resolve(Response.json({ target_id: track, liked_at: 1 }));
 	await Promise.all([toggle, refresh]);

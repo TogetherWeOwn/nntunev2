@@ -20,7 +20,6 @@
 	let fans = $state.raw<CatalogueArtist[]>([]);
 	let appearsOn = $state.raw<CatalogueAlbum[]>([]);
 
-	// Each part is its own request and adds to the page: one that fails or is slow leaves only itself out.
 	$effect(() => {
 		const id = mbid;
 		[about, pick, fans, appearsOn] = [null, null, [], []];

@@ -6,7 +6,6 @@ const verificationLifetime = 30 * 24 * 60 * 60 * 1000;
 export interface VerifiedVideoLink {
 	recordingId: string;
 	videoId: string;
-	// Timestamp of a successful public, embeddable, unrestricted batch check.
 	verifiedAt: number;
 }
 

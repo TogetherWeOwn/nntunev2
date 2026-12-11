@@ -24,7 +24,6 @@ test('a revoked invitee cannot reopen Library directly while a valid invitee can
 		const context = tab.context();
 		await tab.addInitScript(({ item, marker }) => {
 			const selector = `[data-testid="${item}"]`;
-			// Keep evidence of a row that appears and disappears between assertions.
 			const observer = new MutationObserver((entries) => {
 				for (const { addedNodes, removedNodes } of entries) {
 					if ([...addedNodes, ...removedNodes].some((node) =>
@@ -49,7 +48,6 @@ test('a revoked invitee cannot reopen Library directly while a valid invitee can
 				if (!hasFixtureSession(await request.headerValue('cookie'), invitee.cookie)) {
 					return route.fulfill({ status: 401 });
 				}
-				// Account authentication is separate from private listening admission.
 				if (verifiesSession) return route.fulfill({ json: { session_binding: invitee.binding } });
 				if (invitee === first && revoked) {
 					await denial.promise;
@@ -91,7 +89,6 @@ test('a revoked invitee cannot reopen Library directly while a valid invitee can
 	const snapshot = await readSnapshot();
 	expect(snapshot).toContain(first.track.id);
 
-	// Keep the cookie and same-tab storage, then start from a blank document.
 	await page.goto('about:blank');
 	revoked = true;
 	const listingRequested = page.waitForRequest(listingUrl);

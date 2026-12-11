@@ -35,7 +35,6 @@ test('reopening Now Playing keeps the private track playing on its original gran
 	await expect(audio).toHaveJSProperty('currentSrc', source);
 
 	const playback = await audio.evaluateHandle((node: HTMLAudioElement) => {
-		// Catch brief interruptions even if playback has recovered by the next assertion.
 		const interruptions: string[] = [];
 		for (const event of ['pause', 'seeking', 'emptied', 'loadstart', 'waiting']) {
 			node.addEventListener(event, () => interruptions.push(event));
@@ -44,7 +43,6 @@ test('reopening Now Playing keeps the private track playing on its original gran
 	});
 	const position = () => playback.evaluate(({ node }) => node.currentTime);
 	const expectContinuedPlayback = async () => {
-		// The caller has reached the destination. Only count progress from this point.
 		const arrivedAt = await position();
 		await expect.poll(position).toBeGreaterThan(arrivedAt + 0.1);
 		expect(await audio.evaluate((node: HTMLAudioElement, playback) => ({

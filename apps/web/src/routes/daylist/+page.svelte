@@ -22,7 +22,6 @@
 		| { kind: 'signed-out' }
 		| { kind: 'ready'; daylist: Daylist }
 		| { kind: 'error'; reference?: string };
-	/** A list is built per time-of-day slot, so a page left open is refreshed after this long, when the member comes back to it. */
 	const STALE_MS = 10 * 60_000;
 
 	const player = getAppPlayer();
@@ -34,7 +33,6 @@
 
 	const daylist = $derived(view.kind === 'ready' ? view.daylist : undefined);
 	const playlistId = $derived(daylist && savedAs?.slot === daylist.slot ? savedAs.id : null);
-	/** Songs and artists the member hid never show in a Daylist or its saved playlist. */
 	const tracks = $derived((daylist?.tracks ?? []).filter((track) => !isHiddenTrack(track)));
 	const rows = $derived(tracks.map((track, index) => catalogueRow(track, index)));
 	const inList = $derived(!!tracks.some((track) => playId(track) === player.selection.track?.id));

@@ -45,8 +45,6 @@ test('the two sides of an equal-power fade always carry the same total power', (
 	for (let i = 0; i < out.length; i++) expect(out[i]! ** 2 + into[i]! ** 2).toBeCloseTo(1, 5);
 });
 
-// Three programme-like signals at very different levels, run through the real meter and gain maths
-// with the analyser's 46 ms window every 100 ms and the 0.8 s ease the graph applies.
 function renderedLevel(rmsDb: number, startDb: number, normalise: boolean): number {
 	const rate = 22_050, tau = 0.8, hop = 0.1, window = 1024;
 	const amplitude = dbToGain(rmsDb) * Math.SQRT2;
@@ -74,9 +72,7 @@ test('normalising brings very different tracks within half a dB of each other', 
 	const on = levels.map((db) => renderedLevel(db, 0, true));
 	expect(spread(off)).toBeGreaterThan(12);
 	expect(spread(on)).toBeLessThan(0.5);
-	// A track quieter than the boost cap allows gets exactly the cap, and no more.
 	expect(renderedLevel(-27, 0, true)).toBeCloseTo(renderedLevel(-27, 0, false) + LEVEL_MAX_BOOST_DB, 0);
-	// Where the previous track left the gain only decides where the ease starts, not where it ends.
 	expect(renderedLevel(-22, -8, true)).toBeCloseTo(on[0]!, 0);
 });
 

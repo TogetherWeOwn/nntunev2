@@ -56,7 +56,6 @@ test('Back after sign-out restores Library offline without private playback', as
 	expect(playRequests).toContain(player.plays);
 	expect(playRequests).toContain(mediaPath);
 
-	// This listener and its original decoder only exist in the visited Library document.
 	await audio.evaluate((decoder: HTMLAudioElement, protectedContent) => {
 		const marker = document.documentElement.dataset;
 		const markPlayback = (event: Event) => { marker.historyPlayback = event.type; };
@@ -88,8 +87,7 @@ test('Back after sign-out restores Library offline without private playback', as
 	await expect(page).toHaveURL(libraryUrl);
 	const html = page.locator('html');
 	await expect(html, 'Back must restore the same Library document from the browser cache').toHaveAttribute('data-history-restored', 'true');
-	// The restored document can retain a stale navigator.onLine value. Check the
-	// actual network boundary using an uncached request to the loopback server.
+	// The restored document can retain a stale navigator.onLine value.
 	const [offlineProbe] = await Promise.all([
 		page.waitForEvent('requestfailed', { predicate: (request) => request.url() === `${origin}/api/build`, timeout: 5_000 }),
 		page.evaluate(() => fetch('/api/build', { cache: 'no-store' }).catch(() => null))

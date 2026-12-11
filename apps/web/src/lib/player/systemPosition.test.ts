@@ -64,7 +64,7 @@ test('publishes observed decoder metadata, time, seek and rate without rebuildin
 	audio.position = 36;
 	audio.emit('seeking');
 	expect(setPositionState).toHaveBeenLastCalledWith({ duration: 120, position: 36, playbackRate: 1 });
-	audio.position = 35.5; // The decoder may land somewhere other than the requested time.
+	audio.position = 35.5;
 	audio.emit('seeked');
 	expect(setPositionState).toHaveBeenLastCalledWith({ duration: 120, position: 35.5, playbackRate: 1 });
 	audio.playbackRate = 1.25;
@@ -134,7 +134,7 @@ test('a source change clears old position and stale events cannot overwrite a su
 	queue.publish(next, queue.begin(next, 'replace'));
 	expect(setPositionState).toHaveBeenLastCalledWith(undefined);
 	setPositionState.mockClear();
-	audio.emit('seeked'); // Old node is still attached but its source is no longer current.
+	audio.emit('seeked');
 	expect(setPositionState).not.toHaveBeenCalled();
 	const newer = new Decoder(second.streamUrl);
 	newer.duration = 20;

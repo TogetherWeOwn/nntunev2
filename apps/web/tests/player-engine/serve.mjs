@@ -1,5 +1,3 @@
-// Serves the committed engine artifact, a bundle of the page-side client and a bare fixture page.
-// Started by player-engine.playwright.config.ts; the bundle goes to a private temp directory.
 import { createServer } from 'node:http';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

@@ -1,7 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { nextButton, queueSong } from './helpers/library-page.js';
 
-// Phones reach the queue on its own page, so only the side panel announces beside the list.
 test.use({ viewport: { width: 1280, height: 800 } });
 
 test('queue announcements stay unchanged on append and update on Next', async ({ page }) => {

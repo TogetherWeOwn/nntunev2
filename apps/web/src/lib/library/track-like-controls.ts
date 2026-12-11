@@ -5,16 +5,12 @@ import { saveTrackTaste, type TasteSignal, type TrackTaste } from './taste.js';
 
 export interface TrackLikeOwner {
 	client: Parameters<typeof setTrackLike>[0];
-	/** The host supplies the server-verified binding for this authorization epoch. */
 	readonly binding: string;
-	/** Verified Like readiness for this owner. Return the same object until it is retired. */
 	readiness: () => LibraryRefreshUpdate | undefined;
-	/** Undefined until the track and its confirmed Like state are known in this scope. */
 	liked: (id: string) => boolean | undefined;
 	confirm: (requestId: string, confirmedId: string, liked: boolean) => void;
 	failed: (id: string, error: unknown, taste?: boolean) => void;
 	taste?: {
-		/** Preferences can require a newer listing than the Like button. */
 		isCurrent?: () => boolean;
 		read: (id: string) => TrackTaste | null | undefined;
 		confirm: (id: string, value: TrackTaste | null) => void;
@@ -31,8 +27,6 @@ export interface TrackLikeControl {
 
 export type TrackLikeControls = (id: string) => TrackLikeControl | undefined;
 
-/** Share one instance across track and queue rows. An owner is unique to one
- * authorization epoch; currentOwner must stop returning it upon invalidation. */
 export function createTrackLikeControls(
 	currentOwner: () => TrackLikeOwner | undefined,
 	trackWrite?: (binding: string, settled: Promise<void>) => void
@@ -66,8 +60,6 @@ export function createTrackLikeControls(
 			try {
 				const started = await run(() => {
 					if (!canWrite()) return;
-					// Box network work so it never holds the auth fence. Refresh tracks
-					// the write through confirmation, including any later fence checks.
 					const result = start().then((value) => ({ value }), (error: unknown) => ({ error }));
 					trackWrite?.(binding, settled);
 					return { result };
@@ -88,9 +80,7 @@ export function createTrackLikeControls(
 					} else if (!verified) preference?.invalidate();
 					else confirm(result.value);
 				});
-			} catch {
-				// A lost auth fence is not a reason to replay or report against a new scope.
-			} finally {
+			} catch {} finally {
 				inFlight.delete(key);
 				finish();
 			}

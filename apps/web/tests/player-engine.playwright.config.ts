@@ -1,7 +1,5 @@
 import { defineConfig } from '@playwright/test';
 
-// The engine runs in real browsers against the committed artifact. Port 4183, never 4173,
-// so this cannot attach to somebody else's preview server.
 const port = 4183;
 
 export default defineConfig({

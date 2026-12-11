@@ -44,14 +44,12 @@
 	const monthFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 	const secondsPerPolicyMonth = 30 * 86_400;
 	function months(seconds: number) {
-		// Truncate so a near miss never looks like the threshold.
 		const hundredths = Math.floor(seconds / (secondsPerPolicyMonth / 100));
 		return seconds > 0 && hundredths === 0 ? `<${monthFormat.format(0.01)}` : monthFormat.format(hundredths / 100);
 	}
 
 	function readFailure(cause: unknown): Exclude<ReadStatus, 'loading' | 'retry'> {
 		if (cause instanceof ApiError) {
-			// On these two reads, conflict means the account is being deleted.
 			if (cause.status === 409 || cause.code === 'account_deleting') return 'deleting';
 			if (cause.status === 401) return 'signed-out';
 			if (cause.status === 403 || cause.status === 404) return 'denied';
@@ -87,7 +85,6 @@
 				if (attempt.signal.aborted) return;
 				if ('data' in result) {
 					const { invites, next_cursor } = result.data;
-					// Keep keyboard focus in this section if the paging control goes away.
 					if (next_cursor === null && document.activeElement === historyButton) historyStatus?.focus();
 					inviteHistory = { invites: [...(inviteHistory?.invites ?? []), ...invites], next_cursor };
 					historyError = '';
@@ -116,7 +113,6 @@
 		const attempt = new AbortController();
 		reading = attempt;
 		summary = { kind: 'loading', fence: issuedFence };
-		// A confirmed issuance can restart history without waiting for the quota refresh.
 		if (issuedFence) void readHistory(issuedFence);
 		try {
 			const fence = issuedFence ?? await account.capture();
@@ -177,7 +173,6 @@
 		request = attempt;
 		error = notice = '';
 		try {
-			// Box the promise so the shared lock covers dispatch, not the network wait.
 			const sent = await fence.run(() => attempt.signal.aborted ? undefined : { result: clientFor(fence).issueMemberInvite(attempt.signal) });
 			if (!sent) {
 				if (!attempt.signal.aborted) {
@@ -322,7 +317,6 @@
 {/if}
 <div role="status">{notice}</div>
 {#if error}<p role="alert">{error}</p>{/if}
-<!-- Don't show refreshed history until the parallel summary read rules out an access denial. -->
 {#if summary.kind !== 'loading' && summary.fence}
 	{@const fence = summary.fence}
 	<section aria-labelledby="invite-history-heading">

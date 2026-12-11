@@ -32,7 +32,6 @@
 		preferences.load();
 		void catalogueVisibility.playableOnly().then(() => (settled = true));
 	});
-	// The account menu's Keyboard shortcuts entry asks for the dialog.
 	$effect(() => {
 		if (!shortcutsRequest.pending) return;
 		shortcutsRequest.take();
@@ -53,15 +52,7 @@
 		await memberSettings.update(patch).catch(() => (audioFailed = true));
 	}
 
-	// Attribution rendering is a pure function of the shipped inventory:
-	// no fetch, loading skeleton or router state. The only failure mode is a
-	// failed structural validation, which renders an announced error instead
-	// of a partial list. Headings and list spacing follow the existing
-	// Settings sections (h2 + paragraph + ul); no new token or component.
 	const validationErrors = validateAttributionInventory(attributionInventory);
-	// Only active entries render visibly: planned/inactive sources are absent
-	// from the page entirely (no "coming soon" or greyed entries) and exist
-	// only in the machine-readable JSON provenance below.
 	const active = attributionInventory.entries.filter((entry) => entry.status === 'active');
 	const licenceEntries = active.filter((entry) => entry.kind !== 'data' && entry.kind !== 'artwork');
 	const dataEntries = active.filter((entry) => entry.kind === 'data' || entry.kind === 'artwork');
@@ -77,12 +68,6 @@
 	const attributionScript =
 		`<script type="application/json" id="nntune-attribution-inventory">${attributionJson}<\/script>`;
 
-	// Link labels carry the entry name so repeated links stay distinguishable
-	// in link lists (WCAG 2.4.4); MIT is the official licence title, and
-	// non-licence provenance pointers are labelled as provenance rather than
-	// as a licence grant (see inventory obligations). The Figtree entry
-	// carries no licence link here: its "Open Font License" link lives in the
-	// Typeface intro sentence, pointing at the shipped same-origin copy.
 	function licenceText(entry: Attribution): string {
 		if (entry.license === 'MIT') return `MIT License — ${entry.name}`;
 		return `Provenance — ${entry.name}`;

@@ -3,52 +3,39 @@ import { albumArt, artColor, artUrl, catalogueArt, type ArtSize } from '../libra
 
 export type CatalogueArtist = {
 	mbid: string; name: string; type: string | null; country: string | null;
-	/** Distinct members who heard this artist in the last 30 days; the API sends it only above a privacy floor. */
 	monthly_listeners?: number;
 };
 export type CatalogueAlbum = {
 	mbid: string; title: string; type: string | null; year: number | null;
 	artist_mbid: string | null; artist: string | null; release_mbid: string | null;
-	/** Same-origin art path, or null when the server sent none or an untrusted one. */
 	art_url: string | null;
-	/** An artist's discography lists each edition of an album: its songs, whether it is a later reissue, and whether it is the album's first edition. */
 	track_count?: number; reissue?: true; original?: true;
 };
-/** One credited artist; `join_phrase` is what follows the name ("", " & ", " feat. ", ", "). */
 export type CatalogueCredit = { mbid: string; name: string; join_phrase: string };
 export type CatalogueTrack = {
 	mbid: string; title: string; artist: string | null; artist_mbid: string | null;
 	release_mbid: string | null; release: string | null; year: number | null; duration_ms: number | null;
 	medium_no: number | null; track_no: number | null; art_url: string | null;
-	/** Every credited artist in order, and them written out ("A, B & C"); `artist` stays the release artist. */
 	artists?: CatalogueCredit[]; artist_credit?: string;
-	/** True when the member can play it; false means show Request instead. */
 	available: boolean;
-	/** Completed plays across members; the API sends it only above a privacy floor, so absent means "not shown". */
 	plays?: number;
-	/** The track id playback opens, when the API plays by track; otherwise play by `mbid`. */
 	track_id?: string;
-	/** Not on this version of the album but another plays it, so requesting it means requesting this version. */
 	other_version?: true;
-	/** A lyrics search hit: the one line of the song's lyrics that matched. */
 	snippet?: string;
 };
 export type SearchResults = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: CatalogueTrack[] };
 export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; top_tracks: CatalogueTrack[] };
-/** One version (edition) of an album; `release_mbid` opens it. */
 export type AlbumVersion = {
 	release_mbid: string; title: string; year: number | null; countries: string[]; track_count: number; playable_count: number;
 };
 export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[]; versions: AlbumVersion[] };
 export type ChartPeriod = 'day' | 'week';
-/** One chart row: `plays` is a count only. The API sends playable items, so an unplayable row is dropped. */
 export type ChartTrack = { rank: number; plays: number; track: CatalogueTrack };
 export type ChartAlbum = { rank: number; plays: number; album: CatalogueAlbum };
 
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const isMbid = (value: string) => MBID.test(value);
 const ROW_LIMIT = 500;
-/** `GET /v1/genres` returns every genre with an artist, and the genre table holds about 2,300. */
 const GENRE_LIMIT = 5000;
 export type Json = Record<string, unknown>;
 
@@ -58,7 +45,6 @@ export const text = (value: unknown) => (typeof value === 'string' && value.trim
 export const id = (value: unknown) => (typeof value === 'string' && MBID.test(value) ? value.toLowerCase() : null);
 const count = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null);
 
-/** Rows that fail to parse are dropped; one bad row never hides the rest. */
 export function rows<T>(value: unknown, parse: (row: Json) => T | null, limit = ROW_LIMIT): T[] {
 	if (!Array.isArray(value)) return [];
 	return value.slice(0, limit).flatMap((entry) => {
@@ -121,7 +107,6 @@ export function parseSearch(value: unknown): SearchResults {
 	return { query: text(body.query) ?? '', artists: rows(body.artists, artist), albums: rows(body.albums, album), tracks: rows(body.tracks, track) };
 }
 
-/** An artist or album page cannot render without its head row, so that failure throws. */
 export function parseArtist(value: unknown): ArtistDetail {
 	const body = obj(value) ?? {};
 	const head = artist(obj(body.artist) ?? {});
@@ -133,14 +118,12 @@ export function parseAlbum(value: unknown): AlbumDetail {
 	const body = obj(value) ?? {};
 	const head = album(obj(body.album) ?? {});
 	if (!head) throw new Error('Invalid album');
-	// The queue and now-playing bar read these, and album rows carry neither.
 	const tracks = rows(body.tracks, track).map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
 	return { album: head, tracks, versions: rows(body.versions, version) };
 }
 
 const CHART_LIMIT = 50;
 
-/** Rank order, whatever order the rows arrive in; rows that fail to parse are dropped. */
 function chartRows<T extends { rank: number }>(value: unknown, parse: (row: Json) => T | null): T[] {
 	return rows(obj(value)?.items, parse).sort((a, b) => a.rank - b.rank).slice(0, CHART_LIMIT);
 }
@@ -157,7 +140,6 @@ export const parseAlbumChart = (value: unknown): ChartAlbum[] => chartRows(value
 
 export type Reader = { get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> };
 
-/** With `playableOnly`, the API leaves unplayable items out; rows it still sends are dropped here too. */
 const playable = (tracks: CatalogueTrack[], only: boolean) => (only ? tracks.filter((row) => row.available) : tracks);
 
 export async function searchCatalogue(client: Reader, q: string, type: 'artist' | 'album' | 'track' | undefined, signal: AbortSignal, limit?: number, playableOnly = false) {
@@ -166,14 +148,11 @@ export async function searchCatalogue(client: Reader, q: string, type: 'artist' 
 	return { ...found, tracks: playable(found.tracks, playableOnly) };
 }
 
-/** Query tags (`artist:x`, `genre:rock`, `year:1997`, `tag:new`) say nothing about lyrics. */
 const TAG = /(?:^|\s)(?:(?:artist|album|track|genre|label):(?:"[^"]*"|\S+)|year:\d{4}(?:-\d{4})?|tag:new)(?=\s|$)/gi;
 const LYRICS_WORDS = 3;
 const lyricsText = (q: string) => q.replace(TAG, ' ').trim().replace(/\s+/g, ' ');
-/** Lyrics search needs three words once the tags are set aside; the API refuses fewer. */
 export const lyricsSearchable = (q: string) => lyricsText(q).split(/[^\p{L}\p{N}]+/u).filter(Boolean).length >= LYRICS_WORDS;
 
-/** Songs whose lyrics hold every word of `q`, each with its matching line in `snippet`. */
 export async function searchLyrics(client: Reader, q: string, signal: AbortSignal, limit?: number, playableOnly = false): Promise<CatalogueTrack[]> {
 	const query = new URLSearchParams({ q: lyricsText(q), ...(limit && { limit: String(limit) }), ...(playableOnly && { playable: '1' }) });
 	const body = obj(await client.get(`/v1/search/lyrics?${query}`, undefined, signal));
@@ -195,7 +174,6 @@ export async function readAlbum(client: Reader, mbid: string, signal: AbortSigna
 	return { ...detail, tracks: playable(detail.tracks, playableOnly) };
 }
 
-/** A member's own row carries no `available` flag; a mirror fallback sets it. Unknown and non-member ids are one 404. */
 export async function readTrack(client: Reader, mbid: string, signal: AbortSignal): Promise<CatalogueTrack | null> {
 	if (!id(mbid)) return null;
 	try {
@@ -207,7 +185,6 @@ export async function readTrack(client: Reader, mbid: string, signal: AbortSigna
 	}
 }
 
-/** Fills `cache` for every id it lacks, a few requests at a time; null marks an id that cannot be resolved. */
 export async function readTracks(client: Reader, ids: readonly string[], signal: AbortSignal, cache = new Map<string, CatalogueTrack | null>()) {
 	const todo = [...new Set(ids)].filter((mbid) => !cache.has(mbid));
 	let next = 0;
@@ -220,14 +197,12 @@ export async function readTracks(client: Reader, ids: readonly string[], signal:
 
 export type AreaRef = { mbid: string; name: string; iso_3166_1: string | null };
 export type GenreRef = { mbid: string; name: string };
-/** Dates keep MusicBrainz's precision: `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. */
 export type PartialDate = string;
 export type ArtistFacts = {
 	artist: CatalogueArtist; area: AreaRef | null; begin_area: AreaRef | null;
 	life_span: { begin: PartialDate | null; end: PartialDate | null; ended: boolean };
 	aliases: { name: string; locale: string | null; primary: boolean }[];
 	genres: GenreRef[];
-	/** `kind` is `official_site` for now; `url` is always http(s). */
 	links: { kind: string; url: string }[];
 };
 export type RelatedReason = 'member' | 'group' | 'collaboration' | 'shares_member';
@@ -247,7 +222,6 @@ export type TrackCredits = {
 };
 
 const RELATED_REASONS: readonly string[] = ['member', 'group', 'collaboration', 'shares_member'];
-/** Links open in a new tab, so only web URLs pass; anything else is dropped. */
 const webUrl = (value: unknown) => {
 	if (typeof value !== 'string') return null;
 	try {
@@ -357,7 +331,6 @@ export function parseCredits(value: unknown): TrackCredits {
 	};
 }
 
-/** These extras may not be loaded for an id: a 404 is "nothing to show", not a failure. */
 async function orNull<T>(read: Promise<T>): Promise<T | null> {
 	try {
 		return await read;
@@ -386,7 +359,6 @@ export async function readGenreArtists(client: Reader, mbid: string, signal: Abo
 	return orNull(client.get(`/v1/genres/${checked(mbid, 'genre')}/artists${query.size ? `?${query}` : ''}`, undefined, signal).then(parseGenreArtists));
 }
 
-/** An album's group or any of its release MBIDs; pass the release the page shows to get that release's facts. */
 export const readReleaseInfo = async (client: Reader, mbid: string, signal: AbortSignal) =>
 	orNull(client.get(`/v1/release-groups/${checked(mbid, 'album')}/info`, undefined, signal).then(parseReleaseInfo));
 
@@ -398,7 +370,6 @@ export const artistImagePath = (mbid: string, size: ArtSize = 500) => artUrl('ar
 export type ArtistLink = { label: string; url: string };
 export type ArtistAbout = {
 	type: string | null; country: string | null; links: ArtistLink[];
-	/** Not sent yet; the card shows each of these once the API carries it. */
 	life_span: { begin: string | null; end: string | null; ended: boolean } | null; area: string | null; aliases: string[];
 };
 export type ArtistSection =
@@ -420,10 +391,8 @@ function about(row: Json): ArtistAbout {
 	};
 }
 
-/** A malformed About field is left out instead of failing the card. */
 export const parseArtistExtras = (value: unknown): ArtistAbout => about(obj(obj(value)?.about) ?? {});
 
-/** `null` when the artist has no pick or the body is malformed. */
 export function parseArtistPick(value: unknown): CatalogueTrack | null {
 	const pick = obj(obj(value)?.pick);
 	return pick && track(pick);

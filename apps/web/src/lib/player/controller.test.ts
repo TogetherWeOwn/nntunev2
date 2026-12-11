@@ -98,7 +98,7 @@ test('queue commits publish only display metadata and skip same-object Library r
 	};
 	const seen = vi.fn((_hint: MiniPlayerHint | null) => player.queue.snapshot);
 	const stop = onMiniPlayerHint(seen);
-	seen.mockClear(); // Skip the store's initial delivery.
+	seen.mockClear();
 	try {
 		expect(player.replaceQueue(next)).toBe(true);
 		expect(player.reconcileLibrary(next.tracks, () => true)).toBe(true);
@@ -319,7 +319,6 @@ test('a source-only purge retires an in-progress snapshot even with no queue pub
 	const stop = player.queue.subscribe(published);
 	published.mockClear();
 	try {
-		// The caller still claims the old refresh is current; the player owns a separate fence.
 		expect(player.reconcileLibrary(oldItems, () => true, () => player.purgeAtAuthBoundary())).toBe(false);
 		expect(published).not.toHaveBeenCalled();
 		expect(player.queue.snapshot).toBe(empty);

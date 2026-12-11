@@ -4,7 +4,6 @@ import { installSearchMocks } from './fixtures/search-mocks.js';
 
 type Hidden = { tracks: { id: string; title: string; artist: string }[]; artists: { id: string; name: string }[] };
 
-/** Serves /v1/me/hidden from `state` and records every write. */
 async function installHiddenMock(page: Page, state: Hidden) {
 	const writes: string[] = [];
 	await page.route((url) => url.pathname.startsWith('/v1/me/hidden'), async (route) => {

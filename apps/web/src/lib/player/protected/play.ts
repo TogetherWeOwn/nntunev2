@@ -10,10 +10,6 @@ export type ProtectedViewProps = {
 	notice: (message: string) => void;
 };
 
-/**
- * One protected play. A renewal takes a new key, so it swaps the playback in place and the element
- * that follows it keeps its source, position and listeners.
- */
 export type ProtectedPlay = {
 	readonly playId: string;
 	readonly view: Component<ProtectedViewProps>;

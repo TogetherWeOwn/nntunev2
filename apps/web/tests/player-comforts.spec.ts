@@ -11,7 +11,6 @@ async function advanceSleep(page: Page, ms: number) {
 	}, ms);
 }
 
-/** Keep media loading synthetic and pending; only fixture events settle playback. */
 async function openPlayer(page: Page, options: { clearComfortStorage?: boolean } = {}) {
 	const { clearComfortStorage = true } = options;
 	await page.route('**/api/demo/audio**', () => {});
@@ -83,7 +82,6 @@ test('duration timer pauses at the deadline without clearing the queue', async (
 	await expect(page.getByTestId('sleep-timer-status')).toContainText('15');
 	await expect(page.getByTestId('sleep-timer-cancel')).toBeEnabled();
 
-	// Before the deadline the timer is silent.
 	await advanceSleep(page,14 * 60_000);
 	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
 
@@ -128,7 +126,6 @@ test('cancel disarms the timer so deadlines and ends pass silently', async ({ pa
 	await advanceSleep(page,16 * 60_000);
 	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
 
-	// Track modes disarm too: the end advances normally after a cancel.
 	await page.getByTestId('sleep-timer-set-end-of-track').click();
 	await page.getByTestId('sleep-timer-cancel').click();
 	await naturalEnd(page);
@@ -141,14 +138,12 @@ test('resume restores on reselect and clears at track end', async ({ page }) => 
 	await page.getByTestId('queue-select-second-signal').click();
 	await settle(page, 'resolve');
 
-	// A saved position applies when the track is (re)selected.
 	await page.evaluate(() =>
 		localStorage.setItem('nntune:resume:v1', '{"second-signal":42.5}')
 	);
 	await page.getByTestId('queue-select-second-signal').click();
 	await expect.poll(() => currentTime(page)).toBe(42.5);
 
-	// Switching tracks persists the previous position; reselecting restores it.
 	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => {
 		el.currentTime = 30;
 		el.dispatchEvent(new Event('timeupdate'));
@@ -161,7 +156,6 @@ test('resume restores on reselect and clears at track end', async ({ page }) => 
 	await page.getByTestId('queue-select-second-signal').click();
 	await expect.poll(() => currentTime(page)).toBeGreaterThanOrEqual(29);
 
-	// A track end clears that track, so it restarts next time.
 	await naturalEnd(page);
 	await expect(page.getByTestId('now-playing')).toContainText('Third Light');
 	await page.getByTestId('queue-select-second-signal').click();
@@ -246,7 +240,6 @@ test('comfort controls are keyboard-reachable with visible focus and operable', 
 		'sleep-timer-cancel',
 		'playback-speed'
 	];
-	// The cancel button is disabled (unfocusable) until a timer is armed.
 	await page.getByTestId('sleep-timer-minutes').fill('15');
 	await page.getByTestId('sleep-timer-set-duration').click();
 	await expect(page.getByTestId('sleep-timer-cancel')).toBeEnabled();
@@ -279,7 +272,6 @@ test('comfort controls are keyboard-reachable with visible focus and operable', 
 		[...controls].sort()
 	);
 
-	// Keyboard operation: Enter arms, arrows change speed.
 	await page.getByTestId('sleep-timer-cancel').click();
 	await page.getByTestId('sleep-timer-set-end-of-track').focus();
 	await page.keyboard.press('Enter');

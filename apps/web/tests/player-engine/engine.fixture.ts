@@ -1,8 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-// Real browsers, the committed artifact, pieces sealed by an independent WebCrypto
-// implementation of the protocol. Run: pnpm exec playwright test --config tests/player-engine.playwright.config.ts
-
 async function load(page: Page) {
 	page.on('pageerror', (error) => {
 		throw error;
@@ -14,7 +11,6 @@ async function load(page: Page) {
 
 type Win = any;
 
-/** A browser with no sound output keeps its AudioContext suspended forever, so real-time playback cannot be tested there. */
 async function loadRealtime(page: Page) {
 	await load(page);
 	const running = await page.evaluate(async () => {
@@ -110,7 +106,6 @@ test('plays, pauses, resumes, seeks and crosses a piece boundary', async ({ page
 	expect(x.pause.rms).toBeLessThan(0.001);
 	expect(x.resumeAdvance).toBeGreaterThan(600);
 
-	// Piece 1 may already have been read ahead if the machine was slow, but piece 0 never is.
 	expect(x.seekFar.fetched).toContain(2);
 	expect(x.seekFar.fetched).not.toContain(0);
 	expect(x.seekFar.pos).toBeGreaterThan(19_900);
@@ -362,7 +357,6 @@ test('plays follow each other on one engine, and an old play closing late leaves
 		await first.playback.play();
 		out.first = await tone(first);
 
-		// The next track: begin, the start request, then open.
 		const second = await support.session(engine, { seconds: 25, engine: first.engine });
 		await second.playback.play();
 		out.second = await tone(second);
@@ -372,18 +366,15 @@ test('plays follow each other on one engine, and an old play closing late leaves
 		out.afterLateClose = await tone(second);
 		out.positionAfterLateClose = second.playback.positionMs();
 
-		// The old play stops while the next one's start request is in flight.
 		const third = await support.session(engine, { seconds: 25, engine: first.engine, beforeOpen: () => second.playback.close() });
 		await third.playback.play();
 		out.third = await tone(third);
 
-		// A renewal of the same play takes a new key; the old half closes late.
 		const fourth = await support.session(engine, { seconds: 25, engine: first.engine, playId: third.play });
 		await fourth.playback.play();
 		third.playback.close();
 		out.renewed = await tone(fourth);
 
-		// A retry after the old play was superseded.
 		const fifth = await support.session(engine, { seconds: 25, engine: first.engine, script: (n: number) => (n === 1 ? { kind: 'superseded' } : null) });
 		await fifth.playback.play();
 		await fifth.playback.seek(12_000);
@@ -450,7 +441,6 @@ test('a crashed worklet fails its play and every later call fast, and a fresh en
 		const { support, engine } = window as Win;
 		const h = await support.session(engine, { seconds: 8 });
 		const crashed = new Promise((resolve) => h.playback.addEventListener('error', (e: any) => resolve(e.detail)));
-		// A message the processor cannot handle throws inside the worklet.
 		h.engine.node.port.postMessage({ type: 'open', id: 999, session: 999, playId: null, trackId: null, serverPub: null, durationMs: 1 });
 		const first = await Promise.race([crashed, support.wait(3000).then(() => 'hung')]);
 		const asked = performance.now();

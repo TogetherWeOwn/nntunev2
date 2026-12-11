@@ -62,7 +62,6 @@
 		const current = () => pending === attempt && !attempt.signal.aborted;
 		try {
 			const fence = owner ?? await account.capture({ readOnly: true });
-			// Do not hold the shared auth lock while waiting for the network.
 			const sent = fence && await fence.run(() => current() ? {
 				result: new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: fence } })
 					.readAdminInviteTree(id, previous?.next_cursor ?? null, attempt.signal).then(

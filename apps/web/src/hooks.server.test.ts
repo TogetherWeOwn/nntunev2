@@ -18,7 +18,6 @@ vi.mock('$app/env/private', () => ({
 import { handle } from './hooks.server.js';
 import { GUEST_ROUTES } from '#lib/shell/public-routes.js';
 
-// Low-entropy synthetic site token: 32 lowercase hex characters.
 const TOKEN = 'cd'.repeat(16);
 const PAGE = '<html><head><title>x</title></head><body></body></html>';
 

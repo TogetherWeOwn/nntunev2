@@ -7,7 +7,6 @@ import { binding, initial, setup } from './fixtures/browserPlayback.js';
 import { createPlayerController } from './controller.svelte.js';
 
 const [T1, T2] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
-// A recording the library publishes under its own track id; only the recording resolves in the catalogue.
 const [M1, P1, P2] = ['33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555'];
 const catalogue = (mbid: string) => ({ mbid, title: `Song ${mbid[0]}`, artist: 'Fixture Band', available: true, duration_ms: 120_000 });
 
@@ -16,7 +15,6 @@ const other = (state: MemberDevice['state']): MemberDevice => ({
 });
 const playing = (track_id: string, position_ms = 10_000) => other({ track_id, position_ms, paused: false, volume: 70, state_ago_ms: 1000 });
 
-/** A player with the sync route faked: `reply` is what the next sync returns. */
 function connected(bound = true) {
 	vi.useFakeTimers();
 	vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible', baseURI: 'https://nntune.test/', location: { origin: 'https://nntune.test' } }));
@@ -47,7 +45,6 @@ function connected(bound = true) {
 		const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } });
 		return { ...createDevicesApi(client), get: client.get.bind(client) };
 	});
-	// Effects only run in a browser build; the app starts this from the player's session.
 	onTestFinished(connect.start(fixture.player.device!));
 	const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 	return { ...fixture, connect, syncs, sent, reply, tick };
@@ -85,7 +82,6 @@ test('a throttled sync keeps the last view and asks again after a second', async
 	expect(syncs).toHaveLength(2);
 	expect(connect.remote?.device_id).toBe('phone-1');
 	reply.status = undefined;
-	// A refusal loads its limit parser first, which takes real time.
 	await vi.waitFor(() => expect(syncs).toHaveLength(3), { timeout: 3_000 });
 });
 
@@ -104,7 +100,6 @@ test('a transfer starts the track through the normal play path and puts it where
 	await tick(15_000);
 	await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
 	expect(queue.snapshot.tracks.map(({ id }) => id)).toEqual([T1, T2]);
-	// This player asks for its own grant under its own id; nothing arrives from the other player.
 	expect(JSON.parse(String(fetchFn.mock.calls.at(-1)![1]!.body))).toMatchObject({ track_id: T1, session_id: player.device!.id });
 	expect(media.audio?.currentTime).toBe(42);
 });
@@ -136,7 +131,6 @@ test('a browser that will not start audio is offered a tap', async () => {
 	const { connect, media, reply, tick } = connected();
 	await tick(1);
 	reply.commands = [{ id: 1, kind: 'transfer', args: { track_id: T1, position_ms: 0, paused: false, queue: [T1] } }];
-	// The next attached element refuses to play, as a browser does without a gesture.
 	const attach = media.attach;
 	media.attach = (audio) => { audio.play = vi.fn(async () => { throw new DOMException('blocked', 'NotAllowedError'); }); return attach(audio); };
 	await tick(15_000);
@@ -258,7 +252,6 @@ test('a pause sent from here shows at once and keeps the bar so the other player
 	await connect.control('pause');
 	expect(sent.at(-1)?.body.kind).toBe('pause');
 	expect(connect.remote?.state?.paused).toBe(true);
-	// The other player has not reported yet, so the next read still says playing.
 	await tick(2_000);
 	expect(connect.remote?.state?.paused).toBe(true);
 });

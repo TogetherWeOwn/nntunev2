@@ -14,8 +14,6 @@ import AccountLayout from './+layout.svelte';
 
 const children = createRawSnippet(() => ({ render: () => '<p>Account content</p>' }));
 
-// The user provider page is retired, so the account shell links only to
-// billing and security; the original paired acceptance file stays unchanged.
 describe('account navigation without Provider', () => {
 	for (const section of ['billing', 'security']) {
 		it(`marks only ${section} current and preserves both links`, () => {

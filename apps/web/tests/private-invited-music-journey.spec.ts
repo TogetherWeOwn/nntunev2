@@ -171,7 +171,6 @@ test('a catalogue album opened first plays its published track and Next advances
 	const album = albums[0]!;
 	const rows = tracks.filter((row) => row.release_mbid === album.release_mbid && row.available)
 		.map((row, n) => ({ ...row, track_id: `00000000-0000-4000-8000-00000000010${n}` }));
-	// Catalogue mocks first: the later session route must win so the binding matches the grant.
 	await installCatalogueMocks(page);
 	const fixture = await mockInvitedLibraryPlayback(page, origin, {
 		libraryItems: () => [],

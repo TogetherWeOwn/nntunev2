@@ -4,27 +4,10 @@ import { loadSnapshot, type SnapshotStorage } from './cache.js';
 import * as refreshModule from './refresh.js';
 import { createLibraryRefresher, type LibraryRefresher } from './refresh.js';
 
-/**
- * Acceptance: the library refresh JSON body is capped at 1 MiB.
- *
- * `readJsonBody` must stop reading once the accumulated bytes exceed
- * `LIBRARY_BODY_MAX_BYTES` (1 MiB), cancel the reader, and reject through
- * the refresher's existing failure shape: on a first load that is
- * `items: []` + `'Library is not reachable right now.'`, and after an
- * authenticated success it is the snapshot fallback — never the over-cap
- * payload. An over-cap body must not be fully retained: a pull-driven
- * stream proves reads stop near the cap instead of at end-of-stream.
- * Bodies at or under the cap parse exactly as before.
- *
- * The cap is counted in bytes (UTF-8), not characters. All fetches are
- * injected; no network.
- */
-
-const CAP = 1024 * 1024; // 1 MiB — the LIBRARY_BODY_MAX_BYTES contract
+const CAP = 1024 * 1024;
 const CHUNK = 64 * 1024;
 const SLOW_TIMEOUT_MS = 5_000;
 
-/** Valid library JSON of exactly `targetBytes` ASCII bytes. */
 function payloadOfBytes(targetBytes: number, id = 'a'): string {
 	const empty = JSON.stringify([{ id, title: '' }]);
 	const pad = targetBytes - empty.length;
@@ -37,17 +20,11 @@ function payloadOfBytes(targetBytes: number, id = 'a'): string {
 interface TrackedStream {
 	stream: ReadableStream<Uint8Array>;
 	cancels: number;
-	/** Chunks the source actually enqueued (pull-driven, so reads drive this). */
 	deliveredChunks: number;
 	deliveredBytes: number;
 	totalChunks: number;
 }
 
-/**
- * A pull-driven body: each `pull` enqueues the next slice of `bytes`, so
- * `deliveredChunks` shows how far the reader actually consumed. A reader
- * that stops at the cap leaves the trailing chunks undelivered.
- */
 function trackedChunkedStream(
 	bytes: Uint8Array,
 	chunkBytes: number,
@@ -145,8 +122,6 @@ async function expectCancelled(body: TrackedStream): Promise<void> {
 }
 
 function expectUnreachable(refresher: LibraryRefresher): void {
-	// Compare ids, not whole items: a retained over-cap item carries a
-	// megabyte title that must not flood the failure diff.
 	expect(refresher.state.items.map((i) => i.id)).toEqual([]);
 	expect(refresher.state.staleAt).toBeNull();
 	expect(refresher.state.loadError).toBe('Library is not reachable right now.');
@@ -157,17 +132,13 @@ function expectUnreachable(refresher: LibraryRefresher): void {
 describe('library refresh body cap', () => {
 	it('rejects a valid over-cap payload, stops reading near the cap, cancels, and saves no snapshot', async () => {
 		const { refresher, storage } = makeRefresher();
-		// ~3 MiB of valid JSON in 64 KiB chunks: the cap is crossed on chunk 17.
 		const body = trackedTextStream(payloadOfBytes(3 * CAP, 'over'), CHUNK);
 
 		await refresher.refresh(fetchReturning(body));
 
-		// Existing first-load failure shape — the over-cap items never land.
 		expectUnreachable(refresher);
 		expect(loadSnapshot(storage)).toBeNull();
 		await expectCancelled(body);
-		// Reads stopped near the cap: the crossing chunk plus a few chunks
-		// of stream read-ahead, far short of the whole 3 MiB body.
 		expect(body.deliveredChunks).toBeLessThanOrEqual(CAP / CHUNK + 3);
 		expect(body.deliveredBytes).toBeLessThanOrEqual(CAP + 3 * CHUNK);
 		expect(body.deliveredChunks).toBeLessThan(body.totalChunks);

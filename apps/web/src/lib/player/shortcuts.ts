@@ -1,14 +1,3 @@
-/**
- * Shared keyboard shortcuts for the app and demo players.
- *
- * `SHORTCUTS` is the single table: the key resolver, the help dialog and the
- * app handler all read it. Everything else here is a pure helper with no DOM
- * globals and no listeners, so unit tests can pin the map with plain fakes.
- * Each player owns its listener and the transport calls. Guards are
- * structural (tag names, roles, rect counts) on purpose: real DOM nodes
- * satisfy them and so do test doubles.
- */
-
 export type ShortcutAction =
 	| 'toggle-play'
 	| 'next-track'
@@ -45,18 +34,11 @@ export interface ShortcutDef {
 	action: ShortcutAction;
 	group: ShortcutGroup;
 	label: string;
-	/**
-	 * Bindings written as `[Mod+|Ctrl+][Alt+][Shift+]key`. `Mod` is Ctrl or Cmd, `Ctrl` is Ctrl only,
-	 * and a bare letter ignores Shift. Alt combos match the physical key, so Option on a Mac works.
-	 */
 	keys: readonly string[];
-	/** Extra bindings only the signed-in app honours; the demo player keeps `keys`. */
 	appKeys?: readonly string[];
-	/** Only the signed-in app can do this; the demo player ignores it. */
 	appOnly?: true;
 }
 
-/** Seconds each seek binding moves the audio. */
 export const SEEK_SECONDS = 10;
 
 export const SHORTCUTS: readonly ShortcutDef[] = [
@@ -92,11 +74,9 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
 
 export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = ['Playback', 'Queue', 'Navigation'];
 
-/** What the demo player can do: every shortcut that is not app-only. */
 export const DEMO_SHORTCUT_ACTIONS: readonly ShortcutAction[] =
 	SHORTCUTS.filter((shortcut) => !shortcut.appOnly).map((shortcut) => shortcut.action);
 
-/** The bindings a player honours: the demo keeps `keys`, the app adds `appKeys`. */
 export function keysFor(shortcut: ShortcutDef, app: boolean): readonly string[] {
 	return app ? [...shortcut.keys, ...(shortcut.appKeys ?? [])] : shortcut.keys;
 }
@@ -111,12 +91,10 @@ const CHIP_LABELS: Readonly<Record<string, string>> = {
 };
 const MODIFIERS = new Set(['Mod', 'Ctrl', 'Alt', 'Shift']);
 
-/** True on Apple platforms, where `Mod` is Cmd and Alt is Option. */
 export function isMacPlatform(): boolean {
 	return typeof navigator !== 'undefined' && /^Mac/.test(navigator.platform);
 }
 
-/** The glyphs shown for one binding, for example `Alt+Shift+h` becomes Alt, Shift and H. */
 export function chipsForKey(combo: string, mac = false): string[] {
 	const parts = combo.split('+');
 	const modified = parts.some((part) => part === 'Mod' || part === 'Ctrl' || part === 'Alt');
@@ -128,7 +106,6 @@ export function chipsForKey(combo: string, mac = false): string[] {
 	});
 }
 
-/** Resolve a bare key to its shortcut action, or null when unbound. */
 export function actionForKey(key: string): ShortcutAction | null {
 	return APP_COMBOS.get(key.length === 1 ? key.toLowerCase() : key) ?? null;
 }
@@ -138,7 +115,6 @@ function keyFromCode(code: unknown): string | null {
 	return match ? (match[1] ?? match[2]!).toLowerCase() : null;
 }
 
-/** The binding strings an event could match; Ctrl can satisfy both `Ctrl+` and `Mod+`. */
 function combosFor(event: Pick<KeyboardEvent, 'key' | 'code' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey'>): string[] {
 	const base = (event.altKey ? keyFromCode(event.code) : null) ?? event.key;
 	const key = base.length === 1 ? base.toLowerCase() : base;
@@ -167,13 +143,6 @@ function asTarget(target: unknown): Targetish | null {
 	return typeof target === 'object' && target !== null ? (target as Targetish) : null;
 }
 
-/**
- * True while the key event targets a typing surface (text input, textarea,
- * select/option or contenteditable region). `isContentEditable` is inherited,
- * so targets nested inside an editable region are covered too. Sliders,
- * checkboxes and buttons are not typing surfaces; `ownsKey` covers the keys
- * they keep.
- */
 export function isTypingTarget(target: unknown): boolean {
 	const candidate = asTarget(target);
 	if (!candidate) return false;
@@ -185,11 +154,6 @@ export function isTypingTarget(target: unknown): boolean {
 const PRESS_ROLES = new Set(['button', 'switch', 'checkbox', 'radio', 'menuitem', 'tab', 'option', 'link']);
 const NAVIGATION_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']);
 
-/**
- * True when the focused control already acts on this key: Space on buttons,
- * links, switches and checkboxes; arrows on sliders and native media; every
- * key inside menus and lists that run their own type-ahead.
- */
 export function ownsKey(target: unknown, combo: string): boolean {
 	const candidate = asTarget(target);
 	if (!candidate) return false;
@@ -204,11 +168,6 @@ export function ownsKey(target: unknown, combo: string): boolean {
 	return tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY' || tag === 'INPUT' || PRESS_ROLES.has(role);
 }
 
-/**
- * Minimal surface the modal guard needs; the real `Document` satisfies
- * it (`querySelector` result widens to `unknown`, `NodeListOf` is an
- * `ArrayLike`).
- */
 export interface ModalScope {
 	querySelector(selectors: string): unknown;
 	querySelectorAll(selectors: string): ArrayLike<unknown>;
@@ -220,7 +179,6 @@ function isRendered(candidate: unknown): boolean {
 	return typeof element.getClientRects === 'function' && element.getClientRects().length > 0;
 }
 
-/** True while a modal dialog (native or `role="dialog"`) captures keys. */
 export function isModalOpen(scope: ModalScope): boolean {
 	if (scope.querySelector('dialog[open]')) return true;
 	const dialogs = scope.querySelectorAll('[role="dialog"]');
@@ -230,17 +188,11 @@ export function isModalOpen(scope: ModalScope): boolean {
 	return false;
 }
 
-/** Text entry only: a select is not a place where chord shortcuts get typed. */
 function isTextEntry(target: unknown): boolean {
 	return isTypingTarget(target) && (target as { tagName?: unknown }).tagName !== 'SELECT' &&
 		(target as { tagName?: unknown }).tagName !== 'OPTION';
 }
 
-/**
- * The action a key event asks for, or null when something else owns it.
- * `supported` limits the answer to what the caller can do; the demo player
- * leaves it at its default. `app` adds the bindings only the signed-in app honours.
- */
 export function actionForShortcutEvent(
 	event: KeyboardEvent,
 	scope: ModalScope,
@@ -253,10 +205,8 @@ export function actionForShortcutEvent(
 	const combo = combosFor(event).find((candidate) => combos.has(candidate));
 	const action = combo ? combos.get(combo) ?? null : null;
 	if (!combo || !action || !supported.includes(action)) return null;
-	// The caller can close its own dialog, but must leave other dialogs alone.
 	if (action === 'close-shortcuts') return action;
 	if (isModalOpen(scope)) return null;
-	// Search takes the focus from anywhere, including a text field.
 	if (combo === 'Mod+k') return action;
 	const chord = isChord(combo);
 	if (chord ? isTextEntry(event.target) : isTypingTarget(event.target) || ownsKey(event.target, combo)) return null;

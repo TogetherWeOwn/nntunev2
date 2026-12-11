@@ -38,7 +38,6 @@ describe('pendingUsageWarnings', () => {
 	it('fires 80 exactly at the threshold, once per period', () => {
 		const storage = memoryStorage();
 		expect(pendingUsageWarnings('2026-11', 0.8, storage)).toEqual([80]);
-		// Still pending until marked (display is what consumes it).
 		expect(pendingUsageWarnings('2026-11', 0.81, storage)).toEqual([80]);
 		markUsageWarningsShown('2026-11', [80], storage);
 		expect(pendingUsageWarnings('2026-11', 0.9, storage)).toEqual([]);

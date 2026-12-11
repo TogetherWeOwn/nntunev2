@@ -1,31 +1,5 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 
-/**
- * Pricing-page plan-selection serialization.
- *
- * Acceptance contract (all checkout traffic is intercepted and fulfilled
- * locally; no live checkout, portal or payment request ever leaves the
- * page):
- *
- * - At most one plan-selection request is in flight from /pricing. While
- *   one is pending, every paid-plan action button is disabled AND the
- *   click handler itself refuses re-entry, so a second mouse, keyboard
- *   or programmatic activation issues no further POST
- *   /v1/billing/checkout and does not replace the pending plan's
- *   identity ("Starting…" stays on the originally chosen plan).
- * - An ordinary (non-paywall) failure restores every choice and a later
- *   selection of a different plan can succeed.
- * - Existing behavior is preserved unchanged: a successful response
- *   navigates to the returned https checkout URL, a 401 hands off to
- *   /signup?plan=<planId>, and 402/429 show the paywall dialog instead
- *   of an inline alert. The endpoint and the { planId } payload do not
- *   change.
- * - Success keeps the selection locked until the page leaves: assigning
- *   `window.location.href` only starts the cross-origin navigation, so
- *   while a slow checkout host has not responded yet the buttons stay
- *   disabled and another activation issues no second request.
- */
-
 const CHECKOUT_ROUTE = '**/v1/billing/checkout';
 const MOCKED_CHECKOUT_URL = 'https://checkout.stripe.com/session/fixture';
 
@@ -68,7 +42,6 @@ async function fulfill(route: Route, spec: FulfillSpec): Promise<void> {
 	});
 }
 
-/** Fulfill the (mocked) external checkout navigation target locally. */
 async function mockCheckoutDestination(page: Page): Promise<void> {
 	await page.route('https://checkout.stripe.com/**', (route) =>
 		route.fulfill({
@@ -79,10 +52,6 @@ async function mockCheckoutDestination(page: Page): Promise<void> {
 	);
 }
 
-/**
- * Intercept checkout and hold every response until released, so a test
- * can attempt a second selection while the first is still in flight.
- */
 async function holdCheckout(page: Page) {
 	const requests: CheckoutRequestRecord[] = [];
 	let response: FulfillSpec = ORDINARY_FAILURE;
@@ -99,11 +68,9 @@ async function holdCheckout(page: Page) {
 
 	return {
 		requests,
-		/** Set the response later (already-released) requests will receive. */
 		setResponse(spec: FulfillSpec) {
 			response = spec;
 		},
-		/** Release all held responses with the given fulfillment. */
 		release(spec: FulfillSpec) {
 			response = spec;
 			openGate();
@@ -116,11 +83,6 @@ async function holdCheckout(page: Page) {
 	};
 }
 
-/**
- * Hold the (mocked) external checkout destination until released, so a
- * test can attempt another selection after checkout has succeeded but
- * before the cross-origin navigation commits.
- */
 async function holdCheckoutDestination(page: Page) {
 	let arrivals = 0;
 	let openGate!: () => void;
@@ -150,7 +112,6 @@ async function holdCheckoutDestination(page: Page) {
 	};
 }
 
-/** Intercept checkout and answer every request immediately. */
 async function stubCheckout(page: Page, spec: FulfillSpec) {
 	const requests: CheckoutRequestRecord[] = [];
 	await page.route(CHECKOUT_ROUTE, async (route) => {
@@ -186,7 +147,6 @@ async function expectAllChoicesRestored(page: Page): Promise<void> {
 	await expect(page.getByRole('button', { name: /Starting/ })).toHaveCount(0);
 }
 
-/** Give any wrongly-issued second request a chance to arrive, then count. */
 async function expectExactlyOneRequestAfterSettling(
 	page: Page,
 	requests: CheckoutRequestRecord[]
@@ -210,7 +170,6 @@ test('held checkout: mouse activation of another plan issues no second request',
 		body: { planId: 'plus' }
 	});
 
-	// Pending identity is on Plus, and every paid-plan action is disabled.
 	await expect(buttons.plus).toHaveText('Starting…');
 	await expect(buttons.plus).toBeDisabled();
 	await expect(buttons.pro, 'other paid plans disable while a selection is pending').toBeDisabled();
@@ -218,7 +177,6 @@ test('held checkout: mouse activation of another plan issues no second request',
 	await expect(buttons.pro).toHaveText('Choose');
 	await expect(buttons.max).toHaveText('Choose');
 
-	// A further mouse activation must not start another checkout.
 	await buttons.pro.click({ force: true }).catch(() => {});
 	await buttons.max.click({ force: true }).catch(() => {});
 	await expectExactlyOneRequestAfterSettling(page, held.requests);
@@ -242,8 +200,6 @@ test('held checkout: handler refuses re-entry even if a button is re-enabled pro
 	await held.waitForRequests(1);
 	await expect(buttons.plus).toHaveText('Starting…');
 
-	// Bypass the disabled attribute the way a pre-render race or a
-	// programmatic click could: the handler guard alone must serialize.
 	for (const button of [buttons.pro, buttons.plus]) {
 		await button.evaluate((el) => {
 			el.removeAttribute('disabled');
@@ -316,25 +272,13 @@ test('held checkout destination: success keeps the lock until navigation commits
 	await page.goto('/pricing');
 	// Capture the other plan's click point up front: once the redirect
 	// starts, locator and evaluate calls block on the pending navigation,
-	// but raw mouse input still reaches the still-interactive page —
-	// exactly like a real user's click in that window.
+	// but raw mouse input still reaches the still-interactive page
 	const proBox = await buttons.pro.boundingBox();
 	expect(proBox, 'Pro button is laid out before selection').not.toBeNull();
-	// The destination stays held until this test releases it, and that
-	// release is sequenced after this click returns. Skip only the
-	// post-click navigation barrier; the pointer activation itself is
-	// unchanged, so a premature lock release still fails below.
 	await buttons.plus.click({ noWaitAfter: true });
 
-	// Checkout succeeded and `window.location.href` has started the
-	// cross-origin navigation, but the (held) checkout host has not
-	// responded, so this page is still interactive. A further real
-	// activation must not start a second checkout whose navigation
-	// would replace the first.
 	await destination.waitForArrival();
 	await page.mouse.click(proBox!.x + proBox!.width / 2, proBox!.y + proBox!.height / 2);
-	// Give any wrongly-issued second request a chance to arrive, then
-	// count. (A test-process delay: the page itself is mid-navigation.)
 	await new Promise((resolve) => setTimeout(resolve, 300));
 	expect(stub.requests, 'exactly one checkout request may be issued').toHaveLength(1);
 	expect(stub.requests[0]?.body).toEqual({ planId: 'plus' });
@@ -362,7 +306,6 @@ test('402 selection shows the paywall, no inline alert, and restores choices', a
 
 	const dialog = page.getByRole('dialog');
 	await expect(dialog).toBeVisible();
-	// The stream_hours_month dimension names the at-cap surface (spec §3.3).
 	await expect(dialog.getByRole('heading')).toHaveText("You've used all your listening hours");
 	await expect(page.getByRole('alert')).toHaveCount(0);
 	expect(stub.requests).toEqual([

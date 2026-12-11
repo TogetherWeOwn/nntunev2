@@ -6,8 +6,6 @@ import {
 
 test.afterEach(async ({ page }, testInfo) => captureEvidence(page, testInfo));
 
-// Protected preference acceptance. All cases exercise real application startup
-// and DOM effects, not a replacement preference implementation in the tests.
 for (const os of ['light', 'dark'] as const) {
 
 	const invalid = [

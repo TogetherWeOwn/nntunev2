@@ -18,16 +18,11 @@
 	let status = $state<'confirm' | 'working' | 'error' | 'signed-out'>('working');
 	let token = $state<string | null>(null);
 	let redeemError = $state<string | null>(null);
-	// Display-only identity of the current session, when this browser has
-	// one. Named here so a swap-guarded user knows which account is still
-	// signed in and can sign out to redeem the other link.
 	let signedInEmail = $state<string | null>(null);
 	let signingOut = $state(false);
 	let sessionChanged = $state(false);
 	let signOutError = $state<string | null>(null);
 
-	// Only a branch change schedules entry focus. Same-branch logout updates
-	// must not steal it from a recovery link the user is already interacting with.
 	$effect(() => {
 		const branch = status;
 		void tick().then(() => {
@@ -37,12 +32,6 @@
 
 	onMount(() => {
 		mounted = true;
-		// The Worker mails `{origin}/auth/magic?token=…` (worker_entry.rs).
-		// Nothing is redeemed automatically: an auto-redeem would let
-		// anyone who can get a victim to open a link sign the victim into
-		// the sender's account (login CSRF). The token is captured,
-		// scrubbed from the address bar/history, and only spent on an
-		// explicit confirm click below.
 		signedInEmail = readSignedInEmail();
 		const captured = new URLSearchParams(window.location.search).get('token');
 		window.history.replaceState(null, '', window.location.pathname);
@@ -66,8 +55,6 @@
 			const result = await client.finishMagicLink(token);
 			if (!mounted) return;
 			const purge = invalidateLibraryCache();
-			// Show which account this is on the next screen, before any
-			// provider credential is typed.
 			if (typeof result.email === 'string' && result.email.length > 0) {
 				stashSignedInEmail(result.email);
 			}
@@ -76,21 +63,14 @@
 		} catch (error) {
 			if (!mounted) return;
 			if (error instanceof ApiError && error.paywall) {
-				// The token remains available; keep the explicit confirmation
-				// action so the user can retry once the global paywall clears.
 				status = 'confirm';
 				return;
 			}
 			if (!(error instanceof ApiError) || (error.status >= 500 && error.status < 600)) {
-				// Transport failures (including the client's deadline) and server
-				// errors are not token rejections. Retry only on another click.
 				redeemError = 'Could not reach NNTune. Try again.';
 				status = 'confirm';
 				return;
 			}
-			// Generic: expired, already used, unknown and swap-guarded
-			// tokens all read the same, like the API. The token is left
-			// unspent, so its owner can still redeem it after signing out.
 			signedInEmail = readSignedInEmail();
 			status = 'error';
 		}
@@ -115,7 +95,6 @@
 				signingOut = false;
 				return;
 			}
-			// A generic 401 means there is no live session to revoke.
 		}
 		if (!mounted) return;
 		invalidateLibraryCache();
@@ -126,8 +105,6 @@
 	}
 
 	function retryLink() {
-		// The token is unspent (swap-guarded finishes never burn it), so
-		// after a real sign-out the same link redeems without a new email.
 		signOutError = null;
 		status = 'confirm';
 	}

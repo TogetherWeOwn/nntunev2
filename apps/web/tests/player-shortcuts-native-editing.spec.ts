@@ -1,16 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Protected KEYSAFE acceptance: real demo route, real DOM and key handler;
- * media decoder/network alone are doubled. No new production API/path pins.
- * Synthetic composition events establish guard behavior, NOT real OS IME support.
- *
- * Breaks caught: SELECT/OPTION omitted; an editable child intercepted; ignored
- * cancellation/composition; unsafe j/l seeks; overbroad guards breaking ordinary
- * buttons/audio/body or the help dialog. Existing shortcut/comfort/jump specs
- * remain protected and unchanged. Builder ships these tests with implementation,
- * never this intentionally RED test-only branch by itself.
- */
 const KEYS = ['k', 'n', 'p', 'j', 'l', 'm', '?'];
 type Probe = { calls: string[]; seeks: number[]; muteWrites: boolean[]; time: number; muted: boolean };
 declare global {
@@ -22,7 +11,6 @@ type MediaSeed = {
 };
 
 async function openPlayer(page: Page) {
-	// Every request is local, with pending synthetic audio: no live providers.
 	await page.route('**/*', (route) => {
 		const url = new URL(route.request().url());
 		if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return route.abort();
@@ -47,9 +35,7 @@ async function openPlayer(page: Page) {
 async function readyPlayer(page: Page) {
 	await page.goto('/demo/player', { waitUntil: 'domcontentloaded' });
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-	// A click on server-rendered markup is lost, so wait for the root layout's hydration marker first.
 	await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
-	// Observable interaction still proves the player hydrated, rather than assuming SSR is ready.
 	await page.getByTestId('shortcuts-button').click();
 	await expect(page.getByTestId('shortcuts-dialog')).toBeVisible();
 	await page.getByTestId('shortcuts-close').click();
@@ -116,8 +102,6 @@ for (const mode of ['cancelled', 'composing', 'legacy-229'] as const) {
 		await openPlayer(page);
 		for (const [index, key] of KEYS.entries()) {
 			if (index) await readyPlayer(page);
-			// A middle track gives both n and p a real destination, avoiding a
-			// vacuous previous-at-start guard. Reset media after replacement.
 			await page.getByTestId('player-next').click();
 			await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
 			await media(page);
@@ -148,7 +132,6 @@ for (const scheme of ['light', 'dark'] as const) {
 			window.addEventListener('keydown', (event) => audit.push({ key: event.key, prevented: event.defaultPrevented }));
 		});
 		await selector.focus();
-		// Real trusted keyboard input drives native type-ahead and arrow selection.
 		await page.keyboard.press('Home');
 		await page.keyboard.press('d');
 		await expect(selector).toHaveValue('dark');
@@ -199,7 +182,6 @@ test('KEYSAFE-B13 help Escape respects cancellation/composition before closing, 
 		const event = await dispatch(page, '[data-testid="shortcuts-close"]', { key: 'Escape', ...seed });
 		expect.soft(event.preventCalls).toBe(0);
 		await expect.soft(dialog).toBeVisible();
-		// Reset if an erroneous Escape closed it, so each case is independent.
 		if (!(await dialog.count())) await opener.click();
 	}
 	await page.keyboard.press('Escape');
@@ -212,8 +194,6 @@ test('KEYSAFE-B12 replacement gap refuses seeks on the previous track before ren
 	const seeks = await page.evaluate(() => {
 		const before = window.__keySafety.seeks.length;
 		(document.querySelector('[data-testid="player-next"]') as HTMLButtonElement).click();
-		// Same-task keyboard events precede the reactive DOM replacement. They
-		// must not seek the old resource after queue selection has changed.
 		for (const key of ['j', 'l']) document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
 		return window.__keySafety.seeks.slice(before);
 	});

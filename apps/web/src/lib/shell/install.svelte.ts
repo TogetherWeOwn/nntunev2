@@ -11,15 +11,12 @@ function createInstall() {
 	let installed = $state(false);
 
 	return {
-		/** True while the browser has offered a one-tap install. */
 		get ready() {
 			return deferred !== null;
 		},
-		/** True when this page already runs as the installed app. */
 		get installed() {
 			return installed;
 		},
-		/** Starts listening (client only). Returns the unsubscribe. */
 		listen() {
 			const standalone = window.matchMedia('(display-mode: standalone)');
 			installed = standalone.matches;
@@ -41,7 +38,6 @@ function createInstall() {
 				standalone.removeEventListener('change', onMode);
 			};
 		},
-		/** Shows the browser's install dialog. False when there is none to show. */
 		async prompt() {
 			const event = deferred;
 			if (!event) return false;

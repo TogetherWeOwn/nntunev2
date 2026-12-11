@@ -4,8 +4,6 @@ import { parse } from 'svelte/compiler';
 import PlayerQueue from './PlayerQueue.svelte';
 import { createQueue, type Track } from './queue.js';
 
-// These SSR fragments contain only text and comments before the row controls.
-// Parse text nodes so Svelte markers add no whitespace and entities decode.
 function renderedText(markup: string): string {
 	return parse(markup, { modern: true }).fragment.nodes
 		.filter((node) => node.type === 'Text')
@@ -15,8 +13,6 @@ function renderedText(markup: string): string {
 		.trim();
 }
 
-// Builder-owned regression: complements the protected bulk-queue bank without
-// editing it. Removing the explicit separator space must fail the rendered row.
 describe('queue row title/artist separator', () => {
 	it.each([
 		{ title: 'Middle Song', artist: 'Alpha Band', expected: 'Middle Song — Alpha Band' },

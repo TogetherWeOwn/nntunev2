@@ -1,17 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-/**
- * Test Author-owned acceptance contract. Only the external fetch/credential
- * boundaries are doubled: the real pages, ApiClient, deadlines, response
- * validation, paywall handling and SvelteKit navigation run unchanged.
- *
- * Breaks caught: missing caller-signal forwarding; missing teardown abort or
- * post-await liveness checks (including dependencies that ignore abort); stale
- * auth display/cache writes, paywalls and redirects; bypassed email validity;
- * lost keyboard focus, unassociated errors and button-only busy feedback.
- * Keep corrections with the test author, not in the implementation branch.
- */
-
 type Journey = 'login' | 'signup' | 'magic';
 type Stage = 'start' | 'ceremony' | 'finish';
 type Outcome = 'success' | 'reject' | 'paywall';
@@ -36,7 +24,6 @@ declare global {
 	}
 }
 
-// Preserve observations even when a broken stale handler reloads the document.
 const observed = new WeakMap<Page, { calls: BoundaryCall[]; unhandled: string[] }>();
 
 const EMAIL = 'alice@example.com';
@@ -46,7 +33,6 @@ const AUTH_PATHS = {
 	magic: '/v1/auth/magic'
 } as const;
 
-/** A held boundary may deliberately ignore an abort, like a late provider. */
 async function installHarness(
 	page: Page,
 	{
@@ -70,7 +56,6 @@ async function installHarness(
 	await page.exposeFunction('__authJourneyRecord', (call: BoundaryCall) => state.calls.push(call) - 1);
 	await page.exposeFunction('__authJourneyAbort', (index: number) => { state.calls[index].aborted = true; });
 	await page.exposeFunction('__authJourneyUnhandled', (message: string) => { state.unhandled.push(message); });
-	// No request from these mocked journeys may reach a real auth/provider API.
 	await page.route('**/v1/**', (route) =>
 		route.fulfill({ status: 200, contentType: 'application/json', body: '{}' })
 	);
@@ -218,7 +203,6 @@ async function begin(page: Page, journey: Journey, stage: Stage): Promise<void> 
 	await expect.poll(() => page.evaluate(() => window.__authJourney.pending())).toBe(true);
 }
 
-/** SvelteKit intercepts this same-origin anchor; document reloads fail marker. */
 async function clientNavigate(page: Page, href: string): Promise<void> {
 	const marker = await page.evaluate(() => window.__authJourney.marker);
 	await page.evaluate((target) => {
@@ -253,7 +237,6 @@ async function storedState(page: Page) {
 	);
 }
 
-/** Drain immediate mock responses, promise continuations and Svelte rendering. */
 async function settle(page: Page): Promise<void> {
 	try {
 		await page.evaluate(async () => {
@@ -261,7 +244,6 @@ async function settle(page: Page): Promise<void> {
 			await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 		});
 	} catch (error) {
-		// A stale hard redirect is an assertion failure below, not a setup error.
 		if (!String(error).includes('Execution context was destroyed')) throw error;
 		await page.waitForLoadState('domcontentloaded');
 	}
@@ -290,8 +272,6 @@ for (const { journey, stage } of BOUNDARIES) {
 			await clientNavigate(page, '/pricing');
 			const aborted = (await calls(page)).at(-1);
 			expect.soft(aborted, 'the pending boundary needs a route-owned, now-aborted signal').toMatchObject({ hasSignal: true, aborted: true });
-			// Revisit while the OLD async handler is still pending. An old result
-			// must not hijack this fresh instance or overwrite its auth context.
 			const destination = journey === 'signup' ? '/signup' : '/login';
 			await clientNavigate(page, destination);
 			await emailField(page, journey).fill('new-visit@example.com');
@@ -326,7 +306,6 @@ for (const { journey, stage } of BOUNDARIES) {
 		await clientNavigate(page, '/pricing');
 		expect.soft((await calls(page)).at(-1)).toMatchObject({ hasSignal: true, aborted: true });
 		expect.soft(await page.evaluate(() => window.__authJourney.pending()), 'aborting the route must settle an abort-aware boundary').toBe(false);
-		// Also clean up a broken baseline that never supplied/aborted the signal.
 		await page.evaluate(() => window.__authJourney.release('reject'));
 		await settle(page);
 		expect((await calls(page)).map(({ path }) => path)).toEqual(before);

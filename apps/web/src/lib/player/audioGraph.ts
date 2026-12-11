@@ -4,29 +4,17 @@ import {
 import { monoOutput, type MonoSource } from './monoOutput.js';
 import { EQ_BANDS_HZ, playbackPrefs, type PlaybackPrefs } from './playbackPrefs.js';
 
-/**
- * Optional sound shaping behind each `<audio>` element: element -> level -> fade -> shared bus
- * (six EQ bands -> limiter -> make-up trim -> optional mono mix) -> speakers. Everything here is best effort. Once Web Audio takes an
- * element its sound goes only through this graph, so an element is captured only while the context
- * is running, and any failure before that leaves it playing natively.
- */
-
 type PrefsSource = { get(): PlaybackPrefs; subscribe(run: (prefs: PlaybackPrefs) => void): () => void };
 
 export interface AudioChannel {
-	/** Equal-power ramp from silence to full over `seconds`. */
 	fadeIn(seconds: number): void;
-	/** Equal-power ramp from full to silence over `seconds`. */
 	fadeOut(seconds: number): void;
-	/** Settle the fade at `value` within a few milliseconds. */
 	snap(value: 0 | 1): void;
 	disconnect(): void;
 }
 
 export interface AudioGraph {
-	/** Create the context and resume it. Call it inside a user gesture. */
 	wake(): Promise<void>;
-	/** Capture `audio` when the context is running. `silent` starts it faded out for a crossfade. */
 	connect(audio: HTMLAudioElement, options?: { silent?: boolean }): AudioChannel | undefined;
 	destroy(): void;
 }
@@ -75,12 +63,10 @@ export function createAudioGraph(prefs: PrefsSource = playbackPrefs, createConte
 		if (!context) return;
 		const at = context.currentTime;
 		bands.forEach((band, i) => band.gain.setTargetAtTime(eq.enabled ? (eq.gains[i] ?? 0) : 0, at, PREF_EASE_SECONDS));
-		// Transparent unless something can push the signal toward full scale.
 		const limiting = normalise || eq.enabled;
 		const threshold = limiting ? -3 : 0, ratio = limiting ? 20 : 1;
 		limiter.threshold.value = threshold;
 		limiter.ratio.value = ratio;
-		// The compressor lifts everything by its make-up gain, which would make switching it on louder.
 		trim.gain.setValueAtTime(dbToGain(-limiterMakeupDb(threshold, ratio)), at);
 		for (const channel of channels) channel.retarget();
 	}
@@ -170,9 +156,9 @@ export function createAudioGraph(prefs: PrefsSource = playbackPrefs, createConte
 				source.connect(analyser);
 			} catch {
 				for (const node of [source, level, fade]) {
-					try { node.disconnect(); } catch { /* not connected */ }
+					try { node.disconnect(); } catch {}
 				}
-				try { source.connect(ctx.destination); } catch { /* nothing else can restore the sound */ }
+				try { source.connect(ctx.destination); } catch {}
 				return;
 			}
 
@@ -194,7 +180,6 @@ export function createAudioGraph(prefs: PrefsSource = playbackPrefs, createConte
 				const advance = audio.currentTime - heardAt;
 				heardAt = audio.currentTime;
 				if (meter.seconds >= LEVEL_WINDOW_SECONDS || audio.paused || audio.ended || audio.seeking || audio.muted) return;
-				// Only continuous playback stands for the media time it covers; a seek does not.
 				if (!(advance > 0 && advance < 1) || audio.volume < 0.02) return;
 				try {
 					analyser.getFloatTimeDomainData(samples);
@@ -203,7 +188,7 @@ export function createAudioGraph(prefs: PrefsSource = playbackPrefs, createConte
 					// Element volume applies before the graph, so divide it out or levelling would undo the volume setting.
 					meter.push(sum / samples.length / (audio.volume * audio.volume), advance);
 					retarget();
-				} catch { /* A measurement failure leaves the gain where it is. */ }
+				} catch {}
 			}
 
 			function curve(direction: 'in' | 'out', seconds: number): void {
@@ -222,7 +207,7 @@ export function createAudioGraph(prefs: PrefsSource = playbackPrefs, createConte
 				release(): void {
 					channels.delete(channel);
 					for (const node of [source, level, fade, analyser]) {
-						try { node.disconnect(); } catch { /* already gone */ }
+						try { node.disconnect(); } catch {}
 					}
 					stopPolling();
 				},

@@ -17,7 +17,6 @@ test('the invited Library keeps late metadata with each same-title publication t
 		id: '00000000-0000-4000-8000-000000000091', title, duration_ms: 14_000,
 		artist: 'Synthetic Reed', release: 'Synthetic Reed Album'
 	};
-	// The protected upload accepts tone-a. The distinct tone-b publication is already persisted in the fixture.
 	const companion = {
 		id: '00000000-0000-4000-8000-000000000092', title, duration_ms: 14_000,
 		artist: 'Synthetic Alder', release: 'Synthetic Alder Album'
@@ -98,7 +97,6 @@ test('the invited Library keeps late metadata with each same-title publication t
 	await expect(active).toHaveAttribute(player.queueId, publishedId);
 	await expect(audio).toHaveCount(0);
 
-	// Album is exposed by the player. Check it together with the active ID and the actual grant.
 	const expectPlayingMetadata = async (play: () => Promise<void>, track: typeof publication) => {
 		const [grant] = await Promise.all([page.waitForResponse(origin + player.plays), play()]);
 		expect(grant.status()).toBe(200);

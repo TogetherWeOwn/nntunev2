@@ -1,12 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { queueSong } from './helpers/library-page.js';
 
-/**
- * Back/Forward 10 seconds on the native `/library` player. Logic lives in
- * `src/lib/player/relativeJump.ts` (unit-tested); this checks the buttons
- * drive the mounted audio element and announce politely.
- */
-
 test.setTimeout(30_000);
 
 const ITEMS = [{ id: 'rj-coral', title: 'Coral Night', artist: 'Mira', streamUrl: '/test-audio/rj-coral' }];
@@ -82,7 +76,6 @@ for (const paused of [true, false]) {
 		expect(await position(page)).toBe(30);
 		await expect(feedback(page)).toHaveText('Back 10 seconds, now at 0:30.');
 
-		// The gesture never plays or pauses.
 		expect(await page.evaluate(() => ({ ...(window as unknown as { __rjCalls: object }).__rjCalls }))).toEqual(calls);
 	});
 }

@@ -27,7 +27,6 @@ export async function memberPageDenial({ route, url, cookies, setHeaders, locals
 		)
 		: denied(303, '/login');
 	if (!deployedOrigins.has(url.origin)) {
-		// Local web fixtures run without a deployed API service.
 		if (!api && loopbackHosts.has(url.hostname)) return;
 		return denied(404);
 	}
@@ -36,8 +35,6 @@ export async function memberPageDenial({ route, url, cookies, setHeaders, locals
 	if (!session) return unauthenticated();
 	if (!api) return denied(503);
 
-	// The API checks signature, expiry, revocation and account deletion. Send
-	// only the app cookie to the fixed service binding and discard the body.
 	const response = await api.fetch(new URL('/v1/me/likes/session', url.origin), {
 		headers: { cookie: `${sessionCookie}=${session}` },
 		redirect: 'manual',

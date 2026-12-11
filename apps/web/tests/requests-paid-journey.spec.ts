@@ -1,10 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * REQ-E2E: the paid song-request journey (`docs/track-requests.md`) in one browser
- * test. A stateful stand-in API and a stubbed fulfilment engine drive the page;
- * nothing reaches a real service. Each step asserts what the member sees.
- */
 const OK = { 'content-type': 'application/json' };
 const NOW = new Date('2026-12-10T12:00:00Z');
 const RESETS_AT = Date.UTC(2027, 0, 1) / 1000;
@@ -31,7 +26,6 @@ type Row = {
 	status: 'open' | 'fulfilled' | 'declined';
 	stage: Stage | null;
 };
-/** The member's side of the API, with an allowance that is spent and refunded in one place. */
 function fakeApi(page: Page) {
 	const api = {
 		limit: 3 as number | null,
@@ -82,7 +76,6 @@ function fakeApi(page: Page) {
 
 	return {
 		api,
-		/** The stubbed fulfilment engine moves a request along; it is the only caller of these. */
 		advance(title: string, stage: Stage) {
 			api.rows.find((row) => row.title === title)!.stage = stage;
 		},
@@ -98,7 +91,7 @@ function fakeApi(page: Page) {
 		notFound(title: string) {
 			const row = api.rows.find((item) => item.title === title)!;
 			Object.assign(row, { status: 'declined', stage: null });
-			api.used -= 1; // refund as the request closes
+			api.used -= 1;
 		},
 		async install() {
 			await page.route('**/v1/me/likes/session', (route) =>
@@ -158,7 +151,7 @@ function fakeApi(page: Page) {
 							402
 						)
 					);
-				api.used += 1; // one unit, taken in the same handler that records the request
+				api.used += 1;
 				const row: Row = {
 					id: `req${api.rows.length + 1}`,
 					mbid: body.mbid,
@@ -178,7 +171,6 @@ function fakeApi(page: Page) {
 	};
 }
 
-/** No customer-visible text, label or attribute may name the fulfilment engine. */
 async function expectNoEngineName(page: Page) {
 	const shown = await page.locator('html').evaluate((root) => {
 		const parts = [document.title, root.innerText];
@@ -291,7 +283,7 @@ test('a paid member searches, requests, follows, is refunded, runs out; the owne
 		const neap = page.getByRole('button', { name: 'Request: Neap' });
 		await expect(neap).toHaveAttribute('aria-disabled', 'true');
 		const posts = api.posts;
-		await neap.click({ force: true }); // aria-disabled keeps it focusable, so a click still explains why
+		await neap.click({ force: true });
 		await expect(page.getByRole('alert').filter({ hasText: spent })).toBeVisible();
 		expect(api.posts).toBe(posts);
 		expect(api.used).toBe(3);

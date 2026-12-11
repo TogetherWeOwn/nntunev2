@@ -13,7 +13,6 @@ export function createBrowserPlaybackSession(
 	const signal = AbortSignal.any([owner.signal, lifetime.signal]);
 	const isCurrent = () => !signal.aborted && owner.isCurrent();
 	const api = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } });
-	// The protected player's code is fetched only for an account the session read allowed to use it.
 	const protectedStarter = protectedPlayerAllowed(binding)
 		? import('./protected/start.js').then(({ createProtectedStarter }) =>
 			createProtectedStarter((...args) => api.fetchPlayPiece(...args))).catch(() => undefined)
@@ -22,7 +21,6 @@ export function createBrowserPlaybackSession(
 		const wall = Date.now(), monotonic = performance.now();
 		const post = (clientPub?: string) => api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId,
 			auto_advance: autoAdvance, ...(clientPub && { client_pub: clientPub }) }, signal);
-		// Without the capability nothing is awaited, so the start is dispatched inside the fence as before.
 		const starter = protectedStarter && await protectedStarter;
 		const started = starter && await starter.start({ trackId, playbackSessionId, playId }, post);
 		const { status, data, headers } = started?.reply ?? await post();

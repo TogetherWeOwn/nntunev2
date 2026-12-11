@@ -38,8 +38,6 @@ describe('shell toasts', () => {
 		const dismiss = pushToast('early');
 		dismiss();
 		vi.advanceTimersByTime(60_000);
-		// Subscribe sees [], push sees [toast], manual dismiss sees []. The
-		// advanced clock must not emit anything further.
 		expect(snapshots).toEqual([0, 1, 0]);
 		expect(readToasts()).toHaveLength(0);
 	});

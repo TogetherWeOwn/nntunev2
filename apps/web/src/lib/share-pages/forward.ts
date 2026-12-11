@@ -7,10 +7,6 @@ type Reader = { get<T>(path: string, headers?: Record<string, string>, signal?: 
 
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
-/**
- * Where a signed-in member belongs. A song that is not playable returns null,
- * and the landing offers a request instead. `t` is the raw `?t=` value.
- */
 export async function forwardTarget(client: Reader, kind: ShareKind, id: string, t: string | null, signal: AbortSignal): Promise<string | null> {
 	if (kind !== 'track') return realPage(kind, id);
 	let row: unknown;

@@ -12,11 +12,8 @@
 		alt?: string;
 		fallbackSrc?: string;
 		class?: string;
-		/** CSS width the image renders at; without it the browser gets only `src`. */
 		sizes?: string;
-		/** `#rrggbb` painted behind the image while it loads; the image then replaces it instead of fading in. */
 		color?: string | null;
-		/** Above the fold: load now at high priority instead of lazily. */
 		eager?: boolean;
 		onload?: (event: Event) => void;
 	}
@@ -89,7 +86,6 @@
 {/if}
 
 <style>
-	/* A fading element fades its own background too, so a cover colour replaces the fade. */
 	img {
 		aspect-ratio: 1;
 		transition: opacity var(--nt-dur-fade) ease-out;

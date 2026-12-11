@@ -33,7 +33,6 @@
 		const unsubscribe = subscribeLocalAuthTransition(() => clear());
 		const clock = setInterval(() => { now = serverNow(); }, 1000);
 		void run(null, (client, signal) => client.listInviteWindows(signal), ({ windows, serverTime }, fence) => {
-			// Use the same-origin HTTP Date and monotonic elapsed time, not the device clock.
 			clockOffset = serverTime - performance.now();
 			now = serverNow();
 			access = { windows, fence };
@@ -50,8 +49,6 @@
 		error = notice = '';
 		try {
 			const fence = owner ?? await account.capture();
-			// Use the same generation for the read, user intent, dispatch and publication.
-			// Box the promise so the shared lock does not cover the network wait.
 			const sent = fence && await fence.run(() => attempt.signal.aborted ? undefined : {
 				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: fence } }), attempt.signal)
 			});
@@ -78,7 +75,6 @@
 		const { fence, windows } = access;
 		const close = typeof input === 'number';
 		void run(fence, (client, signal) => client.writeInviteWindow(input, signal), (row) => {
-			// A confirmed close stays ended even if the browser clock lags the server.
 			access = { fence, windows: [{ ...row, closed: close }, ...windows.filter(({ id }) => id !== row.id)]
 				.sort((a, b) => b.id - a.id).slice(0, INVITE_WINDOW_LIMIT) };
 			notice = close ? 'Window is no longer open.' : 'Window scheduled.';

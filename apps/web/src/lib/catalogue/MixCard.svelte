@@ -4,7 +4,6 @@
 	import MixCover from './MixCover.svelte';
 	import { mixHref, mixLine } from './mixes.js';
 
-	/** `onplay` is left out where the page has no player (Home loads without one), so the card only opens the mix. */
 	let { mix, onplay }: { mix: Mix; onplay?: () => void } = $props();
 </script>
 

@@ -3,15 +3,6 @@ import { createServer } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { QueueConfirmBridge } from './fixtures/queue-confirm/mount.js';
 
-/**
- * Acceptance-owned reusable-host coverage. The production library supplies a
- * stable callback; withdrawal is a public component contract, not a claimed
- * existing production navigation path. The host never implements transitions.
- *
- * Breaks caught: withdrawal and direct replacement of a destructive callback
- * must invalidate consent, even with unchanged queue contents and generation.
- * Worker-owned Vite is closed even when a deliberately RED oracle fails.
- */
 const test = base.extend<{ hostPage: Page }, { hostOrigin: string }>({
 	hostOrigin: [async ({}, use) => {
 		const server = await createServer({
@@ -27,8 +18,6 @@ const test = base.extend<{ hostPage: Page }, { hostOrigin: string }>({
 		});
 		try {
 			await server.listen();
-			// Transform the module graph before any test opens it; a cold on-demand compile in
-			// the first test's browser can outlast the readiness poll on a loaded host.
 			await server.environments.client.warmupRequest('/mount.ts');
 			await server.waitForRequestsIdle();
 			const address = server.httpServer?.address();

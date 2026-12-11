@@ -1,47 +1,9 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 
-// Acceptance contract: loudness leveling with ReplayGain tags.
-//
-// RED until the builder lands `apps/web/src/lib/player/replayGain.ts`:
-// every contract test below loads that module through `requireModule`, so
-// on a tree without the implementation the suite fails with assertion
-// errors naming the missing module (not import crashes), while the
-// fixture self-checks still pass to prove the harness is alive.
-//
-// Contract surface (all pure, offline, deterministic):
-// - `LEVELING_STORAGE_KEY: string` — localStorage key for the toggle.
-// - `parseGainDb(value: unknown): number | null` — parses ReplayGain tag
-//   text such as "-7.00 dB" (bare finite numbers pass through); anything
-//   else is null.
-// - `gainDbToLinear(db: number): number` — amplitude conversion 10^(db/20).
-// - `applyClippingGuard(linear, peak): number` — scales back to exactly
-//   full scale only when peak * linear would clip; invalid peaks are
-//   ignored and headroom passes through untouched.
-// - `resolveTrackLinearGain(tags, { enabled, preampDb }): number` — track
-//   tag wins, album tag is the fallback, untagged or disabled is exactly
-//   1, preamp adds to the tag, track peak (then album peak) routes through
-//   the clipping guard.
-// - `applyGainToNode(node, linear): void` — drives a GainNode-like.
-// - `loadLevelingEnabled(storage) / saveLevelingEnabled(storage, v)` —
-//   persisted toggle; missing, corrupt, or unavailable storage reads ON.
-//
-// Sensitivity: converting with the power formula, ignoring tags, dropping
-// the guard, or flipping the default fails the pins below — each pin names
-// the production behavior it guards.
-//
-// Determinism: fixtures come from a fixed-seed PRNG plus hardcoded tag
-// strings; no network, no clock, no randomness outside the seed.
-// Rebuilding with the same seed is pinned bit-identical below.
-//
-// Pairing: this file is the test author's handoff — the builder implements
-// against it and never edits it.
-
-/** Minimal slice of `GainNode` the leveler drives. */
 interface GainNodeLike {
 	gain: { value: number };
 }
 
-/** ReplayGain tag/peak inputs as read from track metadata. */
 interface LevelingTags {
 	trackGainDb?: unknown;
 	albumGainDb?: unknown;
@@ -49,13 +11,11 @@ interface LevelingTags {
 	albumPeak?: unknown;
 }
 
-/** Minimal slice of `Storage` the toggle persists through. */
 interface StorageLike {
 	getItem(key: string): string | null;
 	setItem(key: string, value: string): void;
 }
 
-/** Shape the builder's `replayGain.ts` must expose (checked at runtime). */
 interface ReplayGainModule {
 	LEVELING_STORAGE_KEY: string;
 	parseGainDb: (value: unknown) => number | null;
@@ -89,9 +49,6 @@ let leveling: ReplayGainModule | null = null;
 
 beforeAll(async () => {
 	try {
-		// The implementation does not exist yet (RED phase); the suppression
-		// below keeps `svelte-check` green. An unused `@ts-ignore` is
-		// silent, so this line stays valid once the module lands.
 		// @ts-ignore: replayGain.ts is the builder's deliverable, not yet present.
 		const loaded: unknown = await import('./replayGain.js');
 		leveling = isReplayGainModule(loaded) ? loaded : null;
@@ -109,7 +66,6 @@ function requireModule(): ReplayGainModule {
 const FIXTURE_SEED = 20261022;
 const REFERENCE_DB = -14;
 
-/** Deterministic PRNG (mulberry32) so fixtures are seeded, not random. */
 function mulberry32(seed: number): () => number {
 	let state = seed >>> 0;
 	return () => {
@@ -123,11 +79,8 @@ function mulberry32(seed: number): () => number {
 
 interface LevelingFixture {
 	id: string;
-	/** Base loudness in dB the tag corrects toward the reference. */
 	baseDb: number;
-	/** ReplayGain tag text exactly as read from metadata. */
 	tag: string;
-	/** Track peak (linear, full scale = 1). */
 	peak: number;
 }
 
@@ -135,12 +88,6 @@ function formatTag(db: number): string {
 	return `${db < 0 ? '-' : '+'}${Math.abs(db).toFixed(2)} dB`;
 }
 
-/**
- * Three fixture tracks: seeded base loudness in slots centered on
- * -17/-13/-9 dB with ±0.75 dB jitter (pairwise spread always > 2 LU),
- * tags correcting each base to the -14 dB reference, peaks in
- * [0.30, 0.50) so the clipping guard stays inert by construction.
- */
 function buildFixtures(seed: number): LevelingFixture[] {
 	const rand = mulberry32(seed);
 	return [0, 1, 2].map((slot) => {

@@ -51,7 +51,6 @@ test('the invited Library reopens a same-title track bookmark after refresh', as
 	await expect.poll(rowIds).toEqual([other.id, saved.id]);
 	await expect(titleButtons).toHaveText([title, title]);
 
-	// Follow the same stored URL twice through normal navigation while keeping the player mounted.
 	await page.evaluate(({ bookmark, libraryUrl }) => {
 		for (const { href, label } of [
 			{ href: bookmark, label: 'Open saved track bookmark' },

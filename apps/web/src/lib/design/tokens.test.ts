@@ -1,26 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-/**
- * Design-token acceptance for the W5 token layer.
- *
- * Protected contract: the nine color tokens keep their names and values
- * byte-for-byte in every palette (dark default, light media query, and
- * both explicit appearance overrides). Anything that wants a different
- * value changes these pins first, in the open, with the reason recorded.
- *
- * Second half: every documented text pair meets WCAG AA (4.5:1) and every
- * focus pair meets 3:1, computed from the shipped file — not from copies
- * of the values. Semantic status text uses the `-text` tokens, never the
- * plain good/bad tokens alone; good/bad on their own are graphic and icon
- * colour held to 3:1.
- */
-
-// The shipped stylesheet bytes: this workspace's Vite 8 pipeline resolves
-// `?raw`/`?inline` CSS imports to an empty string (probed), so the test
-// reads the file directly. Runtime is node under vitest; the matching
-// ambient declaration in `./node-fs.d.ts` covers `svelte-check`, since
-// the web package carries no @types/node by convention.
 const css = readFileSync(new URL('./tokens.css', import.meta.url), 'utf8');
 
 type VarMap = Map<string, string>;
@@ -33,7 +13,6 @@ function parseDeclarations(body: string): VarMap {
 	return vars;
 }
 
-/** Top-level blocks with brace matching, in file order. */
 function topBlocks(source: string): Array<{ header: string; body: string }> {
 	const clean = source.replace(/\/\*[\s\S]*?\*\//g, '');
 	const blocks: Array<{ header: string; body: string }> = [];
@@ -57,7 +36,6 @@ function topBlocks(source: string): Array<{ header: string; body: string }> {
 	return blocks;
 }
 
-/** Merge in cascade order; later maps win. Resolves var(--x) references. */
 function resolveAll(maps: VarMap[]): VarMap {
 	const merged: VarMap = new Map();
 	for (const m of maps) for (const [k, v] of m) merged.set(k, v);
@@ -91,18 +69,6 @@ for (const block of topBlocks(css)) {
 	}
 }
 
-// Same cascades the browser applies: plain roots in file order (dark
-// defaults), then the light overlays. The attribute override wins over the
-// media query, so explicit Light on a dark OS resolves without the media
-// block (`attributeLight`), while explicit Light on a light OS layers it as
-// well (`light`); system-light (no attribute, light OS) resolves from the
-// media block alone (`systemLight`). Symmetrically, explicit Dark on a dark
-// OS is `dark`, explicit Dark on a light OS additionally layers the losing
-// media block (`explicitDark`), and system-dark (no attribute, dark OS) is
-// the plain roots alone (`systemDark`). Gating only the merged `light` once
-// masked a token missing from the media block, and gating only `dark` masks
-// a token missing from the attribute-dark block the same way, so every
-// cascade resolves and every one is gated.
 const dark = resolveAll([...plain, ...attrDark]);
 const light = resolveAll([...plain, ...mediaLight, ...attrLight]);
 const systemLight = resolveAll([...plain, ...mediaLight]);
@@ -121,13 +87,6 @@ const lightCascades: Array<[string, VarMap]> = [
 	['system-light', systemLight]
 ];
 
-/**
- * Dark pairs gate all three dark cascades (explicit Dark on either OS, plus
- * system-dark with no attribute); light pairs gate all three light cascades
- * (explicit Light on either OS, plus system-light with no attribute), so a
- * token missing from any single block fails instead of falling through to
- * the other theme's value unseen.
- */
 function themesFor(label: string): Array<[string, VarMap]> {
 	if (label.startsWith('dark')) return darkCascades;
 	return lightCascades;
@@ -152,7 +111,6 @@ function contrast(a: string, b: string): number {
 	return (hi + 0.05) / (lo + 0.05);
 }
 
-// The nine protected color tokens, with the exact shipped values per theme.
 const PROTECTED: Record<string, { dark: string; light: string }> = {
 	'--nt-bg': { dark: '#0b0d12', light: '#f7f8fb' },
 	'--nt-bg-raised': { dark: '#141824', light: '#ffffff' },

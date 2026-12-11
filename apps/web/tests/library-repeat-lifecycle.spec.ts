@@ -1,14 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { expectRepeat, nextButton, pageAction, queueClick, queueSong, setRepeat } from './helpers/library-page.js';
 
-/**
- * Supplemental Test-Author-owned library repeat acceptance. Keep the original
- * repeat-end-policy banks unchanged. All API/media traffic stays synthetic.
- *
- * Behavioral breaks pinned here: announcing before play resolves, leaving native
- * audio playing across auth teardown, retaining manual-pause intent, resetting
- * native settings on completion, and restoring only Queue (but not One).
- */
 const ITEMS = [
 	{ id: 'lib-coral', title: 'Coral Night', artist: 'Mira', streamUrl: '/test-audio/lib-coral' },
 	{ id: 'lib-pine', title: 'Pine Morning', artist: 'North', streamUrl: '/test-audio/lib-pine' },
@@ -46,8 +38,6 @@ async function openLibrary(page: Page, deferAutomatic = false) {
 		window.addEventListener('unhandledrejection', (event) => {
 			probe.unhandled.push(String(event.reason));
 		});
-		// Native play changes state and emits events even when its promise is
-		// pending. Only the automatic (second) request is controllably deferred.
 		HTMLMediaElement.prototype.play = function () {
 			probe.plays.push({
 				src: this.getAttribute('src'), time: this.currentTime,
@@ -129,8 +119,6 @@ async function settleAutomatic(page: Page, outcome: 'resolve' | 'reject') {
 }
 
 async function expectNoPlaying(page: Page, soft = false) {
-	// Auth teardown may unmount the region. In either case no stale outcome may
-	// survive; inspecting all texts avoids waiting for a deliberately removed node.
 	const texts = await page.getByTestId('queue-announcement').allTextContents();
 	const check = soft ? expect.soft : expect;
 	check(texts.map((text) => text.trim()).filter(Boolean),
@@ -163,7 +151,6 @@ test('same-source Library refresh and reorder preserve the native element and it
 		time: (node as HTMLAudioElement).currentTime,
 		paused: (node as HTMLAudioElement).paused
 	}));
-	// A title change proves the snapshot rendered without changing the queued sources.
 	const refreshedTitle = 'Coral Night (Remastered)';
 	await page.route('**/api/library', (route) =>
 		route.fulfill({ json: [{ ...ITEMS[0], title: refreshedTitle }, ...ITEMS.slice(1)] })
@@ -198,7 +185,6 @@ test('pending automatic play is silent and auth teardown pauses its connected na
 	expect(await audio!.evaluate((element) => (element as HTMLMediaElement).paused)).toBe(false);
 	await expectNoPlaying(page);
 
-	// Use a genuine cross-tab storage event, not a synthetic detached ended.
 	const otherTab = await page.context().newPage();
 	await otherTab.goto('/login');
 	await otherTab.evaluate(() => {
@@ -233,8 +219,6 @@ test('rejected automatic play never announces Playing or escapes as an unhandled
 	await completeCurrent(page);
 	await expect.poll(() => plays(page).then((requests) => requests.length)).toBe(2);
 	await settleFrames(page);
-	// Soft silence check ensures the rejection still executes under an early
-	// announcement bug, so both the outcome and unhandled rejection are pinned.
 	await expectNoPlaying(page, true);
 	await settleAutomatic(page, 'reject');
 	await expectNoErrors(page, errors);
@@ -258,7 +242,6 @@ for (const mode of ['off', 'one', 'queue'] as const) {
 			paused: (element as HTMLMediaElement).paused,
 			ended: (element as HTMLMediaElement).ended
 		}))).toEqual({ connected: true, paused: true, ended: false });
-		// End becomes valid only AFTER the manual pause cleared playback intent.
 		await completeCurrent(page);
 		await settleFrames(page);
 		expect(await plays(page), 'Manual pause must suppress the automatic play request').toHaveLength(1);
@@ -312,7 +295,6 @@ for (const scenario of [
 			const audio = element as HTMLMediaElement;
 			return { volume: audio.volume, muted: audio.muted, rate: audio.playbackRate, time: audio.currentTime };
 		})).toEqual({ volume: 0.4, muted: true, rate: 1.5, time: 0 });
-		// The shell queue lists the current song and what follows it.
 		const all = scenario.singleton ? ['lib-pine'] : ['lib-coral', 'lib-pine', 'lib-ember'];
 		expect(await queueOrder(page)).toEqual(all.slice(all.indexOf(scenario.expected.id)));
 		await expect(page.getByTestId('queue-announcement')).toContainText(scenario.expected.title);

@@ -1,6 +1,5 @@
 import type { DeviceKind, MemberDevice } from './devicesApi.js';
 
-/** Plain words for a player, such as "Chrome on Linux". Nothing here identifies the member. */
 export function describeDevice(userAgent: string, touchPoints = 0): { label: string; kind: DeviceKind } {
 	const ua = userAgent;
 	const browser = /Edg(?:e|A|iOS)?\//.test(ua) ? 'Edge' : /OPR\/|Opera/.test(ua) ? 'Opera'
@@ -18,12 +17,10 @@ export function describeDevice(userAgent: string, touchPoints = 0): { label: str
 export type Playing = Pick<MemberDevice, 'state'>;
 export const isPlaying = ({ state }: Playing) => !!state && !state.paused && state.track_id !== null;
 
-/** The player this member is listening on: the freshest state report among those that are playing. */
 export function activeDevice(devices: readonly MemberDevice[]): MemberDevice | undefined {
 	return devices.filter(isPlaying).sort((a, b) => a.state!.state_ago_ms - b.state!.state_ago_ms)[0];
 }
 
-/** Players with the same label get " (2)", " (3)" in a stable order so a row is never ambiguous. */
 export function nameDevices(devices: readonly MemberDevice[]): MemberDevice[] {
 	const byLabel = new Map<string, MemberDevice[]>();
 	for (const device of devices) byLabel.set(device.label, [...(byLabel.get(device.label) ?? []), device]);
@@ -37,7 +34,6 @@ export function nameDevices(devices: readonly MemberDevice[]): MemberDevice[] {
 	return devices.map((device) => ({ ...device, label: names.get(device.device_id) ?? device.label }));
 }
 
-/** Where a playing report has got to: its age when sent plus `elapsed` ms since the reply arrived. */
 export function positionAfter(device: MemberDevice, elapsed: number, durationMs?: number): number {
 	const { state } = device;
 	if (!state) return 0;

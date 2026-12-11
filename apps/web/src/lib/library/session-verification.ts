@@ -5,7 +5,6 @@ import { validSessionBinding as validBinding, type AccountSession } from '../aut
 
 export { validBinding };
 
-/** `protectedPlayer` is true only when the API says this account may use the protected player. */
 export type VerifiedSession = { binding: string; protectedPlayer: boolean };
 
 export async function readSession(signal: AbortSignal, owner: AccountSession): Promise<VerifiedSession | null> {

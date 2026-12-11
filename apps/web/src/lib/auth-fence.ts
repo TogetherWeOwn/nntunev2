@@ -20,7 +20,6 @@ function retireAccountSession() {
 	previous?.controller.abort();
 }
 
-// An abandoned write can leave its marker; don't guess when its cookie settled.
 const PENDING_PREFIX = 'nntune.auth.pending.v1.';
 let localEpoch = 0, pending = 0;
 function withStorage<T>(read: (storage: Storage) => T, fallback: T): T {
@@ -53,8 +52,8 @@ async function markMutation(): Promise<ClearMarker | undefined> {
 		return withStorage((storage) => {
 			storage.setItem(key, '');
 			return () => storage.removeItem(key);
-		}, undefined) ?? await caches.open(key).then(() => () => caches.delete(key)); // Empty name only.
-	} catch {} // Neither store recorded a marker.
+		}, undefined) ?? await caches.open(key).then(() => () => caches.delete(key));
+	} catch {}
 }
 const markBeforeDispatch = (signal: AbortSignal) => new Promise<ClearMarker | undefined>((resolve, reject) => {
 	signal.throwIfAborted();
@@ -68,7 +67,6 @@ const markBeforeDispatch = (signal: AbortSignal) => new Promise<ClearMarker | un
 });
 function invalidateGeneration(removeOnFailure = true): boolean {
 	if (withStorage<void | false>((storage) => storage.setItem(AUTH_GENERATION_KEY, crypto.randomUUID()), false) !== false) return true;
-	// Removal doesn't need quota. A later capture must have a new generation.
 	return removeOnFailure && withStorage<void | false>((storage) => storage.removeItem(AUTH_GENERATION_KEY), false) !== false;
 }
 async function readLock<T>(work: () => T | Promise<T>): Promise<T | undefined> {
@@ -78,17 +76,14 @@ async function readLock<T>(work: () => T | Promise<T>): Promise<T | undefined> {
 		});
 	} catch { return undefined; }
 }
-/** The account session a view already holds, current or not: a capture would replace a stale one, which a view mid-transition must keep. */
 export const heldAccountSession = () => account?.scope;
 
-/** Use run() for trusted dispatch and publication. Read-only captures require an existing generation. */
 export function captureAuthFence({ readOnly = false } = {}) {
 	const locks = globalThis.navigator?.locks;
 	if (!locks || typeof window === 'undefined') return;
 	const epoch = localEpoch;
 	return readLock(async () => {
 		if (receiptsBlocked()) return;
-		// Initialize once, while the outer shared lock excludes locked writes.
 		if (!readOnly && !generation()) await locks.request(`${AUTH_LOCK}.init`, () => {
 			if (!generation() && !receiptsBlocked()) invalidateGeneration(false);
 		});
@@ -117,7 +112,6 @@ export function captureAuthFence({ readOnly = false } = {}) {
 	});
 }
 
-/** Own the account data a mounted view publishes, including data kept after a request settles. */
 export function observeAccountSession(clear: () => void) {
 	const lifetime = new AbortController();
 	let observed: AccountSession | undefined;
@@ -127,7 +121,6 @@ export function observeAccountSession(clear: () => void) {
 		clear();
 	};
 	return {
-		/** Clear stale data before creating a new attempt, even if an event was missed. */
 		prepare() {
 			if (observed && !observed.isCurrent()) retire();
 		},
@@ -146,12 +139,10 @@ export function observeAccountSession(clear: () => void) {
 }
 
 type AuthIntent = { stale: Error; revocation?: { generation: string | undefined } };
-/** Mark before dispatch and hold until fetch settles (including response cookies). */
 export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Promise<T>, intent?: AuthIntent): Promise<T> {
 	if (typeof window === 'undefined') return dispatch();
 	const { stale, revocation } = intent ?? {};
 	if (revocation && (!revocation.generation || pending)) throw stale;
-	// Snapshot local sign-out before queuing, including an absent generation.
 	const original = stale && !revocation ? generation() : undefined;
 	const epoch = ++localEpoch;
 	pending++;
@@ -172,7 +163,6 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 			dispatched = true;
 			return await dispatch();
 		} finally {
-			// Rotate at settlement too so an intent captured mid-write cannot survive it.
 			if (!dispatched || invalidateGeneration()) clearLater(clear);
 		}
 	};
@@ -181,7 +171,6 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 		invalidation.dispatchEvent(new Event('invalidate'));
 		const locks = globalThis.navigator?.locks;
 		if (revocation) {
-			// Account-wide revocation requires immediate exclusive admission.
 			if (!locks) throw stale;
 			return await locks.request(AUTH_LOCK, { ifAvailable: true }, async (lock) => {
 				if (!lock || (await cacheReceiptsBlocked()) || pending !== 1 || receiptsBlocked() || revocation.generation !== generation()) throw stale;
@@ -198,7 +187,6 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 			const clear = !attempt && await markBeforeDispatch(signal);
 			if (clear) return await send(false, clear);
 		}
-		// No shared primitive was writable. Preserve ordinary auth's once-only fallback.
 		return await send(false);
 	} finally { pending--; }
 }

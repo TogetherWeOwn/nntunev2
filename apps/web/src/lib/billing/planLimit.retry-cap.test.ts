@@ -1,39 +1,6 @@
-/**
- * Protected acceptance tests: bound Retry-After waits before the paywall
- * countdown text and its per-second timer ever see them.
- *
- * This acceptance test is frozen; change it only through its owning work
- * item. The Builder builds on this branch and must not edit this file.
- *
- * Contract for `src/lib/billing/planLimit.ts`:
- *
- * - There is a single named upper bound, exported as
- *   `MAX_RETRY_AFTER_SECONDS`, equal to 3600 (one hour).
- * - `parseRetryAfter(headers, nowMs)` clamps EVERY wait above that bound to
- *   exactly the bound, for both header forms:
- *   - delta-seconds above the cap (e.g. `3601`, `86400`),
- *   - a 400-digit delta (`'9'.repeat(400)`) whose `parseInt` overflows to
- *     `Infinity` today,
- *   - a far-future HTTP-date (and a date only one second past the cap).
- *   The returned wait is therefore always finite, so countdown text derived
- *   from it never renders `Infinity`/`NaN`, and a per-second decrement of the
- *   wait (the paywall modal's timer discipline) always terminates at the
- *   try-again-now state (`formatCountdown(0)`).
- * - Waits at or below the cap are returned unchanged.
- * - Existing semantics are preserved exactly: delta `0` -> `0`, a past
- *   HTTP-date -> `0`, a missing header -> `null`, unparseable -> `null`.
- * - `toPaywallModel` on a 429 carries the capped wait and finite countdown
- *   text; no automatic retry/mutation behavior is added.
- *
- * Fake clocks/timers only — no real sleeps. The new export is read through a
- * dynamic import so static typecheck stays clean while it is missing; the
- * runtime assertion fails (RED) until the Builder exports it.
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formatCountdown, parseRetryAfter, toPaywallModel } from './planLimit.js';
 
-/** The one-hour cap this contract fixes. The Builder must match it exactly. */
 const CAP = 3600;
 
 const NOW = Date.parse('2026-10-15T12:00:00Z');

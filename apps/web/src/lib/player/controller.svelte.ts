@@ -33,10 +33,8 @@ export function createPlayerController(
 	const queueState = fromStore(queue);
 	let browserSession: PlaybackBinding | undefined;
 	let privateListening = $state.raw<PrivateListeningState>();
-	/** This player as the member's other players know it: the id its plays use, and the account that owns it. */
 	let device = $state.raw<{ id: string; owner: AccountSession; binding: string }>();
 	let activeGrant = $state.raw<BrowserPlaybackSource>();
-	// Retry keeps the media locator and attachment, and refreshes only this hint.
 	let grantExpiry: BrowserPlaybackSource['expired'];
 	function setActiveGrant(grant?: BrowserPlaybackSource) {
 		grantExpiry = grant?.expired;
@@ -55,20 +53,17 @@ export function createPlayerController(
 		privateListening = undefined;
 		device = undefined;
 	}
-	/** A tab that only browses is still a Connect device; the Play that follows keeps its id. */
 	function registerDevice(owner: AccountSession, binding: string) {
 		if (!browserPlayback || destroyed || device || !owner.isCurrent() || !validSessionBinding(binding)) return;
 		device = { id: crypto.randomUUID(), owner, binding };
 		owner.signal.addEventListener('abort', () => { if (!browserSession && device?.owner === owner) device = undefined; }, { once: true });
 	}
-	/** Playing needs a playback session; a tab that only registered gets its own now, from what registered it. */
 	function ensurePlaybackSession() {
 		if (!browserSession && device) bindBrowserPlayback(device.owner, device.binding);
 	}
 	function bindBrowserPlayback(owner: AccountSession, binding: string) {
 		if (!browserPlayback || destroyed || queue.purging || !owner.isCurrent() || !validSessionBinding(binding) ||
 			(browserSession?.owner === owner && browserSession.binding === binding)) return;
-		// A tab that registered before it played keeps its device object, so Connect does not restart.
 		const idle = browserSession || device?.owner !== owner || device.binding !== binding ? undefined : device;
 		if (browserSession) purgeAtAuthBoundary();
 		if (destroyed || !owner.isCurrent()) return;
@@ -80,7 +75,6 @@ export function createPlayerController(
 	}
 	function loadBrowserSession(entry: PlaybackBinding): Promise<PlaybackSession | undefined> {
 		return entry.loading ??= import('./browserPlaybackSession.js').then(({ createBrowserPlaybackSession }) => {
-			// A logout or rebinding can retire this owner while the chunk is loading.
 			if (browserSession !== entry || !entry.owner.isCurrent()) return;
 			return entry.active = createBrowserPlaybackSession(entry.owner, entry.binding, (state) => {
 				if (browserSession === entry) privateListening = state;
@@ -161,14 +155,11 @@ export function createPlayerController(
 		if (source) void media.playSelected(snapshot, index, source);
 	}
 
-	// Keyed messages can announce identical text again without replacing the live region.
 	function announceQueue(text: string, replay = false): void {
 		if (destroyed || queue.purging || (text === queueAnnouncement.text && !replay)) return;
 		queueAnnouncement = { text, version: queueAnnouncement.version + Number(replay) };
 	}
 
-	// A source round trip before Svelte flushes must not revive a retired node.
-	// This keys the render, independently of attachment and detach receipts.
 	let mediaRevision = $state(0);
 
 	function retireNativeHost(): void {
@@ -176,7 +167,6 @@ export function createPlayerController(
 		media.reset();
 	}
 
-	/** Pauses and lets go of this player's play, keeping the track selected; Play asks for a fresh one. */
 	function stopPlayback(): void {
 		const track = currentTrack(queue.snapshot);
 		if (!activeGrant || !track) return;
@@ -191,7 +181,6 @@ export function createPlayerController(
 		accountGeneration += 1;
 		retireBrowserPlayback();
 		// Svelte can deliver nested queue notifications after the purge returns.
-		// Don't accept new queue entries until fresh Library evidence arrives.
 		awaitingLibrary = true;
 		queue.purgeAtAuthBoundary(() => {
 			browseCopy.invalidate();
@@ -205,7 +194,6 @@ export function createPlayerController(
 		if (destroyed) return;
 		destroyed = true;
 		retireBrowserPlayback();
-		// Retire queue and copy receipts before media destruction can call native pause.
 		queue.destroy();
 		browseCopy.invalidate();
 		media.destroy();
@@ -216,7 +204,6 @@ export function createPlayerController(
 			(!library && awaitingLibrary && next.tracks.length > 0)) return false;
 		const receipt = queue.begin(next, kind, !!library);
 		let version = media.attachmentVersion;
-		// A callback can reset media without publishing a queue write (e.g. auth reset).
 		const isCurrent = () => (!library || library.isCurrent()) && grant?.isCurrent() !== false &&
 			queue.isCurrentOperation(receipt) && media.attachmentVersion === version;
 		if (library && next === queue.snapshot) {
@@ -240,7 +227,6 @@ export function createPlayerController(
 		const nextSource = grant?.streamUrl ?? streamFor(after);
 		const canPrepare = browserSession && after && queue.hasLibraryTrack(after.id);
 		if (trackChanged || streamFor(before) !== nextSource) {
-			// Sample the live element before retiring its queued volumechange events.
 			media.observeSound();
 			if (!isCurrent()) return false;
 			const rate = media.speed.observe();
@@ -264,7 +250,6 @@ export function createPlayerController(
 		} else {
 			clearMiniPlayerHint();
 		}
-		// Hint listeners run synchronously and can retire this operation too.
 		return isCurrent();
 	}
 
@@ -276,7 +261,6 @@ export function createPlayerController(
 		const ownsSnapshot = () => !queue.purging && isCurrent() && !destroyed && generation === accountGeneration;
 		if (!ownsSnapshot()) return false;
 		const { next, sources } = queue.prepareLibrary(items);
-		// The caller's UI work runs inline; the guarded commit rechecks both receipts afterward.
 		beforeCommit?.(next !== queue.snapshot);
 		if (!commitQueue(next, 'replace', { sources, isCurrent: ownsSnapshot })) return false;
 		if (sources.size) awaitingLibrary = false;
@@ -287,8 +271,6 @@ export function createPlayerController(
 		return commitQueue(next, 'replace');
 	}
 
-	// These callbacks edit the live snapshot synchronously. The renderer owns
-	// gesture validation, confirmation and focus recovery.
 	function moveQueuedTrack(from: number, to: number): boolean {
 		const state = queue.snapshot;
 		const moved = state.tracks[from];
@@ -307,7 +289,6 @@ export function createPlayerController(
 		if (next === state) return false;
 		const title = removed.title?.trim() ? removed.title : removed.id;
 		if (!commitQueue(next, 'remove')) return false;
-		// Distinct rows with equal titles still replay in the stable live region.
 		announceQueue(`${title} removed from the queue.`, true);
 		return true;
 	}

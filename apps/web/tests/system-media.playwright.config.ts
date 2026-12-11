@@ -1,7 +1,6 @@
 import { defineConfig } from '@playwright/test';
 import base from '../playwright.config.js';
 
-/** Test-only isolation: never reuse a different worktree's default-port preview. */
 export default defineConfig({
 	...base,
 	testDir: '.',

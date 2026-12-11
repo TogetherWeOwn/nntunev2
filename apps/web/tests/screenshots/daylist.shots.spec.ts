@@ -29,7 +29,6 @@ const test = base.extend<object, { origin: string }>({
 
 const failure = (status: number) => ({ status, headers: { 'x-request-id': '0123456789abcdef' }, json: { code: 'x', message: 'x', retryable: false } });
 
-/** `reply` replaces the default Daylist: a body, or an error status. */
 async function open(page: Page, origin: string, reply?: object | number) {
 	await installCatalogueMocks(page);
 	await installPlaylistMocks(page);

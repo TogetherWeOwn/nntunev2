@@ -1,8 +1,3 @@
-# NNTune web frontend (SvelteKit via adapter-cloudflare). Build first with
-# `pnpm --dir apps/web build`, then `wrangler deploy --env production`
-# (see .github/workflows/deploy-production.yml). `main`/`assets` paths are the
-# adapter-cloudflare output layout (svelte.dev/docs/kit/adapter-cloudflare).
-# The session service binding lets the Web Worker validate app cookies.
 name = "nntune-web"
 main = ".svelte-kit/cloudflare/_worker.js"
 compatibility_date = "2026-10-01"
@@ -21,13 +16,6 @@ directory = ".svelte-kit/cloudflare"
 
 [env.staging]
 name = "nntune-web-staging"
-# Staging catch-all: the api Worker owns the more specific
-# `staging.nntune.com/v1/*`, `staging.nntune.com/healthz` and
-# `staging.nntune.com/api/test-codes` routes, and the most specific route
-# wins, so those paths reach the api Worker while every other path —
-# including this Worker's own /api/* surfaces — stays here. Same host by
-# design: the session cookie is SameSite=Lax, so the frontend and the API
-# must be same-site over HTTPS. See config/staging.json.
 [[env.staging.routes]]
 pattern = "staging.nntune.com/*"
 zone_name = "nntune.com"

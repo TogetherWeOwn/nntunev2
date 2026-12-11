@@ -1,15 +1,5 @@
 import type { IconName } from './icons.js';
 
-/**
- * String-key table for design-layer copy. Keys ship now so localisation
- * is a translation file later, not a retrofit: each key is a stable
- * dotted path, each value below is the English default.
- *
- * Icon entries are fallback accessible names only. Actionable hosts pass
- * the visible action name (Play, Next track, Save to Liked Songs) as the
- * label prop instead; the table keeps decorative-but-named uses and
- * automated checks honest in the meantime.
- */
 export type DesignStringKey = `design.icon.${IconName}`;
 
 export const DESIGN_STRINGS_EN: Record<DesignStringKey, string> = {

@@ -8,7 +8,6 @@ export type BrowseTile = {
 	title: string;
 	href: string;
 	icon: IconName;
-	/** Degrees added to the accent's hue; keep clear of green. */
 	hue: number;
 	genres?: true;
 };

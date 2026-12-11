@@ -1,11 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Builder-owned regression pin: an explicit seek to the exact end while
- * transport is active must be made intentional before the native end events
- * arrive, rather than looking like a completed track and advancing the queue.
- */
-
 type EndSeekProbe = {
 	playCalls: number;
 	pauseCalls: number;
@@ -103,8 +97,6 @@ test('exact end timestamp pauses active transport before native completion can a
 for (const settlement of ['resolve', 'reject'] as const) {
 	test(`exact end timestamp cancels pending playback before late ${settlement}`, async ({ page }) => {
 		await openPlayer(page);
-		// Hold native completion until after promise settlement: otherwise its
-		// stop events could invalidate the play and hide a missing cancellation.
 		await mockMediaThatEndsAtDuration(page, false);
 		const queueBefore = await page.getByTestId('queue-item').evaluateAll((rows) =>
 			rows.map((row) => row.getAttribute('data-track-id'))
@@ -126,7 +118,6 @@ for (const settlement of ['resolve', 'reject'] as const) {
 			await Promise.resolve();
 			await Promise.resolve();
 		}, settlement);
-		// Neither a stale success nor a stale AbortError may replace the pause.
 		await expect(page.getByTestId('player-status')).toHaveText('Status: paused');
 
 		await page.getByTestId('demo-audio').evaluate((node) => {

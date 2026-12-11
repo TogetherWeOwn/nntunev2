@@ -1,23 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BillingApiError, fetchUsage } from './billingClient';
 
-/**
- * Protected acceptance surface: successful (HTTP 200) GET /v1/me/usage
- * payloads must be validated at the client boundary before any caller
- * evaluates or renders them.
- *
- * Contract under test:
- * - `period` is required and uses the existing `YYYY-MM` shape.
- * - `streamSecondsMonth` is a required finite, nonnegative number.
- * - `resetsAt` is a required real ISO date string.
- * - Unknown extra fields are allowed (including the retired
- *   `concurrentNow`, `libraryTracks` and `ingestToday`); valid zero
- *   usage is preserved.
- * - Anything else rejects (so loaders take their existing recoverable
- *   failure path) instead of resolving with malformed or fabricated data.
- * - HTTP error semantics (401/404/402/429) are unchanged.
- */
-
 const VALID = {
 	period: '2026-10',
 	streamSecondsMonth: 3661,
@@ -26,16 +9,10 @@ const VALID = {
 
 const NUMERIC_FIELDS = ['streamSecondsMonth'] as const;
 
-/** HTTP 200 with a JSON-serialized body, as a real endpoint would send. */
 function jsonOk(body: unknown): typeof fetch {
 	return vi.fn(async () => new Response(JSON.stringify(body), { status: 200 })) as typeof fetch;
 }
 
-/**
- * HTTP 200 whose parsed JSON value is returned verbatim. Needed for
- * NaN/Infinity, which JSON.stringify would silently rewrite to null
- * before the client ever saw them.
- */
 function rawOk(body: unknown): typeof fetch {
 	return vi.fn(async () => ({
 		ok: true,
@@ -51,7 +28,6 @@ function without(field: string): Record<string, unknown> {
 	return copy;
 }
 
-/** Malformed payloads must never surface as a 401/404/402/429 billing error. */
 async function expectMalformedRejection(fetchFn: typeof fetch) {
 	const failure = await fetchUsage(fetchFn).catch((e: unknown) => e);
 	expect(failure).toBeInstanceOf(Error);

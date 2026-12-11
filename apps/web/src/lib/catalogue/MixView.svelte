@@ -43,7 +43,6 @@
 	const isSaved = $derived(!!savedAs);
 	const tint = $derived(mix && `color-mix(in srgb, var(--nt-accent) ${mixTint(mix.id).strength}%, var(--nt-bg))`);
 
-	// A saved mix is a playlist the member owns and may edit, so saving again opens it rather than deleting it.
 	async function toggleSaved() {
 		if (!mix) return;
 		if (savedAs) return void goto(playlistHref(savedAs.id));

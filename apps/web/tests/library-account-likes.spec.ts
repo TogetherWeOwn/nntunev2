@@ -236,7 +236,6 @@ for (const cause of ['shelf overlap', 'retirement overlap', 'shelf mismatch', 'r
 		if (overlap) await page.evaluate(() => navigator.locks.request('nntune.auth.cookie-transition.v1',
 			() => localStorage.setItem('nntune.auth.generation.v1', 'new-generation')));
 		finish.resolve();
-		// A mismatched binding says so; a receipt overtaken mid-read publishes nothing at all.
 		if (!overlap) await expect(page.getByRole('main').getByRole('alert')).toBeVisible();
 		await expect(page.getByText('Coral Horizon')).toHaveCount(0);
 		expect(await page.evaluate((key) => localStorage.getItem(key), KEY)).toBe(JSON.stringify([TRACK]));
@@ -306,7 +305,6 @@ test('an auth fence invalidation dismisses the open preference menu without refr
 	page.on('request', (request) => {
 		if (new URL(request.url()).pathname === '/api/library') reloads.push(request.url());
 	});
-	// Deliver only the fence event, not a Library auth-transition notification.
 	await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key: 'nntune.auth.generation.v1' })));
 	await expect(page.getByTestId('track-context-menu')).toHaveCount(0);
 	await expect(row).toBeVisible();

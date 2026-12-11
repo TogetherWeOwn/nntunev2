@@ -54,7 +54,6 @@ test('an open private player refuses to switch tracks at cohort cutoff', async (
 	});
 	await page.route(`${mediaPrefix}**`, async (route) => {
 		const body = grantedMedia.get(route.request().url());
-		// Keep media already granted independent of the new-grant cutoff in this fixture.
 		if (!body || !await bound(route.request())) return route.fulfill({ status: 404 });
 		return serveFlac(route, body);
 	});
@@ -92,8 +91,6 @@ test('an open private player refuses to switch tracks at cohort cutoff', async (
 	await expect(current).toHaveAttribute(player.queueId, first.id);
 	await expect(audio).toHaveAttribute('src', originalSource);
 
-	// Observe a quiet interval after the failure is announced, then count all attempts
-	// since navigation to catch retries dispatched before the feedback was rendered.
 	await expect(page.waitForRequest((request) => request.url() === playsUrl, { timeout: 750 })).rejects.toThrow(errors.TimeoutError);
 	expect(grants.map((request) => request.postDataJSON()), 'One accepted start and one denied switch, with no automatic retry').toEqual([
 		{ track_id: first.id, session_id: sessionId }, { track_id: second.id, session_id: sessionId }

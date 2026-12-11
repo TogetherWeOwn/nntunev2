@@ -60,7 +60,6 @@ test('Home, the hub and a mix page share one read, and saving a mix keeps one pl
 	await expect(missing.getByRole('button', { name: `Request ${gone[0]!.title}` })).toBeVisible();
 	await expect(missing.getByRole('button', { name: /^Play / })).toHaveCount(0);
 
-	// One read for all three pages, steered by the saved artists and nothing else.
 	expect(mixes.requests).toHaveLength(1);
 	expect(mixes.requests[0]!.searchParams.get('follow')).toBe(artists[1]!.mbid);
 
@@ -70,7 +69,6 @@ test('Home, the hub and a mix page share one read, and saving a mix keeps one pl
 	await expect(save).toHaveAttribute('aria-pressed', 'true');
 	expect([...playlists.playlists.values()]).toMatchObject([{ name: 'Daily Mix 1 · 9 Dec', track_mbids: body.mixes[0]!.tracks.map((track) => track.mbid) }]);
 
-	// Saving again opens the playlist the member now owns instead of making or deleting one.
 	await page.goBack();
 	await page.getByRole('link', { name: 'Daily Mix 1', exact: true }).click();
 	await expect(save).toHaveAttribute('aria-pressed', 'true');
@@ -104,7 +102,6 @@ test('an unknown mix says so, and a failed read can be retried', async ({ page }
 	await expect(page.getByRole('link', { name: 'Back to Made For You' })).toHaveAttribute('href', '/made-for-you');
 });
 
-// Screenshots: MFY_SHOTS=<dir> writes the hub, a mix page and the Home shelf at three widths.
 const shotDir = process.env['MFY_SHOTS'];
 const views = { desktop: { width: 1440, height: 900 }, foldable: { width: 720, height: 900 }, phone: { width: 390, height: 844 } } as const;
 

@@ -75,7 +75,6 @@ test('natural advance keeps the selected speed when the next private track start
 	await speed.selectOption('1.5');
 	await expect(audio).toHaveJSProperty('playbackRate', 1.5);
 
-	// Capture the rate when the destination starts, before a later update can mask a reset.
 	const transition = await page.evaluateHandle(({ audioId, firstSource, secondSource }) => {
 		const playback: { endedAtRate?: number; startedAtRate?: number } = {};
 		const observe = (event: Event) => {
@@ -89,7 +88,6 @@ test('natural advance keeps the selected speed when the next private track start
 		return playback;
 	}, { audioId: player.audio, firstSource, secondSource });
 
-	// Let the first FLAC finish at the selected speed and advance through the normal end handler.
 	await expect(active).toHaveAttribute(player.queueId, second.id, { timeout: 15_000 });
 	await expect(transport.getByTestId('library-now-playing')).toHaveText(second.title);
 	await expect.poll(() => transition.jsonValue(), 'native rates at first completion and second start')

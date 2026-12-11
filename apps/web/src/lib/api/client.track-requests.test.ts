@@ -58,7 +58,6 @@ describe('readTrackRequests', () => {
 		const unlimited = { limit: null, used: 9, remaining: null, resets_at: 1_796_083_200 };
 		const read = (body: object) => client(200, { ...body, session_binding: BINDING }).api.readTrackRequests(signal());
 		await expect(read({ eligible: true, quota: unlimited, requests: [] })).resolves.toMatchObject({ quota: unlimited });
-		// A quota lowered below this month's usage reports none left.
 		const lowered = { limit: 2, used: 5, remaining: 0, resets_at: 1_796_083_200 };
 		await expect(read({ eligible: true, quota: lowered, requests: [] })).resolves.toMatchObject({ quota: lowered });
 		await expect(read({ eligible: false, quota: null, requests: [] }))

@@ -25,7 +25,7 @@ export function bindSystemSeek(session: MediaSessionLike, owner: SystemSeekOwner
 				const { seekTime, seekOffset = RELATIVE_JUMP_SECONDS } = details, seconds = name === 'seekto' ? seekTime : seekOffset;
 				if (typeof seconds !== 'number' || !Number.isFinite(seconds) || (name === 'seekto' ? seconds < 0 : seconds <= 0)) return;
 				const intent = owner.positionIntent(), ownsIntent = () => owner.matches() && active() && owner.positionIntent() === intent;
-				let retired = false; // Loss retires the registration, but this attempt may still report it.
+				let retired = false;
 				const unavailable = () => {
 					if (!active() || !owner.matches() || !active()) return;
 					refresh(false);

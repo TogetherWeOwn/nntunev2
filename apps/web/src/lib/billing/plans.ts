@@ -1,26 +1,9 @@
-/**
- * Plan matrix for the NNTune billing UI (ADR 0004 as revised 2026-11-03:
- * Plus / Pro / Max, no trial, no free tier).
- *
- * The `plans` table is the one runtime source for prices and caps; the
- * signed-in pricing page hydrates from `GET /v1/plans` and merges those
- * numbers over the names/blurbs here (`planFromDTO`). This module is the
- * frontend fallback + display-metadata mirror for signed-out visitors —
- * the same parity-mirror role the backend `PlanId` enum plays. Prices are
- * proposals until the owner confirms them for live billing (spec §2.1).
- *
- * Security: this module is display-only. Enforcement happens server-side
- * (the API worker reads `subscriptions` + `plans` + the stream-play
- * ledger fold). Never gate access on these client values.
- */
-
 export interface Plan {
 	id: string;
 	name: string;
 	priceCents: number;
 	streamHoursMonth: number;
 	maxConcurrentStreams: number;
-	/** False only for the reserved `free` row: shown nowhere, chosen never. */
 	selectable: boolean;
 	blurb: string;
 }
@@ -44,14 +27,6 @@ export function isValidPlanRow(value: unknown): value is PlanDTO {
 	);
 }
 
-/**
- * Max blurb from the live cap, never a second hard-coded figure: the
- * static row and `planFromDTO` share this, so a plans-table change can
- * never leave the blurb quoting hours the quota cell contradicts. The
- * "unlimited" wording (spec §2.1) is allowed only with the figure
- * present, and only while the figure is a physical month ceiling
- * (31 days × 24 h = 744) — below that the blurb states the hours plainly.
- */
 function maxBlurb(streamHoursMonth: number): string {
 	return streamHoursMonth >= 744
 		? `Unlimited listening — ${streamHoursMonth} hours a month, every hour there is.`
@@ -93,8 +68,6 @@ export const PLANS: Plan[] = [
 		streamHoursMonth: 750,
 		maxConcurrentStreams: 1,
 		selectable: true,
-		// `maxBlurb` keeps the "unlimited" wording (spec §2.1) next to the
-		// live figure; the pricing page's hours fact shows it too.
 		blurb: maxBlurb(750)
 	}
 ];
@@ -107,18 +80,10 @@ export function listPlans(): Plan[] {
 	return [...PLANS];
 }
 
-/** Plans a visitor may actually choose (the reserved `free` row never). */
 export function listSelectablePlans(): Plan[] {
 	return PLANS.filter((p) => p.selectable);
 }
 
-/**
- * Merge one `GET /v1/plans` row over the static display metadata: prices
- * and caps come from plan data (never a second hard-coded copy in the
- * page), names/blurbs stay frontend copy. Unknown ids return undefined —
- * the client cannot name a plan it has no copy for, so it never renders
- * or offers it.
- */
 export function planFromDTO(dto: PlanDTO): Plan | undefined {
 	if (!isValidPlanRow(dto)) return undefined;
 	const base = getPlan(dto.id);
@@ -129,8 +94,6 @@ export function planFromDTO(dto: PlanDTO): Plan | undefined {
 		streamHoursMonth: dto.streamHoursMonth,
 		maxConcurrentStreams: dto.maxConcurrentStreams,
 		selectable: base.selectable && dto.selectable,
-		// Quota-dependent copy regenerates from the hydrated cap so the
-		// blurb can never quote a superseded figure next to the new quota.
 		blurb: dto.id === 'max' ? maxBlurb(dto.streamHoursMonth) : base.blurb
 	};
 }
@@ -145,16 +108,10 @@ export function formatPricePerMonth(plan: Plan): string {
 	return `$${plan.priceCents / 100}/mo`;
 }
 
-/**
- * Exposed accessible name for a paid plan's pricing-page button. The name
- * always carries the plan, so assistive tech can tell the tiers apart even
- * though the visible label stays a shared "Choose" / "Starting…".
- */
 export function planButtonName(plan: Plan, pendingPlanId: string | null): string {
 	return pendingPlanId === plan.id ? `Starting ${plan.name}…` : `Choose ${plan.name}`;
 }
 
-/** Stream cap in seconds (plans table stores hours). */
 export function streamCapSeconds(plan: Pick<Plan, 'streamHoursMonth'>): number {
 	return plan.streamHoursMonth * 3600;
 }
@@ -162,7 +119,6 @@ export function streamCapSeconds(plan: Pick<Plan, 'streamHoursMonth'>): number {
 const BILLING_DATE_RE =
 	/^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d))?$/;
 
-/** Parse an ISO calendar date or zoned timestamp without accepting date rollover. */
 export function parseBillingDate(value: unknown): number | null {
 	if (typeof value !== 'string') return null;
 	const match = BILLING_DATE_RE.exec(value);
@@ -176,52 +132,24 @@ export function parseBillingDate(value: unknown): number | null {
 	return Number.isFinite(instant) ? instant : null;
 }
 
-/**
- * Minimal subscription shape for plan resolution. Kept structural (instead
- * of importing SubscriptionDTO) so this module stays dependency-free.
- * `state` is the server-derived account state (spec §4); when present it
- * is authoritative for display — the client never re-derives entitlement
- * windows the server already resolved.
- */
 export interface SubscriptionRef {
 	planId: string | null;
 	status: string | null;
 	state?: 'no_subscription' | 'active' | 'lapsed';
-	/** End of the past-due grace window (ADR 0002 rule 4); null/omitted when none. */
 	graceUntil?: string | null;
 }
 
 export interface EffectivePlan {
 	plan: Plan;
-	/**
-	 * True when the subscription is missing, unknown, or not entitlement-
-	 * granting: the caller is seeing reserved defaults, not the user's
-	 * real plan, and must say so instead of naming a paid tier.
-	 */
 	planUnknown: boolean;
 }
 
-/**
- * True while a past-due subscription is still inside its grace window
- * (ADR 0002 rule 4): the server keeps enforcing the real plan's caps, so
- * the UI must score usage against them too. An unparseable or missing
- * window fails closed to lapsed.
- */
 function inGraceWindow(subscription: SubscriptionRef, now: Date): boolean {
 	if (subscription.status !== 'past_due') return false;
 	const graceEnd = parseBillingDate(subscription.graceUntil);
 	return graceEnd !== null && graceEnd > now.getTime();
 }
 
-/**
- * Display plan: the server-derived `active` state on a known paid tier,
- * or (for payloads without a state) an `active` paid subscription /
- * `past_due` inside its grace window; the reserved 0-hour row with
- * `planUnknown` otherwise. There is no trial state to confirm — a stored
- * `trialing` status is unknown to the current model and fails closed
- * like every other non-entitling status. This does not enforce access:
- * the server remains authoritative.
- */
 export function resolveEffectivePlan(
 	subscription: SubscriptionRef | null,
 	now: Date = new Date()
@@ -240,7 +168,6 @@ export function resolveEffectivePlan(
 	return { plan: getPlan('free')!, planUnknown: true };
 }
 
-/** Next upgrade step for prompts, or null when already at the top. */
 export function nextPlan(id: string): Plan | undefined {
 	const order = ['free', 'plus', 'pro', 'max'];
 	const idx = order.indexOf(id);

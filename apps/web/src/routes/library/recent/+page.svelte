@@ -63,7 +63,6 @@
 					if (listed) items = recentPlayItems(await listed.items);
 				} catch (error) {
 					if (error instanceof ApiError && error.status === 401) throw error;
-					// A missing catalogue label is not a missing play.
 				}
 			}
 			if (!await publish({ kind: 'ready', plays, items }) && !signal.aborted) view = { kind: 'error' };
@@ -110,7 +109,6 @@
 {#snippet cover()}<div style="display:grid;place-items:center;background:linear-gradient(135deg, var(--nt-accent), color-mix(in srgb, var(--nt-accent) 35%, var(--nt-shell-pane)));color:var(--nt-accent-fg)"><Icon name="clock" size={96} /></div>{/snippet}
 {#snippet meta()}<span>{rowsSummary(rows)}</span>{/snippet}
 
-<!-- Inline styles on purpose: a style block adds a CSS asset to the app entry, and /login has under 10 B of JS budget left. -->
 <main class="nt-workbench-page nt-signed-page" id="main-content" style="display:grid;align-content:start;gap:var(--nt-space-px-24)">
 	{#if view.kind === 'ready' && rows.length > 0}
 		<CollectionHeader eyebrow="History" title="Recently played" {cover} {meta} />

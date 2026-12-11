@@ -5,7 +5,6 @@
 
 	let { mediaRevision, streamUrl, play, attachNativeAudio, notice }: ProtectedViewProps = $props();
 
-	// The node only hosts the attachment: the sound comes from the engine, so nothing here is an <audio> element.
 	function host(node: HTMLElement) {
 		const audio = untrack(() => new EngineAudio(node, streamUrl, play, notice));
 		// iOS keeps Web Audio playing in the background only for a playback session.

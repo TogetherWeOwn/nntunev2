@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { qrMatrix, qrSvg, readableAccent } from './qr.js';
 
-// Rows decode to "x" with jsQR; a change here must be re-proved by scanning, not by updating the rows.
 const X_V1 = [
 	'#######.#.....#######',
 	'#.....#..#.#..#.....#',

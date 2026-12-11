@@ -48,7 +48,6 @@ test('private playback resumes from a backward seek made while playing', async (
 		node.addEventListener('seeked', (event) => {
 			if (!event.isTrusted || node.paused) return;
 			observed.landed = node.currentTime;
-			// Watch the settled timeline before Pause can change it.
 			for (const type of ['seeking', 'emptied', 'loadstart']) {
 				node.addEventListener(type, () => observed.discontinuities.push(type));
 			}

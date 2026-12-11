@@ -47,7 +47,6 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 					{
 						label: 'date-only',
 						currentPeriodEnd: '2026-11-15',
-						// Existing display treats a date-only string as UTC midnight.
 						displayDate: '11/14/2026',
 						cancelAtPeriodEnd: false
 					},
@@ -62,8 +61,6 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 			for (const { label, currentPeriodEnd, displayDate, cancelAtPeriodEnd } of periodEnds) {
 				test(`${status} with ${label} period end`, async ({ page }, testInfo) => {
 					const calls: Array<{ path: string; method: string }> = [];
-					// Only a stored `active` folds to the server's active state;
-					// every other stored status (trialing included) is lapsed.
 					const confirmed = status === 'active';
 					const paidPilot = confirmed && cancelAtPeriodEnd;
 					await page.route('**/v1/**', (route) => {
@@ -83,8 +80,6 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 								resetsAt: '2026-11-01T00:00:00Z'
 							} });
 						}
-						// Valid plan rows at the mirror caps, so the page's
-						// /v1/plans hydration runs without moving the meter.
 						if (path === '/v1/plans') {
 							return route.fulfill({ json: { plans: [
 								{ id: 'free', priceCents: 0, streamHoursMonth: 0, maxConcurrentStreams: 1, selectable: false },
@@ -93,7 +88,6 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 								{ id: 'max', priceCents: 2500, streamHoursMonth: 750, maxConcurrentStreams: 1, selectable: true }
 							] } });
 						}
-						// Keep every API request local, including an unexpected checkout.
 						return route.fulfill({ status: 503, json: { message: 'Fixture portal unavailable' } });
 					});
 
@@ -118,8 +112,6 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 					} else {
 						await expect(plan).not.toContainText('cancels at period end');
 					}
-					// No trial product state exists: trial wording never renders,
-					// including for a legacy stored `trialing`.
 					await expect(plan).not.toContainText('trial ends');
 					await expect(page.getByRole('heading', { name: 'Usage for 2026-10' })).toHaveCount(confirmed ? 1 : 0);
 					const manage = page.getByRole('button', {
@@ -127,8 +119,6 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 					});
 					await expect(manage).toBeEnabled();
 					await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
-					// The page hydrates caps from /v1/plans after the loader's
-					// two reads; wait for that third call before the exact list.
 					await expect.poll(() => calls.length).toBe(3);
 					if (paidPilot) await expect(page.getByText(/50\.0 \/ 301 hrs/)).toBeVisible();
 					await expect(page.getByRole('button', { name: 'Upgrade to max' })).toHaveCount(confirmed && !paidPilot ? 1 : 0);

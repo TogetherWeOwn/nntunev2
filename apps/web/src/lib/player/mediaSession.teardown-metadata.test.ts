@@ -7,14 +7,6 @@ import {
 } from './mediaSession.js';
 import { DEMO_TRACKS } from './queue.js';
 
-/**
- * Teardown metadata-setter isolation: `clearMediaSession` (track === null
- * path) sets `session.metadata = null` before clearing any action handler.
- * A setter that rejects null must not prevent the four handler clears or
- * throw out of teardown; OS controls are global and would otherwise keep
- * driving a destroyed page.
- */
-
 const BASE = 'https://example.test';
 const ACTIONS = ['nexttrack', 'previoustrack', 'play', 'pause'] as const;
 type Action = (typeof ACTIONS)[number];
@@ -32,11 +24,6 @@ function handlerSet() {
 	};
 }
 
-/**
- * Session whose metadata setter throws only on null assignment (the
- * teardown clear). Non-null metadata stores normally so the prepopulate
- * step can establish a live session.
- */
 function nullRejectingSession(attempts: Action[], failingAction: Action | null) {
 	const handlers = new Map<string, (() => void) | null>();
 	let stored: unknown = null;
@@ -63,7 +50,6 @@ describe('mediaSession teardown metadata-setter isolation', () => {
 		const { session, handlers } = nullRejectingSession(attempts, null);
 		const options = { session, MetadataCtor: FakeMetadata, baseUrl: BASE };
 
-		// Prepopulate callbacks + metadata so teardown proves replacement.
 		applyMediaSession(DEMO_TRACKS[1]!, handlerSet(), options);
 		expect(session.metadata).toBeInstanceOf(FakeMetadata);
 		expect(handlers.get('nexttrack')).toBeTypeOf('function');
@@ -75,9 +61,7 @@ describe('mediaSession teardown metadata-setter isolation', () => {
 		}).not.toThrow();
 
 		expect(cleared).toBe(true);
-		// Every handler clear is attempted despite the metadata throw.
 		expect(attempts).toEqual([...ACTIONS]);
-		// Supported actions are cleared.
 		for (const action of ACTIONS) {
 			expect(handlers.get(action), action).toBeNull();
 		}
@@ -110,7 +94,6 @@ describe('mediaSession teardown metadata-setter isolation', () => {
 
 		expect(cleared).toBe(true);
 		expect(attempts).toEqual([...ACTIONS]);
-		// Survivors land as null despite both failure modes.
 		expect(handlers.get('nexttrack')).toBeNull();
 		expect(handlers.get('play')).toBeNull();
 		expect(handlers.get('pause')).toBeNull();

@@ -50,7 +50,6 @@
 		request = attempt;
 		try {
 			const fence = previous ?? await account.capture();
-			// Guard dispatch and publication, not the intervening network wait.
 			const sent = fence && await fence.run(() => attempt.signal.aborted ? undefined : {
 				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: fence } }), attempt.signal)
 					.then((value) => () => apply(value, fence), (cause) => () => fail(cause))

@@ -9,8 +9,6 @@ import {
 } from './helpers/private-music-fixture.js';
 import { nextButton, queueSong } from './helpers/library-page.js';
 
-// Measures the sound that reaches the audio destination, not the element's own events, so a gap or a
-// dip that only the listener would hear is visible. Run: pnpm --dir apps/web exec playwright test playback-transition
 const { library, player } = PRIVATE_MUSIC;
 const listener = 'synthetic-listener';
 const binding = 'A'.repeat(43);
@@ -44,7 +42,6 @@ const levelClips = (levels: readonly number[]): Clip[] => levels.map((db, i) => 
 	id: clipId(i + 1), title: `Level ${i + 1}`, playId: playId('abc'[i]!), body: wav(330 + 110 * i, db, 20), type: 'audio/wav', durationMs: 20_000
 }));
 
-/** Routes the signed-in listener's library, grants and media; `refuseEarly` refuses that many auto-advance grants. */
 async function serve({ page, context, origin }: Env, clips: readonly Clip[], { grantDelayMs = 0, refuseEarly = 0 } = {}) {
 	const grantUrl = origin + player.plays;
 	const grants: { track_id: string; auto_advance?: boolean }[] = [];
@@ -93,7 +90,6 @@ async function serve({ page, context, origin }: Env, clips: readonly Clip[], { g
 const setPrefs = (page: Page, prefs: { normalise: boolean; crossfadeSeconds: number }) =>
 	page.addInitScript(([key, value]) => localStorage.setItem(key!, value!), [PLAYBACK_PREFS_STORAGE_KEY, JSON.stringify(prefs)]);
 
-/** Queues every clip, plays the first and resolves once it is audibly playing. `early: false` keeps only the end-of-track advance. */
 async function play({ page, origin }: Env, clips: readonly Clip[], grantUrl: string, { early = true } = {}) {
 	await page.goto(origin + library.path);
 	if (!early) await page.evaluate(() => { (globalThis as { __nntuneEarlyTransition?: boolean }).__nntuneEarlyTransition = false; });
@@ -116,7 +112,6 @@ async function seekToTail(audio: Locator, seconds: number) {
 	await audio.evaluate((node: HTMLAudioElement, left) => { node.currentTime = node.duration - left; }, seconds);
 }
 
-/** Waits for the old element to end, then for the new track to be steady, and returns the whole recording. */
 async function recordHandover(page: Page, outgoing: string) {
 	const ended = await audioEvent(page, 'ended', outgoing);
 	await waitForPageTime(page, ended.t + 1800);
@@ -140,13 +135,11 @@ test('gapless: the next track follows the old one with no silent gap, where the 
 	test.setTimeout(120_000);
 	const clips = tonePair(), [first, second] = clips as [Clip, Clip];
 
-	// Each run gets its own page: the queue survives a reload in sessionStorage, so a second run on the same page would start on track two.
 	const measure = async (early: boolean) => {
 		const page = await context.newPage();
 		const env = { page, context, origin };
 		await installAudioProbe(page);
 		await setPrefs(page, { normalise: false, crossfadeSeconds: 0 });
-		// A 400 ms grant round trip stands in for the real API, which the local fixture answers in a millisecond.
 		const { grantUrl } = await serve(env, clips, { grantDelayMs: 400 });
 		const { audio, source } = await play(env, clips, grantUrl, { early });
 		await seekToTail(audio, 4);

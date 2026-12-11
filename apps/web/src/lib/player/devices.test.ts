@@ -2,7 +2,6 @@ import { expect, test } from 'vitest';
 import type { MemberDevice } from './devicesApi.js';
 import { activeDevice, describeDevice, nameDevices, positionAfter } from './devices.js';
 
-// A report's age is what ranks players; `seen_ago_ms` only says the player is still syncing.
 const row = (device_id: string, state_ago_ms: number, paused: boolean | null, label = 'Chrome on Linux'): MemberDevice => ({
 	device_id, label, kind: 'desktop', is_self: false, seen_ago_ms: 0,
 	state: paused === null ? null : { track_id: 'track', position_ms: 10_000, paused, volume: 80, state_ago_ms }

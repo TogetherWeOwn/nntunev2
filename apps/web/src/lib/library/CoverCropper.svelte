@@ -1,8 +1,4 @@
 <script lang="ts">
-	/**
-	 * Frames a picked photo as a square and hands back a 512x512 JPEG. Drag moves the photo, the
-	 * slider, the wheel or +/- zoom, and the arrow keys move it when the frame has focus.
-	 */
 	import { onMount } from 'svelte';
 	import { clampCrop, exportCover, startCrop, zoomCrop, type Crop } from './cover-crop.js';
 

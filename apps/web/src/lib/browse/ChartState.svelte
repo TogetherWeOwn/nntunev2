@@ -6,7 +6,6 @@
 
 	let { view, retry, ready, inline = false }: {
 		view: ChartView<T>; retry: () => void; ready: Snippet<[T[]]>;
-		/** A short line in place of the full empty state, for a chart that sits beside another. */
 		inline?: boolean;
 	} = $props();
 </script>

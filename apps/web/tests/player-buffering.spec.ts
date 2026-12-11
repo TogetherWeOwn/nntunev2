@@ -1,11 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Protected, offline acceptance: native media boundary is mocked, real page
- * handlers/rendering/queue/shortcuts are not. No decoder or live stall needed.
- * Existing player-status is the concise, visible polite live/status region.
- * Only text semantics are pinned; no spinner, animation, or exact recovery copy.
- */
 type Control = {
 	resolve: () => void;
 	counts: { play: number; pause: number; load: number; seek: number; timers: number; fetch: number; xhr: number };
@@ -20,7 +14,7 @@ async function openPlayer(page: Page) {
 	page.on('request', (request) => requests.push(request.url()));
 	await page.route('**/*', (route) => {
 		const url = new URL(route.request().url());
-		if (url.pathname === '/api/demo/audio') return; // Synthetic pending media.
+		if (url.pathname === '/api/demo/audio') return;
 		if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return route.abort();
 		return route.continue();
 	});
@@ -53,8 +47,6 @@ async function openPlayer(page: Page) {
 		window.setTimeout = ((handler: TimerHandler, ms?: number, ...args: unknown[]) => {
 			if (control.recording) {
 				// Svelte already schedules event-dispatch cleanup on playing.
-				// Learn that one callsite at initial start, not private source text.
-				// Other timeout sites and every interval remain forbidden.
 				const site = new Error().stack?.split('\n')[2] ?? null;
 				if (control.calibrating && control.eventTimerSite === null) control.eventTimerSite = site;
 				if (site === null || site !== control.eventTimerSite) control.counts.timers++;
@@ -89,8 +81,6 @@ async function event(page: Page, name: string, calibrating = false) {
 		if (type === 'play' || type === 'pause') {
 			Object.defineProperty(el, 'paused', { value: type === 'pause', configurable: true });
 		}
-		// Attribute scheduled work to this event/flush, not Playwright's own
-		// locator polling or unrelated already-running page maintenance.
 		control.recording = true;
 		el.dispatchEvent(new Event(type));
 		await Promise.resolve();
@@ -288,7 +278,7 @@ test('BUF-B15 negative control: a pending initial play remains loading without r
 	await openPlayer(page);
 	await page.getByTestId('queue-select-demo-track').click();
 	await status(page, 'loading');
-	await event(page, 'play', true); // Native play is still not a playing event.
+	await event(page, 'play', true);
 	const before = await snapshot(page);
 	for (const type of ['waiting', 'waiting', 'stalled']) await event(page, type);
 	await status(page, 'loading');

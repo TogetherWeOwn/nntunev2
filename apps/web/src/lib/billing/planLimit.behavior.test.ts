@@ -1,9 +1,3 @@
-/**
- * Behavioral coverage for planLimit.ts beyond the frozen acceptance file
- * (planLimit.test.ts): non-limit statuses, Retry-After date form, usage
- * naming from body figures, and the display-listener plumbing.
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	
@@ -56,7 +50,6 @@ describe('billing play-gate surfaces (spec §4/§3.3/§3.4)', () => {
 		expect(model?.ctaHref).toBe('/pricing');
 		expect(model?.ctaLabel).toBe('See plans');
 		expect(model?.headline).toBe('Subscribe to start listening');
-		// Browsing/library stay usable — the copy must say so (spec §4).
 		expect(model?.detail).toContain('free to use');
 	});
 
@@ -83,9 +76,6 @@ describe('billing play-gate surfaces (spec §4/§3.3/§3.4)', () => {
 	});
 
 	it('at-cap renders the real wire: stream_hours_month dimension + next-utc-month hint', () => {
-		// Server `Denial::headers` sends `x-plan-limit: stream_hours_month=100`
-		// and the static hint `x-plan-reset: next-utc-month` (never a
-		// timestamp); mid-November, the reset instant is 1 Dec 00:00 UTC.
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date('2026-11-15T12:00:00Z'));
 		try {

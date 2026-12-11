@@ -5,8 +5,6 @@ import type { SolveChallenge } from '../turnstile.js';
 import { onPaywall, type PaywallModel } from '../billing/planLimit.js';
 import { KNOWN_ERROR_CODES } from './errors.js';
 import apiErrorsRaw from '../../../../../docs/api-errors.md?raw';
-// Canonical web/Worker contract, shared with the Rust handlers suite (which
-// asserts every route is served). Change both sides in the same PR.
 import contractRaw from '../../../../../workers/api/tests/fixtures/api-web-contract.json?raw';
 
 interface ContractRoute {
@@ -129,9 +127,6 @@ describe('ApiClient', () => {
 	});
 
 	it('preserves server retryable:false on corrupt_content@502 where status fallback would retry', async () => {
-		// `retryableFromStatus(502)` is `true`, so a client that ignored the
-		// server flag and derived retryability from status would retry corrupt
-		// content forever. The server flag (`false`) must win.
 		const fetchFn = vi.fn(async () =>
 			jsonResponse(
 				{ code: 'corrupt_content', message: 'segment could not be decoded', retryable: false },
@@ -200,20 +195,12 @@ describe('ApiClient', () => {
 	});
 
 	it('matches the canonical web/Worker contract fixture', async () => {
-		// The same fixture file the Rust handlers suite consumes: every
-		// `web` entry pins the exact method, path and wire body the client
-		// must send. Drift in either direction fails here.
 		expect(contract.version).toBe(1);
-		// Every body-bearing route must be pinned from the web side; a route
-		// with a wire body but no `web` builder can drift silently.
 		for (const route of contract.routes) {
 			if (route.wire !== undefined) {
 				expect(route.web, `${route.id} has a wire body but no web builder`).toBeDefined();
 			}
 		}
-		// Retired user-vault builders: the web client no longer implements
-		// them, and the API removal card deletes the fixture rows (the
-		// fixture is owned by workers/api and still carries them).
 		const retiredWebBuilders = new Set(['testProviderConnection', 'saveProviderConfig']);
 		for (const route of contract.routes) {
 			if (route.web === undefined || route.input === undefined || route.wire === undefined) {
@@ -225,9 +212,6 @@ describe('ApiClient', () => {
 			const seen: { url: unknown; init: RequestInit }[] = [];
 			const fetchFn = (async (url: unknown, init: RequestInit) => {
 				seen.push({ url, init });
-				// The passkey-start calls shape-check their success body, so
-				// their rows need shape-valid bodies; every other route still
-				// accepts the generic envelope.
 				if (String(url).endsWith('/v1/auth/passkey/register/start')) {
 					return jsonResponse({
 						challenge: 'AQID',
@@ -380,7 +364,6 @@ describe('play-start challenge', () => {
 		const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding }, solveChallenge: solve });
 		vi.useFakeTimers();
 		await start(client);
-		// A 1000 ms track is short, so the next challenge is solved at once; a long one waits until near its end.
 		await vi.advanceTimersByTimeAsync(0);
 		expect(solve).toHaveBeenCalledWith('site-key', 'play');
 		vi.useRealTimers();

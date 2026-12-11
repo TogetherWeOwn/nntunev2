@@ -99,7 +99,6 @@ test('a cross-origin stream or a refused capture is never routed into the graph'
 	expect(context.sources).toEqual([]);
 	context.failSource = true;
 	expect(graph.connect(track())).toBeUndefined();
-	// A refused capture leaves nothing attached to the shared bus.
 	expect(context.gains.slice(3).flatMap((node) => node.connections)).toEqual([]);
 });
 
@@ -114,8 +113,6 @@ test('the equalizer follows the preference live and is a zero-gain bypass while 
 	prefs.update((p) => ({ ...p, eq: { ...p.eq, enabled: false } }));
 	expect(applied()).toEqual([0, 0, 0, 0, 0, 0]);
 	expect(context.bands).toEqual(bands);
-	// Peak protection is on while anything can push the signal up, and transparent when nothing can.
-	// The trim after it cancels the compressor's own make-up gain, so switching it on does not change the loudness.
 	const trim = context.gains[1]!.gain;
 	expect(context.limiter.ratio.value).toBe(20);
 	expect(trim.value).toBeCloseTo(dbToGain(-1.71), 3);
@@ -129,7 +126,6 @@ test('measuring a quiet track raises its level, divides out the element volume, 
 	const audio = track('/v1/plays/media/q', 0.5);
 	const channel = graph.connect(audio)!;
 	const level = context.gains.at(-2)!, analyser = context.analysers.at(-1)!;
-	// -26 dBFS at the analyser is -20 dBFS before the element's volume of 0.5 took half of it.
 	analyser.level = 10 ** (-26 / 20);
 	for (let i = 1; i <= 80; i++) {
 		(audio as { currentTime: number }).currentTime = i * 0.1;

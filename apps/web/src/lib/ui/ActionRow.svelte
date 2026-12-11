@@ -1,18 +1,4 @@
 <script lang="ts">
-	/**
-	 * The row under a collection header: round accent Play/Pause, shuffle, save, ⋯, and on the right
-	 * a search-in-list icon that opens an inline filter and the sort / View as menu.
-	 *
-	 * onplay / onpause  Play starts the collection; while `playing` the same button pauses it
-	 * canPlay           false dims Play and shuffle when nothing in the collection can play
-	 * lead              replaces the Play button, e.g. a Request pill for a collection nobody can play
-	 * onshuffle         shuffle button, hidden when omitted
-	 * saved / onsave    heart or add-to-library button, hidden when `onsave` is omitted; `saveLabel` names it
-	 * menu              the ⋯ menu's entries, hidden when empty
- * extra             a text button beside the round ones (Enhance), styled `.pill`
-	 * query, sort, view bindable state of the filter and the sort menu; `sorts` lists the offered
-	 *                   sorts (see `sortChoices`), and omitting it hides the filter and the menu
-	 */
 	import type { Snippet } from 'svelte';
 	import Icon from '../design/Icon.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';

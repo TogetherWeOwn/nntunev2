@@ -9,7 +9,6 @@
 	let { id, onclose }: { id: string; onclose: () => void } = $props();
 
 	const MAX_PHOTO_BYTES = 20_000_000;
-	// The dialog is made anew for each request, so reading `id` once is right.
 	// svelte-ignore state_referenced_locally
 	const playlist = memberPlaylists.get(id);
 	let dialog = $state<HTMLDialogElement>();
@@ -18,7 +17,6 @@
 	let description = $state(playlist?.description ?? '');
 	let picked = $state<File>();
 	let problem = $state('');
-	// A cropped photo waiting for Save, or 'remove' for no cover at all.
 	let cover = $state.raw<{ blob: Blob; url: string } | 'remove'>();
 	const shown = $derived(cover === 'remove' ? null : cover?.url ?? playlist?.cover_url ?? null);
 
@@ -43,7 +41,6 @@
 	function save(event: SubmitEvent) {
 		event.preventDefault();
 		dialog?.close();
-		// Closing unmounts this dialog, and its props read empty after that.
 		const target = id, upload = cover;
 		const changes = { ...(name.trim() !== playlist?.name && { name }), ...(description.trim() !== playlist?.description && { description: description.trim() }) };
 		void (async () => {

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 
-	let { title, href, controls, wrap = false, children }: { title: string; href?: string; controls?: Snippet; /** Lay the cards out as a wrapping grid instead of one scrolling row. */ wrap?: boolean; children: Snippet } = $props();
+	let { title, href, controls, wrap = false, children }: { title: string; href?: string; controls?: Snippet; wrap?: boolean; children: Snippet } = $props();
 	const id = $props.id();
 </script>
 

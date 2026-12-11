@@ -26,8 +26,6 @@
 		return generation;
 	}
 
-	// Queue replacements, including selection, invalidate feedback. Snapshot
-	// identity also fences same-tick edits before this effect has flushed.
 	$effect(() => {
 		queue;
 		clearFeedback();
@@ -52,7 +50,6 @@
 		if (!alive || snapshot.tracks.length === 0) return;
 		const text = formatQueueText(snapshot);
 		try {
-			// The clipboard getter and the write may both fail; keep manual copy usable.
 			if (typeof navigator.clipboard?.writeText !== 'function') throw new Error('No clipboard');
 			await navigator.clipboard.writeText(text);
 		} catch {

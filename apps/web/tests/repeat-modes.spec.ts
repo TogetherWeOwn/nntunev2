@@ -1,16 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Acceptance-owned; Builder must not edit this file or existing protected tests.
- * UI contract: native select [data-testid=player-repeat], accessible name Repeat,
- * values off/one/queue, labels Off/One/Queue. A live status
- * [data-testid=repeat-status] announces the selected mode without stealing focus.
- * Disabled select describes why repeat is unavailable while radio is active.
- * Missing control is a SOFT assertion: transport assertions still execute on
- * baseline Off, proving actual One/Queue failures rather than selector timeouts.
- * Only HTMLMediaElement/network I/O is faked; real host, queue, timer and resume
- * code run. No live streams. Stable IDs REP-Bxx map to the handoff report.
- */
 declare global {
 	interface Window {
 		__repeatMedia: { calls: { src: string; time: number }[] };

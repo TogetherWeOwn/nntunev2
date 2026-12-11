@@ -1,15 +1,3 @@
-/**
- * App-shell toasts (roadmap W10).
- *
- * Device-local, ephemeral status notices with an optional single action
- * (e.g. Undo after removing a favorite). Plain TypeScript following the
- * `onPaywall` listener idiom: module-level state, subscribers get a fresh
- * snapshot on every change, and the root layout bridges the snapshot into
- * its own `$state` for rendering. No storage, no network, no DOM access —
- * safe to import from any route, including during SSR (which simply sees
- * the empty list; pushes only ever happen in client event handlers).
- */
-
 export interface ToastAction {
 	label: string;
 	run: () => void;
@@ -22,7 +10,6 @@ export interface Toast {
 	requestId?: string;
 }
 
-/** How long a toast stays up before it dismisses itself. */
 export const TOAST_DURATION_MS = 8000;
 const MAX_ACTIVE_TOASTS = 8;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -39,30 +26,20 @@ function emit(): void {
 	for (const listener of listeners) {
 		try {
 			listener(snapshot);
-		} catch {
-			// Display is best-effort; a throwing listener must not break the
-			// store or starve the remaining subscribers.
-		}
+		} catch {}
 	}
 }
 
-/**
- * Subscribe to the toast list (root layout). The listener fires immediately
- * with the current snapshot. Returns the unsubscribe.
- */
 export function onToasts(listener: ToastListener): () => void {
 	listeners.add(listener);
 	try {
 		listener([...active]);
-	} catch {
-		// A throwing initial listener still subscribes; the error stays local.
-	}
+	} catch {}
 	return () => {
 		listeners.delete(listener);
 	};
 }
 
-/** Read the current toasts without subscribing (tests, non-rendered use). */
 export function readToasts(): Toast[] {
 	return [...active];
 }
@@ -86,11 +63,6 @@ function scheduleDismiss(id: number, durationMs: number): void {
 	);
 }
 
-/**
- * Show a toast. Returns a dismiss function for the Undo-style early
- * removal. A non-positive `durationMs` keeps the toast until dismissed
- * (used by tests, never by production callers).
- */
 export function pushToast(
 	message: string,
 	options: { action?: ToastAction; durationMs?: number; requestId?: string } = {}
@@ -106,7 +78,6 @@ export function pushToast(
 	return () => dismissToast(toast.id);
 }
 
-/** Remove one toast; unknown ids are a no-op. */
 export function dismissToast(id: number): void {
 	clearTimer(id);
 	if (!active.some((toast) => toast.id === id)) return;
@@ -114,7 +85,6 @@ export function dismissToast(id: number): void {
 	emit();
 }
 
-/** Remove every toast (tests, auth boundary). */
 export function clearToasts(): void {
 	for (const id of timers.keys()) clearTimer(id);
 	if (active.length === 0) return;

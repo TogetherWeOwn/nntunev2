@@ -13,7 +13,6 @@ const pages = [
 	{ name: 'maintenance', path: '/public-maintenance-fixture', heading: 'NNTune is temporarily unavailable.' }
 ] as const;
 
-// One baseline per viewport; each also covers one colour scheme.
 const variants = [
 	{ size: 'desktop', colorScheme: 'light', viewport: { width: 1280, height: 900 } },
 	{ size: 'mobile', colorScheme: 'dark', viewport: { width: 375, height: 812 } }
@@ -64,7 +63,6 @@ for (const { size, colorScheme, viewport } of variants) {
 					await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
 					const audio = page.getByTestId('demo-audio');
 					await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration)).toBeGreaterThan(0);
-					// Cached metadata can arrive before the Demo attaches its listener.
 					await audio.dispatchEvent('durationchange');
 					await expect(page.getByTestId('track-time-summary')).toHaveText('Elapsed 0:00 of 0:16');
 					await expect(page.getByTestId('fallback-failure-artwork').getByTestId('track-artwork-fallback')).toBeVisible();

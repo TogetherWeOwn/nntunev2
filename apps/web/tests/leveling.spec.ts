@@ -1,12 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Loudness leveling over the demo player, mocked at the gain node: the page
- * exposes `__levelingProbe` (enabled/track/linear/contextState) so the specs
- * assert the resolved gain per fixture track without measuring real audio
- * output, and pin that playback resumes a suspended leveling context.
- */
-
 interface LevelingProbe {
 	enabled: boolean;
 	trackId: string | null;
@@ -31,11 +24,6 @@ async function levelingProbe(page: Page): Promise<LevelingProbe> {
 	});
 }
 
-/**
- * Wait for client hydration: the probe only exists once Svelte mounts, so
- * specs that interact before any probe poll must wait for it first —
- * otherwise SSR markup can satisfy assertions while clicks get lost.
- */
 async function waitForLevelingProbe(page: Page): Promise<void> {
 	await page.waitForFunction(
 		() =>
@@ -44,7 +32,6 @@ async function waitForLevelingProbe(page: Page): Promise<void> {
 	);
 }
 
-/** Poll until the probe reports the track with its leveled gain. */
 async function expectLeveled(page: Page, trackId: string): Promise<void> {
 	const expected = EXPECTED_LINEAR[trackId] as number;
 	await expect
@@ -70,7 +57,6 @@ test('leveling defaults to on with per-fixture leveled gains', async ({ page }) 
 	await page.getByTestId('player-next').click();
 	await expectLeveled(page, 'third-light');
 
-	// Leveling is active, not unity: fixture gains differ per track.
 	const gains = Object.values(EXPECTED_LINEAR);
 	expect(Math.max(...gains) - Math.min(...gains)).toBeGreaterThan(0.5);
 });
@@ -119,16 +105,12 @@ test('starting playback resumes the leveling context', async ({ page }) => {
 	await waitForLevelingProbe(page);
 	await expectLeveled(page, 'demo-track');
 
-	// Suspend the real context even when headless autoplay starts it running.
-	// The hook is test-local; neither context state nor resume is mocked.
 	await page.evaluate(() =>
 		(window as unknown as { __suspendLevelingContext: () => Promise<void> })
 			.__suspendLevelingContext()
 	);
 	await expect.poll(async () => (await levelingProbe(page)).contextState).toBe('suspended');
 
-	// Selecting the same track leaves the leveling effect idle, so only the
-	// play-path retries can resume the graph. Removing them must fail here.
 	await page.getByTestId('queue-select-demo-track').click();
 	await expect.poll(async () => (await levelingProbe(page)).contextState).toBe('running');
 });

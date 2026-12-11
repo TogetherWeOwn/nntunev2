@@ -5,10 +5,8 @@ import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
 
-/** The id the player queues and plays: the Library's track id when the API gave one. */
 export const playId = (track: CatalogueTrack) => track.track_id ?? track.mbid;
 
-/** Only the Library page binds the account for browser play; a catalogue page opened first must do it itself. */
 async function bindBrowserSession(player: ReturnType<typeof getAppPlayer>): Promise<void> {
 	if (!player.needsBrowserSession) return;
 	const owner = await captureAuthFence();
@@ -16,10 +14,8 @@ async function bindBrowserSession(player: ReturnType<typeof getAppPlayer>): Prom
 	if (owner && binding) player.bindBrowserPlayback(owner, binding);
 }
 
-/** True for a song the member hid or whose artist they blocked. */
 export const isHiddenTrack = (track: CatalogueTrack) => hidden.isBlocked({ recordingMbid: track.mbid, artistMbid: track.artist_mbid });
 
-/** Where Play on a collection starts: its first playable song that is not hidden, else its first playable song. */
 export function firstPlayIndex(tracks: readonly CatalogueTrack[]): number {
 	const open = tracks.findIndex((track) => track.available && !isHiddenTrack(track));
 	return open >= 0 ? open : tracks.findIndex((track) => track.available);
@@ -27,20 +23,16 @@ export function firstPlayIndex(tracks: readonly CatalogueTrack[]): number {
 
 let latestPlay = 0;
 
-/** Queues the available tracks like a Library "play" does and starts the one at `startIndex`. */
 export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], startIndex: number, suggestions?: ReadonlyMap<string, Suggestion>): Promise<void> {
 	const start = tracks[startIndex];
 	if (!start?.available) return;
 	const intent = ++latestPlay;
 	await bindBrowserSession(player);
-	// A later click may have started while this one waited for the session.
 	if (intent !== latestPlay) return;
 	await playQueue(player, tracks.filter((track) => track.available).map((track) => suggested(track, suggestions?.get(track.mbid))), playId(start));
 }
 
-/** Queues these tracks after the current one and plays `startId`. */
 export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], startId: string): Promise<void> {
-	// Supersedes a catalogue play still waiting for its session.
 	latestPlay++;
 	const { queue, media } = player;
 	queue.adoptCatalogueTracks(playable.map((track) => track.id));
@@ -52,7 +44,6 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => track.id === startId), evidence);
 }
 
-/** Adds the available tracks that are not queued yet to the end of the queue, without changing what plays. */
 export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestion?: Suggestion): Promise<void> {
 	await bindBrowserSession(player);
 	const queued = new Set(player.queue.snapshot.tracks.map((track) => track.id));
@@ -64,7 +55,6 @@ export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tra
 	}
 }
 
-/** Puts the available tracks right after the one playing, so they play next. */
 export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[]): Promise<void> {
 	await bindBrowserSession(player);
 	const available = tracks.filter((track) => track.available);
@@ -77,7 +67,6 @@ export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, track
 	}
 }
 
-/** The artist fields of a table row: the whole credit to read, and the first credited artist to link and block. */
 export function creditFields(track: CatalogueTrack) {
 	const mbid = track.artists?.[0]?.mbid ?? track.artist_mbid;
 	return {

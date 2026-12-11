@@ -3,7 +3,6 @@
 	import { getAppPlayer } from './appPlayerContext.js';
 	import { isPlaying } from './devices.js';
 
-	// `bar` is the copy in the Listening on bar, for widths where the player bar hides its tools.
 	let { bar = false }: { bar?: boolean } = $props();
 	const { connect } = getAppPlayer();
 	const id = (name: string) => (bar ? `${name}-bar` : name);

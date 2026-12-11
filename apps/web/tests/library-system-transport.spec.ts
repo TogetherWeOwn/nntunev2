@@ -200,7 +200,6 @@ signedInTest('a remounted Library player owns system Play and Pause', async ({ p
 		el.play = async () => { window.__librarySystemTransport.retiredPlays += 1; };
 	});
 
-	// The public route destroys the app player while keeping the recorded callbacks in this document.
 	await navigateInApp(page, '/');
 	await expect(page).toHaveURL(origin + '/');
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
@@ -217,7 +216,6 @@ signedInTest('a remounted Library player owns system Play and Pause', async ({ p
 		return ['play', 'pause'].every((action) => retired[action] && handlers[action] !== retired[action]);
 	})).toBe(true);
 
-	// Count calls while preserving native behavior so a stale call cannot hide behind a later valid action.
 	const calls = await freshAudio.evaluateHandle((el: HTMLAudioElement) => {
 		const calls = { play: 0, pause: 0 };
 		const { play, pause } = el;

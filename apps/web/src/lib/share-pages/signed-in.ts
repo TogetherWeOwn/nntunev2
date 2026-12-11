@@ -5,7 +5,6 @@ import { observeAccountSession } from '#lib/auth-fence.js';
 import { forwardTarget } from './forward.js';
 import type { ShareKind } from '#lib/share/target.js';
 
-/** A signed-in member belongs on the real page; a song we cannot play stays here, offering a request. */
 export async function forwardSignedIn(kind: ShareKind, id: string, t: string | null, signal: AbortSignal, onMissing: () => void) {
 	const account = observeAccountSession(() => {});
 	try {
@@ -17,8 +16,6 @@ export async function forwardSignedIn(kind: ShareKind, id: string, t: string | n
 		if (signal.aborted) return account.dispose;
 		if (to) await goto(to, { replaceState: true });
 		else onMissing();
-	} catch {
-		// Signed out or unreachable: the landing already works for a visitor.
-	}
+	} catch {}
 	return account.dispose;
 }

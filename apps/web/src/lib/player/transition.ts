@@ -2,34 +2,15 @@ import type { AudioChannel } from './audioGraph.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import { isNativeAudio, type PlaybackElement } from './playbackElement.js';
 
-/**
- * Starts the next track before the current one ends, so the hand-over has no gap (gapless) or an
- * equal-power overlap (crossfade).
- *
- * An early grant moves the account's lease and cuts the old play's later range reads, so it is only asked
- * for once the whole old track is buffered: every position then stays readable even if the switch never
- * happens. A refused grant changes nothing. A grant that is issued and then dropped (pause, seek, queue edit)
- * leaves the old track playing from its buffer on a replaced play; a read the buffer cannot serve then fails
- * like any lost lease and needs Retry.
- *
- *   idle -> preparing (grant in flight) -> armed (grant held) -> starting (queue switched, new element loading)
- *        -> overlapping (both playing) -> idle
- */
-
 export interface Timing {
-	/** Early grant round trip. */
 	grantMs: number;
-	/** New element created until it can play. */
 	readyMs: number;
-	/** play() until the first audible frame. */
 	playMs: number;
 }
 
 export const DEFAULT_TIMING: Timing = { grantMs: 700, readyMs: 2000, playMs: 80 };
 const GRANT_GUARD_S = 0.5;
-/** A held grant is dropped when a seek moves the end this much further out than the grant lead. */
 const HOLD_SLACK_S = 10;
-/** Closer to the end than this, the ordinary end handling is as fast as anything here. */
 const MIN_REMAINING_S = 0.2;
 const BUFFER_TOLERANCE_S = 0.5;
 const BUFFER_START_TOLERANCE_S = 0.05;
@@ -37,13 +18,11 @@ const MAX_FADE_SHARE = 0.4;
 
 type Playable = Pick<HTMLMediaElement, 'duration' | 'currentTime' | 'playbackRate' | 'paused' | 'ended' | 'seeking' | 'error' | 'buffered'>;
 
-/** Wall-clock seconds until the element's own end, or undefined while its length is unknown. */
 export function remainingSeconds({ duration, currentTime, playbackRate }: Pick<Playable, 'duration' | 'currentTime' | 'playbackRate'>): number | undefined {
 	if (!(duration > 0) || !Number.isFinite(duration) || !Number.isFinite(currentTime)) return;
 	return Math.max(0, duration - currentTime) / (playbackRate > 0 ? playbackRate : 1);
 }
 
-/** Whether the whole track is buffered, so no position needs the old play's stream once its lease moves on. */
 export function fullyBuffered({ duration, buffered }: Pick<Playable, 'duration' | 'buffered'>): boolean {
 	if (!(duration > 0) || !Number.isFinite(duration) || !buffered) return false;
 	for (let i = 0; i < buffered.length; i++) {
@@ -52,14 +31,12 @@ export function fullyBuffered({ duration, buffered }: Pick<Playable, 'duration' 
 	return false;
 }
 
-/** Seconds before the old track's end at which each step must begin. */
 export function leads(fade: number, timing: Timing) {
 	const start = fade + timing.playMs / 1000;
 	const commit = start + timing.readyMs / 1000;
 	return { start, commit, prepare: commit + timing.grantMs / 1000 + GRANT_GUARD_S };
 }
 
-/** The overlap actually used: the setting, shortened for short tracks, and none without a graph to ramp it. */
 export function fadeSeconds(crossfadeSeconds: number, duration: number, canFade: boolean): number {
 	return canFade && crossfadeSeconds > 0 && duration > 0 ? Math.min(crossfadeSeconds, duration * MAX_FADE_SHARE) : 0;
 }
@@ -75,7 +52,6 @@ export function blendTiming(timing: Timing, sample: Partial<Timing>): Timing {
 
 export type Step = { step: 'wait'; seconds?: number } | { step: 'prepare' } | { step: 'commit' } | { step: 'drop' };
 
-/** What to do next for the playing track. `idle` may ask for a grant; `armed` holds one and may switch or drop it. */
 export function decide(
 	phase: 'idle' | 'armed',
 	{ remaining, playing, buffered }: { remaining: number | undefined; playing: boolean; buffered: boolean },
@@ -92,26 +68,19 @@ export function decide(
 }
 
 export interface Outgoing { audio: HTMLAudioElement; channel?: AudioChannel }
-/** Runs on the new element once it is attached; resolves true when it should start playing now. */
 export type Gate = (audio: HTMLAudioElement, channel: AudioChannel | undefined) => Promise<boolean>;
 
 export interface TransitionHost<Plan extends { trackId: string }> {
-	/** The playing attachment, only while it still owns the transport. */
 	outgoing(): Outgoing | undefined;
-	/** What a natural end would play next, without side effects. Undefined when playback would stop or repeat. */
 	plan(): Plan | undefined;
-	/** Advisory grant for the plan's track. `refused` reports a definite refusal; a superseded request reports nothing. */
 	grant(plan: Plan, still: () => boolean, refused: () => void): Promise<BrowserPlaybackSource | undefined>;
-	/** Switch the queue to the plan, with `gate` guarding the new element's first play. False when nothing changed. */
 	switchTo(plan: Plan, grant: BrowserPlaybackSource, gate: Gate): boolean;
 }
 
 export interface TransitionOptions {
 	crossfadeSeconds: () => number;
-	/** Test seam and A/B switch: `globalThis.__nntuneEarlyTransition = false` keeps only the end-of-track advance. */
 	disabled?: () => boolean;
 	now?: () => number;
-	/** Starting estimate of the latencies, refined from every transition. */
 	timing?: Timing;
 }
 
@@ -143,7 +112,7 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 	let overlap: AbortController | undefined;
 
 	const mark = (name: string, detail: Record<string, unknown> = {}) => {
-		try { performance.mark(`nntune:transition:${name}`, { detail: { ...detail, timing } }); } catch { /* telemetry only */ }
+		try { performance.mark(`nntune:transition:${name}`, { detail: { ...detail, timing } }); } catch {}
 	};
 	const fadeFor = (out: Outgoing, channel = out.channel) => fadeSeconds(crossfadeSeconds(), out.audio.duration, !!out.channel && !!channel);
 
@@ -207,7 +176,7 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 		handoff = out.audio;
 		committedAt = now();
 		let switched = false;
-		try { switched = host.switchTo(plan, entry.grant, gate); } catch { /* treated as not switched */ }
+		try { switched = host.switchTo(plan, entry.grant, gate); } catch {}
 		handoff = undefined;
 		if (!switched) {
 			outgoing = undefined;
@@ -217,12 +186,10 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 		}
 		mark('committed');
 		const lifetime = overlap = new AbortController();
-		// Before the new element plays, the old one ending (or failing) means "start now"; afterwards it means "done".
 		const gone = () => (phase === 'starting' ? recheck?.() : settle());
 		out.audio.addEventListener('ended', gone, { signal: lifetime.signal });
 		out.audio.addEventListener('error', gone, { signal: lifetime.signal });
 		out.audio.addEventListener('pause', () => { if (!out.audio.ended) gone(); }, { signal: lifetime.signal });
-		// A switch that never reaches the gate must not strand the old element.
 		safetyTimer = setTimeout(settle, ((remainingSeconds(out.audio) ?? 0) + 3) * 1000);
 	}
 
@@ -253,7 +220,7 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 		};
 		recheck = check;
 		// An element that was only told to load metadata would fetch its first seconds after play(), a gap of its own.
-		try { audio.preload = 'auto'; } catch { /* readiness only */ }
+		try { audio.preload = 'auto'; } catch {}
 		audio.addEventListener('canplay', () => { timing = blendTiming(timing, { readyMs: now() - committedAt }); }, { once: true });
 		check();
 	});
@@ -263,7 +230,6 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 		const playRequested = now();
 		const stop = () => settle();
 		for (const type of ['pause', 'seeking', 'error', 'ended'] as const) audio.addEventListener(type, stop, { signal: lifetime.signal });
-		// The old tail is still audible, so a volume change or mute must reach it as well.
 		audio.addEventListener('volumechange', () => {
 			out.audio.volume = audio.volume;
 			out.audio.muted = audio.muted;
@@ -284,7 +250,6 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 		safetyTimer = setTimeout(settle, ((remainingSeconds(out.audio) ?? 0) + 3) * 1000);
 	}
 
-	/** Finish everything now: the old element is retired and the new one plays alone at full level. */
 	function settle(): void {
 		const out = outgoing;
 		clearTimeout(waitTimer);
@@ -305,13 +270,12 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 			audio.removeAttribute('src');
 			audio.load();
 			audio.remove();
-		} catch { /* the element is retired either way */ }
+		} catch {}
 		mark('settled');
 	}
 
 	let holder: HTMLElement | undefined;
 	return {
-		/** Follow the playing element until `signal` aborts. The caller reports its media events to `observe`. */
 		watch(audio: HTMLAudioElement, signal: AbortSignal): void {
 			watched = audio;
 			refusedFor = undefined;
@@ -326,16 +290,13 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 		observe(type: string): void {
 			if (WATCHED_EVENTS.has(type)) evaluate();
 		},
-		/** Hand over the grant already held for `trackId`, once. */
 		claim(trackId: string): BrowserPlaybackSource | undefined {
 			const entry = held;
 			if (!entry || entry.grant.trackId !== trackId || !entry.grant.isCurrent()) return;
 			drop();
 			return entry.grant;
 		},
-		/** Whether the audio is being handed over or is still playing out its tail. */
 		keeps: (audio: PlaybackElement) => audio === handoff || audio === outgoing?.audio,
-		/** Whether a new element attached now starts faded out, because it will be crossfaded in. */
 		get silentStart(): boolean { return phase === 'starting' && !!outgoing?.channel && crossfadeSeconds() > 0; },
 		/** Keep a retired element in the document, where removal would pause it. Call from its detach cleanup. */
 		adopt(audio: PlaybackElement): void {
@@ -345,7 +306,7 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 				audio.dataset.retiring = '';
 				if (!holder.isConnected) document.body.append(holder);
 				holder.append(audio);
-			} catch { /* the tail is lost, the new track is unaffected */ }
+			} catch {}
 		},
 		settle,
 		get phase(): Phase { return phase; }

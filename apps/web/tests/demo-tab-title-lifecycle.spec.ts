@@ -1,10 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Builder-owned regressions complementing the protected demo-tab-title bank.
- * Catch a raw-status title predicate and missing real-page teardown cleanup.
- * Only native media is mocked; title writes and SvelteKit lifecycles stay real.
- */
 const STATIC_TITLE = 'NNTune — player resilience demo';
 const SECOND_TITLE = 'Second Signal — Fixture Band';
 const PRICING_TITLE = 'Plans and pricing — NNTune v2';
@@ -28,8 +23,6 @@ async function openPlayer(page: Page): Promise<void> {
 }
 
 async function navigateWithinDocument(page: Page, path: string): Promise<void> {
-	// An ordinary same-origin anchor exercises the real client router, unlike
-	// page.goto (which destroys the document and hides component cleanup).
 	await page.evaluate((href) => {
 		const link = document.createElement('a');
 		link.id = 'tab-title-navigation';
@@ -67,9 +60,6 @@ test('each real page unmount restores once before the destination title, includi
 		await expect(page.getByRole('heading', { name: 'Plans and pricing', exact: true })).toBeVisible();
 		await expect(page).toHaveTitle(PRICING_TITLE);
 
-		// The probe survives only same-document navigation. Count the actual
-		// cleanup write, not the final title that the next page can overwrite.
-		// The current Svelte head runtime also writes through this native setter.
 		const writes = await page.evaluate(() => (window as TitleProbe).__tabTitleWrites);
 		expect(writes.filter((title) => title === STATIC_TITLE)).toEqual([STATIC_TITLE]);
 		expect(writes.indexOf(STATIC_TITLE)).toBeLessThan(writes.indexOf(PRICING_TITLE));

@@ -87,12 +87,10 @@ test('the invited Library preserves a Like confirmed during an older refresh', a
 		releaseLikesRead.resolve();
 	}
 
-	// A new title on the same ID proves the older refresh actually published.
 	await expect(like(titles[1])).toHaveAttribute('aria-pressed', 'true');
 	await expect(loading).toBeHidden();
 	expect(reads).toBe(2);
 
-	// A later refresh must show a subsequent change made elsewhere.
 	serverLiked = false;
 	await pageAction(page, 'Refresh');
 	await expect(like(titles[2])).toHaveAttribute('aria-pressed', 'false');

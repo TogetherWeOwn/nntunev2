@@ -3,22 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiClient, ApiError } from './client.js';
 import { parseErrorBody } from './errors.js';
 
-/**
- * Acceptance: the typed deadline failure `ApiClient.timeoutError()`
- * (status 504, code `request_timeout`, retryable) must survive a
- * round-trip through `parseErrorBody` with its code and retryable flag
- * intact.
- *
- * Today `parseErrorBody` does not recognise `request_timeout`, so the
- * same envelope arriving as a decoded error body degrades to the
- * generic `request_failed`. A timeout the client produced itself and
- * an identical envelope parsed from a body must classify the same way.
- *
- * The envelope under test is taken from a real deadline abort, not
- * hand-mirrored, so this spec pins the producer and the parser to each
- * other. No real sleeps: vitest fake timers drive the deadline.
- */
-
 const STILL_PENDING_MS = 1_000;
 const DEADLINE_CAP_MS = 600_000;
 

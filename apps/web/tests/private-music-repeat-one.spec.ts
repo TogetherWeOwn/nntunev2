@@ -121,7 +121,6 @@ for (const { name, failFirstLoad } of [
 		await expect(retry).toHaveCount(0);
 		await expectRepeat(page, 'one');
 
-		// Let Chromium play the fixture to completion at its normal speed.
 		const end = await audio.evaluate((node: HTMLAudioElement) => new Promise<{
 			trusted: boolean; at: number; position: number; duration: number;
 		}>((resolve) => {
@@ -140,7 +139,6 @@ for (const { name, failFirstLoad } of [
 		await expectRepeat(page, 'one');
 		await expect.poll(queueIds).toEqual([first.id, successor.id]);
 		expect([...mediaRequests]).toEqual([initialPath, replayPath]);
-		// A repeat is a fresh start for the same tab, with no retry play ID.
 		expect(grants.map((request) => request.postDataJSON())).toEqual([...expectedGrants, { ...start, auto_advance: true }]);
 		const grantStarts = await page.evaluate((url) =>
 			performance.getEntriesByName(url, 'resource').map(({ startTime }) => startTime), grantUrl);

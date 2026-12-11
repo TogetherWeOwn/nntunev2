@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { ChartPeriod } from '../catalogue/client.js';
 
-	let { period, all = false }: { period: ChartPeriod; /** Adds a link back to the charts landing. */ all?: boolean } = $props();
+	let { period, all = false }: { period: ChartPeriod; all?: boolean } = $props();
 	const choices = [['day', 'Daily'], ['week', 'Weekly']] as const;
 </script>
 

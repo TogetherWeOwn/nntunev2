@@ -7,7 +7,6 @@ const LABELS = { track: 'Song', album: 'Album', artist: 'Artist', playlist: 'Pla
 const OG_TYPES = { track: 'music.song', album: 'music.album', artist: 'profile', playlist: 'music.playlist' } as const;
 const MAX_TEXT = 200;
 
-/** Catalogue text is third-party data: one line, no control characters, bounded. */
 export function cleanText(value: string): string {
 	const line = value.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim();
 	return line.length > MAX_TEXT ? `${line.slice(0, MAX_TEXT - 1).trimEnd()}…` : line;
@@ -15,7 +14,6 @@ export function cleanText(value: string): string {
 
 export type ShareCard = { label: string; title: string; line: string; description: string; art: string | null };
 
-/** What a share looks like to a person or a crawler; a playlist has no public data, so it is generic. */
 export function shareCard(kind: ShareKind, share: Share | null): ShareCard {
 	const label = LABELS[kind];
 	if (!share) return { label, title: 'A playlist on NNTune', line: label, description: 'Listen on NNTune.', art: null };

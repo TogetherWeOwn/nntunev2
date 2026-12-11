@@ -16,7 +16,6 @@ export const SORT_LABELS: Record<LibrarySort, string> = {
 export type LibraryKind = SavedKind | 'playlist';
 export const FILTER_LABELS: Record<LibraryKind, string> = { playlist: 'Playlists', album: 'Albums', artist: 'Artists' };
 
-/** One line of Your Library: a saved album or artist, or a playlist of the account (never pinned, maybe in a folder). */
 export type LibraryItem = SavedItem | (Omit<SavedItem, 'kind'> & { kind: 'playlist'; pinnedAt?: undefined; folderId: string | null });
 
 const songs = (count: number) => `${count} ${count === 1 ? 'song' : 'songs'}`;
@@ -35,7 +34,6 @@ export interface LibraryPrefs {
 
 const DEFAULT_PREFS: LibraryPrefs = { sort: 'recents', view: 'list' };
 
-/** Device-local choice; anything unreadable or unknown falls back to the defaults. */
 export function readLibraryPrefs(storage: Pick<Storage, 'getItem'> | null): LibraryPrefs {
 	try {
 		const stored: unknown = JSON.parse(storage?.getItem(LIBRARY_SIDEBAR_KEY) ?? 'null');
@@ -52,9 +50,7 @@ export function readLibraryPrefs(storage: Pick<Storage, 'getItem'> | null): Libr
 export function writeLibraryPrefs(storage: Pick<Storage, 'setItem'> | null, prefs: LibraryPrefs): void {
 	try {
 		storage?.setItem(LIBRARY_SIDEBAR_KEY, JSON.stringify(prefs));
-	} catch {
-		// Storage refused: the choice holds for this visit only.
-	}
+	} catch {}
 }
 
 const byText = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
@@ -62,11 +58,9 @@ const creator = (item: LibraryItem) => (item.kind === 'artist' ? item.title : it
 
 const matches = (item: LibraryItem, needle: string) => [item.title, item.subtitle].some((text) => text.toLowerCase().includes(needle));
 
-/** Recents is what was opened last; Recently added is what was saved last. */
 export function arrangeSaved(items: readonly LibraryItem[], filter: LibraryKind | null, sort: LibrarySort, opened: Opened = {}, query = ''): LibraryItem[] {
 	const needle = query.trim().toLowerCase();
 	const shown = items.filter((item) => (!filter || item.kind === filter) && (!needle || matches(item, needle)));
-	// Pinned items lead under every sort, the most recently pinned first.
 	const pinned = (a: LibraryItem, b: LibraryItem) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0);
 	if (sort === 'alphabetical') return shown.sort((a, b) => pinned(a, b) || byText(a.title, b.title));
 	if (sort === 'creator') return shown.sort((a, b) => pinned(a, b) || byText(creator(a), creator(b)) || byText(a.title, b.title));
@@ -80,7 +74,6 @@ export interface FolderGroup {
 	items: LibraryItem[];
 }
 
-/** Folders come first, each with its playlists in the chosen order; the rest follow. A search lists its matches flat. */
 export function groupLibrary(
 	folders: readonly { id: string; name: string }[], items: readonly LibraryItem[], filter: LibraryKind | null, sort: LibrarySort, opened: Opened = {}, query = ''
 ): { folders: FolderGroup[]; items: LibraryItem[] } {

@@ -30,8 +30,6 @@ async function startPlayback(page: Page) {
 	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
 	await expect(page.getByTestId('library-now-playing')).toContainText(track.title);
 	const decoder = await page.waitForSelector('audio');
-	// The existing same-origin fixture serves real Range-capable PCM WAV. No
-	// replacement media methods or synthetic playback events are needed.
 	await expect.poll(() => decoder.evaluate((node) =>
 		!node.paused && node.seekable.length > 0 && node.currentTime > 0.2)).toBe(true);
 	return decoder;
@@ -91,7 +89,6 @@ for (const width of [320, 360, 390]) {
 					position = await time();
 				};
 
-				// Open from Home to distinguish history Back from a hardcoded Library return.
 				await tab(page, 'Home').click();
 				await expect(page).toHaveURL(/\/home$/);
 				await expectSamePlayback();
@@ -112,7 +109,6 @@ for (const width of [320, 360, 390]) {
 				await expectExpanded(page);
 				await expectSamePlayback();
 				if (paused) {
-					// The legacy native-player fallback is still wired on the expanded route.
 					await page.getByTestId('library-restart').click();
 					await expect.poll(time).toBeCloseTo(0, 3);
 					position = 0;
@@ -243,7 +239,6 @@ for (const [width, height] of [[1040, 1080], [412, 915]]) {
 			await page.mouse.wheel(0, 600);
 			await expect(last).toBeInViewport({ ratio: 1, timeout: 300 });
 		}).toPass({ timeout: 15_000 });
-		// Stacked on a phone the page itself scrolls past the cover; side by side the cover stays put.
 		if (width >= 704) await expect(cover).toBeInViewport({ ratio: 1 });
 	});
 }
@@ -322,7 +317,6 @@ test('fullscreen exit focuses the heading after logout clears the track', async 
 	await enterFullscreen(page).click();
 	await expect(exitFullscreen(page)).toBeFocused();
 
-	// Exercise the real logout handler without changing the fullscreen tab.
 	await signOut.evaluate((button: HTMLButtonElement) => button.click());
 	await expect(actor).toHaveURL(/\/login$/);
 	await expect(page.getByText('Nothing playing.', { exact: false })).toBeVisible();
@@ -348,7 +342,6 @@ for (const paused of [true, false]) {
 			for (const event of ['loadstart', 'play', 'pause', 'seeking']) {
 				node.addEventListener(event, () => { node.dataset.fullscreenMediaEvent = event; });
 			}
-			// Record even no-op commands while keeping the real WAV playback and clock.
 			const media = HTMLMediaElement.prototype;
 			for (const command of ['play', 'pause', 'load', 'fastSeek'] as const) {
 				const original = media[command];
@@ -410,7 +403,6 @@ for (const paused of [true, false]) {
 		await expect(exit).toBeVisible();
 		await back(page).focus();
 		// Headless Chromium does not reliably route Escape through browser chrome.
-		// A native exit outside the app exercises that same fullscreenchange path.
 		await page.evaluate(() => document.exitFullscreen());
 		await expect(enter).toBeFocused();
 		await expectSamePlayback();
@@ -465,8 +457,6 @@ test('refused fullscreen entry and exit are truthful and retryable', async ({ pa
 	await expect(exit).toBeFocused();
 	await expect.poll(() => noFullscreen(page)).toBe(false);
 
-	// The first app exit was refused. A subsequent browser-driven exit must
-	// clear its status and restore focus even though the app button was not used.
 	await back(page).focus();
 	await page.evaluate(() => document.exitFullscreen());
 	await expect(enter).toBeFocused();
@@ -500,8 +490,7 @@ test('leaving with entry pending retires the fullscreen request without affectin
 	await expect(page.getByRole('main')).toHaveAttribute('data-held-fullscreen-requests', '1');
 	await back(page).click();
 	await expect(page).toHaveURL(/\/library\/tracks$/);
-	// The URL changes before Kit commits the route. Wait for the old visit to be
-	// torn down so Forward starts a new one instead of superseding Back.
+	// The URL changes before Kit commits the route.
 	await expect(heading(page)).toHaveCount(0);
 	await page.goForward();
 	await expectExpanded(page);
@@ -515,8 +504,6 @@ test('leaving with entry pending retires the fullscreen request without affectin
 
 test('Forward issued while Back is still in flight still focuses the heading', async ({ page }) => {
 	await openDesktopExpanded(page);
-	// Traverse forward from inside Back's own popstate. SvelteKit has not committed
-	// the library route yet, so the superseding navigation reports `from` as /now-playing.
 	await page.evaluate(() => addEventListener('popstate', () => history.forward(), { once: true }));
 	await back(page).click();
 	await expectExpanded(page);

@@ -63,7 +63,6 @@ test('system Next plays the reordered private successor and stays at the edited 
 	const initialGrant = { track_id: first.id, session_id: sessionId };
 	const firstSource = fixture.mediaPath(first.id);
 	await expectPlaying(firstSource);
-	// A natural end must not satisfy the explicit Next assertion.
 	const completion = await audio.evaluateHandle((node: HTMLAudioElement) => {
 		const state = { ended: node.ended };
 		node.addEventListener('ended', () => { state.ended = true; }, { once: true });

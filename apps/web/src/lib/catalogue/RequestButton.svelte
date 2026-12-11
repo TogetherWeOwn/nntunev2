@@ -1,6 +1,5 @@
 <script module lang="ts">
 	import { SvelteSet } from 'svelte/reactivity';
-	// Shared so every button for the same item flips together.
 	const requested = new SvelteSet<string>();
 </script>
 

@@ -13,7 +13,6 @@ vi.mock('$app/navigation', () => ({ afterNavigate: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { state: {} } }));
 vi.mock('#lib/player/appPlayerContext.js', () => ({ getAppPlayer: vi.fn() }));
 
-// These tracks deliberately share display metadata: only the selected ID counts.
 const tracks: Track[] = ['first', 'second'].map((id) => ({
 	id,
 	title: 'Same Title',

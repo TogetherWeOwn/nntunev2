@@ -6,7 +6,7 @@ const state = (over: Partial<Parameters<typeof trackRequestAction>[0]> = {}) => 
 });
 const mine = (status: 'open' | 'declined' | 'fulfilled') =>
 	({ request_id: 'r1', request_status: status, supporting: status === 'open' });
-const DEC_1 = 1_796_083_200; // 2026-12-01T00:00:00Z
+const DEC_1 = 1_796_083_200;
 
 describe('trackRequestAction', () => {
 	it('maps availability and request state to one action and hint', () => {

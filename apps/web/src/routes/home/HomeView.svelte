@@ -21,9 +21,6 @@
 	import { albumHref, shelfHref, trackHref } from './links.js';
 	import { greeting, quickTiles, type Tile } from './quick-access.js';
 
-	// Home shows only the visitor's own data: their library snapshot and the
-	// shelves built from it. Everything loads client-side with
-	// loading/error/empty states; nothing here fetches on the server.
 	let items = $state<LibraryItem[]>([]);
 	let loading = $state(true);
 	let loadError = $state<string | null>(null);
@@ -51,7 +48,6 @@
 				recentIds = [];
 				collections = [];
 			}
-			// Only a current successful listing may make its shelves ready.
 			void update.runIfCurrent?.(() => void loadShelves(epoch));
 		}
 	});
@@ -61,7 +57,6 @@
 		return mountLibraryRefresher(refresher);
 	});
 
-	// Shelves beyond the library listing are extras: a failed read hides them and nothing else.
 	async function loadShelves(mine: number): Promise<void> {
 		const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 		const [plays, albums, artists] = await Promise.all([
@@ -87,7 +82,6 @@
 	const hello = greeting(new Date().getHours());
 
 	function retryDiscovery(event: MouseEvent): void {
-		// Loading removes Retry, so keep its keyboard position inside the shelf.
 		if (document.activeElement === event.currentTarget) stateBox?.focus();
 		void refresher.refresh();
 	}

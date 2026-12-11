@@ -31,7 +31,6 @@ function serveFlac(route: Route, body: Buffer) {
 
 const test = base.extend<{ origin: string }>({
 	origin: async ({}, use) => {
-		// Arm private playback only in this loopback preview of the browser-fixtures build.
 		const previous = process.env['PUBLIC_BROWSER_PLAYBACK'];
 		process.env['PUBLIC_BROWSER_PLAYBACK'] = '1';
 		const server = await preview({
@@ -248,12 +247,10 @@ async function checkRelayRetry(page: Page, origin: string, {
 				Array.from(region.childNodes).find((node) => node.textContent === message), refusal);
 			expect(await backAnnouncement.evaluate((node) => node?.isConnected)).toBe(true);
 			await attemptJump('Forward 10 seconds');
-			// Identical refusals replace the live-region child for each activation.
 			await expect.poll(() => backAnnouncement.evaluate((node) => node?.isConnected)).toBe(false);
 			await expect(feedback).toHaveText(refusal);
 			await backAnnouncement.dispose();
 		}
-		// Hold the receipt response and check that Retry has not reloaded the decoder.
 		await expectNoPlaybackRequest();
 		expect(continuationConfirmed).toBe(false);
 		expect(mediaRequests).toEqual(failedMediaRequests);

@@ -54,8 +54,6 @@
 	const sleepTimer = media.sleepTimer;
 	let controls = $state.raw<typeof import('./appPlayerControls.js')>();
 	let controlsUnavailable = $state(false);
-	// Controls can arrive after selection. The native audio attachment stays
-	// synchronous so it is available during the first Play gesture.
 	$effect(() => {
 		if (!canPlay || controls) return;
 		let active = true;
@@ -66,8 +64,6 @@
 		return () => { active = false; };
 	});
 	let ShortcutHelpView = $state.raw<typeof import('./ShortcutHelp.svelte').default>();
-	// Any signed-in tab is a Connect target, not only one that has played. A page that binds the
-	// account itself does so first, so the extra session check is only spent on tabs that did not.
 	$effect(() => {
 		if (signedOut || controller.device) return;
 		const timer = setTimeout(() => void import('./registerIdleDevice.js').then(({ registerIdleDevice }) => registerIdleDevice(controller)), 2_500);
@@ -81,7 +77,6 @@
 		await shortcutHelp?.open(opener);
 	}
 	const help: ShortcutHelpHost = { isOpen: () => shortcutHelp?.isOpen() ?? false, open: (from) => void openShortcutHelp(from) };
-	// The mini player stays on playback keys: the queue, search and help belong to the app window.
 	const mini: ShortcutHelpHost = { isOpen: () => false, open() {} };
 	const miniPlayer = createMiniPlayerHost((root, win) => {
 		const view = mount(MiniPlayer, { target: root, props: { player, onback: () => { miniPlayer.close(); window.focus(); } } });
@@ -90,21 +85,17 @@
 		return () => { win.removeEventListener('keydown', onKeydown); void unmount(view); };
 	}, (open) => { miniPlayerOpen = open; });
 	$effect.pre(() => { if (signedOut) untrack(player.purgeAtAuthBoundary); });
-	// Skipping needs the member's hidden list before the first Next.
 	$effect(() => { if (!signedOut) void hidden.load(); });
 	$effect(() => monoOutput.set(memberSettings.value.mono_audio));
-	// On the last song, a radio of what was playing fills the queue, so the music does not stop.
 	let autoplayed: string | undefined;
 	$effect(() => {
 		const seeds = !signedOut && memberSettings.loaded && memberSettings.value.autoplay
 			? autoplaySeeds($queue, player.transportStatus, $repeat, isQueueTrackBlocked) : null;
-		// Leaving the last song forgets it, so playing the same song last again asks again.
 		if (!seeds) return void (autoplayed = undefined);
 		if (seeds.key === autoplayed) return;
 		autoplayed = seeds.key;
 		void import('../catalogue/radio.js').then(({ continueWithRadio }) => continueWithRadio(player, seeds.mbids, seeds.key));
 	});
-	// Retire the decoder before the mounted Library handles the same signal.
 	$effect.pre(() => {
 		const offAuth = subscribeLocalAuthTransition(player.purgeAtAuthBoundary);
 		const listeners = new AbortController();
@@ -119,7 +110,6 @@
 	$effect(() => {
 		if (showQueue && !QueuePanel) void import('./QueuePanel.svelte').then((view) => (QueuePanel = view.default));
 	});
-	// Pre-effect so a route that takes over the queue frees the slot first.
 	$effect.pre(() => {
 		if (!showQueue) return;
 		setRightPanel(queueSlot);
@@ -134,9 +124,7 @@
 	$effect(() => {
 		if (showNowPlaying && !NowPlayingPanel) void import('./NowPlayingPanel.svelte').then((view) => (NowPlayingPanel = view.default));
 	});
-	// Any control that asks for the queue, including a route's own, takes the panel back.
 	$effect.pre(() => { if (shellQueue.open) shellQueue.nowPlaying = false; });
-	// Library's pre-effect disposes route state before player teardown.
 	onMount(() => {
 		void memberSettings.load();
 		const wide = matchMedia('(min-width: 800px)');

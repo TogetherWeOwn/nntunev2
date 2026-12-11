@@ -94,7 +94,6 @@ for (const entry of ['in-app Next', 'Media Session Next Track'] as const) {
 		expect(mediaRequests).toEqual(initialMedia);
 		expect(await sources.evaluate((seen) => [...seen])).toEqual([initial.path]);
 
-		// Explicit Play proves the new selection is playable and starts it in the same tab session.
 		const selected = await playThenPause(successor);
 		const expectedGrants = [initialGrant, { track_id: successor.id, session_id: initial.sessionId }];
 		const tailMedia = [...mediaRequests];

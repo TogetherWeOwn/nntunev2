@@ -68,7 +68,6 @@ test('the next private track starts at the selected volume after natural complet
 	const firstSource = sourceFor(first, session);
 	const nextSource = sourceFor(next, session);
 
-	// Capture the next element's volume at startup, before a later update could hide a reset.
 	const transition = await page.evaluateHandle(({ audioId, firstSource, nextSource }) => {
 		type Sample = { at: number; volume: number; muted: boolean };
 		const samples: { end?: Sample; start?: Sample } = {};
@@ -90,7 +89,6 @@ test('the next private track starts at the selected volume after natural complet
 	await volume.fill('35');
 	await expect(audio).toHaveJSProperty('volume', 0.35);
 
-	// Let Chromium finish the first tone on its own.
 	await expect(active).toHaveAttribute(player.queueId, next.id, { timeout: 18_000 });
 	await expect(transport.getByTestId('library-now-playing')).toHaveText(next.title);
 	const expectedSound = { volume: 0.35, muted: false };

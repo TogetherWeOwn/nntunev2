@@ -50,20 +50,14 @@ beforeEach(async () => {
 	session = memoryStorage();
 	local = memoryStorage();
 	vi.stubGlobal('window', { sessionStorage: session, localStorage: local });
-	// Most tests are about the device copy; the account is unreachable for them.
 	accountServer([]).down();
 	session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-a');
 	saved.reload();
-	// The first read of the account loads the API client on first use, which can outlast a tick:
-	// wait out the tick, then the read itself.
 	await settle();
 	await saved.settled();
 });
 
 afterEach(async () => {
-	// The store is a singleton and every test shares one context key: a save from this test that is still
-	// being sent would otherwise fail against the next test's server and put its item back there. The
-	// timer tick runs every queued write step (the client is loaded by then); `settled` covers the read.
 	await settle();
 	await saved.settled();
 	vi.unstubAllGlobals();
@@ -199,7 +193,6 @@ describe('saved items', () => {
 	});
 });
 
-/** The account library as the API serves it: one fetch stub holding the rows and the calls made. */
 function accountServer(rows: Record<string, unknown>[], refuse?: { status: number; code: string }) {
 	const calls: { method: string; path: string; body: unknown }[] = [];
 	let up = true;

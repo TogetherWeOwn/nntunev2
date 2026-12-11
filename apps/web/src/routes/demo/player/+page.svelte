@@ -78,11 +78,6 @@
 	const QUEUE_STORAGE_KEY = 'nntune:demo-queue:v1';
 	const RADIO_CONTINUE_STORAGE_KEY = 'nntune:radio-continue:v1';
 
-	/**
-	 * Fixture ReplayGain tags for the demo tracks: synthetic metadata for
-	 * synthetic audio (no backend). Peaks keep the clipping guard inert by
-	 * construction, so the gain node pins leveling, not limiting.
-	 */
 	const DEMO_LEVELING_TAGS: Readonly<Record<string, LevelingTags>> = {
 		'demo-track': { trackGainDb: '-3.00 dB', trackPeak: 0.42 },
 		'second-signal': { trackGainDb: '+4.00 dB', trackPeak: 0.3 },
@@ -91,7 +86,6 @@
 
 	type TransportState = 'selected' | 'loading' | 'playing' | 'paused' | 'error' | 'ended' | 'empty';
 	let status = $state<TransportState>('selected');
-	// Buffering describes audibility, not a new transport intent.
 	let buffering = $state(false);
 	const visibleStatus = $derived(status === 'playing' && buffering ? 'buffering' : status);
 	let seekReady = $state(false);
@@ -101,7 +95,6 @@
 	let lastBytes = $state(0);
 
 	let queue: QueueState = $state(createQueue(DEMO_TRACKS));
-	// A move describes one queue snapshot; other edits invalidate its position.
 	let queueMoveAnnouncement = $state.raw<{ queue: QueueState; text: string } | null>(null);
 	let queueAnnouncement = $derived(
 		queueMoveAnnouncement?.queue === queue ? queueMoveAnnouncement.text : ''
@@ -111,12 +104,6 @@
 	let sound = $state.raw<SoundPreference & { restricted?: boolean }>({ volume: 1, muted: false });
 	let shortcutHelp: ReturnType<typeof ShortcutHelp> | undefined;
 
-	/**
-	 * Auto-continue radio: a seeded pass over the loaded catalogue that
-	 * starts on natural end of the queue. Null when radio is off. The queue
-	 * is untouched while radio plays, so stopping returns to the queue's
-	 * end state instead of a shuffled one.
-	 */
 	interface RadioState {
 		order: (typeof DEMO_TRACKS)[number][];
 		index: number;
@@ -124,19 +111,11 @@
 	}
 	let radio = $state<RadioState | null>(null);
 	let radioContinueEnabled = $state(true);
-	// Repeat is page-local, unlike the persisted queue: reload always starts Off.
 	let repeat = $state<RepeatMode>('off');
 
 	const current = $derived(radio ? (radio.order[radio.index] ?? null) : currentTrack(queue));
 	const inQueue = $derived(new Set(queue.tracks.map((t) => t.id)));
 
-	/**
-	 * Queue-only filter: transient presentation state, never persisted.
-	 * Visible rows keep their ORIGINAL queue indices, so every row action,
-	 * disabled boundary and the current marker use the full-queue slot —
-	 * filtering hides rows only and never touches order, selection or
-	 * playback. Matching is the shared PlayerQueue contract.
-	 */
 	let demoFilterQuery = $state('');
 	let demoFilterInput: HTMLInputElement | undefined = $state();
 	let visibleQueueEntries = $derived(
@@ -145,15 +124,9 @@
 			.filter(({ track }) => matchesQueueQuery(track, demoFilterQuery))
 	);
 
-	// Copy link at current time (synthetic demo ids only): explicit button
-	// activation copies a fresh same-origin `/demo/player?track=&t=` URL
-	// built with buildShareQuery. No clipboard access happens on load,
-	// track change, seek, or timeupdate.
 	const SHARE_COPY_DONE = 'Copied link at current time.';
 	let shareCopyStatus = $state('');
 	let shareCopyFallbackUrl = $state<string | null>(null);
-	// Bumped on every activation and every track/source switch so a late
-	// clipboard settlement from a superseded action is ignored.
 	let shareCopyGeneration = 0;
 	let shareCopyAlive = true;
 	const shareCopyEnabled = $derived(
@@ -171,9 +144,6 @@
 		queueDownloadUrl = null;
 	}
 
-	// Every queue replacement (including selection) invalidates feedback.
-	// Handlers also compare snapshot identity to fence same-tick changes
-	// before this effect flushes. Export never writes the queue itself.
 	$effect(() => {
 		queue;
 		queueExportGeneration += 1;
@@ -194,8 +164,6 @@
 		if (!queueExportAlive || snapshot.tracks.length === 0) return;
 		const text = formatQueueText(snapshot);
 		try {
-			// Both the API getter and the write can fail. Neither is proof
-			// of a successful copy: expose selectable text instead.
 			if (typeof navigator.clipboard?.writeText !== 'function') throw new Error('No clipboard');
 			await navigator.clipboard.writeText(text);
 		} catch {
@@ -213,8 +181,6 @@
 		if (!queueExportAlive || queue.tracks.length === 0) return;
 		const link = document.createElement('a');
 		try {
-			// Retain at most one Blob URL until the next download or teardown,
-			// not an arbitrary timer while the browser may still be saving it.
 			releaseQueueDownload();
 			const blob = new Blob([formatQueueM3U(queue)], { type: 'audio/x-mpegurl;charset=utf-8' });
 			queueDownloadUrl = URL.createObjectURL(blob);
@@ -223,8 +189,6 @@
 			link.hidden = true;
 			document.body.append(link);
 			link.click();
-			// The browser owns the save dialog: initiating it cannot prove
-			// that a file was saved to disk.
 			queueExportStatus = 'Download started. Check your browser’s saved downloads for queue.m3u.';
 		} catch {
 			releaseQueueDownload();
@@ -248,8 +212,6 @@
 		}
 	});
 
-	// Loudness leveling: the toggle persists across reloads (default ON) and
-	// each track's fixture tags resolve to a gain-node multiplier.
 	let levelingEnabled = $state(true);
 	let levelingLinear = $state(1);
 	let levelingCtx: AudioContext | null = null;
@@ -277,20 +239,12 @@
 	}
 
 	function setRadioContinueEnabled(enabled: boolean): void {
-		// This changes only future queue exhaustion, never an active radio pass.
 		radioContinueEnabled = enabled;
 		try {
 			safeStorage()?.setItem(RADIO_CONTINUE_STORAGE_KEY, JSON.stringify(enabled));
-		} catch {
-			// Storage failures leave the in-session preference usable.
-		}
+		} catch {}
 	}
 
-	/**
-	 * One AudioContext per page; each keyed `<audio>` element gets its own
-	 * MediaElementSource (an element can only be captured once). Leveling
-	 * failure never breaks playback: unwired elements play at natural volume.
-	 */
 	function ensureLevelingGraph(): GainNode | null {
 		try {
 			if (typeof AudioContext === 'undefined' || !audioEl) return null;
@@ -321,17 +275,9 @@
 		}
 	}
 
-	/**
-	 * Best-effort resume of the page-local leveling context. The mount-time
-	 * resume can reject under autoplay policy (no user activation yet), and
-	 * a suspended context renders routed playback silent — so every play
-	 * path retries it inside the user's gesture.
-	 */
 	function resumeLevelingContext(): void {
 		if (!levelingCtx || levelingCtx.state === 'running') return;
-		void levelingCtx.resume().catch(() => {
-			// Still suspended; the next user-initiated play retries.
-		});
+		void levelingCtx.resume().catch(() => {});
 	}
 
 	function setLevelingEnabled(enabled: boolean): void {
@@ -341,11 +287,7 @@
 
 	function playCurrent(reload = false): void {
 		if (!current) return;
-		// A play press is a user gesture: retry the mount-time resume so a
-		// suspended leveling context cannot mute this playback.
 		resumeLevelingContext();
-		// A failed media resource needs a fresh load even when its URL is
-		// unchanged. A keyed element also fences queued events from that load.
 		if (reload || status === 'error') sourceRevision += 1;
 		status = 'loading';
 		void playback.play();
@@ -356,18 +298,7 @@
 		if (current && status !== 'error' && status !== 'ended') status = 'paused';
 	}
 
-	/**
-	 * Explicit-activation copy: reads the live audio element's time at click
-	 * time and writes a fresh same-origin share URL (only `track` + `t`).
-	 * Refuses silently for no recognized demo track or unusable media time.
-	 * A missing/rejected clipboard shows a labeled readonly fallback URL
-	 * instead of claiming success. Never touches transport, queue, or storage.
-	 */
 	async function copyShareLink(): Promise<void> {
-		// Every activation supersedes prior results, even one that refuses
-		// below: clear stale success/fallback state up front so an invalid
-		// activation cannot leave a misleading success message or a live
-		// pending write behind.
 		const generation = (shareCopyGeneration += 1);
 		shareCopyStatus = '';
 		shareCopyFallbackUrl = null;
@@ -399,7 +330,6 @@
 		try {
 			await clipboard.writeText(url);
 		} catch {
-			// Denied or failed write: same fallback, no success claim.
 			if (!shareCopyAlive || generation !== shareCopyGeneration) return;
 			if (current?.id !== trackId || sourceRevision !== revision) return;
 			shareCopyStatus = '';
@@ -412,11 +342,8 @@
 		shareCopyStatus = SHARE_COPY_DONE;
 	}
 
-	// Player comforts: sleep timer, playback speed, per-track resume.
 	let sleepMode = $state<SleepTimerMode | null>(null);
 	let sleepAnnouncement = $state('Sleep timer off');
-	// Truthful remaining text derived from the single timer authority
-	// (`sleepTimer.progress`); never a second clock or tick counter.
 	let sleepRemainingText = $state('');
 	let minutesError = $state('');
 	let tracksError = $state('');
@@ -424,25 +351,17 @@
 	let tracksEl: HTMLInputElement | undefined = $state();
 	let speedValue = $state('1');
 	let speed: PlaybackSpeed | null = null;
-	/** Concise failure note when a requested rate does not apply; empty on success. */
 	let speedFeedback = $state('');
-	// Retain a mismatch through the ratechange emitted by the same media write.
 	let speedFeedbackRate: number | null = null;
 	const PRESET_SPEED_VALUES = ['0.5', '0.75', '1', '1.25', '1.5', '1.75', '2'];
-	/** A restored or native non-preset rate renders as its own explicit option. */
 	const showCustomSpeed = $derived(!PRESET_SPEED_VALUES.includes(speedValue));
 	let resumeStore: ResumeStore | null = null;
 
-	// Session-local recently-played list (demo synthetic tracks only; the
-	// store itself is fail-soft, so a corrupt key renders the empty state).
 	let recentStore: RecentlyPlayedStore | null = null;
 	let recentEntries = $state<RecentEntry[]>([]);
 
-	// The test hook advances the same clock the live interval ticks, so
-	// duration paths stay deterministic without a second timer.
 	let clockOffset = 0;
 
-	/** Bounded m:ss/h:mm:ss, ceiling fractional seconds, never negative. */
 	function formatSleepRemainingMs(remainingMs: number): string {
 		const totalSeconds = Math.max(0, Math.ceil(Math.max(0, remainingMs) / 1000));
 		const hours = Math.floor(totalSeconds / 3600);
@@ -454,7 +373,6 @@
 		return `${minutes}:${String(seconds).padStart(2, '0')}`;
 	}
 
-	/** Read-only text from the existing arming; never ticks, fires or re-arms. */
 	function sleepProgressText(): string {
 		const progress = sleepTimer.progress;
 		if (progress === null) return '';
@@ -537,7 +455,6 @@
 		sleepRemainingText = '';
 	}
 
-	/** Drive the real armed duration timer forward; the smoke-test hook. */
 	function advanceSleep(ms: number): void {
 		clockOffset += ms;
 		sleepTimer.tick();
@@ -550,13 +467,8 @@
 			speedValue = value;
 			return;
 		}
-		// The store verifies against the element and returns the actual
-		// applied rate: the selection names that rate, never the request.
 		const effective = speed.set(Number(value));
 		speedValue = String(effective);
-		// A rejected request leaves state unchanged, so one-way
-		// `value={speedValue}` would keep showing the refused choice: revert
-		// the control itself to the verified rate.
 		control.value = String(effective);
 		if (effective !== clampPlaybackSpeed(Number(value))) {
 			speedFeedback = `Speed ${value}x not applied — still ${effective}x`;
@@ -582,7 +494,6 @@
 		}
 	}
 
-	/** In-memory Storage stand-in when the browser blocks site storage. */
 	function memoryStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> {
 		const entries = new Map<string, string>();
 		return {
@@ -596,21 +507,17 @@
 		};
 	}
 
-	/** Persist the outgoing track's latest position (zero means never started). */
 	function persistPosition(
 		trackId: string | undefined,
 		element: HTMLAudioElement | undefined = audioEl
 	): void {
 		if (!trackId || !resumeStore) return;
-		// An ended node carries the finished position: persisting it would
-		// resurrect the entry handleEnded just cleared.
 		if (element?.ended) return;
 		const position = element?.currentTime;
 		if (typeof position !== 'number' || !Number.isFinite(position) || position <= 0) return;
 		resumeStore.save(trackId, position);
 	}
 
-	/** Seek to a track's saved resume position after the element swap lands. */
 	function seekToResume(trackId: string): void {
 		void tick().then(() => {
 			if (current?.id !== trackId) return;
@@ -620,9 +527,7 @@
 			if (saved === null) return;
 			try {
 				element.currentTime = saved;
-			} catch {
-				// The element is not seekable yet; keep playing from the start.
-			}
+			} catch {}
 		});
 	}
 
@@ -633,16 +538,9 @@
 	interface RecentRow extends RecentEntry {
 		title: string;
 		artist: string;
-		/** False for stale ids outside the demo catalogue: shown as unavailable, never resolved to another track. */
 		available: boolean;
 	}
 
-	/**
-	 * Rendered rows: entries resolved against the demo catalogue. Unknown ids
-	 * stay stored (the cap counts them) and render an honest unavailable row
-	 * with no playback or queue actions, so a seeded or stale key can never
-	 * show a non-demo title.
-	 */
 	function toRecentRows(entries: RecentEntry[]): RecentRow[] {
 		return entries.map((entry) => {
 			const track = DEMO_TRACKS.find((candidate) => candidate.id === entry.trackId);
@@ -658,7 +556,6 @@
 		recentEntries = recentStore?.entries() ?? [];
 	}
 
-	/** Record an explicit or completed demo play (no-op before mount). */
 	function recordRecent(trackId: string | undefined): void {
 		if (!trackId || !recentStore) return;
 		recentStore.record(trackId);
@@ -675,9 +572,6 @@
 	}
 
 	function replayRecent(trackId: string): void {
-		// A cleared queue may no longer hold the track: re-add the demo
-		// catalogue entry, then select it like any explicit pick (which also
-		// moves it to the front of the recent list without duplicating).
 		const deck = DEMO_TRACKS.find((track) => track.id === trackId);
 		if (!deck) return;
 		let index = queue.tracks.findIndex((track) => track.id === trackId);
@@ -688,16 +582,12 @@
 		selectAt(index);
 	}
 
-	// A source gets its own element: an event queued by the browser before
-	// a src swap otherwise has no source/intent identifier we could inspect.
 	function releaseAudio(node: HTMLAudioElement, trackId: string | undefined) {
 		if (restored) updateSound(sound, node, false);
 		const stopObserving = playback.observe(node);
 		return {
 			destroy() {
 				stopObserving();
-				// The action tears down on every swap and on unmount, before
-				// the source unloads: persist from this node while it holds time.
 				persistPosition(trackId, node);
 				node.pause();
 				node.removeAttribute('src');
@@ -711,16 +601,10 @@
 			endedForCurrent(event.currentTarget as HTMLAudioElement, current?.streamUrl);
 	}
 
-	// Current-track time display: a page-session elapsed/remaining choice plus
-	// coordinates read only from the current matching audio element. No
-	// persistence, no transport calls, no live region for per-second updates.
 	let timeMode = $state<'elapsed' | 'remaining'>('elapsed');
 	let trackTime = $state(0);
 	let trackDuration = $state(NaN);
 
-	// Time events are honoured only from the mounted element whose current
-	// resource is still the queue's track. A connected element reporting a
-	// different currentSrc (or a detached one) cannot supply coordinates.
 	function timeEventForCurrent(element: HTMLAudioElement): boolean {
 		if (element !== audioEl || !element.isConnected) return false;
 		const expected = current?.streamUrl;
@@ -733,16 +617,12 @@
 	}
 
 	function handleTrackTime(event: Event): void {
-		// Bound directly to the audio element, currentTarget is always that
-		// element during dispatch; the identity check below fences the rest.
 		const target = event.currentTarget as HTMLAudioElement;
 		if (!timeEventForCurrent(target)) return;
 		trackTime = target.currentTime;
 		trackDuration = target.duration;
 	}
 
-	// Any source replacement (track change, retry revision, queue clear or
-	// re-add) resets the coordinates; the mode choice survives within the page.
 	$effect(() => {
 		current?.streamUrl;
 		sourceRevision;
@@ -753,8 +633,6 @@
 	const trackTimeSummary = $derived.by(() => {
 		if (!current) return 'No track selected';
 		const derived = deriveTrackTime(trackTime, trackDuration);
-		// Both modes share one total fragment: a known duration reads
-		// "of <total>", an unknown one names the missing coordinate.
 		const total = derived.duration === null ? '— Duration unavailable' : `of ${derived.duration}`;
 		if (timeMode !== 'remaining') return `Elapsed ${derived.elapsed} ${total}`;
 		if (derived.remaining === null) return `Remaining unavailable ${total}`;
@@ -762,18 +640,10 @@
 	});
 
 	function handlePlay(event: Event): void {
-		// A queued play event can arrive after a newer pause. The element's
-		// current paused flag distinguishes that from an explicit native resume.
 		if (!eventForCurrent(event) || (event.currentTarget as HTMLAudioElement).paused) return;
-		// Native controls bypass playCurrent: retry the resume on the gesture.
 		resumeLevelingContext();
 		if (status === 'error') playCurrent(true);
 		else if (status !== 'playing') {
-			// A play event outside a playCurrent flight is a native-control
-			// press: record it like any explicit play-press. playCurrent sets
-			// status 'loading' synchronously before the async play, so its own
-			// plays (and retries) always arrive as 'loading' and record at
-			// their own call sites — or not at all.
 			if (status !== 'loading') recordRecent(current?.id);
 			status = 'loading';
 		}
@@ -781,8 +651,6 @@
 
 	function handlePlaying(event: Event): void {
 		if (!eventForCurrent(event)) return;
-		// Media Session and programmatic plays also land here; retry the
-		// resume so routed playback is never stuck silent.
 		resumeLevelingContext();
 		if (status === 'loading' || status === 'playing') status = 'playing';
 	}
@@ -796,14 +664,11 @@
 
 	function handleError(event: Event): void {
 		if (!eventForCurrent(event) || status === 'ended' || status === 'empty') return;
-		// Invalidate any still-pending play fulfillment before exposing error.
 		playback.pause();
 		status = 'error';
 	}
 
 	function goNext(): void {
-		// Explicit Next during radio moves through the mix (rolling into a
-		// new pass at its end). Only explicit Next past the queue end stops.
 		if (radio) {
 			advanceRadio();
 			return;
@@ -811,7 +676,6 @@
 		if (!current) return;
 		const advanced = nextTrack(queue);
 		if (advanced === queue) {
-			// End of the queue: really stop, so status and playback agree.
 			playback.pause();
 			status = 'ended';
 			return;
@@ -820,8 +684,6 @@
 		playCurrent();
 	}
 
-	// Natural end of the last queued track: continue with a seeded mix over
-	// the loaded catalogue. An empty library ends instead of starting radio.
 	function startRadio(): void {
 		startRadioPass(parseRadioSeed(page.url.searchParams.get('radio-seed')));
 	}
@@ -837,8 +699,6 @@
 		playCurrent();
 	}
 
-	// Advance within the radio mix; a finished pass rolls into a new one
-	// with the next seed, so radio never idles mid-listen.
 	function advanceRadio(): void {
 		if (!radio) return;
 		if (radio.index < radio.order.length - 1) {
@@ -849,9 +709,6 @@
 		}
 	}
 
-	// Stop returns to the established end-of-queue idle state. Nothing
-	// restarts on its own: stray ends land on status 'ended', which
-	// handleEnded ignores.
 	function stopRadio(): void {
 		radio = null;
 		playback.pause();
@@ -860,26 +717,18 @@
 
 	function goPrevious(): void {
 		const previous = previousTrack(queue);
-		// Clamped at the first track: nothing changed, so a paused track must
-		// not be resumed by a no-op Previous (and radio, if on, keeps playing).
 		if (previous === queue) return;
-		// Stepping back leaves radio: the queue resumes from the previous track.
 		radio = null;
 		queue = previous;
 		playCurrent();
 	}
 
-	// Explicit navigation persists the outgoing track's position and seeks
-	// the incoming track to its saved one. Natural completion is separate:
-	// the ended track is cleared, not persisted.
 	function userNext(): void {
 		const outgoingId = current?.id;
 		persistPosition(outgoingId);
 		goNext();
 		if (current?.id !== outgoingId) {
 			seekCurrentResume();
-			// Explicit Next records the newly playing track. Auto-advances go
-			// through goNext directly and record nothing extra.
 			recordRecent(current?.id);
 		}
 	}
@@ -894,7 +743,6 @@
 		}
 	}
 
-	/** Clearing restores every row and keeps focus inside the panel. */
 	function clearDemoFilter(): void {
 		demoFilterQuery = '';
 		demoFilterInput?.focus();
@@ -920,28 +768,19 @@
 	function selectAt(index: number): void {
 		const next = selectTrack(queue, index);
 		const nextId = next.tracks[next.currentIndex]?.id;
-		// Keep live progress on reselection; a never-started element can
-		// still load a seeded resume entry under the selection contract.
 		const shouldResume = nextId !== current?.id || !audioEl?.currentTime;
 		if (nextId !== undefined && nextId !== current?.id) persistPosition(current?.id);
-		// An explicit pick leaves radio: the queue resumes from the picked track.
 		radio = null;
 		queue = next;
 		playCurrent();
-		// An explicit pick records even when its playback fails; only the
-		// retry afterwards must not append.
 		recordRecent(nextId);
 		if (nextId !== undefined && shouldResume) seekToResume(nextId);
 	}
 
 	async function playNextAt(index: number, control: HTMLButtonElement): Promise<void> {
-		// Radio owns what plays next (radio.order), so reordering the resting
-		// queue would announce a move the button cannot fulfil. ShuffleUpcoming
-		// disables itself the same way; the button mirrors it below.
 		if (radio) return;
 		const track = queue.tracks[index];
 		const reordered = playNext(queue, index);
-		// Current/already-next requests leave even the previous announcement alone.
 		if (reordered === queue || !track) return;
 		queue = reordered;
 		queueMoveAnnouncement = {
@@ -956,8 +795,6 @@
 	function addToQueue(track: (typeof DEMO_TRACKS)[number]): void {
 		const wasEmpty = queue.tracks.length === 0;
 		queue = addTrack(queue, track);
-		// The first add to an empty queue makes it current: start it like any
-		// other track change instead of showing a track that never plays.
 		if (wasEmpty) {
 			playCurrent();
 			seekCurrentResume();
@@ -974,8 +811,6 @@
 	function togglePlayShortcut(): void {
 		if (status === 'playing' || status === 'loading') pauseCurrent();
 		else {
-			// Snapshot before playCurrent changes status to loading: an
-			// error-state press retries without recording another play.
 			const retry = status === 'error';
 			playCurrent(retry);
 			if (!retry) recordRecent(current?.id);
@@ -989,8 +824,6 @@
 		el.currentTime = Math.min(Math.max(0, el.currentTime + deltaSeconds), max);
 	}
 
-	// Mount and keyed replacements apply before playback's tick resolves.
-	// Native events use the same equality-guarded path: no setter feedback.
 	function updateSound(preference: SoundPreference, element = audioEl, persist = true): void {
 		if (!element) return;
 		const actual = applySoundPreference(element, preference);
@@ -1003,17 +836,10 @@
 		sound = actual;
 	}
 
-	// Usable-media gate shared by the jump, restart and keyboard seeks:
-	// the current element is read at activation and unusable media (no
-	// current track, stale source, non-finite or negative time, non-finite
-	// or non-positive duration) refuses quietly instead of throwing through
-	// the UI or reporting a seek that never happened.
 	function seekCoordinates(): { element: HTMLAudioElement } | null {
 		const el = audioEl;
 		if (!el || !current) return null;
 		try {
-			// Same-task navigation changes the queue before the keyed element
-			// swaps: a src mismatch is the previous track, never seek it.
 			if (el.getAttribute('src') !== current.streamUrl) return null;
 		} catch {
 			return null;
@@ -1023,9 +849,7 @@
 		try {
 			position = el.currentTime;
 			bound = el.duration;
-		} catch {
-			// An unreadable element is unusable media: refuse below.
-		}
+		} catch {}
 		if (
 			!Number.isFinite(position) ||
 			position < 0 ||
@@ -1036,41 +860,21 @@
 		return { element: el };
 	}
 
-	// Visible jump controls share the keyboard relative-seek path above:
-	// SEEK_SECONDS stays the single step source and the gate above fences
-	// unusable media before the write.
 	function seekButton(deltaSeconds: number): void {
 		if (!seekCoordinates()) return;
 		try {
 			seekShortcut(deltaSeconds);
-		} catch {
-			// A non-seekable element refuses the assignment; keep the
-			// previous position instead of throwing through the UI.
-		}
+		} catch {}
 	}
 
-	// Restart seeks the current element to zero through the same validated
-	// gate: it reads the live element at activation (never a cached one, so
-	// a source swap between renders cannot mistarget), preserves
-	// paused/playing intent and rate by touching nothing but currentTime,
-	// and never advances tracks, calls play, or records accounting.
 	function restartCurrent(): void {
 		const coords = seekCoordinates();
 		if (!coords) return;
 		try {
 			coords.element.currentTime = 0;
-		} catch {
-			// A non-seekable element refuses the assignment; keep the
-			// previous position instead of throwing through the UI.
-		}
+		} catch {}
 	}
 
-	// Explicit "Go to time" seek: the form reuses the shared timestamp
-	// parser (seconds, m:ss, h:mm:ss — the same grammar as inbound share
-	// links), then independently guards finite range, live duration and
-	// the current matching element before writing currentTime. Every
-	// refusal explains itself inline; nothing clamps, autoplays or moves
-	// focus into a modal.
 	const GOTO_HINT_ID = 'player-goto-hint';
 	const GOTO_ERROR_ID = 'player-goto-error-text';
 	let gotoValue = $state('');
@@ -1078,8 +882,6 @@
 	let gotoStatus = $state('');
 
 	function submitGotoTime(): void {
-		// Each submission replaces prior feedback: a refusal clears an
-		// older success and a success clears an older refusal.
 		gotoError = '';
 		gotoStatus = '';
 		const seconds = parseTimestampParam(gotoValue);
@@ -1097,15 +899,10 @@
 			gotoError = 'No track is selected, so there is no media to seek. Add or select a track first.';
 			return;
 		}
-		// The bound element must still be the live one for this track: a
-		// detached node or a source swap since render is unavailable media,
-		// never a stale reference to write through.
 		if (!el.isConnected || !endedForCurrent(el, current.streamUrl)) {
 			gotoError = 'Track media is not available right now. Wait for it to load and try again.';
 			return;
 		}
-		// Duration is read from the live element at submission, never from
-		// a cached coordinate: it can shrink or go unknown after editing.
 		let duration = Number.NaN;
 		try {
 			duration = el.duration;
@@ -1116,19 +913,14 @@
 			gotoError = 'Duration is unavailable — the track has not loaded enough to seek yet.';
 			return;
 		}
-		// An explicit out-of-range request is corrected, never clamped.
 		if (seconds > duration) {
 			gotoError = 'That time is past the end of this track. Enter a time within the duration.';
 			return;
 		}
 		try {
 			el.currentTime = seconds;
-			// An exact-end seek during active or pending playback must become an
-			// intentional pause before native completion can advance the queue.
 			if (seconds >= duration && (status === 'playing' || status === 'loading')) pauseCurrent();
 		} catch {
-			// The setter refused (a non-seekable resource): report honestly
-			// and never echo decoder internals into the page.
 			gotoError = 'Could not seek this track. Try again once it is playing.';
 			return;
 		}
@@ -1173,15 +965,12 @@
 				togglePlayShortcut();
 				break;
 			case 'next-track':
-				// Same gesture as the Next button: persist, navigate, resume
-				// and record through the shared explicit-play path.
 				userNext();
 				break;
 			case 'previous-track':
 				userPrevious();
 				break;
 			case 'seek-back':
-				// Same validated/clamped gate as the visible jump controls.
 				seekButton(-SEEK_SECONDS);
 				break;
 			case 'seek-forward':
@@ -1205,26 +994,16 @@
 		}
 	}
 
-	// `ended` is only honoured for the source the queue still points at; a
-	// late event from a superseded track must not skip the new one.
 	function handleEnded(event: Event): void {
-		// Off preserves the existing completion path after a resource error;
-		// repeat requires an active transport, never an errored resource.
 		const playing = status === 'playing' || status === 'loading' ||
 			(repeat === 'off' && status === 'error');
 		if (!eventForCurrent(event) || !playing || !current) return;
 		const endedId = current.id;
-		// The completed track's entry covers the listen (queue and radio
-		// alike); the auto-advanced track earns its own on completion.
 		recordRecent(endedId);
 		const fired = sleepTimer.trackEnded();
 		if (fired) {
-			// onFire already paused, cleared the mode and announced expiry.
 			sleepRemainingText = '';
 		} else {
-			// Natural completions are the only after-N signal: seeks, retries,
-			// queue edits and clock ticks never reach this path. Announce the
-			// real remaining-track change politely; duration timers stay silent.
 			const progress = sleepTimer.progress;
 			if (progress?.kind === 'stop-after-tracks') {
 				const n = progress.remainingTracks;
@@ -1232,20 +1011,16 @@
 			}
 			refreshSleepRemaining();
 		}
-		// A finished track never resumes mid-way, whether the timer fired or
-		// the queue advances.
 		resumeStore?.clear(endedId);
 		const result = naturalEndPolicy(queue, {
 			repeat,
 			radioActive: radio !== null,
-			// The preference applies only after the queue ends with repeat Off.
 			continueRadio: radioContinueEnabled,
 			playing,
 			validEnd: true,
 			sleepComplete: fired
 		});
 		if (result.action === 'stop') {
-			// A fired timer already paused via onFire; keep that paused state.
 			if (!fired) {
 				playback.pause();
 				status = 'ended';
@@ -1267,8 +1042,6 @@
 		if (repeat === 'off') seekCurrentResume();
 	}
 
-	// Scope OS callbacks and timeline events to this exact source/element.
-	// Cleanup fences retained callbacks as well as removing event listeners.
 	$effect(() => {
 		const track = current;
 		const el = audioEl;
@@ -1304,11 +1077,8 @@
 			}
 			try {
 				el.currentTime = Math.min(duration, Math.max(0, target));
-				// Seeking to the end must not synthesize natural completion and
-				// advance the queue/start radio, including while play() is pending.
 				if (target >= duration) pauseCurrent();
 			} catch {
-				// Some resources reject a seek despite having loaded metadata.
 				return;
 			}
 			publishPosition();
@@ -1335,8 +1105,6 @@
 		});
 		const events = ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked', 'ratechange'];
 		for (const event of events) el?.addEventListener(event, publishPosition);
-		// Clear first on a track change; metadata may already be available if
-		// the source came from cache, otherwise its events repopulate state.
 		publishPosition();
 		return () => {
 			active = false;
@@ -1344,8 +1112,6 @@
 		};
 	});
 
-	// Capture the static head title once per client mount, not per track.
-	// Only the inner effect tracks playback; outer cleanup runs on unmount.
 	$effect(() => {
 		const tabTitle = createDemoTabTitle(document);
 		$effect(() => {
@@ -1354,25 +1120,18 @@
 		return () => tabTitle.restore();
 	});
 
-	// Queue order + current track persist for the tab session.
 	$effect(() => {
 		if (restored) {
 			try {
 				sessionStorage.setItem(QUEUE_STORAGE_KEY, serializeQueue(queue));
-			} catch {
-				// Storage can be unavailable (private mode); queue still works.
-			}
+			} catch {}
 		}
 	});
 
-	// Leveling follows the current track, the toggle, and the wired element
-	// (the keyed `<audio>` is recreated per source, so a track change rewires).
 	$effect(() => {
 		applyLeveling();
 	});
 
-	// A new track or source invalidates any pending copy and clears its
-	// outcome, so stale confirmations never linger past a switch.
 	$effect(() => {
 		const sourceIdentity = `${current?.id ?? ''}:${current?.streamUrl ?? ''}:${sourceRevision}`;
 		void sourceIdentity;
@@ -1381,9 +1140,6 @@
 		shareCopyFallbackUrl = null;
 	});
 
-	// The same switch clears explicit-seek feedback, so a stale success or
-	// correction never lingers past a track change. The entered value stays:
-	// only the outcome belongs to the previous source.
 	$effect(() => {
 		const gotoIdentity = `${current?.id ?? ''}:${current?.streamUrl ?? ''}:${sourceRevision}`;
 		void gotoIdentity;
@@ -1391,18 +1147,12 @@
 		gotoStatus = '';
 	});
 
-	/**
-	 * Run by the smoke test: fire 10 rapid Range seeks through one
-	 * controller (each aborts its predecessor), then one proving seek.
-	 * Exposed for `page.evaluate`; also wired to the button for manual use.
-	 */
 	async function seekStorm(): Promise<{ completed: number; aborted: number; lastBytes: number }> {
 		const controller = new SeekController(AUDIO_URL);
 		const attempts = Array.from({ length: 10 }, (_, i) =>
 			controller.seek(i * 1000, i * 1000 + 99)
 		);
 		await Promise.allSettled(attempts);
-		// The player must never wedge: one more seek works after the storm.
 		const after = await controller.seek(0, 99);
 		seekReady = true;
 		completedSeeks = controller.completed;
@@ -1415,14 +1165,11 @@
 		};
 	}
 
-	// A swapped-in decoder starts at 1x. Restore this tab's cached speed
-	// and show what the new decoder actually applied.
 	$effect(() => {
 		audioEl;
 		if (speed) showVerifiedSpeed(speed.apply());
 	});
 
-	// Smoke-test hook for `page.evaluate`, registered on client mount.
 	onMount(() => {
 		sound = loadSoundPreference(safeStorage());
 		updateSound(sound, audioEl, false);
@@ -1468,20 +1215,13 @@
 		refreshRecent();
 		try {
 			queue = restoreQueue(sessionStorage.getItem(QUEUE_STORAGE_KEY), DEMO_TRACKS);
-		} catch {
-			// Keep the fixture queue when storage is unavailable.
-		}
-		// Share links select the track and seek to `t` (plain seconds or
-		// clock forms); an unparsable `t` starts at 0, an unknown track
-		// keeps the default queue.
+		} catch {}
 		const params = new URLSearchParams(window.location.search);
 		const sharedId = params.get('track');
 		const shared = DEMO_TRACKS.find((track) => track.id === sharedId);
 		if (shared !== undefined) {
 			let index = queue.tracks.findIndex((track) => track.id === shared.id);
 			if (index < 0) {
-				// A restored-but-empty queue (or one missing the track) must
-				// not swallow a valid link: re-add the track, then select it.
 				queue = addTrack(queue, shared);
 				index = queue.tracks.length - 1;
 			}
@@ -1491,22 +1231,12 @@
 				if (current?.id !== shared.id || !audioEl) return;
 				try {
 					audioEl.currentTime = startAt;
-				} catch {
-					// The element is not seekable yet; it starts at 0.
-				}
+				} catch {}
 			});
 		}
 		status = current ? 'selected' : 'empty';
 		restored = true;
-		// An ordinary reload restores the queue but mounts a fresh element
-		// at zero: resume the selected track's saved position. Share links
-		// already sought above and stay authoritative.
 		if (shared === undefined && current) seekToResume(current.id);
-		// The single owned refresh: the existing 500ms authority tick also
-		// re-reads the read-only progress snapshot, so display resyncs from
-		// the actual deadline after background delays without a second timer.
-		// Stale callbacks replay the same wall-clock check, never a captured
-		// deadline, and cannot pause, re-arm or resurrect the loop.
 		let alive = true;
 		const tickId = setInterval(() => {
 			if (!alive) return;
@@ -1524,12 +1254,8 @@
 		// on hide so resume survives it.
 		const persistOnPageHide = () => persistPosition(current?.id);
 		window.addEventListener('pagehide', persistOnPageHide);
-		// OS media controls are global: release them when the page goes away.
 		return () => {
-			// A copy settling after teardown must not resurrect state.
 			alive = false;
-			// Disarm the page-local timer so callbacks captured before
-			// teardown cannot fire after unmount.
 			sleepTimer.cancel();
 			shareCopyAlive = false;
 			shareCopyGeneration += 1;
@@ -1559,16 +1285,12 @@
 	<h1>Player resilience demo</h1>
 	<p data-testid="player-status" role="status" aria-live="polite" aria-atomic="true">Status: {visibleStatus === 'selected' && seekReady ? 'ready' : visibleStatus}</p>
 
-	<!-- Artwork reuse: the shared Artwork component's placeholder fallback
-	     renders for the current track when its art is missing (track 1). -->
 	<div data-testid="current-artwork">
 		<Artwork src={current?.artworkUrl ?? null} alt={current ? `${current.title} artwork` : 'Track artwork'} />
 	</div>
-	<!-- Missing R2 art (null) must render the placeholder with alt text. -->
 	<div data-testid="null-artwork">
 		<Artwork src={null} alt="Demo track artwork" />
 	</div>
-	<!-- A URL that 404s must swap to the placeholder after the image error. -->
 	<div data-testid="broken-artwork">
 		<Artwork src="/api/demo/missing-artwork.jpg" alt="Broken demo artwork" />
 	</div>
@@ -1681,8 +1403,6 @@
 		{#if radio}
 			<p id="repeat-radio-explanation">Repeat is unavailable while radio is active. Stop radio to change repeat.</p>
 		{/if}
-		<!-- Own row so the pair stays side by side at 360px instead of
-		     wrapping around Previous/Next into overlapping lines. -->
 		<div>
 			<button
 				type="button"
@@ -1701,8 +1421,6 @@
 				Forward 10 seconds
 			</button>
 		</div>
-		<!-- Own row like the jump pair above: three transport buttons in one
-		     row would overflow the 360px viewport. -->
 		<div>
 			<button type="button" data-testid="player-restart" onclick={restartCurrent} disabled={!current}>
 				Restart track
@@ -1712,8 +1430,6 @@
 		<ShortcutHelp bind:this={shortcutHelp} />
 	</div>
 
-	<!-- Explicit seek for the synthetic demo track: a native form so Enter
-	     submits it and typing never reaches the global transport keymap. -->
 	<div>
 		<form
 			class="goto-form"
@@ -1825,10 +1541,6 @@
 			radioActive={radio !== null}
 			onshuffle={shuffleQueueUpcoming}
 		/>
-		<!--
-			Queue-only filter: transient presentation state. It hides rows but
-			never reorders, reselects, persists or fetches anything.
-		-->
 		<div class="queue-filter">
 			<label for="demo-queue-filter-input">Filter queue</label>
 			<input
@@ -2125,8 +1837,6 @@
 		border-radius: var(--nt-radius);
 	}
 
-	/* The mode choice keeps a visible focus ring under programmatic focus
-	   too, where the global :focus-visible rule does not apply. */
 	#track-time-mode:focus {
 		outline: 2px solid var(--nt-accent, currentColor);
 		outline-offset: 2px;
@@ -2140,8 +1850,6 @@
 		font: inherit;
 	}
 
-	/* Queue-only filter row: wraps on narrow screens, touch-sized
-	   controls, same contract as the library PlayerQueue panel. */
 	.queue-filter {
 		display: flex;
 		flex-wrap: wrap;
@@ -2173,8 +1881,6 @@
 		font: inherit;
 	}
 
-	/* Sleep timer rows: wrap on 360px screens, touch-sized controls,
-	   inline errors take a full row and wrap instead of overflowing. */
 	.sleep-row {
 		display: flex;
 		flex-wrap: wrap;
@@ -2208,8 +1914,6 @@
 		overflow-wrap: anywhere;
 	}
 
-	/* Explicit-seek form: same wrap/shrink contract as the queue filter
-	   row so the entry and Seek stay inside the 360px viewport. */
 	.goto-form {
 		display: flex;
 		flex-wrap: wrap;
@@ -2241,9 +1945,6 @@
 		font: inherit;
 	}
 
-	/* Recently-played row actions: a reachable touch floor on narrow
-	   screens (the row text still wraps, so nothing widens past the
-	   viewport). */
 	.recent-row button,
 	[data-testid='recently-played-clear'] {
 		min-height: 2.75rem;

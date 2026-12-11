@@ -24,7 +24,6 @@ const test = base.extend<object, { origin: string }>({
 	}, { scope: 'worker' }]
 });
 
-/** Four tracks that resolve (four different covers), one the catalogue refuses and one id nobody knows. */
 const mixed = [0, 3, 4, 7, 2].map((n) => tracks[n]!.mbid).concat('4000ffff-0000-4000-8000-00000000ffff');
 const seed = () => new PlaylistApi({
 	playlists: [
@@ -80,7 +79,6 @@ test('Edit details renames, describes and covers a playlist, cropped to a small 
 	await dialog.locator('input[type=file]').setInputFiles(photo);
 	await expect(dialog.getByRole('heading', { name: 'Crop photo' })).toBeVisible();
 	const frame = dialog.getByRole('group', { name: /^Crop area/ });
-	// The crop handler ignores keys until the photo has decoded, which is when Use photo enables.
 	await expect(dialog.getByRole('button', { name: 'Use photo' })).toBeEnabled();
 	await frame.focus();
 	await page.keyboard.press('ArrowLeft');

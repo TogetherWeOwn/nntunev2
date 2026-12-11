@@ -74,7 +74,6 @@ describe('evictToCap', () => {
 		const kept = evictToCap(big, 10_000, 30_000);
 		expect(kept.length).toBeGreaterThan(0);
 		expect(snapshotByteSize(kept, new Date().toISOString())).toBeLessThanOrEqual(30_000);
-		// Head preserved: the first item survives eviction.
 		expect(kept[0]?.id).toBe('t0');
 	});
 
@@ -140,7 +139,6 @@ describe('snapshot round-trip', () => {
 	});
 });
 
-/** A `window` whose storage getters throw, like a blocked or sandboxed origin. */
 function blockedWindow(): Record<string, unknown> {
 	const win: Record<string, unknown> = {};
 	for (const name of ['sessionStorage', 'localStorage']) {

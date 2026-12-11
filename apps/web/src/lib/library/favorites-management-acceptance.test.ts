@@ -2,27 +2,6 @@ import { describe, expect, it } from 'vitest';
 import * as favorites from './favorites.js';
 import { LIBRARY_AUTH_CONTEXT_KEY, type SnapshotStorage } from './cache.js';
 
-/**
- * Acceptance-owned: implement the paired feature without editing this file.
- *
- * Minimal new pure seam on the existing favorites module:
- * selectFavoriteItems<T extends { id: string }>(
- *   orderedItems: readonly T[], favoriteIds: readonly string[]
- * ): T[]
- * Return an independent array of the loaded rows whose stable IDs are starred,
- * retaining row identity and input order; never mutate either input. No sorting,
- * storage, queue or network side effects belong in this projection.
- *
- * Reflect is only an assertion-first admission check for the absent export:
- * baseline RED is an explanatory assertion, not a module/import/compiler error.
- * Clear uses the EXISTING saveFavorites(session, local, []) boundary; no new
- * persistence schema, clearing API or test-only production method is requested.
- * Browser tests prove the UI actually wires these behaviors together.
- *
- * Breaks caught: returning all rows; matching by title/index; ordering by saved
- * IDs; mutating/sorting inputs; dropping hidden IDs during save; clearing other
- * accounts; throwing on unavailable storage; retrying from stale stored state.
- */
 type Row = { id: string; title?: string; artist?: string };
 type SelectFavorites = <T extends { id: string }>(
 	orderedItems: readonly T[], favoriteIds: readonly string[]

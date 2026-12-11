@@ -81,7 +81,6 @@ test('Retry after a first-load 503 reads the current invited Library', async ({ 
 	await expectCatalogue(page, []);
 	expect(fixture.listingAccounts).toEqual([listener.account]);
 
-	// Replace the synthetic session while the failed Library document is still open.
 	await fixture.signIn(nextListener);
 	const [retried, verification] = await Promise.all([
 		page.waitForResponse(listingUrl),

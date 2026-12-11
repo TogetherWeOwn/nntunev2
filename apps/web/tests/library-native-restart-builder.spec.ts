@@ -1,21 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { queueSong } from './helpers/library-page.js';
 
-/**
- * Builder-owned supplements for the library native restart control.
- *
- * These cases lock behavior the protected acceptance bank
- * (`tests/library-native-restart.spec.ts`) does not reach: queue-panel
- * edits that change the current source without going through the shared
- * queue-replacement path must still clear the restart outcome and its
- * availability snapshot, and a long track title must keep the outcome
- * under 100 characters. Review supplements cover later same-source share
- * navigation, native changes between events, and repeated live outcomes.
- * Same harness shape as the protected bank: the
- * real `/library/tracks` route with `/api/library` fulfilled in-test and
- * `/test-audio/**` held pending. No real decoder, no network media.
- */
-
 test.setTimeout(30_000);
 
 type Item = { id: string; title: string; artist?: string; streamUrl?: string };
@@ -139,7 +124,6 @@ for (const gesture of ['jump', 'restart'] as const) {
 				const source = el.getAttribute('src');
 				const writes: number[] = [];
 				let reads = 0, changed = false;
-				// Restart reads position for availability first; both gestures then read it to seek.
 				const seekRead = gesture === 'restart' ? 2 : 1;
 				Object.defineProperties(el, {
 					currentTime: { get: () => { reads += 1; return 30; }, set: (value: number) => writes.push(value) },

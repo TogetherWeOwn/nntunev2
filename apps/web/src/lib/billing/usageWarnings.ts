@@ -1,19 +1,3 @@
-/**
- * 80% / 95% usage warnings, once per threshold per month (spec §3.2).
- *
- * Shown-state lives client-side in `localStorage`, keyed
- * `period + threshold` — no server table, no email. A new period
- * re-arms every threshold naturally because the key changes. The keys
- * carry no account identity, so the auth boundary clears them
- * (`clearUsageWarnings`, called from `invalidateLibraryCache` on every
- * sign-in/sign-out): one account's shown-warning can never suppress
- * another account's warning on a shared browser. Storage is
- * best-effort: when it is unavailable (SSR, privacy mode, quota),
- * warnings simply do not fire — meter display never depends on this
- * module, and a missing warning is a copy nicety, not an enforcement
- * gap (the server refuses at the cap regardless).
- */
-
 import { isNonNegativeFiniteNumber, isUsagePeriod } from './usage';
 
 export const WARNING_THRESHOLDS = [80, 95] as const;
@@ -31,7 +15,6 @@ export interface WarningStorage {
 	setItem(key: string, value: string): void;
 }
 
-/** Enumerable storage for the auth-boundary clear (real `localStorage`). */
 export interface ClearableWarningStorage extends WarningStorage {
 	removeItem(key: string): void;
 	key(index: number): string | null;
@@ -47,12 +30,6 @@ function defaultStorage(): WarningStorage | null {
 	}
 }
 
-/**
- * Thresholds crossed at `streamFraction` that have not yet been shown
- * this period, ascending. Crossing both in one render (e.g. first visit
- * already at 97%) returns both — callers show the highest and mark all
- * returned thresholds shown, so the lower one never fires late.
- */
 export function pendingUsageWarnings(
 	period: string,
 	streamFraction: number,
@@ -64,19 +41,11 @@ export function pendingUsageWarnings(
 		if (streamFraction < threshold / 100) continue;
 		try {
 			if (storage.getItem(keyFor(period, threshold)) === null) pending.push(threshold);
-		} catch {
-			/* unreadable storage: treat as already shown, never spam */
-		}
+		} catch {}
 	}
 	return pending;
 }
 
-/**
- * Drop every shown-warning flag, all periods and thresholds. Called at
- * the auth boundary (sign-in/sign-out via `invalidateLibraryCache`) so a
- * shared browser never carries one account's warning history into the
- * next account. Best-effort and never throws.
- */
 export function clearUsageWarnings(
 	storage: ClearableWarningStorage | null = defaultStorage() as ClearableWarningStorage | null
 ): void {
@@ -88,12 +57,9 @@ export function clearUsageWarnings(
 			if (key !== null && key.startsWith(`${KEY_PREFIX}:`)) doomed.push(key);
 		}
 		for (const key of doomed) storage.removeItem(key);
-	} catch {
-		/* best-effort; see module docs */
-	}
+	} catch {}
 }
 
-/** Record thresholds as shown for this period (call after displaying). */
 export function markUsageWarningsShown(
 	period: string,
 	thresholds: readonly WarningThreshold[],
@@ -104,8 +70,6 @@ export function markUsageWarningsShown(
 		if (!WARNING_THRESHOLDS.includes(threshold)) continue;
 		try {
 			storage.setItem(keyFor(period, threshold), '1');
-		} catch {
-			/* best-effort; see module docs */
-		}
+		} catch {}
 	}
 }

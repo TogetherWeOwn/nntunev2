@@ -4,9 +4,7 @@ import type { LinkHandlers, Scoped, WorkletLink, WorkletStatus } from './link.js
 import { PieceCache } from './pieceCache.js';
 import type { EngineErrorCode, EnginePlayback, EngineState, PieceFetch } from './types.js';
 
-/** The server cuts a track into pieces of about this much audio. */
 export const PIECE_MS = 10_000;
-/** Fetch the next piece once this little decoded-or-queued audio is left ahead. */
 const FETCH_WHEN_AHEAD_MS = 5_000;
 const NETWORK_RETRIES = 3;
 const MIN_BUDGET_WAIT_S = 1;
@@ -33,25 +31,21 @@ const sleep = (ms: number, signal: AbortSignal) =>
 interface SeekJob {
 	ms: number;
 	piece: number;
-	/** The id the worklet echoes once it has taken this job's seek; a status with another id is not about this job. */
 	seq: number;
 	done: () => void;
 }
 
 export interface PlaybackArgs {
 	playId: string;
-	/** The worklet session this play was opened as. */
 	session: number;
 	durationMs: number;
 	fetchPiece: PieceFetch;
 	link: WorkletLink;
 	context: AudioContext;
 	setVolume: (v: number) => void;
-	/** Tells the owner of the context whether this play needs it to keep running. */
 	idle: (resting: boolean) => void;
 }
 
-/** One track play: feeds sealed pieces to the worklet on schedule and mirrors its state. */
 export class Playback extends EventTarget implements EnginePlayback {
 	readonly durationMs: number;
 	private readonly link: WorkletLink;
@@ -62,7 +56,6 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private readonly setVolumeNode: (v: number) => void;
 	private readonly idle: (resting: boolean) => void;
 	private readonly cache = new PieceCache();
-	/** Highest index a piece can have. A track whose length is a whole number of pieces may have one more, tiny. */
 	private readonly lastIndex: number;
 	private readonly maxIndex: number;
 
@@ -105,10 +98,6 @@ export class Playback extends EventTarget implements EnginePlayback {
 		return this.current;
 	}
 
-	/**
-	 * Hand piece 0 over and wait until its stream info is read, so a stream the engine cannot play fails here.
-	 * A budget refusal on piece 0 does not hold this: the play stays in `buffering` and its fetch retries.
-	 */
 	async start(): Promise<void> {
 		this.send({ type: 'rate', rate: this.rate });
 		void this.feed(0);
@@ -160,7 +149,6 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.guard();
 		const target = Math.min(Math.max(0, ms), Math.max(0, this.durationMs - 1));
 		this.seekJob?.done();
-		// Piece 0 alone supplies the stream info a seek waits for, so its fetch outlives the seek.
 		if (this.status?.hasInfo) {
 			this.abort.abort();
 			this.abort = new AbortController();
@@ -214,7 +202,6 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (this.failure) throw new EngineError(this.failure);
 	}
 
-	/** Resolves when `ok()` holds; rejects when the play fails or closes first. */
 	private until(ok: () => boolean): Promise<void> {
 		return new Promise((resolve, reject) => {
 			const check = () => {
@@ -265,7 +252,6 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.settle();
 	}
 
-	/** A play that is paused, ended, failed or closed needs no audio thread; the context suspends once that lasts. */
 	private settle(): void {
 		const seeking = this.seekJob !== null;
 		this.idle(this.closed || this.current === 'error' || this.current === 'ended' || (this.current === 'paused' && !this.wantsPlay && !seeking));
@@ -319,7 +305,6 @@ export class Playback extends EventTarget implements EnginePlayback {
 		await this.feed(job.piece);
 	}
 
-	/** Fetch piece `n` (or take it from the cache) and push it. A missing piece past the last one ends the input. */
 	private async feed(n: number): Promise<void> {
 		const signal = this.abort.signal;
 		try {
@@ -381,7 +366,6 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.refresh();
 	}
 
-	/** Decide, from the latest status, whether a piece should be fetched now. One decision at a time. */
 	private async pump(): Promise<void> {
 		if (this.pumping) {
 			this.again = true;

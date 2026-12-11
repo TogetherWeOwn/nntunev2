@@ -5,7 +5,6 @@
 
 	let showing = false;
 
-	/** Mounts the dialog on `document.body`, like Share: the shell rail is hidden on phones. */
 	export function mountCredits(mbid: string) {
 		if (showing) return;
 		showing = true;
@@ -15,7 +14,6 @@
 		});
 	}
 
-	/** MusicBrainz dates keep their precision, so "1997" stays a year and "1973-03" a month. */
 	export function formatPartialDate(date: string | null | undefined): string | null {
 		const [year, month, day] = (date ?? '').split('-').map(Number);
 		if (!year) return null;
@@ -53,10 +51,6 @@
 	const ORDER = ['Performers', 'Written by', 'Produced by', 'Engineering', 'Also credited'];
 	const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
-	/**
-	 * The relationship credits, grouped the way a listener reads them. One person appears once per group,
-	 * with their roles joined ("Composer, Lyricist"); a work's writers count as writers of the song.
-	 */
 	export function creditGroups(credits: CreditsData | null): CreditGroup[] {
 		const groups = new Map<string, Map<string, { name: string; notes: string[] }>>();
 		const add = (role: string, artist: { mbid: string; name: string }, detail: string | null) => {
@@ -80,7 +74,6 @@
 		date: string | null; country: string | null; labels: { name: string; catalogueNumber: string | null }[]; phonographic: string | null;
 	};
 
-	/** The album footer's lines. MusicBrainz holds no copyright text, so the ℗ line is made from the date and label. */
 	export function releaseFacts(info: ReleaseInfo | null): ReleaseFacts | null {
 		const release = info?.release;
 		const date = formatPartialDate(release?.date ?? info?.release_group.first_release_date);
@@ -91,16 +84,11 @@
 		return date || country || labels.length ? { date, country, labels, phonographic } : null;
 	}
 
-	/** "A feat. B": every credited artist with the join phrase MusicBrainz keeps after each name. */
 	export const creditText = (artists: readonly CatalogueCredit[] | undefined, fallback: string | null) =>
 		artists?.length ? artists.map((a) => a.name + a.join_phrase).join('') : fallback;
 </script>
 
 <script lang="ts">
-	/**
-	 * Credits, in three places that share one lazily loaded chunk: the dialog (`onclose`), the song page's
-	 * section (a recording `mbid`), and an album's footer (`footer`, with a release `mbid`).
-	 */
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError } from '../api/client.js';

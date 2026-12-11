@@ -56,7 +56,6 @@ test('fresh private publication keeps its Library ID as display metadata arrives
 	const before = await ids();
 	expect(before).toEqual([companionId]);
 
-	// The browser keeps the invited session. A separate request uses the owner cookie.
 	const owner = await browser.newContext({ serviceWorkers: 'block' });
 	try {
 		await owner.addCookies([{ name: fixtureCookie, value: 'synthetic-owner', url: origin, httpOnly: true }]);
@@ -65,7 +64,6 @@ test('fresh private publication keeps its Library ID as display metadata arrives
 			if (call.method() !== 'POST' || await call.headerValue('cookie') !== `${fixtureCookie}=synthetic-owner` ||
 				await call.headerValue('origin') !== origin || await call.headerValue('authorization')) return route.fulfill({ status: 404 });
 			if (!call.postDataBuffer()?.equals(upload.body)) return route.fulfill({ status: 400 });
-			// The admitted row is already readable while its optional display fields are absent.
 			libraryItems = [companionTrack, pendingTrack];
 			return route.fulfill({ json: { trackId: uploadedId, sha256: upload.sha256 } });
 		});
@@ -82,7 +80,6 @@ test('fresh private publication keeps its Library ID as display metadata arrives
 		await expect.poll(ids).toEqual([companionId, fresh.trackId]);
 		await expect.poll(readSnapshotItems).toEqual([companionTrack, pendingTrack]);
 
-		// Move both rows so a lookup by their previous positions would swap the details.
 		libraryItems = [enrichedTrack, companionTrack];
 		await pageAction(page, 'Refresh');
 		await expect(row(fresh.trackId)).toContainText(enrichedTrack.title);
@@ -238,8 +235,6 @@ test('invited playback keeps the arranged queue and seek position across Library
 	await expect(feedback).toHaveText('Back 10 seconds, now at 0:01.');
 	await assertPlayback(start, '0:01');
 
-	// Play events are queued. Use that clock sample for advancement, and watch
-	// for seeks or reloads from the settled paused position through resume.
 	const resume = await native.evaluateHandle((node: HTMLAudioElement) => {
 		const observed = { playEventTime: null as number | null, minimumTime: node.currentTime, positionChanges: [] as string[] };
 		const sample = () => { observed.minimumTime = Math.min(observed.minimumTime, node.currentTime); };
@@ -339,7 +334,6 @@ test('invited playback grants the next track on natural end and stops at the que
 		await expect.poll(() => audio.evaluate((node: HTMLAudioElement) =>
 			!node.paused && node.currentTime > 0.2 && Number.isFinite(node.duration) && node.seekable.length > 0
 		)).toBe(true);
-		// Shorten the wait while still letting Chromium play through to its own ended event.
 		const end = await audio.evaluate((node: HTMLAudioElement) => new Promise<{ trusted: boolean; at: number }>((resolve) => {
 			node.addEventListener('ended', (event) => resolve({ trusted: event.isTrusted, at: event.timeStamp }), { once: true });
 			node.currentTime = node.duration - 2;
@@ -357,7 +351,6 @@ test('invited playback grants the next track on natural end and stops at the que
 	await expectRepeat(page, 'off');
 	await expect(audio).toHaveCount(0);
 	expect(grants).toHaveLength(0);
-	// Count native play calls even if a replay reuses the grant and is immediately paused.
 	const playCalls = await page.evaluateHandle(() => {
 		const sources: (string | null)[] = [];
 		const nativePlay = HTMLMediaElement.prototype.play;
@@ -376,7 +369,6 @@ test('invited playback grants the next track on natural end and stops at the que
 	await expect(player.getByTestId('library-now-playing')).toHaveText(last.title);
 	await finish(mediaPath(last, tab));
 	await expect(play).toBeEnabled();
-	// Let the ended handler and the resulting render settle before checking the request log.
 	await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 	expect(await playCalls.jsonValue(), 'native playback starts only once for each queued track')
 		.toEqual([mediaPath(first, tab), mediaPath(last, tab)]);

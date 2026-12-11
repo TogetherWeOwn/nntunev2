@@ -8,7 +8,6 @@
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 
-	// An extra shelf: a failed or empty read hides it and nothing else.
 	let releases = $state.raw<CatalogueRelease[]>([]);
 	const account = observeAccountSession(() => (releases = []));
 

@@ -8,25 +8,21 @@ import {
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
-// Pinned so the lead-time arithmetic below stays readable; the shipped defaults are tuned on the real stream.
 const timing = { grantMs: 700, readyMs: 400, playMs: 80 };
 const ready = { remaining: 1, playing: true, buffered: true };
 
 test('decisions follow the buffer, the lead times and the held grant', () => {
 	const gapless = leads(0, timing);
 	expect(gapless.prepare).toBeCloseTo(0.08 + 0.4 + 0.7 + 0.5, 6);
-	// Nothing is asked for before the whole old track is buffered, or too far from the end.
 	expect(decide('idle', { ...ready, buffered: false, remaining: 1 }, 0, timing)).toEqual({ step: 'wait' });
 	expect(decide('idle', { ...ready, remaining: 30 }, 0, timing)).toEqual({ step: 'wait', seconds: 30 - gapless.prepare });
 	expect(decide('idle', { ...ready, remaining: gapless.prepare }, 0, timing)).toEqual({ step: 'prepare' });
 	expect(decide('idle', { ...ready, remaining: 0.1 }, 0, timing)).toEqual({ step: 'wait' });
 	expect(decide('idle', { ...ready, playing: false }, 0, timing)).toEqual({ step: 'wait' });
-	// A held grant is switched in at its lead, and dropped when the track stops or a seek moves the end far away.
 	expect(decide('armed', { ...ready, remaining: gapless.commit }, 0, timing)).toEqual({ step: 'commit' });
 	expect(decide('armed', { ...ready, remaining: 1.5 }, 0, timing)).toEqual({ step: 'wait', seconds: 1.5 - gapless.commit });
 	expect(decide('armed', { ...ready, playing: false }, 0, timing)).toEqual({ step: 'drop' });
 	expect(decide('armed', { ...ready, remaining: 90 }, 0, timing)).toEqual({ step: 'drop' });
-	// A crossfade moves every lead out by its length.
 	expect(leads(8, timing).start).toBeCloseTo(8.08, 6);
 });
 
@@ -38,7 +34,6 @@ test('time and buffer readings', () => {
 	expect(fullyBuffered({ duration: 100, buffered: range(0, 100) })).toBe(true);
 	expect(fullyBuffered({ duration: 100, buffered: range(0.04, 99.7) })).toBe(true);
 	expect(fullyBuffered({ duration: 100, buffered: range(0, 95) })).toBe(false);
-	// The stretch from the playhead to the end is not enough: a seek or restart would need the old play's stream.
 	expect(fullyBuffered({ duration: 100, buffered: range(80, 100) })).toBe(false);
 	expect(fullyBuffered({ duration: 100, buffered: range(0.5, 100) })).toBe(false);
 	expect(fullyBuffered({ duration: Infinity, buffered: range(0, 100) })).toBe(false);
@@ -80,7 +75,6 @@ function setup({ crossfade = 0, granted = true, plan = true } = {}) {
 			return source('next');
 		}),
 		switchTo: vi.fn((_plan: unknown, _grant: BrowserPlaybackSource, gate: Gate) => {
-			// The new element attaches after the queue switch, as the controller's flush would do.
 			const next = new FakeAudio(), channel = crossfade ? fakeChannel() : undefined;
 			attached = next;
 			created.push({ audio: next, channel, silent: transition.silentStart });
@@ -94,7 +88,6 @@ function setup({ crossfade = 0, granted = true, plan = true } = {}) {
 	for (const type of ['timeupdate', 'progress', 'playing', 'seeked', 'ratechange', 'durationchange', 'loadedmetadata', 'pause']) {
 		old.addEventListener(type, () => transition.observe(type), { signal: lifetime.signal });
 	}
-	/** Play the old element forward, delivering the timeupdate events the browser would. */
 	const play = async (seconds: number) => {
 		for (let spent = 0; spent < seconds; spent += 0.25) {
 			if (!old.paused && !old.ended) old.currentTime = Math.min(old.duration, old.currentTime + 0.25);
@@ -111,7 +104,6 @@ test('gapless: one early grant, the old element plays out its tail, then the new
 	await play(40);
 	expect(host.grant).not.toHaveBeenCalled();
 	await play(8.5);
-	// Buffered to the end and inside the lead: exactly one advisory request.
 	expect(host.grant).toHaveBeenCalledOnce();
 	expect(transition.phase).toBe('armed');
 	await play(1.2);
@@ -123,7 +115,6 @@ test('gapless: one early grant, the old element plays out its tail, then the new
 	await play(0.25);
 	await expect(result).resolves.toBe(true);
 	expect(transition.phase).toBe('overlapping');
-	// Nothing paused the old element while it finished.
 	expect(old.pause).not.toHaveBeenCalled();
 	await play(2);
 	old.ended = true;
@@ -219,24 +210,20 @@ test('crossfade: the new element starts silent, both ramp for the overlap, and t
 	const { old, oldChannel, host, transition, play, created } = setup({ crossfade: 6 });
 	old.currentTime = 150;
 	await play(43);
-	// Seven seconds out is inside the grant lead (6 s fade plus latencies) but not yet the switch lead.
 	expect(host.grant).toHaveBeenCalledOnce();
 	expect(host.switchTo).not.toHaveBeenCalled();
 	await play(1);
 	expect(host.switchTo).toHaveBeenCalledOnce();
 	expect(transition.phase).toBe('overlapping');
 	const [{ audio: next, channel, silent }] = created as [(typeof created)[number]];
-	// A new element attached for a crossfade must start at zero, or its first frames would be heard at full level.
 	expect(silent).toBe(true);
 	expect(oldChannel!.fadeOut).not.toHaveBeenCalled();
-	// The ramps begin when the new element is actually heard, over the same stretch, ending with the old track.
 	const left = old.duration - old.currentTime;
 	next.emit('playing');
 	const [outSeconds] = oldChannel!.fadeOut.mock.calls[0]!, [inSeconds] = channel!.fadeIn.mock.calls[0]!;
 	expect(outSeconds).toBe(inSeconds);
 	expect(outSeconds).toBeCloseTo(Math.min(6, left), 1);
 	expect(old.pause).not.toHaveBeenCalled();
-	// The old tail is still audible, so the listener's volume change reaches it too, and the new element was told to buffer ahead.
 	expect(next.preload).toBe('auto');
 	next.volume = 0.4;
 	next.muted = true;

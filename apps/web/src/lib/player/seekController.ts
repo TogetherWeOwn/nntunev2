@@ -1,10 +1,3 @@
-/**
- * Abortable Range seeks: every new seek aborts the in-flight request
- * first, so a storm of rapid seeks never wedges the player. Only the
- * latest request's bytes are used; aborted predecessors reject with
- * an `AbortError` and free their controller.
- */
-
 export type SeekFetch = (
 	url: string,
 	init: { headers: Record<string, string>; signal: AbortSignal }
@@ -52,26 +45,12 @@ function timeoutError(): DOMException {
 	return new DOMException('Seek timed out before completion', 'TimeoutError');
 }
 
-/**
- * Release a response discarded before body consumption. A rejected
- * streaming response must not keep producing into nothing: cancel its
- * unused body so upstream work stops. Cleanup failures are swallowed
- * so they never replace the original response error, and a missing
- * body is a no-op. Never reads the body (no `arrayBuffer`) and never
- * retains a reader lock.
- */
 function releaseRejectedBody(response: Response): void {
 	try {
 		void response.body?.cancel().catch(() => undefined);
-	} catch {
-		// Cleanup failure contained; caller still throws the original error.
-	}
+	} catch {}
 }
 
-/**
- * Bound waits for headers and the null-body fallback even when the
- * producer ignores abort. Streaming bodies use cancellable readers.
- */
 function raceSignalAbort<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
 	let onAbort!: () => void;
 	const gate = new Promise<never>((_resolve, reject) => {
@@ -82,16 +61,6 @@ function raceSignalAbort<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
 	return Promise.race([gate, read]).finally(() => signal.removeEventListener('abort', onAbort));
 }
 
-/**
- * Read at most `expectedLength` body bytes incrementally, so a finite
- * range never accumulates an oversized response before validation.
- * Accumulated buffers are bounded by `expectedLength` (a boundary
- * chunk is copied only up to the boundary); a single upstream chunk's
- * own allocation remains the producer's. With `exact`, a body longer
- * or shorter than `expectedLength` is rejected; without it, only the
- * prefix is collected and the unused remainder is cancelled. Aborting
- * `signal` cancels the reader, and the reader is always released.
- */
 async function readFiniteBody(
 	response: Response,
 	expectedLength: number,
@@ -100,8 +69,6 @@ async function readFiniteBody(
 ): Promise<Uint8Array> {
 	if (signal.aborted) throw abortError();
 	if (response.body === null) {
-		// No readable stream to bound; fall back to a length-checked read,
-		// still bounded by the seek deadline at the call site.
 		const buffer = await raceSignalAbort(response.arrayBuffer(), signal);
 		if (signal.aborted) throw abortError();
 		if (buffer.byteLength < expectedLength) throw new Error(options.shortMessage);
@@ -132,8 +99,6 @@ async function readFiniteBody(
 			if (value === undefined || value.byteLength === 0) continue;
 			const remaining = expectedLength - collected;
 			if (value.byteLength > remaining) overflow = true;
-			// Copy only up to the boundary so we never retain the excess
-			// of a boundary-crossing chunk.
 			parts.push(value.slice(0, remaining));
 			collected += Math.min(value.byteLength, remaining);
 		}
@@ -142,9 +107,6 @@ async function readFiniteBody(
 		if (options.exact) {
 			if (overflow) throw new Error(options.lengthMessage);
 			if (!streamDone) {
-				// Exactly full: probe reads distinguish an exact body from
-				// one with an unrequested remainder. Empty chunks carry no
-				// bytes, so probe past them like the main loop does.
 				for (;;) {
 					const probe = await reader.read();
 					if (signal.aborted) throw abortError();
@@ -168,28 +130,17 @@ async function readFiniteBody(
 	} finally {
 		signal.removeEventListener('abort', onAbort);
 		if (!streamDone && !signal.aborted) {
-			// Abort already cancels via onAbort. Other exits discard any remainder.
 			void reader.cancel().catch(() => undefined);
 		}
 		try {
 			reader.releaseLock();
-		} catch {
-			// Already released; nothing to free.
-		}
+		} catch {}
 	}
 }
 
-/**
- * Read a full 200 body incrementally. Unlike `arrayBuffer()`, the reader stays cancellable:
- * aborting `signal` cancels the reader, and the reader is always released.
- * With no stream (`body === null`) there is nothing to cancel, so the read
- * falls back to the signal race, still bounded by the seek deadline.
- */
 async function readUnboundedBody(response: Response, signal: AbortSignal): Promise<Uint8Array> {
 	if (signal.aborted) throw abortError();
 	if (response.body === null) {
-		// No readable stream to cancel; still bounded by the seek deadline
-		// at the call site through the race.
 		const buffer = await raceSignalAbort(response.arrayBuffer(), signal);
 		if (signal.aborted) throw abortError();
 		return new Uint8Array(buffer);
@@ -230,9 +181,7 @@ async function readUnboundedBody(response: Response, signal: AbortSignal): Promi
 		}
 		try {
 			reader.releaseLock();
-		} catch {
-			// Already released; nothing to free.
-		}
+		} catch {}
 	}
 }
 
@@ -242,11 +191,8 @@ export class SeekController {
 	readonly url: string;
 	private deadlineMs?: number;
 
-	/** Seeks started (monotonic). */
 	generation = 0;
-	/** Predecessor requests aborted. */
 	aborted = 0;
-	/** Requests that completed with a validated range body. */
 	completed = 0;
 
 	constructor(url: string, fetchFn?: SeekFetch, options?: { deadlineMs?: number }) {
@@ -256,11 +202,6 @@ export class SeekController {
 			((requestUrl, init) => fetch(requestUrl, init as RequestInit) as Promise<Response>);
 		const deadlineMs = options?.deadlineMs;
 		if (deadlineMs !== undefined) {
-			// A computed-but-invalid deadline (NaN or ±Infinity, often parsed
-			// from config) must fail loudly: silently running without a timer
-			// would reintroduce exactly the hangs this deadline closes.
-			// Negative deadlines clamp to zero (fire immediately), mirroring
-			// how buildRangeHeader clamps negative positions after validation.
 			if (!Number.isFinite(deadlineMs) || deadlineMs > 2_147_483_647) {
 				throw new RangeError(`Invalid seek deadlineMs: ${String(deadlineMs)}`);
 			}
@@ -272,17 +213,7 @@ export class SeekController {
 		return this.current !== null;
 	}
 
-	/**
-	 * Seek to `[start, end]`. Aborts any in-flight seek, then issues a
-	 * `Range` request. Throws fetch and invalid-response errors, including
-	 * `AbortError` when this seek is itself superseded. When a
-	 * constructor-injected `deadlineMs` elapses before the seek settles,
-	 * the request signal is aborted, any unread body is released, and the
-	 * seek rejects with a `TimeoutError` DOMException.
-	 */
 	async seek(start: number, end?: number): Promise<SeekResult> {
-		// Validate before any state change or fetch so non-finite
-		// positions never abort in-flight work nor reach the wire.
 		const rangeHeader = buildRangeHeader(start, end);
 		this.abortInFlight();
 		const controller = new AbortController();
@@ -292,13 +223,8 @@ export class SeekController {
 		const requestedStart = Number(/^bytes=(\d+)-/.exec(rangeHeader)?.[1]);
 		const requestedEndText = /-(\d+)$/.exec(rangeHeader)?.[1];
 		const requestedEnd = requestedEndText === undefined ? undefined : Number(requestedEndText);
-		// Deadline: abort only this seek's signal. A superseded seek already
-		// has an aborted signal, so the timer yields to the supersede path
-		// and never converts an AbortError into a TimeoutError.
 		let timeoutId: ReturnType<typeof setTimeout> | undefined;
 		let timedOut = false;
-		// The constructor validates deadlines, so any defined value
-		// here is a real timer. The clamp stays as defense for a zero delay.
 		const deadlineMs = this.deadlineMs;
 		if (deadlineMs !== undefined) {
 			timeoutId = setTimeout(
@@ -360,8 +286,6 @@ export class SeekController {
 						lengthMessage: 'Range response body length does not match Content-Range'
 					});
 				} catch (error) {
-					// Body readers cancel their reader and release the lock
-					// in their finally; surface the timeout identity.
 					if (timedOut) throw timeoutError();
 					throw error;
 				}
@@ -370,16 +294,12 @@ export class SeekController {
 				return { status: response.status, bytes, generation };
 			}
 
-			// A 200 is a full representation, so it only satisfies a range
-			// starting at byte zero. Slice only when the caller asked for an end.
 			if (requestedStart !== 0) {
 				releaseRejectedBody(response);
 				if (timedOut) throw timeoutError();
 				throw new Error('Server ignored a non-zero byte range');
 			}
 			if (requestedEnd !== undefined) {
-				// Finite prefix: collect only the requested bytes and cancel
-				// the unused remainder instead of buffering the whole body.
 				let bytes: Uint8Array;
 				try {
 					bytes = await readFiniteBody(response, requestedEnd + 1, controller.signal, {
@@ -413,7 +333,6 @@ export class SeekController {
 		}
 	}
 
-	/** Abort the in-flight seek, if any. Never wedges: the next seek works. */
 	abort(): void {
 		this.abortInFlight();
 	}

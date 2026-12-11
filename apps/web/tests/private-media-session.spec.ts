@@ -66,7 +66,6 @@ test('system Previous switches from the predecessor to restart at three seconds'
 		node.currentSrc === source && !node.paused && node.currentTime > 0.2, currentSource)).toBe(true);
 	const original = await audio.elementHandle();
 	const previousAt = (target: number) => original.evaluate(async (node: HTMLAudioElement, { target, source }) => {
-		// Dispatch in the trusted seeked event's turn to keep playback from crossing the cutoff.
 		await new Promise<void>((resolve) => {
 			node.addEventListener('seeked', (event) => {
 				if (event.isTrusted) resolve();

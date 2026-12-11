@@ -51,7 +51,7 @@ test('a refused end-of-track grant leaves the queue paused and the successor sel
 	await expect(audio).toHaveCount(0);
 	expect(grants).toEqual([]);
 
-	// Capture the trusted event before Play. Its timestamp shares the resource timing clock.
+	// Its timestamp shares the resource timing clock.
 	const nativeEnd = await page.evaluateHandle(() => {
 		const observed: { at?: number } = {};
 		document.addEventListener('ended', (event) => {
@@ -94,7 +94,6 @@ test('a refused end-of-track grant leaves the queue paused and the successor sel
 	expect(grants).toEqual([firstRequest, advanceRequest]);
 	expect([...mediaUrls]).toEqual([firstUrl]);
 
-	// The next successful request must come from an explicit queue choice.
 	successorUnavailable = false;
 	await rows.and(page.locator(`[${player.queueId}="${second.id}"]`))
 		.getByRole('button', { name: queuedPlayName(second.title) }).press('Enter');

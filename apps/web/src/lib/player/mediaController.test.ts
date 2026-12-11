@@ -103,7 +103,7 @@ test.each(['playing', 'blocked', 'paused', 'pause event', 'resumed'])('same-trac
 	const counts = paused ? 'Added 0, 1 already queued.' : '';
 	const queued = media.playSelected(coral, 0, coralSource, counts);
 	if (paused) audio.pause();
-	if (outcome === 'pause event') audio.emit('pause'); // Before the queue's flush completes.
+	if (outcome === 'pause event') audio.emit('pause');
 	await Promise.resolve();
 	expect(audio.play).toHaveBeenCalledOnce();
 	if (outcome === 'playing' || paused) pending.resolve();
@@ -111,7 +111,7 @@ test.each(['playing', 'blocked', 'paused', 'pause event', 'resumed'])('same-trac
 	else {
 		audio.pause();
 		await audio.play();
-		audio.emit('pause'); // The queued pause event sees the resumed decoder.
+		audio.emit('pause');
 		pending.reject(new DOMException('Interrupted by pause', 'AbortError'));
 	}
 	await Promise.all([compact, queued]);
@@ -119,7 +119,7 @@ test.each(['playing', 'blocked', 'paused', 'pause event', 'resumed'])('same-trac
 		if (outcome === 'resumed') audio.emit('playing');
 		expect(status()).toBe(paused ? 'paused' : 'playing');
 		if (paused) expect(announce).toHaveBeenCalledExactlyOnceWith(counts, true);
-		if (outcome === 'paused') audio.emit('pause'); // Settlement preceded the native event.
+		if (outcome === 'paused') audio.emit('pause');
 		expect(announce).toHaveBeenCalledTimes(Number(paused));
 		return;
 	}
@@ -216,7 +216,6 @@ test.each([
 	const pending = media.pendingShareSeek;
 	expect(pending).toMatchObject({ ...target, streamUrl: '/coral' });
 
-	// Let metadata start on the original node; change the selection during its read.
 	vi.spyOn(native, 'duration', 'get').mockImplementationOnce(() => {
 		const next = createQueue([{ id, streamUrl, title: 'Updated metadata', artist: '' }]);
 		queue.publish(next, queue.begin(next, 'replace'));
@@ -362,7 +361,7 @@ test('absolute seek keeps elapsed time settled while the decoder is seeking', ()
 	expect(native.currentTime).toBe(80);
 	expect(state()).toMatchObject({ position: 80, elapsed: 30, seeking: true });
 	media.seek(state().attachment, 90);
-	native.dispatchEvent(new Event('seeked')); // A queued event cannot settle a newer in-flight seek.
+	native.dispatchEvent(new Event('seeked'));
 	expect(state()).toMatchObject({ position: 90, elapsed: 30, seeking: true });
 	native.seeking = false;
 	native.dispatchEvent(new Event('seeked'));

@@ -25,11 +25,9 @@
 	const trackId = $derived(track?.id);
 	const queuedArtist = $derived(track?.artistMbid);
 	const artist = $derived(track ? displayArtist(track) : null);
-	// Shows what Next will play, so a hidden song is not previewed.
 	const nextQueued = (state: QueueState) => { const after = nextTrack(state, isQueueTrackBlocked); return after === state ? undefined : after.tracks[after.currentIndex]; };
 	const next = $derived(nextQueued($queue));
 
-	// Library and restored queue rows carry no artist identity; the catalogue has it.
 	let found = $state.raw<{ trackId: string; artistMbid: string | null }>();
 	$effect(() => {
 		const id = trackId;

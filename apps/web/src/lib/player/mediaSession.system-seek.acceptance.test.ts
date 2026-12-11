@@ -9,50 +9,6 @@ import {
 } from './mediaSession.js';
 import { DEMO_TRACKS } from './queue.js';
 
-/**
- * SYSTEM-SEEK acceptance handoff (tests only; protected from Builder edits).
- * Base: 9b034604bad8c489ee71effa7544132fe5017dfe
- * Public-safe handoff ref: test/system-media-seek-acceptance
- * Base evidence: unit 32 assertion failures / 1 control pass; browser 24 expect
- * failures / 1 control pass. Unchanged baselines: 1655 unit + 18 browser pass.
- * No implementation GREEN or physical-device result is claimed.
- *
- * Source of truth / execution note:
- *   pnpm --dir apps/web install --offline --frozen-lockfile
- *   pnpm --dir apps/web exec vitest run src/lib/player/mediaSession.system-seek.acceptance.test.ts --reporter=json
- *   pnpm --dir apps/web exec playwright test --config tests/system-media.playwright.config.ts player-system-seek.spec.ts --workers=1 --reporter=json
- * Existing regression controls:
- *   pnpm --dir apps/web exec vitest run src/lib/player/mediaSession --exclude src/lib/player/mediaSession.system-seek.acceptance.test.ts
- *   pnpm --dir apps/web exec playwright test --config tests/system-media.playwright.config.ts player-shortcuts.spec.ts player-lifecycle.spec.ts --workers=1
- * The test-only Playwright config owns/stops its preview at port 43819 and
- * refuses reuse (no unmanaged service, backend, staging or deploy required).
- * JSON: Vitest accepts --outputFile=<path>; Playwright accepts the environment
- * variable PLAYWRIGHT_JSON_OUTPUT_NAME=<path>. Exit 1 with AssertionError/expect
- * is expected before implementation; startup/parse errors are NOT valid RED.
- *
- * Minimal injectable seam extended on EXISTING exports, not dummy source:
- * - handlers.onSeekTo/onSeekForward/onSeekBackward receive the action details.
- * - options.positionState supplies a snapshot, or null to clear stale state.
- *   Duration must be finite and >0; publish only finite in-range position and
- *   finite positive rate. Invalid/unknown duration clears previous state.
- * - Standard setPositionState() OR setPositionState({}) clears; both accepted.
- * Structural test-local extensions compile against the pre-feature adapter.
- * RED must be ordinary assertions about missing handlers/state, never missing
- * imports/types. Do not add production stubs just to run these tests.
- *
- * Axx = adapter contracts. Pxx = position contracts. Bxx case IDs live in
- * tests/player-system-seek.spec.ts, which tests real HTMLAudioElement.currentTime
- * via stored browser action callbacks. No OS/hardware presentation is proven.
- * Mutations caught: omit/misroute one action; skip position publish/clear;
- * allow one unsupported API to abort unrelated handlers or metadata cleanup.
- * Builder: continue the exact pushed handoff SHA, keep all three new paths
- * unchanged (this unit file, player-system-seek.spec.ts and its test-only
- * system-media.playwright.config.ts), implement source + GREEN, then open ONE
- * combined ready PR. Reject negative seekTime; clamp valid nonnegative targets.
- * Only absent seekOffset defaults to 10; zero/negative/nonnumeric offsets reject.
- * No standalone intentionally-red PR. No new CLI/API: dry-run is N/A.
- */
-
 type SeekDetails = {
 	action: string;
 	seekTime?: number;
@@ -142,7 +98,6 @@ describe('SYSTEM-SEEK injectable adapter', () => {
 		}
 		expect(r.session.metadata).toBeInstanceOf(Metadata);
 		expect(r.attempts).toEqual(expect.arrayContaining(ACTIONS));
-		// Clearing is isolated too; a rejected clear cannot strand later actions.
 		expect(() => clearMediaSession(optionsFor(r.session))).not.toThrow();
 		for (const action of ACTIONS.filter((name) => name !== rejected)) {
 			expect(r.callbacks.get(action)).toBeNull();
@@ -192,8 +147,6 @@ describe('SYSTEM-SEEK injectable adapter', () => {
 	it.each([0, -1, NaN, Infinity, -Infinity])('MS-P02 unknown/invalid duration %s clears stale state', (duration) => {
 		const r = recorder();
 		applyMediaSession(DEMO_TRACKS[0]!, handlers(), optionsFor(r.session, { duration: 120, position: 10, playbackRate: 1 }));
-		// Seed stale browser state independently, so a missing first publish
-		// cannot turn the clear assertion into an accidental passing control.
 		r.positions.push({ duration: 120, position: 10, playbackRate: 1 });
 		applyMediaSession(DEMO_TRACKS[1]!, handlers(), optionsFor(r.session, { duration, position: 0, playbackRate: 1 }));
 		expect(r.positions.at(-1)).toBeNull();
@@ -229,8 +182,6 @@ describe('SYSTEM-SEEK injectable adapter', () => {
 		const before = r.positions.length;
 		const state = { duration: 120, position: 42, playbackRate: 1, [field]: value };
 		applyMediaSession(DEMO_TRACKS[1]!, handlers(), optionsFor(r.session, state));
-		// Clearing OR normalizing to valid numbers is allowed; silently leaving
-		// the previous track's snapshot or sending illegal numbers is not.
 		expect(r.positions.length).toBeGreaterThan(before);
 		for (const published of r.positions.slice(before)) {
 			if (published === null) continue;

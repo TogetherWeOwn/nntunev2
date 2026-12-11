@@ -1,7 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
 const MEDIA_BYTES = 256 * 1024;
-// Earlier storm offsets are aborted; inject on the final, non-superseded request.
 const RANGE_REQUEST_PATTERN = /^bytes=(\d+)-(\d+)$/;
 const FINAL_STORM_RANGE = 'bytes=9000-9099';
 

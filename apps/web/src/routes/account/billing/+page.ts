@@ -11,15 +11,6 @@ import { evaluateUsage, type LimitStatus, type UsageSnapshot } from '#lib/billin
 
 export type UsageDTO = UsageSnapshot & { period: string; resetsAt: string };
 
-/**
- * Stored subscription states without entitlement (ADR 0002 data-model,
- * ADR 0005 billing table): portal, never checkout. `unpaid`/`paused` keep
- * the reserved slot and `incomplete_expired` has released it, but all
- * three still owe the portal — never a second subscription. `trialing`
- * joins them: no trial product state exists anymore, but a legacy stored
- * row in that status still names a Stripe customer, so the portal is its
- * route too.
- */
 const LAPSED = new Set([
 	'past_due',
 	'canceled',
@@ -32,7 +23,6 @@ const LAPSED = new Set([
 
 interface LoadOutcome<T> {
 	value: T | null;
-	/** HTTP status when the call failed with one; null for network failures. */
 	status: number | null;
 	failed: boolean;
 }
@@ -49,40 +39,12 @@ async function loadOne<T>(read: () => Promise<T>): Promise<LoadOutcome<T>> {
 	}
 }
 
-/**
- * Billing page loader over the api worker's billing/usage endpoints.
- *
- * The plan is never invented: without an entitlement-granting subscription
- * the page shows no-plan defaults and says so. The server-derived `state`
- * (spec §4) drives the surfaces: `no_subscription` gets the subscribe
- * notice (browsing and library stay usable — only playback is gated),
- * `lapsed` resolves to the billing portal, never to a new checkout, so a
- * paying user can neither be downgraded nor double-subscribed. Usage is
- * scored against caps only when the plan is confirmed — otherwise no usage
- * alert or upgrade button is rendered, because the caps being compared
- * against would be the wrong plan's. A 401 is reported as signed-out, not
- * as an outage. No secrets here — session cookie only.
- *
- * Client-rendered on purpose (`ssr = false`): this page is session-gated,
- * so SSR buys nothing, and a server-side `fetch('/v1/...')` never leaves
- * the web worker (SvelteKit internal fetch) — it 404s against the app's
- * own routes instead of reaching the API worker. In the browser the same
- * relative URLs go over the network through the edge route table.
- */
 export const ssr = false;
 
-/**
- * Monotonic per-session loader generation, returned as `loadSeq`. The
- * page's plan hydration keys off it so every loader run — including a
- * Retry `invalidateAll()` that returns the same `planId` — refetches
- * `GET /v1/plans` instead of keeping caps hydrated by an earlier load.
- * Client-only (`ssr = false`), so the counter lives for the session.
- */
 let loadSequence = 0;
 
 export const load: PageLoad = async ({ fetch }) => {
 	const owner = await captureAuthFence();
-	// Independent reads share one deadline window; loadOne keeps failures isolated.
 	const sent = owner && await owner.run(() => ({
 		reads: Promise.all([
 			loadOne(() => fetchSubscription(fetch, owner)),
@@ -93,17 +55,8 @@ export const load: PageLoad = async ({ fetch }) => {
 	const unavailable = { value: null, status: null, failed: true } as const;
 	const [sub, use] = reads && owner?.isCurrent() ? reads : [unavailable, unavailable];
 
-	// The subscription endpoint answers 200 with a server-derived state
-	// for every session — a missing record is `no_subscription`, not a
-	// 404 — so any subscription failure is a backend failure and surfaces
-	// the notice with a Retry. A 404 on usage stays non-fatal: a fresh
-	// account may genuinely have nothing metered yet, and the meters
-	// simply don't render.
 	const subscription: SubscriptionDTO | null = sub.value;
 	const usage: UsageDTO | null = use.status === 404 ? null : use.value;
-	// Limit statuses are already surfaced by the global paywall listener; do
-	// not stack a generic billing-outage notice beside it. A 429 still needs
-	// the page Retry control once its countdown allows another attempt.
 	const isLimitStatus = (status: number | null) => status === 402 || status === 429;
 	const retryableLimit = sub.status === 429 || use.status === 429;
 	const subFailed = sub.failed && !isLimitStatus(sub.status);
@@ -117,15 +70,7 @@ export const load: PageLoad = async ({ fetch }) => {
 			(subscription.status !== null && LAPSED.has(subscription.status)));
 	let usageStatus: LimitStatus | null =
 		!planUnknown && usage ? evaluateUsage(plan, usage) : null;
-	// Portal-only: clearing the upgrade target keeps usage scored for display
-	// while the page renders Manage billing as the sole action. A lapsed
-	// subscriber must never start a new checkout — that would double-subscribe
-	// them next to the invoice they already owe.
 	const canUpgrade = !manageBillingOnly && subscription?.canChangePlan !== false;
-	// An ended subscription (canceled or expired) leaves no live row: the API
-	// reports `lapsed` with no stored status or plan. The live slot is free, so
-	// the pricing route may start a fresh purchase without double-subscribing.
-	// Held or past-due rows keep a status and stay portal-only.
 	const canResubscribe =
 		subscription?.state === 'lapsed' &&
 		subscription.status === null &&
@@ -149,13 +94,6 @@ export const load: PageLoad = async ({ fetch }) => {
 						: `Subscription is ${subscription.status ?? 'lapsed'} — manage billing to resolve; playback resumes once your subscription is active again.`
 			);
 		} else if (manageBillingOnly && subscription)
-			// Reachable for confirmed `past_due` (every other lapsed state is
-			// planUnknown): the plan is confirmed so no other notice renders,
-			// yet the failed payment still needs attention. `past_due` covers
-			// two server states, and only one is a grace period — with
-			// `graceUntil` set, access runs on renewed grace; without it the
-			// subscription is still inside already-paid coverage and no grace
-			// window has started, so the copy must not name one.
 			notices.push(
 				subscription.graceUntil
 					? 'Your last payment failed — manage billing to resolve; your plan stays active during the grace period.'
@@ -164,8 +102,6 @@ export const load: PageLoad = async ({ fetch }) => {
 		if (usageFailed) notices.push('Could not load usage.');
 	}
 
-	// Keep a known stored billing tier for portal-only states without granting
-	// entitlement or scoring usage against that tier.
 	const billingPlan =
 		manageBillingOnly && subscription?.planId ? getPlan(subscription.planId) : undefined;
 	return {
