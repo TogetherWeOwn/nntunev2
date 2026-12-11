@@ -24153,6 +24153,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn service_account_play_starts_are_never_asked_for_a_turnstile_challenge() {
+        let (mut h, cookie, secret) = play_bearer_harness("stream:read", false);
+        h.config = h.config.with_headless_playback(true);
+        with_fake_turnstile(&mut h);
+        switch_on(&h, "turnstile_play_enabled");
+        h.store.catalogue_library.borrow_mut().insert(
+            "user-plays-1".into(),
+            vec![unmatched_library_row("track-9")],
+        );
+        let body = serde_json::json!({"track_id": "track-9", "session_id": "player-1"});
+        let member = play_call(&h, &cookie, body.clone());
+        assert_eq!(
+            member.status, 403,
+            "control: a member is gated: {}",
+            member.body
+        );
+        assert!(member.body.contains("turnstile_required"));
+        let req = Request {
+            method: "POST".into(),
+            path: "/v1/plays".into(),
+            cookie: None,
+            origin: None,
+            authorization: Some(format!("Bearer {secret}")),
+            stripe_signature: None,
+            body: body.to_string().into_bytes(),
+        };
+        let resp = block_on(handle(&h.ctx(), &req));
+        assert_eq!(resp.status, 200, "{}", resp.body);
+    }
+
+    #[test]
     fn headless_playback_off_keeps_play_routes_as_before() {
         use crate::native_rest::Scope::{PlaysWrite, StreamRead};
         use crate::native_rest::{scope_for_operation, scope_for_operation_with, RouteDecision};
@@ -24410,6 +24441,11 @@ pub(crate) mod tests {
             h.store.play_windows.borrow().is_empty(),
             "refused requests write nothing"
         );
+    }
+
+    #[test]
+    fn meter_sink_is_not_a_browser_route() {
+        assert!(!is_known_path(crate::meter_sink::SINK_PATH));
     }
 
     #[test]

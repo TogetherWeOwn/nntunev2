@@ -1355,6 +1355,34 @@ mod tests {
     }
 
     #[test]
+    fn mirror_statements_read_only_cc0_core_tables() {
+        const CC0_CORE: [&str; 5] = [
+            "mb_release",
+            "mb_recording",
+            "mb_track",
+            "mb_artist",
+            "mb_recording_display_title",
+        ];
+        for sql in [
+            SEARCH_SQL,
+            RELEASE_SQL,
+            RELEASE_TRACKS_SQL,
+            recording_target_sql(),
+        ] {
+            for (at, _) in sql.match_indices("mb_") {
+                let table: String = sql[at..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                assert!(
+                    CC0_CORE.contains(&table.as_str()),
+                    "{table} is not a CC0 MusicBrainz core table; supplementary data is NC and must not ship"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn quota_window_follows_the_billing_period_through_renewal_gaps() {
         let (now, day) = (1_796_212_800, 86_400);
         let month = month_window(now);

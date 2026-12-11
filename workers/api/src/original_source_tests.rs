@@ -605,3 +605,40 @@ fn missing_duplicate_and_racing_projections_fail_closed() {
     assert!(read_original_source(&Allow, &mut p, &Keys, A).is_err());
     assert!(p.loaded);
 }
+
+#[test]
+fn oversized_source_job_text_never_leaves_the_metadata_query() {
+    let (_temp, store) = persisted();
+    let long = "j".repeat(65);
+    store
+        .db
+        .execute("INSERT INTO ingest_jobs VALUES ($1)", [long.as_str()])
+        .unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE track_sources SET source_job_id = $1 WHERE track_id = $2",
+            params![long, A],
+        )
+        .unwrap();
+    let got: Option<String> = store
+        .db
+        .query_row(&sql(source_metadata_sql()), [A], |r| r.get(1))
+        .unwrap();
+    assert!(got.is_none());
+}
+
+#[test]
+fn a_row_rotated_after_metadata_never_opens_under_the_old_key_version() {
+    let (_temp, mut store) = persisted();
+    let [first, _] = store.metadata(A).unwrap();
+    let meta = first.unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE track_sources SET nzb_ref_kek_version = 8 WHERE track_id = $1",
+            [A],
+        )
+        .unwrap();
+    assert!(store.envelope(&meta).unwrap().is_none());
+}

@@ -577,6 +577,10 @@ fn protected_pieces_follow_the_switch_and_every_media_check() {
         .borrow_mut()
         .insert("member".into(), crate::admin::ROLE_ADMIN.into());
     assert_eq!(serve(&h, &piece, &headers), Some(200));
+    browser_playback_relay::forget_piece_passes();
+    *h.store.fail_user_role_lookup.borrow_mut() = true;
+    assert_eq!(serve(&h, &piece, &headers), Some(404));
+    *h.store.fail_user_role_lookup.borrow_mut() = false;
     h.store.user_roles.borrow_mut().clear();
     h.config.protected_player = ProtectedPlayer::On;
     assert_eq!(serve(&h, &piece, &headers), Some(200));
