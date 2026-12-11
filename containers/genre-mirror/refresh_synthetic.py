@@ -1,13 +1,3 @@
-"""Render an inert SQL refresh text for the fixed synthetic genre fixture.
-
-Adapted from refresh_sql in the retained materializer at ca357b8e, narrowed:
-only the fixed fixture memberships of synthetic_resolver are admitted and
-deletes are scoped to the rows this payload owns. Nothing here connects to a
-database, applies the SQL, schedules or installs anything. Target schema is the
-candidate origin/feat/cc0-genre-mirror-schema:migrations/0041_cc0_genre.sql,
-absent from main; this is not a production ingest or a coverage measurement.
-"""
-
 import hashlib
 import json
 
@@ -15,8 +5,6 @@ from synthetic_resolver import FIXTURE_PAIRS, resolve_synthetic
 
 MAX_SQL_BYTES = 4 * 1024**2
 
-# Exact rows of containers/genre-extract/tests/fixtures/expected/{genres,
-# genre_parents}.jsonl. Callers cannot supply genres, parents or labels.
 FIXTURE_GENRES = (
     ("Q100", "synthetic root alpha", True), ("Q101", None, True),
     ("Q102", "synthetic branch beta", True), ("Q104", None, False),
@@ -37,7 +25,6 @@ def _rows(value, columns):
 
 
 def _canonical(config):
-    """Sort every order-insensitive list so permuted configs serialize equally."""
     return {**config,
             "traversal_barriers": sorted(config["traversal_barriers"]),
             "roots": sorted(({**r, "anchors": sorted(r["anchors"])} for r in config["roots"]),
@@ -48,13 +35,6 @@ def _canonical(config):
 
 
 def synthetic_refresh_sql(cohort_bytes, memberships, config):
-    """Return deterministic SQL bytes for the fixed synthetic fixture only.
-
-    Memberships may select a subset of the fixture. The refresh owns every
-    fixture pair: it deletes all fixture wikidata rows, genre roll-ups and
-    overrides, then inserts the current selection and configuration. Nothing
-    outside those fixture keys is deleted.
-    """
     if (type(memberships) is not list or len(memberships) > len(FIXTURE_PAIRS)
             or any(type(row) is not dict for row in memberships)
             or type(config) is not dict):

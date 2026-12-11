@@ -11,12 +11,9 @@ name = "nntune_test_nntp"
 path = "src/lib.rs"
 
 [dependencies]
-# Same immutable pin as velmora in crates/nntune-core/Cargo.toml.
+# Same rev as velmora in crates/nntune-core/Cargo.toml; bump both together.
 velmora-test-nntp = { version = "0.1.0", git = "https://github.com/TogetherWeOwn/velmora", rev = "92ecdd0bc18fd1c996c990b6fbb9aee3a1cca78f" }
 
 [dev-dependencies]
-# Consumer-boundary acceptance (tests/pinned_engine_boundary.rs): the
-# nntune-core client against this server, both at the pinned velmora rev.
-# nntune-core never depends on this crate, so there is no cycle.
 nntune-core = { version = "0.1.0", path = "../nntune-core" }
 tokio = { version = "1", features = ["full"] }

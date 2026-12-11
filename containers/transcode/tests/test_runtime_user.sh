@@ -1,32 +1,4 @@
 #!/usr/bin/env bash
-# Pin: the transcode runtime stage must run as a non-root user.
-#
-# The transcode server only stages inputs, writes encoded artifacts under
-# /scratch (TRANSCODE_SCRATCH_DIR), and serves the transcode Worker over HTTP, so
-# the runtime stage must end (after its last RUN/COPY/ADD) with a non-root
-# USER that owns /scratch. Fails if the runtime stage has no USER after its
-# last mutation instruction, if that USER names root (including numeric
-# spellings of UID 0 such as 00 or -0, which the runtime resolves the way
-# strconv.Atoi does), if any FROM follows the runtime stage (CI builds
-# without --target, so the shipped image is the LAST stage), or if no
-# chown/--chown grants the user /scratch (the server stages inputs and
-# outputs under /scratch).
-#
-# The scan mirrors the production Dockerfile parser (moby/buildkit) by
-# reusing the line model from .github/scripts/check_dependabot_coverage.py:
-# an instruction is a backslash-joined logical line, keywords match
-# case-insensitively, and RUN/COPY/ADD heredoc bodies are content, never
-# instructions -- so a USER hidden in a continuation line or a heredoc body,
-# or a lowercase `user root` after the real USER, cannot fool the gate.
-# A non-default `escape` parser directive (backtick continuations) would
-# invalidate the backslash-only line model, so the pin fails closed when
-# the directive prelude sets one.
-# The coupling is intentional and fail-closed: if the shared module cannot
-# be imported, the pin errors instead of passing.
-#
-# Run in CI (transcode-container job). Optional argv: path to the Dockerfile
-# under test (defaults to containers/transcode/Dockerfile), or --self-test to
-# run the built-in mutant suite (also run in CI).
 set -uo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,8 +25,6 @@ except ImportError as exc:
     print(f"FAIL: cannot load Dockerfile line model: {exc}")
     sys.exit(1)
 
-# Same shape as the shared module's FROM_RE: Unicode-wide leading
-# whitespace, ASCII separator set, case-insensitive keyword.
 INSTR_RE = re.compile(r"^\s*(RUN|COPY|ADD|USER)[\t\v\f\r ]+(.*)$", re.IGNORECASE)
 PLAIN_USER_RE = r"[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?"
 # Mirrors strconv.Atoi's accepted spellings (optional sign, ASCII digits):
@@ -458,7 +428,6 @@ def _chain_cached(cmd_t):
             ambiguous_from = pos
 
     visited = [set() for _ in range(len(cmd) + 1)]
-    # (pos, last_wrapper, env_capable, skip_next, skip_is_s, pending_ops)
     stack = [(0, None, False, False, False, 0)]
     while stack:
         pos, last_wrapper, env_cap, skip_next, skip_is_s, pending = stack.pop()
@@ -498,7 +467,6 @@ def _chain_cached(cmd_t):
             if is_wrapper(word):
                 base = posixpath.basename(word)
                 if base not in WRAPPER_COMMANDS:
-                    # Glob-spelled wrapper: consumption unknown.
                     mark_ambiguous(pos)
                     stack.append((
                         end, None,
@@ -516,11 +484,6 @@ def _chain_cached(cmd_t):
                 continue
             if word_matches_names(word, EXEC_AMBIGUOUS_COMMANDS,
                                   require_alnum=True):
-                # Exec-ambiguous tool: its flag/operand grammar is unmodeled,
-                # so downstream words lose the exemption while the chain stays
-                # transparent. Split spellings (`'tas''kset'`) resolve through
-                # the join loop like wrappers; only benign-shaped (glob-free)
-                # tails stay green.
                 mark_ambiguous(pos)
                 stack.append((end, None, False, False, False, 0))
                 continue
@@ -529,8 +492,6 @@ def _chain_cached(cmd_t):
                 continue
             if is_flag(word):
                 if last_wrapper is None:
-                    # Flag with no wrapper is really the program (and fails),
-                    # so transparency only over-revokes.
                     stack.append((end, last_wrapper, env_cap, False, False, pending))
                     continue
                 consuming = WRAPPER_FLAG_ARGS.get(last_wrapper, frozenset())
@@ -595,23 +556,14 @@ def _chain_cached(cmd_t):
                         )
                     continue
                 if not has_consuming:
-                    # Wrappers without consuming flags never take a separate
-                    # word: unknown flags are certainly transparent.
                     stack.append((end, last_wrapper, env_cap, False, False, pending))
                     continue
-                # Unknown flag on a consuming wrapper: could be a bundled or
-                # abbreviated consuming spelling (`-iu`, `--uns`). Branch
-                # both outcomes and lose the exemption downstream.
                 mark_ambiguous(pos)
                 stack.append((end, last_wrapper, env_cap, True, False, pending))
                 stack.append((end, last_wrapper, env_cap, False, False, pending))
                 continue
             if pending == 0:
-                # First non-prefix join: a possible program argv word.
                 program_spans.add((pos, end))
-            # With operands pending, the operand alternative for this span
-            # was already branched at the top of the loop (all shapes, all
-            # lengths); no program starts inside an operand.
     # `find` re-parses glob expansions as its own syntax, so two find-specific
     # rules apply past each effective-program find word. (a) Paths span:
     # words until the first dash-word/`!` are paths, but a slash-free glob
@@ -742,9 +694,6 @@ def concat_candidates(cmd, quoted=None):
         for end in range(start, len(cmd)):
             joined += cmd[end]
             if end > start:
-                # Multi-word joins ending at the last word keep the exemption:
-                # as a program they would leave chown/shells without operands
-                # (build-red), so only argument-position matches count there.
                 if end >= last:
                     require_alnum = True
                 elif (start, end + 1) in program_spans:
@@ -799,10 +748,6 @@ def scratch_ownership(line, user_name, owned):
             return owned
         return len(owners) == 1 and matches_owner(owners[0])
 
-    # Preserve quotes until AFTER splitting command operators: an echo argument
-    # such as "&&" or ";" must never become a command boundary. Only literal
-    # simple commands joined by && or ; qualify. Pipelines, || (may skip chown),
-    # redirections, substitutions, control flow and exec-form RUN fail closed.
     lexer = shlex.shlex(value, posix=False, punctuation_chars=True)
     lexer.whitespace_split = True
     # shlex otherwise truncates /scratch#x to /scratch, unlike /bin/sh.
@@ -826,9 +771,6 @@ def scratch_ownership(line, user_name, owned):
             and not any(c in token for c in "$`\\")
         ):
             command.append(shlex.split(token)[0] if token else "")
-            # Per-fragment quotedness for join expandability: the plain-token
-            # filter above admits only fully-unquoted runs (no quote chars)
-            # or fully-quoted strings, so presence of a quote char decides.
             quoted_flags.append("'" in token or '"' in token)
         else:
             return False
@@ -836,38 +778,11 @@ def scratch_ownership(line, user_name, owned):
         commands.append((segment, command, quoted_flags))
     elif tokens and tokens[-1] != ";":
         return False
-    # These shell words can skip later commands or reinterpret quoted data.
     if any(cmd[0] in {
         "if", "then", "else", "elif", "fi", "for", "while", "until", "do",
         "done", "case", "esac", "in", "exit", "exec", "return", "eval", ".",
     } for _, cmd, _ in commands):
         return False
-    # Shell interpreters reparse quoted data; traps may run AFTER a later
-    # textual grant. Reject the entire RUN instead of folding those effects
-    # in source order. Check every word's basename to catch paths and prefixes
-    # (env, command, assignments, busybox), as a glob pattern to catch
-    # expansions (`/bin/da?h`), and split quoted tokens on shell metacharacters
-    # with quote removal to catch string splits (`env -S 'sh -c ...'`), glued
-    # scripts (`true;chown`, `(chown ...)`, `true&&chown`) and quote-decorated
-    # names (`"chown"`, `ch""own`). Consecutive words are also scanned joined
-    # bare to catch same-quote concatenation (`'cho''wn'`) the outer lexer
-    # splits but the RUN shell concatenates. Single words really expand, so a
-    # constrained glob there (`./f*`) matches regardless of letters (a staged
-    # copy defeats length-sensitive matching); joins re-expand only via an
-    # unquoted glob fragment outside flag-arg data, `-S` values match
-    # literals only. The bare-punctuation exemption follows the executing
-    # shell's effective command position: every possible
-    # program span past the assignment/wrapper/flag/operand prefix chain under
-    # any shell-concatenated segmentation, find paths-span globs,
-    # re-analyzed `-exec`/`-execdir` tails, quoted scripts (the inner shell
-    # re-tokenizes them) and program-starting partial joins (a quote-joined
-    # program name such as `'./'` + `*`) lose it, since a glob there selects
-    # the executed program (`env *`, `timeout 5 *`, `find * ...`,
-    # `find . -exec * ...` or `./*` after staging).
-    # Exec-ambiguous tools (taskset, xargs, ...) lose the exemption for every
-    # word downstream. Only joins that cannot be one argv word keep the
-    # exemption, so the `rm -rf .../lists/*` cleanup stays green. Even inert
-    # mentions fail closed.
     if any(word_matches_names(inner, SHELL_WORDS,
                                   require_alnum=require_alnum,
                                   expandable=expandable)
@@ -881,18 +796,6 @@ def scratch_ownership(line, user_name, owned):
         # Even its first chown can fail and be rescued by a later ;-list.
         guaranteed = segment == last_segment
         if cmd[0] != "chown":
-            # Do not interpret RUN flags, assignments, wrappers or executable
-            # paths as harmless text. Only bare chown can establish proof;
-            # any other chown-shaped command conservatively invalidates it.
-            # Metachar-split, quote-stripped inner words of quoted tokens count
-            # too, so deliveries that name no interpreter (`/proc/self/exe -c
-            # ...`, including glued scripts, quote-decorated `"chown"` /
-            # `ch""own` names and same-quote `'cho''wn'` concatenations
-            # rejoined across the outer lexer's word split) still clear proof
-            # via the chown they carry.
-            # Effective command position (past assignment/wrapper/flag/operand
-            # prefixes under any shell-concatenated segmentation) keeps no
-            # punctuation exemption: `*` and `./*` may expand to a staged chown.
             if any(word_matches_names(inner, {"chown"},
                                       require_alnum=require_alnum,
                                       expandable=expandable)
@@ -908,25 +811,19 @@ def scratch_ownership(line, user_name, owned):
         if args and args[0] == "--":
             args = args[1:]
         if len(args) != 2 or re.fullmatch(PLAIN_USER_RE, args[0]) is None:
-            # Unsupported chown operands cannot preserve an earlier proof.
             owned = False
             continue
         owner, target = args
-        # Relative paths depend on WORKDIR (possibly inherited). Globs may
-        # expand to /scratch. Neither can be proved disjoint statically.
         if not target.startswith("/") or any(c in target for c in "*?[]"):
             owned = False
             continue
         canonical = posixpath.normpath("/" + target.lstrip("/"))
         if target in ("/scratch", "/scratch/"):
             if not matches_owner(owner):
-                # Even a conditional revocation might run: fail closed.
                 owned = False
             elif guaranteed:
                 owned = True
         elif canonical == "/scratch" or (recursive and canonical == "/"):
-            # Aliases and recursive ancestors may revoke but cannot grant.
-            # Disjoint absolute targets such as /tmp preserve earlier proof.
             owned = False
     return owned
 
@@ -939,7 +836,7 @@ def scan(dockerfile):
         text = text[1:]
     physical = dc._physical_lines(text)
     escape, directive_error = parse_escape_directive(physical)
-    pending = []  # (delimiter, chomp_tabs) heredoc bodies being skipped
+    pending = []
     seen_runtime = False
     post_from_line = 0
     mutation = 0
@@ -983,8 +880,6 @@ def scan(dockerfile):
             if staged is not None and staged.group(1).lower() == "runtime":
                 seen_runtime = True
             continue
-        # Heredocs are tracked in every stage: a body line must never forge
-        # an instruction (e.g. a fake `FROM ... AS runtime`) anywhere.
         for name, chomp in dc._heredoc_openers(logical):
             pending.append((name, chomp))
         if not seen_runtime:
@@ -1073,12 +968,6 @@ def main():
             f"(line {facts['user_line']}) is not a plain user[:group]"
         )
         return 1
-    # The runtime user must own /scratch: the server stages inputs and writes
-    # outputs under REPAIR_SCRATCH_DIR=/scratch, so a USER without /scratch
-    # ownership breaks encodes at container runtime.
-    # Apply RUN/COPY/ADD in order: later ownership events can revoke a grant.
-    # Only the literal subset is modeled, not arbitrary filesystem effects;
-    # unsupported syntax clears proof, requiring a subsequent literal grant.
     owned = False
     for line in facts["stage_lines"]:
         owned = scratch_ownership(line, user_name, owned)
@@ -1108,7 +997,7 @@ self_test() {
   trap '[[ -n "$selftest_tmp" ]] && rm -rf -- "$selftest_tmp"' EXIT
   local total=0 failures=0
 
-  run_case() { # $1=name $2=want_rc $3...=argv for the pin
+  run_case() {
     local name="$1" want="$2"
     shift 2
     total=$((total + 1))
@@ -1123,7 +1012,7 @@ self_test() {
     fi
   }
 
-  fixture() { # $1=filename; body on stdin
+  fixture() {
     cat > "$selftest_tmp/$1"
   }
 
@@ -1318,7 +1207,6 @@ CMD ["x"]
 FIXTURE_EOF
   run_case "env-fake-chown" 1 "$selftest_tmp/env-fake-chown.Dockerfile"
 
-  # Ownership operands and shell command position, not chown-shaped text.
   while IFS=$'\t' read -r name want instruction; do
     printf 'FROM scratch AS runtime\n%s\nUSER transcode\n' "$instruction" \
       > "$selftest_tmp/$name.Dockerfile"
@@ -1380,7 +1268,6 @@ copy-chown-mention-not-flag	1	COPY chown-transcode-/scratch /tmp
 copy-chown-duplicate	1	COPY --chown=transcode --chown=root source /scratch
 OWNERSHIP_EOF
 
-  # State must carry across mutation instructions, not just a single RUN.
   while IFS=$'\t' read -r name want instruction; do
     printf 'FROM scratch AS runtime\nRUN chown transcode /scratch\n%s\nUSER transcode\n' "$instruction" \
       > "$selftest_tmp/$name.Dockerfile"
@@ -1699,7 +1586,6 @@ USER transcode
 FIXTURE_EOF
   run_case "revoke-then-grant-later-run" 0 "$selftest_tmp/revoke-then-grant-later-run.Dockerfile"
 
-  # Unsupported RUNs clear proof, but cannot install traps into a later RUN.
   while IFS=$'\t' read -r name instruction; do
     printf 'FROM scratch AS runtime\n%s\nRUN chown transcode /scratch\nUSER transcode\n' "$instruction" \
       > "$selftest_tmp/$name.Dockerfile"

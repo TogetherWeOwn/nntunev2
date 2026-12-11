@@ -1,25 +1,3 @@
-// Privacy-safe projection of one Cloudflare Tail invocation into an
-// error-rate observation. Pure, deterministic and side-effect-free:
-// no imports, network, environment reads, logging, clocks, randomness,
-// timers or storage. Input is one JSON-compatible Tail invocation.
-//
-// Frozen v1 schema (http_status omitted when unknown):
-// {schema_version: 1, service, environment, outcome,
-//  http_status?: 100..599,
-//  failure_flags: {http_5xx, exception, exceeded_cpu, exceeded_memory},
-//  build_sha, release, route, error_class}
-// Invalid policy, malformed root event or nonmatching producer => null.
-//
-// Source status is event.response.status only. Identity/grouping comes only
-// from JSON strings in logs[].message[] containing the API's exact six-key
-// served envelope (ts, level, worker, trace_id, event, fields) with
-// worker='api' and event='api.request.served'. Bounds: <=64 logs,
-// <=4 messages/log, <=16384 UTF-8 bytes/string before parsing. Any
-// truncated/oversized scan or malformed logs/message container makes all
-// identity/grouping unknown while platform outcome/status/exceptions stay
-// usable. The source-only runtime imports this pure helper; no deployment
-// or delivery occurs in this module.
-
 const SCHEMA_VERSION = 1;
 const MAX_LOGS = 64;
 const MAX_MESSAGES = 4;

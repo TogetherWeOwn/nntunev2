@@ -1,12 +1,3 @@
-//! Wire contract between ingest, this Worker, the scratch bucket and
-//! the Container. Pure and native-testable: every IO step in the
-//! runtime is preceded by validation here.
-//!
-//! Shapes mirror the ingest `RepairRequest`
-//! (`workers/ingest/src/queue.rs`) and the Container server
-//! (`containers/repair`); field names are pinned by tests on all
-//! three sides.
-
 use std::collections::HashSet;
 use std::future::Future;
 
@@ -17,11 +8,7 @@ use nntune_core::par2::scratch::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Paid repair rounds per job. Ingest owns the budget
-/// (`jobs::MAX_REPAIR_ROUNDS`); the mirror here keeps a forged or
-/// buggy caller from starting round 4 against the Container.
 pub const MAX_REPAIR_ROUNDS: u32 = 3;
-/// Body caps for the JSON documents this Worker reads.
 pub const MAX_REQUEST_BYTES: usize = 64 << 10;
 pub const MAX_MANIFEST_BYTES: usize = 1 << 20;
 pub const MAX_RESULT_BYTES: usize = 1 << 20;
@@ -44,7 +31,6 @@ impl ApiFault {
     }
 }
 
-/// The ingest repair request, mirrored field-for-field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepairRequest {
     pub job_id: String,
@@ -64,9 +50,6 @@ fn bounded_text(value: &str, max: usize) -> bool {
         && !value.bytes().any(|b| b == 0 || b.is_ascii_control())
 }
 
-/// Parse and validate an ingest repair request. The scratch prefix is
-/// rebuilt from `(job_id, round)` and compared — a caller can only
-/// aim repair at the one canonical prefix for its own job and round.
 pub fn parse_request(body: &[u8]) -> Result<RepairRequest, ApiFault> {
     if body.len() > MAX_REQUEST_BYTES {
         return Err(ApiFault::new(413, "payload_too_large"));
@@ -85,7 +68,6 @@ pub fn parse_request(body: &[u8]) -> Result<RepairRequest, ApiFault> {
     Ok(req)
 }
 
-/// One staged file in `manifest.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScratchFile {
     pub file_name: String,
@@ -108,15 +90,10 @@ pub struct ScratchManifest {
     /// every staged file's content hash, so identical bytes keep the
     /// id and any byte change yields a new one; see
     /// `nntune_core::par2::scratch`).
-    /// Required: without it a stored result cannot be proven to
-    /// belong to these inputs — names and sizes repeat across a
-    /// redrive even when the bytes changed.
     pub staging_id: String,
     pub files: Vec<ScratchFile>,
 }
 
-/// Parse and validate a scratch manifest with the same rules the
-/// Container re-checks (defence in depth at both ends of the stream).
 pub fn parse_manifest(body: &[u8]) -> Result<ScratchManifest, ApiFault> {
     if body.len() > MAX_MANIFEST_BYTES {
         return Err(ApiFault::new(413, "payload_too_large"));
@@ -162,7 +139,6 @@ pub fn validate_manifest(manifest: &ScratchManifest) -> Result<(), ApiFault> {
     Ok(())
 }
 
-/// Terminal repair status, stored in `out/result.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RepairStatus {
@@ -202,38 +178,18 @@ pub struct RepairResult {
     pub manifest_digest: String,
 }
 
-/// Canonical digest of one staging: sha256 of the manifest's compact
-/// JSON — `staging_id` plus the file list (struct field order and
-/// list order are the canonical form, so two serialisations of the
-/// same staging agree). The `staging_id` is what binds the digest to
-/// one staging's bytes: a redrive re-stages the same file names at
-/// the same sizes with different bytes, and only the content-derived
-/// `staging_id` distinguishes it from the generation that produced a
-/// stored result.
 pub fn manifest_digest(manifest: &ScratchManifest) -> String {
     let canonical = serde_json::to_vec(manifest).unwrap_or_default();
     sha256_hex(&canonical)
 }
 
-/// Whether this request must run the Container or already finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
-    /// No stored result: run the Container.
     Run,
-    /// A stored result exists but was produced from a different
-    /// staging (a redriven job reusing this round): clear the
-    /// Container's stale round state, delete the stale stored
-    /// result, and run again.
     Rerun,
     AlreadyDone(RepairResult),
 }
 
-/// Idempotency decision from the stored `result.json`, if any. Only a
-/// result stamped with the *current* manifest's digest short-circuits
-/// the paid run; an unstamped (legacy) or mismatched result is a
-/// previous generation's verdict and reruns. A corrupt stored result
-/// is a server fault: silently re-running would spend a second paid
-/// repair on a round that may have completed.
 pub fn plan(
     _req: &RepairRequest,
     existing_result: Option<&[u8]>,
@@ -261,7 +217,6 @@ pub struct RepairReply {
     pub file_count: usize,
 }
 
-/// Refuse overlapping DO rounds while a prior round is still doing I/O.
 pub async fn try_run_round<T>(
     lock: &Mutex<()>,
     run: impl Future<Output = Result<T, ApiFault>>,
@@ -290,18 +245,6 @@ fn parse_result(body: &[u8]) -> Option<RepairResult> {
     (total <= MAX_SCRATCH_TOTAL_BYTES).then_some(result)
 }
 
-/// Validate the set of outputs a `Repaired` result claims against the
-/// manifest. The wasm runtime calls this before copying any output or
-/// writing the durable result marker; rejections are the retryable
-/// 502 `container_unavailable` fault the runtime already uses for a
-/// Container reply it cannot trust. A non-`Repaired` result carries
-/// no output set to validate.
-///
-/// The rule is set equality with the manifest's Data files: exactly
-/// one output per Data file, with unique file names and unique
-/// canonical object keys. Sizes are deliberately not compared — a
-/// recreated zero-length Data target carries its repaired on-disk
-/// size, not the manifest's 0.
 pub fn validate_repaired_output_set(
     manifest: &ScratchManifest,
     result: &RepairResult,
@@ -371,12 +314,6 @@ where
 
 #[cfg(test)]
 mod output_set_guard_regression {
-    //! Pin each guard of [`validate_repaired_output_set`] in
-    //! isolation: removing any single check must turn its test red.
-    //! These live next to the validator — not in the acceptance
-    //! suite — because that file is Test Author-owned and frozen
-    //! for this change.
-
     use super::*;
 
     fn data_file(file_name: &str, size: u64) -> ScratchFile {
@@ -434,11 +371,6 @@ mod output_set_guard_regression {
 
     #[test]
     fn unique_but_noncanonical_key_is_rejected() {
-        // Count matches, names are unique manifest members, keys are
-        // unique — only the canonical-key guard can reject this. The
-        // forged key is unique across the set on purpose: sharing
-        // another file's key would let the duplicate-key guard fire
-        // first and leave this guard unpinned.
         let manifest = two_data_manifest();
         let forged_key = "0".repeat(64);
         assert_ne!(forged_key, object_key_for_file_name("track01.flac"));
@@ -454,10 +386,6 @@ mod output_set_guard_regression {
 
     #[test]
     fn same_count_swap_with_unknown_file_is_rejected() {
-        // Count matches, names are unique, keys are unique and each
-        // canonical for its own name — only the manifest-membership
-        // guard can reject this. A third output would let the count
-        // guard fire first and leave this guard unpinned.
         let manifest = two_data_manifest();
         assert_ne!(
             object_key_for_file_name("extra.flac"),
@@ -490,8 +418,6 @@ pub fn replay_reply(
     Ok(ingest_reply_body(result))
 }
 
-// Scratch object keys for one round. `prefix` has already been
-// validated as the canonical `ingest-scratch/{job}/r{round}/`.
 pub fn manifest_key(prefix: &str) -> String {
     format!("{prefix}in/manifest.json")
 }
@@ -530,18 +456,12 @@ pub fn container_repair_body(
     }
 }
 
-/// What a Container reply means for the reply to ingest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContainerOutcome {
-    /// Terminal result: persist outputs and `result.json`, reply 200.
     Done(RepairResult),
-    /// Forward this status + stable code to ingest unchanged.
     Forward(u16, &'static str),
 }
 
-/// Classify a Container reply. Only a well-formed 200 result is
-/// terminal; known 4xx/503 codes forward with their stable code;
-/// anything else is a retryable `container_unavailable`.
 pub fn classify_container_reply(status: u16, body: &[u8]) -> ContainerOutcome {
     if status == 200 {
         if let Some(result) = parse_result(body) {
@@ -586,8 +506,6 @@ fn container_fault_code(status: u16, code: &str) -> Option<&'static str> {
     })
 }
 
-/// Decode the DO's reply so only the status summary or a known fault crosses
-/// the front door. Platform errors and extra diagnostic fields stay internal.
 pub fn parse_do_reply(status: u16, body: &[u8]) -> Result<RepairReply, ApiFault> {
     if status == 200 {
         let reply: RepairReply = decode_result_object(body).ok_or_else(repair_unavailable_fault)?;
@@ -610,13 +528,6 @@ pub fn parse_do_reply(status: u16, body: &[u8]) -> Result<RepairReply, ApiFault>
     Err(repair_unavailable_fault())
 }
 
-/// Append one response chunk only when it fits under `cap`.
-///
-/// Check-before-extend: a chunk that would push the accumulated body
-/// over `cap` is rejected and the retained body is left untouched, so
-/// an oversized reply is never materialised in full. Exactly-at-`cap`
-/// stays admissible (`>` rejects, never `>=`). The wasm runtime
-/// streams both container result replies through this.
 pub fn push_chunk_capped(body: &mut Vec<u8>, chunk: &[u8], cap: usize) -> bool {
     if chunk.len() > cap || body.len() > cap - chunk.len() {
         return false;
@@ -625,39 +536,20 @@ pub fn push_chunk_capped(body: &mut Vec<u8>, chunk: &[u8], cap: usize) -> bool {
     true
 }
 
-/// Fault for a Durable Object reply the front door cannot trust
-/// (unreadable or over `MAX_RESULT_BYTES`): retryable 503, the same
-/// mapping the front door already uses for its other failure arms.
 pub fn repair_unavailable_fault() -> ApiFault {
     ApiFault::new(503, "repair_unavailable")
 }
 
-/// Fault for a Container reply `container_json` cannot trust
-/// (unreadable or over `MAX_RESULT_BYTES`): retryable 502, the same
-/// mapping `container_json` already uses for its other failure arms.
 pub fn container_unavailable_fault() -> ApiFault {
     ApiFault::new(502, "container_unavailable")
 }
 
 #[cfg(test)]
 mod capped_reply_read_tests {
-    //! Pin the capped reply-read building blocks in isolation: the
-    //! accumulator must check before extending (never retaining the
-    //! excess) with exactly-at-cap admissible, and both reply-site
-    //! faults must keep their existing status mapping. These live
-    //! next to the helpers — not in the acceptance suite — because
-    //! that file is Test Author-owned and frozen for this change.
-
     use super::*;
 
-    /// `runtime.rs` source, read as text (NOT a crate import — the module is
-    /// `cfg(target_arch = "wasm32")` and unreachable from native tests).
-    /// Lives here, next to the helpers it pins, because the acceptance
-    /// suites are Test Author-owned and frozen for this change.
     const RUNTIME_RS: &str = include_str!("runtime.rs");
 
-    /// Whitespace-normalised text of `read_response_capped`: from its
-    /// signature up to (not including) the front-door `fetch`.
     fn capped_reader_helper() -> String {
         let start = RUNTIME_RS
             .find("async fn read_response_capped")
@@ -672,19 +564,11 @@ mod capped_reply_read_tests {
     #[test]
     fn capped_reader_forwards_cap_and_aborts_on_refusal() {
         let helper = capped_reader_helper();
-        // The reader must forward its own `cap` to the accumulator — a
-        // hardcoded or unbounded limit here would restore the unbounded
-        // materialisation this change removes while every accumulator pin
-        // above still passes.
         assert!(
             helper.contains("push_chunk_capped(&mut body, &chunk, cap)"),
             "read_response_capped must forward its cap: \
              `push_chunk_capped(&mut body, &chunk, cap)`"
         );
-        // The accumulator's refusal must abort the read — ignoring the
-        // boolean silently truncates an over-cap reply to a cap-length
-        // prefix and returns it Ok, feeding a partial body to the
-        // classifier (or the front door) as if complete.
         assert!(
             helper.contains("if !push_chunk_capped(&mut body, &chunk, cap) { return Err(()); }"),
             "read_response_capped must abort on refusal: \
@@ -695,34 +579,21 @@ mod capped_reply_read_tests {
     #[test]
     fn fast_path_arms_keep_bodyless_empty_and_materialised_boundary() {
         let helper = capped_reader_helper();
-        // A bodyless reply (e.g. a bare 200 from `/health`) must keep
-        // reading as empty — the value the previous whole-body `bytes()`
-        // path returned for it. Turning this arm into an error would 502
-        // the `container_port` health poll (502 in `container_json`,
-        // 503 at the front door).
         assert!(
             helper.contains("ResponseBody::Empty => return Ok(Vec::new())"),
             "read_response_capped must keep reading a bodyless reply as empty: \
              `ResponseBody::Empty => return Ok(Vec::new())`"
         );
-        // An already-materialised reply over the cap must be rejected
-        // before cloning: the boundary is strict `>`, so exactly-at-cap
-        // stays admissible, and neutering the guard would forward an
-        // over-cap body verbatim (the front door has no second size gate).
         assert!(
             helper.contains("ResponseBody::Body(body) if body.len() > cap => return Err(())"),
             "read_response_capped must reject an over-cap materialised body \
              before cloning: `ResponseBody::Body(body) if body.len() > cap => return Err(())`"
         );
-        // The admissible materialised body must still be returned as-is.
         assert!(
             helper.contains("ResponseBody::Body(body) => return Ok(body.clone())"),
             "read_response_capped must return an in-cap materialised body: \
              `ResponseBody::Body(body) => return Ok(body.clone())`"
         );
-        // Order matters: the guarded arm must precede the plain clone arm,
-        // otherwise the guard is dead code and every materialised body is
-        // cloned without a cap check.
         let guarded = helper
             .find("ResponseBody::Body(body) if body.len() > cap")
             .expect("guarded Body arm must exist");

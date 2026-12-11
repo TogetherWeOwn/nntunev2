@@ -1,5 +1,3 @@
-//! Unmounted FLAC frame order and sample-count checks (RFC 9639 §§8.2, 9.1).
-
 use crate::flac_frame::FrameReader;
 use crate::flac_frame_header::{FrameHeader, Position};
 use crate::flac_preamble::StreamInfo;
@@ -30,8 +28,6 @@ impl FrameContinuity {
         &self.info
     }
 
-    /// Advance only after the reader accepts the full frame including its CRC.
-    /// The caller starts each reader at the exact next boundary using the same STREAMINFO.
     pub(crate) fn accept(&mut self, frame: FrameReader) -> Result<(), ()> {
         self.accept_with_pcm(frame).map(|_| ())
     }
@@ -82,7 +78,6 @@ impl FrameContinuity {
         })
     }
 
-    /// The caller must separately establish exact authenticated EOF with no pending bytes.
     pub(crate) fn finish_at_frame_boundary(self) -> Result<(), ()> {
         if self.next.is_some()
             && self.samples != 0
@@ -99,7 +94,6 @@ impl FrameContinuity {
 mod tests {
     use super::*;
 
-    // CRCs pinned with polynomial long division, independent of the frame reader.
     const FIXED: &[u8] = &[255, 248, 105, 2, 0, 15, 183, 0, 42, 122, 221];
     const TAIL: &[u8] = &[255, 248, 105, 2, 1, 2, 129, 0, 42, 157, 29];
     const SKIP: &[u8] = &[255, 248, 105, 2, 2, 15, 157, 0, 42, 120, 37];

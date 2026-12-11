@@ -1,19 +1,3 @@
-//! Build R2 snapshot objects from the curated ETL TSVs (phase 0 spike).
-//!
-//! ```text
-//! snapshot_build artist    <out_dir> <mbdump-artist.tsv[.gz]>
-//! snapshot_build recording <out_dir> <mbdump-recording.tsv[.gz]> [passes]
-//! snapshot_build release   <out_dir> <mbdump-release.tsv[.gz]> <mbdump-artist.tsv[.gz]> [passes]
-//! ```
-//!
-//! `release` writes both the release lookup kind and the release-search
-//! index. Inputs are the curated files `containers/mb-import/etl.py`
-//! publishes (COPY text, trailing `updated_at`); `.gz` inputs are read via
-//! `gzip -dc`. Memory stays bounded by splitting the bucket space into
-//! `passes` ranges, re-reading the input once per range. Each kind writes
-//! `<stem>.idx`, `<stem>.dat.<part>` and `build-<stem>.json` (counts, sizes,
-//! timings). Format: `workers/mb/src/snapshot.rs`.
-
 use nntune_mb::snapshot::{
     deflate_block, encode_idx_entry, idx_object, key_bucket, label_sort_key, mbid_bucket,
     title_key, word_key, words, ArtistRow, BlockRef, Posting, RecordingRow, ReleaseRow, BUCKETS,
@@ -29,7 +13,6 @@ use std::time::Instant;
 
 type Fallible<T> = Result<T, String>;
 
-/// Open a curated TSV, decompressing `.gz` through `gzip -dc`.
 struct Input {
     reader: BufReader<Box<dyn Read>>,
     child: Option<Child>,
@@ -58,7 +41,6 @@ impl Input {
         }
     }
 
-    /// Visit every row's fields (COPY text, still escaped).
     fn for_each(
         mut self,
         expected: usize,
@@ -160,7 +142,6 @@ fn is_uuid(raw: &str) -> bool {
         })
 }
 
-/// Rows the mirror importer would refuse (DLQ) are counted and skipped.
 #[derive(Default)]
 struct Counts {
     rows: u64,
@@ -175,8 +156,6 @@ fn opt_int<T: std::str::FromStr>(field: &str) -> Result<Option<T>, ()> {
     }
 }
 
-/// One kind's output: index plus size-capped `.dat` parts, written in
-/// ascending bucket order.
 struct KindWriter {
     dir: PathBuf,
     stem: String,
@@ -216,7 +195,6 @@ impl KindWriter {
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// Write one bucket: `lines` must be sorted by key with unique keys.
     fn bucket(&mut self, bucket: usize, lines: &[(String, String)]) -> Fallible<()> {
         if lines.is_empty() {
             return Ok(());
@@ -286,7 +264,6 @@ impl KindWriter {
     }
 }
 
-/// Bucket ranges for `passes` passes over the input.
 fn pass_ranges(passes: usize) -> Vec<std::ops::Range<usize>> {
     let passes = passes.clamp(1, 256);
     (0..passes)
@@ -294,8 +271,6 @@ fn pass_ranges(passes: usize) -> Vec<std::ops::Range<usize>> {
         .collect()
 }
 
-/// Entity kind: `row` maps fields to `(mbid, stored JSON)`, or `Err(())`
-/// for a row the mirror would refuse.
 fn build_entity(
     out: &Path,
     stem: &str,
@@ -367,8 +342,6 @@ fn artist_row(f: &[&str]) -> Fallible<Result<(String, String), ()>> {
     )))
 }
 
-/// Curated release columns: gid, artist_gid, title, type, year, caa_url,
-/// group_gid, updated_at.
 fn release_fields(f: &[&str]) -> Fallible<Result<(String, ReleaseRow), ()>> {
     let mbid = f[0].to_ascii_lowercase();
     let artist_mbid = copy_text(f[1])?.map(|a| a.to_ascii_lowercase());
@@ -417,9 +390,6 @@ fn recording_row(f: &[&str]) -> Fallible<Result<(String, String), ()>> {
     )))
 }
 
-/// Release-search index: exact-title keys (title asc, MBID asc, capped at
-/// the deepest reachable page) and word keys (shortest titles first,
-/// capped), each posting carrying the display fields.
 fn build_search(
     out: &Path,
     release_tsv: &Path,

@@ -1,17 +1,8 @@
-//! Per-packet replication accounting and an in-memory SLO probe.
-//!
-//! The applier persists the same fields in `mb_replication_packet` (migration
-//! 0017); this module keeps the probe deterministic and independently testable.
 use std::collections::BTreeSet;
 
 use serde::Serialize;
 
-/// Replication lag budget promised by ADR 0007.
 pub const REPLICATION_LAG_SLO_SECS: i64 = 2 * 60 * 60;
-/// Cap on individually enumerated `missing_sequence` breaches per evaluation.
-/// A corrupt `latest_sequence` cursor must not turn one probe call into an
-/// unbounded scan; past the cap the report carries one
-/// `missing_sequence_truncated` breach instead of silently stopping.
 pub const MAX_MISSING_SEQUENCE_BREACHES: usize = 10_000;
 /// Cap on entries in the structured log's `breaches` array, after compressing
 /// contiguous unknown `missing_sequence` runs into ranges. The full breach
@@ -19,10 +10,8 @@ pub const MAX_MISSING_SEQUENCE_BREACHES: usize = 10_000;
 /// bounded so one event stays well under the 256 KB Workers per-request log
 /// limit and its `truncated` marker is never the part that gets cut off.
 pub const MAX_STRUCTURED_LOG_BREACHES: usize = 100;
-/// Counter name emitted with every non-empty breach report.
 pub const BREACH_METRIC_NAME: &str = "mb_replication_slo_breach_total";
 
-/// One applied MusicBrainz packet, with Unix epoch timestamps in seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PacketRecord {
     pub packet_id: String,
@@ -32,19 +21,12 @@ pub struct PacketRecord {
     pub lag_secs: i64,
 }
 
-/// One published-but-not-yet-applied packet, with its publication time
-/// (Unix epoch seconds). The probe uses it to tell an in-flight packet
-/// (still inside its lag budget) from a stalled one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingPacket {
     pub sequence: i64,
     pub published_at: i64,
 }
 
-/// Per-packet ledger. Recording a sequence again with the same `packet_id`
-/// replaces its prior record, making a retried applier write idempotent. A
-/// changed or reused `packet_id` pins a `packet_id_conflict` on the
-/// attempted sequence. Invalid rows pin an `invalid_packet_record`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PacketLedger {
     records: Vec<PacketRecord>,
@@ -54,21 +36,10 @@ pub struct PacketLedger {
 }
 
 impl PacketLedger {
-    /// Record an applied packet and calculate its lag from the timestamps.
     pub fn record(&mut self, sequence: i64, published_at: i64, applied_at: i64) {
         self.record_packet(sequence.to_string(), sequence, published_at, applied_at);
     }
 
-    /// Record a packet with its upstream identifier and sequence number.
-    ///
-    /// Reject rows that violate the sequence, lag or packet-ID constraints
-    /// of the durable ledger (migration 0017). Rejections leave applied and
-    /// pending state intact and are sticky breaches for the attempted sequence.
-    ///
-    /// Changing the ID of a recorded sequence or reusing its ID at another
-    /// sequence pins the attempted sequence in [`Self::packet_id_conflicts`],
-    /// including when the attempted row has invalid timestamps.
-    /// Replaying the same sequence and ID replaces its timestamps and lag.
     pub fn record_packet(
         &mut self,
         packet_id: String,
@@ -112,10 +83,6 @@ impl PacketLedger {
         self.pending.retain(|p| p.sequence != sequence);
     }
 
-    /// Record a packet the publication feed has published but the applier
-    /// has not applied yet. Recording the same sequence again replaces its
-    /// publication time; applying the packet (via [`Self::record`]) clears
-    /// the pending entry.
     pub fn record_published(&mut self, sequence: i64, published_at: i64) {
         if sequence < 0 {
             self.invalid_records.insert(sequence);
@@ -132,7 +99,6 @@ impl PacketLedger {
         }
     }
 
-    /// Publication time of a pending packet, if the feed reported one.
     pub fn pending_published_at(&self, sequence: i64) -> Option<i64> {
         self.pending
             .iter()
@@ -140,20 +106,16 @@ impl PacketLedger {
             .map(|p| p.published_at)
     }
 
-    /// Sequences of rejected `packet_id` conflicts, in sequence order.
-    /// A later valid write does not clear a pinned conflict.
     pub fn packet_id_conflicts(&self) -> Vec<i64> {
         self.conflicts.iter().copied().collect()
     }
 
-    /// Return records in packet-sequence order, independent of insertion order.
     pub fn records(&self) -> Vec<PacketRecord> {
         let mut records = self.records.clone();
         records.sort_by_key(|record| record.sequence);
         records
     }
 
-    /// Return pending packets in packet-sequence order.
     pub fn pending(&self) -> Vec<PendingPacket> {
         let mut pending = self.pending.clone();
         pending.sort_by_key(|p| p.sequence);
@@ -161,7 +123,6 @@ impl PacketLedger {
     }
 }
 
-/// Machine-readable SLO violation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReplicationBreach {
     pub kind: &'static str,
@@ -169,32 +130,15 @@ pub struct ReplicationBreach {
     pub lag_secs: Option<i64>,
 }
 
-/// Snapshot from one probe evaluation. `structured_log` is a JSON event; the
-/// metric is a counter incremented by `breach_count` when breaches exist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplicationSloReport {
     pub breaches: Vec<ReplicationBreach>,
     pub structured_log: String,
     pub metric_name: String,
     pub breach_count: usize,
-    /// Missing sequences known to be published and still inside their lag
-    /// budget at evaluation time: in flight, not breaches.
     pub pending_count: usize,
 }
 
-/// Evaluates the ledger through `latest_sequence`. Missing sequences are
-/// reported only between the first and latest observed sequences, since no
-/// earlier baseline is implied by this ledger. With no applied packets,
-/// a non-negative cursor or pending evidence triggers `empty_ledger`.
-/// A negative cursor with applied packets triggers `invalid_latest_sequence`.
-/// Rejected ledger rows remain breach evidence for the life of the ledger.
-/// A missing sequence the ledger knows as pending
-/// (see [`PacketLedger::record_published`]) counts toward `pending_count`
-/// when its age is in `0..=slo_secs` (ADR 0007). Unknown publication times
-/// and future timestamps breach as `missing_sequence` without a lag value.
-/// `slo_secs` is the lag budget a packet must stay within; it defaults to
-/// [`REPLICATION_LAG_SLO_SECS`] and exists as a field so callers (and tests)
-/// can evaluate against a tighter budget without changing the ADR constant.
 #[derive(Debug, Clone, Copy)]
 pub struct ReplicationSloProbe {
     pub slo_secs: i64,
@@ -259,11 +203,6 @@ impl ReplicationSloProbe {
                 lag_secs: None,
             });
         } else {
-            // Enumerate gaps arithmetically from the sorted present
-            // sequences instead of scanning first..=latest: the work is
-            // bounded by the record + pending counts plus the report cap
-            // once the snapshots are sorted. Consume pending rows once as
-            // each successive gap advances through the sequence space.
             let mut reported_missing = 0usize;
             let mut report_gap = |start: i64,
                                   end: i64,
@@ -308,8 +247,6 @@ impl ReplicationSloProbe {
             let mut expected = Some(records[0].sequence);
             for record in &records {
                 if let Some(start) = expected.filter(|&start| record.sequence > start) {
-                    // Clip to latest_sequence: sequences past the reported
-                    // latest are not yet missing.
                     let gap_end = (record.sequence - 1).min(latest_sequence);
                     if gap_end >= start {
                         report_gap(start, gap_end, &mut breaches, &mut pending_count);
@@ -381,13 +318,6 @@ fn enumerate_unknown(
     }
 }
 
-/// Build the bounded JSON log event. Contiguous unknown-publication
-/// `missing_sequence` breaches compress into one
-/// `missing_sequence_range` entry (`first`/`last`/`count`); overdue
-/// pending breaches keep their per-packet age and stay individual. After
-/// compression at most [`MAX_STRUCTURED_LOG_BREACHES`] entries are logged,
-/// with `missing_count`, `pending_count` and `truncated` making any
-/// elision explicit. `breach_count` always equals the full breach list.
 fn build_structured_log(
     breaches: &[ReplicationBreach],
     pending_count: usize,
@@ -438,8 +368,6 @@ fn build_structured_log(
             "lag_secs": breach.lag_secs,
         }));
     }
-    // The enumeration-truncation breach is the evidence that the missing
-    // list was capped; make sure it survives the log-entry cap too.
     if enumeration_truncated
         && !logged
             .iter()
@@ -493,7 +421,6 @@ mod tests {
         ledger.record(1, 0, 600);
         ledger.record_published(2, 10_000);
         let probe = ReplicationSloProbe::default();
-        // Exactly at the budget passes; one second past it breaches.
         let at_budget = probe.evaluate(&ledger, 2, 10_000 + REPLICATION_LAG_SLO_SECS);
         assert_eq!(at_budget.breach_count, 0);
         assert_eq!(at_budget.pending_count, 1);
@@ -510,7 +437,6 @@ mod tests {
         let mut ledger = PacketLedger::default();
         ledger.record(7, 0, 0);
         ledger.record(10, 0, 0);
-        // 8 is in flight (published 60 s ago); 9's publication is unknown.
         ledger.record_published(8, 1_000);
         let report = ReplicationSloProbe::default().evaluate(&ledger, 10, 1_060);
         assert_eq!(report.pending_count, 1);
@@ -536,8 +462,6 @@ mod tests {
         assert_eq!(event["truncated"], true);
         let logged = event["breaches"].as_array().unwrap();
         assert!(logged.len() <= MAX_STRUCTURED_LOG_BREACHES);
-        // The 10,000 enumerated unknowns compress into one range entry,
-        // and the truncation breach survives to the end of the log.
         assert_eq!(logged[0]["kind"], "missing_sequence_range");
         assert_eq!(logged[0]["first"], 1);
         assert_eq!(logged[0]["count"], MAX_MISSING_SEQUENCE_BREACHES);

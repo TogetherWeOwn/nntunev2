@@ -1,18 +1,3 @@
-//! MusicBrainz matcher input (mirror evidence) and output types.
-//!
-//! The caller looks up mirror rows for a [`crate::SourceTrack`] and hands
-//! them over as [`MbEvidence`]; the matcher is pure and deterministic and
-//! never guesses. Precedence, strongest first:
-//!
-//! 1. UPC/barcode → one release, then disc + track number, confirmed by
-//!    the ISRC on that position's recording → [`MatchOutcome::Match`].
-//! 2. ISRC alone → one recording → [`MatchOutcome::RecordingMatch`].
-//! 3. Artist + title + length near-exact → one recording →
-//!    [`MatchOutcome::RecordingMatch`].
-//!
-//! Anything ambiguous or contradictory is [`MatchOutcome::NeedsReview`]
-//! for the super admin, with every reason found.
-
 /// One recording row from the mirror (`mb_recording` + `mb_recording_isrc`
 /// + the artist credit name).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +19,6 @@ pub struct MbReleaseTrack {
     pub isrcs: Vec<String>,
 }
 
-/// One release with its barcode and full tracklist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MbRelease {
     pub release_mbid: String,
@@ -42,8 +26,6 @@ pub struct MbRelease {
     pub tracks: Vec<MbReleaseTrack>,
 }
 
-/// Mirror rows for one source track. Each list may be empty (for example,
-/// `releases_for_barcode` stays empty while the mirror has no barcodes).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MbEvidence {
     /// Releases whose barcode equals the source UPC.
@@ -54,7 +36,6 @@ pub struct MbEvidence {
     pub recordings_for_artist_title: Vec<MbRecording>,
 }
 
-/// How a recording-level match was made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchBasis {
     Isrc,
@@ -117,7 +98,6 @@ impl ReviewReason {
     }
 }
 
-/// The matcher's verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatchOutcome {
     /// Release + position + recording, confirmed by ISRC.
@@ -145,8 +125,6 @@ use std::collections::BTreeMap;
 
 use crate::Isrc;
 
-/// One path's result: decided, contradicted (stop and review) or unable
-/// to decide (try the next, weaker path).
 enum Step {
     Decided(MatchOutcome),
     Conflict(ReviewReason),
@@ -186,8 +164,6 @@ fn review(mut reasons: Vec<ReviewReason>) -> MatchOutcome {
     MatchOutcome::NeedsReview { reasons }
 }
 
-/// Every known length per recording MBID, across all evidence lists, so a
-/// length conflict in any list blocks a match on any path.
 type Lengths<'a> = BTreeMap<&'a str, Vec<u32>>;
 
 fn all_lengths(evidence: &MbEvidence) -> Lengths<'_> {
@@ -205,14 +181,11 @@ fn all_lengths(evidence: &MbEvidence) -> Lengths<'_> {
     map
 }
 
-/// How a recording's known lengths compare with the source duration.
 #[derive(PartialEq)]
 enum Fit {
-    /// No length on one side.
     Unknown,
     Close,
     Far,
-    /// Rows disagree: some close, some far.
     Mixed,
 }
 
@@ -232,8 +205,6 @@ fn fit(lengths: &Lengths, mbid: &str, duration_ms: Option<u32>, tolerance_ms: u3
     }
 }
 
-/// All mirror rows for one recording, merged: every valid ISRC (sorted,
-/// unique).
 struct Merged<'a> {
     mbid: &'a str,
     isrcs: Vec<Isrc>,
@@ -261,7 +232,6 @@ fn barcode_step(source: &crate::SourceTrack, releases: &[MbRelease], lengths: &L
     let Some(upc) = &source.upc else {
         return Step::Inconclusive(None);
     };
-    // Duplicate release rows merge their tracklists.
     let mut by_release: BTreeMap<&str, Vec<&MbReleaseTrack>> = BTreeMap::new();
     for release in releases.iter().filter(|r| upc.same_product(&r.barcode)) {
         by_release
@@ -340,8 +310,6 @@ fn isrc_step(source: &crate::SourceTrack, rows: &[MbRecording], lengths: &Length
     }
 }
 
-/// Near-exact text form: lowercase, typographic quotes and dashes folded
-/// to ASCII, whitespace collapsed. Nothing else is stripped.
 fn fold(text: &str) -> String {
     let mapped: String = text
         .chars()
@@ -378,8 +346,6 @@ fn artist_title_step(source: &crate::SourceTrack, rows: &[MbRecording], lengths:
         if length_fit == Fit::Far {
             continue;
         }
-        // A plausible candidate that carries only other ISRCs is a
-        // different edit or master: never pick it by text.
         if source
             .isrc
             .as_ref()
@@ -407,7 +373,6 @@ fn artist_title_step(source: &crate::SourceTrack, rows: &[MbRecording], lengths:
     }
 }
 
-/// Words that name an edition of an album, not a different album.
 const EDITION_WORDS: [&str; 10] = [
     "explicit",
     "edited",

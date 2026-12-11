@@ -1,9 +1,3 @@
-//! Independent validation of bounded pages against sealer-origin evidence.
-//!
-//! This is not published serving authority. Future serving must load a complete,
-//! immutable manifest from an authorized consistent record or authenticated
-//! restore, check lifecycle eligibility and fencing, and pin sidecar identities.
-
 use crate::digest_enrollment::OriginManifest;
 use crate::digest_geometry::DigestGeometry;
 use crate::digest_page::page_hash;
@@ -17,7 +11,6 @@ pub enum PageError {
     InvalidGrammar,
 }
 
-/// A page whose complete bytes and canonical header match origin evidence.
 pub struct VerifiedPage<'a> {
     bytes: &'a [u8],
     geometry: DigestGeometry,
@@ -25,7 +18,6 @@ pub struct VerifiedPage<'a> {
     count: u32,
 }
 
-/// Origin-enrolled expectation for one complete sealed chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChunkExpectation {
     index: u32,
@@ -50,7 +42,6 @@ impl ChunkExpectation {
 }
 
 impl OriginManifest {
-    /// Require the exact page length, then hash the complete bytes before parsing fields.
     pub fn verify_page<'a>(
         &self,
         index: u32,
@@ -91,7 +82,6 @@ impl OriginManifest {
 }
 
 impl VerifiedPage<'_> {
-    /// Returns expectations only for chunks covered by this verified page.
     pub fn expectation(&self, index: u32) -> Option<ChunkExpectation> {
         let offset = index.checked_sub(self.first)?;
         if offset >= self.count {

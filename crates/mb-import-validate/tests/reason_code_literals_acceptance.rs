@@ -1,24 +1,3 @@
-//! Reason-code literal and row-mapping pins for `mb-validate`.
-//!
-//! `src/lib.rs` defines thirteen `reason::` poison codes copied verbatim
-//! into the dead-letter table. The in-module tests use those constants
-//! symbolically, and the `exit_code_matrix` suite pins exit codes only
-//! ("never message wording"), so a renamed literal would stay green. This
-//! suite pins every literal with exact string equality and pins one
-//! malformed row per `validate_line` class to its literal code with the
-//! caller's `line_no` preserved, plus one valid row per table.
-//!
-//! Row-mapping asserts compare against string literals, not the `reason::`
-//! symbols, so a code-string mutation fails here even though the constants
-//! themselves moved. Sensitivity (2026-10-18): temporarily changed
-//! `reason::BAD_UUID` to `"bad_uuid_x"`; `reason_literal_values` and
-//! `bad_uuid_row_maps_to_literal` failed, then restored to green.
-//!
-//! `invalid_encoding` is the one code `validate_line` never emits: it comes
-//! from the binary UTF-8 path in `src/main.rs:123-138`. Its literal is pinned
-//! below and its row mapping is pinned through the real binary on `0xFF`
-//! bytes, matching the `binary_byte_decoding` quarantine contract.
-
 use mb_import_validate::{reason, validate_line, Table};
 use std::process::Command;
 
@@ -108,9 +87,6 @@ fn valid_row_per_table_passes_with_line_no_appended() {
 
 #[test]
 fn invalid_encoding_row_maps_to_literal_through_binary() {
-    // `validate_line` takes `&str`, so undecodable bytes only surface via the
-    // real binary: `0xFF` is invalid UTF-8 and must poison with the literal
-    // `invalid_encoding` code and the offset-adjusted line number.
     let dir = std::env::temp_dir().join(format!(
         "mb-validate-reason-{}-{}",
         std::process::id(),

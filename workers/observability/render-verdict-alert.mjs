@@ -1,37 +1,3 @@
-// Verdict-to-alert payload renderer. Pure, deterministic and side-effect-free:
-// no imports, network, environment reads, logging, clocks, randomness,
-// timers or storage. Renders one breach verdict from evaluateErrorWindow
-// plus caller context into an alert payload object ({content, embeds})
-// shaped for a Discord webhook body; every other input fails closed to
-// null — never a fabricated alert, never a throw.
-//
-// Validation (all required, no coercion or defaults; extras ignored):
-// verdict: {schema_version: 1, service: 'api', environment: 'staging',
-//   verdict: 'breach', reason: 'breach',
-//   counts: {total: integer >= 1, failed: integer 0..total},
-//   rate: {failed, total} with the same rational rules plus a decimal
-//     string matching /^\d+\.\d{4}$/,
-//   thresholds: {breached_rules: [1..129 canonical rule names]},
-//   breakdowns: {by_error_class/by_release/by_route:
-//     {buckets: [{key: canonical grouping label}, ...]}}}
-// Only the exact pair verdict 'breach' + reason 'breach' renders.
-// counts and rate must describe the same value: rate.failed/total must
-// equal counts.failed/total and the decimal must equal the producer's
-// half-up formatDecimal(failed, total), otherwise the verdict is
-// contradictory and fails closed. Breakdown buckets keep only their key
-// for rendering but rank by failures (valid non-negative integer failed
-// counts sort first, ties break by key), so the capped "Top" fields show
-// the highest-failure entries instead of alphabetical prefixes.
-// context: {logsUrl, windowLabel}, an absolute HTTP(S) log-view URL with a
-// literal path and a DO receive-time interval of canonical UTC timestamps,
-// optionally suffixed " failures only" when the window holds no healthy rows.
-//
-// Bounds: content <= 2000 chars, exactly one embed, payload total
-// <= 6000 chars, <= 25 fields per embed, field names 1..256 chars,
-// field values 1..1024 chars. Lists cap with a "+N more" marker.
-// The source-only runtime imports this pure helper; it carries no webhook
-// URL or secret and performs no delivery or deployment itself.
-
 const SCHEMA_VERSION = 1;
 const EXPECTED_SERVICE = 'api';
 const EXPECTED_ENVIRONMENT = 'staging';
@@ -46,10 +12,6 @@ const ROUTE_RE = /^(?:[A-Z]+ \/[A-Za-z0-9._~/{}-]*|unknown)$/;
 const RULE_RE = /^(?:overall|error_class:[a-z][a-z0-9_]{0,63}|release:(?:[0-9a-f]{40}|unknown))$/;
 const DECIMAL_SCALE = 10000;
 const DECIMAL_PLACES = 4;
-// Largest total for which failed * 20000 + total stays an exact integer
-// (20001 * MAX_EXACT_TOTAL < 2^53). The producer caps totals at 1e6, so
-// anything above this bound cannot be producer output and fails closed
-// instead of risking an inexact decimal check.
 const MAX_EXACT_TOTAL = 450000000000;
 
 const CONTENT_MAX = 2000;
@@ -139,16 +101,10 @@ function extractBucketKeys(dimension, keyPattern) {
       if (!isRecord(bucket)) return null;
       const key = bucket.key;
       if (typeof key !== 'string' || key.length > 128 || !keyPattern.test(key)) return null;
-      // Ranking signal only, never a rejection: buckets without a usable
-      // failed count sort as zero. Reads stay inside this try so hostile
-      // getters fail closed with the verdict instead of throwing.
       const failed = bucket.failed;
       const score = typeof failed === 'number' && Number.isInteger(failed) && failed >= 0 ? failed : 0;
       entries.push({ key, score });
     }
-    // Highest failures first, ties by key: the producer sorts buckets
-    // alphabetically, so without ranking the capped "Top" fields would show
-    // alphabetical prefixes and could omit the breaching entry entirely.
     entries.sort((a, b) => {
       if (a.score !== b.score) return a.score > b.score ? -1 : 1;
       if (a.key === b.key) return 0;
@@ -161,9 +117,6 @@ function extractBucketKeys(dimension, keyPattern) {
 }
 
 function formatRateDecimal(failed, total) {
-  // The producer's half-up to 4 places with exact integer math; see
-  // evaluate-error-window.mjs. Callers must keep total within
-  // MAX_EXACT_TOTAL so every intermediate value stays exact.
   const numerator = failed * 2 * DECIMAL_SCALE + total;
   const denominator = 2 * total;
   const scaled = (numerator - (numerator % denominator)) / denominator;

@@ -1,5 +1,3 @@
-"""Synthetic integration tests for the offline resolver chain."""
-
 import json
 import os
 import sys

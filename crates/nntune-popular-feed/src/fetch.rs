@@ -1,8 +1,3 @@
-//! Polite, source-neutral HTTP reads for one feed run: spacing, bounded
-//! `429`/`503` retries after `Retry-After` or `X-RateLimit-Reset-In`, a
-//! pause after `X-RateLimit-Remaining: 0` and one wait budget. Only parsed
-//! results are cached, never what a parser drops (ListenBrainz tags).
-
 use crate::{FeedError, MAX_BODY};
 use serde::{de::DeserializeOwned, Serialize};
 use std::fmt;
@@ -10,7 +5,6 @@ use std::fmt;
 #[cfg(test)]
 mod tests;
 
-/// Generic and non-identifying.
 pub const USER_AGENT: &str = "popularity-feed/1.0";
 const MAX_RETRIES: u32 = 2;
 const DEFAULT_BACKOFF_SECS: u64 = 10;
@@ -19,7 +13,6 @@ const MAX_BACKOFF_SECS: u64 = 60;
 pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    /// Decoded; the transport stops reading after `MAX_BODY + 1` bytes.
     pub body: Vec<u8>,
 }
 
@@ -29,8 +22,6 @@ impl Response {
         self.headers.iter().find(named)?.1.trim().parse().ok()
     }
 
-    /// The server's requested pause. A `Retry-After` date is not parsed
-    /// and falls back to the default.
     fn backoff_ms(&self) -> u64 {
         let reset = self.secs("x-ratelimit-reset-in");
         let secs = self.secs("retry-after").or(reset);
@@ -38,33 +29,24 @@ impl Response {
     }
 }
 
-/// HTTP GET with a timeout, a bounded decoded body and no redirects
-/// followed (a `3xx` is returned as is), and sleep; supplied by the Worker
-/// or a test fake.
 #[allow(async_fn_in_trait)] // Isolate-local I/O.
 pub trait Transport {
     async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response, FeedError>;
     async fn sleep_ms(&self, ms: u64);
 }
 
-/// Best-effort response cache (a cache error is a miss).
 #[allow(async_fn_in_trait)] // Isolate-local I/O.
 pub trait Cache {
     async fn get(&self, key: &str) -> Option<String>;
     async fn put(&self, key: &str, value: &str, ttl_secs: u32);
 }
 
-/// An API token read from a Worker secret, sent as
-/// `Authorization: Token <value>` only to URLs under its HTTPS origin. It
-/// never prints, so it can't reach a log.
 pub struct Secret {
     origin: String,
     header: String,
 }
 
 impl Secret {
-    /// `None` unless the origin is `https://<host>` and the token is
-    /// non-empty without whitespace, controls, `/` or `@` (no header splits).
     pub fn token(origin: &str, raw: &str) -> Option<Self> {
         let (host, raw) = (origin.strip_prefix("https://")?, raw.trim());
         let bad = |c: char| c.is_whitespace() || c.is_control() || c == '/' || c == '@';
@@ -82,8 +64,6 @@ impl fmt::Debug for Secret {
 
 pub struct Request<'a> {
     pub url: &'a str,
-    /// Parser inputs besides the body (such as the genre blocklist); the
-    /// cache key is the URL and this.
     pub variant: &'a str,
     pub ttl_secs: u32,
     pub auth: Option<&'a Secret>,
@@ -92,7 +72,6 @@ pub struct Request<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
     pub spacing_ms: u64,
-    /// Total time one run may spend waiting, spacing included.
     pub wait_budget_ms: u64,
 }
 
@@ -103,7 +82,6 @@ impl Policy {
     };
 }
 
-/// One run's client. Not shared across runs.
 pub struct Fetcher<'a, T, C> {
     transport: &'a T,
     cache: &'a C,
@@ -123,8 +101,6 @@ impl<'a, T: Transport, C: Cache> Fetcher<'a, T, C> {
         }
     }
 
-    /// The cached result, or a fetch parsed by `parse`. `204` and `404`
-    /// are an empty result and are cached too.
     pub async fn get<V: Serialize + DeserializeOwned + Default>(
         &mut self,
         request: &Request<'_>,
@@ -134,7 +110,6 @@ impl<'a, T: Transport, C: Cache> Fetcher<'a, T, C> {
         if request.auth.is_some_and(|s| !url.starts_with(&s.origin)) {
             return Err(FeedError::Malformed);
         }
-        // The URL's length keeps URL and variant apart.
         let key = format!("pf:v1:{}:{url}{variant}", url.len());
         if let Some(hit) = self.cache.get(&key).await {
             if let Ok(value) = serde_json::from_str(&hit) {
@@ -173,13 +148,11 @@ impl<'a, T: Transport, C: Cache> Fetcher<'a, T, C> {
         }
         let mut retries = 0;
         loop {
-            // A refused wait keeps the window for later requests.
             self.wait(self.next_wait_ms).await?;
             self.next_wait_ms = self.policy.spacing_ms;
             let response = self.transport.get(request.url, &headers).await?;
             let limited = matches!(response.status, 429 | 503);
             if limited || response.secs("x-ratelimit-remaining") == Some(0) {
-                // Later requests on this client honour the window too.
                 self.next_wait_ms = response.backoff_ms().max(self.policy.spacing_ms);
             }
             if !limited {

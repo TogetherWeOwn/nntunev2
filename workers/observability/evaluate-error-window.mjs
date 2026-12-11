@@ -1,28 +1,3 @@
-// Error-rate window verdicts over explicit v1 Tail observations. Pure,
-// deterministic and side-effect-free: no imports, network, environment reads,
-// logging, clocks, randomness, timers or storage. Input is an array of v1
-// observations the caller has already windowed: v1 observations carry no
-// timestamp, so window membership is the caller's job, not this function's.
-// Each call evaluates exactly one window; no cross-window state is kept.
-//
-// Frozen policy (all six required, no coercion or defaults; extras ignored):
-// {service: 'api', environment: 'staging',
-//  min_invocations: integer 1..1000000,
-//  max_error_rate: {failed, total} with 0 <= failed <= total, total 1..1000000,
-//  per_error_class: {0..64 entries, keys match [a-z][a-z0-9_]{0,63},
-//  per_release: {0..64 entries, keys are 40 lowercase hex or 'unknown'}}
-// Only the explicit staging API labels are accepted. Invalid policy or a
-// non-array observations root => null, no throw, never a fabricated verdict.
-//
-// Per entry: non-objects, schema_version !== 1, non-string service or
-// environment, or failure_flags that is not an object with all four of
-// http_5xx/exception/exceeded_cpu/exceeded_memory as booleans => malformed.
-// String labels not exactly equal to the policy pair => excluded, never
-// merged. Otherwise in scope: any flag true => failed (counted once);
-// breakdown keys that are invalid fold to an ordinary 'unknown' bucket.
-// The source-only runtime imports this pure helper; no deployment or
-// delivery occurs in this module.
-
 const SCHEMA_VERSION = 1;
 const MIN_INVOCATIONS_MIN = 1;
 const MIN_INVOCATIONS_MAX = 1000000;
@@ -171,8 +146,6 @@ function classifyEntry(entry, service, environment) {
 
 function formatDecimal(failed, total) {
   if (total <= 0) return '0.0000';
-  // Half-up to 4 places with exact integer math:
-  // floor(failed / total * 10000 + 0.5) = floor((failed * 20000 + total) / (2 * total)).
   const numerator = failed * 2 * DECIMAL_SCALE + total;
   const denominator = 2 * total;
   const scaled = (numerator - (numerator % denominator)) / denominator;

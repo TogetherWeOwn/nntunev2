@@ -1,49 +1,3 @@
-//! Acceptance tests: bound every Hyperdrive connect/query with a finite
-//! deadline and label database failures by stage.
-//!
-//! Wished-for public seam (the implementing change adds exactly this,
-//! mirroring the api worker's deadline race — `worker::Delay` on wasm,
-//! `futures_timer::Delay` natively, deadline polled before the operation
-//! so it is armed before dispatch, both futures dropped on completion):
-//!
-//! ```ignore
-//! pub enum RepoStage { Connect, Query, Decode, Timeout } // Copy, Eq, Debug
-//! impl RepoStage { pub fn as_str(self) -> &'static str } // "connect"|"query"|"decode"|"timeout"
-//! pub struct RepoError { /* Debug; stage only: no driver text, SQL or params */ }
-//! impl RepoError { pub fn new(stage: RepoStage) -> Self; pub fn stage(&self) -> RepoStage }
-//! pub const DB_OPERATION_DEADLINE_MS: u64; // production per-operation budget
-//! pub async fn with_db_deadline<T>(budget: Duration, op: impl Future<Output = Result<T, RepoError>>) -> Result<T, RepoError>;
-//! pub const DB_FAILED_EVENT: &str = "mb.db.failed";
-//! pub fn db_failed_fields(stage: RepoStage, build_sha: &str) -> serde_json::Value; // exactly {"stage": .., "build_sha": ..}
-//! ```
-//!
-//! Production wiring required (pinned by the companion
-//! `db_deadline_stage_wiring_acceptance` target): `PgRepo::connect`
-//! wraps `connect_raw`, and `lookup` / `search` / `release_recordings`
-//! wrap each query separately, all via `with_db_deadline` with
-//! `DB_OPERATION_DEADLINE_MS`; connect/driver/decode failures map to
-//! `Connect` / `Query` / `Decode`; exactly one `mb.db.failed` line is
-//! emitted per failed repository call, through `DB_FAILED_EVENT` +
-//! `db_failed_fields`, carrying the stage only.
-//!
-//! Behavior pinned here:
-//! - a never-resolving or over-budget operation fails as
-//!   `RepoStage::Timeout` at (not long after, never before) the injected
-//!   budget, and the abandoned operation future is dropped;
-//! - a fast success/failure returns promptly (the deadline is released,
-//!   not awaited) and a fast failure keeps its own stage;
-//! - the production default is finite and at least the search SLO
-//!   (600 ms), so a legitimate slow-but-in-SLO query is not killed;
-//! - every stage renders one six-key `mb.db.failed` line through the
-//!   real `nntune-logging` emitter, with the stage string as the only
-//!   operational field beyond the build identity — no SQL, parameters,
-//!   connection details, driver text or user input (sentinel scan);
-//! - handlers map `Timeout`/`Connect` to the retryable 503
-//!   `service_unavailable` and `Query`/`Decode` to the generic 500
-//!   `internal_error`; never a 404, never cached (Rank 157).
-//!
-//! No real database, Hyperdrive or network.
-
 use nntune_mb::{
     db_failed_fields, handle_lookup, handle_release_recordings, handle_search_paged,
     with_db_deadline, Entity, Kind, MbRepo, Recording, RepoError, RepoStage, SearchHit,
@@ -57,13 +11,6 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-// --- Executor ---------------------------------------------------------------
-
-/// Poll-with-retry driver: re-polls every millisecond until ready, so a
-/// timer-based deadline (which wakes through its own waker) and the
-/// `Instant`-based slow futures below both make progress without any
-/// async runtime. Panics past a generous ceiling so an unbounded
-/// production future fails loudly instead of hanging the suite.
 fn drive<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -81,9 +28,6 @@ fn drive<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// A future that resolves to `value` once `ready_at` passes, and records
-/// whether it was dropped (the deadline must drop, not leak or detach,
-/// an abandoned operation).
 struct Slow<T> {
     ready_at: Instant,
     value: Option<Result<T, RepoError>>,
@@ -115,8 +59,6 @@ fn slow<T>(delay: Duration, value: Result<T, RepoError>, dropped: Rc<Cell<bool>>
         dropped,
     }
 }
-
-// --- Deadline behavior ------------------------------------------------------
 
 #[test]
 fn never_resolving_operation_times_out_at_the_injected_budget() {
@@ -230,8 +172,6 @@ fn each_stage_renders_one_six_key_mb_db_failed_line_carrying_only_the_stage() {
         assert_eq!(record.event(), DB_FAILED_EVENT);
     }
 }
-
-// --- Handler mapping: overload is 503, defects stay the generic 500 --------
 
 const MBID: &str = "123e4567-e89b-12d3-a456-426614174000";
 

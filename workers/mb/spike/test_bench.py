@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""Pin bench.py's gate 2 verdict: fast successes must not hide failures.
-
-Run: python3 workers/mb/spike/test_bench.py
-"""
 
 import sys
 import unittest

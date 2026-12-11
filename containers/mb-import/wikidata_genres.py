@@ -1,21 +1,7 @@
 #!/usr/bin/env python3
 """Build `mbdump-artist_genre.tsv` from Wikidata P136 (genre), which is CC0.
 
-Usage: python3 -I wikidata_genres.py <curated-dir> --cache-dir <dir> --out-dir <dir> [--limit N]
-
-Reads the sidecars `mbdump-artist_wikidata.tsv` (artist MBID, Q-id),
-`mbdump-genre_wikidata.tsv` (genre MBID, Q-id) and `mbdump-genre.tsv`
-(genre MBID, name; extra columns are ignored), each as `.tsv` or `.tsv.gz`.
 MusicBrainz's own artist-genre votes are CC BY-NC-SA and are never read.
-
-Each artist's P136 values are mapped to an MB genre by Q-id; a value the genre
-table lacks is mapped by its English label, compared case-folded and exact, to
-the MB genre name. Anything else is dropped and counted in the report.
-
-Wikidata answers are untrusted: only the distilled, shape-checked P136 Q-ids
-and English labels are kept, in an append-only JSONL cache keyed by Q-id, so a
-rerun costs no requests. The network is the only side effect and nothing is
-written outside --cache-dir and --out-dir.
 """
 
 import argparse
@@ -47,7 +33,6 @@ COPY_UNESCAPED = {"\\": "\\", "t": "\t", "n": "\n", "r": "\r"}
 
 
 class Throttled(Exception):
-    """The server or network asked us to slow down and try again."""
 
     def __init__(self, retry_after=None):
         super().__init__("throttled")
@@ -77,7 +62,6 @@ def parse_retry_after(value):
 
 
 class Client:
-    """One request at a time, at most 1 / MIN_INTERVAL per second, with backoff."""
 
     def __init__(self, transport=urllib_transport, sleep=time.sleep, clock=time.monotonic):
         self.transport = transport
@@ -125,7 +109,6 @@ def dig(value, *keys):
 
 
 def entities_by_requested_id(data, ids):
-    """Map each requested Q-id to its entity dict. A redirect answers under the requested id."""
     entities = data.get("entities")
     if not isinstance(entities, dict):
         raise RuntimeError("malformed Wikidata answer: no entities")
@@ -160,7 +143,6 @@ def english_label(entity):
 
 
 class Cache:
-    """Append-only JSONL of `{"id": Q, "v": value}`; the last line for an id wins."""
 
     def __init__(self, path):
         self.path = path
@@ -203,7 +185,6 @@ def open_sidecar(directory, name):
 
 
 def read_pairs(directory, name):
-    """Yield the first two COPY columns of each non-blank line; the caller validates them."""
     with open_sidecar(directory, name) as handle:
         for line in handle:
             line = line.rstrip("\n")

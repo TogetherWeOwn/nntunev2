@@ -1,5 +1,3 @@
-"""Tests for containers/genre-mirror/taxonomy.py (stdlib only, synthetic QIDs)."""
-
 import importlib.util
 import os
 import unittest
@@ -68,7 +66,7 @@ class ConfigValidationTests(unittest.TestCase):
         self.bad(lambda c: c.update(traversal_barriers="Q1"))
         self.bad(lambda c: c.update(traversal_barriers=["q900001"]))
         self.bad(lambda c: c.update(traversal_barriers=[q(50), q(50)]))
-        self.bad(lambda c: c.update(traversal_barriers=[q(1)]))  # anchor
+        self.bad(lambda c: c.update(traversal_barriers=[q(1)]))
         self.bad(lambda c: c.update(traversal_barriers=["Q0"]))
         self.bad(lambda c: c.update(traversal_barriers=["Q9\n"]))
 
@@ -77,7 +75,7 @@ class ConfigValidationTests(unittest.TestCase):
         self.bad(lambda c: c["roots"][0].update(anchors="Q900001"))
         self.bad(lambda c: c["roots"][0].update(anchors=["x"]))
         self.bad(lambda c: c["roots"][0].update(anchors=[q(1), q(1)]))
-        self.bad(lambda c: c["roots"][1].update(anchors=[q(1)]))  # shared anchor
+        self.bad(lambda c: c["roots"][1].update(anchors=[q(1)]))
         self.bad(lambda c: c["roots"][0].update(anchors=[q(i) for i in range(1, 66)]))
 
     def test_retired_root_cannot_be_override_target(self):
@@ -93,7 +91,6 @@ class ConfigValidationTests(unittest.TestCase):
             taxonomy.validate_config(make_config(), genres)
         with self.assertRaises(ValueError):
             taxonomy.validate_config(make_config(), gen(2, 3))
-        # one present anchor among several suffices
         cfg = make_config(roots=[root("rock", 1, 1, 2), root("jazz", 3, 3), root("folk", 4, 4)])
         taxonomy.validate_config(cfg, gen(2, 3, 4))
 

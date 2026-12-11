@@ -2,16 +2,6 @@
 """`pg_trgm` release-search baseline for the R2 snapshot spike.
 
 Usage: pg_baseline.py load <curated-dir>
-       pg_baseline.py search <golden.tsv> <out-hits.tsv>
-
-`PSQL` (default `docker exec -i mbpg psql -U postgres`) is the psql
-command. `load` copies the curated release and artist files into
-`mb_release(mbid, title, artist_mbid)` / `mb_artist(mbid, name)` with the
-mirror's GIN `gin_trgm_ops` title index (`migrations/0001_mb_mirror.sql`).
-`search` runs the Worker's release `search_sql` text verbatim
-(`workers/mb/src/lib.rs`, `Kind::Release`) as a prepared statement with
-`LIMIT 5 OFFSET 0`, on `q` normalized like the HTTP layer, and writes the
-same hit columns as `snapshot_eval search` plus per-query milliseconds.
 """
 
 from __future__ import annotations
@@ -27,7 +17,6 @@ PSQL = shlex.split(os.environ.get("PSQL", "docker exec -i mbpg psql -U postgres"
     "-v", "ON_ERROR_STOP=1", "-X", "-q",
 ]
 
-# Verbatim from `search_sql(Kind::Release, 5, 0)`.
 RELEASE_SEARCH_SQL = (
     "SELECT r.mbid::text AS mbid, r.title AS label, similarity(r.title, $1) AS score, "
     "r.artist_mbid::text AS artist_mbid, a.name AS artist_name "

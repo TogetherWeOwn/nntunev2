@@ -1,6 +1,3 @@
-//! Table tests over mirror-shaped rows (`mb_release`/`mb_track`,
-//! `mb_recording`, `mb_recording_isrc`). Synthetic MBIDs and codes.
-
 use super::*;
 use crate::{Isrc, SourceId, SourceTrack, Upc};
 
@@ -78,7 +75,6 @@ fn review(reasons: &[ReviewReason]) -> MatchOutcome {
 
 type Case = (&'static str, SourceTrack, MbEvidence, MatchOutcome);
 
-/// Every case must hold for its evidence in both orders, nested lists too.
 fn check(cases: Vec<Case>) {
     for (name, src, evidence, want) in cases {
         assert_eq!(match_track(&src, &evidence), want, "{name}");
@@ -244,7 +240,6 @@ fn matcher_table_artist_title() {
 #[test]
 fn reason_codes_are_stable_and_unique() {
     use ReviewReason::*;
-    // These strings are persisted by the fulfilment queue: never change one.
     #[rustfmt::skip]
     let all = [
         (NoCandidate, "no_candidate"),
@@ -271,7 +266,6 @@ fn reason_codes_are_stable_and_unique() {
 
 #[test]
 fn edition_labels_drop_from_an_album_title_and_nothing_else() {
-    // Real prod jobs: the source calls these editions, the mirror does not.
     for (source, mirror) in [
         ("thank u, next (Edited)", "thank u, next"),
         ("thank u, next (Explicit)", "thank u, next"),
@@ -288,7 +282,6 @@ fn edition_labels_drop_from_an_album_title_and_nothing_else() {
     ] {
         assert_eq!(without_edition(source), mirror, "{source}");
     }
-    // Part of the name, or nothing left to name: untouched.
     for title in [
         "Clean (Live)",
         "(Deluxe)",

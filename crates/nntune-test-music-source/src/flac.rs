@@ -1,13 +1,6 @@
-//! Runtime-synthesized FLAC: STREAMINFO + VORBIS_COMMENT + VERBATIM frames.
-//!
-//! Original generated test data (a mono sine tone), so no audio file is
-//! committed and no third-party recording is involved. VERBATIM subframes
-//! keep the encoder tiny; every frame carries the full 4096-sample block.
-
 const SAMPLE_RATE: u32 = 44_100;
 const BLOCK: usize = 4096;
 
-/// Encode `frames` blocks of a mono 16-bit sine at `hz`, tagged with `tags`.
 pub fn tone(hz: u32, frames: u32, tags: &[(&str, &str)]) -> Vec<u8> {
     let total = frames as u64 * BLOCK as u64;
     let mut out = b"fLaC".to_vec();
@@ -57,7 +50,6 @@ pub fn tone(hz: u32, frames: u32, tags: &[(&str, &str)]) -> Vec<u8> {
     out
 }
 
-/// Duration in milliseconds of a [`tone`] with `frames` blocks.
 pub fn duration_ms(frames: u32) -> u32 {
     (u64::from(frames) * BLOCK as u64 * 1000 / u64::from(SAMPLE_RATE)) as u32
 }

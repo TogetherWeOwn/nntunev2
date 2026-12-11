@@ -1,19 +1,3 @@
-// Frozen, independently authored runtime acceptance. Builder: do not edit this
-// file or runtime-harness.mjs. Implement runtime/config/docs/CI, not these tests.
-// node --experimental-vm-modules --test workers/observability/tests/runtime.test.mjs
-//
-// Breaks caught: forwarding healthy invocations or RPCs for healthy-only batches; wrong producer/labels; prefix
-// sampling on overflow; event-time or closed-window mixing; lost durable state;
-// double alarm/delivery; holding a transaction across I/O; secret persistence;
-// missing pre-I/O cooldown; unbounded response/deadline; public ingestion; live
-// example configuration. No real credential, endpoint, Cloudflare or deploy is
-// used. All transport is a VM fake; existing pure modules execute unchanged.
-//
-// This slice intentionally stops at RED: no runtime placeholder is supplied.
-// Delivery is at-most-once ATTEMPT, not exactly-once delivery: a crash after the
-// durable reservation but before POST can lose an alert. Retry/outbox semantics
-// need a future separately specified change, never an implicit retry here.
-
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
@@ -93,8 +77,6 @@ function bounded(h) {
       count += recordCount(value);
     }
     assert.ok(count <= 2048, 'retained more than 2048 observations');
-    // Loose representation-independent envelope: even maximal v1 records plus
-    // bounded window/cooldown metadata fit well below this. Compaction is legal.
     assert.ok(totalBytes <= 2 * 1024 * 1024, 'unbounded total durable state');
     noCanaries(snapshot);
   }
@@ -116,8 +98,6 @@ function privateEffects(h, replies = []) {
   assert.deepEqual(h.calls.console, [], 'runtime must not console-log telemetry or delivery errors');
   const secrets = [h.env.OPS_ALERT_WEBHOOK_URL, 'synthetic-local-only'].filter((value) => typeof value === 'string' && value.length > 0);
   for (const secret of secrets) {
-    // Exact string leaves plus token checks; URL substring matching is not used
-    // as host validation (and cannot accidentally bless a superstring host).
     assert.equal(strings([h.storage.history, h.calls.rpc, replies]).some((leaf) => leaf === secret), false);
     assert.equal(serialized([h.storage.history, h.calls.rpc, replies, h.calls.fetch.map(({ body }) => body)])
       .includes('synthetic-local-only'), false, 'webhook token escaped the transport');
@@ -194,7 +174,6 @@ test('wrong producer is excluded rather than relabeled or poisoning a complete b
 
 test('configured-producer null projection forwards an incomplete-only batch', async () => {
   const h = await harness();
-  // A malformed root can advertise the producer but cannot be a v1 projection.
   const malformed = Object.assign([], { scriptName: SCRIPT });
   await h.tail([malformed]);
   assert.equal(h.calls.rpc.length, 1);
@@ -376,7 +355,6 @@ test('early alarms preserve pending state and earliest deadline; delayed alarms 
   await h.restart(); await h.close(START + 1800000);
   assertPost(h);
   const label = h.calls.render[0].args[1].windowLabel;
-  // Format is not frozen: ISO/time-of-day or epoch-ms boundaries are accepted.
   assert.ok(label.includes('00:00') || label.includes(String(START)), 'missing original receipt-window start');
   assert.ok(label.includes('00:01') || label.includes(String(START + 60000)), 'missing half-open receipt-window end');
   assert.equal(h.storage.alarm, null);
@@ -401,7 +379,6 @@ test('saturated observation storage is sharded/bounded and cannot alert from a r
   const wide = { route: `GET /${'a'.repeat(123)}`, error_class: 'a'.repeat(64) };
   for (let i = 0; i < 8; i += 1) await h.ingest(input(batch(256, 256, wide)));
   bounded(h);
-  // Overflow is coverage loss, not permission to alert on the retained 2048.
   await h.ingest(input(batch(1, 1, wide)));
   await h.restart(); await h.close();
   assert.equal(h.calls.fetch.length, 0);
@@ -424,8 +401,6 @@ test('two complete delayed windows keep distinct counts and share one global coo
   bounded(h);
 });
 
-// Lost-coverage fixture: two single-failure pending windows, then a breach receipt at
-// START+120000 that no pending window can retain (coverage lost until +180000).
 async function tombstone(h) {
   await h.ingest(input(batch(1)));
   h.clock.now = START + 60000; await h.ingest(input(batch(1)));
@@ -458,11 +433,9 @@ test('an expired lost-coverage tombstone is cleared and stops arming the alarm',
 test('receipts inside a lost-coverage tombstone cannot open a complete window; its half-open end can', async () => {
   const h = await harness();
   await tombstone(h);
-  // Both pending windows are consumed, so capacity is free while coverage is still lost.
   await h.restart(); await h.close(START + 120000);
   const drained = h.calls.evaluate.length;
   h.clock.now = START + 120001; await ingestBreach(h);
-  // Delayed alarm: ingress exactly at the tombstone end arrives before it runs.
   h.clock.now = START + 180000; await ingestBreach(h);
   await h.restart(); await h.close(START + 240000);
   assertPost(h);
@@ -502,7 +475,6 @@ test('a reserved cooldown is mirrored for a rollback and kept on re-upgrade', as
   const reserved = h.storage.data.get('windows:v2').cooldownUntil;
   assert.ok(reserved > START);
   assert.equal(h.storage.data.get('windows:v1').cooldownUntil, reserved, 'the previous build would honour it');
-  // Re-upgrade after the previous build reserved a later cooldown: keep the later one.
   h.storage.data.set('windows:v1', { windows: [], lost: null, cooldownUntil: reserved + 1000 });
   h.clock.now = START + 120000; await ingestBreach(h);
   assert.equal(h.storage.data.get('windows:v2').cooldownUntil, reserved + 1000);
@@ -513,7 +485,6 @@ test('re-upgrade drops windows the previous build saw traffic for and caps a far
   const h = await harness();
   h.clock.now = START; await h.ingest(input([observation(true)]));
   assert.equal(h.storage.data.get('windows:v2').windows.length, 1, 'control: a pending failure-only window');
-  // Rollback: the previous build opened its own rate window in the same minute.
   h.storage.data.set('windows:v1', legacyWindow(START + 10 ** 9));
   h.storage.data.set(`rows:${START}:0`, [observation(false), observation(true)]);
   h.clock.now = START + 1000; await h.ingest(input([observation(true)]));
@@ -537,7 +508,7 @@ test('a 257-observation RPC batch is incomplete; its complete 256-row prefix can
   incompleteEffects(h, [reply]);
   assert.equal(h.storage.alarm, null);
   await independentBreach(h, START + 60000);
-  assertPost(h); // The cap marks only that receive window incomplete.
+  assertPost(h);
 });
 
 test('alarm reservation is durable before fetch; ingress can proceed while network I/O is pending', async () => {
@@ -551,7 +522,6 @@ test('alarm reservation is durable before fetch; ingress can proceed while netwo
   assert.ok(h.calls.fetch[0].durable.values.length > 0, 'pre-I/O delivery reservation must be durable');
   await settle(h.ingest(input(batch(2))), 'network I/O must not block new ingress');
   assert.equal(h.storage.alarm, START + 120000, 'new window must be alarmed before acknowledgment');
-  // Reconstruct with shared durable storage before resolving the first POST.
   await h.restart(); await settle(h.alarm());
   assert.equal(h.calls.fetch.length, 1, 'duplicate alarm/restart during delivery cannot double-attempt');
   const reply = response(); h.calls.responses.push(reply.audit); gate.resolve(reply.value);
@@ -583,15 +553,13 @@ for (const kind of ['success', 'http-429', 'http-503', 'redirect', 'network']) {
     await ingestBreach(h); await h.close(START + 60000);
     assert.equal(h.calls.fetch.length, 1);
     await h.restart(); await Promise.all([h.alarm(), h.alarm()]);
-    await h.clock.tick(60000); // Execute delayed retries too, not merely alarm re-entry.
+    await h.clock.tick(60000);
     assert.equal(h.calls.fetch.length, 1, 'no scheduled retry after a completed attempt');
     await independentBreach(h, START + 120000);
     await h.restart();
     await h.clock.tick(119999);
-    // This window closes one millisecond before reservation+300000.
     await independentBreach(h, START + 299999);
     assert.equal(h.calls.fetch.length, 1, 'no retries or independent attempts before global cooldown expiry');
-    // First reservation was at START+60000, so expiry is START+360000.
     h.clock.now = START + 360000; await ingestBreach(h); await h.close(START + 420000);
     assert.equal(h.calls.fetch.length, 2, 'later independent breach may attempt after cooldown expiry');
     for (const audit of audits) {
@@ -622,7 +590,6 @@ for (const [status, location] of [
     assert.equal(h.calls.responses[0].cancelled, true, 'redirect body must be cancelled');
     await h.restart(); await Promise.all([h.alarm(), h.alarm()]);
     await h.clock.tick(5000);
-    // Close another eligible window 1ms before the durable 300000ms cooldown.
     await independentBreach(h, START + 299999);
     assertPost(h);
     bounded(h);

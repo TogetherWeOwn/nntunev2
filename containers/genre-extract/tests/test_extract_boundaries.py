@@ -1,5 +1,3 @@
-"""CLI regressions for offline extract admission."""
-
 import bz2
 import gzip
 import os

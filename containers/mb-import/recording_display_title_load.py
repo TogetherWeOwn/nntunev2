@@ -1,28 +1,5 @@
 #!/usr/bin/env python3
-"""Fill public.mb_recording_display_title (0088) from the CC0 core dump.
-
-  recording_display_title_load.py extract <dump> <out.tsv> --scratch <dir>
-  recording_display_title_load.py load <in.tsv> [--prune] [--chunk-rows 5000] [--pause 0.25]
-
-<dump> is an extracted core dump directory (`recording`, `recording_alias`, as
-plain files, `.gz`, or under `mbdump/`), the path of `mbdump.tar.bz2` (streamed,
-never unpacked), or `-` for an uncompressed tar on stdin.
-
-A title is symbol-only when it is not empty and holds no letter or number (see
-is_symbol_only). For each symbol-only recording `extract` picks one alias that
-does hold a letter or number and has not ended: a primary alias (primary_for_locale
-= 't') first, then one that is not a search hint (alias type 2, meant for search,
-not display), then the lowest alias id. Recordings with no such alias get no row. It writes
-COPY text format `recording_mbid, title` ordered by recording, with the title
-as upstream wrote it, escapes included. Candidate aliases wait in a SQLite file
-under --scratch because the tar can list the alias table before the recording
-table.
-
-`load` upserts the TSV through psql in chunks, skipping recordings absent from
-mb_recording. With --prune it then deletes rows whose recording is not in the
-TSV. It is idempotent. Credentials come from the PG* environment (see
-pg-env.sh); nothing credential-bearing is ever in argv.
-"""
+"""Fill public.mb_recording_display_title (0088) from the CC0 core dump."""
 
 import argparse
 import gzip
@@ -35,8 +12,6 @@ import tarfile
 import time
 from pathlib import Path
 
-# 0-based indexes of the columns this loader reads (etl.py has them 1-based),
-# with each table's field count.
 FIELD_COUNTS = {"recording": 9, "recording_alias": 16}
 RECORDING_ID, RECORDING_GID, RECORDING_NAME = range(3)
 ALIAS_ID, ALIAS_RECORDING, ALIAS_NAME, ALIAS_TYPE, ALIAS_PRIMARY, ALIAS_ENDED = 0, 1, 2, 6, 14, 15
@@ -80,7 +55,6 @@ def fail(message):
 
 
 def is_symbol_only(title):
-    """The one rule: a non-empty title with no Unicode letter or number in it."""
     return bool(title) and not any(char.isalnum() for char in title)
 
 
@@ -115,12 +89,11 @@ def split_exact(table, number, line):
 
 
 def recording_rows(lines):
-    """Yield (id, gid) of each recording whose title is symbol-only."""
     for number, line in enumerate(lines, 1):
         f = split_exact("recording", number, line)
         name = f[RECORDING_NAME]
         if name == b"\\N" or (b"\\" not in name and ASCII_ALNUM.search(name)):
-            continue  # the dump has tens of millions of recordings; most have an ASCII letter
+            continue
         if is_symbol_only(decode_field("recording", number, name)):
             gid = f[RECORDING_GID].lower()
             if not UUID.fullmatch(gid):
@@ -129,7 +102,6 @@ def recording_rows(lines):
 
 
 def alias_rows(lines):
-    """Yield (id, recording id, primary, search hint, raw name) of each live alias that holds a letter or number."""
     for number, line in enumerate(lines, 1):
         f = split_exact("recording_alias", number, line)
         name = f[ALIAS_NAME]
@@ -143,7 +115,6 @@ def alias_rows(lines):
 
 
 def table_sources(dump):
-    """Yield (table, line iterator) for each needed table, in the order they can be read."""
     if dump == "-" or Path(dump).is_file():
         with (sys.stdin.buffer if dump == "-" else open(dump, "rb")) as source:
             with tarfile.open(fileobj=source, mode="r|*") as archive:

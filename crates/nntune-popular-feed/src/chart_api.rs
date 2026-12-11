@@ -1,5 +1,3 @@
-//! JSON chart API: `GET /chart/<genre>/tracks` lists tracks in chart
-//! order, and `GET /track/<id>` adds the ISRC used for exact matching.
 //! The API reports failures, including quota, as an `error` object in a
 //! 200 response.
 
@@ -7,9 +5,7 @@ use crate::{clean, is_isrc, Entry, FeedError, MAX_CHART};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-/// The API's "quota exceeded" error code.
 const QUOTA_EXCEEDED: u32 = 4;
-/// The API's "no data" error code.
 const NO_DATA: u32 = 800;
 
 #[derive(Deserialize)]
@@ -46,7 +42,6 @@ fn object<T: DeserializeOwned>(body: &[u8]) -> Result<T, FeedError> {
     serde_json::from_slice(body).map_err(|_| FeedError::Malformed)
 }
 
-/// `Ok(true)` when the API had no data, `Ok(false)` when there was no error.
 fn check(error: Option<ApiError>) -> Result<bool, FeedError> {
     match error.map(|e| e.code) {
         None => Ok(false),
@@ -56,8 +51,6 @@ fn check(error: Option<ApiError>) -> Result<bool, FeedError> {
     }
 }
 
-/// Chart rows with an ID, artist and title. A missing position falls
-/// back to the row's place in the list.
 pub fn parse_chart(body: &[u8]) -> Result<Vec<Entry>, FeedError> {
     let chart: Chart = object(body)?;
     if check(chart.error)? {
@@ -76,7 +69,6 @@ pub fn parse_chart(body: &[u8]) -> Result<Vec<Entry>, FeedError> {
     Ok(rows.take(MAX_CHART).collect())
 }
 
-/// The track's ISRC, uppercased; `None` when absent, malformed or unknown.
 pub fn parse_track_isrc(body: &[u8]) -> Result<Option<String>, FeedError> {
     let track: Track = object(body)?;
     if check(track.error)? {

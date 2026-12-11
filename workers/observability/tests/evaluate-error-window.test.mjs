@@ -1,82 +1,3 @@
-// Independently owned acceptance contract. Builder must not edit this file.
-// Import: named synchronous evaluateErrorWindow(observations, policy)
-// from ../evaluate-error-window.mjs.
-// Command (repo root):
-// node --experimental-vm-modules --test workers/observability/tests/evaluate-error-window.test.mjs
-//
-// The tests exercise the actual ESM in an isolated VM, with imports, ambient
-// I/O, logging, clocks, random values, timers and environment access forbidden.
-// This is a dependency-free window reducer, not a Tail consumer, scheduler,
-// webhook delivery, dashboard, or alerting deployment. Input is an explicit
-// array of v1 observations the caller has already windowed: v1 observations
-// carry no timestamp, so window membership is the caller's job, not this
-// function's. No cross-window state is promised: each call is one window.
-//
-// Frozen policy (all six required, no coercion or defaults; extras ignored):
-// {service: 'api', environment: 'staging',
-//  min_invocations: integer 1..1000000,
-//  max_error_rate: {failed: integer, total: integer} with 0 <= failed <= total,
-//    total 1..1000000,
-//  per_error_class: {0..64 entries, keys match [a-z][a-z0-9_]{0,63},
-//    values are valid rationals},
-//  per_release: {0..64 entries, keys are 40 lowercase hex or exactly 'unknown',
-//    values are valid rationals}}
-// Only the explicit staging API labels are accepted. Any other service or
-// environment value in the policy is invalid. Invalid policy or a non-array
-// observations root => null, no throw, never a fabricated verdict.
-//
-// Observation validity (per array entry):
-// - Non-objects, null, arrays, schema_version !== 1, non-string service or
-//   environment, or failure_flags that is not a plain object with all four of
-//   http_5xx/exception/exceeded_cpu/exceeded_memory as booleans => malformed:
-//   skipped, counted, never healthy/failed, never echoed back.
-// - String service/environment not exactly equal to the policy labels =>
-//   excluded: skipped, counted, never merged. No trimming, case folding, or
-//   suffix inference in either direction.
-// - Otherwise in scope. outcome, http_status, build_sha and unknown extra
-//   fields are ignored for counting. Breakdown keys that are invalid fold to
-//   an 'unknown' bucket (still counted in totals), they never make the entry
-//   malformed: error_class must match [a-z][a-z0-9_]{0,63}; release must be
-//   40 lowercase hex or exactly 'unknown'; route must be a canonical
-//   uppercase-method + space + safe absolute path (1..128 chars, no controls,
-//   exactly one space, path starts with '/', no ? # or backslash, path matches
-//   [A-Za-z0-9\-.~!$&'()*+,;=:@%/{}]+) or exactly 'unknown'.
-// Failure: any failure_flags entry true => failed (counted once regardless of
-// how many flags are set). All four false => healthy. Flags decide; outcome
-// and http_status never override them.
-//
-// Frozen v1 output (no additional fields; key order below is part of the
-// contract and JSON output must be byte-identical for the same input order):
-// {schema_version: 1, service, environment,
-//  verdict: 'pass'|'breach'|'unknown',
-//  reason: 'ok'|'breach'|'insufficient_data',
-//  counts: {total, failed, healthy, excluded, malformed,
-//    by_flag: {http_5xx, exception, exceeded_cpu, exceeded_memory}},
-//  rate: {failed, total, decimal},
-//  thresholds: {overall: {failed, total, breached}, breached_rules: string[]},
-//  breakdowns: {
-//    by_error_class: {buckets: [{key, total, failed, decimal}], overflow: {total, failed, distinct_keys}},
-//    by_release: {same}, by_route: {same}}}
-// verdict/reason pairs: pass/ok, breach/breach, unknown/insufficient_data.
-// Below floor (total < min_invocations, including empty) => unknown with an
-// empty breached_rules list and overall.breached false, never 0% and never a
-// breach. At or above floor => breach iff any rule breaches, else pass.
-// Breach rule (exact integer math, strictly greater, never the decimal):
-// observed_failed * threshold_total > threshold_failed * observed_total.
-// Overall compares the window totals; per-key rules compare that bucket's
-// totals when the bucket has total >= 1. Missing keys never breach. The
-// 'unknown' bucket is ordinary: per-key rules may name it and it breaches by
-// the same comparison.
-// breached_rules names: 'overall', 'error_class:<key>', 'release:<key>'.
-// Sorted ascending in Unicode code-unit order. No per-route rules.
-// decimal: string with exactly 4 fractional digits, half-up
-// (floor(x * 10000 + 0.5) / 10000, formatted fixed). total 0 => '0.0000'.
-// Breakdowns: distinct keys sorted ascending (code-unit order); the first 32
-// become buckets, the rest fold into overflow (overflow.total/failed sum the
-// folded buckets; overflow.distinct_keys counts them; zeros when none).
-// 'unknown' sorts and caps like any other bucket, never dropped.
-// Tests only: no source placeholder; the Builder adds the module, README and CI.
-
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
@@ -86,7 +7,6 @@ const MODULE_URL = new URL('../evaluate-error-window.mjs', import.meta.url);
 const SHA_A = '0123456789abcdef0123456789abcdef01234567';
 const SHA_B = 'fedcba9876543210fedcba9876543210fedcba98';
 const SHA_C = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-// All canaries are deliberately synthetic, never credentials or real user data.
 const CANARIES = [
   'SYNTHETIC_SECRET_NEVER_EMIT_914',
   'synthetic-person-914@example.invalid',
@@ -131,8 +51,6 @@ try {
   await module.evaluate({ timeout: 1000 });
   namespace = module.namespace;
 } catch (error) {
-  // Deliberately no fake implementation or source placeholder. Missing behavior
-  // becomes an assertion failure, not an uncaught module-resolution exception.
   loadFailure = error.code === 'ENOENT' ? 'missing reducer module' : 'reducer did not load safely';
 }
 
@@ -225,8 +143,6 @@ function deepFreeze(value) {
   return value;
 }
 
-// Break caught: losing healthy observations, miscounting a multi-flag failure,
-// or emitting an unpinned verdict schema.
 test('healthy majority is one exact-schema pass verdict at the floor', () => {
   const observations = [obs(), obs(), obs(), failedObs()];
   const want = expectedVerdict();
@@ -243,7 +159,6 @@ test('observed rate exactly at the threshold is a pass, not a breach', () => {
 });
 
 test('breach uses exact integer math even when decimals round equally', () => {
-  // 1/3 rounds to 0.3333 and so does 3333/10000, but 1*10000 > 3333*3.
   const observations = [obs(), obs(), failedObs()];
   const got = evaluate(observations, policyFixture({
     min_invocations: 3, max_error_rate: { failed: 3333, total: 10000 },
@@ -254,7 +169,6 @@ test('breach uses exact integer math even when decimals round equally', () => {
   assert.equal(got.verdict, 'breach');
 });
 
-// Break caught: an empty or below-floor window reported as 0% or as a breach.
 test('empty window is unknown with a zero rational, never 0% pass or breach', () => {
   const got = evaluate([]);
   assert.equal(got.verdict, 'unknown');
@@ -320,7 +234,6 @@ test('throwing getters fail safe as malformed without throwing', () => {
   assert.equal(got.counts.total, 3);
 });
 
-// Break caught: an invalid policy producing a fabricated pass/breach verdict.
 const invalidPolicies = [
   undefined, null, [], 'staging', {},
   ...['service', 'environment', 'min_invocations', 'max_error_rate', 'per_error_class', 'per_release']
@@ -365,8 +278,6 @@ test('policy caps at the exact finite limits remain valid', () => {
   assert.equal(got.verdict, 'pass');
 });
 
-// Break caught: per-key caps ignored, missing keys breaching, unknown dropped,
-// or breached rules reported without names/sorting.
 test('per-error-class breach names the key alongside the overall rule', () => {
   const observations = [obs(), obs(), obs(), failedObs()];
   const got = evaluate(observations, policyFixture({
@@ -412,8 +323,6 @@ test('multiple breached rules are all named in sorted order', () => {
     ['error_class:internal_error', 'overall', `release:${SHA_B}`]);
 });
 
-// Break caught: invalid breakdown keys echoed as distinct buckets, unknown
-// dropped, or adversarial cardinality producing unbounded output.
 test('invalid breakdown keys fold into unknown without losing totals', () => {
   const observations = [
     obs({ release: 'NOTHEX', error_class: 'Bad!', route: 'not a route' }),
@@ -467,7 +376,6 @@ test('fresh output cannot mutate a later verdict, the input, or the policy', () 
   const observations = [obs(), obs(), obs(), failedObs()];
   const policy = policyFixture();
   assert.deepEqual(evaluate(observations, policy), expectedVerdict());
-  // Exercise the actual returned references; a JSON clone would hide caching.
   // Frozen output is also valid, hence Reflect.set rather than strict assignment.
   Reflect.set(lastRawResult, 'verdict', 'changed');
   Reflect.set(lastRawResult.counts, 'failed', 999);

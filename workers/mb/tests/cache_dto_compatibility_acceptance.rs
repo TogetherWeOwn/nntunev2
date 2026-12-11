@@ -1,16 +1,3 @@
-//! Protected behavioral acceptance for cached/fresh MB DTO compatibility.
-//!
-//! The Builder must not edit this file. These tests extend the shipped cache
-//! validation suites, not replace them. No provider, SQL, KV or service access.
-//!
-//! Breaks caught: accepting integers outside the fresh signed DTO width;
-//! validating only the first recordings/search row; accepting non-string
-//! release-search artist fields; adding positivity/required-optional rules;
-//! serving rejected cache bodies instead of the repo result; caching errors;
-//! changing canonical keys, effective coordinates, success TTLs or hit behavior.
-//! Documentation of this contract in the existing MB README belongs to the
-//! paired implementation, not this tests-only handoff.
-
 use nntune_mb::{
     handle_lookup, handle_release_recordings, handle_search_paged, ApiResponse, Entity, Kind,
     MbRepo, Recording, Release, RepoError, RepoStage, SearchHit, SuccessCache,
@@ -230,7 +217,6 @@ fn seed(route: Route) -> Value {
         }
         Route::Recordings => json!({
             "release_mbid": UPPER_MBID,
-            // Poison the SECOND row: validating only the first is insufficient.
             "recordings": [cached_recording(MBID), cached_recording(UPPER_ROW_MBID)],
         }),
         Route::Search(kind) => {
@@ -315,8 +301,6 @@ fn changed(route: Route, field: &str, value: Value) -> String {
     body.to_string()
 }
 
-/// An incompatible cached DTO is a miss: the repo is consulted once, the fresh
-/// DTO replaces the poison, and the replacement is itself a hit.
 fn assert_rejected(route: Route, body: String) {
     let repo = FakeRepo::new(Outcome::Success);
     let cache = MemoryCache::seeded(body.clone());
@@ -343,7 +327,6 @@ fn assert_rejected(route: Route, body: String) {
         *cache.puts.borrow(),
         vec![(route.key(), response.body.clone(), route.ttl())]
     );
-    // The replacement itself must be a hit, not rejected and refetched forever.
     assert_eq!(route.run(&repo, &cache), response);
     assert_eq!(*repo.calls.borrow(), vec![route.call()]);
     assert_eq!(cache.puts.borrow().len(), 1);
@@ -484,7 +467,6 @@ mod release_search_artist_name {
 #[test]
 fn release_search_artist_optionals_allow_strings_null_absence_and_mixed_presence() {
     let route = Route::Search(Kind::Release);
-    // Option<String> is a type contract, not UUID/business-policy validation.
     for mbid in [
         None,
         Some(Value::Null),
@@ -499,7 +481,6 @@ fn release_search_artist_optionals_allow_strings_null_absence_and_mixed_presence
             Some(json!("")),
         ] {
             let mut body = seed(route);
-            // Exercise both rows; neither optional is required on any release hit.
             for hit in body["results"].as_array_mut().unwrap() {
                 for (field, value) in [("artist_mbid", mbid.clone()), ("artist_name", name.clone())]
                 {

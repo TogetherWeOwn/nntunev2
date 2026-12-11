@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Send a secret-free Rank 164 event to the NNTune ops Discord destination."""
 
 import http.client
 import json

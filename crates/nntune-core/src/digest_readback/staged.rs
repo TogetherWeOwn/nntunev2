@@ -1,5 +1,3 @@
-//! Enroll version-pinned ciphertext using checksums committed before presigning.
-
 use super::*;
 use crate::{
     digest_enrollment::DigestMap,

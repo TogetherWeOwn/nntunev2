@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Pin golden.py's ports of the ingest query path (workers/ingest/src/matching.rs).
-
-Vectors mirror the ingest unit tests for `derive_upload_query`,
-`album_retrieval_query` and `normalize_match_text`, so a drift between the
-port and the matcher shows up here. Run: python3 workers/mb/spike/test_golden.py
-"""
 
 import contextlib
 import io
@@ -43,7 +37,6 @@ class GoldenSamplingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "mbdump-artist.tsv").write_text("artist\tArtist\n")
-            # Repeated titles across releases must not leak between samples.
             (root / "mbdump-release.tsv").write_text("".join(
                 f"{i}\tartist\tAlbum {i // 3}\n" for i in range(180)
             ))
@@ -61,7 +54,7 @@ class GoldenSamplingTest(unittest.TestCase):
             heldout = generate("heldout.tsv", 20261109, first, second, third)
             keys = lambda path: {golden.query_group(r.split("\t")[1])
                                  for r in path.read_text().splitlines()}
-            self.assertEqual(len(heldout.read_text().splitlines()), 4)  # rare stratum only
+            self.assertEqual(len(heldout.read_text().splitlines()), 4)
             self.assertFalse(keys(heldout) & (keys(first) | keys(second) | keys(third)))
             again = generate("again.tsv", 20261109, first, second, third)
             self.assertEqual(heldout.read_bytes(), again.read_bytes())

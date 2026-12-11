@@ -1,20 +1,9 @@
 #!/usr/bin/env bash
-# Run build.sh under the Cloudflare Container standard-4 envelope and record
-# gate 3 (build time, peak disk, peak memory).
-#
-# Usage: measure.sh <image> <tools-dir> <scratch-file> <mount> <out.json>
-# Env: MB_DUMP.
-#
-# - Disk: <mount> is a fresh ext4 filesystem of exactly 20,000,000,000 bytes
-#   (the 20 GB Container disk cap) on a loop device; going over the cap
-#   fails the build with ENOSPC rather than being estimated. Usage is
-#   sampled every 5 s.
 # - Memory/CPU: `docker run --cpus 4 --memory 12g --memory-swap 12g`; peak
 #   is the container cgroup's memory.peak (cgroup v2), sampled every 5 s,
 #   and an OOM kill is reported. memory.peak includes page cache, so an
 #   I/O-heavy build pins it at the limit; peak anonymous memory (`anon` in
 #   memory.stat) is sampled alongside as the working-set figure.
-# CPU speed is the GitHub runner's, not Cloudflare's; the report says so.
 set -euo pipefail
 
 image=$1 tools=$2 scratch=$3 mount=$4 out=$5

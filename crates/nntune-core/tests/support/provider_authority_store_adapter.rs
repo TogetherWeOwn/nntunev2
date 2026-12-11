@@ -1,5 +1,3 @@
-// NON-AUTHORITATIVE / NOT INSTALLED. Maps the frozen contract types onto the
-// detached inert model; it holds no state or rules of its own.
 #[path = "../../src/provider_authority_store.rs"]
 mod store;
 

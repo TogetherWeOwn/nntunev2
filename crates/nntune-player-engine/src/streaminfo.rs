@@ -1,4 +1,3 @@
-/// The fields of a FLAC STREAMINFO block the engine needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamInfo {
     pub min_block: u16,

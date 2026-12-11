@@ -1,5 +1,3 @@
-"""Synthetic tests for offline extract provenance receipts."""
-
 import hashlib
 import json
 from pathlib import Path
@@ -108,7 +106,6 @@ class ReceiptTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_fixture_extract(b"{}", self.directory, config)
 
-        # A matching self-declared receipt is not proof of fixture provenance.
         name = "artist_genres.jsonl"
         path = self.directory / name
         raw = path.read_bytes().replace(b"Q101", b"Q103")

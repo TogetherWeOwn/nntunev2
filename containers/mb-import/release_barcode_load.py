@@ -1,24 +1,5 @@
 #!/usr/bin/env python3
-"""Fill public.mb_release_barcode (0091) from the CC0 core dump.
-
-  release_barcode_load.py extract <dump> <out.tsv>
-  release_barcode_load.py load <in.tsv> [--chunk-rows 20000] [--pause 0.25]
-
-<dump> is an extracted core dump directory (`release`, as a plain file, `.gz`,
-or under `mbdump/`), the path of `mbdump.tar.bz2` (streamed, never unpacked), or
-`-` for an uncompressed tar on stdin.
-
-`extract` writes COPY text format `release_mbid, barcode`, one row per release
-that has a barcode, in dump order. The barcode is the digits of the upstream
-value left-padded with zeros to 14, so UPC-A, EAN-13 and EAN-8 of one product
-are equal. A barcode that is not 8 to 14 digits is skipped (MusicBrainz also
-holds free text there, and a release with none).
-
-`load` upserts the TSV through psql in chunks, skipping releases absent from
-mb_release. It is idempotent; a barcode MusicBrainz later removes stays until
-the table is rebuilt. Credentials come from the PG* environment (see
-pg-env.sh); nothing credential-bearing is ever in argv.
-"""
+"""Fill public.mb_release_barcode (0091) from the CC0 core dump."""
 
 import argparse
 import gzip
@@ -55,7 +36,6 @@ def fail(message):
 
 
 def barcode_rows(lines):
-    """Yield (release gid, 14-digit barcode) of each release line with a usable barcode."""
     for number, line in enumerate(lines, 1):
         fields = line.rstrip(b"\n").split(b"\t")
         if len(fields) != RELEASE_FIELDS:
@@ -69,7 +49,6 @@ def barcode_rows(lines):
 
 
 def release_lines(dump):
-    """The `release` table's lines, from a tar (path or `-`) or an extracted directory."""
     if dump == "-" or Path(dump).is_file():
         with (sys.stdin.buffer if dump == "-" else open(dump, "rb")) as source:
             with tarfile.open(fileobj=source, mode="r|*") as archive:

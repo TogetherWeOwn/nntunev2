@@ -1,56 +1,3 @@
-// Independently owned acceptance contract. Builder must not edit this file.
-// Import: named synchronous renderVerdictAlert(verdict, context)
-// from ../render-verdict-alert.mjs.
-// Command (repo root):
-// node --experimental-vm-modules --test workers/observability/tests/render-verdict-alert.test.mjs
-//
-// The tests exercise the actual ESM in an isolated VM, with static/dynamic
-// imports, ambient I/O, logging, clocks, random values, timers, environment
-// access and storage forbidden. Pure WHATWG URL parsing is available because
-// logs-URL validation is pure string work; fetch/WebSocket remain forbidden.
-// This is a dependency-free payload renderer, not a webhook delivery, Tail
-// consumer, scheduler, dashboard, or alerting deployment. No webhook URL or
-// secret may appear in the module, the tests, or any rendered payload.
-//
-// Frozen verdict input (the subset the renderer validates; mirrors the frozen
-// evaluateErrorWindow output on main, which is not imported here):
-// {schema_version: 1, service: 'api', environment: 'staging',
-//  verdict: 'breach', reason: 'breach',
-//  counts: {total: integer >= 1, failed: integer 0..total, ...},
-//  rate: {failed: integer 0..total, total: integer >= 1, decimal: /^\d+\.\d{4}$/},
-//  thresholds: {overall: {...}, breached_rules: [1..N non-empty strings]},
-//  breakdowns: {by_error_class/by_release/by_route: {buckets: [{key: string, ...}], ...}}}
-// Only the exact pair verdict 'breach' + reason 'breach' renders. 'pass'/'ok',
-// 'unknown'/'insufficient_data', mismatched pairs, and any other status fail
-// closed to null. Non-object verdicts, missing/mistyped required structure,
-// wrong schema/service/environment labels, bad counts/rate rationals, an empty
-// breached_rules list, or missing bucket arrays fail closed to null.
-// Other counts/rate/bucket fields are not validated by this contract.
-//
-// Context uses a literal HTTP(S) log link and a canonical DO receive-time
-// interval. Extra fields on
-// the verdict or the context are ignored, never echoed, never fatal.
-//
-// Output: exactly {content, embeds} (no other top-level keys) ONLY for a
-// breach verdict, else null. Never a throw for any input, never a fabricated
-// alert. content is a non-empty string. embeds is a 1..10 array of objects.
-// Breach payloads carry, somewhere in the JSON: the verdict status (pinned
-// case-insensitively), the exact rational as "<failed>/<total>" (e.g. "3/4"),
-// the 4-decimal rate verbatim (e.g. "0.7500"), every breached rule name, top
-// breakdown entry keys, release SHAs, the logs URL verbatim, and the window
-// label verbatim (all for normal-length inputs).
-//
-// Discord bounds (pinned subset; lengths are JS string .length, total is
-// JSON.stringify(payload).length): content <= 2000 chars, 1..10 embeds,
-// payload total <= 6000 chars, <= 25 fields per embed, field name 1..256,
-// field value 1..1024, title <= 256, description <= 4096, footer text <= 2048,
-// author name <= 256. Present-but-oversized values are tolerated and bounded,
-// never rejected: oversized strings truncate to a prefix plus "…" (U+2026,
-// single ellipsis char), oversized lists cap to a leading prefix; identical
-// input always yields byte-identical output. Wrong types or missing required
-// structure, by contrast, fail closed to null.
-// Tests only: no source placeholder; the Builder adds the module, README and CI.
-
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
@@ -62,7 +9,6 @@ const SHA_B = 'fedcba9876543210fedcba9876543210fedcba98';
 const LOGS_URL = 'https://logs.example.invalid/staging/api/window/2026-10-22-1200';
 const WINDOW_LABEL = 'DO receive-time [2026-10-22T12:00:00.000Z, 2026-10-22T12:01:00.000Z)';
 const LONG = 'x'.repeat(5000);
-// All canaries are deliberately synthetic, never credentials or real user data.
 const CANARIES = [
   'SYNTHETIC_SECRET_NEVER_EMIT_914',
   'synthetic-person-914@example.invalid',
@@ -116,8 +62,6 @@ try {
   await module.evaluate({ timeout: 1000 });
   namespace = module.namespace;
 } catch (error) {
-  // Deliberately no fake implementation or source placeholder. Missing behavior
-  // becomes an assertion failure, not an uncaught module-resolution exception.
   loadFailure = error.code === 'ENOENT' ? 'missing renderer module' : 'renderer did not load safely';
 }
 
@@ -174,11 +118,6 @@ function isWebhookHost(hostname) {
   return host === WEBHOOK_HOST || host.endsWith(WEBHOOK_SUFFIX);
 }
 
-// WHATWG-parse replacement for text.includes('discord.com'): each token is
-// parsed as a URL where possible, else treated as a bare host, and the host
-// is compared exactly (plus leading-dot subdomains). Stricter than substring:
-// evil-discord.com and discord.com.evil.net correctly pass. Parentheses are
-// delimiters so Markdown links "[x](https://host/...)" tokenize the URL bare.
 function assertNoWebhookHost(text, message) {
   const tokens = String(text).split(/[\s"'<>\[\](){}|,;]+/);
   for (const token of tokens) {
@@ -208,9 +147,6 @@ function assertLogsHostSurvives(payload, hostname, message) {
   assert.equal(carried, true, message);
 }
 
-// Lone-surrogate scan: every high surrogate must be followed by a low
-// surrogate, every low preceded by a high. Truncation that splits a
-// non-BMP pair leaves a lone surrogate a strict receiver can reject.
 function assertNoLoneSurrogates(payload, message) {
   for (const leaf of collectStringLeaves(payload)) {
     for (let i = 0; i < leaf.length; i += 1) {
@@ -365,13 +301,10 @@ function deepFreeze(value) {
   return value;
 }
 
-// Break caught: a breach that drops the status, rational, rules, breakdowns,
-// SHAs, logs URL, or window label, or that exceeds Discord bounds.
 test('breach renders a bounded payload with all required fields', () => {
   assertBreachCarries(render(breachVerdict(), contextFixture()));
 });
 
-// Break caught: a pass or unknown verdict rendered as an alert (fabrication).
 test('pass/ok verdicts never render', () => {
   const verdict = breachVerdict({
     verdict: 'pass', reason: 'ok',
@@ -396,8 +329,6 @@ test('mismatched or mistyped verdict/reason pairs fail closed', () => {
   }
 });
 
-// Break caught: a non-object, exotic, or structurally incomplete verdict
-// rendered as an alert, or crashing the renderer instead of failing closed.
 test('non-object and exotic verdicts fail closed', () => {
   for (const verdict of [null, undefined, 0, 1, true, false, 'breach', [], [breachVerdict()],
     () => 'breach', Symbol('breach'), 10n]) {
@@ -490,8 +421,6 @@ test('bad breakdowns fail closed', () => {
   }
 });
 
-// Break caught: a missing, mistyped, or non-http(s) context rendered anyway,
-// or a logs URL that smuggles a non-web scheme into the alert.
 test('missing or mistyped context fails closed', () => {
   for (const contextArg of [null, undefined, 0, 'x', true, [], {},
     { logsUrl: LOGS_URL }, { windowLabel: WINDOW_LABEL },
@@ -586,9 +515,6 @@ test('module source carries no webhook URL', async () => {
   assertNoWebhookHost(source, 'module must not contain a webhook host');
 });
 
-// Break caught: contradictory counts/rate rendering a fabricated alert.
-// Rate must equal counts and the decimal must equal the producer half-up
-// format, otherwise the verdict fails closed.
 test('mismatched counts and rate rationals fail closed', () => {
   const cases = [
     ['counts/rate rational mismatch',
@@ -605,22 +531,17 @@ test('mismatched counts and rate rationals fail closed', () => {
 });
 
 test('rate decimals must equal producer half-up rounding', () => {
-  // 1/3 half-up to 4 places is 0.3333: renders.
   const third = render(breachVerdict({
     counts: { total: 3, failed: 1 },
     rate: { failed: 1, total: 3, decimal: '0.3333' },
   }), contextFixture());
   assertBreachCarries(third, { rational: '1/3', decimal: '0.3333' });
-  // 1/6 half-up is 0.1667: truncated 0.1666 fails closed.
   assert.equal(render(breachVerdict({
     counts: { total: 6, failed: 1 },
     rate: { failed: 1, total: 6, decimal: '0.1666' },
   }), contextFixture()), null, 'truncated 1/6 decimal must not render');
 });
 
-// Break caught: unpinned exact-total bound. Totals above the exact
-// integer-math limit cannot be producer output and fail closed; without
-// the bound, inexact float decimals render a fabricated alert.
 test('exact-total bound renders at the limit and fails closed above it', () => {
   const atLimit = render(breachVerdict({
     counts: { total: 450000000000, failed: 225000000000 },
@@ -637,9 +558,6 @@ test('exact-total bound renders at the limit and fails closed above it', () => {
   }), contextFixture()), null, 'inexact float decimal above the bound must not render');
 });
 
-// Break caught: unpinned counts/rate equality check. A matching decimal
-// with a differing rate rational must still fail closed; without the
-// equality check a contradictory verdict renders.
 test('rate rational mismatch with matching decimal fails closed', () => {
   assert.equal(render(breachVerdict({
     counts: { total: 4, failed: 3 },
@@ -647,9 +565,6 @@ test('rate rational mismatch with matching decimal fails closed', () => {
   }), contextFixture()), null, 'rate rational differing from counts must not render');
 });
 
-// Break caught: alphabetical Top-fields omitting the breaching release.
-// Buckets rank by failures, so the breaching SHA survives both the rules
-// cap and the buckets cap.
 test('producer-shaped breach surfaces breaching release despite caps', () => {
   const rules = Array.from({ length: 10 }, (_, i) => `error_class:rule_${String(i).padStart(2, '0')}`);
   rules.push(`release:${SHA_B}`);

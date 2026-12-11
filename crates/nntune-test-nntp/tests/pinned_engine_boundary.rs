@@ -1,5 +1,3 @@
-//! Consumer-boundary acceptance for the pinned velmora engine.
-//!
 //! The server/corpus suites and the engine suites run in velmora's own CI,
 //! and Cargo never runs a dependency's tests. These tests keep a
 //! representative protocol assertion in this repository's required gate:

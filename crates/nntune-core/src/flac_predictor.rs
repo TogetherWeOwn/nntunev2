@@ -1,5 +1,3 @@
-//! Bounded reconstruction in the coded subframe domain (RFC 9639 §9.2).
-
 const MAX_ORDER: usize = 32;
 
 pub(crate) struct Predictor {
@@ -24,8 +22,6 @@ impl Predictor {
         Self::new(coefficients, 0, warmup, sample_bits)
     }
 
-    /// The bitstream parser supplies sign-extended coefficients in encoded order
-    /// (most recent sample first). Warmup samples arrive oldest first.
     pub(crate) fn lpc(
         coefficients: &[i16],
         shift: u8,
@@ -67,7 +63,6 @@ impl Predictor {
         self.max_folded_residual
     }
 
-    /// Failed range checks leave history unchanged; a decoder must refuse the subframe.
     pub(crate) fn restore(&mut self, residual: i32) -> Result<i64, ()> {
         let history = &mut self.history[..self.order];
         // Even with 32 signed 15-bit coefficients and signed 33-bit samples,
@@ -112,7 +107,6 @@ pub(crate) fn fits_signed(sample: i64, bits: u8) -> bool {
     }
 }
 
-/// Restore wasted low bits after prediction, never in the predictor history.
 pub(crate) fn restore_wasted(sample: i64, sample_bits: u8, wasted: u8) -> Result<i64, ()> {
     if !fits_signed(sample, sample_bits) || wasted > 33 - sample_bits {
         return Err(());
@@ -145,14 +139,14 @@ mod tests {
     #[test]
     fn lpc_signed_shift_order_and_wide_accumulator() {
         let mut predictor = Predictor::lpc(&[3, -2], 1, &[5, 1], 8).unwrap();
-        assert_eq!(predictor.restore(1), Ok(-3)); // (-7 >> 1) + 1
+        assert_eq!(predictor.restore(1), Ok(-3));
         assert_eq!(predictor.restore(0), Ok(-6));
 
         let high = (1_i64 << 32) - 1;
         let mut coefficients = [16383; 32];
         coefficients[16..].fill(-16383);
         let mut predictor = Predictor::lpc(&coefficients, 0, &[high; 32], 33).unwrap();
-        assert_eq!(predictor.restore(7), Ok(7)); // Partial sums exceed i32 before cancellation.
+        assert_eq!(predictor.restore(7), Ok(7));
     }
 
     #[test]

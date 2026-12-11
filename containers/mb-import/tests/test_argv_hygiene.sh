@@ -1,35 +1,4 @@
 #!/usr/bin/env bash
-# Offline argv-hygiene acceptance tests for import.sh and replicate.sh.
-#
-# Contract under test (see import.sh header: "DATABASE_URL in env (never
-# as argv)"): no child process of the importer or the replication script
-# may receive DATABASE_URL, a password, or any credential-bearing
-# connection string in its argv. Credentials must reach psql through a
-# documented libpq mechanism instead:
-#   * PG* environment variables (PGHOST/PGPORT/PGUSER/PGDATABASE/
-#     PGPASSWORD/PGSSLMODE/...), where PGPASSWORD carries the *decoded*
-#     password, or PGDATABASE carries a conninfo/URI value that libpq
-#     expands (dbname expansion), or
-#   * a password/service file referenced by PGPASSFILE/PGSERVICEFILE (or
-#     the libpq defaults under $HOME), with owner-only permissions.
-# Merely dropping the argv and leaving the connection information only in
-# DATABASE_URL is NOT a pass: libpq does not read DATABASE_URL.
-#
-# The scripts run against fake psql/curl/mb-validate/python3 binaries
-# that capture, per invocation: argv (one element per line), the libpq
-# environment, stdin, and the contents+mode of any referenced credential
-# file. Synthetic sentinel credentials are used throughout; no network
-# and no real database are touched. Failure reports name the sentinel
-# *label* and invocation index, never the captured value.
-#
-# Preserved behavior is pinned alongside hygiene: every psql call site
-# (cursor insert/read, FK parent probe, chunk transaction, DLQ poison
-# count, replication-state read/seed) must still run, ON_ERROR_STOP must
-# survive, URI options (sslmode, sslrootcert, connect_timeout,
-# application_name) must reach psql's effective configuration, and the
-# scripts' exit behavior (import success, already-complete skip, FK
-# orphan routing, replication retired exit 2)
-# must be unchanged.
 set -uo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,17 +15,16 @@ failures=0
 passes=0
 ok() { passes=$((passes + 1)); echo "ok: $1"; }
 bad() { failures=$((failures + 1)); echo "FAIL: $1" >&2; }
-check_eq() { # desc want got
+check_eq() {
   if [[ "$2" == "$3" ]]; then ok "$1 ($3)"; else bad "$1 (want $2, got $3)"; fi
 }
-check_file_contains() { # desc file fixed-string
+check_file_contains() {
   if grep -Fq -- "$3" "$2" 2>/dev/null; then ok "$1"; else bad "$1 (missing expected text in $(basename -- "$2"))"; fi
 }
-check_file_not_contains() { # desc file fixed-string
+check_file_not_contains() {
   if grep -Fq -- "$3" "$2" 2>/dev/null; then bad "$1 (unexpected text in $(basename -- "$2"))"; else ok "$1"; fi
 }
 
-# ---------------------------------------------------------------- fakes
 cat >"$fakebin/psql" <<'FAKE_PSQL'
 #!/usr/bin/env bash
 set -uo pipefail
@@ -190,12 +158,6 @@ exec "${FAKE_REAL_PYTHON3:?FAKE_REAL_PYTHON3 unset}" "$@"
 FAKE_PY
 chmod +x "$fakebin/psql" "$fakebin/curl" "$fakebin/mb-validate" "$fakebin/python3"
 
-# ------------------------------------------------------- credential cases
-# Case "plain": ordinary sentinel password.
-# Case "encoded": user and password carry characters that must be
-# percent-encoded in a URI (@ : / % ? # [ ] space & ' \); libpq must end
-# up with the decoded values, so a fix that copies the still-encoded
-# userinfo into PGUSER/PGPASSWORD fails here.
 url_case=""
 db_user_raw=""; db_user_enc=""; db_pw_raw=""; db_pw_enc=""; db_pw_pgpass=""
 db_host="db.invalid"; db_port="5433"; db_name="nntune_mb"
@@ -216,9 +178,7 @@ set_url_case() {
   database_url="postgresql://${db_user_enc}:${db_pw_enc}@${db_host}:${db_port}/${db_name}?sslmode=require&sslrootcert=${db_ca}&connect_timeout=7&application_name=${db_app}"
 }
 
-# ------------------------------------------------------------- assertions
-# Sentinel labels->values are rebuilt per case; reports print labels only.
-assert_no_sentinels_in_file() { # desc file
+assert_no_sentinels_in_file() {
   local desc="$1" f="$2" leaked=""
   local -a labels=("full DATABASE_URL" "raw password" "percent-encoded password" "user:password pair")
   local -a values=("$database_url" "$db_pw_raw" "$db_pw_enc" "${db_user_enc}:${db_pw_enc}")
@@ -235,10 +195,7 @@ assert_no_sentinels_in_file() { # desc file
   fi
 }
 
-# Every captured argv (psql/curl/mb-validate/python3) in a capture dir:
-# no sentinel, no conninfo URI, no password= conninfo keyword. The exact
-# token --no-password is a legitimate psql flag, not a credential.
-assert_argv_clean() { # capture-dir
+assert_argv_clean() {
   local cap="$1" f line base hits
   shopt -s nullglob
   local -a argv_files=("$cap"/*.argv)
@@ -265,9 +222,7 @@ assert_argv_clean() { # capture-dir
   done
 }
 
-# Per-psql-invocation effective configuration: argv + libpq env (minus
-# DATABASE_URL, which libpq ignores) + referenced credential files.
-assert_psql_delivery() { # capture-dir
+assert_psql_delivery() {
   local cap="$1" envf base id
   shopt -s nullglob
   local -a env_files=("$cap"/psql.*.env)
@@ -282,7 +237,6 @@ assert_psql_delivery() { # capture-dir
     { cat -- "$cap/$id.argv"
       grep -v '^DATABASE_URL=' -- "$envf" || true
       cat -- "$cap/$id.files"; } >"$combined" 2>/dev/null
-    # Connection target preserved.
     check_file_contains "psql delivery [$url_case] $id: host preserved" "$combined" "$db_host"
     check_file_contains "psql delivery [$url_case] $id: port preserved" "$combined" "$db_port"
     check_file_contains "psql delivery [$url_case] $id: dbname preserved" "$combined" "$db_name"
@@ -291,7 +245,6 @@ assert_psql_delivery() { # capture-dir
     else
       bad "psql delivery [$url_case] $id: user missing from effective libpq configuration"
     fi
-    # URI options / TLS preserved.
     if grep -Eq 'PGSSLMODE=require|sslmode[= ]require|PGREQUIRESSL=1' "$combined"; then
       ok "psql delivery [$url_case] $id: sslmode=require preserved"
     else
@@ -304,8 +257,6 @@ assert_psql_delivery() { # capture-dir
       bad "psql delivery [$url_case] $id: connect_timeout=7 dropped from effective configuration"
     fi
     check_file_contains "psql delivery [$url_case] $id: application_name preserved" "$combined" "$db_app"
-    # Password reaches psql via an allowed channel (never argv, covered
-    # separately; never DATABASE_URL alone, which libpq ignores).
     local channels="$work_root/.channels.$$"
     { grep '^PGPASSWORD=' -- "$envf" || true; cat -- "$cap/$id.files"; } >"$channels" 2>/dev/null
     if grep -Fq -- "$db_pw_raw" "$channels" || grep -Fq -- "$db_pw_pgpass" "$channels"; then
@@ -315,7 +266,6 @@ assert_psql_delivery() { # capture-dir
     else
       bad "psql delivery [$url_case] $id: password not delivered via any libpq mechanism (PGPASSWORD / pgpass / service file / PGDATABASE URI)"
     fi
-    # Referenced credential files must be owner-only at call time.
     local modes m loose=0
     modes="$(grep -o 'MODE [0-9]*' -- "$cap/$id.files" 2>/dev/null | awk '{print $2}' || true)"
     for m in $modes; do
@@ -328,14 +278,13 @@ assert_psql_delivery() { # capture-dir
     else
       ok "psql delivery [$url_case] $id: credential files owner-only (or none used)"
     fi
-    # psql's stdin SQL must not become the credential channel either.
     assert_no_sentinels_in_file "psql stdin [$url_case] $id" "$cap/$id.stdin"
     check_file_contains "psql invocation [$url_case] $id: ON_ERROR_STOP preserved" "$cap/$id.argv" "ON_ERROR_STOP=1"
     rm -f "$combined" "$channels"
   done
 }
 
-count_sql() { # capture-dir fixed-string -> prints count
+count_sql() {
   local cap="$1" needle="$2" total=0 f c
   shopt -s nullglob
   for f in "$cap"/psql.*.sql; do
@@ -344,15 +293,12 @@ count_sql() { # capture-dir fixed-string -> prints count
   shopt -u nullglob
   printf '%s' "$total"
 }
-check_sql_at_least() { # desc capture-dir needle min
+check_sql_at_least() {
   local got; got="$(count_sql "$2" "$3")"
   if (( got >= $4 )); then ok "$1 ($got >= $4)"; else bad "$1 (want >= $4, got $got)"; fi
 }
 
-# After a run, no sentinel-bearing file may be left behind with
-# group/other permissions anywhere under the scenario's HOME, TMPDIR,
-# cwd or dump dir, and no sentinel at all in cwd/dump dir.
-assert_no_leftover_secret_files() { # scenario-dir
+assert_no_leftover_secret_files() {
   local sdir="$1" f mode rel
   local found_loose=0 found_stray=0
   while IFS= read -r -d '' f; do
@@ -367,9 +313,7 @@ assert_no_leftover_secret_files() { # scenario-dir
   if (( found_stray == 0 )); then ok "leftover files [$url_case]: no sentinel file in cwd or dump dir"; else bad "leftover files [$url_case]: sentinel file left in cwd or dump dir"; fi
 }
 
-# ---------------------------------------------------------------- harness
-make_dump() { # dump-dir : 3 valid rows per table (three recordings, so the
-  # music-video file holds one row per unordered recording pair)
+make_dump() {
   local d="$1"; mkdir -p "$d"
   printf '00000000-0000-0000-0000-000000000001\tBand 1\t1, Band\tGroup\tUS\t2024-05-01T12:00:00Z\n00000000-0000-0000-0000-000000000002\tBand 2\t2, Band\tGroup\tUS\t2024-05-01T12:00:00Z\n00000000-0000-0000-0000-000000000003\tBand 3\t3, Band\tGroup\tUS\t2024-05-01T12:00:00Z\n' >"$d/mbdump-artist.tsv"
   printf '00000000-0000-0000-0000-000000010001\tGroup 1\t00000000-0000-0000-0000-000000000001\tAlbum\t2024-05-01T12:00:00Z\n00000000-0000-0000-0000-000000010002\tGroup 2\t00000000-0000-0000-0000-000000000002\tAlbum\t2024-05-01T12:00:00Z\n00000000-0000-0000-0000-000000010003\tGroup 3\t00000000-0000-0000-0000-000000000003\tAlbum\t2024-05-01T12:00:00Z\n' >"$d/mbdump-release_group.tsv"
@@ -383,9 +327,8 @@ make_dump() { # dump-dir : 3 valid rows per table (three recordings, so the
   printf '00000000-0000-0000-0000-000000020001\tUSABC2400001\t2024-05-05T00:00:00Z\n00000000-0000-0000-0000-000000020002\tUSABC2400002\t2024-05-05T00:00:00Z\n00000000-0000-0000-0000-000000020003\tUSABC2400003\t2024-05-05T00:00:00Z\n' >"$d/mbdump-recording_isrc.tsv"
 }
 
-# run_import <name> ; scenario knobs via FAKE_* / DUMP_SEQ in the caller env
 scenario_dir=""; capture_dir=""; run_exit=0
-prep_scenario() { # name
+prep_scenario() {
   scenario_dir="$work_root/$1"
   capture_dir="$scenario_dir/capture"
   mkdir -p "$scenario_dir/home" "$scenario_dir/tmp" "$scenario_dir/cwd" "$capture_dir"
@@ -402,14 +345,14 @@ build_base_env() {
     "DATABASE_URL=$database_url"
   )
 }
-run_import() { # extra env assignments...
+run_import() {
   build_base_env
   run_exit=0
   ( cd "$scenario_dir/cwd" && env -i "${base_env_args[@]}" "$@" \
       bash "$container_dir/import.sh" "$scenario_dir/dump" \
       >"$scenario_dir/stdout" 2>"$scenario_dir/stderr" </dev/null ) || run_exit=$?
 }
-run_replicate() { # packet-seq, extra env via caller FAKE_*
+run_replicate() {
   build_base_env
   run_exit=0
   ( cd "$scenario_dir/cwd" && env -i "${base_env_args[@]}" \
@@ -425,11 +368,7 @@ common_post_checks() {
   assert_no_sentinels_in_file "script output [$url_case]" "$scenario_dir/stderr"
   assert_no_leftover_secret_files "$scenario_dir"
 }
-retired_post_checks() { # scenario-dir capture-dir
-  # replicate.sh is retired: it must spawn NO child (no psql state read,
-  # no curl fetch, no python/mb-validate), so the argv/psql assertions —
-  # which require at least one captured invocation — do not apply. The
-  # retirement is verified by absence: an empty capture directory.
+retired_post_checks() {
   local dir="$1" cap="$2"
   shopt -s nullglob
   local -a argv_files=("$cap"/*.argv)
@@ -444,7 +383,6 @@ retired_post_checks() { # scenario-dir capture-dir
   assert_no_leftover_secret_files "$dir"
 }
 
-# ------------------------------------------- harness positive control
 echo "=== harness self-check: fake psql capture actually records argv ==="
 prep_scenario "selfcheck"
 build_base_env
@@ -452,7 +390,6 @@ selftest_out="$(env -i "${base_env_args[@]}" "$fakebin/psql" "marker-not-a-crede
 check_eq "fake psql self-check response" "selftest-ok" "$selftest_out"
 check_file_contains "fake psql self-check argv captured" "$capture_dir/psql.001.argv" "marker-not-a-credential"
 
-# ------------------------------------------------------------- scenarios
 for case_name in plain encoded; do
   set_url_case "$case_name"
 

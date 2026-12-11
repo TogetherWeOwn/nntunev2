@@ -1,4 +1,3 @@
-//! Generated source references and byte patterns only; no media fixtures.
 use nntune_core::{
     nzb::{File, Segment},
     original_source::{reader::*, *},
@@ -323,8 +322,6 @@ fn ranges_use_actual_intervals_and_never_encoded_offsets() {
         assert_eq!(read(&s, 2..7, &mut t).unwrap(), vec![2, 3, 4, 5, 6]);
         assert_eq!(t.opened.len(), 3);
     }
-    // Actual nonuniform middle parts contradict a uniform hint, not each
-    // other. Prefix fallback succeeds without refetching any article.
     let s = source(
         &[3, 2, 4, 2],
         Some(RangeHint {
@@ -390,9 +387,9 @@ fn single_part_does_not_fabricate_multipart_geometry() {
 fn actual_integrity_or_geometry_contradictions_never_become_hint_fallback() {
     let s = source(&[3, 3, 2], None);
     for bad in [
-        article(&[6, 7], 2, 3, 5, 8), // final ends prematurely
-        article(&[6, 7], 2, 3, 6, 9), // file-size disagreement
-        b"=ybegin part=3 size=8 name=generated\r\n=ypart begin=7 end=8\r\n01".to_vec(), // truncated
+        article(&[6, 7], 2, 3, 5, 8),
+        article(&[6, 7], 2, 3, 6, 9),
+        b"=ybegin part=3 size=8 name=generated\r\n=ypart begin=7 end=8\r\n01".to_vec(),
     ] {
         let mut t = transport(&[3, 3, 2]);
         t.bodies.insert("generated-2@fixture.invalid".into(), bad);
@@ -469,8 +466,6 @@ fn uniform_candidates_require_endpoint_corroboration_and_checked_indices() {
 fn aggregate_decoded_budget_is_enforced_before_another_article_open() {
     let s = source(&[1, 1], None);
     let mut t = transport(&[1, 1]);
-    // Both parts individually claim the entire file. The final fetch spends
-    // the full decoded budget; the prefix must never be opened or decoded.
     for i in 0..2 {
         t.bodies.insert(
             format!("generated-{i}@fixture.invalid"),
@@ -492,8 +487,6 @@ fn collection_cap_is_enforced_during_reads() {
     assert_eq!(read(&s, 0..1, &mut t), Err(SourceError::Bounds));
 }
 
-// ---- Async reader fixtures: synthetic bodies and in-memory signals only. ----
-
 #[derive(Default)]
 struct CancelSignal {
     cancelled: AtomicBool,
@@ -510,7 +503,6 @@ impl CancelSignal {
 struct AsyncControl {
     signal: Arc<CancelSignal>,
     calls: usize,
-    /// 1-based `check` call that fails with `Cancelled`.
     fail_check_at: Option<usize>,
 }
 impl AsyncControl {
@@ -550,7 +542,6 @@ impl AsyncReadControl for AsyncControl {
 struct AsyncTransport {
     inner: Transport,
     pending_at: Option<usize>,
-    /// Trusted ordinals, recorded when the open future is first polled.
     opened: Vec<usize>,
 }
 impl AsyncArticleSource for AsyncTransport {
@@ -629,7 +620,6 @@ async fn async_complete_and_range_output_matches_with_any_hint_and_sizes() {
         let got = chunks(&s, 2..7, &mut t).await.unwrap();
         assert_eq!(got, vec![vec![2], vec![3, 4, 5], vec![6]]);
     }
-    // Stale uniform hint over actual nonuniform parts: prefix fallback only.
     let s = source(
         &[3, 2, 4, 2],
         Some(RangeHint {
@@ -703,7 +693,6 @@ fn async_ready_prefix_yields_between_skipped_articles_and_preserves_progress() {
         for skipped in 0..6 {
             assert!(fut.as_mut().poll(&mut cx).is_pending());
             assert_eq!(wakes.0.load(Ordering::SeqCst), skipped + 1);
-            // First poll proves the final part, then visits one prefix part.
             assert_eq!(count.load(Ordering::SeqCst), skipped + 2);
         }
         assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(Ok(Some(vec![6]))));
@@ -738,7 +727,6 @@ fn async_pending_fetch_is_cancelled_by_wakeable_control() {
         );
     }
     assert_eq!(t.opened, vec![2]);
-    // The reader stays stopped and never retries the uncertain open.
     t.pending_at = None;
     let mut fut = Box::pin(reader.next(&mut t, &mut control));
     assert_eq!(
@@ -755,7 +743,7 @@ fn async_simultaneous_ready_cancellation_wins_over_the_article() {
     let mut t = async_transport(&[3]);
     let mut reader = AsyncRangeReader::new(&s, 0..3).unwrap();
     let mut control = AsyncControl::new();
-    control.signal.cancel(); // `check` stays Ok; only `poll_cancel` is ready.
+    control.signal.cancel();
     let waker = Waker::from(Arc::new(WakeCount(AtomicUsize::new(0))));
     let mut cx = Context::from_waker(&waker);
     let mut fut = Box::pin(reader.next(&mut t, &mut control));
@@ -769,8 +757,6 @@ fn async_simultaneous_ready_cancellation_wins_over_the_article() {
 
 #[tokio::test]
 async fn async_control_failure_after_open_releases_no_output() {
-    // Exercise every check before the first output, including checks inside
-    // the shared decoder, without coupling the fixture to their exact count.
     let s = source(&[3, 3, 2], None);
     let mut t = async_transport(&[3, 3, 2]);
     let mut control = AsyncControl::new();
@@ -831,7 +817,7 @@ fn async_dropping_pending_next_stops_the_reader_without_retry() {
     {
         let mut fut = Box::pin(reader.next(&mut t, &mut control));
         assert!(fut.as_mut().poll(&mut cx).is_pending());
-    } // dropped while the open is pending
+    }
     assert_eq!(t.opened, vec![2]);
     t.pending_at = None;
     let mut fut = Box::pin(reader.next(&mut t, &mut control));

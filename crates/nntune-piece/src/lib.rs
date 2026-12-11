@@ -1,11 +1,3 @@
-//! The piece protocol shared by the stream Worker (which seals pieces) and the
-//! browser engine (which opens them). Every secret and random input comes in as
-//! bytes, so the same inputs give the same bytes on native and `wasm32`.
-//!
-//! `vectors.json` next to `Cargo.toml` holds the shared test vectors. Any crate
-//! implementing or consuming the protocol should check itself against it with
-//! `include_str!("../../nntune-piece/vectors.json")`.
-
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
@@ -23,7 +15,6 @@ pub const SUBCHUNK_BYTES: usize = 16 * 1024;
 pub const TAG_BYTES: usize = 16;
 pub const SALT_BYTES: usize = 16;
 pub const HKDF_INFO_LABEL: &[u8] = b"nntune-piece-v2";
-/// Longest play or track id, matching the stream ledger's key field rule.
 pub const MAX_ID_BYTES: usize = 512;
 /// Largest plaintext one sealed piece may carry.
 pub const MAX_PIECE_BYTES: usize = 64 << 20;
@@ -101,7 +92,6 @@ pub struct PieceSlot<'a> {
     pub piece: PieceIndex,
 }
 
-/// Length prefix: u32 big-endian length, then the bytes.
 fn lp(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_be_bytes());
     out.extend_from_slice(bytes);

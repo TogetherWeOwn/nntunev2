@@ -1,4 +1,3 @@
-// NON-AUTHORITATIVE / NOT INSTALLED. Adapter is implemented by the Builder.
 #![allow(dead_code)]
 #[path = "support/provider_authority_store_adapter.rs"]
 mod adapter;

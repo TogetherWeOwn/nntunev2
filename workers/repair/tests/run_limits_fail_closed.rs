@@ -1,11 +1,3 @@
-//! Pin `run()` entry gate fail-closed: zero, over-ceiling, and empty inputs.
-//!
-//! velmora `crates/velmora/src/par2/repair/linux.rs::run()` rejects a zero
-//! timeout, any zero budget, any budget above the default ceiling, and an
-//! empty `par2_files` list with `Error::Malformed` before
-//! `canonicalize`/spawn/`prlimit`. These tests pin that gate with fake
-//! executables only: a rejected call must return `Err` and must not have
-//! spawned the fake binary (no `invoked` artifact in the scratch dir).
 #![cfg(target_os = "linux")]
 
 use std::fs;
@@ -73,8 +65,6 @@ impl Drop for Fixture {
     }
 }
 
-/// Otherwise-valid budgets, comfortably inside the default ceilings
-/// (120 s, 1 MiB output, 8 GiB workspace, 512 MiB memory, 60 s CPU).
 fn valid_limits() -> RepairLimits {
     RepairLimits {
         timeout: Duration::from_secs(2),
@@ -119,7 +109,6 @@ fn zero_timeout_is_rejected_before_spawn() {
         &[f.scratch.join("set.par2").as_path()],
         &limits,
     );
-    // Absolute path inside scratch exercises the same gate first.
     assert_gate_rejects(result, "zero timeout", &f);
 }
 

@@ -1,22 +1,3 @@
-//! NON-AUTHORITATIVE / NOT INSTALLED.
-//!
-//! Inert, deterministic model of the provider authority-store records and the
-//! synchronous invalidation fence. It is deliberately NOT declared in `lib.rs`,
-//! has no production caller or re-export, performs no input or output, and is
-//! reachable only from the acceptance adapter. It models record shapes and the
-//! reserve / first-finalize / invalidate ordering; it is not a database race
-//! proof, not an installed schema and not a new authority operation.
-//!
-//! Scoping (S 4.4, R 3, P2 8-10): one store instance is one environment, so
-//! every key below is implicitly `(env, ..)`. Input for another environment is
-//! denied, never read. Replay key: `(env, caller, kid, kv, nonce)`. JTI key:
-//! `(env, issuer, jti)`. Mapping: `(env, authorization_id)`, `(env, play_intent_id)`
-//! and `(env, playback_request_id)` are each unique and mutually distinct.
-//!
-//! Every real writer of the 32-writer catalogue is unintegrated; the model's
-//! `invalidate` stands in for the shared lock domain, and the outbox is only a
-//! record of what happened, never the fence.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -34,8 +15,6 @@ pub const MIN_REMAINING: Time = 3;
 pub const TOMBSTONE_RETENTION: Time = 86_400;
 pub const CONNECTION_PAIRS: usize = 50;
 
-/// Closed catalogue of writers that must share the fence. Unknown names are
-/// unsupported, never silently accepted.
 pub const WRITERS: [&str; 32] = [
     "library_remove",
     "playback_session_revoke",
@@ -71,7 +50,6 @@ pub const WRITERS: [&str; 32] = [
     "admitting_session_expire",
 ];
 
-/// Closed, secret-free audit projection. No other key may be emitted.
 pub const OUTBOX_FIELDS: [&str; 16] = [
     "event_id",
     "request_id",
@@ -91,7 +69,6 @@ pub const OUTBOX_FIELDS: [&str; 16] = [
     "latency_bucket",
 ];
 
-// Records never print identities, digests or key references.
 macro_rules! redacted_debug {
     ($($t:ident),*) => {$(
         impl fmt::Debug for $t {
@@ -209,9 +186,6 @@ pub struct Nonce {
     pub nonce: Id,
 }
 
-/// Already-verified synthetic evidence class. Only `SyntheticVerified` can ever
-/// establish authority; a caller-supplied user selector or a reused play grant
-/// never does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Evidence {
     SyntheticVerified,
@@ -234,7 +208,6 @@ pub struct Call {
     pub now: Time,
 }
 
-/// Where a modeled concurrent writer commits relative to a finalize.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
     Unwrapped,
@@ -349,8 +322,6 @@ impl Record {
         self.outbox.push(event);
     }
 
-    /// Terminal close: tombstone is kept for at least 24 hours past closure and
-    /// the replacement credit is never reset.
     fn close(&mut self, now: Time) {
         if self.closed_at.is_none() {
             self.closed_at = Some(now);
@@ -370,7 +341,6 @@ impl Record {
         self.event(n, role, outcome, reason, now);
     }
 
-    /// The synchronous fence. Commits before any later reserve/finalize reread.
     fn fence(&mut self, writer: &str, now: Time) {
         self.fenced = true;
         if matches!(
@@ -394,9 +364,6 @@ fn authorize(env: &str, o: &Origin, c: &Call) -> Result<(), Denial> {
     if !c.authoritative || c.rollback_detected {
         return Err(Denial::Unavailable);
     }
-    // o.owner == o.pool_owner holds for every frozen record: validate_shape
-    // rejects a mismatched origin at freeze (schema.sql check), so authorize
-    // only rechecks the caller-selected identities.
     let allowed = c.resolver_role == RESOLVER_ROLE
         && c.stream_role == STREAM_ROLE
         && c.env == env
@@ -495,9 +462,6 @@ impl AuthorityStore {
         }
     }
 
-    /// Freeze origin, plan and stable step identity once. Every later change is
-    /// a conflict; there is no update path. A connection step already claimed
-    /// under the same scope also conflicts (schema.sql `connection_step` keys).
     pub fn freeze(&mut self, seed: Seed) -> Result<(), Denial> {
         if seed.origin.env != self.env {
             return Err(Denial::Denied);
@@ -513,8 +477,6 @@ impl AuthorityStore {
         {
             return Err(Denial::Conflict);
         }
-        // validate_shape already rejects duplicates inside this seed, so a
-        // disjoint check against every frozen record is the whole key.
         let claims: BTreeSet<(Id, Id)> = seed
             .connection_steps
             .iter()
@@ -556,7 +518,6 @@ impl AuthorityStore {
         (n.caller.clone(), n.kid.clone(), n.kv, n.nonce.clone())
     }
 
-    /// Record a replay nonce under `(env, caller, kid, kv, nonce)`.
     pub fn record_nonce(&mut self, nonce: Nonce, _now: Time) -> Result<(), Denial> {
         if nonce.env != self.env {
             return Err(Denial::Denied);
@@ -629,8 +590,6 @@ impl AuthorityStore {
         Ok(reservation)
     }
 
-    /// First and only finalize. Authority is rechecked after unwrap and after
-    /// each audit acknowledgement; any invalidation that committed first wins.
     pub fn first_finalize(&mut self, request: FinalizeRequest) -> Result<Delivery, Denial> {
         let origin = self
             .reservations
@@ -663,7 +622,6 @@ impl AuthorityStore {
             rec.end(State::Expired, &role, "reservation_expired", now);
             return Err(Denial::Expired);
         }
-        // No renewal: the lease never extends past any bound.
         let lease_until = now
             .saturating_add(LEASE_TERM)
             .min(s.cap_expires_at)
@@ -712,7 +670,6 @@ impl AuthorityStore {
         })
     }
 
-    /// Model of a writer's participation in the shared fence. Idempotent.
     pub fn invalidate(
         &mut self,
         origin: &Id,
@@ -745,9 +702,6 @@ impl AuthorityStore {
         })
     }
 
-    /// Issuance, replacement, advance, step admission, producers, crypto,
-    /// discovery, renewal, delivery recovery and tombstone purge are OUT of this
-    /// foundation. They fail closed and change nothing.
     pub fn unsupported(&mut self, _operation: &str) -> Result<(), Denial> {
         Err(Denial::Unsupported)
     }
@@ -755,10 +709,6 @@ impl AuthorityStore {
 
 #[cfg(test)]
 mod review_pins {
-    //! Builder-owned pins for the model guards the frozen acceptance bank
-    //! does not isolate. The frozen bank is never edited; these cases pin the
-    //! lease/grant caps, the scope-step key, owner equality, the lease term,
-    //! each mapping key and unknown-writer rejection.
     use super::*;
 
     fn id(n: u32) -> Id {
@@ -934,9 +884,6 @@ mod review_pins {
         assert_eq!(d.until, 1010);
         assert_eq!(m.inspect(&id(1)).unwrap().lease_until, Some(1010));
 
-        // The reservation window is capped by the grant, the material lease,
-        // the capability expiry and the hard deadline independently: each
-        // sub-case varies one bound alone.
         for (n, (grant, material, cap, hard)) in [
             (1001, 1900, 1900, 1900),
             (1900, 1001, 1900, 1900),
@@ -996,9 +943,6 @@ mod review_pins {
 
     #[test]
     fn lease_never_outlives_hard_deadline_alone() {
-        // The hard deadline is the sole binding bound: every other bound is
-        // 1900, so only the finalize `.min(hard_deadline)` operand can cap
-        // the lease at 1012.
         let mut m = AuthorityStore::new("staging");
         let mut s = seed();
         s.origin.grant_expires_at = 1900;
@@ -1024,9 +968,6 @@ mod review_pins {
         same_scope.origin.playback_request_id = id(33);
         same_scope.jti = id(35);
         assert_eq!(m.freeze(same_scope), Err(Denial::Conflict));
-        // Same scope with fresh step ids: the (scope_id, step_id) claims are
-        // disjoint but the (scope_id, pair, operation) keys clash, so only
-        // the pairs operand can fire.
         let mut same_scope_fresh_steps = seed();
         same_scope_fresh_steps.origin.play_intent_id = id(51);
         same_scope_fresh_steps.origin.authorization_id = id(52);
@@ -1040,7 +981,6 @@ mod review_pins {
             step.step_id = id(1000 + i as u32);
         }
         assert_eq!(m.freeze(same_scope_fresh_steps), Err(Denial::Conflict));
-        // A fresh scope may reuse the same step shape.
         let mut fresh_scope = seed();
         fresh_scope.origin.play_intent_id = id(41);
         fresh_scope.origin.authorization_id = id(42);

@@ -1,6 +1,3 @@
-//! Contract tests for the repair Worker: request/manifest validation
-//! and the idempotency plan, exercised without R2 or a Container.
-
 use nntune_core::par2::scratch::object_key_for_file_name;
 use nntune_repair::contract::{
     classify_container_reply, container_repair_body, in_key, ingest_reply_body, manifest_digest,
@@ -63,8 +60,6 @@ fn canonical_request_parses_and_keys_derive_from_prefix() {
 
 #[test]
 fn request_with_forged_prefix_is_rejected() {
-    // Prefix must be exactly the canonical one for (job_id, round): a
-    // caller cannot aim repair at another job's staged objects.
     let mut value: serde_json::Value = serde_json::from_slice(&request_json()).unwrap();
     value["scratch_prefix"] = serde_json::json!("ingest-scratch/other_job/r1/");
     let err = parse_request(&serde_json::to_vec(&value).unwrap()).unwrap_err();
@@ -86,23 +81,19 @@ fn request_with_forged_prefix_is_rejected() {
 fn manifest_validation_mirrors_the_container_rules() {
     assert!(parse_manifest(&manifest_json()).is_ok());
 
-    // Key that is not sha256(file_name).
     let mut value: serde_json::Value = serde_json::from_slice(&manifest_json()).unwrap();
     value["files"][0]["key"] = serde_json::json!("b".repeat(64));
     assert!(parse_manifest(&serde_json::to_vec(&value).unwrap()).is_err());
 
-    // Traversal file name.
     let mut value: serde_json::Value = serde_json::from_slice(&manifest_json()).unwrap();
     value["files"][0]["file_name"] = serde_json::json!("../track.flac");
     value["files"][0]["key"] = serde_json::json!(object_key_for_file_name("../track.flac"));
     assert!(parse_manifest(&serde_json::to_vec(&value).unwrap()).is_err());
 
-    // No par2 file.
     let mut value: serde_json::Value = serde_json::from_slice(&manifest_json()).unwrap();
     value["files"][1]["role"] = serde_json::json!("data");
     assert!(parse_manifest(&serde_json::to_vec(&value).unwrap()).is_err());
 
-    // Duplicate file names.
     let mut value: serde_json::Value = serde_json::from_slice(&manifest_json()).unwrap();
     value["files"][1]["file_name"] = serde_json::json!("track.flac");
     value["files"][1]["key"] = serde_json::json!(object_key_for_file_name("track.flac"));
@@ -128,33 +119,23 @@ fn existing_result_short_circuits_the_paid_run() {
         other => panic!("stored result for the same manifest must short-circuit, got {other:?}"),
     }
 
-    // A corrupt stored result is a server fault, never a silent re-run.
     let err = plan(&req, Some(b"not json"), &digest).unwrap_err();
     assert_eq!(err.status, 500);
 }
 
 #[test]
 fn stored_result_for_a_different_manifest_reruns() {
-    // Redrive resets repair rounds to 1, so (job_id, round) repeats;
-    // a result recorded against the previous generation's manifest
-    // must not short-circuit the new run.
     let req = parse_request(&request_json()).unwrap();
     let stored = br#"{"status":"unrepairable","exit_code":1,"files":[],"manifest_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
     let digest = manifest_digest(&parse_manifest(&manifest_json()).unwrap());
     assert_eq!(plan(&req, Some(stored), &digest).unwrap(), Plan::Rerun);
 
-    // A legacy stored result with no digest cannot be proven to
-    // belong to the current manifest either.
     let legacy = br#"{"status":"unrepairable","exit_code":1,"files":[]}"#;
     assert_eq!(plan(&req, Some(legacy), &digest).unwrap(), Plan::Rerun);
 }
 
 #[test]
 fn same_names_and_sizes_with_a_new_staging_id_rerun() {
-    // The common redrive case: verify re-stages the same set — same
-    // file names, same lengths (a damaged file keeps its full length),
-    // different bytes. The digest must bind to the staging, not just
-    // the file list, or the old verdict replays with no repair run.
     let req = parse_request(&request_json()).unwrap();
     let first = parse_manifest(&manifest_json_with_staging("staging-0000000000000001")).unwrap();
     let restaged = parse_manifest(&manifest_json_with_staging("staging-0000000000000002")).unwrap();
@@ -163,8 +144,6 @@ fn same_names_and_sizes_with_a_new_staging_id_rerun() {
     let restaged_digest = manifest_digest(&restaged);
     assert_ne!(first_digest, restaged_digest);
 
-    // A result stamped by the first staging must not short-circuit the
-    // restaged generation.
     let stored = serde_json::to_vec(&serde_json::json!({
         "status": "unrepairable",
         "exit_code": 1,
@@ -176,7 +155,6 @@ fn same_names_and_sizes_with_a_new_staging_id_rerun() {
         plan(&req, Some(&stored), &restaged_digest).unwrap(),
         Plan::Rerun
     );
-    // The same staging still short-circuits a duplicate delivery.
     match plan(&req, Some(&stored), &first_digest).unwrap() {
         Plan::AlreadyDone(result) => assert_eq!(result.status.as_str(), "unrepairable"),
         other => panic!("same staging must short-circuit, got {other:?}"),
@@ -185,7 +163,6 @@ fn same_names_and_sizes_with_a_new_staging_id_rerun() {
 
 #[test]
 fn manifest_requires_a_well_formed_staging_id() {
-    // Missing: unidentifiable staging, cannot prove result ownership.
     let mut value: serde_json::Value = serde_json::from_slice(&manifest_json()).unwrap();
     value.as_object_mut().unwrap().remove("staging_id");
     assert!(parse_manifest(&serde_json::to_vec(&value).unwrap()).is_err());
@@ -205,9 +182,6 @@ fn manifest_requires_a_well_formed_staging_id() {
 
 #[test]
 fn ingest_reply_is_status_only_even_for_max_file_count() {
-    // The full RepairResult for MAX_SCRATCH_FILES (1024) outputs
-    // exceeds ingest's 64 KiB reply cap; the wire reply to ingest
-    // carries status only, the full document stays in out/result.json.
     let files = (0..1024)
         .map(|i| {
             let file_name = format!("Artist - Album (2024) [FLAC].part{i:03}.rar");
@@ -243,7 +217,6 @@ fn container_body_carries_only_the_manifest() {
     assert_eq!(value["round"], 1);
     assert_eq!(value["staging_id"], "staging-0000000000000001");
     assert_eq!(value["files"].as_array().unwrap().len(), 2);
-    // No user ids, idempotency keys or credentials reach the Container.
     assert!(value.get("user_id").is_none());
     assert!(value.get("idempotency_key").is_none());
 }
@@ -266,7 +239,6 @@ fn container_replies_classify_for_the_ingest_mapping() {
         }
         other => panic!("expected Forward, got {other:?}"),
     }
-    // Unknown or malformed replies become a retryable container fault.
     match classify_container_reply(200, b"garbage") {
         ContainerOutcome::Forward(status, code) => {
             assert_eq!((status, code), (502, "container_unavailable"))

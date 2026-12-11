@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only release-search benchmark and plan check for the MB mirror.
-
-Connects with PGHOST, PGUSER, ... (no service files; verified TLS), read-only by
-`PGOPTIONS`, an asserted `transaction_read_only` and one READ ONLY snapshot per query that
-ends in ROLLBACK. Each query replays `PgRepo::search` (`SEARCH_SIMILARITY_TIERS`, stop at the
-first full page) and records wall `ms`, an index-only plan check per tier, `--baseline`
-parity with the pre-change SQL in the same snapshot, and `--analyze N` buffers plus an
-artist-lookup loop bound. Exits non-zero if any check failed or a step errored.
-"""
+"""Read-only release-search benchmark and plan check for the MB mirror."""
 
 import argparse
 import json
@@ -28,11 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE_SQL = (ROOT / "src" / "release_search.sql").read_text(encoding="utf-8").rstrip()
 LIB_RS = (ROOT / "src" / "lib.rs").read_text(encoding="utf-8")
 DEADLINE_MS = 1500
-REPLY_TIMEOUT_S = 60  # over the 30 s server statement_timeout
+REPLY_TIMEOUT_S = 60
 MARK = "__search_bench_done__"
 RUST_WS = "".join(c for c in map(chr, range(0x3001)) if c.isspace() and c not in "\x1c\x1d\x1e\x1f")
 
-# The release search before Rank 157, verbatim: it probes mb_artist for every trigram match.
 PRE_CHANGE_RELEASE_SQL = """SELECT r.mbid::text AS mbid, r.title AS label, similarity(r.title, $1) AS score,
        r.artist_mbid::text AS artist_mbid, a.name AS artist_name
 FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid
@@ -40,7 +31,7 @@ WHERE r.title % $1
 ORDER BY score DESC, label ASC, r.mbid ASC"""
 
 
-def tiers() -> list[str]:  # read from the Worker source so the bench cannot drift
+def tiers() -> list[str]:
     match = re.search(r"SEARCH_SIMILARITY_TIERS: \[&str; \d+\] = \[([^\]]*)\]", LIB_RS)
     floors = re.findall(r'"([0-9.]+)"', match.group(1)) if match else []
     if not floors or floors[-1] != "0.3":
@@ -48,7 +39,7 @@ def tiers() -> list[str]:  # read from the Worker source so the bench cannot dri
     return floors
 
 
-def admitted(q: str) -> bool:  # the Worker's trim, 2..=100 chars and no control characters
+def admitted(q: str) -> bool:
     t = q.strip(RUST_WS)
     return 2 <= len(t) <= 100 and not any(unicodedata.category(c) == "Cc" for c in t)
 
@@ -58,7 +49,6 @@ def normalize(q: str) -> str:
 
 
 def literal(value: str) -> str:
-    """A SQL literal that cannot terminate early: hex-encoded, decoded server-side."""
     return f"convert_from(decode('{value.encode('utf-8').hex()}', 'hex'), 'UTF8')"
 
 
@@ -73,7 +63,6 @@ def pg_env() -> dict[str, str]:
 
 
 class Psql:
-    """One `psql` session driven statement by statement, so the tier loop can stop early."""
 
     def __init__(self, env: dict[str, str]):
         self.proc = subprocess.Popen(["psql", "-XAtq", "--no-password", "-F", "\t"], stdin=subprocess.PIPE,
@@ -88,14 +77,14 @@ class Psql:
 
     def send(self, sql: str) -> tuple[list[str], list[float], list[str]]:
         assert self.proc.stdin and self.proc.stdout
-        self.proc.stdin.write(f"\\set LAST_ERROR_SQLSTATE 00000\n{sql}\n\\echo {MARK} :LAST_ERROR_SQLSTATE\n")  # not localized
+        self.proc.stdin.write(f"\\set LAST_ERROR_SQLSTATE 00000\n{sql}\n\\echo {MARK} :LAST_ERROR_SQLSTATE\n")
         self.proc.stdin.flush()
         rows, times, errors = [], [], []
         deadline = time.monotonic() + REPLY_TIMEOUT_S
         while True:
             try:
                 line = self.lines.get(timeout=max(0.0, deadline - time.monotonic()))
-                if time.monotonic() > deadline:  # a line queued after the deadline is still late
+                if time.monotonic() > deadline:
                     raise queue.Empty
             except queue.Empty:
                 self.proc.kill()
@@ -104,7 +93,7 @@ class Psql:
                 break
             line = line.rstrip("\n")
             if line.startswith(MARK + " "):
-                failed = line.split()[-1] != "00000"  # a failed send's output is diagnostics, never rows
+                failed = line.split()[-1] != "00000"
                 return ([] if failed else rows), times, errors + [f"SQLSTATE {line.split()[-1]}"] * failed
             if timing := re.match(r"^Time: ([0-9.]+) ms", line):
                 times.append(float(timing.group(1)))
@@ -131,11 +120,11 @@ def plan_violations(plan: dict, limit: int, analyzed: bool) -> list[str]:
                        for n in artist if analyzed and n.get("Actual Loops", 0) > limit]
 
 
-def page_sql(sql: str, limit: int) -> str:  # one JSON line per row: text cannot fake rows or MARK
+def page_sql(sql: str, limit: int) -> str:
     return f"SELECT to_json(p) FROM ({sql} LIMIT {limit} OFFSET 0) p"
 
 
-def pct(values: list[float], p: float) -> float | None:  # nearest rank, for tiered and baseline
+def pct(values: list[float], p: float) -> float | None:
     ordered = sorted(values)
     return round(ordered[max(0, math.ceil(p * len(ordered)) - 1)], 1) if ordered else None
 
@@ -166,7 +155,7 @@ def record_failed(record: dict) -> bool:
 def run(args: argparse.Namespace) -> int:
     floors = tiers()
     sample = load_sample(args.queries, args.sample, args.seed)
-    (out := Path(args.out)).mkdir(mode=0o700, parents=True)  # fresh and private: never clobber earlier reports
+    (out := Path(args.out)).mkdir(mode=0o700, parents=True)
     psql = Psql(pg_env())
     try:
         psql.send("\\timing on")
@@ -218,7 +207,7 @@ def bench(psql: Psql, floors: list[str], sample: list[str], args: argparse.Names
                 record["baseline_ms"] = round(sum(times), 2)
                 record.update({"baseline_errors": errors} if errors else {"parity": rows == page})
             if not record["errors"] and not record.get("baseline_errors"):
-                record["errors"].extend(psql.send("SET LOCAL plan_cache_mode = force_custom_plan;")[2])  # as the Worker's <=4 runs
+                record["errors"].extend(psql.send("SET LOCAL plan_cache_mode = force_custom_plan;")[2])
                 for tier in record["tiers"]:
                     plan = explain(psql, tier["floor"], "", lit, record)
                     if plan:

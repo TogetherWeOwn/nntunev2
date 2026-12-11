@@ -1,5 +1,3 @@
-"""CLI and heap-admission tests for containers/genre-extract/extract.py (stdlib only)."""
-
 import bz2
 import gzip
 import hashlib
@@ -149,7 +147,6 @@ class GoldenTests(ExtractCase):
             for rf in ROW_FILES:
                 self.assertEqual(read_bytes(os.path.join(out, rf)),
                                  read_bytes(os.path.join(ref, rf)), name)
-        # Hash covers decompressed bytes, so compression does not change it.
         gz = self.ok(self.write_input(gzip.compress(plain, mtime=0), "b.json.gz"))
         self.assertEqual(read_bytes(os.path.join(gz, "manifest.json")),
                          read_bytes(os.path.join(ref, "manifest.json")))
@@ -172,9 +169,9 @@ class FailureTests(ExtractCase):
 
     def test_bad_framing(self):
         lines = entity_lines()
-        self.fails(self.write_input(("\n".join(lines) + "\n").encode()))  # no brackets
-        self.fails(self.write_input(as_array(lines)[:-2]))  # missing closing delimiter
-        self.fails(self.write_input(as_array(lines[:-1]).replace(b"\n]", b",\n]")))  # dangling comma
+        self.fails(self.write_input(("\n".join(lines) + "\n").encode()))
+        self.fails(self.write_input(as_array(lines)[:-2]))
+        self.fails(self.write_input(as_array(lines[:-1]).replace(b"\n]", b",\n]")))
 
     def test_forbidden_json_whitespace_refused(self):
         record = '{"type":"item","id":"Q1"}'

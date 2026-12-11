@@ -1,55 +1,3 @@
-// Independently owned acceptance contract. Builder must not edit this file.
-// Import: named synchronous projectTailEvent(event, policy) from ../project-tail-event.mjs.
-// Command (repo root):
-// node --experimental-vm-modules --test workers/observability/tests/project-tail-event.test.mjs
-//
-// The tests exercise the actual ESM in an isolated VM, with imports, ambient I/O,
-// logging, clocks, random values, timers and environment access forbidden. This
-// is a dependency-free projector, not a Tail consumer or an alerting deployment.
-// No cross-delivery deduplication is promised: each call is one invocation.
-//
-// Frozen v1 schema (no additional fields; http_status is omitted when unknown):
-// {schema_version: 1, service: 'api', environment: 'staging', outcome:
-//  'ok'|'exception'|'exceeded_cpu'|'exceeded_memory'|'unknown', http_status?: 100..599,
-//  failure_flags: {http_5xx: boolean, exception: boolean, exceeded_cpu: boolean,
-//                  exceeded_memory: boolean},
-//  build_sha: lowercase40hex|'unknown', release: lowercase40hex|'unknown',
-//  route: allowlisted|'unknown', error_class: allowlisted|'unknown'}
-// All returned objects are synchronous JSON data, never a batch or Promise.
-// Invalid policy, malformed root event or nonmatching producer => null, no throw.
-// Unknown outcome/status is not evidence of health (or of an HTTP 500).
-//
-// Source status is Tail invocation.event.response.status, never request.status,
-// top-level response/status, or a log field. Non-fetch/missing response omits it.
-// Identity/grouping comes only from JSON strings in logs[].message[] containing
-// the API's EXACT six-key served envelope. Additional source keys are untrusted.
-// Every matching served record must have equal valid build_sha/release. One bad
-// pair or any conflict poisons BOTH identities. Repeated equal pairs are fine.
-// Group values are exact allowlist matches (no trim/case fold/path derivation);
-// a missing, invalid or conflicting value produces 'unknown' for that group.
-//
-// Bounds: <=64 logs, <=4 messages/log, <=16384 UTF-8 bytes/string BEFORE parsing.
-// Any truncated/oversized scan or malformed logs/message container makes ALL
-// identity/grouping unknown, even after an early valid record. Malformed JSON
-// and non-string messages within valid containers are ignored. Platform outcome,
-// exceptions and HTTP status remain usable independently of all log scanning.
-// Empty/missing logs are a complete scan with no identity. Exceptions are flagged
-// by a nonempty array or outcome='exception', never by log level or error text.
-//
-// Policy: {script_name: 'nntune-api-staging', service: 'api', environment: 'staging',
-//          routes: string[], error_classes: string[]} — all five are required.
-// This v1 slice accepts ONLY that explicit producer/label triple (the
-// staging API's deploy-time Tail config). Each allowlist is finite (0..64 entries). Routes are canonical
-// uppercase HTTP method + space + safe absolute path/template, <=128 characters;
-// no URL, query, fragment, whitespace/control or dynamic identifier expansion.
-// Error classes match [a-z][a-z0-9_]{0,63}. No coercion or policy defaults.
-// Trusted source envelope keys: ts, level, worker, trace_id, event, fields;
-// worker='api', event='api.request.served', fields is flat scalar/null data.
-// See docs/logging-standard.md; source identity is fields.build_sha/release.
-// The complete valid served-envelope schema (including ts/level/trace_id) is
-// required. Unknown extra fields INSIDE fields are never copied to output.
-// Tests only: no source placeholder; the Builder adds the module, README and CI.
-
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
@@ -58,7 +6,6 @@ import vm from 'node:vm';
 const MODULE_URL = new URL('../project-tail-event.mjs', import.meta.url);
 const SHA_A = '0123456789abcdef0123456789abcdef01234567';
 const SHA_B = 'fedcba9876543210fedcba9876543210fedcba98';
-// All canaries are deliberately synthetic, never credentials or real user data.
 const CANARIES = [
   'SYNTHETIC_SECRET_NEVER_EMIT_713',
   'synthetic-person-713@example.invalid',
@@ -120,8 +67,6 @@ try {
   await module.evaluate({ timeout: 1000 });
   namespace = module.namespace;
 } catch (error) {
-  // Deliberately no fake implementation or source placeholder. Missing behavior
-  // becomes an assertion failure, not an uncaught module-resolution exception.
   loadFailure = error.code === 'ENOENT' ? 'missing projector module' : 'projector did not load safely';
 }
 
@@ -217,7 +162,6 @@ function deepFreeze(value) {
   return value;
 }
 
-// Break caught: a failure-only projector loses the future error-rate denominator.
 test('healthy invocation is one exact-schema observation with validated source identity', () => {
   assert.deepEqual(project(invocation()), expected());
 });
@@ -262,8 +206,6 @@ test('allowlists at the exact finite cap remain valid', () => {
     expected({ error_class: 'internal_error' }));
 });
 
-// Break caught: conflating outcome and status, or emitting separate observations
-// for each flag on one invocation. Expectations are independent literal tables.
 const outcomes = [
   ['ok', 200, [], 'ok', [false, false, false, false]],
   ['ok', 204, [], 'ok', [false, false, false, false]],
@@ -357,8 +299,6 @@ test('conflicting grouping becomes unknown independently of a consistent release
   assert.deepEqual(result, expected({ route: 'unknown' }));
 });
 
-// Break caught: unbounded scanning or partial-scan identity laundering. The
-// UTF-8 guard above also detects oversized strings passed to JSON.parse.
 test('last permitted log entry and message are inspected', () => {
   const logs = Array.from({ length: 63 }, () => ({ message: ['ordinary log'] }));
   logs.push({ message: ['ordinary log', null, false, served()] });
@@ -424,8 +364,6 @@ test('missing logs still produces a denominator observation with unknown identit
   assert.deepEqual(project(event), expected({ build_sha: 'unknown', release: 'unknown', route: 'unknown' }));
 });
 
-// Break caught: pass-through data, object spread, URL rendering, mutation, or
-// deriving results from clocks/environment/network instead of explicit inputs.
 test('secrets/PII and unknown fields never escape in output, throws or diagnostics', () => {
   const event = withMessages([served({
     authorization: CANARIES[0], email: CANARIES[1], tenant_id: CANARIES[2],

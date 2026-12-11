@@ -6,7 +6,6 @@ description = "NNTune v2 transcode Worker (no public routes): streams one staged
 license = "MIT"
 
 [lib]
-# cdylib for the worker; rlib so tests/ integration targets can link the crate.
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
@@ -18,7 +17,6 @@ serde-wasm-bindgen = "0.6"
 nntune-core = { version = "0.1.0", path = "../../crates/nntune-core", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# `#[durable_object]` expands to `#[wasm_bindgen]` items resolved by name.
 wasm-bindgen = "0.2.129"
 
 [dev-dependencies]

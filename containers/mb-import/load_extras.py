@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Load the ETL's extra-table sidecars (migration 0087) into the mirror.
-
-    python3 -I load_extras.py [--only mb_<table> ...] [--dry-run] <curated-dir>
-
-One transaction per table: refuse a non-empty table, COPY the sidecar in, record
-the ledger row. The connection comes from the libpq PG* environment, as for
-refresh.py; credentials never reach argv or output.
-"""
+"""Load the ETL's extra-table sidecars (migration 0087) into the mirror."""
 
 import argparse
 import gzip
@@ -17,10 +10,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-# table -> (sidecar name, sidecar columns). A column is a table column name or
-# "-" for a field the table does not keep. Every sidecar ends with the ETL's
-# dump timestamp, the last "-" (artist_genre, written by wikidata_genres.py, has none). Rows load in this order; it does not matter, as
-# the tables have no foreign keys.
 SIDECARS = {
     "mb_area": ("area", "mbid name iso_3166_1 -"),
     "mb_artist_info": ("artist_info", "artist_mbid area_mbid begin_area_mbid begin_date begin_prec "
@@ -56,7 +45,6 @@ def locate(directories, sidecar):
 
 
 def rows(path, width):
-    """Yield each line of a sidecar, refusing a short, long or unterminated row."""
     with (gzip.open(path, "rb") if path.suffix == ".gz" else open(path, "rb")) as source:
         for number, line in enumerate(source, 1):
             if not line.endswith(b"\n") or line.count(b"\t") + 1 != width:
@@ -124,7 +112,7 @@ def load(table, columns, path, digest, count):
             problem = LoadError("sidecar changed while loading")
             write(b"ROLLBACK;\n")
     except BrokenPipeError:
-        pass  # psql stopped early; finish() reports why
+        pass
     except LoadError as error:
         problem = error
         process.kill()

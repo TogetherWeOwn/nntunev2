@@ -1,39 +1,3 @@
-// Sustained health-red verdict-to-alert payload renderer. Pure, deterministic
-// and side-effect-free: no imports, network, environment reads, logging,
-// clocks, randomness, timers or storage. Renders one breach verdict from
-// evaluateHealthWindow plus caller context into an alert payload object
-// ({content, embeds}) shaped for a Discord webhook body; every other input
-// fails closed to null — never a fabricated alert, never a throw.
-//
-// Validation (all required, no coercion or defaults; extras ignored):
-// verdict: {schema_version: 1, service: 'api', environment: 'staging',
-//   verdict: 'breach', reason: 'breach',
-//   counts: {valid: integer >= 0, red: integer 0..valid,
-//     malformed: integer >= 0},
-//   longest_red_span_ms: integer >= 0,
-//   red_for_ms: integer 1..3600000}
-// Only the exact pair verdict 'breach' + reason 'breach' renders. Coherence
-// is longest_red_span_ms >= red_for_ms only; a span below the threshold
-// contradicts the breach and fails closed. The renderer does not re-derive
-// evaluator semantics beyond this frozen contract.
-// context: {logsUrl, windowLabel}, both non-empty strings; logsUrl must
-// match /^https?:\/\/[^\/\s]\S*$/ (http/https, no whitespace) and parse
-// via WHATWG URL with an http/https protocol and a non-empty hostname;
-// windowLabel must contain a non-space character.
-//
-// Bounds: content <= 2000 chars, exactly one embed, payload total
-// <= 6000 chars, <= 25 fields per embed, field names 1..256 chars,
-// field values 1..1024 chars. Present-but-oversized values are tolerated
-// and bounded, never rejected: oversized strings truncate to a prefix
-// plus "…" (U+2026), dropping a trailing high surrogate so truncation
-// never emits a lone surrogate; identical input always yields
-// byte-identical output. Build-SHA correlation flows through the logs URL
-// only; health samples carry no release identity, so the renderer invents
-// none.
-// This module is not wired or deployed: no consumer, schedule, delivery,
-// dashboard, or live alerting reads from it, and it carries no webhook
-// URL or secret.
-
 const SCHEMA_VERSION = 1;
 const EXPECTED_SERVICE = 'api';
 const EXPECTED_ENVIRONMENT = 'staging';
@@ -117,10 +81,6 @@ function extractVerdict(verdict) {
 }
 
 function isValidLogsUrl(logsUrl) {
-  // Shape first (http/https with no whitespace), then WHATWG parsing: the
-  // regex alone admits host-less URLs such as "https://?x=1" that would
-  // render a dead logs link instead of failing closed. Pure string work,
-  // no network; the original string is rendered verbatim on success.
   if (typeof logsUrl !== 'string' || !LOGS_URL_RE.test(logsUrl)) return false;
   try {
     const parsed = new URL(logsUrl);

@@ -1,5 +1,3 @@
-"""Exercise load_extras.py: file checks offline, loading against a disposable PostgreSQL."""
-
 import gzip
 import hashlib
 import os
@@ -29,7 +27,6 @@ REC, WORK, REL, LABEL, LABEL2, AREA, GENRE, RG = (f"{i}{i}" * 4 + "-0000-4000-80
                                                        for i in "abcdef12")
 NULL = "\\N"
 
-# Rows in sidecar shape, trailing timestamp included. A few per sidecar.
 FIXTURE = {
     "mb_area": [[AREA, "Austria", "AT"], [A, "Vienna", NULL]],
     "mb_artist_info": [[A, AREA, NULL, "1990-01-01", "4", NULL, NULL, "f"],
@@ -54,7 +51,6 @@ FIXTURE = {
 def write_fixture(directory, gzipped=("mb_area", "mb_artist_link")):
     for table, (sidecar, spec) in load_extras.SIDECARS.items():
         columns = spec.split()
-        # Ignored mid-row columns carry a marker the loader must drop.
         lines = []
         for row in FIXTURE[table]:
             kept = iter(row)
@@ -85,7 +81,7 @@ class OfflineTest(unittest.TestCase):
         created = set(re.findall(r"CREATE TABLE IF NOT EXISTS public\.(\w+)", sql))
         self.assertEqual(created - {"mb_extras_load"}, set(load_extras.SIDECARS))
         for table, (_, spec) in load_extras.SIDECARS.items():
-            if table != "mb_artist_genre":  # wikidata_genres.py writes no timestamp
+            if table != "mb_artist_genre":
                 self.assertEqual(spec.split()[-1], "-", f"{table} sidecar must end with the dump timestamp")
 
     def test_dry_run_counts_rows_and_hashes_decoded_bytes(self):
@@ -153,7 +149,6 @@ class PostgresTest(unittest.TestCase):
             self.assertEqual(columns.split(), sorted(kept), table)
 
     def test_loads_the_etl_expected_sidecars(self):
-        # The loader's column order must match what etl.py writes, not only the hand-made fixture.
         expected = IMPORT / "tests" / "expected" / "extras"
         for table, (sidecar, _) in load_extras.SIDECARS.items():
             if not (expected / f"mbdump-{sidecar}.tsv").is_file():
@@ -169,7 +164,6 @@ class PostgresTest(unittest.TestCase):
         for table in load_extras.SIDECARS:
             self.assertEqual(self.count(table), len(FIXTURE[table]), table)
         self.assertEqual(self.count("mb_extras_load"), len(load_extras.SIDECARS))
-        # Ignored columns dropped, escapes decoded, NULL spelled \N, padded dates and times kept.
         self.assertEqual(self.sql("SELECT name FROM mb_artist_alias WHERE locale = ''"), "Café")
         self.assertEqual(self.sql("SELECT name FROM mb_artist_alias WHERE locale = 'en'"), "Jazz\tQuartet")
         self.assertEqual(self.sql("SELECT begin_date, begin_prec, end_date IS NULL FROM mb_artist_info "
@@ -182,14 +176,12 @@ class PostgresTest(unittest.TestCase):
                          hashlib.sha256((self.dir / "mbdump-genre.tsv").read_bytes()).hexdigest() + "|2")
         self.assertNotIn("synthetic-fixture-only", result.stdout + result.stderr)
 
-        # Same sidecars again: every table skipped, nothing rewritten.
         before = self.sql("SELECT string_agg(xmin::text, ',') FROM mb_genre")
         again = run(self.dir, env=self.env)
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(again.stdout.count("already loaded, skipped"), len(load_extras.SIDECARS))
         self.assertEqual(self.sql("SELECT string_agg(xmin::text, ',') FROM mb_genre"), before)
 
-        # A different sidecar for a loaded table is refused before anything loads.
         self.sql("TRUNCATE mb_area; DELETE FROM mb_extras_load WHERE table_name = 'mb_area'")
         (self.dir / "mbdump-genre.tsv").write_text(f"{GENRE}\tjazz fusion\t{TS}\n")
         refused = run(self.dir, env=self.env)

@@ -1,7 +1,3 @@
-//! Behaviour tests for the piece protocol. `vectors.json` was computed by
-//! `gen_vectors.py` with Python `cryptography`, not by this crate, so a match
-//! means this crate agrees with an independent implementation.
-
 use nntune_piece::{
     open_piece, seal_piece, Agreement, Epoch, Error, Header, PieceGeometry, PieceIndex, PieceKey,
     PieceSlot, PlayId, PublicKey, SealedPiece, SharedSecret, TrackId, TransportKey, SUBCHUNK_BYTES,
@@ -75,8 +71,6 @@ fn transport(v: &Value) -> TransportKey {
     TransportKey::from_bytes(arr(&a["transport"]))
 }
 
-/// Opens like the engine: derive the key from the header against the piece it
-/// asked for, then open every sub-chunk.
 fn engine_open(
     transport: &TransportKey,
     expected: &PieceSlot<'_>,
@@ -396,8 +390,6 @@ fn reordered_truncated_and_spliced_subchunks_are_refused() {
         Err(Error::Auth)
     );
 
-    // Same key, only the unauthenticated-looking `expires_at` differs: the
-    // header is in the AAD, so a body moved under it still fails.
     let later = Header {
         expires_at: header.expires_at.wrapping_add(1),
         ..header

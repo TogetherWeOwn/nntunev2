@@ -1,12 +1,3 @@
-//! Regression guards for the `packet_id_conflict` guarantees claimed in
-//! the attestation and the `PacketLedger::packet_id_conflicts` doc comment:
-//! sticky, exactly one breach per conflicted sequence, and sequence order.
-//!
-//! The paired acceptance contract lives in the protected
-//! `tests/packet_id_conflicts.rs` (owned by the Test Author — never edited
-//! here); these tests pin the three behaviours the reviewer mutated
-//! (dedupe guard, sticky pin, sort) against the same public surface
-//! (`records()`, `packet_id_conflicts()`, and the SLO probe report).
 use nntune_mb::replication::{PacketLedger, ReplicationSloProbe};
 
 fn record(
@@ -23,7 +14,6 @@ fn record(
 fn repeated_conflicting_writes_yield_exactly_one_breach() {
     let mut ledger = PacketLedger::default();
     record(&mut ledger, "id-A", 5, 1_000, 1_120);
-    // Invalid timestamps must still preserve the identity-conflict signal.
     record(&mut ledger, "id-B", 5, 2_000, 1_999);
     assert_eq!(ledger.packet_id_conflicts(), vec![5]);
     record(&mut ledger, "id-B", 5, 2_000, 2_600);
@@ -53,8 +43,6 @@ fn same_id_rerecord_after_conflict_does_not_clear_the_conflict() {
     let mut ledger = PacketLedger::default();
     record(&mut ledger, "id-A", 5, 1_000, 1_120);
     record(&mut ledger, "id-B", 5, 2_000, 2_600);
-    // A later retry with the original identity must not clear the pin:
-    // the first record stays and the probe must not read green.
     record(&mut ledger, "id-A", 5, 1_000, 1_120);
 
     assert_eq!(ledger.packet_id_conflicts(), vec![5]);

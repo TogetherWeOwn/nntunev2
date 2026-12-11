@@ -10,7 +10,6 @@ pub(crate) const KEY: &str = "test-key-1";
 
 pub(crate) type Reply = Result<HttpResponse, TransportError>;
 
-/// Scripted transport: replies in order, records requests and sleeps.
 #[derive(Default)]
 pub(crate) struct Script {
     replies: RefCell<VecDeque<Reply>>,
@@ -51,7 +50,6 @@ pub(crate) fn client(s: &Script) -> HttpMusicSource<&Script> {
     HttpMusicSource::new(MusicSourceConfig::from_settings(base, KEY).unwrap(), s)
 }
 
-/// Poll once: scripted transports never pend.
 pub(crate) fn run<F: Future>(f: F) -> F::Output {
     let mut f = pin!(f);
     match f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
@@ -127,7 +125,6 @@ fn caps_auth_and_bad_bodies_are_not_retried() {
         (reply(422, r#"{"error":"no_streamable_tracks"}"#), BadRequest),
         (reply(200, "not json"), BadResponse("invalid JSON")),
         (reply(200, &big), BadResponse("response too large")),
-        // A redirect the Worker transport surfaces (manual mode) is never followed.
         (reply(302, ""), Server { status: 302 }),
         (reply(409, ""), Server { status: 409 }),
         (reply(501, ""), Server { status: 501 }),

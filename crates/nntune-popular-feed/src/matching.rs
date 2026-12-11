@@ -1,11 +1,3 @@
-//! Matching: resolves each planned [`Candidate`] to one MusicBrainz
-//! recording through the request matcher in `nntune-music-source`, then
-//! re-checks the blocklist against that recording's full artist credit.
-//!
-//! A mirror-confirmed recording MBID is used as given; otherwise
-//! [`match_track`] decides. Charts carry no length, so artist-and-title
-//! rows wait for admin review unless an ISRC settles them. Dormant.
-
 use crate::plan::Candidate;
 use crate::settings::Settings;
 use crate::{is_mbid, FeedError};
@@ -25,7 +17,6 @@ pub struct Credit {
     pub artist_mbids: Vec<String>,
 }
 
-/// MusicBrainz mirror reads, filled in by the wiring slice.
 #[allow(async_fn_in_trait)] // Isolate-local I/O.
 pub trait Mirror {
     /// The recording and its full artist credit; `None` when the mirror
@@ -36,7 +27,6 @@ pub trait Mirror {
     async fn evidence(&self, track: &SourceTrack) -> Result<MbEvidence, FeedError>;
 }
 
-/// How a candidate reached its recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Basis {
     Mbid,
@@ -50,7 +40,6 @@ pub enum Resolution {
         recording_mbid: String,
         basis: Basis,
     },
-    /// The matched recording credits a blocked artist.
     BlockedArtist,
     /// The chart's recording MBID and its ISRC name different recordings
     /// (merged sightings of two edits); waits for admin review.
@@ -65,8 +54,6 @@ pub struct Resolved {
     pub resolution: Resolution,
 }
 
-/// The matcher's view of a chart entry. Charts give no length, album or
-/// barcode; the source ID is a stable local label, never sent anywhere.
 fn source_track(c: &Candidate) -> SourceTrack {
     let e = &c.entry;
     SourceTrack {
@@ -84,7 +71,6 @@ fn source_track(c: &Candidate) -> SourceTrack {
     }
 }
 
-/// Mirror lookups that may confirm a chart MBID against its ISRC.
 const MAX_ISRC_ROWS: usize = 10;
 
 /// Resolves one candidate. Mirror failures are returned, not reviewed.
@@ -106,7 +92,6 @@ pub async fn resolve<M: Mirror>(
                 recording_mbid,
                 basis: MatchBasis::ArtistTitleLength,
             } => (recording_mbid, Basis::ArtistTitle),
-            // A barcode match (no chart supplies one) is ISRC-confirmed too.
             MatchOutcome::RecordingMatch { recording_mbid, .. }
             | MatchOutcome::Match { recording_mbid, .. } => (recording_mbid, Basis::Isrc),
             MatchOutcome::NeedsReview { reasons } => return Ok(Resolution::Review(reasons)),
@@ -115,8 +100,6 @@ pub async fn resolve<M: Mirror>(
     let Some(credit) = mirror.recording(&mbid).await? else {
         return Ok(Resolution::Review(vec![ReviewReason::NoCandidate]));
     };
-    // A merged candidate may carry an MBID from one chart and an ISRC from
-    // another: the MBID must be one of the ISRC's recordings, if it has any.
     if let (Basis::Mbid, Some(isrc)) = (basis, &track.isrc) {
         let evidence = mirror.evidence(&track).await?;
         let carries = |r: &&MbRecording| {

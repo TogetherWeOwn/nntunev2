@@ -81,7 +81,6 @@ def read_snapshot(tables, probes):
     ]
     for table in TABLES:
         digest = tables[table]["sha256"]
-        # The table is a constant and the digest has passed the hex allowlist.
         statements.append(f"""SELECT json_build_array(
             (SELECT lines_done FROM public.mb_import_cursor
              WHERE table_name = '{table}' AND dump_id = '{digest}'),

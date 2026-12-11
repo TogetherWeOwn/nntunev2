@@ -39,7 +39,6 @@ VARIANTS = ("plain", "scene", "underscore", "upper")
 
 
 def copy_text(field: str) -> str | None:
-    """PostgreSQL COPY text decoding for the few escapes names carry."""
     if field == NULL:
         return None
     if "\\" not in field:
@@ -126,7 +125,6 @@ def _strip_trailing_counter(trimmed: str) -> str | None:
 
 
 def derive_upload_query(subject: str) -> str | None:
-    """Port of ingest `derive_upload_query` for one subject."""
     before_quote = subject.split('"')[0]
     candidate = before_quote.replace(".", " ").replace("_", " ").strip().rstrip("-").strip()
     while True:
@@ -154,7 +152,6 @@ def _fold_dashes(text: str) -> str:
 
 
 def album_retrieval_query(query: str) -> str | None:
-    """Port of ingest `album_retrieval_query`: the album side of `A - B`."""
     folded = _fold_dashes(query)
     if " - " not in folded:
         return None
@@ -180,7 +177,6 @@ def subject_for(artist: str, title: str, variant: str) -> str:
 
 
 def search_q(subject: str) -> str | None:
-    """The `q` ingest sends for a subject (album side when it splits)."""
     query = derive_upload_query(subject)
     if query is None:
         return None
@@ -202,8 +198,6 @@ def curated(directory: Path, table: str) -> Path:
 
 
 def query_group(q: str) -> str:
-    # Conservative grouping also excludes casing, accents and punctuation
-    # variants of tuning queries, not just byte-identical query strings.
     return normalize_match_text(ascii_fold(q))
 
 

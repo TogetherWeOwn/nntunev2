@@ -1,17 +1,3 @@
-//! Offsite backup bundle format (v1).
-//!
-//! A bundle is a directory — the unit the operator copies to R2
-//! (`offsite/<env>/...`, see `docs/offsite-backup-runbook.md`). Every
-//! file except the manifest itself is content-addressed by SHA-256 in
-//! the manifest, so `verify_bundle` detects truncation or corruption
-//! before any restore. The manifest itself is unauthenticated, so it
-//! is not tamper evidence on its own: tampering that rewrites both a
-//! file and its manifest entry is caught downstream by the AEAD row
-//! verification (`verify_rows`), which fails closed. The bundle carries ciphertext and wrapped keys
-//! only: KEK values never appear here (keyring entries are version
-//! numbers only, never material; date ranges live in the operator
-//! manifest, not the bundle).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -24,10 +10,8 @@ use sha2::{Digest, Sha256};
 /// newer versions fail-closed.
 pub const BUNDLE_FORMAT_VERSION: u32 = 1;
 pub const MANIFEST_FILE: &str = "manifest.json";
-/// Bound metadata allocation independently of the size of the backup files.
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 
-/// One content file inside the bundle, addressed by SHA-256.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BundleFile {
     pub path: String,
@@ -35,25 +19,17 @@ pub struct BundleFile {
     pub bytes: u64,
 }
 
-/// Row counts per dumped table (source of the "object counts" drill
-/// evidence). No row contents live in the manifest.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TableCount {
     pub table: String,
     pub rows: u64,
 }
 
-/// Keyring coverage metadata: which KEK versions the backed-up rows
-/// reference. Version numbers only — never key material, and no date
-/// ranges: the active date ranges live in the operator keyring
-/// manifest (`docs/offsite-backup-runbook.md` §1), which this bundle
-/// manifest only mirrors by version.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KeyringCoverage {
     pub versions: Vec<u32>,
 }
 
-/// Bundle manifest: the only file read before verification.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Manifest {
     pub format_version: u32,
@@ -90,7 +66,6 @@ impl core::fmt::Display for BundleError {
     }
 }
 
-// Parser diagnostics and file paths may contain member data.
 impl core::fmt::Debug for BundleError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         core::fmt::Display::fmt(self, f)
@@ -115,10 +90,6 @@ fn hex_of(bytes: &[u8]) -> String {
     s
 }
 
-/// In-progress bundle writer. Files are staged under `dir`, then
-/// [`finish`] hashes every staged file and writes the manifest last,
-/// so a crashed write never leaves a manifest pointing at partial
-/// files.
 pub struct BundleWriter {
     dir: PathBuf,
     env: String,
@@ -147,8 +118,6 @@ fn missing(rel: &str) -> BundleError {
     BundleError::MissingFile { path: rel.into() }
 }
 
-/// Check each directory before descending so a static symlink cannot redirect
-/// a read or write. The caller owns the scratch tree and keeps it stable.
 fn entry_path(dir: &Path, rel: &str, create_parents: bool) -> Result<PathBuf, BundleError> {
     // Normalize a trailing slash or "." before checking the root itself.
     let mut path: PathBuf = dir.components().collect();
@@ -218,7 +187,6 @@ impl BundleWriter {
         }
     }
 
-    /// Stage one new file under its canonical bundle-relative path.
     pub fn stage_file(&mut self, rel: &str, bytes: &[u8]) -> Result<(), BundleError> {
         let key = content_path_key(rel)?;
         if self.staged.contains_key(&key) {
@@ -273,7 +241,6 @@ impl BundleWriter {
     }
 }
 
-/// Read bounded manifest metadata and reject invalid format versions and paths.
 pub fn read_manifest(dir: &Path) -> Result<Manifest, BundleError> {
     let file = open_bundle_file(dir, MANIFEST_FILE)?;
     let mut raw = Vec::new();
@@ -297,9 +264,6 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest, BundleError> {
     Ok(manifest)
 }
 
-/// Verify every manifest-listed regular file against its size and SHA-256.
-/// The caller must keep the offline bundle tree stable through verification
-/// and any subsequent restore reads.
 pub fn verify_bundle(dir: &Path) -> Result<Manifest, BundleError> {
     let manifest = read_manifest(dir)?;
     for f in &manifest.files {
@@ -367,8 +331,6 @@ mod tests {
         let mut w = writer_in(&dir);
         w.stage_file("blobs/x.bin", b"secretbox-bytes").unwrap();
         w.finish().unwrap();
-        // Swap a verified file for a symlink to bytes outside the
-        // bundle: verification must refuse, not follow.
         let outside =
             std::env::temp_dir().join(format!("nntune-backup-test-{}-outside", std::process::id()));
         std::fs::write(&outside, b"secretbox-bytes").unwrap();
@@ -390,9 +352,6 @@ mod tests {
         let mut w = writer_in(&dir);
         w.stage_file("blobs/x.bin", b"secretbox-bytes").unwrap();
         w.finish().unwrap();
-        // Swap the intermediate directory for a symlink to a
-        // lookalike tree outside the bundle: verification must refuse,
-        // not follow it — even though the final file name resolves.
         let outside = std::env::temp_dir().join(format!(
             "nntune-backup-test-{}-outside-dir",
             std::process::id()
@@ -500,8 +459,6 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
 
-        // Verify-time: a crafted manifest listing a drive-qualified
-        // path refuses before any read, not after joining.
         let dir =
             std::env::temp_dir().join(format!("nntune-backup-test-{}-{}", std::process::id(), 7));
         let _ = std::fs::remove_dir_all(&dir);

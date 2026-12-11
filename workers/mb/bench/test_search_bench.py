@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline tests for `search_bench.py`'s pure checks. No database."""
 
 import json
 import os

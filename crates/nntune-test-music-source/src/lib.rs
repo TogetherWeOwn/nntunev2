@@ -1,8 +1,3 @@
-//! In-process stub of the generic music-source API (wire contract v2).
-//!
-//! Tests call [`MusicSourceStub::handle`] as their HTTP transport, with the
-//! clock injected as `now` (unix seconds). See `README.md` for the contract.
-
 mod delivery;
 pub mod flac;
 mod jobs;
@@ -14,7 +9,6 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
-/// One fetchable track in the stub catalogue.
 #[derive(Clone, Debug)]
 pub struct CatalogueTrack {
     pub source_id: String,
@@ -27,37 +21,26 @@ pub struct CatalogueTrack {
     pub disc_number: u32,
     pub track_number: u32,
     pub duration_ms: u32,
-    /// Synthesized FLAC with every metadata field above embedded as a tag.
     pub flac: Vec<u8>,
 }
 
-/// Synthetic barcode of the default album.
 pub const DEFAULT_UPC: &str = "000000026123";
 
 #[derive(Clone, Debug)]
 pub struct StubConfig {
-    /// Public base URL used in signed file links (no trailing `/`).
     pub base_url: String,
     pub api_keys: Vec<String>,
-    /// Maximum queued + running jobs per key.
     pub concurrency_cap: usize,
-    /// Lifetime of signed file links (1..=900 s), and the secret that signs them.
     pub link_ttl_secs: u64,
     pub link_secret: Vec<u8>,
     pub catalogue: Vec<CatalogueTrack>,
-    /// Seconds after creation at which a job turns `running`, then terminal.
     pub start_after_secs: u64,
     pub complete_after_secs: u64,
-    /// Jobs for these source ids end `failed` instead of `completed`.
     pub fail_source_ids: Vec<String>,
 }
 
 impl StubConfig {
-    /// Album `alb-1` (UPC [`DEFAULT_UPC`], ISRCs ZZNNT2600001-2) plus the
-    /// single `trk-3` with only an ISRC. All identifiers are synthetic.
     pub fn with_default_catalogue(api_key: &str) -> Self {
-        // (n, album, title, track): track `trk-<n>` has ISRC `ZZNNT260000<n>`;
-        // album `alb-1` is "Stub Album" with a UPC, `alb-2` a bare single.
         let rows = [
             (1, 1, "First Light", 1),
             (2, 1, "Second Wind", 2),
@@ -112,8 +95,6 @@ impl StubConfig {
 #[derive(Clone, Debug, Default)]
 pub struct Request {
     pub method: String,
-    /// Path plus optional query, e.g. `/v1/match?isrc=X`. A full URL is
-    /// also accepted; scheme and authority are ignored.
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
@@ -132,7 +113,6 @@ impl Response {
     }
 }
 
-/// What the stub saw, for assertions (e.g. the key never travels in a URL).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
     pub method: String,
@@ -168,8 +148,6 @@ fn respond(status: u16, body: Value) -> Response {
 }
 
 fn split_url(url: &str) -> (String, BTreeMap<String, String>) {
-    // Only an absolute URL (no leading `/`) carries a scheme and authority;
-    // `://` inside a query value must not be mistaken for one.
     let rest = match url.split_once("://") {
         Some((_, r)) if !url.starts_with('/') => r.find('/').map_or("/", |i| &r[i..]),
         _ => url,
@@ -186,8 +164,6 @@ fn split_url(url: &str) -> (String, BTreeMap<String, String>) {
     (path.to_string(), params)
 }
 
-/// Form-style percent-decoding on bytes; an escape needs exactly two ASCII
-/// hex digits, anything else stays literal.
 fn decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -218,12 +194,7 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
 }
 
 impl MusicSourceStub {
-    /// Panics unless links sit on a public `https://` DNS name with no port
-    /// or path and live 1 to 900 seconds. That is stricter than the client,
-    /// which also accepts public IPs, ports and base paths.
     pub fn new(config: StubConfig) -> Self {
-        // A DNS name of 2+ letter-digit-hyphen labels with an alphabetic TLD,
-        // so no path, port, userinfo, IP literal or single-label host.
         let host = config.base_url.strip_prefix("https://").unwrap_or_default();
         let labels: Vec<&str> = host.split('.').collect();
         let ldh = |l: &&str| {
@@ -249,12 +220,10 @@ impl MusicSourceStub {
         }
     }
 
-    /// Requests seen so far, oldest first.
     pub fn seen(&self) -> Vec<Seen> {
         self.state.lock().unwrap().seen.clone()
     }
 
-    /// Serve one request at time `now` (unix seconds).
     pub fn handle(&self, request: &Request, now: u64) -> Response {
         let mut state = self.state.lock().unwrap();
         let (path, query) = split_url(&request.url);

@@ -1,18 +1,3 @@
-//! Run the Worker's snapshot read path against local snapshot files
-//! (phase 0 spike): the recall measurement uses exactly the code the
-//! `R2SnapshotRepo` Worker serves, only the byte source differs.
-//!
-//! ```text
-//! snapshot_eval search <snap_dir> < golden.tsv > hits.tsv
-//! snapshot_eval lookup <snap_dir> <artist|release|recording> < mbids.txt
-//! ```
-//!
-//! `golden.tsv` rows are `id\tq` (extra columns ignored); `q` is normalized
-//! like the HTTP layer (trimmed, lowercased, whitespace collapsed) and the
-//! top 5 hits are written as `id\trank\tmbid\ttitle\tartist_name\tscore`.
-//! `lookup` prints `found`/`missing` counts and exits non-zero on a missing
-//! MBID (the input is sampled from the same dump, so every one must hit).
-
 use nntune_mb::snapshot::{RangeSource, SnapshotRepo};
 use nntune_mb::{Kind, MbRepo, RepoError, RepoStage};
 use std::future::Future;
@@ -20,7 +5,6 @@ use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::task::{Context, Poll, Waker};
 
-/// Snapshot objects as files in one directory (object key = file name).
 struct DirSource {
     dir: PathBuf,
 }
@@ -53,7 +37,6 @@ impl RangeSource for DirSource {
     }
 }
 
-/// File reads complete synchronously, so every future is ready at once.
 fn block_on<F: Future>(future: F) -> F::Output {
     let mut cx = Context::from_waker(Waker::noop());
     let mut future = Box::pin(future);
@@ -64,8 +47,6 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// The HTTP layer's search normalization (trim, lowercase, collapse runs
-/// of whitespace) — the repository receives this form.
 fn normalize_query(raw: &str) -> String {
     raw.trim()
         .to_lowercase()

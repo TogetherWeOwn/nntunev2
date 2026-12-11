@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Offline unit tests for pg-env.sh: DATABASE_URL -> libpq PG* env.
-#
-# pg-env.sh must keep accepting every form the old `psql "$DATABASE_URL"`
-# connection argument accepted (a postgres URI, a libpq keyword/value
-# conninfo string, or a bare database name), decode percent-encoded and
-# quoted/escaped credentials exactly once, preserve URI query options,
-# leave PG* variables the input does not specify untouched (libpq
-# precedence parity), and refuse malformed or unmappable input without
-# ever printing a credential value. Synthetic values only; no network,
-# no database.
 set -uo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,23 +9,23 @@ failures=0
 passes=0
 ok() { passes=$((passes + 1)); echo "ok: $1"; }
 bad() { failures=$((failures + 1)); echo "FAIL: $1" >&2; }
-check_eq() { # desc want got
+check_eq() {
   if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1 (want [$2], got [$3])"; fi
 }
 
 err_file="$(mktemp)"
 trap 'rm -f "$err_file"' EXIT
 
-run_ok() { # desc -- expects configure to succeed; caller checks PG* vars
-  export DATABASE_URL # configure unsets it, so re-export for every case
+run_ok() {
+  export DATABASE_URL
   if configure_pg_env_from_database_url 2>"$err_file"; then
     ok "$1: accepted"
   else
     bad "$1: refused ($(cat "$err_file"))"
   fi
 }
-run_refused() { # desc sentinel-value-that-must-not-print
-  export DATABASE_URL # configure unsets it, so re-export for every case
+run_refused() {
+  export DATABASE_URL
   if configure_pg_env_from_database_url 2>"$err_file"; then
     bad "$1: accepted but must be refused"
   else
@@ -46,22 +36,20 @@ run_refused() { # desc sentinel-value-that-must-not-print
   else
     ok "$1: error output carries no credential value"
   fi
-  # A missing ValueError guard turns a clean refusal into a Python
-  # traceback, whose message can carry a token from the URL.
   if grep -Fq 'Traceback' "$err_file"; then
     bad "$1: error output is a Python traceback"
   else
     ok "$1: error output is a clean refusal"
   fi
 }
-check_err_guidance() { # desc -- refusal just run must name the remedy
+check_err_guidance() {
   if grep -Fq 'percent-encode' "$err_file"; then
     ok "$1: error output names the percent-encode remedy"
   else
     bad "$1: error output does not name the percent-encode remedy"
   fi
 }
-check_err_contains() { # desc fixed-text -- refusal just run must name it
+check_err_contains() {
   if grep -Fq -- "$2" "$err_file"; then
     ok "$1: error output names $2"
   else
@@ -177,7 +165,7 @@ DATABASE_URL='host=h service=staging password=SENTINELPW'
 run_refused "keyword conninfo with a service parameter" 'SENTINELPW'
 
 reset_pg
-export PGSERVICE='staging' # inherited means exported, as a container env is
+export PGSERVICE='staging'
 DATABASE_URL='postgres://u:SENTINELPW@h/db'
 run_refused "inherited PGSERVICE" 'SENTINELPW'
 

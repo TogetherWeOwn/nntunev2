@@ -1,7 +1,3 @@
-//! Protected acceptance: the Builder must not edit this file.
-//! Run: python3 scripts/cargo_cache.py run -- test -p mb-import-validate --test decoded_typed_fields
-//! These tests catch raw-token type checks, unsafe decoded COPY output, and
-//! normalization that changes nullable/text semantics or poison provenance.
 use mb_import_validate::{validate_line, Table};
 use std::process::Command;
 
@@ -82,7 +78,6 @@ fn octal_and_hex_countries_use_decoded_character_count() {
 
 #[test]
 fn semantic_failures_keep_the_literal_reason_taxonomy() {
-    // Compare literal and encoded inputs to explicit, stable public reasons.
     for (table, index, literal, encoded, reason) in [
         (Table::Artist, 0, "not-a-uuid", r"\x6eot-a-uuid", "bad_uuid"),
         (Table::Release, 4, "32768", r"\x332768", "bad_int"),
@@ -160,7 +155,6 @@ fn typed_control_characters_are_copy_safe_not_new_columns_or_rows() {
     for (token, safe) in [(r"\x09A", r"\tA"), (r"\012A", r"\nA"), (r"\015A", r"\rA")] {
         check_field(Table::Artist, 4, token, safe);
     }
-    // The decoded country is the two characters backslash + N, NOT SQL NULL.
     check_field(Table::Artist, 4, r"\134N", r"\\N");
     check_field(Table::Artist, 4, r"\x5cN", r"\\N");
 }

@@ -2,14 +2,6 @@
 """Uncached latency for the R2 snapshot spike Worker (gate 2).
 
 Usage: bench.py <base-url> <lookup-mbids-dir> <golden.tsv> <out.json>
-
-Method (`workers/mb/README.md` "p95 methodology"): per endpoint, 1,000
-requests at 50 concurrent. The spike Worker has no KV or edge cache, and
-every request uses a distinct MBID or query, so each is a backend read.
-`MB_SNAPSHOT_BENCH_TOKEN` (env) is sent in `x-mb-snapshot-bench`.
-Records client wall time and the Worker's `Server-Timing` duration and
-R2 read count. `<lookup-mbids-dir>` holds `artist.txt`, `release.txt`
-and `recording.txt` (one MBID per line).
 """
 
 from __future__ import annotations
@@ -85,9 +77,6 @@ ENDPOINTS = ("lookup:artist", "lookup:release", "lookup:recording", "search:rele
 
 
 def gate(report: dict) -> dict:
-    """Gate 2 verdict. Percentiles cover status-200 results only, so a pass
-    also needs every endpoint to have run all REQUESTS and all of them to
-    have returned 200: a failing subset must not hide behind fast successes."""
     complete = all(
         report[e]["requests"] == REQUESTS and report[e]["statuses"] == {"200": REQUESTS}
         for e in ENDPOINTS)

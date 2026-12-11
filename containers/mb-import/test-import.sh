@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Integration test for import.sh: chunked import, kill-resume, same-dump
-# rerun, newer-dump upsert, DLQ query, and refusal guards. Needs psql,
-# python3 and mb-validate
-# on PATH (or MB_VALIDATE_BIN), plus DATABASE_URL to a SCRATCH database.
-# DESTRUCTIVE: truncates mb_artist/mb_release_group/mb_release/mb_recording/
-# mb_track/mb_url/mb_artist_url/mb_recording_url/mb_recording_music_video/
-# mb_recording_isrc/mb_recording_artist/mb_*_redirect/mb_import_dlq and
-# resets mb_import_cursor/mb_import_state, so it refuses to run unless
-# ALLOW_TEST_TRUNCATE=1 is set. Never point it at staging or production.
 set -euo pipefail
 
 : "${DATABASE_URL:?set DATABASE_URL to a scratch database (never staging/prod)}"
@@ -28,8 +19,6 @@ fi
 export MB_VALIDATE_BIN="$VALIDATE_BIN"
 export MB_IMPORT_CHUNK_LINES=25
 
-# Scratch target only: one loopback host, the dedicated database, no other
-# DSN keys; PG* cleared (as tests/test_readiness.sh); each session checks it.
 SCRATCH_DB=nntune_mb_import_scratch
 dsn_re="^host=(localhost|127\\.0\\.0\\.1|::1) port=[0-9]+ user=[a-z_]+ dbname=$SCRATCH_DB\$"
 [[ "$DATABASE_URL" =~ $dsn_re ]] || { echo "test-import: refusing non-disposable DATABASE_URL" >&2; exit 2; }
@@ -68,7 +57,6 @@ N_ART, N_GRP, N_REL, N_REC, N_URL = 120, 30, 60, 60, 10
 with open(f'{d}/mbdump-artist.tsv', 'w') as f:
     for i in range(1, N_ART + 1):
         if i == 2:
-            # COPY text escapes, including literal backslash-N versus NULL.
             f.write(f'{eid(i)}\tÉcho\\tLine\\nBack\\\\slash\t\\\\N\t\\N\t\\x55\\x53\t2024-05-01T12:00:00Z\n')
         else:
             f.write(f'{eid(i)}\tBand {i}\t{i}, Band\tGroup\tUS\t2024-05-01T12:00:00Z\n')
@@ -89,8 +77,6 @@ with open(f'{d}/mbdump-recording.tsv', 'w') as f:
 with open(f'{d}/mbdump-track.tsv', 'w') as f:
     for i in range(1, N_REC + 1):
         f.write(f'{eid(100000 + (i % N_REL) + 1)}\t{eid(200000+i)}\t1\t{(i % 12) + 1}\t2024-05-03T00:00:00Z\n')
-    # One recording also appears on a second release (medium 2): the
-    # membership file, unlike the canonical recording row, keeps both.
     f.write(f'{eid(100001)}\t{eid(200001)}\t2\t1\t2024-05-03T00:00:00Z\n')
 with open(f'{d}/mbdump-url.tsv', 'w') as f:
     for i in range(1, N_URL + 1):
@@ -111,8 +97,6 @@ with open(f'{d}/mbdump-recording_music_video.tsv', 'w') as f:
     f.write(f'{eid(200001)}\tShort\n')
 with open(f'{d}/mbdump-recording_isrc.tsv', 'w') as f:
     for i in range(1, N_REC + 1):
-        # Lowercase on purpose: the validator canonicalizes to the
-        # uppercase mirror form, which the suite asserts below.
         f.write(f'{eid(200000+i)}\tusabc{i:07d}\t2024-05-02T00:00:00Z\n')
     f.write(f'{eid(200001)}\tBOGUS\t2024-05-02T00:00:00Z\n')
 EOF
@@ -227,14 +211,6 @@ if [[ -z "$killed_at" ]]; then
   kill -- "-$imp" 2>/dev/null || true
   wait "$imp" 2>/dev/null || true
   fail=1
-# A resume test that never interrupts proves nothing: a completed import +
-# idempotent rerun (or a mutant that ignores the cursor) passes final-count
-# checks identically. Require a genuine mid-flight kill: the importer is
-# still alive, at least one table is incomplete, and the process dies by
-# signal (not exit 0). Then prove the resume did real work: rows were
-# missing before it and complete after. (The kill may land after the artist
-# table finished as long as later tables are still loading — resume must
-# skip the completed artist chunks with zero dupes all the same.)
 elif ! kill -0 "$imp" 2>/dev/null; then
   echo "FAIL: importer already exited before kill -9 (cursor=$killed_at); resume untested" >&2
   wait "$imp" 2>/dev/null || true
@@ -255,11 +231,6 @@ else
     wait "$imp" 2>/dev/null || true
     fail=1
   else
-    # Group kill: the whole job group (bash + in-flight psql) dies
-    # together, so no orphaned chunk transaction can commit after the resume
-    # run reads the cursor. Either the chunk committed before this point
-    # (resume sees the advanced cursor) or its transaction aborts — both are
-    # consistent resume states.
     kill -9 -- "-$imp" 2>/dev/null
     kstatus=0
     wait "$imp" 2>/dev/null || kstatus=$?
@@ -381,9 +352,6 @@ with open(f'{d}/mbdump-recording_isrc.tsv', 'w') as f:
     f.write(f'{eid(200001)}\tUSABC2400001\t2024-05-02T00:00:00Z\n')
     f.write(f'{eid(575757)}\tUSABC2400002\t2024-05-02T00:00:00Z\n')
 EOF
-# Old behavior: the orphan's REFERENCES violation rolled back the whole
-# chunk, the cursor never advanced, and the row was never DLQ'd. Now the
-# import must exit 0 with orphans filed and good rows committed.
 if ! bash "$SELF_DIR/import.sh" "$FKDIR" >/dev/null 2>&1; then
   echo "FAIL: import aborted on FK orphan rows (poison must never abort)" >&2
   fail=1
@@ -392,8 +360,6 @@ else
 fi
 check "fk: artists loaded" "1" "$(db -c 'SELECT count(*) FROM mb_artist;')"
 check "fk: release groups loaded" "1" "$(db -c 'SELECT count(*) FROM mb_release_group;')"
-# Four release rows: 100001 + 100003 load; 100002 is DLQ'd
-# (fk_missing_artist) and 100004 is DLQ'd (fk_missing_release_group).
 check "fk: releases loaded" "2" "$(db -c 'SELECT count(*) FROM mb_release;')"
 check "fk: recordings loaded" "2" "$(db -c 'SELECT count(*) FROM mb_recording;')"
 check "fk: tracks loaded" "1" "$(db -c 'SELECT count(*) FROM mb_track;')"
@@ -419,9 +385,6 @@ check "fk: orphan raw keeps dump key" "$(python3 -c 'import uuid; print(uuid.UUI
   "$(db -c "SELECT split_part(raw_line, chr(9), 1) FROM mb_import_dlq WHERE reason='fk_missing_artist' AND table_name='release';")"
 
 echo "=== 9. validator write failure exits non-zero ==="
-# A short valid.tsv with a 0 exit would advance the cursor past rows that
-# never loaded, skipping them forever on rerun. /dev/full makes every
-# write fail with ENOSPC.
 if [[ -c /dev/full ]]; then
   printf '%s\n' "$(python3 -c 'import uuid; print(f"{uuid.UUID(int=5)}\tBand\tBand\tGroup\tUS\t2024-05-01T12:00:00Z")')" >"$FIX/io.tsv"
   validator_code=0
@@ -432,24 +395,10 @@ else
 fi
 
 echo "=== 10. all-poison dump is refused, replication state untouched ==="
-# Regression test for the all-poison refusal guard: with
-# refuse_all_poison_dump neutered (`return 0`) both runs below exit 0 and the
-# second seeds last_packet=500 over an empty table. Assert non-zero exits on
-# the chunk-loop path (first run) and the already-complete path (rerun), with
-# no rows loaded and last_packet still 0 either way.
 reset_db
 POISON="$FIX-poison"
 rm -rf "$POISON"
 mkdir -p "$POISON"
-# Release/recording rows carry \N parents on purpose: they are valid rows
-# that do not depend on mb_artist/mb_release. Do NOT copy the FK-linked
-# fixtures here — with an empty mb_artist every copied release would be an
-# FK orphan, so on the rerun the release table would trip its own
-# all-poison guard and refuse for the wrong reason, leaving the artist
-# already-complete-path guard (import.sh refuse before "already complete")
-# unpinned: deleting that call would leave this suite green while the
-# rerun seeds last_packet over an empty mb_artist. With \N parents the
-# rerun can only be refused by that guard.
 python3 - "$POISON" <<'EOF'
 import sys, uuid
 d = sys.argv[1]
@@ -466,9 +415,6 @@ with open(f'{d}/mbdump-recording.tsv', 'w') as f:
 with open(f'{d}/mbdump-track.tsv', 'w') as f:
     for i in range(1, 4):
         f.write(f'{eid(300000+i)}\t{eid(400000+i)}\t1\t{i}\t2024-05-03T00:00:00Z\n')
-# The dump is refused at the artist table (all poison) before any
-# downstream table runs, so these files only satisfy admission: they are
-# plausible valid rows a run that got this far would load.
 with open(f'{d}/mbdump-release_group.tsv', 'w') as f:
     for i in range(1, 3):
         f.write(f'{eid(600000+i)}\tGroup {i}\t\\N\tAlbum\t2024-05-02T00:00:00Z\n')
@@ -508,10 +454,6 @@ check "poison rerun: downstream tables never loaded" "0" "$(db -c 'SELECT (SELEC
 check "poison rerun: replication state still untouched" "0" "$(db -c 'SELECT last_packet FROM mb_import_state WHERE id = 1;')"
 
 echo "=== 11. changed tracks: repoint replaces, dropped position is pruned ==="
-# The mb_track key is the position (release, medium, track), so a newer
-# dump that repoints track 1 at a different recording must leave exactly
-# one row at that position, and a position the newer dump no longer
-# lists must be pruned — never two recordings for one track downstream.
 reset_db
 CHG="$FIX-changed"
 rm -rf "$CHG" "$CHG-newer" "$CHG-old"
@@ -553,7 +495,6 @@ import sys, uuid
 d = sys.argv[1]
 def eid(n): return str(uuid.UUID(int=n))
 with open(f'{d}/mbdump-track.tsv', 'w') as f:
-    # Track 1 repointed at recording 3, track 2 unchanged, track 3 dropped.
     f.write(f'{eid(100001)}\t{eid(200003)}\t1\t1\t2025-05-03T00:00:00Z\n')
     f.write(f'{eid(100001)}\t{eid(200002)}\t1\t2\t2025-05-03T00:00:00Z\n')
 EOF
@@ -567,10 +508,6 @@ check "changed: dropped track pruned" "0" "$(db -c 'SELECT count(*) FROM mb_trac
 check "changed: album order after repoint" \
   "$(python3 -c 'import uuid; print(str(uuid.UUID(int=200003)) + chr(44) + str(uuid.UUID(int=200002)))')" \
   "$(db -c 'SELECT string_agg(recording_mbid::text, chr(44) ORDER BY medium_no, track_no, recording_mbid) FROM mb_track;')"
-# An older dump (new bytes, so it really reloads; older timestamps)
-# must neither roll the repoint back nor resurrect the dropped track:
-# the forward-only upsert guard and the prune's updated_at comparison
-# both refuse to move rows backwards.
 cp -R "$CHG" "$CHG-old"
 python3 - "$CHG-old" <<'EOF'
 import sys, uuid
@@ -586,13 +523,6 @@ check "changed: older dump keeps repoint" "$(python3 -c 'import uuid; print(uuid
   "$(db -c 'SELECT recording_mbid FROM mb_track WHERE medium_no = 1 AND track_no = 1;')"
 
 echo "=== 12. interrupted multi-chunk track import never truncates a release ==="
-# The prune runs only in the final track chunk's transaction. A release
-# whose tracks straddle a chunk boundary in a newer dump must keep its
-# older-dump rows for not-yet-reloaded positions when the import stops
-# between chunks (the route serves mb_track directly, so a truncated
-# listing would be cached and persisted as final). Failure is injected
-# deterministically: a validator wrapper that fails on the second
-# track chunk, after the first chunk (and its cursor advance) commits.
 reset_db
 SPLIT="$FIX-split"
 SPLITN="$FIX-split-newer"
@@ -634,8 +564,6 @@ import sys, uuid
 d = sys.argv[1]
 def eid(n): return str(uuid.UUID(int=n))
 with open(f'{d}/mbdump-track.tsv', 'w') as f:
-    # Track 1 repointed at recording 10, track 10 dropped: 9 rows, so
-    # chunk size 4 splits this one release across three chunks.
     f.write(f'{eid(100001)}\t{eid(200010)}\t1\t1\t2025-05-03T00:00:00Z\n')
     for i in range(2, 10):
         f.write(f'{eid(100001)}\t{eid(200000+i)}\t1\t{i}\t2025-05-03T00:00:00Z\n')
@@ -680,13 +608,6 @@ check "split: final positions" "1,2,3,4,5,6,7,8,9" \
   "$(db -c 'SELECT string_agg(track_no::text, chr(44) ORDER BY track_no) FROM mb_track;')"
 
 echo "=== 13. dropped relationships are pruned; direct video URLs resolve ==="
-# The four relationship tables prune per-parent newest-dump rows in the
-# final chunk (same pattern as the track prune in 11/12): a newer dump
-# that drops a link, pair or ISRC must stop serving it. Recording 200003
-# carries a direct video-marked URL but no music-video pair, so it also
-# proves the read join's direct leg (workers/mb RECORDING_VIDEOS_SQL):
-# the query below mirrors that statement's union of direct video-marked
-# recording URLs and pair-reached video URLs.
 reset_db
 REL="$FIX-rel"
 rm -rf "$REL" "$REL-newer" "$REL-old"
@@ -734,10 +655,6 @@ python3 - "$REL-newer" <<'EOF'
 import sys, uuid
 d = sys.argv[1]
 def eid(n): return str(uuid.UUID(int=n))
-# Artist drops its free-streaming link; recording 200002 drops its only
-# URL row; pair (200001, 200002) is replaced by (200002, 200003), which
-# prunes the old pair through endpoint 200002; recording 200001 drops
-# its second ISRC. A third URL arrives for 200002's new direct video row.
 with open(f'{d}/mbdump-url.tsv', 'w') as f:
     f.write(f'{eid(500001)}\thttps://example.test/vid\t2025-05-02T00:00:00Z\n')
     f.write(f'{eid(500002)}\thttps://example.test/stale\t2025-05-02T00:00:00Z\n')
@@ -762,13 +679,6 @@ check "rel: superseded pair pruned" "0" "$(db -c "SELECT count(*) FROM mb_record
 check "rel: replacement pair kept" "1" "$(db -c 'SELECT count(*) FROM mb_recording_music_video;')"
 check "rel: dropped isrc pruned" "1" "$(db -c "SELECT count(*) FROM mb_recording_isrc WHERE recording_mbid='$(python3 -c 'import uuid; print(uuid.UUID(int=200001))')';")"
 check "rel: surviving isrc kept" "USABC2400001" "$(db -c "SELECT isrc FROM mb_recording_isrc WHERE recording_mbid='$(python3 -c 'import uuid; print(uuid.UUID(int=200001))')';")"
-# The videos read union mirrors the production RECORDING_VIDEOS_SQL in
-# workers/mb/src/lib.rs (direct video-marked URLs plus pair-reached
-# video URLs; the worker's w6b_sql pin asserts the UNION and both legs
-# so a reverted direct leg fails that suite): recording 200001 keeps
-# only its direct video, 200002 resolves both its direct video and
-# 200003's through the new pair, and 200003 (never in a pair with a
-# video-marked other side in the old dump) resolves its direct video.
 videos_for() {
   db -c "SELECT recording_mbid::text || '|' || url || '|' || link_name FROM (
     SELECT ru.recording_mbid AS recording_mbid, u.url AS url, ru.link_name AS link_name
@@ -791,9 +701,6 @@ U3="https://example.test/vid2"
 check "rel: 200001 videos (direct only)" "$R1|$U1|free streaming" "$(videos_for "$R1")"
 check "rel: 200002 videos (direct plus pair)" "$R2|$U3|free streaming,$R3|$U2|free streaming" "$(videos_for "$R2" | paste -sd ',' -)"
 check "rel: 200003 videos (direct plus pair)" "$R2|$U3|free streaming,$R3|$U2|free streaming" "$(videos_for "$R3" | paste -sd ',' -)"
-# An older dump (new bytes, older timestamps) must neither roll rows back
-# nor resurrect pruned relationships: the forward-only upsert guard and
-# the per-parent prunes both refuse to move backwards.
 cp -R "$REL" "$REL-old"
 python3 - "$REL-old" <<'EOF'
 import sys
@@ -837,15 +744,11 @@ check "credits: orphans filed" "recording_artist:fk_missing_artist,recording_red
   "$(db -c "SELECT string_agg(table_name || ':' || reason, ',' ORDER BY table_name) FROM mb_import_dlq WHERE table_name IN ('recording_artist', 'recording_redirect', 'artist_redirect');")"
 check "credits: redirects resolve" "$R1|$(python3 -c 'import uuid; print(uuid.UUID(int=800001))')" \
   "$(db -c "SELECT (SELECT string_agg(recording_mbid::text, ',') FROM mb_recording_redirect) || '|' || (SELECT string_agg(old_mbid::text, ',') FROM mb_artist_redirect WHERE artist_mbid='$A2');")"
-# A newer dump whose final chunk is all poison still prunes at its own
-# timestamp: position 2 is dropped although the last chunk holds only an orphan.
 cp -R "$CRED/a" "$CRED/b"
 printf '%s\t0\t%s\t2025-05-02T00:00:00Z\n%s\t1\t%s\t2025-05-02T00:00:00Z\n%s\t0\t%s\t2025-05-02T00:00:00Z\n' \
   "$R1" "$A2" "$R1" "$A1" "$R2" "$(python3 -c 'import uuid; print(uuid.UUID(int=9999))')" >"$CRED/b/mbdump-recording_artist.tsv"
 MB_IMPORT_CHUNK_LINES=1 MB_IMPORT_CREDITS=1 bash "$SELF_DIR/import.sh" "$CRED/b" >/dev/null
 check "credits: all-poison final chunk still prunes" "0|$A2,1|$A1" "$(credit_of "$R1")"
-# A newer dump (2026) commits position 0 and is interrupted (simulated);
-# an older dump is refused untouched; re-running the newer dump prunes.
 cp -R "$CRED/a" "$CRED/c"
 cp -R "$CRED/a" "$CRED/d"
 printf '%s\t0\t%s\t2026-01-01T00:00:00Z\n' "$R1" "$A1" >"$CRED/c/mbdump-recording_artist.tsv"

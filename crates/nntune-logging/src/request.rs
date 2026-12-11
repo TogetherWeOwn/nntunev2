@@ -22,7 +22,6 @@ pub fn request_reference(trace_id: &str) -> Option<&str> {
     is_valid_trace_id(trace_id).then(|| &trace_id[..16])
 }
 
-/// Attach the public reference to a locally generated JSON error object.
 pub fn add_error_reference(body: &[u8], trace_id: &str) -> Option<Vec<u8>> {
     let mut body: Value = serde_json::from_slice(body).ok()?;
     body.as_object_mut()?

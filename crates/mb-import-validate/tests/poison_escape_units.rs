@@ -1,13 +1,3 @@
-//! Poison-escape unit pins for `escape_poison_field`.
-//!
-//! Tests-only pin of current behavior;
-//! implementation stays untouched. Backslash is escaped first in a single
-//! left-to-right pass, so a lone backslash doubles to `\\` and a following
-//! TAB becomes `\t` without re-escaping the introduced backslash. NUL
-//! becomes the COPY-safe literal `\\x00` (double backslash + x00, no raw
-//! 0x00 byte) so the poison row loads through `COPY (FORMAT text)` as the
-//! visible text `\x00`.
-
 use mb_import_validate::escape_poison_field;
 
 #[test]

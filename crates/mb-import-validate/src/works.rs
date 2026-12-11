@@ -1,17 +1,13 @@
-//! Offline reads from the curated `mbdump-work.tsv` sidecar.
-
 use std::collections::BTreeSet;
 
 use super::{decode_copy_field, decode_required, is_curated_timestamp, is_uuid, reason, FieldKind};
 
-/// Limit for an uncompressed fixture slice, not a full dump.
 pub const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct WorkMbid(String);
 
 impl WorkMbid {
-    /// The validated UUID in lowercase canonical form.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -33,8 +29,6 @@ pub enum ReadError {
     InvalidRow { line: usize, reason: &'static str },
 }
 
-/// Look up a case-insensitive work MBID. `None` means no match in this
-/// artifact, and is returned only after validating every row, as is a hit.
 pub fn lookup(bytes: &[u8], work_mbid: &str) -> Result<Option<Work>, ReadError> {
     if work_mbid.len() != 36 || !is_uuid(work_mbid) {
         return Err(ReadError::InvalidWorkMbid);

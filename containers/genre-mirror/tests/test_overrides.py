@@ -1,5 +1,3 @@
-"""Synthetic tests for offline genre override precedence."""
-
 import importlib.util
 import os
 import unittest

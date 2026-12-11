@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Gate decisions use hits, not rounded display values; baseline rows stay intact."""
 
 import contextlib
 import io
@@ -52,7 +51,6 @@ class RecallTest(unittest.TestCase):
                     prior = root / str(seed)
                     prior.write_text(f"1\t{prior_query}\tscene\trare\tother-id\n")
                     excluded += ["--exclude", str(prior)]
-                # No hits files: disjointness must be checked before scoring.
                 with patch.object(sys, "argv", ["recall.py", *map(str, (golden, pg, snap, out)), *excluded]):
                     with self.assertRaisesRegex(SystemExit, "overlap.*excluded"):
                         recall.main()

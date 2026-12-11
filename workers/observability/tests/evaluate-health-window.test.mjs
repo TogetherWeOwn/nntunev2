@@ -1,63 +1,9 @@
-// Independently owned acceptance contract. Builder must not edit this file.
-// Import: named synchronous evaluateHealthWindow(samples, policy)
-// from ../evaluate-health-window.mjs.
-// Command (repo root):
-// node --experimental-vm-modules --test workers/observability/tests/evaluate-health-window.test.mjs
-//
-// The tests exercise the actual ESM in an isolated VM, with imports, ambient
-// I/O, logging, clocks, random values, timers, environment access and storage
-// forbidden. This is a dependency-free sustained-red window evaluator, not a
-// /readyz poller, Tail consumer, scheduler, webhook delivery, dashboard, or
-// alerting deployment. Input is an explicit array of health samples the caller
-// has already windowed: each sample carries its own ms clock, so window
-// membership is the caller's job, not this function's. No cross-window state
-// is promised: each call is one window.
-//
-// Frozen policy (all four required, no coercion or defaults; extras ignored):
-// {service: 'api', environment: 'staging',
-//  red_for_ms: integer 1..3600000,
-//  min_samples: integer 1..100000}
-// Only the explicit staging API labels are accepted. Any other service or
-// environment value in the policy is invalid. Invalid policy or a non-array
-// samples root => null, no throw, never a fabricated verdict.
-//
-// Sample validity (per array entry):
-// - Must be a plain record with t a non-negative integer ms timestamp and ok
-//   a boolean (true = healthy, false = red). Non-objects, null, arrays,
-//   missing/mistyped t or ok, negative/non-integer/NaN/Infinite t, or
-//   non-boolean ok => malformed: skipped, counted, never healthy/red.
-// - Valid samples are ordered by t ascending (stable) before evaluation.
-//   Window membership is the caller's job; this function never filters by t.
-// - Malformed entries break contiguity: no breach may span untrusted
-//   evidence. A malformed entry between reds in input order splits the run,
-//   even when the surviving valid reds would otherwise span the threshold.
-//   Leading/trailing malformed entries do not suppress a clean breach.
-//
-// Frozen v1 output (no additional fields; key order below is part of the
-// contract and JSON output must be byte-identical for the same input):
-// {schema_version: 1, service, environment,
-//  verdict: 'breach'|'ok'|'unknown',
-//  reason: 'breach'|'healthy'|'insufficient_data',
-//  counts: {valid, red, malformed},
-//  longest_red_span_ms, red_for_ms}
-// verdict/reason pairs: breach/breach, ok/healthy, unknown/insufficient_data.
-// Breach rule: a contiguous not-ok run in t order (healthy samples and
-// malformed evidence both break runs) spans (last_t - first_t) >= red_for_ms.
-// A single red sample spans 0 and never breaches. longest_red_span_ms is the
-// maximum run span (0 when no red or only singletons), still reported when
-// the verdict is unknown. Below floor (valid < min_samples, including empty)
-// => unknown, never a breach, even when a run would otherwise span the
-// threshold. At or above floor => breach iff any run spans the threshold,
-// else ok. red_for_ms echoes the policy threshold verbatim.
-// Tests only: no source placeholder; the Builder adds the module, README and CI.
-
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
 const MODULE_URL = new URL('../evaluate-health-window.mjs', import.meta.url);
-// All canaries are deliberately synthetic, never credentials or real user data.
 const CANARIES = [
   'SYNTHETIC_SECRET_NEVER_EMIT_914',
   'synthetic-person-914@example.invalid',
@@ -102,8 +48,6 @@ try {
   await module.evaluate({ timeout: 1000 });
   namespace = module.namespace;
 } catch (error) {
-  // Deliberately no fake implementation or source placeholder. Missing behavior
-  // becomes an assertion failure, not an uncaught module-resolution exception.
   loadFailure = error.code === 'ENOENT' ? 'missing health-window module' : 'evaluator did not load safely';
 }
 
@@ -201,7 +145,6 @@ function deepFreeze(value) {
   return value;
 }
 
-// Break caught: an unpinned verdict schema, renamed keys, or reordered output.
 test('all-healthy window is one exact-schema ok verdict at the floor', () => {
   const got = evaluate([healthy(0), healthy(60000)]);
   const want = expectedOk();
@@ -222,8 +165,6 @@ test('longest span is the maximum run, not the first', () => {
   assert.deepEqual(got.counts, { valid: 5, red: 4, malformed: 0 });
 });
 
-// Break caught: an off-by-one at the boundary (breach is >=, never >) or a
-// duration derived from sample counts instead of the caller clock.
 test('span exactly equal to red_for_ms breaches', () => {
   const got = evaluate([red(0), red(120000)]);
   assert.deepEqual(got, expectedBreach());
@@ -236,7 +177,6 @@ test('span one millisecond below red_for_ms stays ok', () => {
   assert.equal(got.longest_red_span_ms, 119999);
 });
 
-// Break caught: a single red sample treated as a sustained outage.
 test('single red sample never breaches at the floor', () => {
   const got = evaluate([red(0)], policyFixture({ red_for_ms: 1, min_samples: 1 }));
   assert.equal(got.verdict, 'ok');
@@ -245,14 +185,11 @@ test('single red sample never breaches at the floor', () => {
   assert.equal(got.longest_red_span_ms, 0);
 });
 
-// Break caught: an empty or below-floor window reported as ok or as a breach.
 test('empty window is unknown, never ok or breach', () => {
   const got = evaluate([]);
   assert.deepEqual(got, expectedUnknown());
 });
 
-// Break caught: a floor that counts malformed entries toward min_samples
-// ((valid + malformed) >= min_samples) instead of the valid-only floor.
 test('below-floor reds with malformed entries stay unknown', () => {
   const samples = [red(0), red(120000), null, null, null, null, null];
   const got = evaluate(samples, policyFixture({ min_samples: 3 }));
@@ -272,8 +209,6 @@ test('malformed entries carrying secrets are never echoed or scored', () => {
   assert.equal(got.verdict, 'ok');
 });
 
-// Break caught: untrusted evidence silently filtered so a breach spans a gap
-// the evaluator never saw, or any malformed entry suppressing every breach.
 test('malformed entry between reds breaks the run', () => {
   const malformed = { t: 60000, ok: 'yes' };
   const got = evaluate([red(0), malformed, red(120000)]);
@@ -290,10 +225,7 @@ test('leading malformed entry does not suppress a clean breach', () => {
   assert.deepEqual(got.counts, { valid: 2, red: 2, malformed: 1 });
 });
 
-// Break caught: input order trusted instead of the caller clock, or an
-// unstable sort that reorders duplicate timestamps.
 test('unsorted healthy between reds stays ok only in t order', () => {
-  // Input order shows contiguous reds; t order inserts the healthy sample.
   const got = evaluate([red(0), red(120000), healthy(60000)]);
   assert.equal(got.verdict, 'ok');
   assert.equal(got.longest_red_span_ms, 0);
@@ -306,14 +238,11 @@ test('reverse-sorted sustained reds still breach', () => {
 });
 
 test('stable order keeps a same-t healthy break after its red', () => {
-  // Stable: red(0), healthy(0), red(120000) => broken => ok. An unstable
-  // reorder to healthy(0), red(0), red(120000) would falsely breach.
   const got = evaluate([red(0), healthy(0), red(120000)]);
   assert.equal(got.verdict, 'ok');
   assert.equal(got.longest_red_span_ms, 0);
 });
 
-// Break caught: an invalid policy producing a fabricated ok/breach verdict.
 const invalidPolicies = [
   undefined, null, [], 'staging', 42, true,
   {},

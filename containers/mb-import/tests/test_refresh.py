@@ -1,5 +1,3 @@
-"""Exercise the CC0 refresh against the disposable mb-import CI PostgreSQL."""
-
 import hashlib
 import io
 import json
@@ -71,7 +69,6 @@ class RefreshTest(unittest.TestCase):
                           "0065_mb_mirror_slim.sql", "0077_mb_search_views.sql"):
             sql((ROOT / "migrations" / migration).read_text())
         sql((ROOT / "migrations" / "0064_mb_cc0_refresh_state.sql").read_text())
-        # 0065 removes exactly these objects; the writers below run without them.
         self.assertEqual(sql("SELECT count(*) FROM pg_catalog.pg_class WHERE relname IN "
                              "('mb_recording_release_idx', 'mb_artist_sort_name_trgm_idx')"), "0")
         self.assertEqual(sql("SELECT count(*) FROM pg_catalog.pg_constraint "
@@ -104,7 +101,6 @@ class RefreshTest(unittest.TestCase):
 
             changed_file = latest / "mbdump-recording.tsv"
             original = changed_file.read_bytes()
-            # A valid row with a changed checksum must stop before entering PostgreSQL.
             changed_file.write_bytes(original.replace(b"New recording title", b"Corrupt title"))
             with self.assertRaisesRegex(refresh.RefreshError, "curated_checksum_mismatch"):
                 refresh.cycle(spool, work)
@@ -128,8 +124,6 @@ class RefreshTest(unittest.TestCase):
                             "    report.write(sys.stdin.read())\n")
             hook.chmod(0o700)
             args = ["--spool", str(spool), "--work", str(work), "--alert-command", str(hook)]
-            # The ephemeral CI service uses loopback trust. The offline test
-            # separately exercises the production transport gate.
             with mock.patch.object(refresh, "require_verified_transport"):
                 for event, status in (("lag", 0), ("schema_sequence_change", 1)):
                     with self.subTest(event=event), redirect_stdout(io.StringIO()) as output:

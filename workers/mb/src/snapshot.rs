@@ -1,27 +1,3 @@
-//! R2 snapshot backend for the MB read API (phase 0 spike).
-//!
-//! Selected only when the Worker's `MB_BACKEND` var is `r2snapshot`; every
-//! deployed environment leaves it unset and keeps the Hyperdrive repository.
-//! The spike serves MBID lookups (artist, release, recording) and release
-//! search from an immutable snapshot built by `examples/snapshot_build.rs`
-//! out of the curated ETL output. Layout and measurement method:
-//! `workers/mb/SNAPSHOT.md`.
-//!
-//! Snapshot objects under one prefix (`snap/<dump>/`):
-//! - `<kind>.idx`: [`BUCKETS`] fixed entries of [`IDX_ENTRY_LEN`] bytes,
-//!   little-endian `(part u32, len u32, offset u64)`; `len == 0` is an empty
-//!   bucket. Cached per isolate after the first read.
-//! - `<kind>.dat.<part>`: concatenated raw-DEFLATE blocks, one per bucket.
-//!   A block inflates to `key\tvalue\n` lines sorted by key. Parts stay
-//!   under the single-request upload limit.
-//!
-//! Entity kinds bucket by the first four hex digits of the MBID (MBIDs are
-//! random UUIDs, so buckets are even). The search kind buckets by FNV-1a of
-//! the key: `t:<folded title words>` holds every release with that exact
-//! normalized title, `w:<word>` the releases containing the word (capped,
-//! shortest titles first). Hits carry display fields, so a search is one
-//! parallel round of range reads with no per-hit fetch.
-
 use crate::{Artist, Entity, Kind, MbRepo, Recording, Release, RepoError, RepoStage, SearchHit};
 use miniz_oxide::inflate::{
     core::{
@@ -36,36 +12,21 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-/// Buckets per kind: the first four hex digits of an MBID.
 pub const BUCKETS: usize = 65_536;
-/// One index entry: `part u32`, `len u32`, `offset u64` (little-endian).
 pub const IDX_ENTRY_LEN: usize = 16;
-/// Exact byte length of every `<kind>.idx` object.
 pub const IDX_LEN: usize = BUCKETS * IDX_ENTRY_LEN;
-/// Inflated block cap: a corrupt or hostile block cannot exhaust isolate
-/// memory. The builder refuses to write a block above it.
 pub const MAX_SNAPSHOT_BLOCK_BYTES: usize = 8 << 20;
-// Leave headroom for the builder's raw DEFLATE overhead on incompressible
-// blocks, while bounding the allocation requested by a corrupt index entry.
 const MAX_COMPRESSED_BLOCK_BYTES: u32 = 2 * MAX_SNAPSHOT_BLOCK_BYTES as u32;
 /// `pg_trgm.similarity_threshold` default: the `%` predicate's floor.
 pub const SEARCH_MIN_SCORE: f32 = 0.3;
-/// Word keys fetched per search, longest words first (longer words are
-/// rarer, so their postings are the most selective).
 pub const MAX_QUERY_WORDS: usize = 4;
-/// Releases kept per exact-title key: the deepest page the contract can
-/// reach (`MAX_SEARCH_OFFSET` + `MAX_PAGE_SIZE`).
 pub const MAX_TITLE_POSTINGS: usize = crate::MAX_SEARCH_OFFSET as usize + crate::MAX_PAGE_SIZE;
-/// Releases kept per word key, shortest titles first.
 pub const MAX_WORD_POSTINGS: usize = 2_000;
-/// Upper bound for one `.dat` part object.
 pub const MAX_PART_BYTES: u64 = 256 << 20;
-/// Search index kind name (object stem).
 pub const SEARCH_KIND: &str = "release-search";
 
 const FOLD_TABLE: &str = include_str!("snapshot_fold.tsv");
 
-/// Object stem per lookup kind.
 pub fn kind_stem(kind: Kind) -> &'static str {
     kind.as_str()
 }
@@ -78,8 +39,6 @@ pub fn dat_object(prefix: &str, stem: &str, part: u32) -> String {
     format!("{prefix}{stem}.dat.{part:03}")
 }
 
-/// Bucket of an MBID: its first four hex digits. `None` for anything that
-/// does not start with four hex digits (callers validate MBIDs first).
 pub fn mbid_bucket(mbid: &str) -> Option<usize> {
     let head = mbid.as_bytes().get(..4)?;
     let mut bucket = 0usize;
@@ -89,7 +48,6 @@ pub fn mbid_bucket(mbid: &str) -> Option<usize> {
     Some(bucket)
 }
 
-/// Bucket of a search key: 32-bit FNV-1a over the UTF-8 bytes, low 16 bits.
 pub fn key_bucket(key: &str) -> usize {
     let mut hash: u32 = 0x811c_9dc5;
     for &byte in key.as_bytes() {
@@ -99,7 +57,6 @@ pub fn key_bucket(key: &str) -> usize {
     (hash & 0xffff) as usize
 }
 
-/// Location of one bucket's block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockRef {
     pub part: u32,
@@ -115,7 +72,6 @@ pub fn encode_idx_entry(block: BlockRef) -> [u8; IDX_ENTRY_LEN] {
     entry
 }
 
-/// The bucket's block, or `None` for an empty bucket or an invalid index or bucket.
 pub fn idx_entry(idx: &[u8], bucket: usize) -> Option<BlockRef> {
     if idx.len() != IDX_LEN || bucket >= BUCKETS {
         return None;
@@ -140,7 +96,6 @@ pub fn deflate_block(plain: &[u8]) -> Vec<u8> {
     miniz_oxide::deflate::compress_to_vec(plain, 6)
 }
 
-/// Inflate exactly one block, refusing trailing bytes or oversized output.
 pub fn inflate_block(mut raw: &[u8]) -> Option<Vec<u8>> {
     let mut decoder = Box::<DecompressorOxide>::default();
     let mut plain = vec![
@@ -173,8 +128,6 @@ pub fn inflate_block(mut raw: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// The value for `key` in an inflated block (`key\tvalue` lines). Blocks are
-/// small (tens of KiB), so a linear scan is cheaper than parsing an index.
 pub fn find_value<'a>(block: &'a str, key: &str) -> Option<&'a str> {
     block
         .split('\n')
@@ -198,8 +151,6 @@ fn fold_map() -> &'static HashMap<char, &'static str> {
     })
 }
 
-/// Lowercase, then fold diacritics to their base letters in every script
-/// (`snapshot_fold.tsv`).
 pub fn fold(text: &str) -> String {
     let map = fold_map();
     let mut out = String::with_capacity(text.len());
@@ -224,7 +175,6 @@ fn split_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Exact-title key for a title or query.
 pub fn title_key(text: &str) -> String {
     format!("t:{}", words(text).join(" "))
 }
@@ -233,8 +183,6 @@ pub fn word_key(word: &str) -> String {
     format!("w:{word}")
 }
 
-/// Index keys a query reads: its exact-title key plus up to
-/// [`MAX_QUERY_WORDS`] distinct word keys, longest words first.
 pub fn search_keys(normalized_q: &str) -> Vec<String> {
     let mut query_words = words(normalized_q);
     if query_words.is_empty() {
@@ -328,7 +276,6 @@ pub fn label_sort_key(label: &str) -> LabelKey {
     )
 }
 
-/// One release-search posting: `[mbid, title, artist_mbid, artist_name]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Posting(
     pub String,
@@ -370,12 +317,6 @@ fn decode_postings(value: &str, cap: usize) -> Result<Vec<Posting>, RepoError> {
     Ok(postings)
 }
 
-/// Score, filter and page postings the way the Postgres release search
-/// orders rows: similarity desc, then title asc ([`label_sort_key`]), then
-/// MBID asc, with the `%` floor ([`SEARCH_MIN_SCORE`]). The folded score
-/// ranks first; equal folded scores fall back to the unfolded `pg_trgm`
-/// score ([`exact_trigrams`]) before the title. Duplicate MBIDs (a release
-/// under its title key and its word keys) count once.
 pub fn rank_postings(
     normalized_q: &str,
     postings: impl IntoIterator<Item = Posting>,
@@ -417,10 +358,6 @@ pub fn rank_postings(
         .collect()
 }
 
-// --- Stored row shapes ------------------------------------------------------
-// The lookup DTOs only serialize (their shapes are frozen by the cache
-// compatibility suite), so the snapshot stores these mirrors keyed by MBID.
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtistRow {
     pub name: String,
@@ -447,7 +384,6 @@ pub struct RecordingRow {
     pub duration_ms: Option<i32>,
 }
 
-/// Decode one stored lookup value into the served entity.
 pub fn decode_entity(kind: Kind, mbid: &str, value: &str) -> Option<Entity> {
     let mbid = mbid.to_owned();
     Some(match kind {
@@ -486,14 +422,9 @@ pub fn decode_entity(kind: Kind, mbid: &str, value: &str) -> Option<Entity> {
     })
 }
 
-// --- Repository ---------------------------------------------------------------
-
-/// Byte-range object reads: R2 in the Worker, files in the native tools.
 #[allow(async_fn_in_trait)]
 pub trait RangeSource {
-    /// The whole object; `None` when it does not exist.
     async fn read_all(&self, key: &str) -> Result<Option<Vec<u8>>, RepoError>;
-    /// `len` bytes at `offset`; `None` when the object does not exist.
     async fn read_range(
         &self,
         key: &str,
@@ -503,8 +434,6 @@ pub trait RangeSource {
 }
 
 thread_local! {
-    /// Per-isolate index cache keyed by object name, so a new snapshot
-    /// prefix never reads a stale index.
     static IDX_CACHE: RefCell<HashMap<String, Rc<Vec<u8>>>> = RefCell::new(HashMap::new());
 }
 
@@ -516,7 +445,6 @@ fn decode_failed() -> RepoError {
     RepoError::new(RepoStage::Decode)
 }
 
-/// [`MbRepo`] over one snapshot prefix.
 pub struct SnapshotRepo<S> {
     pub source: S,
     pub prefix: String,
@@ -532,7 +460,6 @@ impl<S: RangeSource> SnapshotRepo<S> {
         }
     }
 
-    /// Object reads issued so far (index loads included).
     pub fn reads(&self) -> u32 {
         self.reads.get()
     }
@@ -552,7 +479,6 @@ impl<S: RangeSource> SnapshotRepo<S> {
         Ok(bytes)
     }
 
-    /// The inflated block of one bucket; `None` for an empty bucket.
     async fn block(&self, stem: &str, bucket: usize) -> Result<Option<String>, RepoError> {
         let idx = self.index(stem).await?;
         let Some(block) = idx_entry(&idx, bucket) else {
@@ -582,8 +508,6 @@ impl<S: RangeSource> SnapshotRepo<S> {
             .map_err(|_| decode_failed())
     }
 
-    /// Release-search postings for every key of the query, read in one
-    /// parallel round (one read per distinct bucket).
     pub async fn search_postings(&self, normalized_q: &str) -> Result<Vec<Posting>, RepoError> {
         let keys = search_keys(normalized_q);
         if keys.is_empty() {
@@ -592,7 +516,6 @@ impl<S: RangeSource> SnapshotRepo<S> {
         let mut buckets: Vec<usize> = keys.iter().map(|key| key_bucket(key)).collect();
         buckets.sort_unstable();
         buckets.dedup();
-        // Load the index first so the parallel block reads share it.
         self.index(SEARCH_KIND).await?;
         let blocks = futures_util::future::join_all(
             buckets
@@ -649,8 +572,6 @@ impl<S: RangeSource> MbRepo for SnapshotRepo<S> {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<SearchHit>, RepoError> {
-        // The spike indexes release search only (the ingest matcher's
-        // query); artist/recording search stay on the Postgres backend.
         if kind != Kind::Release {
             return Err(query_failed());
         }
@@ -662,29 +583,19 @@ impl<S: RangeSource> MbRepo for SnapshotRepo<S> {
         &self,
         _release_mbid: &str,
     ) -> Result<Option<Vec<Recording>>, RepoError> {
-        // Out of the spike's scope (lookups plus release search).
         Err(query_failed())
     }
 }
 
-// --- Worker entry (spike) ---------------------------------------------------
-
 pub use worker_entry::spike_fetch;
 
-/// Worker glue. Compiles natively like `http_layer` (the worker types only
-/// bind at runtime in the isolate); the logic above is what tests cover.
 mod worker_entry {
     use super::*;
     use crate::{handle_lookup, handle_search_paged, ApiResponse, SuccessCache};
     use worker::{Bucket, Env, Headers, Request, Response, ResponseBody, Result as WorkerResult};
 
-    /// R2 binding holding the snapshot objects.
     pub const SNAPSHOT_BINDING: &str = "MB_SNAPSHOT";
-    /// Var naming the snapshot prefix (`snap/<dump>/`).
     pub const SNAPSHOT_PREFIX_VAR: &str = "MB_SNAPSHOT_PREFIX";
-    /// Secret every spike request must present in [`BENCH_HEADER`]. The
-    /// spike Worker exists only for one measurement job; without the secret
-    /// it serves nothing but `/healthz`.
     pub const BENCH_TOKEN_SECRET: &str = "MB_SNAPSHOT_BENCH_TOKEN";
     pub const BENCH_HEADER: &str = "x-mb-snapshot-bench";
 
@@ -746,7 +657,6 @@ mod worker_entry {
         }
     }
 
-    /// The spike measures uncached reads: no KV, no edge cache.
     struct NoCache;
 
     impl SuccessCache for NoCache {
@@ -813,9 +723,6 @@ mod worker_entry {
         }
     }
 
-    /// Spike router: lookups and release search over the snapshot, with the
-    /// same core handlers (validation, envelopes, error bodies) as the
-    /// Postgres routes. Paths may carry a leading `/__mb-snap` segment.
     pub async fn spike_fetch(req: Request, env: Env) -> WorkerResult<Response> {
         let url = req.url()?;
         let path = url.path();
@@ -946,7 +853,6 @@ mod tests {
         panic!("test future did not complete");
     }
 
-    /// In-memory objects, built with the same writer helpers the builder uses.
     #[derive(Default)]
     struct MemSource {
         objects: HashMap<String, Vec<u8>>,
@@ -972,7 +878,6 @@ mod tests {
         }
     }
 
-    /// Write one kind: lines grouped by bucket, sorted by key, one part.
     fn write_kind(
         source: &mut MemSource,
         prefix: &str,
@@ -1076,8 +981,6 @@ mod tests {
 
     #[test]
     fn buckets_are_stable_across_languages() {
-        // The Python-free builder and the Worker share this code; these
-        // vectors pin the format so a later port cannot drift silently.
         assert_eq!(mbid_bucket("0383dadf-2a4e"), Some(0x0383));
         assert_eq!(mbid_bucket("FFFF"), Some(0xffff));
         assert_eq!(mbid_bucket("zz00"), None);
@@ -1112,8 +1015,6 @@ mod tests {
             words("Sigur Rós – Ágætis byrjun!"),
             vec!["sigur", "ros", "agaetis", "byrjun"]
         );
-        // Marks outside Latin fold too: scene posts strip them, and a
-        // candidate needs a shared word key.
         assert_eq!(fold("Λαϊκά ζεϊμπέκικα"), "λαικα ζειμπεκικα");
         assert_eq!(fold("また逢う日まで"), "また逢う日まて");
         assert_eq!(fold("Ёлка"), "елка");
@@ -1138,7 +1039,6 @@ mod tests {
         assert!((similarity("word", "two words") - 0.363_636_37).abs() < 1e-6);
         assert_eq!(similarity("abc", "xyz"), 0.0);
         assert_eq!(similarity("", "abc"), 0.0);
-        // Case and punctuation do not change trigram sets.
         assert_eq!(similarity("The Wall!", "the wall"), 1.0);
     }
 
@@ -1174,8 +1074,6 @@ mod tests {
     #[test]
     fn ties_follow_the_database_collation_and_the_exact_score() {
         let p = |mbid: &str, title: &str| Posting(mbid.into(), title.into(), None, None);
-        // Collation order, not byte order: punctuation ignored first, then
-        // lowercase before uppercase.
         let hits = rank_postings(
             "late show",
             vec![
@@ -1190,8 +1088,6 @@ mod tests {
         let order: Vec<&str> = hits.iter().map(|h| h.label.as_str()).collect();
         assert_eq!(order[1..], ["late show", "Late Show", "LATE SHOW"]);
         assert!(hits.iter().all(|h| h.score == 1.0));
-        // Titles that fold alike: the unaccented query prefers the ASCII
-        // title, the accented query the accented one.
         let twins = || vec![p("x", "Detente"), p("y", "Détente")];
         assert_eq!(rank_postings("detente", twins(), 25, 0)[0].label, "Detente");
         let hits = rank_postings("détente", twins(), 25, 0);
@@ -1212,12 +1108,10 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert_eq!(repo.reads(), 2, "index load plus one block read");
-        // Same bucket, absent MBID: a clean miss, not an error.
         let missing = "0383dadf-0000-4000-8000-000000000000";
         assert!(block_on(repo.lookup(Kind::Artist, missing))
             .unwrap()
             .is_none());
-        // Empty bucket: a miss without a block read.
         let before = repo.reads();
         assert!(block_on(repo.lookup(Kind::Artist, RELEASE_C))
             .unwrap()

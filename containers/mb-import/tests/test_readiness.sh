@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Runs in the importer CI image with no network. Starts its own fixture DB.
 set -euo pipefail
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
 scratch="$(mktemp -d /tmp/nntune-mb.XXXXXX)"
@@ -11,8 +10,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# All reads and writes use the new cluster's private socket. Strip inherited
-# libpq values so neither a service file nor hostaddr can redirect them.
 for name in "${!PG@}"; do unset "$name"; done
 export PGHOST="$scratch" PGUSER=postgres PGDATABASE=postgres PSQLRC=/dev/null
 export DATABASE_URL="host=$scratch user=postgres dbname=postgres"
@@ -32,8 +29,6 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO fixture_observer;
 ALTER ROLE fixture_observer SET log_statement = 'all';
 SQL
 
-# Reuse the ETL's synthetic golden projections, swapping out art and URL
-# values and reversing file order so it differs from the listing order.
 mkdir "$scratch/curated"
 python3 -I - "$repo/containers/mb-import/tests/expected" "$scratch" <<'PY'
 import hashlib
@@ -92,8 +87,6 @@ expect_readiness() {
 echo '=== Empty mirror ==='
 expect_readiness 1 evidence 'track: mismatch cursor=None rows=0 dlq=0' 'readiness: FAIL'
 
-# A real first chunk commits before a deterministic validator failure. The
-# normal validator still runs for every other chunk, including on resume.
 cat > "$scratch/interrupt-validator" <<'SH'
 #!/usr/bin/env bash
 [[ "$2" != track || "${10}" == 0 ]] || exit 2
@@ -112,8 +105,6 @@ echo '=== Completed import ==='
 MB_VALIDATE_BIN=mb-validate bash /job/import.sh "$scratch/curated"
 expect_readiness 0 evidence 'track: ok cursor=4 rows=4 dlq=0' \
   'probe 1: search=ok recordings=ok' 'probe 2: search=ok recordings=ok' 'readiness: PASS'
-# Trigram search can return the same hit for the original term. Verify that
-# PostgreSQL received the normalized "a release" in the fixture's private log.
 grep -Fq "EXECUTE release_search(convert_from(decode('612072656c65617365', 'hex'), 'UTF8'));" \
   "$scratch/postgres.log"
 echo 'ok: PostgreSQL received the normalized release search term'

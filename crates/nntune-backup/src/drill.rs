@@ -1,14 +1,3 @@
-//! Proven restore drill: synthetic fixture end to end.
-//!
-//! Pipeline (mirrors `docs/offsite-backup-runbook.md` §4):
-//! backup a synthetic posted-file fixture (envelope row + `velmora.media.v1`
-//! ciphertext) into a bundle, wipe every live copy, then restore from
-//! the bundle into an isolated directory and decrypt the full
-//! plaintext from the restored material only, via ranged reads (the
-//! same article-window shape the stream path uses). Evidence carries
-//! timestamps, object counts and the hash-of-plaintext match — never
-//! keys, nonces, ciphertext or article references.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -24,9 +13,7 @@ use crate::envelope::{
     self, Envelope, EnvelopeError, ENVELOPE_VERSION_V2, KEK_LEN, PAYLOAD_FORMAT_MEDIA_KEY_V1,
 };
 
-/// Drill KEK version: high sentinel, never a production version.
 pub const DRILL_KEK_VERSION: u32 = 4294967000;
-/// Drill user + track pins (synthetic; never a real identity).
 pub const DRILL_USER_ID: &str = "drill-user";
 pub const DRILL_TRACK_ID: &str = "drill-track-1";
 
@@ -35,14 +22,7 @@ const BLOB_PATH: &str = "blobs/drill-track-1.bin";
 const KEYRING_PATH: &str = "keyring/manifest.json";
 const TABLE_NAME: &str = "track_sources";
 
-/// First ranged-read length (article-window shaped). The fixture must
-/// exceed it so *both* ranged reads authenticate ciphertext, and it
-/// already exceeds one 64 KiB `velmora.media.v1` chunk, so the drill also
-/// proves decrypt across a chunk boundary.
 const FIRST_READ_LEN: u64 = 70_000;
-/// Minimum fixture size: anything smaller would report success without
-/// authenticating a ciphertext block (`--bytes 0` is the degenerate
-/// case: two zero-length reads, matching empty hashes).
 pub const MIN_FIXTURE_BYTES: u64 = FIRST_READ_LEN + 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,12 +69,6 @@ impl From<BundleError> for DrillError {
     }
 }
 
-/// Offsite keyring recovery stand-in: version-pinned KEK material as
-/// recovered from the offsite keyring backup at restore time. No
-/// `Debug`, no `Serialize` — this value can never land in evidence,
-/// logs or the bundle by construction. Backed by a `Vec` (not a map)
-/// so the whole entry list — versions and material — is zeroized on
-/// drop via the derived impls.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct KeyringRecovery {
     keys: Vec<(u32, [u8; KEK_LEN])>,
@@ -120,11 +94,6 @@ impl KeyringRecovery {
     }
 }
 
-/// One synthetic posted-file row (JSONL in the bundle): the wrapped media
-/// key plus the trusted `velmora.media.v1` record (format, key mode, the
-/// 48-byte header and the plaintext size `P`). Field bytes are base64
-/// (standard engine) — drill-local encoding; production backups carry the
-/// raw `BYTEA` columns via `pg_dump`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DrillRow {
     user_id: String,
@@ -142,9 +111,6 @@ struct DrillRow {
     plaintext_size: u64,
 }
 
-/// Evidence for the card: timestamps, object counts, hash match. No
-/// key, nonce, ciphertext or article-reference field exists on this
-/// struct, so serialization cannot leak them.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DrillEvidence {
     pub tool: String,
@@ -179,10 +145,6 @@ fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// Seal one synthetic posted-file fixture: random media key,
-/// `velmora.media.v1` Random-mode ciphertext under the NNTune profile, v2
-/// envelope row. Returns the bundle directory and the
-/// keyring recovery stand-in (the "offsite keyring backup" side).
 pub fn backup_fixture(
     bundle_dir: &Path,
     plaintext: &[u8],
@@ -190,15 +152,12 @@ pub fn backup_fixture(
 ) -> Result<(Manifest, KeyringRecovery), DrillError> {
     let mut kek = Zeroizing::new([0u8; KEK_LEN]);
     fill_random(&mut *kek)?;
-    // `FileKey` is zeroized on drop, so every `?` exit below wipes it.
     let media_key = FileKey::generate(&mut SystemRng).map_err(crypto)?;
 
-    // velmora.media.v1 ciphertext: 48-byte header + sealed 64 KiB chunks.
     let sealer = Sealer::random(&Profile::nntune(), &media_key, &mut SystemRng).map_err(crypto)?;
     let header = sealer.header();
     let blob = sealer.seal_to_vec(plaintext).map_err(crypto)?;
 
-    // Envelope the media key (the "wrapped per-file key") under the KEK.
     let row_key = format!("{DRILL_USER_ID}:{DRILL_TRACK_ID}");
     let env = envelope::seal_media_key(
         &kek,
@@ -245,9 +204,6 @@ pub fn backup_fixture(
     Ok((manifest, KeyringRecovery::new(keys)))
 }
 
-/// The generic bundle verifier checks the files that are listed. The
-/// synthetic drill additionally requires all of its inputs and checks
-/// the metadata it will report as evidence.
 fn verify_drill_bundle(dir: &Path) -> Result<Manifest, DrillError> {
     let manifest = bundle::verify_bundle(dir)?;
     let required = [ROW_PATH, BLOB_PATH, KEYRING_PATH];
@@ -278,12 +234,6 @@ fn verify_drill_bundle(dir: &Path) -> Result<Manifest, DrillError> {
     Ok(manifest)
 }
 
-/// Restore into a new `restore_dir` under an existing scratch parent,
-/// outside the backup tree. Keep both trees stable while restoring.
-/// Decrypt the fixture end to end using the restored
-/// material + the recovered keyring only. The caller must drop every
-/// other copy first; this function takes no key material except
-/// `keyring`.
 pub fn restore_and_decrypt(
     bundle_dir: &Path,
     restore_dir: &Path,
@@ -291,9 +241,6 @@ pub fn restore_and_decrypt(
     tool: &str,
 ) -> Result<DrillEvidence, DrillError> {
     let started = now_unix();
-    // Fail closed before touching any row: the bundle must verify,
-    // both at the backup store and again after the copy into the
-    // isolated restore environment.
     verify_drill_bundle(bundle_dir)?;
     copy_dir(bundle_dir, restore_dir).map_err(|e| DrillError::Bundle(BundleError::Io(e)))?;
     let result = decrypt_restored_dir(restore_dir, keyring, tool, started);
@@ -303,12 +250,6 @@ pub fn restore_and_decrypt(
     result
 }
 
-/// Decrypt the fixture from an already-isolated restore directory.
-/// Split from [`restore_and_decrypt`] so the evidence hash can be
-/// tested with the source and restored manifests diverged: this
-/// function takes no `bundle_dir` at all, so the manifest digest it
-/// reports can only come from the restored copy. All reads come from
-/// `restore_dir`, never the backup store.
 fn decrypt_restored_dir(
     restore_dir: &Path,
     keyring: &KeyringRecovery,
@@ -319,8 +260,6 @@ fn decrypt_restored_dir(
 
     let row_raw = std::fs::read(restore_dir.join(ROW_PATH))
         .map_err(|e| DrillError::Bundle(BundleError::Io(format!("row read: {e}"))))?;
-    // This drill has exactly one row. Parsing the entire input refuses
-    // an additional row or corrupt trailing data.
     let row: DrillRow = serde_json::from_slice(&row_raw)
         .map_err(|e| DrillError::Bundle(BundleError::Json(e.to_string())))?;
     if row.kek_version != DRILL_KEK_VERSION
@@ -335,9 +274,6 @@ fn decrypt_restored_dir(
         return Err(DrillError::FixtureTooSmall);
     }
 
-    // `Zeroizing` so every `?` exit below (malformed row fields,
-    // failed open, blob read) drops the KEK zeroized instead of
-    // leaving the copy on the stack.
     let mut kek = Zeroizing::new(keyring.get(row.kek_version)?);
     let env = Envelope {
         dek_wrapped_nonce: b64_nonce(&row.dek_wrapped_nonce_b64)?,
@@ -361,16 +297,12 @@ fn decrypt_restored_dir(
         }
     };
     kek.zeroize();
-    // Exactly 32 bytes, or the row is corrupt; `FileKey` owns the only
-    // copy from here and is zeroized on drop.
     let key_bytes: Result<[u8; media::KEY_SIZE], _> = media_key.as_slice().try_into();
     media_key.zeroize();
     let media_key = FileKey::from_bytes(
         key_bytes.map_err(|_| DrillError::Crypto("media key length".to_string()))?,
     );
 
-    // The trusted record selects the format; anything but
-    // `velmora.media.v1` fails closed before any key use.
     if row.media_format != media::FORMAT_ID {
         return Err(DrillError::Crypto("unknown media format".to_string()));
     }
@@ -379,8 +311,6 @@ fn decrypt_restored_dir(
         media::HEADER_SIZE as usize,
     )?)
     .map_err(crypto)?;
-    // Mode allow-list (NNTune: Random only) and the constant-time key
-    // commitment run here, before any chunk is touched.
     let verified =
         VerifiedHeader::verify_record(&Profile::nntune(), row.media_mode, &media_key, &header)
             .map_err(crypto)?;
@@ -391,14 +321,8 @@ fn decrypt_restored_dir(
         .map_err(|e| DrillError::Bundle(BundleError::Io(format!("blob read: {e}"))))?;
     let cipher_blocks = media::chunk_count(reader.plaintext_size());
 
-    // Full verification first (decision §1.5 rule 7): the wire header
-    // equals the record, every chunk authenticates with the final flag
-    // at `L-1`, and the blob ends right after it, so a `P` that does not
-    // match the restored ciphertext fails closed here.
     let verified_sha256 = reader.verify_all(&blob).map_err(crypto)?;
 
-    // Ranged reads, article-window shaped: two halves joined, so the
-    // drill proves ranged decrypt, not just whole-file decrypt.
     let plaintext_size = reader.plaintext_size();
     let mut first = vec![0u8; plaintext_size.min(FIRST_READ_LEN) as usize];
     let n1 = reader.read_at(&blob, &mut first, 0).map_err(crypto)?;
@@ -411,14 +335,10 @@ fn decrypt_restored_dir(
     drop(verified);
     let mut restored = first;
     restored.extend_from_slice(&rest);
-    // The joined ranged reads must reproduce the fully verified plaintext.
     if Sha256::digest(&restored)[..] != verified_sha256[..] {
         return Err(DrillError::HashMismatch);
     }
 
-    // The evidence hash covers the manifest as restored into the
-    // isolated environment — the same copy every other read above
-    // came from — never the backup-store original.
     let manifest_raw = std::fs::read(restore_dir.join(bundle::MANIFEST_FILE))
         .map_err(|e| DrillError::Bundle(BundleError::Io(format!("manifest read: {e}"))))?;
     let finished = now_unix();
@@ -519,20 +439,12 @@ fn b64_bytes(s: &str, expect: usize) -> Result<Vec<u8>, DrillError> {
     Ok(v)
 }
 
-/// Full synthetic drill in isolated temp dirs: backup, wipe, restore,
-/// decrypt, compare. `plaintext_sha256` is filled by the caller from
-/// the pre-wipe plaintext (the test harness keeps it, never the keys).
-/// Process-wide drill counter: parallel tests share a PID and a clock
-/// second, so the temp-dir tag needs a uniqueness source beyond both.
 static DRILL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub fn run_synthetic_drill(
     plaintext: &[u8],
     tool: &str,
 ) -> Result<(DrillEvidence, PathBuf, PathBuf), DrillError> {
-    // Fail closed on fixtures that would pass without authenticating a
-    // ciphertext block: empty or sub-`FIRST_READ_LEN` plaintexts leave
-    // one ranged read empty and never cross a block boundary.
     if (plaintext.len() as u64) < MIN_FIXTURE_BYTES {
         return Err(DrillError::FixtureTooSmall);
     }
@@ -545,7 +457,6 @@ pub fn run_synthetic_drill(
     let result = (|| {
         let plaintext_sha256 = bundle::sha256_hex(plaintext);
         let (_manifest, keyring) = backup_fixture(&bundle_dir, plaintext, tool)?;
-        // Restore sees only the bundle and the recovered keyring.
         let mut evidence = restore_and_decrypt(&bundle_dir, &restore_dir, &keyring, tool)?;
         evidence.plaintext_sha256 = plaintext_sha256;
         evidence.hash_match = evidence.plaintext_sha256 == evidence.restored_sha256;
@@ -565,8 +476,6 @@ mod tests {
     use super::*;
 
     fn fixture_bytes() -> Vec<u8> {
-        // Multi-block deterministic fixture (3 full 64 KiB blocks +
-        // partial): proves ranged decrypt across block boundaries.
         (0..(3 * 65536 + 12345)).map(|i| (i % 251) as u8).collect()
     }
 
@@ -596,9 +505,6 @@ mod tests {
         let pt = fixture_bytes();
         let (ev, bundle_dir, _) = run_synthetic_drill(&pt, "test").unwrap();
         let json = serde_json::to_string(&ev).unwrap();
-        // Ciphertext-adjacent field names must not appear: the
-        // evidence struct has no such field by construction; this
-        // pins it.
         assert!(json.contains(&ev.plaintext_sha256));
         assert!(json.contains(&ev.restored_sha256));
         assert!(!json.contains("dek_wrapped"));
@@ -628,8 +534,6 @@ mod tests {
 
     #[test]
     fn undersized_fixture_fails_closed() {
-        // Empty and sub-`FIRST_READ_LEN` fixtures must not report
-        // success: they authenticate no ciphertext block.
         assert_eq!(
             run_synthetic_drill(&[], "test").unwrap_err(),
             DrillError::FixtureTooSmall
@@ -639,8 +543,6 @@ mod tests {
             run_synthetic_drill(&small, "test").unwrap_err(),
             DrillError::FixtureTooSmall
         );
-        // Exactly one byte over the first-read length passes admission
-        // (and crosses a 64 KiB block boundary).
         let pt: Vec<u8> = (0..MIN_FIXTURE_BYTES).map(|i| (i % 251) as u8).collect();
         let (ev, bundle_dir, restore_dir) = run_synthetic_drill(&pt, "test").unwrap();
         assert!(ev.hash_match);
@@ -673,12 +575,6 @@ mod tests {
 
     #[test]
     fn evidence_hash_covers_restored_manifest() {
-        // The evidence digest must come from the manifest as restored
-        // into the isolated environment, never the backup-store
-        // original: diverge the two sides to different-but-valid bytes
-        // (compact vs pretty serialization, same semantics) before the
-        // decrypt half runs, and assert the restored digest. Reading
-        // the source manifest instead would report the diverged hash.
         let pt = fixture_bytes();
         let tag = format!("{}-manifest-src", std::process::id());
         let base = std::env::temp_dir().join(format!("nntune-drill-{tag}"));

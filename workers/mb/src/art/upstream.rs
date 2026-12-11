@@ -19,14 +19,9 @@ const MAX_JSON_BYTES: usize = 65_536;
 const LANE_INTERVAL_MS: u64 = 1_250;
 const COVER_LANES: u64 = 24;
 const WIKI_LANES: u64 = 2;
-/// How many lanes one look at the rate limit reads.
 const LANES_PER_LOOK: u64 = 6;
-/// A cover fetch that has not finished by then is dropped and asked again by
-/// the API: a hung connection should cost a short wait, not eight seconds three
-/// times. The Wikimedia lookups keep the longer limit.
 const COVER_DEADLINE_S: u64 = 5;
 const DOWNLOAD_DEADLINE_S: u64 = 8;
-/// The longest one request waits for its slot before answering 429.
 const MAX_WAIT_MS: u64 = 12_000;
 
 fn unavailable() -> Error {
@@ -37,12 +32,6 @@ fn rate_limited() -> Error {
     Error::RateLimitExceeded("art source cooling down".into())
 }
 
-/// Waits for a free slot of an origin instead of refusing, so a page of
-/// images loads in a few seconds rather than one image per interval. R2
-/// conditional writes keep the spacing across Worker isolates. R2 allows one
-/// write per second to a key, so an origin has several lanes, each used at
-/// most once per `LANE_INTERVAL_MS`, and the origin's rate is the lane count
-/// over that interval.
 async fn throttle(bucket: &Bucket, origin: &str, lanes: u64) -> Result<()> {
     let started = Date::now().as_millis();
     loop {
@@ -68,7 +57,6 @@ async fn throttle(bucket: &Bucket, origin: &str, lanes: u64) -> Result<()> {
             .partition(|(free_at, ..)| *free_at <= now);
         if free.is_empty() {
             let soonest = busy.iter().map(|(free_at, ..)| *free_at).min();
-            // Spread the waiters so they do not all wake on the same millisecond.
             let wait = soonest.ok_or_else(rate_limited)?.saturating_sub(now)
                 + (worker::js_sys::Math::random() * 100.0) as u64;
             if now.saturating_sub(started) + wait > MAX_WAIT_MS {
@@ -80,8 +68,6 @@ async fn throttle(bucket: &Bucket, origin: &str, lanes: u64) -> Result<()> {
         if now.saturating_sub(started) > MAX_WAIT_MS {
             return Err(rate_limited());
         }
-        // A random free lane: waiters that all take the first one lose the
-        // conditional write to each other and pay for every retry.
         let pick = (worker::js_sys::Math::random() * free.len() as f64) as usize;
         let (_, key, previous) = free.swap_remove(pick.min(free.len() - 1));
         let taken = bucket
@@ -133,7 +119,6 @@ fn trusted_url(source: Source, url: &Url) -> bool {
     }
 }
 
-/// The body and the final URL after redirects.
 async fn download(url: Url, source: Source, cap: usize) -> Result<Option<(Vec<u8>, Url)>> {
     let controller = AbortController::default();
     let signal = controller.signal();
@@ -260,8 +245,6 @@ async fn artist_filename(env: &Env, bucket: &Bucket, mbid: &str) -> Result<Optio
     Ok(image_claim(&result))
 }
 
-/// The entity's image: a preferred claim over a normal one, a deprecated one
-/// never, the first by name among equals.
 fn image_claim(result: &Value) -> Option<String> {
     let mut found: Vec<(bool, &str)> = result["claims"]["P18"]
         .as_array()?
@@ -375,7 +358,6 @@ pub async fn load(
     if found.is_some() || kind != "release" {
         return Ok(found);
     }
-    // The release's own edition has no front cover: use the album's.
     match crate::http_layer::art_release_group(env, &mbid).await? {
         Some(group) => cover(bucket, "release-group", &group, size).await,
         None => Ok(None),

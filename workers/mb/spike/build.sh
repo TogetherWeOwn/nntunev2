@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# R2 snapshot spike: dump -> curated TSVs -> snapshot, inside the measured
-# container (4 vCPU, 12 GiB, /work = a 20 GB filesystem; see measure.sh).
-#
-# Env: MB_DUMP (fullexport directory, e.g. 20261104-002222).
-# Mounts: /src (repo, read-only), /tools (snapshot_build binary), /work.
 # Only the CC0 core archive mbdump.tar.bz2 is downloaded; it streams through
 # lbzip2 into stream_extract.py, so the compressed and raw dump never land
 # on disk. The SHA-256 is checked against the dump's SHA256SUMS before any
@@ -43,7 +38,6 @@ if [ "$(cat "$work/dump.sha256")" != "$expected" ]; then
 fi
 phase extracted
 
-# DUMP_TS from the directory name (UTC), the importer's timestamp shape.
 ts="${MB_DUMP:0:4}-${MB_DUMP:4:2}-${MB_DUMP:6:2}T${MB_DUMP:9:2}:${MB_DUMP:11:2}:${MB_DUMP:13:2}Z"
 DUMP_TS="$ts" MB_ETL_CONSUME_INPUTS=1 MB_ETL_GZIP_OUTPUT=1 \
   python3 /src/containers/mb-import/etl.py "$work/dump"

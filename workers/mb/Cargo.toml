@@ -6,13 +6,10 @@ description = "NNTune v2 MusicBrainz mirror read API (Cloudflare Worker, Rust wo
 license = "MIT"
 
 [lib]
-# `cdylib` is the Worker deploy target; `rlib` lets integration tests
-# (workers/mb/tests) link the crate (workers/api precedent).
 name = "nntune_mb"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# The retired R2 snapshot benchmark can still build its Worker explicitly.
 snapshot-spike = ["dep:miniz_oxide"]
 
 [dependencies]
@@ -20,13 +17,10 @@ worker = { version = "0.9", features = ["http", "tokio-postgres"] }
 http = "1"
 percent-encoding = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-# Hyperdrive Postgres client: `connect_raw` over the Worker socket with
-# the generated connection string (workers-rs `tokio-postgres` example).
 tokio-postgres = { version = "0.7", default-features = false, features = ["js"] }
 wasm-bindgen-futures = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Structured log emitter + trace-ID propagation (docs/logging-standard.md).
 nntune-logging = { version = "0.1.0", path = "../../crates/nntune-logging" }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 
@@ -34,9 +28,7 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# The native spike builder and evaluator continue to use raw DEFLATE.
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
-# Native deadline for `with_db_deadline` (wasm uses `worker::Delay`).
 futures-timer = "3"
 
 [profile.release]
@@ -45,5 +37,4 @@ lto = "fat"
 codegen-units = 1
 
 [package.metadata.wasm-pack.profile.release]
-# Use Binaryen's size passes without retaining the Wasm function names.
 wasm-opt = ["-Oz"]

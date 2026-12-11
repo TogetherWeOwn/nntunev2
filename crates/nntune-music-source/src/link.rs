@@ -1,6 +1,3 @@
-//! Signed file links. Neither type ever prints its URL: a source may put
-//! the grant in the path as well as the query.
-
 use serde::{Deserialize, Serialize};
 
 /// Wire shape of `GET /v1/jobs/{job_id}/files`. Every URL shares
@@ -12,7 +9,6 @@ pub struct WireFileList {
     pub files: Vec<WireListedFile>,
 }
 
-/// `Debug` hides `url`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireListedFile {
     pub name: String,
@@ -32,16 +28,12 @@ impl std::fmt::Debug for WireListedFile {
     }
 }
 
-/// A signed file link. `Debug` hides the whole URL: a source may put
-/// the grant in the path as well as the query.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SignedLink {
     pub url: String,
     pub expires_at_unix: u64,
 }
 
-/// Longest grant lifetime accepted: the contract's 15 minutes plus 60 s
-/// of clock skew.
 pub const MAX_LINK_LIFETIME_S: u64 = 960;
 
 impl SignedLink {

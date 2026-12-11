@@ -1,28 +1,14 @@
-//! GO/NO-GO gate: byte-fetch failure rate from Worker egress.
-//!
-//! The spike's gate question: are label-video stream URLs bound to the
-//! extraction IP? If more than 5% of byte fetches from Worker egress fail,
-//! bytes would need the proxy too, which is uneconomic — that is a NO-GO.
-//! An empty measurement (zero fetches) fails closed: no data, no GO.
-
-/// Maximum tolerable byte-fetch failure rate: 5%.
 pub const GATE_FAILURE_THRESHOLD: f64 = 1.0 / GATE_FAILURE_DENOMINATOR as f64;
 const GATE_FAILURE_DENOMINATOR: u64 = 20;
 
-/// The gate verdict over one measurement run.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GateVerdict {
-    /// Failed byte fetches.
     pub failures: u64,
-    /// Total byte fetches attempted.
     pub total: u64,
-    /// `failures / total` (1.0 for empty or inconsistent counts).
     pub failure_rate: f64,
-    /// True when `failure_rate <= 0.05` with at least one fetch.
     pub go: bool,
 }
 
-/// Evaluate the gate over `failures` failed fetches out of `total`.
 pub fn evaluate_gate(failures: u64, total: u64) -> GateVerdict {
     if total == 0 || failures > total {
         return GateVerdict {
@@ -41,20 +27,13 @@ pub fn evaluate_gate(failures: u64, total: u64) -> GateVerdict {
     }
 }
 
-/// Day-1 corpus class of a measured video. Classes are OMV/ATV
-/// membership proven by `musicVideoType` plus the allowlist/badge gate
-/// (see [`crate::select`]); the serialized names stay stable for the
-/// JSONL measurement record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoCategory {
-    /// Official music video (`musicVideoType` OMV).
     LabelMusic,
-    /// Official audio track (`musicVideoType` ATV).
     AudioTrack,
 }
 
-/// One byte-probe result (`kind` is `head`, `mid` or `full`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProbeRecord {
     pub kind: String,
@@ -63,7 +42,6 @@ pub struct ProbeRecord {
     pub ok: bool,
 }
 
-/// The per-video JSONL measurement record.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VideoMeasurement {
     pub video_id: String,

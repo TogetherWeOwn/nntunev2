@@ -1,13 +1,3 @@
-//! Structured error mappings for the MB worker: see `docs/api-errors.md`.
-//! The registry test checks that this worker's declared codes stay in sync.
-//!
-//! Wire shape: `{"code": "...", "message": "...", "retryable": bool}` with
-//! the registry HTTP status. Repository failures carry no query or driver
-//! detail in `message`: a deadline expiry or refused connection is the
-//! retryable `service_unavailable` (503), any other failure the generic
-//! `internal_error` (500).
-
-/// One registry row: the HTTP status and retry policy for a `code`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodeSpec {
     pub code: &'static str,
@@ -15,16 +5,12 @@ pub struct CodeSpec {
     pub retryable: bool,
 }
 
-/// Codes this worker may emit. Must match `docs/api-errors.md`.
 pub const REGISTRY: &[CodeSpec] = &[
     CodeSpec {
         code: "invalid_request",
         status: 400,
         retryable: false,
     },
-    // Paged-search empty-query guard: distinct from `invalid_request` so
-    // callers can tell "no query" (fix the request shape) apart from "bad
-    // query values". Same status and retry policy as `invalid_request`.
     CodeSpec {
         code: "MB_SEARCH_EMPTY_QUERY",
         status: 400,
@@ -40,7 +26,6 @@ pub const REGISTRY: &[CodeSpec] = &[
         status: 500,
         retryable: true,
     },
-    // Mirror overload (deadline expiry or refused connection): retryable.
     CodeSpec {
         code: "service_unavailable",
         status: 503,
@@ -48,14 +33,12 @@ pub const REGISTRY: &[CodeSpec] = &[
     },
 ];
 
-/// The documented generic every unknown code falls back to.
 pub const FALLBACK: CodeSpec = CodeSpec {
     code: "internal_error",
     status: 500,
     retryable: true,
 };
 
-/// Look up a code; unregistered codes return [`FALLBACK`].
 pub fn spec(code: &str) -> CodeSpec {
     REGISTRY
         .iter()
@@ -78,9 +61,6 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    /// Build from a registry code; unknown codes become the generic
-    /// fallback. Registered 5xx codes use fixed public text; other
-    /// registered codes accept static public text from the caller.
     pub fn by_code(code: &str, message: &'static str) -> Self {
         let spec = spec(code);
         let message = if spec.code != code || spec.status >= 500 {
@@ -109,7 +89,6 @@ impl ApiError {
         Self::by_code("service_unavailable", SERVER_ERROR_MESSAGE)
     }
 
-    /// Serialized envelope body. Infallible: the shape is three scalars.
     pub fn body_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| {
             r#"{"code":"internal_error","message":"unexpected error","retryable":true}"#.to_string()
@@ -164,9 +143,6 @@ mod tests {
             let retryable: bool = cells[3].parse().expect("registry retryable parses");
             let owners: Vec<&str> = cells[4].split(',').map(str::trim).collect();
             let mine = REGISTRY.iter().find(|s| s.code == code);
-            // Reverse direction: a row naming this worker must be a code
-            // declared by its mapping module. This does not assert that an
-            // HTTP handler currently emits the mapping.
             assert_eq!(
                 owners.contains(&"mb"),
                 mine.is_some(),

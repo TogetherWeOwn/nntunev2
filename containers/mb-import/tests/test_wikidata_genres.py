@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""wikidata_genres.py with a fake transport; no network.
-
-Run from the repository root: python3 -B containers/mb-import/tests/test_wikidata_genres.py
-"""
 
 import io
 import json
@@ -39,7 +35,6 @@ def entity(qid, genres=(), label=None):
 
 
 class FakeWikidata:
-    """Answers wbgetentities from a dict of entities; `script` entries run first, one per call."""
 
     def __init__(self, entities, script=()):
         self.entities = entities
@@ -133,7 +128,6 @@ class WikidataGenresTest(unittest.TestCase):
             self.output(),
             f"{artist(1)}\t{ROCK}\n{artist(1)}\t{HIPHOP}\n{artist(2)}\t{HIPHOP}\n",
         )
-        # The loader must accept exactly what this tool writes.
         width = len(load_extras.SIDECARS["mb_artist_genre"][1].split())
         self.assertEqual(load_extras.scan(self.out / "mbdump-artist_genre.tsv", width)[1], 3)
         self.assertEqual(report["p136_values_mapped_by_qid"], 1)

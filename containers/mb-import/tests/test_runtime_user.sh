@@ -1,33 +1,4 @@
 #!/usr/bin/env bash
-# Pin: the mb-import runtime stage must run as a non-root user.
-#
-# The batch job only reads /job, writes mktemp scratch under world-writable
-# /tmp (or the mounted dump directory), and talks to Postgres over TCP, so
-# the runtime stage must end (after its last RUN/COPY/ADD) with a non-root
-# USER that owns /job. Fails if the runtime stage has no USER after its
-# last mutation instruction, if that USER names root (including numeric
-# spellings of UID 0 such as 00 or -0, which the runtime resolves the way
-# strconv.Atoi does), if any FROM follows the runtime stage (CI builds
-# without --target, so the shipped image is the LAST stage), or if no
-# chown/--chown grants the user /job (the integration suite writes fixtures
-# under /job).
-#
-# The scan mirrors the production Dockerfile parser (moby/buildkit) by
-# reusing the line model from .github/scripts/check_dependabot_coverage.py:
-# an instruction is a backslash-joined logical line, keywords match
-# case-insensitively, and RUN/COPY/ADD heredoc bodies are content, never
-# instructions -- so a USER hidden in a continuation line or a heredoc body,
-# or a lowercase `user root` after the real USER, cannot fool the gate.
-# A non-default `escape` parser directive (backtick continuations) would
-# invalidate the backslash-only line model, so the pin fails closed when
-# the directive prelude sets one.
-# The coupling is intentional and fail-closed: if the shared module cannot
-# be imported, the pin errors instead of passing.
-#
-# Run in CI (mb-import-etl job); the Dockerfile test stage is intentionally
-# unchanged. Optional argv: path to the Dockerfile under test (defaults to
-# containers/mb-import/Dockerfile), or --self-test to run the built-in
-# mutant suite (also run in CI).
 set -uo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -50,8 +21,6 @@ except ImportError as exc:
     print(f"FAIL: cannot load Dockerfile line model: {exc}")
     sys.exit(1)
 
-# Same shape as the shared module's FROM_RE: Unicode-wide leading
-# whitespace, ASCII separator set, case-insensitive keyword.
 INSTR_RE = re.compile(r"^\s*(RUN|COPY|ADD|USER)[\t\v\f\r ]+(.*)$", re.IGNORECASE)
 PLAIN_USER_RE = r"[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?"
 # Mirrors strconv.Atoi's accepted spellings (optional sign, ASCII digits):
@@ -151,8 +120,6 @@ def scan(dockerfile):
             if staged is not None and staged.group(1).lower() == "runtime":
                 seen_runtime = True
             continue
-        # Heredocs are tracked in every stage: a body line must never forge
-        # an instruction (e.g. a fake `FROM ... AS runtime`) anywhere.
         for name, chomp in dc._heredoc_openers(logical):
             pending.append((name, chomp))
         if not seen_runtime:
@@ -162,9 +129,6 @@ def scan(dockerfile):
             keyword = instr.group(1).lower()
             if keyword in ("run", "copy", "add"):
                 mutation = lineno
-                # Only mutation lines feed the ownership gate: only RUN can
-                # execute chown and only COPY/ADD take --chown, so an ENV or
-                # LABEL merely mentioning ownership must never satisfy it.
                 stage_lines.append(logical)
             elif keyword == "user":
                 user_line = lineno
@@ -241,13 +205,6 @@ def main():
             f"(line {facts['user_line']}) is not a plain user[:group]"
         )
         return 1
-    # The runtime user must own /job: the CI integration suite bind-mounts
-    # its runner into /job and writes fixtures next to it, so a USER without
-    # /job ownership breaks the shipped-image suite at container runtime.
-    # Only RUN/COPY/ADD lines are scanned (a `# chown ... /job` remark or an
-    # ENV merely mentioning ownership never qualifies); inline remarks are
-    # stripped and /job is anchored with a boundary so /jobbery-style paths
-    # cannot satisfy the gate.
     chown_pat = re.compile(
         "chown.*" + re.escape(user_name) + r"[^\s]*.*/job([ \t\v\f\r/\"']|$)"
     )
@@ -280,7 +237,7 @@ self_test() {
   trap '[[ -n "$selftest_tmp" ]] && rm -rf -- "$selftest_tmp"' EXIT
   local total=0 failures=0
 
-  run_case() { # $1=name $2=want_rc $3...=argv for the pin
+  run_case() {
     local name="$1" want="$2"
     shift 2
     total=$((total + 1))
@@ -295,7 +252,7 @@ self_test() {
     fi
   }
 
-  fixture() { # $1=filename; body on stdin
+  fixture() {
     cat > "$selftest_tmp/$1"
   }
 

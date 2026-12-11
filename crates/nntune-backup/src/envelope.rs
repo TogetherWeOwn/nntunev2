@@ -1,20 +1,3 @@
-//! Drill-local v2 field envelope for per-file media keys.
-//!
-//! Byte-compatible with the ADR 0002 rule-1 construction implemented by
-//! `workers/api/src/field_envelope.rs` (`Context::aad`): the same `u32` big-endian
-//! length-prefixed framing over
-//! `(domain, purpose, table, field, owner_scope, row_key,
-//! envelope_version, payload_format)` plus `kek_version` (u32
-//! big-endian) for the DEK wrap only. The pipeline card that implements
-//! the production `track_sources.nzb_ref` seal MUST produce
-//! byte-compatible envelopes; the `aad_matches_production_construction`
-//! test pins the framing.
-//!
-//! Drill-only difference: this module seals synthetic drill keys under
-//! ephemeral drill KEKs. It never reads production key material, and the
-//! [`Envelope`] struct carries no `Debug` derive so key-adjacent bytes
-//! cannot land in a log line.
-
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
@@ -22,43 +5,25 @@ use aes_gcm::{
 use nntune_core::original_source::{MAX_CIPHERTEXT_BYTES, MAX_RECORD_BYTES};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-/// Value bound into the drill `nzb_ref_envelope_version` column: the
-/// ADR 0002 rule-1 v2 field envelope (schema `CHECK (... = 2)`).
 pub const ENVELOPE_VERSION_V2: u16 = 2;
-/// Drill payload format: opaque media-key payload v1.
 pub const PAYLOAD_FORMAT_MEDIA_KEY_V1: u16 = 1;
-/// GCM nonce length (schema `CHECK (octet_length(..) = 12)`).
 pub const NONCE_LEN: usize = 12;
-/// Wrapped-DEK length: 32-byte DEK + 16-byte GCM tag (schema `CHECK
-/// (octet_length(nzb_ref_dek_wrapped) = 48)`).
 pub const WRAPPED_DEK_LEN: usize = 48;
-/// Per-file media (DEK) key length.
 pub const DEK_LEN: usize = 32;
-/// KEK length.
 pub const KEK_LEN: usize = 32;
 
-/// AAD domain pinning the v2 envelope family (ADR 0002 rule 1).
 const AAD_DOMAIN: &str = "nntune-envelope-v2";
-/// AAD purpose pins.
 const PURPOSE_DEK: &str = "dek";
 const PURPOSE_PAYLOAD: &str = "payload";
-/// AAD table/field pins for the posted-file NZB reference envelope.
 const AAD_TABLE: &str = "track_sources";
 const AAD_FIELD: &str = "nzb_ref";
-// Bounds the framed identity allocation while allowing scoped IDs and row keys.
 const MAX_IDENTITY_BYTES: usize = 1024;
 const GCM_TAG_LEN: usize = 16;
 
-/// Envelope failure modes. Authentication failures and unknown versions
-/// collapse to [`EnvelopeError::Crypto`]: the caller learns nothing
-/// about which step failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvelopeError {
-    /// Authentication failure, bad key length, or unknown version.
     Crypto,
-    /// Envelope or identity length outside the supported bounds.
     CorruptStoredData,
-    /// OS randomness unavailable; fail closed, never fall back.
     RandomnessUnavailable,
 }
 
@@ -72,19 +37,13 @@ impl core::fmt::Display for EnvelopeError {
     }
 }
 
-/// Per-row data-encrypting key, cleared on drop. No `Debug`: key
-/// material must never be printable.
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct Dek([u8; DEK_LEN]);
 
-/// Sealed v2 envelope: raw bytes for the `BYTEA` columns. No `Debug`
-/// derive: this struct carries key material adjacent to ciphertext.
 pub struct Envelope {
     pub dek_wrapped_nonce: [u8; NONCE_LEN],
     pub dek_wrapped: Vec<u8>,
     pub payload_nonce: [u8; NONCE_LEN],
-    /// Ciphertext of the media-key payload (the wrapped per-file key
-    /// plus its layout metadata, opaque bytes).
     pub ciphertext: Vec<u8>,
 }
 
@@ -92,18 +51,11 @@ fn fill_random(buf: &mut [u8]) -> Result<(), EnvelopeError> {
     getrandom::fill(buf).map_err(|_| EnvelopeError::RandomnessUnavailable)
 }
 
-/// Frame one variable-length AAD segment: `u32` big-endian length +
-/// bytes. Identical to the framing in `workers/api/src/field_envelope.rs`.
 fn frame(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&(s.len() as u32).to_be_bytes());
     out.extend_from_slice(s.as_bytes());
 }
 
-/// Canonical v2 AAD for (`owner_scope` = user id, `row_key` =
-/// `<user_id>:<track_id>` for a posted-file row). Built from the row
-/// being written/read, never from a stored unauthenticated claim.
-/// Payload AAD intentionally excludes `kek_version`: an authorized
-/// rewrap changes only the wrap columns.
 fn aad_v2(
     purpose: &str,
     user_id: &str,
@@ -127,8 +79,6 @@ fn aad_v2(
     out
 }
 
-/// Seal a per-file media key under `kek` at `kek_version`, bound to
-/// (`user_id`, `row_key`). Fresh DEK and fresh nonces per call.
 pub fn seal_media_key(
     kek: &[u8; KEK_LEN],
     kek_version: u32,
@@ -195,8 +145,6 @@ pub fn seal_media_key(
     })
 }
 
-/// Open an envelope with the version-pinned KEK. Unknown versions,
-/// missing keys and bad tags all return [`EnvelopeError::Crypto`].
 pub fn open_media_key(
     kek: &[u8; KEK_LEN],
     user_id: &str,
@@ -408,12 +356,6 @@ mod tests {
         );
     }
 
-    /// Pins the framing against the documented production
-    /// construction: domain + purpose + table + field + owner + row +
-    /// u16 versions (+ u32 kek version for the wrap). Any framing
-    /// change breaks byte-compatibility with the production seal path
-    /// and must be a deliberate, reviewed migration — never a silent
-    /// edit.
     #[test]
     fn aad_matches_production_construction() {
         let aad = aad_v2(PURPOSE_DEK, "u", "u:t", 2, 1, Some(7));
@@ -434,8 +376,6 @@ mod tests {
         want.extend_from_slice(&7u32.to_be_bytes());
         assert_eq!(aad, want);
 
-        // The payload AAD re-frames with the payload purpose and omits
-        // the KEK version (rewrap changes the wrap columns only).
         let mut want_payload = Vec::new();
         for s in [
             "nntune-envelope-v2",

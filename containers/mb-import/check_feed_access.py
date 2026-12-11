@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Check Live Data Feed access without fetching replication packets."""
 
 import fcntl
 import http.client
@@ -37,7 +36,6 @@ def read_token(path):
 
 
 def probe(token):
-    # Use a direct connection with redirects and debug logging disabled.
     conn = http.client.HTTPSConnection("metabrainz.org", timeout=15)
     conn.set_debuglevel(0)
     try:

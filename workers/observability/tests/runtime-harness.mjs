@@ -1,6 +1,3 @@
-// Local-only Cloudflare boundary double for runtime.test.mjs. No implementation
-// of alert/window logic lives here. The three pure dependencies execute unchanged;
-// wrappers record their actual inputs/results so integration cannot fake reuse.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
@@ -122,7 +119,6 @@ export class Storage {
         this.openTransactions += 1;
         try {
           const value = await callback(this.view(copy, { get: () => alarm, set: (time) => { alarm = time; } }, () => {}));
-          // Keep the Map identity: outstanding nontransactional views see commits.
           this.data.clear();
           for (const [key, item] of copy) this.data.set(key, item);
           this.alarm = alarm;
@@ -141,8 +137,6 @@ export function deferred() {
   return { promise, resolve, reject };
 }
 
-// An endless response forces the consumer to cancel or cap reads. Calling
-// text/json/arrayBuffer/blob is deliberately forbidden: those are unbounded.
 export function response(status = 200, headers = {}) {
   const audit = { readBytes: 0, cancelled: false };
   const body = new ReadableStream({
@@ -168,7 +162,6 @@ export async function harness({ now = START, env: overrides = {}, deliver } = {}
   const env = {
     PRODUCER_SCRIPT_NAME: 'nntune-api-staging',
     LOGS_URL: 'https://logs.example.invalid/view/17',
-    // Deliberately synthetic short token, assembled only for the fake transport.
     OPS_ALERT_WEBHOOK_URL: `https://discord.com/api/webhooks/123/${'synthetic-local-only'}`,
     BUILD_SHA: 'cccccccccccccccccccccccccccccccccccccccc',
     ...overrides,
@@ -227,8 +220,6 @@ export async function harness({ now = START, env: overrides = {}, deliver } = {}
     },
   });
   async function loadNamespace() {
-    // Fresh VM/module globals on reconstruction: a module-global cooldown or
-    // in-memory consumed flag must not masquerade as durable persistence.
     const sandbox = vm.createContext({
       Date: FakeDate, TextEncoder, TextDecoder, URL, URLSearchParams,
       Request, Response, Headers, AbortController, AbortSignal: abortSignal, DOMException,

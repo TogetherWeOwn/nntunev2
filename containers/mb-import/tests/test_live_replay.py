@@ -84,7 +84,6 @@ class ReplayTest(unittest.TestCase):
         scripts = []
 
         def psql(script):
-            # The fence must be committed before the mirror sees any backfill SQL.
             with closing(sqlite3.connect(self.work / "source.sqlite")) as other:
                 self.assertEqual(other.execute("PRAGMA user_version").fetchone()[0], replay.LINK_FORMAT)
             scripts.append(script.read())
@@ -104,7 +103,6 @@ class ReplayTest(unittest.TestCase):
         self.assertNotIn(b"youtube", script)
         self.assertEqual(replay.published_links(self.db), replay.LINKS)
         self.assertEqual(self.backfill(), (0, []))
-        # Builds that predate the backfill refuse any store whose user_version != 1.
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
         self.assertNotEqual(version, 1)
         self.assertEqual(version, replay.LINK_FORMAT)
@@ -148,7 +146,7 @@ class ReplayTest(unittest.TestCase):
         with patch.object(replay, "mirror_state", return_value=self.base[0]), patch.object(
             replay, "psql", side_effect=RefreshError("mirror transaction or connection failed")
         ), self.assertRaises(RefreshError):
-            replay.backfill_links(self.db, self.work)  # A lost commit response leaves the marker pending.
+            replay.backfill_links(self.db, self.work)
         self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
         self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], replay.LINK_FORMAT)
         self.db.execute("CREATE TABLE projection_link (gid TEXT PRIMARY KEY)")
@@ -157,7 +155,6 @@ class ReplayTest(unittest.TestCase):
             self.backfill()
 
     def postgres_mirror(self, legacy=False):
-        """Load the expected ETL output; legacy drops the rows of link types added since the first import."""
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1",
                  "PGPORT": "5432", "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci",
                  "PGPASSWORD": "synthetic-fixture-only"}

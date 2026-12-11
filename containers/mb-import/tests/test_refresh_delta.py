@@ -1,5 +1,3 @@
-"""Offline checks for the refresh planner's COPY and identity semantics."""
-
 import hashlib
 import io
 import os
@@ -23,7 +21,6 @@ class RefreshDeltaTest(unittest.TestCase):
             before, after = work / "old", work / "new"
             before.mkdir()
             after.mkdir()
-            # The escaped position still resolves to the original track key.
             old = (b"AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA\t"
                    b"BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB\t1\t2\t2026-11-28T00:00:00Z\n")
             next_stamp = datetime(2026, 12, 1, tzinfo=timezone.utc)

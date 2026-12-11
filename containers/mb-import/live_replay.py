@@ -1,5 +1,3 @@
-"""Build and recover a per-packet mirror transaction."""
-
 import re
 import tempfile
 from datetime import datetime
@@ -10,7 +8,7 @@ from live_source import LINK_FORMAT, mutate
 from refresh import SCHEMA_SEQUENCE, STATE, TABLES, RefreshError, emit, psql, write_changes, write_delta
 
 MAX_OUTBOX = 128 << 20
-MAX_BACKFILL = 2 << 30  # About ten times the expected staging link backfill.
+MAX_BACKFILL = 2 << 30
 
 
 def local_state(db):
@@ -92,8 +90,6 @@ def publish(db, work):
         return local[0], timestamp
     if local[0] != remote[0] + 1 or not sql:
         raise RefreshError("checkpoint_diverged")
-    # The durable SQL outbox compares its previous digest under lock. If the
-    # client lost the commit response, the next cycle sees matching states.
     with tempfile.TemporaryFile(dir=work) as script:
         script.write(sql)
         script.seek(0)
@@ -110,13 +106,6 @@ def published_links(db):
 
 
 def backfill_links(db, work):
-    """Publish the rows of newly allowlisted link types before any packet can change them.
-
-    A packet's delta assumes the mirror holds every projected row it removes or
-    replaces, so a link type joins the projection only after this one guarded
-    transaction copies its rows at the published checkpoint. Rows the mirror
-    already holds must match; a retry after a lost commit is a no-op.
-    """
     published = published_links(db)
     if set(published) - set(LINKS):
         raise RefreshError("link_allowlist_narrowed")
@@ -133,9 +122,6 @@ def backfill_links(db, work):
     db.execute("PRAGMA synchronous=FULL")
     rows = 0
     with tempfile.TemporaryFile(dir=work) as sql:
-        # A first backfill can insert hundreds of thousands of links with
-        # foreign-key and index maintenance. Keep the usual short lock timeout
-        # and extend the statement budget only for this one transaction.
         emit(sql, "BEGIN;", "SET LOCAL statement_timeout = '20min';",
              "SET LOCAL search_path = pg_catalog, pg_temp;", "DO $$ BEGIN",
              f"IF NOT EXISTS (SELECT FROM {STATE} WHERE singleton AND sequence={sequence} "
@@ -165,7 +151,6 @@ def backfill_links(db, work):
         sql.seek(0)
         psql(script=sql)
     with db:
-        # One SQLite transaction: an interrupted marker write must not leave an empty table.
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS projection_link (gid TEXT PRIMARY KEY)")
         db.executemany("INSERT OR IGNORE INTO projection_link VALUES (?)", ((gid,) for gid in LINKS))

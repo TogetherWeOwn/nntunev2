@@ -1,28 +1,3 @@
-// Sustained health-red window verdicts over explicit health samples. Pure,
-// deterministic and side-effect-free: no imports, network, environment reads,
-// logging, clocks, randomness, timers or storage. Input is an array of
-// {t, ok} health samples the caller has already windowed: each sample
-// carries its own caller-supplied ms clock, so window membership is the
-// caller's job, not this function's. Each call evaluates exactly one
-// window; no cross-window state is kept.
-//
-// Frozen policy (all four required, no coercion or defaults; extras ignored):
-// {service: 'api', environment: 'staging',
-//  red_for_ms: integer 1..3600000,
-//  min_samples: integer 1..100000}
-// Only the explicit staging API labels are accepted. Invalid policy or a
-// non-array samples root => null, no throw, never a fabricated verdict.
-//
-// Per entry: non-objects, arrays, records whose t is not a non-negative
-// integer ms timestamp, or whose ok is not a boolean => malformed: skipped,
-// counted, and splitting contiguity, so no breach may span untrusted
-// evidence. Valid samples are ordered by t ascending (stable) within each
-// malformed-delimited segment before runs are scanned. A contiguous not-ok
-// run breaches iff (last_t - first_t) >= red_for_ms; a single red sample
-// spans 0 and never breaches. Below the min_samples floor => unknown, never
-// a breach, with the longest red span still reported.
-// This module is not wired or deployed; it performs no delivery.
-
 const SCHEMA_VERSION = 1;
 const EXPECTED_SERVICE = 'api';
 const EXPECTED_ENVIRONMENT = 'staging';
@@ -35,9 +10,6 @@ function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// Each policy field is read exactly once and the captured values are both
-// validated and used, so a nondeterministic getter cannot pass validation
-// with one value and have another value echoed into the verdict.
 function readPolicy(policy) {
   try {
     if (!isRecord(policy)) return null;

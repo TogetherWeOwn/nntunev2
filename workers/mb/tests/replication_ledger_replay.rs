@@ -1,12 +1,3 @@
-//! Replay, replacement and ordering pins for the replication ledger.
-//!
-//! Disjoint from `replication_lag_acceptance.rs` (report-cap contract) and
-//! the inline unit tests in `replication.rs`: this file pins that re-recording
-//! a sequence with the same packet ID replaces (never duplicates), that
-//! snapshots sort by sequence, and that applying a packet clears only its
-//! own pending entry. Uses only
-//! the public `PacketLedger` / `ReplicationSloProbe` APIs with synthetic
-//! timestamps; no DB or network.
 use nntune_mb::replication::{PacketLedger, ReplicationSloProbe, REPLICATION_LAG_SLO_SECS};
 
 #[test]
@@ -14,7 +5,6 @@ fn same_id_replay_replaces_record_and_recomputes_lag() {
     let mut ledger = PacketLedger::default();
     ledger.record_packet("pkt-a".to_string(), 5, 1_000, 1_120);
 
-    // Healthy first write: inside the lag budget, so no lag breach.
     let healthy = ReplicationSloProbe::default().evaluate(&ledger, 5, 1_200);
     assert!(
         !healthy
@@ -25,8 +15,6 @@ fn same_id_replay_replaces_record_and_recomputes_lag() {
         healthy.breaches
     );
 
-    // Replay the same sequence and packet ID with replacement timestamps
-    // whose lag exceeds the budget.
     ledger.record_packet(
         "pkt-a".to_string(),
         5,
@@ -67,8 +55,6 @@ fn republish_pending_sequence_replaces_publication_time_and_flips_verdict() {
     assert_eq!(in_flight.pending_count, 1);
     assert_eq!(ledger.pending_published_at(2), Some(10_000));
 
-    // Re-publish the same pending sequence with an older publication time so
-    // its age now exceeds the budget at the same evaluation instant.
     let stale_published_at = now - REPLICATION_LAG_SLO_SECS - 1;
     ledger.record_published(2, stale_published_at);
     assert_eq!(
@@ -98,8 +84,6 @@ fn republish_pending_sequence_replaces_publication_time_and_flips_verdict() {
 #[test]
 fn apply_one_pending_packet_clears_only_its_matching_entry() {
     let mut ledger = PacketLedger::default();
-    // Pending 20 shares the applied packet's publication time, so only a
-    // clear keyed on sequence (not on time) leaves it in place.
     ledger.record_published(20, 2_100);
     ledger.record_published(21, 2_100);
     ledger.record_published(22, 2_200);

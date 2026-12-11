@@ -1,7 +1,3 @@
-//! Bounded original-media reader. Transport and cancellation/deadlines belong
-//! to the request authority; this seam neither dials nor authenticates users.
-//! The verified prefix walk is deliberately the baseline even with a hint.
-
 use std::{
     collections::VecDeque,
     future::{poll_fn, Future},
@@ -44,8 +40,6 @@ fn optional_number_matches<'a>(
     })
 }
 
-// The shared decoder checks payload length, placement and checksums up to the
-// first trailer. Require one complete frame and corroborate its optional labels.
 fn check_frame(encoded: &[u8], index: usize, count: usize) -> Result<(), SourceError> {
     let mut began = false;
     let mut ended = false;
@@ -131,7 +125,6 @@ fn decode<C: ReadControl>(
     })
 }
 
-/// Half-open uniform candidates, usable only after actual endpoint proof.
 #[derive(Clone, Copy, Debug)]
 pub struct UniformRanges {
     part_size: u64,
@@ -163,7 +156,6 @@ impl UniformRanges {
     }
 }
 
-/// Reject an uncorroborated hint without mistaking it for verified media.
 pub fn corroborate_hint(
     source: &OriginalSource,
     first: &DecodedPart,
@@ -198,13 +190,6 @@ pub fn corroborate_hint(
         .then_some(ranges)
 }
 
-/// Incremental bounded prefix walk for synchronous or asynchronous transports.
-/// The authority awaits exactly the reference requested by `next_reference`,
-/// then supplies its framed body to `push`. Final-part proof precedes output;
-/// the last part is retained, not refetched. No reference or size is caller
-/// selected. At most two decoded articles are retained, never a whole file.
-/// A failed push poisons this walk: partial-output failures must abort the
-/// response, not retry, finish or publish it as a complete file.
 pub struct RangeReader<'a> {
     source: &'a OriginalSource,
     range: Range<u64>,
@@ -265,9 +250,6 @@ impl<'a> RangeReader<'a> {
             .transpose()
     }
 
-    /// A successful push can emit multiple slices (the current and retained
-    /// final article). The sink must stream and propagate failure; it must not
-    /// grow a file-sized buffer. `control` checks also guard each output slice.
     pub fn push<C: ReadControl>(
         &mut self,
         body: impl Read,
@@ -416,12 +398,9 @@ impl<'a> AsyncRangeReader<'a> {
         if self.stopped {
             return Err(SourceError::Cancelled);
         }
-        // Fail closed even when the caller drops an externally pending await.
         self.stopped = true;
         control.check()?;
         loop {
-            // Also check the wakeable signal before releasing buffered output:
-            // draining the retained final slice does not await the transport.
             poll_fn(|cx| match control.poll_cancel(cx) {
                 Poll::Ready(error) => Poll::Ready(Err(error)),
                 Poll::Pending => Poll::Ready(Ok(())),
@@ -441,7 +420,6 @@ impl<'a> AsyncRangeReader<'a> {
                 control.check()?;
                 let mut opening = pin!(async { transport.open(index, reference).await });
                 poll_fn(|cx| {
-                    // Cancellation wins a simultaneous-ready article race.
                     if let Poll::Ready(error) = control.poll_cancel(cx) {
                         return Poll::Ready(Err(error));
                     }
@@ -452,7 +430,6 @@ impl<'a> AsyncRangeReader<'a> {
             control.check()?;
             let walking_prefix = self.walk.final_loaded;
             self.walk.push(Cursor::new(encoded), control, |bytes| {
-                // This is an article-sized adapter, never a file accumulator.
                 if self.pending.len() == 2 || bytes.len() > MAX_ARTICLE_BYTES {
                     return Err(SourceError::Bounds);
                 }
@@ -460,8 +437,6 @@ impl<'a> AsyncRangeReader<'a> {
                 Ok(())
             })?;
             if walking_prefix && self.pending.is_empty() && !self.walk.done {
-                // Ready suppliers must not monopolize a poll while skipping a
-                // long prefix. Retain progress, then recheck control next poll.
                 let mut yielded = false;
                 poll_fn(|cx| {
                     if yielded {

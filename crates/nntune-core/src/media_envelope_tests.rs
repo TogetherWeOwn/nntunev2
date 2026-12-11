@@ -30,7 +30,6 @@ fn context(root: u8, plaintext_len: u64) -> EnvelopeContext {
     }
 }
 
-// Public envelope fields from the approved synthetic scheme-2 vectors; no keys.
 fn vectors() -> Vec<Vec<u8>> {
     include_str!("media_envelope_vectors.txt")
         .lines()
@@ -50,7 +49,6 @@ fn synthetic_vectors_authenticate_and_wrap() {
         let root: [u8; 32] = std::array::from_fn(|j| (if i == 8 { 0x60 } else { 0x40 }) + j as u8);
         let context = context(versions[i], lengths[i]);
         assert_eq!(&*unwrap_scheme2(&root, &context, record).unwrap(), &key);
-        // Duplicate records model persisted no-op/retry/restore, not fresh encryption.
         if !(5..=7).contains(&i) {
             assert_eq!(
                 wrap_scheme2(&root, &context, &key).unwrap().as_slice(),

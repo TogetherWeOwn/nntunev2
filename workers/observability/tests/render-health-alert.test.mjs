@@ -1,61 +1,3 @@
-// Independently owned acceptance contract. Builder must not edit this file.
-// Import: named synchronous renderHealthAlert(verdict, context)
-// from ../render-health-alert.mjs.
-// Command (repo root):
-// node --experimental-vm-modules --test workers/observability/tests/render-health-alert.test.mjs
-//
-// The tests exercise the actual ESM in an isolated VM, with static/dynamic
-// imports, ambient I/O, logging, clocks, random values, timers, environment
-// access and storage forbidden. Pure WHATWG URL parsing is available because
-// logs-URL validation is pure string work; fetch/WebSocket remain forbidden.
-// This is a dependency-free payload renderer, not a webhook delivery, Tail
-// consumer, scheduler, dashboard, or alerting deployment. No webhook URL or
-// secret may appear in the module, the tests, or any rendered payload.
-//
-// Frozen verdict input (the subset the renderer validates; mirrors the frozen
-// evaluateHealthWindow output on main, which is not imported here):
-// {schema_version: 1, service: 'api', environment: 'staging',
-//  verdict: 'breach', reason: 'breach',
-//  counts: {valid: integer >= 0, red: integer 0..valid, malformed: integer >= 0},
-//  longest_red_span_ms: integer >= 0, red_for_ms: integer 1..3600000}
-// Only the exact pair verdict 'breach' + reason 'breach' renders. 'ok'/'healthy',
-// 'unknown'/'insufficient_data', mismatched pairs, and any other status fail
-// closed to null. Non-object verdicts, missing/mistyped required structure,
-// wrong schema/service/environment labels, bad counts, bad spans, bad thresholds,
-// or a longest span below the threshold (longest_red_span_ms < red_for_ms) fail
-// closed to null. Coherence is longest_red_span_ms >= red_for_ms only; the
-// renderer does not re-derive evaluator semantics beyond the frozen contract.
-// Other fields are not validated by this contract.
-//
-// Frozen context input: {logsUrl, windowLabel}, both non-empty strings with no
-// trimming; logsUrl must match /^https?:\/\/[^\/\s]\S*$/" and parse via WHATWG
-// URL with an http/https protocol and a non-empty hostname (http and https both
-// render; anything else fails closed to null); windowLabel must contain a
-// non-space character. Extra fields on the verdict or the context are ignored,
-// never echoed, never fatal.
-//
-// Output: exactly {content, embeds} (no other top-level keys) ONLY for a
-// breach verdict, else null. Never a throw for any input, never a fabricated
-// alert. content is a non-empty string. embeds is exactly one object.
-// Breach payloads carry, somewhere in the JSON: the verdict status (pinned
-// case-insensitively), the exact rational as "<red>/<valid>" (e.g. "2/5"),
-// the longest red span and the threshold verbatim in ms (e.g. "130000" and
-// "120000"), the service and environment labels, the logs URL verbatim, and
-// the window label verbatim (all for normal-length inputs). Build-SHA
-// correlation flows through the logs URL only; health samples carry no release
-// identity, so the renderer must not invent one.
-//
-// Discord bounds (pinned subset; lengths are JS string .length, total is
-// JSON.stringify(payload).length): content <= 2000 chars, exactly one embed,
-// payload total <= 6000 chars, <= 25 fields per embed, field name 1..256,
-// field value 1..1024, title <= 256, description <= 4096, footer text <= 2048,
-// author name <= 256. Present-but-oversized values are tolerated and bounded,
-// never rejected: oversized strings truncate to a prefix plus "…" (U+2026,
-// single ellipsis char, no lone surrogates), oversized lists cap; identical
-// input always yields byte-identical output. Wrong types or missing required
-// structure, by contrast, fail closed to null.
-// Tests only: no source placeholder; the Builder adds the module, README and CI.
-
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
@@ -65,7 +7,6 @@ const MODULE_URL = new URL('../render-health-alert.mjs', import.meta.url);
 const LOGS_URL = 'https://logs.example.invalid/window/2026-10-22-1200';
 const WINDOW_LABEL = 'health window 12:00-12:05 UTC';
 const LONG = 'x'.repeat(5000);
-// All canaries are deliberately synthetic, never credentials or real user data.
 const CANARIES = [
   'SYNTHETIC_SECRET_NEVER_EMIT_914',
   'synthetic-person-914@example.invalid',
@@ -112,8 +53,6 @@ try {
   await module.evaluate({ timeout: 1000 });
   namespace = module.namespace;
 } catch (error) {
-  // Deliberately no fake implementation or source placeholder. Missing behavior
-  // becomes an assertion failure, not an uncaught module-resolution exception.
   loadFailure = error.code === 'ENOENT' ? 'missing renderer module' : 'renderer did not load safely';
 }
 
@@ -170,11 +109,6 @@ function isWebhookHost(hostname) {
   return host === WEBHOOK_HOST || host.endsWith(WEBHOOK_SUFFIX);
 }
 
-// WHATWG-parse replacement for text.includes('discord.com'): each token is
-// parsed as a URL where possible, else treated as a bare host, and the host
-// is compared exactly (plus leading-dot subdomains). Stricter than substring:
-// evil-discord.com and discord.com.evil.net correctly pass. Parentheses are
-// delimiters so Markdown links "[x](https://host/...)" tokenize the URL bare.
 function assertNoWebhookHost(text, message) {
   const tokens = String(text).split(/[\s"'<>\[\](){}|,;]+/);
   for (const token of tokens) {
@@ -204,9 +138,6 @@ function assertLogsHostSurvives(payload, hostname, message) {
   assert.equal(carried, true, message);
 }
 
-// Lone-surrogate scan: every high surrogate must be followed by a low
-// surrogate, every low preceded by a high. Truncation that splits a
-// non-BMP pair leaves a lone surrogate a strict receiver can reject.
 function assertNoLoneSurrogates(payload, message) {
   for (const leaf of collectStringLeaves(payload)) {
     for (let i = 0; i < leaf.length; i += 1) {
@@ -312,8 +243,6 @@ function assertBreachCarries(payload, {
   assert.equal(text.includes(longest), true, `payload must carry the longest red span ${longest}`);
   assert.equal(text.includes(threshold), true, `payload must carry the threshold ${threshold}`);
   assert.equal(text.toLowerCase().includes('ms'), true, 'payload must carry ms units for spans');
-  // Fixtures keep service/environment labels out of the URL and window label,
-  // so these substrings must come from the verdict labels.
   assert.equal(text.includes('api'), true, 'payload must carry the service label');
   assert.equal(text.includes('staging'), true, 'payload must carry the environment label');
   assertCarriesLogsUrl(payload, logsUrl, 'payload must carry the logs URL');
@@ -330,13 +259,10 @@ function deepFreeze(value) {
   return value;
 }
 
-// Break caught: a breach that drops the status, rational, spans, threshold,
-// service/environment labels, logs URL, or window label, or that exceeds bounds.
 test('breach renders a bounded payload with all required fields', () => {
   assertBreachCarries(render(breachVerdict(), contextFixture()));
 });
 
-// Break caught: an ok or unknown verdict rendered as an alert (fabrication).
 test('ok/healthy verdicts never render', () => {
   const verdict = breachVerdict({
     verdict: 'ok', reason: 'healthy',
@@ -357,8 +283,6 @@ test('mismatched or mistyped verdict/reason pairs fail closed', () => {
   }
 });
 
-// Break caught: a non-object, exotic, or structurally incomplete verdict
-// rendered as an alert, or crashing the renderer instead of failing closed.
 test('non-object and exotic verdicts fail closed', () => {
   for (const verdict of [null, undefined, 0, 1, true, false, 'breach', [], [breachVerdict()],
     () => 'breach', Symbol('breach'), 10n]) {
@@ -421,8 +345,6 @@ test('bad counts fail closed', () => {
   }
 });
 
-// Break caught: a contradictory span below the threshold rendered as a breach,
-// or an off-by-one at the boundary (coherence is >=, never >).
 test('span below threshold fails closed', () => {
   assert.equal(render(breachVerdict({
     longest_red_span_ms: 119999, red_for_ms: 120000,
@@ -439,8 +361,6 @@ test('span exactly equal to threshold renders', () => {
   assertBreachCarries(payload, { longest: '120000', threshold: '120000' });
 });
 
-// Break caught: a missing, mistyped, or non-http(s) context rendered anyway,
-// or a logs URL that smuggles a non-web scheme into the alert.
 test('missing or mistyped context fails closed', () => {
   for (const contextArg of [null, undefined, 0, 'x', true, [], {},
     { logsUrl: LOGS_URL }, { windowLabel: WINDOW_LABEL },
@@ -477,8 +397,6 @@ test('combined worst case stays within bounds via truncation', () => {
   assert.equal(JSON.stringify(second), text, 'combined render must be deterministic');
 });
 
-// Break caught: truncation splitting non-BMP pairs. Emoji straddling every
-// cap (label, logs URL) must not emit lone surrogates.
 test('emoji straddling truncation caps emits no lone surrogates', () => {
   const bell = '🔔';
   const contextArg = contextFixture({

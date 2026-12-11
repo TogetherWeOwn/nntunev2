@@ -1,48 +1,8 @@
-//! `opus-64` transcode profile: the pinned encoder contract both the
-//! pre-compute and the on-demand paths execute (spec §4, `docs/adr/0003`).
-//!
-//! One profile, no negotiation matrix: Opus audio in an Ogg container at
-//! 64 kbps, 48 kHz, stereo. The encoder is ffmpeg (`libopus`) with the
-//! argv pinned by [`ffmpeg_argv`]; the Ogg page serial ffmpeg randomises
-//! is rewritten to [`OGG_FIXED_SERIAL`] by [`normalize_ogg_serial`] so
-//! the stored bytes — and therefore the SHA-256 the publication rows
-//! key on — are identical whichever path produced them.
-//!
-//! Why ffmpeg plus a normaliser instead of `opusenc --serial`:
-//!
-//! - `opusenc --serial <fixed>` is byte-deterministic, but it preserves
-//!   the input's rate and channel count (verified: 8 kHz mono in yields
-//!   1 ch / 8 kHz out, 44.1 kHz stereo yields 2 ch / 44.1 kHz), so it
-//!   cannot pin the 48 kHz stereo profile without a resample pre-pass.
-//!   It also only reads WAV/FLAC/AIFF, while verified release bytes may
-//!   be MP3 or other ffmpeg-decodable formats.
-//! - ffmpeg pins rate/channels/codec exactly (`-ar 48000 -ac 2 -c:a
-//!   libopus -b:a 64k`) but randomises the Ogg page serial on every
-//!   run, including under `-fflags +bitexact` and `-serial_offset`
-//!   (verified on ffmpeg 7.0.2: two runs differ ONLY in the 4 serial
-//!   bytes per page plus the CRC32s covering them).
-//!
-//! The normaliser closes that last gap: rewriting the serial and the
-//! CRC32 is mathematically safe (the serial is arbitrary per RFC 3533
-//! §6 and the CRC is a defined function of the page), version-pinned
-//! by the container image, and unit-tested here without any encoder
-//! binary. The container build additionally self-tests determinism by
-//! encoding the staging fixture twice and comparing hashes.
-//!
-//! [`artifact_r2_key`] derives the content-addressed R2 key in the ADR
-//! 0003 layout (`audio/{hh}/{hh}/{sha}`); format is distinguished by
-//! `track_media(format, bitrate)`, never by key prefix, so opus
-//! artifacts share the audio bucket with source bytes.
-
 /// Profile name carried on grant bindings and API `?profile=` values.
 pub const PROFILE_NAME: &str = "opus-64";
-/// `track_media.format` for artifacts of this profile.
 pub const FORMAT: &str = "opus";
-/// `track_media.bitrate` for artifacts of this profile (kbps).
 pub const BITRATE_KBPS: u32 = 64;
-/// Output sample rate in Hz (OpusHead rate field).
 pub const SAMPLE_RATE_HZ: u32 = 48000;
-/// Output channel count.
 pub const CHANNELS: u32 = 2;
 
 /// Fixed Ogg page serial every artifact normalises to. Serials only
@@ -55,20 +15,11 @@ pub const OGG_FIXED_SERIAL: u32 = 1;
 /// source audio path, `output` the artifact path; both are passed as
 /// single argv elements (no shell). Flags, in order:
 ///
-/// - `-v error`: diagnostics only, never stdout bytes.
-/// - `-fflags +bitexact`: no encoder-version strings or timestamps
-///   beyond what the pinned binary already stabilises.
 /// - `-map 0:a:0 -vn`: first audio stream only; embedded cover art
 ///   (a video stream in tagged FLAC/MP3) must never reach the muxer.
-/// - `-map_metadata -1`: input tags differ between rips of identical
-///   audio and would otherwise break byte-identical output.
 /// - `-c:a libopus -b:a 64k -vbr off -ar 48000 -ac 2`: the §4.1 profile.
 ///   Explicit CBR keeps packet bitrate at 64k; libopus's default VBR
 ///   treats `-b:a` as a target and can exceed the profile's envelope.
-///
-/// The exact argv is pinned by tests: any flag change alters artifact
-/// bytes and therefore every content hash, so it is a deliberate,
-/// reviewed decision, never a drive-by edit.
 pub fn ffmpeg_argv(input: &str, output: &str) -> Vec<String> {
     vec![
         "-v".to_string(),
@@ -96,7 +47,6 @@ pub fn ffmpeg_argv(input: &str, output: &str) -> Vec<String> {
     ]
 }
 
-/// Ogg page framing offsets (RFC 3533 §6).
 const OGG_CAPTURE: &[u8; 4] = b"OggS";
 const OGG_MIN_HEADER: usize = 27;
 const OGG_SERIAL_OFFSET: usize = 14;
@@ -131,36 +81,20 @@ const fn ogg_crc_table() -> [u32; 256] {
 
 static OGG_CRC_TABLE: [u32; 256] = ogg_crc_table();
 
-/// Ogg page CRC over `data` (normally a page with the CRC field
-/// zeroed). Direct MSB-first CRC-32, poly `0x04C11DB7`, init 0, no
-/// final XOR — see [`OGG_CRC_TABLE`].
 fn ogg_crc(data: &[u8]) -> u32 {
     data.iter().fold(0u32, |crc, &b| {
         (crc << 8) ^ OGG_CRC_TABLE[(((crc >> 24) as u8) ^ b) as usize]
     })
 }
 
-/// Why an Ogg byte string cannot be normalised. Offsets are byte
-/// positions into the input; no input bytes are ever echoed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OggNormalizeError {
-    /// Zero-length input is not an Ogg stream.
     Empty,
-    /// Bytes at `offset` do not start with the `OggS` capture pattern.
     BadCapture { offset: usize },
-    /// Page version is not the RFC 3533 version 0 this parser reads.
     UnsupportedVersion { offset: usize, version: u8 },
-    /// A page starting at `offset` runs past the end of the input.
     Truncated { offset: usize },
 }
 
-/// Split validated Ogg page spans (`(offset, len)`) for `ogg`.
-///
-/// Every page's capture pattern, version and framing lengths are
-/// checked; the CRC itself is NOT verified (the normaliser rewrites
-/// it, and a corrupt page still normalises to a well-formed page —
-/// corruption detection is the hash comparison against the published
-/// `artifact_sha256`, not the page CRC).
 pub fn split_ogg_pages(ogg: &[u8]) -> Result<Vec<(usize, usize)>, OggNormalizeError> {
     if ogg.is_empty() {
         return Err(OggNormalizeError::Empty);
@@ -170,8 +104,6 @@ pub fn split_ogg_pages(ogg: &[u8]) -> Result<Vec<(usize, usize)>, OggNormalizeEr
     while offset < ogg.len() {
         let rest = &ogg[offset..];
         if rest.len() < OGG_MIN_HEADER {
-            // A short tail starting with a capture is a cut page;
-            // anything else is trailing garbage after the last page.
             if rest.starts_with(OGG_CAPTURE) {
                 return Err(OggNormalizeError::Truncated { offset });
             }
@@ -229,13 +161,9 @@ pub fn normalize_ogg_serial(ogg: &[u8], serial: u32) -> Result<Vec<u8>, OggNorma
     Ok(out)
 }
 
-/// Why a SHA-256 hex string cannot name an artifact key. Offsets are
-/// byte positions; no input bytes are ever echoed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyError {
-    /// Input is not exactly 64 hex chars.
     BadLength { len: usize },
-    /// Non-hex byte at `offset`.
     NonHex { offset: usize },
 }
 
@@ -271,12 +199,6 @@ pub fn artifact_r2_key(artifact_sha256_hex: &str) -> Result<String, KeyError> {
 /// `{scratch_prefix}in/`. The index keeps two files that share a name
 /// from sharing one staged object; the name hash keeps hostile NZB
 /// bytes out of key space entirely.
-///
-/// Shared by the ingest dispatch, the transcode front contract and the
-/// Container staging path so the three can never disagree on what an
-/// input key looks like. The bare 64-hex core-contract shape is NOT
-/// accepted: no producer stages it, and accepting two shapes would let
-/// a forged key address bytes the job never staged.
 pub fn validate_transcode_input_key(key: &str) -> bool {
     let bytes = key.as_bytes();
     if bytes.len() != 69 || bytes[4] != b'-' {
@@ -290,15 +212,10 @@ pub fn validate_transcode_input_key(key: &str) -> bool {
         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
 }
 
-/// Scratch round-dir prefixes are short by construction
-/// (`ingest-scratch/{job_id}/r{round}/`); anything longer is not one.
 pub const MAX_TRANSCODE_PREFIX_BYTES: usize = 256;
 
 /// True only for a verify staging round directory with the canonical
 /// `ingest-scratch/{job_id}/r{round}/` spelling.
-///
-/// Shared by the ingest dispatch and the transcode front parse so the
-/// two can never disagree on the containment rule.
 pub fn validate_transcode_prefix(prefix: &str, job_id: &str) -> bool {
     if prefix.len() > MAX_TRANSCODE_PREFIX_BYTES
         || !(1..=64).contains(&job_id.len())
@@ -367,17 +284,15 @@ mod tests {
         assert_eq!(CHANNELS, 2);
     }
 
-    /// One synthetic Ogg page with `serial` and `body`, CRC correct.
     fn test_page(serial: u32, body: &[u8], sequence: u32) -> Vec<u8> {
         let mut page = Vec::new();
         page.extend_from_slice(b"OggS");
-        page.push(0); // version
-        page.push(0); // header type
-        page.extend_from_slice(&0u64.to_le_bytes()); // granule
+        page.push(0);
+        page.push(0);
+        page.extend_from_slice(&0u64.to_le_bytes());
         page.extend_from_slice(&serial.to_le_bytes());
         page.extend_from_slice(&sequence.to_le_bytes());
-        page.extend_from_slice(&[0, 0, 0, 0]); // crc placeholder
-                                               // Segment table: body in 255-byte lacing values.
+        page.extend_from_slice(&[0, 0, 0, 0]);
         let mut rest = body.len();
         let mut table = Vec::new();
         if rest == 0 {
@@ -396,7 +311,6 @@ mod tests {
         page
     }
 
-    /// CRC of every page verifies with the CRC field zeroed.
     fn crcs_verify(ogg: &[u8]) -> bool {
         let Ok(spans) = split_ogg_pages(ogg) else {
             return false;
@@ -410,12 +324,6 @@ mod tests {
         })
     }
 
-    /// First page of a real encoder-made Vorbis stream: beginning-of-
-    /// stream identification header, serial `0x47b3c05d`, stored CRC
-    /// `0x271310d6` exactly as the encoder wrote it. Pinning a page no
-    /// test helper produced is the point: without it the suite only
-    /// checks the implementation against itself, which is how the IEEE
-    /// CRC-32 confusion shipped in the first place.
     const REAL_ENCODER_PAGE: &[u8; 58] = &[
         0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5d,
         0xc0, 0xb3, 0x47, 0x00, 0x00, 0x00, 0x00, 0xd6, 0x10, 0x13, 0x27, 0x01, 0x1e, 0x01, 0x76,
@@ -425,18 +333,12 @@ mod tests {
 
     #[test]
     fn ogg_crc_matches_a_real_encoder_page() {
-        // The encoder's stored CRC verifies under our implementation.
         assert!(crcs_verify(REAL_ENCODER_PAGE));
         let mut zeroed = REAL_ENCODER_PAGE.to_vec();
         zeroed[OGG_CRC_OFFSET..OGG_CRC_OFFSET + 4].copy_from_slice(&[0, 0, 0, 0]);
         assert_eq!(ogg_crc(&zeroed), 0x2713_10d6);
-        // ...and it is NOT the IEEE CRC-32 of the same bytes: the
-        // confusion this test exists to prevent from recurring.
         assert_ne!(crc32fast::hash(&zeroed), 0x2713_10d6);
 
-        // Normalising the real page keeps it verifiable: fixed serial,
-        // recomputed CRC, identical body (nseg = 1, so the body starts
-        // one byte past the 27-byte header).
         let out = normalize_ogg_serial(REAL_ENCODER_PAGE, OGG_FIXED_SERIAL).unwrap();
         assert!(crcs_verify(&out));
         let serial = u32::from_le_bytes(
@@ -461,14 +363,12 @@ mod tests {
         assert_eq!(out.len(), ogg.len());
         assert!(crcs_verify(&out));
 
-        // Both pages carry the fixed serial now.
         let spans = split_ogg_pages(&out).unwrap();
         assert_eq!(spans.len(), 2);
         for (offset, _) in &spans {
             let serial = u32::from_le_bytes(out[*offset + 14..*offset + 18].try_into().unwrap());
             assert_eq!(serial, OGG_FIXED_SERIAL);
         }
-        // Payloads are untouched: strip framing, compare bodies.
         let strip = |bytes: &[u8]| -> Vec<u8> {
             split_ogg_pages(bytes)
                 .unwrap()
@@ -489,12 +389,10 @@ mod tests {
             normalize_ogg_serial(b"RIFF....", 1),
             Err(OggNormalizeError::BadCapture { offset: 0 })
         );
-        // Truncated header with a capture.
         assert_eq!(
             normalize_ogg_serial(b"OggS", 1),
             Err(OggNormalizeError::Truncated { offset: 0 })
         );
-        // Bad version.
         let mut bad_ver = test_page(1, b"x", 0);
         bad_ver[4] = 7;
         assert_eq!(
@@ -504,7 +402,6 @@ mod tests {
                 version: 7
             })
         );
-        // Trailing garbage after a good page.
         let mut trailing = test_page(1, b"x", 0);
         trailing.extend_from_slice(b"junk");
         assert_eq!(
@@ -513,7 +410,6 @@ mod tests {
                 offset: test_page(1, b"x", 0).len()
             })
         );
-        // Body cut short.
         let mut cut = test_page(1, b"longer-body", 0);
         cut.truncate(cut.len() - 3);
         assert_eq!(
@@ -526,7 +422,6 @@ mod tests {
     fn artifact_key_layout_and_canonicalisation() {
         let sha = "9d70f11bc759d734ebb343f5932f005cebb343f5932f005c9d70f11bc759d734";
         assert_eq!(artifact_r2_key(sha).unwrap(), format!("audio/9d/70/{sha}"));
-        // Uppercase input canonicalises to the same key.
         assert_eq!(
             artifact_r2_key(&sha.to_ascii_uppercase()).unwrap(),
             format!("audio/9d/70/{sha}")
@@ -543,10 +438,8 @@ mod tests {
     #[test]
     fn transcode_input_key_shape_is_indexed_staged_name() {
         let hex = "9d70f11bc759d734ebb343f5932f005cebb343f5932f005c9d70f11bc759d734";
-        // Exactly what verify stages: `{index:04}-{sha256(file_name)}`.
         assert!(validate_transcode_input_key(&format!("0007-{hex}")));
         assert!(validate_transcode_input_key(&format!("1023-{hex}")));
-        // Bare object keys, wrong shapes, traversal and hostile bytes fail.
         assert!(!validate_transcode_input_key(hex));
         assert!(!validate_transcode_input_key("7-9d70"));
         assert!(!validate_transcode_input_key(&format!("0007_{hex}")));
