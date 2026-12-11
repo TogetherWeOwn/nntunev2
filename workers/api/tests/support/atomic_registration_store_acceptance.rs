@@ -2502,6 +2502,103 @@ fn postgres_admin_invite_batch_commits_together_or_not_at_all() {
 
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_admin_invite_issue_and_revoke_roll_back_when_the_audit_insert_fails() {
+    run_test(async {
+        let mut client = connect().await;
+        let (actor, _) = seed_admin_test_users(&client).await;
+        let tag = format!("{:016x}", rand::random::<u64>());
+        let reject = |action: &str| {
+            format!(
+                "CREATE FUNCTION reject_invite_audit_{tag}() RETURNS trigger \
+                 LANGUAGE plpgsql AS $$ BEGIN \
+                 RAISE EXCEPTION 'forced audit failure'; END $$; \
+                 CREATE TRIGGER reject_invite_audit_{tag} BEFORE INSERT ON audit_log \
+                 FOR EACH ROW WHEN (NEW.user_id = '{actor}' AND NEW.action = '{action}') \
+                 EXECUTE FUNCTION reject_invite_audit_{tag}()"
+            )
+        };
+        let allow = format!(
+            "DROP TRIGGER reject_invite_audit_{tag} ON audit_log; \
+             DROP FUNCTION reject_invite_audit_{tag}()"
+        );
+        let code_hash = format!("invite-audit-fault-{tag}");
+        let record = InviteRecord::new_issued(
+            code_hash.clone(),
+            Some(actor.clone()),
+            crate::auth::INVITE_KIND_ADMIN,
+            None,
+            NOW,
+            NOW + 604_800,
+        );
+
+        client
+            .batch_execute(&reject("invite.issued"))
+            .await
+            .expect("install the issue-audit fault");
+        let issued = admin_issue_invite_on(&mut client, &actor, &record, "198.51.100.9", NOW).await;
+        client
+            .batch_execute(&allow)
+            .await
+            .expect("remove the issue-audit fault");
+        assert!(
+            issued.is_err(),
+            "a failed issue audit must fail the whole write"
+        );
+        let stored: i64 = client
+            .query_one(
+                "SELECT count(*) FROM invite_codes WHERE code_hash = $1",
+                &[&code_hash],
+            )
+            .await
+            .expect("count invites")
+            .get(0);
+        assert_eq!(stored, 0, "the invite must not outlive its failed audit");
+
+        let invite_id =
+            match admin_issue_invite_on(&mut client, &actor, &record, "198.51.100.9", NOW)
+                .await
+                .expect("the same issue succeeds once the fault is gone")
+            {
+                AdminInviteIssueOutcome::Issued(id) => id,
+                other => panic!("expected Issued, got {other:?}"),
+            };
+        client
+            .batch_execute(&reject("invite.revoked"))
+            .await
+            .expect("install the revoke-audit fault");
+        let revoked =
+            admin_revoke_invite_on(&mut client, &actor, invite_id, "198.51.100.9", NOW).await;
+        client
+            .batch_execute(&allow)
+            .await
+            .expect("remove the revoke-audit fault");
+        assert!(
+            revoked.is_err(),
+            "a failed revoke audit must fail the whole write"
+        );
+        let revoked_at: Option<i64> = client
+            .query_one(
+                "SELECT revoked_at FROM invite_codes WHERE id = $1",
+                &[&invite_id],
+            )
+            .await
+            .expect("read the invite")
+            .get(0);
+        assert_eq!(
+            revoked_at, None,
+            "the revoke must not outlive its failed audit"
+        );
+        assert_eq!(
+            admin_revoke_invite_on(&mut client, &actor, invite_id, "198.51.100.9", NOW)
+                .await
+                .expect("the same revoke succeeds once the fault is gone"),
+            AdminInviteRevokeOutcome::Revoked
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_admin_invite_tree_is_scoped_paged_and_read_only() {
     use crate::admin_invite_tree::{read_on, InviteTreeRead::*};
     run_test(async {
