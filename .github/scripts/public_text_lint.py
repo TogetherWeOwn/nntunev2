@@ -48,11 +48,27 @@ _UUID_VALUED_ID = re.compile(
     r"['\"]?[0-9a-fA-F]{8}-"
 )
 
+_CF_ACCOUNT_ID = r"[0-9a-f]{32}(?![\w-])"
+_CF_ACCOUNT_SETTING = re.compile(
+    r"(?<![\w?&-])(?:(?:cloudflare|production_cloudflare|cf|logs|r2|nntune_fixture_r2)_)?"
+    rf"""account_id['"]?\s*[:=]\s*['"]?{_CF_ACCOUNT_ID}""",
+    re.IGNORECASE,
+)
+_CF_ACCOUNT_URL = re.compile(
+    rf"(?<![\w.-])(?:api\.cloudflare\.com/client/v4/accounts|dash\.cloudflare\.com)/{_CF_ACCOUNT_ID}",
+    re.IGNORECASE,
+)
+_R2_ACCOUNT_HOST = re.compile(
+    rf"(?<![\w-]){_CF_ACCOUNT_ID}\.r2\.cloudflarestorage\.com(?![\w-]|\.\w)",
+    re.IGNORECASE,
+)
+
 RULES = (
     ("tog-id", (_TOG,)),
     ("internal-host", (_INTERNAL_SUFFIX, _WORKFORCE_HOST, _ABSOLUTE_UI_LINK, _PRIVATE_IPV4)),
     ("instance-path", (_RELATIVE_UI_PATH,)),
     ("agent-name", (_AGENT_DEEPLINK, _RUNNER_HANDLE, _UUID_VALUED_ID)),
+    ("cloudflare-account-id", (_CF_ACCOUNT_SETTING, _CF_ACCOUNT_URL, _R2_ACCOUNT_HOST)),
 )
 
 _DOCKER_HOST_MASK = re.compile(r"host\.docker\.(?:internal)\b", re.IGNORECASE)
@@ -152,9 +168,10 @@ def main(argv):
             continue
         scanned += 1
         for lineno, rule_id in hits:
+            hint = " (use an account placeholder)" if rule_id == "cloudflare-account-id" else ""
             print(
                 f"::error file={_escape_annotation_property(path)},line={lineno}"
-                f"::public-text: {rule_id}"
+                f"::public-text: {rule_id}{hint}"
             )
             total_hits += 1
             per_rule[rule_id] = per_rule.get(rule_id, 0) + 1

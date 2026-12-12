@@ -233,6 +233,32 @@ class TestMainDefaultAndSummary(unittest.TestCase):
             rc = main(argv)
         return rc, buf.getvalue()
 
+    def test_cloudflare_account_locations_are_reported_without_the_id(self):
+        account = "aB12" * 8
+        lines = [
+            f'account_id = "{account}"',
+            f"CLOUDFLARE_ACCOUNT_ID={account}",
+            f"NNTUNE_FIXTURE_R2_ACCOUNT_ID: {account}",
+            f"https://api.cloudflare.com/client/v4/accounts/{account}/workers",
+            f"https://dash.cloudflare.com/{account}/",
+            f"https://bucket.{account}.r2.cloudflarestorage.com/key",
+            f'id = "{account}"',
+            f"member_account_id={account}",
+            f"CLOUDFLARE_ACCOUNT_ID={account}0",
+            f"https://example.org/accounts/{account}/",
+            f"https://{account}.r2.cloudflarestorage.com.example.org",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config")
+            with open(path, "w") as fixture:
+                fixture.write("\n".join(lines))
+            rc, out = self._run_main(["prog", path])
+        self.assertEqual(1, rc)
+        self.assertNotIn(account.lower(), out.lower())
+        self.assertEqual(6, out.count("::error"))
+        for line in range(1, 7):
+            self.assertIn(f"line={line}::public-text: cloudflare-account-id", out)
+
     def test_default_path_scans_tracked_files_and_counts_two_rules(self):
         with tempfile.TemporaryDirectory() as tmp:
             fixture = os.path.join(tmp, "two-rule.md")
