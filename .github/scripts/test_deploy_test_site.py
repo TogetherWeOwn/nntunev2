@@ -1,12 +1,15 @@
+import json
 import os
 import tempfile
 from io import BytesIO
 from pathlib import Path
 import unittest
 from urllib.error import HTTPError
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.response import addinfourl
 
 import deploy_test_site as site
+from staging_api_schema_gate import load_expected
 
 
 class SiteConfig(unittest.TestCase):
@@ -20,23 +23,73 @@ class SiteConfig(unittest.TestCase):
             with self.assertRaises(ValueError):
                 site.site_settings(key, 'a' * 40, host)
 
-    @patch.object(site.request, 'build_opener')
-    def test_bounded_smoke_checks_auth_and_all_four_requests(self, make_opener):
+    @patch('time.sleep')
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_bounded_smoke_checks_auth_and_all_four_requests(self, send, sleep):
         base = 'https://ts-nntunev2-pr8-web.nntune.workers.dev'
         sha = 'a' * 40
         replies = []
         for path, body in [('/healthz', f'{{"ok": true, "build_sha": "{sha}"}}'.encode()),
                            ('/', b'<html>NNTune</html>'),
                            ('/__testsite/fixtures', b'{"tone-a.flac":177175,"tone-b.flac":176198}')]:
-            response = BytesIO(body)
-            response.url, response.status = base + path, 200
+            response = addinfourl(BytesIO(body), {}, base + path, 200)
+            response.msg = 'OK'
             replies.append(response)
-        opener = make_opener.return_value
-        opener.open.side_effect = [*replies, HTTPError(base, 404, 'test', {}, None)]
-        site.smoke(base, 'key', sha)
-        *protected, public = opener.open.call_args_list
-        self.assertEqual([call.args[0].get_header('X-nntune-test-site-key') for call in protected], ['key'] * 3)
-        self.assertEqual(public.args[0], base + '/healthz')
+        send.side_effect = [*replies, HTTPError(base, 404, 'test', {}, None)]
+        with patch('builtins.print') as report:
+            site.smoke(base, 'key', sha)
+        self.assertEqual([line.args[0] for line in report.call_args_list], [
+            'Health smoke passed (HTTP 200)', 'Web smoke passed (HTTP 200)',
+            'Fixture smoke passed (HTTP 200)', 'Key gate smoke passed (HTTP 404)',
+            f'SMOKE PASS {base} {sha}',
+        ])
+        requests = [call.args[0] for call in send.call_args_list]
+        self.assertEqual([r.get_header('X-nntune-test-site-key') for r in requests], ['key'] * 3 + [None])
+        self.assertEqual([r.get_header('User-agent') for r in requests], ['NNTunePreviewSmoke/1.0'] * 4)
+        self.assertEqual(requests[-1].full_url, base + '/healthz')
+        sleep.assert_not_called()
+
+    @patch('time.sleep')
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_only_keyed_health_waits_for_a_404_and_still_checks_the_build(self, send, sleep):
+        base = 'https://example.invalid'
+        health = base + '/healthz'
+        for build, expected in [('a', 'Web smoke failed (HTTP 404)'), ('b', 'Health smoke failed (HTTP 200)')]:
+            with self.subTest(build=build):
+                send.reset_mock()
+                sleep.reset_mock()
+                data = json.dumps({'ok': True, 'build_sha': build * 40}).encode()
+                response = addinfourl(BytesIO(data), {}, health, 200)
+                response.msg = 'OK'
+                send.side_effect = [HTTPError(health, 404, 'private', {}, None), response,
+                                    HTTPError(base + '/', 404, 'private', {}, None)]
+                with patch('builtins.print'), self.assertRaises(site.StageError) as caught:
+                    site.smoke(base, 'key', 'a' * 40)
+                self.assertEqual(str(caught.exception), expected)
+                sleep.assert_called_once()
+                for call in send.call_args_list[:2]:
+                    self.assertEqual(call.args[0].full_url, health)
+                    self.assertEqual(call.args[0].get_header('X-nntune-test-site-key'), 'key')
+
+    @patch('time.sleep')
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_persistent_keyed_404_fails_closed(self, send, sleep):
+        base = 'https://example.invalid'
+        send.side_effect = [HTTPError(base, 404, 'private', {}, None) for _ in range(6)]
+        with patch('builtins.print'), self.assertRaises(site.StageError) as caught:
+            site.smoke(base, 'key', 'a' * 40)
+        self.assertEqual(str(caught.exception), 'Health smoke failed (HTTP 404)')
+        self.assertGreater(send.call_count, 1)
+        self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 15)
+
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_smoke_failure_keeps_only_stage_and_status(self, send):
+        base = 'https://example.invalid'
+        send.side_effect = HTTPError(base, 403, 'private reason', {}, None)
+        with self.assertRaises(RuntimeError) as caught:
+            site.smoke(base, 'private key', 'a' * 40)
+        self.assertEqual(str(caught.exception), 'Health smoke failed (HTTP 403)')
+        send.assert_called_once()
 
 
 class BlankCredential(unittest.TestCase):
@@ -69,10 +122,203 @@ class BlankCredential(unittest.TestCase):
             (Path(artifact) / 'assets').mkdir()
             with patch.dict(os.environ, self.ENV), patch.object(site, 'seed_database') as seed, \
                     patch.object(site, 'fixture_objects', return_value=[]):
-                with self.assertRaises(RuntimeError):
+                with self.assertRaises(RuntimeError) as caught:
                     site.deploy('pr8', 'a' * 40, 'nntune', artifact)
+        self.assertEqual(str(caught.exception), 'Cloudflare preflight failed (HTTP 403)')
         seed.assert_not_called()
 
     def test_message_names_the_secret_and_nothing_else(self):
         message = site.missing_credential_exit(site.MissingCredential('CLOUDFLARE_API_TOKEN'))
         self.assertIn('CLOUDFLARE_API_TOKEN is empty', message)
+
+
+class PreviewRerun(unittest.TestCase):
+    def setUp(self):
+        self.artifact = self.enterContext(tempfile.TemporaryDirectory())
+        (Path(self.artifact) / 'bundle').mkdir()
+        (Path(self.artifact) / 'bundle/app.js').touch()
+        (Path(self.artifact) / 'assets').mkdir()
+        self.enterContext(patch.dict(os.environ, {**BlankCredential.ENV, 'TEST_SITE_DATABASE_ADMIN_URL': 'mock'}))
+        self.enterContext(patch.object(site, 'connection_env', return_value={
+            'PGHOST': 'db.invalid', 'PGPORT': '5432', 'PGUSER': 'admin.branch',
+        }))
+        self.db = self.enterContext(patch.object(site, 'connect')).return_value
+        marker = site.MARKER + '2026-12-10T12:00:00+00:00'
+        self.catalog = {'database': True, 'runtime': True, 'owned': True, 'isolated': True,
+                        'db_marker': marker, 'role_marker': marker}
+        self.db.locked.return_value = json.dumps(self.catalog)
+        self.psql = self.enterContext(patch.object(site, 'psql'))
+        self.app = [[name, digest] for name, digest, _ in load_expected()]
+        self.mirror = [[e['file'], e['sha256']] for e in site.load_entries(Path('.')) if e['target'] == 'mirror']
+        self.psql.return_value = json.dumps(self.app + self.mirror)
+        self.publish = self.enterContext(patch.object(site, 'publish'))
+        self.smoke = self.enterContext(patch.object(site, 'smoke'))
+        self.cloud = self.enterContext(patch.object(site, 'NNTuneCloudflare')).return_value
+        self.cloud.a = 'acct'
+        self.drive = {'id': 'a' * 32, 'name': 'ts-nntunev2-pr8-hyperdrive', 'caching': {'disabled': True},
+                      'origin': {'host': 'db.invalid', 'port': 5432, 'scheme': 'postgres',
+                                 'database': 'ts-nntunev2-pr8-db', 'user': 'ts-nntunev2-pr8-runtime.branch'}}
+        self.bindings = [
+            {'name': 'HYPERDRIVE', 'type': 'hyperdrive', 'id': self.drive['id']},
+            {'name': 'TEST_AUDIO', 'type': 'r2_bucket', 'bucket_name': 'ts-nntunev2-pr8-audio'},
+            {'name': 'SESSION_SECRET_BASE64', 'type': 'secret_text'},
+            {'name': 'VAULT_KEK_BASE64', 'type': 'secret_text'},
+        ]
+        self.resources = {'r2/buckets': [{'name': 'ts-nntunev2-pr8-audio'}],
+                          'queues': [{'queue_name': 'ts-nntunev2-pr8-jobs'}],
+                          'storage/kv/namespaces': [{'title': 'ts-nntunev2-pr8-state'}]}
+        self.cloud.get_all.side_effect = self.resources.__getitem__
+        self.cloud.http.side_effect = self.http
+
+    def http(self, method, url, *_):
+        responses = {'hyperdrive/configs': [self.drive],
+                     'workers/scripts/ts-nntunev2-pr8-app/settings': {'bindings': self.bindings},
+                     'hyperdrive/configs/' + self.drive['id']: self.drive}
+        return 200, {'success': True, 'result': responses[url.split('/acct/')[1]]}
+
+    def deploy(self):
+        site.deploy('pr8', 'b' * 40, 'nntune', self.artifact)
+
+    def test_fresh_site_still_seeds_a_new_database_and_runtime(self):
+        self.db.locked.return_value = json.dumps({'database': False, 'runtime': False})
+        self.psql.return_value = '0'
+        with patch.object(site, 'load_entries', return_value=[]), patch('builtins.print') as report:
+            origin, password = site.seed_database('ts-nntunev2-pr8')
+        report.assert_called_once()
+        created = report.call_args.args[0].removeprefix('Preview database created at ')
+        self.assertIn(site.MARKER + created, self.db.locked.call_args.args[1])
+        self.assertIn('CREATE DATABASE "ts-nntunev2-pr8-db"', self.db.locked.call_args.args[1])
+        self.assertIn('CREATE ROLE "ts-nntunev2-pr8-runtime"', self.db.locked.call_args.args[1])
+        self.assertEqual(origin['user'], 'ts-nntunev2-pr8-runtime.branch')
+        self.assertTrue(password)
+
+    def test_existing_site_reuses_database_drive_and_worker_secrets(self):
+        with patch('builtins.print') as report:
+            self.deploy()
+        report.assert_called_once_with('Preview database reused, originally created at 2026-12-10T12:00:00+00:00')
+        self.db.query.assert_not_called()
+        self.db.locked.assert_called_once()
+        self.assertNotIn('CREATE DATABASE', self.db.locked.call_args.args[1])
+        self.psql.assert_called_once()
+        self.assertEqual(self.psql.call_args.args[0]['PGDATABASE'], 'ts-nntunev2-pr8-db')
+        self.assertTrue(all(call.args[0] == 'GET' for call in self.cloud.http.call_args_list))
+        app, web = self.publish.call_args_list
+        self.assertEqual(app.args[0]['hyperdrive'][0]['id'], self.drive['id'])
+        self.assertFalse({'SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64'} & app.args[1].keys())
+        self.assertIn('TEST_SITE_KEY', web.args[1])
+        self.smoke.assert_called_once()
+
+    def test_refuses_unowned_or_incomplete_database(self):
+        for change in ({'owned': False}, {'database': False}, {'runtime': False}, {'isolated': False},
+                       {'db_marker': None}, {'role_marker': None},
+                       {'role_marker': site.MARKER + '2026-12-11T12:00:00+00:00'}):
+            with self.subTest(change=change):
+                self.assert_rejected_before_seed(change)
+
+    def test_refuses_matching_markers_the_sweep_cannot_date(self):
+        for marker in ('unrelated', site.MARKER, site.MARKER + 'oops'):
+            with self.subTest(marker=marker):
+                self.assert_rejected_before_seed({'db_marker': marker, 'role_marker': marker})
+
+    def assert_rejected_before_seed(self, change):
+        self.db.locked.reset_mock()
+        self.db.locked.return_value = json.dumps({**self.catalog, **change})
+        with self.assertRaisesRegex(site.StageError, 'PlanetScale'):
+            self.deploy()
+        self.db.locked.assert_called_once()
+        self.psql.assert_not_called()
+        self.publish.assert_not_called()
+        self.assertTrue(all(call.args[0] == 'GET' for call in self.cloud.http.call_args_list))
+
+    def test_adds_missing_mirror_to_a_complete_app_ledger_before_upload(self):
+        self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror)]
+        self.deploy()
+        read, apply, verify = self.psql.call_args_list
+        self.assertEqual(read, verify)
+        self.assertTrue(apply.kwargs['single_transaction'])
+        self.assertEqual(apply.args[0]['PGDATABASE'], 'ts-nntunev2-pr8-db')
+        sql = apply.args[1]
+        self.assertNotIn('CREATE DATABASE', sql)
+        self.assertIn('CREATE TABLE IF NOT EXISTS mb_artist', sql)
+        self.assertEqual(sql.count('INSERT INTO public.schema_migrations'), len(self.mirror))
+        for filename, digest in self.mirror:
+            self.assertIn(site.insert_sql(filename, digest, 'test-site', on_conflict=False), sql)
+        self.assertEqual(self.publish.call_count, 2)
+        self.smoke.assert_called_once()
+
+    def test_refuses_partial_unknown_duplicate_and_ahead_ledgers(self):
+        full = self.app + self.mirror
+        for rows in ([], self.app[:-1], self.app[1:], self.app + self.mirror[:1],
+                     full + [full[0]], full + [['9999_future.sql', 'a' * 64]],
+                     [[full[0][0], 'b' * 64]] + full[1:]):
+            with self.subTest(count=len(rows)):
+                self.psql.reset_mock()
+                self.psql.return_value = json.dumps(rows)
+                with self.assertRaisesRegex(site.StageError, 'Preview migration ledger'):
+                    self.deploy()
+                self.psql.assert_called_once()
+                self.publish.assert_not_called()
+                self.smoke.assert_not_called()
+
+    def test_incomplete_migration_readback_stops_publication(self):
+        self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror[:-1])]
+        with self.assertRaisesRegex(site.StageError, 'Preview migration readback'):
+            self.deploy()
+        self.publish.assert_not_called()
+        self.smoke.assert_not_called()
+
+    def test_reuse_seed_runs_only_after_a_verified_ledger(self):
+        complete = json.dumps(self.app + self.mirror)
+        old = json.dumps(self.app)
+        seed = Mock(return_value='SELECT 1;')
+        for replies in ([complete], [old, '', complete]):
+            with self.subTest(upgrade=len(replies) > 1):
+                self.psql.reset_mock()
+                self.psql.side_effect = [*replies, '']
+                site.prepare_preview_database('ts-nntunev2-pr8', True, seed_reused=seed)
+                self.assertEqual(self.psql.call_count, len(replies) + 1)
+                call = self.psql.call_args
+                self.assertEqual(call.args[0]['PGDATABASE'], 'ts-nntunev2-pr8-db')
+                self.assertEqual(call.args[1], 'SELECT 1;')
+                self.assertTrue(call.kwargs['single_transaction'])
+        seed.reset_mock()
+        self.psql.side_effect = [complete, old, '', old]
+        site.prepare_preview_database('ts-nntunev2-pr8', False, seed_reused=seed)
+        with self.assertRaisesRegex(site.StageError, 'Preview migration readback'):
+            site.prepare_preview_database('ts-nntunev2-pr8', True, seed_reused=seed)
+        seed.assert_not_called()
+
+    def test_only_additive_changes_can_extend_a_complete_preview(self):
+        entries = site.load_entries(Path('.'))
+        extra = {'file': '9999_example.sql', 'target': 'app', 'sha256': 'c' * 64}
+        before = self.app + self.mirror
+        after = before + [[extra['file'], extra['sha256']]]
+        with patch.object(site, 'load_entries', return_value=entries + [extra]):
+            self.psql.return_value = json.dumps(before)
+            for body in ('DROP TABLE public.users;', 'DELETE FROM public.users;',
+                         'ALTER TABLE public.users ADD COLUMN note text, DROP COLUMN id;'):
+                with patch.object(site, 'migration_body', return_value=body):
+                    with self.assertRaisesRegex(site.StageError, 'Preview migrations'):
+                        self.deploy()
+                self.psql.assert_called_once()
+                self.psql.reset_mock()
+                self.publish.assert_not_called()
+            self.psql.side_effect = [json.dumps(before), '', json.dumps(after)]
+            change = 'ALTER TABLE public.users ADD COLUMN preview_note text;'
+            with patch.object(site, 'migration_body', return_value=change):
+                self.deploy()
+            self.assertIn(change, self.psql.call_args_list[1].args[1])
+            self.smoke.assert_called_once()
+
+    def test_refuses_another_runtime_or_missing_site_resources(self):
+        with patch.dict(self.drive['origin'], user='ts-nntunev2-pr80-runtime.branch'):
+            with self.assertRaisesRegex(site.StageError, 'Hyperdrive readback'):
+                self.deploy()
+        with patch.dict(self.bindings[-1], type='plain_text'):
+            with self.assertRaisesRegex(site.StageError, 'Preview bindings'):
+                self.deploy()
+        self.resources['queues'] = [{'queue_name': 'ts-nntunev2-pr80-jobs'}]
+        with self.assertRaisesRegex(site.StageError, 'Preview inventory'):
+            self.deploy()
+        self.publish.assert_not_called()
+        self.assertTrue(all(call.args[0] == 'GET' for call in self.cloud.http.call_args_list))
