@@ -399,7 +399,7 @@ where
     let flags = crate::handlers::explicit_flags(ctx.store, &shown_ids).await;
     shown
         .iter_mut()
-        .for_each(|t| t.explicit = flags.get(&t.mbid).copied().flatten());
+        .for_each(|t| t.explicit = crate::explicit_flag::mark(&flags, &t.mbid));
     let untitled: Vec<String> = shown
         .iter()
         .filter(|t| t.title.is_empty())

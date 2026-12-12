@@ -837,7 +837,10 @@ jobs:
           args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$prefix")
           inventory="$(cargo test "${args[@]}" -- --list)"
           for test_name in the_real_tables_give_titles_then_deezer_then_the_stored_answer \
-            artist_and_album_pages_carry_the_stored_mark_and_leave_the_unknown_unmarked; do
+            artist_and_album_pages_carry_the_stored_mark_and_leave_the_unknown_unmarked \
+            radio_items_carry_the_stored_mark \
+            lyrics_hits_carry_the_stored_mark \
+            playlist_recommendations_carry_the_stored_mark; do
             printf '%s\n' "$inventory" | grep -Fx "$prefix$test_name: test"
           done
           cargo test "${args[@]}"

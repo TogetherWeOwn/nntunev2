@@ -161,11 +161,8 @@ async fn the_real_tables_give_titles_then_deezer_then_the_stored_answer() {
     tx.rollback().await.unwrap();
 }
 
-#[tokio::test]
-async fn artist_and_album_pages_carry_the_stored_mark_and_leave_the_unknown_unmarked() {
-    use crate::catalogue_detail::{self, Kind};
-    let mut client = connect().await;
-    let tx = client.transaction().await.unwrap();
+/// One artist, one album, three songs: song 1 marked, song 2 known clean, song 3 unanswered.
+async fn seed_album(tx: &tokio_postgres::Transaction<'_>) -> (String, String, String) {
     let (artist, group, release) = (id(3, 1), id(4, 1), id(2, 1));
     tx.execute(
         "INSERT INTO public.mb_artist (mbid, name, sort_name) VALUES ($1::text::uuid, 'Artist', 'Artist')",
@@ -203,7 +200,6 @@ async fn artist_and_album_pages_carry_the_stored_mark_and_leave_the_unknown_unma
         .await
         .unwrap();
     }
-    // Song 1 is marked, song 2 is known clean, song 3 has no answer.
     for (n, explicit) in [(1u8, true), (2, false)] {
         tx.execute(
             "INSERT INTO public.recording_explicit (recording_mbid, explicit, checked_at) VALUES ($1::text::uuid, $2, 1)",
@@ -212,6 +208,15 @@ async fn artist_and_album_pages_carry_the_stored_mark_and_leave_the_unknown_unma
         .await
         .unwrap();
     }
+    (artist, group, release)
+}
+
+#[tokio::test]
+async fn artist_and_album_pages_carry_the_stored_mark_and_leave_the_unknown_unmarked() {
+    use crate::catalogue_detail::{self, Kind};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let (artist, group, _) = seed_album(&tx).await;
     let marks = |tracks: &serde_json::Value| -> Vec<(String, Option<bool>)> {
         tracks
             .as_array()
@@ -256,5 +261,106 @@ async fn artist_and_album_pages_carry_the_stored_mark_and_leave_the_unknown_unma
         got.sort();
         assert_eq!(got, want, "{tracks_key}: {body}");
     }
+    tx.rollback().await.unwrap();
+}
+
+const WANT: [(u8, Option<bool>); 3] = [(1, Some(true)), (2, Some(false)), (3, None)];
+
+fn want(got: Vec<(String, Option<bool>)>) {
+    let mut got = got;
+    got.sort();
+    let want: Vec<_> = WANT.iter().map(|(n, mark)| (id(1, *n), *mark)).collect();
+    assert_eq!(got, want);
+}
+
+#[tokio::test]
+async fn radio_items_carry_the_stored_mark() {
+    use crate::radio::{self, Kind, Seed};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let (_, group, _) = seed_album(&tx).await;
+    let songs: Vec<String> = (1..=3).map(|n| id(1, n)).collect();
+    let seeds = [Seed {
+        kind: Kind::Album,
+        mbid: group,
+    }];
+    let pool = crate::radio_mirror::read(&tx, &seeds, &songs)
+        .await
+        .unwrap()
+        .expect("the album seed resolves");
+    let (pool, _) = radio::merge(Vec::new(), pool, &songs);
+    let query =
+        radio::parse_radio_query(&format!("seed=album:{}&limit=10", seeds[0].mbid)).unwrap();
+    let shortlist = radio::shortlist(&query, &pool);
+    let playable: crate::catalogue::Playable = songs.iter().map(|s| (s.clone(), None)).collect();
+    let mut items = radio::items(&shortlist, &playable, query.limit);
+    let shown: Vec<&str> = items.iter().map(|t| t.mbid.as_str()).collect();
+    let flags = read(&tx, &shown, NOW).await.unwrap();
+    items
+        .iter_mut()
+        .for_each(|t| t.explicit = mark(&flags, &t.mbid));
+    want(items.iter().map(|t| (t.mbid.clone(), t.explicit)).collect());
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn lyrics_hits_carry_the_stored_mark() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    seed_album(&tx).await;
+    // The lyrics lookup reads the search view, which a fresh database leaves unpopulated.
+    tx.batch_execute("REFRESH MATERIALIZED VIEW public.mb_search_track")
+        .await
+        .unwrap();
+    for n in 1..=3u8 {
+        tx.execute(
+            "INSERT INTO public.track_lyrics_index (track_id, lrclib_id, body)
+             VALUES ($1::text::uuid, $2, 'a long and winding road')",
+            &[&id(1, n), &i64::from(n)],
+        )
+        .await
+        .unwrap();
+    }
+    let query = crate::lyrics_search::parse_lyrics_query("q=winding+road+long&limit=10").unwrap();
+    let found = crate::lyrics_search::matches(&tx, &query, None)
+        .await
+        .unwrap();
+    let mut hits = crate::lyrics_search::with_tracks(&tx, found).await.unwrap();
+    let shown: Vec<&str> = hits.iter().map(|h| h.track.mbid.as_str()).collect();
+    let flags = read(&tx, &shown, NOW).await.unwrap();
+    hits.iter_mut()
+        .for_each(|h| h.track.explicit = mark(&flags, &h.track.mbid));
+    want(
+        hits.iter()
+            .map(|h| (h.track.mbid.clone(), h.track.explicit))
+            .collect(),
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn playlist_recommendations_carry_the_stored_mark() {
+    use crate::catalogue_detail::{self, Kind};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let (artist, _, _) = seed_album(&tx).await;
+    let artists = catalogue_detail::playlist_artists(&tx, &[id(1, 1)])
+        .await
+        .unwrap();
+    assert_eq!(artists, [artist]);
+    let Some(catalogue_detail::Page::Artist(page)) =
+        catalogue_detail::read(&tx, Kind::Artist, &artists[0], None)
+            .await
+            .unwrap()
+    else {
+        panic!("no artist page");
+    };
+    let mut fresh: Vec<_> = page.candidates.into_iter().collect();
+    let shown: Vec<&str> = fresh.iter().map(|t| t.mbid.as_str()).collect();
+    let flags = read(&tx, &shown, NOW).await.unwrap();
+    fresh
+        .iter_mut()
+        .for_each(|t| t.explicit = mark(&flags, &t.mbid));
+    want(fresh.iter().map(|t| (t.mbid.clone(), t.explicit)).collect());
     tx.rollback().await.unwrap();
 }

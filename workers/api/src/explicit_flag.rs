@@ -11,6 +11,11 @@ use crate::postgres::PgQuery;
 /// What the API knows of each recording: `Some` once answered, `None` while unknown.
 pub type Flags = HashMap<String, Option<bool>>;
 
+/// The mark a list row carries: unknown and never-asked songs are unmarked.
+pub fn mark(flags: &Flags, mbid: &str) -> Option<bool> {
+    flags.get(mbid).copied().flatten()
+}
+
 pub const NO_ANSWER_TTL_SECS: i64 = 7 * 86_400;
 pub const FILL_CAP: usize = 6;
 const REQUEST_TIMEOUT_MS: u32 = 2_000;
