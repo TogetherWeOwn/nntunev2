@@ -60,6 +60,19 @@ class BlankCredential(unittest.TestCase):
         self.assertEqual(self.run_deploy(CLOUDFLARE_API_TOKEN=' \n'), 'CLOUDFLARE_API_TOKEN')
         self.assertEqual(self.run_deploy(CLOUDFLARE_ACCOUNT_ID=''), 'CLOUDFLARE_ACCOUNT_ID')
 
+    @patch.object(site, 'NNTuneCloudflare')
+    def test_rejected_cloudflare_token_creates_no_database(self, cloud):
+        cloud.return_value.http.return_value = (403, {'success': False})
+        with tempfile.TemporaryDirectory() as artifact:
+            (Path(artifact) / 'bundle').mkdir()
+            (Path(artifact) / 'bundle/app.js').write_text('')
+            (Path(artifact) / 'assets').mkdir()
+            with patch.dict(os.environ, self.ENV), patch.object(site, 'seed_database') as seed, \
+                    patch.object(site, 'fixture_objects', return_value=[]):
+                with self.assertRaises(RuntimeError):
+                    site.deploy('pr8', 'a' * 40, 'nntune', artifact)
+        seed.assert_not_called()
+
     def test_message_names_the_secret_and_nothing_else(self):
         message = site.missing_credential_exit(site.MissingCredential('CLOUDFLARE_API_TOKEN'))
         self.assertIn('CLOUDFLARE_API_TOKEN is empty', message)

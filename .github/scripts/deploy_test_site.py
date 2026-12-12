@@ -121,6 +121,8 @@ def deploy(key, sha, subdomain, artifact):
     key = hmac.new(seed.encode(), f'{site}:{sha}'.encode(), 'sha256').hexdigest()[:43]
     cloud = NNTuneCloudflare(credential('CLOUDFLARE_API_TOKEN'), credential('CLOUDFLARE_ACCOUNT_ID'))
     fixtures = list(fixture_objects())
+    # A Cloudflare failure after the database exists strands it, so prove access first.
+    api(cloud, 'GET', 'hyperdrive/configs')
     origin = seed_database(site, secrets.token_urlsafe(32))
     id_ = api(cloud, 'POST', 'hyperdrive/configs', {'name': f'{site}-hyperdrive',
               'origin': origin, 'caching': {'disabled': True}, 'origin_connection_limit': 5})['id']
