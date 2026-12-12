@@ -5,6 +5,7 @@
 	import Artwork from './Artwork.svelte';
 	import PlayerQueue from './PlayerQueue.svelte';
 	import { getAppPlayer } from './appPlayerContext.js';
+	import { claimPlay } from '../catalogue/play.js';
 	import { queueTrackMenuActions } from '../settings/hidden.svelte.js';
 
 	let { page = false }: { page?: boolean } = $props();
@@ -14,6 +15,11 @@
 	let root = $state<HTMLElement>();
 	let tab = $state<'queue' | 'recent'>('queue');
 	const played = $derived($queue.tracks.slice(0, Math.max(0, $queue.currentIndex)).reverse());
+
+	function playNow(id: string): void {
+		claimPlay();
+		player.playQueued(id);
+	}
 
 	function close(): void {
 		shellQueue.open = false;
@@ -39,14 +45,14 @@
 	<div hidden={tab !== 'queue'}>
 		<PlayerQueue panel state={$queue} confirmDestructive
 			announcement={player.queueAnnouncement.text} announcementVersion={player.queueAnnouncement.version}
-			onplaynow={player.playQueued} onmove={player.moveQueuedTrack} onremove={player.removeQueuedTrack}
+			onplaynow={playNow} onmove={player.moveQueuedTrack} onremove={player.removeQueuedTrack}
 			onclear={player.clearQueuedTracks} rowActions={queueTrackMenuActions} />
 	</div>
 	{#if tab === 'recent'}
 		<ul class="recent" aria-label="Recently played">
 			{#each played as track (track.id)}
 				<li>
-					<button type="button" aria-label="Play {displayTitle(track)}{track.artist ? ' — ' + track.artist : ''}" onclick={() => player.playQueued(track.id)}>
+					<button type="button" aria-label="Play {displayTitle(track)}{track.artist ? ' — ' + track.artist : ''}" onclick={() => playNow(track.id)}>
 						<span class="art" aria-hidden="true"><Artwork src={track.artworkUrl} /></span>
 						<span class="text"><strong>{displayTitle(track)}</strong><small>{displayArtist(track)}</small></span>
 					</button>
