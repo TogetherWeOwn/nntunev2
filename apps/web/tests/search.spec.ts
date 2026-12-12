@@ -249,3 +249,15 @@ for (const width of [1280, 390]) test(`Allow explicit content off hides songs ma
 		await expect(allow).toBeChecked();
 	}
 });
+
+for (const allow of [true, false]) test(`a lyrics match marked explicit is ${allow ? 'listed' : 'hidden'} when Allow explicit content is ${allow ? 'on' : 'off'}`, async ({ page }) => {
+	await installSearchMocks(page);
+	await page.addInitScript((explicit) => localStorage.setItem('nntune:preferences:v1', JSON.stringify({ explicit })), allow);
+	const rows = tracks.slice(0, 2).map(({ medium_no: _m, track_no: _t, ...row }, index) => ({ ...row, snippet: 'on the quiet water', ...(index === 1 && { explicit: true }) }));
+	await page.route('**/v1/search/lyrics?*', (route) => route.fulfill({ json: { items: rows } }));
+	await page.goto('/search?q=quiet+water+tonight&type=lyrics');
+	const list = page.getByRole('main').getByRole('list', { name: 'Lyrics match' });
+	await expect(list.getByRole('listitem')).toHaveCount(allow ? 2 : 1);
+	await expect(list).toContainText(rows[0]!.title);
+	if (!allow) await expect(list).not.toContainText(rows[1]!.title);
+});

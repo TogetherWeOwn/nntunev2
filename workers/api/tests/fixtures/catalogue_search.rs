@@ -102,9 +102,11 @@ fn search_query_string_follows_the_documented_contract() {
     let pattern = crate::catalogue_search::like_pattern;
     assert_eq!(pattern("Anti-Hero"), "anti_hero");
     assert_eq!(pattern("Short n' Sweet"), "short n_ sweet");
-    // Other punctuation is spelled one way, so it matches only itself: "A&B" is not "AXB".
-    assert_eq!(pattern("A&B"), "a&b");
-    assert_eq!(pattern(r"50%_a\b"), r"50\%\_a\\b");
+    // The LIKE pattern takes any character where the exact one then takes only the mark's spellings.
+    assert_eq!(pattern("A&B"), "a_b");
+    let exact = crate::catalogue_search::exact_pattern;
+    assert_eq!(exact("A&B").as_deref(), Some(r"a[\&＆]b"));
+    assert_eq!(exact("anti hero"), None);
     let long = format!("q={}", "x".repeat(101));
     for bad in [
         "", "q=a", "q=ab&q=cd", "q=ab&type=label", "q=ab&limit=0", "q=ab&limit=26",
@@ -192,7 +194,7 @@ fn lyrics_search_needs_three_words_and_keeps_rank_order_with_availability() {
     for short in ["/v1/search/lyrics", "/v1/search/lyrics?q=a+line", "/v1/search/lyrics?q=a+b+c&limit=11"] {
         assert_eq!(get(short, Some(cookie.clone())).status, 422, "{short}");
     }
-    let response = get(words, Some(cookie));
+    let response = get(words, Some(cookie.clone()));
     assert_eq!(response.status, 200, "{}", response.body);
     let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
     let items: Vec<_> = body["items"]
@@ -202,6 +204,11 @@ fn lyrics_search_needs_three_words_and_keeps_rank_order_with_availability() {
         .map(|i| (i["mbid"].as_str().unwrap(), i["available"].as_bool().unwrap(), i["snippet"].as_str().unwrap()))
         .collect();
     assert_eq!(items, [(OTHER, false, "a line of the song"), (OWNED, true, "a line of the song")]);
+    h.store.explicit.replace(HashMap::from([(OWNED.to_owned(), Some(true))]));
+    let response = get(words, Some(cookie));
+    let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    let marks: Vec<_> = body["items"].as_array().unwrap().iter().map(|i| i.get("explicit").cloned()).collect();
+    assert_eq!(marks, [None, Some(true.into())], "{body}");
 }
 
 #[test]

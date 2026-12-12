@@ -8,6 +8,9 @@ use tokio_postgres::types::Type;
 use crate::handlers::StoreError;
 use crate::postgres::PgQuery;
 
+/// What the API knows of each recording: `Some` once answered, `None` while unknown.
+pub type Flags = HashMap<String, Option<bool>>;
+
 pub const NO_ANSWER_TTL_SECS: i64 = 7 * 86_400;
 pub const FILL_CAP: usize = 6;
 const REQUEST_TIMEOUT_MS: u32 = 2_000;

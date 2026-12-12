@@ -23,6 +23,11 @@ export function firstPlayIndex(tracks: readonly CatalogueTrack[]): number {
 
 let latestPlay = 0;
 
+export function claimPlay(): () => boolean {
+	const mine = ++latestPlay;
+	return () => mine === latestPlay;
+}
+
 export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], startIndex: number, suggestions?: ReadonlyMap<string, Suggestion>): Promise<void> {
 	const start = tracks[startIndex];
 	if (!start?.available) return;

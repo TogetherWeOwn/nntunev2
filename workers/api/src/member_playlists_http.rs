@@ -395,6 +395,11 @@ where
     }
     let mut shown = crate::catalogue_search::playable_first(mixed);
     shown.truncate(limit);
+    let shown_ids: Vec<&str> = shown.iter().map(|t| t.mbid.as_str()).collect();
+    let flags = crate::handlers::explicit_flags(ctx.store, &shown_ids).await;
+    shown
+        .iter_mut()
+        .for_each(|t| t.explicit = flags.get(&t.mbid).copied().flatten());
     let untitled: Vec<String> = shown
         .iter()
         .filter(|t| t.title.is_empty())

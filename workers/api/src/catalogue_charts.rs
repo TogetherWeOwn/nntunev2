@@ -8,6 +8,7 @@ use crate::{
     catalogue::Playable,
     catalogue_credit::{Credited, Credits},
     catalogue_search::{album, track, AlbumHit, TrackHit},
+    explicit_flag::Flags,
     handlers::StoreError,
     postgres::PgQuery,
 };
@@ -127,6 +128,7 @@ pub(crate) fn tracks_response(
     chart: Chart,
     found: Candidates<TrackHit>,
     available: &Playable,
+    flags: &Flags,
 ) -> Value {
     let generated_at = found.generated_at;
     let items = found
@@ -135,6 +137,7 @@ pub(crate) fn tracks_response(
         .enumerate()
         .map(|(index, mut entry)| {
             entry.hit.set_playable(available);
+            entry.hit.explicit = flags.get(&entry.hit.mbid).copied().flatten();
             json!({"rank": index + 1, "plays": entry.plays, "track": entry.hit})
         })
         .collect();
@@ -343,7 +346,7 @@ mod tests {
             entries: vec![entry("a", 9), entry("b", 5), entry("c", 3)],
         };
         let available: Playable = [("a".into(), None), ("c".into(), Some("t-c".into()))].into();
-        let body = tracks_response(Chart::TracksWeek, found.clone(), &available);
+        let body = tracks_response(Chart::TracksWeek, found.clone(), &available, &Flags::new());
         assert_eq!(body["period"], "week");
         assert_eq!(body["generated_at"], 7);
         let items = body["items"].as_array().unwrap();
@@ -360,7 +363,7 @@ mod tests {
         assert_eq!(shown, [(1, 9, "a"), (2, 3, "c")]);
         assert_eq!(items[1]["track"]["available"], true);
         assert_eq!(items[1]["track"]["track_id"], "t-c");
-        let none = tracks_response(Chart::TracksDay, found, &Playable::default());
+        let none = tracks_response(Chart::TracksDay, found, &Playable::default(), &Flags::new());
         assert_eq!(none["items"], json!([]));
     }
 
@@ -371,7 +374,7 @@ mod tests {
             entries: (0..80).map(|n| entry(&format!("r{n}"), 100 - n)).collect(),
         };
         let all: Playable = (0..80).map(|n| (format!("r{n}"), None)).collect();
-        let body = tracks_response(Chart::TracksDay, many, &all);
+        let body = tracks_response(Chart::TracksDay, many, &all, &Flags::new());
         assert_eq!(body["items"].as_array().unwrap().len(), MAX_ITEMS);
 
         let album = |mbid: &str, recordings: &[&str]| Entry {

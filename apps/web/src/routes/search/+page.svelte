@@ -150,7 +150,7 @@
 	});
 
 	const view = $derived(shown?.tab === tab.id ? { ...shown.results, tracks: shown.results.tracks.filter((track) => preferences.explicit || !track.explicit) } : undefined);
-	const lyrics = $derived(shown?.tab === tab.id ? shown.lyrics : []);
+	const lyrics = $derived(shown?.tab === tab.id ? shown.lyrics.filter((track) => preferences.explicit || !track.explicit) : []);
 	const playlists = $derived(shown?.tab === tab.id ? shown.playlists : []);
 	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length + playlists.length : tab.id === 'lyrics' ? lyrics.length : tab.id === 'playlists' ? playlists.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
 	const status = $derived(

@@ -225,7 +225,7 @@
 			<EmptyState icon="list-music" title="Nothing here yet" hint="This playlist has no songs." />
 		{/if}
 		{#if own && status.kind === 'ready'}
-			<RecommendedSongs tracks={recommended} onadd={addRecommended} onrefresh={() => void recommend()} {refreshing}
+			<RecommendedSongs tracks={recommended.filter((track) => preferences.explicit || !track.explicit)} onadd={addRecommended} onrefresh={() => void recommend()} {refreshing}
 				onplay={(track) => void playTracks(player, [track], 0)} />
 		{/if}
 	{:else}
