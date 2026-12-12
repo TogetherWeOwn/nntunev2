@@ -9,35 +9,41 @@ use crate::{
 };
 
 pub const SUGGEST_LIMIT: usize = 8;
+pub const ARTISTS_SHOWN: usize = 3;
+const ALBUMS_SHOWN: usize = 3;
+/// `playable=1` reads this many times as many rows of each kind, so a playable row ranked past
+/// the usual few is still found; the answer is then cut back to the usual few.
+const PLAYABLE_WIDEN: usize = 3;
+pub const PLAYABLE_ARTISTS: usize = ARTISTS_SHOWN * PLAYABLE_WIDEN;
 
 const PREFIX_SQL: &str = "\
 (SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note, \
    NULL::text AS release_mbid, NULL::text AS group_mbid, NULL::text AS artist_mbid \
  FROM mb_search_artist WHERE lower(name) LIKE $2 \
- ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT 3) \
+ ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $4) \
 UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
  FROM mb_search_album WHERE $3 >= 4 AND lower(name) LIKE $2 \
- ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT 3) \
+ ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) \
 UNION ALL (SELECT 2, mbid::text, title, artist_name, NULL, release_mbid::text, release_group_mbid::text, \
    artist_mbid::text FROM ( \
  (SELECT s.mbid, coalesce(d.title, s.title) AS title, s.artist_name, s.release_mbid, s.release_group_mbid, \
     s.artist_mbid, similarity(s.title, $1) + 0.3 * ln(1 + s.pop) AS score \
   FROM mb_search_track s LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
   WHERE $3 >= 5 AND lower(s.title) LIKE $2 \
-  ORDER BY score DESC, s.title, s.mbid LIMIT 8) \
+  ORDER BY score DESC, s.title, s.mbid LIMIT $6) \
  UNION ALL \
  (SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
     similarity(d.title, $1) + 0.3 * ln(1 + s.pop) AS score \
   FROM mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
   WHERE $3 >= 5 AND lower(d.title) LIKE $2 AND NOT lower(s.title) LIKE $2 \
-  ORDER BY score DESC, d.title, s.mbid LIMIT 8)) t \
- ORDER BY score DESC, title, mbid LIMIT 8)";
+  ORDER BY score DESC, d.title, s.mbid LIMIT $6)) t \
+ ORDER BY score DESC, title, mbid LIMIT $6)";
 
 const FILL_SQL: &str = "\
 SELECT 1 AS k, mbid::text AS mbid, name AS title, artist_name AS artist, type AS note \
  FROM mb_search_album WHERE $1 <% search_text \
  ORDER BY greatest(similarity(search_text, $1), 0.8 * word_similarity($1, search_text)) \
-   + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT 3";
+   + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $2";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuggestQuery {
@@ -64,6 +70,13 @@ pub fn parse_suggest_query(raw: &str) -> Option<SuggestQuery> {
 impl SuggestQuery {
     fn like_pattern(&self) -> String {
         format!("{}%", crate::catalogue_search::like_pattern(&self.q))
+    }
+
+    /// Artists, albums and tracks to read: the usual few, or wider for `playable=1`.
+    fn rows(&self) -> [i64; 3] {
+        let widen = if self.playable { PLAYABLE_WIDEN } else { 1 };
+        let rows = [ARTISTS_SHOWN, ALBUMS_SHOWN, SUGGEST_LIMIT].map(|rows| rows * widen);
+        rows.map(|rows| i64::try_from(rows).unwrap_or(i64::MAX))
     }
 
     fn literal_prefix_len(&self) -> i32 {
@@ -187,6 +200,7 @@ pub(crate) async fn suggest_mirror(
         return Ok(Vec::new());
     }
     let pattern = query.like_pattern();
+    let [artists, albums, tracks] = query.rows();
     let rows = db
         .query_typed(
             PREFIX_SQL,
@@ -194,6 +208,9 @@ pub(crate) async fn suggest_mirror(
                 (q, Type::TEXT),
                 (&pattern, Type::TEXT),
                 (&literal, Type::INT4),
+                (&artists, Type::INT8),
+                (&albums, Type::INT8),
+                (&tracks, Type::INT8),
             ],
         )
         .await
@@ -208,7 +225,7 @@ pub(crate) async fn suggest_mirror(
         && count(&found, Kind::Album) + count(&found, Kind::Track) == 0
     {
         let rows = db
-            .query_typed(FILL_SQL, &[(q, Type::TEXT)])
+            .query_typed(FILL_SQL, &[(q, Type::TEXT), (&albums, Type::INT8)])
             .await
             .map_err(|_| StoreError)?;
         for row in &rows {
@@ -216,6 +233,20 @@ pub(crate) async fn suggest_mirror(
         }
     }
     Ok(found)
+}
+
+/// Cut a wide `playable=1` read back to the usual few of each kind, best ranked first.
+pub fn trim(found: &mut Vec<Suggestion>) {
+    let mut seen = [0; 3];
+    found.retain(|s| {
+        let (n, most) = match s.kind {
+            Kind::Artist => (&mut seen[0], ARTISTS_SHOWN),
+            Kind::Album => (&mut seen[1], ALBUMS_SHOWN),
+            Kind::Track => (&mut seen[2], SUGGEST_LIMIT),
+        };
+        *n += 1;
+        *n <= most
+    });
 }
 
 pub fn compose(found: Vec<Suggestion>, available: &crate::catalogue::Playable) -> Vec<Suggestion> {
@@ -237,6 +268,45 @@ pub fn compose(found: Vec<Suggestion>, available: &crate::catalogue::Playable) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playable_reads_wider_and_is_cut_back_to_the_usual_few() {
+        let rows = |playable| {
+            SuggestQuery {
+                q: "ab".into(),
+                playable,
+            }
+            .rows()
+        };
+        assert_eq!((rows(false), rows(true)), ([3, 3, 8], [9, 9, 24]));
+        let row = |kind, n: usize| Suggestion {
+            kind,
+            mbid: n.to_string(),
+            title: String::new(),
+            subtitle: String::new(),
+            art_url: None,
+            album_mbid: None,
+            available: None,
+            artists: Vec::new(),
+            artist_credit: None,
+            explicit: None,
+        };
+        let mut found: Vec<_> = (0..9)
+            .map(|n| row(Kind::Artist, n))
+            .chain((0..9).map(|n| row(Kind::Album, n)))
+            .chain((0..24).map(|n| row(Kind::Track, n)))
+            .collect();
+        trim(&mut found);
+        assert_eq!(
+            (
+                count(&found, Kind::Artist),
+                count(&found, Kind::Album),
+                count(&found, Kind::Track)
+            ),
+            (3, 3, 8)
+        );
+        assert_eq!(found[2].mbid, "2");
+    }
 
     #[test]
     fn query_is_two_to_fifty_characters_and_lowered() {

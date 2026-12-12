@@ -26,12 +26,18 @@ pub(super) fn segment(raw: &str) -> String {
 pub(super) async fn get<T: DeserializeOwned>(key: Option<&str>) -> Option<T> {
     // Bound first: `Cache::default()` itself needs the Workers runtime.
     let key = key?;
+    if cfg!(not(target_arch = "wasm32")) {
+        return None;
+    }
     let mut hit = worker::Cache::default().get(key, false).await.ok()??;
     hit.json().await.ok()
 }
 
 pub(super) async fn put(key: Option<&str>, ttl_secs: u32, value: &impl Serialize) {
     let Some(key) = key else { return };
+    if cfg!(not(target_arch = "wasm32")) {
+        return;
+    }
     let Ok(mut response) = worker::Response::from_json(value) else {
         return;
     };
