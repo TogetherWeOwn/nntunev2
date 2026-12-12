@@ -63,6 +63,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         available: false,
         track_id: None,
         other_version: false,
+        explicit: None,
     };
     // The original (500, and its reprint 501) and a remaster (600) with a bonus
     // track share recordings 1001-1003, as MusicBrainz files them.
@@ -113,6 +114,12 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
     assert_eq!(top.len(), 10);
     assert_eq!((top[0]["mbid"].clone(), top[0]["available"].clone()), (mbid(112).into(), true.into()));
     assert!(top[1..].iter().all(|t| t["available"] == false));
+    assert!(top.iter().all(|t| t.get("explicit").is_none()), "nothing is marked until the flags are known");
+    h.store.explicit.replace(HashMap::from([(mbid(112), Some(true)), (mbid(101), Some(false))]));
+    let (_, marked) = get(&h, &format!("/v1/artists/{}", mbid(1)));
+    let marks = |tracks: &serde_json::Value| tracks.as_array().unwrap().iter().map(|t| t.get("explicit").cloned()).collect::<Vec<_>>();
+    assert_eq!(marks(&marked["top_tracks"])[..3], [Some(true.into()), Some(false.into()), None], "{marked}");
+    h.store.explicit.replace(HashMap::new());
     assert_eq!(page["albums"][0]["art_url"], format!("/v1/release-groups/{}/art", mbid(300)));
     assert_eq!((page["albums"][0]["release_mbid"].clone(), page["albums"][0]["track_count"].clone()), (mbid(500).into(), 3.into()));
     h.store.detail_page.replace(None);
@@ -201,6 +208,9 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         (mbid(600).into(), 4.into(), 3.into()),
     ]);
     // The remaster opens by its release and plays its own copies, never the original's.
+    h.store.explicit.replace(HashMap::from([(mbid(1002), Some(true)), (mbid(1001), Some(false))]));
+    assert_eq!(marks(&open(&h, Some(600))["tracks"])[..3], [Some(false.into()), Some(true.into()), None]);
+    h.store.explicit.replace(HashMap::new());
     let page = open(&h, Some(600));
     assert_eq!((&page["album"]["release_mbid"], &page["album"]["title"], &page["album"]["year"]),
         (&mbid(600).into(), &"Album (Remaster)".into(), &2020.into()), "{page}");

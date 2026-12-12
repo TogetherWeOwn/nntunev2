@@ -1,5 +1,6 @@
 import type { Suggestion } from '../player/queue.js';
 import { memberPlaylists } from '../library/member-playlists.svelte.js';
+import { preferences } from '../settings/preferences.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
 import { isMbid, obj, parseTracks, type CatalogueTrack } from './client.js';
@@ -19,7 +20,7 @@ export async function readRadio(seeds: readonly RadioSeed[], limit = RADIO_LENGT
 	const seed = seeds.slice(0, MAX_SEEDS).map(({ kind, mbid }) => `${kind}:${mbid}`).join(',');
 	const api = await memberPlaylists.client();
 	const body = obj(await api.get(`/v1/radio?${new URLSearchParams({ seed, limit: String(limit) })}`, undefined, signal));
-	return parseTracks(body?.items).filter((track) => track.available);
+	return parseTracks(body?.items).filter((track) => track.available && (preferences.explicit || !track.explicit));
 }
 
 export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[], name: string): Promise<void> {

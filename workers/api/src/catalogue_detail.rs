@@ -256,6 +256,8 @@ pub struct AlbumTrack {
     pub track_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub other_version: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -472,6 +474,18 @@ impl Page {
                 .map(|t| t.mbid)
                 .collect(),
             Self::Album(_) => self.recordings().into_iter().map(String::from).collect(),
+        }
+    }
+
+    /// Sets `explicit` on every song the page can show, from `flags`.
+    pub fn mark_explicit(&mut self, flags: &crate::explicit_flag::Flags) {
+        let mark = |mbid: &str| flags.get(mbid).copied().flatten();
+        match self {
+            Self::Artist(page) => {
+                (page.candidates.iter_mut()).for_each(|t| t.explicit = mark(&t.mbid))
+            }
+            Self::Album(page) => (page.editions.iter_mut().flat_map(|e| e.tracks.iter_mut()))
+                .for_each(|t| t.explicit = mark(&t.mbid)),
         }
     }
 
@@ -745,6 +759,7 @@ pub(crate) async fn group_editions(
                 available: false,
                 track_id: None,
                 other_version: false,
+                explicit: None,
             })
             .collect();
         page.editions.push(Edition {
@@ -807,6 +822,7 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
             available: false,
             track_id: None,
             other_version: false,
+            explicit: None,
         });
     }
     let requested = (!mbid.eq_ignore_ascii_case(&hit.mbid)).then(|| mbid.to_ascii_lowercase());
@@ -892,6 +908,7 @@ mod tests {
                     available: false,
                     track_id: None,
                     other_version: false,
+                    explicit: None,
                 }],
             }],
             group: vec!["e1".into(), "e2".into()],
@@ -936,6 +953,7 @@ mod tests {
                         available: false,
                         track_id: None,
                         other_version: false,
+                        explicit: None,
                     })
                     .into(),
             }],
@@ -1056,6 +1074,7 @@ mod tests {
                         available: false,
                         track_id: None,
                         other_version: false,
+                        explicit: None,
                     })
                     .collect(),
             })

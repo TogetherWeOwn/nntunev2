@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
+import { preferences } from '../settings/preferences.svelte.js';
 import type { CatalogueTrack } from './client.js';
 import { playTracks } from './play.js';
-import { smartShuffle, startRadio, weave } from './radio.js';
+import { readRadio, smartShuffle, startRadio, weave } from './radio.js';
 
 const radioReply = vi.hoisted(() => ({ next: (): Promise<unknown> => Promise.resolve({ items: [] }) }));
 vi.mock('../library/member-playlists.svelte.js', () => ({
@@ -39,6 +40,18 @@ describe('smartShuffle', () => {
 		const [base, index] = playSelected.mock.calls[0];
 		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['blocked', 'allowed']);
 		expect(base.tracks[index].id).toBe('allowed');
+	});
+});
+
+describe('readRadio', () => {
+	afterEach(() => preferences.set({ explicit: true }));
+
+	it.each([[true, 2], [false, 1]])('with Allow explicit content %s keeps %i of a marked and a clean song', async (allow, kept) => {
+		const [clean, marked] = ['10000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002'];
+		preferences.set({ explicit: allow });
+		radioReply.next = () => Promise.resolve({ items: [{ ...song(clean), track_id: clean }, { ...song(marked), track_id: marked, explicit: true }] });
+		const songs = await readRadio([{ kind: 'track', mbid: clean }]);
+		expect(songs.map((track) => track.mbid)).toEqual([clean, marked].slice(0, kept));
 	});
 });
 

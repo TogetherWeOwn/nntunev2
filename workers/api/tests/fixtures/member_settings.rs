@@ -283,6 +283,7 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
         available: false,
         track_id: None,
         other_version: false,
+        explicit: None,
     };
     h.store.detail_page.replace(Some(crate::catalogue_detail::Page::Album(crate::catalogue_detail::AlbumPage {
         album: crate::catalogue_detail::AlbumInfo {
