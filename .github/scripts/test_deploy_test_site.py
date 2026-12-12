@@ -1,4 +1,6 @@
 from io import BytesIO
+from pathlib import Path
+import tempfile
 import unittest
 from urllib.error import HTTPError
 from unittest.mock import patch
@@ -34,3 +36,19 @@ class SiteConfig(unittest.TestCase):
         *protected, public = opener.open.call_args_list
         self.assertEqual([call.args[0].get_header('X-nntune-test-site-key') for call in protected], ['key'] * 3)
         self.assertEqual(public.args[0], base + '/healthz')
+
+
+class DeployAdmission(unittest.TestCase):
+    @patch.object(site, 'seed_database')
+    @patch.object(site, 'NNTuneCloudflare')
+    @patch.object(site, 'fixture_objects', return_value=iter(()))
+    def test_unusable_cloudflare_token_creates_no_database(self, _fixtures, cloud, seed):
+        cloud.return_value.http.return_value = (400, {'success': False})
+        with tempfile.TemporaryDirectory() as work:
+            (Path(work) / 'bundle').mkdir()
+            (Path(work) / 'bundle/app.js').write_text('')
+            (Path(work) / 'assets').mkdir()
+            env = {'TEST_SITE_KEY_SEED': 'a' * 43, 'CLOUDFLARE_API_TOKEN': '', 'CLOUDFLARE_ACCOUNT_ID': 'x'}
+            with patch.dict(site.os.environ, env), self.assertRaises(RuntimeError):
+                site.deploy('pr8', 'a' * 40, 'nntune', work)
+        seed.assert_not_called()
