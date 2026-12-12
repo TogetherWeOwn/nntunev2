@@ -1111,27 +1111,48 @@ Every preview arms the mint seam from
 so an agent can act as a member with no passkey or mailbox. The site's
 `QA_AUTH_TOKEN` is generated at each deploy, lives only as a Worker secret and
 dies with the site; the preview Worker adds it to `POST /api/test-accounts`, so
-nobody holds it, and production never sets the seam flag. Every request still
-needs the gateway header `X-NNTune-Test-Site-Key` (the first 43 hex characters
-of HMAC-SHA256 of `ts-nntunev2-pr<N>:<head sha>` under `TEST_SITE_KEY_SEED`,
-which changes on every push); without it the site answers 404.
+nobody holds it, and production never sets the seam flag; on `nntune.com` the
+path answers like any unknown `/api/` path, a generic 401 without a session.
+Every request still needs the gateway header `X-NNTune-Test-Site-Key` (the
+first 43 hex characters of HMAC-SHA256 of `ts-nntunev2-pr<N>:<head sha>` under
+`TEST_SITE_KEY_SEED`, which changes on every push); without it the site
+answers 404.
 
-`e2e/scripts/preview-signed-in-shots.mjs` does the whole check in one process:
-it derives the key from `TEST_SITE_KEY_SEED` in its environment (never an
-argument), mints an `example.test` member, and loads pages in Chromium with the
-key sent to the preview origin only and the session as the
-`__Host-nntune-session` cookie. It saves screenshots and prints only HTTP
-statuses and file paths, with the seed, key and session redacted:
+**Browser proof in CI.** A same-repository PR that adds `e2e/preview/walk.mjs`
+gets a signed-in browser proof after `SMOKE PASS`, in the same `staging`
+Environment job, so `TEST_SITE_KEY_SEED` never leaves it. The module's default
+export receives `{ page, origin, shot, check }`: `shot('name')` saves a
+full-page PNG, `check('name', ok)` records a pass or fail, and names are
+lowercase letters, digits and hyphens. The walk is PR code, so the job gives it
+only this site's derived key, as a masked step output held in that one step's
+environment, never the seed or another secret, and the key opens only that
+disposable preview.
+`e2e/scripts/preview-signed-in-shots.mjs` mints an `example.test` member, sets
+the session as the `__Host-nntune-session` cookie, and adds the gateway header
+by a request route only when the request origin is this PR's `-web` or `-app`
+origin, so no third-party request carries it. It prints only check names and
+statuses, with the key and session redacted. The `preview-proof` artifact holds
+PNG screenshots and `results.txt` (`PASS name` or `FAIL name` lines) and
+nothing else: the helper writes no HAR, trace, storage state, cookies or
+headers, refuses any other file, scans every file for the key and session, and
+on a hit wipes the directory and fails the job. A failed check also fails the
+job, and the screenshots still upload. Pixels are not scanned, so a walk should
+not screenshot a page that shows the session.
+Until the web Worker has a preview posture, member pages such as `/artist/<id>`
+answer 404 on a preview origin, so a walk can only reach guest routes (`/login`,
+`/signup`) and check the API through the page's own requests.
+
+For a one-off run by someone who holds the seed, the same script takes it from
+the environment (never an argument) and screenshots pages:
 
 ```sh
 TEST_SITE_KEY_SEED=... node e2e/scripts/preview-signed-in-shots.mjs --pr <N> \
   --sha <preview head sha> --subdomain <subdomain> --out <dir> [--path /artist/<mbid>]...
 ```
 
-The seed lives only in the `staging` Environment, so the helper runs where the
-owner provides it; no task thread has it. Never put the key, seed or session in
-chat, logs or arguments, and never send the key to another origin. A used
-address answers 422 on mint, so each run mints a fresh mailbox.
+Never put the key, seed or session in chat, logs, step summaries or arguments,
+and never send the key to another origin. A used mailbox answers 422 on mint,
+so each run mints a fresh one.
 
 Previews also carry a small invented catalogue (not MusicBrainz data): artists
 `e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with a
