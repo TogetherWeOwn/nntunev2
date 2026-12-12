@@ -141,3 +141,12 @@ class PlanetScaleSweep(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 site.main(args)
         connect.assert_not_called()
+
+    @patch.object(site, "connect")
+    def test_empty_cloudflare_token_stops_before_any_provider_call(self, connect):
+        for token in ("", "  \n"):
+            with patch.dict(site.os.environ, {"CLOUDFLARE_API_TOKEN": token, "CLOUDFLARE_ACCOUNT_ID": "acct"}):
+                with self.assertRaisesRegex(SystemExit, "TEST_SITE_CLOUDFLARE_API_TOKEN") as raised:
+                    site.main(["--apply"])
+            self.assertNotIn("acct", str(raised.exception))
+        connect.assert_not_called()

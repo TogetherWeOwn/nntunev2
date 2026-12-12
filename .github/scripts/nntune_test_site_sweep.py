@@ -22,6 +22,12 @@ FIXTURE_NAMES = ("tone-a.flac", "tone-b.flac")
 
 
 class NNTuneCloudflare(sweep.Cloudflare):
+    def __init__(self, token, account):
+        # An unset GitHub secret arrives as "", and Cloudflare then answers a bare 400.
+        if not token.strip():
+            sys.exit("CLOUDFLARE_API_TOKEN is empty; set the staging secret TEST_SITE_CLOUDFLARE_API_TOKEN")
+        super().__init__(token, account)
+
     def get_all(self, path, key=None):
         # NNTune has no D1 sites and its deployment token has no D1 permission.
         return [] if path == "d1/database" else super().get_all(path, key)
@@ -153,8 +159,8 @@ def main(argv):
         sweep_args.extend(("--only", args.only))
     if args.expire_now:
         sweep_args.extend(("--max-hours", "-1"))
-    databases = connect()
     cloud = NNTuneCloudflare(os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"])
+    databases = connect()
     if args.verify_absent:
         assert_absent(args.only, cloud, databases)
         print(json.dumps({"cleanup": "absent", "site": args.only}))
