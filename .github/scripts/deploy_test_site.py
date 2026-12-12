@@ -14,7 +14,8 @@ from urllib import error, request
 
 from apply_migration import ApplyError, connection_env, ddl_sql, insert_sql, psql, transaction_body
 from nntune_test_site_sweep import (
-    FIXTURE_NAMES, MARKER, NNTuneCloudflare, connect, sweep,
+    FIXTURE_NAMES, MARKER, MissingCredential, NNTuneCloudflare, connect, credential,
+    missing_credential_exit, sweep,
 )
 from staging_apply import load_entries
 
@@ -118,7 +119,7 @@ def deploy(key, sha, subdomain, artifact):
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', seed):
         raise ValueError('test-site key seed is missing or malformed')
     key = hmac.new(seed.encode(), f'{site}:{sha}'.encode(), 'sha256').hexdigest()[:43]
-    cloud = NNTuneCloudflare(os.environ['CLOUDFLARE_API_TOKEN'], os.environ['CLOUDFLARE_ACCOUNT_ID'])
+    cloud = NNTuneCloudflare(credential('CLOUDFLARE_API_TOKEN'), credential('CLOUDFLARE_ACCOUNT_ID'))
     fixtures = list(fixture_objects())
     origin = seed_database(site, secrets.token_urlsafe(32))
     id_ = api(cloud, 'POST', 'hyperdrive/configs', {'name': f'{site}-hyperdrive',
@@ -190,5 +191,7 @@ def smoke(url, key, sha):
 if __name__ == '__main__':
     try:
         deploy(*sys.argv[1:])
+    except MissingCredential as exc:
+        sys.exit(missing_credential_exit(exc))
     except (ApplyError, HTTPException, KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         sys.exit('test-site deploy or smoke failed; provider details redacted')

@@ -1,4 +1,7 @@
+import os
+import tempfile
 from io import BytesIO
+from pathlib import Path
 import unittest
 from urllib.error import HTTPError
 from unittest.mock import patch
@@ -34,3 +37,29 @@ class SiteConfig(unittest.TestCase):
         *protected, public = opener.open.call_args_list
         self.assertEqual([call.args[0].get_header('X-nntune-test-site-key') for call in protected], ['key'] * 3)
         self.assertEqual(public.args[0], base + '/healthz')
+
+
+class BlankCredential(unittest.TestCase):
+    ENV = {'CLOUDFLARE_API_TOKEN': 'x', 'CLOUDFLARE_ACCOUNT_ID': 'y', 'TEST_SITE_KEY_SEED': 'A' * 43}
+
+    def run_deploy(self, **override):
+        env = {**self.ENV, **override}
+        with tempfile.TemporaryDirectory() as artifact:
+            (Path(artifact) / 'bundle').mkdir()
+            (Path(artifact) / 'bundle/app.js').write_text('')
+            (Path(artifact) / 'assets').mkdir()
+            with patch.dict(os.environ, env), patch.object(site, 'seed_database') as seed, \
+                    patch.object(site, 'fixture_objects', return_value=[]):
+                with self.assertRaises(site.MissingCredential) as caught:
+                    site.deploy('pr8', 'a' * 40, 'nntune', artifact)
+        seed.assert_not_called()
+        return str(caught.exception)
+
+    def test_blank_cloudflare_token_stops_before_any_database_is_created(self):
+        self.assertEqual(self.run_deploy(CLOUDFLARE_API_TOKEN=''), 'CLOUDFLARE_API_TOKEN')
+        self.assertEqual(self.run_deploy(CLOUDFLARE_API_TOKEN=' \n'), 'CLOUDFLARE_API_TOKEN')
+        self.assertEqual(self.run_deploy(CLOUDFLARE_ACCOUNT_ID=''), 'CLOUDFLARE_ACCOUNT_ID')
+
+    def test_message_names_the_secret_and_nothing_else(self):
+        message = site.missing_credential_exit(site.MissingCredential('CLOUDFLARE_API_TOKEN'))
+        self.assertIn('CLOUDFLARE_API_TOKEN is empty', message)
