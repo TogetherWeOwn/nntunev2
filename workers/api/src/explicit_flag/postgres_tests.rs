@@ -9,21 +9,25 @@ fn id(kind: u8, n: u8) -> String {
     format!("ee{kind:02x}0000-0000-4000-8000-0000000000{n:02x}")
 }
 
-/// Answers each Deezer request in turn and records the ISRC it was asked about.
+/// Answers each Deezer request by its ISRC and records the ISRCs it was asked about.
 struct Deezer {
-    replies: RefCell<Vec<&'static str>>,
+    replies: Vec<(&'static str, &'static str)>,
     asked: RefCell<Vec<String>>,
 }
 
 impl HttpTransport for Deezer {
     async fn send(&self, request: HttpRequest, _: u32) -> Result<HttpResponse, TransportError> {
-        self.asked
-            .borrow_mut()
-            .push(request.url.rsplit(':').next().unwrap().to_owned());
+        let isrc = request.url.rsplit(':').next().unwrap().to_owned();
+        let (_, reply) = *self
+            .replies
+            .iter()
+            .find(|(asked, _)| *asked == isrc)
+            .unwrap_or_else(|| panic!("unexpected Deezer lookup for {isrc}"));
+        self.asked.borrow_mut().push(isrc);
         Ok(HttpResponse {
             status: 200,
             headers: Vec::new(),
-            body: self.replies.borrow_mut().remove(0).as_bytes().to_vec(),
+            body: reply.as_bytes().to_vec(),
         })
     }
     async fn sleep_ms(&self, _: u32) {}
@@ -108,17 +112,19 @@ async fn the_real_tables_give_titles_then_deezer_then_the_stored_answer() {
     assert!(!missed.contains(&stored));
 
     let deezer = Deezer {
-        replies: RefCell::new(vec![
-            r#"{"explicit_lyrics":true}"#,
-            r#"{"error":{"code":800}}"#,
-        ]),
+        replies: vec![
+            ("GBAAA2600004", r#"{"explicit_lyrics":true}"#),
+            ("GBAAA2600005", r#"{"error":{"code":800}}"#),
+        ],
         asked: RefCell::new(Vec::new()),
     };
     let to_fill: Vec<String> = all.iter().map(|m| (*m).to_owned()).collect();
     let (claimed, answered) = fill(&tx, &tx, &deezer, &to_fill, NOW).await.unwrap();
     // The stored answer is not claimed; the title marks need no Deezer call.
     assert_eq!((claimed, answered), (6, 4));
-    assert_eq!(*deezer.asked.borrow(), ["GBAAA2600004", "GBAAA2600005"]);
+    let mut asked_isrcs = deezer.asked.borrow().clone();
+    asked_isrcs.sort();
+    assert_eq!(asked_isrcs, ["GBAAA2600004", "GBAAA2600005"]);
 
     let after = read(&tx, &all, NOW).await.unwrap();
     assert_eq!(after[&titled], Some(true));
@@ -143,7 +149,7 @@ async fn the_real_tables_give_titles_then_deezer_then_the_stored_answer() {
     // After the wait, only the lookups that got no answer are asked again.
     let later = NOW + NO_ANSWER_TTL_SECS + 1;
     let again = Deezer {
-        replies: RefCell::new(vec![r#"{"explicit_lyrics":false}"#]),
+        replies: vec![("GBAAA2600005", r#"{"explicit_lyrics":false}"#)],
         asked: RefCell::new(Vec::new()),
     };
     read(&tx, &all, later).await.unwrap();
