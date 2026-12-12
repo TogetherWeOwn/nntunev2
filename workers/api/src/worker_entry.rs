@@ -7836,14 +7836,7 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let db = self.connect().await?;
-                let rows = db
-                    .query_typed(
-                        crate::explicit_flag::READ_SQL,
-                        &[(&mbids, Type::TEXT_ARRAY)],
-                    )
-                    .await
-                    .map_err(|_| StoreError)?;
-                crate::explicit_flag::split_rows(&rows, mbids, i64_of(now_millis() / 1000)?)
+                crate::explicit_flag::read(&db, mbids, i64_of(now_millis() / 1000)?).await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -7854,7 +7847,7 @@ impl Store for PgStore {
         &self,
         kind: crate::catalogue_detail::Kind,
         mbid: &str,
-        only: Option<&[String]>,
+        only: Option<&crate::catalogue::Playable>,
     ) -> Result<Option<crate::catalogue_detail::Page>, StoreError> {
         let slug = match kind {
             crate::catalogue_detail::Kind::Artist => "artist-page",

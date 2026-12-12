@@ -142,6 +142,13 @@ fn radio_plays_what_the_member_can_play_in_a_fixed_order() {
         [SEED, NEAR]
     );
 
+    // The explicit mark rides on each song once it is known, and is left off while it is not.
+    h.store.explicit.replace(HashMap::from([(NEAR.to_owned(), Some(true)), (FAR.to_owned(), Some(false))]));
+    let marked: serde_json::Value = serde_json::from_str(&member(&path).body).unwrap();
+    let marks: Vec<_> = marked["items"].as_array().unwrap().iter().map(|t| t.get("explicit").cloned()).collect();
+    assert_eq!(marks, [None, Some(true.into()), Some(false.into())], "{marked}");
+    h.store.explicit.replace(HashMap::new());
+
     h.store.radio_pool.replace(None);
     assert_eq!(member(&path).status, 404);
     let asked = h.store.radio_asked.borrow().len();

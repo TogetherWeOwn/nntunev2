@@ -18,6 +18,8 @@ export type CatalogueTrack = {
 	medium_no: number | null; track_no: number | null; art_url: string | null;
 	artists?: CatalogueCredit[]; artist_credit?: string;
 	available: boolean;
+	/** Marked explicit by the API. With Allow explicit content off, lists hide these songs. */
+	explicit?: true;
 	plays?: number;
 	track_id?: string;
 	other_version?: true;
@@ -96,7 +98,7 @@ export function track(row: Json): CatalogueTrack | null {
 		year: count(row.year), duration_ms: count(row.duration_ms), medium_no: count(row.medium_no), track_no: count(row.track_no),
 		art_url: catalogueArt('release', release_mbid, row.art_url), available: row.available,
 		...(artists.length && { artists }), ...(artist_credit && { artist_credit }),
-		...(plays !== null && { plays }), ...(track_id && { track_id }), ...(row.other_version === true && { other_version: true as const })
+		...(plays !== null && { plays }), ...(track_id && { track_id }), ...(row.other_version === true && { other_version: true as const }), ...(row.explicit === true && { explicit: true as const })
 	};
 }
 

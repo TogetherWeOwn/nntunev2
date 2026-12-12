@@ -44,14 +44,14 @@ CASES = [
     ("the w", "artists", "The Who", None),
 ]
 TYPES = {
-    "artists": "text[], text, text",
-    "albums": "text[], text, text, int, int, bool, text",
-    "tracks": "text[], text, text, text, int, int, bool, text",
+    "artists": "text[], text, text, text, text, text, text",
+    "albums": "text[], text, text, int, int, bool, text, text, text, text, text, text, text",
+    "tracks": "text[], text, text, text, int, int, bool, text, text, text, text, text, text, text, text",
 }
 FILTERS = {
-    "artists": "NULL, NULL, NULL",
-    "albums": "NULL, NULL, NULL, NULL, NULL, false, NULL",
-    "tracks": "NULL, NULL, NULL, NULL, NULL, NULL, false, NULL",
+    "artists": "NULL, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL",
+    "albums": "NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL",
+    "tracks": "NULL, NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, NULL",
 }
 COLUMNS = {"artists": (1, None), "albums": (1, 5), "tracks": (1, 3)}
 
@@ -61,11 +61,42 @@ def fold(text):
     return text.lower().replace("\u2010", "-").replace("\u2019", "'")
 
 
-def pattern(query):
+MARKS = ("-‐‑‒–—―−－", "'’‘′`´＇", "\"“”″＂")
+
+
+def spellings(c):
+    """`spellings` in workers/api/src/catalogue_search.rs."""
+    for group in MARKS:
+        if c in group:
+            return group
+    ascii_c = chr(ord(c) - 0xFEE0) if "！" <= c <= "～" else c
+    if ascii_c.isascii() and ascii_c.isprintable() and not (ascii_c.isalnum() or ascii_c == " "):
+        return ascii_c + chr(ord(ascii_c) + 0xFEE0)
+    return None
+
+
+def searched(query):
     query = query.lower()
     while query and not query[0].isalnum():
         query = query[1:]
-    return "".join(c if c.isalnum() or c == " " else "_" for c in query)
+    return query
+
+
+def pattern(query):
+    """`like_pattern` in workers/api/src/catalogue_search.rs."""
+    return "".join("_" if spellings(c) else c for c in searched(query))
+
+
+def exact_pattern(query):
+    """`exact_pattern` there, with "" for None."""
+    query = searched(query)
+    if not any(spellings(c) for c in query):
+        return ""
+
+    def bracket(chars):
+        return "[" + "".join("\\" + s if s.isascii() else s for s in chars) + "]"
+
+    return "".join(bracket(spellings(c)) if spellings(c) else c for c in query)
 
 
 def run(dsn, kind, query, limit, runs, floor="0.6"):
@@ -74,7 +105,7 @@ def run(dsn, kind, query, limit, runs, floor="0.6"):
               f"PREPARE q(text, bigint, text, {TYPES[kind]}) AS {sql};", "\\timing on"]
     script += [f"EXECUTE q(:'q', {limit}, :'p', {FILTERS[kind]});"] * runs
     out = subprocess.run(
-        ["psql", dsn, "-X", "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-v", f"q={query}", "-v", f"p={pattern(query)}"],
+        ["psql", dsn, "-X", "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-v", f"q={query}", "-v", f"p={pattern(query)}", "-v", f"x={exact_pattern(query)}"],
         input="\n".join(script), capture_output=True, text=True, check=True,
     ).stdout.splitlines()
     times = [float(m[1]) for line in out if (m := re.match(r"Time: ([0-9.]+) ms", line))]

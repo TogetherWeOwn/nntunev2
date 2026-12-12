@@ -43,6 +43,21 @@ class ViolationTests(unittest.TestCase):
                          [("DROP COLUMN", "legacy_flag")])
         self.assertEqual(safe.violations("DROP TABLE old_things;"), [("DROP TABLE", "old_things")])
 
+    def test_drop_table_names_every_table_in_the_list(self):
+        self.assertEqual(safe.violations("DROP TABLE IF EXISTS public.old_things, \"public\".tracks CASCADE;"),
+                         [("DROP TABLE", "old_things"), ("DROP TABLE", "tracks")])
+
+    def test_ddl_inside_a_do_block_is_still_refused(self):
+        rename = """DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE column_name = 'mbid') THEN
+        ALTER TABLE public.tracks RENAME COLUMN mbid TO recording_id;
+    END IF;
+END $$;"""
+        self.assertEqual(reasons(rename), ["ALTER TABLE ... RENAME"])
+        drop = "DO $$ BEGIN DROP TABLE IF EXISTS public.tracks; ALTER TABLE users DROP COLUMN legacy; END $$;"
+        self.assertEqual(safe.violations(drop), [("DROP TABLE", "tracks"), ("DROP COLUMN", "legacy")])
+
 
 class RepositoryTests(unittest.TestCase):
     def run_git(self, root, *args):
@@ -73,8 +88,18 @@ class RepositoryTests(unittest.TestCase):
         root = self.repo("SELECT id FROM users", "ALTER TABLE users DROP COLUMN legacy_flag;")
         self.assertEqual(safe.check(root, "HEAD~1"), [])
 
+    def test_drop_of_a_name_the_base_uses_is_refused_in_any_list_position(self):
+        root = self.repo("SELECT id FROM tracks", "DROP TABLE IF EXISTS old_things, tracks;")
+        self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
+
     def test_rename_is_always_refused(self):
         root = self.repo("SELECT id FROM users", "ALTER TABLE users RENAME COLUMN a TO b;")
+        self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
+
+    def test_conditional_rename_is_refused(self):
+        root = self.repo("SELECT id FROM users", """DO $$ BEGIN
+            IF EXISTS (SELECT 1 FROM users) THEN ALTER TABLE users RENAME COLUMN a TO b; END IF;
+        END $$;""")
         self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
 
 

@@ -40,6 +40,7 @@
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { focusSearchBox, searchBox, typed } from '#lib/search/live.svelte.js';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
+	import { preferences } from '#lib/settings/preferences.svelte.js';
 
 	const tabs: { id: Tab; label: string; api?: 'track' | 'artist' | 'album' }[] = [
 		{ id: 'all', label: 'All' }, { id: 'songs', label: 'Songs', api: 'track' },
@@ -148,8 +149,8 @@
 		return () => controller.abort();
 	});
 
-	const view = $derived(shown?.tab === tab.id ? shown.results : undefined);
-	const lyrics = $derived(shown?.tab === tab.id ? shown.lyrics : []);
+	const view = $derived(shown?.tab === tab.id ? { ...shown.results, tracks: shown.results.tracks.filter((track) => preferences.explicit || !track.explicit) } : undefined);
+	const lyrics = $derived(shown?.tab === tab.id ? shown.lyrics.filter((track) => preferences.explicit || !track.explicit) : []);
 	const playlists = $derived(shown?.tab === tab.id ? shown.playlists : []);
 	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length + playlists.length : tab.id === 'lyrics' ? lyrics.length : tab.id === 'playlists' ? playlists.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
 	const status = $derived(

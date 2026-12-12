@@ -1,8 +1,10 @@
 -- $1 free text, $2 limit, $3 `like_pattern(text)`, $4 the recordings to keep or NULL
 -- for all, $5 `artist:`, $6 `album:` and $7 `track:` ILIKE patterns, $8 and $9 the
 -- `year:` range, $10 `tag:new`, $11 as albums.sql's $10, $12 the `genre:` and $13 the `label:` LIKE patterns
--- (the track artist's genres; albums with a release on the label). As albums.sql, with the release group's release
--- count as popularity; the year is the canonical release's, the album the group's.
+-- (the track artist's genres; albums with a release on the label), $14 to $19 as albums.sql's $13
+-- to $17 for the free text, `artist:`, `album:`, `track:`, `genre:` and `label:`.
+-- As albums.sql, with the release group's release count as popularity; the year is the canonical
+-- release's, the album the group's.
 -- A symbol-only title is shown as its alias (`mb_recording_display_title`) and is
 -- found by both: the alias is scored the way the title is, and the best of a
 -- recording's two scores is kept. Candidates are the 300 most released titles that start
@@ -16,6 +18,7 @@ WITH albums AS MATERIALIZED (
     -- each track costs a random read.
     SELECT al.mbid FROM public.mb_search_album al
     WHERE $6::text IS NOT NULL AND al.search_text ILIKE $6 AND al.name ILIKE $6
+      AND ($16::text IS NULL OR al.name ~* $16)
     ORDER BY al.releases DESC, al.mbid LIMIT 10),
 labelled AS MATERIALIZED (
     -- `label:` reads at most the label's first 2000 releases (by id): a big label has tens of thousands, and
@@ -24,6 +27,7 @@ labelled AS MATERIALIZED (
     FROM (SELECT rl.release_mbid FROM public.mb_release_label rl
           JOIN public.mb_label l ON l.mbid = rl.label_mbid
           WHERE $13::text IS NOT NULL AND lower(l.name) LIKE $13
+            AND ($19::text IS NULL OR l.name ~* ('^' || $19 || '$'))
           ORDER BY rl.release_mbid LIMIT 2000) held
     JOIN public.mb_release r ON r.mbid = held.release_mbid),
 starts AS MATERIALIZED (
@@ -32,8 +36,10 @@ starts AS MATERIALIZED (
                  title || ' ' || coalesce(artist_name, '') AS search_text
           FROM public.mb_search_track) s
     WHERE lower(s.title) LIKE $3 || '%'
+      AND ($14::text IS NULL OR s.title ~* ('^' || $14))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
+      AND ($15::text IS NULL OR s.artist_name ~* $15)
       AND ($6::text IS NULL
            OR (s.release_group_mbid = ANY (ARRAY(SELECT mbid FROM albums))
                -- No index leads from a group to its recordings but mb_track's: reach them that way.
@@ -41,14 +47,16 @@ starts AS MATERIALIZED (
                                        JOIN public.mb_release r ON r.release_group_mbid = g.mbid
                                        JOIN public.mb_track t ON t.release_mbid = r.mbid))))
       AND ($7::text IS NULL OR (s.search_text ILIKE $7 AND s.title ILIKE $7))
+      AND ($17::text IS NULL OR s.title ~* $17)
       AND (($8::int IS NULL AND NOT $10::bool)
            OR EXISTS (SELECT 1 FROM public.mb_release r
                       WHERE r.mbid = s.release_mbid
                         AND ($8::int IS NULL OR r.year BETWEEN $8 AND $9)
-                        AND (NOT $10::bool OR r.year >= extract(year FROM now() AT TIME ZONE 'UTC'))))
+                        AND (NOT $10::bool OR r.year = extract(year FROM now() AT TIME ZONE 'UTC'))))
       AND ($12::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
-                                        WHERE lower(g.name) LIKE $12))
+                                        WHERE lower(g.name) LIKE $12
+                                          AND ($18::text IS NULL OR g.name ~* ('^' || $18 || '$'))))
       AND ($13::text IS NULL OR s.release_group_mbid IN (SELECT mbid FROM labelled))
     ORDER BY lower(s.title) LIKE $3 DESC, s.pop DESC, s.mbid ASC LIMIT 300),
 cand AS (
@@ -57,10 +65,11 @@ cand AS (
     SELECT s.mbid, s.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop, s.search_text
     FROM public.mb_search_track s
     WHERE (((SELECT count(*) FROM starts) < $2 AND position(' ' in $1) > 0 AND $1 <% s.search_text)
-           OR s.search_text ILIKE $11)
+           OR (s.search_text ILIKE $11 AND ($14::text IS NULL OR s.search_text ~* $14)))
       AND ($12::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
-                                        WHERE lower(g.name) LIKE $12))
+                                        WHERE lower(g.name) LIKE $12
+                                          AND ($18::text IS NULL OR g.name ~* ('^' || $18 || '$'))))
       AND ($13::text IS NULL OR s.release_group_mbid IN (SELECT mbid FROM labelled))
     UNION
     SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop,
@@ -68,9 +77,11 @@ cand AS (
     FROM public.mb_recording_display_title d
     JOIN public.mb_search_track s ON s.mbid = d.recording_mbid
     WHERE lower(d.title) LIKE $3 || '%'
+      AND ($14::text IS NULL OR d.title ~* ('^' || $14))
       AND ($12::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
-                                        WHERE lower(g.name) LIKE $12))
+                                        WHERE lower(g.name) LIKE $12
+                                          AND ($18::text IS NULL OR g.name ~* ('^' || $18 || '$'))))
       AND ($13::text IS NULL OR s.release_group_mbid IN (SELECT mbid FROM labelled))
     UNION
     SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop,
@@ -79,32 +90,36 @@ cand AS (
     JOIN public.mb_search_track s ON s.mbid = d.recording_mbid
     WHERE (((SELECT count(*) FROM starts) < $2 AND position(' ' in $1) > 0
             AND $1 <% (d.title || ' ' || coalesce(s.artist_name, '')))
-           OR (d.title || ' ' || coalesce(s.artist_name, '')) ILIKE $11)
+           OR ((d.title || ' ' || coalesce(s.artist_name, '')) ILIKE $11
+               AND ($14::text IS NULL OR (d.title || ' ' || coalesce(s.artist_name, '')) ~* $14)))
       AND ($12::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
-                                        WHERE lower(g.name) LIKE $12))
+                                        WHERE lower(g.name) LIKE $12
+                                          AND ($18::text IS NULL OR g.name ~* ('^' || $18 || '$'))))
       AND ($13::text IS NULL OR s.release_group_mbid IN (SELECT mbid FROM labelled))),
 scored AS (
     SELECT s.mbid, s.title, s.artist_name, s.release_mbid,
            greatest(similarity(s.title, $1), similarity(s.search_text, $1),
                     0.8 * word_similarity($1, s.search_text))
-           + CASE WHEN lower(s.title) LIKE $3 || '%' THEN 0.35 ELSE 0 END
-           + CASE WHEN lower(s.title) LIKE $3 THEN 0.5 ELSE 0 END
+           + CASE WHEN lower(s.title) LIKE $3 || '%' AND ($14::text IS NULL OR s.title ~* ('^' || $14)) THEN 0.35 ELSE 0 END
+           + CASE WHEN lower(s.title) LIKE $3 AND ($14::text IS NULL OR s.title ~* ('^' || $14 || '$')) THEN 0.5 ELSE 0 END
            + 0.3 * ln(1 + s.pop) AS score
     FROM cand s
     WHERE ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
+      AND ($15::text IS NULL OR s.artist_name ~* $15)
       AND ($6::text IS NULL
            OR (s.release_group_mbid = ANY (ARRAY(SELECT mbid FROM albums))
                AND s.mbid = ANY (ARRAY(SELECT t.recording_mbid FROM albums g
                                        JOIN public.mb_release r ON r.release_group_mbid = g.mbid
                                        JOIN public.mb_track t ON t.release_mbid = r.mbid))))
       AND ($7::text IS NULL OR (s.search_text ILIKE $7 AND s.title ILIKE $7))
+      AND ($17::text IS NULL OR s.title ~* $17)
       AND (($8::int IS NULL AND NOT $10::bool)
            OR EXISTS (SELECT 1 FROM public.mb_release r
                       WHERE r.mbid = s.release_mbid
                         AND ($8::int IS NULL OR r.year BETWEEN $8 AND $9)
-                        AND (NOT $10::bool OR r.year >= extract(year FROM now() AT TIME ZONE 'UTC')))))
+                        AND (NOT $10::bool OR r.year = extract(year FROM now() AT TIME ZONE 'UTC')))))
 SELECT h.mbid::text AS mbid, h.title, t.artist_mbid::text AS artist_mbid, h.artist_name AS artist,
        h.release_mbid::text AS release_mbid, rel.title AS release_title, rel.year, t.duration_ms
 FROM (SELECT b.mbid, b.title, b.artist_name, b.release_mbid, b.score

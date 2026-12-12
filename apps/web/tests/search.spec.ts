@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { albums, artists, publicPlaylists } from './fixtures/catalogue-mocks.js';
+import { albums, artists, publicPlaylists, tracks } from './fixtures/catalogue-mocks.js';
 import { installSearchMocks } from './fixtures/search-mocks.js';
 
 const box = (page: Page) => page.getByTestId('shell-topbar').getByRole('searchbox', { name: 'Search', exact: true });
@@ -221,4 +221,59 @@ test('the results page offers search tags, adds one to the box, and hides the on
 	await expect(tags.getByRole('button', { name: 'year:' })).toHaveCount(0);
 	await tags.getByRole('button', { name: 'tag:new' }).click();
 	await expect(field).toHaveValue('fjord year:1997 tag:new ');
+});
+
+for (const width of [1280, 390]) test(`Allow explicit content off hides songs marked explicit on Search, All and Songs, at ${width}px, and keeps clean and unmarked ones`, async ({ page }) => {
+	await page.setViewportSize({ width, height: 844 });
+	await installSearchMocks(page);
+	const [marked, clean, unmarked] = [tracks[0]!, tracks[1]!, tracks[3]!].map(({ medium_no: _m, track_no: _t, ...row }, index) => ({ ...row, track_id: row.mbid, ...(index < 2 && { explicit: index === 0 }) }));
+	await page.route('**/v1/search?*', (route) => route.fulfill({ json: { query: 'Aurora', artists: [], albums: [], tracks: [marked, clean, unmarked] } }));
+	const songs = page.getByRole('main').getByRole('list', { name: 'Songs' });
+	const row = (title: string) => songs.getByRole('button', { name: `More options for ${title}`, exact: true });
+	for (const path of ['/search?q=Aurora', '/search?q=Aurora&type=songs']) {
+		await page.goto(path);
+		await expect(row(marked.title)).toBeVisible();
+		await page.goto('/settings');
+		await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
+		const allow = page.getByRole('switch', { name: 'Allow explicit content' });
+		if (await allow.isChecked()) await allow.click();
+		await expect(allow).not.toBeChecked();
+		await page.goto(path);
+		await expect(row(clean.title)).toBeVisible();
+		await expect(row(unmarked.title)).toBeVisible();
+		await expect(row(marked.title)).toHaveCount(0);
+		await expect(page.getByRole('main').getByRole('status')).toHaveText('2 results for “Aurora”.');
+		await page.goto('/settings');
+		await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
+		await allow.click();
+		await expect(allow).toBeChecked();
+	}
+});
+
+for (const allow of [true, false]) test(`a lyrics match marked explicit is ${allow ? 'listed' : 'hidden'} when Allow explicit content is ${allow ? 'on' : 'off'}`, async ({ page }) => {
+	await installSearchMocks(page);
+	await page.addInitScript((explicit) => localStorage.setItem('nntune:preferences:v1', JSON.stringify({ explicit })), allow);
+	const rows = tracks.slice(0, 2).map(({ medium_no: _m, track_no: _t, ...row }, index) => ({ ...row, snippet: 'on the quiet water', ...(index === 1 && { explicit: true }) }));
+	await page.route('**/v1/search/lyrics?*', (route) => route.fulfill({ json: { items: rows } }));
+	await page.goto('/search?q=quiet+water+tonight&type=lyrics');
+	const list = page.getByRole('main').getByRole('list', { name: 'Lyrics match' });
+	await expect(list.getByRole('listitem')).toHaveCount(allow ? 2 : 1);
+	await expect(list).toContainText(rows[0]!.title);
+	if (!allow) await expect(list).not.toContainText(rows[1]!.title);
+});
+
+for (const allow of [true, false]) test(`a song marked explicit is ${allow ? 'listed' : 'hidden'} on album, artist and chart pages when Allow explicit content is ${allow ? 'on' : 'off'}`, async ({ page }) => {
+	await installSearchMocks(page);
+	await page.addInitScript((explicit) => localStorage.setItem('nntune:preferences:v1', JSON.stringify({ explicit })), allow);
+	const [album, artist, [plain, marked]] = [albums[0]!, artists[0]!, tracks.slice(0, 2).map(({ medium_no: _m, track_no: _t, ...row }, index) => ({ ...row, track_id: row.mbid, ...(index === 1 && { explicit: true }) }))] as const;
+	await page.route(`**/v1/release-groups/${album.mbid}`, (route) => route.fulfill({ json: { album: { mbid: album.mbid, title: album.title, type: album.type, year: album.year, art_url: album.art_url }, tracks: [plain, marked] } }));
+	await page.route(`**/v1/artists/${artist.mbid}`, (route) => route.fulfill({ json: { artist: { mbid: artist.mbid, name: artist.name, type: artist.type, country: artist.country }, albums: [], top_tracks: [plain, marked] } }));
+	await page.route('**/v1/charts/tracks/*', (route) => route.fulfill({ json: { period: 'week', generated_at: 1, items: [plain, marked].map((track, index) => ({ rank: index + 1, plays: 10, track })) } }));
+	const main = page.getByRole('main');
+	for (const path of [`/album/${album.mbid}`, `/artist/${artist.mbid}`, '/browse/charts/songs', '/browse/charts']) {
+		await page.goto(path);
+		await expect(main).toContainText(plain.title);
+		if (allow) await expect(main).toContainText(marked.title);
+		else await expect(main).not.toContainText(marked.title);
+	}
 });

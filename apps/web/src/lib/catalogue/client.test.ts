@@ -36,6 +36,11 @@ describe('catalogue parsing', () => {
 		]);
 	});
 
+	it('keeps the explicit mark only when it is true', () => {
+		const row = (explicit?: unknown) => ({ mbid: A, title: 'T', available: true, ...(explicit !== undefined && { explicit }) });
+		expect(parseSearch({ tracks: [row(true), row(false), row(), row('yes')] }).tracks.map((track) => track.explicit)).toEqual([true, undefined, undefined, undefined]);
+	});
+
 	it('reads an edition card by its own release and cover, and a plain album row by its group', () => {
 		const detail = parseArtist({
 			artist: { mbid: A, name: 'Aurora' },

@@ -224,6 +224,43 @@ class TestTrackedFilesPlumbing(unittest.TestCase):
             ["git", "ls-files", "-z"], check=True, capture_output=True
         )
 
+class TestCloudflareAccountSettingForms(unittest.TestCase):
+    ACCOUNT = "aB12" * 8
+
+    def test_flags_the_value_wherever_the_setting_puts_it(self):
+        account = self.ACCOUNT
+        for text in [
+            f"env:\n  CLOUDFLARE_ACCOUNT_ID: >-\n    {account}\n",
+            f"env:\n  CLOUDFLARE_ACCOUNT_ID: |\n    {account}\n",
+            f"env:\n  CLOUDFLARE_ACCOUNT_ID:\n    {account}\n",
+            f'account_id = """\n{account}"""\n',
+            f"account_id = \'\'\'{account}\'\'\'\n",
+            f'env["CLOUDFLARE_ACCOUNT_ID"] = "{account}"\n',
+            f'os.environ.setdefault("CLOUDFLARE_ACCOUNT_ID", "{account}")\n',
+            f'{{"CLOUDFLARE_ACCOUNT_ID": "{account}"}}\n',
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(["cloudflare-account-id"], rules_for(text))
+
+    def test_a_multiline_value_is_reported_on_the_setting_line(self):
+        text = f"a: 1\nCLOUDFLARE_ACCOUNT_ID: >-\n  {self.ACCOUNT}\n"
+        self.assertEqual([(2, "cloudflare-account-id")], find_violations(text))
+
+    def test_placeholders_and_other_ids_are_allowed(self):
+        account = self.ACCOUNT
+        for text in [
+            "env:\n  CLOUDFLARE_ACCOUNT_ID: >-\n    placeholder\n",
+            'account_id = """\nplaceholder"""\n',
+            'env["CLOUDFLARE_ACCOUNT_ID"] = "placeholder"\n',
+            f"env:\n  CLOUDFLARE_ACCOUNT_ID: >-\n    {account}0\n",
+            f"member_account_id: >-\n  {account}\n",
+            f'env["MEMBER_ACCOUNT_ID"] = "{account}"\n',
+            f'record["account_id"] is "{account}"\n',
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual([], find_violations(text))
+
+
 class TestMainDefaultAndSummary(unittest.TestCase):
     TWO_RULE_BODY = "see TOG-99 here\nsee /NNTUNE/issues/99 for context\n"
 
@@ -232,6 +269,32 @@ class TestMainDefaultAndSummary(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             rc = main(argv)
         return rc, buf.getvalue()
+
+    def test_cloudflare_account_locations_are_reported_without_the_id(self):
+        account = "aB12" * 8
+        lines = [
+            f'account_id = "{account}"',
+            f"CLOUDFLARE_ACCOUNT_ID={account}",
+            f"NNTUNE_FIXTURE_R2_ACCOUNT_ID: {account}",
+            f"https://api.cloudflare.com/client/v4/accounts/{account}/workers",
+            f"https://dash.cloudflare.com/{account}/",
+            f"https://bucket.{account}.r2.cloudflarestorage.com/key",
+            f'id = "{account}"',
+            f"member_account_id={account}",
+            f"CLOUDFLARE_ACCOUNT_ID={account}0",
+            f"https://example.org/accounts/{account}/",
+            f"https://{account}.r2.cloudflarestorage.com.example.org",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config")
+            with open(path, "w") as fixture:
+                fixture.write("\n".join(lines))
+            rc, out = self._run_main(["prog", path])
+        self.assertEqual(1, rc)
+        self.assertNotIn(account.lower(), out.lower())
+        self.assertEqual(6, out.count("::error"))
+        for line in range(1, 7):
+            self.assertIn(f"line={line}::public-text: cloudflare-account-id", out)
 
     def test_default_path_scans_tracked_files_and_counts_two_rules(self):
         with tempfile.TemporaryDirectory() as tmp:

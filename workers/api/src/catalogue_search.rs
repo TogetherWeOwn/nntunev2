@@ -14,6 +14,8 @@ use crate::{
 
 mod filters;
 pub use filters::Filters;
+#[cfg(all(test, feature = "postgres-tests"))]
+mod postgres_tests;
 
 const SEARCH_MAX_LIMIT: usize = 25;
 pub(crate) const PLAYABLE_WINDOW: usize = 100;
@@ -208,21 +210,69 @@ pub struct SearchResults {
     pub tracks: Vec<TrackHit>,
 }
 
-/// `q` lowered, with punctuation as LIKE `_`: MusicBrainz stores "Anti‐Hero"
-/// with U+2010 and "n’" with U+2019, so a typed "anti-hero" or "n'" must match.
+/// Marks with several spellings: MusicBrainz stores "Anti‐Hero" with U+2010 and "n’" with
+/// U+2019. Each group matches itself and no other.
+const MARKS: [&str; 3] = ["-‐‑‒–—―−－", "'’‘′`´＇", "\"“”″＂"];
+
+/// Every way to spell `c` when it is punctuation: its group of marks, else its ASCII and
+/// full-width forms.
+fn spellings(c: char) -> Option<String> {
+    if let Some(group) = MARKS.iter().find(|group| group.contains(c)) {
+        return Some((*group).to_owned());
+    }
+    // A full-width form sits 0xFEE0 above its ASCII one.
+    let ascii = match c {
+        '！'..='～' => char::from_u32(u32::from(c) - 0xFEE0)?,
+        _ => c,
+    };
+    if !ascii.is_ascii_punctuation() {
+        return None;
+    }
+    Some(
+        [ascii, char::from_u32(u32::from(ascii) + 0xFEE0)?]
+            .iter()
+            .collect(),
+    )
+}
+
 /// Leading punctuation is dropped: a pattern opening with `_` scans every row.
-pub(crate) fn like_pattern(q: &str) -> String {
+fn searched(q: &str) -> String {
     q.trim_start_matches(|c: char| !c.is_alphanumeric())
         .to_lowercase()
+}
+
+/// `q` as the LIKE pattern that finds candidates through the indexes: punctuation is `_`,
+/// any one character. [`exact_pattern`] then holds each mark to its spellings.
+pub(crate) fn like_pattern(q: &str) -> String {
+    searched(q)
         .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == ' ' {
-                c
-            } else {
-                '_'
-            }
-        })
+        .map(|c| if spellings(c).is_some() { '_' } else { c })
         .collect()
+}
+
+/// `q` as an unanchored regular expression, or None when it has no punctuation and
+/// [`like_pattern`] is already exact, so most searches run no regular expression.
+pub(crate) fn exact_pattern(q: &str) -> Option<String> {
+    let q = searched(q);
+    q.chars().any(|c| spellings(c).is_some()).then(|| {
+        let mut pattern = String::new();
+        for c in q.chars() {
+            let Some(all) = spellings(c) else {
+                pattern.push(c);
+                continue;
+            };
+            pattern.push('[');
+            for spelling in all.chars() {
+                // Inside brackets a backslash keeps ASCII punctuation literal.
+                if spelling.is_ascii_punctuation() {
+                    pattern.push('\\');
+                }
+                pattern.push(spelling);
+            }
+            pattern.push(']');
+        }
+        pattern
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -269,6 +319,15 @@ async fn run<T>(
     let new = filters.new;
     let [genre, label] =
         [&filters.genre, &filters.label].map(|value| value.as_deref().map(like_pattern));
+    let text_exact = exact_pattern(&query.text);
+    let [artist_exact, album_exact, track_exact, genre_exact, label_exact] = [
+        &filters.artist,
+        &filters.album,
+        &filters.track,
+        &filters.genre,
+        &filters.label,
+    ]
+    .map(|value| value.as_deref().and_then(exact_pattern));
     let base = [
         (&query.text as &(dyn ToSql + Sync), Type::TEXT),
         (&bound, Type::INT8),
@@ -280,6 +339,9 @@ async fn run<T>(
             (&artist, Type::TEXT),
             (&wide, Type::TEXT),
             (&genre, Type::TEXT),
+            (&text_exact, Type::TEXT),
+            (&artist_exact, Type::TEXT),
+            (&genre_exact, Type::TEXT),
         ],
         Kind::Albums => vec![
             (&artist, Type::TEXT),
@@ -290,6 +352,11 @@ async fn run<T>(
             (&wide, Type::TEXT),
             (&genre, Type::TEXT),
             (&label, Type::TEXT),
+            (&text_exact, Type::TEXT),
+            (&artist_exact, Type::TEXT),
+            (&album_exact, Type::TEXT),
+            (&genre_exact, Type::TEXT),
+            (&label_exact, Type::TEXT),
         ],
         Kind::Tracks => vec![
             (&artist, Type::TEXT),
@@ -301,6 +368,12 @@ async fn run<T>(
             (&wide, Type::TEXT),
             (&genre, Type::TEXT),
             (&label, Type::TEXT),
+            (&text_exact, Type::TEXT),
+            (&artist_exact, Type::TEXT),
+            (&album_exact, Type::TEXT),
+            (&track_exact, Type::TEXT),
+            (&genre_exact, Type::TEXT),
+            (&label_exact, Type::TEXT),
         ],
     };
     let params: Vec<_> = base.into_iter().chain(own).collect();

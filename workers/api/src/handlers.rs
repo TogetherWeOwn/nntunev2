@@ -2065,7 +2065,7 @@ pub trait Store {
         &self,
         _kind: crate::catalogue_detail::Kind,
         _mbid: &str,
-        _only: Option<&[String]>,
+        _only: Option<&crate::catalogue::Playable>,
     ) -> impl Future<Output = Result<Option<crate::catalogue_detail::Page>, StoreError>> {
         async { Ok(None) }
     }
@@ -5522,7 +5522,9 @@ where
     let Some(parsed) = crate::catalogue_search::parse_search_query(query) else {
         return validation_failed("invalid search query");
     };
-    let wanted = parsed.playable && bearer.is_none();
+    let wanted = parsed.playable
+        && bearer.is_none()
+        && browser_playback_policy(ctx.store, ctx.cfg).is_some();
     let window = crate::catalogue_search::SearchQuery {
         limit: if wanted {
             crate::catalogue_search::PLAYABLE_WINDOW
@@ -5550,8 +5552,7 @@ where
         }
     };
     let holders = async {
-        let filtering = wanted && browser_playback_policy(ctx.store, ctx.cfg).is_some();
-        match filtering {
+        match wanted {
             true => {
                 let found = playable_holders(
                     ctx.store,
@@ -5568,11 +5569,11 @@ where
         }
     };
     let (browser, holders) = futures_util::future::join(tracks, holders).await;
-    let (available, kept) = match browser {
-        Ok(Some(available)) => (available, true),
+    let available = match browser {
+        Ok(Some(available)) => available,
         Ok(None) => {
             match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
-                Ok(available) => (available, false),
+                Ok(available) => available,
                 Err(_) => return unavailable(),
             }
         }
@@ -5581,17 +5582,15 @@ where
     let flags = explicit_flags(ctx.store, &mbids).await;
     found.tracks.iter_mut().for_each(|t| {
         t.set_playable(&available);
-        t.explicit = flags.get(&t.mbid).copied().flatten();
+        t.explicit = crate::explicit_flag::mark(&flags, &t.mbid);
     });
     found.tracks = crate::catalogue_search::playable_first(std::mem::take(&mut found.tracks));
-    if kept {
-        found.tracks.retain(|t| t.available);
-    }
     if let Some(holders) = &holders {
         found.artists.retain(|a| holders.artists.contains(&a.mbid));
         found.albums.retain(|a| holders.groups.contains(&a.mbid));
     }
     if wanted {
+        found.tracks.retain(|t| t.available);
         found.tracks.truncate(parsed.limit);
         found.albums.truncate(parsed.limit);
         found.artists.truncate(parsed.limit);
@@ -5653,9 +5652,12 @@ where
             }
         }
     };
-    found
-        .iter_mut()
-        .for_each(|hit| hit.track.set_playable(&available));
+    let mbids: Vec<&str> = found.iter().map(|hit| hit.track.mbid.as_str()).collect();
+    let flags = explicit_flags(ctx.store, &mbids).await;
+    found.iter_mut().for_each(|hit| {
+        hit.track.set_playable(&available);
+        hit.track.explicit = crate::explicit_flag::mark(&flags, &hit.track.mbid);
+    });
     catalogue_response(&serde_json::json!({ "items": found }))
 }
 
@@ -5702,9 +5704,15 @@ where
         Ok(None) => return catalogue_response(&serde_json::json!({"seeds": [], "items": []})),
         Err(_) => return unavailable(),
     };
+    let mut items = crate::radio::items(&shortlist, &playable, parsed.limit);
+    let shown: Vec<&str> = items.iter().map(|t| t.mbid.as_str()).collect();
+    let flags = explicit_flags(ctx.store, &shown).await;
+    items
+        .iter_mut()
+        .for_each(|t| t.explicit = crate::explicit_flag::mark(&flags, &t.mbid));
     catalogue_response(&serde_json::json!({
         "seeds": pool.seeds.iter().map(crate::radio::ResolvedSeed::json).collect::<Vec<_>>(),
-        "items": crate::radio::items(&shortlist, &playable, parsed.limit),
+        "items": items,
     }))
 }
 
@@ -5829,7 +5837,7 @@ where
     let mut items = crate::catalogue_suggest::compose(found, &available);
     items
         .iter_mut()
-        .for_each(|s| s.explicit = flags.get(&s.mbid).copied().flatten());
+        .for_each(|s| s.explicit = crate::explicit_flag::mark(&flags, &s.mbid));
     let covers = match holders {
         Some(holders) => holders.covers,
         None => {
@@ -5923,8 +5931,14 @@ where
         let Ok(found) = ctx.store.chart_tracks(chart, ctx.now).await else {
             return unavailable();
         };
-        match available_recordings(ctx.store, ctx.cfg, &user_id, None, &found.recordings()).await {
-            Ok(available) => charts::tracks_response(chart, found, &available),
+        let recordings = found.recordings();
+        let (available, flags) = futures_util::future::join(
+            available_recordings(ctx.store, ctx.cfg, &user_id, None, &recordings),
+            explicit_flags(ctx.store, &recordings),
+        )
+        .await;
+        match available {
+            Ok(available) => charts::tracks_response(chart, found, &available, &flags),
             Err(_) => return unavailable(),
         }
     };
@@ -5975,8 +5989,7 @@ where
             Err(_) => return unavailable(),
         };
     }
-    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.recordings().cloned().collect());
-    let page = match ctx.store.catalogue_page(kind, mbid, scope.as_deref()).await {
+    let mut page = match ctx.store.catalogue_page(kind, mbid, only.as_ref()).await {
         Ok(Some(page)) => page,
         Ok(None) => return not_found(),
         Err(_) => return unavailable(),
@@ -6009,12 +6022,15 @@ where
         ctx.store.catalogue_titles(&untitled).await
     };
     let credit_ids = page.credit_targets(&available);
-    let (titles, plays, credits) = futures_util::future::join3(
+    let credited: Vec<&str> = credit_ids.iter().map(String::as_str).collect();
+    let (titles, plays, credits, flags) = futures_util::future::join4(
         titles,
         ctx.store.play_counts(&shown, &artist, since),
         ctx.store.mirror_credits(&credit_ids),
+        explicit_flags(ctx.store, &credited),
     )
     .await;
+    page.mark_explicit(&flags);
     let Ok(titles) = titles else {
         return unavailable();
     };
@@ -6144,10 +6160,10 @@ where
     }
 }
 
-async fn explicit_flags(
+pub(crate) async fn explicit_flags(
     store: &impl Store,
     mbids: &[&str],
-) -> std::collections::HashMap<String, Option<bool>> {
+) -> crate::explicit_flag::Flags {
     if cfg!(feature = "browser-playback-worker") || mbids.is_empty() {
         return Default::default();
     }
@@ -13621,11 +13637,11 @@ pub(crate) mod tests {
             &self,
             _: crate::catalogue_detail::Kind,
             _: &str,
-            only: Option<&[String]>,
+            only: Option<&crate::catalogue::Playable>,
         ) -> Result<Option<crate::catalogue_detail::Page>, StoreError> {
             self.catalogue_only
                 .borrow_mut()
-                .push(only.map(<[String]>::to_vec));
+                .push(only.map(|p| p.recordings().cloned().collect()));
             Ok(self.detail_page.borrow().clone())
         }
         async fn group_editions(

@@ -19,25 +19,26 @@ pub const PLAYABLE_ARTISTS: usize = ARTISTS_SHOWN * PLAYABLE_WIDEN;
 const PREFIX_SQL: &str = "\
 (SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note, \
    NULL::text AS release_mbid, NULL::text AS group_mbid, NULL::text AS artist_mbid \
- FROM mb_search_artist WHERE lower(name) LIKE $2 \
- ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $4) \
-UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
- FROM mb_search_album WHERE $3 >= 4 AND lower(name) LIKE $2 \
+ FROM mb_search_artist WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
  ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) \
+UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
+ FROM mb_search_album WHERE $3 >= 4 AND lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
+ ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $6) \
 UNION ALL (SELECT 2, mbid::text, title, artist_name, NULL, release_mbid::text, release_group_mbid::text, \
    artist_mbid::text FROM ( \
  (SELECT s.mbid, coalesce(d.title, s.title) AS title, s.artist_name, s.release_mbid, s.release_group_mbid, \
     s.artist_mbid, similarity(s.title, $1) + 0.3 * ln(1 + s.pop) AS score \
   FROM mb_search_track s LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
-  WHERE $3 >= 5 AND lower(s.title) LIKE $2 \
-  ORDER BY score DESC, s.title, s.mbid LIMIT $6) \
+  WHERE $3 >= 5 AND lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)) \
+  ORDER BY score DESC, s.title, s.mbid LIMIT $7) \
  UNION ALL \
  (SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
     similarity(d.title, $1) + 0.3 * ln(1 + s.pop) AS score \
   FROM mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
-  WHERE $3 >= 5 AND lower(d.title) LIKE $2 AND NOT lower(s.title) LIKE $2 \
-  ORDER BY score DESC, d.title, s.mbid LIMIT $6)) t \
- ORDER BY score DESC, title, mbid LIMIT $6)";
+  WHERE $3 >= 5 AND lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)) \
+    AND NOT (lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4))) \
+  ORDER BY score DESC, d.title, s.mbid LIMIT $7)) t \
+ ORDER BY score DESC, title, mbid LIMIT $7)";
 
 const FILL_SQL: &str = "\
 SELECT 1 AS k, mbid::text AS mbid, name AS title, artist_name AS artist, type AS note \
@@ -201,6 +202,7 @@ pub(crate) async fn suggest_mirror(
     }
     let pattern = query.like_pattern();
     let [artists, albums, tracks] = query.rows();
+    let exact = crate::catalogue_search::exact_pattern(q);
     let rows = db
         .query_typed(
             PREFIX_SQL,
@@ -208,6 +210,7 @@ pub(crate) async fn suggest_mirror(
                 (q, Type::TEXT),
                 (&pattern, Type::TEXT),
                 (&literal, Type::INT4),
+                (&exact, Type::TEXT),
                 (&artists, Type::INT8),
                 (&albums, Type::INT8),
                 (&tracks, Type::INT8),

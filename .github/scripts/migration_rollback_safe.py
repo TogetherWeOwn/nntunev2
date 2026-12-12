@@ -36,12 +36,22 @@ def alter_clauses(statement):
     return clauses
 
 
+def ddl_start(statement):
+    """Cut a statement down to its first DROP/ALTER TABLE, so DDL inside a DO block or function body still counts."""
+    found = re.search(r"\b(?:drop|alter) table\b", statement)
+    return statement[found.start():] if found else statement
+
+
 def violations(sql):
     found = []
-    for statement in statements(sql):
+    for statement in map(ddl_start, statements(sql)):
         table = re.match(rf"alter table {NAME}\s+(.*)", statement)
-        if re.match(rf"drop table {NAME}", statement):
-            found.append(("DROP TABLE", re.match(rf"drop table {NAME}", statement).group(1)))
+        drop_tables = re.match(r"drop table\s+(.*)", statement)
+        if drop_tables:
+            for item in drop_tables.group(1).split(","):
+                named = re.match(NAME, item.strip())
+                if named:
+                    found.append(("DROP TABLE", named.group(1)))
         elif table:
             for clause in alter_clauses(table.group(2)):
                 if re.match(r"rename\b(?!\s+constraint)", clause):

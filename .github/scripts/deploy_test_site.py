@@ -8,18 +8,28 @@ import secrets
 import subprocess
 import sys
 import tempfile
-from http.client import HTTPException
+import time
 from pathlib import Path
 from urllib import error, request
 
-from apply_migration import ApplyError, connection_env, ddl_sql, insert_sql, psql, transaction_body
-from nntune_test_site_sweep import (
-    FIXTURE_NAMES, MARKER, NNTuneCloudflare, connect, sweep,
+import staging_api_schema_gate as schema
+from apply_migration import (
+    connection_env, database_guard_sql, ddl_sql, entry_identity, insert_sql, psql, sql_statements, transaction_body,
 )
+from migration_rollback_safe import violations
+from nntune_test_site_sweep import (
+    FIXTURE_NAMES, MARKER, MissingCredential, NNTuneCloudflare, connect, credential,
+    missing_credential_exit, sweep,
+)
+from site_catalogue import artist_mbid, catalogue_sql
 from staging_apply import load_entries
 
 FIXTURE = Path('fixtures/synthetic-flac/private-staging')
 TONES = dict(zip(FIXTURE_NAMES, (177175, 176198), strict=True))
+PREVIEW_BASELINES = {'app': 83, 'mirror': 21}
+# These mirror migrations replace some of their own intermediate objects.
+# Only install the reviewed set together, into a site with no mirror objects.
+MIRROR_BOOTSTRAP = '8cb608415bec4d40b1c1aed22297a86a8f2a29b14d2e9026d3781b5d9333c09a'
 
 
 def site_settings(key, sha, subdomain):
@@ -35,6 +45,8 @@ def site_settings(key, sha, subdomain):
         'assets': {'binding': 'ASSETS', 'run_worker_first': True},
         'vars': {'BUILD_SHA': sha, 'RP_ID': host, 'RP_ORIGIN': f'https://{host}',
                  'HYPERDRIVE_CACHING_DISABLED': '1', 'INVITES_REQUIRED': 'true', 'VAULT_KEK_VERSION': '1',
+                 # Arms the mint seam; its bearer is a per-site secret set in deploy().
+                 'QA_CODE_SEAM': '1',
                  # Cloudflare's published always-pass Turnstile site key; the switches stay off until an admin turns them on.
                  'TURNSTILE_SITE_KEY': '1x00000000000000000000AA'},
         'r2_buckets': [{'binding': 'TEST_AUDIO', 'bucket_name': f'{name}-audio'}],
@@ -54,11 +66,70 @@ def fixture_objects():
         yield name, data
 
 
-def seed_database(site, password):
+def existing_database_created_at(maintenance, db, runtime):
+    state = json.loads(maintenance.locked(db, f"""
+        SELECT json_build_object(
+            'database', d.oid IS NOT NULL,
+            'runtime', r.oid IS NOT NULL,
+            'owned', pg_get_userbyid(d.datdba) = current_user,
+            'db_marker', shobj_description(d.oid, 'pg_database'),
+            'role_marker', shobj_description(r.oid, 'pg_authid'),
+            'isolated', d.datallowconn AND r.rolcanlogin AND NOT r.rolsuper
+                AND has_database_privilege(r.oid, d.oid, 'CONNECT')
+                AND NOT has_database_privilege(r.oid, d.oid, 'CREATE')
+                AND NOT EXISTS (
+                    SELECT FROM pg_database WHERE datallowconn
+                    AND datname IN ('nntunev2_staging', 'nntunev2_production')
+                    AND has_database_privilege(r.oid, oid, 'CONNECT')
+                )
+        )
+        FROM (SELECT 1) AS site
+        LEFT JOIN pg_database d ON d.datname = '{db}'
+        LEFT JOIN pg_roles r ON r.rolname = '{runtime}';
+    """))
+    if state['database'] is False and state['runtime'] is False:
+        return None
+    # Only reuse a pair whose original creation time the expiry sweep can read.
+    marker = state['db_marker']
+    if (state['database'] is not True or state['runtime'] is not True
+            or state['owned'] is not True or state['isolated'] is not True
+            or not marker or marker != state['role_marker'] or not marker.startswith(MARKER)):
+        raise ValueError('incomplete or unowned test-site database')
+    created = sweep.ts(marker[len(MARKER):])
+    if created is None:
+        raise ValueError('missing test-site creation time')
+    return created
+
+
+def migration_body(entry):
+    data = (Path('migrations') / entry['file']).read_bytes()
+    if hashlib.sha256(data).hexdigest() != entry['sha256']:
+        raise ValueError('migration checksum mismatch')
+    return transaction_body(data.decode())
+
+
+def seed_database(site):
     db = f'{site}-db'
     runtime = f'{site}-runtime'
-    marker = MARKER + dt.datetime.now(dt.timezone.utc).isoformat()
-    connect().query(f'''SELECT pg_advisory_lock(hashtextextended('{db}', 0));
+    maintenance = connect()
+    created = existing_database_created_at(maintenance, db, runtime)
+
+    admin = connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL'])
+    owner = {**admin, 'PGDATABASE': db}
+    branch_suffix = admin['PGUSER'].partition('.')[2]
+    if branch_suffix and not re.fullmatch(r'[a-z0-9]+', branch_suffix):
+        raise ValueError('invalid database branch suffix')
+    username = runtime + (f'.{branch_suffix}' if branch_suffix else '')
+    origin = {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
+              'scheme': 'postgres', 'user': username}
+    if created is not None:
+        print(f'Preview database reused, originally created at {created.isoformat()}')
+        return origin, None
+
+    password = secrets.token_urlsafe(32)
+    created = dt.datetime.now(dt.timezone.utc)
+    marker = MARKER + created.isoformat()
+    maintenance.locked(db, f'''
         CREATE DATABASE "{db}" TEMPLATE template0 ALLOW_CONNECTIONS false;
         COMMENT ON DATABASE "{db}" IS '{marker}';
         REVOKE ALL ON DATABASE "{db}" FROM PUBLIC;
@@ -70,39 +141,159 @@ def seed_database(site, password):
         GRANT CONNECT, CREATE ON DATABASE "{db}" TO "{runtime}";
         ALTER DATABASE "{db}" ALLOW_CONNECTIONS true;
     ''')
-    admin = connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL'])
-    owner = {**admin, 'PGDATABASE': db}
     psql(owner, f'''{ddl_sql(db)}
         GRANT CREATE ON SCHEMA public TO "{runtime}";
         GRANT SELECT ON public.schema_migrations TO "{runtime}";
     ''', single_transaction=True)
-    branch_suffix = admin['PGUSER'].partition('.')[2]
-    if branch_suffix and not re.fullmatch(r'[a-z0-9]+', branch_suffix):
-        raise ValueError('invalid database branch suffix')
-    username = runtime + (f'.{branch_suffix}' if branch_suffix else '')
     application = {**owner, 'PGUSER': username, 'PGPASSWORD': password}
     if psql(application, """SELECT count(*) FROM pg_database WHERE datallowconn
             AND datname IN ('nntunev2_staging', 'nntunev2_production')
             AND has_database_privilege(datname, 'CONNECT');""").strip() != '0':
         raise ValueError('site runtime can connect to a shared database')
     for entry in load_entries(Path('.')):
-        if entry['target'] != 'app':
-            continue
-        data = (Path('migrations') / entry['file']).read_bytes()
-        if hashlib.sha256(data).hexdigest() != entry['sha256']:
-            raise ValueError('migration checksum mismatch')
-        psql(application, transaction_body(data.decode()), single_transaction=True)
+        psql(application, migration_body(entry), single_transaction=True)
         psql(owner, insert_sql(entry['file'], entry['sha256'], 'test-site'), single_transaction=True)
+    psql(application, catalogue_sql(), single_transaction=True)
     psql(owner, f'REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";', single_transaction=True)
-    return {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
-            'scheme': 'postgres', 'user': username, 'password': password}
+    print(f'Preview database created at {created.isoformat()}')
+    return origin, password
 
 
-def api(cloud, method, path, body=None, content_type='application/json'):
-    status, payload = cloud.http(method, f'{sweep.CF}/accounts/{cloud.a}/{path}', cloud.t, body, content_type)
-    if status not in (200, 201, 204) or payload.get('success') is False:
-        raise RuntimeError(f'{method} test-site provider operation failed ({status})')
-    return payload.get('result')
+class StageError(RuntimeError):
+    pass
+
+
+class Stage:
+    def __init__(self, name):
+        self.name = name
+        self.status = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, exc, traceback):
+        if not isinstance(exc, Exception) or isinstance(exc, MissingCredential):
+            return
+        status = exc.code if isinstance(exc, error.HTTPError) else self.status
+        suffix = f' (HTTP {status})' if type(status) is int and 100 <= status <= 599 else ''
+        raise StageError(f'{self.name} failed{suffix}') from None
+
+    def api(self, cloud, method, path, body=None, content_type='application/json'):
+        self.status, payload = cloud.http(method, f'{sweep.CF}/accounts/{cloud.a}/{path}', cloud.t, body, content_type)
+        if self.status not in (200, 201, 204) or payload.get('success') is False:
+            raise RuntimeError('Cloudflare request failed')
+        return payload.get('result')
+
+
+def pending_migrations(entries, rows):
+    # App-only previews predate the mirror. Each target has its own manifest order.
+    present = set(rows)
+    applied = {}
+    for target, baseline in PREVIEW_BASELINES.items():
+        group = [e for e in entries if e['target'] == target]
+        count = sum(bool(present.intersection(entry_identity(e))) for e in group)
+        if count < baseline and (target == 'app' or count):
+            raise ValueError('partial preview ledger')
+        for entry in group[:count]:
+            applied[entry['file']] = (entry['file'], entry['sha256'], entry_identity(entry)[1:])
+    if not schema.compare(list(applied.values()), rows):
+        raise ValueError('unknown, changed or noncontiguous preview ledger')
+    return [e for e in entries if e['file'] not in applied]
+
+
+def additive_migration(body):
+    if violations(body):
+        return False
+    for tokens, _ in sql_statements(body):
+        words = ' '.join(word for word, _, _ in tokens)
+        if not re.match(r'^(SET SEARCH_PATH |CREATE (?:UNIQUE )?INDEX |CREATE TABLE |'
+                        r'ALTER TABLE (?:PUBLIC \. )?\w+ ADD COLUMN )', words):
+            return False
+        if re.search(r'\b(DROP|RENAME|ALTER COLUMN|TRUNCATE|UPDATE|DELETE|INSERT|SELECT|EXECUTE|DISABLE|ENABLE)\b', words):
+            return False
+    return True
+
+
+def apply_pending(owner, runtime, rows, pending):
+    mirror = [e for e in pending if e['target'] == 'mirror']
+    bootstrap = mirror[:PREVIEW_BASELINES['mirror']] if mirror and mirror[0]['file'] == '0001_mb_mirror.sql' else []
+    sql = ['SET LOCAL search_path = pg_catalog;', database_guard_sql(owner['PGDATABASE']),
+           'LOCK TABLE public.schema_migrations IN SHARE ROW EXCLUSIVE MODE;', f"""
+        DO $guard$ BEGIN
+            IF NOT EXISTS (SELECT FROM pg_database WHERE datname = current_database()
+                           AND datdba = current_user::regrole)
+               OR (SELECT jsonb_agg(jsonb_build_array(file, sha256) ORDER BY file COLLATE "C")
+                   FROM public.schema_migrations) IS DISTINCT FROM '{json.dumps(sorted(rows))}'::jsonb
+            THEN RAISE EXCEPTION 'preview ledger changed'; END IF;
+        END $guard$;"""]
+    if bootstrap:
+        digest = hashlib.sha256(''.join(e['file'] + e['sha256'] for e in bootstrap).encode()).hexdigest()
+        if digest != MIRROR_BOOTSTRAP:
+            raise ValueError('unrecognized mirror bootstrap')
+        sql.append("""
+            DO $guard$ BEGIN
+                IF EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace
+                           AND left(relname, 3) = 'mb_')
+                   OR EXISTS (SELECT FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+                              AND left(proname, 3) = 'mb_')
+                THEN RAISE EXCEPTION 'untracked mirror objects'; END IF;
+            END $guard$;""")
+    for entry in pending:
+        body = migration_body(entry)
+        if entry not in bootstrap and not additive_migration(body):
+            raise ValueError('non-additive preview migration')
+        sql.extend(['SET LOCAL search_path = public, pg_catalog;', body, 'SET LOCAL search_path = pg_catalog;',
+                    insert_sql(entry['file'], entry['sha256'], 'test-site', on_conflict=False)])
+    if bootstrap:
+        sql.append(f"""
+            DO $read$ DECLARE tbl name; BEGIN
+                FOR tbl IN SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace
+                    AND left(relname, 3) = 'mb_' AND left(relname, 10) <> 'mb_import_'
+                    AND relkind IN ('r', 'm') AND relowner = current_user::regrole
+                LOOP EXECUTE format('GRANT SELECT ON public.%I TO %I', tbl, '{runtime}'); END LOOP;
+            END $read$;""")
+    psql(owner, '\n'.join(sql), single_transaction=True)
+
+
+def prepare_preview_database(site, reuse, *, seed_reused=None):
+    with Stage('Preview migration ledger'):
+        owner = {**connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL']), 'PGDATABASE': f'{site}-db'}
+        entries = load_entries(Path('.'))
+        query = 'SET search_path TO pg_catalog; SET row_security = off;\n' + schema.ROWS_SQL
+        rows = schema.parse_rows(psql(owner, query))
+        pending = pending_migrations(entries, rows)
+        if pending and not reuse:
+            raise ValueError('incomplete fresh preview')
+    if pending:
+        with Stage('Preview migrations'):
+            apply_pending(owner, f'{site}-runtime', rows, pending)
+        with Stage('Preview migration readback'):
+            if pending_migrations(entries, schema.parse_rows(psql(owner, query))):
+                raise ValueError('incomplete preview ledger')
+            print(f'Preview migrations applied {len(pending)}, verified {len(entries)}')
+    # A site can have the current schema but still need its idempotent seed.
+    if reuse and seed_reused is not None:
+        with Stage('Preview reuse seed'):
+            psql(owner, transaction_body(seed_reused()), single_transaction=True)
+
+
+def existing_drive_id(cloud, site):
+    with Stage('Preview bindings') as stage:
+        settings = stage.api(cloud, 'GET', f'workers/scripts/{site}-app/settings')
+        bindings = {binding['name']: binding for binding in settings['bindings']}
+        drive = bindings['HYPERDRIVE']
+        id_ = drive['id']
+        if (drive['type'] != 'hyperdrive' or bindings['TEST_AUDIO']['type'] != 'r2_bucket'
+                or bindings['TEST_AUDIO']['bucket_name'] != f'{site}-audio'
+                or bindings['SESSION_SECRET_BASE64']['type'] != 'secret_text'
+                or bindings['VAULT_KEK_BASE64']['type'] != 'secret_text'):
+            raise RuntimeError('Incomplete preview bindings')
+    with Stage('Preview inventory'):
+        for path, field, suffix in (('r2/buckets', 'name', 'audio'), ('queues', 'queue_name', 'jobs'),
+                                    ('storage/kv/namespaces', 'title', 'state')):
+            if sum(row[field] == f'{site}-{suffix}' for row in cloud.get_all(path)) != 1:
+                raise RuntimeError('Incomplete preview inventory')
+    return id_
 
 
 def deploy(key, sha, subdomain, artifact):
@@ -118,31 +309,56 @@ def deploy(key, sha, subdomain, artifact):
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', seed):
         raise ValueError('test-site key seed is missing or malformed')
     key = hmac.new(seed.encode(), f'{site}:{sha}'.encode(), 'sha256').hexdigest()[:43]
-    cloud = NNTuneCloudflare(os.environ['CLOUDFLARE_API_TOKEN'], os.environ['CLOUDFLARE_ACCOUNT_ID'])
+    cloud = NNTuneCloudflare(credential('CLOUDFLARE_API_TOKEN'), credential('CLOUDFLARE_ACCOUNT_ID'))
     fixtures = list(fixture_objects())
-    origin = seed_database(site, secrets.token_urlsafe(32))
-    id_ = api(cloud, 'POST', 'hyperdrive/configs', {'name': f'{site}-hyperdrive',
-              'origin': origin, 'caching': {'disabled': True}, 'origin_connection_limit': 5})['id']
-    if not re.fullmatch(r'[a-f0-9]{32}', id_):
-        raise RuntimeError('Hyperdrive identity unavailable')
-    drive = api(cloud, 'GET', f'hyperdrive/configs/{id_}')
-    if not drive['caching']['disabled'] or drive['origin']['database'] != f'{site}-db':
-        raise RuntimeError('Hyperdrive isolation readback failed')
-    config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}]
-    api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})
-    for name, data in fixtures:
-        kind = 'audio/flac' if name in TONES else 'application/octet-stream'
-        api(cloud, 'PUT', f'r2/buckets/{site}-audio/objects/{name}', data, kind)
-    api(cloud, 'POST', 'queues', {'queue_name': f'{site}-jobs'})
-    api(cloud, 'POST', 'storage/kv/namespaces', {'title': f'{site}-state'})
-
-    api_secrets = {name: secrets.token_urlsafe(32) for name in ('SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64')}
+    # A Cloudflare failure after the database exists strands it, so prove access first.
+    with Stage('Cloudflare preflight') as stage:
+        stage.api(cloud, 'GET', 'hyperdrive/configs')
+    with Stage('PlanetScale seed'):
+        origin, password = seed_database(site)
+    reuse = password is None
+    if reuse:
+        id_ = existing_drive_id(cloud, site)
+    else:
+        with Stage('Hyperdrive create') as stage:
+            id_ = stage.api(cloud, 'POST', 'hyperdrive/configs', {
+                'name': f'{site}-hyperdrive', 'origin': {**origin, 'password': password},
+                'caching': {'disabled': True}, 'origin_connection_limit': 5,
+            })['id']
+    with Stage('Hyperdrive readback') as stage:
+        if not re.fullmatch(r'[a-f0-9]{32}', id_):
+            raise RuntimeError('Hyperdrive identity unavailable')
+        drive = stage.api(cloud, 'GET', f'hyperdrive/configs/{id_}')
+        if not drive['caching']['disabled'] or drive['origin']['database'] != f'{site}-db':
+            raise RuntimeError('Hyperdrive isolation readback failed')
+        if reuse and (drive['name'] != f'{site}-hyperdrive'
+                      or any(drive['origin'][field] != value for field, value in origin.items())):
+            raise RuntimeError('Hyperdrive origin mismatch')
+    prepare_preview_database(site, reuse, seed_reused=catalogue_sql)
+    # The catalogue is synthetic and lives in the site's own database, so both bindings share one config.
+    config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}, {'binding': 'MB_DB', 'id': id_}]
+    # The mint bearer exists only here and on the Worker: test_site_app.mjs supplies it, so nobody holds it.
+    api_secrets = {'QA_AUTH_TOKEN': secrets.token_urlsafe(32)}
+    if not reuse:
+        with Stage('R2 bucket create') as stage:
+            stage.api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})
+        for name, data in fixtures:
+            with Stage('R2 fixture upload') as stage:
+                kind = 'audio/flac' if name in TONES else 'application/octet-stream'
+                stage.api(cloud, 'PUT', f'r2/buckets/{site}-audio/objects/{name}', data, kind)
+        with Stage('Queue create') as stage:
+            stage.api(cloud, 'POST', 'queues', {'queue_name': f'{site}-jobs'})
+        with Stage('KV namespace create') as stage:
+            stage.api(cloud, 'POST', 'storage/kv/namespaces', {'title': f'{site}-state'})
+        api_secrets.update({name: secrets.token_urlsafe(32) for name in ('SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64')})
     # Cloudflare's published always-pass Turnstile test secret: it checks nothing and protects nothing.
     api_secrets['TURNSTILE_SECRET_KEY'] = '1x0000000000000000000000000000000AA'
-    publish(config, api_secrets)
-    publish({'name': f'{site}-web', 'main': str(Path('.github/scripts/test_site_gateway.mjs').resolve()),
-             'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
-             'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key})
+    with Stage('App Worker upload'):
+        publish(config, api_secrets)
+    with Stage('Web Worker upload'):
+        publish({'name': f'{site}-web', 'main': str(Path('.github/scripts/test_site_gateway.mjs').resolve()),
+                 'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
+                 'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key})
     smoke('https://' + config['vars']['RP_ID'], key, sha)
 
 
@@ -160,35 +376,80 @@ def publish(config, secrets_):
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def open_keyed_probe(opener, probe):
+    # The previous gateway rejects a new build's key with 404 until the update reaches it.
+    if probe.selector == '/healthz':
+        for delay in (1, 2, 4, 8):
+            try:
+                return opener.open(probe, timeout=20)
+            except error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+                exc.close()
+            print('Health smoke pending (HTTP 404)')
+            time.sleep(delay)
+    return opener.open(probe, timeout=20)
+
+
 def smoke(url, key, sha):
     class NoRedirect(request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
             return None
 
     opener = request.build_opener(NoRedirect())
-    for path in ('/healthz', '/', '/__testsite/fixtures'):
-        probe = request.Request(url + path, headers={'X-NNTune-Test-Site-Key': key})
-        with opener.open(probe, timeout=20) as response:
-            if response.url != probe.full_url or response.status != 200:
-                raise ValueError('unexpected smoke response')
-            data = response.read(256 * 1024 + 1)
-        if path == '/healthz' and json.loads(data) != {'ok': True, 'build_sha': sha}:
-            raise ValueError('wrong API build SHA')
-        if path == '/' and b'<html' not in data.lower():
-            raise ValueError('Web shell is missing')
-        if path == '/__testsite/fixtures' and json.loads(data) != TONES:
-            raise ValueError('fixture readback differs')
-    try:
-        opener.open(url + '/healthz', timeout=20).close()
-    except error.HTTPError as exc:
-        if exc.code == 404:
+    opener.addheaders = [('User-Agent', 'NNTunePreviewSmoke/1.0')]
+    for path, label in (('/healthz', 'Health smoke'), ('/', 'Web smoke'), ('/__testsite/fixtures', 'Fixture smoke')):
+        with Stage(label) as stage:
+            probe = request.Request(url + path, headers={'X-NNTune-Test-Site-Key': key})
+            with open_keyed_probe(opener, probe) as response:
+                stage.status = response.status
+                if response.url != probe.full_url or response.status != 200:
+                    raise ValueError('unexpected smoke response')
+                data = response.read(256 * 1024 + 1)
+            if path == '/healthz' and json.loads(data) != {'ok': True, 'build_sha': sha}:
+                raise ValueError('wrong API build SHA')
+            if path == '/' and b'<html' not in data.lower():
+                raise ValueError('Web shell is missing')
+            if path == '/__testsite/fixtures' and json.loads(data) != TONES:
+                raise ValueError('fixture readback differs')
+            print(f'{label} passed (HTTP 200)')
+    with Stage('Mint smoke') as stage:
+        mint = request.Request(url + '/api/test-accounts', method='POST', headers={
+            'X-NNTune-Test-Site-Key': key, 'Content-Type': 'application/json'},
+            data=json.dumps({'email': f'smoke-{secrets.token_hex(6)}@example.test'}).encode())
+        with opener.open(mint, timeout=20) as response:
+            stage.status = response.status
+            session = json.loads(response.read(4096)).get('session')
+            if response.status != 201 or not isinstance(session, str):
+                raise ValueError('mint seam is not armed')
+        print('Mint smoke passed (HTTP 201)')
+    with Stage('Catalogue smoke') as stage:
+        page = request.Request(f'{url}/v1/artists/{artist_mbid("quartet")}', headers={
+            'X-NNTune-Test-Site-Key': key, 'Cookie': f'__Host-nntune-session={session}'})
+        with opener.open(page, timeout=20) as response:
+            stage.status = response.status
+            if response.status != 200 or b'Preview Quartet' not in response.read(256 * 1024 + 1):
+                raise ValueError('synthetic catalogue is missing')
+        print('Catalogue smoke passed (HTTP 200)')
+    with Stage('Key gate smoke') as stage:
+        try:
+            with opener.open(url + '/healthz', timeout=20) as response:
+                stage.status = response.status
+        except error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+            print('Key gate smoke passed (HTTP 404)')
             print(f'SMOKE PASS {url} {sha}')
             return
-    raise ValueError('test-site key gate is missing')
+        raise ValueError('test-site key gate is missing')
 
 
 if __name__ == '__main__':
     try:
         deploy(*sys.argv[1:])
-    except (ApplyError, HTTPException, KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+    except MissingCredential as exc:
+        sys.exit(missing_credential_exit(exc))
+    except StageError as exc:
+        sys.exit(str(exc))
+    except Exception:
         sys.exit('test-site deploy or smoke failed; provider details redacted')
