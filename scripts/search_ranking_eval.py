@@ -61,11 +61,15 @@ def fold(text):
     return text.lower().replace("\u2010", "-").replace("\u2019", "'")
 
 
+VARIANT_MARKS = "-‐‑‒–—―−'’‘′`´\"“”″"
+
+
 def pattern(query):
+    """`like_pattern` in workers/api/src/catalogue_search.rs."""
     query = query.lower()
     while query and not query[0].isalnum():
         query = query[1:]
-    return "".join(c if c.isalnum() or c == " " else "_" for c in query)
+    return "".join("_" if c in VARIANT_MARKS else "\\" + c if c in "%_\\" else c for c in query)
 
 
 def run(dsn, kind, query, limit, runs, floor="0.6"):

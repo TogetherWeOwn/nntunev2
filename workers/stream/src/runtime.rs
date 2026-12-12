@@ -10,14 +10,15 @@ use nntune_core::transports::WorkerTransport;
 use worker::wasm_bindgen::{JsCast, JsValue};
 use worker::{
     durable_object, event, js_sys, ByteStream, Context, Date, Delay, DurableObject, Env, Fetcher,
-    Headers, Method, Range, Request, RequestInit, RequestRedirect, Response, Result, State,
+    Headers, ListOptions, Method, Range, Request, RequestInit, RequestRedirect, Response, Result,
+    State,
 };
 
 use crate::api_error::ApiError;
 use crate::body::{parse_body_request, run_body, BodyReply, MAX_BODY_REQUEST_BYTES};
 use crate::clock::{self, parse_admit_request, AdmitReply, AdmitRequest, Clocks};
 use crate::delivered::{parse_delivered_report, DeliveredInterval, MAX_DELIVERED_REQUEST_BYTES};
-use crate::meter_sink::{self, MeterBook};
+use crate::meter_sink::{self, MeterBook, PlayMeter};
 use crate::piece::{self, OpenPlays};
 use crate::play_route::{self, MeteredBody, TRACK_MANIFEST_SUFFIX};
 use crate::pool::Pool;
@@ -724,8 +725,25 @@ impl NntpPool {
         };
         let now_unix = Date::now().as_millis() / 1000;
         let mut book = self.load_meter_book(pool_user).await.map_err(|()| busy)?;
+        if !book.plays.contains_key(&interval.play_id) {
+            let key = meter_sink::parked_play_key(&interval.play_id);
+            let parked: Option<PlayMeter> =
+                self.state.storage().get(&key).await.map_err(|_| busy)?;
+            if let Some(play) = parked {
+                book.restore(&interval.play_id, play, now_unix);
+            }
+        }
         if !book.record(interval, now_unix) {
             return Err(ProbeError::BadRequest("report does not fit the meter book"));
+        }
+        // Parked before the book is saved without them, so no failure loses their ranges.
+        for (play_id, play) in book.take_parked() {
+            let key = meter_sink::parked_play_key(&play_id);
+            self.state
+                .storage()
+                .put(&key, &play)
+                .await
+                .map_err(|_| busy)?;
         }
         self.save_meter_book(&book).await.map_err(|()| busy)?;
         self.arm_meter_alarm(METER_FLUSH_DELAY_MS)
@@ -754,6 +772,28 @@ impl NntpPool {
             .map_err(|_| ())
     }
 
+    /// Parked plays are forgotten when a slot of theirs would have been.
+    async fn drop_forgotten_parked_plays(&self, now_unix: u64) {
+        let options = ListOptions::new().prefix(meter_sink::PARKED_PLAY_PREFIX);
+        let Ok(parked) = self.state.storage().list_with_options(options).await else {
+            return;
+        };
+        let mut forgotten = Vec::new();
+        parked.for_each(&mut |play, key| {
+            let updated_at = js_sys::Reflect::get(&play, &"updated_at".into())
+                .ok()
+                .and_then(|at| at.as_f64());
+            if let (Some(key), Some(updated_at)) = (key.as_string(), updated_at) {
+                if meter_sink::forgotten(updated_at as u64, now_unix) {
+                    forgotten.push(key);
+                }
+            }
+        });
+        for key in forgotten {
+            let _ = self.state.storage().delete(&key).await;
+        }
+    }
+
     async fn arm_meter_alarm(&self, delay_ms: i64) -> core::result::Result<(), ()> {
         let storage = self.state.storage();
         match storage.get_alarm().await {
@@ -779,6 +819,7 @@ impl NntpPool {
             return self.reschedule_meter_alarm(METER_RETRY_DELAY_MS).await;
         };
         let now_unix = Date::now().as_millis() / 1000;
+        self.drop_forgotten_parked_plays(now_unix).await;
         let sent = book.pending_windows();
         if sent.is_empty() {
             book.evict_flushed(now_unix);

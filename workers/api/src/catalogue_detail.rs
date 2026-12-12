@@ -253,6 +253,23 @@ pub struct AlbumPage {
     pub group: Vec<String>,
 }
 
+/// The copy an edition of `releases` plays for `recording`: its own, else one from
+/// outside the `album`.
+fn edition_audio<'a>(
+    releases: &[String],
+    album: &HashSet<String>,
+    available: &'a Playable,
+    recording: &str,
+) -> Option<&'a Audio> {
+    let copies = available.copies(recording);
+    let own = |a: &&Audio| a.release.as_ref().is_some_and(|r| releases.contains(r));
+    let outside = |a: &&Audio| a.release.as_ref().is_none_or(|r| !album.contains(r));
+    copies
+        .iter()
+        .find(own)
+        .or_else(|| copies.iter().find(outside))
+}
+
 impl Edition {
     pub fn audio<'a>(
         &self,
@@ -260,17 +277,7 @@ impl Edition {
         album: &HashSet<String>,
         recording: &str,
     ) -> Option<&'a Audio> {
-        let copies = available.copies(recording);
-        let own = |a: &&Audio| {
-            a.release
-                .as_ref()
-                .is_some_and(|r| self.releases.contains(r))
-        };
-        let outside = |a: &&Audio| a.release.as_ref().is_none_or(|r| !album.contains(r));
-        copies
-            .iter()
-            .find(own)
-            .or_else(|| copies.iter().find(outside))
+        edition_audio(&self.releases, album, available, recording)
     }
 }
 
@@ -552,7 +559,7 @@ pub(crate) async fn read(
     db: &impl PgQuery,
     kind: Kind,
     mbid: &str,
-    only: Option<&[String]>,
+    only: Option<&Playable>,
 ) -> Result<Option<Page>, Error> {
     Ok(match kind {
         Kind::Artist => artist_page(db, &mbid, only).await?.map(Page::Artist),
@@ -570,21 +577,43 @@ pub(crate) async fn artist_recordings(db: &impl PgQuery, mbid: &str) -> Result<V
 async fn artist_page(
     db: &impl PgQuery,
     mbid: &&str,
-    only: Option<&[String]>,
+    only: Option<&Playable>,
 ) -> Result<Option<ArtistPage>, Error> {
     let found = db.query_typed(ARTIST_SQL, &[param(mbid)]).await?;
     let Some(row) = found.first() else {
         return Ok(None);
     };
     let artist = artist(row)?;
+    let (scope, sources) = match only {
+        Some(playable) => {
+            let (recordings, releases): (Vec<_>, Vec<_>) = playable
+                .recordings()
+                .flat_map(|id| {
+                    playable
+                        .copies(id)
+                        .iter()
+                        .map(move |copy| (id.as_str(), copy.release.as_deref()))
+                })
+                .unzip();
+            (Some(recordings), Some(releases))
+        }
+        None => (None, None),
+    };
     let albums = db
-        .query_typed(ARTIST_ALBUMS_SQL, &[param(mbid), (&only, Type::TEXT_ARRAY)])
+        .query_typed(
+            ARTIST_ALBUMS_SQL,
+            &[
+                param(mbid),
+                (&scope, Type::TEXT_ARRAY),
+                (&sources, Type::TEXT_ARRAY),
+            ],
+        )
         .await?;
-    let tracks = match only {
+    let tracks = match scope {
         Some(_) => {
             db.query_typed(
                 ARTIST_PLAYABLE_TRACKS_SQL,
-                &[param(mbid), (&only, Type::TEXT_ARRAY)],
+                &[param(mbid), (&scope, Type::TEXT_ARRAY)],
             )
             .await?
         }
@@ -605,7 +634,7 @@ async fn artist_page(
             row.try_get("year")?,
         ));
     }
-    let pool = match only {
+    let pool = match scope {
         None => candidates.iter().map(|t| t.mbid.clone()).collect(),
         Some(_) => {
             let rows = db.query_typed(ARTIST_TRACKS_SQL, &[param(mbid)]).await?;

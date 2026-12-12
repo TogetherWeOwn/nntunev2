@@ -25,12 +25,22 @@ distribution AS (
            bool_or(country = 'XW' AND (barcoded OR labelled)) AS worldwide
     FROM releases GROUP BY gid
 ),
+-- Apply the album page's copy rule before choosing a pressing. A remaster can
+-- share recording IDs with the original without making the original playable.
+audio AS (
+    SELECT p.recording::uuid AS recording_mbid, p.source::uuid AS source, s.release_group_mbid AS gid
+    FROM unnest($2::text[], $3::text[]) AS p(recording, source)
+    LEFT JOIN mb_release s ON s.mbid = p.source::uuid
+),
 cards AS (
     SELECT DISTINCT ON (r.gid, r.variant) r.*,
            CASE WHEN r.variant IS NULL AND NOT live THEN first_release_date ELSE release_date END AS issued
     FROM releases r JOIN distribution d USING (gid)
-    WHERE EXISTS (SELECT FROM mb_track t WHERE t.release_mbid = r.mbid
-                  AND ($2::text[] IS NULL OR t.recording_mbid = ANY($2::text[]::uuid[])))
+    WHERE CASE WHEN $2::text[] IS NULL
+          THEN EXISTS (SELECT FROM mb_track t WHERE t.release_mbid = r.mbid)
+          ELSE EXISTS (SELECT FROM mb_track t JOIN audio p USING (recording_mbid)
+                       WHERE t.release_mbid = r.mbid AND (p.source = r.mbid OR p.gid IS DISTINCT FROM r.gid))
+          END
       AND (r.variant IS NULL OR r.barcoded OR r.labelled)
       AND ((d.worldwide AND (NOT live OR d.barcoded OR d.pressings > 1))
            OR (d.barcoded AND d.territories >= 2)

@@ -318,9 +318,11 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
     assert_eq!(h.store.catalogue_only.borrow().last(), Some(&None));
     assert_eq!(sorted(h.store.playable_reads.borrow().last().unwrap()), [OWNED, OTHER].map(str::to_owned));
     assert!(h.store.playable_reads.borrow().iter().all(Option::is_some), "a page asked for the whole playable catalogue");
-    // Browser playback off: no row is dropped as unplayable, and the page is still the limit asked for.
+    // Browser playback off: the flag is ignored, so the mirror is read for the limit asked for, not
+    // the wide window, and no row is dropped or moved up from beyond it.
     h.store.browser_playback_armed.set(false);
-    assert_eq!(tracks(get("/v1/search?q=time&limit=2&playable=1")).len(), 2);
+    assert_eq!(get("/v1/search?q=time&limit=2&playable=1").status, 200);
+    assert_eq!(h.store.search_limits.borrow().last(), Some(&2));
     // An artist page then reads unscoped, with no recording list asked for.
     let asked = h.store.playable_reads.borrow().len();
     get(&format!("{page}?playable=1"));

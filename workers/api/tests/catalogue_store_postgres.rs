@@ -1,4 +1,4 @@
-use nntune_api::catalogue::{assemble_library_rows, LibraryPageRow};
+use nntune_api::catalogue::{assemble_library_rows, Audio, LibraryPageRow, Playable};
 use nntune_api::catalogue_detail::Kind;
 use nntune_api::handlers::{Store, StoreError};
 use nntune_api::worker_entry::{catalogue_store_for_postgres_test, PreflightHookStore};
@@ -1703,7 +1703,7 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
                  ('{DELUXE}', '{RECORDING}', 1, 1), ('{DELUXE}', '{BONUS}', 1, 2),
                  ('{HITS}', '{RECORDING}', 1, 1), ('{UNDATED}', '{RECORDING}', 1, 1), ('{NEWER}', '{OTHER_RELEASE}', 1, 1);"
     );
-    let cards = async |only: Option<&[String]>| {
+    let cards = async |playable: Option<&Playable>| {
         let mirror = mirror_client().await;
         mirror.batch_execute(&seed).await.unwrap();
         let store = catalogue_store_for_postgres_test(
@@ -1713,12 +1713,12 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
             Default::default(),
         );
         let page = store
-            .catalogue_page(Kind::Artist, SNAPSHOT_ARTIST, only)
+            .catalogue_page(Kind::Artist, SNAPSHOT_ARTIST, playable)
             .await;
         let page = page.unwrap().unwrap().render(
+            &playable.cloned().unwrap_or_default(),
             &Default::default(),
-            &Default::default(),
-            false,
+            playable.is_some(),
             &Default::default(),
             &Default::default(),
         );
@@ -1763,12 +1763,25 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
         ]))
         .unwrap()
     );
-    let playable = [BONUS.to_owned()];
-    let only = cards(Some(&playable)).await;
-    assert_eq!(only.len(), 1);
-    assert_eq!(only[0][1], DELUXE);
-    let shared = [RECORDING.to_owned()];
-    assert_eq!(cards(Some(&shared)).await.len(), 3);
+    // A published copy, by recording and the release it was published under (`None` when unknown).
+    let opened = async |recording: &str, release: Option<&str>| -> Vec<serde_json::Value> {
+        let audio = Audio {
+            release: release.map(str::to_owned),
+            track_id: None,
+        };
+        let playable = Playable::from_iter([(recording.to_owned(), audio)]);
+        cards(Some(&playable))
+            .await
+            .iter()
+            .map(|card| card[1].clone())
+            .collect()
+    };
+    assert_eq!(opened(BONUS, Some(DELUXE)).await, [DELUXE]);
+    // The compilation can use an outside copy, but the original cannot borrow from its deluxe.
+    assert_eq!(opened(RECORDING, Some(DELUXE)).await, [HITS, DELUXE]);
+    assert_eq!(opened(RECORDING, Some(RELEASE)).await, [HITS, RELEASE]);
+    // A copy from outside the album plays on every edition of it.
+    assert_eq!(opened(RECORDING, None).await, [HITS, DELUXE, PRESSING]);
 }
 
 #[tokio::test]
