@@ -35,8 +35,13 @@ class SiteConfig(unittest.TestCase):
             response.msg = 'OK'
             replies.append(response)
         send.side_effect = [*replies, HTTPError(base, 404, 'test', {}, None)]
-        with patch('builtins.print'):
+        with patch('builtins.print') as report:
             site.smoke(base, 'key', sha)
+        self.assertEqual([line.args[0] for line in report.call_args_list], [
+            'Health smoke passed (HTTP 200)', 'Web smoke passed (HTTP 200)',
+            'Fixture smoke passed (HTTP 200)', 'Key gate smoke passed (HTTP 404)',
+            f'SMOKE PASS {base} {sha}',
+        ])
         requests = [call.args[0] for call in send.call_args_list]
         self.assertEqual([r.get_header('X-nntune-test-site-key') for r in requests], ['key'] * 3 + [None])
         self.assertEqual([r.get_header('User-agent') for r in requests], ['NNTunePreviewSmoke/1.0'] * 4)
@@ -139,15 +144,20 @@ class PreviewRerun(unittest.TestCase):
     def test_fresh_site_still_seeds_a_new_database_and_runtime(self):
         self.db.locked.return_value = json.dumps({'database': False, 'runtime': False})
         self.psql.return_value = '0'
-        with patch.object(site, 'load_entries', return_value=[]):
+        with patch.object(site, 'load_entries', return_value=[]), patch('builtins.print') as report:
             origin, password = site.seed_database('ts-nntunev2-pr8')
+        report.assert_called_once()
+        created = report.call_args.args[0].removeprefix('Preview database created at ')
+        self.assertIn(site.MARKER + created, self.db.locked.call_args.args[1])
         self.assertIn('CREATE DATABASE "ts-nntunev2-pr8-db"', self.db.locked.call_args.args[1])
         self.assertIn('CREATE ROLE "ts-nntunev2-pr8-runtime"', self.db.locked.call_args.args[1])
         self.assertEqual(origin['user'], 'ts-nntunev2-pr8-runtime.branch')
         self.assertTrue(password)
 
     def test_existing_site_reuses_database_drive_and_worker_secrets(self):
-        self.deploy()
+        with patch('builtins.print') as report:
+            self.deploy()
+        report.assert_called_once_with('Preview database reused, originally created at 2026-12-10T12:00:00+00:00')
         self.db.query.assert_not_called()
         self.db.locked.assert_called_once()
         self.assertNotIn('CREATE DATABASE', self.db.locked.call_args.args[1])

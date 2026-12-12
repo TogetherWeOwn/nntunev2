@@ -55,7 +55,7 @@ def fixture_objects():
         yield name, data
 
 
-def check_existing_database(maintenance, db, runtime):
+def existing_database_created_at(maintenance, db, runtime):
     state = json.loads(maintenance.locked(db, f"""
         SELECT json_build_object(
             'database', d.oid IS NOT NULL,
@@ -77,22 +77,24 @@ def check_existing_database(maintenance, db, runtime):
         LEFT JOIN pg_roles r ON r.rolname = '{runtime}';
     """))
     if state['database'] is False and state['runtime'] is False:
-        return False
+        return None
     # Only reuse a pair whose original creation time the expiry sweep can read.
     marker = state['db_marker']
     if (state['database'] is not True or state['runtime'] is not True
             or state['owned'] is not True or state['isolated'] is not True
-            or not marker or marker != state['role_marker'] or not marker.startswith(MARKER)
-            or sweep.ts(marker[len(MARKER):]) is None):
+            or not marker or marker != state['role_marker'] or not marker.startswith(MARKER)):
         raise ValueError('incomplete or unowned test-site database')
-    return True
+    created = sweep.ts(marker[len(MARKER):])
+    if created is None:
+        raise ValueError('missing test-site creation time')
+    return created
 
 
 def seed_database(site):
     db = f'{site}-db'
     runtime = f'{site}-runtime'
     maintenance = connect()
-    reuse = check_existing_database(maintenance, db, runtime)
+    created = existing_database_created_at(maintenance, db, runtime)
 
     admin = connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL'])
     owner = {**admin, 'PGDATABASE': db}
@@ -102,14 +104,16 @@ def seed_database(site):
     username = runtime + (f'.{branch_suffix}' if branch_suffix else '')
     origin = {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
               'scheme': 'postgres', 'user': username}
-    if reuse:
+    if created is not None:
         rows = schema.parse_rows(psql(owner, 'SET search_path TO pg_catalog;\n' + schema.ROWS_SQL))
         if not schema.compare(schema.load_expected(), rows):
             raise ValueError('test-site database schema differs from the app manifest')
+        print(f'Preview database reused, originally created at {created.isoformat()}')
         return origin, None
 
     password = secrets.token_urlsafe(32)
-    marker = MARKER + dt.datetime.now(dt.timezone.utc).isoformat()
+    created = dt.datetime.now(dt.timezone.utc)
+    marker = MARKER + created.isoformat()
     maintenance.locked(db, f'''
         CREATE DATABASE "{db}" TEMPLATE template0 ALLOW_CONNECTIONS false;
         COMMENT ON DATABASE "{db}" IS '{marker}';
@@ -140,6 +144,7 @@ def seed_database(site):
         psql(application, transaction_body(data.decode()), single_transaction=True)
         psql(owner, insert_sql(entry['file'], entry['sha256'], 'test-site'), single_transaction=True)
     psql(owner, f'REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";', single_transaction=True)
+    print(f'Preview database created at {created.isoformat()}')
     return origin, password
 
 
@@ -286,6 +291,7 @@ def smoke(url, key, sha):
                 raise ValueError('Web shell is missing')
             if path == '/__testsite/fixtures' and json.loads(data) != TONES:
                 raise ValueError('fixture readback differs')
+            print(f'{label} passed (HTTP 200)')
     with Stage('Key gate smoke') as stage:
         try:
             with opener.open(url + '/healthz', timeout=20) as response:
@@ -293,6 +299,7 @@ def smoke(url, key, sha):
         except error.HTTPError as exc:
             if exc.code != 404:
                 raise
+            print('Key gate smoke passed (HTTP 404)')
             print(f'SMOKE PASS {url} {sha}')
             return
         raise ValueError('test-site key gate is missing')
