@@ -206,21 +206,28 @@ pub struct SearchResults {
     pub tracks: Vec<TrackHit>,
 }
 
-/// `q` lowered, with punctuation as LIKE `_`: MusicBrainz stores "Anti‐Hero"
-/// with U+2010 and "n’" with U+2019, so a typed "anti-hero" or "n'" must match.
+/// Marks MusicBrainz spells several ways: "Anti‐Hero" has U+2010 and "n’" U+2019.
+const VARIANT_MARKS: &str = "-‐‑‒–—―−'’‘′`´\"“”″";
+
+/// `q` lowered, as a LIKE pattern. An apostrophe, quote or hyphen matches any one
+/// character; other punctuation matches only itself, or "A&B" would find "AXB".
 /// Leading punctuation is dropped: a pattern opening with `_` scans every row.
 pub(crate) fn like_pattern(q: &str) -> String {
-    q.trim_start_matches(|c: char| !c.is_alphanumeric())
-        .to_lowercase()
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == ' ' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    let lowered = q
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    let mut pattern = String::with_capacity(lowered.len());
+    for c in lowered.chars() {
+        if VARIANT_MARKS.contains(c) {
+            pattern.push('_');
+            continue;
+        }
+        if matches!(c, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern
 }
 
 #[derive(Clone, Copy)]

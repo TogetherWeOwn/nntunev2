@@ -102,6 +102,9 @@ fn search_query_string_follows_the_documented_contract() {
     let pattern = crate::catalogue_search::like_pattern;
     assert_eq!(pattern("Anti-Hero"), "anti_hero");
     assert_eq!(pattern("Short n' Sweet"), "short n_ sweet");
+    // Other punctuation is spelled one way, so it matches only itself: "A&B" is not "AXB".
+    assert_eq!(pattern("A&B"), "a&b");
+    assert_eq!(pattern(r"50%_a\b"), r"50\%\_a\\b");
     let long = format!("q={}", "x".repeat(101));
     for bad in [
         "", "q=a", "q=ab&q=cd", "q=ab&type=label", "q=ab&limit=0", "q=ab&limit=26",
