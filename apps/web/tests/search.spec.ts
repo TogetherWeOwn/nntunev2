@@ -234,6 +234,7 @@ for (const width of [1280, 390]) test(`Allow explicit content off hides songs ma
 		await page.goto(path);
 		await expect(row(marked.title)).toBeVisible();
 		await page.goto('/settings');
+		await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
 		const allow = page.getByRole('switch', { name: 'Allow explicit content' });
 		if (await allow.isChecked()) await allow.click();
 		await expect(allow).not.toBeChecked();
@@ -243,6 +244,7 @@ for (const width of [1280, 390]) test(`Allow explicit content off hides songs ma
 		await expect(row(marked.title)).toHaveCount(0);
 		await expect(page.getByRole('main').getByRole('status')).toHaveText('2 results for “Aurora”.');
 		await page.goto('/settings');
+		await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
 		await allow.click();
 		await expect(allow).toBeChecked();
 	}
