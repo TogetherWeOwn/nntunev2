@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from urllib.response import addinfourl
 
 import deploy_test_site as site
+import site_catalogue
 from staging_api_schema_gate import load_expected
 
 
@@ -25,7 +26,7 @@ class SiteConfig(unittest.TestCase):
 
     @patch('time.sleep')
     @patch.object(site.request.HTTPSHandler, 'https_open')
-    def test_bounded_smoke_checks_auth_and_all_four_requests(self, send, sleep):
+    def test_bounded_smoke_checks_auth_mint_catalogue_and_the_open_gate(self, send, sleep):
         base = 'https://ts-nntunev2-pr8-web.nntune.workers.dev'
         sha = 'a' * 40
         replies = []
@@ -35,17 +36,23 @@ class SiteConfig(unittest.TestCase):
             response = addinfourl(BytesIO(body), {}, base + path, 200)
             response.msg = 'OK'
             replies.append(response)
+        for status, body in [(201, b'{"email":"a@example.test","session":"s"}'), (200, b'{"name":"Preview Quartet"}')]:
+            response = addinfourl(BytesIO(body), {}, base, status)
+            response.msg = 'OK'
+            replies.append(response)
         send.side_effect = [*replies, HTTPError(base, 404, 'test', {}, None)]
         with patch('builtins.print') as report:
             site.smoke(base, 'key', sha)
         self.assertEqual([line.args[0] for line in report.call_args_list], [
             'Health smoke passed (HTTP 200)', 'Web smoke passed (HTTP 200)',
-            'Fixture smoke passed (HTTP 200)', 'Key gate smoke passed (HTTP 404)',
+            'Fixture smoke passed (HTTP 200)', 'Mint smoke passed (HTTP 201)',
+            'Catalogue smoke passed (HTTP 200)', 'Key gate smoke passed (HTTP 404)',
             f'SMOKE PASS {base} {sha}',
         ])
         requests = [call.args[0] for call in send.call_args_list]
-        self.assertEqual([r.get_header('X-nntune-test-site-key') for r in requests], ['key'] * 3 + [None])
-        self.assertEqual([r.get_header('User-agent') for r in requests], ['NNTunePreviewSmoke/1.0'] * 4)
+        self.assertEqual([r.get_header('X-nntune-test-site-key') for r in requests], ['key'] * 5 + [None])
+        self.assertEqual([r.get_header('User-agent') for r in requests], ['NNTunePreviewSmoke/1.0'] * 6)
+        self.assertEqual(requests[4].get_header('Cookie'), '__Host-nntune-session=s')
         self.assertEqual(requests[-1].full_url, base + '/healthz')
         sleep.assert_not_called()
 
@@ -171,10 +178,13 @@ class PreviewRerun(unittest.TestCase):
         self.cloud.http.side_effect = self.http
 
     def http(self, method, url, *_):
+        path = url.split('/acct/')[1]
+        if method != 'GET':
+            return 200, {'success': True, 'result': {'id': self.drive['id']} if path == 'hyperdrive/configs' else {}}
         responses = {'hyperdrive/configs': [self.drive],
                      'workers/scripts/ts-nntunev2-pr8-app/settings': {'bindings': self.bindings},
                      'hyperdrive/configs/' + self.drive['id']: self.drive}
-        return 200, {'success': True, 'result': responses[url.split('/acct/')[1]]}
+        return 200, {'success': True, 'result': responses[path]}
 
     def deploy(self):
         site.deploy('pr8', 'b' * 40, 'nntune', self.artifact)
@@ -199,11 +209,11 @@ class PreviewRerun(unittest.TestCase):
         self.db.query.assert_not_called()
         self.db.locked.assert_called_once()
         self.assertNotIn('CREATE DATABASE', self.db.locked.call_args.args[1])
-        self.psql.assert_called_once()
+        self.assertEqual(self.psql.call_count, 2)
         self.assertEqual(self.psql.call_args.args[0]['PGDATABASE'], 'ts-nntunev2-pr8-db')
         self.assertTrue(all(call.args[0] == 'GET' for call in self.cloud.http.call_args_list))
         app, web = self.publish.call_args_list
-        self.assertEqual(app.args[0]['hyperdrive'][0]['id'], self.drive['id'])
+        self.assertEqual({binding['id'] for binding in app.args[0]['hyperdrive']}, {self.drive['id']})
         self.assertFalse({'SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64'} & app.args[1].keys())
         self.assertIn('TEST_SITE_KEY', web.args[1])
         self.smoke.assert_called_once()
@@ -231,9 +241,9 @@ class PreviewRerun(unittest.TestCase):
         self.assertTrue(all(call.args[0] == 'GET' for call in self.cloud.http.call_args_list))
 
     def test_adds_missing_mirror_to_a_complete_app_ledger_before_upload(self):
-        self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror)]
+        self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror), '']
         self.deploy()
-        read, apply, verify = self.psql.call_args_list
+        read, apply, verify, _seed = self.psql.call_args_list
         self.assertEqual(read, verify)
         self.assertTrue(apply.kwargs['single_transaction'])
         self.assertEqual(apply.args[0]['PGDATABASE'], 'ts-nntunev2-pr8-db')
@@ -303,7 +313,7 @@ class PreviewRerun(unittest.TestCase):
                 self.psql.assert_called_once()
                 self.psql.reset_mock()
                 self.publish.assert_not_called()
-            self.psql.side_effect = [json.dumps(before), '', json.dumps(after)]
+            self.psql.side_effect = [json.dumps(before), '', json.dumps(after), '']
             change = 'ALTER TABLE public.users ADD COLUMN preview_note text;'
             with patch.object(site, 'migration_body', return_value=change):
                 self.deploy()
@@ -322,3 +332,62 @@ class PreviewRerun(unittest.TestCase):
             self.deploy()
         self.publish.assert_not_called()
         self.assertTrue(all(call.args[0] == 'GET' for call in self.cloud.http.call_args_list))
+
+    def seeds(self):
+        return [call for call in self.psql.call_args_list if 'INSERT INTO mb_artist' in str(call.args[1])]
+
+    def secrets(self):
+        return self.publish.call_args_list[0].args[1]
+
+    def test_first_deploy_seeds_the_catalogue_once_and_arms_a_fresh_bearer(self):
+        self.enterContext(patch.object(site, 'seed_database', return_value=(
+            {'host': 'db.invalid', 'port': 5432, 'database': 'ts-nntunev2-pr8-db', 'scheme': 'postgres',
+             'user': 'ts-nntunev2-pr8-runtime.branch'}, 'pw')))
+        self.psql.side_effect = [json.dumps(self.app + self.mirror)]
+        self.deploy()
+        app, web = self.publish.call_args_list
+        self.assertEqual(self.seeds(), [])  # seed_database seeds a new site itself; no second pass
+        self.assertEqual({binding['binding'] for binding in app.args[0]['hyperdrive']}, {'HYPERDRIVE', 'MB_DB'})
+        self.assertEqual(app.args[0]['vars']['QA_CODE_SEAM'], '1')
+        self.assertNotIn('QA_AUTH_TOKEN', app.args[0]['vars'])
+        self.assertRegex(app.args[1]['QA_AUTH_TOKEN'], r'[A-Za-z0-9_-]{43}')
+        self.assertNotIn('QA_AUTH_TOKEN', web.args[1])
+
+    def test_new_database_gets_the_seed_after_its_migrations_and_before_create_is_revoked(self):
+        self.db.locked.return_value = json.dumps({'database': False, 'runtime': False})
+        self.psql.return_value = '0'
+        with patch.object(site, 'load_entries', return_value=[]), patch('builtins.print'):
+            site.seed_database('ts-nntunev2-pr8')
+        calls = [call.args[1] for call in self.psql.call_args_list]
+        self.assertEqual(sum('INSERT INTO mb_release_barcode' in sql for sql in calls), 1)
+        self.assertTrue(calls[-1].startswith('REVOKE CREATE'))
+        self.assertIn('INSERT INTO mb_artist', calls[-2])
+
+    def test_reuse_after_upgrading_the_83_entry_ledger_seeds_once_with_the_fake_barcode(self):
+        self.assertEqual(len(self.app), 83)
+        self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror), '']
+        self.deploy()
+        *_, seed = self.psql.call_args_list
+        self.assertEqual(self.seeds(), [seed])
+        self.assertEqual(seed.args[1].count('INSERT INTO mb_artist'), 2)
+        self.assertIn(site_catalogue.FAKE_BARCODE, seed.args[1])
+        self.assertTrue(seed.kwargs['single_transaction'])
+        self.assertEqual(self.psql.call_args_list.index(seed), 3)  # after the verified ledger
+        self.assertEqual(self.publish.call_count, 2)
+
+    def test_second_reuse_with_no_changes_replays_the_seed_without_touching_the_ledger(self):
+        complete = json.dumps(self.app + self.mirror)
+        seen = []
+        for _ in range(2):
+            self.psql.reset_mock()
+            self.publish.reset_mock()
+            self.psql.side_effect = [complete, '']
+            self.deploy()
+            read, seed = self.psql.call_args_list
+            self.assertNotIn('INSERT INTO public.schema_migrations', seed.args[1])
+            self.assertEqual(self.seeds(), [seed])
+            seen.append((seed.args[1], self.secrets()['QA_AUTH_TOKEN']))
+        self.assertEqual(seen[0][0], seen[1][0])  # replaying is safe: every insert is ON CONFLICT DO NOTHING
+        self.assertNotEqual(seen[0][1], seen[1][1])
+        inserts = [line for line in seen[0][0].splitlines() if line.startswith('INSERT')]
+        self.assertTrue(inserts and all(line.endswith('ON CONFLICT DO NOTHING;') for line in inserts))

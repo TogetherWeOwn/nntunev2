@@ -21,6 +21,7 @@ from nntune_test_site_sweep import (
     FIXTURE_NAMES, MARKER, MissingCredential, NNTuneCloudflare, connect, credential,
     missing_credential_exit, sweep,
 )
+from site_catalogue import artist_mbid, catalogue_sql
 from staging_apply import load_entries
 
 FIXTURE = Path('fixtures/synthetic-flac/private-staging')
@@ -44,6 +45,8 @@ def site_settings(key, sha, subdomain):
         'assets': {'binding': 'ASSETS', 'run_worker_first': True},
         'vars': {'BUILD_SHA': sha, 'RP_ID': host, 'RP_ORIGIN': f'https://{host}',
                  'HYPERDRIVE_CACHING_DISABLED': '1', 'INVITES_REQUIRED': 'true', 'VAULT_KEK_VERSION': '1',
+                 # Arms the mint seam; its bearer is a per-site secret set in deploy().
+                 'QA_CODE_SEAM': '1',
                  # Cloudflare's published always-pass Turnstile site key; the switches stay off until an admin turns them on.
                  'TURNSTILE_SITE_KEY': '1x00000000000000000000AA'},
         'r2_buckets': [{'binding': 'TEST_AUDIO', 'bucket_name': f'{name}-audio'}],
@@ -150,6 +153,7 @@ def seed_database(site):
     for entry in load_entries(Path('.')):
         psql(application, migration_body(entry), single_transaction=True)
         psql(owner, insert_sql(entry['file'], entry['sha256'], 'test-site'), single_transaction=True)
+    psql(application, catalogue_sql(), single_transaction=True)
     psql(owner, f'REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";', single_transaction=True)
     print(f'Preview database created at {created.isoformat()}')
     return origin, password
@@ -330,9 +334,11 @@ def deploy(key, sha, subdomain, artifact):
         if reuse and (drive['name'] != f'{site}-hyperdrive'
                       or any(drive['origin'][field] != value for field, value in origin.items())):
             raise RuntimeError('Hyperdrive origin mismatch')
-    prepare_preview_database(site, reuse)
-    config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}]
-    api_secrets = {}
+    prepare_preview_database(site, reuse, seed_reused=catalogue_sql)
+    # The catalogue is synthetic and lives in the site's own database, so both bindings share one config.
+    config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}, {'binding': 'MB_DB', 'id': id_}]
+    # The mint bearer exists only here and on the Worker: test_site_app.mjs supplies it, so nobody holds it.
+    api_secrets = {'QA_AUTH_TOKEN': secrets.token_urlsafe(32)}
     if not reuse:
         with Stage('R2 bucket create') as stage:
             stage.api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})
@@ -344,7 +350,7 @@ def deploy(key, sha, subdomain, artifact):
             stage.api(cloud, 'POST', 'queues', {'queue_name': f'{site}-jobs'})
         with Stage('KV namespace create') as stage:
             stage.api(cloud, 'POST', 'storage/kv/namespaces', {'title': f'{site}-state'})
-        api_secrets = {name: secrets.token_urlsafe(32) for name in ('SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64')}
+        api_secrets.update({name: secrets.token_urlsafe(32) for name in ('SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64')})
     # Cloudflare's published always-pass Turnstile test secret: it checks nothing and protects nothing.
     api_secrets['TURNSTILE_SECRET_KEY'] = '1x0000000000000000000000000000000AA'
     with Stage('App Worker upload'):
@@ -407,6 +413,24 @@ def smoke(url, key, sha):
             if path == '/__testsite/fixtures' and json.loads(data) != TONES:
                 raise ValueError('fixture readback differs')
             print(f'{label} passed (HTTP 200)')
+    with Stage('Mint smoke') as stage:
+        mint = request.Request(url + '/api/test-accounts', method='POST', headers={
+            'X-NNTune-Test-Site-Key': key, 'Content-Type': 'application/json'},
+            data=json.dumps({'email': f'smoke-{secrets.token_hex(6)}@example.test'}).encode())
+        with opener.open(mint, timeout=20) as response:
+            stage.status = response.status
+            session = json.loads(response.read(4096)).get('session')
+            if response.status != 201 or not isinstance(session, str):
+                raise ValueError('mint seam is not armed')
+        print('Mint smoke passed (HTTP 201)')
+    with Stage('Catalogue smoke') as stage:
+        page = request.Request(f'{url}/v1/artists/{artist_mbid("quartet")}', headers={
+            'X-NNTune-Test-Site-Key': key, 'Cookie': f'__Host-nntune-session={session}'})
+        with opener.open(page, timeout=20) as response:
+            stage.status = response.status
+            if response.status != 200 or b'Preview Quartet' not in response.read(256 * 1024 + 1):
+                raise ValueError('synthetic catalogue is missing')
+        print('Catalogue smoke passed (HTTP 200)')
     with Stage('Key gate smoke') as stage:
         try:
             with opener.open(url + '/healthz', timeout=20) as response:
