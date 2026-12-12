@@ -40,6 +40,9 @@ function createPreferences() {
 			if (loaded) return;
 			loaded = true;
 			current = read();
+			window.addEventListener('storage', ({ key }) => {
+				if (key === KEY) current = read();
+			});
 		},
 		set(patch: Partial<Preferences>) {
 			current = { ...current, ...patch };
