@@ -102,7 +102,7 @@ impl MeterBook {
         }
         if self.plays.len() >= MAX_TRACKED_PLAYS {
             self.evict_flushed(now_unix);
-            if self.plays.len() >= MAX_TRACKED_PLAYS {
+            if self.plays.len() >= MAX_TRACKED_PLAYS && !self.evict_idlest_flushed() {
                 return false;
             }
         }
@@ -120,6 +120,15 @@ impl MeterBook {
             },
         );
         true
+    }
+
+    /// The api holds an acknowledged play's bytes; its slot only merges later
+    /// ranges into them, so the play idle longest gives way to a new one.
+    fn evict_idlest_flushed(&mut self) -> bool {
+        let idlest = (self.plays.iter().filter(|(_, p)| !p.pending()))
+            .min_by_key(|(_, p)| p.updated_at)
+            .map(|(id, _)| id.clone());
+        idlest.and_then(|id| self.plays.remove(&id)).is_some()
     }
 
     pub fn pending_windows(&self) -> Vec<WindowReport> {
@@ -397,6 +406,36 @@ mod tests {
         assert_eq!(pending.len(), 1, "mid-flight bytes stay pending");
         assert_eq!(pending[0].union_bytes, 200);
         assert_eq!(persisted.plays["play-1"].flushed_bytes, 100);
+    }
+
+    #[test]
+    fn a_book_full_of_acknowledged_plays_still_meters_the_next_one() {
+        fn acknowledge(book: &mut MeterBook) {
+            while book.has_pending() {
+                let sent = book.pending_windows();
+                let ids: Vec<String> = sent.iter().map(|w| w.play_id.clone()).collect();
+                book.mark_flushed(&sent, &ids);
+            }
+        }
+        let mut book = MeterBook::new("user-1");
+        for i in 0..MAX_TRACKED_PLAYS as u64 {
+            let play = interval(&format!("play-{i}"), "track-1", 0, 10);
+            assert!(book.record(&play, 100 + i));
+        }
+        acknowledge(&mut book);
+        assert!(book.record(&interval("play-0", "track-1", 10, 20), 300));
+        acknowledge(&mut book);
+
+        assert!(book.record(&interval("play-new", "track-1", 0, 30), 400));
+        let pending = book.pending_windows();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            (pending[0].play_id.as_str(), pending[0].union_bytes),
+            ("play-new", 30)
+        );
+        // The play idle the longest makes way, not the one just heard again.
+        assert!(!book.plays.contains_key("play-1"));
+        assert!(book.plays.contains_key("play-0"));
     }
 
     #[test]
