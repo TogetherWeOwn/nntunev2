@@ -27,6 +27,7 @@
 	import BrowseTiles from '#lib/browse/BrowseTiles.svelte';
 	import { artAt } from '#lib/library/art.js';
 	import { artistImagePath, lyricsSearchable, searchCatalogue, searchLyrics } from '#lib/catalogue/client.js';
+	import { explicitHidden } from '#lib/catalogue/explicit.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import { playTracks } from '#lib/catalogue/play.js';
 	import SearchResultsView, { type Tab } from '#lib/catalogue/SearchResults.svelte';
@@ -148,7 +149,7 @@
 		return () => controller.abort();
 	});
 
-	const view = $derived(shown?.tab === tab.id ? shown.results : undefined);
+	const view = $derived(shown?.tab === tab.id ? { ...shown.results, tracks: shown.results.tracks.filter((track) => !explicitHidden(track)) } : undefined);
 	const lyrics = $derived(shown?.tab === tab.id ? shown.lyrics : []);
 	const playlists = $derived(shown?.tab === tab.id ? shown.playlists : []);
 	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length + playlists.length : tab.id === 'lyrics' ? lyrics.length : tab.id === 'playlists' ? playlists.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
