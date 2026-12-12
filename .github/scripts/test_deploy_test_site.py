@@ -148,7 +148,9 @@ class PreviewRerun(unittest.TestCase):
                         'db_marker': marker, 'role_marker': marker}
         self.db.locked.return_value = json.dumps(self.catalog)
         self.psql = self.enterContext(patch.object(site, 'psql'))
-        self.psql.return_value = json.dumps([[name, digest] for name, digest, _ in load_expected()])
+        self.app = [[name, digest] for name, digest, _ in load_expected()]
+        self.mirror = [[e['file'], e['sha256']] for e in site.load_entries(Path('.')) if e['target'] == 'mirror']
+        self.psql.return_value = json.dumps(self.app + self.mirror)
         self.publish = self.enterContext(patch.object(site, 'publish'))
         self.smoke = self.enterContext(patch.object(site, 'smoke'))
         self.cloud = self.enterContext(patch.object(site, 'NNTuneCloudflare')).return_value
@@ -228,11 +230,64 @@ class PreviewRerun(unittest.TestCase):
         self.publish.assert_not_called()
         self.assertTrue(all(call.args[0] == 'GET' for call in self.cloud.http.call_args_list))
 
-    def test_refuses_stale_schema(self):
-        self.psql.return_value = '[]'
-        with self.assertRaisesRegex(site.StageError, 'PlanetScale'):
+    def test_adds_missing_mirror_to_a_complete_app_ledger_before_upload(self):
+        self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror)]
+        self.deploy()
+        read, apply, verify = self.psql.call_args_list
+        self.assertEqual(read, verify)
+        self.assertTrue(apply.kwargs['single_transaction'])
+        self.assertEqual(apply.args[0]['PGDATABASE'], 'ts-nntunev2-pr8-db')
+        sql = apply.args[1]
+        self.assertNotIn('CREATE DATABASE', sql)
+        self.assertIn('CREATE TABLE IF NOT EXISTS mb_artist', sql)
+        self.assertEqual(sql.count('INSERT INTO public.schema_migrations'), len(self.mirror))
+        for filename, digest in self.mirror:
+            self.assertIn(site.insert_sql(filename, digest, 'test-site', on_conflict=False), sql)
+        self.assertEqual(self.publish.call_count, 2)
+        self.smoke.assert_called_once()
+
+    def test_refuses_partial_unknown_duplicate_and_ahead_ledgers(self):
+        full = self.app + self.mirror
+        for rows in ([], self.app[:-1], self.app[1:], self.app + self.mirror[:1],
+                     full + [full[0]], full + [['9999_future.sql', 'a' * 64]],
+                     [[full[0][0], 'b' * 64]] + full[1:]):
+            with self.subTest(count=len(rows)):
+                self.psql.reset_mock()
+                self.psql.return_value = json.dumps(rows)
+                with self.assertRaisesRegex(site.StageError, 'Preview migration ledger'):
+                    self.deploy()
+                self.psql.assert_called_once()
+                self.publish.assert_not_called()
+                self.smoke.assert_not_called()
+
+    def test_incomplete_migration_readback_stops_publication(self):
+        self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror[:-1])]
+        with self.assertRaisesRegex(site.StageError, 'Preview migration readback'):
             self.deploy()
         self.publish.assert_not_called()
+        self.smoke.assert_not_called()
+
+    def test_only_additive_changes_can_extend_a_complete_preview(self):
+        entries = site.load_entries(Path('.'))
+        extra = {'file': '9999_example.sql', 'target': 'app', 'sha256': 'c' * 64}
+        before = self.app + self.mirror
+        after = before + [[extra['file'], extra['sha256']]]
+        with patch.object(site, 'load_entries', return_value=entries + [extra]):
+            self.psql.return_value = json.dumps(before)
+            for body in ('DROP TABLE public.users;', 'DELETE FROM public.users;',
+                         'ALTER TABLE public.users ADD COLUMN note text, DROP COLUMN id;'):
+                with patch.object(site, 'migration_body', return_value=body):
+                    with self.assertRaisesRegex(site.StageError, 'Preview migrations'):
+                        self.deploy()
+                self.psql.assert_called_once()
+                self.psql.reset_mock()
+                self.publish.assert_not_called()
+            self.psql.side_effect = [json.dumps(before), '', json.dumps(after)]
+            change = 'ALTER TABLE public.users ADD COLUMN preview_note text;'
+            with patch.object(site, 'migration_body', return_value=change):
+                self.deploy()
+            self.assertIn(change, self.psql.call_args_list[1].args[1])
+            self.smoke.assert_called_once()
 
     def test_refuses_another_runtime_or_missing_site_resources(self):
         with patch.dict(self.drive['origin'], user='ts-nntunev2-pr80-runtime.branch'):

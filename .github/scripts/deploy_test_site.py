@@ -13,7 +13,10 @@ from pathlib import Path
 from urllib import error, request
 
 import staging_api_schema_gate as schema
-from apply_migration import connection_env, ddl_sql, insert_sql, psql, transaction_body
+from apply_migration import (
+    connection_env, database_guard_sql, ddl_sql, entry_identity, insert_sql, psql, sql_statements, transaction_body,
+)
+from migration_rollback_safe import violations
 from nntune_test_site_sweep import (
     FIXTURE_NAMES, MARKER, MissingCredential, NNTuneCloudflare, connect, credential,
     missing_credential_exit, sweep,
@@ -22,6 +25,10 @@ from staging_apply import load_entries
 
 FIXTURE = Path('fixtures/synthetic-flac/private-staging')
 TONES = dict(zip(FIXTURE_NAMES, (177175, 176198), strict=True))
+PREVIEW_BASELINES = {'app': 83, 'mirror': 21}
+# These mirror migrations replace some of their own intermediate objects.
+# Only install the reviewed set together, into a site with no mirror objects.
+MIRROR_BOOTSTRAP = '8cb608415bec4d40b1c1aed22297a86a8f2a29b14d2e9026d3781b5d9333c09a'
 
 
 def site_settings(key, sha, subdomain):
@@ -91,6 +98,13 @@ def existing_database_created_at(maintenance, db, runtime):
     return created
 
 
+def migration_body(entry):
+    data = (Path('migrations') / entry['file']).read_bytes()
+    if hashlib.sha256(data).hexdigest() != entry['sha256']:
+        raise ValueError('migration checksum mismatch')
+    return transaction_body(data.decode())
+
+
 def seed_database(site):
     db = f'{site}-db'
     runtime = f'{site}-runtime'
@@ -106,9 +120,6 @@ def seed_database(site):
     origin = {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
               'scheme': 'postgres', 'user': username}
     if created is not None:
-        rows = schema.parse_rows(psql(owner, 'SET search_path TO pg_catalog;\n' + schema.ROWS_SQL))
-        if not schema.compare(schema.load_expected(), rows):
-            raise ValueError('test-site database schema differs from the app manifest')
         print(f'Preview database reused, originally created at {created.isoformat()}')
         return origin, None
 
@@ -137,12 +148,7 @@ def seed_database(site):
             AND has_database_privilege(datname, 'CONNECT');""").strip() != '0':
         raise ValueError('site runtime can connect to a shared database')
     for entry in load_entries(Path('.')):
-        if entry['target'] != 'app':
-            continue
-        data = (Path('migrations') / entry['file']).read_bytes()
-        if hashlib.sha256(data).hexdigest() != entry['sha256']:
-            raise ValueError('migration checksum mismatch')
-        psql(application, transaction_body(data.decode()), single_transaction=True)
+        psql(application, migration_body(entry), single_transaction=True)
         psql(owner, insert_sql(entry['file'], entry['sha256'], 'test-site'), single_transaction=True)
     psql(owner, f'REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";', single_transaction=True)
     print(f'Preview database created at {created.isoformat()}')
@@ -173,6 +179,95 @@ class Stage:
         if self.status not in (200, 201, 204) or payload.get('success') is False:
             raise RuntimeError('Cloudflare request failed')
         return payload.get('result')
+
+
+def pending_migrations(entries, rows):
+    # App-only previews predate the mirror. Each target has its own manifest order.
+    present = set(rows)
+    applied = {}
+    for target, baseline in PREVIEW_BASELINES.items():
+        group = [e for e in entries if e['target'] == target]
+        count = sum(bool(present.intersection(entry_identity(e))) for e in group)
+        if count < baseline and (target == 'app' or count):
+            raise ValueError('partial preview ledger')
+        for entry in group[:count]:
+            applied[entry['file']] = (entry['file'], entry['sha256'], entry_identity(entry)[1:])
+    if not schema.compare(list(applied.values()), rows):
+        raise ValueError('unknown, changed or noncontiguous preview ledger')
+    return [e for e in entries if e['file'] not in applied]
+
+
+def additive_migration(body):
+    if violations(body):
+        return False
+    for tokens, _ in sql_statements(body):
+        words = ' '.join(word for word, _, _ in tokens)
+        if not re.match(r'^(SET SEARCH_PATH |CREATE (?:UNIQUE )?INDEX |CREATE TABLE |'
+                        r'ALTER TABLE (?:PUBLIC \. )?\w+ ADD COLUMN )', words):
+            return False
+        if re.search(r'\b(DROP|RENAME|ALTER COLUMN|TRUNCATE|UPDATE|DELETE|INSERT|SELECT|EXECUTE|DISABLE|ENABLE)\b', words):
+            return False
+    return True
+
+
+def apply_pending(owner, runtime, rows, pending):
+    mirror = [e for e in pending if e['target'] == 'mirror']
+    bootstrap = mirror[:PREVIEW_BASELINES['mirror']] if mirror and mirror[0]['file'] == '0001_mb_mirror.sql' else []
+    sql = ['SET LOCAL search_path = pg_catalog;', database_guard_sql(owner['PGDATABASE']),
+           'LOCK TABLE public.schema_migrations IN SHARE ROW EXCLUSIVE MODE;', f"""
+        DO $guard$ BEGIN
+            IF NOT EXISTS (SELECT FROM pg_database WHERE datname = current_database()
+                           AND datdba = current_user::regrole)
+               OR (SELECT jsonb_agg(jsonb_build_array(file, sha256) ORDER BY file COLLATE "C")
+                   FROM public.schema_migrations) IS DISTINCT FROM '{json.dumps(sorted(rows))}'::jsonb
+            THEN RAISE EXCEPTION 'preview ledger changed'; END IF;
+        END $guard$;"""]
+    if bootstrap:
+        digest = hashlib.sha256(''.join(e['file'] + e['sha256'] for e in bootstrap).encode()).hexdigest()
+        if digest != MIRROR_BOOTSTRAP:
+            raise ValueError('unrecognized mirror bootstrap')
+        sql.append("""
+            DO $guard$ BEGIN
+                IF EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace
+                           AND left(relname, 3) = 'mb_')
+                   OR EXISTS (SELECT FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+                              AND left(proname, 3) = 'mb_')
+                THEN RAISE EXCEPTION 'untracked mirror objects'; END IF;
+            END $guard$;""")
+    for entry in pending:
+        body = migration_body(entry)
+        if entry not in bootstrap and not additive_migration(body):
+            raise ValueError('non-additive preview migration')
+        sql.extend(['SET LOCAL search_path = public, pg_catalog;', body, 'SET LOCAL search_path = pg_catalog;',
+                    insert_sql(entry['file'], entry['sha256'], 'test-site', on_conflict=False)])
+    if bootstrap:
+        sql.append(f"""
+            DO $read$ DECLARE tbl name; BEGIN
+                FOR tbl IN SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace
+                    AND left(relname, 3) = 'mb_' AND left(relname, 10) <> 'mb_import_'
+                    AND relkind IN ('r', 'm') AND relowner = current_user::regrole
+                LOOP EXECUTE format('GRANT SELECT ON public.%I TO %I', tbl, '{runtime}'); END LOOP;
+            END $read$;""")
+    psql(owner, '\n'.join(sql), single_transaction=True)
+
+
+def verify_preview_schema(site, reuse):
+    with Stage('Preview migration ledger'):
+        owner = {**connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL']), 'PGDATABASE': f'{site}-db'}
+        entries = load_entries(Path('.'))
+        query = 'SET search_path TO pg_catalog; SET row_security = off;\n' + schema.ROWS_SQL
+        rows = schema.parse_rows(psql(owner, query))
+        pending = pending_migrations(entries, rows)
+        if not pending:
+            return
+        if not reuse:
+            raise ValueError('incomplete fresh preview')
+    with Stage('Preview migrations'):
+        apply_pending(owner, f'{site}-runtime', rows, pending)
+    with Stage('Preview migration readback'):
+        if pending_migrations(entries, schema.parse_rows(psql(owner, query))):
+            raise ValueError('incomplete preview ledger')
+        print(f'Preview migrations applied {len(pending)}, verified {len(entries)}')
 
 
 def existing_drive_id(cloud, site):
@@ -232,6 +327,7 @@ def deploy(key, sha, subdomain, artifact):
         if reuse and (drive['name'] != f'{site}-hyperdrive'
                       or any(drive['origin'][field] != value for field, value in origin.items())):
             raise RuntimeError('Hyperdrive origin mismatch')
+    verify_preview_schema(site, reuse)
     config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}]
     api_secrets = {}
     if not reuse:
