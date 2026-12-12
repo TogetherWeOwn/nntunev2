@@ -3,7 +3,7 @@ import { memberPlaylists } from '../library/member-playlists.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
 import { isMbid, obj, parseTracks, type CatalogueTrack } from './client.js';
-import { enqueueTracks, firstPlayIndex, playTracks, shuffled } from './play.js';
+import { claimPlay, enqueueTracks, firstPlayIndex, playTracks, shuffled } from './play.js';
 
 export type RadioSeed = { kind: 'track' | 'artist' | 'album'; mbid: string };
 
@@ -25,8 +25,10 @@ export async function readRadio(seeds: readonly RadioSeed[], limit = RADIO_LENGT
 export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[], name: string): Promise<void> {
 	if (!seeds.length) return void pushToast('There is nothing to start a radio from.');
 	player.announceQueue(`Starting ${name} radio.`, true);
+	const current = claimPlay();
 	try {
 		const songs = await readRadio(seeds);
+		if (!current()) return;
 		if (!songs.length) return void pushToast(`We have no songs like ${name} to play yet.`);
 		await playTracks(player, songs, 0);
 	} catch {
@@ -43,12 +45,14 @@ export function weave(songs: readonly CatalogueTrack[], suggestions: readonly Ca
 export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueTrack[]): Promise<void> {
 	const playable = songs.filter((song) => song.available);
 	if (!playable.length) return;
+	const current = claimPlay();
 	let suggestions: CatalogueTrack[] = [];
 	try {
 		suggestions = await readRadio(trackSeeds(playable.map((song) => song.mbid)), Math.min(MAX_LIMIT, Math.ceil(playable.length / SMART_SHUFFLE_EVERY) + 2));
 	} catch {
 		pushToast('We couldn’t add suggestions, so this is a plain shuffle.');
 	}
+	if (!current()) return;
 	const mixed = weave(playable, suggestions);
 	const added = new Set(playable.map((song) => song.mbid));
 	const marks = new Map<string, Suggestion>(mixed.filter((song) => !added.has(song.mbid)).map((song) => [song.mbid, 'smart-shuffle']));
