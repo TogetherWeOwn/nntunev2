@@ -7794,7 +7794,7 @@ impl Store for PgStore {
         &self,
         kind: crate::catalogue_detail::Kind,
         mbid: &str,
-        only: Option<&[String]>,
+        only: Option<&crate::catalogue::Playable>,
     ) -> Result<Option<crate::catalogue_detail::Page>, StoreError> {
         let slug = match kind {
             crate::catalogue_detail::Kind::Artist => "artist-page",
