@@ -14,6 +14,8 @@ use crate::{
 
 mod filters;
 pub use filters::Filters;
+#[cfg(all(test, feature = "postgres-tests"))]
+mod postgres_tests;
 
 const SEARCH_MAX_LIMIT: usize = 25;
 pub(crate) const PLAYABLE_WINDOW: usize = 100;

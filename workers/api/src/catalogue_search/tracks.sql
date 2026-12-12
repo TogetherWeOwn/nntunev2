@@ -45,7 +45,7 @@ starts AS MATERIALIZED (
            OR EXISTS (SELECT 1 FROM public.mb_release r
                       WHERE r.mbid = s.release_mbid
                         AND ($8::int IS NULL OR r.year BETWEEN $8 AND $9)
-                        AND (NOT $10::bool OR r.year >= extract(year FROM now() AT TIME ZONE 'UTC'))))
+                        AND (NOT $10::bool OR r.year = extract(year FROM now() AT TIME ZONE 'UTC'))))
       AND ($12::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
                                         WHERE lower(g.name) LIKE $12))
@@ -104,7 +104,7 @@ scored AS (
            OR EXISTS (SELECT 1 FROM public.mb_release r
                       WHERE r.mbid = s.release_mbid
                         AND ($8::int IS NULL OR r.year BETWEEN $8 AND $9)
-                        AND (NOT $10::bool OR r.year >= extract(year FROM now() AT TIME ZONE 'UTC')))))
+                        AND (NOT $10::bool OR r.year = extract(year FROM now() AT TIME ZONE 'UTC')))))
 SELECT h.mbid::text AS mbid, h.title, t.artist_mbid::text AS artist_mbid, h.artist_name AS artist,
        h.release_mbid::text AS release_mbid, rel.title AS release_title, rel.year, t.duration_ms
 FROM (SELECT b.mbid, b.title, b.artist_name, b.release_mbid, b.score

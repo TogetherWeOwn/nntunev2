@@ -36,7 +36,7 @@ starts AS MATERIALIZED (
       AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
       AND ($6::text IS NULL OR (s.search_text ILIKE $6 AND s.name ILIKE $6))
       AND ($7::int IS NULL OR s.year BETWEEN $7 AND $8)
-      AND (NOT $9::bool OR s.year >= extract(year FROM now() AT TIME ZONE 'UTC'))
+      AND (NOT $9::bool OR s.year = extract(year FROM now() AT TIME ZONE 'UTC'))
       AND ($11::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
                                         WHERE lower(g.name) LIKE $11))
@@ -54,7 +54,7 @@ cand AS (
       AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
       AND ($6::text IS NULL OR (s.search_text ILIKE $6 AND s.name ILIKE $6))
       AND ($7::int IS NULL OR s.year BETWEEN $7 AND $8)
-      AND (NOT $9::bool OR s.year >= extract(year FROM now() AT TIME ZONE 'UTC'))
+      AND (NOT $9::bool OR s.year = extract(year FROM now() AT TIME ZONE 'UTC'))
       AND ($11::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
                                         WHERE lower(g.name) LIKE $11))
