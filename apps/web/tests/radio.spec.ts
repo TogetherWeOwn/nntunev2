@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js';
 
@@ -83,6 +83,71 @@ test('a song picked in the queue panel is not replaced by a radio that answers l
 	await page.keyboard.press('Alt+Shift+KeyQ');
 	await expect(page).toHaveURL(/\/queue$/);
 	await page.getByRole('button', { name: `Play ${second.title} — ` }).click();
+	await expect(nowPlaying).toContainText(`${second.title} — `);
+	release();
+	await page.waitForTimeout(1500);
+	await expect(nowPlaying).toContainText(`${second.title} — `);
+});
+
+const quiet = async (page: Page, blockedArtist?: (typeof tracks)[number]) => {
+	await page.route('**/v1/me/hidden', (route) => route.fulfill({ json: { tracks: [], artists: blockedArtist ? [{ id: blockedArtist.artist_mbid, name: blockedArtist.artist }] : [] } }));
+	await page.route('**/v1/me/taste-exclusions', (route) => route.fulfill({ json: { items: [] } }));
+};
+
+test('Shuffle and Smart Shuffle skip a song by a blocked artist when another is available', async ({ page }) => {
+	const [blocked, alternative] = [tracks[0]!, tracks[4]!];
+	expect(blocked.available && alternative.available && blocked.artist_mbid !== alternative.artist_mbid).toBe(true);
+	await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'p1', name: 'Road trip', track_mbids: [blocked.mbid, alternative.mbid] }] }));
+	await quiet(page, blocked);
+	await page.route('**/v1/radio?*', (route) => route.fulfill({ json: { seeds: [], items: [] } }));
+	await page.addInitScript(() => { Math.random = () => 0.75; });
+	const nowPlaying = page.getByRole('link', { name: /Now Playing$/ });
+	for (const action of ['Shuffle', 'Smart Shuffle']) {
+		await page.goto('/playlist/p1');
+		await expect(page.getByRole('list', { name: 'Road trip tracks' }).getByRole('listitem')).toHaveCount(2);
+		if (action === 'Shuffle') await page.getByRole('main').getByRole('button', { name: action, exact: true }).click();
+		else {
+			await page.getByRole('button', { name: 'More options', exact: true }).click();
+			await page.getByRole('menuitem', { name: action }).click();
+		}
+		await expect(nowPlaying).toContainText(`${alternative.title} — `);
+	}
+});
+
+test('radio starts on the first song by an artist the member has not blocked', async ({ page }) => {
+	const [blocked, allowed, seed] = [tracks[0]!, tracks[4]!, tracks[6]!];
+	expect([blocked, allowed, seed].every((track) => track.available) && blocked.artist_mbid !== allowed.artist_mbid).toBe(true);
+	await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'p1', name: 'Road trip', track_mbids: [seed.mbid] }] }));
+	await quiet(page, blocked);
+	await page.route('**/v1/radio?*', (route) => route.fulfill({ json: { seeds: [], items: [blocked, allowed].map((track) => ({ ...track, track_id: track.mbid })) } }));
+	await page.goto('/playlist/p1');
+	await expect(page.getByRole('list', { name: 'Road trip tracks' }).getByRole('listitem')).toHaveCount(1);
+	await page.getByRole('button', { name: 'More options', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Start playlist radio' }).click();
+	await expect(page.getByRole('link', { name: /Now Playing$/ })).toContainText(`${allowed.title} — `);
+});
+
+test('a song picked in the playlist is not replaced by a radio that answers later', async ({ page }) => {
+	const [first, second, late] = [tracks[0]!, tracks[1]!, tracks[6]!];
+	expect([first, second, late].every((track) => track.available)).toBe(true);
+	await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'p1', name: 'Road trip', track_mbids: [first.mbid, second.mbid] }] }));
+	await quiet(page);
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => (release = resolve));
+	let asked = false;
+	await page.route('**/v1/radio?*', async (route) => {
+		asked = true;
+		await held;
+		await route.fulfill({ json: { seeds: [], items: [{ ...late, track_id: late.mbid }] } });
+	});
+	const nowPlaying = page.getByRole('link', { name: /Now Playing$/ });
+	await page.goto('/playlist/p1');
+	const list = page.getByRole('list', { name: 'Road trip tracks' });
+	await expect(list.getByRole('listitem')).toHaveCount(2);
+	await page.getByRole('button', { name: 'More options', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Start playlist radio' }).click();
+	await expect.poll(() => asked).toBe(true);
+	await list.getByRole('button', { name: `2. Play ${second.title}` }).click();
 	await expect(nowPlaying).toContainText(`${second.title} — `);
 	release();
 	await page.waitForTimeout(1500);
