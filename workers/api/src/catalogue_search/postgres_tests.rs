@@ -1,37 +1,145 @@
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::listen_history::postgres_tests::connect;
+use tokio_postgres::Transaction;
+
+/// One searchable album per name, with an artist and a song of the same name, released
+/// `offset` years from this one on a label named after it.
+async fn seed(tx: &Transaction<'_>, albums: &[(&str, i32)]) {
+    let (names, offsets): (Vec<&str>, Vec<i32>) = albums.iter().copied().unzip();
+    tx.batch_execute(
+        "CREATE TEMP TABLE album (release_group uuid, artist uuid, recording uuid, label uuid, title text, year int)
+           ON COMMIT DROP",
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "INSERT INTO album SELECT gen_random_uuid(), gen_random_uuid(), gen_random_uuid(),
+           gen_random_uuid(), title, extract(year FROM now() AT TIME ZONE 'UTC')::int + offs
+         FROM unnest($1::text[], $2::int[]) v (title, offs)",
+        &[&names, &offsets],
+    )
+    .await
+    .unwrap();
+    tx.batch_execute(
+        "CREATE TEMP TABLE edition ON COMMIT DROP AS
+           SELECT gen_random_uuid() AS mbid, album.*, n FROM album, generate_series(1, 5) n;
+         INSERT INTO public.mb_artist (mbid, name) SELECT artist, title FROM album;
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           SELECT release_group, title, artist FROM album;
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT mbid, artist, title, year, release_group FROM edition;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           SELECT recording, mbid, title FROM edition WHERE n = 1;
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT mbid, recording, 1, 1 FROM edition;
+         INSERT INTO public.mb_label (mbid, name) SELECT label, title || ' Records' FROM album;
+         INSERT INTO public.mb_release_label (release_mbid, label_mbid)
+           SELECT mbid, label FROM edition;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+}
+
+async fn search(tx: &Transaction<'_>, q: &str) -> SearchResults {
+    let raw = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("q", q)
+        .finish();
+    let query = parse_search_query(&raw).unwrap();
+    search_mirror(tx, &query, None).await.unwrap()
+}
+
+fn set<'a>(titles: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
+    titles.into_iter().map(str::to_owned).collect()
+}
 
 #[tokio::test]
 async fn tag_new_finds_only_releases_of_this_calendar_year() {
     let mut client = connect().await;
     let tx = client.transaction().await.unwrap();
-    // One album each for last year, this year and next, with enough releases to be searchable.
-    tx.batch_execute(
-        "CREATE TEMP TABLE album ON COMMIT DROP AS
-           SELECT gen_random_uuid() AS mbid, gen_random_uuid() AS recording, title,
-                  extract(year FROM now() AT TIME ZONE 'UTC')::int + offs AS year
-           FROM (VALUES ('Zzqx Last', -1), ('Zzqx This', 0), ('Zzqx Next', 1)) v (title, offs);
-         CREATE TEMP TABLE edition ON COMMIT DROP AS
-           SELECT gen_random_uuid() AS mbid, album.mbid AS album, album.title, album.year, n
-           FROM album, generate_series(1, 5) n;
-         INSERT INTO public.mb_release_group (mbid, name) SELECT mbid, title FROM album;
-         INSERT INTO public.mb_release (mbid, title, year, release_group_mbid)
-           SELECT mbid, title, year, album FROM edition;
-         INSERT INTO public.mb_recording (mbid, release_mbid, title)
-           SELECT a.recording, e.mbid, a.title || ' Song'
-           FROM album a JOIN edition e ON e.album = a.mbid AND e.n = 1;
-         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
-           SELECT e.mbid, a.recording, 1, 1 FROM album a JOIN edition e ON e.album = a.mbid;
-         SELECT public.mb_refresh_search();",
+    seed(
+        &tx,
+        &[("Zzqx Last", -1), ("Zzqx This", 0), ("Zzqx Next", 1)],
     )
-    .await
-    .unwrap();
+    .await;
 
-    let query = parse_search_query("q=zzqx+tag%3Anew").unwrap();
-    let found = search_mirror(&tx, &query, None).await.unwrap();
+    let found = search(&tx, "zzqx tag:new").await;
 
-    let albums: Vec<_> = found.albums.iter().map(|a| a.title.as_str()).collect();
-    let tracks: Vec<_> = found.tracks.iter().map(|t| t.title.as_str()).collect();
-    assert_eq!(albums, ["Zzqx This"]);
-    assert_eq!(tracks, ["Zzqx This Song"]);
+    assert_eq!(
+        set(found.albums.iter().map(|a| &*a.title)),
+        set(["Zzqx This"])
+    );
+    assert_eq!(
+        set(found.tracks.iter().map(|t| &*t.title)),
+        set(["Zzqx This"])
+    );
+}
+
+#[tokio::test]
+async fn punctuation_matches_its_own_spellings_and_no_other_character() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let names = [
+        "Qqqqa-b",
+        "Qqqqa‐b",
+        "Qqqqaxb",
+        "Qqqqn’t",
+        "Qqqqnxt",
+        "Qqqqc!d",
+        "Qqqqc！d",
+        "Qqqqcxd",
+    ];
+    seed(&tx, &names.map(|name| (name, 0))).await;
+    // Fuzzy matching off, so only what a query spells can be found.
+    tx.batch_execute("SET LOCAL pg_trgm.similarity_threshold = 1")
+        .await
+        .unwrap();
+
+    for (typed, spellings) in [
+        ("qqqqa-b", &["Qqqqa-b", "Qqqqa‐b"][..]),
+        ("qqqqn't", &["Qqqqn’t"]),
+        ("qqqqc!d", &["Qqqqc!d", "Qqqqc！d"]),
+        ("qqqqc！d", &["Qqqqc!d", "Qqqqc！d"]),
+    ] {
+        let expected = set(spellings.iter().copied());
+        let found = search(&tx, typed).await;
+        assert_eq!(
+            set(found.artists.iter().map(|a| &*a.name)),
+            expected,
+            "{typed}"
+        );
+        assert_eq!(
+            set(found.albums.iter().map(|a| &*a.title)),
+            expected,
+            "{typed}"
+        );
+        assert_eq!(
+            set(found.tracks.iter().map(|t| &*t.title)),
+            expected,
+            "{typed}"
+        );
+        let suggest = crate::catalogue_suggest::parse_suggest_query(&format!("q={typed}")).unwrap();
+        let suggested = crate::catalogue_suggest::suggest_mirror(&tx, &suggest)
+            .await
+            .unwrap();
+        assert_eq!(
+            set(suggested.iter().map(|s| &*s.title)),
+            expected,
+            "suggest {typed}"
+        );
+        for tag in ["artist", "album", "track"] {
+            let q = format!("{tag}:{typed}");
+            let found = search(&tx, &q).await;
+            let titles = (found.albums.iter().map(|a| &*a.title))
+                .chain(found.tracks.iter().map(|t| &*t.title));
+            assert_eq!(set(titles), expected, "{q}");
+        }
+    }
+    let found = search(&tx, "label:\"qqqqa-b records\"").await;
+    assert_eq!(
+        set(found.albums.iter().map(|a| &*a.title)),
+        set(["Qqqqa-b", "Qqqqa‐b"])
+    );
 }
