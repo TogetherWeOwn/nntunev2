@@ -1104,6 +1104,37 @@ hourly sweep also retires any site left over from a closed, merged, idle or
 expired PR. A flow that needs a live API or real data is verified this way
 before merge, in place of the old staging deploy.
 
+### Signed-in checks on a preview
+
+Every preview arms the mint seam from
+[threat-model §14](security/threat-model.md#14-staging-only-emailed-code-retrieval-seam-post-apitest-codes),
+so an agent can act as a member with no passkey or mailbox. The site's
+`QA_AUTH_TOKEN` is generated at each deploy, lives only as a Worker secret and
+dies with the site; the preview Worker adds it to `POST /api/test-accounts`, so
+nobody holds it, and production never sets the seam flag. Every request still
+needs the gateway header `X-NNTune-Test-Site-Key` (the first 43 hex characters
+of HMAC-SHA256 of `ts-nntunev2-pr<N>:<head sha>` under `TEST_SITE_KEY_SEED`,
+which changes on every push); without it the site answers 404.
+
+```sh
+curl -sS -X POST "https://ts-nntunev2-pr<N>-web.<subdomain>.workers.dev/api/test-accounts" \
+  -H "X-NNTune-Test-Site-Key: $KEY" -H 'content-type: application/json' \
+  -d '{"email":"member-1@example.test"}'   # 201 {"email","session"}
+```
+
+Set `session` as the `__Host-nntune-session` cookie (Secure, path `/`, no
+domain) and send the gateway header with every browser request, for example
+Playwright's `extraHTTPHeaders`. Only `example.test` mailboxes mint and a used
+address answers 422; never print the session value.
+
+Previews also carry a small invented catalogue (not MusicBrainz data): artists
+`e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with a
+second pressing and a deluxe edition, another album, a single and an EP) and
+`e565a316-6b55-5ae2-be3e-c92638159115` (Sample Duo: an album and its remaster,
+and an EP), at `/artist/<mbid>`. Its tracks are never playable, because that
+needs private-playback storage and cohort access a minted member lacks, so
+playable-only filtering cannot be checked on a preview.
+
 ## Production deploys
 
 Every merge to `main` deploys production. There is no gate, no board
