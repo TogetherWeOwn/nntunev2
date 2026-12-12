@@ -251,23 +251,26 @@ def apply_pending(owner, runtime, rows, pending):
     psql(owner, '\n'.join(sql), single_transaction=True)
 
 
-def verify_preview_schema(site, reuse):
+def prepare_preview_database(site, reuse, *, seed_reused=None):
     with Stage('Preview migration ledger'):
         owner = {**connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL']), 'PGDATABASE': f'{site}-db'}
         entries = load_entries(Path('.'))
         query = 'SET search_path TO pg_catalog; SET row_security = off;\n' + schema.ROWS_SQL
         rows = schema.parse_rows(psql(owner, query))
         pending = pending_migrations(entries, rows)
-        if not pending:
-            return
-        if not reuse:
+        if pending and not reuse:
             raise ValueError('incomplete fresh preview')
-    with Stage('Preview migrations'):
-        apply_pending(owner, f'{site}-runtime', rows, pending)
-    with Stage('Preview migration readback'):
-        if pending_migrations(entries, schema.parse_rows(psql(owner, query))):
-            raise ValueError('incomplete preview ledger')
-        print(f'Preview migrations applied {len(pending)}, verified {len(entries)}')
+    if pending:
+        with Stage('Preview migrations'):
+            apply_pending(owner, f'{site}-runtime', rows, pending)
+        with Stage('Preview migration readback'):
+            if pending_migrations(entries, schema.parse_rows(psql(owner, query))):
+                raise ValueError('incomplete preview ledger')
+            print(f'Preview migrations applied {len(pending)}, verified {len(entries)}')
+    # A site can have the current schema but still need its idempotent seed.
+    if reuse and seed_reused is not None:
+        with Stage('Preview reuse seed'):
+            psql(owner, transaction_body(seed_reused()), single_transaction=True)
 
 
 def existing_drive_id(cloud, site):
@@ -327,7 +330,7 @@ def deploy(key, sha, subdomain, artifact):
         if reuse and (drive['name'] != f'{site}-hyperdrive'
                       or any(drive['origin'][field] != value for field, value in origin.items())):
             raise RuntimeError('Hyperdrive origin mismatch')
-    verify_preview_schema(site, reuse)
+    prepare_preview_database(site, reuse)
     config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}]
     api_secrets = {}
     if not reuse:

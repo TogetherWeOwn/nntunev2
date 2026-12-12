@@ -5,7 +5,7 @@ from io import BytesIO
 from pathlib import Path
 import unittest
 from urllib.error import HTTPError
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.response import addinfourl
 
 import deploy_test_site as site
@@ -266,6 +266,27 @@ class PreviewRerun(unittest.TestCase):
             self.deploy()
         self.publish.assert_not_called()
         self.smoke.assert_not_called()
+
+    def test_reuse_seed_runs_only_after_a_verified_ledger(self):
+        complete = json.dumps(self.app + self.mirror)
+        old = json.dumps(self.app)
+        seed = Mock(return_value='SELECT 1;')
+        for replies in ([complete], [old, '', complete]):
+            with self.subTest(upgrade=len(replies) > 1):
+                self.psql.reset_mock()
+                self.psql.side_effect = [*replies, '']
+                site.prepare_preview_database('ts-nntunev2-pr8', True, seed_reused=seed)
+                self.assertEqual(self.psql.call_count, len(replies) + 1)
+                call = self.psql.call_args
+                self.assertEqual(call.args[0]['PGDATABASE'], 'ts-nntunev2-pr8-db')
+                self.assertEqual(call.args[1], 'SELECT 1;')
+                self.assertTrue(call.kwargs['single_transaction'])
+        seed.reset_mock()
+        self.psql.side_effect = [complete, old, '', old]
+        site.prepare_preview_database('ts-nntunev2-pr8', False, seed_reused=seed)
+        with self.assertRaisesRegex(site.StageError, 'Preview migration readback'):
+            site.prepare_preview_database('ts-nntunev2-pr8', True, seed_reused=seed)
+        seed.assert_not_called()
 
     def test_only_additive_changes_can_extend_a_complete_preview(self):
         entries = site.load_entries(Path('.'))
