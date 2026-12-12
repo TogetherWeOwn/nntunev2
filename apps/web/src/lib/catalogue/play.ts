@@ -4,7 +4,6 @@ import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
-import { explicitHidden } from './explicit.js';
 
 export const playId = (track: CatalogueTrack) => track.track_id ?? track.mbid;
 
@@ -18,7 +17,7 @@ async function bindBrowserSession(player: ReturnType<typeof getAppPlayer>): Prom
 export const isHiddenTrack = (track: CatalogueTrack) => hidden.isBlocked({ recordingMbid: track.mbid, artistMbid: track.artist_mbid });
 
 export function firstPlayIndex(tracks: readonly CatalogueTrack[]): number {
-	const open = tracks.findIndex((track) => track.available && !isHiddenTrack(track) && !explicitHidden(track));
+	const open = tracks.findIndex((track) => track.available && !isHiddenTrack(track));
 	return open >= 0 ? open : tracks.findIndex((track) => track.available);
 }
 
@@ -30,7 +29,7 @@ export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks
 	const intent = ++latestPlay;
 	await bindBrowserSession(player);
 	if (intent !== latestPlay) return;
-	await playQueue(player, tracks.filter((track) => track.available && (track === start || !explicitHidden(track))).map((track) => suggested(track, suggestions?.get(track.mbid))), playId(start));
+	await playQueue(player, tracks.filter((track) => track.available).map((track) => suggested(track, suggestions?.get(track.mbid))), playId(start));
 }
 
 export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], startId: string): Promise<void> {

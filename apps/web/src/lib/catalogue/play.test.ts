@@ -1,9 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
-import { preferences } from '../settings/preferences.svelte.js';
-import { enqueueNext, firstPlayIndex, playId, playTracks } from './play.js';
+import { enqueueNext, playId, playTracks } from './play.js';
 import { catalogueRow, libraryItemRow, libraryItemTrack, unknownPlayRow } from './track-rows.js';
 
 const row = (mbid: string, available: boolean, track_id?: string): CatalogueTrack => ({
@@ -97,33 +96,5 @@ describe('enqueueNext', () => {
 		await enqueueNext({ queue, replaceQueue, announceQueue } as never, [row('a', true, 'a'), row('b', true, 'b')]);
 		expect(replaceQueue).not.toHaveBeenCalled();
 		expect(announceQueue).toHaveBeenCalledWith('Already next in the queue.', true);
-	});
-});
-
-describe('with Allow explicit content off', () => {
-	const explicit = (mbid: string, mark?: boolean): CatalogueTrack => ({ ...row(mbid, true), ...(mark !== undefined && { explicit: mark }) });
-	const songs = [explicit('marked', true), explicit('clean', false), explicit('unmarked')];
-	const queued = async (start: number) => {
-		const playSelected = vi.fn().mockResolvedValue(undefined);
-		await playTracks({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, songs, start);
-		const [base, index] = playSelected.mock.calls[0]!;
-		return { ids: base.tracks.map((track: { id: string }) => track.id), playing: base.tracks[index].id };
-	};
-	afterEach(() => preferences.set({ explicit: true }));
-
-	it('queues every song while it is on', async () => {
-		expect((await queued(1)).ids).toEqual(['marked', 'clean', 'unmarked']);
-		expect(firstPlayIndex(songs)).toBe(0);
-	});
-
-	it('queues no marked song and starts on one that is not', async () => {
-		preferences.set({ explicit: false });
-		expect(await queued(1)).toEqual({ ids: ['clean', 'unmarked'], playing: 'clean' });
-		expect(firstPlayIndex(songs)).toBe(1);
-	});
-
-	it('still plays a marked song the member chose on purpose', async () => {
-		preferences.set({ explicit: false });
-		expect(await queued(0)).toEqual({ ids: ['marked', 'clean', 'unmarked'], playing: 'marked' });
 	});
 });
