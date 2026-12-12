@@ -265,7 +265,7 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
     // Artist and album pages take the flag through `route_path`; anything else is refused.
     // An artist page asks about the artist's own recordings and scopes the mirror read to the playable ones.
     let page = "/v1/artists/bbbbbbbb-0000-4000-8000-000000000001";
-    h.store.artist_recordings.replace(vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()]);
+    h.store.artist_recordings.borrow_mut().insert("bbbbbbbb-0000-4000-8000-000000000001".into(), vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()]);
     assert_eq!(get(&format!("{page}?playable=1")).status, 404);
     assert_eq!(sorted(&h.store.catalogue_only.borrow()[0]), [OWNED, SECOND]);
     assert_eq!(h.store.playable_reads.borrow().last(), Some(&Some(vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()])));
@@ -326,4 +326,291 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
     get(&format!("{page}?playable=1"));
     assert_eq!(h.store.catalogue_only.borrow().last(), Some(&None));
     assert_eq!(h.store.playable_reads.borrow().len(), asked);
+}
+
+#[test]
+fn playable_search_and_typeahead_hide_artists_and_albums_with_nothing_to_play() {
+    use crate::catalogue_detail::{AlbumInfo, AlbumPage, AlbumTrack, Edition};
+    let id = |n: u32| format!("aaaaaaaa-0000-4000-8000-{n:012}");
+    let (plays, empty) = (id(11), id(12));
+    let (plays_group, empty_group) = (id(21), id(22));
+    let (first_release, second_release) = (id(31), id(32));
+    let (first_song, second_song, other_song) = (id(41), id(42), id(43));
+    let (mut h, cookie, _) = play_bearer_harness("library:read", false);
+    h.config.private_listening = crate::private_listening::PrivateListening::parse(
+        r#"{"owner_user_id":"user-plays-1","invite_ids":[1],"expires_at":1800000000}"#,
+    );
+    seed_catalogue(&h);
+    h.store.browser_playback_armed.set(true);
+    let artist = |mbid: &str| crate::catalogue_search::ArtistHit { mbid: mbid.into(), name: "Artist".into(), r#type: None, country: None };
+    let album = |mbid: &str| crate::catalogue_search::AlbumHit {
+        mbid: mbid.into(),
+        title: "Album".into(),
+        r#type: None,
+        year: None,
+        artist_mbid: None,
+        artist: None,
+        art_url: format!("/v1/release-groups/{mbid}/art"),
+    };
+    // Two editions of one album: the member can play a song of the second only.
+    let edition = |release: &str, song: &str| Edition {
+        releases: vec![release.into()],
+        title: "Album".into(),
+        year: None,
+        countries: Vec::new(),
+        tracks: vec![AlbumTrack {
+            mbid: song.into(),
+            title: "Song".into(),
+            medium_no: 1,
+            track_no: 1,
+            duration_ms: None,
+            artist: None,
+            artist_mbid: None,
+            release_mbid: release.into(),
+            available: false,
+            track_id: None,
+            other_version: false,
+        }],
+    };
+    let page = |group: &str, editions: Vec<Edition>| AlbumPage {
+        album: AlbumInfo { hit: album(group), release_mbid: None },
+        requested: None,
+        editions,
+        group: Vec::new(),
+    };
+    h.store.group_pages.replace(vec![
+        page(&empty_group, vec![edition(&id(33), &other_song)]),
+        page(&plays_group, vec![edition(&first_release, &first_song), edition(&second_release, &second_song)]),
+    ]);
+    h.store.artist_recordings.borrow_mut().insert(empty.clone(), vec![other_song.clone()]);
+    h.store.artist_recordings.borrow_mut().insert(plays.clone(), vec![first_song.clone(), second_song.clone()]);
+    h.store.search_results.replace(crate::catalogue_search::SearchResults {
+        artists: vec![artist(&empty), artist(&plays)],
+        albums: vec![album(&empty_group), album(&plays_group)],
+        tracks: Vec::new(),
+    });
+    let suggestion = |kind, mbid: &str| crate::catalogue_suggest::Suggestion {
+        kind,
+        title: "Time".into(),
+        subtitle: String::new(),
+        art_url: None,
+        album_mbid: None,
+        available: None,
+        artists: Vec::new(),
+        artist_credit: None,
+        explicit: None,
+        mbid: mbid.into(),
+    };
+    use crate::catalogue_suggest::Kind;
+    h.store.suggestions.replace(vec![
+        suggestion(Kind::Artist, &empty),
+        suggestion(Kind::Artist, &plays),
+        suggestion(Kind::Album, &empty_group),
+        suggestion(Kind::Album, &plays_group),
+    ]);
+    let get = |path: &str| {
+        let url = || url::Url::parse(&format!("https://example.test{path}")).ok();
+        let path = crate::worker_entry::route_path(worker::Method::Get, path.split('?').next().unwrap().into(), url);
+        let response = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
+        assert_eq!(response.status, 200, "{}", response.body);
+        serde_json::from_str::<serde_json::Value>(&response.body).unwrap()
+    };
+    let found = |body: &serde_json::Value, kind: &str| {
+        let items = body[kind].as_array().unwrap();
+        items.iter().map(|i| (i["mbid"].as_str().unwrap().to_owned(), i["art_url"].as_str().map(str::to_owned))).collect::<Vec<_>>()
+    };
+    let typed = |body: &serde_json::Value, kind: &str| {
+        let items = body["items"].as_array().unwrap().iter();
+        items.filter(|i| i["kind"] == kind).map(|i| i["mbid"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    // Nothing is playable: no artist or album is offered, in search or in typeahead.
+    let body = get("/v1/search?q=time&playable=1");
+    assert_eq!((found(&body, "artists"), found(&body, "albums")), (vec![], vec![]));
+    let body = get("/v1/search/suggest?q=time&playable=1");
+    assert_eq!((typed(&body, "artist"), typed(&body, "album")), (vec![], vec![]));
+    // The same catalogue without the flag keeps every row.
+    let body = get("/v1/search?q=time");
+    assert_eq!((found(&body, "artists").len(), found(&body, "albums").len()), (2, 2));
+    let body = get("/v1/search/suggest?q=time");
+    assert_eq!((typed(&body, "artist").len(), typed(&body, "album").len()), (2, 2));
+    // One song of the second edition is playable: its artist and album stay, shown by that edition.
+    let release = Some(second_release.clone());
+    h.store.browser_playable.borrow_mut().push((second_song.clone(), crate::catalogue::Audio { release, track_id: Some("track-2".into()) }));
+    let cover = Some(format!("/v1/releases/{second_release}/art"));
+    let body = get("/v1/search?q=time&playable=1");
+    assert_eq!(found(&body, "artists").into_iter().map(|a| a.0).collect::<Vec<_>>(), [plays.as_str()]);
+    assert_eq!(found(&body, "albums"), [(plays_group.clone(), cover.clone())]);
+    let body = get("/v1/search/suggest?q=time&playable=1");
+    assert_eq!((typed(&body, "artist"), typed(&body, "album")), (vec![plays.clone()], vec![plays_group.clone()]));
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.iter().find(|i| i["kind"] == "album").unwrap()["art_url"].as_str().map(str::to_owned), cover);
+    // Only the recordings of the rows found are asked about, never the whole catalogue.
+    assert!(h.store.playable_reads.borrow().iter().all(Option::is_some), "a search asked for the whole playable catalogue");
+    // Browser playback off: the flag filters nothing.
+    h.store.browser_playback_armed.set(false);
+    let body = get("/v1/search?q=time&playable=1");
+    assert_eq!((found(&body, "artists").len(), found(&body, "albums").len()), (2, 2));
+}
+
+#[test]
+fn playable_search_and_typeahead_find_lower_ranked_matches_with_bounded_work() {
+    use crate::catalogue_detail::{AlbumInfo, AlbumPage, AlbumTrack, Edition};
+    use crate::catalogue_suggest::Kind;
+    let id = |n: u32| format!("aaaaaaaa-0000-4000-8000-{n:012}");
+    let (mut h, cookie, _) = play_bearer_harness("library:read", false);
+    h.config.private_listening = crate::private_listening::PrivateListening::parse(
+        r#"{"owner_user_id":"user-plays-1","invite_ids":[1],"expires_at":1800000000}"#,
+    );
+    h.store.browser_playback_armed.set(true);
+    let artist = |n: u32| crate::catalogue_search::ArtistHit { mbid: id(n), name: "Artist".into(), r#type: None, country: None };
+    let artists = |n: u32| (0..n).map(|i| artist(100 + i)).collect::<Vec<_>>();
+    let song = |artist: u32| id(1000 + artist);
+    let play = |h: &Harness, mbid: String| {
+        let audio = crate::catalogue::Audio { release: None, track_id: Some("track".into()) };
+        h.store.browser_playable.borrow_mut().push((mbid, audio));
+    };
+    // Every artist holds one song of their own; the member can play the songs named.
+    let give_songs = |h: &Harness, n: u32| {
+        for i in 0..n {
+            h.store.artist_recordings.borrow_mut().insert(id(100 + i), vec![song(100 + i)]);
+        }
+    };
+    give_songs(&h, 60);
+    let get = |path: &str| {
+        let url = || url::Url::parse(&format!("https://example.test{path}")).ok();
+        let path = crate::worker_entry::route_path(worker::Method::Get, path.split('?').next().unwrap().into(), url);
+        let response = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
+        assert_eq!(response.status, 200, "{}", response.body);
+        serde_json::from_str::<serde_json::Value>(&response.body).unwrap()
+    };
+    let names = |body: &serde_json::Value, key: &str| {
+        let items = body[key].as_array().unwrap();
+        items.iter().map(|i| i["mbid"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    let search = |n: u32| h.store.search_results.replace(crate::catalogue_search::SearchResults { artists: artists(n), ..Default::default() });
+    let reads = || std::mem::take(&mut *h.store.artist_reads.borrow_mut()).len();
+    // A playable artist ranked 12th is found past a limit of 1, in the second of three rounds.
+    search(100);
+    play(&h, song(111));
+    let body = get("/v1/search?q=time&type=artist&limit=1&playable=1");
+    assert_eq!(names(&body, "artists"), [id(111)]);
+    assert_eq!(reads(), 18);
+    // The work is bounded: the 30th ranked artist is never asked about, and nothing plays before it.
+    h.store.browser_playable.borrow_mut().clear();
+    play(&h, song(129));
+    let body = get("/v1/search?q=time&type=artist&limit=1&playable=1");
+    assert_eq!(names(&body, "artists"), Vec::<String>::new());
+    assert_eq!(reads(), crate::catalogue_search::PLAYABLE_ARTISTS);
+    assert!(h.store.playable_reads.borrow().iter().flatten().all(|asked| asked.len() <= 9), "a round asked about more than its artists");
+    // A cold large artist costs one bounded lookup: only its first recordings are asked about.
+    let big = id(100);
+    let songs: Vec<String> = (0..20_000).map(|n| id(50_000 + n)).collect();
+    h.store.artist_recordings.borrow_mut().insert(big.clone(), songs.clone());
+    h.store.browser_playable.borrow_mut().clear();
+    play(&h, songs[0].clone());
+    h.store.playable_reads.borrow_mut().clear();
+    assert_eq!(names(&get("/v1/search?q=time&type=artist&limit=1&playable=1"), "artists"), [big.as_str()]);
+    assert_eq!(reads(), 9);
+    assert!(h.store.playable_reads.borrow().iter().flatten().all(|asked| asked.len() <= 5_000 + 8));
+    h.store.browser_playable.borrow_mut().clear();
+    play(&h, songs[6_000].clone());
+    assert_eq!(names(&get("/v1/search?q=time&type=artist&limit=1&playable=1"), "artists"), Vec::<String>::new());
+    reads();
+    // A failed artist read leaves that artist out and stops further rounds; the rest of the
+    // round, and the tracks, are still answered.
+    h.store.browser_playable.borrow_mut().clear();
+    play(&h, song(101));
+    play(&h, song(120));
+    h.store.artist_failures.borrow_mut().insert(id(100));
+    let body = get("/v1/search?q=time&type=artist&limit=5&playable=1");
+    assert_eq!(names(&body, "artists"), [id(101)]);
+    assert_eq!(reads(), 9, "a failed round went on to the next");
+    h.store.artist_failures.borrow_mut().clear();
+    // Albums: an edition keeps its album only with a song it plays itself or from outside the
+    // album; a song only another edition plays does not, as on the album page.
+    let (first, second, elsewhere) = (id(31), id(32), id(39));
+    let edition = |release: &str, song: &str| Edition {
+        releases: vec![release.into()],
+        title: "Album".into(),
+        year: None,
+        countries: Vec::new(),
+        tracks: vec![AlbumTrack {
+            mbid: song.into(),
+            title: "Song".into(),
+            medium_no: 1,
+            track_no: 1,
+            duration_ms: None,
+            artist: None,
+            artist_mbid: None,
+            release_mbid: release.into(),
+            available: false,
+            track_id: None,
+            other_version: false,
+        }],
+    };
+    let page = |group: &str, editions: Vec<Edition>| AlbumPage {
+        album: AlbumInfo {
+            hit: crate::catalogue_search::AlbumHit { mbid: group.into(), title: "Album".into(), r#type: None, year: None, artist_mbid: None, artist: None, art_url: String::new() },
+            release_mbid: None,
+        },
+        requested: None,
+        editions,
+        group: Vec::new(),
+    };
+    let (own, other_edition, outside) = (id(21), id(22), id(23));
+    h.store.group_pages.replace(vec![
+        page(&own, vec![edition(&first, &song(1)), edition(&second, &song(2))]),
+        page(&other_edition, vec![edition(&id(33), &song(3)), edition(&id(34), &song(4))]),
+        page(&outside, vec![edition(&id(35), &song(5))]),
+    ]);
+    let album = |mbid: &str| crate::catalogue_search::AlbumHit { mbid: mbid.into(), title: "Album".into(), r#type: None, year: None, artist_mbid: None, artist: None, art_url: String::new() };
+    h.store.search_results.replace(crate::catalogue_search::SearchResults {
+        albums: vec![album(&other_edition), album(&outside), album(&own)],
+        ..Default::default()
+    });
+    h.store.browser_playable.borrow_mut().clear();
+    let copy = |h: &Harness, mbid: String, release: &str| {
+        let audio = crate::catalogue::Audio { release: Some(release.into()), track_id: Some("track".into()) };
+        h.store.browser_playable.borrow_mut().push((mbid, audio));
+    };
+    copy(&h, song(2), &second);
+    copy(&h, song(3), &id(34));
+    copy(&h, song(5), &elsewhere);
+    let body = get("/v1/search?q=time&type=album&playable=1");
+    assert_eq!(names(&body, "albums"), [outside.clone(), own.clone()]);
+    let covers: Vec<_> = body["albums"].as_array().unwrap().iter().map(|a| a["art_url"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(covers, [format!("/v1/releases/{}/art", id(35)), format!("/v1/releases/{second}/art")]);
+    // A failed edition read hides the albums it could not check; the search still answers.
+    h.store.group_editions_fail.set(true);
+    assert_eq!(names(&get("/v1/search?q=time&type=album&playable=1"), "albums"), Vec::<String>::new());
+    h.store.group_editions_fail.set(false);
+    // Typeahead reads wider for `playable=1`, checks artists in rounds and cuts back to three.
+    let suggestion = |kind, mbid: String| crate::catalogue_suggest::Suggestion {
+        kind,
+        title: "Time".into(),
+        subtitle: String::new(),
+        art_url: None,
+        album_mbid: None,
+        available: None,
+        artists: Vec::new(),
+        artist_credit: None,
+        explicit: None,
+        mbid,
+    };
+    h.store.suggestions.replace((0..9).map(|n| suggestion(Kind::Artist, id(100 + n))).collect());
+    h.store.browser_playable.borrow_mut().clear();
+    for n in [104, 105, 106, 107] {
+        play(&h, song(n));
+    }
+    reads();
+    let body = get("/v1/search/suggest?q=time&playable=1");
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.iter().map(|i| i["mbid"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), [id(104), id(105), id(106)]);
+    assert_eq!(reads(), 9, "typeahead checked more than nine artists");
+    // Without the flag, or with browser playback off, no artist is read at all.
+    get("/v1/search/suggest?q=time");
+    h.store.browser_playback_armed.set(false);
+    get("/v1/search/suggest?q=time&playable=1");
+    get("/v1/search?q=time&type=artist&playable=1");
+    assert_eq!(reads(), 0);
 }

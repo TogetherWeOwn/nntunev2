@@ -5535,10 +5535,38 @@ where
         return unavailable();
     };
     let mbids: Vec<&str> = found.tracks.iter().map(|hit| hit.mbid.as_str()).collect();
-    let browser = match wanted {
-        true => browser_playable(ctx.store, ctx.cfg, &user_id, Some(&mbids)).await,
-        false => Ok(None),
+    // Each artist checked costs a read of its recordings, so only the best ranked are.
+    let artists: Vec<&str> = (found
+        .artists
+        .iter()
+        .take(crate::catalogue_search::PLAYABLE_ARTISTS))
+    .map(|a| a.mbid.as_str())
+    .collect();
+    let groups: Vec<&str> = found.albums.iter().map(|a| a.mbid.as_str()).collect();
+    let tracks = async {
+        match wanted {
+            true => browser_playable(ctx.store, ctx.cfg, &user_id, Some(&mbids)).await,
+            false => Ok(None),
+        }
     };
+    let holders = async {
+        let filtering = wanted && browser_playback_policy(ctx.store, ctx.cfg).is_some();
+        match filtering {
+            true => {
+                let found = playable_holders(
+                    ctx.store,
+                    ctx.cfg,
+                    &user_id,
+                    &groups,
+                    &artists,
+                    parsed.limit,
+                );
+                Some(found.await)
+            }
+            false => None,
+        }
+    };
+    let (browser, holders) = futures_util::future::join(tracks, holders).await;
     let (available, kept) = match browser {
         Ok(Some(available)) => (available, true),
         Ok(None) => {
@@ -5558,13 +5586,22 @@ where
     if kept {
         found.tracks.retain(|t| t.available);
     }
+    if let Some(holders) = &holders {
+        found.artists.retain(|a| holders.artists.contains(&a.mbid));
+        found.albums.retain(|a| holders.groups.contains(&a.mbid));
+    }
     if wanted {
         found.tracks.truncate(parsed.limit);
         found.albums.truncate(parsed.limit);
         found.artists.truncate(parsed.limit);
     }
-    let groups: Vec<&str> = found.albums.iter().map(|a| a.mbid.as_str()).collect();
-    let covers = shown_covers(ctx.store, ctx.cfg, &user_id, bearer, &groups).await;
+    let covers = match holders {
+        Some(holders) => holders.covers,
+        None => {
+            let groups: Vec<&str> = found.albums.iter().map(|a| a.mbid.as_str()).collect();
+            shown_covers(ctx.store, ctx.cfg, &user_id, bearer, &groups).await
+        }
+    };
     for album in &mut found.albums {
         if let Some(cover) = shown_cover(&covers, &album.mbid) {
             album.art_url = cover;
@@ -5689,6 +5726,14 @@ where
     let Some(parsed) = crate::catalogue_suggest::parse_suggest_query(query) else {
         return validation_failed("invalid search query");
     };
+    // `playable=1` reads wider and filters when the caller's browser plays; otherwise it is ignored.
+    let filtering = parsed.playable
+        && bearer.is_none()
+        && browser_playback_policy(ctx.store, ctx.cfg).is_some();
+    let parsed = crate::catalogue_suggest::SuggestQuery {
+        playable: filtering,
+        ..parsed
+    };
     let Ok(mut found) = ctx.store.catalogue_suggest(&parsed).await else {
         return unavailable();
     };
@@ -5697,15 +5742,44 @@ where
         .filter(|s| s.kind == crate::catalogue_suggest::Kind::Track);
     let tracks: Vec<String> = tracks.map(|s| s.mbid.clone()).collect();
     let ids: Vec<&str> = tracks.iter().map(String::as_str).collect();
-    let browser = match parsed.playable && bearer.is_none() {
-        true => browser_playable(ctx.store, ctx.cfg, &user_id, Some(&ids)).await,
-        false => Ok(None),
+    let held = |kind| {
+        let rows = found.iter().filter(move |s| s.kind == kind);
+        rows.map(|s| s.mbid.as_str()).collect::<Vec<_>>()
     };
+    let (groups, artists) = (
+        held(crate::catalogue_suggest::Kind::Album),
+        held(crate::catalogue_suggest::Kind::Artist),
+    );
+    let tracks = async {
+        match filtering {
+            true => browser_playable(ctx.store, ctx.cfg, &user_id, Some(&ids)).await,
+            false => Ok(None),
+        }
+    };
+    let holders = async {
+        let artists = &artists[..artists
+            .len()
+            .min(crate::catalogue_suggest::PLAYABLE_ARTISTS)];
+        let most = crate::catalogue_suggest::ARTISTS_SHOWN;
+        let found = playable_holders(ctx.store, ctx.cfg, &user_id, &groups, artists, most);
+        match filtering {
+            true => Some(found.await),
+            false => None,
+        }
+    };
+    let (browser, holders) = futures_util::future::join(tracks, holders).await;
     let available = match browser {
         Ok(Some(available)) => {
             found.retain(|s| {
-                s.kind != crate::catalogue_suggest::Kind::Track || available.contains(&s.mbid)
+                use crate::catalogue_suggest::Kind;
+                match (s.kind, &holders) {
+                    (Kind::Track, _) => available.contains(&s.mbid),
+                    (Kind::Album, Some(holders)) => holders.groups.contains(&s.mbid),
+                    (Kind::Artist, Some(holders)) => holders.artists.contains(&s.mbid),
+                    (_, None) => true,
+                }
             });
+            crate::catalogue_suggest::trim(&mut found);
             available
         }
         Ok(None) => match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &ids).await {
@@ -5719,11 +5793,14 @@ where
     items
         .iter_mut()
         .for_each(|s| s.explicit = flags.get(&s.mbid).copied().flatten());
-    let groups: Vec<&str> = (items.iter())
-        .filter(|s| s.kind == crate::catalogue_suggest::Kind::Album)
-        .map(|s| s.mbid.as_str())
-        .collect();
-    let covers = shown_covers(ctx.store, ctx.cfg, &user_id, bearer, &groups).await;
+    let covers = match holders {
+        Some(holders) => holders.covers,
+        None => {
+            let albums = (items.iter()).filter(|s| s.kind == crate::catalogue_suggest::Kind::Album);
+            let groups: Vec<&str> = albums.map(|s| s.mbid.as_str()).collect();
+            shown_covers(ctx.store, ctx.cfg, &user_id, bearer, &groups).await
+        }
+    };
     for item in &mut items {
         if let Some(cover) = shown_cover(&covers, &item.mbid) {
             item.art_url = Some(cover);
@@ -6140,6 +6217,129 @@ fn shown_cover(covers: &std::collections::HashMap<String, String>, group: &str) 
     covers
         .get(group)
         .and_then(|release| crate::catalogue::release_art_path(release))
+}
+
+/// The albums and artists a search found that hold a track the browser can play, and the
+/// edition each album shows. Only the rows' own recordings are asked about, never the whole
+/// playable catalogue. A lookup that fails leaves what it could not check out: the row is
+/// not offered, and the answer is not a 503.
+#[derive(Default)]
+struct Holders {
+    groups: std::collections::HashSet<String>,
+    artists: std::collections::HashSet<String>,
+    covers: std::collections::HashMap<String, String>,
+}
+
+/// An artist's recordings asked about at most this many, so one huge catalogue costs one
+/// bounded lookup.
+const ARTIST_ASKED: usize = 5_000;
+/// Artists are checked in at most this many rounds, best ranked first, each round's reads
+/// running together; checking stops once enough artists play, or after a failed read.
+const ARTIST_ROUNDS: usize = 3;
+
+async fn playable_holders(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    groups: &[&str],
+    artists: &[&str],
+    most_artists: usize,
+) -> Holders {
+    let albums = held_albums(store, cfg, user_id, groups);
+    let artists = held_artists(store, cfg, user_id, artists, most_artists);
+    let ((groups, covers), artists) = futures_util::future::join(albums, artists).await;
+    Holders {
+        groups,
+        artists,
+        covers,
+    }
+}
+
+async fn held_albums(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    groups: &[&str],
+) -> (
+    std::collections::HashSet<String>,
+    std::collections::HashMap<String, String>,
+) {
+    let mut seen = std::collections::HashSet::new();
+    let groups: Vec<&str> = (groups.iter().copied())
+        .filter(|g| crate::catalogue::is_catalogue_mbid(g) && seen.insert(*g))
+        .take(SHOWN_COVER_GROUPS)
+        .collect();
+    if groups.is_empty() {
+        return Default::default();
+    }
+    let Ok(pages) = store.group_editions(&groups).await else {
+        return Default::default();
+    };
+    let mut asked: Vec<&str> = pages.iter().flat_map(|p| p.recordings()).collect();
+    asked.sort_unstable();
+    asked.dedup();
+    let Ok(Some(available)) = browser_playable(store, cfg, user_id, Some(&asked)).await else {
+        return Default::default();
+    };
+    let mut held = std::collections::HashSet::new();
+    let mut covers = std::collections::HashMap::new();
+    for page in pages {
+        let group = page.album.hit.mbid.clone();
+        let (shown, playable) = page.shown_playable(&available);
+        if playable {
+            held.insert(group.clone());
+        }
+        if let Some(release) = shown {
+            covers.insert(group, release);
+        }
+    }
+    (held, covers)
+}
+
+async fn held_artists(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    artists: &[&str],
+    most: usize,
+) -> std::collections::HashSet<String> {
+    let mut held = std::collections::HashSet::new();
+    for round in artists.chunks(artists.len().div_ceil(ARTIST_ROUNDS).max(1)) {
+        let lists =
+            futures_util::future::join_all(round.iter().map(|a| store.artist_recordings(a)));
+        let lists = lists.await;
+        let failed = lists.iter().any(Result::is_err);
+        let lists: Vec<(&str, Vec<String>)> = (round.iter().zip(lists))
+            .filter_map(|(artist, list)| Some((*artist, list.ok()?)))
+            .collect();
+        let asked = |list: &Vec<String>| -> Vec<String> {
+            list.iter().take(ARTIST_ASKED).cloned().collect()
+        };
+        let mut every: Vec<String> = lists.iter().flat_map(|(_, list)| asked(list)).collect();
+        every.sort_unstable();
+        every.dedup();
+        if !every.is_empty() {
+            let every: Vec<&str> = every.iter().map(String::as_str).collect();
+            let Ok(Some(available)) = browser_playable(store, cfg, user_id, Some(&every)).await
+            else {
+                break;
+            };
+            let plays = |list: &Vec<String>| {
+                list.iter()
+                    .take(ARTIST_ASKED)
+                    .any(|r| available.contains(r))
+            };
+            held.extend(
+                (lists.iter())
+                    .filter(|(_, list)| plays(list))
+                    .map(|(artist, _)| artist.to_string()),
+            );
+        }
+        if failed || held.len() >= most {
+            break;
+        }
+    }
+    held
 }
 
 fn browser_playback_policy<'c>(
@@ -10714,7 +10914,10 @@ pub(crate) mod tests {
             RefCell<crate::catalogue_charts::Candidates<crate::catalogue_search::AlbumHit>>,
         chart_reads: RefCell<Vec<(crate::catalogue_charts::Chart, u64)>>,
         catalogue_only: RefCell<Vec<Option<Vec<String>>>>,
-        artist_recordings: RefCell<Vec<String>>,
+        artist_recordings: RefCell<HashMap<String, Vec<String>>>,
+        artist_reads: RefCell<Vec<String>>,
+        artist_failures: RefCell<HashSet<String>>,
+        group_editions_fail: Cell<bool>,
         search_limits: RefCell<Vec<usize>>,
         playable_reads: RefCell<Vec<Option<Vec<String>>>>,
         member_hidden: RefCell<Vec<(String, crate::preference_rows::HiddenRow)>>,
@@ -13310,8 +13513,17 @@ pub(crate) mod tests {
         ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
             Ok(self.suggestions.borrow().clone())
         }
-        async fn artist_recordings(&self, _: &str) -> Result<Vec<String>, StoreError> {
-            Ok(self.artist_recordings.borrow().clone())
+        async fn artist_recordings(&self, mbid: &str) -> Result<Vec<String>, StoreError> {
+            self.artist_reads.borrow_mut().push(mbid.to_owned());
+            if self.artist_failures.borrow().contains(mbid) {
+                return Err(StoreError);
+            }
+            Ok(self
+                .artist_recordings
+                .borrow()
+                .get(mbid)
+                .cloned()
+                .unwrap_or_default())
         }
         async fn new_releases(
             &self,
@@ -13341,6 +13553,9 @@ pub(crate) mod tests {
             &self,
             _: &[&str],
         ) -> Result<Vec<crate::catalogue_detail::AlbumPage>, StoreError> {
+            if self.group_editions_fail.get() {
+                return Err(StoreError);
+            }
             Ok(self.group_pages.borrow().clone())
         }
         async fn artist_extras(

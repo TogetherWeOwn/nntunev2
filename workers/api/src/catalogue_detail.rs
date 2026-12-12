@@ -331,6 +331,12 @@ impl AlbumPage {
         self.resolve(available).0.release_mbid
     }
 
+    /// The release this album shows, and whether the caller can play a track on it.
+    pub fn shown_playable(self, available: &Playable) -> (Option<String>, bool) {
+        let (info, tracks, _) = self.resolve(available);
+        (info.release_mbid, tracks.iter().any(|t| t.available))
+    }
+
     fn resolve(mut self, available: &Playable) -> (AlbumInfo, Vec<AlbumTrack>, Vec<Version>) {
         let album = self.releases();
         let mut editions = std::mem::take(&mut self.editions);

@@ -56,9 +56,10 @@ mod suggest_cache {
     pub(super) const BUDGET_MS: u64 = 2_000;
     pub(super) const TTL_SECONDS: u32 = 3_600;
 
-    pub(super) fn key(q: &str) -> String {
+    pub(super) fn key(q: &str, wide: bool) -> String {
         let q = url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>();
-        format!("https://suggest.cache.invalid/v1/search/suggest?q={q}")
+        let wide = if wide { "&wide=1" } else { "" };
+        format!("https://suggest.cache.invalid/v1/search/suggest?q={q}{wide}")
     }
 }
 
@@ -7710,7 +7711,7 @@ impl Store for PgStore {
     ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
         Self::bounded(
             async {
-                let key = suggest_cache::key(&query.q);
+                let key = suggest_cache::key(&query.q, query.playable);
                 let cache = Some(key.as_str());
                 if let Some(hit) = catalogue_cache::get(cache).await {
                     return Ok(hit);
