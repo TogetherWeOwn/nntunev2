@@ -2065,7 +2065,7 @@ pub trait Store {
         &self,
         _kind: crate::catalogue_detail::Kind,
         _mbid: &str,
-        _only: Option<&[String]>,
+        _only: Option<&crate::catalogue::Playable>,
     ) -> impl Future<Output = Result<Option<crate::catalogue_detail::Page>, StoreError>> {
         async { Ok(None) }
     }
@@ -5859,8 +5859,7 @@ where
             Err(_) => return unavailable(),
         };
     }
-    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.recordings().cloned().collect());
-    let page = match ctx.store.catalogue_page(kind, mbid, scope.as_deref()).await {
+    let page = match ctx.store.catalogue_page(kind, mbid, only.as_ref()).await {
         Ok(Some(page)) => page,
         Ok(None) => return not_found(),
         Err(_) => return unavailable(),
@@ -13330,11 +13329,11 @@ pub(crate) mod tests {
             &self,
             _: crate::catalogue_detail::Kind,
             _: &str,
-            only: Option<&[String]>,
+            only: Option<&crate::catalogue::Playable>,
         ) -> Result<Option<crate::catalogue_detail::Page>, StoreError> {
             self.catalogue_only
                 .borrow_mut()
-                .push(only.map(<[String]>::to_vec));
+                .push(only.map(|p| p.recordings().cloned().collect()));
             Ok(self.detail_page.borrow().clone())
         }
         async fn group_editions(
