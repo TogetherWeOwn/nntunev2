@@ -1116,16 +1116,22 @@ needs the gateway header `X-NNTune-Test-Site-Key` (the first 43 hex characters
 of HMAC-SHA256 of `ts-nntunev2-pr<N>:<head sha>` under `TEST_SITE_KEY_SEED`,
 which changes on every push); without it the site answers 404.
 
+`e2e/scripts/preview-signed-in-shots.mjs` does the whole check in one process:
+it derives the key from `TEST_SITE_KEY_SEED` in its environment (never an
+argument), mints an `example.test` member, and loads pages in Chromium with the
+key sent to the preview origin only and the session as the
+`__Host-nntune-session` cookie. It saves screenshots and prints only HTTP
+statuses and file paths, with the seed, key and session redacted:
+
 ```sh
-curl -sS -X POST "https://ts-nntunev2-pr<N>-web.<subdomain>.workers.dev/api/test-accounts" \
-  -H "X-NNTune-Test-Site-Key: $KEY" -H 'content-type: application/json' \
-  -d '{"email":"member-1@example.test"}'   # 201 {"email","session"}
+TEST_SITE_KEY_SEED=... node e2e/scripts/preview-signed-in-shots.mjs --pr <N> \
+  --sha <preview head sha> --subdomain <subdomain> --out <dir> [--path /artist/<mbid>]...
 ```
 
-Set `session` as the `__Host-nntune-session` cookie (Secure, path `/`, no
-domain) and send the gateway header with every browser request, for example
-Playwright's `extraHTTPHeaders`. Only `example.test` mailboxes mint and a used
-address answers 422; never print the session value.
+The seed lives only in the `staging` Environment, so the helper runs where the
+owner provides it; no task thread has it. Never put the key, seed or session in
+chat, logs or arguments, and never send the key to another origin. A used
+address answers 422 on mint, so each run mints a fresh mailbox.
 
 Previews also carry a small invented catalogue (not MusicBrainz data): artists
 `e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with a

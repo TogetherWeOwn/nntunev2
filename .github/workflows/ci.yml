@@ -1373,6 +1373,8 @@ jobs:
           python3 -m unittest discover -s .github/scripts -p test_deploy_test_site.py
           node --check .github/scripts/test_site_gateway.mjs
           node --check .github/scripts/test_site_app.mjs
+          node --check e2e/scripts/preview-signed-in-shots.mjs
+          node --test e2e/scripts/preview-signed-in-shots.test.mjs
       - name: Unit-test the production secret-shape guard
         run: node --test ci/test-check-production-secrets-shape.mjs
       - name: Run the production secret-shape gate on the committed config
