@@ -55,32 +55,44 @@ def fixture_objects():
         yield name, data
 
 
+def check_existing_database(maintenance, db, runtime):
+    state = json.loads(maintenance.locked(db, f"""
+        SELECT json_build_object(
+            'database', d.oid IS NOT NULL,
+            'runtime', r.oid IS NOT NULL,
+            'owned', pg_get_userbyid(d.datdba) = current_user,
+            'db_marker', shobj_description(d.oid, 'pg_database'),
+            'role_marker', shobj_description(r.oid, 'pg_authid'),
+            'isolated', d.datallowconn AND r.rolcanlogin AND NOT r.rolsuper
+                AND has_database_privilege(r.oid, d.oid, 'CONNECT')
+                AND NOT has_database_privilege(r.oid, d.oid, 'CREATE')
+                AND NOT EXISTS (
+                    SELECT FROM pg_database WHERE datallowconn
+                    AND datname IN ('nntunev2_staging', 'nntunev2_production')
+                    AND has_database_privilege(r.oid, oid, 'CONNECT')
+                )
+        )
+        FROM (SELECT 1) AS site
+        LEFT JOIN pg_database d ON d.datname = '{db}'
+        LEFT JOIN pg_roles r ON r.rolname = '{runtime}';
+    """))
+    if state['database'] is False and state['runtime'] is False:
+        return False
+    # Only reuse a pair whose original creation time the expiry sweep can read.
+    marker = state['db_marker']
+    if (state['database'] is not True or state['runtime'] is not True
+            or state['owned'] is not True or state['isolated'] is not True
+            or not marker or marker != state['role_marker'] or not marker.startswith(MARKER)
+            or sweep.ts(marker[len(MARKER):]) is None):
+        raise ValueError('incomplete or unowned test-site database')
+    return True
+
+
 def seed_database(site):
     db = f'{site}-db'
     runtime = f'{site}-runtime'
     maintenance = connect()
-    state = maintenance.locked(db, f"""
-        SELECT CASE
-            WHEN d.oid IS NULL AND r.oid IS NULL THEN 'new'
-            WHEN pg_get_userbyid(d.datdba) = current_user AND d.datallowconn
-             AND r.rolcanlogin AND NOT r.rolsuper
-             AND shobj_description(d.oid, 'pg_database') LIKE '{MARKER}_%'
-             AND shobj_description(d.oid, 'pg_database') = shobj_description(r.oid, 'pg_authid')
-             AND has_database_privilege(r.oid, d.oid, 'CONNECT')
-             AND NOT has_database_privilege(r.oid, d.oid, 'CREATE')
-             AND NOT EXISTS (
-                 SELECT FROM pg_database WHERE datallowconn
-                 AND datname IN ('nntunev2_staging', 'nntunev2_production')
-                 AND has_database_privilege(r.oid, oid, 'CONNECT')
-             ) THEN 'reuse'
-            ELSE 'invalid'
-        END
-        FROM (SELECT 1) AS site
-        LEFT JOIN pg_database d ON d.datname = '{db}'
-        LEFT JOIN pg_roles r ON r.rolname = '{runtime}';
-    """).strip()
-    if state not in ('new', 'reuse'):
-        raise ValueError('incomplete or unowned test-site database')
+    reuse = check_existing_database(maintenance, db, runtime)
 
     admin = connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL'])
     owner = {**admin, 'PGDATABASE': db}
@@ -90,7 +102,7 @@ def seed_database(site):
     username = runtime + (f'.{branch_suffix}' if branch_suffix else '')
     origin = {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
               'scheme': 'postgres', 'user': username}
-    if state == 'reuse':
+    if reuse:
         rows = schema.parse_rows(psql(owner, 'SET search_path TO pg_catalog;\n' + schema.ROWS_SQL))
         if not schema.compare(schema.load_expected(), rows):
             raise ValueError('test-site database schema differs from the app manifest')

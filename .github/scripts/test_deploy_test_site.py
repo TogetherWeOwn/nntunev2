@@ -102,7 +102,10 @@ class PreviewRerun(unittest.TestCase):
             'PGHOST': 'db.invalid', 'PGPORT': '5432', 'PGUSER': 'admin.branch',
         }))
         self.db = self.enterContext(patch.object(site, 'connect')).return_value
-        self.db.locked.return_value = 'reuse'
+        marker = site.MARKER + '2026-12-10T12:00:00+00:00'
+        self.catalog = {'database': True, 'runtime': True, 'owned': True, 'isolated': True,
+                        'db_marker': marker, 'role_marker': marker}
+        self.db.locked.return_value = json.dumps(self.catalog)
         self.psql = self.enterContext(patch.object(site, 'psql'))
         self.psql.return_value = json.dumps([[name, digest] for name, digest, _ in load_expected()])
         self.publish = self.enterContext(patch.object(site, 'publish'))
@@ -134,7 +137,7 @@ class PreviewRerun(unittest.TestCase):
         site.deploy('pr8', 'b' * 40, 'nntune', self.artifact)
 
     def test_fresh_site_still_seeds_a_new_database_and_runtime(self):
-        self.db.locked.return_value = 'new'
+        self.db.locked.return_value = json.dumps({'database': False, 'runtime': False})
         self.psql.return_value = '0'
         with patch.object(site, 'load_entries', return_value=[]):
             origin, password = site.seed_database('ts-nntunev2-pr8')
@@ -158,11 +161,26 @@ class PreviewRerun(unittest.TestCase):
         self.smoke.assert_called_once()
 
     def test_refuses_unowned_or_incomplete_database(self):
-        self.db.locked.return_value = 'invalid'
+        for change in ({'owned': False}, {'database': False}, {'runtime': False}, {'isolated': False},
+                       {'db_marker': None}, {'role_marker': None},
+                       {'role_marker': site.MARKER + '2026-12-11T12:00:00+00:00'}):
+            with self.subTest(change=change):
+                self.assert_rejected_before_seed(change)
+
+    def test_refuses_matching_markers_the_sweep_cannot_date(self):
+        for marker in ('unrelated', site.MARKER, site.MARKER + 'oops'):
+            with self.subTest(marker=marker):
+                self.assert_rejected_before_seed({'db_marker': marker, 'role_marker': marker})
+
+    def assert_rejected_before_seed(self, change):
+        self.db.locked.reset_mock()
+        self.db.locked.return_value = json.dumps({**self.catalog, **change})
         with self.assertRaisesRegex(site.StageError, 'PlanetScale'):
             self.deploy()
+        self.db.locked.assert_called_once()
         self.psql.assert_not_called()
         self.publish.assert_not_called()
+        self.assertTrue(all(call.args[0] == 'GET' for call in self.cloud.http.call_args_list))
 
     def test_refuses_stale_schema(self):
         self.psql.return_value = '[]'
