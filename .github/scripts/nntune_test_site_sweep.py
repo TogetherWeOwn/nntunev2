@@ -21,6 +21,22 @@ MARKER = "nntune-test-site:"
 FIXTURE_NAMES = ("tone-a.flac", "tone-b.flac")
 
 
+class MissingCredential(Exception):
+    """A required secret reached the job blank; carries only its name."""
+
+
+def credential(name):
+    value = os.environ.get(name, "")
+    if not value.strip():
+        raise MissingCredential(name)
+    return value
+
+
+def missing_credential_exit(exc):
+    return (f"{exc} is empty; set it as a staging environment secret. "
+            "No test-site resources were touched.")
+
+
 class NNTuneCloudflare(sweep.Cloudflare):
     def get_all(self, path, key=None):
         # NNTune has no D1 sites and its deployment token has no D1 permission.
@@ -153,8 +169,8 @@ def main(argv):
         sweep_args.extend(("--only", args.only))
     if args.expire_now:
         sweep_args.extend(("--max-hours", "-1"))
+    cloud = NNTuneCloudflare(credential("CLOUDFLARE_API_TOKEN"), credential("CLOUDFLARE_ACCOUNT_ID"))
     databases = connect()
-    cloud = NNTuneCloudflare(os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"])
     if args.verify_absent:
         assert_absent(args.only, cloud, databases)
         print(json.dumps({"cleanup": "absent", "site": args.only}))
@@ -166,5 +182,7 @@ def main(argv):
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
+    except MissingCredential as exc:
+        sys.exit(missing_credential_exit(exc))
     except (ApplyError, KeyError, ValueError, RuntimeError):
         sys.exit("NNTune test-site sweep failed; provider details redacted")

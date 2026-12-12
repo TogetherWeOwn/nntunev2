@@ -141,3 +141,14 @@ class PlanetScaleSweep(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 site.main(args)
         connect.assert_not_called()
+
+    @patch.object(site, "connect")
+    def test_empty_cloudflare_token_stops_before_any_provider_call(self, connect):
+        for token in ("", "  \n"):
+            with patch.dict(site.os.environ, {"CLOUDFLARE_API_TOKEN": token, "CLOUDFLARE_ACCOUNT_ID": "acct"}):
+                with self.assertRaises(site.MissingCredential) as raised:
+                    site.main(["--apply"])
+            message = site.missing_credential_exit(raised.exception)
+            self.assertIn("CLOUDFLARE_API_TOKEN is empty", message)
+            self.assertNotIn("acct", message)
+        connect.assert_not_called()
