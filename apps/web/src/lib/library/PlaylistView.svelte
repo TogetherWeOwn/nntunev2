@@ -27,6 +27,7 @@
 	import { memberPlaylists, type PlaylistRead } from './member-playlists.svelte.js';
 	import { playlistActions, playlistHref } from './playlist-menu.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
+	import { preferences } from '../settings/preferences.svelte.js';
 	import { playlistDialogs } from './playlist-dialogs.svelte.js';
 	import { moved, trackRow, unavailable } from './playlist-rows.js';
 	import RecommendedSongs from './RecommendedSongs.svelte';
@@ -58,7 +59,7 @@
 	const arranged = $derived(arrangeRows(rows, { sort, query }));
 	const tracksByKey = $derived(new Map(entries.map((track) => [track.mbid, track])));
 	const shown = $derived(arranged.map((row) => tracksByKey.get(row.key)!));
-	const playable = $derived(shown.filter((track) => track.available));
+	const playable = $derived(shown.filter((track) => track.available && (preferences.explicit || !track.explicit)));
 	const inPlaylist = $derived(playable.some((track) => playId(track) === playingId));
 	const playing = $derived(inPlaylist && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
 	const reorderable = $derived(own && sort === 'custom' && !query.trim() && rows.length > 1);
@@ -138,7 +139,11 @@
 		void memberPlaylists.reorderTracks(id, moved(trackIds, from, to));
 	}
 
-	const playFrom = (index: number) => playTracks(player, shown, index);
+	function playFrom(index: number) {
+		const chosen = shown[index]!;
+		const queue = shown.filter((track) => track === chosen || preferences.explicit || !track.explicit);
+		return playTracks(player, queue, queue.indexOf(chosen));
+	}
 
 	async function copyLink() {
 		try {
@@ -201,7 +206,7 @@
 		</CollectionHeader>
 		{#snippet enhance()}<button type="button" class="pill" disabled={!trackIds.length} onclick={enhanceAction(id).run}>Enhance</button>{/snippet}
 		<ActionRow {playing} canPlay={playable.length > 0} playLabel={`Play ${playlist.name}`} {menu} extra={own ? enhance : undefined}
-			onplay={() => (inPlaylist ? void player.media.playCurrent() : playable.length && playFrom(firstPlayIndex(shown)))}
+			onplay={() => (inPlaylist ? void player.media.playCurrent() : playable.length && playFrom(shown.indexOf(playable[firstPlayIndex(playable)]!)))}
 			onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => { const mixed = shuffled(playable); void playTracks(player, mixed, firstPlayIndex(mixed)); }}
 			bind:query bind:sort bind:view sorts={rows.length ? sortChoices(rows) : undefined} />
