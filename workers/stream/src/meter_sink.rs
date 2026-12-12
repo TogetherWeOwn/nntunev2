@@ -162,10 +162,7 @@ impl MeterBook {
     /// Gives a parked play its slot back before its next range is recorded, so
     /// that range adds to the bytes it has already reported.
     pub fn restore(&mut self, play_id: &str, play: PlayMeter, now_unix: u64) {
-        if !self.plays.contains_key(play_id)
-            && !forgotten(play.updated_at, now_unix)
-            && self.make_room(now_unix)
-        {
+        if !self.plays.contains_key(play_id) && self.make_room(now_unix) {
             self.plays.insert(play_id.to_string(), play);
         }
     }
@@ -482,6 +479,14 @@ mod tests {
         assert!(book.record(&interval("play-1", "track-1", 5, 40), 500));
         assert_eq!(book.pending_windows()[0].union_bytes, 40);
         assert_eq!(book.plays.len(), MAX_TRACKED_PLAYS);
+
+        // A stored copy counts however old it is, as a play still in the book does.
+        let parked: BTreeMap<_, _> = book.take_parked().into_iter().collect();
+        acknowledge(&mut book);
+        let later = 500 + 2 * FLUSHED_RETENTION_SECS;
+        book.restore("play-2", parked["play-2"].clone(), later);
+        assert!(book.record(&interval("play-2", "track-1", 10, 25), later));
+        assert_eq!(book.pending_windows()[0].union_bytes, 25);
     }
 
     #[test]
