@@ -139,9 +139,17 @@ liveSuite('live catalogue', () => {
       await expect(page.getByRole('button', { name: 'Play Taylor Swift', exact: true })).toBeVisible();
       await expect(page.getByRole('heading', { level: 2, name: 'About', exact: true })).toBeVisible();
     });
-    await journey.step('discography lists each edition as its own album card', async () => {
+    await journey.step('discography switches from songs to a filtered album grid', async () => {
       await page.goto(`${ARTIST}/discography`);
-      const links = page.locator('main article a.title[href^="/album/"]');
+      const sort = page.getByRole('button', { name: 'Sort and view' });
+      await sort.click();
+      await page.getByRole('menuitemcheckbox', { name: 'List' }).click();
+      await expect(page.locator('main article ol').first()).toBeVisible();
+      await page.getByRole('button', { name: /^Release type:/ }).click();
+      await page.getByRole('menuitemcheckbox', { name: 'Albums', exact: true }).click();
+      await sort.click();
+      await page.getByRole('menuitemcheckbox', { name: 'Grid' }).click();
+      const links = cards(page, 'album');
       await expect(links.first()).toBeVisible();
       const hrefs = await links.evaluateAll((all) => all.map((a) => a.getAttribute('href')));
       expect(new Set(hrefs).size).toBe(hrefs.length);

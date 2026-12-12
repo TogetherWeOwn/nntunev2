@@ -25,34 +25,7 @@ const TOP_TRACKS: usize = 10;
 pub(crate) const ARTIST_SQL: &str =
     "SELECT mbid::text AS mbid, name, type, country::text AS country \
      FROM mb_artist WHERE mbid = $1::text::uuid";
-const ARTIST_ALBUMS_SQL: &str =
-    "WITH grp AS (SELECT g.mbid, g.name, g.\"type\", g.artist_mbid, h.year \
-       FROM (SELECT gid, year FROM (SELECT r.release_group_mbid AS gid, min(r.year) AS year, \
-           rank() OVER (ORDER BY min(r.year) DESC NULLS LAST) AS rk FROM mb_release r \
-         WHERE r.artist_mbid = $1::text::uuid AND r.release_group_mbid IS NOT NULL \
-           AND ($2::text[] IS NULL OR r.release_group_mbid IN (SELECT r2.release_group_mbid \
-             FROM mb_track t JOIN mb_release r2 ON r2.mbid = t.release_mbid \
-             WHERE t.recording_mbid = ANY($2::text[]::uuid[]))) \
-         GROUP BY r.release_group_mbid) x WHERE rk <= 200) h \
-       JOIN mb_release_group g ON g.mbid = h.gid WHERE g.\"type\" IS NOT NULL \
-       ORDER BY h.year DESC NULLS LAST, g.name ASC, g.mbid ASC LIMIT 200), \
-     rel AS (SELECT r.release_group_mbid AS gid, r.mbid, r.title, r.year, \
-         array_agg(t.recording_mbid ORDER BY t.medium_no, t.track_no) AS rec \
-       FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
-       WHERE r.release_group_mbid IN (SELECT mbid FROM grp) \
-       GROUP BY r.release_group_mbid, r.mbid, r.title, r.year), \
-     ed AS (SELECT gid, rec, min(mbid::text) AS release_mbid, min(year) AS year, \
-         (array_agg(title ORDER BY length(title) DESC, mbid ASC))[1] AS title, \
-         min(min(year)) OVER (PARTITION BY gid) AS first_year, \
-         row_number() OVER (PARTITION BY gid ORDER BY min(year) ASC NULLS LAST, min(mbid::text)) = 1 AS original \
-       FROM rel GROUP BY gid, rec, COALESCE(year::text, mbid::text)) \
-     SELECT grp.mbid::text AS mbid, ed.title, grp.\"type\" AS type, ed.year, \
-       grp.artist_mbid::text AS artist_mbid, a.name AS artist, ed.release_mbid, \
-       cardinality(ed.rec) AS track_count, COALESCE(ed.year > ed.first_year, false) AS reissue, ed.original \
-     FROM ed JOIN grp ON grp.mbid = ed.gid LEFT JOIN mb_artist a ON a.mbid = grp.artist_mbid \
-     WHERE $2::text[] IS NULL OR ed.rec && $2::text[]::uuid[] \
-     ORDER BY grp.year DESC NULLS LAST, grp.name ASC, grp.mbid ASC, \
-       ed.year ASC NULLS LAST, ed.release_mbid ASC LIMIT 500";
+const ARTIST_ALBUMS_SQL: &str = include_str!("artist_albums.sql");
 pub(crate) const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, release_type, \
          row_number() OVER (PARTITION BY COALESCE(release_group_mbid, mbid) \
            ORDER BY year ASC NULLS LAST, mbid ASC) AS n \

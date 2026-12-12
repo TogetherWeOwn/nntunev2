@@ -95,16 +95,27 @@ test('an unknown artist says so and a failure shows its reference', async ({ pag
 	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Paper Satellites');
 });
 
-test('the discography page lists every release, filters them and shares the artist states', async ({ page, origin }) => {
+test('discography shows songs, sorts and filters the grid and shares artist states', async ({ page, origin }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await open(page, origin, artists[0].mbid, true);
 	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Aurora Signals');
-	await expect(page.getByText('Discography', { exact: true })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'Back to artist' })).toHaveAttribute('href', `/artist/${artists[0].mbid}`);
+	await expect(page.getByRole('heading', { level: 1 }).getByRole('link')).toHaveAttribute('href', `/artist/${artists[0].mbid}`);
+	await expect(page.getByRole('list', { name: 'Northern Drift tracks' }).getByRole('listitem')).toHaveCount(2);
+	const sort = page.getByRole('button', { name: 'Sort and view' });
+	await sort.click();
+	await page.getByRole('menuitemcheckbox', { name: 'Grid' }).click();
 	const releases = page.getByRole('region', { name: 'Releases' }).getByRole('link');
 	await expect(releases).toHaveText(['Northern Drift', 'Glass Harbor']);
-	await page.getByRole('button', { name: 'Singles and EPs' }).click();
+	await sort.click();
+	await page.getByRole('menuitemcheckbox', { name: 'Title' }).click();
+	await expect(releases).toHaveText(['Glass Harbor', 'Northern Drift']);
+	await page.getByRole('button', { name: 'Release type: All' }).click();
+	await page.getByRole('menuitemcheckbox', { name: 'Singles and EPs' }).click();
 	await expect(releases).toHaveText(['Glass Harbor']);
+	await sort.click();
+	await page.getByRole('menuitemcheckbox', { name: 'List' }).click();
+	await expect(page.getByRole('list', { name: 'Glass Harbor tracks' })).toBeVisible();
+	await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Glass Harbor']);
 	const { violations } = await new AxeBuilder({ page }).analyze();
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
 

@@ -18,11 +18,11 @@
 	type RowLike = { liked: boolean; pending: boolean; toggle: () => void | Promise<void> };
 
 	let {
-		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
+		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', showArt = true, likes,
 		onplaynext, onqueue, onradio, oncopylink, onshare, onmove, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
 	}: {
 		rows: readonly TrackRow[]; label: string; onplay: (row: TrackRow) => void;
-		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
+		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact'; showArt?: boolean;
 		likes?: (row: TrackRow) => RowLike | undefined;
 		onplaynext?: (row: TrackRow) => void; onqueue?: (row: TrackRow) => void; onradio?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void; onshare?: (row: TrackRow) => void;
 		onmove?: (from: number, to: number) => void;
@@ -230,7 +230,7 @@
 					{:else}<span class="number">{row.number ?? index + 1}</span>{/if}
 				</span>
 				<span class="title-cell">
-					<Artwork src={row.artUrl} sizes="2.5rem" alt="" class="art" />
+					{#if showArt}<Artwork src={row.artUrl} sizes="2.5rem" alt="" class="art" />{/if}
 					<span class="text">
 						{#if row.playable}<span class="title">{row.title}{#if current}<span class="nt-visually-hidden">, now playing</span>{/if}</span>
 						{:else}<span class="title">{row.title}</span>{/if}

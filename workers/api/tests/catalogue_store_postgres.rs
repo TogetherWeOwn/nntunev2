@@ -1535,6 +1535,10 @@ async fn mirror_client() -> Client {
              CREATE TEMP TABLE mb_recording (mbid uuid PRIMARY KEY, title text, duration_ms integer);
              CREATE TEMP TABLE mb_recording_display_title (recording_mbid uuid PRIMARY KEY, title text);
              CREATE TEMP TABLE mb_track (release_mbid uuid, recording_mbid uuid, medium_no smallint, track_no smallint, PRIMARY KEY (release_mbid, medium_no, track_no));
+             CREATE TEMP TABLE mb_release_group_info (release_group_mbid uuid PRIMARY KEY, first_release_date date, secondary_types smallint);
+             CREATE TEMP TABLE mb_release_barcode (release_mbid uuid PRIMARY KEY);
+             CREATE TEMP TABLE mb_release_label (release_mbid uuid PRIMARY KEY, label_mbid uuid);
+             CREATE TEMP TABLE mb_recording_isrc (recording_mbid uuid PRIMARY KEY);
              CREATE TEMP TABLE mb_release_info (release_mbid uuid PRIMARY KEY, release_date date, release_prec smallint, country char(2))",
         )
         .await
@@ -1660,7 +1664,7 @@ async fn album_page_lists_each_edition_and_opens_the_one_asked_for() {
 }
 
 #[tokio::test]
-async fn artist_page_lists_each_edition_as_its_own_card() {
+async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
     const GROUP: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     const NEWER_GROUP: &str = "ffffffff-ffff-4fff-8fff-ffffffffffff";
     const PRESSING: &str = "11111111-1111-4111-8111-111111111111";
@@ -1668,20 +1672,36 @@ async fn artist_page_lists_each_edition_as_its_own_card() {
     const UNDATED: &str = "33333333-3333-4333-8333-333333333333";
     const NEWER: &str = "44444444-4444-4444-8444-444444444444";
     const BONUS: &str = "55555555-5555-4555-8555-555555555555";
+    const COLLECTION: &str = "66666666-6666-4666-8666-666666666666";
+    const HITS: &str = "77777777-7777-4777-8777-777777777777";
     let seed = format!(
             "CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
              INSERT INTO mb_artist (mbid, name) VALUES ('{SNAPSHOT_ARTIST}', 'Artist');
              INSERT INTO mb_release_group VALUES ('{GROUP}', 'Album', 'Album', '{SNAPSHOT_ARTIST}'),
-                 ('{NEWER_GROUP}', 'Newer', 'Album', '{SNAPSHOT_ARTIST}');
+                 ('{NEWER_GROUP}', 'Newer', 'Album', '{SNAPSHOT_ARTIST}'),
+                 ('{COLLECTION}', 'Hits', 'Album', '{SNAPSHOT_ARTIST}');
+             INSERT INTO mb_release_group_info VALUES ('{COLLECTION}', '2010-03-01', 1), ('{NEWER_GROUP}', '2010-01-01', 0);
+             INSERT INTO mb_release_barcode VALUES ('{HITS}'), ('{NEWER}');
+             INSERT INTO mb_release_label VALUES ('{DELUXE}', '{OTHER_RELEASE}');
+             INSERT INTO mb_release_info (release_mbid, country) VALUES ('{NEWER}', 'XW'), ('{HITS}', 'XW'),
+                 ('{PRESSING}', 'US'), ('{RELEASE}', 'GB');
+             INSERT INTO mb_release_barcode VALUES ('{PRESSING}');
+             INSERT INTO mb_release_group SELECT md5(n::text)::uuid, 'Concert ' || n, 'Album', '{SNAPSHOT_ARTIST}'
+                 FROM generate_series(1, 501) n;
+             INSERT INTO mb_release_group_info SELECT mbid, '2021-01-01', 32 FROM mb_release_group WHERE name LIKE 'Concert %';
+             INSERT INTO mb_release (mbid, title, year, artist_mbid, release_group_mbid)
+                 SELECT mbid, name, 2021, artist_mbid, mbid FROM mb_release_group WHERE name LIKE 'Concert %';
+             INSERT INTO mb_track SELECT mbid, '{RECORDING}', 1, 1 FROM mb_release;
              INSERT INTO mb_release (mbid, title, year, artist_mbid, release_group_mbid) VALUES
                  ('{RELEASE}', 'Album', 2000, '{SNAPSHOT_ARTIST}', '{GROUP}'),
                  ('{PRESSING}', 'Album', 2000, '{SNAPSHOT_ARTIST}', '{GROUP}'),
                  ('{DELUXE}', 'Album (Deluxe Edition)', 2008, '{SNAPSHOT_ARTIST}', '{GROUP}'),
                  ('{UNDATED}', 'Album', NULL, '{SNAPSHOT_ARTIST}', '{GROUP}'),
+                 ('{HITS}', 'Hits', 2010, '{SNAPSHOT_ARTIST}', '{COLLECTION}'),
                  ('{NEWER}', 'Newer', 2010, '{SNAPSHOT_ARTIST}', '{NEWER_GROUP}');
              INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 1, 1), ('{PRESSING}', '{RECORDING}', 1, 1),
                  ('{DELUXE}', '{RECORDING}', 1, 1), ('{DELUXE}', '{BONUS}', 1, 2),
-                 ('{UNDATED}', '{RECORDING}', 1, 1), ('{NEWER}', '{OTHER_RELEASE}', 1, 1);"
+                 ('{HITS}', '{RECORDING}', 1, 1), ('{UNDATED}', '{RECORDING}', 1, 1), ('{NEWER}', '{OTHER_RELEASE}', 1, 1);"
     );
     let cards = async |only: Option<&[String]>| {
         let mirror = mirror_client().await;
@@ -1708,6 +1728,9 @@ async fn artist_page_lists_each_edition_as_its_own_card() {
                 let reissue = a.get("reissue").is_some();
                 let original = a.get("original").is_some();
                 let (group, art) = (&a["mbid"], &a["art_url"]);
+                if group == COLLECTION {
+                    assert_eq!(a["type"], "Compilation");
+                }
                 let release = a["release_mbid"].as_str().unwrap();
                 assert_eq!(art, &format!("/v1/releases/{release}/art"), "{a}");
                 serde_json::json!([
@@ -1725,8 +1748,8 @@ async fn artist_page_lists_each_edition_as_its_own_card() {
     assert_eq!(
         cards(None).await,
         serde_json::from_value::<Vec<serde_json::Value>>(serde_json::json!([
+            [COLLECTION, HITS, "Hits", 2010, 1, false, true],
             [NEWER_GROUP, NEWER, "Newer", 2010, 1, false, true],
-            [GROUP, PRESSING, "Album", 2000, 1, false, true],
             [
                 GROUP,
                 DELUXE,
@@ -1736,7 +1759,7 @@ async fn artist_page_lists_each_edition_as_its_own_card() {
                 true,
                 false
             ],
-            [GROUP, UNDATED, "Album", null, 1, false, false],
+            [GROUP, PRESSING, "Album", 2000, 1, false, true],
         ]))
         .unwrap()
     );
@@ -1744,6 +1767,8 @@ async fn artist_page_lists_each_edition_as_its_own_card() {
     let only = cards(Some(&playable)).await;
     assert_eq!(only.len(), 1);
     assert_eq!(only[0][1], DELUXE);
+    let shared = [RECORDING.to_owned()];
+    assert_eq!(cards(Some(&shared)).await.len(), 3);
 }
 
 #[tokio::test]

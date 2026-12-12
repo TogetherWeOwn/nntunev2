@@ -7797,7 +7797,7 @@ impl Store for PgStore {
         only: Option<&[String]>,
     ) -> Result<Option<crate::catalogue_detail::Page>, StoreError> {
         let slug = match kind {
-            crate::catalogue_detail::Kind::Artist => "artist-page",
+            crate::catalogue_detail::Kind::Artist => "artist-page-v2",
             crate::catalogue_detail::Kind::ReleaseGroup => "release-group-page",
         };
         let key = mirror_page_key(self.env.as_ref(), slug, mbid).filter(|_| only.is_none());
