@@ -39,3 +39,22 @@ test('radio starts from a song, and Enhance and Smart Shuffle are offered on a p
 	await page.getByRole('button', { name: 'Undo' }).click();
 	await expect.poll(() => api.playlists.get('p1')?.track_mbids).toEqual(own);
 });
+
+for (const allow of [true, false]) test(`a playlist's Play and Shuffle ${allow ? 'may start on' : 'skip'} a song marked explicit when Allow explicit content is ${allow ? 'on' : 'off'}`, async ({ page }) => {
+	const [marked, clean] = [tracks[0]!, tracks[1]!];
+	const rows = [marked, clean].map(({ medium_no: _m, track_no: _t, ...row }, index) => ({ ...row, track_id: row.mbid, ...(index === 0 && { explicit: true }) }));
+	await page.addInitScript((explicit) => localStorage.setItem('nntune:preferences:v1', JSON.stringify({ explicit })), allow);
+	await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'p1', name: 'Road trip', track_mbids: [marked.mbid, clean.mbid] }] }));
+	await page.route('**/v1/tracks/*', (route) => route.fulfill({ json: rows.find((row) => route.request().url().endsWith(row.mbid)) }));
+	await page.route('**/v1/me/hidden', (route) => route.fulfill({ json: { tracks: [], artists: [] } }));
+	await page.route('**/v1/me/taste-exclusions', (route) => route.fulfill({ json: { items: [] } }));
+	await page.addInitScript(() => { Math.random = () => 0.75; });
+	const main = page.getByRole('main');
+	const nowPlaying = page.getByRole('link', { name: /Now Playing$/ });
+	for (const action of ['Play Road trip', 'Shuffle']) {
+		await page.goto('/playlist/p1');
+		await expect(main.getByRole('list', { name: 'Road trip tracks' }).getByRole('listitem')).toHaveCount(2);
+		await main.getByRole('button', { name: action, exact: true }).click();
+		await expect(nowPlaying).toContainText(`${(allow ? marked : clean).title} — `);
+	}
+});
