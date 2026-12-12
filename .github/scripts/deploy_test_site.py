@@ -8,6 +8,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from urllib import error, request
 
@@ -270,6 +271,21 @@ def publish(config, secrets_):
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def open_keyed_probe(opener, probe):
+    # The previous gateway rejects a new build's key with 404 until the update reaches it.
+    if probe.selector == '/healthz':
+        for delay in (1, 2, 4, 8):
+            try:
+                return opener.open(probe, timeout=20)
+            except error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+                exc.close()
+            print('Health smoke pending (HTTP 404)')
+            time.sleep(delay)
+    return opener.open(probe, timeout=20)
+
+
 def smoke(url, key, sha):
     class NoRedirect(request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
@@ -280,7 +296,7 @@ def smoke(url, key, sha):
     for path, label in (('/healthz', 'Health smoke'), ('/', 'Web smoke'), ('/__testsite/fixtures', 'Fixture smoke')):
         with Stage(label) as stage:
             probe = request.Request(url + path, headers={'X-NNTune-Test-Site-Key': key})
-            with opener.open(probe, timeout=20) as response:
+            with open_keyed_probe(opener, probe) as response:
                 stage.status = response.status
                 if response.url != probe.full_url or response.status != 200:
                     raise ValueError('unexpected smoke response')

@@ -23,8 +23,9 @@ class SiteConfig(unittest.TestCase):
             with self.assertRaises(ValueError):
                 site.site_settings(key, 'a' * 40, host)
 
+    @patch('time.sleep')
     @patch.object(site.request.HTTPSHandler, 'https_open')
-    def test_bounded_smoke_checks_auth_and_all_four_requests(self, send):
+    def test_bounded_smoke_checks_auth_and_all_four_requests(self, send, sleep):
         base = 'https://ts-nntunev2-pr8-web.nntune.workers.dev'
         sha = 'a' * 40
         replies = []
@@ -46,6 +47,40 @@ class SiteConfig(unittest.TestCase):
         self.assertEqual([r.get_header('X-nntune-test-site-key') for r in requests], ['key'] * 3 + [None])
         self.assertEqual([r.get_header('User-agent') for r in requests], ['NNTunePreviewSmoke/1.0'] * 4)
         self.assertEqual(requests[-1].full_url, base + '/healthz')
+        sleep.assert_not_called()
+
+    @patch('time.sleep')
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_only_keyed_health_waits_for_a_404_and_still_checks_the_build(self, send, sleep):
+        base = 'https://example.invalid'
+        health = base + '/healthz'
+        for build, expected in [('a', 'Web smoke failed (HTTP 404)'), ('b', 'Health smoke failed (HTTP 200)')]:
+            with self.subTest(build=build):
+                send.reset_mock()
+                sleep.reset_mock()
+                data = json.dumps({'ok': True, 'build_sha': build * 40}).encode()
+                response = addinfourl(BytesIO(data), {}, health, 200)
+                response.msg = 'OK'
+                send.side_effect = [HTTPError(health, 404, 'private', {}, None), response,
+                                    HTTPError(base + '/', 404, 'private', {}, None)]
+                with patch('builtins.print'), self.assertRaises(site.StageError) as caught:
+                    site.smoke(base, 'key', 'a' * 40)
+                self.assertEqual(str(caught.exception), expected)
+                sleep.assert_called_once()
+                for call in send.call_args_list[:2]:
+                    self.assertEqual(call.args[0].full_url, health)
+                    self.assertEqual(call.args[0].get_header('X-nntune-test-site-key'), 'key')
+
+    @patch('time.sleep')
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_persistent_keyed_404_fails_closed(self, send, sleep):
+        base = 'https://example.invalid'
+        send.side_effect = [HTTPError(base, 404, 'private', {}, None) for _ in range(6)]
+        with patch('builtins.print'), self.assertRaises(site.StageError) as caught:
+            site.smoke(base, 'key', 'a' * 40)
+        self.assertEqual(str(caught.exception), 'Health smoke failed (HTTP 404)')
+        self.assertGreater(send.call_count, 1)
+        self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 15)
 
     @patch.object(site.request.HTTPSHandler, 'https_open')
     def test_smoke_failure_keeps_only_stage_and_status(self, send):
@@ -54,6 +89,7 @@ class SiteConfig(unittest.TestCase):
         with self.assertRaises(RuntimeError) as caught:
             site.smoke(base, 'private key', 'a' * 40)
         self.assertEqual(str(caught.exception), 'Health smoke failed (HTTP 403)')
+        send.assert_called_once()
 
 
 class BlankCredential(unittest.TestCase):
