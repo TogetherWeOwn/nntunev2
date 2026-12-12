@@ -607,6 +607,29 @@ fn playable_search_and_typeahead_find_lower_ranked_matches_with_bounded_work() {
     let items = body["items"].as_array().unwrap();
     assert_eq!(items.iter().map(|i| i["mbid"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), [id(104), id(105), id(106)]);
     assert_eq!(reads(), 9, "typeahead checked more than nine artists");
+    // A stalled read cannot hold the check past its deadline: what the earlier rounds verified
+    // is kept, the rest is left out. (`block_on` never waits, so poll with a real pause.)
+    h.store.artist_stalls.borrow_mut().insert(id(103));
+    h.store.browser_playable.borrow_mut().clear();
+    play(&h, song(102));
+    let (stalled, ids) = (id(103), [id(102), id(103)]);
+    let asked: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let mut check = Box::pin(crate::handlers::playable_holders(&h.store, &h.config, "user", &[], &asked, 3, 50));
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    let started = std::time::Instant::now();
+    let holders = loop {
+        if let std::task::Poll::Ready(holders) = check.as_mut().poll(&mut cx) {
+            break holders;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "the deadline never fired");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    drop(check);
+    assert_eq!(holders.artists.into_iter().collect::<Vec<_>>(), [id(102)]);
+    assert!(h.store.artist_reads.borrow().contains(&stalled));
+    h.store.artist_stalls.borrow_mut().clear();
+    reads();
     // Without the flag, or with browser playback off, no artist is read at all.
     get("/v1/search/suggest?q=time");
     h.store.browser_playback_armed.set(false);

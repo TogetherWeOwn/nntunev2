@@ -5560,6 +5560,7 @@ where
                     &groups,
                     &artists,
                     parsed.limit,
+                    SEARCH_LOOKUP_MS,
                 );
                 Some(found.await)
             }
@@ -5761,7 +5762,15 @@ where
             .len()
             .min(crate::catalogue_suggest::PLAYABLE_ARTISTS)];
         let most = crate::catalogue_suggest::ARTISTS_SHOWN;
-        let found = playable_holders(ctx.store, ctx.cfg, &user_id, &groups, artists, most);
+        let found = playable_holders(
+            ctx.store,
+            ctx.cfg,
+            &user_id,
+            &groups,
+            artists,
+            most,
+            SUGGEST_LOOKUP_MS,
+        );
         match filtering {
             true => Some(found.await),
             false => None,
@@ -6230,6 +6239,10 @@ struct Holders {
     covers: std::collections::HashMap<String, String>,
 }
 
+/// How long a search, and typeahead, wait for the albums and artists to be checked. What is
+/// not verified by then is left out, so typeahead stays well inside its 2 s budget.
+const SEARCH_LOOKUP_MS: u64 = 5_000;
+const SUGGEST_LOOKUP_MS: u64 = 1_000;
 /// An artist's recordings asked about at most this many, so one huge catalogue costs one
 /// bounded lookup.
 const ARTIST_ASKED: usize = 5_000;
@@ -6244,9 +6257,23 @@ async fn playable_holders(
     groups: &[&str],
     artists: &[&str],
     most_artists: usize,
+    within_ms: u64,
 ) -> Holders {
-    let albums = held_albums(store, cfg, user_id, groups);
-    let artists = held_artists(store, cfg, user_id, artists, most_artists);
+    use crate::worker_entry::with_deadline;
+    let albums = async {
+        let read = async { Ok(held_albums(store, cfg, user_id, groups).await) };
+        with_deadline(read, within_ms, ()).await.unwrap_or_default()
+    };
+    // What the rounds found before the deadline still counts.
+    let artists = async {
+        let mut held = std::collections::HashSet::new();
+        let rounds = async {
+            held_artists(store, cfg, user_id, artists, most_artists, &mut held).await;
+            Ok::<(), ()>(())
+        };
+        let _ = with_deadline(rounds, within_ms, ()).await;
+        held
+    };
     let ((groups, covers), artists) = futures_util::future::join(albums, artists).await;
     Holders {
         groups,
@@ -6302,8 +6329,8 @@ async fn held_artists(
     user_id: &str,
     artists: &[&str],
     most: usize,
-) -> std::collections::HashSet<String> {
-    let mut held = std::collections::HashSet::new();
+    held: &mut std::collections::HashSet<String>,
+) {
     for round in artists.chunks(artists.len().div_ceil(ARTIST_ROUNDS).max(1)) {
         let lists =
             futures_util::future::join_all(round.iter().map(|a| store.artist_recordings(a)));
@@ -6339,7 +6366,6 @@ async fn held_artists(
             break;
         }
     }
-    held
 }
 
 fn browser_playback_policy<'c>(
@@ -10917,6 +10943,7 @@ pub(crate) mod tests {
         artist_recordings: RefCell<HashMap<String, Vec<String>>>,
         artist_reads: RefCell<Vec<String>>,
         artist_failures: RefCell<HashSet<String>>,
+        artist_stalls: RefCell<HashSet<String>>,
         group_editions_fail: Cell<bool>,
         search_limits: RefCell<Vec<usize>>,
         playable_reads: RefCell<Vec<Option<Vec<String>>>>,
@@ -13517,6 +13544,9 @@ pub(crate) mod tests {
             self.artist_reads.borrow_mut().push(mbid.to_owned());
             if self.artist_failures.borrow().contains(mbid) {
                 return Err(StoreError);
+            }
+            if self.artist_stalls.borrow().contains(mbid) {
+                futures_timer::Delay::new(std::time::Duration::from_secs(60)).await;
             }
             Ok(self
                 .artist_recordings
