@@ -5554,7 +5554,7 @@ where
     let flags = explicit_flags(ctx.store, &mbids).await;
     found.tracks.iter_mut().for_each(|t| {
         t.set_playable(&available);
-        t.explicit = flags.get(&t.mbid).copied().flatten();
+        t.explicit = crate::explicit_flag::mark(&flags, &t.mbid);
     });
     found.tracks = crate::catalogue_search::playable_first(std::mem::take(&mut found.tracks));
     if wanted {
@@ -5619,7 +5619,7 @@ where
     let flags = explicit_flags(ctx.store, &mbids).await;
     found.iter_mut().for_each(|hit| {
         hit.track.set_playable(&available);
-        hit.track.explicit = flags.get(&hit.track.mbid).copied().flatten();
+        hit.track.explicit = crate::explicit_flag::mark(&flags, &hit.track.mbid);
     });
     catalogue_response(&serde_json::json!({ "items": found }))
 }
@@ -5672,7 +5672,7 @@ where
     let flags = explicit_flags(ctx.store, &shown).await;
     items
         .iter_mut()
-        .for_each(|t| t.explicit = flags.get(&t.mbid).copied().flatten());
+        .for_each(|t| t.explicit = crate::explicit_flag::mark(&flags, &t.mbid));
     catalogue_response(&serde_json::json!({
         "seeds": pool.seeds.iter().map(crate::radio::ResolvedSeed::json).collect::<Vec<_>>(),
         "items": items,
@@ -5727,7 +5727,7 @@ where
     let mut items = crate::catalogue_suggest::compose(found, &available);
     items
         .iter_mut()
-        .for_each(|s| s.explicit = flags.get(&s.mbid).copied().flatten());
+        .for_each(|s| s.explicit = crate::explicit_flag::mark(&flags, &s.mbid));
     let groups: Vec<&str> = (items.iter())
         .filter(|s| s.kind == crate::catalogue_suggest::Kind::Album)
         .map(|s| s.mbid.as_str())

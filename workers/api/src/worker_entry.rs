@@ -7776,14 +7776,7 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let db = self.connect().await?;
-                let rows = db
-                    .query_typed(
-                        crate::explicit_flag::READ_SQL,
-                        &[(&mbids, Type::TEXT_ARRAY)],
-                    )
-                    .await
-                    .map_err(|_| StoreError)?;
-                crate::explicit_flag::split_rows(&rows, mbids, i64_of(now_millis() / 1000)?)
+                crate::explicit_flag::read(&db, mbids, i64_of(now_millis() / 1000)?).await
             },
             TOTAL_TIMEOUT_MS,
         )

@@ -230,4 +230,41 @@ async fn charts_count_public_plays_of_enough_members_and_nothing_else() {
             ("Track 3".into(), 0)
         ]
     );
+
+    // The song chart carries the stored explicit mark of the songs it lists, and nothing for an unknown one.
+    tx.execute(
+        "INSERT INTO public.recording_explicit (recording_mbid, explicit, checked_at) VALUES ($1::text::uuid, TRUE, 1)",
+        &[&recording(1)],
+    )
+    .await
+    .unwrap();
+    let listed: Vec<String> = tracks_week
+        .recordings()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let asked: Vec<&str> = listed.iter().map(String::as_str).collect();
+    let flags = crate::explicit_flag::read(&tx, &asked, NOW as i64)
+        .await
+        .unwrap();
+    let playable: Playable = listed.iter().map(|m| (m.clone(), None::<String>)).collect();
+    let body = tracks_response(Chart::TracksWeek, tracks_week, &playable, &flags);
+    let marks: Vec<_> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["track"]["title"].as_str().unwrap().to_owned(),
+                i["track"]["explicit"].as_bool(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            ("Track 1".to_owned(), Some(true)),
+            ("Track 7".to_owned(), None)
+        ]
+    );
 }
