@@ -1143,9 +1143,6 @@ key and session, which are also masked in the log. A failed check fails the job,
 and the screenshots still upload. This catches mistakes, not a walk that wants
 to leak: it does not scan pixels or encoded text, so a walk must not screenshot a
 page that shows the session.
-Until the web Worker has a preview posture, member pages such as `/artist/<id>`
-answer 404 on a preview origin, so a walk can only reach guest routes (`/login`,
-`/signup`) and check the API through the page's own requests.
 
 For a one-off run by someone who holds the seed, the same script takes it from
 the environment (never an argument) and screenshots pages:
@@ -1158,6 +1155,11 @@ TEST_SITE_KEY_SEED=... node e2e/scripts/preview-signed-in-shots.mjs --pr <N> \
 Never put the key, seed or session in chat, logs, step summaries or arguments,
 and never send the key to another origin. A used mailbox answers 422 on mint,
 so each run mints a fresh one.
+
+Member pages such as `/library` and `/artist/<id>` open on the site's own origin
+only: the preview sets `TEST_SITE_ORIGIN` to it, and the web Worker still
+verifies the cookie through the site's own API. Production and staging never set
+it, and any other value keeps member pages refused with a 404.
 
 Previews also carry a small invented catalogue (not MusicBrainz data): artists
 `e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with a
