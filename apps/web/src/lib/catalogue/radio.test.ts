@@ -75,3 +75,20 @@ describe('a radio that answers after the member chose another song', () => {
 		expect(playSelected).toHaveBeenCalledOnce();
 	});
 });
+
+describe('startRadio', () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	it('starts on a song the member has not blocked', async () => {
+		const [blocked, allowed] = ['10000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002'];
+		const items = [blocked, allowed].map((mbid) => ({ ...song(mbid), track_id: mbid }));
+		radioReply.next = () => Promise.resolve({ items });
+		vi.spyOn(hidden, 'isBlocked').mockImplementation(({ recordingMbid }) => recordingMbid === blocked);
+		const playSelected = vi.fn().mockResolvedValue(undefined);
+		const player = { queue: createQueueController(createQueue([])), media: { playSelected }, announceQueue: () => {} };
+		await startRadio(player as never, [{ kind: 'track', mbid: allowed }], 'Test');
+		const [base, index] = playSelected.mock.calls[0]!;
+		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual([blocked, allowed]);
+		expect(base.tracks[index].id).toBe(allowed);
+	});
+});

@@ -30,7 +30,7 @@ export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[],
 		const songs = await readRadio(seeds);
 		if (!current()) return;
 		if (!songs.length) return void pushToast(`We have no songs like ${name} to play yet.`);
-		await playTracks(player, songs, 0);
+		await playTracks(player, songs, firstPlayIndex(songs));
 	} catch {
 		pushToast(`We couldn’t start ${name} radio. Try again.`);
 	}
