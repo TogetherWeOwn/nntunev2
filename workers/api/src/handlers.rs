@@ -23736,6 +23736,8 @@ pub(crate) mod tests {
 
     include!("listen_history_control_tests.rs");
     include!("listen_history_receiver_tests.rs");
+    #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+    include!("search_playable_postgres_tests.rs");
 
     fn assert_play_bearer_refused(
         h: &Harness,
