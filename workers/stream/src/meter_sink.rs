@@ -17,6 +17,17 @@ pub const MAX_TRACKED_PLAYS: usize = 128;
 pub const MAX_UNION_SPANS: usize = 4096;
 pub const FLUSHED_RETENTION_SECS: u64 = 3600;
 pub const METER_BOOK_KEY: &str = "meter_book_v1";
+pub const PARKED_PLAY_PREFIX: &str = "meter_play_v1:";
+
+/// Where the meter of a play that gave up its slot waits in case the play resumes.
+pub fn parked_play_key(play_id: &str) -> String {
+    format!("{PARKED_PLAY_PREFIX}{play_id}")
+}
+
+/// How long an acknowledged play is remembered after its last range, in a slot or parked.
+pub fn forgotten(updated_at: u64, now_unix: u64) -> bool {
+    now_unix.saturating_sub(updated_at) > FLUSHED_RETENTION_SECS
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntervalUnion {
@@ -70,6 +81,9 @@ impl PlayMeter {
 pub struct MeterBook {
     pub user_id: String,
     pub plays: BTreeMap<String, PlayMeter>,
+    /// Plays that gave up their slot since the last [`MeterBook::take_parked`].
+    #[serde(skip)]
+    parked: Vec<(String, PlayMeter)>,
 }
 
 impl MeterBook {
@@ -77,6 +91,7 @@ impl MeterBook {
         Self {
             user_id: user_id.to_string(),
             plays: BTreeMap::new(),
+            parked: Vec::new(),
         }
     }
 
@@ -100,11 +115,8 @@ impl MeterBook {
             play.updated_at = now_unix;
             return true;
         }
-        if self.plays.len() >= MAX_TRACKED_PLAYS {
-            self.evict_flushed(now_unix);
-            if self.plays.len() >= MAX_TRACKED_PLAYS && !self.evict_idlest_flushed() {
-                return false;
-            }
+        if !self.make_room(now_unix) {
+            return false;
         }
         let mut union = IntervalUnion::default();
         union.add(interval.start, interval.end);
@@ -122,13 +134,40 @@ impl MeterBook {
         true
     }
 
-    /// The api holds an acknowledged play's bytes; its slot only merges later
-    /// ranges into them, so the play idle longest gives way to a new one.
-    fn evict_idlest_flushed(&mut self) -> bool {
+    /// A full book parks the acknowledged play idle longest: its ranges are still
+    /// needed, because the api keeps only the largest total a play has reported.
+    fn make_room(&mut self, now_unix: u64) -> bool {
+        if self.plays.len() < MAX_TRACKED_PLAYS {
+            return true;
+        }
+        self.evict_flushed(now_unix);
+        if self.plays.len() < MAX_TRACKED_PLAYS {
+            return true;
+        }
         let idlest = (self.plays.iter().filter(|(_, p)| !p.pending()))
             .min_by_key(|(_, p)| p.updated_at)
             .map(|(id, _)| id.clone());
-        idlest.and_then(|id| self.plays.remove(&id)).is_some()
+        let Some(play) = idlest.and_then(|id| self.plays.remove_entry(&id)) else {
+            return false;
+        };
+        self.parked.push(play);
+        true
+    }
+
+    /// The plays to store under [`parked_play_key`].
+    pub fn take_parked(&mut self) -> Vec<(String, PlayMeter)> {
+        std::mem::take(&mut self.parked)
+    }
+
+    /// Gives a parked play its slot back before its next range is recorded, so
+    /// that range adds to the bytes it has already reported.
+    pub fn restore(&mut self, play_id: &str, play: PlayMeter, now_unix: u64) {
+        if !self.plays.contains_key(play_id)
+            && !forgotten(play.updated_at, now_unix)
+            && self.make_room(now_unix)
+        {
+            self.plays.insert(play_id.to_string(), play);
+        }
     }
 
     pub fn pending_windows(&self) -> Vec<WindowReport> {
@@ -178,9 +217,8 @@ impl MeterBook {
     }
 
     pub fn evict_flushed(&mut self, now_unix: u64) {
-        self.plays.retain(|_, play| {
-            play.pending() || now_unix.saturating_sub(play.updated_at) <= FLUSHED_RETENTION_SECS
-        });
+        self.plays
+            .retain(|_, play| play.pending() || !forgotten(play.updated_at, now_unix));
     }
 }
 
@@ -436,6 +474,14 @@ mod tests {
         // The play idle the longest makes way, not the one just heard again.
         assert!(!book.plays.contains_key("play-1"));
         assert!(book.plays.contains_key("play-0"));
+
+        // It resumes, and reports what it had already reported plus what is new.
+        let parked: BTreeMap<_, _> = book.take_parked().into_iter().collect();
+        acknowledge(&mut book);
+        book.restore("play-1", parked["play-1"].clone(), 500);
+        assert!(book.record(&interval("play-1", "track-1", 5, 40), 500));
+        assert_eq!(book.pending_windows()[0].union_bytes, 40);
+        assert_eq!(book.plays.len(), MAX_TRACKED_PLAYS);
     }
 
     #[test]
