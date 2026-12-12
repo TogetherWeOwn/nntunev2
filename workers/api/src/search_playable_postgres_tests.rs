@@ -1,8 +1,4 @@
-// `playable=1` search and typeahead through the real handlers, the real store and real SQL.
-//
-// The mirror, the private publication chain and the member all live in one disposable
-// database of synthetic rows. Run it on `nntune_search_ci`, a copy of the migrated
-// `nntune_ci`; the test refuses any other database.
+// Real handlers, store and SQL over synthetic rows; only `nntune_search_ci` is accepted.
 
 mod search_playable {
     use super::*;
@@ -152,11 +148,8 @@ mod search_playable {
         }
     }
 
-    /// The synthetic catalogue, by what each part checks:
-    ///
-    /// - `zqmix`: one artist and album with a playable song, one with nothing to play.
-    /// - `zqed`: an album whose editions differ, with the playable song on the later one only.
-    /// - `zqlow`: five artists that outrank two others, which are the only ones with a playable song.
+    /// `zqmix`: one playable and one silent artist and album. `zqed`: two editions, the song
+    /// on the later. `zqlow`: five silent artists outrank the two playable ones.
     fn catalogue() -> Catalogue {
         let mut c = Catalogue(Vec::new());
         // Playable and silent artist, each with one album of five identical releases.
