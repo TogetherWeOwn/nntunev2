@@ -3,7 +3,7 @@ import { memberPlaylists } from '../library/member-playlists.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
 import { isMbid, obj, parseTracks, type CatalogueTrack } from './client.js';
-import { enqueueTracks, playTracks, shuffled } from './play.js';
+import { enqueueTracks, firstPlayIndex, playTracks, shuffled } from './play.js';
 
 export type RadioSeed = { kind: 'track' | 'artist' | 'album'; mbid: string };
 
@@ -52,7 +52,7 @@ export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueT
 	const mixed = weave(playable, suggestions);
 	const added = new Set(playable.map((song) => song.mbid));
 	const marks = new Map<string, Suggestion>(mixed.filter((song) => !added.has(song.mbid)).map((song) => [song.mbid, 'smart-shuffle']));
-	await playTracks(player, mixed, 0, marks);
+	await playTracks(player, mixed, firstPlayIndex(mixed), marks);
 }
 
 export async function continueWithRadio(player: AppPlayer, recordings: readonly string[], lastId: string): Promise<void> {
