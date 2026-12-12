@@ -5,7 +5,7 @@ import type { RecentPlay } from '../library/recent-plays.js';
 import { openShare } from '../share/openShare.js';
 import type { ShareTarget } from '../share/target.js';
 import type { TrackRow } from '../ui/track-table.js';
-import type { CatalogueTrack } from './client.js';
+import type { AlbumDetail, CatalogueTrack } from './client.js';
 import { creditFields, playId } from './play.js';
 
 export function catalogueRow(track: CatalogueTrack, index: number, { album = true } = {}): TrackRow {
@@ -23,6 +23,13 @@ export function catalogueRow(track: CatalogueTrack, index: number, { album = tru
 		playable: track.available,
 		...(track.snippet && { snippet: track.snippet })
 	};
+}
+
+export function albumTrackRequest({ album, versions }: AlbumDetail, track: CatalogueTrack) {
+	const later = versions.length > 1 && versions[0]?.release_mbid !== album.release_mbid;
+	return (track.other_version || later) && album.release_mbid
+		? { kind: 'release' as const, mbid: album.release_mbid, title: `${track.title} on this version` }
+		: { kind: 'recording' as const, mbid: track.mbid, title: track.title };
 }
 
 export function albumRows(tracks: readonly CatalogueTrack[]): TrackRow[] {

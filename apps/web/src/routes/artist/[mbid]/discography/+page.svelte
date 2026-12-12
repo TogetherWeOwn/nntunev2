@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { page } from '$app/state';
 	import { artistView, cardId, cardLines } from '#lib/catalogue/artist-view.svelte.js';
 	import ArtistStates from '#lib/catalogue/ArtistStates.svelte';
@@ -35,10 +35,17 @@
 
 	function loadMore(node: HTMLElement) {
 		const observer = new IntersectionObserver(([entry]) => {
-			if (entry.isIntersecting) limit += 2;
+			if (entry.isIntersecting && node.isConnected && !node.matches(':focus')) limit += 2;
 		}, { rootMargin: '400px' });
 		observer.observe(node);
 		return () => observer.disconnect();
+	}
+
+	async function showMore(button: HTMLButtonElement) {
+		const last = button.previousElementSibling;
+		limit += 2;
+		await tick();
+		last?.nextElementSibling?.querySelector<HTMLAnchorElement>('h2 a')?.focus();
 	}
 </script>
 
@@ -86,7 +93,7 @@
 					{/each}
 					{#if limit < releases.length}
 						{#key limit}
-							<button type="button" class="more" {@attach loadMore} onclick={() => limit += 2}>More releases</button>
+							<button type="button" class="more" {@attach loadMore} onclick={(event) => showMore(event.currentTarget)}>More releases</button>
 						{/key}
 					{/if}
 				{/if}

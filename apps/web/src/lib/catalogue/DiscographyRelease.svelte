@@ -17,7 +17,7 @@
 	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks } from './play.js';
 	import { songRadio } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
-	import { albumRows, shareTrack } from './track-rows.js';
+	import { albumRows, albumTrackRequest, shareTrack } from './track-rows.js';
 
 	let { album }: { album: CatalogueAlbum } = $props();
 	const id = $derived(cardId(album));
@@ -83,11 +83,7 @@
 			onshare={(row) => shareTrack(tracks[rows.indexOf(row)])}>
 			{#snippet request(row)}
 				{@const track = tracks[rows.indexOf(row)]}
-				{#if track?.other_version && detail?.album.release_mbid}
-					<RequestButton kind="release" mbid={detail.album.release_mbid} title={album.title} />
-				{:else if track}
-					<RequestButton kind="recording" mbid={track.mbid} title={track.title} />
-				{/if}
+				{#if track && detail}<RequestButton {...albumTrackRequest(detail, track)} />{/if}
 			{/snippet}
 		</TrackTable>
 	{:else}

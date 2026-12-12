@@ -1670,6 +1670,8 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
     const BONUS: &str = "55555555-5555-4555-8555-555555555555";
     const COLLECTION: &str = "66666666-6666-4666-8666-666666666666";
     const HITS: &str = "77777777-7777-4777-8777-777777777777";
+    const TWIN: &str = "88888888-8888-4888-8888-888888888888";
+    const REORDERED: &str = "99999999-9999-4999-8999-999999999999";
     let seed = format!(
             "CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
              CREATE TEMP TABLE mb_release_group_info (release_group_mbid uuid PRIMARY KEY, first_release_date date, secondary_types smallint);
@@ -1696,16 +1698,26 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
                  ('{RELEASE}', 'Album', 2000, '{SNAPSHOT_ARTIST}', '{GROUP}'),
                  ('{PRESSING}', 'Album', 2000, '{SNAPSHOT_ARTIST}', '{GROUP}'),
                  ('{DELUXE}', 'Album (Deluxe Edition)', 2008, '{SNAPSHOT_ARTIST}', '{GROUP}'),
+                 ('{TWIN}', 'Album (Deluxe Edition)', 2008, '{SNAPSHOT_ARTIST}', '{GROUP}'),
+                 ('{REORDERED}', 'Album (Deluxe Edition)', 2008, '{SNAPSHOT_ARTIST}', '{GROUP}'),
                  ('{UNDATED}', 'Album', NULL, '{SNAPSHOT_ARTIST}', '{GROUP}'),
                  ('{HITS}', 'Hits', 2010, '{SNAPSHOT_ARTIST}', '{COLLECTION}'),
                  ('{NEWER}', 'Newer', 2010, '{SNAPSHOT_ARTIST}', '{NEWER_GROUP}');
              INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 1, 1), ('{PRESSING}', '{RECORDING}', 1, 1),
                  ('{DELUXE}', '{RECORDING}', 1, 1), ('{DELUXE}', '{BONUS}', 1, 2),
+                 ('{TWIN}', '{RECORDING}', 1, 1), ('{TWIN}', '{BONUS}', 1, 2),
+                 ('{REORDERED}', '{BONUS}', 1, 1), ('{REORDERED}', '{RECORDING}', 1, 2),
                  ('{HITS}', '{RECORDING}', 1, 1), ('{UNDATED}', '{RECORDING}', 1, 1), ('{NEWER}', '{OTHER_RELEASE}', 1, 1);"
     );
-    let cards = async |playable: Option<&Playable>| {
+    let cards = async |playable: Option<&Playable>, publish_concerts: bool| {
         let mirror = mirror_client().await;
         mirror.batch_execute(&seed).await.unwrap();
+        if publish_concerts {
+            mirror.batch_execute(
+                "INSERT INTO mb_release_barcode SELECT mbid FROM mb_release WHERE title LIKE 'Concert %';
+                 INSERT INTO mb_release_info (release_mbid, country) SELECT mbid, 'XW' FROM mb_release WHERE title LIKE 'Concert %';"
+            ).await.unwrap();
+        }
         let store = catalogue_store_for_postgres_test(
             client(false).await,
             true,
@@ -1746,7 +1758,7 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        cards(None).await,
+        cards(None, false).await,
         serde_json::from_value::<Vec<serde_json::Value>>(serde_json::json!([
             [COLLECTION, HITS, "Hits", 2010, 1, false, true],
             [NEWER_GROUP, NEWER, "Newer", 2010, 1, false, true],
@@ -1763,6 +1775,10 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
         ]))
         .unwrap()
     );
+    let crowded = cards(None, true).await;
+    assert_eq!(crowded.len(), 500);
+    assert_eq!(crowded[498][1], NEWER);
+    assert_eq!(crowded[499][1], PRESSING);
     // A published copy, by recording and the release it was published under (`None` when unknown).
     let opened = async |recording: &str, release: Option<&str>| -> Vec<serde_json::Value> {
         let audio = Audio {
@@ -1770,16 +1786,19 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
             track_id: None,
         };
         let playable = Playable::from_iter([(recording.to_owned(), audio)]);
-        cards(Some(&playable))
+        cards(Some(&playable), false)
             .await
             .iter()
             .map(|card| card[1].clone())
             .collect()
     };
     assert_eq!(opened(BONUS, Some(DELUXE)).await, [DELUXE]);
+    assert_eq!(opened(BONUS, Some(TWIN)).await, [DELUXE]);
+    assert!(opened(BONUS, Some(REORDERED)).await.is_empty());
     // The compilation can use an outside copy, but the original cannot borrow from its deluxe.
     assert_eq!(opened(RECORDING, Some(DELUXE)).await, [HITS, DELUXE]);
-    assert_eq!(opened(RECORDING, Some(RELEASE)).await, [HITS, RELEASE]);
+    assert_eq!(opened(RECORDING, Some(RELEASE)).await, [HITS, PRESSING]);
+    assert_eq!(opened(RECORDING, Some(UNDATED)).await, [HITS, UNDATED]);
     // A copy from outside the album plays on every edition of it.
     assert_eq!(opened(RECORDING, None).await, [HITS, DELUXE, PRESSING]);
 }
