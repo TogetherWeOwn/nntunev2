@@ -261,3 +261,19 @@ for (const allow of [true, false]) test(`a lyrics match marked explicit is ${all
 	await expect(list).toContainText(rows[0]!.title);
 	if (!allow) await expect(list).not.toContainText(rows[1]!.title);
 });
+
+for (const allow of [true, false]) test(`a song marked explicit is ${allow ? 'listed' : 'hidden'} on album, artist and chart pages when Allow explicit content is ${allow ? 'on' : 'off'}`, async ({ page }) => {
+	await installSearchMocks(page);
+	await page.addInitScript((explicit) => localStorage.setItem('nntune:preferences:v1', JSON.stringify({ explicit })), allow);
+	const [album, artist, [plain, marked]] = [albums[0]!, artists[0]!, tracks.slice(0, 2).map(({ medium_no: _m, track_no: _t, ...row }, index) => ({ ...row, track_id: row.mbid, ...(index === 1 && { explicit: true }) }))] as const;
+	await page.route(`**/v1/release-groups/${album.mbid}`, (route) => route.fulfill({ json: { album: { mbid: album.mbid, title: album.title, type: album.type, year: album.year, art_url: album.art_url }, tracks: [plain, marked] } }));
+	await page.route(`**/v1/artists/${artist.mbid}`, (route) => route.fulfill({ json: { artist: { mbid: artist.mbid, name: artist.name, type: artist.type, country: artist.country }, albums: [], top_tracks: [plain, marked] } }));
+	await page.route('**/v1/charts/tracks/*', (route) => route.fulfill({ json: { period: 'week', generated_at: 1, items: [plain, marked].map((track, index) => ({ rank: index + 1, plays: 10, track })) } }));
+	const main = page.getByRole('main');
+	for (const path of [`/album/${album.mbid}`, `/artist/${artist.mbid}`, '/browse/charts/songs', '/browse/charts']) {
+		await page.goto(path);
+		await expect(main).toContainText(plain.title);
+		if (allow) await expect(main).toContainText(marked.title);
+		else await expect(main).not.toContainText(marked.title);
+	}
+});

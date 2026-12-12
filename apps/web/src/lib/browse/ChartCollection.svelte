@@ -6,6 +6,7 @@
 	import Icon from '../design/Icon.svelte';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
+	import { preferences } from '../settings/preferences.svelte.js';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
 	import { songRadio } from '../catalogue/radio-actions.js';
@@ -27,7 +28,7 @@
 	const player = getAppPlayer();
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
-	const loaded = $derived(chart.view.kind === 'ready' ? chart.view.items : []);
+	const loaded = $derived(chart.view.kind === 'ready' ? chart.view.items.filter(({ track }) => preferences.explicit || !track.explicit) : []);
 	const rows = $derived(songRows(loaded));
 	const tracks = $derived(loaded.map(({ track }) => track));
 </script>
