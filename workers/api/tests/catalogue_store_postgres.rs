@@ -1535,10 +1535,6 @@ async fn mirror_client() -> Client {
              CREATE TEMP TABLE mb_recording (mbid uuid PRIMARY KEY, title text, duration_ms integer);
              CREATE TEMP TABLE mb_recording_display_title (recording_mbid uuid PRIMARY KEY, title text);
              CREATE TEMP TABLE mb_track (release_mbid uuid, recording_mbid uuid, medium_no smallint, track_no smallint, PRIMARY KEY (release_mbid, medium_no, track_no));
-             CREATE TEMP TABLE mb_release_group_info (release_group_mbid uuid PRIMARY KEY, first_release_date date, secondary_types smallint);
-             CREATE TEMP TABLE mb_release_barcode (release_mbid uuid PRIMARY KEY);
-             CREATE TEMP TABLE mb_release_label (release_mbid uuid PRIMARY KEY, label_mbid uuid);
-             CREATE TEMP TABLE mb_recording_isrc (recording_mbid uuid PRIMARY KEY);
              CREATE TEMP TABLE mb_release_info (release_mbid uuid PRIMARY KEY, release_date date, release_prec smallint, country char(2))",
         )
         .await
@@ -1676,6 +1672,10 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
     const HITS: &str = "77777777-7777-4777-8777-777777777777";
     let seed = format!(
             "CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
+             CREATE TEMP TABLE mb_release_group_info (release_group_mbid uuid PRIMARY KEY, first_release_date date, secondary_types smallint);
+             CREATE TEMP TABLE mb_release_barcode (release_mbid uuid PRIMARY KEY);
+             CREATE TEMP TABLE mb_release_label (release_mbid uuid PRIMARY KEY, label_mbid uuid);
+             CREATE TEMP TABLE mb_recording_isrc (recording_mbid uuid PRIMARY KEY);
              INSERT INTO mb_artist (mbid, name) VALUES ('{SNAPSHOT_ARTIST}', 'Artist');
              INSERT INTO mb_release_group VALUES ('{GROUP}', 'Album', 'Album', '{SNAPSHOT_ARTIST}'),
                  ('{NEWER_GROUP}', 'Newer', 'Album', '{SNAPSHOT_ARTIST}'),
