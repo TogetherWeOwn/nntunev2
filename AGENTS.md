@@ -30,7 +30,7 @@ Say member for a signed-in listener with an account, owner for the admin owner, 
 
 1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
 1. **Deploying from the wrong place.** Every merge to `main` deploys production; there is no staging deploy and no gate. Never deploy, migrate or change secrets, grants or flags from a laptop; a bad release is fixed forward or reverted on `main` ([Production deploys](docs/ops.md#production-deploys)).
-1. **Leaking private data into a public repo.** Keep private links, tracker identifiers, the full Cloudflare account ID and handoff paths out of code, docs and PR text. `public-text` and `gitleaks` lint files only, and neither knows the account ID or handoff paths.
+1. **Leaking private data into a public repo.** Keep private links, tracker identifiers, the full Cloudflare account ID and handoff paths out of code, docs and PR text. Check PR text, bare account IDs and handoff paths manually.
 1. **Breaking a licence rule.** UI work is clean-room, YouTube is embed-only and MetaBrainz data follows its licences ([guardrails](docs/guardrails.md)).
 
 ## Hit every surface
