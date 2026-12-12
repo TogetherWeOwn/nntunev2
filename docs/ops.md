@@ -1120,24 +1120,29 @@ answers 404.
 
 **Browser proof in CI.** A same-repository PR that adds `e2e/preview/walk.mjs`
 gets a signed-in browser proof after `SMOKE PASS`, in the same `staging`
-Environment job, so `TEST_SITE_KEY_SEED` never leaves it. The module's default
-export receives `{ page, origin, shot, check }`: `shot('name')` saves a
-full-page PNG, `check('name', ok)` records a pass or fail, and names are
-lowercase letters, digits and hyphens. The walk is PR code, so the job gives it
-only this site's derived key, as a masked step output held in that one step's
-environment, never the seed or another secret, and the key opens only that
-disposable preview.
+Environment job. The module's default export receives
+`{ page, origin, shot, check }`: `shot('name')` saves a full-page PNG,
+`check('name', ok)` records a pass or fail, and names are lowercase letters,
+digits and hyphens. A walk that records nothing fails.
 `e2e/scripts/preview-signed-in-shots.mjs` mints an `example.test` member, sets
 the session as the `__Host-nntune-session` cookie, and adds the gateway header
 by a request route only when the request origin is this PR's `-web` or `-app`
-origin, so no third-party request carries it. It prints only check names and
-statuses, with the key and session redacted. The `preview-proof` artifact holds
-PNG screenshots and `results.txt` (`PASS name` or `FAIL name` lines) and
-nothing else: the helper writes no HAR, trace, storage state, cookies or
-headers, refuses any other file, scans every file for the key and session, and
-on a hit wipes the directory and fails the job. A failed check also fails the
-job, and the screenshots still upload. Pixels are not scanned, so a walk should
-not screenshot a page that shows the session.
+origin, so no third-party request carries it. A separate step derives the
+per-site key and masks it; the walk's step gets only that key, never the seed.
+That stops accidents, not a hostile PR: the PR also supplies the workflow and
+the helper, so approving the `staging` run trusts all of its code with the
+seed and the preview credentials. Treat `walk.mjs` as part of that review.
+
+The walk writes into a private directory. After it and the browser are gone, the
+helper reads each file once and creates `preview-proof` only from PNG
+screenshots and `results.txt` (`PASS name` or `FAIL name` lines), each under
+20 MiB and free of the key and session. Any other file, a bad name, an
+unreadable file or a hit leaves no directory, and the job fails. No HAR,
+trace, storage state, cookies or headers are written. Output is redacted for the
+key and session, which are also masked in the log. A failed check fails the job,
+and the screenshots still upload. This catches mistakes, not a walk that wants
+to leak: it does not scan pixels or encoded text, so a walk must not screenshot a
+page that shows the session.
 Until the web Worker has a preview posture, member pages such as `/artist/<id>`
 answer 404 on a preview origin, so a walk can only reach guest routes (`/login`,
 `/signup`) and check the API through the page's own requests.

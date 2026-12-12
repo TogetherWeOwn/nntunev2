@@ -93,14 +93,8 @@ jobs:
           set -euo pipefail
           python3 .github/scripts/deploy_test_site.py "$SITE_KEY" "$SOURCE" "$WORKERS_DEV_SUBDOMAIN" \
             "$RUNNER_TEMP/site-artifact" | tee -a "$GITHUB_STEP_SUMMARY"
-      # The browser proof runs a walk the PR provides at a fixed path. It sees only this site's derived key, as a
-      # masked step output used by the one step below, never the seed or any other secret.
-      - name: Install the browser proof tools
-        if: hashFiles('e2e/preview/walk.mjs') != ''
-        run: |
-          set -euo pipefail
-          npm ci --prefix e2e --ignore-scripts
-          npm exec --prefix e2e -- playwright install --with-deps chromium
+      # The browser proof runs a walk the PR provides at a fixed path. Its step gets only this site's derived key
+      # (masked), never the seed. That limits accidents, not a hostile PR: approving this job trusts all PR code.
       - name: Derive the preview browser key
         id: key
         if: hashFiles('e2e/preview/walk.mjs') != ''
@@ -112,6 +106,12 @@ jobs:
           key=$(node e2e/scripts/preview-signed-in-shots.mjs derive-key "$PR_NUMBER" "$SOURCE")
           echo "::add-mask::$key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Install the browser proof tools
+        if: hashFiles('e2e/preview/walk.mjs') != ''
+        run: |
+          set -euo pipefail
+          npm ci --prefix e2e --ignore-scripts
+          npm exec --prefix e2e -- playwright install --with-deps chromium
       - name: Browser proof as a signed-in member
         id: proof
         if: hashFiles('e2e/preview/walk.mjs') != ''
@@ -121,9 +121,9 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           WORKERS_DEV_SUBDOMAIN: ${{ vars.WORKERS_DEV_SUBDOMAIN }}
         run: |
-          node e2e/scripts/preview-signed-in-shots.mjs prove --pr "$PR_NUMBER" --sha "$SOURCE" \
+          node e2e/scripts/preview-signed-in-shots.mjs prove --pr "$PR_NUMBER" \
             --subdomain "$WORKERS_DEV_SUBDOMAIN" --out "$RUNNER_TEMP/preview-proof"
-      # The directory holds only verified PNGs and results.txt, or nothing: a failed check wipes it.
+      # The helper creates this directory only from verified PNGs and results.txt, so it is absent on any refusal.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() && steps.proof.outcome != 'skipped' }}
         with:

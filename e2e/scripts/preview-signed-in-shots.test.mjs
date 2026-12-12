@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -87,6 +87,18 @@ test('an artifact holds only PNG screenshots and a pass/fail list, free of secre
     write('results.txt', 'PASS ok key-value\n');
     assert.deepEqual(verifyArtifact(dir, ['key-value', 'session-value']).sort(),
       ['01.png: contains a secret', 'results.txt: contains a secret', 'results.txt: not a pass/fail list']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an oversized or unreadable artifact is refused, never skipped', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'artifact-oversize-'));
+  try {
+    writeFileSync(path.join(dir, 'big.png'), PNG);
+    truncateSync(path.join(dir, 'big.png'), 21 * 1024 * 1024);
+    assert.deepEqual(verifyArtifact(dir, []), ['big.png: too large']);
+    assert.deepEqual(verifyArtifact(path.join(dir, 'missing'), []), ['unreadable artifact directory']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

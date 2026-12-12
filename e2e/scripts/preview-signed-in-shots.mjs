@@ -2,10 +2,12 @@
 
 // Browser proof of a PR preview as a signed-in member. CI (deploy-test-site.yml) runs `derive-key` then `prove`;
 // locally, with the seed in the environment, pass --pr --sha --subdomain --out [--path /p]... for screenshots.
-// The key reaches the preview origins by route, never extraHTTPHeaders. Output is redacted; a leaky artifact is wiped.
+// The key reaches the preview origins by route, never extraHTTPHeaders. Output is redacted; `prove` creates --out
+// only from verified files, so a refusal leaves nothing to upload.
 
 import { createHmac, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, lstatSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -78,16 +80,29 @@ export async function mint(origin, key, fetchImpl = fetch) {
 }
 
 // What may be uploaded: PNG screenshots and results.txt, nothing else, and no secret anywhere in them.
-export function verifyArtifact(dir, secrets) {
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+
+// Reads each file once, so the bytes checked are the bytes written. A throw here is a problem, never a pass.
+export function readStaged(dir) {
+  const files = [];
+  const problems = [];
+  try {
+    for (const name of readdirSync(dir)) {
+      const stat = lstatSync(path.join(dir, name));
+      if (!stat.isFile()) problems.push(`${name}: not a plain file`);
+      else if (stat.size > MAX_FILE_BYTES) problems.push(`${name}: too large`);
+      else files.push({ name, data: readFileSync(path.join(dir, name)) });
+    }
+  } catch {
+    problems.push('unreadable artifact directory');
+  }
+  return { files, problems };
+}
+
+export function verifyFiles(files, secrets) {
   const problems = [];
   const hidden = secrets.filter((value) => typeof value === 'string' && value.length > 0).map((value) => Buffer.from(value));
-  for (const name of readdirSync(dir)) {
-    const file = path.join(dir, name);
-    if (!lstatSync(file).isFile()) {
-      problems.push(`${name}: not a plain file`);
-      continue;
-    }
-    const data = readFileSync(file);
+  for (const { name, data } of files) {
     if (name === 'results.txt') {
       const lines = data.toString('utf8').split('\n').filter(Boolean);
       if (!lines.every((line) => /^(PASS|FAIL) [a-z0-9][a-z0-9-]{0,59}$/.test(line))) problems.push('results.txt: not a pass/fail list');
@@ -99,55 +114,69 @@ export function verifyArtifact(dir, secrets) {
   return problems;
 }
 
-function emptyDir(dir) {
-  mkdirSync(dir, { recursive: true });
-  for (const name of readdirSync(dir)) rmSync(path.join(dir, name), { recursive: true, force: true });
+export function verifyArtifact(dir, secrets) {
+  const { files, problems } = readStaged(dir);
+  return [...problems, ...verifyFiles(files, secrets)];
 }
 
-// Run the PR's walk. Returns the number of failed checks; throws if the artifact directory fails verification.
+// Run the PR's walk. Returns the number of failed checks. The walk writes into a private directory; `out` is
+// created only after the walk and browser are gone, from bytes read once and verified, so nothing the walk
+// leaves behind can reach the upload, and any failure leaves `out` absent.
 export async function runProof({ origin, origins, key, session, specPath, out, say, contextOptions = {}, timeoutMs = 300_000 }) {
   const { chromium } = await import('@playwright/test');
-  if (existsSync(out) && readdirSync(out).length) throw new Error('--out must be empty');
-  mkdirSync(out, { recursive: true });
+  if (existsSync(out)) throw new Error('--out must not exist');
+  const staging = mkdtempSync(path.join(tmpdir(), 'preview-shots-'));
   const results = [];
   const check = (name, ok) => {
     if (!NAME.test(name)) throw new Error('invalid check name');
     results.push(`${ok ? 'PASS' : 'FAIL'} ${name}`);
     say(results.at(-1));
   };
-  const browser = await chromium.launch();
   try {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...contextOptions });
-    await scopeKey(context, { key, origins });
-    await context.addCookies([{ name: SESSION_COOKIE, value: session, url: origin, secure: true }]);
-    const page = await context.newPage();
-    page.setDefaultTimeout(30_000);
-    const shot = async (name) => {
-      if (!NAME.test(name)) throw new Error('invalid screenshot name');
-      await page.screenshot({ path: path.join(out, `${name}.png`), fullPage: true });
-    };
-    let timer;
+    const browser = await chromium.launch();
     try {
-      const { default: walk } = await import(pathToFileURL(specPath).href);
-      await Promise.race([
-        walk({ page, origin, shot, check }),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('walk timed out')), timeoutMs); }),
-      ]);
-    } catch {
-      check('walk-error', false);
+      const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...contextOptions });
+      await scopeKey(context, { key, origins });
+      await context.addCookies([{ name: SESSION_COOKIE, value: session, url: origin, secure: true }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(30_000);
+      const shot = async (name) => {
+        if (!NAME.test(name)) throw new Error('invalid screenshot name');
+        await page.screenshot({ path: path.join(staging, `${name}.png`), fullPage: true });
+      };
+      let timer;
+      try {
+        const { default: walk } = await import(pathToFileURL(specPath).href);
+        await Promise.race([
+          walk({ page, origin, shot, check }),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('walk timed out')), timeoutMs); }),
+        ]);
+      } catch (error) {
+        say(`walk error: ${error instanceof Error ? error.message.split('\n')[0] : 'unknown'}`);
+        check('walk-error', false);
+      } finally {
+        clearTimeout(timer);
+      }
     } finally {
-      clearTimeout(timer);
+      await browser.close();
     }
+    if (!results.length) check('empty-walk', false);
+    writeFileSync(path.join(staging, 'results.txt'), results.join('\n') + '\n');
+    const { files, problems } = readStaged(staging);
+    problems.push(...verifyFiles(files, [key, session]));
+    if (problems.length) throw new Error(`artifact refused: ${problems.length} problem(s)`);
+    rmSync(out, { recursive: true, force: true });
+    mkdirSync(out);
+    try {
+      for (const { name, data } of files) writeFileSync(path.join(out, name), data, { flag: 'wx' });
+    } catch (error) {
+      rmSync(out, { recursive: true, force: true });
+      throw error;
+    }
+    return results.filter((line) => line.startsWith('FAIL')).length;
   } finally {
-    await browser.close();
+    rmSync(staging, { recursive: true, force: true });
   }
-  writeFileSync(path.join(out, 'results.txt'), results.join('\n') + '\n');
-  const problems = verifyArtifact(out, [key, session]);
-  if (problems.length) {
-    emptyDir(out);
-    throw new Error(`artifact refused and wiped: ${problems.length} problem(s)`);
-  }
-  return results.filter((line) => line.startsWith('FAIL')).length;
 }
 
 // Local mode: screenshots of fixed pages.
@@ -180,7 +209,7 @@ function options(argv, names) {
     if (name === 'path') values.path.push(argv[i + 1]);
     else values[name] = argv[i + 1];
   }
-  for (const required of ['pr', 'sha', 'subdomain', 'out']) if (names.includes(required) && !values[required]) throw new Error(`--${required} is required`);
+  for (const required of ['pr', 'subdomain', 'out']) if (names.includes(required) && !values[required]) throw new Error(`--${required} is required`);
   return values;
 }
 
@@ -197,15 +226,17 @@ async function main() {
       return;
     }
     const proving = mode === 'prove';
-    const args = options(proving ? rest : process.argv.slice(2), proving ? ['pr', 'sha', 'subdomain', 'out'] : ['pr', 'sha', 'subdomain', 'out', 'path']);
+    const args = options(proving ? rest : process.argv.slice(2), proving ? ['pr', 'subdomain', 'out'] : ['pr', 'sha', 'subdomain', 'out', 'path']);
     const origin = previewOrigin(args.pr, args.subdomain);
     const origins = keyedOrigins(args.pr, args.subdomain);
+    if (!proving && !args.sha) throw new Error('--sha is required');
     const key = proving ? envKey : deriveKey(seed, args.pr, args.sha);
     if (!/^[0-9a-f]{43}$/.test(key)) throw new Error('PREVIEW_SITE_KEY is missing or malformed');
     envKey = '';
     say = redactor(seed, key);
     const session = await mint(origin, key);
     say = redactor(seed, key, session);
+    if (proving) process.stdout.write(`::add-mask::${session}\n`);
     const log = (line) => console.log(say(line));
     // The walk is PR code: keep the key and session out of anything it prints.
     for (const stream of [process.stdout, process.stderr]) {
