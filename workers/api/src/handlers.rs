@@ -5522,7 +5522,9 @@ where
     let Some(parsed) = crate::catalogue_search::parse_search_query(query) else {
         return validation_failed("invalid search query");
     };
-    let wanted = parsed.playable && bearer.is_none();
+    let wanted = parsed.playable
+        && bearer.is_none()
+        && browser_playback_policy(ctx.store, ctx.cfg).is_some();
     let window = crate::catalogue_search::SearchQuery {
         limit: if wanted {
             crate::catalogue_search::PLAYABLE_WINDOW
@@ -5539,11 +5541,11 @@ where
         true => browser_playable(ctx.store, ctx.cfg, &user_id, Some(&mbids)).await,
         false => Ok(None),
     };
-    let (available, kept) = match browser {
-        Ok(Some(available)) => (available, true),
+    let available = match browser {
+        Ok(Some(available)) => available,
         Ok(None) => {
             match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
-                Ok(available) => (available, false),
+                Ok(available) => available,
                 Err(_) => return unavailable(),
             }
         }
@@ -5555,10 +5557,8 @@ where
         t.explicit = flags.get(&t.mbid).copied().flatten();
     });
     found.tracks = crate::catalogue_search::playable_first(std::mem::take(&mut found.tracks));
-    if kept {
-        found.tracks.retain(|t| t.available);
-    }
     if wanted {
+        found.tracks.retain(|t| t.available);
         found.tracks.truncate(parsed.limit);
         found.albums.truncate(parsed.limit);
         found.artists.truncate(parsed.limit);
