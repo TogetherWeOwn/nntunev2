@@ -16,7 +16,7 @@ pub const FILL_CAP: usize = 6;
 const REQUEST_TIMEOUT_MS: u32 = 2_000;
 const PACE_MS: u32 = 150;
 
-pub const READ_SQL: &str =
+const READ_SQL: &str =
     "SELECT recording_mbid::text, explicit, checked_at FROM public.recording_explicit \
      WHERE recording_mbid = ANY($1::text[]::uuid[])";
 
@@ -106,11 +106,20 @@ pub fn take_misses() -> Vec<String> {
     MISSES.take()
 }
 
-pub fn split_rows(
+/// What the stored rows say about `mbids`; the ones with no answer are noted to be filled after the response.
+pub async fn read(db: &impl PgQuery, mbids: &[&str], now: i64) -> Result<Flags, StoreError> {
+    let rows = db
+        .query_typed(READ_SQL, &[(&mbids, Type::TEXT_ARRAY)])
+        .await
+        .map_err(|_| StoreError)?;
+    split_rows(&rows, mbids, now)
+}
+
+fn split_rows(
     rows: &[tokio_postgres::Row],
     wanted: &[&str],
     now: i64,
-) -> Result<HashMap<String, Option<bool>>, StoreError> {
+) -> Result<Flags, StoreError> {
     let mut flags = HashMap::new();
     let mut stale = std::collections::HashSet::new();
     for row in rows {
@@ -239,6 +248,9 @@ pub async fn fill(
     }
     Ok((claimed.len(), answered))
 }
+
+#[cfg(all(test, feature = "postgres-tests"))]
+mod postgres_tests;
 
 #[cfg(test)]
 mod tests {
