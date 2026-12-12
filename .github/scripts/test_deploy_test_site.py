@@ -4,8 +4,8 @@ from io import BytesIO
 from pathlib import Path
 import unittest
 from urllib.error import HTTPError
-from urllib.response import addinfourl
 from unittest.mock import patch
+from urllib.response import addinfourl
 
 import deploy_test_site as site
 
@@ -47,7 +47,6 @@ class SiteConfig(unittest.TestCase):
         with self.assertRaises(RuntimeError) as caught:
             site.smoke(base, 'private key', 'a' * 40)
         self.assertEqual(str(caught.exception), 'Health smoke failed (HTTP 403)')
-
 
 
 class BlankCredential(unittest.TestCase):

@@ -8,11 +8,10 @@ import secrets
 import subprocess
 import sys
 import tempfile
-from http.client import HTTPException
 from pathlib import Path
 from urllib import error, request
 
-from apply_migration import ApplyError, connection_env, ddl_sql, insert_sql, psql, transaction_body
+from apply_migration import connection_env, ddl_sql, insert_sql, psql, transaction_body
 from nntune_test_site_sweep import (
     FIXTURE_NAMES, MARKER, MissingCredential, NNTuneCloudflare, connect, credential,
     missing_credential_exit, sweep,
@@ -99,11 +98,30 @@ def seed_database(site, password):
             'scheme': 'postgres', 'user': username, 'password': password}
 
 
-def api(cloud, method, path, body=None, content_type='application/json'):
-    status, payload = cloud.http(method, f'{sweep.CF}/accounts/{cloud.a}/{path}', cloud.t, body, content_type)
-    if status not in (200, 201, 204) or payload.get('success') is False:
-        raise RuntimeError(f'{method} test-site provider operation failed ({status})')
-    return payload.get('result')
+class StageError(RuntimeError):
+    pass
+
+
+class Stage:
+    def __init__(self, name):
+        self.name = name
+        self.status = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, exc, traceback):
+        if not isinstance(exc, Exception) or isinstance(exc, MissingCredential):
+            return
+        status = exc.code if isinstance(exc, error.HTTPError) else self.status
+        suffix = f' (HTTP {status})' if type(status) is int and 100 <= status <= 599 else ''
+        raise StageError(f'{self.name} failed{suffix}') from None
+
+    def api(self, cloud, method, path, body=None, content_type='application/json'):
+        self.status, payload = cloud.http(method, f'{sweep.CF}/accounts/{cloud.a}/{path}', cloud.t, body, content_type)
+        if self.status not in (200, 201, 204) or payload.get('success') is False:
+            raise RuntimeError('Cloudflare request failed')
+        return payload.get('result')
 
 
 def deploy(key, sha, subdomain, artifact):
@@ -122,30 +140,42 @@ def deploy(key, sha, subdomain, artifact):
     cloud = NNTuneCloudflare(credential('CLOUDFLARE_API_TOKEN'), credential('CLOUDFLARE_ACCOUNT_ID'))
     fixtures = list(fixture_objects())
     # A Cloudflare failure after the database exists strands it, so prove access first.
-    api(cloud, 'GET', 'hyperdrive/configs')
-    origin = seed_database(site, secrets.token_urlsafe(32))
-    id_ = api(cloud, 'POST', 'hyperdrive/configs', {'name': f'{site}-hyperdrive',
-              'origin': origin, 'caching': {'disabled': True}, 'origin_connection_limit': 5})['id']
-    if not re.fullmatch(r'[a-f0-9]{32}', id_):
-        raise RuntimeError('Hyperdrive identity unavailable')
-    drive = api(cloud, 'GET', f'hyperdrive/configs/{id_}')
-    if not drive['caching']['disabled'] or drive['origin']['database'] != f'{site}-db':
-        raise RuntimeError('Hyperdrive isolation readback failed')
+    with Stage('Cloudflare preflight') as stage:
+        stage.api(cloud, 'GET', 'hyperdrive/configs')
+    with Stage('PlanetScale seed'):
+        origin = seed_database(site, secrets.token_urlsafe(32))
+    with Stage('Hyperdrive create') as stage:
+        id_ = stage.api(cloud, 'POST', 'hyperdrive/configs', {
+            'name': f'{site}-hyperdrive', 'origin': origin,
+            'caching': {'disabled': True}, 'origin_connection_limit': 5,
+        })['id']
+        if not re.fullmatch(r'[a-f0-9]{32}', id_):
+            raise RuntimeError('Hyperdrive identity unavailable')
+    with Stage('Hyperdrive readback') as stage:
+        drive = stage.api(cloud, 'GET', f'hyperdrive/configs/{id_}')
+        if not drive['caching']['disabled'] or drive['origin']['database'] != f'{site}-db':
+            raise RuntimeError('Hyperdrive isolation readback failed')
     config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}]
-    api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})
+    with Stage('R2 bucket create') as stage:
+        stage.api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})
     for name, data in fixtures:
-        kind = 'audio/flac' if name in TONES else 'application/octet-stream'
-        api(cloud, 'PUT', f'r2/buckets/{site}-audio/objects/{name}', data, kind)
-    api(cloud, 'POST', 'queues', {'queue_name': f'{site}-jobs'})
-    api(cloud, 'POST', 'storage/kv/namespaces', {'title': f'{site}-state'})
+        with Stage('R2 fixture upload') as stage:
+            kind = 'audio/flac' if name in TONES else 'application/octet-stream'
+            stage.api(cloud, 'PUT', f'r2/buckets/{site}-audio/objects/{name}', data, kind)
+    with Stage('Queue create') as stage:
+        stage.api(cloud, 'POST', 'queues', {'queue_name': f'{site}-jobs'})
+    with Stage('KV namespace create') as stage:
+        stage.api(cloud, 'POST', 'storage/kv/namespaces', {'title': f'{site}-state'})
 
     api_secrets = {name: secrets.token_urlsafe(32) for name in ('SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64')}
     # Cloudflare's published always-pass Turnstile test secret: it checks nothing and protects nothing.
     api_secrets['TURNSTILE_SECRET_KEY'] = '1x0000000000000000000000000000000AA'
-    publish(config, api_secrets)
-    publish({'name': f'{site}-web', 'main': str(Path('.github/scripts/test_site_gateway.mjs').resolve()),
-             'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
-             'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key})
+    with Stage('App Worker upload'):
+        publish(config, api_secrets)
+    with Stage('Web Worker upload'):
+        publish({'name': f'{site}-web', 'main': str(Path('.github/scripts/test_site_gateway.mjs').resolve()),
+                 'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
+                 'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key})
     smoke('https://' + config['vars']['RP_ID'], key, sha)
 
 
@@ -169,25 +199,31 @@ def smoke(url, key, sha):
             return None
 
     opener = request.build_opener(NoRedirect())
-    for path in ('/healthz', '/', '/__testsite/fixtures'):
-        probe = request.Request(url + path, headers={'X-NNTune-Test-Site-Key': key})
-        with opener.open(probe, timeout=20) as response:
-            if response.url != probe.full_url or response.status != 200:
-                raise ValueError('unexpected smoke response')
-            data = response.read(256 * 1024 + 1)
-        if path == '/healthz' and json.loads(data) != {'ok': True, 'build_sha': sha}:
-            raise ValueError('wrong API build SHA')
-        if path == '/' and b'<html' not in data.lower():
-            raise ValueError('Web shell is missing')
-        if path == '/__testsite/fixtures' and json.loads(data) != TONES:
-            raise ValueError('fixture readback differs')
-    try:
-        opener.open(url + '/healthz', timeout=20).close()
-    except error.HTTPError as exc:
-        if exc.code == 404:
+    opener.addheaders = [('User-Agent', 'NNTunePreviewSmoke/1.0')]
+    for path, label in (('/healthz', 'Health smoke'), ('/', 'Web smoke'), ('/__testsite/fixtures', 'Fixture smoke')):
+        with Stage(label) as stage:
+            probe = request.Request(url + path, headers={'X-NNTune-Test-Site-Key': key})
+            with opener.open(probe, timeout=20) as response:
+                stage.status = response.status
+                if response.url != probe.full_url or response.status != 200:
+                    raise ValueError('unexpected smoke response')
+                data = response.read(256 * 1024 + 1)
+            if path == '/healthz' and json.loads(data) != {'ok': True, 'build_sha': sha}:
+                raise ValueError('wrong API build SHA')
+            if path == '/' and b'<html' not in data.lower():
+                raise ValueError('Web shell is missing')
+            if path == '/__testsite/fixtures' and json.loads(data) != TONES:
+                raise ValueError('fixture readback differs')
+    with Stage('Key gate smoke') as stage:
+        try:
+            with opener.open(url + '/healthz', timeout=20) as response:
+                stage.status = response.status
+        except error.HTTPError as exc:
+            if exc.code != 404:
+                raise
             print(f'SMOKE PASS {url} {sha}')
             return
-    raise ValueError('test-site key gate is missing')
+        raise ValueError('test-site key gate is missing')
 
 
 if __name__ == '__main__':
@@ -195,5 +231,7 @@ if __name__ == '__main__':
         deploy(*sys.argv[1:])
     except MissingCredential as exc:
         sys.exit(missing_credential_exit(exc))
-    except (ApplyError, HTTPException, KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+    except StageError as exc:
+        sys.exit(str(exc))
+    except Exception:
         sys.exit('test-site deploy or smoke failed; provider details redacted')
