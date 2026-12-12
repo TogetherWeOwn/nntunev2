@@ -133,6 +133,16 @@ class PreviewRerun(unittest.TestCase):
     def deploy(self):
         site.deploy('pr8', 'b' * 40, 'nntune', self.artifact)
 
+    def test_fresh_site_still_seeds_a_new_database_and_runtime(self):
+        self.db.locked.return_value = 'new'
+        self.psql.return_value = '0'
+        with patch.object(site, 'load_entries', return_value=[]):
+            origin, password = site.seed_database('ts-nntunev2-pr8')
+        self.assertIn('CREATE DATABASE "ts-nntunev2-pr8-db"', self.db.locked.call_args.args[1])
+        self.assertIn('CREATE ROLE "ts-nntunev2-pr8-runtime"', self.db.locked.call_args.args[1])
+        self.assertEqual(origin['user'], 'ts-nntunev2-pr8-runtime.branch')
+        self.assertTrue(password)
+
     def test_existing_site_reuses_database_drive_and_worker_secrets(self):
         self.deploy()
         self.db.query.assert_not_called()
@@ -162,10 +172,13 @@ class PreviewRerun(unittest.TestCase):
 
     def test_refuses_another_runtime_or_missing_site_resources(self):
         with patch.dict(self.drive['origin'], user='ts-nntunev2-pr80-runtime.branch'):
-            with self.assertRaises(site.StageError):
+            with self.assertRaisesRegex(site.StageError, 'Hyperdrive readback'):
+                self.deploy()
+        with patch.dict(self.bindings[-1], type='plain_text'):
+            with self.assertRaisesRegex(site.StageError, 'Preview bindings'):
                 self.deploy()
         self.resources['queues'] = [{'queue_name': 'ts-nntunev2-pr80-jobs'}]
-        with self.assertRaises(site.StageError):
+        with self.assertRaisesRegex(site.StageError, 'Preview inventory'):
             self.deploy()
         self.publish.assert_not_called()
         self.assertTrue(all(call.args[0] == 'GET' for call in self.cloud.http.call_args_list))

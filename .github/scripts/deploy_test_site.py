@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 from urllib import error, request
 
+import staging_api_schema_gate as schema
 from apply_migration import connection_env, ddl_sql, insert_sql, psql, transaction_body
 from nntune_test_site_sweep import (
     FIXTURE_NAMES, MARKER, MissingCredential, NNTuneCloudflare, connect, credential,
@@ -54,11 +55,50 @@ def fixture_objects():
         yield name, data
 
 
-def seed_database(site, password):
+def seed_database(site):
     db = f'{site}-db'
     runtime = f'{site}-runtime'
+    maintenance = connect()
+    state = maintenance.locked(db, f"""
+        SELECT CASE
+            WHEN d.oid IS NULL AND r.oid IS NULL THEN 'new'
+            WHEN pg_get_userbyid(d.datdba) = current_user AND d.datallowconn
+             AND r.rolcanlogin AND NOT r.rolsuper
+             AND shobj_description(d.oid, 'pg_database') LIKE '{MARKER}_%'
+             AND shobj_description(d.oid, 'pg_database') = shobj_description(r.oid, 'pg_authid')
+             AND has_database_privilege(r.oid, d.oid, 'CONNECT')
+             AND NOT has_database_privilege(r.oid, d.oid, 'CREATE')
+             AND NOT EXISTS (
+                 SELECT FROM pg_database WHERE datallowconn
+                 AND datname IN ('nntunev2_staging', 'nntunev2_production')
+                 AND has_database_privilege(r.oid, oid, 'CONNECT')
+             ) THEN 'reuse'
+            ELSE 'invalid'
+        END
+        FROM (SELECT 1) AS site
+        LEFT JOIN pg_database d ON d.datname = '{db}'
+        LEFT JOIN pg_roles r ON r.rolname = '{runtime}';
+    """).strip()
+    if state not in ('new', 'reuse'):
+        raise ValueError('incomplete or unowned test-site database')
+
+    admin = connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL'])
+    owner = {**admin, 'PGDATABASE': db}
+    branch_suffix = admin['PGUSER'].partition('.')[2]
+    if branch_suffix and not re.fullmatch(r'[a-z0-9]+', branch_suffix):
+        raise ValueError('invalid database branch suffix')
+    username = runtime + (f'.{branch_suffix}' if branch_suffix else '')
+    origin = {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
+              'scheme': 'postgres', 'user': username}
+    if state == 'reuse':
+        rows = schema.parse_rows(psql(owner, 'SET search_path TO pg_catalog;\n' + schema.ROWS_SQL))
+        if not schema.compare(schema.load_expected(), rows):
+            raise ValueError('test-site database schema differs from the app manifest')
+        return origin, None
+
+    password = secrets.token_urlsafe(32)
     marker = MARKER + dt.datetime.now(dt.timezone.utc).isoformat()
-    connect().query(f'''SELECT pg_advisory_lock(hashtextextended('{db}', 0));
+    maintenance.locked(db, f'''
         CREATE DATABASE "{db}" TEMPLATE template0 ALLOW_CONNECTIONS false;
         COMMENT ON DATABASE "{db}" IS '{marker}';
         REVOKE ALL ON DATABASE "{db}" FROM PUBLIC;
@@ -70,16 +110,10 @@ def seed_database(site, password):
         GRANT CONNECT, CREATE ON DATABASE "{db}" TO "{runtime}";
         ALTER DATABASE "{db}" ALLOW_CONNECTIONS true;
     ''')
-    admin = connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL'])
-    owner = {**admin, 'PGDATABASE': db}
     psql(owner, f'''{ddl_sql(db)}
         GRANT CREATE ON SCHEMA public TO "{runtime}";
         GRANT SELECT ON public.schema_migrations TO "{runtime}";
     ''', single_transaction=True)
-    branch_suffix = admin['PGUSER'].partition('.')[2]
-    if branch_suffix and not re.fullmatch(r'[a-z0-9]+', branch_suffix):
-        raise ValueError('invalid database branch suffix')
-    username = runtime + (f'.{branch_suffix}' if branch_suffix else '')
     application = {**owner, 'PGUSER': username, 'PGPASSWORD': password}
     if psql(application, """SELECT count(*) FROM pg_database WHERE datallowconn
             AND datname IN ('nntunev2_staging', 'nntunev2_production')
@@ -94,8 +128,7 @@ def seed_database(site, password):
         psql(application, transaction_body(data.decode()), single_transaction=True)
         psql(owner, insert_sql(entry['file'], entry['sha256'], 'test-site'), single_transaction=True)
     psql(owner, f'REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";', single_transaction=True)
-    return {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
-            'scheme': 'postgres', 'user': username, 'password': password}
+    return origin, password
 
 
 class StageError(RuntimeError):
@@ -124,6 +157,25 @@ class Stage:
         return payload.get('result')
 
 
+def existing_drive_id(cloud, site):
+    with Stage('Preview bindings') as stage:
+        settings = stage.api(cloud, 'GET', f'workers/scripts/{site}-app/settings')
+        bindings = {binding['name']: binding for binding in settings['bindings']}
+        drive = bindings['HYPERDRIVE']
+        id_ = drive['id']
+        if (drive['type'] != 'hyperdrive' or bindings['TEST_AUDIO']['type'] != 'r2_bucket'
+                or bindings['TEST_AUDIO']['bucket_name'] != f'{site}-audio'
+                or bindings['SESSION_SECRET_BASE64']['type'] != 'secret_text'
+                or bindings['VAULT_KEK_BASE64']['type'] != 'secret_text'):
+            raise RuntimeError('Incomplete preview bindings')
+    with Stage('Preview inventory'):
+        for path, field, suffix in (('r2/buckets', 'name', 'audio'), ('queues', 'queue_name', 'jobs'),
+                                    ('storage/kv/namespaces', 'title', 'state')):
+            if sum(row[field] == f'{site}-{suffix}' for row in cloud.get_all(path)) != 1:
+                raise RuntimeError('Incomplete preview inventory')
+    return id_
+
+
 def deploy(key, sha, subdomain, artifact):
     config = site_settings(key, sha, subdomain)
     site = config['name'].removesuffix('-app')
@@ -143,31 +195,39 @@ def deploy(key, sha, subdomain, artifact):
     with Stage('Cloudflare preflight') as stage:
         stage.api(cloud, 'GET', 'hyperdrive/configs')
     with Stage('PlanetScale seed'):
-        origin = seed_database(site, secrets.token_urlsafe(32))
-    with Stage('Hyperdrive create') as stage:
-        id_ = stage.api(cloud, 'POST', 'hyperdrive/configs', {
-            'name': f'{site}-hyperdrive', 'origin': origin,
-            'caching': {'disabled': True}, 'origin_connection_limit': 5,
-        })['id']
+        origin, password = seed_database(site)
+    reuse = password is None
+    if reuse:
+        id_ = existing_drive_id(cloud, site)
+    else:
+        with Stage('Hyperdrive create') as stage:
+            id_ = stage.api(cloud, 'POST', 'hyperdrive/configs', {
+                'name': f'{site}-hyperdrive', 'origin': {**origin, 'password': password},
+                'caching': {'disabled': True}, 'origin_connection_limit': 5,
+            })['id']
+    with Stage('Hyperdrive readback') as stage:
         if not re.fullmatch(r'[a-f0-9]{32}', id_):
             raise RuntimeError('Hyperdrive identity unavailable')
-    with Stage('Hyperdrive readback') as stage:
         drive = stage.api(cloud, 'GET', f'hyperdrive/configs/{id_}')
         if not drive['caching']['disabled'] or drive['origin']['database'] != f'{site}-db':
             raise RuntimeError('Hyperdrive isolation readback failed')
+        if reuse and (drive['name'] != f'{site}-hyperdrive'
+                      or any(drive['origin'][field] != value for field, value in origin.items())):
+            raise RuntimeError('Hyperdrive origin mismatch')
     config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}]
-    with Stage('R2 bucket create') as stage:
-        stage.api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})
-    for name, data in fixtures:
-        with Stage('R2 fixture upload') as stage:
-            kind = 'audio/flac' if name in TONES else 'application/octet-stream'
-            stage.api(cloud, 'PUT', f'r2/buckets/{site}-audio/objects/{name}', data, kind)
-    with Stage('Queue create') as stage:
-        stage.api(cloud, 'POST', 'queues', {'queue_name': f'{site}-jobs'})
-    with Stage('KV namespace create') as stage:
-        stage.api(cloud, 'POST', 'storage/kv/namespaces', {'title': f'{site}-state'})
-
-    api_secrets = {name: secrets.token_urlsafe(32) for name in ('SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64')}
+    api_secrets = {}
+    if not reuse:
+        with Stage('R2 bucket create') as stage:
+            stage.api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})
+        for name, data in fixtures:
+            with Stage('R2 fixture upload') as stage:
+                kind = 'audio/flac' if name in TONES else 'application/octet-stream'
+                stage.api(cloud, 'PUT', f'r2/buckets/{site}-audio/objects/{name}', data, kind)
+        with Stage('Queue create') as stage:
+            stage.api(cloud, 'POST', 'queues', {'queue_name': f'{site}-jobs'})
+        with Stage('KV namespace create') as stage:
+            stage.api(cloud, 'POST', 'storage/kv/namespaces', {'title': f'{site}-state'})
+        api_secrets = {name: secrets.token_urlsafe(32) for name in ('SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64')}
     # Cloudflare's published always-pass Turnstile test secret: it checks nothing and protects nothing.
     api_secrets['TURNSTILE_SECRET_KEY'] = '1x0000000000000000000000000000000AA'
     with Stage('App Worker upload'):
