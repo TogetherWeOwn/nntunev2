@@ -637,3 +637,93 @@ fn playable_search_and_typeahead_find_lower_ranked_matches_with_bounded_work() {
     get("/v1/search?q=time&type=artist&playable=1");
     assert_eq!(reads(), 0);
 }
+
+#[test]
+fn typeahead_answers_inside_its_budget_across_every_sequential_read() {
+    use crate::catalogue_suggest::Kind;
+    const BUDGET_MS: u64 = 800;
+    let id = |n: u32| format!("aaaaaaaa-0000-4000-8000-{n:012}");
+    let (mut h, cookie, _) = play_bearer_harness("library:read", false);
+    h.config.private_listening = crate::private_listening::PrivateListening::parse(
+        r#"{"owner_user_id":"user-plays-1","invite_ids":[1],"expires_at":1800000000}"#,
+    );
+    h.store.browser_playback_armed.set(true);
+    let suggestion = |kind, mbid: String| crate::catalogue_suggest::Suggestion {
+        kind,
+        title: "Time".into(),
+        subtitle: String::new(),
+        art_url: None,
+        album_mbid: None,
+        available: None,
+        artists: Vec::new(),
+        artist_credit: None,
+        explicit: None,
+        mbid,
+    };
+    // An artist that plays, a track that plays and one that does not.
+    h.store.suggestions.replace(vec![
+        suggestion(Kind::Artist, id(1)),
+        suggestion(Kind::Track, id(2)),
+        suggestion(Kind::Track, id(3)),
+    ]);
+    h.store.artist_recordings.borrow_mut().insert(id(1), vec![id(10)]);
+    for mbid in [id(10), id(2)] {
+        let audio = crate::catalogue::Audio { release: None, track_id: Some("track".into()) };
+        h.store.browser_playable.borrow_mut().push((mbid, audio));
+    }
+    // Only a lookup that asks about the tracks is slow; the artist's check is quick.
+    h.store.slow_playable.borrow_mut().extend([id(2), id(3)]);
+    // `block_on` never waits, so poll with a real pause; the delays are real too.
+    let run = |delays: &[(&'static str, u64)]| {
+        *h.store.delays.borrow_mut() = delays.iter().copied().collect();
+        let request = Request {
+            method: "GET".into(),
+            path: "/v1/search/suggest?q=time&playable=1".into(),
+            cookie: Some(cookie.clone()),
+            origin: Some(ORIGIN.into()),
+            authorization: None,
+            stripe_signature: None,
+            body: Vec::new(),
+        };
+        let ctx = h.ctx();
+        let mut answer = Box::pin(crate::handlers::suggest_within(&ctx, &request, None, "q=time&playable=1", BUDGET_MS));
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        let started = std::time::Instant::now();
+        let response = loop {
+            if let std::task::Poll::Ready(response) = answer.as_mut().poll(&mut cx) {
+                break response;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        let elapsed = started.elapsed();
+        let items = serde_json::from_str::<serde_json::Value>(&response.body)
+            .ok()
+            .and_then(|body| body["items"].as_array().cloned())
+            .unwrap_or_default();
+        let mbids = items.iter().map(|i| i["mbid"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        (response.status, mbids, elapsed)
+    };
+    let slack = std::time::Duration::from_millis(BUDGET_MS + 150);
+    // Every read quick: the artist and the playable track, within the budget.
+    let (status, mbids, elapsed) = run(&[("suggest", 100), ("playable", 100), ("editions", 100), ("flags", 100)]);
+    assert_eq!((status, mbids), (200, vec![id(1), id(2)]));
+    assert!(elapsed < slack, "{elapsed:?}");
+    // The track check stalls: the artist, which was verified, stays; no unchecked track shows.
+    let (status, mbids, elapsed) = run(&[("suggest", 200), ("playable", 60_000)]);
+    assert_eq!((status, mbids), (200, vec![id(1)]));
+    assert!(elapsed < slack, "{elapsed:?}");
+    // The SQL leaves little: the checks get what remains and the answer is still on time.
+    let (status, _, elapsed) = run(&[("suggest", 500), ("playable", 60_000)]);
+    assert_eq!(status, 200);
+    assert!(elapsed < slack, "{elapsed:?}");
+    // The flags stall after the checks passed: the verified rows stay, unflagged.
+    let (status, mbids, elapsed) = run(&[("suggest", 150), ("playable", 150), ("flags", 60_000)]);
+    assert_eq!((status, mbids), (200, vec![id(1), id(2)]));
+    assert!(elapsed < slack, "{elapsed:?}");
+    // The SQL alone uses the budget: a 503 at the budget, not later.
+    let (status, _, elapsed) = run(&[("suggest", 60_000)]);
+    assert_eq!(status, 503);
+    assert!(elapsed < slack, "{elapsed:?}");
+}

@@ -5720,6 +5720,29 @@ where
     D: Dialer,
     N: AsyncDns,
 {
+    suggest_within(ctx, req, bearer, query, SUGGEST_BUDGET_MS).await
+}
+
+/// Typeahead answers inside `budget_ms`, counted from the first step: the session read, the
+/// SQL, then the playable checks, the explicit flags and the covers each get only what the
+/// steps before them left. A `playable=1` check that is not done in time leaves its rows out
+/// (never shows one unchecked); the rows checked by then stay.
+pub(crate) async fn suggest_within<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<(&str, &str)>,
+    query: &str,
+    budget_ms: u64,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    use crate::worker_entry::{now_millis, with_deadline};
+    let started = now_millis();
+    let left = || budget_ms.saturating_sub(now_millis().saturating_sub(started));
     let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
         Ok(user_id) => user_id,
         Err(resp) => return resp,
@@ -5735,9 +5758,13 @@ where
         playable: filtering,
         ..parsed
     };
-    let Ok(mut found) = ctx.store.catalogue_suggest(&parsed).await else {
+    let Ok(mut found) =
+        with_deadline(ctx.store.catalogue_suggest(&parsed), left(), StoreError).await
+    else {
         return unavailable();
     };
+    // The checks stop early enough to leave the flags and covers a little time.
+    let checks_ms = left().saturating_sub(SUGGEST_RESERVE_MS);
     let tracks = found
         .iter()
         .filter(|s| s.kind == crate::catalogue_suggest::Kind::Track);
@@ -5753,8 +5780,12 @@ where
     );
     let tracks = async {
         match filtering {
-            true => browser_playable(ctx.store, ctx.cfg, &user_id, Some(&ids)).await,
-            false => Ok(None),
+            true => {
+                let read =
+                    async { Ok(browser_playable(ctx.store, ctx.cfg, &user_id, Some(&ids)).await) };
+                with_deadline(read, checks_ms, ()).await
+            }
+            false => Ok(Ok(None)),
         }
     };
     let holders = async {
@@ -5763,13 +5794,7 @@ where
             .min(crate::catalogue_suggest::PLAYABLE_ARTISTS)];
         let most = crate::catalogue_suggest::ARTISTS_SHOWN;
         let found = playable_holders(
-            ctx.store,
-            ctx.cfg,
-            &user_id,
-            &groups,
-            artists,
-            most,
-            SUGGEST_LOOKUP_MS,
+            ctx.store, ctx.cfg, &user_id, &groups, artists, most, checks_ms,
         );
         match filtering {
             true => Some(found.await),
@@ -5777,6 +5802,8 @@ where
         }
     };
     let (browser, holders) = futures_util::future::join(tracks, holders).await;
+    // Out of time: no track is verified, so none is shown.
+    let browser = browser.unwrap_or_else(|()| Ok(Some(Default::default())));
     let available = match browser {
         Ok(Some(available)) => {
             found.retain(|s| {
@@ -5797,7 +5824,8 @@ where
         },
         Err(_) => return unavailable(),
     };
-    let flags = explicit_flags(ctx.store, &ids).await;
+    let flags = async { Ok(explicit_flags(ctx.store, &ids).await) };
+    let flags = with_deadline(flags, left(), ()).await.unwrap_or_default();
     let mut items = crate::catalogue_suggest::compose(found, &available);
     items
         .iter_mut()
@@ -5807,7 +5835,9 @@ where
         None => {
             let albums = (items.iter()).filter(|s| s.kind == crate::catalogue_suggest::Kind::Album);
             let groups: Vec<&str> = albums.map(|s| s.mbid.as_str()).collect();
-            shown_covers(ctx.store, ctx.cfg, &user_id, bearer, &groups).await
+            let read =
+                async { Ok(shown_covers(ctx.store, ctx.cfg, &user_id, bearer, &groups).await) };
+            with_deadline(read, left(), ()).await.unwrap_or_default()
         }
     };
     for item in &mut items {
@@ -6239,10 +6269,13 @@ struct Holders {
     covers: std::collections::HashMap<String, String>,
 }
 
-/// How long a search, and typeahead, wait for the albums and artists to be checked. What is
-/// not verified by then is left out, so typeahead stays well inside its 2 s budget.
+/// How long a search waits for the albums and artists to be checked; what is not verified by
+/// then is left out.
 const SEARCH_LOOKUP_MS: u64 = 5_000;
-const SUGGEST_LOOKUP_MS: u64 = 1_000;
+/// Typeahead's whole answer, from the session read to the response.
+const SUGGEST_BUDGET_MS: u64 = 2_000;
+/// Left for the flags and covers after the playable checks.
+const SUGGEST_RESERVE_MS: u64 = 200;
 /// An artist's recordings asked about at most this many, so one huge catalogue costs one
 /// bounded lookup.
 const ARTIST_ASKED: usize = 5_000;
@@ -10945,6 +10978,10 @@ pub(crate) mod tests {
         artist_failures: RefCell<HashSet<String>>,
         artist_stalls: RefCell<HashSet<String>>,
         group_editions_fail: Cell<bool>,
+        /// Milliseconds each mock read takes: suggest SQL, playable lookups, explicit flags, editions.
+        delays: RefCell<HashMap<&'static str, u64>>,
+        /// A playable lookup that asks about one of these recordings pauses by `delays["playable"]`.
+        slow_playable: RefCell<HashSet<String>>,
         search_limits: RefCell<Vec<usize>>,
         playable_reads: RefCell<Vec<Option<Vec<String>>>>,
         member_hidden: RefCell<Vec<(String, crate::preference_rows::HiddenRow)>>,
@@ -11080,6 +11117,12 @@ pub(crate) mod tests {
     }
 
     impl FakeStore {
+        async fn pause(&self, read: &'static str) {
+            let ms = self.delays.borrow().get(read).copied().unwrap_or(0);
+            if ms > 0 {
+                futures_timer::Delay::new(std::time::Duration::from_millis(ms)).await;
+            }
+        }
         fn api_playback_switch(&self) -> bool {
             let key = crate::admin::SettingKey::ApiPlaybackApprovalRequired.as_str();
             self.app_settings_rows.borrow().get(key).map(String::as_str) == Some("1")
@@ -11599,6 +11642,10 @@ pub(crate) mod tests {
             _: &crate::private_listening::PrivateListening,
             recordings: Option<&[&str]>,
         ) -> Result<crate::catalogue::Playable, StoreError> {
+            let slow = self.slow_playable.borrow().clone();
+            if recordings.is_some_and(|r| r.iter().any(|mbid| slow.contains(*mbid))) {
+                self.pause("playable").await;
+            }
             self.playable_reads
                 .borrow_mut()
                 .push(recordings.map(|r| r.iter().map(ToString::to_string).collect()));
@@ -13538,6 +13585,7 @@ pub(crate) mod tests {
             &self,
             _: &crate::catalogue_suggest::SuggestQuery,
         ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
+            self.pause("suggest").await;
             Ok(self.suggestions.borrow().clone())
         }
         async fn artist_recordings(&self, mbid: &str) -> Result<Vec<String>, StoreError> {
@@ -13566,6 +13614,7 @@ pub(crate) mod tests {
             &self,
             _: &[&str],
         ) -> Result<HashMap<String, Option<bool>>, StoreError> {
+            self.pause("flags").await;
             Ok(self.explicit.borrow().clone())
         }
         async fn catalogue_page(
@@ -13583,6 +13632,7 @@ pub(crate) mod tests {
             &self,
             _: &[&str],
         ) -> Result<Vec<crate::catalogue_detail::AlbumPage>, StoreError> {
+            self.pause("editions").await;
             if self.group_editions_fail.get() {
                 return Err(StoreError);
             }
