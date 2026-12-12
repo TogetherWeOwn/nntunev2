@@ -82,7 +82,7 @@ test('a song picked in the queue panel is not replaced by a radio that answers l
 	await expect.poll(() => asked).toBe(true);
 	await page.keyboard.press('Alt+Shift+KeyQ');
 	await expect(page).toHaveURL(/\/queue$/);
-	await page.getByRole('button', { name: new RegExp(`^Play ${second.title.replace(/[()]/g, '\\$&')} — `) }).click();
+	await page.getByRole('button', { name: `Play ${second.title} — ` }).click();
 	await expect(nowPlaying).toContainText(`${second.title} — `);
 	release();
 	await page.waitForTimeout(1500);
