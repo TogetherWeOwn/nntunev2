@@ -210,8 +210,7 @@
 	async function toggleMenu(kind: 'account', event: MouseEvent): Promise<void> {
 		const trigger = event.currentTarget as HTMLElement;
 		if (openMenu === kind) {
-			openMenu = null;
-			menuOpener = null;
+			closeMenus();
 		} else {
 			openMenu = kind;
 			menuOpener = trigger;
@@ -234,17 +233,12 @@
 	function onMenuFocusOut(event: FocusEvent): void {
 		const root = event.currentTarget as HTMLElement;
 		const next = event.relatedTarget as Node | null;
-		if (!next || !root.contains(next)) {
-			openMenu = null;
-			menuOpener = null;
-		}
+		if (!next || !root.contains(next)) closeMenus();
 	}
 
 	function onDocumentClick(event: MouseEvent): void {
 		if (!openMenu) return;
-		if ((event.target as HTMLElement).closest('[data-menu-root]')) return;
-		openMenu = null;
-		menuOpener = null;
+		if (!(event.target as HTMLElement).closest('[data-menu-root]')) closeMenus();
 	}
 
 	let playerOpener: string | undefined;
@@ -264,8 +258,7 @@
 	}
 
 	afterNavigate((navigation) => {
-		openMenu = null;
-		menuOpener = null;
+		closeMenus();
 		const returnToOpener = expandedFromOpener && 'delta' in navigation && navigation.delta === -1;
 		expandedFromOpener = navigation.to?.route.id === '/now-playing' && page.state.nowPlayingFromMini === true;
 		if (restoreAfterNavigation) {
