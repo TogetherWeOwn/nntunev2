@@ -79,6 +79,11 @@ fn charts_show_each_member_only_what_they_can_play_and_only_counts() {
     assert_eq!(items[0]["plays"], 4);
     assert_eq!(items[0]["track"]["mbid"], PLAYABLE);
     assert_eq!(items[0]["track"]["available"], true);
+    assert!(items[0]["track"].get("explicit").is_none(), "unknown stays unmarked");
+    h.store.explicit.replace(HashMap::from([(PLAYABLE.to_owned(), Some(true)), (GONE.to_owned(), Some(false))]));
+    let marked = json(get("/v1/charts/tracks/week", Some(&cookie)));
+    assert_eq!(marked["items"][0]["track"]["explicit"], true, "{marked}");
+    h.store.explicit.replace(HashMap::new());
     // Counts only: the response has nothing else to say about members.
     let keys = |value: &serde_json::Value| {
         let mut keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
@@ -100,7 +105,7 @@ fn charts_show_each_member_only_what_they_can_play_and_only_counts() {
     let asked: Vec<_> = h.store.chart_reads.borrow().iter().map(|(chart, _)| *chart).collect();
     assert_eq!(
         asked,
-        [Chart::TracksWeek, Chart::TracksWeek, Chart::AlbumsDay, Chart::Trending]
+        [Chart::TracksWeek, Chart::TracksWeek, Chart::TracksWeek, Chart::AlbumsDay, Chart::Trending]
     );
 
     // Not served: other paths, other methods, and an API key.
@@ -109,5 +114,5 @@ fn charts_show_each_member_only_what_they_can_play_and_only_counts() {
     assert_ne!(h.call_full("POST", "/v1/charts/trending", None, Some(cookie.clone()), Some(ORIGIN)).status, 200);
     let bearer = h.call_bearer("GET", "/v1/charts/trending", Some(format!("Bearer {secret}")));
     assert_ne!(bearer.status, 200);
-    assert_eq!(h.store.chart_reads.borrow().len(), 4);
+    assert_eq!(h.store.chart_reads.borrow().len(), 5);
 }

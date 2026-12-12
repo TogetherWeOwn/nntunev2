@@ -194,7 +194,7 @@ fn lyrics_search_needs_three_words_and_keeps_rank_order_with_availability() {
     for short in ["/v1/search/lyrics", "/v1/search/lyrics?q=a+line", "/v1/search/lyrics?q=a+b+c&limit=11"] {
         assert_eq!(get(short, Some(cookie.clone())).status, 422, "{short}");
     }
-    let response = get(words, Some(cookie));
+    let response = get(words, Some(cookie.clone()));
     assert_eq!(response.status, 200, "{}", response.body);
     let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
     let items: Vec<_> = body["items"]
@@ -204,6 +204,11 @@ fn lyrics_search_needs_three_words_and_keeps_rank_order_with_availability() {
         .map(|i| (i["mbid"].as_str().unwrap(), i["available"].as_bool().unwrap(), i["snippet"].as_str().unwrap()))
         .collect();
     assert_eq!(items, [(OTHER, false, "a line of the song"), (OWNED, true, "a line of the song")]);
+    h.store.explicit.replace(HashMap::from([(OWNED.to_owned(), Some(true))]));
+    let response = get(words, Some(cookie));
+    let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    let marks: Vec<_> = body["items"].as_array().unwrap().iter().map(|i| i.get("explicit").cloned()).collect();
+    assert_eq!(marks, [None, Some(true.into())], "{body}");
 }
 
 #[test]
