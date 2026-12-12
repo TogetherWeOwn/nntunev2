@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 from io import BytesIO
@@ -8,6 +9,7 @@ from unittest.mock import patch
 from urllib.response import addinfourl
 
 import deploy_test_site as site
+from staging_api_schema_gate import load_expected
 
 
 class SiteConfig(unittest.TestCase):
@@ -87,3 +89,83 @@ class BlankCredential(unittest.TestCase):
     def test_message_names_the_secret_and_nothing_else(self):
         message = site.missing_credential_exit(site.MissingCredential('CLOUDFLARE_API_TOKEN'))
         self.assertIn('CLOUDFLARE_API_TOKEN is empty', message)
+
+
+class PreviewRerun(unittest.TestCase):
+    def setUp(self):
+        self.artifact = self.enterContext(tempfile.TemporaryDirectory())
+        (Path(self.artifact) / 'bundle').mkdir()
+        (Path(self.artifact) / 'bundle/app.js').touch()
+        (Path(self.artifact) / 'assets').mkdir()
+        self.enterContext(patch.dict(os.environ, {**BlankCredential.ENV, 'TEST_SITE_DATABASE_ADMIN_URL': 'mock'}))
+        self.enterContext(patch.object(site, 'connection_env', return_value={
+            'PGHOST': 'db.invalid', 'PGPORT': '5432', 'PGUSER': 'admin.branch',
+        }))
+        self.db = self.enterContext(patch.object(site, 'connect')).return_value
+        self.db.locked.return_value = 'reuse'
+        self.psql = self.enterContext(patch.object(site, 'psql'))
+        self.psql.return_value = json.dumps([[name, digest] for name, digest, _ in load_expected()])
+        self.publish = self.enterContext(patch.object(site, 'publish'))
+        self.smoke = self.enterContext(patch.object(site, 'smoke'))
+        self.cloud = self.enterContext(patch.object(site, 'NNTuneCloudflare')).return_value
+        self.cloud.a = 'acct'
+        self.drive = {'id': 'a' * 32, 'name': 'ts-nntunev2-pr8-hyperdrive', 'caching': {'disabled': True},
+                      'origin': {'host': 'db.invalid', 'port': 5432, 'scheme': 'postgres',
+                                 'database': 'ts-nntunev2-pr8-db', 'user': 'ts-nntunev2-pr8-runtime.branch'}}
+        self.bindings = [
+            {'name': 'HYPERDRIVE', 'type': 'hyperdrive', 'id': self.drive['id']},
+            {'name': 'TEST_AUDIO', 'type': 'r2_bucket', 'bucket_name': 'ts-nntunev2-pr8-audio'},
+            {'name': 'SESSION_SECRET_BASE64', 'type': 'secret_text'},
+            {'name': 'VAULT_KEK_BASE64', 'type': 'secret_text'},
+        ]
+        self.resources = {'r2/buckets': [{'name': 'ts-nntunev2-pr8-audio'}],
+                          'queues': [{'queue_name': 'ts-nntunev2-pr8-jobs'}],
+                          'storage/kv/namespaces': [{'title': 'ts-nntunev2-pr8-state'}]}
+        self.cloud.get_all.side_effect = self.resources.__getitem__
+        self.cloud.http.side_effect = self.http
+
+    def http(self, method, url, *_):
+        responses = {'hyperdrive/configs': [self.drive],
+                     'workers/scripts/ts-nntunev2-pr8-app/settings': {'bindings': self.bindings},
+                     'hyperdrive/configs/' + self.drive['id']: self.drive}
+        return 200, {'success': True, 'result': responses[url.split('/acct/')[1]]}
+
+    def deploy(self):
+        site.deploy('pr8', 'b' * 40, 'nntune', self.artifact)
+
+    def test_existing_site_reuses_database_drive_and_worker_secrets(self):
+        self.deploy()
+        self.db.query.assert_not_called()
+        self.db.locked.assert_called_once()
+        self.assertNotIn('CREATE DATABASE', self.db.locked.call_args.args[1])
+        self.psql.assert_called_once()
+        self.assertEqual(self.psql.call_args.args[0]['PGDATABASE'], 'ts-nntunev2-pr8-db')
+        self.assertTrue(all(call.args[0] == 'GET' for call in self.cloud.http.call_args_list))
+        app, web = self.publish.call_args_list
+        self.assertEqual(app.args[0]['hyperdrive'][0]['id'], self.drive['id'])
+        self.assertFalse({'SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64'} & app.args[1].keys())
+        self.assertIn('TEST_SITE_KEY', web.args[1])
+        self.smoke.assert_called_once()
+
+    def test_refuses_unowned_or_incomplete_database(self):
+        self.db.locked.return_value = 'invalid'
+        with self.assertRaisesRegex(site.StageError, 'PlanetScale'):
+            self.deploy()
+        self.psql.assert_not_called()
+        self.publish.assert_not_called()
+
+    def test_refuses_stale_schema(self):
+        self.psql.return_value = '[]'
+        with self.assertRaisesRegex(site.StageError, 'PlanetScale'):
+            self.deploy()
+        self.publish.assert_not_called()
+
+    def test_refuses_another_runtime_or_missing_site_resources(self):
+        with patch.dict(self.drive['origin'], user='ts-nntunev2-pr80-runtime.branch'):
+            with self.assertRaises(site.StageError):
+                self.deploy()
+        self.resources['queues'] = [{'queue_name': 'ts-nntunev2-pr80-jobs'}]
+        with self.assertRaises(site.StageError):
+            self.deploy()
+        self.publish.assert_not_called()
+        self.assertTrue(all(call.args[0] == 'GET' for call in self.cloud.http.call_args_list))
