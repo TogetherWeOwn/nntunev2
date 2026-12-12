@@ -49,9 +49,12 @@ _UUID_VALUED_ID = re.compile(
 )
 
 _CF_ACCOUNT_ID = r"[0-9a-f]{32}(?![\w-])"
+# Matched over the whole file: YAML block scalars, TOML multiline strings and a value on the next line
+# put the ID after a newline. Python mapping keys put a `]` or `,` between the name and the value.
 _CF_ACCOUNT_SETTING = re.compile(
     r"(?<![\w?&-])(?:(?:cloudflare|production_cloudflare|cf|logs|r2|nntune_fixture_r2)_)?"
-    rf"""account_id['"]?\s*[:=]\s*['"]?{_CF_ACCOUNT_ID}""",
+    r"""account_id(?:['"]?\]?\s*[:=]|['"]\s*,)\s*"""
+    rf"""(?:(?:[|>][+-]?\d*[+-]?|\"{{3}}|\'{{3}})\s*)?['"]*{_CF_ACCOUNT_ID}""",
     re.IGNORECASE,
 )
 _CF_ACCOUNT_URL = re.compile(
@@ -68,7 +71,7 @@ RULES = (
     ("internal-host", (_INTERNAL_SUFFIX, _WORKFORCE_HOST, _ABSOLUTE_UI_LINK, _PRIVATE_IPV4)),
     ("instance-path", (_RELATIVE_UI_PATH,)),
     ("agent-name", (_AGENT_DEEPLINK, _RUNNER_HANDLE, _UUID_VALUED_ID)),
-    ("cloudflare-account-id", (_CF_ACCOUNT_SETTING, _CF_ACCOUNT_URL, _R2_ACCOUNT_HOST)),
+    ("cloudflare-account-id", (_CF_ACCOUNT_URL, _R2_ACCOUNT_HOST)),
 )
 
 _DOCKER_HOST_MASK = re.compile(r"host\.docker\.(?:internal)\b", re.IGNORECASE)
@@ -98,7 +101,11 @@ def find_violations(text, path=""):
                 patterns = _HOST_PATTERNS_STRICT
             if any(p.search(line) for p in patterns):
                 hits.append((lineno, rule_id))
-    return hits
+    for found in _CF_ACCOUNT_SETTING.finditer(masked):
+        hit = (masked.count("\n", 0, found.start()) + 1, "cloudflare-account-id")
+        if hit not in hits:
+            hits.append(hit)
+    return sorted(hits)
 
 
 def tracked_files():

@@ -224,6 +224,43 @@ class TestTrackedFilesPlumbing(unittest.TestCase):
             ["git", "ls-files", "-z"], check=True, capture_output=True
         )
 
+class TestCloudflareAccountSettingForms(unittest.TestCase):
+    ACCOUNT = "aB12" * 8
+
+    def test_flags_the_value_wherever_the_setting_puts_it(self):
+        account = self.ACCOUNT
+        for text in [
+            f"env:\n  CLOUDFLARE_ACCOUNT_ID: >-\n    {account}\n",
+            f"env:\n  CLOUDFLARE_ACCOUNT_ID: |\n    {account}\n",
+            f"env:\n  CLOUDFLARE_ACCOUNT_ID:\n    {account}\n",
+            f'account_id = """\n{account}"""\n',
+            f"account_id = \'\'\'{account}\'\'\'\n",
+            f'env["CLOUDFLARE_ACCOUNT_ID"] = "{account}"\n',
+            f'os.environ.setdefault("CLOUDFLARE_ACCOUNT_ID", "{account}")\n',
+            f'{{"CLOUDFLARE_ACCOUNT_ID": "{account}"}}\n',
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(["cloudflare-account-id"], rules_for(text))
+
+    def test_a_multiline_value_is_reported_on_the_setting_line(self):
+        text = f"a: 1\nCLOUDFLARE_ACCOUNT_ID: >-\n  {self.ACCOUNT}\n"
+        self.assertEqual([(2, "cloudflare-account-id")], find_violations(text))
+
+    def test_placeholders_and_other_ids_are_allowed(self):
+        account = self.ACCOUNT
+        for text in [
+            "env:\n  CLOUDFLARE_ACCOUNT_ID: >-\n    placeholder\n",
+            'account_id = """\nplaceholder"""\n',
+            'env["CLOUDFLARE_ACCOUNT_ID"] = "placeholder"\n',
+            f"env:\n  CLOUDFLARE_ACCOUNT_ID: >-\n    {account}0\n",
+            f"member_account_id: >-\n  {account}\n",
+            f'env["MEMBER_ACCOUNT_ID"] = "{account}"\n',
+            f'record["account_id"] is "{account}"\n',
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual([], find_violations(text))
+
+
 class TestMainDefaultAndSummary(unittest.TestCase):
     TWO_RULE_BODY = "see TOG-99 here\nsee /NNTUNE/issues/99 for context\n"
 
