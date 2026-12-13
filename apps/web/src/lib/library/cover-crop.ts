@@ -44,7 +44,7 @@ export function cropSource(crop: Crop) {
 	return { x: (0 - crop.x) / scale, y: (0 - crop.y) / scale, size: crop.view / scale };
 }
 
-export async function exportCover(image: CanvasImageSource, crop: Crop): Promise<Blob | null> {
+export function exportCover(image: CanvasImageSource, crop: Crop): Blob | null {
 	const canvas = document.createElement('canvas');
 	canvas.width = canvas.height = COVER_SIZE;
 	const context = canvas.getContext('2d');
@@ -54,9 +54,10 @@ export async function exportCover(image: CanvasImageSource, crop: Crop): Promise
 	context.fillStyle = '#fff';
 	context.fillRect(0, 0, COVER_SIZE, COVER_SIZE);
 	context.drawImage(image, x, y, size, size, 0, 0, COVER_SIZE, COVER_SIZE);
+	// Not toBlob: Chromium encodes it in idle time, which can leave "Use photo" doing nothing for seconds.
 	for (let quality = 0.9; quality >= 0.4; quality -= 0.1) {
-		const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
-		if (blob && blob.size <= MAX_COVER_BYTES) return blob;
+		const jpeg = atob(canvas.toDataURL('image/jpeg', quality).split(',')[1]!);
+		if (jpeg.length <= MAX_COVER_BYTES) return new Blob([Uint8Array.from(jpeg, (byte) => byte.charCodeAt(0))], { type: 'image/jpeg' });
 	}
 	return null;
 }
