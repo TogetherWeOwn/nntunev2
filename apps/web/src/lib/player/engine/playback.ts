@@ -314,6 +314,9 @@ export class Playback extends EventTarget implements EnginePlayback {
 				if (n <= this.lastIndex) return this.fail('unavailable');
 				return this.finishInput();
 			}
+			// A status received during fetch describes the queue before this piece.
+			// The worklet reports again after every push.
+			this.again = false;
 			this.pushed = n;
 			this.send({ type: 'piece', n, bytes: fetched.bytes, nowS: Math.floor(Date.now() / 1000) }, [fetched.bytes]);
 			if (n >= this.maxIndex) this.finishInput();
@@ -387,13 +390,12 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (!s || this.closed || this.failure) return;
 		const job = this.seekJob;
 		if (job) return this.stepSeek(job, s);
-		if (this.inputFinished) return;
+		if (this.inputFinished || !s.hasInfo) return;
 		const next = this.pushed + 1;
 		if (next === 0 || next > this.maxIndex || s.queued > 1) return;
 		const ahead = this.bufferedUntilMs() - s.positionMs;
 		if (ahead <= FETCH_WHEN_AHEAD_MS || (s.starved && s.queued === 0)) {
 			await this.feed(next);
-			this.again = true;
 		}
 	}
 
@@ -407,7 +409,6 @@ export class Playback extends EventTarget implements EnginePlayback {
 			this.refresh();
 		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && this.pushed < this.maxIndex) {
 			await this.feed(this.pushed + 1);
-			this.again = true;
 		}
 	}
 }

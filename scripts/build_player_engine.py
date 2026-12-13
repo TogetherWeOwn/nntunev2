@@ -155,13 +155,17 @@ def main():
     digest, worklet_digest = sha256(wasm), sha256(worklet)
     wasm_name, worklet_name = f'engine.{digest[:8]}.wasm', f'engine.worklet.{worklet_digest[:8]}.js'
     args.out.mkdir(parents=True, exist_ok=True)
+    # Unversioned tabs still load manifest.json and cannot request a newer protocol.
+    legacy = args.out / 'manifest.json'
+    pinned = json.loads(legacy.read_text()) if legacy.exists() else {}
     for stale in [*args.out.glob('engine.*.wasm'), *args.out.glob('engine.worklet.*.js')]:
-        stale.unlink()
+        if stale.name not in (pinned.get('wasm'), pinned.get('worklet')):
+            stale.unlink()
     (args.out / wasm_name).write_bytes(wasm)
     (args.out / worklet_name).write_bytes(worklet)
     manifest = {'wasm': wasm_name, 'worklet': worklet_name, 'protocol': protocol,
                 'sha256': digest, 'workletSha256': worklet_digest}
-    (args.out / 'manifest.json').write_text(json.dumps(manifest, indent='\t') + '\n')
+    (args.out / 'current.json').write_text(json.dumps(manifest, indent='\t') + '\n')
 
     print(f'wasm-bindgen {bindgen_version(bindgen)}, wasm-opt {"yes" if wasm_opt else "no"}, protocol {protocol}')
     print(f'{wasm_name}: {len(wasm)} bytes raw, {len(gzip.compress(wasm, 9))} gzip')

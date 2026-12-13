@@ -95,6 +95,9 @@ export default {
 		if (shell) return shell;
 		const { default: kit } = await import('../${directory}/${fallbackWorker}');
 		const response = await kit.fetch(request, env);
+		if (env.WEB_VERSION && ['admin', 'on'].includes(env.PROTECTED_PLAYER) && new URL(request.url).pathname === '/api/build') {
+			response.headers.set('x-nntune-web-version', env.WEB_VERSION.id);
+		}
 		return finishUnreferencedWebError(response, request, start, manifest.sha);
 	}
 };

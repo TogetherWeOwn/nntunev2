@@ -137,12 +137,12 @@ test('a budget refusal shows buffering and recovers at Retry-After', async ({ pa
 		const { rms, wait, until } = support;
 		const h = await support.session(engine, {
 			seconds: 25,
-			script: (n: number, attempt: number) => (n === 1 && attempt === 1 ? { kind: 'budget', retryAfterSeconds: 1 } : null)
+			script: (n: number, attempt: number) => (n === 2 && attempt === 1 ? { kind: 'budget', retryAfterSeconds: 1 } : null)
 		});
 		const { playback, cap, source, events } = h;
 		await playback.play();
 		const asked = performance.now();
-		await playback.seek(12_000);
+		await playback.seek(22_000);
 		const waited = performance.now() - asked;
 		const seen = events.filter((e: any) => e.type === 'state').map((e: any) => e.detail);
 		const m = cap.mark();
@@ -151,8 +151,8 @@ test('a budget refusal shows buffering and recovers at Retry-After', async ({ pa
 		const out = {
 			waited,
 			seen,
-			attempts: source.log.filter((l: any) => l.n === 1).length,
-			gap: source.log.filter((l: any) => l.n === 1).map((l: any) => l.at).reduce((a: number, b: number) => b - a),
+			attempts: source.log.filter((l: any) => l.n === 2).length,
+			gap: source.log.filter((l: any) => l.n === 2).map((l: any) => l.at).reduce((a: number, b: number) => b - a),
 			state: playback.state,
 			pos: playback.positionMs(),
 			rms: rms(cap.left(m))
@@ -166,7 +166,7 @@ test('a budget refusal shows buffering and recovers at Retry-After', async ({ pa
 	expect(x.gap).toBeGreaterThan(900);
 	expect(x.waited).toBeGreaterThan(900);
 	expect(x.state).toBe('playing');
-	expect(x.pos).toBeGreaterThan(12_300);
+	expect(x.pos).toBeGreaterThan(22_300);
 	expect(x.rms).toBeGreaterThan(0.1);
 });
 
@@ -288,7 +288,7 @@ test('the context suspends when a play is paused, ended or closed, and plays and
 		out.seekWhilePaused = { ms: performance.now() - asked, pos: playback.positionMs(), state: playback.state };
 		out.suspendedAfterSeek = await settled('suspended');
 		await playback.play();
-		out.afterSeek = { pos: playback.positionMs(), ...(await heard()) };
+		out.afterSeek = { ...(await heard()), pos: playback.positionMs() };
 
 		await playback.seek(11_000);
 		out.ended = await until(() => playback.state === 'ended', 4000);
@@ -329,9 +329,9 @@ test('a superseded play stops with an error', async ({ page }) => {
 	await loadRealtime(page);
 	const r = await page.evaluate(async () => {
 		const { support, engine } = window as Win;
-		const h = await support.session(engine, { seconds: 25, script: (n: number) => (n === 1 ? { kind: 'superseded' } : null) });
+		const h = await support.session(engine, { seconds: 25, script: (n: number) => (n === 2 ? { kind: 'superseded' } : null) });
 		await h.playback.play();
-		await h.playback.seek(12_000);
+		await h.playback.seek(22_000);
 		const playAgain = await h.playback.play().then(() => 'resolved', (e: any) => e.code);
 		const out = { state: h.playback.state, errors: h.events.filter((e: any) => e.type === 'error').map((e: any) => e.detail), playAgain };
 		h.engine.dispose();
@@ -376,9 +376,9 @@ test('plays follow each other on one engine, and an old play closing late leaves
 		third.playback.close();
 		out.renewed = await tone(fourth);
 
-		const fifth = await support.session(engine, { seconds: 25, engine: first.engine, script: (n: number) => (n === 1 ? { kind: 'superseded' } : null) });
+		const fifth = await support.session(engine, { seconds: 25, engine: first.engine, script: (n: number) => (n === 2 ? { kind: 'superseded' } : null) });
 		await fifth.playback.play();
-		await fifth.playback.seek(12_000);
+		await fifth.playback.seek(22_000);
 		out.superseded = fifth.playback.state;
 		const sixth = await support.session(engine, { seconds: 25, engine: first.engine });
 		await sixth.playback.play();
@@ -536,3 +536,85 @@ test('decodes and renders a sealed piece offline, with no audio device', async (
 	expect(x.pos).toBe(8000);
 	expect(x.fetched).toEqual([0]);
 });
+
+test('keeps the working engine when autoplay blocks a replacement', async ({ page }) => {
+	await loadRealtime(page);
+	await page.route('**/player-engine/current.json', (route) => route.fulfill({ status: 404 }));
+	await page.evaluate(async () => {
+		const w = window as Win;
+		w.session = await w.support.session(w.engine);
+		await w.session.playback.play();
+		w.session.playback.close();
+	});
+	await page.unroute('**/player-engine/current.json');
+	const kept = await page.evaluate(async () => {
+		const { session: h } = window as Win;
+		const original = window.AudioContext;
+		window.AudioContext = class extends original {
+			get state(): AudioContextState { return 'suspended'; }
+			resume() { return Promise.reject(new DOMException('blocked', 'NotAllowedError')); }
+		};
+		const next = await h.engine.forNextTrack();
+		const stillRunning = next === h.engine && next.context.state === 'running';
+		h.engine.dispose();
+		return stillRunning;
+	});
+	expect(kept).toBe(true);
+});
+
+for (const [before, after] of [[2, 3], [3, 2]] as const) {
+	test(`active playback v${before} to v${after} with renewal and next track`, async ({ page, browserName }) => {
+		await loadRealtime(page);
+		const path = '**/player-engine/current.json';
+		const legacy = (route: import('@playwright/test').Route) => route.fulfill({ status: 404 });
+		if (before === 2) await page.route(path, legacy);
+		await page.evaluate(async () => {
+			const w = window as Win;
+			const h = w.session = await w.support.session(w.engine, { seconds: 25 });
+			await h.playback.play();
+			await w.support.until(() => h.playback.positionMs() >= 500);
+			w.mark = h.cap.mark();
+		});
+		if (after === 2) await page.route(path, legacy);
+		else await page.unroute(path, legacy);
+		const result = await page.evaluate(async () => {
+			const { session: h, mark, support, engine } = window as Win;
+			const previousRequests = h.source.log.length;
+			await support.until(() => h.playback.positionMs() >= 21500, 26000);
+			const fetched = h.source.log.slice(previousRequests).map(({ n }: { n: number }) => n);
+			const samples = h.cap.left(mark);
+			const pos = h.playback.positionMs();
+			const renewed = await support.session(engine, { engine: h.engine, playId: h.play });
+			await renewed.playback.play();
+			await support.until(() => renewed.playback.positionMs() > 700);
+			const renewal = { protocol: renewed.engine.protocol, rms: support.rms(renewed.cap.left()) };
+			renewed.playback.close();
+			return { before: h.engine.protocol, renewal, pos, fetched,
+				samples: samples.length, rms: support.rms(samples), silence: support.longestSilence(samples) };
+		});
+		// WebKit requires a fresh gesture to unlock a new AudioContext.
+		if (browserName === 'webkit') await page.mouse.click(10, 10);
+		const replacement = await page.evaluate(async () => {
+			const { session: h, support, engine } = window as Win;
+			const next = await h.engine.forNextTrack();
+			if (next !== h.engine) h.engine.dispose();
+			const track = await support.session(engine, { engine: next, track: 'track-2' });
+			await track.playback.play();
+			await support.until(() => track.playback.positionMs() > 700);
+			const rms = support.rms(track.cap.left());
+			next.dispose();
+			return { protocol: next.protocol, rms };
+		});
+		console.log(JSON.stringify({ ...result, replacement }));
+		expect(result.before).toBe(before);
+		expect(result.pos).toBeGreaterThanOrEqual(21500);
+		expect(result.fetched).toContain(2);
+		expect(result.samples).toBeGreaterThan(800000);
+		expect(result.rms).toBeGreaterThan(0.1);
+		expect(result.silence).toBeLessThan(128);
+		expect(result.renewal.protocol).toBe(before);
+		expect(replacement.protocol).toBe(after);
+		expect(result.renewal.rms).toBeGreaterThan(0.1);
+		expect(replacement.rms).toBeGreaterThan(0.1);
+	});
+}

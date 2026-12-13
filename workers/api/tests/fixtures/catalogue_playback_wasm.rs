@@ -99,6 +99,7 @@ pub async fn resolve_uploaded_playback(track: String, grant_key: String) -> Stri
         auto_advance: false,
         challenge: None,
         client_pub: None,
+        protocol: None,
     };
     let service = PrivatePlayback {
         policy: Some(&policy),

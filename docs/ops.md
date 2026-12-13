@@ -1097,6 +1097,14 @@ Every push to the PR while the label is on redeploys the same site. Each
 site gets its own disposable PlanetScale database and runtime login,
 Hyperdrive, R2 bucket, queue, KV namespace and Worker-local secrets.
 
+The disposable site currently builds the app without Stream. To inspect an isolated
+playback configuration locally, run
+`python3 .github/scripts/deploy_test_site.py --render-playback pr8 "$(git rev-parse HEAD)" example`.
+It prints app and Stream settings with playback off, site-specific service and
+bucket names, a localhost database and an unusable storage endpoint. It creates
+no resources. Live verification would also need a Stream bundle, isolated
+credentials, playable fixtures and cleanup for that Worker.
+
 Removing the label, or closing or merging the PR, tears the site down
 immediately
 ([`test-site-sweep.yml`](../.github/workflows/test-site-sweep.yml)); the
@@ -1171,16 +1179,17 @@ playable-only filtering cannot be checked on a preview.
 
 ## Production deploys
 
-Every merge to `main` deploys production. There is no gate, no board
-approval and no separate staging deploy first: `.github/workflows/deploy-production.yml`
+Every merge to `main` deploys production without a separate staging deploy.
+The workflow `.github/workflows/deploy-production.yml`
 builds the api and stream Workers, then in one job applies pending
 migrations, deploys Stream and the API, confirms both kept their secrets and serve
 the commit, applies the web Worker's query-string redaction, uploads and deploys
-the web Worker version at 100%, then confirms `https://nntune.com` serves the
+the web Worker version (gradually for the [protected player](#protected-player-on-production)),
+then confirms `https://nntune.com` serves the
 deployed commit (`bin/smoke.mjs --expected-sha`). `workflow_dispatch` redeploys
 current `main`, for example after a variable change with no code change.
-There is no rollback automation: fix forward, or revert the offending commit
-on `main`, which deploys the previous code again through the same job.
+Only the protected web split has automatic rollback. For other failures,
+fix forward or revert the offending commit on `main` to deploy the previous code.
 
 The deploy ships code only.
 Runtime secrets (playback keys, database and ingest
@@ -1307,6 +1316,41 @@ The web upload passes the same value as the web Worker var `PROTECTED_PLAYER` (`
 unset; `wrangler.toml` holds no production vars). `admin` and `on` add `'wasm-unsafe-eval'` to
 the pages' `script-src` so the player can run WebAssembly; the session reply names the capability
 only to accounts the API admits.
+
+Before enabling protected playback, verify the zone has an enabled request
+header Transform Rule for `http.host eq "nntune.com"` that sets
+`Cloudflare-Workers-Version-Key` to the dynamic expression `ip.src`. The
+deploy token needs read access to that ruleset. The deploy checks the rule
+before migrations. Setting the header in the web Worker itself would be too
+late because Cloudflare has already selected a version by then.
+
+The protected deploy requires a dedicated, admitted member account. The
+production Environment secret `PRODUCTION_PLAYBACK_PROBE_SESSION` holds its
+current session cookie value. The variable `PRODUCTION_PLAYBACK_PROBE_TRACK`
+identifies a playable FLAC track with at least 22 seconds of continuous audio
+at the start. Use a dedicated account because each probe takes over its playback
+lease, records a play and consumes listening budget. Missing inputs stop the
+job before migrations. An expired session or an interactive challenge fails the probe.
+
+From one live web version, the deploy sends 10% to the candidate. Chromium
+pins requests with a version override and checks the build SHA and the
+`WEB_VERSION` metadata ID on `/api/build` before and after playback. It checks
+the engine files against the build, requests a fresh session-bound member
+grant and plays three authenticated pieces from Stream through the API relay.
+Promotion requires audible output across piece boundaries for this run,
+candidate and commit. Synthetic upgrade and rollback tests cannot authorize it.
+
+The job checks the split again before changing traffic. On a confirmed 90/10
+split, missing, failed or stale proof (over 60 seconds old) restores the previous
+web version and fails the run. Stream and the API stay deployed. If interrupted
+or the split cannot be confirmed, inspect and resolve it before retrying.
+
+Each protected build snapshots its own immutable chunks, engine files and
+engine manifests under its Worker tag. The Worker version message holds the
+SHA-256 digest of the complete file checksum list. The next deploy requires
+an exact cache hit, that independent digest and every nonempty file intact,
+including the current and previous engines. Only immutable assets carry forward.
+The first switch from off has no protected snapshot to restore.
 
 To turn it off at once, unset the variable or set it to `false` or `off` and redeploy: the API var
 is not rendered, the Worker defaults to off, and the piece route and `client_pub` starts answer as

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from urllib import error, request
 
@@ -55,6 +56,38 @@ def site_settings(key, sha, subdomain):
         # Member pages verify the session through the API, as production's binding does.
         'services': [{'binding': 'SESSION_API', 'service': f'{name}-app', 'entrypoint': 'SiteApi'}],
     }
+
+
+def playback_preview_settings(key, sha, subdomain):
+    """Render local configurations only. Never reuse the deployed Worker configs."""
+    app = site_settings(key, sha, subdomain)
+    site = app['name'].removesuffix('-app')
+    stream = f'{site}-stream'
+    audio = f'{site}-audio'
+    shared = {
+        'BUILD_SHA': sha, 'PRIVATE_PLAYBACK_ENABLED': 'false', 'PRIVATE_PLAYBACK_S3_BUCKET': audio,
+        **{f'PRIVATE_PLAYBACK_{field}': str(uuid.uuid5(uuid.NAMESPACE_DNS, f'{site}:{field}'))
+           for field in ('S3_CONFIGURATION', 'ROOT_VERSION')},
+    }
+    app['vars'].update(shared, PROTECTED_PLAYER='off', PUBLIC_BROWSER_PLAYBACK='0',
+                       PRIVATE_PLAYBACK_ENVIRONMENT=str(uuid.uuid5(uuid.NAMESPACE_DNS, f'{site}:environment')),
+                       PRIVATE_PLAYBACK_LIBRARY=str(uuid.uuid5(uuid.NAMESPACE_DNS, f'{site}:library')))
+    app['main'] = 'bundle/app.js'
+    app['assets']['directory'] = 'assets'
+    app['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': '0' * 32,
+                          'localConnectionString': f'postgres://localhost:5432/{site}-db'}]
+    api = {'service': app['name'], 'entrypoint': 'SiteApi'}
+    app['services'].append({'binding': 'STREAM', 'service': stream})
+    return {'app': app, 'stream': {
+        'name': stream, 'main': 'stream/worker/shim.mjs', 'compatibility_date': app['compatibility_date'],
+        'compatibility_flags': ['enable_request_signal'], 'workers_dev': False, 'preview_urls': False, 'routes': [],
+        'vars': {**shared, 'ENVIRONMENT': 'preview', 'PRIVATE_PLAYBACK_S3_REGION': 'auto',
+                 'PRIVATE_PLAYBACK_S3_ENDPOINT': f'https://{site}.invalid'},
+        'services': [{'binding': 'API', **api}],
+        'r2_buckets': [{'binding': 'AUDIO_CACHE', 'bucket_name': audio}],
+        'durable_objects': {'bindings': [{'name': 'NNTP_POOL', 'class_name': 'NntpPool'}]},
+        'migrations': [{'tag': 'v1', 'new_sqlite_classes': ['NntpPool']}],
+    }}
 
 
 def fixture_objects():
@@ -456,7 +489,10 @@ def smoke(url, key, sha):
 
 if __name__ == '__main__':
     try:
-        deploy(*sys.argv[1:])
+        if sys.argv[1:2] == ['--render-playback']:
+            print(json.dumps(playback_preview_settings(*sys.argv[2:]), indent=2))
+        else:
+            deploy(*sys.argv[1:])
     except MissingCredential as exc:
         sys.exit(missing_credential_exit(exc))
     except StageError as exc:

@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 SUB = 16 * 1024
-LABEL = b"nntune-piece-v2"
+LABEL = b"nntune-piece-v3"
 
 
 def hkdf(salt, ikm, info):
@@ -48,7 +48,7 @@ piece_key = hkdf(salt, transport, LABEL + lp(play) + lp(struct.pack(">Q", epoch)
 
 
 def header(play, epoch, piece, salt, expires):
-    return struct.pack(">BH", 2, len(play)) + play + struct.pack(">QI", epoch, piece) + salt + struct.pack(">Q", expires)
+    return struct.pack(">BH", 3, len(play)) + play + struct.pack(">QI", epoch, piece) + salt + struct.pack(">Q", expires)
 
 
 def seal(key, head, pt):

@@ -8312,6 +8312,8 @@ where
     let Some(input) = parse_body::<BrowserStart>(req) else {
         return invalid_request();
     };
+    use crate::protected_player::{LEGACY_PROTOCOL, PROTOCOL};
+    let protocol = input.protocol.unwrap_or(LEGACY_PROTOCOL);
     if let Some(key) = input.client_pub.as_deref() {
         if !ctx
             .cfg
@@ -8321,9 +8323,13 @@ where
         {
             return not_found();
         }
-        if !crate::protected_player::is_public_key_hex(key) {
+        if !(PROTOCOL - 1..=PROTOCOL).contains(&protocol)
+            || !crate::protected_player::is_public_key_hex(key)
+        {
             return invalid_request();
         }
+    } else if input.protocol.is_some() {
+        return invalid_request();
     }
     let challenge = if input.play_id.is_none() {
         match ctx
@@ -8365,6 +8371,7 @@ where
                 epoch: receipt.lease.epoch,
                 track_id: &receipt.lease.track_id,
                 client_pub,
+                protocol,
                 expires_at: receipt.grant.exp_unix,
             })
             .await
@@ -8386,7 +8393,7 @@ where
     }
     if let Some(server_pub) = server_pub {
         reply["serverPub"] = server_pub.into();
-        reply["protocol"] = crate::protected_player::PROTOCOL.into();
+        reply["protocol"] = protocol.into();
     }
     let mut response = json_response(200, reply);
     response
