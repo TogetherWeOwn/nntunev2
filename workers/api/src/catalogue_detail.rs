@@ -447,7 +447,7 @@ impl Page {
 
     /// Sets `explicit` on every song the page can show, from `flags`.
     pub fn mark_explicit(&mut self, flags: &crate::explicit_flag::Flags) {
-        let mark = |mbid: &str| flags.get(mbid).copied().flatten();
+        let mark = |mbid: &str| crate::explicit_flag::mark(flags, mbid);
         match self {
             Self::Artist(page) => {
                 (page.candidates.iter_mut()).for_each(|t| t.explicit = mark(&t.mbid))

@@ -137,7 +137,7 @@ pub(crate) fn tracks_response(
         .enumerate()
         .map(|(index, mut entry)| {
             entry.hit.set_playable(available);
-            entry.hit.explicit = flags.get(&entry.hit.mbid).copied().flatten();
+            entry.hit.explicit = crate::explicit_flag::mark(flags, &entry.hit.mbid);
             json!({"rank": index + 1, "plays": entry.plays, "track": entry.hit})
         })
         .collect();
