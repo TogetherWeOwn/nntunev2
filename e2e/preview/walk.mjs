@@ -17,8 +17,13 @@ export default async function walk({ page, origin, shot, check }) {
     await shot(name);
   };
   const list = async (name, titles, counts) => {
-    // Reaching the last song loads the next pair of releases.
-    for (const title of titles) await tracks(title).last().scrollIntoViewIfNeeded();
+    // The desktop pane can show the last song while More releases is still below it.
+    const more = releases.getByRole('button', { name: 'More releases' });
+    for (const title of titles) {
+      const heading = releases.getByRole('heading', { name: title, exact: true });
+      await heading.or(more).first().evaluate(node => node.scrollIntoView({ block: 'center' }));
+      await tracks(title).first().waitFor();
+    }
     const headings = await releases.getByRole('heading', { level: 2 }).allTextContents();
     const songs = await Promise.all(titles.map(title => tracks(title).count()));
     check(name, isDeepStrictEqual(headings, titles) && isDeepStrictEqual(songs, counts));
