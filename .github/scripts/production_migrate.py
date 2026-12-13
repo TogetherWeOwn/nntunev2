@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,15 @@ from staging_api_schema_gate import (
 from staging_apply import SECRET_ENV, StagingApplyError, apply_files, load_entries, normalize_url
 
 DATABASE = "nntunev2_production"
+
+
+@contextmanager
+def stage(name):
+    try:
+        yield
+    except Exception as error:
+        error.stage = name
+        raise
 
 
 def verify_runtime(env):
@@ -97,18 +107,23 @@ def migrate_pending(env, *, query=psql, apply=apply_files):
         "migrator_login": connection_env(url)["PGUSER"],
     }
     branch = env["PRODUCTION_DB_RUNTIME_LOGIN"].rpartition(".")[2]
-    _, connection = admitted_target(root, env, receipt, branch, query)
-    if ledger_prefix(root, connection, query, complete=False):
-        print("No pending app migrations; the ledger already matches the manifest.")
-        return
-    apply_app(root, env, url, apply)
-    ledger_prefix(root, connection, query, complete=True)
+    with stage("migrator target check"):
+        _, connection = admitted_target(root, env, receipt, branch, query)
+    with stage("ledger check"):
+        if ledger_prefix(root, connection, query, complete=False):
+            print("No pending app migrations; the ledger already matches the manifest.")
+            return
+    with stage("migration apply"):
+        apply_app(root, env, url, apply)
+    with stage("ledger readback"):
+        ledger_prefix(root, connection, query, complete=True)
 
 
 if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["verify-runtime"]:
-            verify_runtime(os.environ)
+            with stage("runtime login check"):
+                verify_runtime(os.environ)
             print("Production runtime database and scoped grants verified")
         elif sys.argv[1:] == ["apply"]:
             migrate_pending(os.environ)
@@ -118,5 +133,7 @@ if __name__ == "__main__":
     except (ApplyError, StagingApplyError, GateError, CategorizedFailure, OSError, TypeError, ValueError, KeyError,
             IndexError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
         cause = f" <- {type(error.__cause__).__name__}" if error.__cause__ else ""
-        sys.exit(f"Production migration refused ({type(error).__name__}: {error}{cause}). "
+        where = getattr(error, "stage", "configuration")
+        label = getattr(error, "reason", None) or type(error).__name__
+        sys.exit(f"Production migration refused at {where} [{label}] ({type(error).__name__}: {error}{cause}). "
                  "Reconcile target and migration ledger before retrying.")

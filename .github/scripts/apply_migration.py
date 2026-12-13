@@ -539,7 +539,8 @@ def main(argv=None):
                 f"{filename} (or its pre-rename original) is already recorded "
                 "with a different sha256; refusing") from None
     except ApplyError as exc:
-        print(f"apply-migration: {exc}", file=sys.stderr)
+        label = f" [{exc.reason}]" if exc.reason else ""
+        print(f"apply-migration: {exc}{label}", file=sys.stderr)
         return 1
     print(f"apply-migration: {filename} ({target}) recorded for {args.applied_by}")
     return 0
