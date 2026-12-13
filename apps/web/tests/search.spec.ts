@@ -277,3 +277,25 @@ for (const allow of [true, false]) test(`a song marked explicit is ${allow ? 'li
 		else await expect(main).not.toContainText(marked.title);
 	}
 });
+
+test('a tab that is already open picks up Allow explicit content from another tab without a reload', async ({ page, context }) => {
+	await installSearchMocks(page);
+	const album = albums[0]!;
+	const [plain, marked] = tracks.slice(0, 2).map(({ medium_no: _m, track_no: _t, ...row }, index) => ({ ...row, track_id: row.mbid, ...(index === 1 && { explicit: true }) }));
+	await page.route(`**/v1/release-groups/${album.mbid}`, (route) => route.fulfill({ json: { album: { mbid: album.mbid, title: album.title, type: album.type, year: album.year, art_url: album.art_url }, tracks: [plain, marked] } }));
+	await page.goto(`/album/${album.mbid}`);
+	const main = page.getByRole('main');
+	await expect(main).toContainText(marked.title);
+
+	const other = await context.newPage();
+	await installSearchMocks(other);
+	await other.goto('/settings');
+	await expect(other.locator('html')).toHaveAttribute('data-hydrated', '');
+	const allow = other.getByRole('switch', { name: 'Allow explicit content' });
+	await allow.click();
+	await expect(allow).not.toBeChecked();
+	await expect(main).not.toContainText(marked.title);
+	await expect(main).toContainText(plain.title);
+	await allow.click();
+	await expect(main).toContainText(marked.title);
+});
