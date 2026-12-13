@@ -7,9 +7,11 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
-from apply_migration import ApplyError, connection_env, psql
+from apply_migration import ApplyError, connection_env
+from apply_migration import psql as apply_psql
 
 sys.path.insert(0, str(Path(__file__).with_name("vendor") / "test_site_sweep"))
 import test_site_sweep as sweep
@@ -19,6 +21,22 @@ PROJECT = "nntunev2"
 DATABASE = re.compile(r"ts-nntunev2-[a-z0-9]{1,32}-db", re.ASCII)
 MARKER = "nntune-test-site:"
 FIXTURE_NAMES = ("tone-a.flac", "tone-b.flac")
+
+
+# A refusal window on the shared cluster is usually short, so wait it out for under a minute.
+RETRY_DELAYS = (2, 4, 8, 16)
+RETRYABLE = {"connect-too-many-connections", "connect-refused", "connect-timeout", "connect-unavailable", "connect-other"}
+
+
+def psql(child, sql, single_transaction=False, *, sleep=time.sleep):
+    """apply_migration.psql, retrying a failed first connection. That ran no statement, so a retry is safe."""
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            return apply_psql(child, sql, single_transaction)
+        except ApplyError as exc:
+            if delay is None or exc.reason not in RETRYABLE:
+                raise
+            sleep(delay)
 
 
 class MissingCredential(Exception):
@@ -184,5 +202,7 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1:]))
     except MissingCredential as exc:
         sys.exit(missing_credential_exit(exc))
-    except (ApplyError, KeyError, ValueError, RuntimeError):
+    except ApplyError as exc:
+        sys.exit(f"NNTune test-site sweep failed ({exc.reason or 'ApplyError'}); provider details redacted")
+    except (KeyError, ValueError, RuntimeError):
         sys.exit("NNTune test-site sweep failed; provider details redacted")

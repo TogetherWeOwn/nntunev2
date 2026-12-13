@@ -41,8 +41,8 @@
 		event.preventDefault();
 	}
 
-	async function use() {
-		const blob = image && crop && await exportCover(image, crop);
+	function use() {
+		const blob = image && crop && exportCover(image, crop);
 		if (blob) onuse(blob);
 		else problem = 'We couldn’t make that photo small enough. Try another one.';
 	}
