@@ -449,7 +449,8 @@ class PsqlFailureClass(unittest.TestCase):
     def test_labels_come_from_a_fixed_list_and_never_echo_the_output(self):
         host = 'db.invalid'
         head = f'psql: error: connection to server at "{host}" (192.0.2.1), port 5432 failed: '
-        for tail, label in (('FATAL:  sorry, too many clients already for role "r"', 'connect-other'),
+        for tail, label in (('FATAL:  sorry, too many clients already', 'connect-too-many-connections'),
+                            ('FATAL:  something unlisted', 'connect-other'),
                             ('FATAL:  too many connections for role "r"', 'connect-too-many-connections'),
                             ('FATAL:  remaining connection slots are reserved', 'connect-too-many-connections'),
                             ('Connection refused', 'connect-refused'), ('timeout expired', 'connect-timeout'),

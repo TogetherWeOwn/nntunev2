@@ -435,7 +435,7 @@ def connection_env(database_url):
 
 
 _CONNECT_FAILURES = (
-    ("too many connections", "connect-too-many-connections"), ("remaining connection slots", "connect-too-many-connections"),
+    ("too many connections", "connect-too-many-connections"), ("too many clients", "connect-too-many-connections"), ("remaining connection slots", "connect-too-many-connections"),
     ("authentication failed", "connect-auth"), ("timeout expired", "connect-timeout"), ("timed out", "connect-timeout"),
     ("connection refused", "connect-refused"), ("translate host name", "connect-dns"),
     ("name or service not known", "connect-dns"), ("ssl", "connect-tls"), ("certificate", "connect-tls"),
