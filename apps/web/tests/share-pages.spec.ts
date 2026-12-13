@@ -4,6 +4,7 @@ const playlist = 'abcdefghijklmnopqrstuv';
 
 test('a signed-out visitor gets a preview card for a shared link, and only the embed can be framed', async ({ page }) => {
 	const landing = await page.goto(`/s/playlist/${playlist}`);
+	await expect(page.getByRole('banner').getByRole('link', { name: 'Log in' })).toBeVisible();
 	expect(landing?.status()).toBe(200);
 	expect(landing?.headers()['x-frame-options']).toBe('DENY');
 	await expect(page.locator('meta[property="og:site_name"]')).toHaveAttribute('content', 'NNTune');

@@ -44,7 +44,7 @@
 			<section class="request" aria-labelledby="request-heading">
 				<h2 id="request-heading">This song isn’t in NNTune yet</h2>
 				{#await import('#lib/catalogue/RequestButton.svelte') then { default: RequestButton }}
-					<RequestButton kind="recording" mbid={data.mbid} title={data.title} label="Request this" />
+					<RequestButton kind="recording" mbid={data.mbid} title={data.title} label="Request this" compactOnMobile={false} />
 				{/await}
 			</section>
 		{:else}
@@ -58,6 +58,7 @@
 </main>
 
 <style>
+	:global(.nt-public-topbar):has(+ main .request) :global(a[href="/login"]) { display: none; }
 	.share { display: grid; justify-items: start; gap: var(--nt-space-px-16); }
 	img, .placeholder { inline-size: min(100%, 15rem); block-size: auto; aspect-ratio: 1; border-radius: var(--nt-radius-pane); object-fit: cover; }
 	.artist img { border-radius: 50%; }
