@@ -449,8 +449,12 @@ def psql_failure_class(stderr):
     A connect-* class means the first connection failed, so no statement ran and a retry is safe.
     """
     text = stderr.lower()
-    if text.lstrip().startswith("psql: error: connection to server") and " failed:" in text:
-        return next((label for needle, label in _CONNECT_FAILURES if needle in text), "connect-other")
+    if "could not translate host name" in text:
+        return "connect-dns"
+    head, failed, reason = text.lstrip().partition(" failed:")
+    if failed and head.startswith("psql: error: connection to server"):
+        # The head echoes the host, so match the reason alone.
+        return next((label for needle, label in _CONNECT_FAILURES if needle in reason), "connect-other")
     if "connection to server was lost" in text or "server closed the connection unexpectedly" in text:
         return "connection-lost"
     return "sql-error"
