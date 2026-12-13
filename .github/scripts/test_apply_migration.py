@@ -449,7 +449,8 @@ class PsqlFailureClass(unittest.TestCase):
     def test_labels_come_from_a_fixed_list_and_never_echo_the_output(self):
         host = 'db.invalid'
         head = f'psql: error: connection to server at "{host}" (192.0.2.1), port 5432 failed: '
-        for tail, label in (('FATAL:  sorry, too many clients already for role "r"', 'connect-other'),
+        for tail, label in (('FATAL:  sorry, too many clients already', 'connect-too-many-connections'),
+                            ('FATAL:  something unlisted', 'connect-other'),
                             ('FATAL:  too many connections for role "r"', 'connect-too-many-connections'),
                             ('FATAL:  remaining connection slots are reserved', 'connect-too-many-connections'),
                             ('Connection refused', 'connect-refused'), ('timeout expired', 'connect-timeout'),
@@ -458,6 +459,11 @@ class PsqlFailureClass(unittest.TestCase):
                             ('SSL error: certificate verify failed', 'connect-tls')):
             with self.subTest(tail=tail):
                 self.assertEqual(apply_migration.psql_failure_class(head + tail), label)
+        # The head echoes the host, so a host named like a needle cannot change the class; a bad name has no head.
+        sslish = 'psql: error: connection to server at "db.ssl.invalid" (192.0.2.1), port 5432 failed: '
+        self.assertEqual(apply_migration.psql_failure_class(sslish + 'FATAL:  the database system is starting up'), 'connect-unavailable')
+        self.assertEqual(apply_migration.psql_failure_class(
+            'psql: error: could not translate host name "db.invalid" to address: Name or service not known'), 'connect-dns')
         self.assertEqual(apply_migration.psql_failure_class('psql: error: server closed the connection unexpectedly'), 'connection-lost')
         self.assertEqual(apply_migration.psql_failure_class('ERROR:  relation "x" does not exist'), 'sql-error')
         with mock.patch.object(apply_migration.subprocess, 'run', return_value=mock.Mock(

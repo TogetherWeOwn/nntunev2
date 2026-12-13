@@ -14,7 +14,7 @@ from urllib import error, request
 
 import staging_api_schema_gate as schema
 from apply_migration import (
-    connection_env, database_guard_sql, ddl_sql, entry_identity, insert_sql, sql_statements, transaction_body,
+    ApplyError, connection_env, database_guard_sql, ddl_sql, entry_identity, insert_sql, sql_statements, transaction_body,
 )
 from migration_rollback_safe import violations
 from nntune_test_site_sweep import (
@@ -185,7 +185,7 @@ class Stage:
         status = exc.code if isinstance(exc, error.HTTPError) else self.status
         suffix = f' (HTTP {status})' if type(status) is int and 100 <= status <= 599 else ''
         # Without an HTTP status, name the class instead. It is a label, never provider text, which can hold hosts and values.
-        suffix = suffix or f' [{getattr(exc, "reason", None) or type(exc).__name__}]'
+        suffix = suffix or f' [{exc.reason if isinstance(exc, ApplyError) and exc.reason else type(exc).__name__}]'
         raise StageError(f'{self.name} failed{suffix}') from None
 
     def api(self, cloud, method, path, body=None, content_type='application/json'):

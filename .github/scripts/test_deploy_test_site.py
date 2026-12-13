@@ -241,6 +241,12 @@ class PreviewRerun(unittest.TestCase):
         with self.assertRaises(site.StageError) as caught:
             self.deploy()
         self.assertEqual(str(caught.exception), 'PlanetScale connect failed [connect-too-many-connections]')
+        # Only an ApplyError carries a fixed label; another exception's reason can hold provider text.
+        leaky = site.error.URLError('proxy said: secret-host.invalid')
+        self.enterContext(patch.object(site, 'connect', side_effect=leaky))
+        with self.assertRaises(site.StageError) as caught:
+            self.deploy()
+        self.assertEqual(str(caught.exception), 'PlanetScale connect failed [URLError]')
 
     def assert_rejected_before_seed(self, change):
         self.db.locked.reset_mock()
