@@ -84,4 +84,7 @@ def catalogue_sql():
     # Barcodes tell editions apart in the discography. Fake and unplayable by design: no real GTIN.
     out.append(f"INSERT INTO mb_release_barcode (release_mbid, barcode) VALUES "
                f"('{mbid('release', DELUXE_RELEASE)}', '{FAKE_BARCODE}') ON CONFLICT DO NOTHING;")
+    # Search reads these views, which migrations leave unpopulated. Not mb_refresh_search(): on a reused
+    # site it refreshes CONCURRENTLY, which needs TEMPORARY, and the site's role has none.
+    out.extend(f'REFRESH MATERIALIZED VIEW public.mb_search_{kind};' for kind in ('artist', 'album', 'track'))
     return '\n'.join(out) + '\n'
