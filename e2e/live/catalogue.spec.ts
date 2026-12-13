@@ -132,6 +132,24 @@ liveSuite('live catalogue', () => {
     });
   });
 
+  test('share: a member can request an unavailable song without a login prompt', async ({ page, journey }) => {
+    const id = '6624980c-4eff-444d-9e75-66f756a58ccd';
+    await journey.step('open the shared recording', async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse((res) => new URL(res.url()).pathname === `/v1/tracks/${id}`),
+        page.goto(`/s/track/${id}`)
+      ]);
+      expect([200, 404]).toContain(response.status());
+      test.skip(response.ok() && (await response.json()).available === true, 'this recording is now playable');
+    });
+    await journey.step('show the request action without asking the member to log in', async () => {
+      const request = page.getByRole('button', { name: 'Request Cruel Summer' });
+      await expect(request).toBeVisible();
+      await expect(request.getByText('Request this')).toBeInViewport({ ratio: 0.9 });
+      await expect(page.getByRole('banner').getByRole('link', { name: 'Log in' })).toBeHidden();
+    });
+  });
+
   test('artist page: Taylor Swift', async ({ page, journey }) => {
     await journey.step('open artist', () => page.goto(ARTIST));
     await journey.step('heading and play', async () => {
