@@ -19,6 +19,8 @@ mod postgres_tests;
 
 const SEARCH_MAX_LIMIT: usize = 25;
 pub(crate) const PLAYABLE_WINDOW: usize = 100;
+/// Of those, the artists a `playable=1` search checks for something to play.
+pub(crate) const PLAYABLE_ARTISTS: usize = SEARCH_MAX_LIMIT;
 const ARTISTS_SQL: &str = include_str!("catalogue_search/artists.sql");
 const ALBUMS_SQL: &str = include_str!("catalogue_search/albums.sql");
 const TRACKS_SQL: &str = include_str!("catalogue_search/tracks.sql");

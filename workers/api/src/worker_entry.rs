@@ -56,9 +56,10 @@ mod suggest_cache {
     pub(super) const BUDGET_MS: u64 = 2_000;
     pub(super) const TTL_SECONDS: u32 = 3_600;
 
-    pub(super) fn key(q: &str) -> String {
+    pub(super) fn key(q: &str, wide: bool) -> String {
         let q = url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>();
-        format!("https://suggest.cache.invalid/v1/search/suggest?q={q}")
+        let wide = if wide { "&wide=1" } else { "" };
+        format!("https://suggest.cache.invalid/v1/search/suggest?q={q}{wide}")
     }
 }
 
@@ -1295,6 +1296,8 @@ type TestConnectFuture =
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 struct CatalogueTestMirror {
     client: std::cell::RefCell<Option<Result<PgClient, StoreError>>>,
+    connect: Option<Box<dyn Fn() -> TestConnectFuture>>,
+    playback: Option<private_browser_worker::Settings>,
     attempts: std::rc::Rc<std::cell::Cell<usize>>,
     preflight_hook: std::cell::RefCell<Option<(&'static str, PreflightTestHook)>>,
 }
@@ -1340,7 +1343,45 @@ pub fn catalogue_store_for_postgres_test(
         test_connect: None,
         test_mirror: Some(CatalogueTestMirror {
             client: std::cell::RefCell::new(Some(mirror.map(PgClient::new))),
+            connect: None,
+            playback: None,
             attempts,
+            preflight_hook: std::cell::RefCell::new(None),
+        }),
+    }
+}
+
+/// A store over disposable PostgreSQL for the search handlers: the app and the
+/// mirror read the same database, and browser playback is open for the scope.
+#[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+pub fn search_store_for_postgres_test<F, Fut>(
+    connect: F,
+    scope: ([u8; 16], [u8; 16], [u8; 16], &str, [u8; 16]),
+) -> impl Store + SingleUseStore
+where
+    F: Fn() -> Fut + Clone + 'static,
+    Fut: Future<Output = Result<tokio_postgres::Client, StoreError>> + 'static,
+{
+    let (environment, library, provider, bucket, root_version) = scope;
+    let mirror = connect.clone();
+    PgStore {
+        app_client: crate::postgres::AppClientSlot::unpooled(),
+        env: None,
+        trace_id: "postgres-search-test".into(),
+        mirror_binding: MirrorBinding::Configured,
+        test_client: std::cell::RefCell::new(None),
+        test_connect: Some(Box::new(move || Box::pin(connect()))),
+        test_mirror: Some(CatalogueTestMirror {
+            client: std::cell::RefCell::new(None),
+            connect: Some(Box::new(move || Box::pin(mirror()))),
+            playback: Some(private_browser_worker::Settings::for_test(
+                environment,
+                library,
+                provider,
+                bucket,
+                root_version,
+            )),
+            attempts: Default::default(),
             preflight_hook: std::cell::RefCell::new(None),
         }),
     }
@@ -2173,6 +2214,9 @@ impl PgStore {
         #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
         if let Some(mirror) = &self.test_mirror {
             mirror.attempts.set(mirror.attempts.get() + 1);
+            if let Some(connect) = &mirror.connect {
+                return connect().await.map(PgClient::new);
+            }
             return mirror.client.borrow_mut().take().ok_or(StoreError)?;
         }
         let env = self.env.as_ref().ok_or(StoreError)?;
@@ -4660,6 +4704,14 @@ impl Store for PgStore {
     }
 
     fn browser_playback_enabled(&self) -> bool {
+        #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+        if self
+            .test_mirror
+            .as_ref()
+            .is_some_and(|mirror| mirror.playback.is_some())
+        {
+            return true;
+        }
         self.env
             .as_ref()
             .is_some_and(private_browser_custody::can_open)
@@ -4774,7 +4826,15 @@ impl Store for PgStore {
         use private_browser_worker::Settings;
         Self::bounded(
             async {
-                let Some(settings) = self.env.as_ref().and_then(Settings::load) else {
+                #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+                let tested = self
+                    .test_mirror
+                    .as_ref()
+                    .and_then(|mirror| mirror.playback.clone());
+                #[cfg(not(all(feature = "postgres-tests", not(target_arch = "wasm32"))))]
+                let tested = None;
+                let Some(settings) = tested.or_else(|| self.env.as_ref().and_then(Settings::load))
+                else {
                     return Ok(Default::default());
                 };
                 let mut db = self.connect().await?;
@@ -7710,7 +7770,7 @@ impl Store for PgStore {
     ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
         Self::bounded(
             async {
-                let key = suggest_cache::key(&query.q);
+                let key = suggest_cache::key(&query.q, query.playable);
                 let cache = Some(key.as_str());
                 if let Some(hit) = catalogue_cache::get(cache).await {
                     return Ok(hit);
