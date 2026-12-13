@@ -14,12 +14,12 @@ from urllib import error, request
 
 import staging_api_schema_gate as schema
 from apply_migration import (
-    connection_env, database_guard_sql, ddl_sql, entry_identity, insert_sql, psql, sql_statements, transaction_body,
+    connection_env, database_guard_sql, ddl_sql, entry_identity, insert_sql, sql_statements, transaction_body,
 )
 from migration_rollback_safe import violations
 from nntune_test_site_sweep import (
     FIXTURE_NAMES, MARKER, MissingCredential, NNTuneCloudflare, connect, credential,
-    missing_credential_exit, sweep,
+    missing_credential_exit, psql, sweep,
 )
 from site_catalogue import artist_mbid, catalogue_sql
 from staging_apply import load_entries
@@ -115,8 +115,9 @@ def migration_body(entry):
 def seed_database(site):
     db = f'{site}-db'
     runtime = f'{site}-runtime'
-    maintenance = connect()
-    created = existing_database_created_at(maintenance, db, runtime)
+    with Stage('PlanetScale connect'):
+        maintenance = connect()
+        created = existing_database_created_at(maintenance, db, runtime)
 
     admin = connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL'])
     owner = {**admin, 'PGDATABASE': db}
@@ -133,32 +134,35 @@ def seed_database(site):
     password = secrets.token_urlsafe(32)
     created = dt.datetime.now(dt.timezone.utc)
     marker = MARKER + created.isoformat()
-    maintenance.locked(db, f'''
-        CREATE DATABASE "{db}" TEMPLATE template0 ALLOW_CONNECTIONS false;
-        COMMENT ON DATABASE "{db}" IS '{marker}';
-        REVOKE ALL ON DATABASE "{db}" FROM PUBLIC;
-        BEGIN;
-        CREATE ROLE "{runtime}" LOGIN PASSWORD '{password}' NOINHERIT CONNECTION LIMIT 6;
-        COMMENT ON ROLE "{runtime}" IS '{marker}';
-        GRANT "{runtime}" TO CURRENT_USER WITH INHERIT TRUE, SET FALSE;
-        COMMIT;
-        GRANT CONNECT, CREATE ON DATABASE "{db}" TO "{runtime}";
-        ALTER DATABASE "{db}" ALLOW_CONNECTIONS true;
-    ''')
-    psql(owner, f'''{ddl_sql(db)}
-        GRANT CREATE ON SCHEMA public TO "{runtime}";
-        GRANT SELECT ON public.schema_migrations TO "{runtime}";
-    ''', single_transaction=True)
-    application = {**owner, 'PGUSER': username, 'PGPASSWORD': password}
-    if psql(application, """SELECT count(*) FROM pg_database WHERE datallowconn
-            AND datname IN ('nntunev2_staging', 'nntunev2_production')
-            AND has_database_privilege(datname, 'CONNECT');""").strip() != '0':
-        raise ValueError('site runtime can connect to a shared database')
-    for entry in load_entries(Path('.')):
-        psql(application, migration_body(entry), single_transaction=True)
-        psql(owner, insert_sql(entry['file'], entry['sha256'], 'test-site'), single_transaction=True)
-    psql(application, catalogue_sql(), single_transaction=True)
-    psql(owner, f'REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";', single_transaction=True)
+    with Stage('PlanetScale create'):
+        maintenance.locked(db, f'''
+            CREATE DATABASE "{db}" TEMPLATE template0 ALLOW_CONNECTIONS false;
+            COMMENT ON DATABASE "{db}" IS '{marker}';
+            REVOKE ALL ON DATABASE "{db}" FROM PUBLIC;
+            BEGIN;
+            CREATE ROLE "{runtime}" LOGIN PASSWORD '{password}' NOINHERIT CONNECTION LIMIT 6;
+            COMMENT ON ROLE "{runtime}" IS '{marker}';
+            GRANT "{runtime}" TO CURRENT_USER WITH INHERIT TRUE, SET FALSE;
+            COMMIT;
+            GRANT CONNECT, CREATE ON DATABASE "{db}" TO "{runtime}";
+            ALTER DATABASE "{db}" ALLOW_CONNECTIONS true;
+        ''')
+        psql(owner, f'''{ddl_sql(db)}
+            GRANT CREATE ON SCHEMA public TO "{runtime}";
+            GRANT SELECT ON public.schema_migrations TO "{runtime}";
+        ''', single_transaction=True)
+        application = {**owner, 'PGUSER': username, 'PGPASSWORD': password}
+        if psql(application, """SELECT count(*) FROM pg_database WHERE datallowconn
+                AND datname IN ('nntunev2_staging', 'nntunev2_production')
+                AND has_database_privilege(datname, 'CONNECT');""").strip() != '0':
+            raise ValueError('site runtime can connect to a shared database')
+    with Stage('PlanetScale migrations'):
+        for entry in load_entries(Path('.')):
+            psql(application, migration_body(entry), single_transaction=True)
+            psql(owner, insert_sql(entry['file'], entry['sha256'], 'test-site'), single_transaction=True)
+    with Stage('PlanetScale catalogue'):
+        psql(application, catalogue_sql(), single_transaction=True)
+        psql(owner, f'REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";', single_transaction=True)
     print(f'Preview database created at {created.isoformat()}')
     return origin, password
 
@@ -176,10 +180,12 @@ class Stage:
         return self
 
     def __exit__(self, kind, exc, traceback):
-        if not isinstance(exc, Exception) or isinstance(exc, MissingCredential):
+        if not isinstance(exc, Exception) or isinstance(exc, (MissingCredential, StageError)):
             return
         status = exc.code if isinstance(exc, error.HTTPError) else self.status
         suffix = f' (HTTP {status})' if type(status) is int and 100 <= status <= 599 else ''
+        # Without an HTTP status, name the class instead. It is a label, never provider text, which can hold hosts and values.
+        suffix = suffix or f' [{getattr(exc, "reason", None) or type(exc).__name__}]'
         raise StageError(f'{self.name} failed{suffix}') from None
 
     def api(self, cloud, method, path, body=None, content_type='application/json'):

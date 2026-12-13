@@ -8,6 +8,7 @@ from urllib.error import HTTPError
 from unittest.mock import Mock, patch
 from urllib.response import addinfourl
 
+from apply_migration import ApplyError
 import deploy_test_site as site
 import site_catalogue
 from staging_api_schema_gate import load_expected
@@ -232,6 +233,14 @@ class PreviewRerun(unittest.TestCase):
         for marker in ('unrelated', site.MARKER, site.MARKER + 'oops'):
             with self.subTest(marker=marker):
                 self.assert_rejected_before_seed({'db_marker': marker, 'role_marker': marker})
+
+    def test_a_refused_connection_names_its_stage_and_class(self):
+        failure = ApplyError('psql failed')
+        failure.reason = 'connect-too-many-connections'
+        self.enterContext(patch.object(site, 'connect', side_effect=failure))
+        with self.assertRaises(site.StageError) as caught:
+            self.deploy()
+        self.assertEqual(str(caught.exception), 'PlanetScale connect failed [connect-too-many-connections]')
 
     def assert_rejected_before_seed(self, change):
         self.db.locked.reset_mock()

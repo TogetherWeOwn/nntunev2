@@ -112,7 +112,8 @@ SESSION_OPTIONS = (
 
 
 class ApplyError(Exception):
-    pass
+    # A fixed label for the failure, set only by psql(); never output text, which can carry hosts and values.
+    reason = None
 
 
 def sql_statements(text):
@@ -433,6 +434,28 @@ def connection_env(database_url):
     return child
 
 
+_CONNECT_FAILURES = (
+    ("too many connections", "connect-too-many-connections"), ("remaining connection slots", "connect-too-many-connections"),
+    ("authentication failed", "connect-auth"), ("timeout expired", "connect-timeout"), ("timed out", "connect-timeout"),
+    ("connection refused", "connect-refused"), ("translate host name", "connect-dns"),
+    ("name or service not known", "connect-dns"), ("ssl", "connect-tls"), ("certificate", "connect-tls"),
+    ("starting up", "connect-unavailable"), ("shutting down", "connect-unavailable"), ("recovery mode", "connect-unavailable"),
+)
+
+
+def psql_failure_class(stderr):
+    """Name a failed psql from a fixed vocabulary, never its text.
+
+    A connect-* class means the first connection failed, so no statement ran and a retry is safe.
+    """
+    text = stderr.lower()
+    if text.lstrip().startswith("psql: error: connection to server") and " failed:" in text:
+        return next((label for needle, label in _CONNECT_FAILURES if needle in text), "connect-other")
+    if "connection to server was lost" in text or "server closed the connection unexpectedly" in text:
+        return "connection-lost"
+    return "sql-error"
+
+
 def psql(child, sql, single_transaction=False):
     args = ["psql", "--no-psqlrc", "--no-password", "--quiet", "--tuples-only",
             "--no-align", "--set", "ON_ERROR_STOP=1"]
@@ -464,12 +487,14 @@ def psql(child, sql, single_transaction=False):
             raise ApplyError(
                 "an earlier same-target migration is not recorded; "
                 "apply migrations in manifest order")
-        raise ApplyError(
+        failure = ApplyError(
             f"psql failed (exit code {result.returncode}); database output redacted; "
             "possible causes include SQL or connection failure and server-side timeout; "
             "commit outcome may be unknown; reconcile the original checksum receipt "
             "and effects before retrying; consult access-controlled server logs "
             "through the approved operator process")
+        failure.reason = psql_failure_class(result.stderr)
+        raise failure
     return result.stdout
 
 
