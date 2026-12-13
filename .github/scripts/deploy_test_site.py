@@ -47,9 +47,13 @@ def site_settings(key, sha, subdomain):
                  'HYPERDRIVE_CACHING_DISABLED': '1', 'INVITES_REQUIRED': 'true', 'VAULT_KEK_VERSION': '1',
                  # Arms the mint seam; its bearer is a per-site secret set in deploy().
                  'QA_CODE_SEAM': '1',
+                 # The one origin where the web Worker serves member pages; production and staging never set it.
+                 'TEST_SITE_ORIGIN': f'https://{host}',
                  # Cloudflare's published always-pass Turnstile site key; the switches stay off until an admin turns them on.
                  'TURNSTILE_SITE_KEY': '1x00000000000000000000AA'},
         'r2_buckets': [{'binding': 'TEST_AUDIO', 'bucket_name': f'{name}-audio'}],
+        # Member pages verify the session through the API, as production's binding does.
+        'services': [{'binding': 'SESSION_API', 'service': f'{name}-app', 'entrypoint': 'SiteApi'}],
     }
 
 
