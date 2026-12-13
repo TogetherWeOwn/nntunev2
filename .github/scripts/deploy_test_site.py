@@ -180,7 +180,7 @@ class Stage:
             return
         status = exc.code if isinstance(exc, error.HTTPError) else self.status
         suffix = f' (HTTP {status})' if type(status) is int and 100 <= status <= 599 else ''
-        raise StageError(f'{self.name} failed{suffix} [{type(exc).__name__}]') from None
+        raise StageError(f'{self.name} failed{suffix}') from None
 
     def api(self, cloud, method, path, body=None, content_type='application/json'):
         self.status, payload = cloud.http(method, f'{sweep.CF}/accounts/{cloud.a}/{path}', cloud.t, body, content_type)
