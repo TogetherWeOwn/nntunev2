@@ -1,5 +1,5 @@
 import { isGuestRoute } from '#lib/shell/public-routes.js';
-import { SESSION_API } from '$app/env/private';
+import { SESSION_API, TEST_SITE_ORIGIN } from '$app/env/private';
 import type { RequestEvent } from '@sveltejs/kit';
 
 const deployedOrigins = new Set(['https://nntune.com', 'https://staging.nntune.com']);
@@ -26,7 +26,7 @@ export async function memberPageDenial({ route, url, cookies, setHeaders, locals
 			{ status: 401, headers: { 'cache-control': 'private, no-store' } }
 		)
 		: denied(303, '/login');
-	if (!deployedOrigins.has(url.origin)) {
+	if (!deployedOrigins.has(url.origin) && !(TEST_SITE_ORIGIN && url.origin === TEST_SITE_ORIGIN)) {
 		if (!api && loopbackHosts.has(url.hostname)) return;
 		return denied(404);
 	}

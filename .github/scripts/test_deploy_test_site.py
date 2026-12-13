@@ -20,6 +20,9 @@ class SiteConfig(unittest.TestCase):
         self.assertEqual((cfg['workers_dev'], cfg['preview_urls'], cfg['routes']), (False, False, []))
         self.assertEqual(cfg['vars']['RP_ID'], 'ts-nntunev2-pr8-web.nntune.workers.dev')
         self.assertEqual(cfg['r2_buckets'][0]['bucket_name'], 'ts-nntunev2-pr8-audio')
+        # Member pages open on this site's own origin only, and verify the session through its own API.
+        self.assertEqual(cfg['vars']['TEST_SITE_ORIGIN'], 'https://ts-nntunev2-pr8-web.nntune.workers.dev')
+        self.assertEqual(cfg['services'], [{'binding': 'SESSION_API', 'service': cfg['name'], 'entrypoint': 'SiteApi'}])
         for key, host in [('staging-main', 'nntune'), ('pr8', 'nntune.com'), ('../pr8', 'nntune')]:
             with self.assertRaises(ValueError):
                 site.site_settings(key, 'a' * 40, host)

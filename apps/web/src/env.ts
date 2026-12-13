@@ -1,4 +1,5 @@
 import { defineEnvVars } from '@sveltejs/kit/env';
+import { previewSiteOrigin } from './lib/server/preview-origin.js';
 
 type SessionApi = { fetch: typeof fetch };
 
@@ -22,6 +23,11 @@ export const variables = defineEnvVars({
 		description:
 			"The API's protected player switch: off, admin or on. Unset is off. Anything but off adds 'wasm-unsafe-eval' to script-src (src/lib/security/headers.ts).",
 		schema: (value) => (value === 'admin' || value === 'on' ? value : 'off')
+	},
+	TEST_SITE_ORIGIN: {
+		description:
+			"A PR preview site's own https workers.dev origin. Only that origin serves member pages besides nntune.com and staging.nntune.com. Unset, blank or any other value refuses them; never set it in production or staging.",
+		schema: previewSiteOrigin
 	},
 	SESSION_API: {
 		description:

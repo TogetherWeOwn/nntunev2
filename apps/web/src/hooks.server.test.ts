@@ -7,6 +7,7 @@ const bindings = vi.hoisted(() => ({
 }));
 vi.mock('$app/env/private', () => ({
 	SESSION_API: undefined,
+	TEST_SITE_ORIGIN: undefined,
 	get CF_WEB_ANALYTICS_TOKEN() {
 		return bindings.CF_WEB_ANALYTICS_TOKEN;
 	},
