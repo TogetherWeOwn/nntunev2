@@ -1111,21 +1111,53 @@ Every preview arms the mint seam from
 so an agent can act as a member with no passkey or mailbox. The site's
 `QA_AUTH_TOKEN` is generated at each deploy, lives only as a Worker secret and
 dies with the site; the preview Worker adds it to `POST /api/test-accounts`, so
-nobody holds it, and production never sets the seam flag. Every request still
-needs the gateway header `X-NNTune-Test-Site-Key` (the first 43 hex characters
-of HMAC-SHA256 of `ts-nntunev2-pr<N>:<head sha>` under `TEST_SITE_KEY_SEED`,
-which changes on every push); without it the site answers 404.
+nobody holds it, and production never sets the seam flag; on `nntune.com` the
+path answers like any unknown `/api/` path, a generic 401 without a session.
+Every request still needs the gateway header `X-NNTune-Test-Site-Key` (the
+first 43 hex characters of HMAC-SHA256 of `ts-nntunev2-pr<N>:<head sha>` under
+`TEST_SITE_KEY_SEED`, which changes on every push); without it the site
+answers 404.
+
+**Browser proof in CI.** A same-repository PR that adds `e2e/preview/walk.mjs`
+gets a signed-in browser proof after `SMOKE PASS`, in the same `staging`
+Environment job. The module's default export receives
+`{ page, origin, shot, check }`: `shot('name')` saves a full-page PNG,
+`check('name', ok)` records a pass or fail, and names are lowercase letters,
+digits and hyphens. A walk that records nothing fails.
+`e2e/scripts/preview-signed-in-shots.mjs` mints an `example.test` member, sets
+the session as the `__Host-nntune-session` cookie, and adds the gateway header
+by a request route only when the request origin is this PR's `-web` or `-app`
+origin, so no third-party request carries it. A separate step derives the
+per-site key and masks it; the walk's step gets only that key, never the seed.
+That stops accidents, not a hostile PR: the PR also supplies the workflow and
+the helper, so approving the `staging` run trusts all of its code with the
+seed and the preview credentials. Treat `walk.mjs` as part of that review.
+
+The walk writes into a private directory. After it and the browser are gone, the
+helper reads each file once and creates `preview-proof` only from PNG
+screenshots and `results.txt` (`PASS name` or `FAIL name` lines), each under
+20 MiB and free of the key and session. Any other file, a bad name, an
+unreadable file or a hit leaves no directory, and the job fails. No HAR,
+trace, storage state, cookies or headers are written. Output is redacted for the
+key and session, which are also masked in the log. A failed check fails the job,
+and the screenshots still upload. This catches mistakes, not a walk that wants
+to leak: it does not scan pixels or encoded text, so a walk must not screenshot a
+page that shows the session.
+Until the web Worker has a preview posture, member pages such as `/artist/<id>`
+answer 404 on a preview origin, so a walk can only reach guest routes (`/login`,
+`/signup`) and check the API through the page's own requests.
+
+For a one-off run by someone who holds the seed, the same script takes it from
+the environment (never an argument) and screenshots pages:
 
 ```sh
-curl -sS -X POST "https://ts-nntunev2-pr<N>-web.<subdomain>.workers.dev/api/test-accounts" \
-  -H "X-NNTune-Test-Site-Key: $KEY" -H 'content-type: application/json' \
-  -d '{"email":"member-1@example.test"}'   # 201 {"email","session"}
+TEST_SITE_KEY_SEED=... node e2e/scripts/preview-signed-in-shots.mjs --pr <N> \
+  --sha <preview head sha> --subdomain <subdomain> --out <dir> [--path /artist/<mbid>]...
 ```
 
-Set `session` as the `__Host-nntune-session` cookie (Secure, path `/`, no
-domain) and send the gateway header with every browser request, for example
-Playwright's `extraHTTPHeaders`. Only `example.test` mailboxes mint and a used
-address answers 422; never print the session value.
+Never put the key, seed or session in chat, logs, step summaries or arguments,
+and never send the key to another origin. A used mailbox answers 422 on mint,
+so each run mints a fresh one.
 
 Previews also carry a small invented catalogue (not MusicBrainz data): artists
 `e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with a
