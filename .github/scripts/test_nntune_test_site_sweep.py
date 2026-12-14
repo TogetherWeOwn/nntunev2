@@ -154,6 +154,47 @@ class PlanetScaleSweep(unittest.TestCase):
         connect.assert_not_called()
 
 
+class PreviewStorageCleanup(unittest.TestCase):
+    def listing(self, *keys):
+        items = "".join(f"<Contents><Key>{key}</Key></Contents>" for key in keys)
+        return (f'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">{items}'
+                "<IsTruncated>false</IsTruncated></ListBucketResult>").encode()
+
+    def storage(self, listings):
+        calls = []
+
+        def send(method, path, query):
+            calls.append((method, path, query))
+            return (200, listings.pop(0)) if method == "GET" else (204, b"")
+        return site.PreviewStorage("https://example.invalid", "k", "s", send=send), calls
+
+    def test_cleanup_lists_and_deletes_only_its_own_prefix(self):
+        own = ["pr27/media/ab/cd", "pr27/media-digests/ab/cd/01/00000000"]
+        storage, calls = self.storage([self.listing(*own), self.listing()])
+        self.assertTrue(storage.delete_prefix(NAME))
+        lists = [query for method, _, query in calls if method == "GET"]
+        self.assertTrue(lists and all(query["prefix"] == "pr27/" for query in lists))
+        deletes = [path for method, path, _ in calls if method == "DELETE"]
+        self.assertEqual(deletes, [f"/{site.PREVIEW_BUCKET}/{key}" for key in own])
+
+    def test_a_key_outside_the_prefix_stops_cleanup_before_any_delete(self):
+        for stray in ("pr270/media/ab/cd", "pr2/media/ab/cd", "media/ab/cd", "pr27/../pr28/media/ab"):
+            storage, calls = self.storage([self.listing("pr27/media/ab/cd", stray)])
+            with self.assertRaises(RuntimeError):
+                storage.delete_prefix(NAME)
+            self.assertFalse([call for call in calls if call[0] == "DELETE"])
+
+    def test_sites_without_a_pr_number_touch_no_storage_and_leftovers_keep_the_database(self):
+        storage, calls = self.storage([])
+        self.assertTrue(storage.delete_prefix("ts-nntunev2-poll-db"))
+        self.assertEqual(calls, [])
+        storage, _ = self.storage([self.listing("pr27/media/ab/cd"), self.listing("pr27/media/ab/cd")])
+        query = Mock()
+        self.assertEqual(site.Databases(query, storage).remove({"id": 12, "name": NAME})[1],
+                         "preview storage prefix retained")
+        query.assert_not_called()
+
+
 class RefusedConnection(unittest.TestCase):
     def failing(self, reason):
         failure = site.ApplyError("psql failed")

@@ -291,7 +291,8 @@ pub mod worker {
                 secret(env, &format!("{prefix}_ACCESS_KEY_ID"))?.to_string(),
                 secret(env, &format!("{prefix}_SECRET_ACCESS_KEY"))?.to_string(),
             )
-            .ok()?;
+            .ok()?
+            .with_storage(database_target(env)?.storage_prefix(&bucket)?)?;
             Some((sender, bucket))
         }
 

@@ -10,6 +10,7 @@ use nntune_core::{
     digest_geometry::MAX_PAGE_ENCODED_LEN,
     digest_readback::{ReadbackBody, ReadbackPin},
     s3_locator::{valid_bucket, S3Binding},
+    s3_storage_prefix::StoragePrefix,
 };
 use url::Url;
 use worker::{
@@ -43,6 +44,7 @@ pub struct S3Reader {
     region: String,
     access_key: String,
     secret_key: Zeroizing<String>,
+    storage: StoragePrefix,
     pub(super) observation: Option<Rc<ReadObservation>>,
     pub(super) trace: Option<String>,
 }
@@ -78,9 +80,16 @@ impl S3Reader {
             region,
             access_key,
             secret_key,
+            storage: StoragePrefix::IDENTITY,
             observation: None,
             trace: None,
         })
+    }
+
+    /// Read under `storage`, the same mapping the ingest sender stores through (see [`StoragePrefix`]).
+    pub fn with_storage(mut self, storage: StoragePrefix) -> Self {
+        self.storage = storage;
+        self
     }
 
     pub(super) fn matches(&self, configuration: [u8; 16], bucket: &str) -> bool {
@@ -184,7 +193,7 @@ impl S3Reader {
     ) -> io::Result<(Response, Deadline)> {
         let (key, query) = binding.read_request(key).ok_or_else(refused)?;
         let abort = Deadline::new(until)?;
-        let path = format!("/{}/{key}", self.bucket);
+        let path = self.storage.path(&self.bucket, &key).ok_or_else(refused)?;
         let host = &self.endpoint[url::Position::BeforeHost..url::Position::AfterPort];
         let date = DateTime::from_timestamp((Date::now().as_millis() / 1000) as i64, 0)
             .ok_or_else(refused)?

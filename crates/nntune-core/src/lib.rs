@@ -49,4 +49,5 @@ pub mod playback_custody;
 pub mod s3_kofra;
 pub mod s3_locator;
 pub mod s3_signing;
+pub mod s3_storage_prefix;
 pub mod transcode;

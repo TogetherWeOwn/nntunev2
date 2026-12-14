@@ -324,9 +324,9 @@ PREVIEW_STORAGE_SECRETS = ('PREVIEW_STORAGE_ACCESS_KEY_ID', 'PREVIEW_STORAGE_SEC
 
 
 def preview_storage():
-    # Upload keys are media/<object>/<generation> with no room for a pr<N>/ prefix, so storage stays off either way.
+    # The keys only reach storage once checks 1 and 2 arm it; this deploy sets no storage vars either way.
     if all(os.environ.get(name) for name in PREVIEW_STORAGE_SECRETS):
-        return 'blocked: per-preview storage prefix not built'
+        return 'blocked: preview storage not armed by this deploy'
     return 'blocked: no preview storage credential'
 
 

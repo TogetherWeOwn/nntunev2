@@ -3,11 +3,16 @@
 
 import argparse
 import datetime as dt
+import hashlib
+import hmac
 import json
 import os
 import re
 import sys
 import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from apply_migration import ApplyError, connection_env
@@ -69,9 +74,84 @@ class NNTuneCloudflare(sweep.Cloudflare):
         return super().delete(path)
 
 
+PREVIEW_BUCKET = "nntunev2-preview-private"
+PREVIEW_SITE = re.compile(r"ts-nntunev2-pr([1-9][0-9]{0,8})-db", re.ASCII)
+S3_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
+
+
+class PreviewStorage:
+    """A preview's objects in the shared preview bucket, reached only under its own pr<N>/ prefix."""
+
+    def __init__(self, endpoint, access_key, secret_key, send=None):
+        self.host = urllib.parse.urlsplit(endpoint).netloc
+        self.access_key, self.secret_key = access_key, secret_key
+        self.send = send or self._send
+
+    @classmethod
+    def from_env(cls):
+        keys = [os.environ.get(name, "") for name in ("PREVIEW_STORAGE_ACCESS_KEY_ID", "PREVIEW_STORAGE_SECRET_ACCESS_KEY")]
+        account = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+        if not all(keys) or not re.fullmatch(r"[a-f0-9]{32}", account):
+            return None
+        return cls(f"https://{account}.r2.cloudflarestorage.com", *keys)
+
+    def _send(self, method, path, query):
+        now = dt.datetime.now(dt.timezone.utc)
+        stamp, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+        canonical_query = "&".join(f"{urllib.parse.quote(k, safe='-_.~')}={urllib.parse.quote(v, safe='-_.~')}"
+                                   for k, v in sorted(query.items()))
+        empty = hashlib.sha256(b"").hexdigest()
+        headers = {"host": self.host, "x-amz-content-sha256": empty, "x-amz-date": stamp}
+        names = ";".join(sorted(headers))
+        canonical = "\n".join([method, urllib.parse.quote(path, safe="/-_.~"), canonical_query,
+                               *(f"{k}:{headers[k]}" for k in sorted(headers)), "", names, empty])
+        scope = f"{day}/auto/s3/aws4_request"
+        to_sign = "\n".join(["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+        key = ("AWS4" + self.secret_key).encode()
+        for part in (day, "auto", "s3", "aws4_request"):
+            key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+        signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+        headers["authorization"] = (f"AWS4-HMAC-SHA256 Credential={self.access_key}/{scope}, "
+                                    f"SignedHeaders={names}, Signature={signature}")
+        url = f"https://{self.host}{urllib.parse.quote(path, safe='/-_.~')}" + (f"?{canonical_query}" if query else "")
+        request = urllib.request.Request(url, method=method, headers={k: v for k, v in headers.items() if k != "host"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, response.read()
+
+    def _list(self, prefix):
+        keys, token = [], None
+        while True:
+            query = {"list-type": "2", "prefix": prefix, **({"continuation-token": token} if token else {})}
+            status, body = self.send("GET", f"/{PREVIEW_BUCKET}", query)
+            if status != 200:
+                raise RuntimeError("preview storage listing failed")
+            root = ET.fromstring(body)
+            for entry in root.iter(f"{S3_NS}Contents"):
+                name = entry.findtext(f"{S3_NS}Key") or ""
+                if not name.startswith(prefix) or "/../" in name:
+                    raise RuntimeError("preview storage listed a key outside the preview's prefix")
+                keys.append(name)
+            if root.findtext(f"{S3_NS}IsTruncated") != "true":
+                return keys
+            token = root.findtext(f"{S3_NS}NextContinuationToken")
+
+    def delete_prefix(self, database):
+        """Delete every object under this preview's pr<N>/, then prove none is left."""
+        site = PREVIEW_SITE.fullmatch(database)
+        if not site:
+            return True
+        prefix = f"pr{site.group(1)}/"
+        for name in self._list(prefix):
+            status, _ = self.send("DELETE", f"/{PREVIEW_BUCKET}/{name}", {})
+            if status not in (200, 204):
+                return False
+        return not self._list(prefix)
+
+
 class Databases:
-    def __init__(self, query):
+    def __init__(self, query, storage=None):
         self.query = query
+        self.storage = storage
 
     def inventory(self, now):
         for line in self.query("""
@@ -121,6 +201,9 @@ class Databases:
     def remove(self, item):
         oid, name = item["id"], item["name"]
         runtime = name.removesuffix('-db') + '-runtime'
+        # The database holds the only record of what the preview stored, so it outlives its objects.
+        if self.storage and not self.storage.delete_prefix(name):
+            return False, "preview storage prefix retained", {}
         try:
             database_drop = ""
             if oid is not None:
@@ -151,7 +234,7 @@ def connect():
     if query("SELECT current_user = 'ts_nntunev2_admin' "
              "AND NOT rolsuper FROM pg_roles WHERE rolname = current_user;").strip() != "t":
         raise ValueError("test-site maintenance role is not the scoped owner")
-    return Databases(query)
+    return Databases(query, PreviewStorage.from_env())
 
 
 def assert_absent(site, cloud, databases):

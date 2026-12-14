@@ -12,6 +12,7 @@ use nntune_core::{
     s3_kofra::KofraPin,
     s3_locator::{S3Binding, S3Locator, S3MediaMetadata},
     s3_signing::{encode_query_value, S3PresignedPart, S3SigningKey},
+    s3_storage_prefix::StoragePrefix,
 };
 use sha2::{Digest, Sha256};
 use worker::{
@@ -83,6 +84,7 @@ pub struct S3CompletionSender {
     endpoint: Url,
     signing: S3SigningKey,
     media_address: Option<String>,
+    storage: StoragePrefix,
 }
 
 pub struct PresignedUploadPart {
@@ -144,7 +146,9 @@ impl S3CompletionSender {
         let date = js_sys::Date::new(&JsValue::from_f64(now as f64 * 1000.0));
         let iso = date.to_iso_string().as_string()?;
         let date = format!("{}Z", iso.get(..19)?.replace(['-', ':'], ""));
-        let path = format!("/{}/{}", target.bucket, self.multipart_key(target.key)?);
+        let path = self
+            .storage
+            .path(target.bucket, &self.multipart_key(target.key)?)?;
         let host =
             &self.endpoint[worker::url::Position::BeforeHost..worker::url::Position::AfterPort];
         let query = self.signing.presign_upload_part(
@@ -192,7 +196,17 @@ impl S3CompletionSender {
             endpoint: url,
             signing,
             media_address: None,
+            storage: StoragePrefix::IDENTITY,
         })
+    }
+
+    /// Store under `storage` (see [`StoragePrefix`]); a Kofra bucket keeps the identity.
+    pub fn with_storage(mut self, storage: StoragePrefix) -> Option<Self> {
+        if !storage.is_identity() && KofraPin::bucket(&self.bucket) {
+            return None;
+        }
+        self.storage = storage;
+        Some(self)
     }
 
     pub async fn open_upload<'a>(
@@ -640,7 +654,9 @@ impl S3CompletionSender {
         until: SystemTime,
     ) -> Result<SignedReply, ()> {
         let (request, mut deadline) = self.prepare_request(request, until)?;
-        deadline.run(fetch_reply(&request)).await
+        let mut reply = deadline.run(fetch_reply(&request)).await?;
+        reply.body = self.storage.stored_keys(reply.body).ok_or(())?;
+        Ok(reply)
     }
 
     fn prepare_request(
@@ -655,7 +671,7 @@ impl S3CompletionSender {
         {
             return Err(());
         }
-        let path = format!("/{}/{}", self.bucket, request.key);
+        let path = self.storage.path(&self.bucket, request.key).ok_or(())?;
         let host =
             &self.endpoint[worker::url::Position::BeforeHost..worker::url::Position::AfterPort];
         let iso = js_sys::Date::new_0()

@@ -1116,6 +1116,16 @@ and built again. Each site gets its own disposable PlanetScale database and
 runtime login, Hyperdrive, R2 bucket, queue, KV namespace and Worker-local
 secrets.
 
+Private audio is the exception: every preview shares the one
+`nntunev2-preview-private` bucket and stores only under its own `pr<N>/`
+prefix. The optional `staging` secrets `PREVIEW_STORAGE_ACCESS_KEY_ID` and
+`PREVIEW_STORAGE_SECRET_ACCESS_KEY` hold a token scoped to that bucket. Without
+them, storage steps report `blocked: no preview storage credential`. The
+prefix is added only where requests reach storage (see
+[`s3_storage_prefix.rs`](../crates/nntune-core/src/s3_storage_prefix.rs)), so
+stored keys and production paths are unchanged, and teardown deletes only that
+preview's prefix.
+
 Removing the label, or closing or merging the PR, tears the site down
 immediately
 ([`test-site-sweep.yml`](../.github/workflows/test-site-sweep.yml)); the
