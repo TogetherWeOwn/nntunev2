@@ -1098,9 +1098,11 @@ There is no staging environment. Label a same-repository PR `preview:site`
 and deploy its head to a disposable workers.dev site,
 `ts-nntunev2-pr<N>` — the `staging` Environment now exists only to hold the
 preview Cloudflare token and PlanetScale admin URL, approved once per run.
-Every push to the PR while the label is on redeploys the same site. Each
-site gets its own disposable PlanetScale database and runtime login,
-Hyperdrive, R2 bucket, queue, KV namespace and Worker-local secrets.
+Every push to the PR while the label is on redeploys the same site, except that
+a site whose first deploy failed before its app Worker was uploaded is removed
+and built again. Each site gets its own disposable PlanetScale database and
+runtime login, Hyperdrive, R2 bucket, queue, KV namespace and Worker-local
+secrets.
 
 Removing the label, or closing or merging the PR, tears the site down
 immediately

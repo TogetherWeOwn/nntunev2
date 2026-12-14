@@ -21,6 +21,7 @@ from nntune_test_site_sweep import (
     FIXTURE_NAMES, MARKER, MissingCredential, NNTuneCloudflare, connect, credential,
     missing_credential_exit, psql, sweep,
 )
+from nntune_test_site_sweep import main as remove_test_site
 from preview_sessions import make_room
 from site_catalogue import artist_mbid, catalogue_sql
 from staging_apply import load_entries
@@ -289,6 +290,15 @@ def prepare_preview_database(site, reuse, *, seed_reused=None):
             psql(owner, transaction_body(seed_reused()), single_transaction=True)
 
 
+def app_worker_missing(cloud, site):
+    # Only Cloudflare's own 404 counts. Any other failure stops the run and leaves the preview alone.
+    with Stage('Preview bindings') as stage:
+        stage.status, _ = cloud.http('GET', f'{sweep.CF}/accounts/{cloud.a}/workers/scripts/{site}-app/settings', cloud.t)
+        if stage.status not in (200, 404):
+            raise RuntimeError('Cloudflare request failed')
+    return stage.status == 404
+
+
 def existing_drive_id(cloud, site):
     with Stage('Preview bindings') as stage:
         settings = stage.api(cloud, 'GET', f'workers/scripts/{site}-app/settings')
@@ -328,6 +338,15 @@ def deploy(key, sha, subdomain, artifact):
         stage.api(cloud, 'GET', 'hyperdrive/configs')
     with Stage('PlanetScale seed'):
         origin, password = seed_database(site)
+    if password is None and app_worker_missing(cloud, site):
+        # A first deploy died before its upload. Nothing holds the secrets or the database password, so remove
+        # this site as teardown does, prove it is gone, and start again.
+        print('Preview has no app Worker: removing what its first deploy left and starting again')
+        with Stage('Half-built preview removal'):
+            remove_test_site(['--apply', '--only', site, '--expire-now'])
+            remove_test_site(['--only', site, '--verify-absent'])
+        with Stage('PlanetScale seed'):
+            origin, password = seed_database(site)
     reuse = password is None
     if reuse:
         id_ = existing_drive_id(cloud, site)

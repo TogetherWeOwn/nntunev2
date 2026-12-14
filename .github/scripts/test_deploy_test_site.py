@@ -258,6 +258,43 @@ class PreviewRerun(unittest.TestCase):
         self.assertIn('TEST_SITE_KEY', web.args[1])
         self.smoke.assert_called_once()
 
+    def settings_answer(self, status):
+        def http(method, url, *rest):
+            if url.endswith('/ts-nntunev2-pr8-app/settings'):
+                return status, {'success': False}
+            return self.http(method, url, *rest)
+        self.cloud.http.side_effect = http
+
+    def test_a_reused_database_without_an_app_worker_is_rebuilt_from_nothing(self):
+        # A first deploy that dies before the App Worker upload leaves a database and nothing to reuse it with.
+        self.settings_answer(404)
+        origin = {'host': 'db.invalid', 'port': 5432, 'database': 'ts-nntunev2-pr8-db', 'scheme': 'postgres',
+                  'user': 'ts-nntunev2-pr8-runtime.branch'}
+        seed = self.enterContext(patch.object(site, 'seed_database', side_effect=[(origin, None), (origin, 'pw')]))
+        remove = self.enterContext(patch.object(site, 'remove_test_site', return_value=0))
+        steps = Mock()
+        steps.attach_mock(seed, 'seed')
+        steps.attach_mock(remove, 'remove')
+        with patch('builtins.print'):
+            self.deploy()
+        self.assertEqual([(name, args[0]) for name, args, _ in steps.mock_calls], [
+            ('seed', 'ts-nntunev2-pr8'),
+            ('remove', ['--apply', '--only', 'ts-nntunev2-pr8', '--expire-now']),
+            ('remove', ['--only', 'ts-nntunev2-pr8', '--verify-absent']),
+            ('seed', 'ts-nntunev2-pr8'),
+        ])
+        self.assertLessEqual({'SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64'}, self.secrets().keys())
+        self.assertEqual([call.args[1].split('/acct/')[1] for call in self.cloud.http.call_args_list
+                          if call.args[0] == 'POST'], ['hyperdrive/configs', 'r2/buckets', 'queues', 'storage/kv/namespaces'])
+
+    def test_an_unanswered_app_worker_lookup_removes_nothing(self):
+        self.settings_answer(500)
+        remove = self.enterContext(patch.object(site, 'remove_test_site'))
+        with patch('builtins.print'), self.assertRaisesRegex(site.StageError, r'Preview bindings failed \(HTTP 500\)'):
+            self.deploy()
+        remove.assert_not_called()
+        self.publish.assert_not_called()
+
     def test_refuses_unowned_or_incomplete_database(self):
         for change in ({'owned': False}, {'database': False}, {'runtime': False}, {'isolated': False},
                        {'db_marker': None}, {'role_marker': None},
