@@ -69,6 +69,8 @@ mod seams;
     all(test, feature = "postgres-tests")
 ))]
 mod service_admission;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+pub(crate) mod test_tone_source;
 mod transitions;
 mod worker;
 mod worker_download;

@@ -138,7 +138,7 @@ impl DatabaseTarget {
 }
 
 /// The site number of a preview origin as deploy_test_site.py names it, and nothing else.
-fn preview_site(origin: &str) -> Option<&str> {
+pub(crate) fn preview_site(origin: &str) -> Option<&str> {
     let rest = origin.strip_prefix("https://ts-nntunev2-pr")?;
     let (number, host) = rest.split_once("-web.")?;
     let subdomain = host.strip_suffix(".workers.dev")?;
