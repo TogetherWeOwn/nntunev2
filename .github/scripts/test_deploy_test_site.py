@@ -371,6 +371,8 @@ class PreviewRerun(unittest.TestCase):
         self.assertNotIn('QA_AUTH_TOKEN', app.args[0]['vars'])
         self.assertRegex(app.args[1]['QA_AUTH_TOKEN'], r'[A-Za-z0-9_-]{43}')
         self.assertNotIn('QA_AUTH_TOKEN', web.args[1])
+        self.assertRegex(app.args[1]['PLAY_GRANT_SECRET'], r'[A-Za-z0-9_-]{43}')
+        self.assertNotIn('PLAY_GRANT_SECRET', web.args[1])
 
     def test_new_database_gets_the_seed_after_its_migrations_and_before_create_is_revoked(self):
         self.db.locked.return_value = json.dumps({'database': False, 'runtime': False})

@@ -104,7 +104,10 @@ coverage → paywall), the hour cap (402 above), and concurrency
 carries `x-plan-limit` / `x-plan-reset` headers and an
 `upgrade_url: /pricing` body pointer, names-only with no PII, and never a
 500. Checks are `>=` (at-cap denies); the reserved `free` plan never
-entitles.
+entitles. A plan id with no `plans` row fails closed: it gets the 0-hour
+`free` caps and has no request allowance, so it starts no playback and sends
+no requests. The web app still shows such a plan under its own id, never as
+Free.
 
 ### Payment gate
 
@@ -139,8 +142,10 @@ permission to change existing customer commitments.
   connection pooling is not permission to serve stale revocations or counters.
   The effective plan is derived, never copied to `users.plan_id` (ADR 0002).
   The API gate reads the `plans` row; plans are data, so an owner-made plan
-  such as `tester` entitles like any other, and only `free` is reserved.
+  such as `tester` entitles like any other, only `free` is reserved, and a
+  missing row fails closed to the 0-hour `free` caps.
 - Frontend billing displays the same values and the payment states.
 - Acceptance must cover the plan table parity (ADR ↔ seed), the
-  at-cap hard stop, the reserved `free` plan, a month boundary, duplicate
-  queue delivery, and every payment case in ADR 0005 (see TWO-1632 §10).
+  at-cap hard stop, the reserved `free` plan, unknown-plan fail-closed, a
+  month boundary, duplicate queue delivery, and every payment case in ADR 0005
+  (see TWO-1632 §10).

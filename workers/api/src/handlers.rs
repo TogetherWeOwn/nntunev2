@@ -23127,6 +23127,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_plan_id_absent_from_plans_fails_closed_for_playback_and_requests() {
+        let h = play_harness();
+        let cookie = play_user(&h);
+        seed_entitled(&h, "user-plays-1", "ghost", 100);
+        h.store.plan_caps_rows.borrow_mut().clear();
+        let resp = play_call(
+            &h,
+            &cookie,
+            serde_json::json!({"track_id": "track-9", "session_id": "tab-a"}),
+        );
+        assert_eq!(resp.status, 402, "{}", resp.body);
+        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+        assert_eq!(body["code"], "plan_limit_exceeded");
+        assert!(h.store.playback_leases.borrow().is_empty());
+
+        let row = h.store.playback_subscriptions.borrow()["user-plays-1"].clone();
+        let ghost = crate::billing::resolve_effective_plan(
+            Some(row.as_view()),
+            i64::try_from(NOW).unwrap(),
+        );
+        assert_eq!(ghost.plan, "ghost", "the custom id keeps its own name");
+        let plus = crate::track_requests::PlanFeatureRow {
+            plan_id: "plus".into(),
+            enabled: true,
+            monthly_quota: None,
+            updated_at: 0,
+            revision: 0,
+        };
+        assert_eq!(
+            crate::track_requests::allowance(false, &ghost, &[plus]),
+            None,
+            "no plan_features row for the plan means no requests"
+        );
+    }
+
+    #[test]
     fn meter_sink_path_is_not_a_preflight_served_route() {
         let h = sink_harness();
         let sink = h.call_full(

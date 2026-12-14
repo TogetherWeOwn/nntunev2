@@ -5,6 +5,9 @@
 
 const ARTIST_ID = 'e0bd49e1-760f-58d3-920b-73e458d6fc58';
 const ARTIST = `/artist/${ARTIST_ID}`;
+// Recording "Dawn" in the synthetic preview catalogue (.github/scripts/site_catalogue.py).
+const TRACK_ID = 'a1d65a6b-1a2f-587b-83f9-54db42c3e403';
+const plays = [];
 const SESSION = '__Host-nntune-session';
 const PLAN = 'tester';
 // The preview's request owner has a fixed id, so a reused database already holds it.
@@ -32,7 +35,6 @@ async function api(page, method, path, body) {
       const binding = (await bound.json().catch(() => ({})))?.session_binding;
       if (typeof binding === 'string') headers['x-nntune-session-binding'] = binding;
     }
-    if (path === '/v1/plays') headers['x-nntune-browser-playback'] = '1';
     const response = await fetch(path, { method, headers, credentials: 'include', ...(body && { body: JSON.stringify(body) }) });
     let json = null;
     try { json = await response.json(); } catch {}
@@ -164,17 +166,19 @@ async function access(page) {
   const library = await api(page, 'GET', '/v1/library');
   const artist = await api(page, 'GET', `/v1/artists/${ARTIST_ID}`);
   const requests = await api(page, 'GET', '/v1/me/track-requests');
-  const play = await api(page, 'POST', '/v1/plays', { track_id: 'trk_preview_probe', session_id: crypto.randomUUID() });
+  // Paid-mode play issue: browser playback answers 404 whenever private listening is off.
+  const play = await api(page, 'POST', '/v1/plays', { track_id: TRACK_ID, session_id: crypto.randomUUID(), takeover: true });
+  plays.push(play.status);
   return {
     library: library.status, libraryReason: library.json?.reason, artist: artist.status,
     canRequest: requests.status === 200 && requests.json?.eligible === true, requestsStatus: requests.status,
-    play: play.status, playCode: play.json?.code ?? play.json?.error, bindingStatus: play.bindingStatus,
+    play: play.status, playCode: play.json?.code ?? play.json?.error, playReason: play.json?.reason,
   };
 }
 
 const shown = (who, stage, seen) =>
   console.log(`access ${who} ${stage}: library ${seen.library}${seen.libraryReason ? ` ${seen.libraryReason}` : ''}, artist ${seen.artist}, ` +
-    `requests ${seen.canRequest ? 'yes' : `no (${seen.requestsStatus})`}, play ${seen.play} ${seen.playCode ?? ''}`);
+    `requests ${seen.canRequest ? 'yes' : `no (${seen.requestsStatus})`}, play ${seen.play} ${seen.playCode ?? ''} ${seen.playReason ?? ''}`.trimEnd());
 
 // Time until the artist page shows its heading, or the paywall shows instead.
 async function timeToAccess(page, origin) {
@@ -313,6 +317,7 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   const assigned = await access(tester);
   shown('tester', 'after assignment', assigned);
   check('tester-can-request-after-assignment', assigned.canRequest);
+  check('tester-playback-after-assignment', assigned.play === 200);
   timings.push(`tester-artist-page-after-plan ${await timeToAccess(tester, origin)}`);
   const ask = tester.getByRole('button', { name: /^Request / }).first();
   if (await ask.count()) {
@@ -361,7 +366,7 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   check('ended-library-refused', ended.library === 402 && ended.libraryReason === 'lapsed');
   check('ended-catalogue-refused', ended.artist === 402);
   check('ended-requests-refused', !ended.canRequest);
-  check('ended-playback-refused', ended.play === 402 || ended.bindingStatus === 402);
+  check('ended-playback-refused', ended.play === 402 && ended.playCode === 'subscription_required' && ended.playReason === 'lapsed');
   timings.push(`ended-tester-artist-page ${await timeToAccess(tester, origin)}`);
   await shot('ended-tester-artist-refused', tester);
   await open(tester, origin, '/library');
@@ -373,7 +378,9 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   check('second-library-open', kept.library === 200);
   check('second-catalogue-open', kept.artist === 200);
   check('second-can-still-request', kept.canRequest);
-  check('second-playback-not-refused-for-access', kept.play !== 402 && kept.playCode !== 'subscription_required');
+  check('second-playback-still-works', kept.play === 200);
+  check('play-probe-never-404', plays.length > 0 && !plays.includes(404));
+  console.log(`play probe statuses: ${plays.join(' ')}`);
   timings.push(`second-artist-page-after-tester-ended ${await timeToAccess(second, origin)}`);
   await shot('second-tester-still-browsing', second);
 

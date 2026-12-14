@@ -354,6 +354,8 @@ def deploy(key, sha, subdomain, artifact):
     # The mint bearer exists only here and on the Worker: test_site_app.mjs supplies it, so nobody holds it.
     # A minted admin takes this id, so a walk can act as the request owner.
     api_secrets = {'QA_AUTH_TOKEN': secrets.token_urlsafe(32), 'REQUEST_FULFILMENT_OWNER_ID': 'preview-request-owner'}
+    # Paid-mode play issue refuses to start without a grant secret, so a walk could never reach its access check.
+    api_secrets['PLAY_GRANT_SECRET'] = secrets.token_urlsafe(32)
     if not reuse:
         with Stage('R2 bucket create') as stage:
             stage.api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})

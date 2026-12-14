@@ -76,8 +76,8 @@
 	<p class="nt-page-lead">
 		NNTune is an invite-only, curated listening service. Every plan includes the full
 		catalogue and lossless audio — plans differ only in how many hours a month you can
-		listen. Your account and billing are always available; a plan is what turns on your
-		library, the catalogue and playback.
+		listen. Browsing, search and your library are always available; a plan is what turns
+		on playback.
 	</p>
 
 	{#if checkoutError}

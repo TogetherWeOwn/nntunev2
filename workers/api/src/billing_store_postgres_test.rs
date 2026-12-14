@@ -385,6 +385,7 @@ async fn billing_store_refuses_unowned_history_and_replays_when_owned() {
         include_str!("../../../migrations/0026_plan_reseed_no_trial.sql"),
         include_str!("../../../migrations/0029_paid_invoice_history.sql"),
         include_str!("../../../migrations/0059_paid_invoice_covered_periods.sql"),
+        include_str!("../../../migrations/0105_owner_plans.sql"),
     ] {
         setup.batch_execute(migration).await.unwrap();
     }
@@ -541,7 +542,9 @@ async fn check_legacy_mixed_plan_history(observer: &Client, mut seed: ReconcileO
              GRANT USAGE ON SCHEMA public TO billing_native_caller_fixture;
              GRANT SELECT ON public.subscriptions, public.billing_accounts
                 TO billing_native_caller_fixture;
-             GRANT SELECT (id, price_cents) ON public.plans
+             GRANT SELECT (id, price_cents, enabled, hidden) ON public.plans
+                TO billing_native_caller_fixture;
+             GRANT SELECT (user_id, plan_id, ends_at) ON public.plan_assignments
                 TO billing_native_caller_fixture;",
         )
         .await
