@@ -98,12 +98,12 @@ pub(super) async fn connect_writer(
 ) -> Result<(StageRuntime, Client, String), &'static str> {
     let config_error = "fulfilment_ingest_unconfigured";
     let target = database_target(env).ok_or(config_error)?;
-    let runtime = StageRuntime::for_fulfilment(env, target).ok_or(config_error)?;
+    let runtime = StageRuntime::for_fulfilment(env, &target).ok_or(config_error)?;
     let (_, bucket) = runtime.sender(env).ok_or(config_error)?;
-    let writer = StageRuntime::connect_fulfilment_writer(env, target, &bucket)
+    let writer = StageRuntime::connect_fulfilment_writer(env, &target, &bucket)
         .await
         .map_err(|_| config_error)?;
-    if target == &PRODUCTION_TARGET {
+    if target == PRODUCTION_TARGET {
         let scope = runtime.scope();
         with_deadline(
             async {
@@ -132,7 +132,7 @@ impl<'a> ProgrammaticSink<'a> {
         let config_error = "fulfilment_ingest_unconfigured";
         let (runtime, first, bucket) = connect_writer(env).await?;
         let target = database_target(env).ok_or(config_error)?;
-        let second = StageRuntime::connect_fulfilment_writer(env, target, &bucket)
+        let second = StageRuntime::connect_fulfilment_writer(env, &target, &bucket)
             .await
             .map_err(|_| config_error)?;
         let bearer = secret(env, "REQUEST_FULFILMENT_INGEST_BEARER").ok_or(config_error)?;

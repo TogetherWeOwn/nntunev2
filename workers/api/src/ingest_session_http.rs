@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{de, Deserialize, Deserializer};
-use std::{fmt, marker::PhantomData};
+use std::{borrow::Cow, fmt, marker::PhantomData};
 
 use crate::ingest_session_request::Request;
 
@@ -89,47 +89,108 @@ pub fn production_enabled(
 }
 
 /// Roles are cluster-wide, so production uses its own names and passwords.
+/// A test site has one disposable database and one runtime role, so it reads
+/// and writes through that role and its one Hyperdrive binding.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DatabaseTarget {
-    pub database: &'static str,
-    pub reader: &'static str,
-    pub writer: &'static str,
+    pub database: Cow<'static, str>,
+    pub reader: Cow<'static, str>,
+    pub writer: Cow<'static, str>,
+    single_role: bool,
 }
 
 pub const STAGING_TARGET: DatabaseTarget = DatabaseTarget {
-    database: "nntunev2_staging",
-    reader: "nntune_ingest_session_auth",
-    writer: "nntune_ingest_session_writer",
+    database: Cow::Borrowed("nntunev2_staging"),
+    reader: Cow::Borrowed("nntune_ingest_session_auth"),
+    writer: Cow::Borrowed("nntune_ingest_session_writer"),
+    single_role: false,
 };
 
 pub const PRODUCTION_TARGET: DatabaseTarget = DatabaseTarget {
-    database: "nntunev2_production",
-    reader: "nntune_ingest_session_auth_production",
-    writer: "nntune_ingest_session_writer_production",
+    database: Cow::Borrowed("nntunev2_production"),
+    reader: Cow::Borrowed("nntune_ingest_session_auth_production"),
+    writer: Cow::Borrowed("nntune_ingest_session_writer_production"),
+    single_role: false,
 };
 
-#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+/// The one bucket preview sites may store private audio in, each under its own `pr<N>/` prefix.
+pub const PREVIEW_STORAGE_BUCKET: &str = "nntunev2-preview-private";
+
 impl DatabaseTarget {
-    pub(crate) fn fulfilment_writer(&self, bucket: &str) -> Option<&'static str> {
-        match (self.database, bucket) {
+    /// The Hyperdrive binding to connect through: the split binding, or the test site's only one.
+    pub fn binding<'a>(&self, split: &'a str) -> &'a str {
+        if self.single_role {
+            "HYPERDRIVE"
+        } else {
+            split
+        }
+    }
+
+    #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+    pub(crate) fn fulfilment_writer(&self, bucket: &str) -> Option<&str> {
+        match (&*self.database, bucket) {
             ("nntunev2_staging", "nntune-staging") => Some("nntune_fulfilment_ingest"),
             ("nntunev2_production", "nntune-prod") => Some("nntune_fulfilment_ingest_production"),
+            (_, PREVIEW_STORAGE_BUCKET) if self.single_role => Some(&self.writer),
             _ => None,
         }
     }
 }
 
-pub fn database_target(
-    stage: Option<&str>,
-    staging_flag: Option<&str>,
-    origin: Option<&str>,
-    bucket: Option<&str>,
-    production_flag: Option<&str>,
-) -> Option<&'static DatabaseTarget> {
+/// The site number of a preview origin as deploy_test_site.py names it, and nothing else.
+fn preview_site(origin: &str) -> Option<&str> {
+    let rest = origin.strip_prefix("https://ts-nntunev2-pr")?;
+    let (number, host) = rest.split_once("-web.")?;
+    let subdomain = host.strip_suffix(".workers.dev")?;
+    let valid_number =
+        (1..=9).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit());
+    let valid_subdomain = (1..=63).contains(&subdomain.len())
+        && subdomain
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !subdomain.starts_with('-');
+    (valid_number && valid_subdomain).then_some(number)
+}
+
+pub struct Arming<'a> {
+    pub stage: Option<&'a str>,
+    pub staging_flag: Option<&'a str>,
+    pub origin: Option<&'a str>,
+    pub bucket: Option<&'a str>,
+    pub production_flag: Option<&'a str>,
+    pub test_site_origin: Option<&'a str>,
+}
+
+pub fn database_target(arming: &Arming) -> Option<DatabaseTarget> {
+    let Arming {
+        stage,
+        staging_flag,
+        origin,
+        bucket,
+        production_flag,
+        test_site_origin,
+    } = *arming;
+    if let Some(site_origin) = test_site_origin {
+        // A test site never reaches staging or production, and any staging or production arming refuses it.
+        let site = preview_site(site_origin)?;
+        let armed_elsewhere =
+            stage.is_some() || staging_flag.is_some() || production_flag.is_some();
+        if armed_elsewhere || origin != Some(site_origin) || bucket != Some(PREVIEW_STORAGE_BUCKET)
+        {
+            return None;
+        }
+        let runtime = format!("ts-nntunev2-pr{site}-runtime");
+        return Some(DatabaseTarget {
+            database: Cow::Owned(format!("ts-nntunev2-pr{site}-db")),
+            reader: Cow::Owned(runtime.clone()),
+            writer: Cow::Owned(runtime),
+            single_role: true,
+        });
+    }
     match (staging_flag, production_flag) {
-        (Some(_), None) if staging_enabled(stage, staging_flag) => Some(&STAGING_TARGET),
+        (Some(_), None) if staging_enabled(stage, staging_flag) => Some(STAGING_TARGET),
         (None, Some(_)) if production_enabled(stage, origin, bucket, production_flag) => {
-            Some(&PRODUCTION_TARGET)
+            Some(PRODUCTION_TARGET)
         }
         _ => None,
     }
@@ -346,6 +407,26 @@ mod tests {
         assert!(!Route::claims("/v1/ingest/sessions-extra"));
     }
 
+    const SITE: &str = "https://ts-nntunev2-pr3219-web.5150.workers.dev";
+
+    fn target(
+        stage: Option<&str>,
+        staging_flag: Option<&str>,
+        origin: Option<&str>,
+        bucket: Option<&str>,
+        production_flag: Option<&str>,
+        test_site_origin: Option<&str>,
+    ) -> Option<DatabaseTarget> {
+        database_target(&Arming {
+            stage,
+            staging_flag,
+            origin,
+            bucket,
+            production_flag,
+            test_site_origin,
+        })
+    }
+
     #[test]
     fn selects_one_database_target_per_armed_environment() {
         let prod = (
@@ -354,41 +435,150 @@ mod tests {
             Some("true"),
         );
         assert_eq!(
-            database_target(Some("staging"), Some("true"), None, None, None),
-            Some(&STAGING_TARGET)
+            target(Some("staging"), Some("true"), None, None, None, None),
+            Some(STAGING_TARGET)
         );
         assert_eq!(
-            database_target(None, None, prod.0, prod.1, prod.2),
-            Some(&PRODUCTION_TARGET)
+            target(None, None, prod.0, prod.1, prod.2, None),
+            Some(PRODUCTION_TARGET)
         );
-        assert_eq!(
-            database_target(Some("staging"), Some("true"), prod.0, prod.1, prod.2),
-            None
-        );
-        assert_eq!(
-            database_target(None, Some("false"), prod.0, prod.1, prod.2),
-            None
-        );
-        assert_eq!(
-            database_target(None, Some("true"), prod.0, prod.1, None),
-            None
-        );
-        assert_eq!(
-            database_target(
+        for refused in [
+            target(Some("staging"), Some("true"), prod.0, prod.1, prod.2, None),
+            target(None, Some("false"), prod.0, prod.1, prod.2, None),
+            target(None, Some("true"), prod.0, prod.1, None, None),
+            target(
                 None,
                 None,
                 Some("https://staging.nntune.com"),
                 prod.1,
-                prod.2
+                prod.2,
+                None,
             ),
-            None
-        );
-        assert_eq!(
-            database_target(None, None, prod.0, Some("nntune-staging"), prod.2),
-            None
-        );
+            target(None, None, prod.0, Some("nntune-staging"), prod.2, None),
+        ] {
+            assert_eq!(refused, None);
+        }
         assert_ne!(STAGING_TARGET.reader, PRODUCTION_TARGET.reader);
         assert_ne!(STAGING_TARGET.writer, PRODUCTION_TARGET.writer);
+        for split in [STAGING_TARGET, PRODUCTION_TARGET] {
+            assert_eq!(
+                split.binding("PROGRAMMATIC_INGEST_AUTH_DB"),
+                "PROGRAMMATIC_INGEST_AUTH_DB"
+            );
+            assert_eq!(
+                split.binding("REQUEST_FULFILMENT_INGEST_DB"),
+                "REQUEST_FULFILMENT_INGEST_DB"
+            );
+            assert_eq!(split.fulfilment_writer(PREVIEW_STORAGE_BUCKET), None);
+        }
+        assert_eq!(
+            STAGING_TARGET.fulfilment_writer("nntune-staging"),
+            Some("nntune_fulfilment_ingest")
+        );
+        assert_eq!(
+            PRODUCTION_TARGET.fulfilment_writer("nntune-prod"),
+            Some("nntune_fulfilment_ingest_production")
+        );
+    }
+
+    #[test]
+    fn a_test_site_reaches_only_its_own_database_through_its_runtime_role() {
+        let own = target(
+            None,
+            None,
+            Some(SITE),
+            Some(PREVIEW_STORAGE_BUCKET),
+            None,
+            Some(SITE),
+        )
+        .expect("the preview's own pair");
+        assert_eq!(own.database, "ts-nntunev2-pr3219-db");
+        assert_eq!(
+            (&*own.reader, &*own.writer),
+            ("ts-nntunev2-pr3219-runtime", "ts-nntunev2-pr3219-runtime")
+        );
+        assert_eq!(own.binding("PROGRAMMATIC_INGEST_AUTH_DB"), "HYPERDRIVE");
+        assert_eq!(own.binding("REQUEST_FULFILMENT_INGEST_DB"), "HYPERDRIVE");
+        assert_eq!(
+            own.fulfilment_writer(PREVIEW_STORAGE_BUCKET),
+            Some("ts-nntunev2-pr3219-runtime")
+        );
+        assert_eq!(own.fulfilment_writer("nntune-prod"), None);
+        assert_ne!(own, PRODUCTION_TARGET);
+        assert_ne!(own, STAGING_TARGET);
+
+        let other = "https://ts-nntunev2-pr3218-web.5150.workers.dev";
+        let prod = (
+            Some("https://nntune.com"),
+            Some("nntune-prod"),
+            Some("true"),
+        );
+        for refused in [
+            // Another preview's origin as the app origin.
+            target(
+                None,
+                None,
+                Some(other),
+                Some(PREVIEW_STORAGE_BUCKET),
+                None,
+                Some(SITE),
+            ),
+            // Production names, or production or staging arming, alongside the test-site flag.
+            target(None, None, prod.0, prod.1, prod.2, Some(SITE)),
+            target(None, None, Some(SITE), prod.1, None, Some(SITE)),
+            target(
+                None,
+                None,
+                Some(SITE),
+                Some(PREVIEW_STORAGE_BUCKET),
+                Some("true"),
+                Some(SITE),
+            ),
+            target(
+                Some("staging"),
+                Some("true"),
+                Some(SITE),
+                Some(PREVIEW_STORAGE_BUCKET),
+                None,
+                Some(SITE),
+            ),
+            target(
+                None,
+                None,
+                Some(SITE),
+                Some("nntune-staging"),
+                None,
+                Some(SITE),
+            ),
+            target(None, None, Some(SITE), None, None, Some(SITE)),
+            // A test-site flag that is not a preview origin.
+            target(
+                None,
+                None,
+                prod.0,
+                Some(PREVIEW_STORAGE_BUCKET),
+                None,
+                prod.0,
+            ),
+            target(
+                None,
+                None,
+                Some("https://ts-nntunev2-prx-web.5150.workers.dev"),
+                Some(PREVIEW_STORAGE_BUCKET),
+                None,
+                Some("https://ts-nntunev2-prx-web.5150.workers.dev"),
+            ),
+            target(
+                None,
+                None,
+                Some("https://ts-nntunev2-pr1-web.evil.example"),
+                Some(PREVIEW_STORAGE_BUCKET),
+                None,
+                Some("https://ts-nntunev2-pr1-web.evil.example"),
+            ),
+        ] {
+            assert_eq!(refused, None);
+        }
     }
 
     #[test]
