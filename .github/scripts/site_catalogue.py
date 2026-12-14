@@ -20,11 +20,15 @@ ARTISTS = {
 DELUXE_RELEASE = 'first-light-deluxe'
 FAKE_BARCODE = '00000000000042'
 GROUPS = [
-    # An album with a reissued pressing in its original year, a deluxe edition and a regional copy.
+    # An album with regional pressings in its original year and a deluxe edition. Track search (0081) reads
+    # only groups with five or more releases, so keep at least that many. A new release id must sort after
+    # the first three and second-tide-1, or pages and requests would start picking it.
     ('quartet', 'first-light', 'First Light', 'Album', [
         ('first-light-1', 2019, ['dawn', 'ember', 'harbour'], ''),
         ('first-light-1-eu', 2019, ['dawn', 'ember', 'harbour'], ''),
         (DELUXE_RELEASE, 2021, ['dawn', 'ember', 'harbour', 'dawn-demo'], ' (Deluxe Edition)'),
+        ('first-light-1-ec', 2019, ['dawn', 'ember', 'harbour'], ''),
+        ('first-light-1-pa', 2019, ['dawn', 'ember', 'harbour'], ''),
     ]),
     ('quartet', 'second-tide', 'Second Tide', 'Album', [
         ('second-tide-1', 2022, ['low-tide', 'high-tide', 'slack-water', 'dawn'], ''),
