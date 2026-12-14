@@ -8410,6 +8410,7 @@ impl Store for PgStore {
                             &mirror,
                             crate::track_requests::TargetKind::Recording,
                             &row.recording_mbid,
+                            None,
                         )
                         .await?
                         .and_then(|target| target.artist_name);

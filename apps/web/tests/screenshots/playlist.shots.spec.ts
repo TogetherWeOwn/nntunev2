@@ -80,7 +80,7 @@ for (const show of [true, false]) {
 		await expect(list.getByRole('button', { name: 'Play Northern Drift' })).toBeVisible();
 		if (!show) {
 			await expect(list.getByRole('listitem')).toHaveCount(4);
-			await expect(list.getByText(missing.title, { exact: true })).toHaveCount(0);
+			await expect(list.getByRole('button', { name: `More options for ${missing.title}`, exact: true })).toHaveCount(0);
 			await expect(list.getByRole('button', { name: /^Request/ })).toHaveCount(0);
 			return;
 		}

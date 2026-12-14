@@ -47,7 +47,9 @@ test('with songs we don’t have hidden, no surface lists or offers the missing 
 		await page.goto(path);
 		const rows = page.getByRole('main').getByRole('list', { name: list });
 		await expect(rows.getByRole('listitem').first()).toBeVisible();
-		await expect(rows.getByText(missing.title, { exact: true })).toHaveCount(0);
+		// The EP's other song links its album, also called Glass Harbor, so look for the missing song's own row.
+		await expect(rows.getByRole('button', { name: `More options for ${missing.title}`, exact: true })).toHaveCount(0);
+		await expect(rows.getByRole('button', { name: `Request ${missing.title}`, exact: true })).toHaveCount(0);
 	}
 	await page.goto(`/track/${missing.mbid}`);
 	await expect(page.getByRole('heading', { name: 'This song isn’t on NNTune yet' })).toBeVisible();

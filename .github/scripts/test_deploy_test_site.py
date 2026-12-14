@@ -276,7 +276,7 @@ class PreviewRerun(unittest.TestCase):
 
     def test_refuses_partial_unknown_duplicate_and_ahead_ledgers(self):
         full = self.app + self.mirror
-        for rows in ([], self.app[:-1], self.app[1:], self.app + self.mirror[:1],
+        for rows in ([], self.app[:site.PREVIEW_BASELINES['app'] - 1], self.app[1:], self.app + self.mirror[:1],
                      full + [full[0]], full + [['9999_future.sql', 'a' * 64]],
                      [[full[0][0], 'b' * 64]] + full[1:]):
             with self.subTest(count=len(rows)):
@@ -382,8 +382,8 @@ class PreviewRerun(unittest.TestCase):
         self.assertIn('INSERT INTO mb_artist', calls[-2])
 
     def test_reuse_after_upgrading_the_83_entry_ledger_seeds_once_with_the_fake_barcode(self):
-        self.assertEqual(len(self.app), 83)
-        self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror), '']
+        self.assertEqual(site.PREVIEW_BASELINES['app'], 83)
+        self.psql.side_effect = [json.dumps(self.app[:83]), '', json.dumps(self.app + self.mirror), '']
         self.deploy()
         *_, seed = self.psql.call_args_list
         self.assertEqual(self.seeds(), [seed])
