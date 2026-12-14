@@ -198,6 +198,22 @@ impl FulfilmentStore for MemoryStore {
         }))
     }
 
+    async fn unfinished_for(&self, targets: &[Target]) -> Result<Vec<FulfilmentJob>, StoreError> {
+        let wanted = |j: &&FulfilmentJob| {
+            targets
+                .iter()
+                .any(|t| j.target.kind == t.kind && j.target.mbid.eq_ignore_ascii_case(&t.mbid))
+        };
+        let jobs = self.jobs.borrow();
+        let unfinished = |j: &&FulfilmentJob| j.state != State::Playable;
+        Ok(jobs
+            .values()
+            .filter(wanted)
+            .filter(unfinished)
+            .cloned()
+            .collect())
+    }
+
     async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError> {
         self.calls.borrow_mut().push("count");
         let js = self.jobs.borrow();

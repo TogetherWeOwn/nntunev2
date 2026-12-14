@@ -26,7 +26,7 @@ pub(super) async fn connect_to(database: &str) -> Client {
     client
 }
 
-fn job(id: &str, kind: &str, mbid: &str, origin: Origin) -> FulfilmentJob {
+pub(super) fn job(id: &str, kind: &str, mbid: &str, origin: Origin) -> FulfilmentJob {
     serde_json::from_value(json!({
         "request_id": id, "target": {"kind": kind, "mbid": mbid}, "origin": origin,
         "priority": origin.priority(), "state": {"state": "queued"}, "attempts": 0,

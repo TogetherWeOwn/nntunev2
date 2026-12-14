@@ -17,6 +17,10 @@ mod live_stub_tests;
 mod live_tests;
 #[cfg(test)]
 mod live_tick_tests;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+pub(crate) mod manual_album;
+#[cfg(test)]
+mod manual_album_tests;
 mod matching;
 #[cfg(test)]
 mod matching_tests;
@@ -397,6 +401,8 @@ pub trait FulfilmentStore {
     async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError>;
     async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError>;
+    /// Jobs for any of these targets that are not playable yet.
+    async fn unfinished_for(&self, targets: &[Target]) -> Result<Vec<FulfilmentJob>, StoreError>;
     async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError>;
     async fn source_slots_held(&self) -> Result<u32, StoreError>;
     async fn jobs_pulling(&self) -> Result<u32, StoreError>;
