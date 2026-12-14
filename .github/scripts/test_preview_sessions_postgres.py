@@ -7,11 +7,12 @@ import time
 from unittest.mock import patch
 
 import apply_migration
+from database_sessions import census
 import preview_sessions
 from nntune_test_site_sweep import Databases
 
 PASSWORD = "ci-throwaway"
-ADMIN = "preview_sessions_admin"
+ADMIN = "ts_nntunev2_admin"
 OWNED = ("ts-nntunev2-pr1-runtime", "ts-nntunev2-pr2-runtime")
 STRANGERS = ("ts-nntunev2-pr3-runtime", "preview_sessions_app")
 
@@ -46,9 +47,12 @@ def main():
         alive = lambda: set(run(superuser, "SELECT usename FROM pg_stat_activity "
                                 f"WHERE usename IN ({', '.join(repr(r) for r in sessions)});").split())
         time.sleep(0.5)
-        line = preview_sessions.census(databases)
+        line = census(databases.query)
         assert "previews [ts-nntunev2-pr1=1 ts-nntunev2-pr2=1 ts-nntunev2-pr3=1]" in line, line
         assert "preview_sessions_app" not in line, line
+        # The production deploy reads the same counts as a login with no privileges over anyone.
+        plain = census(lambda sql: run(child("preview_sessions_app"), sql))
+        assert "previews [ts-nntunev2-pr1=1 ts-nntunev2-pr2=1 ts-nntunev2-pr3=1]" in plain, plain
 
         assert preview_sessions.release(databases) == 0, "a session idle for under a minute was closed"
         assert preview_sessions.release(databases, "ts-nntunev2-pr1") == 1
