@@ -125,6 +125,17 @@ class SiteConfig(unittest.TestCase):
         send.assert_called_once()
 
 
+class PreviewStorage(unittest.TestCase):
+    def test_storage_stays_off_with_or_without_the_optional_secrets(self):
+        keys = dict.fromkeys(site.PREVIEW_STORAGE_SECRETS, 'x')
+        with patch.dict(os.environ, {name: '' for name in keys}):
+            self.assertEqual(site.preview_storage(), 'blocked: no preview storage credential')
+        with patch.dict(os.environ, keys):
+            self.assertTrue(site.preview_storage().startswith('blocked: '))
+            vars_ = site.site_settings('pr7', 'a' * 40, 'example')['vars']
+        self.assertFalse({'PROGRAMMATIC_INGEST_S3_BUCKET', 'REQUEST_FULFILMENT_TEST_SOURCE', 'REQUEST_FULFILMENT_ENABLED'} & set(vars_))
+
+
 class Catalogue(unittest.TestCase):
     def test_a_song_is_searchable_and_the_earlier_editions_still_win_ties(self):
         # Track search (0081) reads only release groups with five or more releases.
@@ -245,7 +256,7 @@ class PreviewRerun(unittest.TestCase):
     def test_existing_site_reuses_database_drive_and_worker_secrets(self):
         with patch('builtins.print') as report:
             self.deploy()
-        report.assert_called_once_with('Preview database reused, originally created at 2026-12-10T12:00:00+00:00')
+        report.assert_any_call('Preview database reused, originally created at 2026-12-10T12:00:00+00:00')
         self.db.query.assert_not_called()
         self.db.locked.assert_called_once()
         self.assertNotIn('CREATE DATABASE', self.db.locked.call_args.args[1])

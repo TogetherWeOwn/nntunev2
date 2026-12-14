@@ -218,6 +218,13 @@ function watch(page, who) {
   page.on('pageerror', (error) => console.log(`page error ${who}: ${String(error.message).split('\n')[0]}`));
 }
 
+const STORAGE_STEPS = [
+  'check 1 first FLAC publication and playback',
+  'check 2 manual upload, completion against the original request and phone playback',
+  'served-media hash against the source hash',
+  'play and seek on phone and desktop',
+];
+
 export default async function walk(args) {
   const pages = [args.page];
   const fresh = async () => {
@@ -230,6 +237,9 @@ export default async function walk(args) {
     await requestSurfaces(args);
     await albumUploadMember(args);
     await journey({ ...args, fresh });
+    // Publication, FLAC playback, seek and the served-media hash need the preview storage credential.
+    const storage = process.env.PREVIEW_STORAGE || 'blocked: no preview storage credential';
+    for (const step of STORAGE_STEPS) console.log(`${storage}: ${step}`);
   } catch (error) {
     await args.shot('walk-failed', pages.at(-1)).catch(() => {});
     for (const page of pages) {

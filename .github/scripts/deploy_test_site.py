@@ -320,6 +320,16 @@ def existing_drive_id(cloud, site):
     return id_
 
 
+PREVIEW_STORAGE_SECRETS = ('PREVIEW_STORAGE_ACCESS_KEY_ID', 'PREVIEW_STORAGE_SECRET_ACCESS_KEY')
+
+
+def preview_storage():
+    # Upload keys are media/<object>/<generation> with no room for a pr<N>/ prefix, so storage stays off either way.
+    if all(os.environ.get(name) for name in PREVIEW_STORAGE_SECRETS):
+        return 'blocked: per-preview storage prefix not built'
+    return 'blocked: no preview storage credential'
+
+
 def deploy(key, sha, subdomain, artifact):
     config = site_settings(key, sha, subdomain)
     site = config['name'].removesuffix('-app')
@@ -396,6 +406,11 @@ def deploy(key, sha, subdomain, artifact):
                  'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
                  'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key})
     smoke('https://' + config['vars']['RP_ID'], key, sha)
+    storage = preview_storage()
+    print(f'Preview storage: {storage}')
+    if output := os.environ.get('GITHUB_OUTPUT'):
+        with open(output, 'a') as out:
+            out.write(f'storage={storage}\n')
 
 
 def publish(config, secrets_):
