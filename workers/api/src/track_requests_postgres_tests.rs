@@ -235,18 +235,34 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     let others = member_job_states_on(&client, OTHER).await.unwrap();
     assert!(others.is_empty(), "job states stay with their supporters");
     // Another member can still join a request that waits for its album.
-    let joined = create_on(&mut client, OTHER, &song_a, monthly.clone(), month, NOW, "req-x")
-        .await
-        .unwrap();
+    let joined = create_on(
+        &mut client,
+        OTHER,
+        &song_a,
+        monthly.clone(),
+        month,
+        NOW,
+        "req-x",
+    )
+    .await
+    .unwrap();
     assert_eq!(joined, CreateOutcome::Joined("req-a".into()));
     assert_eq!(usage_on(&client, OTHER, month).await.unwrap(), 1);
     assert_eq!(supporters_of_request(&client, "req-a").await, 2);
     let unstick = "DELETE FROM fulfilment_job_requests WHERE request_id = 'req-a';
                    DELETE FROM fulfilment_jobs WHERE request_id = 'req-a';";
     client.batch_execute(unstick).await.unwrap();
-    let repeat = create_on(&mut client, MEMBER, &song_a, monthly.clone(), month, NOW, "req-y")
-        .await
-        .unwrap();
+    let repeat = create_on(
+        &mut client,
+        MEMBER,
+        &song_a,
+        monthly.clone(),
+        month,
+        NOW,
+        "req-y",
+    )
+    .await
+    .unwrap();
     assert_eq!(repeat, CreateOutcome::AlreadySupporting("req-a".into()));
     assert_eq!(usage_on(&client, MEMBER, month).await.unwrap(), 1);
 
@@ -1371,7 +1387,7 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
         let allowance = match user {
             ADMIN => Allowance::Unlimited,
             _ => Allowance::Monthly {
-                plan_id: "plus",
+                plan_id: "plus".into(),
                 limit: 5,
             },
         };
