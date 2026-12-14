@@ -59,10 +59,12 @@ async function mintMember(page) {
   return { session: minted.json.session, email: minted.json.email };
 }
 
-async function emailCode(page, email) {
+// The seam returns the latest code for the address, so a sign-in waits for one newer than the signup code.
+async function emailCode(page, email, previous = null) {
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const found = await post(page, '/api/test-codes', { email });
-    if (found.status === 200 && typeof found.json?.magic_token === 'string') return found.json.magic_token;
+    const token = found.json?.magic_token;
+    if (found.status === 200 && typeof token === 'string' && token !== previous) return token;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   throw new Error('no email code issued');
@@ -94,9 +96,10 @@ async function signUp(page, link, email) {
 
 async function signIn(page, origin, email) {
   await open(page, origin, '/login');
+  const previous = (await post(page, '/api/test-codes', { email })).json?.magic_token ?? null;
   await page.locator('#login-email').fill(email);
   await page.getByRole('button', { name: 'Email me a sign-in link' }).click();
-  const token = await emailCode(page, email);
+  const token = await emailCode(page, email, previous);
   await open(page, origin, `/auth/magic?token=${encodeURIComponent(token)}`);
   await page.getByRole('button', { name: /sign in|continue/i }).first().click();
   await page.waitForURL(/\/library/, { timeout: 30_000 });
@@ -117,8 +120,13 @@ async function savePlan(page, origin, plan) {
   await page.locator('#plan-streams').fill(String(plan.maxConcurrentStreams));
   await tick(page.locator('#plan-hidden'), plan.hidden);
   await tick(page.locator('#plan-enabled'), plan.enabled);
-  await page.getByRole('button', { name: /^(Create|Save) plan$/ }).click();
-  await page.getByRole('button', { name: `Edit ${plan.id}`, exact: true }).waitFor();
+  // A click while the page is still loading is ignored, so retry until the page confirms the save.
+  const saved = page.getByText(`Saved the ${plan.id} plan.`);
+  for (let attempt = 0; attempt < 5 && !(await saved.count()); attempt += 1) {
+    await page.getByRole('button', { name: /^(Create|Save) plan$/ }).click();
+    await saved.waitFor({ timeout: 3000 }).catch(() => {});
+  }
+  await saved.waitFor();
 }
 
 async function enableRequests(page, origin, id) {
@@ -144,7 +152,12 @@ async function plans(page) {
 }
 
 async function requestEligible(page) {
-  const read = await get(page, '/v1/me/track-requests');
+  const read = await page.evaluate(async () => {
+    const bound = await (await fetch('/v1/me/likes/session', { credentials: 'include' })).json().catch(() => ({}));
+    const response = await fetch('/v1/me/track-requests', { credentials: 'include', headers: { 'x-nntune-session-binding': String(bound.session_binding) } });
+    return { status: response.status, json: await response.json().catch(() => null) };
+  });
+  if (read.status !== 200) console.log(`track-requests probe HTTP ${read.status}`);
   return read.status === 200 && read.json?.eligible === true;
 }
 
