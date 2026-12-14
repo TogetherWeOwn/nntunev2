@@ -96,6 +96,11 @@ async function signIn(page, origin, email) {
   await page.waitForURL(/\/library/, { timeout: 30_000 });
 }
 
+async function tick(box, want) {
+  await box.waitFor();
+  if ((await box.isChecked()) !== want) await box.click();
+}
+
 async function savePlan(page, origin, plan) {
   await open(page, origin, '/admin/plans');
   const existing = page.getByRole('button', { name: `Edit ${plan.id}`, exact: true });
@@ -104,8 +109,8 @@ async function savePlan(page, origin, plan) {
   await page.locator('#plan-price').fill((plan.priceCents / 100).toFixed(2));
   await page.locator('#plan-hours').fill(String(plan.streamHoursMonth));
   await page.locator('#plan-streams').fill(String(plan.maxConcurrentStreams));
-  await page.locator('#plan-hidden').setChecked(plan.hidden);
-  await page.locator('#plan-enabled').setChecked(plan.enabled);
+  await tick(page.locator('#plan-hidden'), plan.hidden);
+  await tick(page.locator('#plan-enabled'), plan.enabled);
   await page.getByRole('button', { name: /^(Create|Save) plan$/ }).click();
   await page.getByRole('button', { name: `Edit ${plan.id}`, exact: true }).waitFor();
 }
@@ -113,7 +118,7 @@ async function savePlan(page, origin, plan) {
 async function enableRequests(page, origin, id) {
   await open(page, origin, '/admin/plans');
   const form = page.getByRole('form', { name: `Requests for ${id}` });
-  await form.locator(`#req-${id}-on`).setChecked(true);
+  await tick(form.locator(`#req-${id}-on`), true);
   await form.locator(`#req-${id}-quota`).fill('10000');
   await form.getByRole('button', { name: `Save requests for ${id}` }).click();
   await page.waitForTimeout(1500);
@@ -142,7 +147,16 @@ async function playRefusal(page) {
   return { status: played.status, code: played.json?.code ?? played.json?.error, reason: played.json?.reason };
 }
 
-export default async function walk({ page, origin, shot, check }) {
+export default async function walk(args) {
+  try {
+    await journey(args);
+  } catch (error) {
+    await args.shot('walk-failed').catch(() => {});
+    throw error;
+  }
+}
+
+async function journey({ page, origin, shot, check }) {
   const timings = [];
   const time = async (name, action) => {
     const start = Date.now();
