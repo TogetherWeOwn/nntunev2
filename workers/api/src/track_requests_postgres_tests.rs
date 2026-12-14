@@ -206,6 +206,12 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     let states = member_job_states_on(&client, MEMBER).await.unwrap();
     assert_eq!(states.get("req-a").map(String::as_str), Some("failed"));
     assert_eq!(states.len(), 1);
+    // A job waiting for a complete release on the source keeps the request open.
+    let waiting =
+        "UPDATE fulfilment_jobs SET job = jsonb_set(job, '{state,reason}', '\"not_on_source\"')";
+    client.batch_execute(waiting).await.unwrap();
+    let states = member_job_states_on(&client, MEMBER).await.unwrap();
+    assert_eq!(states.get("req-a").map(String::as_str), Some("waiting"));
     let others = member_job_states_on(&client, OTHER).await.unwrap();
     assert!(others.is_empty(), "job states stay with their supporters");
     let unstick = "DELETE FROM fulfilment_job_requests WHERE request_id = 'req-a';

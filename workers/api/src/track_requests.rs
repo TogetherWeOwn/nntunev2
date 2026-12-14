@@ -437,7 +437,10 @@ const STUCK_JOB_SQL: &str = "SELECT EXISTS (SELECT FROM fulfilment_job_requests 
      JOIN fulfilment_jobs j ON j.request_id = m.job_id \
      WHERE m.request_id = $1 AND j.state IN ('failed', 'needs_review')) AS stuck";
 
-const MEMBER_JOB_STATES_SQL: &str = "SELECT m.request_id, j.state \
+// A job that found no complete release on the source waits for it, so its
+// request reads as queued rather than not found.
+const MEMBER_JOB_STATES_SQL: &str = "SELECT m.request_id, \
+       CASE WHEN j.job->'state'->>'reason' = 'not_on_source' THEN 'waiting' ELSE j.state END \
      FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
      WHERE m.request_id IN (SELECT request_id FROM track_request_supporters \
        WHERE user_id = $1 ORDER BY requested_at DESC, request_id LIMIT $2)";
@@ -469,6 +472,7 @@ pub fn member_stage(status: &str, job_state: Option<&str>) -> &'static str {
         ("fulfilled", _) | (_, Some("playable")) => "ready",
         ("declined", _) | (_, Some("failed" | "needs_review")) => "not_found",
         (_, Some("fetching" | "pulling" | "ingesting")) => "fetching",
+        (_, Some("waiting")) => "queued",
         _ => "queued",
     }
 }

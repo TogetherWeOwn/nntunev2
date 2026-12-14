@@ -71,6 +71,10 @@ impl IngestSink for KeepSink {
     ) -> Result<Option<String>, HandoffError> {
         Ok(None)
     }
+
+    async fn release(&self, _: &[String]) -> Result<(), HandoffError> {
+        Ok(())
+    }
 }
 
 struct Lease<'a> {

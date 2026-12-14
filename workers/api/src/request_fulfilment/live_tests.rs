@@ -26,37 +26,52 @@ fn start(d: &Deps, id: &str, chosen: Chosen, now: i64) -> LiveStart {
 use super::fixtures::Deps;
 
 #[test]
-fn a_live_request_fetches_one_track_now_and_the_normal_tick_finishes_it() {
+fn play_now_brings_in_the_whole_confirmed_release_and_publishes_it_together() {
     let d = deps(confirmed_match());
     let chosen = confirmed(&d);
     assert_eq!(start(&d, "r1", chosen, 10), LiveStart::Started);
     let sent = d.source.started.borrow();
-    assert_eq!(sent.len(), 1);
     let first = &sent[0];
-    let wanted = (FetchKind::Track, "t1", "r1", Some(CALLBACK), true);
     let got = (
         first.kind,
         first.source_id.as_str(),
         first.client_ref.as_str(),
     );
-    assert_eq!(got, (wanted.0, wanted.1, wanted.2));
+    assert_eq!(got, (FetchKind::Album, "alb-1", "r1"));
     assert_eq!(
         (first.callback_url.as_deref(), first.live),
-        (wanted.3, wanted.4)
+        (Some(CALLBACK), false)
     );
     drop(sent);
     let job = d.store.job("r1").unwrap();
     assert_eq!(job.priority, LIVE_PRIORITY);
-    assert_eq!(job.state.source_job_id(), Some("sj-r1"));
     assert!(job.state.holds_source_slot());
-    assert_eq!(job.due_at, 10 + POLL_SECS);
 
-    complete(&d, "r1", vec![file("f1", 1)]);
+    // The requested song arrives first; the rest of the release is held back.
+    d.ingest.reserved.borrow_mut().push("f2".into());
+    complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
     assert_eq!(block_on(on_source_callback(&d, "sj-r1", 20)), Ok(true));
-    block_on(run_tick(&d, 20)).unwrap();
-    block_on(run_tick(&d, 20)).unwrap();
-    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+    let mut at = 20;
+    while d.ingest.submitted.borrow().is_empty() {
+        block_on(run_tick(&d, at)).unwrap();
+        at += 1;
+        assert!(at < 30, "{:?}", d.store.job("r1").unwrap().state);
+    }
+    block_on(run_tick(&d, at)).unwrap();
     assert_eq!(d.ingest.submitted.borrow().len(), 1);
+    assert!(
+        d.ingest.released.borrow().is_empty(),
+        "no single track plays"
+    );
+    assert!(d.store.fulfilled().is_empty());
+
+    d.ingest.reserved.borrow_mut().clear();
+    while d.store.job("r1").unwrap().state != State::Playable {
+        at += POLL_SECS;
+        block_on(run_tick(&d, at)).unwrap();
+        assert!(at < 2 * 3600, "{:?}", d.store.job("r1").unwrap().state);
+    }
+    assert_eq!(*d.ingest.released.borrow(), ["r1:f1", "r1:f2"]);
     assert_eq!(d.store.fulfilled(), vec!["r1".to_string()]);
     assert_eq!(d.source.started.borrow().len(), 1, "one download");
 }

@@ -11,7 +11,7 @@ pub(super) async fn connect() -> Client {
     connect_to("nntune_fulfilment_ci").await
 }
 
-async fn connect_to(database: &str) -> Client {
+pub(super) async fn connect_to(database: &str) -> Client {
     let url = std::env::var("NNTUNE_TEST_DATABASE_URL").expect("the disposable Actions database");
     let mut config: Config = url.parse().unwrap();
     assert_eq!(config.get_dbname(), Some("nntune_track_requests_ci"));

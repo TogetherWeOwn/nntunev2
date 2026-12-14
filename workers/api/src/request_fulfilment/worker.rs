@@ -232,7 +232,7 @@ async fn step<D: FulfilmentDeps>(
                             }
                             _ => None,
                         };
-                        let mut files = identify_files(&job.target, scope, &chosen, files);
+                        let mut files = identify_files(&job.target, &chosen, files);
                         // Every expected disc and track must arrive as its own recording
                         // before any new track of the release is published (N8, N16).
                         match album {
@@ -249,7 +249,6 @@ async fn step<D: FulfilmentDeps>(
                                     at.is_some_and(|at| album.positions.contains(&at))
                                 });
                             }
-                            None if scope == FetchScope::Track => {}
                             None => return Ok(not_on_source(job, now)),
                         }
                         if job.target.kind == TargetKind::Recording
@@ -381,13 +380,18 @@ async fn step<D: FulfilmentDeps>(
             }
             let done = target_playable(&job.target, &files);
             let pending = files.iter().any(|f| f.status == FileStatus::Pending);
+            let tickets: Vec<String> = files.iter().filter_map(|f| f.ticket.clone()).collect();
             let mut job = job;
             job.state = State::Ingesting {
                 files,
                 source_job_id,
             };
             match error {
-                _ if done => transition(job, State::Playable, now, now),
+                // Every new track of the release becomes playable in one step (N16).
+                _ if done => match deps.ingest().release(&tickets).await {
+                    Ok(()) => transition(job, State::Playable, now, now),
+                    Err(e) => handoff_failure(settings, job, e, now),
+                },
                 _ if now - job.updated_at >= DEADLINE_SECS => fail(job, "ingest_overdue", now),
                 Some(e) => retry(settings, job, e.code, now),
                 None if !pending => fail(job, "ingest_failed", now),
@@ -459,8 +463,7 @@ fn target_playable(target: &Target, files: &[FileProgress]) -> bool {
             }))
 }
 
-fn identify_files(t: &Target, s: FetchScope, ch: &Chosen, fs: Vec<JobFile>) -> Vec<FileProgress> {
-    let single = s == FetchScope::Track && fs.len() == 1;
+fn identify_files(t: &Target, ch: &Chosen, fs: Vec<JobFile>) -> Vec<FileProgress> {
     let c = &ch.candidate;
     let mut out: Vec<FileProgress> = fs
         .into_iter()
@@ -470,11 +473,10 @@ fn identify_files(t: &Target, s: FetchScope, ch: &Chosen, fs: Vec<JobFile>) -> V
                 (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
                 _ => true,
             };
-            let same_slot = single
-                || (f.disc_number.is_some()
-                    && f.disc_number == c.disc_number
-                    && f.track_number.is_some()
-                    && f.track_number == c.track_number);
+            let same_slot = f.disc_number.is_some()
+                && f.disc_number == c.disc_number
+                && f.track_number.is_some()
+                && f.track_number == c.track_number;
             let is_target = t.kind == TargetKind::Recording && same_isrc && same_slot;
             let recording_mbid = ch.recording_mbid.clone().filter(|_| is_target);
             FileProgress {

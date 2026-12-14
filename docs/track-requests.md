@@ -188,10 +188,12 @@ time or charged), `{"status":"not_available"}` when
 no source candidate is confirmed to be that recording or the shared library
 holds it in a way the account cannot be given (nothing is fetched or
 charged), and otherwise `{"status":"live","request_id","track"}` after
-starting one single-track fetch at the highest priority. The request is
-charged like any other (a repeat or a join costs what ADR 0018 says), and the
-normal callback, pull and ingest finish it, so the next play comes from the
-library. A source that is down gives 503 and the request it made is declined
+starting a fetch of the whole release the recording is confirmed on, first in
+the queue. The source takes album jobs only at normal priority, and the
+recording plays once its complete release is published, like any request. The
+request is charged like any other (a repeat or a join costs what ADR 0018 says),
+and the normal callback, pull and ingest finish it, so the next play comes from
+the library. A source that is down gives 503 and the request it made is declined
 and refunded.
 
 ## Fulfilment
@@ -214,10 +216,17 @@ already serving a position are kept, and one stored FLAC serves several releases
 only when its bytes are identical, so differently tagged clean and explicit
 copies stay separate.
 
-When fulfilment publishes a track, it also admits it to each service account
+Each track is stored in its own transaction, so fulfilment publishes it held:
+its `catalogue_s3_sources.accepted_seq` is negated, and every playability read
+requires `accepted_seq > 0`. When the last file of the release is stored, one
+statement flips every held track of the job back, so the new tracks become
+playable together and an interrupted publication leaves none of them playable.
+A new reader of `catalogue_s3_sources` must keep the `accepted_seq > 0` filter.
+
+When fulfilment releases a track, it also admits it to each service account
 supporting an open request for that recording, under the private-listening
 cohort's invite that account redeemed, so the bot can play it. This is best
-effort inside the publish transaction: if the writer's grants
+effort inside the release transaction: if the writer's grants
 (`scripts/request_fulfilment_grants.sql`) were not re-applied, the ingest still
 succeeds and the track is simply not admitted.
 
@@ -236,7 +245,7 @@ to it, so nothing is charged, it yields the source slot to requested work, and
 it shares the hourly job budget. A follow-up that cannot be fetched stays
 `failed` with its reason and is not tried again. A job whose target the source
 does not carry (reason `not_on_source`, shown to the owner as "Not available
-yet") is matched again after a week; `needs_review` is kept for a real doubt
+yet" and to members as queued) is matched again after a week; `needs_review` is kept for a real doubt
 between candidates.
 
 Results are in the API Worker's logs, under one `trace_id` per run:

@@ -80,4 +80,6 @@ pub trait IngestHandoff {
     async fn check(&self, file: &PulledFile) -> Result<Option<VerifiedFile>, HandoffError>;
     async fn submit(&self, file: &PulledFile) -> Result<String, HandoffError>;
     async fn poll(&self, ticket: &str) -> Result<IngestStatus, HandoffError>;
+    /// Makes every held track of these tickets playable together (N16).
+    async fn release(&self, tickets: &[String]) -> Result<(), HandoffError>;
 }

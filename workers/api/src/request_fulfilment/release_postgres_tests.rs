@@ -129,3 +129,111 @@ async fn every_expected_position_must_arrive_as_its_own_recording_and_edition() 
     assert_eq!(check(CLEAN, &explicit).await, whole(EXPLICIT, &two, false));
     assert_eq!(check(EXPLICIT, &clean).await, whole(CLEAN, &two, false));
 }
+
+#[tokio::test]
+async fn new_tracks_stay_held_until_the_whole_release_is_released_in_one_step() {
+    use super::service_admission::{hold, release_held};
+    use crate::private_listening::PrivateListening;
+    use crate::track_requests::published_recording_on;
+
+    let client = super::postgres_tests::connect_to("nntune_release_hold_ci").await;
+    let mut writer = super::postgres_tests::connect_to("nntune_release_hold_ci").await;
+    let (owner, bot) = ("hold-owner", "hold-bot");
+    let rec = |n: u8| format!("c0c0c0c0-0000-4000-8000-0000000001{n:02}");
+    let track = |n: u8| format!("c0c0c0c0-0000-4000-8000-0000000002{n:02}");
+    client
+        .batch_execute(&format!(
+            "{schema}
+             CREATE TABLE public.catalogue_s3_sources (track_id UUID PRIMARY KEY, source_job_id TEXT,
+               accepted_seq BIGINT NOT NULL, object_id UUID NOT NULL);
+             INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES
+               ('{owner}', 'hold-owner@example.test', 1, 'admin', NULL),
+               ('{bot}', 'hold-bot@example.test', 1, 'member', 'h-hold');
+             INSERT INTO service_accounts (user_id, created_at) VALUES ('{bot}', 1);
+             INSERT INTO invite_codes (id, code_hash, used, created_at, issued_by, kind, email,
+                 expires_at, redeemed_by, redeemed_at)
+               VALUES (801, 'h-hold', TRUE, 1, '{owner}', 'admin', 'hold-bot@example.test', 100, '{bot}', 2);
+             INSERT INTO tracks (id, mbid, release_id, title, medium_no, track_no) VALUES
+               ('{t1}', '{r1}', '{EP}', 'First', 1, 1), ('{t2}', '{r2}', '{EP}', 'Second', 1, 2),
+               ('{t3}', '{r3}', '{EP}', 'Third', 1, 3);
+             -- The first track was already playable before this request.
+             INSERT INTO catalogue_s3_sources VALUES ('{t1}', 'earlier', 5, gen_random_uuid());
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at)
+               VALUES ('hold-request', 'recording', '{r2}', 'Second', 1);
+             INSERT INTO track_request_supporters VALUES ('hold-request', '{bot}', 1);",
+            schema = include_str!("../private_library_schema.sql"),
+            t1 = track(1),
+            t2 = track(2),
+            t3 = track(3),
+            r1 = rec(1),
+            r2 = rec(2),
+            r3 = rec(3),
+        ))
+        .await
+        .unwrap();
+    let mut publish = async |n: u8, ticket: &str, seq: i64| {
+        let tx = writer.transaction().await.unwrap();
+        tx.execute(
+            "INSERT INTO catalogue_s3_sources VALUES ($1::text::uuid, $2, $3, gen_random_uuid())
+             ON CONFLICT (track_id) DO NOTHING",
+            &[&track(n), &ticket, &seq],
+        )
+        .await
+        .unwrap();
+        hold(&tx, &track(n), ticket).await.unwrap();
+        tx.commit().await.unwrap();
+    };
+    let playable = async |n: u8| published_recording_on(&client, &rec(n)).await.unwrap();
+    let admitted = "SELECT count(*) FROM private_library_admissions";
+    let admitted = async || {
+        client
+            .query_one(admitted, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+
+    // Publication stops after the second track: nothing new is playable.
+    publish(1, "t-1", 6).await;
+    publish(2, "t-2", 7).await;
+    publish(2, "t-2", 7).await;
+    assert!(
+        playable(1).await,
+        "a previously playable track stays playable"
+    );
+    assert!(!playable(2).await && !playable(3).await);
+    assert_eq!(admitted().await, 0);
+
+    // The replay publishes the rest, then one step makes the release playable.
+    publish(3, "t-3", 8).await;
+    assert!(!playable(2).await && !playable(3).await);
+    let policy = PrivateListening::parse(&format!(
+        r#"{{"owner_user_id":"{owner}","invite_ids":[801],"expires_at":4000000000}}"#
+    ))
+    .unwrap();
+    let tickets = ["earlier", "t-1", "t-2", "t-3"].map(String::from);
+    let release = async |writer: &mut tokio_postgres::Client| {
+        release_held(writer, Some(&policy), owner, &tickets)
+            .await
+            .unwrap()
+    };
+    assert_eq!(release(&mut writer).await, 2);
+    assert!(playable(1).await && playable(2).await && playable(3).await);
+    assert_eq!(admitted().await, 1, "the member who asked is admitted");
+    let seqs =
+        "SELECT string_agg(accepted_seq::text, ',' ORDER BY track_id) FROM catalogue_s3_sources";
+    let seqs = client
+        .query_one(seqs, &[])
+        .await
+        .unwrap()
+        .get::<_, String>(0);
+    assert_eq!(
+        seqs, "5,7,8",
+        "the earlier source and its order are untouched"
+    );
+    assert_eq!(
+        release(&mut writer).await,
+        0,
+        "releasing again changes nothing"
+    );
+}

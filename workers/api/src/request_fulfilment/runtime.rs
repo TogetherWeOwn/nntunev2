@@ -369,4 +369,8 @@ impl IngestSink for MirrorIngest<'_> {
         let tags = self.mirror.fulfilment_tags(file).await?;
         self.sink.adopt_twin(ticket, &tags, verified).await
     }
+
+    async fn release(&self, tickets: &[String]) -> Result<(), HandoffError> {
+        self.sink.release(tickets).await
+    }
 }

@@ -131,6 +131,52 @@ fn one_file_failing_its_check_publishes_nothing_from_the_release() {
 }
 
 #[test]
+fn a_publication_stopped_midway_leaves_every_new_track_held_and_a_replay_releases_them_once() {
+    let d = confirmed_on_release();
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    // Publication stops after two of four tracks: the third cannot be stored yet.
+    d.ingest.reserved.borrow_mut().push("f3".into());
+    delivered(&d, (1..=4).map(|n| file(&format!("f{n}"), 1, n)).collect());
+    let mut at = POLL_SECS;
+    while d.ingest.submitted.borrow().len() < 2 {
+        block_on(run_tick(&d, at)).unwrap();
+        at += 1;
+        assert!(at < 4 * POLL_SECS);
+    }
+    block_on(run_tick(&d, at)).unwrap();
+    let stored: Vec<_> = d
+        .ingest
+        .submitted
+        .borrow()
+        .iter()
+        .map(|f| f.file.file_id.clone())
+        .collect();
+    assert_eq!(stored, ["f1", "f2", "f4"]);
+    assert!(
+        d.ingest.released.borrow().is_empty(),
+        "a partial release played"
+    );
+    assert!(d.store.fulfilled().is_empty());
+
+    d.ingest.reserved.borrow_mut().clear();
+    while state(&d) != State::Playable {
+        at += POLL_SECS;
+        block_on(run_tick(&d, at)).unwrap();
+        assert!(at < 4 * 3600, "{:?}", state(&d));
+    }
+    block_on(run_tick(&d, at + POLL_SECS)).unwrap();
+    let all: Vec<_> = (1..=4).map(|n| format!("r1:f{n}")).collect();
+    assert_eq!(*d.ingest.released.borrow(), all);
+    assert_eq!(
+        d.ingest.submitted.borrow().len(),
+        4,
+        "each track published once"
+    );
+    assert_eq!(d.store.fulfilled(), ["r1"]);
+}
+
+#[test]
 fn a_missing_position_publishes_nothing_and_the_request_waits_for_the_release() {
     let mut d = confirmed_on_release();
     // The mirror finds no release whose every disc and track was delivered.
@@ -199,6 +245,7 @@ type Published = (String, Option<u32>, Option<u32>);
 #[derive(Default)]
 struct Library {
     published: RefCell<Vec<Published>>,
+    released: RefCell<Vec<String>>,
 }
 
 impl IngestSink for Library {
@@ -239,6 +286,11 @@ impl IngestSink for Library {
         _: &VerifiedFile,
     ) -> Result<Option<String>, HandoffError> {
         Ok(None)
+    }
+
+    async fn release(&self, tickets: &[String]) -> Result<(), HandoffError> {
+        self.released.borrow_mut().extend_from_slice(tickets);
+        Ok(())
     }
 }
 
@@ -284,4 +336,6 @@ fn a_replay_publishes_once_and_leaves_the_serving_track_alone() {
     }
     assert_eq!(*handoff.download.opened.borrow(), 2);
     assert_eq!(handoff.sink.published.borrow().len(), 1);
+    block_on(handoff.release(std::slice::from_ref(&ticket))).unwrap();
+    assert_eq!(*handoff.sink.released.borrow(), [ticket]);
 }

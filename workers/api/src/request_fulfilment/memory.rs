@@ -278,6 +278,8 @@ pub struct FakeIngest {
     pub reserved: RefCell<Vec<String>>,
     pub checked: RefCell<Vec<String>>,
     pub invalid: Vec<String>,
+    /// Tickets made playable; a submitted ticket is held until released.
+    pub released: RefCell<Vec<String>>,
 }
 
 impl IngestHandoff for FakeIngest {
@@ -349,6 +351,15 @@ impl IngestHandoff for FakeIngest {
             retryable: false,
             code: "unknown_ticket",
         })
+    }
+    async fn release(&self, tickets: &[String]) -> Result<(), HandoffError> {
+        let mut released = self.released.borrow_mut();
+        for ticket in tickets {
+            if !released.contains(ticket) {
+                released.push(ticket.clone());
+            }
+        }
+        Ok(())
     }
 }
 

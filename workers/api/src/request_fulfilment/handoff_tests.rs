@@ -106,6 +106,10 @@ impl IngestSink for FakeSink {
             ticket.to_owned()
         }))
     }
+
+    async fn release(&self, _: &[String]) -> Result<(), HandoffError> {
+        Ok(())
+    }
 }
 
 type Handoff = SourceHandoff<FakeDownload, FakeRegrant, FakeSink, fn() -> u64>;

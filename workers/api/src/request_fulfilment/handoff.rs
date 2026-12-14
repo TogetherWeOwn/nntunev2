@@ -48,6 +48,7 @@ pub trait IngestSink {
         file: SinkFile<'_>,
         verified: &VerifiedFile,
     ) -> Result<Option<String>, HandoffError>;
+    async fn release(&self, tickets: &[String]) -> Result<(), HandoffError>;
 }
 
 pub fn ticket_for(file: &PulledFile) -> String {
@@ -132,6 +133,10 @@ where
         let body = held_to(open(&second).await?, &verified);
         self.sink.ingest(&ticket, meta, &verified, body).await?;
         Ok(ticket)
+    }
+
+    async fn release(&self, tickets: &[String]) -> Result<(), HandoffError> {
+        self.sink.release(tickets).await
     }
 
     async fn poll(&self, ticket: &str) -> Result<IngestStatus, HandoffError> {
