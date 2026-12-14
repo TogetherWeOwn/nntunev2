@@ -128,7 +128,9 @@
 				enabled: row.enabled, quota: String(row.monthly_quota ?? 0), revision: row.revision, stored: row
 			}]));
 		}, (cause) => {
-			if (!denied(cause)) featureError = describe(cause, 'Couldn’t read the request settings. Reload to try again.');
+			// Only the configured request owner may change request settings; the plans stay usable.
+			if (cause instanceof ApiError && cause.status === 404) featureError = 'Only the request owner can change request settings.';
+			else if (!denied(cause)) featureError = describe(cause, 'Couldn’t read the request settings. Reload to try again.');
 		});
 	}
 

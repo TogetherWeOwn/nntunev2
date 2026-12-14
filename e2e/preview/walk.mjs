@@ -40,11 +40,17 @@ async function become(page, origin, value) {
   if (value) await page.context().addCookies([{ name: SESSION, value, url: origin, secure: true }]);
 }
 
-async function mintOwner(page, origin) {
+// The preview's request owner has a fixed id, so a reused database already holds it: sign in instead.
+const OWNER_EMAIL = 'preview-request-owner@example.test';
+
+async function ownerSession(page, origin) {
   await open(page, origin, '/');
-  const minted = await post(page, '/api/test-accounts', { email: mailbox('owner'), role: 'admin' });
-  if (minted.status !== 201 || typeof minted.json?.session !== 'string') throw new Error(`owner mint failed (HTTP ${minted.status})`);
-  return minted.json.session;
+  const minted = await post(page, '/api/test-accounts', { email: OWNER_EMAIL, role: 'admin' });
+  if (minted.status === 201 && typeof minted.json?.session === 'string') return minted.json.session;
+  if (minted.status !== 422) throw new Error(`owner mint failed (HTTP ${minted.status})`);
+  await become(page, origin, null);
+  await signIn(page, origin, OWNER_EMAIL);
+  return session(page);
 }
 
 async function mintMember(page) {
@@ -171,7 +177,7 @@ async function journey({ page, origin, shot, check }) {
   };
 
   // Owner: create the hidden tester plan with very high limits and requests on.
-  const owner = await mintOwner(page, origin);
+  const owner = await ownerSession(page, origin);
   await become(page, origin, owner);
   await savePlan(page, origin, { id: PLAN, priceCents: 0, streamHoursMonth: 100000, maxConcurrentStreams: 1, hidden: true, enabled: true });
   await enableRequests(page, origin, PLAN);

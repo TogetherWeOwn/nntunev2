@@ -7167,8 +7167,18 @@ where
         Ok(Some(_)) => return refused("account exists"),
         Err(_) => return internal(),
     }
-    let Ok(user_id) = random_id::<16>() else {
-        return unavailable();
+    // A minted admin is the configured request owner, so a preview walk can
+    // manage request settings, which only that owner may change.
+    let user_id = match ctx.cfg.track_requests_owner.as_deref().filter(|_| admin) {
+        Some(owner) => match ctx.store.user_role(owner).await {
+            Ok(None) => owner.to_owned(),
+            Ok(Some(_)) => return refused("account exists"),
+            Err(_) => return internal(),
+        },
+        None => match random_id::<16>() {
+            Ok(id) => id,
+            Err(_) => return unavailable(),
+        },
     };
     let (token, record) = match ctx.prepare_session(&user_id) {
         Ok(prepared) => prepared,
@@ -25695,6 +25705,22 @@ pub(crate) mod tests {
         );
         assert_eq!(refused.status, 404);
         assert!(unarmed.store.user_roles.borrow().is_empty());
+
+        let mut configured = owner_harness();
+        configured.config.track_requests_owner = Some("u_request_owner".into());
+        let admin = |email: &str| {
+            configured.call_mint_seam(
+                serde_json::json!({"email": email, "role": "admin"}),
+                Some(QA_TOKEN),
+            )
+        };
+        assert_eq!(admin("a@example.test").status, 201);
+        assert!(configured
+            .store
+            .user_roles
+            .borrow()
+            .contains_key("u_request_owner"));
+        assert_eq!(admin("b@example.test").status, 422);
     }
 
     #[test]
