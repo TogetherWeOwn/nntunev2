@@ -854,6 +854,7 @@ jobs:
             -c 'CREATE DATABASE nntune_track_requests_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_track_requests_race_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_request_quota_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_request_order_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_owner_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_admission_ci TEMPLATE nntune_ci' \

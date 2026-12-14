@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import Icon from '#lib/design/Icon.svelte';
+	import type { MissingShare } from '#lib/share-pages/signed-in.js';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -9,12 +10,12 @@
 	const song = $derived(data.kind === 'track');
 	const signInHint = $derived(song ? 'Sign in to listen or request this song.' : 'Sign in to listen on NNTune.');
 
-	let missing = $state(false);
+	let missing = $state.raw<MissingShare | null>(null);
 
 	onMount(() => {
 		const lifetime = new AbortController();
 		const stop = import('#lib/share-pages/signed-in.js').then(({ forwardSignedIn }) =>
-			forwardSignedIn(data.kind, data.id, page.url.searchParams.get('t'), lifetime.signal, () => (missing = true)));
+			forwardSignedIn(data.kind, data.id, page.url.searchParams.get('t'), lifetime.signal, (found) => (missing = found)));
 		return () => {
 			lifetime.abort();
 			void stop.then((dispose) => dispose?.());
@@ -40,11 +41,16 @@
 			<h1>{card.title}</h1>
 			<p>{card.line}</p>
 		</hgroup>
-		{#if missing && data.mbid && data.title}
+		{#if missing?.hidden}
+			<section class="request" aria-labelledby="request-heading">
+				<h2 id="request-heading">This song isn’t in NNTune yet</h2>
+				<p class="hint">You’ve chosen to hide songs we don’t have. <a href="/settings">Change this in Settings</a></p>
+			</section>
+		{:else if missing && data.mbid && data.title}
 			<section class="request" aria-labelledby="request-heading">
 				<h2 id="request-heading">This song isn’t in NNTune yet</h2>
 				{#await import('#lib/catalogue/RequestButton.svelte') then { default: RequestButton }}
-					<RequestButton kind="recording" mbid={data.mbid} title={data.title} label="Request this" compactOnMobile={false} />
+					<RequestButton kind="recording" mbid={data.mbid} release={missing.release} title={data.title} label="Request this" compactOnMobile={false} />
 				{/await}
 			</section>
 		{:else}

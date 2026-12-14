@@ -138,7 +138,7 @@
 		{#snippet request(row: TrackRow)}
 			{@const track = trackOf.get(row.key)}
 			{#if track && (track.other_version || laterVersion(data)) && album.release_mbid}<RequestButton kind="release" mbid={album.release_mbid} title={`${track.title} on this version`} />
-			{:else if track}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
+			{:else if track}<RequestButton kind="recording" mbid={track.mbid} release={track.release_mbid} title={track.title} />{/if}
 		{/snippet}
 		{#if tracks.length || catalogueVisibility.showUnavailable}
 			{#if shown.length || !query}

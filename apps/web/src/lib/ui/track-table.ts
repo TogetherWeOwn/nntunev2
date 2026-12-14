@@ -15,6 +15,7 @@ export interface TrackRow {
 	plays?: number;
 	addedAt?: number;
 	recordingMbid?: string;
+	releaseMbid?: string;
 	artistMbid?: string;
 	likeTargetId?: string;
 	group?: string;

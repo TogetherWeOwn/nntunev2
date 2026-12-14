@@ -526,3 +526,8 @@ sha256 = "76b5b59c8ebcafa9a7769b71e9ee2f3fd61b53af35d6eb5db8b245398290d7c2"
 file = "0104_recording_explicit.sql"
 target = "app"
 sha256 = "25e3cf2537e26e1dc19db6e8f83749529ba95f90c53de81c023c4181157ff272"
+
+[[migration]]
+file = "0105_track_request_release.sql"
+target = "app"
+sha256 = "d3ebca0dec12c089236a3217155f24c892a3712d31f63b96ac227ba0a0bdb48c"

@@ -1076,8 +1076,8 @@ deadline, and revocation by removing a ledger ID while retaining the cohort
 setting. Before redemption the invite ledger's existing **Revoke** action
 also refuses enrollment. Already signed play grants can remain valid until
 their expiry, up to 15 minutes. Confirm an empty payment history and no
-Stripe credentials for the synthetic cohort. Keep the music-video interface
-off. Exclude payment checkout, paid renewal/grace, member-issued invitations,
+Stripe credentials for the synthetic cohort. Exclude payment checkout, paid
+renewal/grace, member-issued invitations,
 real media delivery, range/seek behavior and consumption metering from this
 access-only evidence. Run the existing paid signup-arrival case with the
 cohort setting absent, since it expects the Billing destination. Preserve the

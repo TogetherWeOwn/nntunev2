@@ -1656,6 +1656,7 @@ pub trait Store {
         &self,
         _kind: crate::track_requests::TargetKind,
         _mbid: &str,
+        _release_mbid: Option<&str>,
     ) -> impl Future<Output = Result<Option<crate::track_requests::RequestTarget>, StoreError>>
     {
         async { Err(StoreError) }
@@ -11028,6 +11029,8 @@ pub(crate) mod tests {
         radio_store_fails: std::cell::Cell<bool>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
+        track_on_release: RefCell<HashSet<(String, String)>>,
+        track_supporter_releases: RefCell<Vec<(String, String, Option<String>)>>,
         track_audit: RefCell<Vec<String>>,
         live_match: RefCell<Option<crate::request_fulfilment::LiveMatch>>,
         live_start: RefCell<Option<crate::request_fulfilment::LiveStart>>,
@@ -14098,6 +14101,11 @@ pub(crate) mod tests {
                     )
                 }
             };
+            self.track_supporter_releases.borrow_mut().push((
+                id.clone(),
+                user_id.to_string(),
+                target.release_mbid.clone(),
+            ));
             self.track_supporters
                 .borrow_mut()
                 .push((id, user_id.to_string(), now));
@@ -14387,15 +14395,22 @@ pub(crate) mod tests {
             &self,
             kind: crate::track_requests::TargetKind,
             mbid: &str,
+            release_mbid: Option<&str>,
         ) -> Result<Option<crate::track_requests::RequestTarget>, StoreError> {
+            let on_release = release_mbid.is_none_or(|release| {
+                self.track_on_release
+                    .borrow()
+                    .contains(&(mbid.to_string(), release.to_string()))
+            });
             Ok(self
                 .track_mirror
                 .borrow()
                 .get(mbid)
-                .filter(|(stored, _)| *stored == kind)
+                .filter(|(stored, _)| *stored == kind && on_release)
                 .map(|(_, title)| crate::track_requests::RequestTarget {
                     kind,
                     mbid: mbid.to_string(),
+                    release_mbid: release_mbid.map(str::to_string),
                     title: title.clone(),
                     artist_name: Some("Fixture Artist".to_string()),
                 }))

@@ -84,7 +84,8 @@ where
     let target = match timed(
         steps,
         "target_ms",
-        ctx.store.track_request_target(TargetKind::Recording, &mbid),
+        ctx.store
+            .track_request_target(TargetKind::Recording, &mbid, None),
     )
     .await
     {
