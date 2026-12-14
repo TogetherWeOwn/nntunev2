@@ -6313,6 +6313,60 @@ impl Store for PgStore {
         .await
     }
 
+    async fn member_access(
+        &self,
+        user_id: &str,
+    ) -> Result<(Option<crate::playback::SubscriptionRow>, bool, bool), StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let rows = client
+                    .query_typed(
+                        crate::billing::subscription_live_select_statement(),
+                        &[(&user_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                if rows.len() > 1 {
+                    return Err(StoreError);
+                }
+                let get = |row: &tokio_postgres::Row| -> Result<_, StoreError> {
+                    Ok(crate::playback::SubscriptionRow {
+                        plan_id: row.try_get("plan_id").map_err(|_| StoreError)?,
+                        status: row.try_get("status").map_err(|_| StoreError)?,
+                        cancel_at_period_end: row
+                            .try_get("cancel_at_period_end")
+                            .map_err(|_| StoreError)?,
+                        paid_through_at_unix: row
+                            .try_get("paid_through_at_unix")
+                            .map_err(|_| StoreError)?,
+                        grace_until_unix: row.try_get("grace_until_unix").map_err(|_| StoreError)?,
+                        current_period_end_unix: row
+                            .try_get("current_period_end_unix")
+                            .map_err(|_| StoreError)?,
+                    })
+                };
+                let live = rows.first().map(get).transpose()?;
+                let flags = format!(
+                    "SELECT ({}) AS ever_paid, EXISTS(SELECT 1 FROM users WHERE id = $1 AND role = 'admin') AS admin",
+                    crate::billing::subscription_ever_paid_statement()
+                );
+                let flags = client
+                    .query_typed_one(
+                        &flags,
+                        &[(&user_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                let ever_paid = flags.try_get("ever_paid").map_err(|_| StoreError)?;
+                let admin = flags.try_get("admin").map_err(|_| StoreError)?;
+                Ok((live, ever_paid, admin))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn ever_subscribed(&self, user_id: &str) -> Result<bool, StoreError> {
         Self::bounded(
             async {

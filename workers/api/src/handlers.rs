@@ -1049,6 +1049,24 @@ pub trait Store {
             Err(StoreError)
         }
     }
+    /// The live entitlement row, whether the member ever had a term, and
+    /// whether they are an admin. Postgres answers on one connection.
+    fn member_access(
+        &self,
+        user_id: &str,
+    ) -> impl Future<Output = Result<(Option<crate::playback::SubscriptionRow>, bool, bool), StoreError>>
+    {
+        async move {
+            let live = self.live_subscription(user_id).await?;
+            let ever_paid = self.ever_subscribed(user_id).await?;
+            let role = self.user_role(user_id).await?;
+            Ok((
+                live,
+                ever_paid,
+                crate::admin::is_admin_role(role.as_deref()),
+            ))
+        }
+    }
     fn plan_caps(
         &self,
         plan_id: &str,
@@ -3355,36 +3373,20 @@ where
         if self.cfg.private_listening.is_some() {
             return self.private_listening_deadline(user_id).await;
         }
-        let subscription = self
+        let (subscription, ever_paid, admin) = self
             .store
-            .live_subscription(user_id)
+            .member_access(user_id)
             .await
             .map_err(|_| internal())?;
         let effective = crate::billing::resolve_effective_plan(
             subscription.as_ref().map(|row| row.as_view()),
             i64::try_from(self.now).unwrap_or(i64::MAX),
         );
-        if effective.entitled {
-            return Ok(None);
-        }
-        let ever_paid = self
-            .store
-            .ever_subscribed(user_id)
-            .await
-            .map_err(|_| internal())?;
-        let lapsed = matches!(
-            crate::playback::subscription_refusal(&effective, ever_paid),
-            Some(crate::playback::SubscriptionRefusal::Lapsed)
-        );
-        if !lapsed {
-            return Ok(None);
-        }
-        match self.store.user_role(user_id).await {
-            Ok(Some(role)) if crate::admin::is_admin_role(Some(&role)) => Ok(None),
-            Ok(_) => Err(subscription_refusal(
-                crate::playback::SubscriptionRefusal::Lapsed,
-            )),
-            Err(_) => Err(internal()),
+        match crate::playback::subscription_refusal(&effective, ever_paid) {
+            Some(crate::playback::SubscriptionRefusal::Lapsed) if !admin => Err(
+                subscription_refusal(crate::playback::SubscriptionRefusal::Lapsed),
+            ),
+            _ => Ok(None),
         }
     }
 
