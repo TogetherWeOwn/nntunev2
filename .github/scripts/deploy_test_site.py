@@ -21,6 +21,7 @@ from nntune_test_site_sweep import (
     FIXTURE_NAMES, MARKER, MissingCredential, NNTuneCloudflare, connect, credential,
     missing_credential_exit, psql, sweep,
 )
+from preview_sessions import make_room
 from site_catalogue import artist_mbid, catalogue_sql
 from staging_apply import load_entries
 
@@ -117,6 +118,7 @@ def seed_database(site):
     runtime = f'{site}-runtime'
     with Stage('PlanetScale connect'):
         maintenance = connect()
+        make_room(maintenance)
         created = existing_database_created_at(maintenance, db, runtime)
 
     admin = connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL'])

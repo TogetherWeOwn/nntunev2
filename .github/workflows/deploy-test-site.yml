@@ -58,6 +58,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: {name: staging, deployment: false}
+    # Previews share a small database cluster with production, so one of them is deployed and walked at a time.
+    concurrency: {group: test-site-database, cancel-in-progress: false, queue: max}
     env:
       SITE_KEY: pr${{ github.event.pull_request.number }}
       SOURCE: ${{ github.event.pull_request.head.sha }}
@@ -131,3 +133,15 @@ jobs:
           path: ${{ runner.temp }}/preview-proof
           if-no-files-found: ignore
           retention-days: 7
+      # This site's Hyperdrive would hold its sessions for 10 more minutes; the next preview needs the room.
+      # A head without the script still deploys: the workflow comes from the merge commit, the code from the head.
+      - name: Close the preview's idle database sessions
+        if: always()
+        continue-on-error: true
+        env:
+          TEST_SITE_DATABASE_ADMIN_URL: ${{ secrets.TEST_SITE_DATABASE_ADMIN_URL }}
+          TEST_SITE_DATABASE_HOST: ${{ vars.TEST_SITE_DATABASE_HOST }}
+        run: |
+          if [ -f .github/scripts/preview_sessions.py ]; then
+            python3 .github/scripts/preview_sessions.py "ts-nntunev2-$SITE_KEY"
+          fi

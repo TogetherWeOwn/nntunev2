@@ -747,6 +747,11 @@ jobs:
         run: python3 .github/scripts/test_apply_migration_postgres.py
         env:
           APPLY_MIGRATION_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
+      - name: Close only idle preview sessions on disposable PostgreSQL
+        if: matrix.leg == 'schema'
+        run: python3 .github/scripts/test_preview_sessions_postgres.py
+        env:
+          APPLY_MIGRATION_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Rehearse the registered upload-session migration on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_ingest_session_migration_postgres.py
