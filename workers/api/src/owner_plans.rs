@@ -1,8 +1,5 @@
-//! Owner-made plans and per-member plan terms (migration 0105).
-//!
-//! The owner creates and prices plans, then assigns one to a member with no
-//! checkout. A term keeps the price it was assigned at; editing a plan never
-//! rewrites it. Ending a term sets `ends_at` and keeps the row.
+//! Owner-made plans and per-member terms (migration 0105). A term keeps the
+//! price it was assigned at; ending it sets `ends_at` and keeps the row.
 
 use serde::Serialize;
 use tokio_postgres::types::Type;

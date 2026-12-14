@@ -135,12 +135,9 @@ pub fn subscription_stripe_live_select_statement() -> &'static str {
     "SELECT plan_id, status, cancel_at_period_end, EXTRACT(EPOCH FROM paid_through_at)::BIGINT AS paid_through_at_unix, EXTRACT(EPOCH FROM grace_until)::BIGINT AS grace_until_unix, EXTRACT(EPOCH FROM current_period_end)::BIGINT AS current_period_end_unix FROM subscriptions WHERE user_id = $1 AND status IN ('incomplete', 'active', 'past_due', 'unpaid', 'paused')"
 }
 
-/// The member's entitlement row: a Stripe subscription that can entitle
-/// (`active`, `past_due`) wins, else the owner-assigned term mapped onto the
-/// same columns (status `assigned`, `paid_through_at_unix` = `ends_at`), else
-/// any other live Stripe row. At most one row, so a paid subscription
-/// reinstates a member whose assigned term ended, and a half-started checkout
-/// (`incomplete`) never hides a running term.
+/// One entitlement row: an `active`/`past_due` subscription, else the owner
+/// term as status `assigned` (paid through `ends_at`), else another live row.
+/// Payment reinstates an ended term; a started checkout never hides one.
 pub fn subscription_live_select_statement() -> &'static str {
     "SELECT plan_id, status, cancel_at_period_end, paid_through_at_unix, grace_until_unix, current_period_end_unix FROM (SELECT 0 AS rank, plan_id, status, cancel_at_period_end, EXTRACT(EPOCH FROM paid_through_at)::BIGINT AS paid_through_at_unix, EXTRACT(EPOCH FROM grace_until)::BIGINT AS grace_until_unix, EXTRACT(EPOCH FROM current_period_end)::BIGINT AS current_period_end_unix FROM subscriptions WHERE user_id = $1 AND status IN ('active', 'past_due') UNION ALL SELECT 1, plan_id, 'assigned', TRUE, ends_at, NULL::BIGINT, ends_at FROM plan_assignments WHERE user_id = $1 UNION ALL SELECT 2, plan_id, status, cancel_at_period_end, EXTRACT(EPOCH FROM paid_through_at)::BIGINT, EXTRACT(EPOCH FROM grace_until)::BIGINT, EXTRACT(EPOCH FROM current_period_end)::BIGINT FROM subscriptions WHERE user_id = $1 AND status IN ('incomplete', 'unpaid', 'paused')) live ORDER BY rank LIMIT 1"
 }
