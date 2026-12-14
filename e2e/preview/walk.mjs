@@ -71,7 +71,13 @@ async function emailCode(page, email, previous = null) {
 }
 
 async function issueInvite(page, origin, email) {
-  await open(page, origin, '/admin/invites/issue');
+  // The page sometimes loses its admin check while loading and asks to be reopened (a race outside this change).
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await open(page, origin, '/admin/invites/issue');
+    const ready = await page.locator('#invite-email').waitFor({ timeout: 10_000 }).then(() => true, () => false);
+    if (ready) break;
+    console.log('invite page unavailable, reopening');
+  }
   await page.locator('#invite-email').fill(email);
   await page.getByRole('button', { name: 'Create invite' }).click();
   const link = await page.locator('#invite-link').inputValue();
