@@ -443,6 +443,15 @@ def smoke(url, key, sha):
             if response.status != 200 or b'Preview Quartet' not in response.read(256 * 1024 + 1):
                 raise ValueError('synthetic catalogue is missing')
         print('Catalogue smoke passed (HTTP 200)')
+    with Stage('Search smoke') as stage:
+        found = request.Request(url + '/v1/search?q=Dawn&type=track', headers={
+            'X-NNTune-Test-Site-Key': key, 'Cookie': f'__Host-nntune-session={session}'})
+        with open_keyed_probe(opener, found, 'Search smoke') as response:
+            stage.status = response.status
+            titles = [track['title'] for track in json.loads(response.read(256 * 1024 + 1))['tracks']]
+            if response.status != 200 or 'Dawn' not in titles:
+                raise ValueError('synthetic song is not searchable')
+        print('Search smoke passed: "Dawn" returns the song (HTTP 200)')
     with Stage('Key gate smoke') as stage:
         try:
             with opener.open(url + '/healthz', timeout=20) as response:

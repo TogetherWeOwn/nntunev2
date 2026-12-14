@@ -1177,8 +1177,8 @@ verifies the cookie through the site's own API. Production and staging never set
 it, and any other value keeps member pages refused with a 404.
 
 Previews also carry a small invented catalogue (not MusicBrainz data): artists
-`e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with a
-second pressing and a deluxe edition, another album, a single and an EP) and
+`e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with
+regional pressings and a deluxe edition, another album, a single and an EP) and
 `e565a316-6b55-5ae2-be3e-c92638159115` (Sample Duo: an album and its remaster,
 and an EP), at `/artist/<mbid>`. Its tracks are never playable, because that
 needs private-playback storage and cohort access a minted member lacks, so

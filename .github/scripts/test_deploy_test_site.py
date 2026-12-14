@@ -40,7 +40,8 @@ class SiteConfig(unittest.TestCase):
             response = addinfourl(BytesIO(body), {}, base + path, 200)
             response.msg = 'OK'
             replies.append(response)
-        for status, body in [(201, b'{"email":"a@example.test","session":"s"}'), (200, b'{"name":"Preview Quartet"}')]:
+        for status, body in [(201, b'{"email":"a@example.test","session":"s"}'), (200, b'{"name":"Preview Quartet"}'),
+                             (200, b'{"tracks":[{"title":"Dawn"}]}')]:
             response = addinfourl(BytesIO(body), {}, base, status)
             response.msg = 'OK'
             replies.append(response)
@@ -50,12 +51,13 @@ class SiteConfig(unittest.TestCase):
         self.assertEqual([line.args[0] for line in report.call_args_list], [
             'Health smoke passed (HTTP 200)', 'Web smoke passed (HTTP 200)',
             'Fixture smoke passed (HTTP 200)', 'Mint smoke passed (HTTP 201)',
-            'Catalogue smoke passed (HTTP 200)', 'Key gate smoke passed (HTTP 404)',
+            'Catalogue smoke passed (HTTP 200)', 'Search smoke passed: "Dawn" returns the song (HTTP 200)',
+            'Key gate smoke passed (HTTP 404)',
             f'SMOKE PASS {base} {sha}',
         ])
         requests = [call.args[0] for call in send.call_args_list]
-        self.assertEqual([r.get_header('X-nntune-test-site-key') for r in requests], ['key'] * 5 + [None])
-        self.assertEqual([r.get_header('User-agent') for r in requests], ['NNTunePreviewSmoke/1.0'] * 6)
+        self.assertEqual([r.get_header('X-nntune-test-site-key') for r in requests], ['key'] * 6 + [None])
+        self.assertEqual([r.get_header('User-agent') for r in requests], ['NNTunePreviewSmoke/1.0'] * 7)
         self.assertEqual(requests[4].get_header('Cookie'), '__Host-nntune-session=s')
         self.assertEqual(requests[-1].full_url, base + '/healthz')
         sleep.assert_not_called()
@@ -70,13 +72,14 @@ class SiteConfig(unittest.TestCase):
             response.msg = 'OK'
             return response
 
-        for late, label in enumerate(('Health', 'Web', 'Fixture', 'Mint', 'Catalogue')):
+        for late, label in enumerate(('Health', 'Web', 'Fixture', 'Mint', 'Catalogue', 'Search')):
             with self.subTest(probe=label):
                 sleep.reset_mock()
                 replies = [reply(200, json.dumps({'ok': True, 'build_sha': 'a' * 40}).encode(), '/healthz'),
                            reply(200, b'<html>NNTune</html>', '/'),
                            reply(200, b'{"tone-a.flac":177175,"tone-b.flac":176198}', '/__testsite/fixtures'),
                            reply(201, b'{"session":"s"}'), reply(200, b'{"name":"Preview Quartet"}'),
+                           reply(200, b'{"tracks":[{"title":"Dawn"}]}'),
                            HTTPError(base, 404, 'private', {}, None)]
                 replies.insert(late, HTTPError(base, 404, 'private', {}, None))
                 send.side_effect = replies
@@ -120,6 +123,19 @@ class SiteConfig(unittest.TestCase):
             site.smoke(base, 'private key', 'a' * 40)
         self.assertEqual(str(caught.exception), 'Health smoke failed (HTTP 403)')
         send.assert_called_once()
+
+
+class Catalogue(unittest.TestCase):
+    def test_a_song_is_searchable_and_the_earlier_editions_still_win_ties(self):
+        # Track search (0081) reads only release groups with five or more releases.
+        [editions] = [editions for _, group, _, _, editions in site_catalogue.GROUPS if group == 'first-light']
+        self.assertGreaterEqual(len(editions), 5)
+        # Pages and requests settle a tie on the lowest release id, which walks expect to stay put.
+        first = ('first-light-1', 'first-light-1-eu', 'first-light-deluxe', 'second-tide-1')
+        latest = max(site_catalogue.mbid('release', key) for key in first)
+        for key, *_ in editions:
+            if key not in first:
+                self.assertGreater(site_catalogue.mbid('release', key), latest, key)
 
 
 class BlankCredential(unittest.TestCase):
