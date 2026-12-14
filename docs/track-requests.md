@@ -87,7 +87,7 @@ sweep. Member rows carry no `revision`.
 | `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
 | `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
 | `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available` (the caller can play it), the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
-| `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review |
+| `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review; a request waiting for its album (`not_on_source`) can still be joined |
 
 Request outcomes:
 
@@ -223,6 +223,20 @@ statement flips every held track of the job back, so the new tracks become
 playable together and an interrupted publication leaves none of them playable.
 A new reader of `catalogue_s3_sources` must keep the `accepted_seq > 0` filter.
 
+The owner can supply a whole album by hand at `/admin/albums` when the source
+cannot (`request_fulfilment/manual_album.rs`). The owner names the intended
+release, and each FLAC must carry that release and the recording MusicBrainz
+lists at its own disc and track in its Vorbis tags (`MUSICBRAINZ_ALBUMID`,
+`MUSICBRAINZ_TRACKID`, `DISCNUMBER`, `TRACKNUMBER`, as Ingest Companion writes
+them), so a clean or explicit copy cannot fill the other edition. Uploads are
+held like the source's. Completing the album refuses while any position is
+missing, then releases every track in one step and moves each unfinished job
+for the release, or for a recording on it, to `playable`, so every waiting
+request is fulfilled and notified once on its own id. A job the source is still
+delivering is left to finish. Only `REQUEST_FULFILMENT_OWNER_ID` may upload, the
+sink refuses real audio unless `REQUEST_FULFILMENT_SOURCE_AUDIO=1`, and one
+track body is capped at 64 MiB. Previews do not build this path.
+
 When fulfilment releases a track, it also admits it to each service account
 supporting an open request for that recording, under the private-listening
 cohort's invite that account redeemed, so the bot can play it. This is best
@@ -245,7 +259,8 @@ to it, so nothing is charged, it yields the source slot to requested work, and
 it shares the hourly job budget. A follow-up that cannot be fetched stays
 `failed` with its reason and is not tried again. A job whose target the source
 does not carry (reason `not_on_source`, shown to the owner as "Not available
-yet" and to members as queued) is matched again after a week; `needs_review` is kept for a real doubt
+yet" and to members as queued) is matched again after a week, and an owner
+approval the source cannot deliver as a confirmed album waits the same way; `needs_review` is kept for a real doubt
 between candidates.
 
 Results are in the API Worker's logs, under one `trace_id` per run:

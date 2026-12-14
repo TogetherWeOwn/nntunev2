@@ -72,20 +72,28 @@ fn review_approves_only_a_listed_candidate_at_the_current_version() {
 }
 
 #[test]
-fn a_recording_candidate_without_a_confirmed_release_cannot_be_approved() {
+fn an_approved_recording_without_a_confirmed_release_waits_for_its_album() {
     let d = in_review(recording(), true);
-    assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Conflict);
-    let state = d.store.job("r1").unwrap().state;
-    assert!(matches!(state, State::NeedsReview { .. }));
+    assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Applied);
+    let job = d.store.job("r1").unwrap();
+    let waiting = State::Failed {
+        reason: "not_on_source".into(),
+    };
+    assert_eq!(job.state, waiting);
+    assert!(
+        job.due_at > 10,
+        "the source is checked again later, not at once"
+    );
+    assert_eq!(decide(&d, approve("t1"), 2), ReviewOutcome::Conflict);
 }
 
 #[test]
-fn a_release_needs_a_candidate_with_a_source_album() {
+fn a_release_without_a_source_album_waits_for_one() {
     let release = release();
     let d = in_review(release.clone(), false);
-    assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Conflict);
+    assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Applied);
     let state = d.store.job("r1").unwrap().state;
-    assert!(matches!(state, State::NeedsReview { .. }));
+    assert!(matches!(state, State::Failed { reason } if reason == "not_on_source"));
     let d = in_review(release, true);
     assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Applied);
     let State::Fetching { scope, .. } = d.store.job("r1").unwrap().state else {

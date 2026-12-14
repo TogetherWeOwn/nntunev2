@@ -4,6 +4,7 @@ import {
 import type { PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
 import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
+import { isReleaseId, readHeldTrack, readPublishedAlbum, type HeldTrack, type PublishedAlbum } from './albums.js';
 import { ApiError, parseErrorBody } from './errors.js';
 import { isMemberInviteCode } from './invites.js';
 import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
@@ -54,6 +55,8 @@ export const PROVIDER_AUTH_EXPIRED_CODE = 'provider_auth_expired';
 export const INDEXER_AUTH_EXPIRED_CODE = 'indexer_auth_expired';
 
 export const API_REQUEST_TIMEOUT_MS = 30_000;
+/** One album track is up to 64 MiB, so its upload gets more than an ordinary call. */
+const ALBUM_TRACK_TIMEOUT_MS = 10 * 60_000;
 
 export interface MagicLinkResult {
 	ok: true;
@@ -300,6 +303,7 @@ export interface IssuedInvite {
 const ME_TRACK_REQUESTS = '/v1/me/track-requests';
 const TRACK_REQUESTS = '/v1/track-requests';
 const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
+const ADMIN_ALBUMS = '/v1/admin/albums';
 const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
 const ADMIN_TRACK_REQUEST_USAGE = '/v1/admin/track-request-usage';
 const ADMIN_API_PLAYBACK = '/v1/admin/api-playback';
@@ -1074,6 +1078,28 @@ export class ApiClient {
 		return { user_id: userId, used, limit, period_start: start, period_end: end };
 	}
 
+	async putAlbumTrack(release: string, file: Blob, signal: AbortSignal): Promise<HeldTrack> {
+		if (!isReleaseId(release)) throw new TypeError('Invalid release MBID');
+		const { data, status } = await this.requestWithStatus<unknown>(
+			`${ADMIN_ALBUMS}/${release}/tracks`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'audio/flac' }, body: file },
+			{ timeoutMs: ALBUM_TRACK_TIMEOUT_MS }
+		);
+		const held = status === 200 ? readHeldTrack(data, release) : undefined;
+		if (!held) throw new ApiError(status, 'request_failed', 'Invalid album track response', null, false);
+		return held;
+	}
+
+	async completeAlbum(release: string, signal: AbortSignal): Promise<PublishedAlbum> {
+		if (!isReleaseId(release)) throw new TypeError('Invalid release MBID');
+		const { data, status } = await this.requestWithStatus<unknown>(
+			`${ADMIN_ALBUMS}/${release}/complete`, { method: 'POST', cache: 'no-store', redirect: 'error', signal }
+		);
+		const published = status === 200 ? readPublishedAlbum(data, release) : undefined;
+		if (!published) throw new ApiError(status, 'request_failed', 'Invalid album completion response', null, false);
+		return published;
+	}
+
 	async readApiPlayback(signal: AbortSignal): Promise<ApiPlaybackOverview> {
 		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
 			ADMIN_API_PLAYBACK, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
@@ -1229,7 +1255,8 @@ export class ApiClient {
 	private async requestWithStatus<T>(
 		path: string,
 		init: RequestInit,
-		{ expected, statusOnly, binary }: { expected?: string; statusOnly?: (status: number) => boolean; binary?: boolean } = {}
+		{ expected, statusOnly, binary, timeoutMs = API_REQUEST_TIMEOUT_MS }:
+			{ expected?: string; statusOnly?: (status: number) => boolean; binary?: boolean; timeoutMs?: number } = {}
 	): Promise<{ data: T; status: number; headers: Headers }> {
 		const route = path.split('?', 1)[0];
 		if (!route.startsWith('/') || route.startsWith('//') || route.includes('\\') ||
@@ -1275,9 +1302,9 @@ export class ApiClient {
 		let requestId: string | undefined;
 		const timer = setTimeout(() => {
 			timedOut = true;
-			controller.abort(new DOMException(`request timed out after ${API_REQUEST_TIMEOUT_MS}ms`, 'TimeoutError'));
+			controller.abort(new DOMException(`request timed out after ${timeoutMs}ms`, 'TimeoutError'));
 			bodyDeadline.abort(controller.signal.reason);
-		}, API_REQUEST_TIMEOUT_MS);
+		}, timeoutMs);
 		try {
 			assertCurrent();
 			const signal = controller.signal;
@@ -1327,6 +1354,7 @@ export class ApiClient {
 				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
 				if (limits) assertCurrent();
 				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
+				failure.body = body;
 				const siteKey = (body as { site_key?: unknown } | null)?.site_key;
 				if (parsed.code === 'turnstile_required' && typeof siteKey === 'string') failure.siteKey = siteKey;
 				const wait = response.headers.get('retry-after');

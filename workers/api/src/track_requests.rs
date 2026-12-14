@@ -433,9 +433,12 @@ pub async fn member_requests_on(
     rows.iter().map(request_row).collect()
 }
 
+// A job waiting for its album (not_on_source) is not stuck: another member
+// can still join it and is notified when the album arrives.
 const STUCK_JOB_SQL: &str = "SELECT EXISTS (SELECT FROM fulfilment_job_requests m \
      JOIN fulfilment_jobs j ON j.request_id = m.job_id \
-     WHERE m.request_id = $1 AND j.state IN ('failed', 'needs_review')) AS stuck";
+     WHERE m.request_id = $1 AND j.state IN ('failed', 'needs_review') \
+       AND j.job->'state'->>'reason' IS DISTINCT FROM 'not_on_source') AS stuck";
 
 // A job that found no complete release on the source waits for it, so its
 // request reads as queued rather than not found.

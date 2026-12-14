@@ -11609,6 +11609,16 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     };
     let body_cap = handlers::max_body_bytes(req.method().as_ref(), &path);
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    use crate::request_fulfilment::manual_album::worker as manual_album;
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    let album = manual_album::route(req.method().as_ref(), &path).is_some();
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    let body_cap = if album {
+        manual_album::TRACK_BODY_CAP
+    } else {
+        body_cap
+    };
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     let body_cap = trial
         .as_ref()
         .map_or(body_cap, |selection| selection.target().fixture.bytes());
@@ -11780,6 +11790,10 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         collected,
         request,
         async |collected_request| {
+            #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+            if album {
+                return boxed(handlers::manual_album(&ctx, collected_request, &env)).await;
+            }
             #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
             if let Some(plan) = music_fixture.as_ref() {
                 return boxed(handlers::publish_music_fixture(

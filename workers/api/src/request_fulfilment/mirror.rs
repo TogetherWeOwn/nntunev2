@@ -630,6 +630,56 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
     }
 }
 
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+const RELEASE_TRACKLIST_SQL: &str = "SELECT t.medium_no::int8 AS disc, t.track_no::int8 AS track, \
+       rec.mbid::text AS recording, rec.title, a.name AS artist, rel.title AS album \
+     FROM mb_release rel JOIN mb_track t ON t.release_mbid = rel.mbid \
+     JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+     JOIN mb_artist a ON a.mbid = rel.artist_mbid \
+     WHERE rel.mbid = $1::text::uuid AND t.medium_no > 0 AND t.track_no > 0 \
+     ORDER BY 1, 2 LIMIT 201";
+
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+impl<C: PgQuery> PgMirror<C> {
+    /// Every disc and track MusicBrainz lists for one release, in order.
+    pub(crate) async fn release_tracklist(
+        &self,
+        release: &str,
+    ) -> Res<Vec<super::manual_album::ReleaseTrack>> {
+        let rows = self
+            .rows(
+                "release_tracklist",
+                RELEASE_TRACKLIST_SQL,
+                &[(&release, Type::TEXT)],
+            )
+            .await?;
+        if rows.len() > 200 {
+            return Err(StoreError);
+        }
+        let number = |row: &Row, name| -> Res<u32> {
+            u32::try_from(get::<i64>(row, name)?).map_err(|_| StoreError)
+        };
+        rows.iter()
+            .map(|row| {
+                Ok(super::manual_album::ReleaseTrack {
+                    disc: number(row, "disc")?,
+                    track: number(row, "track")?,
+                    recording: get(row, "recording")?,
+                    title: get(row, "title")?,
+                    artist: get(row, "artist")?,
+                    album: get(row, "album")?,
+                })
+            })
+            .collect()
+    }
+}
+
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 impl<C: PgQuery> PgMirror<C> {
     pub(super) async fn fulfilment_tags(

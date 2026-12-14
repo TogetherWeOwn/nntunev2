@@ -4,7 +4,7 @@
 
 use nntune_music_source::{FileId, Isrc, JobFile};
 
-use super::{AlbumMatch, Mirror, PgMirror};
+use super::{AlbumMatch, FulfilmentJob, Mirror, PgMirror};
 
 const SINGLE: &str = "c0c0c0c0-0000-4000-8000-0000000000b1";
 const EP: &str = "c0c0c0c0-0000-4000-8000-0000000000e1";
@@ -13,7 +13,11 @@ const EXPLICIT: &str = "c0c0c0c0-0000-4000-8000-0000000000f1";
 const CLEAN: &str = "c0c0c0c0-0000-4000-8000-0000000000f3";
 
 async fn mirror() -> PgMirror<tokio_postgres::Client> {
-    let client = super::postgres_tests::connect().await;
+    mirror_on("nntune_fulfilment_ci").await
+}
+
+async fn mirror_on(database: &str) -> PgMirror<tokio_postgres::Client> {
+    let client = super::postgres_tests::connect_to(database).await;
     let id = |n: &str| format!("c0c0c0c0-0000-4000-8000-000000000{n}");
     let mut sql = format!(
         "INSERT INTO mb_artist (mbid, name) VALUES ('{}', 'Controlled Artist') ON CONFLICT DO NOTHING;
@@ -235,5 +239,112 @@ async fn new_tracks_stay_held_until_the_whole_release_is_released_in_one_step() 
         release(&mut writer).await,
         0,
         "releasing again changes nothing"
+    );
+}
+
+#[tokio::test]
+async fn an_owner_album_completes_each_waiting_request_once_and_never_for_the_wrong_edition() {
+    use super::manual_album::complete_waiting;
+    use super::{FulfilmentStore, Origin, PgFulfilmentStore, State};
+
+    let database = "nntune_manual_album_ci";
+    let mirror = mirror_on(database).await;
+    let explicit = mirror.release_tracklist(EXPLICIT).await.unwrap();
+    let positions: Vec<_> = explicit
+        .iter()
+        .map(|t| (t.disc, t.track, &t.recording[t.recording.len() - 3..]))
+        .collect();
+    assert_eq!(positions, [(1, 1, "f11"), (1, 2, "f12")]);
+    assert_eq!(
+        (explicit[0].album.as_str(), explicit[0].artist.as_str()),
+        ("Edition", "Controlled Artist")
+    );
+    let clean = mirror.release_tracklist(CLEAN).await.unwrap();
+    assert!(mirror
+        .release_tracklist("c0c0c0c0-0000-4000-8000-0000000000ff")
+        .await
+        .unwrap()
+        .is_empty());
+
+    let client = super::postgres_tests::connect_to(database).await;
+    let id = |n: &str| format!("c0c0c0c0-0000-4000-8000-000000000{n}");
+    client
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at) VALUES
+               ('ma-a', 'ma-a@example.test', 1), ('ma-b', 'ma-b@example.test', 1);
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) VALUES
+               ('ma-album', 'release', '{EXPLICIT}', 'Edition', 1),
+               ('ma-song', 'recording', '{song}', 'Word', 1),
+               ('ma-single', 'release', '{SINGLE}', 'One', 1);
+             INSERT INTO track_request_supporters VALUES
+               ('ma-album', 'ma-a', 1), ('ma-album', 'ma-b', 2), ('ma-song', 'ma-b', 1),
+               ('ma-single', 'ma-a', 1);",
+            song = id("f11"),
+        ))
+        .await
+        .unwrap();
+    let store = PgFulfilmentStore::new(client);
+    let job = super::postgres_tests::job;
+    for (request, kind, mbid) in [
+        ("ma-album", "release", EXPLICIT.to_owned()),
+        ("ma-song", "recording", id("f11")),
+        ("ma-single", "release", SINGLE.to_owned()),
+    ] {
+        assert!(store
+            .insert(&job(request, kind, &mbid, Origin::Human))
+            .await
+            .unwrap());
+        // Neither source could supply it, so the request waits for its album.
+        let waiting = FulfilmentJob {
+            state: State::Failed {
+                reason: "not_on_source".into(),
+            },
+            ..job(request, kind, &mbid, Origin::Human)
+        };
+        assert!(store.save(&waiting, 0).await.unwrap());
+    }
+    let pg = super::postgres_tests::connect_to(database).await;
+    let status = async |request: &str| -> String {
+        let sql = "SELECT status FROM track_requests WHERE id = $1";
+        pg.query_one(sql, &[&request]).await.unwrap().get(0)
+    };
+    let notices = async || -> i64 {
+        let sql = "SELECT count(*) FROM track_request_notices WHERE request_id LIKE 'ma-%'";
+        pg.query_one(sql, &[]).await.unwrap().get(0)
+    };
+
+    // The clean edition cannot unlock the explicit album or the explicit song.
+    let unlocked = complete_waiting(&store, CLEAN, &clean, 100).await.unwrap();
+    assert!(unlocked.is_empty());
+    assert_eq!(status("ma-album").await, "open");
+    assert_eq!(status("ma-song").await, "open");
+
+    // The right album completes both delayed requests on their original ids.
+    let completed = complete_waiting(&store, EXPLICIT, &explicit, 200)
+        .await
+        .unwrap();
+    assert_eq!(completed, ["ma-album", "ma-song"]);
+    assert_eq!(status("ma-album").await, "fulfilled");
+    assert_eq!(status("ma-song").await, "fulfilled");
+    assert_eq!(
+        status("ma-single").await,
+        "open",
+        "another album's request keeps waiting"
+    );
+    assert_eq!(notices().await, 3, "every supporter hears once");
+
+    // Uploading and completing the album again changes nothing.
+    let again = complete_waiting(&store, EXPLICIT, &explicit, 300)
+        .await
+        .unwrap();
+    assert!(again.is_empty());
+    assert_eq!(notices().await, 3);
+    let resolved = "SELECT resolved_at FROM track_requests WHERE id = 'ma-album'";
+    assert_eq!(
+        pg.query_one(resolved, &[])
+            .await
+            .unwrap()
+            .get::<_, Option<i64>>(0),
+        Some(200)
     );
 }
