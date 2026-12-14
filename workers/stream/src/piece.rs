@@ -12,8 +12,8 @@ use std::task::{Context, Poll};
 use nntune_core::original_source::SourceError;
 use nntune_core::playback_custody::MAX_PLAY_OPEN_BODY_BYTES;
 use nntune_piece::{
-    seal_piece, Agreement, Epoch, Header, PieceGeometry, PieceIndex, PieceKey, PieceSlot, PlayId,
-    PublicKey, Salt, SharedSecret, TrackId, TransportKey, PROTOCOL_VERSION, SALT_BYTES,
+    seal_piece_for, Agreement, Epoch, Header, PieceGeometry, PieceIndex, PieceKey, PieceSlot,
+    PlayId, PublicKey, Salt, SharedSecret, TrackId, TransportKey, PROTOCOL_VERSION, SALT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -143,6 +143,8 @@ impl Bound<'_> {
 
 #[derive(Serialize, Deserialize)]
 pub struct OpenPlay {
+    #[serde(default = "legacy_protocol")]
+    pub protocol: u8,
     pub version: u8,
     pub play_id: String,
     pub epoch: u64,
@@ -202,6 +204,7 @@ impl OpenPlays {
 }
 
 pub struct PlayOpen {
+    pub protocol: u8,
     pub user_id: String,
     pub play_id: String,
     pub epoch: u64,
@@ -223,12 +226,18 @@ impl PlayOpen {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPlayOpen {
+    #[serde(default = "legacy_protocol")]
+    protocol: u8,
     user_id: String,
     play_id: String,
     epoch: u64,
     track_id: String,
     client_pub: String,
     expires_at: u64,
+}
+
+fn legacy_protocol() -> u8 {
+    2
 }
 
 pub fn parse_play_open(body: &[u8]) -> Result<PlayOpen, ProbeError> {
@@ -246,7 +255,11 @@ pub fn parse_play_open(body: &[u8]) -> Result<PlayOpen, ProbeError> {
     {
         return Err(ProbeError::BadRequest("invalid user, play or track id"));
     }
+    if !(PROTOCOL_VERSION - 1..=PROTOCOL_VERSION).contains(&raw.protocol) {
+        return Err(ProbeError::BadRequest("unsupported player protocol"));
+    }
     Ok(PlayOpen {
+        protocol: raw.protocol,
         user_id: raw.user_id,
         play_id: raw.play_id,
         epoch: raw.epoch,
@@ -306,7 +319,8 @@ pub fn open_play(
     let invalid = ProbeError::BadRequest("play could not be keyed");
     let (secret, server_pub) = ephemeral_key(fill).ok_or_else(busy)?;
     let shared = SharedSecret::agree(&secret, &request.client_pub).map_err(|_| invalid)?;
-    let transport = TransportKey::derive(
+    let transport = TransportKey::derive_for(
+        request.protocol,
         &shared,
         &Agreement {
             play_id: PlayId::new(request.play_id.as_bytes()).map_err(|_| invalid)?,
@@ -328,6 +342,7 @@ pub fn open_play(
         .ok_or_else(busy)?;
     plays.insert(
         OpenPlay {
+            protocol: request.protocol,
             version: OPEN_PLAY_VERSION,
             play_id: request.play_id.clone(),
             epoch: request.epoch,
@@ -339,7 +354,7 @@ pub fn open_play(
     );
     Ok(PlayOpenReply {
         server_pub: hex_encode(server_pub.as_bytes()),
-        protocol: PROTOCOL_VERSION,
+        protocol: request.protocol,
     })
 }
 
@@ -375,6 +390,8 @@ pub fn parse_piece_request(body: &[u8], pool_user: &str) -> Result<PieceRequest,
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub struct PieceReply {
+    #[serde(default = "legacy_protocol")]
+    pub protocol: u8,
     pub salt: String,
     pub piece_key: String,
 }
@@ -432,13 +449,18 @@ impl From<PieceOutcome> for ProbeReply {
     }
 }
 
-fn piece_key(transport: &TransportKey, request: &PieceRequest, salt: &Salt) -> Option<PieceKey> {
+fn piece_key(
+    protocol: u8,
+    transport: &TransportKey,
+    request: &PieceRequest,
+    salt: &Salt,
+) -> Option<PieceKey> {
     let slot = PieceSlot {
         play_id: PlayId::new(request.play_id.as_bytes()).ok()?,
         epoch: Epoch(request.epoch),
         piece: PieceIndex(request.n),
     };
-    PieceKey::derive(transport, &slot, salt).ok()
+    PieceKey::derive_for(protocol, transport, &slot, salt).ok()
 }
 
 pub async fn admit_piece(
@@ -463,7 +485,12 @@ pub async fn admit_piece(
     if !fill(&mut salt) {
         return PieceOutcome::Failed(busy());
     }
-    let Some(key) = piece_key(&TransportKey::from_bytes(*transport), request, &salt) else {
+    let Some(key) = piece_key(
+        play.protocol,
+        &TransportKey::from_bytes(*transport),
+        request,
+        &salt,
+    ) else {
         return PieceOutcome::Failed(ProbeError::BadRequest("piece could not be keyed"));
     };
     let admit = AdmitRequest {
@@ -485,6 +512,7 @@ pub async fn admit_piece(
         };
     }
     PieceOutcome::Granted(PieceReply {
+        protocol: play.protocol,
         salt: hex_encode(&salt),
         piece_key: hex_encode(key.as_bytes()),
     })
@@ -569,7 +597,7 @@ pub fn seal(
         salt,
         expires_at,
     };
-    seal_piece(&header, &key, plaintext).ok()
+    seal_piece_for(reply.protocol, &header, &key, plaintext).ok()
 }
 
 pub struct CollectingWriter {
@@ -663,6 +691,7 @@ mod tests {
 
         fn open_request(&self, play: &str, epoch: u64, expires_at: u64) -> PlayOpen {
             PlayOpen {
+                protocol: PROTOCOL_VERSION,
                 user_id: USER.into(),
                 play_id: play.into(),
                 epoch,
@@ -939,6 +968,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_open_play_written_before_negotiation_still_serves_v2_after_upgrade() {
+        let (mut rig, client, track) = (Rig::new(), Client::new(3), Track::new());
+        let mut request = client.open_request("old", 4, 900);
+        request.protocol = 2;
+        let reply = open_play(&mut rig.plays, &at_rest(), &request, 0, &mut |b| {
+            rig.rng.fill(b)
+        })
+        .unwrap();
+        assert_eq!(reply.protocol, 2);
+        let mut saved = serde_json::to_value(&rig.plays).unwrap();
+        saved[0].as_object_mut().unwrap().remove("protocol");
+        rig.plays = serde_json::from_value(saved).unwrap();
+        client.open(&mut rig, "new", 5, 0);
+        for (play, epoch, protocol) in [("old", 4, 2), ("new", 5, 3)] {
+            let (Fetch::Sealed(bytes), _) = fetch(&mut rig, 0, &track, (play, epoch, 0, 0)).await
+            else {
+                panic!("expected a sealed piece");
+            };
+            assert_eq!(bytes[0], protocol);
+        }
+    }
+
+    #[tokio::test]
     async fn a_refetch_is_sealed_afresh_and_a_piece_only_opens_for_its_own_play() {
         let (mut rig, client, track) = (Rig::new(), Client::new(13), Track::new());
         let key_a = client.open(&mut rig, "play-a", 1, 0);
@@ -1011,7 +1063,18 @@ mod tests {
     fn play_open_bodies_are_validated_like_the_other_pool_routes() {
         let good = hex_encode(Client::new(2).public.as_bytes());
         let parse = |body: serde_json::Value| parse_play_open(body.to_string().as_bytes());
-        assert!(parse(open_body(&good)).is_ok());
+        assert_eq!(parse(open_body(&good)).unwrap().protocol, 2);
+        for version in 1..=4 {
+            let mut body = open_body(&good);
+            body["protocol"] = version.into();
+            assert_eq!(
+                parse(body).ok().map(|p| p.protocol),
+                match version {
+                    2 | 3 => Some(version),
+                    _ => None,
+                }
+            );
+        }
         let off_curve = format!("04{}", "11".repeat(64));
         let mut ids = open_body(&good);
         ids["play_id"] = "p:1".into();

@@ -37,11 +37,18 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 	}
 
 	return {
-		async start({ trackId, playbackSessionId, playId }: StartRequest, post: (clientPub?: string) => Promise<StartReply>): Promise<ProtectedStart | undefined> {
+		async start({ trackId, playbackSessionId, playId }: StartRequest, post: (clientPub?: string, protocol?: number) => Promise<StartReply>): Promise<ProtectedStart | undefined> {
 			const renewing = playId === undefined ? undefined : plays.get(playId);
 			if (disposed || (playId !== undefined && !renewing) || (useOldPlayer && !renewing)) return;
 			let starting: Promise<PlayerEngine>, loaded: PlayerEngine, shown: ProtectedPlay['view'], clientPub: string;
 			try {
+				if (engine && !renewing) {
+					engine = engine.then(async (current) => {
+						const next = await current.forNextTrack();
+						if (next !== current) current.dispose();
+						return next;
+					});
+				}
 				starting = engine ??= import('../engine/index.js').then(({ loadEngine }) => loadEngine());
 				view ??= import('./ProtectedAudio.svelte').then((module) => module.default);
 				[loaded, shown] = await Promise.all([starting, view]);
@@ -51,6 +58,7 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 				useOldPlayer = true;
 				return;
 			}
+			if (disposed) throw new DOMException('The playback session ended', 'AbortError');
 			try {
 				({ clientPub } = await loaded.begin());
 			} catch (error) {
@@ -64,7 +72,7 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 			}
 			let reply: StartReply;
 			try {
-				reply = await post(clientPub);
+				reply = await post(clientPub, loaded.protocol);
 			} catch (error) {
 				if (!(error instanceof ApiError) || error.status !== 404 || renewing) throw error;
 				const plain = await post();

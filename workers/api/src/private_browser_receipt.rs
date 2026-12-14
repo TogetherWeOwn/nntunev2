@@ -30,7 +30,7 @@ pub(crate) struct BrowserScope<'a> {
 pub struct BrowserStart {
     pub track_id: String,
     pub session_id: String,
-    #[serde(default, deserialize_with = "present_id")]
+    #[serde(default, deserialize_with = "present")]
     pub play_id: Option<String>,
     pub request_id: Option<String>,
     #[serde(default)]
@@ -38,10 +38,14 @@ pub struct BrowserStart {
     #[serde(default)]
     pub challenge: Option<crate::handlers::PlayChallenge>,
     pub client_pub: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub protocol: Option<u8>,
 }
 
-fn present_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(decoder).map(Some)
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    decoder: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(decoder).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]

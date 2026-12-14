@@ -236,7 +236,11 @@ nothing otherwise; the web Worker allows WebAssembly in its CSP only while its o
 
 - **Start.** The browser start (`POST /v1/plays` with `x-nntune-browser-playback`)
   may carry `client_pub`, the lowercase hex of a 65-byte uncompressed P-256
-  point. The API then asks Stream to open the key agreement over the `STREAM`
+  point. Protected starts and renewals send the engine's `protocol`. The API
+  and Stream accept the current and previous versions. A missing version on
+  a keyed start or stored open play means v2, the last implicit protocol.
+  Stream keeps that version with the play for key derivation and sealing.
+  The API then asks Stream to open the key agreement over the `STREAM`
   binding (`POST /internal/play-open`, authorized by the custody key through
   `play_open_signature` in `crates/nntune-core/src/playback_custody.rs`) and
   adds `serverPub` and `protocol` to the reply. A protected start always takes

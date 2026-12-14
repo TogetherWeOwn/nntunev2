@@ -34,8 +34,13 @@ async function fetchChecked(url: string, init?: RequestInit): Promise<Response> 
 	return response;
 }
 
-async function loadManifest(base: string): Promise<Manifest> {
-	const manifest = (await (await fetchChecked(`${base}manifest.json`, { cache: 'no-cache' })).json()) as Partial<Manifest>;
+async function loadManifest(base: string, signal?: AbortSignal): Promise<Manifest> {
+	const options = { cache: 'no-cache' as const, signal };
+	const current = await fetch(`${base}current.json`, options);
+	// The last web release before negotiation only serves manifest.json.
+	const response = current.status === 404 ? await fetchChecked(`${base}manifest.json`, options) : current;
+	if (!response.ok) throw new EngineError('wasm_failed', 'engine manifest unavailable');
+	const manifest = await response.json() as Partial<Manifest>;
 	if (
 		typeof manifest.wasm !== 'string' ||
 		typeof manifest.worklet !== 'string' ||
@@ -92,6 +97,8 @@ export class EngineClient implements PlayerEngine {
 	private constructor(
 		context: AudioContext,
 		private readonly ownsContext: boolean,
+		private readonly base: string,
+		private readonly manifest: Manifest,
 		private readonly node: AudioWorkletNode,
 		private readonly link: WorkletLink,
 		private readonly volume: GainNode,
@@ -104,13 +111,13 @@ export class EngineClient implements PlayerEngine {
 		this.transport = transport;
 	}
 
-	static async load(options: LoadOptions = {}): Promise<EngineClient> {
+	static async load(options: LoadOptions = {}, update?: Manifest): Promise<EngineClient> {
 		if (!supported()) throw new EngineError('unsupported');
 		const base = options.assetBase ?? DEFAULT_ASSET_BASE;
 		const ownsContext = !options.context;
 		const context = options.context ?? new AudioContext({ latencyHint: 'playback' });
 		try {
-			const manifest = await loadManifest(base);
+			const manifest = update ?? await loadManifest(base);
 			const bytes = await (await fetchChecked(`${base}${manifest.wasm}`)).arrayBuffer();
 			if ((await sha256Hex(bytes)) !== manifest.sha256) throw new EngineError('wasm_failed', 'engine hash mismatch');
 			const module = await WebAssembly.compile(bytes).catch((cause) => {
@@ -126,10 +133,33 @@ export class EngineClient implements PlayerEngine {
 			if (protocol !== manifest.protocol) throw new EngineError('wasm_failed', 'manifest protocol differs from the engine');
 			const volume = context.createGain();
 			node.connect(volume);
-			return new EngineClient(context, ownsContext, node, link, volume, protocol, transport);
+			return new EngineClient(context, ownsContext, base, manifest, node, link, volume, protocol, transport);
 		} catch (error) {
 			if (ownsContext) void context.close();
 			throw error instanceof EngineError ? error : new EngineError('wasm_failed', undefined, { cause: error });
+		}
+	}
+
+	async forNextTrack(): Promise<EngineClient> {
+		try {
+			const next = await loadManifest(this.base, AbortSignal.timeout(1500));
+			if (next.wasm === this.manifest.wasm && next.worklet === this.manifest.worklet) return this;
+			// Each worklet holds one WASM instance. Keep the unlocked engine if
+			// autoplay policy prevents its replacement from starting.
+			const replacement = await EngineClient.load({ assetBase: this.base }, next);
+			if (this.context.state === 'running') {
+				await Promise.race([
+					replacement.context.resume().catch(() => {}),
+					new Promise<void>((resolve) => setTimeout(resolve, 500))
+				]);
+				if (replacement.context.state !== 'running') {
+					replacement.dispose();
+					return this;
+				}
+			}
+			return replacement;
+		} catch {
+			return this;
 		}
 	}
 

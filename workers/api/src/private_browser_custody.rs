@@ -88,7 +88,7 @@ pub(super) async fn play_open(
         return Err(StoreError);
     }
     let reply = reply.bytes().await.map_err(|_| StoreError)?;
-    crate::protected_player::server_pub(&reply).ok_or(StoreError)
+    crate::protected_player::server_pub(&reply, open.protocol).ok_or(StoreError)
 }
 
 pub(super) fn can_open(env: &Env) -> bool {

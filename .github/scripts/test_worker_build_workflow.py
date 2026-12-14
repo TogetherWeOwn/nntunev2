@@ -560,6 +560,103 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", jobs["build"]["if"])
         self.assertEqual(jobs["deploy"]["needs"], "build")
 
+    def test_protected_web_deploy_requires_affinity_and_a_single_live_version(self):
+        import yaml
+
+        steps = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())["jobs"]["deploy"]["steps"]
+        check = next(step for step in steps if step.get("id") == "previous")
+        with tempfile.TemporaryDirectory() as temp:
+            for cmd, body in [("curl", 'cat >/dev/null; cat rules'),
+                              ("npx", 'if [[ "$2" == deployments ]]; then cat live; else cat view; fi')]:
+                stub = Path(temp, cmd)
+                stub.write_text("#!/bin/bash\n" + body)
+                stub.chmod(0o755)
+            output = Path(temp, "out")
+            env = {"PATH": f"{temp}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output),
+                   "PRODUCTION_ZONE_ID": "fixture", "CLOUDFLARE_API_TOKEN": ""}
+            version = "11111111-1234-1234-1234-123456789abc"
+            tag = "a" * 40 + "-42-1"
+            headers = {"Cloudflare-Workers-Version-Key": {"operation": "set", "expression": "ip.src"}}
+            rule = {"enabled": True, "expression": 'http.host eq "nntune.com"', "action_parameters": {"headers": headers}}
+            for rules, percent, protected, ok in [([rule], 100, "admin", True), ([rule], 100, "off", True),
+                                                  ([], 100, "on", False), ([rule, rule], 100, "on", False),
+                                                  ([dict(rule, expression="true")], 100, "on", False),
+                                                  ([rule], 90, "on", False)]:
+                output.write_text("")
+                Path(temp, "rules").write_text(json.dumps({"result": {"rules": rules}}))
+                Path(temp, "live").write_text(json.dumps({"versions": [{"version_id": version, "percentage": percent}]}))
+                Path(temp, "view").write_text(json.dumps({"resources": {"bindings": [
+                    {"name": "PROTECTED_PLAYER", "text": protected}]}, "annotations": {"workers/tag": tag, "workers/message": "c" * 64}}))
+                result = subprocess.run(["bash", "-c", check["run"]], env=env, cwd=temp, capture_output=True)
+                self.assertEqual(result.returncode == 0, ok)
+                if ok:
+                    self.assertEqual(output.read_text(), f"version={version}\n" + ("" if protected == "off" else f"tag={tag}\ndigest={'c' * 64}\n"))
+
+            Path(temp, "live").write_text(json.dumps({"versions": [{"version_id": version, "percentage": 100}]}))
+            Path(temp, "view").write_text(json.dumps({"resources": {"bindings": [
+                {"name": "PROTECTED_PLAYER", "text": "on"}]}, "annotations": {"workers/tag": tag}}))
+            result = subprocess.run(["bash", "-c", check["run"]], env=env, cwd=temp, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_protected_web_deploy_carries_only_the_previous_immutable_generation(self):
+        import yaml
+
+        steps = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())["jobs"]["deploy"]["steps"]
+        carry = next(step for step in steps if step.get("name", "").startswith("Carry one generation"))
+        verify = next(step for step in steps if step.get("name", "").startswith("Require the exact"))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp, "apps/web/.svelte-kit/cloudflare")
+            cache = Path(temp, ".web-assets")
+            output = Path(temp, "out")
+            env = {"GITHUB_WORKSPACE": str(ROOT), "GITHUB_OUTPUT": str(output), "EXACT_HIT": "true"}
+
+            def build(name):
+                chunks = root / "_app/immutable"
+                chunks.mkdir(parents=True)
+                (chunks / f"{name}.js").write_text(name)
+                (chunks / "common.js").write_text("common")
+                shutil.copytree(ROOT / "apps/web/static/player-engine", root / "player-engine")
+                subprocess.run(["bash", "-c", carry["run"]], cwd=temp, env=env, check=True)
+
+            build("old")
+            env["EXPECTED_DIGEST"] = output.read_text().strip().split("=")[1]
+            archive = shutil.make_archive(str(Path(temp, "snapshot")), "gztar", cache)
+            current = json.loads((cache / "player-engine/current.json").read_text())
+            for case in ("empty", "empty-chunk", "legacy-only", "missing-chunk", "corrupt", "rewritten", "extra", "prefix", "valid"):
+                with self.subTest(case=case):
+                    shutil.rmtree(cache)
+                    shutil.unpack_archive(archive, cache, filter="data")
+                    chunk = cache / "_app/immutable/old.js"
+                    if case == "empty":
+                        for path in cache.rglob("*"):
+                            if path.is_file() and path.name != "checksums.json":
+                                path.write_bytes(b"")
+                    elif case == "empty-chunk":
+                        chunk.write_bytes(b"")
+                    elif case == "legacy-only":
+                        (cache / "player-engine" / current["wasm"]).unlink()
+                    elif case == "missing-chunk":
+                        chunk.unlink()
+                    elif case == "corrupt":
+                        (cache / "player-engine" / current["worklet"]).write_bytes(b"bad")
+                    elif case == "rewritten":
+                        chunk.write_bytes(b"bad")
+                        (cache / "checksums.json").unlink()
+                        subprocess.run([sys.executable, ROOT / ".github/scripts/web_asset_snapshot.py", "create", cache],
+                                       capture_output=True, check=True)
+                    elif case == "extra":
+                        (cache / "unrelated").write_text("bad")
+                    result = subprocess.run(["bash", "-c", verify["run"]], cwd=temp, capture_output=True,
+                                            env={**env, "EXACT_HIT": "false" if case == "prefix" else "true"})
+                    self.assertEqual(result.returncode == 0, case == "valid", result.stderr)
+            shutil.rmtree(root)
+            env["PREVIOUS_DIGEST"] = env["EXPECTED_DIGEST"]
+            build("new")
+            self.assertEqual((root / "_app/immutable/old.js").read_text(), "old")
+            self.assertEqual((root / "_app/immutable/new.js").read_text(), "new")
+            self.assertFalse((root / "checksums.json").exists())
+            self.assertFalse((cache / "_app/immutable/old.js").exists())
+
     def test_production_web_upload_always_writes_the_rum_token(self):
         import yaml
 
@@ -572,6 +669,8 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             stub = Path(temp, "npx")
             stub.write_text(
                 '#!/bin/bash\n'
+                'if [[ "$2 $3" == "versions deploy" ]]; then echo "$*" >> "$RUNNER_TEMP/deploy"; fi\n'
+                'if [[ "$2 $3" == "deployments status" ]]; then cat "$RUNNER_TEMP/split"; fi\n'
                 'if [[ "$2 $3" == "versions upload" ]]; then\n'
                 '  echo "$*" > "$STUB_ARGS"\n'
                 '  while [ "$1" != --secrets-file ]; do shift; done\n'
@@ -580,6 +679,27 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                 'fi\n'
             )
             stub.chmod(0o755)
+            previous = "11111111-1234-1234-1234-123456789abc"
+            candidate = "12345678-1234-1234-1234-123456789abc"
+            split = Path(temp, "split")
+            split.write_text(json.dumps({"versions": [{"version_id": previous, "percentage": 90},
+                                                       {"version_id": candidate, "percentage": 10}]}))
+            probe = Path(temp, "node")
+            probe.write_text("""#!/bin/bash
+set -eu
+[[ "$1" == tests/player-engine/member-probe.mjs && "$(cat)" == fixture ]]
+mode=$(cat "$HOME/mode")
+[[ "$mode" != missing ]] || exit 0
+status=0
+if [[ "$mode" == failed ]]; then status=1; mode=.; fi
+jq -n '{sha:env.PLAYER_SHA, version:env.PLAYER_CANDIDATE, measured:(now*1000),
+        member:{tab:env.PLAYER_TAB,protocol:3,pieces:[0,1,2]}, pos:22000, samples:925696, rms:0.34, silence:1}' | jq "$mode" > "$PLAYER_EVIDENCE"
+exit "$status"
+""")
+            probe.chmod(0o755)
+            mode = Path(temp, "mode")
+            mode.write_text(".")
+            deploy = Path(temp, "deploy")
             secrets = Path(temp, "web-secrets-seen.json")
             for value, expected in (("", "off"), ("ab" * 16, "ab" * 16)):
                 env = {"PATH": f"{temp}:/usr/bin:/bin", "RUNNER_TEMP": temp, "DEPLOY_SHA": "e" * 40,
@@ -592,6 +712,8 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                 env = {"PATH": f"{temp}:/usr/bin:/bin", "RUNNER_TEMP": temp, "DEPLOY_SHA": "e" * 40, "GITHUB_RUN_ID": "1",
                        "GITHUB_RUN_ATTEMPT": "1", "PROTECTED_PLAYER_PRODUCTION": value, "STUB_SECRETS": str(secrets),
                        "STUB_ARGS": str(args)}
+                env.update(PREVIOUS_VERSION=previous, HOME=temp, ASSET_DIGEST="c" * 64, PROBE_SESSION="fixture", PROBE_TRACK="track")
+                deploy.unlink(missing_ok=True)
                 args.unlink(missing_ok=True)
                 result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
                 if expected is None:
@@ -600,8 +722,35 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(f"--var PROTECTED_PLAYER:{expected} ", args.read_text())
-            self.assertEqual(sorted(p.name for p in Path(temp).iterdir()),
-                             ["npx", "web-secrets-seen.json", "web-upload.log"])
+                    calls = deploy.read_text().splitlines()
+                    self.assertIn("12345678-1234-1234-1234-123456789abc@100%", calls[-1])
+                    if expected == "off":
+                        self.assertEqual(len(calls), 1)
+                    else:
+                        self.assertEqual(len(calls), 2)
+                        self.assertIn("--message " + "c" * 64, args.read_text())
+                        self.assertIn(env["PREVIOUS_VERSION"] + "@90% 12345678-1234-1234-1234-123456789abc@10%", calls[0])
+            env["PROTECTED_PLAYER_PRODUCTION"] = "admin"
+            synthetic = "del(.member) | . + {before:2,fetched:[1,2],renewal:{protocol:2,rms:0.3},replacement:{protocol:3,rms:0.3}}"
+            for fault in [synthetic, "del(.member)", "failed", "missing", ".measured -= 120000", ".measured += 120000", '.sha = "other"',
+                          '.version = "old"', ".silence = 128", ".rms = 0", ".member.pieces = [0]", ".member.protocol = 2", '.member.tab = "stale"',
+                          "del(.samples)", ".,.", "error(1)"]:
+                with self.subTest(fault=fault):
+                    mode.write_text(fault)
+                    deploy.unlink(missing_ok=True)
+                    result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    calls = deploy.read_text().splitlines()
+                    self.assertEqual(len(calls), 2)
+                    self.assertIn(previous + "@100%", calls[-1])
+                    self.assertNotIn(candidate + "@100%", deploy.read_text())
+            mode.write_text(".")
+            split.write_text('{"versions":[]}')
+            deploy.unlink()
+            result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("@100%", deploy.read_text())
+            self.assertFalse(Path(temp, "web-secrets.json").exists())
 
 if __name__ == "__main__":
     unittest.main()
