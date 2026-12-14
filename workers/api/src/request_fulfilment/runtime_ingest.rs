@@ -37,6 +37,7 @@ use crate::{
 use super::{
     publication,
     pull::{refuse, retry},
+    service_admission::release_held,
     worker::{PULL_BUDGET_SECS, PULL_LANES},
     HandoffError, IngestStatus, VerifiedFile, DIGEST_RESERVED, OWNERLESS_CATALOGUE_SQL,
 };
@@ -357,7 +358,7 @@ impl<'a> ProgrammaticSink<'a> {
                         tags.track_row(),
                         prepared,
                         verified,
-                        (retain_until, self.cohort.as_ref()),
+                        retain_until,
                     )
                     .await
                 },
@@ -454,6 +455,18 @@ impl<'a> ProgrammaticSink<'a> {
         .await
     }
 
+    pub(super) async fn release(&self, tickets: &[String]) -> Result<(), HandoffError> {
+        bounded(async {
+            let mut writer = self.writer().await;
+            let policy = self.cohort.as_ref();
+            release_held(&mut writer, policy, &self.owner, tickets)
+                .await
+                .map(drop)
+                .map_err(|_| INGEST_UNAVAILABLE)
+        })
+        .await
+    }
+
     pub(super) async fn adopt_twin(
         &self,
         ticket: &str,
@@ -474,7 +487,7 @@ impl<'a> ProgrammaticSink<'a> {
                 tags.track_row(),
                 verified,
                 (&self.owner, scope.environment, scope.library),
-                (retain_until, self.cohort.as_ref()),
+                retain_until,
             )
             .await
             .map_err(upload_error)?;

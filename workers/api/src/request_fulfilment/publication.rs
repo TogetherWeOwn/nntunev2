@@ -12,10 +12,9 @@ use tokio_postgres::{
     Client, Transaction,
 };
 
-use super::{service_admission::admit_requesters, VerifiedFile};
+use super::{service_admission::hold, VerifiedFile};
 use crate::{
     ingest_session_caller::{PreparedUpload, UploadError},
-    private_listening::PrivateListening,
     storage_digest_read::uuid_text,
 };
 
@@ -91,7 +90,7 @@ pub(crate) async fn adopt_twin(
     track: TrackRow<'_>,
     verified: &VerifiedFile,
     (owner, environment, library): (&str, [u8; 16], [u8; 16]),
-    (retain_until, policy): (i64, Option<&PrivateListening>),
+    retain_until: i64,
 ) -> Result<Option<String>, UploadError> {
     use UploadError::{Refused, Unconfirmed};
     validate_track_row(&track).map_err(|_| Refused)?;
@@ -205,7 +204,7 @@ pub(crate) async fn adopt_twin(
     .await
     .map_err(|_| Unconfirmed)?
     .ok_or(Refused)?;
-    admit_requesters(tx, policy, owner, (&track_id, ticket)).await;
+    hold(tx, &track_id, ticket).await.map_err(|_| Unconfirmed)?;
     attach_reference(tx, &track_id, retain_until).await?;
     fence_owner(tx, owner).await?;
     Ok(Some(ticket.to_owned()))
@@ -270,7 +269,7 @@ pub(crate) async fn publish(
     track: TrackRow<'_>,
     prepared: &PreparedUpload<'_>,
     verified: &VerifiedCompletedReadback<'_, '_>,
-    (retain_until, policy): (i64, Option<&PrivateListening>),
+    retain_until: i64,
 ) -> Result<(), UploadError> {
     use UploadError::{Refused, Unconfirmed};
     let owner = prepared.scope.principal;
@@ -325,7 +324,7 @@ pub(crate) async fn publish(
             PublicationError::Refused => Refused,
             PublicationError::Indeterminate => Unconfirmed,
         })?;
-    admit_requesters(tx, policy, owner, (&track, ticket)).await;
+    hold(tx, &track, ticket).await.map_err(|_| Unconfirmed)?;
     attach_reference(tx, &track, retain_until).await?;
     fence_owner(tx, owner).await
 }

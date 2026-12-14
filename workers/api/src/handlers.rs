@@ -2446,6 +2446,49 @@ where
     }
 }
 
+/// The owner's whole-album upload (N17). Only the fulfilment owner may supply audio.
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn manual_album<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: Request,
+    env: &::worker::Env,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    use crate::request_fulfilment::manual_album::worker::{self as album, Failure, Route};
+    let Some(owner) = album::owner(env) else {
+        return not_found();
+    };
+    match ctx.authenticate_admin(&req, true).await {
+        Ok(actor) if actor.user_id == owner => {}
+        Ok(_) => return not_found(),
+        Err(response) => return response,
+    }
+    let outcome = match album::route(&req.method, &req.path) {
+        Some(Route::Track(release)) => album::upload_track(env, &owner, release, req.body).await,
+        Some(Route::Complete(release)) => album::complete(env, &owner, release).await,
+        None => return not_found(),
+    };
+    match outcome {
+        Ok(body) => json_response(200, body),
+        Err(Failure::NotTaggedFlac) => invalid_request(),
+        Err(Failure::Unavailable) => unavailable(),
+        Err(Failure::Refused(reason, extra)) => {
+            let error = crate::api_error::ApiError::by_code("conflict", "album upload refused");
+            let mut body = serde_json::json!(error);
+            body["reason"] = reason.into();
+            if let (Some(body), serde_json::Value::Object(extra)) = (body.as_object_mut(), extra) {
+                body.extend(extra);
+            }
+            json_response(409, body)
+        }
+    }
+}
+
 fn generic_auth() -> Response {
     json_response(
         401,

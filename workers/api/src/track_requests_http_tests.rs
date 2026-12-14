@@ -795,6 +795,7 @@ fn members_see_four_plain_progress_stages() {
     }
     assert_eq!(member_stage("open", Some("playable")), "ready");
     assert_eq!(member_stage("fulfilled", None), "ready");
+    assert_eq!(member_stage("open", Some("waiting")), "queued");
     assert_eq!(member_stage("open", Some("failed")), "not_found");
     assert_eq!(member_stage("open", Some("needs_review")), "not_found");
     assert_eq!(member_stage("declined", Some("fetching")), "not_found");

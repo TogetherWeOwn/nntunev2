@@ -1,6 +1,6 @@
 use nntune_music_source::{JobFile, MatchOutcome, MbTracklist, SignedLink, SourceTrack};
 
-use super::{FileProgress, StoreError, Target};
+use super::{FileProgress, StoreError, Target, VerifiedFile};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TargetHints {
@@ -75,6 +75,11 @@ pub struct HandoffError {
 
 #[allow(async_fn_in_trait)]
 pub trait IngestHandoff {
+    /// Downloads and fully verifies a file without publishing it. `None`
+    /// means it is already published or serving its position.
+    async fn check(&self, file: &PulledFile) -> Result<Option<VerifiedFile>, HandoffError>;
     async fn submit(&self, file: &PulledFile) -> Result<String, HandoffError>;
     async fn poll(&self, ticket: &str) -> Result<IngestStatus, HandoffError>;
+    /// Makes every held track of these tickets playable together (N16).
+    async fn release(&self, tickets: &[String]) -> Result<(), HandoffError>;
 }

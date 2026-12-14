@@ -3,6 +3,7 @@
 // only their term. A second tester keeps access and their price. Each identity has its own browser and signs in
 // through the app; timings and access snapshots print to the job log.
 
+import albumUploadMember from './album-upload-member.mjs';
 import requestSurfaces from './request-surfaces.mjs';
 
 const ARTIST_ID = 'e0bd49e1-760f-58d3-920b-73e458d6fc58';
@@ -224,6 +225,8 @@ export default async function walk(args) {
     await journey({ ...args, fresh });
     // B's request surfaces, on the minted member's own page.
     await requestSurfaces(args);
+    // D's member refusal on the owner's album upload.
+    await albumUploadMember(args);
   } catch (error) {
     await args.shot('walk-failed', pages.at(-1)).catch(() => {});
     for (const page of pages) {
