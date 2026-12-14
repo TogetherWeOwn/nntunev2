@@ -1098,9 +1098,11 @@ There is no staging environment. Label a same-repository PR `preview:site`
 and deploy its head to a disposable workers.dev site,
 `ts-nntunev2-pr<N>` — the `staging` Environment now exists only to hold the
 preview Cloudflare token and PlanetScale admin URL, approved once per run.
-Every push to the PR while the label is on redeploys the same site. Each
-site gets its own disposable PlanetScale database and runtime login,
-Hyperdrive, R2 bucket, queue, KV namespace and Worker-local secrets.
+Every push to the PR while the label is on redeploys the same site, except that
+a site whose first deploy failed before its app Worker was uploaded is removed
+and built again. Each site gets its own disposable PlanetScale database and
+runtime login, Hyperdrive, R2 bucket, queue, KV namespace and Worker-local
+secrets.
 
 Removing the label, or closing or merging the PR, tears the site down
 immediately
@@ -1177,8 +1179,8 @@ verifies the cookie through the site's own API. Production and staging never set
 it, and any other value keeps member pages refused with a 404.
 
 Previews also carry a small invented catalogue (not MusicBrainz data): artists
-`e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with a
-second pressing and a deluxe edition, another album, a single and an EP) and
+`e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with
+regional pressings and a deluxe edition, another album, a single and an EP) and
 `e565a316-6b55-5ae2-be3e-c92638159115` (Sample Duo: an album and its remaster,
 and an EP), at `/artist/<mbid>`. Its tracks are never playable, because that
 needs private-playback storage and cohort access a minted member lacks, so
