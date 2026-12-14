@@ -118,6 +118,8 @@ pub mod worker {
     use zeroize::Zeroizing;
 
     use super::StagePolicy;
+    use nntune_core::s3_storage_prefix::StoragePrefix;
+
     use crate::{
         handlers::{private_trial::registration::connect_role_in_database, StoreError},
         ingest_session_auth::{Action, Grant},
@@ -292,7 +294,10 @@ pub mod worker {
                 secret(env, &format!("{prefix}_SECRET_ACCESS_KEY"))?.to_string(),
             )
             .ok()?
-            .with_storage(database_target(env)?.storage_prefix(&bucket)?)?;
+            .with_storage(match database_target(env) {
+                Some(target) => target.storage_prefix(&bucket)?,
+                None => StoragePrefix::for_deployment(None, &bucket)?,
+            })?;
             Some((sender, bucket))
         }
 
