@@ -1115,6 +1115,16 @@ hourly sweep also retires any site left over from a closed, merged, idle or
 expired PR. A flow that needs a live API or real data is verified this way
 before merge, in place of the old staging deploy.
 
+### Database sessions
+
+Previews and production share one PS-5 cluster. Each preview's Hyperdrive keeps
+up to 5 sessions, the lowest it can be set to, until they have been idle for
+10 minutes. Preview deploys therefore run one at a time, and
+[`preview_sessions.py`](../.github/scripts/preview_sessions.py) closes idle
+preview sessions before and after each one. Its two `Database sessions` log
+lines show what held the cluster. A site nobody is deploying still takes up to
+5 sessions while someone is using it.
+
 ### Signed-in checks on a preview
 
 Every preview arms the mint seam from
