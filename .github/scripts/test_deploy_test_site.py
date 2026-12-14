@@ -154,6 +154,7 @@ class PreviewRerun(unittest.TestCase):
             'PGHOST': 'db.invalid', 'PGPORT': '5432', 'PGUSER': 'admin.branch',
         }))
         self.db = self.enterContext(patch.object(site, 'connect')).return_value
+        self.enterContext(patch.object(site, 'make_room'))
         marker = site.MARKER + '2026-12-10T12:00:00+00:00'
         self.catalog = {'database': True, 'runtime': True, 'owned': True, 'isolated': True,
                         'db_marker': marker, 'role_marker': marker}
