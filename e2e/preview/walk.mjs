@@ -1,10 +1,14 @@
 // Signed-in proof for a PR preview, run by deploy-test-site.yml after SMOKE PASS (see docs/ops.md, "Browser proof in CI").
 // Private tester access: an invited stranger signs up normally, the owner gives them the hidden tester plan, then ends
-// only their term. A second tester keeps access and their price. Timings print to the job log.
+// only their term. A second tester keeps access and their price. Each identity has its own browser and signs in
+// through the app; timings and access snapshots print to the job log.
 
-const ARTIST = '/artist/e0bd49e1-760f-58d3-920b-73e458d6fc58';
+const ARTIST_ID = 'e0bd49e1-760f-58d3-920b-73e458d6fc58';
+const ARTIST = `/artist/${ARTIST_ID}`;
 const SESSION = '__Host-nntune-session';
 const PLAN = 'tester';
+// The preview's request owner has a fixed id, so a reused database already holds it.
+const OWNER_EMAIL = 'preview-request-owner@example.test';
 
 const mailbox = (who) => `${who}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}@example.test`;
 
@@ -17,13 +21,23 @@ async function post(page, path, body) {
   }, [path, body]);
 }
 
-async function get(page, path) {
-  return page.evaluate(async (path) => {
-    const response = await fetch(path, { credentials: 'include' });
+// Calls the API the way the app does: the bound routes carry the session binding header, the rest do not.
+async function api(page, method, path, body) {
+  return page.evaluate(async ([method, path, body]) => {
+    const headers = { 'content-type': 'application/json' };
+    let bindingStatus = null;
+    if (path.startsWith('/v1/admin/') || path === '/v1/me/track-requests' || path === '/v1/plays') {
+      const bound = await fetch('/v1/me/likes/session', { credentials: 'include' });
+      bindingStatus = bound.status;
+      const binding = (await bound.json().catch(() => ({})))?.session_binding;
+      if (typeof binding === 'string') headers['x-nntune-session-binding'] = binding;
+    }
+    if (path === '/v1/plays') headers['x-nntune-browser-playback'] = '1';
+    const response = await fetch(path, { method, headers, credentials: 'include', ...(body && { body: JSON.stringify(body) }) });
     let json = null;
     try { json = await response.json(); } catch {}
-    return { status: response.status, json };
-  }, path);
+    return { status: response.status, json, bindingStatus };
+  }, [method, path, body ?? null]);
 }
 
 async function open(page, origin, path) {
@@ -31,35 +45,8 @@ async function open(page, origin, path) {
   await page.locator('html[data-hydrated]').waitFor();
 }
 
-async function session(page) {
-  return (await page.context().cookies()).find((cookie) => cookie.name === SESSION)?.value;
-}
+const session = async (page) => (await page.context().cookies()).find((cookie) => cookie.name === SESSION)?.value;
 
-async function become(page, origin, value) {
-  await page.context().clearCookies();
-  if (value) await page.context().addCookies([{ name: SESSION, value, url: origin, secure: true }]);
-}
-
-// The preview's request owner has a fixed id, so a reused database already holds it: sign in instead.
-const OWNER_EMAIL = 'preview-request-owner@example.test';
-
-async function ownerSession(page, origin) {
-  await open(page, origin, '/');
-  const minted = await post(page, '/api/test-accounts', { email: OWNER_EMAIL, role: 'admin' });
-  if (minted.status === 201 && typeof minted.json?.session === 'string') return minted.json.session;
-  if (minted.status !== 422) throw new Error(`owner mint failed (HTTP ${minted.status})`);
-  await become(page, origin, null);
-  await signIn(page, origin, OWNER_EMAIL);
-  return session(page);
-}
-
-async function mintMember(page) {
-  const minted = await post(page, '/api/test-accounts', { email: mailbox('member') });
-  if (minted.status !== 201 || typeof minted.json?.session !== 'string') throw new Error(`member mint failed (HTTP ${minted.status})`);
-  return { session: minted.json.session, email: minted.json.email };
-}
-
-// The seam returns the latest code for the address, so a sign-in waits for one newer than the signup code.
 async function emailCode(page, email, previous = null) {
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const found = await post(page, '/api/test-codes', { email });
@@ -70,18 +57,40 @@ async function emailCode(page, email, previous = null) {
   throw new Error('no email code issued');
 }
 
+// Creates the account only; every identity then signs in through the app. The owner may already exist.
+async function mint(page, email, role) {
+  const minted = await post(page, '/api/test-accounts', { email, ...(role && { role }) });
+  if (minted.status !== 201 && !(role === 'admin' && minted.status === 422)) throw new Error(`mint failed (HTTP ${minted.status})`);
+}
+
+// The app's own email sign-in. The seam returns the latest code, so wait for one newer than any earlier code.
+async function signIn(page, origin, email) {
+  await open(page, origin, '/login');
+  const previous = (await post(page, '/api/test-codes', { email })).json?.magic_token ?? null;
+  await page.locator('#login-email').fill(email);
+  await page.getByRole('button', { name: 'Email me a sign-in link' }).click();
+  const token = await emailCode(page, email, previous);
+  await open(page, origin, `/auth/magic?token=${encodeURIComponent(token)}`);
+  await page.getByRole('button', { name: /sign in|continue/i }).first().click();
+  await page.waitForURL(/\/(library|account\/billing|pricing)/, { timeout: 30_000 });
+}
+
+async function signOut(page, origin) {
+  await open(page, origin, '/account/security');
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await page.waitForURL(/\/login/, { timeout: 15_000 });
+}
+
+async function inviteFormShown(page, origin) {
+  await open(page, origin, '/admin/invites/issue');
+  return page.locator('#invite-email').waitFor({ timeout: 10_000 }).then(() => true, () => false);
+}
+
 async function issueInvite(page, origin, email) {
-  // The page sometimes loses its admin check while loading and asks to be reopened (a race outside this change).
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    await open(page, origin, '/admin/invites/issue');
-    const ready = await page.locator('#invite-email').waitFor({ timeout: 10_000 }).then(() => true, () => false);
-    if (ready) break;
-    console.log('invite page unavailable, reopening');
-  }
+  await open(page, origin, '/admin/invites/issue');
   await page.locator('#invite-email').fill(email);
   await page.getByRole('button', { name: 'Create invite' }).click();
-  const link = await page.locator('#invite-link').inputValue();
-  return link;
+  return page.locator('#invite-link').inputValue();
 }
 
 async function signUp(page, link, email) {
@@ -98,17 +107,6 @@ async function signUp(page, link, email) {
   await page.getByLabel('Email code').fill(code);
   await page.getByRole('button', { name: 'Finish creating account' }).click();
   await page.waitForURL(/\/(account\/billing|library)/, { timeout: 30_000 });
-}
-
-async function signIn(page, origin, email) {
-  await open(page, origin, '/login');
-  const previous = (await post(page, '/api/test-codes', { email })).json?.magic_token ?? null;
-  await page.locator('#login-email').fill(email);
-  await page.getByRole('button', { name: 'Email me a sign-in link' }).click();
-  const token = await emailCode(page, email, previous);
-  await open(page, origin, `/auth/magic?token=${encodeURIComponent(token)}`);
-  await page.getByRole('button', { name: /sign in|continue/i }).first().click();
-  await page.waitForURL(/\/library/, { timeout: 30_000 });
 }
 
 async function tick(box, want) {
@@ -156,160 +154,227 @@ async function assign(page, origin, email) {
 }
 
 async function plans(page) {
-  const read = await get(page, '/v1/admin/plans');
+  const read = await api(page, 'GET', '/v1/admin/plans');
   return read.status === 200 ? read.json : null;
 }
 
-async function requestEligible(page) {
-  const read = await page.evaluate(async () => {
-    const bound = await (await fetch('/v1/me/likes/session', { credentials: 'include' })).json().catch(() => ({}));
-    const response = await fetch('/v1/me/track-requests', { credentials: 'include', headers: { 'x-nntune-session-binding': String(bound.session_binding) } });
-    return { status: response.status, json: await response.json().catch(() => null) };
-  });
-  if (read.status !== 200) console.log(`track-requests probe HTTP ${read.status}`);
-  return read.status === 200 && read.json?.eligible === true;
+// What one member can do right now, through the same routes the app uses.
+async function access(page) {
+  const library = await api(page, 'GET', '/v1/library');
+  const artist = await api(page, 'GET', `/v1/artists/${ARTIST_ID}`);
+  const requests = await api(page, 'GET', '/v1/me/track-requests');
+  const play = await api(page, 'POST', '/v1/plays', { track_id: 'trk_preview_probe', session_id: crypto.randomUUID() });
+  return {
+    library: library.status, libraryReason: library.json?.reason, artist: artist.status,
+    canRequest: requests.status === 200 && requests.json?.eligible === true, requestsStatus: requests.status,
+    play: play.status, playCode: play.json?.code ?? play.json?.error, bindingStatus: play.bindingStatus,
+  };
 }
 
-async function playRefusal(page) {
-  const played = await post(page, '/v1/plays', { track_id: 'trk_preview_probe', session_id: crypto.randomUUID() });
-  return { status: played.status, code: played.json?.code ?? played.json?.error, reason: played.json?.reason };
+const shown = (who, stage, seen) =>
+  console.log(`access ${who} ${stage}: library ${seen.library}${seen.libraryReason ? ` ${seen.libraryReason}` : ''}, artist ${seen.artist}, ` +
+    `requests ${seen.canRequest ? 'yes' : `no (${seen.requestsStatus})`}, play ${seen.play} ${seen.playCode ?? ''}`);
+
+// Time until the artist page shows its heading, or the paywall shows instead.
+async function timeToAccess(page, origin) {
+  const start = Date.now();
+  await page.goto(`${origin}${ARTIST}`, { waitUntil: 'domcontentloaded' });
+  await page.locator('html[data-hydrated]').waitFor();
+  const outcome = await Promise.race([
+    page.getByRole('heading', { level: 1 }).first().waitFor({ timeout: 20_000 }).then(() => 'page'),
+    page.getByText(/choose a plan|subscription|subscribe/i).first().waitFor({ timeout: 20_000 }).then(() => 'paywall'),
+  ]).catch(() => 'none');
+  return `${Date.now() - start}ms ${outcome}`;
+}
+
+async function until(test, limitMs = 20_000) {
+  const start = Date.now();
+  while (Date.now() - start < limitMs) {
+    if (await test()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return false;
+}
+
+function watch(page, who) {
+  page.on('response', (response) => {
+    const { pathname } = new URL(response.url());
+    if (/^\/(v1|api)\//.test(pathname) && !pathname.startsWith('/api/test-') && pathname !== '/v1/me/likes/session') {
+      console.log(`api ${who} ${response.request().method()} ${pathname} ${response.status()}`);
+    }
+  });
+  page.on('pageerror', (error) => console.log(`page error ${who}: ${String(error.message).split('\n')[0]}`));
 }
 
 export default async function walk(args) {
+  const pages = [args.page];
+  const fresh = async () => {
+    const opened = await args.fresh();
+    pages.push(opened);
+    return opened;
+  };
   try {
-    await journey(args);
+    await journey({ ...args, fresh });
   } catch (error) {
-    await args.shot('walk-failed').catch(() => {});
-    const alerts = await args.page.getByRole('alert').allInnerTexts().catch(() => []);
-    for (const text of alerts) console.log(`page alert: ${text}`);
+    await args.shot('walk-failed', pages.at(-1)).catch(() => {});
+    for (const page of pages) {
+      for (const text of await page.getByRole('alert').allInnerTexts().catch(() => [])) console.log(`page alert: ${text}`);
+    }
     throw error;
   }
 }
 
-async function journey({ page, origin, shot, check }) {
-  page.on('response', (response) => {
-    const { pathname } = new URL(response.url());
-    if (/^\/(v1|api)\//.test(pathname) && !pathname.startsWith('/api/test-')) console.log(`api ${response.request().method()} ${pathname} ${response.status()}`);
-  });
-  page.on('pageerror', (error) => console.log(`page error: ${String(error.message).split('\n')[0]}`));
+async function journey({ page: probe, origin, shot, check, fresh }) {
   const timings = [];
-  const time = async (name, action) => {
+  const timed = async (name, action) => {
     const start = Date.now();
     const result = await action();
     timings.push(`${name} ${Date.now() - start}ms`);
     return result;
   };
+  watch(probe, 'probe');
+  await probe.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
 
-  // Owner: create the hidden tester plan with very high limits and requests on.
-  const owner = await ownerSession(page, origin);
-  await become(page, origin, owner);
-  await savePlan(page, origin, { id: PLAN, priceCents: 0, streamHoursMonth: 100000, maxConcurrentStreams: 1, hidden: true, enabled: true });
-  await enableRequests(page, origin, PLAN);
-  const created = (await plans(page))?.plans?.find((plan) => plan.id === PLAN);
+  // Owner: own browser, the app's email sign-in. The invite page must work here, or this is a product bug.
+  const owner = await fresh();
+  watch(owner, 'owner');
+  await mint(probe, OWNER_EMAIL, 'admin');
+  await timed('owner-sign-in', () => signIn(owner, origin, OWNER_EMAIL));
+  const ownerInvitePage = await inviteFormShown(owner, origin);
+  check('owner-normal-sign-in-invite-page-works', ownerInvitePage);
+  if (!ownerInvitePage) throw new Error('invite page unavailable to an owner signed in normally');
+
+  // The earlier walk's shape, logged for comparison: the owner signs in, then the cookie is put back in place.
+  await probe.context().clearCookies();
+  await signIn(probe, origin, OWNER_EMAIL);
+  const ownerCookie = await session(probe);
+  await probe.context().clearCookies();
+  await probe.context().addCookies([{ name: SESSION, value: ownerCookie, url: origin, secure: true }]);
+  console.log(`cookie-swap probe: invite page ${(await inviteFormShown(probe, origin)) ? 'available' : 'unavailable'}`);
+  await probe.context().clearCookies();
+
+  // The hidden tester plan, with very high limits and requests on.
+  await savePlan(owner, origin, { id: PLAN, priceCents: 0, streamHoursMonth: 100000, maxConcurrentStreams: 1, hidden: true, enabled: true });
+  await enableRequests(owner, origin, PLAN);
+  const created = (await plans(owner))?.plans?.find((plan) => plan.id === PLAN);
   check('owner-created-hidden-tester-plan', created?.hidden === true && created?.enabled === true && created?.streamHoursMonth === 100000);
-  await shot('owner-plans-tester-created');
+  await shot('owner-plans-tester-created', owner);
+  const listed = await owner.evaluate(async () => (await fetch('/v1/plans')).json().catch(() => null));
+  check('tester-plan-absent-from-public-plans', Array.isArray(listed?.plans) && !listed.plans.some((plan) => plan.id === PLAN));
 
-  // Hidden from public selection.
-  const publicPlans = await get(page, '/v1/plans');
-  check('tester-plan-absent-from-public-plans', publicPlans.status === 200 && !publicPlans.json?.plans?.some((plan) => plan.id === PLAN));
-
-  // An isolated invitation for a stranger, followed through normal signup with no pre-created account.
+  // An isolated invitation for a stranger, followed through normal signup in their own browser.
   const testerEmail = mailbox('tester');
-  const link = await issueInvite(page, origin, testerEmail);
+  const link = await issueInvite(owner, origin, testerEmail);
   check('owner-issued-single-invite', /#invite=/.test(link));
-  await become(page, origin, null);
-  await time('signup-to-account', () => signUp(page, link, testerEmail));
-  const tester = await session(page);
-  check('tester-signed-up-through-invite', Boolean(tester));
-  check('tester-not-eligible-before-plan', !(await requestEligible(page)));
-  await shot('tester-after-signup');
+  const tester = await fresh();
+  watch(tester, 'tester');
+  await timed('tester-signup-to-account', () => signUp(tester, link, testerEmail));
+  check('tester-signed-up-through-invite', Boolean(await session(tester)));
+  const signedUp = await access(tester);
+  shown('tester', 'after signup, before plan', signedUp);
+  check('tester-cannot-request-before-plan', signedUp.requestsStatus === 200 && !signedUp.canRequest);
+  timings.push(`tester-artist-page-before-plan ${await timeToAccess(tester, origin)}`);
+  await shot('tester-after-signup', tester);
 
-  // A member cannot give themselves the hidden plan.
-  const selfAssign = await page.evaluate(async (email) => (await fetch('/v1/admin/members/plan', {
-    method: 'PUT', headers: { 'content-type': 'application/json' }, credentials: 'include',
-    body: JSON.stringify({ email, planId: 'tester', endsAt: null }),
-  })).status, testerEmail);
-  check('member-self-assignment-refused', selfAssign === 404);
-  const checkout = await post(page, '/v1/billing/checkout', { planId: PLAN });
+  // A member cannot give themselves the hidden plan or buy it.
+  const selfAssign = await api(tester, 'PUT', '/v1/admin/members/plan', { email: testerEmail, planId: PLAN, endsAt: null });
+  check('member-self-assignment-refused', selfAssign.status === 404);
+  const checkout = await api(tester, 'POST', '/v1/billing/checkout', { planId: PLAN });
   check('member-checkout-of-hidden-plan-refused', checkout.status >= 400 && checkout.status !== 500);
-  await open(page, origin, '/pricing');
-  check('pricing-hides-tester-plan', !(await page.getByText(PLAN, { exact: true }).count()));
-  await shot('tester-pricing-without-hidden-plan');
+  console.log(`self-service refusals: assign ${selfAssign.status}, checkout ${checkout.status} ${checkout.json?.code ?? checkout.json?.error ?? ''}`);
+  await open(tester, origin, '/pricing');
+  check('pricing-hides-tester-plan', !(await tester.getByText(PLAN, { exact: true }).count()));
+  await shot('tester-pricing-without-hidden-plan', tester);
 
-  // Second member, then the owner assigns the tester plan to both without checkout.
-  await become(page, origin, owner);
-  const second = await mintMember(page);
-  await assign(page, origin, testerEmail);
+  // A second member in their own browser.
+  const secondEmail = mailbox('member');
+  await mint(probe, secondEmail);
+  const second = await fresh();
+  watch(second, 'second');
+  await signIn(second, origin, secondEmail);
+  shown('second', 'before plan', await access(second));
+
+  // The owner assigns the tester plan to both without checkout.
+  await assign(owner, origin, testerEmail);
   const assignedAt = Date.now();
-  await assign(page, origin, second.email);
-  const before = await plans(page);
+  const granted = await until(async () => (await access(tester)).canRequest);
+  timings.push(`assign-to-tester-request-access ${granted ? `${Date.now() - assignedAt}ms` : 'not within 20s'}`);
+  await assign(owner, origin, secondEmail);
+  const before = await plans(owner);
   const testerRow = before?.assignments?.find((row) => row.email === testerEmail);
-  const secondRow = before?.assignments?.find((row) => row.email === second.email);
-  check('owner-assigned-tester-plan', testerRow?.planId === PLAN && testerRow?.active === true && testerRow?.endsAt === null);
-  check('assignment-shows-tracked-use', typeof testerRow?.streamSecondsMonth === 'number' && typeof testerRow?.requestsMonth === 'number');
-  await shot('owner-members-assigned');
+  const secondRow = before?.assignments?.find((row) => row.email === secondEmail);
+  check('owner-assigned-tester-plan', testerRow?.planId === PLAN && testerRow?.active === true && testerRow?.endsAt === null &&
+    secondRow?.planId === PLAN && secondRow?.active === true);
+  check('assignment-shows-limits-and-tracked-use', typeof testerRow?.streamSecondsMonth === 'number' && typeof testerRow?.requestsMonth === 'number' &&
+    Boolean(before?.plans?.some((plan) => plan.id === PLAN && plan.streamHoursMonth === 100000)));
+  await shot('owner-members-assigned', owner);
 
-  await become(page, origin, tester);
-  const eligible = await requestEligible(page);
-  timings.push(`assign-to-access ${Date.now() - assignedAt}ms`);
-  check('tester-can-request-after-assignment', eligible);
-  await open(page, origin, ARTIST);
-  const ask = page.getByRole('button', { name: /^Request / }).first();
+  const assigned = await access(tester);
+  shown('tester', 'after assignment', assigned);
+  check('tester-can-request-after-assignment', assigned.canRequest);
+  timings.push(`tester-artist-page-after-plan ${await timeToAccess(tester, origin)}`);
+  const ask = tester.getByRole('button', { name: /^Request / }).first();
   if (await ask.count()) {
     await ask.click();
-    check('tester-request-sent', await page.getByText('Requested').first().waitFor({ timeout: 15_000 }).then(() => true, () => false));
+    check('tester-request-sent', await tester.getByText('Requested').first().waitFor({ timeout: 15_000 }).then(() => true, () => false));
   } else {
     check('tester-request-button-present', false);
   }
-  await shot('tester-requested');
-  await become(page, origin, owner);
-  const used = (await plans(page))?.assignments?.find((row) => row.email === testerEmail);
+  await shot('tester-requested', tester);
+  const used = (await plans(owner))?.assignments?.find((row) => row.email === testerEmail);
   check('tester-request-counted', used?.requestsMonth >= 1);
+  console.log(`tracked use for tester: requests ${used?.requestsMonth}, stream seconds ${used?.streamSecondsMonth}`);
 
   // Price change: continuing members keep their price; a new assignment takes the new one.
-  await savePlan(page, origin, { id: PLAN, priceCents: 500, streamHoursMonth: 100000, maxConcurrentStreams: 1, hidden: true, enabled: true });
-  const third = await mintMember(page);
-  await assign(page, origin, third.email);
-  const repriced = await plans(page);
-  check('continuing-tester-keeps-price', repriced?.assignments?.find((row) => row.email === second.email)?.priceCents === secondRow?.priceCents);
-  check('new-assignment-takes-new-price', repriced?.assignments?.find((row) => row.email === third.email)?.priceCents === 500);
-  await shot('owner-price-change');
+  await savePlan(owner, origin, { id: PLAN, priceCents: 500, streamHoursMonth: 100000, maxConcurrentStreams: 1, hidden: true, enabled: true });
+  const thirdEmail = mailbox('member');
+  await mint(probe, thirdEmail);
+  await assign(owner, origin, thirdEmail);
+  const repriced = await plans(owner);
+  const priceOf = (email) => repriced?.assignments?.find((row) => row.email === email)?.priceCents;
+  check('continuing-tester-keeps-price', priceOf(secondEmail) === secondRow?.priceCents && priceOf(testerEmail) === testerRow?.priceCents);
+  check('new-assignment-takes-new-price', priceOf(thirdEmail) === 500);
+  console.log(`prices after edit: tester ${priceOf(testerEmail)}, second ${priceOf(secondEmail)}, new ${priceOf(thirdEmail)}`);
+  timings.push(`second-artist-page-after-price-change ${await timeToAccess(second, origin)}`);
+  await shot('owner-price-change', owner);
 
-  // End only the first tester's term.
-  await open(page, origin, '/admin/plans');
-  await page.getByRole('button', { name: `End term: ${testerEmail}`, exact: true }).click();
-  await page.getByRole('button', { name: `Confirm end term: ${testerEmail}`, exact: true }).click();
-  await page.waitForTimeout(1500);
+  // End only the tester's term.
+  await open(owner, origin, '/admin/plans');
+  await owner.getByRole('button', { name: `End term: ${testerEmail}`, exact: true }).click();
+  await owner.getByRole('button', { name: `Confirm end term: ${testerEmail}`, exact: true }).click();
   const endedAt = Date.now();
-  const after = await plans(page);
+  const lapsed = await until(async () => (await access(tester)).library === 402);
+  timings.push(`end-to-tester-refusal ${lapsed ? `${Date.now() - endedAt}ms` : 'not within 20s'}`);
+  const after = await plans(owner);
   check('tester-term-ended', after?.assignments?.find((one) => one.email === testerEmail)?.active === false);
-  check('tester-plan-still-exists', after?.plans?.some((plan) => plan.id === PLAN));
-  check('second-member-still-active', after?.assignments?.find((one) => one.email === second.email)?.active === true);
-  await shot('owner-term-ended');
+  check('tester-plan-still-exists', Boolean(after?.plans?.some((plan) => plan.id === PLAN)));
+  check('second-member-still-active', after?.assignments?.find((one) => one.email === secondEmail)?.active === true);
+  await shot('owner-term-ended', owner);
 
-  // Ended tester: a fresh sign-in works, everything else is refused.
-  await become(page, origin, null);
-  await time('ended-sign-in', () => signIn(page, origin, testerEmail));
-  const library = await get(page, '/v1/library');
-  timings.push(`end-to-refusal ${Date.now() - endedAt}ms`);
-  check('ended-library-refused', library.status === 402 && library.json?.reason === 'lapsed');
-  check('ended-catalogue-refused', (await get(page, `/v1${ARTIST.replace('/artist/', '/artists/')}`)).status === 402);
-  check('ended-requests-refused', !(await requestEligible(page)));
-  const endedPlay = await playRefusal(page);
-  check('ended-playback-refused', endedPlay.status === 402 || endedPlay.status === 403);
-  await open(page, origin, '/library');
-  await shot('ended-tester-library-paywall');
-  await open(page, origin, '/account/billing');
-  await shot('ended-tester-billing');
+  // The tester signs out and back in through the app: sign-in works, everything else is refused.
+  check('ended-tester-signed-out', await signOut(tester, origin).then(() => true, () => false));
+  await timed('ended-tester-sign-in', () => signIn(tester, origin, testerEmail));
+  check('ended-tester-can-sign-in', Boolean(await session(tester)));
+  const ended = await access(tester);
+  shown('tester', 'after term ended', ended);
+  check('ended-library-refused', ended.library === 402 && ended.libraryReason === 'lapsed');
+  check('ended-catalogue-refused', ended.artist === 402);
+  check('ended-requests-refused', !ended.canRequest);
+  check('ended-playback-refused', ended.play === 402 || ended.bindingStatus === 402);
+  timings.push(`ended-tester-artist-page ${await timeToAccess(tester, origin)}`);
+  await shot('ended-tester-artist-refused', tester);
+  await open(tester, origin, '/library');
+  await shot('ended-tester-library-paywall', tester);
 
-  // Second tester keeps access.
-  await become(page, origin, second.session);
-  check('second-library-open', (await get(page, '/v1/library')).status === 200);
-  check('second-can-still-request', await requestEligible(page));
-  const secondPlay = await playRefusal(page);
-  check('second-playback-not-refused-for-access', secondPlay.status !== 402 && secondPlay.code !== 'subscription_required');
-  await open(page, origin, ARTIST);
-  await shot('second-tester-still-browsing');
+  // The second member keeps access in their own browser.
+  const kept = await access(second);
+  shown('second', 'after tester term ended', kept);
+  check('second-library-open', kept.library === 200);
+  check('second-catalogue-open', kept.artist === 200);
+  check('second-can-still-request', kept.canRequest);
+  check('second-playback-not-refused-for-access', kept.play !== 402 && kept.playCode !== 'subscription_required');
+  timings.push(`second-artist-page-after-tester-ended ${await timeToAccess(second, origin)}`);
+  await shot('second-tester-still-browsing', second);
 
-  console.log(`timings: ${timings.join(', ')}; ended play ${endedPlay.status} ${endedPlay.code ?? ''} ${endedPlay.reason ?? ''}; second play ${secondPlay.status} ${secondPlay.code ?? ''}`);
+  console.log(`timings: ${timings.join(', ')}`);
 }

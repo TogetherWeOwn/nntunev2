@@ -307,6 +307,43 @@ async fn paid_subscription_outranks_a_term_and_reinstates_an_ended_member() {
 }
 
 #[tokio::test]
+async fn an_open_term_outranks_a_stale_past_due_or_unpaid_payment() {
+    let mut client = database("owner_plans_open_term_outranks_stale_payment").await;
+    fresh(&client, "opd", &["opd-past-due", "opd-unpaid", "opd-ended"]).await;
+    put(&mut client, "opd-vip", input(0)).await;
+    for (user, status) in [("opd-past-due", "past_due"), ("opd-unpaid", "unpaid")] {
+        assign(&mut client, user, "opd-vip", None).await;
+        stripe_subscription(&client, user, "plus", status, "price_opd").await;
+        assert_eq!(
+            entitlement(&client, user, NOW + 1).await.0,
+            EffectivePlan {
+                plan: "opd-vip".into(),
+                entitled: true
+            },
+            "an open term keeps {status} member {user} listening"
+        );
+    }
+
+    assign(&mut client, "opd-ended", "opd-vip", None).await;
+    end_assignment_on(&mut client, ADMIN, "opd-ended", IP, NOW)
+        .await
+        .unwrap();
+    stripe_subscription(&client, "opd-ended", "plus", "past_due", "price_opd").await;
+    let chosen: String = client
+        .query_one(
+            billing::subscription_live_select_statement(),
+            &[&"opd-ended"],
+        )
+        .await
+        .unwrap()
+        .get("status");
+    assert_eq!(
+        chosen, "past_due",
+        "an ended term leaves a past_due payment and its grace in charge"
+    );
+}
+
+#[tokio::test]
 async fn price_edits_never_change_a_term_or_a_continuing_subscription() {
     let mut client = database("owner_plans_price_edits_never_change_a_term_or_a_c").await;
     fresh(&client, "opc", &["opc-old", "opc-new", "opc-payer"]).await;

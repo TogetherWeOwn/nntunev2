@@ -135,11 +135,11 @@ pub fn subscription_stripe_live_select_statement() -> &'static str {
     "SELECT plan_id, status, cancel_at_period_end, EXTRACT(EPOCH FROM paid_through_at)::BIGINT AS paid_through_at_unix, EXTRACT(EPOCH FROM grace_until)::BIGINT AS grace_until_unix, EXTRACT(EPOCH FROM current_period_end)::BIGINT AS current_period_end_unix FROM subscriptions WHERE user_id = $1 AND status IN ('incomplete', 'active', 'past_due', 'unpaid', 'paused')"
 }
 
-/// One entitlement row: an `active`/`past_due` subscription, else the owner
-/// term as status `assigned` (paid through `ends_at`), else another live row.
-/// Payment reinstates an ended term; a started checkout never hides one.
+/// One entitlement row: an `active` subscription, an open owner term (status
+/// `assigned`, paid through `ends_at`), `past_due`, an ended term, then the rest.
+/// Payment reinstates an ended term; a stale payment row never hides an open one.
 pub fn subscription_live_select_statement() -> &'static str {
-    "SELECT plan_id, status, cancel_at_period_end, paid_through_at_unix, grace_until_unix, current_period_end_unix FROM (SELECT 0 AS rank, plan_id, status, cancel_at_period_end, EXTRACT(EPOCH FROM paid_through_at)::BIGINT AS paid_through_at_unix, EXTRACT(EPOCH FROM grace_until)::BIGINT AS grace_until_unix, EXTRACT(EPOCH FROM current_period_end)::BIGINT AS current_period_end_unix FROM subscriptions WHERE user_id = $1 AND status IN ('active', 'past_due') UNION ALL SELECT 1, plan_id, 'assigned', TRUE, ends_at, NULL::BIGINT, ends_at FROM plan_assignments WHERE user_id = $1 UNION ALL SELECT 2, plan_id, status, cancel_at_period_end, EXTRACT(EPOCH FROM paid_through_at)::BIGINT, EXTRACT(EPOCH FROM grace_until)::BIGINT, EXTRACT(EPOCH FROM current_period_end)::BIGINT FROM subscriptions WHERE user_id = $1 AND status IN ('incomplete', 'unpaid', 'paused')) live ORDER BY rank LIMIT 1"
+    "SELECT plan_id, status, cancel_at_period_end, paid_through_at_unix, grace_until_unix, current_period_end_unix FROM (SELECT CASE WHEN status = 'active' THEN 0 ELSE 2 END AS rank, plan_id, status, cancel_at_period_end, EXTRACT(EPOCH FROM paid_through_at)::BIGINT AS paid_through_at_unix, EXTRACT(EPOCH FROM grace_until)::BIGINT AS grace_until_unix, EXTRACT(EPOCH FROM current_period_end)::BIGINT AS current_period_end_unix FROM subscriptions WHERE user_id = $1 AND status IN ('active', 'past_due') UNION ALL SELECT CASE WHEN ends_at IS NULL OR ends_at > EXTRACT(EPOCH FROM clock_timestamp()) THEN 1 ELSE 3 END, plan_id, 'assigned', TRUE, ends_at, NULL::BIGINT, ends_at FROM plan_assignments WHERE user_id = $1 UNION ALL SELECT 4, plan_id, status, cancel_at_period_end, EXTRACT(EPOCH FROM paid_through_at)::BIGINT, EXTRACT(EPOCH FROM grace_until)::BIGINT, EXTRACT(EPOCH FROM current_period_end)::BIGINT FROM subscriptions WHERE user_id = $1 AND status IN ('incomplete', 'unpaid', 'paused')) live ORDER BY rank LIMIT 1"
 }
 
 pub fn subscription_any_select_statement() -> &'static str {
