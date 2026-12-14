@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
+import { PUBLIC_PLANS, servePublicPlans } from './fixtures/public-plans.js';
 
 const CHECKOUT_ROUTE = '**/v1/billing/checkout';
 const MOCKED_CHECKOUT_URL = 'https://checkout.stripe.com/session/fixture';
@@ -154,6 +155,10 @@ async function expectExactlyOneRequestAfterSettling(
 	await page.waitForTimeout(300);
 	expect(requests, 'exactly one checkout request may be in flight').toHaveLength(1);
 }
+
+test.beforeEach(async ({ page }) => {
+	await servePublicPlans(page);
+});
 
 test('held checkout: mouse activation of another plan issues no second request', async ({
 	page
@@ -348,4 +353,37 @@ test('an authoritative unmapped plan stays visible without checkout', async ({ p
 	const plus = planCard(page, 'Plus');
 	await expect(plus.getByText('Unavailable', { exact: true })).toBeVisible();
 	await expect(plus.getByRole('button')).toHaveCount(0);
+});
+
+// A disabled plan must never appear, even briefly: /pricing shows nothing until /v1/plans answers.
+test('while plans load, no plan card or checkout button is shown', async ({ page }) => {
+	let answer!: () => void;
+	const held = new Promise<void>((resolve) => { answer = resolve; });
+	await page.route('**/v1/plans', async (route) => {
+		await held;
+		await route.fulfill({ json: { plans: PUBLIC_PLANS } });
+	});
+	await page.goto('/pricing');
+	await expect(page.getByRole('heading', { name: 'Plans and pricing', level: 1 })).toBeVisible();
+	await expect(page.locator('.plan-card')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: /^Choose / })).toHaveCount(0);
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	answer();
+	await expect(page.locator('.plan-card')).toHaveCount(3);
+});
+
+test('an empty plan list says no plans are open and offers no checkout', async ({ page }) => {
+	await servePublicPlans(page, []);
+	await page.goto('/pricing');
+	await expect(page.getByRole('status').filter({ hasText: 'No plans are open right now.' })).toBeVisible();
+	await expect(page.locator('.plan-card')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: /^Choose / })).toHaveCount(0);
+});
+
+test('a plans API error shows the error and offers no checkout', async ({ page }) => {
+	await page.route('**/v1/plans', (route) => route.fulfill({ status: 503, json: { code: 'unavailable' } }));
+	await page.goto('/pricing');
+	await expect(page.getByRole('alert')).toHaveText('Could not load plans. Try again in a moment.');
+	await expect(page.locator('.plan-card')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: /^Choose / })).toHaveCount(0);
 });

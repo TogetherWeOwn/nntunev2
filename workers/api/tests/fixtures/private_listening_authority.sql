@@ -44,3 +44,53 @@ BEGIN
         RAISE EXCEPTION 'scheduled member invite was admitted to the private cohort';
     END IF;
 END $$;
+
+-- Owner-assigned terms (migration 0105): an active term admits a member with
+-- no invite; an ended term refuses even an invite-listed member, and refuses
+-- only that member.
+INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES
+    ('private-listed', 'private-listed@example.test', 100, 'member', 'private-term-fixture'),
+    ('private-term-a', 'private-term-a@example.test', 100, 'member', NULL),
+    ('private-term-b', 'private-term-b@example.test', 100, 'member', NULL);
+INSERT INTO invite_codes (code_hash, used, created_at, issued_by, kind, email, expires_at, redeemed_by, redeemed_at)
+VALUES ('private-term-fixture', TRUE, 100, 'private-owner', 'admin', 'private-listed@example.test', 200, 'private-listed', 199);
+INSERT INTO plans (id, price_cents, stream_hours_month, max_concurrent_streams)
+VALUES ('private-term-plan', 0, 10, 1);
+
+DO $$
+DECLARE
+    listed bigint[] := ARRAY[(SELECT id FROM invite_codes WHERE code_hash = 'private-term-fixture')];
+    owner_user text := 'private-owner';
+    soon bigint := floor(extract(epoch FROM now()))::bigint + 3600;
+    gone bigint := floor(extract(epoch FROM now()))::bigint - 3600;
+BEGIN
+    IF NOT pg_temp.private_listening_access('private-listed', owner_user, listed)
+       OR pg_temp.private_listening_access('private-term-a', owner_user, listed) THEN
+        RAISE EXCEPTION 'invite listing alone must admit only the listed member';
+    END IF;
+    INSERT INTO plan_assignments (user_id, plan_id, price_cents, assigned_at, ends_at) VALUES
+        ('private-term-a', 'private-term-plan', 0, 100, NULL),
+        ('private-term-b', 'private-term-plan', 0, 100, soon);
+    IF NOT pg_temp.private_listening_access('private-term-a', owner_user, ARRAY[]::bigint[])
+       OR NOT pg_temp.private_listening_access('private-term-b', owner_user, ARRAY[]::bigint[]) THEN
+        RAISE EXCEPTION 'an active assigned term (open or dated) must admit without an invite';
+    END IF;
+    INSERT INTO plan_assignments (user_id, plan_id, price_cents, assigned_at, ends_at)
+    VALUES ('private-listed', 'private-term-plan', 0, 100, gone);
+    IF pg_temp.private_listening_access('private-listed', owner_user, listed) THEN
+        RAISE EXCEPTION 'an ended term must refuse an invite-listed member';
+    END IF;
+    IF NOT pg_temp.private_listening_access('private-term-a', owner_user, listed)
+       OR NOT pg_temp.private_listening_access('private-term-b', owner_user, listed) THEN
+        RAISE EXCEPTION 'ending one member''s term must not refuse another assigned member';
+    END IF;
+    UPDATE plan_assignments SET ends_at = gone WHERE user_id = 'private-term-b';
+    IF pg_temp.private_listening_access('private-term-b', owner_user, ARRAY[]::bigint[])
+       OR NOT pg_temp.private_listening_access('private-term-a', owner_user, ARRAY[]::bigint[]) THEN
+        RAISE EXCEPTION 'a term whose end passed must refuse, an open term must not';
+    END IF;
+    UPDATE plans SET enabled = FALSE WHERE id = 'private-term-plan';
+    IF NOT pg_temp.private_listening_access('private-term-a', owner_user, ARRAY[]::bigint[]) THEN
+        RAISE EXCEPTION 'a disabled plan must not end an active term';
+    END IF;
+END $$;

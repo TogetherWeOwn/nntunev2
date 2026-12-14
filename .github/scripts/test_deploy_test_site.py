@@ -349,7 +349,7 @@ class PreviewRerun(unittest.TestCase):
 
     def test_refuses_partial_unknown_duplicate_and_ahead_ledgers(self):
         full = self.app + self.mirror
-        for rows in ([], self.app[:-1], self.app[1:], self.app + self.mirror[:1],
+        for rows in ([], self.app[:site.PREVIEW_BASELINES['app'] - 1], self.app[1:], self.app + self.mirror[:1],
                      full + [full[0]], full + [['9999_future.sql', 'a' * 64]],
                      [[full[0][0], 'b' * 64]] + full[1:]):
             with self.subTest(count=len(rows)):
@@ -443,6 +443,8 @@ class PreviewRerun(unittest.TestCase):
         self.assertNotIn('QA_AUTH_TOKEN', app.args[0]['vars'])
         self.assertRegex(app.args[1]['QA_AUTH_TOKEN'], r'[A-Za-z0-9_-]{43}')
         self.assertNotIn('QA_AUTH_TOKEN', web.args[1])
+        self.assertRegex(app.args[1]['PLAY_GRANT_SECRET'], r'[A-Za-z0-9_-]{43}')
+        self.assertNotIn('PLAY_GRANT_SECRET', web.args[1])
 
     def test_new_database_gets_the_seed_after_its_migrations_and_before_create_is_revoked(self):
         self.db.locked.return_value = json.dumps({'database': False, 'runtime': False})
@@ -454,8 +456,8 @@ class PreviewRerun(unittest.TestCase):
         self.assertTrue(calls[-1].startswith('REVOKE CREATE'))
         self.assertIn('INSERT INTO mb_artist', calls[-2])
 
-    def test_reuse_after_upgrading_the_83_entry_ledger_seeds_once_with_the_fake_barcode(self):
-        self.assertEqual(len(self.app), 83)
+    def test_reuse_after_upgrading_a_complete_app_ledger_seeds_once_with_the_fake_barcode(self):
+        self.assertGreaterEqual(len(self.app), site.PREVIEW_BASELINES['app'])
         self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror), '']
         self.deploy()
         *_, seed = self.psql.call_args_list

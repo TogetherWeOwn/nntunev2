@@ -55,16 +55,15 @@ describe('planFromDTO', () => {
 		expect(merged?.blurb).toBe(getPlan('plus')?.blurb);
 	});
 
-	it('returns undefined for a plan id the client has no copy for', () => {
-		expect(
-			planFromDTO({
-				id: 'ultra',
-				priceCents: 9900,
-				streamHoursMonth: 9999,
-				maxConcurrentStreams: 1,
-				selectable: true
-			})
-		).toBeUndefined();
+	it('names a plan the client has no copy for by its id and takes its numbers from plan data', () => {
+		const custom = planFromDTO({
+			id: 'ultra',
+			priceCents: 9900,
+			streamHoursMonth: 200,
+			maxConcurrentStreams: 2,
+			selectable: true
+		});
+		expect(custom).toMatchObject({ id: 'ultra', name: 'ultra', priceCents: 9900, streamHoursMonth: 200, maxConcurrentStreams: 2, selectable: true });
 	});
 
 	it.each([
@@ -95,10 +94,10 @@ describe('resolveEffectivePlan', () => {
 		expect(r.planUnknown).toBe(true);
 	});
 
-	it('falls back to the reserved row on an unknown plan id', () => {
+	it('keeps an owner-created plan id the client has no copy for, named by its id', () => {
 		const r = resolveEffectivePlan({ planId: 'legacy-2019', status: 'active', state: 'active' });
-		expect(r.plan.id).toBe('free');
-		expect(r.planUnknown).toBe(true);
+		expect(r.plan).toMatchObject({ id: 'legacy-2019', name: 'legacy-2019' });
+		expect(r.planUnknown).toBe(false);
 	});
 
 	it.each(['past_due', 'canceled', 'expired', 'incomplete'] as const)(

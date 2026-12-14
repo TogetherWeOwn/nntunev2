@@ -19,6 +19,7 @@ export const LIBRARY_REQUEST_TIMEOUT_MS = 10_000;
 export const LIBRARY_ACCESS_REFUSED_EVENT = 'nntune:library-access-refused';
 const legacyFixture = () => import.meta.env.MODE === 'test' || import.meta.env.MODE === 'browser-fixtures';
 
+export const LIBRARY_LAPSED_MESSAGE = 'Your plan has ended. Choose a plan to see your library.';
 export const LIBRARY_BODY_MAX_BYTES = 1_048_576;
 
 export interface LibraryRefreshState {
@@ -260,6 +261,18 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 				return;
 			}
 			activeResponse = response;
+			if (response.status === 402) {
+				// A member whose term ended: show the same paywall the API client shows, not a generic failure.
+				const body = await Promise.race([readJsonBody(response), timeout, aborted]).catch(() => null);
+				activeResponse = null;
+				if (!isCurrent()) return;
+				const { paywallFromResponse } = await import('../billing/planLimit.js');
+				paywallFromResponse({ status: 402, headers: response.headers, body });
+				state.items = [];
+				state.staleAt = null;
+				state.loadError = LIBRARY_LAPSED_MESSAGE;
+				return;
+			}
 			if (!response.ok) {
 				activeResponse = null;
 				cancelResponse(response);
