@@ -121,7 +121,7 @@
 			<a class="nt-chip" href="/admin/invite-windows">Invite windows</a>
 			<a class="nt-chip" href="/admin/invites/issue">Create an invite</a>
 			<a class="nt-chip" href="/admin/invites/tree">Invite tree</a>
-			<a class="nt-chip" href="/admin/plans">Plans</a>
+			<a class="nt-chip" href="/admin/track-requests#owner-plans">Plans</a>
 		</nav>
 		<p>Up to {ADMIN_INVITE_LIMIT} matching invites, newest first. This is not a complete history.</p>
 		<form class="nt-panel" onsubmit={filterInvites}>

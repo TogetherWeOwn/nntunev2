@@ -1,21 +1,16 @@
 <script lang="ts">
-	import '#lib/design/page.css';
 	import { onMount } from 'svelte';
-	import {
-		ApiClient, ApiError, ADMIN_PLAN_ID, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_QUOTA_UNLIMITED,
-		type AdminPlan, type AdminPlanAssignment, type PlanTrackRequestFeature
-	} from '#lib/api/client.js';
+	import { ApiError } from '#lib/api/client.js';
+	import { AdminPlansClient, ADMIN_PLAN_ID, type AdminPlan, type AdminPlanAssignment } from '#lib/api/admin-plans-client.js';
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 
-	type Feature = { enabled: boolean; quota: string; revision: number; stored: PlanTrackRequestFeature };
 	const account = observeAccountSession(clear);
 	const unavailable = 'Plans are unavailable. Reload this page to check access again.';
 	const reauth = 'Sign out and sign in again, then reopen this page to make changes.';
 	const sessionChanged = 'Your session changed. Reload this page to continue.';
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
-	const UNLIMITED = String(TRACK_REQUEST_QUOTA_UNLIMITED);
 	const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 	const hours = (seconds: number) => (seconds / 3600).toFixed(1);
 
@@ -23,13 +18,11 @@
 	let binding: string | undefined;
 	let plans = $state.raw<AdminPlan[] | null>(null);
 	let assignments = $state.raw<AdminPlanAssignment[]>([]);
-	let features = $state<Record<string, Feature>>({});
 	let request = $state<AbortController>();
 	let busy = $state('');
 	let error = $state('');
 	let notice = $state('');
 	let planError = $state('');
-	let featureError = $state('');
 	let memberError = $state('');
 	let confirming = $state('');
 	let heading: HTMLHeadingElement;
@@ -50,11 +43,10 @@
 		if (plans && heading?.parentElement?.contains(document.activeElement)) heading.focus();
 		request?.abort();
 		request = undefined;
-		busy = notice = planError = featureError = memberError = confirming = '';
+		busy = notice = planError = memberError = confirming = '';
 		owner = binding = undefined;
 		plans = null;
 		assignments = [];
-		features = {};
 		error = message;
 	}
 
@@ -80,7 +72,7 @@
 		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
 
-	async function run<T>(fence: Fence | undefined, send: (client: ApiClient, signal: AbortSignal) => Promise<T>,
+	async function run<T>(fence: Fence | undefined, send: (client: AdminPlansClient, signal: AbortSignal) => Promise<T>,
 		apply: (result: T, fence: Fence) => void, fail: (cause: unknown) => void) {
 		account.prepare();
 		const attempt = new AbortController();
@@ -88,7 +80,7 @@
 		try {
 			const guard = fence ?? await account.capture();
 			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
-				result: send(new ApiClient({ baseUrl: '', session: { owner: guard, binding } }), attempt.signal)
+				result: send(new AdminPlansClient({ baseUrl: '', session: { owner: guard, binding } }), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
 			});
 			const publish = sent && await sent.result;
@@ -121,16 +113,6 @@
 			if (denied(cause)) return;
 			if (first) clear();
 			else planError = describe(cause, 'Couldn’t refresh the plans. Reload to see current values.');
-		});
-		if (owner !== fence || !plans) return;
-		await run(fence, (client, signal) => client.readAdminPlanFeatures(signal), (read) => {
-			features = Object.fromEntries(read.plans.map((row) => [row.plan_id, {
-				enabled: row.enabled, quota: String(row.monthly_quota ?? 0), revision: row.revision, stored: row
-			}]));
-		}, (cause) => {
-			// Only the configured request owner may change request settings; the plans stay usable.
-			if (cause instanceof ApiError && cause.status === 404) featureError = 'Only the request owner can change request settings.';
-			else if (!denied(cause)) featureError = describe(cause, 'Couldn’t read the request settings. Reload to try again.');
 		});
 	}
 
@@ -177,32 +159,6 @@
 		if (owner === fence) await reload(fence);
 	}
 
-	const parseQuota = (draft: string) => /^(-1|[0-9]+)$/.test(draft) ? Number(draft) : NaN;
-	const featureDirty = (feature: Feature) =>
-		feature.enabled !== feature.stored.enabled || parseQuota(feature.quota) !== (feature.stored.monthly_quota ?? 0);
-
-	async function saveFeature(event: SubmitEvent, planId: string) {
-		event.preventDefault();
-		const feature = features[planId];
-		if (request || !owner || !feature || !featureDirty(feature)) return;
-		const quota = parseQuota(feature.quota);
-		if (!isTrackRequestQuota(quota))
-			return void (featureError = `Enter a whole number of requests from 0 to ${TRACK_REQUEST_QUOTA_MAX}, or -1 for unlimited.`);
-		const fence = owner;
-		featureError = notice = '';
-		busy = `feature:${planId}`;
-		const input = { enabled: feature.enabled, monthly_quota: quota, expected_revision: feature.revision };
-		await run(fence, (client, signal) => client.writeAdminPlanFeature(planId, input, signal), () => {
-			notice = `Saved request settings for ${planId}.`;
-		}, (cause) => {
-			if (denied(cause)) return;
-			featureError = describe(cause, cause instanceof ApiError && cause.status === 409
-				? `The ${planId} request settings changed elsewhere. The page has been refreshed.`
-				: 'The request settings weren’t saved.');
-		});
-		if (owner === fence) await reload(fence);
-	}
-
 	async function assign(event: SubmitEvent) {
 		event.preventDefault();
 		if (request || !owner) return;
@@ -240,22 +196,19 @@
 </script>
 
 <svelte:window onpagehide={() => clear()} onpageshow={({ persisted }) => { if (persisted) { clear(''); void load(); } }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
-<svelte:head><title>NNTune — Plans</title></svelte:head>
-
-<main class="nt-page nt-page--wide" id="main-content">
-	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Plans</h1>
+<section aria-labelledby="owner-plans">
+	<h2 class="nt-workbench-heading" id="owner-plans" tabindex="-1" bind:this={heading}>Plans</h2>
 	{#if error}<p role="alert">{error}</p>{/if}
 	{#if plans}
 		<div role="status">{busy ? 'Saving…' : notice}</div>
 
-		<section aria-labelledby="plans-heading">
-			<h2 class="nt-workbench-heading" id="plans-heading">Plans</h2>
+		<div>
 			<p>Hidden plans don’t appear on the pricing page; you can still assign them to a member. A disabled plan can’t be chosen at checkout. The free plan is built in and not listed.</p>
 			{#if plans.length}
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the table.) -->
-				<div class="nt-table-wrap" tabindex="0" role="region" aria-labelledby="plans-caption">
+				<div class="nt-table-wrap" tabindex="0" role="region" aria-labelledby="owner-plans-caption">
 					<table class="nt-table">
-						<caption id="plans-caption" class="nt-visually-hidden">Plans</caption>
+						<caption id="owner-plans-caption" class="nt-visually-hidden">Plans</caption>
 						<thead>
 							<tr>
 								<th scope="col">Plan</th><th scope="col">Price per month</th><th scope="col">Stream hours per month</th>
@@ -283,8 +236,8 @@
 				<p class="nt-empty">No plans yet. Create one below.</p>
 			{/if}
 
-			<form class="nt-panel" aria-labelledby="plan-form-heading" onsubmit={savePlan}>
-				<h3 id="plan-form-heading">{editing ? `Edit ${formId}` : 'Create a plan'}</h3>
+			<form class="nt-panel" aria-labelledby="owner-plan-form" onsubmit={savePlan}>
+				<h4 id="owner-plan-form">{editing ? `Edit ${formId}` : 'Create a plan'}</h4>
 				<label class="nt-field" for="plan-id">Plan ID</label>
 				<input id="plan-id" bind:value={formId} readonly={editing} autocomplete="off" spellcheck="false" />
 				<label class="nt-field" for="plan-price">Price per month (USD)</label>
@@ -301,40 +254,17 @@
 					{#if editing}<button type="button" class="nt-button" onclick={resetForm}>Cancel</button>{/if}
 				</div>
 			</form>
-		</section>
+		</div>
 
-		<section aria-labelledby="features-heading">
-			<h2 class="nt-workbench-heading" id="features-heading">Track requests per plan</h2>
-			<p>Turn requests on for a plan and set how many a member may make each month. Use -1 for unlimited. Save each plan separately.</p>
-			{#if featureError}<p role="alert">{featureError}</p>{/if}
-			{#each plans as plan (plan.id)}
-				{@const feature = features[plan.id]}
-				{#if feature}
-					<form class="nt-panel" aria-label={`Requests for ${plan.id}`} onsubmit={(event) => saveFeature(event, plan.id)}>
-						<h3>{plan.id}</h3>
-						<div class="check">
-							<input id={`req-${plan.id}-on`} type="checkbox" bind:checked={feature.enabled} disabled={busy === `feature:${plan.id}`} />
-							<label for={`req-${plan.id}-on`}>Requests</label>
-						</div>
-						<label class="nt-field" for={`req-${plan.id}-quota`}>Requests per month</label>
-						<div class="controls">
-							<input id={`req-${plan.id}-quota`} bind:value={feature.quota} inputmode="numeric" autocomplete="off" readonly={busy === `feature:${plan.id}`} />
-							<button class="nt-button" aria-label={`Save requests for ${plan.id}`} aria-disabled={!!request || !featureDirty(feature)}>Save</button>
-						</div>
-					</form>
-				{/if}
-			{/each}
-		</section>
-
-		<section aria-labelledby="members-heading">
-			<h2 class="nt-workbench-heading" id="members-heading">Members on owner plans</h2>
+		<section aria-labelledby="owner-plan-members">
+			<h3 id="owner-plan-members">Members on owner plans</h3>
 			<p>Assign any plan, including a hidden one, to a member without checkout. Ending a term keeps the record. The member can still sign in, but the library, catalogue, playback and requests stay off until they choose a plan and pay.</p>
 			{#if memberError}<p role="alert">{memberError}</p>{/if}
 			{#if assignments.length}
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the table.) -->
-				<div class="nt-table-wrap" tabindex="0" role="region" aria-labelledby="members-caption">
+				<div class="nt-table-wrap" tabindex="0" role="region" aria-labelledby="owner-plan-members-caption">
 					<table class="nt-table">
-						<caption id="members-caption" class="nt-visually-hidden">Members on owner plans</caption>
+						<caption id="owner-plan-members-caption" class="nt-visually-hidden">Members on owner plans</caption>
 						<thead>
 							<tr>
 								<th scope="col">Email</th><th scope="col">Plan</th><th scope="col">Price paid</th><th scope="col">Assigned</th>
@@ -377,8 +307,8 @@
 				<p class="nt-empty">No members have been assigned a plan.</p>
 			{/if}
 
-			<form class="nt-panel" aria-labelledby="assign-heading" onsubmit={assign}>
-				<h3 id="assign-heading">Assign plan</h3>
+			<form class="nt-panel" aria-labelledby="owner-plan-assign" onsubmit={assign}>
+				<h4 id="owner-plan-assign">Assign plan</h4>
 				<label class="nt-field" for="assign-email">Member email</label>
 				<input id="assign-email" type="email" bind:value={assignEmail} autocomplete="off" spellcheck="false" />
 				<label class="nt-field" for="assign-plan">Plan</label>
@@ -395,15 +325,14 @@
 	{:else if !error}
 		<p role="status">Checking access…</p>
 	{/if}
-</main>
+</section>
 
 <style>
 	form { max-inline-size: 32rem; display: grid; gap: var(--nt-space-px-12); margin-block: var(--nt-space-px-12); }
-	h3 { margin: 0; font-size: inherit; font-weight: var(--nt-weight-strong); }
+	h3, h4 { margin: 0; font-size: inherit; font-weight: var(--nt-weight-strong); }
 	.check { display: flex; align-items: center; gap: var(--nt-space-px-8); min-block-size: var(--nt-control); }
 	.check input { inline-size: 1.25rem; block-size: 1.25rem; }
 	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
-	.controls input { inline-size: 8rem; max-inline-size: 100%; }
 	button[aria-disabled='true'] { opacity: 0.65; }
 	.nt-table td, .nt-table th { white-space: nowrap; }
 </style>

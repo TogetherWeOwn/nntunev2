@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ApiClient, ApiError } from './client.js';
+import { ApiError } from './client.js';
+import { AdminPlansClient } from './admin-plans-client.js';
 
 const BINDING = `${'b'.repeat(42)}A`;
 const owner = { generation: 'test', signal: new AbortController().signal, isCurrent: () => true, run: async <T,>(work: () => T) => work() };
@@ -11,7 +12,7 @@ function client(status: number, body: unknown) {
 		calls.push({ url: String(url), init: init ?? {} });
 		return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 	});
-	return { api: new ApiClient({ baseUrl: 'https://api.example.com', fetchFn, session: { owner, binding: BINDING } }), calls };
+	return { api: new AdminPlansClient({ baseUrl: 'https://api.example.com', fetchFn, session: { owner, binding: BINDING } }), calls };
 }
 
 const plan = (over: Record<string, unknown> = {}) => ({

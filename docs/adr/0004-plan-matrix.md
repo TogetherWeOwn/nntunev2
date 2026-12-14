@@ -41,8 +41,8 @@ See [private listening qualification](../ops.md#private-listening-qualification)
 
 ### Owner-managed plans (2026-12-14)
 
-The owner creates, prices, limits, hides, enables and disables plans in
-`/admin/plans`. A hidden plan is off the pricing page and checkout; only the
+The owner creates, prices, limits, hides, enables and disables plans on
+`/admin/track-requests`. A hidden plan is off the pricing page and checkout; only the
 owner can give it to a member, as a term with no checkout (`plan_assignments`),
 which may have no end date. Ending one member's term leaves the plan and every
 other member as they were. A term keeps the price it was given, so a price

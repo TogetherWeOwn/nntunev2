@@ -494,38 +494,6 @@ function toPlanFeature(value: unknown): PlanTrackRequestFeature | null {
 		updated_at: feature.updated_at, revision };
 }
 
-export type AdminPlanInput = {
-	priceCents: number; streamHoursMonth: number; maxConcurrentStreams: number; hidden: boolean; enabled: boolean;
-};
-export type AdminPlan = AdminPlanInput & { id: string; members: number };
-export type AdminPlanAssignment = {
-	userId: string; email: string; planId: string; priceCents: number; assignedAt: number; endsAt: number | null; active: boolean;
-	streamSecondsMonth: number; requestsMonth: number;
-};
-export const ADMIN_PLAN_ID = /^[a-z][a-z0-9-]{1,31}$/;
-const isAdminPlanId = (value: unknown): value is string => typeof value === 'string' && ADMIN_PLAN_ID.test(value);
-const invalidAdminPlans = (status: number) => new ApiError(status, 'request_failed', 'The server sent an unexpected plans response.', null, false);
-
-function toAdminPlan(value: unknown): AdminPlan | null {
-	const row = value as Record<string, unknown> | null;
-	if (!row || !isAdminPlanId(row.id) || !isCount(row.priceCents) || !isCount(row.streamHoursMonth) || !isCount(row.maxConcurrentStreams) ||
-		typeof row.hidden !== 'boolean' || typeof row.enabled !== 'boolean' || !isCount(row.members)) return null;
-	return { id: row.id, priceCents: row.priceCents, streamHoursMonth: row.streamHoursMonth, maxConcurrentStreams: row.maxConcurrentStreams,
-		hidden: row.hidden, enabled: row.enabled, members: row.members };
-}
-
-// Mutation replies may omit this month's usage; the page reloads the list after every write.
-function toAdminAssignment(value: unknown, usage: boolean): AdminPlanAssignment | null {
-	const row = value as Record<string, unknown> | null;
-	if (!row || !isText(row.userId) || !isText(row.email) || !isAdminPlanId(row.planId) || !isCount(row.priceCents) ||
-		!isEpoch(row.assignedAt) || (row.endsAt !== null && !isEpoch(row.endsAt)) || typeof row.active !== 'boolean') return null;
-	const seconds = row.streamSecondsMonth ?? (usage ? undefined : 0);
-	const requests = row.requestsMonth ?? (usage ? undefined : 0);
-	if (!isCount(seconds) || !isCount(requests)) return null;
-	return { userId: row.userId, email: row.email, planId: row.planId, priceCents: row.priceCents, assignedAt: row.assignedAt,
-		endsAt: row.endsAt as number | null, active: row.active, streamSecondsMonth: seconds, requestsMonth: requests };
-}
-
 const REVOKE_ALL = '/v1/session/revoke-all';
 const LOGOUT = '/v1/session/logout';
 export class StaleSessionError extends ApiError {}
@@ -883,6 +851,12 @@ export class ApiClient {
 		return rows.map(({ id, status, issued_by, expires_at }) => ({ id, status, issued_by, expires_at }));
 	}
 
+	// Admin access only: the issue page never shows ledger rows, so a row it cannot parse must not read as "no access".
+	async checkAdminInviteAccess(signal: AbortSignal): Promise<void> {
+		const { status } = await this.requestWithStatus<unknown>(ADMIN_INVITES, { method: 'GET', cache: 'no-store', redirect: 'error', signal });
+		if (status !== 200) throw invalidAdminInvites(status);
+	}
+
 	async readAdminInviteTree(id: string, cursor: string | null, signal: AbortSignal): Promise<AdminInviteTreePage> {
 		if (!isInviteTreeUserId(id)) throw new TypeError('Invalid user ID');
 		const query = cursor === null ? '' : `?${new URLSearchParams({ cursor })}`;
@@ -1176,57 +1150,6 @@ export class ApiClient {
 			data.enabled !== enabled || data.monthly_quota !== monthly_quota)
 			throw invalidTrackRequests(status);
 		return { enabled, monthly_quota };
-	}
-
-	async readAdminPlans(signal: AbortSignal): Promise<{ plans: AdminPlan[]; assignments: AdminPlanAssignment[] }> {
-		const { data, status } = await this.requestWithStatus<{ plans?: unknown; assignments?: unknown } | null>(
-			ADMIN_PLANS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
-		);
-		const plans = Array.isArray(data?.plans) && data.plans.length <= 200 ? data.plans.map(toAdminPlan) : null;
-		const assignments = Array.isArray(data?.assignments) && data.assignments.length <= 5000
-			? data.assignments.map((row) => toAdminAssignment(row, true)) : null;
-		if (status !== 200 || !plans || !assignments || !plans.every((row): row is AdminPlan => row !== null) ||
-			!assignments.every((row): row is AdminPlanAssignment => row !== null) ||
-			new Set(plans.map(({ id }) => id)).size !== plans.length || plans.some(({ id }) => id === 'free'))
-			throw invalidAdminPlans(status);
-		return { plans, assignments };
-	}
-
-	async writeAdminPlan(id: string, input: AdminPlanInput, signal: AbortSignal): Promise<AdminPlan> {
-		if (!isAdminPlanId(id) || id === 'free' || !toAdminPlan({ ...input, id, members: 0 })) throw new TypeError('Invalid plan');
-		const { priceCents, streamHoursMonth, maxConcurrentStreams, hidden, enabled } = input;
-		const { data, status } = await this.requestWithStatus<unknown>(
-			`${ADMIN_PLANS}/${id}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ priceCents, streamHoursMonth, maxConcurrentStreams, hidden, enabled }) }
-		);
-		const plan = toAdminPlan(data);
-		if (status !== 200 || !plan || plan.id !== id) throw invalidAdminPlans(status);
-		return plan;
-	}
-
-	async assignAdminMemberPlan(input: { email: string; planId: string; endsAt: number | null }, signal: AbortSignal): Promise<AdminPlanAssignment> {
-		const { email, planId, endsAt } = input;
-		if (!isText(email) || !isAdminPlanId(planId) || planId === 'free' || (endsAt !== null && !isEpoch(endsAt)))
-			throw new TypeError('Invalid plan assignment');
-		const { data, status } = await this.requestWithStatus<unknown>(
-			ADMIN_MEMBER_PLAN, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
-				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, planId, endsAt }) }
-		);
-		const row = toAdminAssignment(data, false);
-		if (status !== 200 || !row || row.planId !== planId) throw invalidAdminPlans(status);
-		return row;
-	}
-
-	async endAdminMemberPlan(userId: string, signal: AbortSignal): Promise<AdminPlanAssignment> {
-		if (!isText(userId)) throw new TypeError('Invalid member');
-		const { data, status } = await this.requestWithStatus<unknown>(
-			ADMIN_MEMBER_PLAN_END, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
-				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId }) }
-		);
-		const row = toAdminAssignment(data, false);
-		if (status !== 200 || !row || row.userId !== userId) throw invalidAdminPlans(status);
-		return row;
 	}
 
 	async mintCredential(input: CredentialsMintInput): Promise<MintedCredential> {

@@ -115,7 +115,7 @@ async function tick(box, want) {
 }
 
 async function savePlan(page, origin, plan) {
-  await open(page, origin, '/admin/plans');
+  await open(page, origin, '/admin/track-requests');
   const existing = page.getByRole('button', { name: `Edit ${plan.id}`, exact: true });
   if (await existing.count()) await existing.click();
   else await page.locator('#plan-id').fill(plan.id);
@@ -133,20 +133,21 @@ async function savePlan(page, origin, plan) {
   await saved.waitFor();
 }
 
+// The existing Plan features section on the same page holds each plan's request setting.
 async function enableRequests(page, origin, id) {
-  await open(page, origin, '/admin/plans');
-  const form = page.getByRole('form', { name: `Requests for ${id}` });
-  await tick(form.locator(`#req-${id}-on`), true);
-  await form.locator(`#req-${id}-quota`).fill('10000');
+  await open(page, origin, '/admin/track-requests');
+  await tick(page.locator(`#plan-${id}-enabled`), true);
+  await tick(page.locator(`#plan-${id}-unlimited`), false);
+  await page.locator(`#plan-${id}-quota`).fill('10000');
   // A reused preview database may already hold these settings; the page then keeps Save disabled.
-  const save = form.getByRole('button', { name: `Save requests for ${id}` });
+  const save = page.getByRole('button', { name: `Save ${id}`, exact: true });
   if ((await save.getAttribute('aria-disabled')) === 'true') return;
   await save.click();
   await page.waitForTimeout(1500);
 }
 
 async function assign(page, origin, email) {
-  await open(page, origin, '/admin/plans');
+  await open(page, origin, '/admin/track-requests');
   await page.locator('#assign-email').fill(email);
   await page.locator('#assign-plan').selectOption(PLAN);
   await page.getByRole('button', { name: 'Assign plan' }).click();
@@ -339,7 +340,7 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   await shot('owner-price-change', owner);
 
   // End only the tester's term.
-  await open(owner, origin, '/admin/plans');
+  await open(owner, origin, '/admin/track-requests');
   await owner.getByRole('button', { name: `End term: ${testerEmail}`, exact: true }).click();
   await owner.getByRole('button', { name: `Confirm end term: ${testerEmail}`, exact: true }).click();
   const endedAt = Date.now();

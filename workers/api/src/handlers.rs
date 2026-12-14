@@ -16596,14 +16596,18 @@ pub(crate) mod tests {
         };
         let portal = |cookie| request("/v1/billing/portal", "POST", cookie);
         let authenticated_portal = || portal(Some(cookie.clone()));
-        for (plan_id, price_id) in [("free", "price_free"), ("pro-5x", "price_retired")] {
+        // A retired plan is disabled, so the binding query reports its price as not selectable.
+        for (plan_id, price_id, selectable) in [
+            ("free", "price_free", true),
+            ("pro-5x", "price_retired", false),
+        ] {
             h.store
                 .billing_bindings
                 .borrow_mut()
                 .push(crate::billing_reconcile::PriceBinding {
                     plan_id: plan_id.into(),
                     price_id: price_id.into(),
-                    selectable: true,
+                    selectable,
                     livemode: false,
                 });
             let response = h.call_full(

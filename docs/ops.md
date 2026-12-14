@@ -1063,10 +1063,11 @@ When the deadline expires, the cohort setting continues to refuse Library
 and playback until a qualified configuration change restores access.
 
 The shared deadline cannot end one tester's access. For that, give each tester
-a plan in `/admin/plans`: create a hidden plan (for example `tester`), switch on
-its requests, and assign it by email with no end date. Assigning never goes
-through checkout, and only the owner can assign a hidden plan. **End term** ends
-that one member's access at once. They can still sign in, but Library,
+a plan under **Plans** on `/admin/track-requests`: create a hidden plan (for
+example `tester`), switch on its requests under **Plan features**, and assign
+it by email with no end date. Assigning never goes through checkout, and only
+the owner can assign a hidden plan. **End term** ends that one member's access
+at once. They can still sign in, but Library,
 catalogue, new playback and requests are refused with the lapsed paywall,
 including when the cohort lists their invite. The plan and every other
 assignment stay as they were. Each assignment keeps the price it was given, so
