@@ -1,7 +1,8 @@
 // Signed-in proof for a PR preview, run by deploy-test-site.yml after SMOKE PASS (see docs/ops.md, "Browser proof in CI").
 // Private tester access: an invited stranger signs up normally, the owner gives them the hidden tester plan, then ends
-// only their term. A second tester keeps access and their price. Each identity has its own browser and signs in
-// through the app; timings and access snapshots print to the job log.
+// only their term. A second tester keeps access and their price. The tester asks for a song on a phone-sized screen
+// and an album on a desktop one, then reads both statuses on their requests page. Each identity has its own browser
+// and signs in through the app; timings and access snapshots print to the job log.
 
 import albumUploadMember from './album-upload-member.mjs';
 import requestSurfaces from './request-surfaces.mjs';
@@ -10,6 +11,10 @@ const ARTIST_ID = 'e0bd49e1-760f-58d3-920b-73e458d6fc58';
 const ARTIST = `/artist/${ARTIST_ID}`;
 // Recording "Dawn" in the synthetic preview catalogue (.github/scripts/site_catalogue.py).
 const TRACK_ID = 'a1d65a6b-1a2f-587b-83f9-54db42c3e403';
+// Album group "Second Tide" in the same catalogue (request-surfaces.mjs derives it the same way).
+const SECOND_TIDE = '8aad2db1-ca1a-59eb-bcfd-c4107b38ec06';
+const PHONE = { width: 390, height: 844 };
+const DESKTOP = { width: 1280, height: 900 };
 const plays = [];
 const SESSION = '__Host-nntune-session';
 const PLAN = 'tester';
@@ -222,11 +227,10 @@ export default async function walk(args) {
     return opened;
   };
   try {
-    await journey({ ...args, fresh });
-    // B's request surfaces, on the minted member's own page.
+    // B's request surfaces and D's album upload refusal use the minted member's session, which the journey clears.
     await requestSurfaces(args);
-    // D's member refusal on the owner's album upload.
     await albumUploadMember(args);
+    await journey({ ...args, fresh });
   } catch (error) {
     await args.shot('walk-failed', pages.at(-1)).catch(() => {});
     for (const page of pages) {
@@ -326,14 +330,49 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   check('tester-can-request-after-assignment', assigned.canRequest);
   check('tester-playback-after-assignment', assigned.play === 200);
   timings.push(`tester-artist-page-after-plan ${await timeToAccess(tester, origin)}`);
+  // The first request is made on a phone-sized screen, timed from click to "Requested".
+  await tester.setViewportSize(PHONE);
   const ask = tester.getByRole('button', { name: /^Request / }).first();
   if (await ask.count()) {
+    const asked = Date.now();
     await ask.click();
-    check('tester-request-sent', await tester.getByText('Requested').first().waitFor({ timeout: 15_000 }).then(() => true, () => false));
+    const sent = await tester.getByText('Requested').first().waitFor({ timeout: 15_000 }).then(() => true, () => false);
+    console.log(`ack-ms phone-song ${Date.now() - asked} ${sent ? 'requested' : 'no-acknowledgement'}`);
+    check('tester-request-sent', sent);
   } else {
     check('tester-request-button-present', false);
   }
   await shot('tester-requested', tester);
+
+  // A different album, asked for on a desktop-sized screen.
+  await tester.setViewportSize(DESKTOP);
+  await open(tester, origin, `/album/${SECOND_TIDE}`);
+  const album = tester.getByRole('button', { name: /^Request Second Tide/ }).first();
+  const albumAsked = await album.waitFor({ timeout: 15_000 }).then(() => true, () => false);
+  if (albumAsked) {
+    const asked = Date.now();
+    await album.click();
+    const sent = await tester.getByRole('main').getByText('Requested').first().waitFor({ timeout: 15_000 }).then(() => true, () => false);
+    console.log(`ack-ms desktop-album ${Date.now() - asked} ${sent ? 'requested' : 'no-acknowledgement'}`);
+    check('tester-album-request-sent', sent);
+  } else {
+    check('tester-album-request-button-present', false);
+  }
+  await shot('tester-album-requested', tester);
+  console.log(`playable tracks on the album page: ${await tester.getByRole('button', { name: /^Play / }).count()}`);
+
+  // The listener returns to their own requests and reads each one's status, on both screens, with no new search.
+  const mine = await api(tester, 'GET', '/v1/me/track-requests');
+  const rows = mine.json?.requests ?? [];
+  for (const row of rows) console.log(`listener request ${row.id} ${row.kind} "${row.title}" status ${row.status} progress ${row.progress ?? '-'} fulfilment ${row.fulfilment?.state ?? '-'}`);
+  check('listener-has-song-and-album-requests', rows.some((row) => row.kind === 'recording') && rows.some((row) => row.kind === 'release'));
+  for (const [name, size] of [['phone', PHONE], ['desktop', DESKTOP]]) {
+    await tester.setViewportSize(size);
+    await open(tester, origin, '/requests');
+    const listed = await tester.getByRole('main').getByText('Second Tide').first().waitFor({ timeout: 15_000 }).then(() => true, () => false);
+    check(`listener-status-page-${name}`, listed);
+    await shot(`listener-requests-${name}`, tester);
+  }
   const used = (await plans(owner))?.assignments?.find((row) => row.email === testerEmail);
   check('tester-request-counted', used?.requestsMonth >= 1);
   console.log(`tracked use for tester: requests ${used?.requestsMonth}, stream seconds ${used?.streamSecondsMonth}`);
