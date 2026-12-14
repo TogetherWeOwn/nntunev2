@@ -17,7 +17,7 @@ function mbid(...parts) {
 
 const DAWN = mbid('recording', 'dawn');
 const EMBER = mbid('recording', 'ember');
-const DAWN_RELEASES = ['first-light-1', 'first-light-1-eu', 'first-light-deluxe', 'second-tide-1'].map((key) => mbid('release', key));
+const DAWN_RELEASES = ['first-light-1', 'first-light-1-eu', 'first-light-deluxe', 'first-light-1-ec', 'first-light-1-pa', 'second-tide-1'].map((key) => mbid('release', key));
 const SECOND_TIDE = mbid('group', 'second-tide');
 const SECOND_TIDE_RELEASE = mbid('release', 'second-tide-1');
 const BINDING = `${'a'.repeat(42)}A`;
