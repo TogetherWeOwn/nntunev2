@@ -157,6 +157,11 @@ export default async function walk(args) {
 }
 
 async function journey({ page, origin, shot, check }) {
+  page.on('response', (response) => {
+    const { pathname } = new URL(response.url());
+    if (/^\/(v1|api)\//.test(pathname) && !pathname.startsWith('/api/test-')) console.log(`api ${response.request().method()} ${pathname} ${response.status()}`);
+  });
+  page.on('pageerror', (error) => console.log(`page error: ${String(error.message).split('\n')[0]}`));
   const timings = [];
   const time = async (name, action) => {
     const start = Date.now();
