@@ -162,9 +162,9 @@
 		const streams = Number(formStreams);
 		if (!ADMIN_PLAN_ID.test(id) || id === 'free')
 			return void (planError = 'Plan ID: start with a letter, then 1 to 31 lowercase letters, digits or hyphens. “free” is reserved.');
-		if (!/^\d{1,5}(\.\d{1,2})?$/.test(price)) return void (planError = 'Price: enter dollars per month, like 8 or 8.50. Use 0 for a free plan.');
-		if (!/^\d{1,5}$/.test(formHours.trim())) return void (planError = 'Stream hours per month: enter a whole number.');
-		if (!Number.isInteger(streams) || streams < 1 || streams > 100) return void (planError = 'Concurrent streams: enter a whole number from 1 to 100.');
+		if (!/^\d{1,5}(\.\d{1,2})?$/.test(price) || Number(price) > 10000) return void (planError = 'Price: enter dollars per month up to 10000, like 8 or 8.50. Use 0 for a free plan.');
+		if (!/^\d{1,7}$/.test(formHours.trim()) || Number(formHours) > 1000000) return void (planError = 'Stream hours per month: enter a whole number up to 1000000.');
+		if (!Number.isInteger(streams) || streams < 1 || streams > 16) return void (planError = 'Concurrent streams: enter a whole number from 1 to 16.');
 		const input = { priceCents: Math.round(Number(price) * 100), streamHoursMonth: Number(formHours), maxConcurrentStreams: streams,
 			hidden: formHidden, enabled: formEnabled };
 		const fence = owner;

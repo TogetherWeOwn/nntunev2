@@ -158,6 +158,8 @@ export default async function walk(args) {
     await journey(args);
   } catch (error) {
     await args.shot('walk-failed').catch(() => {});
+    const alerts = await args.page.getByRole('alert').allInnerTexts().catch(() => []);
+    for (const text of alerts) console.log(`page alert: ${text}`);
     throw error;
   }
 }
