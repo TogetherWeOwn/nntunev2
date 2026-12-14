@@ -413,6 +413,8 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   check('ended-requests-refused', !ended.canRequest);
   check('ended-playback-refused', ended.play === 402 && ended.playCode === 'subscription_required' && ended.playReason === 'lapsed');
   timings.push(`ended-tester-artist-page ${await timeToAccess(tester, origin)}`);
+  check('ended-artist-page-says-lapsed', await tester.getByRole('heading', { level: 1, name: 'Your subscription has lapsed' })
+    .waitFor({ timeout: 10_000 }).then(() => true, () => false));
   await shot('ended-tester-artist-refused', tester);
   await open(tester, origin, '/library');
   await shot('ended-tester-library-paywall', tester);
