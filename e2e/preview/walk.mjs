@@ -1,8 +1,7 @@
 // Signed-in proof for a PR preview, run by deploy-test-site.yml after SMOKE PASS (see docs/ops.md, "Browser proof in CI").
-// Private tester access: an invited stranger signs up normally, the owner gives them the hidden tester plan, then ends
-// only their term. A second tester keeps access and their price. The tester asks for a song on a phone-sized screen
-// and an album on a desktop one, then reads both statuses on their requests page. Each identity has its own browser
-// and signs in through the app; timings and access snapshots print to the job log.
+// An invited stranger signs up, the owner gives them the hidden tester plan, they request on phone and desktop, a
+// request completes and plays on both, then only their term ends while a second tester keeps access. Each identity
+// has its own browser and signs in through the app; timings, hashes and access snapshots print to the job log.
 
 import albumUploadMember from './album-upload-member.mjs';
 import requestSurfaces from './request-surfaces.mjs';
