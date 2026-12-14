@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiClient, ApiError } from './client.js';
-import { completeFailure, isReleaseId, publishedMessage, trackFailure } from './albums.js';
+import { completeAlbum, completeFailure, isReleaseId, publishedMessage, trackFailure, uploadTrack } from './albums.js';
 
 const RELEASE = '0f2b8e5c-1c2d-4e3f-9a8b-7c6d5e4f3a21';
 const owner = { generation: 'test', signal: new AbortController().signal, isCurrent: () => true, run: async <T,>(work: () => T) => work() };
@@ -21,25 +21,25 @@ describe('album upload client', () => {
 	it('puts the file bytes as audio/flac and accepts only the held reply for this release', async () => {
 		const file = new Blob([new Uint8Array([1, 2, 3])]);
 		const { api, calls } = client(200, { release: RELEASE, disc: 1, track: 3, state: 'held' });
-		await expect(api.putAlbumTrack(RELEASE, file, signal())).resolves.toEqual({ release: RELEASE, disc: 1, track: 3, state: 'held' });
+		await expect(uploadTrack(api, RELEASE, file, signal())).resolves.toEqual({ release: RELEASE, disc: 1, track: 3, state: 'held' });
 		expect(calls[0].url).toBe(`https://api.example.com/v1/admin/albums/${RELEASE}/tracks`);
 		expect(calls[0].init).toMatchObject({ method: 'PUT', body: file });
 		expect(new Headers(calls[0].init.headers).get('content-type')).toBe('audio/flac');
 		for (const body of [{ release: RELEASE, disc: 1, track: 3, state: 'pending' }, { release: 'other', disc: 1, track: 3, state: 'held' }, { release: RELEASE, disc: '1', track: 3, state: 'held' }]) {
-			await expect(client(200, body).api.putAlbumTrack(RELEASE, file, signal())).rejects.toMatchObject({ code: 'request_failed' });
+			await expect(uploadTrack(client(200, body).api, RELEASE, file, signal())).rejects.toMatchObject({ code: 'request_failed' });
 		}
-		await expect(api.putAlbumTrack(RELEASE.toUpperCase(), file, signal())).rejects.toThrow(TypeError);
+		await expect(uploadTrack(api, RELEASE.toUpperCase(), file, signal())).rejects.toThrow(TypeError);
 	});
 
 	it('posts an empty completion and validates the reply', async () => {
 		const { api, calls } = client(200, { release: RELEASE, tracks: 2, completed: ['abc', 'def'] });
-		const published = await api.completeAlbum(RELEASE, signal());
+		const published = await completeAlbum(api, RELEASE, signal());
 		expect(published).toEqual({ release: RELEASE, tracks: 2, completed: ['abc', 'def'] });
 		expect(calls[0].url).toBe(`https://api.example.com/v1/admin/albums/${RELEASE}/complete`);
 		expect([calls[0].init.method, calls[0].init.body]).toEqual(['POST', undefined]);
 		expect(publishedMessage(published)).toBe('Album published: 2 tracks. Completed requests: abc, def');
 		expect(publishedMessage({ ...published, tracks: 1, completed: [] })).toBe('Album published: 1 track. No request was waiting for this album.');
-		await expect(client(200, { release: RELEASE, tracks: 2, completed: [1] }).api.completeAlbum(RELEASE, signal()))
+		await expect(completeAlbum(client(200, { release: RELEASE, tracks: 2, completed: [1] }).api, RELEASE, signal()))
 			.rejects.toMatchObject({ code: 'request_failed' });
 	});
 

@@ -4,7 +4,6 @@ import {
 import type { PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
 import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
-import { isReleaseId, readHeldTrack, readPublishedAlbum, type HeldTrack, type PublishedAlbum } from './albums.js';
 import { ApiError, parseErrorBody } from './errors.js';
 import { isMemberInviteCode } from './invites.js';
 import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
@@ -1078,26 +1077,20 @@ export class ApiClient {
 		return { user_id: userId, used, limit, period_start: start, period_end: end };
 	}
 
-	async putAlbumTrack(release: string, file: Blob, signal: AbortSignal): Promise<HeldTrack> {
-		if (!isReleaseId(release)) throw new TypeError('Invalid release MBID');
-		const { data, status } = await this.requestWithStatus<unknown>(
-			`${ADMIN_ALBUMS}/${release}/tracks`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
-				headers: { 'content-type': 'audio/flac' }, body: file },
-			{ timeoutMs: ALBUM_TRACK_TIMEOUT_MS }
-		);
-		const held = status === 200 ? readHeldTrack(data, release) : undefined;
-		if (!held) throw new ApiError(status, 'request_failed', 'Invalid album track response', null, false);
-		return held;
+	/** The body is validated by `readHeldTrack`, kept out of this shared bundle. */
+	async putAlbumTrack(release: string, file: Blob, signal: AbortSignal): Promise<unknown> {
+		return this.albumCall(`${ADMIN_ALBUMS}/${release}/tracks`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+			headers: { 'content-type': 'audio/flac' }, body: file }, ALBUM_TRACK_TIMEOUT_MS);
 	}
 
-	async completeAlbum(release: string, signal: AbortSignal): Promise<PublishedAlbum> {
-		if (!isReleaseId(release)) throw new TypeError('Invalid release MBID');
-		const { data, status } = await this.requestWithStatus<unknown>(
-			`${ADMIN_ALBUMS}/${release}/complete`, { method: 'POST', cache: 'no-store', redirect: 'error', signal }
-		);
-		const published = status === 200 ? readPublishedAlbum(data, release) : undefined;
-		if (!published) throw new ApiError(status, 'request_failed', 'Invalid album completion response', null, false);
-		return published;
+	async completeAlbum(release: string, signal: AbortSignal): Promise<unknown> {
+		return this.albumCall(`${ADMIN_ALBUMS}/${release}/complete`, { method: 'POST', cache: 'no-store', redirect: 'error', signal });
+	}
+
+	private async albumCall(path: string, init: RequestInit, timeoutMs?: number): Promise<unknown> {
+		const { data, status } = await this.requestWithStatus<unknown>(path, init, { timeoutMs });
+		if (status !== 200) throw new ApiError(status, 'request_failed', 'Invalid album response', null, false);
+		return data;
 	}
 
 	async readApiPlayback(signal: AbortSignal): Promise<ApiPlaybackOverview> {

@@ -223,7 +223,7 @@ statement flips every held track of the job back, so the new tracks become
 playable together and an interrupted publication leaves none of them playable.
 A new reader of `catalogue_s3_sources` must keep the `accepted_seq > 0` filter.
 
-The owner can supply a whole album by hand at `/admin/albums` when the source
+The owner can supply a whole album by hand on the track requests admin page when the source
 cannot (`request_fulfilment/manual_album.rs`). The owner names the intended
 release, and each FLAC must carry that release and the recording MusicBrainz
 lists at its own disc and track in its Vorbis tags (`MUSICBRAINZ_ALBUMID`,

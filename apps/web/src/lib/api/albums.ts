@@ -1,3 +1,4 @@
+import type { ApiClient } from './client.js';
 import { ApiError } from './errors.js';
 
 /** The API refuses a larger track body, so the page refuses it before uploading. */
@@ -85,4 +86,20 @@ export function publishedMessage({ tracks, completed }: PublishedAlbum): string 
 	return `Album published: ${tracks} ${tracks === 1 ? 'track' : 'tracks'}. ${completed.length
 		? `Completed requests: ${completed.join(', ')}`
 		: 'No request was waiting for this album.'}`;
+}
+
+const invalid = () => new ApiError(200, 'request_failed', 'Invalid album response', null, false);
+
+export async function uploadTrack(api: ApiClient, release: string, file: Blob, signal: AbortSignal): Promise<HeldTrack> {
+	if (!isReleaseId(release)) throw new TypeError('Invalid release MBID');
+	const held = readHeldTrack(await api.putAlbumTrack(release, file, signal), release);
+	if (!held) throw invalid();
+	return held;
+}
+
+export async function completeAlbum(api: ApiClient, release: string, signal: AbortSignal): Promise<PublishedAlbum> {
+	if (!isReleaseId(release)) throw new TypeError('Invalid release MBID');
+	const published = readPublishedAlbum(await api.completeAlbum(release, signal), release);
+	if (!published) throw invalid();
+	return published;
 }

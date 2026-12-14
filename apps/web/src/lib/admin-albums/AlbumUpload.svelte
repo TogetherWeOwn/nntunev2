@@ -1,10 +1,9 @@
 <script lang="ts">
-	import '#lib/design/page.css';
 	import { onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import Icon from '#lib/design/Icon.svelte';
 	import { ApiClient } from '#lib/api/client.js';
-	import { MAX_TRACK_BYTES, completeFailure, isReleaseId, publishedMessage, trackFailure } from '#lib/api/albums.js';
+	import { MAX_TRACK_BYTES, completeAlbum, completeFailure, uploadTrack, isReleaseId, publishedMessage, trackFailure } from '#lib/api/albums.js';
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
@@ -89,7 +88,7 @@
 					continue;
 				}
 				try {
-					const track = await send(fence, attempt, (client) => client.putAlbumTrack(id, file, attempt.signal));
+					const track = await send(fence, attempt, (client) => uploadTrack(client, id, file, attempt.signal));
 					if (!track) return void (attempt.signal.aborted || clear());
 					if (attempt.signal.aborted) return;
 					uploads[index].message = `Disc ${track.disc}, track ${track.track} held`;
@@ -118,7 +117,7 @@
 		if (!started) return;
 		const [fence, attempt] = started;
 		try {
-			const published = await send(fence, attempt, (client) => client.completeAlbum(id, attempt.signal));
+			const published = await send(fence, attempt, (client) => completeAlbum(client, id, attempt.signal));
 			if (!published) return void (attempt.signal.aborted || clear());
 			if (!attempt.signal.aborted) result = publishedMessage(published);
 		} catch (cause) {
@@ -133,10 +132,8 @@
 </script>
 
 <svelte:window onpagehide={() => clear('')} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
-<svelte:head><title>NNTune — Upload an album</title></svelte:head>
-
-<main class="nt-page nt-page--wide" id="main-content">
-	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Upload an album</h1>
+<section aria-labelledby="album-heading">
+	<h2 class="nt-workbench-heading" id="album-heading" tabindex="-1" bind:this={heading}>Upload an album</h2>
 	<p>Upload every FLAC file of one release. Nothing is published until you complete the album, and a single track can’t be published on its own.</p>
 	<form class="nt-panel" onsubmit={upload}>
 		<label class="nt-field">Release MusicBrainz ID
@@ -159,7 +156,7 @@
 			{/each}
 		</ul>
 	{/if}
-</main>
+</section>
 
 <style>
 	form { max-inline-size: 32rem; }

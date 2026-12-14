@@ -1,9 +1,6 @@
-//! The owner supplies a whole album by hand when the source cannot (N12, N17).
-//!
-//! Each upload names the intended release, and every file must carry that
-//! release and the recording MusicBrainz lists at the file's own disc and track.
-//! Files are held until the album is complete, then become playable together and
-//! complete every request still waiting for the album, once each.
+//! The owner's whole-album upload (N12, N17). Each file must carry the intended
+//! release and the recording listed at its own position; tracks stay held until
+//! every position is filled, then waiting requests complete once each.
 
 use nntune_ingest::audio_manifest::AudioHints;
 
