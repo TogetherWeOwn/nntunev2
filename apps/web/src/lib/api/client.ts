@@ -301,6 +301,9 @@ const ME_TRACK_REQUESTS = '/v1/me/track-requests';
 const TRACK_REQUESTS = '/v1/track-requests';
 const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
 const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
+const ADMIN_PLANS = '/v1/admin/plans';
+const ADMIN_MEMBER_PLAN = '/v1/admin/members/plan';
+const ADMIN_MEMBER_PLAN_END = '/v1/admin/members/plan/end';
 const ADMIN_TRACK_REQUEST_USAGE = '/v1/admin/track-request-usage';
 const ADMIN_API_PLAYBACK = '/v1/admin/api-playback';
 export type ApiPlaybackHolder = { user_id: string; approved: boolean; last_used_at: number | null; keys: number };
@@ -491,6 +494,38 @@ function toPlanFeature(value: unknown): PlanTrackRequestFeature | null {
 		updated_at: feature.updated_at, revision };
 }
 
+export type AdminPlanInput = {
+	priceCents: number; streamHoursMonth: number; maxConcurrentStreams: number; hidden: boolean; enabled: boolean;
+};
+export type AdminPlan = AdminPlanInput & { id: string; members: number };
+export type AdminPlanAssignment = {
+	userId: string; email: string; planId: string; priceCents: number; assignedAt: number; endsAt: number | null; active: boolean;
+	streamSecondsMonth: number; requestsMonth: number;
+};
+export const ADMIN_PLAN_ID = /^[a-z][a-z0-9-]{1,31}$/;
+const isAdminPlanId = (value: unknown): value is string => typeof value === 'string' && ADMIN_PLAN_ID.test(value);
+const invalidAdminPlans = (status: number) => new ApiError(status, 'request_failed', 'The server sent an unexpected plans response.', null, false);
+
+function toAdminPlan(value: unknown): AdminPlan | null {
+	const row = value as Record<string, unknown> | null;
+	if (!row || !isAdminPlanId(row.id) || !isCount(row.priceCents) || !isCount(row.streamHoursMonth) || !isCount(row.maxConcurrentStreams) ||
+		typeof row.hidden !== 'boolean' || typeof row.enabled !== 'boolean' || !isCount(row.members)) return null;
+	return { id: row.id, priceCents: row.priceCents, streamHoursMonth: row.streamHoursMonth, maxConcurrentStreams: row.maxConcurrentStreams,
+		hidden: row.hidden, enabled: row.enabled, members: row.members };
+}
+
+// Mutation replies may omit this month's usage; the page reloads the list after every write.
+function toAdminAssignment(value: unknown, usage: boolean): AdminPlanAssignment | null {
+	const row = value as Record<string, unknown> | null;
+	if (!row || !isText(row.userId) || !isText(row.email) || !isAdminPlanId(row.planId) || !isCount(row.priceCents) ||
+		!isEpoch(row.assignedAt) || (row.endsAt !== null && !isEpoch(row.endsAt)) || typeof row.active !== 'boolean') return null;
+	const seconds = row.streamSecondsMonth ?? (usage ? undefined : 0);
+	const requests = row.requestsMonth ?? (usage ? undefined : 0);
+	if (!isCount(seconds) || !isCount(requests)) return null;
+	return { userId: row.userId, email: row.email, planId: row.planId, priceCents: row.priceCents, assignedAt: row.assignedAt,
+		endsAt: row.endsAt as number | null, active: row.active, streamSecondsMonth: seconds, requestsMonth: requests };
+}
+
 const REVOKE_ALL = '/v1/session/revoke-all';
 const LOGOUT = '/v1/session/logout';
 export class StaleSessionError extends ApiError {}
@@ -508,7 +543,9 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 		(method === 'GET' && ([ME_TRACK_REQUESTS, ADMIN_TRACK_REQUESTS, ADMIN_PLAN_FEATURES].includes(route) ||
 			route.startsWith(`${ADMIN_TRACK_REQUEST_USAGE}/`))) ||
 		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`, `${TRACK_REQUESTS}/retry`].includes(route)) ||
-		(method === 'PUT' && /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests)$/.test(route));
+		(method === 'GET' && route === ADMIN_PLANS) ||
+		(method === 'PUT' && (route === ADMIN_MEMBER_PLAN || /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests|plans\/[^/]+)$/.test(route))) ||
+		(method === 'POST' && route === ADMIN_MEMBER_PLAN_END);
 }
 
 export const STREAMING_QUALITIES = ['auto', 'lossless', 'data_saver'] as const;
@@ -1139,6 +1176,57 @@ export class ApiClient {
 			data.enabled !== enabled || data.monthly_quota !== monthly_quota)
 			throw invalidTrackRequests(status);
 		return { enabled, monthly_quota };
+	}
+
+	async readAdminPlans(signal: AbortSignal): Promise<{ plans: AdminPlan[]; assignments: AdminPlanAssignment[] }> {
+		const { data, status } = await this.requestWithStatus<{ plans?: unknown; assignments?: unknown } | null>(
+			ADMIN_PLANS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const plans = Array.isArray(data?.plans) && data.plans.length <= 200 ? data.plans.map(toAdminPlan) : null;
+		const assignments = Array.isArray(data?.assignments) && data.assignments.length <= 5000
+			? data.assignments.map((row) => toAdminAssignment(row, true)) : null;
+		if (status !== 200 || !plans || !assignments || !plans.every((row): row is AdminPlan => row !== null) ||
+			!assignments.every((row): row is AdminPlanAssignment => row !== null) ||
+			new Set(plans.map(({ id }) => id)).size !== plans.length || plans.some(({ id }) => id === 'free'))
+			throw invalidAdminPlans(status);
+		return { plans, assignments };
+	}
+
+	async writeAdminPlan(id: string, input: AdminPlanInput, signal: AbortSignal): Promise<AdminPlan> {
+		if (!isAdminPlanId(id) || id === 'free' || !toAdminPlan({ ...input, id, members: 0 })) throw new TypeError('Invalid plan');
+		const { priceCents, streamHoursMonth, maxConcurrentStreams, hidden, enabled } = input;
+		const { data, status } = await this.requestWithStatus<unknown>(
+			`${ADMIN_PLANS}/${id}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ priceCents, streamHoursMonth, maxConcurrentStreams, hidden, enabled }) }
+		);
+		const plan = toAdminPlan(data);
+		if (status !== 200 || !plan || plan.id !== id) throw invalidAdminPlans(status);
+		return plan;
+	}
+
+	async assignAdminMemberPlan(input: { email: string; planId: string; endsAt: number | null }, signal: AbortSignal): Promise<AdminPlanAssignment> {
+		const { email, planId, endsAt } = input;
+		if (!isText(email) || !isAdminPlanId(planId) || planId === 'free' || (endsAt !== null && !isEpoch(endsAt)))
+			throw new TypeError('Invalid plan assignment');
+		const { data, status } = await this.requestWithStatus<unknown>(
+			ADMIN_MEMBER_PLAN, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, planId, endsAt }) }
+		);
+		const row = toAdminAssignment(data, false);
+		if (status !== 200 || !row || row.planId !== planId) throw invalidAdminPlans(status);
+		return row;
+	}
+
+	async endAdminMemberPlan(userId: string, signal: AbortSignal): Promise<AdminPlanAssignment> {
+		if (!isText(userId)) throw new TypeError('Invalid member');
+		const { data, status } = await this.requestWithStatus<unknown>(
+			ADMIN_MEMBER_PLAN_END, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId }) }
+		);
+		const row = toAdminAssignment(data, false);
+		if (status !== 200 || !row || row.userId !== userId) throw invalidAdminPlans(status);
+		return row;
 	}
 
 	async mintCredential(input: CredentialsMintInput): Promise<MintedCredential> {

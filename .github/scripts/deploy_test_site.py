@@ -49,6 +49,8 @@ def site_settings(key, sha, subdomain):
                  'QA_CODE_SEAM': '1',
                  # The one origin where the web Worker serves member pages; production and staging never set it.
                  'TEST_SITE_ORIGIN': f'https://{host}',
+                 # Members can request missing music; the owner still enables it per plan.
+                 'TRACK_REQUESTS_ENABLED': '1', 'REQUEST_FULFILMENT_PAID_MEMBERS': '1',
                  # Cloudflare's published always-pass Turnstile site key; the switches stay off until an admin turns them on.
                  'TURNSTILE_SITE_KEY': '1x00000000000000000000AA'},
         'r2_buckets': [{'binding': 'TEST_AUDIO', 'bucket_name': f'{name}-audio'}],

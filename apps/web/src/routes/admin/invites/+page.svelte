@@ -117,10 +117,11 @@
 	{#if error}<p role="alert">{error}</p>
 	{:else if !owner}<p role="status">Loading invites…</p>
 	{:else}
-		<nav class="nt-chips" aria-label="Invite administration">
+		<nav class="nt-chips" aria-label="Administration">
 			<a class="nt-chip" href="/admin/invite-windows">Invite windows</a>
 			<a class="nt-chip" href="/admin/invites/issue">Create an invite</a>
 			<a class="nt-chip" href="/admin/invites/tree">Invite tree</a>
+			<a class="nt-chip" href="/admin/plans">Plans</a>
 		</nav>
 		<p>Up to {ADMIN_INVITE_LIMIT} matching invites, newest first. This is not a complete history.</p>
 		<form class="nt-panel" onsubmit={filterInvites}>
