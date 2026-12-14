@@ -3,9 +3,9 @@ use std::cell::RefCell;
 use futures_util::stream::{self, LocalBoxStream};
 use futures_util::{Stream, StreamExt};
 use nntune_music_source::transport::HttpRequest;
-use nntune_music_source::{HttpMusicSource, MatchBasis, MatchOutcome, MusicSourceConfig};
+use nntune_music_source::{HttpMusicSource, MatchOutcome, MusicSourceConfig};
 
-use super::fixtures::{block_on, recording, REC};
+use super::fixtures::{block_on, recording, REC, REL};
 use super::live_stub_tests::{pulled, Wire, BASE, KEY, T0};
 use super::memory::{MemoryMirror, MemoryStore};
 use super::*;
@@ -161,9 +161,11 @@ impl FulfilmentDeps for StubDeps {
 fn stub_deps() -> StubDeps {
     let wire = Wire::new(900);
     let mut mirror = MemoryMirror::default();
-    let outcome = MatchOutcome::RecordingMatch {
+    let outcome = MatchOutcome::Match {
+        release_mbid: REL.into(),
         recording_mbid: REC.into(),
-        basis: MatchBasis::Isrc,
+        medium_no: 1,
+        track_no: 1,
     };
     mirror.outcomes.insert("trk-3".into(), outcome);
     let hints = TargetHints {
@@ -229,7 +231,7 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
             "acquire t-2 {}..{} after [due], fetching v{fetched_version}",
             second.0, second.1
         ),
-        format!("release t-2 after [due due due], playable v{playable_version}"),
+        format!("release t-2 after [due due due due], playable v{playable_version}"),
     ];
     assert_eq!(*lease.log.borrow(), want);
     assert!(lease.held.borrow().is_none());
@@ -248,7 +250,6 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
 
 #[test]
 fn the_sonari_fake_ingests_every_file_of_a_requested_album() {
-    use super::fixtures::REL;
     let mut d = stub_deps();
     d.store = MemoryStore::default();
     let target = Target {

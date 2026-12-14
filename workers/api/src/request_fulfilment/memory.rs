@@ -8,7 +8,7 @@ use nntune_music_source::{
 
 use super::{
     FulfilmentJob, FulfilmentStore, HandoffError, IngestHandoff, IngestStatus, Mirror, Origin,
-    PulledFile, State, StoreError, Target, TargetHints,
+    PulledFile, State, StoreError, Target, TargetHints, VerifiedFile,
 };
 
 #[derive(Default)]
@@ -276,9 +276,33 @@ pub struct FakeIngest {
     pub stalled: Vec<String>,
     pub poll_errors: RefCell<Vec<HandoffError>>,
     pub reserved: RefCell<Vec<String>>,
+    pub checked: RefCell<Vec<String>>,
+    pub invalid: Vec<String>,
 }
 
 impl IngestHandoff for FakeIngest {
+    async fn check(&self, file: &PulledFile) -> Result<Option<VerifiedFile>, HandoffError> {
+        let published = self
+            .submitted
+            .borrow()
+            .iter()
+            .any(|f| ticket(f) == ticket(file));
+        if published {
+            return Ok(None);
+        }
+        let id = &file.file.file_id;
+        if self.invalid.contains(id) {
+            return Err(super::pull::refuse("fulfilment_invalid_flac"));
+        }
+        let bytes = file
+            .file
+            .bytes
+            .ok_or(super::pull::refuse("file_size_unknown"))?;
+        self.checked.borrow_mut().push(id.clone());
+        let sha256 = file.file.sha256.clone().unwrap_or_else(|| "cd".repeat(32));
+        Ok(Some(VerifiedFile { bytes, sha256 }))
+    }
+
     async fn submit(&self, file: &PulledFile) -> Result<String, HandoffError> {
         let hex = |d: &str| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit());
         if file.file.bytes.is_none() || !file.file.sha256.as_deref().is_none_or(hex) {

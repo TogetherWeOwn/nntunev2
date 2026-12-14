@@ -47,7 +47,7 @@ pub async fn review<D: FulfilmentDeps>(
                 release_mbid,
                 recording_mbid,
             };
-            let Some(state) = fetch_state(deps.settings(), &job, chosen) else {
+            let Some(state) = fetch_state(chosen) else {
                 return Ok(ReviewOutcome::Conflict);
             };
             state

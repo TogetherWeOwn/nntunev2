@@ -440,9 +440,9 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
     assert_eq!(text(&observer, &state("rf-sole")).await, "declined");
     assert_eq!(text(&observer, &state("rf-shared")).await, "open");
 
-    use super::fixtures::{deps, isrc_match, REC as FIXTURE_REC};
+    use super::fixtures::{confirmed_match, deps, REC as FIXTURE_REC};
     use super::{match_live, start_live, LiveMatch, LiveStart};
-    let source = deps(isrc_match());
+    let source = deps(confirmed_match());
     let LiveMatch::Confirmed(chosen) = match_live(&source, FIXTURE_REC, 0).await.unwrap() else {
         panic!("not confirmed");
     };

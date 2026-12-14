@@ -5,11 +5,13 @@ use nntune_music_source::{
 };
 
 use super::matching::match_target;
-use super::transitions::{fail, retry, source_failure, transition, wait, NOT_ON_SOURCE, POLL_SECS};
+use super::transitions::{
+    fail, not_on_source, retry, source_failure, transition, wait, NOT_ON_SOURCE, POLL_SECS,
+};
 use super::{
     is_follow_up, Chosen, FetchScope, FileProgress, FileStatus, FulfilmentDeps,
     FulfilmentJob as Job, FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff,
-    IngestStatus, Mirror, Origin, PulledFile, State, StoreError, Target, TargetKind,
+    IngestStatus, Mirror, Origin, PulledFile, State, StoreError, Target, TargetKind, VerifiedFile,
     DIGEST_RESERVED,
 };
 use nntune_music_source::MusicSourceError as E;
@@ -223,14 +225,16 @@ async fn step<D: FulfilmentDeps>(
                         fail(job, "too_many_files", now)
                     }
                     JobState::Completed { files } => {
+                        let mut chosen = chosen;
                         let album = match (scope, chosen.release_mbid.as_deref()) {
                             (FetchScope::Album, Some(release)) => {
                                 deps.mirror().album_files_match(release, &files).await?
                             }
                             _ => None,
                         };
-                        let mut chosen = chosen;
                         let mut files = identify_files(&job.target, scope, &chosen, files);
+                        // Every expected disc and track must arrive as its own recording
+                        // before any new track of the release is published (N8, N16).
                         match album {
                             Some(album)
                                 if job.target.kind == TargetKind::Release
@@ -246,10 +250,7 @@ async fn step<D: FulfilmentDeps>(
                                 });
                             }
                             None if scope == FetchScope::Track => {}
-                            None if job.target.kind == TargetKind::Release => {
-                                return Ok(fail(job, "album_tracklist_mismatch", now));
-                            }
-                            None => files.retain(|file| file.recording_mbid.is_some()),
+                            None => return Ok(not_on_source(job, now)),
                         }
                         if job.target.kind == TargetKind::Recording
                             && !files.iter().any(|f| f.recording_mbid.is_some())
@@ -289,17 +290,24 @@ async fn step<D: FulfilmentDeps>(
                 last_error: None,
                 ..job.clone()
             };
-            let todo: Vec<_> = (0..files.len())
-                .filter(|&i| files[i].ticket.is_none())
-                .take(PULL_LANES)
+            let unpublished = |i: &usize| files[*i].ticket.is_none();
+            let unchecked: Vec<_> = (0..files.len())
+                .filter(unpublished)
+                .filter(|&i| !files[i].checked)
                 .collect();
+            let checking = !unchecked.is_empty();
+            let todo: Vec<_> = match checking {
+                true => unchecked,
+                false => (0..files.len()).filter(unpublished).collect(),
+            };
+            let todo = &todo[..todo.len().min(PULL_LANES)];
             let release = chosen.release_mbid.as_deref();
             let started = clock(deps).map_or(now, |t| t.max(now));
             let limit = u64::try_from(pull_by - started).unwrap_or(0);
             let pulls = todo.iter().map(|&i| {
                 let file = files[i].clone();
                 let _bytes = file.bytes;
-                let pull = pull_file(deps, &job.request_id, &job_id, file, release, now);
+                let pull = pull_file(deps, &job.request_id, &job_id, file, release, checking, now);
                 async move {
                     let over = std::pin::pin!(deps.delay(limit));
                     match select(std::pin::pin!(pull), over).await {
@@ -319,7 +327,13 @@ async fn step<D: FulfilmentDeps>(
             let mut failed = None;
             for (i, pull) in todo.iter().copied().zip(join_all(pulls).await) {
                 match pull {
-                    Ok(ticket) => files[i].ticket = Some(ticket),
+                    Ok(Pulled::Checked(verified)) => {
+                        files[i].checked = true;
+                        if let Some(verified) = verified {
+                            files[i].sha256 = Some(verified.sha256);
+                        }
+                    }
+                    Ok(Pulled::Published(ticket)) => files[i].ticket = Some(ticket),
                     Err(e) => {
                         failed = match failed {
                             Some(PullError::Handoff(r)) if r.code == DIGEST_RESERVED => Some(e),
@@ -397,14 +411,20 @@ enum PullError {
     Handoff(HandoffError),
 }
 
+enum Pulled {
+    Checked(Option<VerifiedFile>),
+    Published(String),
+}
+
 async fn pull_file<D: FulfilmentDeps>(
     deps: &D,
     request_id: &str,
     job_id: &JobId,
     file: FileProgress,
     release_mbid: Option<&str>,
+    checking: bool,
     now: i64,
-) -> Result<String, PullError> {
+) -> Result<Pulled, PullError> {
     let file_id = FileId::parse(&file.file_id).map_err(|_| PullError::FileId)?;
     let clock = || deps.now_unix().unwrap_or(u64::try_from(now).unwrap_or(0));
     let sent = deps.source().signed_link(job_id, &file_id, &clock);
@@ -420,20 +440,23 @@ async fn pull_file<D: FulfilmentDeps>(
         file,
         release_mbid: release_mbid.map(str::to_owned),
     };
-    let submitted = deps.ingest().submit(&pulled).await;
-    submitted.map_err(PullError::Handoff)
+    let ingest = deps.ingest();
+    match checking {
+        true => ingest.check(&pulled).await.map(Pulled::Checked),
+        false => ingest.submit(&pulled).await.map(Pulled::Published),
+    }
+    .map_err(PullError::Handoff)
 }
 
 fn target_playable(target: &Target, files: &[FileProgress]) -> bool {
-    if target.kind == TargetKind::Release {
-        return !files.is_empty() && files.iter().all(|f| f.status == FileStatus::Playable);
-    }
-    files.iter().any(|f| {
-        f.status == FileStatus::Playable
-            && f.recording_mbid
-                .as_deref()
-                .is_some_and(|m| m.eq_ignore_ascii_case(&target.mbid))
-    })
+    let every = !files.is_empty() && files.iter().all(|f| f.status == FileStatus::Playable);
+    every
+        && (target.kind == TargetKind::Release
+            || files.iter().any(|f| {
+                f.recording_mbid
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(&target.mbid))
+            }))
 }
 
 fn identify_files(t: &Target, s: FetchScope, ch: &Chosen, fs: Vec<JobFile>) -> Vec<FileProgress> {
@@ -464,6 +487,7 @@ fn identify_files(t: &Target, s: FetchScope, ch: &Chosen, fs: Vec<JobFile>) -> V
                 sha256: f.sha256,
                 ticket: None,
                 status: FileStatus::Pending,
+                checked: false,
             }
         })
         .collect();

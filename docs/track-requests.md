@@ -204,6 +204,16 @@ sweeps only that member's requests. The ingest write path is
 unchanged. Admins can also fulfil or decline by hand. Reopening a request
 refuses while another request for the same target is open.
 
+A queued request of either kind brings in the whole release it is confirmed on,
+a single or an EP included; a recording matched without a release waits for one.
+Nothing new from that release is published until the delivered disc and track
+list has every expected position, each with its own recording's ISRC, and every
+file has downloaded and decoded as FLAC with a matching audio checksum. A short or
+unconfirmed delivery waits as `not_on_source` and the request stays open. Tracks
+already serving a position are kept, and one stored FLAC serves several releases
+only when its bytes are identical, so differently tagged clean and explicit
+copies stay separate.
+
 When fulfilment publishes a track, it also admits it to each service account
 supporting an open request for that recording, under the private-listening
 cohort's invite that account redeemed, so the bot can play it. This is best
@@ -215,9 +225,9 @@ succeeds and the track is simply not admitted.
 
 Each edition of an album is its own page and plays only its own copies or
 copies from outside the album, never another edition's. So a release request is
-complete when each of its tracks has a playable match on the page of the edition
-it names (same recording, or same title ignoring case), and a recording request
-when the recording is playable anywhere.
+complete when each of its tracks has its own recording playable on the page of
+the edition it names (another recording with the same title never counts), and a
+recording request when the recording is playable anywhere.
 
 The cron checks every ready request on its first run of each hour
 (`request_fulfilment/ready_check.rs`). A release track that is not in the

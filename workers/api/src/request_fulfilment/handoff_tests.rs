@@ -141,6 +141,7 @@ fn pulled(request: &str, file: &str, bytes: Option<u64>, sha256: Option<&str>) -
             recording_mbid,
             ticket,
             status,
+            checked: false,
         },
         release_mbid: None,
     }

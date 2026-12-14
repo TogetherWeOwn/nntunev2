@@ -7,8 +7,8 @@ use nntune_music_source::{
 use super::deps::MatchDeps;
 use super::transitions::{fail, not_on_source, source_failure, transition};
 use super::{
-    Candidate, Chosen, FetchScope, FulfilmentJob as Job, FulfilmentSettings, Mirror, Origin, State,
-    StoreError, Target, TargetHints, TargetKind,
+    Candidate, Chosen, FetchScope, FulfilmentJob as Job, Mirror, State, StoreError, Target,
+    TargetHints, TargetKind,
 };
 
 const MAX_REVIEW_CANDIDATES: usize = 20;
@@ -172,8 +172,6 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
             Ok(found) => found,
             Err(e) => return Ok(source_failure(settings, job, e, now)),
         };
-        let album_requested = job.target.kind == TargetKind::Release
-            || (settings.fetch_full_album && job.origin == Origin::Human);
         let mut seen = candidates.clone();
         let mut found = found;
         found.sort_by_key(|track| likeness(&hints, release_target, track));
@@ -199,9 +197,7 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
                 };
                 let album = match by_barcode {
                     Some(album) => Some(album),
-                    None if by_tracks || !album_requested || track.album_source_id.is_none() => {
-                        None
-                    }
+                    None if by_tracks || track.album_source_id.is_none() => None,
                     None if d.mirror().other_edition(target, track).await? => None,
                     None => d.mirror().album_at(target, track).await?,
                 };
@@ -230,16 +226,16 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
                 });
             }
             let albumless = chosen.is_some();
-            if let Some(state) = chosen.and_then(|c| fetch_state(settings, &job, c)) {
+            if let Some(state) = chosen.and_then(fetch_state) {
                 return Ok(transition(job, state, now, now));
             }
             match outcome {
+                _ if albumless => reasons.push("no_source_album".into()),
                 MatchOutcome::NeedsReview { reasons: r }
                     if !unrelated(&hints, release_target, track) =>
                 {
                     reasons.extend(r.iter().map(|r| r.as_str().to_owned()))
                 }
-                _ if albumless => reasons.push("no_source_album".into()),
                 _ => reasons.push("matched_other_mbid".into()),
             }
             candidates.push(candidate);
@@ -254,7 +250,7 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
             Err(TracklistError::Source(e)) => return Ok(source_failure(settings, job, e, now)),
             Err(TracklistError::Store(e)) => return Err(e),
             Ok(Tracklist::Confirmed(chosen)) => {
-                if let Some(state) = fetch_state(settings, &job, *chosen) {
+                if let Some(state) = fetch_state(*chosen) {
                     return Ok(transition(job, state, now, now));
                 }
                 reasons.push("no_source_album".into());
@@ -307,17 +303,12 @@ fn confirmed(target: &Target, candidate: &Candidate, outcome: &MatchOutcome) -> 
     })
 }
 
-pub(super) fn fetch_state(s: &FulfilmentSettings, job: &Job, chosen: Chosen) -> Option<State> {
-    let has_album = chosen.candidate.album_source_id.is_some();
-    let release = job.target.kind == TargetKind::Release;
-    let human = job.origin == Origin::Human && chosen.release_mbid.is_some();
-    let scope = match (release, has_album) {
-        (true, false) => return None,
-        (_, true) if release || (s.fetch_full_album && human) => FetchScope::Album,
-        _ => FetchScope::Track,
-    };
-    Some(State::Fetching {
-        scope,
+/// A request brings in the whole confirmed release (N6, N13); a recording
+/// match alone waits until a release confirms it (N7).
+pub(super) fn fetch_state(chosen: Chosen) -> Option<State> {
+    let whole = chosen.release_mbid.is_some() && chosen.candidate.album_source_id.is_some();
+    whole.then_some(State::Fetching {
+        scope: FetchScope::Album,
         chosen,
         slot_reserved: false,
         source_job_id: None,

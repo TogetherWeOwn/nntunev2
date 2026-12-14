@@ -1,6 +1,6 @@
 use nntune_music_source::{FetchKind, MatchBasis, MatchOutcome, MusicSourceError, ReviewReason};
 
-use super::fixtures::{block_on, deps, enqueue, isrc_match, recording, REC};
+use super::fixtures::{block_on, confirmed_match, deps, enqueue, recording, REC};
 use super::live;
 use super::worker_tests::{complete, file};
 use super::*;
@@ -27,7 +27,7 @@ use super::fixtures::Deps;
 
 #[test]
 fn a_live_request_fetches_one_track_now_and_the_normal_tick_finishes_it() {
-    let d = deps(isrc_match());
+    let d = deps(confirmed_match());
     let chosen = confirmed(&d);
     assert_eq!(start(&d, "r1", chosen, 10), LiveStart::Started);
     let sent = d.source.started.borrow();
@@ -53,6 +53,7 @@ fn a_live_request_fetches_one_track_now_and_the_normal_tick_finishes_it() {
 
     complete(&d, "r1", vec![file("f1", 1)]);
     assert_eq!(block_on(on_source_callback(&d, "sj-r1", 20)), Ok(true));
+    block_on(run_tick(&d, 20)).unwrap();
     block_on(run_tick(&d, 20)).unwrap();
     assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
     assert_eq!(d.ingest.submitted.borrow().len(), 1);
@@ -80,7 +81,7 @@ fn a_candidate_that_is_not_this_recording_is_never_fetched_or_ingested() {
         block_on(run_tick(&d, 0)).unwrap();
         assert!(d.source.started.borrow().is_empty());
     }
-    let mut d = deps(isrc_match());
+    let mut d = deps(confirmed_match());
     d.source.results.clear();
     assert_eq!(
         block_on(match_live(&d, REC, 0)),
@@ -92,14 +93,14 @@ fn a_candidate_that_is_not_this_recording_is_never_fetched_or_ingested() {
         Ok(LiveMatch::NotAvailable)
     );
     assert!(d.source.started.borrow().is_empty());
-    let d = deps(isrc_match());
+    let d = deps(confirmed_match());
     d.source.errors.borrow_mut().push(MusicSourceError::Timeout);
     assert_eq!(block_on(match_live(&d, REC, 0)), Ok(LiveMatch::SourceDown));
 }
 
 #[test]
 fn a_request_joining_a_job_never_sends_a_second_start() {
-    let d = deps(isrc_match());
+    let d = deps(confirmed_match());
     enqueue(&d, "r0", recording());
     let chosen = confirmed(&d);
     assert_eq!(start(&d, "r1", chosen.clone(), 5), LiveStart::Started);
@@ -107,7 +108,7 @@ fn a_request_joining_a_job_never_sends_a_second_start() {
     assert_eq!(d.store.job("r0").unwrap().priority, LIVE_PRIORITY);
     assert!(d.source.started.borrow().is_empty(), "the tick starts it");
 
-    let live = deps(isrc_match());
+    let live = deps(confirmed_match());
     assert_eq!(start(&live, "r1", chosen.clone(), 5), LiveStart::Started);
     assert_eq!(start(&live, "r2", chosen.clone(), 6), LiveStart::Started);
     assert_eq!(start(&live, "r1", chosen, 7), LiveStart::Started);
@@ -117,7 +118,7 @@ fn a_request_joining_a_job_never_sends_a_second_start() {
 
 #[test]
 fn a_start_whose_outcome_is_lost_is_failed_by_the_tick_not_resent() {
-    let d = deps(isrc_match());
+    let d = deps(confirmed_match());
     let chosen = confirmed(&d);
     assert_eq!(
         block_on(d.store.insert(&live::fresh("r1", REC, chosen, 0))),
@@ -133,7 +134,7 @@ fn a_start_whose_outcome_is_lost_is_failed_by_the_tick_not_resent() {
 
 #[test]
 fn a_refused_start_fails_the_job_instead_of_leaving_it_to_run_unlive() {
-    let d = deps(isrc_match());
+    let d = deps(confirmed_match());
     let chosen = confirmed(&d);
     let refused = MusicSourceError::RateLimited {
         retry_after_s: None,
