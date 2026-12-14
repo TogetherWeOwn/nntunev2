@@ -388,18 +388,18 @@ def publish(config, secrets_):
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def open_keyed_probe(opener, probe):
-    # The previous gateway rejects a new build's key with 404 until the update reaches it.
-    if probe.selector == '/healthz':
-        for delay in (1, 2, 4, 8):
-            try:
-                return opener.open(probe, timeout=20)
-            except error.HTTPError as exc:
-                if exc.code != 404:
-                    raise
-                exc.close()
-            print('Health smoke pending (HTTP 404)')
-            time.sleep(delay)
+def open_keyed_probe(opener, probe, label):
+    # The previous gateway rejects a new build's key with 404 until the update reaches it, and any
+    # request can still land there after an earlier one did not. It forwards nothing, so a POST is safe.
+    for delay in (1, 2, 4, 8):
+        try:
+            return opener.open(probe, timeout=20)
+        except error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+            exc.close()
+        print(f'{label} pending (HTTP 404)')
+        time.sleep(delay)
     return opener.open(probe, timeout=20)
 
 
@@ -413,7 +413,7 @@ def smoke(url, key, sha):
     for path, label in (('/healthz', 'Health smoke'), ('/', 'Web smoke'), ('/__testsite/fixtures', 'Fixture smoke')):
         with Stage(label) as stage:
             probe = request.Request(url + path, headers={'X-NNTune-Test-Site-Key': key})
-            with open_keyed_probe(opener, probe) as response:
+            with open_keyed_probe(opener, probe, label) as response:
                 stage.status = response.status
                 if response.url != probe.full_url or response.status != 200:
                     raise ValueError('unexpected smoke response')
@@ -429,7 +429,7 @@ def smoke(url, key, sha):
         mint = request.Request(url + '/api/test-accounts', method='POST', headers={
             'X-NNTune-Test-Site-Key': key, 'Content-Type': 'application/json'},
             data=json.dumps({'email': f'smoke-{secrets.token_hex(6)}@example.test'}).encode())
-        with opener.open(mint, timeout=20) as response:
+        with open_keyed_probe(opener, mint, 'Mint smoke') as response:
             stage.status = response.status
             session = json.loads(response.read(4096)).get('session')
             if response.status != 201 or not isinstance(session, str):
@@ -438,7 +438,7 @@ def smoke(url, key, sha):
     with Stage('Catalogue smoke') as stage:
         page = request.Request(f'{url}/v1/artists/{artist_mbid("quartet")}', headers={
             'X-NNTune-Test-Site-Key': key, 'Cookie': f'__Host-nntune-session={session}'})
-        with opener.open(page, timeout=20) as response:
+        with open_keyed_probe(opener, page, 'Catalogue smoke') as response:
             stage.status = response.status
             if response.status != 200 or b'Preview Quartet' not in response.read(256 * 1024 + 1):
                 raise ValueError('synthetic catalogue is missing')

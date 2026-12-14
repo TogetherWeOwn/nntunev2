@@ -62,25 +62,44 @@ class SiteConfig(unittest.TestCase):
 
     @patch('time.sleep')
     @patch.object(site.request.HTTPSHandler, 'https_open')
-    def test_only_keyed_health_waits_for_a_404_and_still_checks_the_build(self, send, sleep):
+    def test_every_keyed_probe_waits_out_a_gateway_without_the_new_key(self, send, sleep):
         base = 'https://example.invalid'
-        health = base + '/healthz'
-        for build, expected in [('a', 'Web smoke failed (HTTP 404)'), ('b', 'Health smoke failed (HTTP 200)')]:
-            with self.subTest(build=build):
-                send.reset_mock()
+
+        def reply(status, body, path=''):
+            response = addinfourl(BytesIO(body), {}, base + path, status)
+            response.msg = 'OK'
+            return response
+
+        for late, label in enumerate(('Health', 'Web', 'Fixture', 'Mint', 'Catalogue')):
+            with self.subTest(probe=label):
                 sleep.reset_mock()
-                data = json.dumps({'ok': True, 'build_sha': build * 40}).encode()
-                response = addinfourl(BytesIO(data), {}, health, 200)
-                response.msg = 'OK'
-                send.side_effect = [HTTPError(health, 404, 'private', {}, None), response,
-                                    HTTPError(base + '/', 404, 'private', {}, None)]
-                with patch('builtins.print'), self.assertRaises(site.StageError) as caught:
+                replies = [reply(200, json.dumps({'ok': True, 'build_sha': 'a' * 40}).encode(), '/healthz'),
+                           reply(200, b'<html>NNTune</html>', '/'),
+                           reply(200, b'{"tone-a.flac":177175,"tone-b.flac":176198}', '/__testsite/fixtures'),
+                           reply(201, b'{"session":"s"}'), reply(200, b'{"name":"Preview Quartet"}'),
+                           HTTPError(base, 404, 'private', {}, None)]
+                replies.insert(late, HTTPError(base, 404, 'private', {}, None))
+                send.side_effect = replies
+                with patch('builtins.print') as report:
                     site.smoke(base, 'key', 'a' * 40)
-                self.assertEqual(str(caught.exception), expected)
-                sleep.assert_called_once()
-                for call in send.call_args_list[:2]:
-                    self.assertEqual(call.args[0].full_url, health)
-                    self.assertEqual(call.args[0].get_header('X-nntune-test-site-key'), 'key')
+                lines = [line.args[0] for line in report.call_args_list]
+                self.assertIn(f'{label} smoke pending (HTTP 404)', lines)
+                # The unkeyed gate probe expects its 404 and is sent once.
+                self.assertEqual(lines[-2:], ['Key gate smoke passed (HTTP 404)', f'SMOKE PASS {base} {"a" * 40}'])
+                sleep.assert_called_once_with(1)
+
+    @patch('time.sleep')
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_keyed_health_still_checks_the_build_after_a_wait(self, send, sleep):
+        base = 'https://example.invalid'
+        response = addinfourl(BytesIO(json.dumps({'ok': True, 'build_sha': 'b' * 40}).encode()),
+                              {}, base + '/healthz', 200)
+        response.msg = 'OK'
+        send.side_effect = [HTTPError(base, 404, 'private', {}, None), response]
+        with patch('builtins.print'), self.assertRaises(site.StageError) as caught:
+            site.smoke(base, 'key', 'a' * 40)
+        self.assertEqual(str(caught.exception), 'Health smoke failed (HTTP 200)')
+        sleep.assert_called_once()
 
     @patch('time.sleep')
     @patch.object(site.request.HTTPSHandler, 'https_open')
