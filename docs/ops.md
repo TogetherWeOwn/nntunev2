@@ -356,6 +356,11 @@ production deploy job runs `.github/scripts/production_migrate.py` against
 `nntunev2_production`, with `PRODUCTION_MIGRATOR_URL` (the `production`
 environment secret) read only inside that job and never reaching an agent.
 
+The cluster is [shared with previews](#database-sessions). While it has no free
+session, the runtime login check and the migrator's reads before applying retry
+for about five minutes and log each attempt. No other failure is retried, and
+nothing is retried once a migration has started.
+
 When `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is `true`, the same job ends by applying
 `scripts/request_fulfilment_grants.sql` through
 `.github/scripts/request_fulfilment_database.py`. It only adds grants: removing one
