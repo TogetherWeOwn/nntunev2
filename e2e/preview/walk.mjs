@@ -134,7 +134,10 @@ async function enableRequests(page, origin, id) {
   const form = page.getByRole('form', { name: `Requests for ${id}` });
   await tick(form.locator(`#req-${id}-on`), true);
   await form.locator(`#req-${id}-quota`).fill('10000');
-  await form.getByRole('button', { name: `Save requests for ${id}` }).click();
+  // A reused preview database may already hold these settings; the page then keeps Save disabled.
+  const save = form.getByRole('button', { name: `Save requests for ${id}` });
+  if ((await save.getAttribute('aria-disabled')) === 'true') return;
+  await save.click();
   await page.waitForTimeout(1500);
 }
 
