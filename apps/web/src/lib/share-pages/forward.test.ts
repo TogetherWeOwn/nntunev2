@@ -16,9 +16,10 @@ describe('forwardTarget', () => {
 		expect(await forwardTarget(reading({}), 'track', MBID, '90', signal)).toBe(`/track/${MBID}`);
 	});
 
-	it('keeps an unknown or unplayable song on the landing', async () => {
+	it('keeps an unknown or unplayable song on the landing, with the release it was shared from', async () => {
 		expect(await forwardTarget(missing, 'track', MBID, null, signal)).toBeNull();
-		expect(await forwardTarget(reading({ available: false }), 'track', MBID, null, signal)).toBeNull();
+		expect(await forwardTarget(reading({ available: false }), 'track', MBID, null, signal)).toEqual({ release: null });
+		expect(await forwardTarget(reading({ available: false, release_mbid: TRACK_ID.toUpperCase() }), 'track', MBID, null, signal)).toEqual({ release: TRACK_ID });
 	});
 
 	it('sends other kinds straight to their page without reading anything', async () => {

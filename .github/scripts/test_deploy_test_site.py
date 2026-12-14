@@ -456,9 +456,9 @@ class PreviewRerun(unittest.TestCase):
         self.assertTrue(calls[-1].startswith('REVOKE CREATE'))
         self.assertIn('INSERT INTO mb_artist', calls[-2])
 
-    def test_reuse_after_upgrading_a_complete_app_ledger_seeds_once_with_the_fake_barcode(self):
-        self.assertGreaterEqual(len(self.app), site.PREVIEW_BASELINES['app'])
-        self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror), '']
+    def test_reuse_after_upgrading_the_83_entry_ledger_seeds_once_with_the_fake_barcode(self):
+        self.assertEqual(site.PREVIEW_BASELINES['app'], 83)
+        self.psql.side_effect = [json.dumps(self.app[:83]), '', json.dumps(self.app + self.mirror), '']
         self.deploy()
         *_, seed = self.psql.call_args_list
         self.assertEqual(self.seeds(), [seed])

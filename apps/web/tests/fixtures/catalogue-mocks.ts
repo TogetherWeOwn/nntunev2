@@ -137,7 +137,7 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 		if (pathname === '/v1/me/track-requests') {
 			return json(route, { eligible: true, quota: { limit: 5, used: 1, remaining: 4, resets_at: 1893456000 }, requests: [], session_binding: binding });
 		}
-		const body = request.postDataJSON() as { kind: string; mbid: string };
-		return json(route, { id: 'req1', outcome: 'created', kind: body.kind, mbid: body.mbid, title: 'Requested item', artist_name: null }, 201);
+		const body = request.postDataJSON() as { kind: string; mbid: string; release_mbid?: string };
+		return json(route, { id: 'req1', outcome: 'created', kind: body.kind, mbid: body.mbid, release_mbid: body.release_mbid ?? null, title: 'Requested item', artist_name: null }, 201);
 	});
 }

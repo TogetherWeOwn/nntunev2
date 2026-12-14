@@ -39,7 +39,7 @@ invite during owner-scheduled windows.
 The first personal-use release is music-only for the owner and a small group
 of explicitly invited friends and family. It can use time-limited
 [private listening access](docs/ops.md#private-listening-qualification) while
-payment integration is being qualified. The music-video interface stays off.
+payment integration is being qualified. Playback is FLAC only, with no music video.
 
 ## Storage direction
 

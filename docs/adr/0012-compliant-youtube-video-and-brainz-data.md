@@ -3,6 +3,9 @@
 - **Status:** Accepted — both owner decisions closed 2026-11-03:
   the spike is kept as a follow-on track with embeds first (§7), and
   MetaBrainz data is free/CC0-only with no supporter tier (§5).
+- **Superseded in part (2026-12-14):** the owner made NNTune FLAC only and
+  removed YouTube from listening (decisions N2, N3). The web app has no
+  music-video view. The MetaBrainz licence terms (§5, §6) still stand.
 - **Date:** 2026-11-03
 - **Amends:** the licence terms in
   [0007-mb-mirror.md](0007-mb-mirror.md) (§5, §6 here; the companion

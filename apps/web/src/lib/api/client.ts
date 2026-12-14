@@ -516,15 +516,12 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 		(method === 'POST' && route === ADMIN_MEMBER_PLAN_END);
 }
 
-export const STREAMING_QUALITIES = ['auto', 'lossless', 'data_saver'] as const;
 export const GENDERS = ['woman', 'man', 'non_binary', 'something_else', 'prefer_not_to_say'] as const;
-export type StreamingQuality = (typeof STREAMING_QUALITIES)[number];
 export type Gender = (typeof GENDERS)[number];
 
 export interface MemberSettings {
 	show_unavailable: boolean;
 	tailored_recommendations: boolean;
-	streaming_quality: StreamingQuality;
 	mono_audio: boolean;
 	country: string | null;
 	birthday: string | null;
@@ -567,7 +564,7 @@ export type HiddenArtist = { id: string; name: string };
 export type HiddenList = { tracks: HiddenTrack[]; artists: HiddenArtist[] };
 
 export const DEFAULT_MEMBER_SETTINGS: MemberSettings = {
-	show_unavailable: true, tailored_recommendations: true, streaming_quality: 'auto', mono_audio: false,
+	show_unavailable: true, tailored_recommendations: true, mono_audio: false,
 	country: null, birthday: null, gender: null, email_news: false, email_new_music: false, autoplay: true
 };
 
@@ -1013,16 +1010,20 @@ export class ApiClient {
 		return { release: { ...hit, ...state }, tracks };
 	}
 
-	async createTrackRequest(kind: TrackRequestKind, mbid: string, signal: AbortSignal): Promise<CreatedTrackRequest> {
-		if (!isKind(kind) || !isTrackRequestMbid(mbid)) throw new TypeError('Invalid track request target');
-		const { data, status } = await this.requestWithStatus<Partial<CreatedTrackRequest> | null>(
+	/** `release` is the release a song was picked on; only a recording request names one. */
+	async createTrackRequest(kind: TrackRequestKind, mbid: string, signal: AbortSignal, release?: string | null): Promise<CreatedTrackRequest> {
+		if (!isKind(kind) || !isTrackRequestMbid(mbid) || (release && (kind !== 'recording' || !isTrackRequestMbid(release))))
+			throw new TypeError('Invalid track request target');
+		const release_mbid = release ? release.toLowerCase() : null;
+		const { data, status } = await this.requestWithStatus<(Partial<CreatedTrackRequest> & { release_mbid?: unknown }) | null>(
 			TRACK_REQUESTS, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
-				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind, mbid }) }
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind, mbid, ...(release_mbid && { release_mbid }) }) }
 		);
 		const outcome = data?.outcome;
 		if (!isTrackRequestId(data?.id) || (status === 201 ? outcome !== 'created'
 			: status !== 200 || (outcome !== 'joined' && outcome !== 'already_requested')) ||
-			data.kind !== kind || data.mbid !== mbid.toLowerCase() || !isText(data.title) || !isNullableText(data.artist_name))
+			data.kind !== kind || data.mbid !== mbid.toLowerCase() || (data.release_mbid ?? null) !== release_mbid ||
+			!isText(data.title) || !isNullableText(data.artist_name))
 			throw invalidTrackRequests(status);
 		return { id: data.id, outcome: outcome as TrackRequestOutcome, kind, mbid: data.mbid, title: data.title,
 			artist_name: data.artist_name };

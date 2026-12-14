@@ -859,6 +859,7 @@ jobs:
             -c 'CREATE DATABASE nntune_track_requests_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_track_requests_race_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_request_quota_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_request_order_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_owner_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_admission_ci TEMPLATE nntune_ci' \
@@ -878,11 +879,12 @@ jobs:
             owner_plans::only_an_admin_can_write_plans_and_terms \
             owner_plans::owner_list_counts_active_members_and_reports_usage_without_the_free_plan \
             owner_plans::erasing_a_member_removes_their_term_and_keeps_the_plan \
-            owner_plans::assigned_member_requests_on_the_owner_plan_quota_until_the_term_ends; do
+            owner_plans::assigned_member_requests_on_the_owner_plan_quota_until_the_term_ends \
+            the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_chosen_release; do
             printf '%s\n' "$inventory" | grep -Fx "$prefix$test_name: test"
           done
           cargo test "${args[@]}" | tee "$RUNNER_TEMP/track-requests-test.log"
-          grep -F 'test result: ok. 12 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
+          grep -F 'test result: ok. 13 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::postgres_tests:: | tee "$RUNNER_TEMP/fulfilment-test.log"
           grep -F 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
           cargo test "${args[@]:0:5}" --lib popular_feed_history::postgres_tests:: | tee "$RUNNER_TEMP/feed-history-test.log"

@@ -3,7 +3,7 @@ import { expect, test as base, type Page } from '@playwright/test';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { installCatalogueMocks, tracks } from '../fixtures/catalogue-mocks.js';
+import { albums, installCatalogueMocks, tracks } from '../fixtures/catalogue-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from '../fixtures/playlist-mocks.js';
 import { withIsolatedViteFixture } from '../vite-fixture.helpers.js';
 
@@ -61,6 +61,34 @@ test('a playlist shows what resolves, dims what cannot play and removes a row fr
 	const { violations } = await new AxeBuilder({ page }).analyze();
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical').map(({ id, nodes }) => [id, nodes.map((n) => n.html)])).toEqual([]);
 });
+
+for (const show of [true, false]) {
+	test(`a song we don’t have ${show ? 'offers Request with its release' : 'is left out when such songs are hidden'}`, async ({ page, origin }) => {
+		const missing = tracks[2]!;
+		const sent: unknown[] = [];
+		await installCatalogueMocks(page);
+		await installPlaylistMocks(page, seed());
+		await page.route('**/v1/me/settings', (route) => route.fulfill({ json: { show_unavailable: show } }));
+		await page.route(`**/v1/tracks/${missing.mbid}`, (route) => route.fulfill({ json: { ...missing, available: false } }));
+		await page.route('**/v1/track-requests', (route) => {
+			const body = route.request().postDataJSON() as Record<string, string>;
+			sent.push(body);
+			return route.fulfill({ status: 201, json: { id: 'req1', outcome: 'created', ...body, title: missing.title, artist_name: null } });
+		});
+		await page.goto(`${origin}?id=mix`);
+		const list = page.getByRole('list', { name: 'Late night drive tracks' });
+		await expect(list.getByRole('button', { name: 'Play Northern Drift' })).toBeVisible();
+		if (!show) {
+			await expect(list.getByRole('listitem')).toHaveCount(4);
+			await expect(list.getByRole('button', { name: `More options for ${missing.title}`, exact: true })).toHaveCount(0);
+			await expect(list.getByRole('button', { name: /^Request/ })).toHaveCount(0);
+			return;
+		}
+		await list.getByRole('button', { name: `Request ${missing.title}` }).click();
+		await expect(list.getByRole('status').filter({ hasText: 'Requested' })).toBeVisible();
+		expect(sent).toEqual([{ kind: 'recording', mbid: missing.mbid, release_mbid: albums[1]!.release_mbid }]);
+	});
+}
 
 test('an empty playlist points to search and an unknown one says so', async ({ page, origin }) => {
 	await open(page, origin, 'empty');

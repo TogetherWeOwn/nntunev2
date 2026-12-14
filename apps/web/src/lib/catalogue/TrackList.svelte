@@ -40,7 +40,7 @@
 				{#if track.artist}<span class="artist">{track.artist}</span>{/if}
 			</span>
 			<span class="action">
-				{#if !track.available}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />
+				{#if !track.available}<RequestButton kind="recording" mbid={track.mbid} release={track.release_mbid} title={track.title} />
 				{:else}<button type="button" class="more" aria-haspopup="menu" aria-label={`More options for ${track.title}`} onclick={(event) => openMenu(track, event.currentTarget)}><Icon name="more-horizontal" size={18} /></button>{/if}
 			</span>
 			<span class="duration">{formatTrackDuration(track.duration_ms)}</span>

@@ -7,7 +7,6 @@
 	import { recordingIds } from '#lib/library/playlist-rows.js';
 	import Artwork from '#lib/player/Artwork.svelte';
 	import FormatBadge, { sourceIsFlac } from '#lib/player/FormatBadge.svelte';
-	import PlaybackView from '#lib/player/AudioPlaybackView.svelte';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import PlayerTransport from '#lib/player/PlayerTransport.svelte';
 	import PlayerSeek from '#lib/player/PlayerSeek.svelte';
@@ -147,52 +146,50 @@
 	<p class="fullscreen-control status" role="status">{track || fullscreenActive || fullscreenPending ? fullscreenFailure : ''}</p>
 
 	{#if track}
-		<PlaybackView {track}>
-			<div class="media-view" data-testid="expanded-media" data-player-shortcut-scope>
-				<figure class="artwork" class:paused>
-					<Artwork src={track.artworkUrl} eager sizes="(max-width: 48rem) 20.5rem, 36rem" />
-					{#if track.album || lossless}<figcaption><span>{track.album ?? ''}</span>{#if lossless}<FormatBadge label="LOSSLESS FLAC" />{/if}</figcaption>{/if}
-				</figure>
-				<div class="track-details">
-					<div class="track-heading">
-						{#if lossless}<p class="nt-workbench-eyebrow">Lossless FLAC</p>{/if}
-						<h2>{displayTitle(track)}</h2>
-						{#if artist || track.album}
-							<p class="artist">
-								{#if artist}<strong>{artist}</strong>{/if}{#if track.album}{artist ? ' · ' : ''}{track.album}{/if}
-							</p>
-						{/if}
-						{#if canPlay && controls}
-							<div class="favorite"><controls.ExpandedTrackFavorite /></div>
-						{/if}
-						{#if songId}<button type="button" class="credits-link" onclick={() => void openCredits(songId)}>Show credits</button>{/if}
-					</div>
-					{#if canPlay}
-						<div class="expanded-controls" data-testid="expanded-controls">
-							{#key $absoluteSeek.attachment}<PlayerSeek state={$absoluteSeek} seek={media.seek} compact stacked />{/key}
-							<PlayerTransport compact large />
-							{#if streamUrl && controls}
-								<div class="playback-settings">
-									<controls.PlaybackSpeedControl value={$speedState.rate === null ? null : String($speedState.rate)}
-										feedback={$speedState.feedback} onchange={(control) => { control.value = String(speed.set(Number(control.value)) ?? ''); }} />
-									<section aria-label="Sleep timer">
-										<controls.SleepTimerControls {...$sleepTimer} start={sleepTimer.start} cancel={sleepTimer.cancel} collapsible />
-									</section>
-									<a href="/settings#playback">Equalizer, crossfade and more in Settings</a>
-								</div>
-							{/if}
-							{#if controlsUnavailable}
-								<p role="status">Some playback controls could not load. Reload to try again.</p>
-							{/if}
-						</div>
+		<div class="media-view" data-testid="expanded-media" data-player-shortcut-scope>
+			<figure class="artwork" class:paused>
+				<Artwork src={track.artworkUrl} eager sizes="(max-width: 48rem) 20.5rem, 36rem" />
+				{#if track.album || lossless}<figcaption><span>{track.album ?? ''}</span>{#if lossless}<FormatBadge label="LOSSLESS FLAC" />{/if}</figcaption>{/if}
+			</figure>
+			<div class="track-details">
+				<div class="track-heading">
+					{#if lossless}<p class="nt-workbench-eyebrow">Lossless FLAC</p>{/if}
+					<h2>{displayTitle(track)}</h2>
+					{#if artist || track.album}
+						<p class="artist">
+							{#if artist}<strong>{artist}</strong>{/if}{#if track.album}{artist ? ' · ' : ''}{track.album}{/if}
+						</p>
 					{/if}
-					{#key track.id}
-						<LyricsPanel trackId={track.id} {lyrics} positionMs={$absoluteSeek.elapsed * 1000} startOpen={page.state.showLyrics === true && track.id === arrivedOn} />
-					{/key}
-					<a class="queue-link" href="/library"><Icon name="list-music" size={17} /> Queue</a>
+					{#if canPlay && controls}
+						<div class="favorite"><controls.ExpandedTrackFavorite /></div>
+					{/if}
+					{#if songId}<button type="button" class="credits-link" onclick={() => void openCredits(songId)}>Show credits</button>{/if}
 				</div>
+				{#if canPlay}
+					<div class="expanded-controls" data-testid="expanded-controls">
+						{#key $absoluteSeek.attachment}<PlayerSeek state={$absoluteSeek} seek={media.seek} compact stacked />{/key}
+						<PlayerTransport compact large />
+						{#if streamUrl && controls}
+							<div class="playback-settings">
+								<controls.PlaybackSpeedControl value={$speedState.rate === null ? null : String($speedState.rate)}
+									feedback={$speedState.feedback} onchange={(control) => { control.value = String(speed.set(Number(control.value)) ?? ''); }} />
+								<section aria-label="Sleep timer">
+									<controls.SleepTimerControls {...$sleepTimer} start={sleepTimer.start} cancel={sleepTimer.cancel} collapsible />
+								</section>
+								<a href="/settings#playback">Equalizer, crossfade and more in Settings</a>
+							</div>
+						{/if}
+						{#if controlsUnavailable}
+							<p role="status">Some playback controls could not load. Reload to try again.</p>
+						{/if}
+					</div>
+				{/if}
+				{#key track.id}
+					<LyricsPanel trackId={track.id} {lyrics} positionMs={$absoluteSeek.elapsed * 1000} startOpen={page.state.showLyrics === true && track.id === arrivedOn} />
+				{/key}
+				<a class="queue-link" href="/library"><Icon name="list-music" size={17} /> Queue</a>
 			</div>
-		</PlaybackView>
+		</div>
 	{:else}
 		<p>Nothing playing. Choose a track in Your Library.</p>
 	{/if}

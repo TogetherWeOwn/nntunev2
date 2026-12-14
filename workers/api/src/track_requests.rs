@@ -251,6 +251,8 @@ fn bounded_text(raw: String) -> String {
 pub struct RequestTarget {
     pub kind: TargetKind,
     pub mbid: String,
+    /// The release a member picked this recording on; only a recording target carries one.
+    pub release_mbid: Option<String>,
     pub title: String,
     pub artist_name: Option<String>,
 }
@@ -475,7 +477,7 @@ const ADMIN_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title
      FROM track_requests r LEFT JOIN track_request_supporters s ON s.request_id = r.id \
      GROUP BY r.id \
      ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END ASC, \
-       count(s.user_id) DESC, r.created_at DESC, r.id ASC LIMIT $1";
+       count(s.user_id) DESC, r.created_at ASC, r.id ASC LIMIT $1";
 
 pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<TrackRequestRow>, StoreError> {
     let rows = client
@@ -749,8 +751,14 @@ pub async fn create_on(
         }
     };
     tx.execute_typed(
-        "INSERT INTO track_request_supporters (request_id, user_id, requested_at) VALUES ($1, $2, $3)",
-        &[(&id, Type::TEXT), (&user_id, Type::TEXT), (&at, Type::INT8)],
+        "INSERT INTO track_request_supporters (request_id, user_id, requested_at, release_mbid) \
+         VALUES ($1, $2, $3, $4)",
+        &[
+            (&id, Type::TEXT),
+            (&user_id, Type::TEXT),
+            (&at, Type::INT8),
+            (&target.release_mbid, Type::TEXT),
+        ],
     )
     .await
     .map_err(|_| StoreError)?;
@@ -1227,13 +1235,33 @@ fn recording_target_sql() -> &'static str {
     )
 }
 
+const ON_RELEASE_SQL: &str = "SELECT EXISTS (SELECT 1 FROM mb_track \
+     WHERE release_mbid = $1::text::uuid AND recording_mbid = $2::text::uuid) AS on_release";
+
+/// A recording asked for on a release must be one of that release's tracks.
 pub async fn resolve_target_on(
     mirror: &impl PgQuery,
     kind: TargetKind,
     mbid: &str,
+    release_mbid: Option<&str>,
 ) -> Result<Option<RequestTarget>, StoreError> {
     if !crate::catalogue::is_catalogue_mbid(mbid) {
         return Ok(None);
+    }
+    if let Some(release) = release_mbid {
+        if kind != TargetKind::Recording || !crate::catalogue::is_catalogue_mbid(release) {
+            return Ok(None);
+        }
+        let row = mirror
+            .query_typed_one(
+                ON_RELEASE_SQL,
+                &[(&release, Type::TEXT), (&mbid, Type::TEXT)],
+            )
+            .await
+            .map_err(|_| StoreError)?;
+        if !get::<bool>(&row, "on_release")? {
+            return Ok(None);
+        }
     }
     let sql = match kind {
         TargetKind::Recording => recording_target_sql(),
@@ -1254,6 +1282,7 @@ pub async fn resolve_target_on(
     Ok(Some(RequestTarget {
         kind,
         mbid: mbid.to_string(),
+        release_mbid: release_mbid.map(str::to_string),
         title: bounded_text(title),
         artist_name: artist_name.map(bounded_text),
     }))
