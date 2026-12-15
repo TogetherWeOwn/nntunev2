@@ -317,7 +317,8 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   const signedUp = await access(tester);
   shown('tester', 'after signup, before plan', signedUp);
   check('tester-cannot-request-before-plan', signedUp.requestsStatus === 200 && !signedUp.canRequest);
-  if (ARMED) check('tester-catalogue-refused-before-plan', signedUp.artist === 403 && signedUp.artistMessage === REFUSAL);
+  // Armed, the owner's cohort invite itself admits the tester to the catalogue; requests still need the plan.
+  if (ARMED) check('tester-invited-catalogue-open-before-plan', signedUp.artist === 200);
   timings.push(`tester-artist-page-before-plan ${await timeToAccess(tester, origin)}`);
   await shot('tester-after-signup', tester);
 

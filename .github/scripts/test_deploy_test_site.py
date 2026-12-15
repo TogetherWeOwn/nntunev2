@@ -258,7 +258,7 @@ class PreviewStorage(unittest.TestCase):
         for name in ('PRIVATE_PLAYBACK_CUSTODY_SECRET', 'PLAY_GRANT_SECRET', 'METER_SINK_SECRET'):
             self.assertGreaterEqual(len(app[name]), 32)
         cohort = json.loads(app['PRIVATE_LISTENING_COHORT'])
-        self.assertEqual(cohort, {'owner_user_id': 'preview-request-owner', 'invite_ids': [], 'expires_at': 1_800_000_000 + 7 * 86400})
+        self.assertEqual(cohort, {'owner_user_id': 'preview-request-owner', 'invite_ids': list(range(1, 9)), 'expires_at': 1_800_000_000 + 7 * 86400})
 
     def test_stream_config_is_productions_without_its_routes_environments_and_dataset(self):
         import importlib.util
