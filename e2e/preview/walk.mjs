@@ -244,6 +244,7 @@ export default async function walk(args) {
     // B's request surfaces and D's album upload refusal use the minted member's session, which the journey clears.
     // Armed, that member holds no plan, so the catalogue refuses it and B's surfaces run later as a plan holder.
     if (armed()) {
+      await open(args.page, args.origin, '/');
       const refused = await api(args.page, 'GET', `/v1/artists/${ARTIST_ID}`);
       args.check('member-without-plan-catalogue-refused', refused.status === 403 && refused.json?.message === REFUSAL);
     } else {
