@@ -1,10 +1,11 @@
 use super::*;
-use crate::multipart::{completed_media, s3_xml::Element, UploadTarget, S3_XML_NAMESPACE};
+use crate::multipart::{completed_media, s3_xml::Element, S3_XML_NAMESPACE};
 use quick_xml::escape::escape;
 
 impl S3CompletionSender {
+    /// Content-addressed providers store media at `{logical key}/{address}`; others ignore the address.
     pub fn with_media_address(mut self, record: &[u8; 230], plaintext_sha256: &[u8; 32]) -> Self {
-        if KofraPin::bucket(&self.bucket) {
+        if self.provider().content_addressed() {
             let address = Sha256::new()
                 .chain_update(b"nntune-kofra-media-v1\0")
                 .chain_update(record)
@@ -16,7 +17,7 @@ impl S3CompletionSender {
     }
 
     pub(super) fn multipart_key<'a>(&self, logical: &'a str) -> Option<Cow<'a, str>> {
-        if KofraPin::bucket(&self.bucket) {
+        if self.provider().content_addressed() {
             return Some(Cow::Owned(format!(
                 "{logical}/{}",
                 self.media_address.as_deref()?
@@ -25,13 +26,13 @@ impl S3CompletionSender {
         Some(Cow::Borrowed(logical))
     }
 
-    pub(super) async fn complete_kofra(
+    pub(super) async fn complete_addressed(
         &self,
         upload: &DurableUpload<'_>,
         completion: SessionCompletion<'_>,
     ) -> Result<CompletedVersionedMedia, DispatchError> {
         use DispatchError::{InvalidRequest, Unconfirmed};
-        let checksum = completion.kofra_checksum(upload)?;
+        let checksum = completion.addressed_checksum(upload)?;
         let target = upload.target();
         let context = upload.context();
         let address = self.media_address.as_deref().ok_or(InvalidRequest)?;
@@ -93,14 +94,16 @@ impl S3CompletionSender {
                     .headers
                     .get("x-amz-version-id")
                     .map_err(|_| Unconfirmed(None))?;
-                KofraPin::encode(address, &etag, version.as_deref()).ok_or(Unconfirmed(None))?
+                self.provider()
+                    .content_pin(address, &etag, version.as_deref())
+                    .ok_or(Unconfirmed(None))?
             }
-            Err(()) => return self.recover_kofra(upload, checksum).await,
+            Err(()) => return self.recover_addressed(upload, checksum).await,
         };
         completed_media(target, len, context, &pin).map_err(|error| Unconfirmed(Some(error)))
     }
 
-    pub(super) async fn recover_kofra(
+    pub(super) async fn recover_addressed(
         &self,
         upload: &DurableUpload<'_>,
         checksum: &str,
@@ -112,7 +115,7 @@ impl S3CompletionSender {
         let len = nntune_core::media::ciphertext_size(context.plaintext_len).ok_or_else(fail)?;
         let key = self.multipart_key(target.key).ok_or_else(fail)?;
         let head = self
-            .kofra_head(
+            .addressed_head(
                 context.identities[5],
                 target.bucket,
                 &key,
@@ -127,12 +130,14 @@ impl S3CompletionSender {
         {
             return Err(fail());
         }
-        let pin = pin_from_headers(address, &head.headers).ok_or_else(fail)?;
+        let pin = self
+            .pin_from_headers(address, &head.headers)
+            .ok_or_else(fail)?;
         completed_media(target, len, context, &pin)
             .map_err(|error| DispatchError::Unconfirmed(Some(error)))
     }
 
-    pub(super) async fn put_kofra_sidecar<'a>(
+    pub(super) async fn put_addressed_sidecar<'a>(
         &self,
         put: SidecarPut<'a>,
         until: SystemTime,
@@ -172,7 +177,7 @@ impl S3CompletionSender {
                 reply
             }
             412 => self
-                .kofra_head(
+                .addressed_head(
                     target.context.identities[5],
                     target.bucket,
                     &key,
@@ -200,11 +205,14 @@ impl S3CompletionSender {
         {
             return Err(Receipt(SidecarError::Response));
         }
-        put.bind_kofra(&address, &etag, version.as_deref())
-            .map_err(Receipt)
+        let pin = self
+            .provider()
+            .content_pin(&address, &etag, version.as_deref())
+            .ok_or(Receipt(SidecarError::Version))?;
+        put.bind_addressed(pin).map_err(Receipt)
     }
 
-    async fn kofra_head(
+    async fn addressed_head(
         &self,
         configuration: [u8; 16],
         bucket: &str,
@@ -236,12 +244,13 @@ impl S3CompletionSender {
         }
         Ok(reply)
     }
-}
 
-fn pin_from_headers(address: &str, headers: &Headers) -> Option<String> {
-    let etag = headers.get("etag").ok()??;
-    let version = headers.get("x-amz-version-id").ok()?;
-    KofraPin::encode(address, &etag, version.as_deref())
+    fn pin_from_headers(&self, address: &str, headers: &Headers) -> Option<String> {
+        let etag = headers.get("etag").ok()??;
+        let version = headers.get("x-amz-version-id").ok()?;
+        self.provider()
+            .content_pin(address, &etag, version.as_deref())
+    }
 }
 
 fn unsupported_composite(reply: &SignedReply) -> bool {

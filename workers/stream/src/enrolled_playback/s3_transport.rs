@@ -27,6 +27,7 @@ use zeroize::Zeroizing;
 
 use super::{
     read_observation::{log_storage_read, ReadObservation},
+    s3::canonical_get,
     S3Get, S3GetReply,
 };
 pub(super) use crate::s3_range_response::valid_version;
@@ -199,8 +200,12 @@ impl S3Reader {
             .ok_or_else(refused)?
             .format("%Y%m%dT%H%M%SZ")
             .to_string();
-        let authorization = self.authorization(host, &path, &query, range, &date);
+        let if_match = binding.if_match();
+        let authorization = self.authorization(host, &path, &query, if_match, range, &date);
         let headers = Headers::new().map_err(|_| refused())?;
+        if let Some(tag) = if_match {
+            headers.set("if-match", tag).map_err(|_| refused())?;
+        }
         if let Some(range) = range {
             headers.set("range", range).map_err(|_| refused())?;
         }
@@ -271,20 +276,12 @@ impl S3Reader {
         host: &str,
         path: &str,
         query: &str,
+        if_match: Option<&str>,
         range: Option<&str>,
         date: &str,
     ) -> String {
-        let mut canonical = format!("GET\n{path}\n{query}\nhost:{host}\n");
-        let signed = if let Some(range) = range {
-            let _ = writeln!(canonical, "range:{range}");
-            "host;range;x-amz-content-sha256;x-amz-date"
-        } else {
-            "host;x-amz-content-sha256;x-amz-date"
-        };
-        let _ = write!(
-            canonical,
-            "x-amz-content-sha256:{EMPTY_HASH}\nx-amz-date:{date}\n\n{signed}\n{EMPTY_HASH}"
-        );
+        let (canonical, signed) =
+            canonical_get(host, path, query, if_match, range, EMPTY_HASH, date);
         let day = &date[..8];
         let scope = format!("{day}/{}/s3/aws4_request", self.region);
         let digest = hex(&sha256(canonical.as_bytes()));

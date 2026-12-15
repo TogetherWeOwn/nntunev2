@@ -93,18 +93,12 @@ impl<'a> SidecarPut<'a> {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn bind_kofra(
-        self,
-        address: &str,
-        etag: &str,
-        version: Option<&str>,
-    ) -> Result<CompletedSidecar<'a>> {
-        use nntune_core::s3_kofra::KofraPin;
-        if !KofraPin::bucket(self.target.bucket) {
-            return Err(SidecarError::Target);
+    pub(super) fn bind_addressed(self, pin: String) -> Result<CompletedSidecar<'a>> {
+        use nntune_core::s3_locator::S3Binding;
+        match S3Binding::from_pin(self.target.bucket, pin) {
+            S3Binding::Kofra(pin) | S3Binding::R2Preview(pin) => Ok(self.bind_pin(pin)),
+            _ => Err(SidecarError::Target),
         }
-        let pin = KofraPin::encode(address, etag, version).ok_or(SidecarError::Version)?;
-        Ok(self.bind_pin(pin))
     }
 
     pub fn verify_reply(self, reply: SidecarPutReply<'_>) -> Result<CompletedSidecar<'a>> {

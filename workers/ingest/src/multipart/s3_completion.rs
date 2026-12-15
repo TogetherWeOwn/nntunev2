@@ -10,7 +10,7 @@ use nntune_core::{
     media_envelope::EnvelopeContext,
     origin_sealer::MAX_NEW_PLAINTEXT,
     s3_kofra::KofraPin,
-    s3_locator::{S3Binding, S3Locator, S3MediaMetadata},
+    s3_locator::{S3Binding, S3Locator, S3MediaMetadata, S3Provider},
     s3_signing::{encode_query_value, S3PresignedPart, S3SigningKey},
     s3_storage_prefix::StoragePrefix,
 };
@@ -61,8 +61,8 @@ pub use fixture_retirement::{
 #[path = "s3_reconcile.rs"]
 mod reconcile;
 
-#[path = "s3_kofra.rs"]
-mod kofra;
+#[path = "s3_addressed.rs"]
+mod addressed;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HeadConfirmationError {
@@ -101,6 +101,10 @@ pub struct ProgrammaticPartReceipt<'a> {
 impl S3CompletionSender {
     pub fn matches_storage(&self, configuration: [u8; 16], bucket: &str) -> bool {
         self.configuration == configuration && self.bucket == bucket
+    }
+
+    fn provider(&self) -> S3Provider {
+        S3Provider::of(&self.bucket, &self.storage)
     }
 
     pub fn presign_part(
@@ -264,7 +268,7 @@ impl S3CompletionSender {
             ("x-amz-checksum-algorithm", "SHA256"),
             (COMPLETION_MARKER, marker),
         ];
-        if !KofraPin::bucket(bucket) {
+        if !self.provider().content_addressed() {
             headers.push(("x-amz-checksum-type", "COMPOSITE"));
         }
         let reply = self
@@ -310,8 +314,8 @@ impl S3CompletionSender {
         upload: &DurableUpload<'_>,
         completion: SessionCompletion<'_>,
     ) -> Result<CompletedVersionedMedia, DispatchError> {
-        if KofraPin::bucket(&self.bucket) {
-            return self.complete_kofra(upload, completion).await;
+        if self.provider().content_addressed() {
+            return self.complete_addressed(upload, completion).await;
         }
         completion
             .dispatch_durable(
@@ -377,7 +381,7 @@ impl S3CompletionSender {
                 &reply.body,
                 provider_target,
                 marker,
-                KofraPin::bucket(&self.bucket),
+                self.provider().content_addressed(),
             )
             .map_err(|error| Unconfirmed(Some(error)))?;
             for observed in page.parts {
@@ -452,6 +456,7 @@ impl S3CompletionSender {
         }
         let binding = locator.binding();
         let (key, query) = binding.read_request(locator.key()).ok_or(InvalidRequest)?;
+        let if_match = binding.if_match().map(|tag| ("if-match", tag));
         let reply = self
             .signed_request(
                 SignedRequest {
@@ -462,7 +467,7 @@ impl S3CompletionSender {
                     query,
                     body: &[],
                     payload_hash: hex::encode(Sha256::digest([])),
-                    operation_headers: &[],
+                    operation_headers: if_match.as_slice(),
                 },
                 usable_until,
             )
@@ -481,7 +486,7 @@ impl S3CompletionSender {
             .headers
             .get("x-amz-version-id")
             .map_err(|_| InvalidResponse)?;
-        let observed_locator = if matches!(binding, S3Binding::Kofra(_)) {
+        let observed_locator = if matches!(binding, S3Binding::Kofra(_) | S3Binding::R2Preview(_)) {
             let etag = reply.headers.get("etag").map_err(|_| InvalidResponse)?;
             binding
                 .matches_headers(etag.as_deref(), version.as_deref())
@@ -520,8 +525,8 @@ impl S3CompletionSender {
         put: SidecarPut<'a>,
         usable_until: SystemTime,
     ) -> Result<CompletedSidecar<'a>, SidecarDispatchError> {
-        if KofraPin::bucket(&self.bucket) {
-            return self.put_kofra_sidecar(put, usable_until).await;
+        if self.provider().content_addressed() {
+            return self.put_addressed_sidecar(put, usable_until).await;
         }
         let (target, body) = put.request();
         let key = target.key.clone();
@@ -614,7 +619,7 @@ impl S3CompletionSender {
             .map_err(|_| refuse())?;
         let returned = returned
             .as_deref()
-            .or_else(|| KofraPin::bucket(&self.bucket).then_some(checksum))
+            .or_else(|| self.provider().content_addressed().then_some(checksum))
             .ok_or_else(refuse)?;
         part.verify_reply(etag, returned)
             .map_err(|error| DispatchError::Unconfirmed(Some(error)))
@@ -667,7 +672,7 @@ impl S3CompletionSender {
         if self.configuration != request.configuration
             || self.bucket != request.bucket
             || now() >= until
-            || (request.method == "DELETE" && KofraPin::bucket(&self.bucket))
+            || (request.method == "DELETE" && self.provider().content_addressed())
         {
             return Err(());
         }
