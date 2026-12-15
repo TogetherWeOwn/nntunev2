@@ -18,6 +18,9 @@ export const DEFAULT_PATHS = [
   '/artist/e0bd49e1-760f-58d3-920b-73e458d6fc58',
   '/artist/e565a316-6b55-5ae2-be3e-c92638159115',
 ];
+// A walk with storage armed waits for the 5-minute source tick, so its limit is longer (the CI step allows 40 minutes).
+export const WALK_MS = 300_000;
+export const ARMED_WALK_MS = 2_100_000;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const NAME = /^[a-z0-9][a-z0-9-]{0,59}$/;
 
@@ -122,7 +125,7 @@ export function verifyArtifact(dir, secrets) {
 // Run the PR's walk. Returns the number of failed checks. The walk writes into a private directory; `out` is
 // created only after the walk and browser are gone, from bytes read once and verified, so nothing the walk
 // leaves behind can reach the upload, and any failure leaves `out` absent.
-export async function runProof({ origin, origins, key, session, specPath, out, say, contextOptions = {}, timeoutMs = 300_000 }) {
+export async function runProof({ origin, origins, key, session, specPath, out, say, contextOptions = {}, timeoutMs = WALK_MS }) {
   const { chromium } = await import('@playwright/test');
   if (existsSync(out)) throw new Error('--out must not exist');
   const staging = mkdtempSync(path.join(tmpdir(), 'preview-shots-'));
@@ -252,7 +255,9 @@ async function main() {
       stream.write = (chunk, ...more) => write(typeof chunk === 'string' ? say(chunk) : chunk, ...more);
     }
     if (proving) {
-      const failed = await runProof({ origin, origins, key, session, specPath: WALK_PATH, out: path.resolve(args.out), say: log });
+      const armed = (process.env.PREVIEW_STORAGE ?? '').startsWith('armed');
+      const failed = await runProof({ origin, origins, key, session, specPath: WALK_PATH, out: path.resolve(args.out), say: log,
+        timeoutMs: armed ? ARMED_WALK_MS : WALK_MS });
       if (failed) process.exitCode = 1;
     } else {
       await capture({ origin, origins, key, session, paths: args.path.length ? args.path : DEFAULT_PATHS, out: path.resolve(args.out), say: log });

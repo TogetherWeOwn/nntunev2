@@ -1,19 +1,9 @@
-import { createHash } from 'node:crypto';
+import { mbid } from './catalogue-ids.mjs';
 
 // Preview proof for finding and requesting missing music. The preview catalogue is never playable, so every
 // song shows Request. Previews leave track requests switched off, so only the two request-service calls behind
 // the button are answered here; the page, its catalogue, session and settings are the preview's own.
 // Times are from click to the acknowledgement the member sees, printed as `ack-ms <surface> <ms> <outcome>`.
-
-// Mirrors .github/scripts/site_catalogue.py: uuid5 ids under a fixed namespace.
-const NAMESPACE = Buffer.from('6a1b0b1e5e7a4c1d8b1a0f1e7e5a0001', 'hex');
-function mbid(...parts) {
-  const hash = createHash('sha1').update(NAMESPACE).update(parts.join(':')).digest();
-  hash[6] = (hash[6] & 0x0f) | 0x50;
-  hash[8] = (hash[8] & 0x3f) | 0x80;
-  const hex = hash.subarray(0, 16).toString('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 
 const DAWN = mbid('recording', 'dawn');
 const EMBER = mbid('recording', 'ember');

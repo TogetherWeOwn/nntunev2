@@ -1,10 +1,11 @@
-// Signed-in proof for a PR preview, run by deploy-test-site.yml after SMOKE PASS (see docs/ops.md, "Browser proof in CI").
-// An invited stranger signs up, the owner gives them the hidden tester plan, they request on phone and desktop, a
-// request completes and plays on both, then only their term ends while a second tester keeps access. Each identity
-// has its own browser and signs in through the app; timings, hashes and access snapshots print to the job log.
+// Signed-in proof for a PR preview, run by deploy-test-site.yml after SMOKE PASS (docs/ops.md, "Browser proof in CI").
+// Invited stranger, owner-assigned hidden plan, requests on phone and desktop, then only one tester's term ends.
+// Armed storage adds storage-proof.mjs before the term ends: check 1 a fulfilled request, check 2 an uploaded album.
+// Each identity has its own browser; timings, hashes and access snapshots print to the job log.
 
 import albumUploadMember from './album-upload-member.mjs';
 import requestSurfaces from './request-surfaces.mjs';
+import { armed, proveStorage, requestMusic } from './storage-proof.mjs';
 
 const ARTIST_ID = 'e0bd49e1-760f-58d3-920b-73e458d6fc58';
 const ARTIST = `/artist/${ARTIST_ID}`;
@@ -15,6 +16,9 @@ const SECOND_TIDE = '8aad2db1-ca1a-59eb-bcfd-c4107b38ec06';
 const PHONE = { width: 390, height: 844 };
 const DESKTOP = { width: 1280, height: 900 };
 const plays = [];
+// With storage armed, the access probe plays a published track; before the first publication it only records.
+let probeTrack = TRACK_ID;
+let published = false;
 const SESSION = '__Host-nntune-session';
 const PLAN = 'tester';
 // The preview's request owner has a fixed id, so a reused database already holds it.
@@ -33,8 +37,10 @@ async function post(page, path, body) {
 
 // Calls the API the way the app does: the bound routes carry the session binding header, the rest do not.
 async function api(page, method, path, body) {
-  return page.evaluate(async ([method, path, body]) => {
+  const extra = armed() && path === '/v1/plays' ? { 'x-nntune-browser-playback': '1' } : null;
+  return page.evaluate(async ([method, path, body, extra]) => {
     const headers = { 'content-type': 'application/json' };
+    if (extra) Object.assign(headers, extra);
     let bindingStatus = null;
     if (path.startsWith('/v1/admin/') || path === '/v1/me/track-requests' || path === '/v1/plays') {
       const bound = await fetch('/v1/me/likes/session', { credentials: 'include' });
@@ -46,7 +52,7 @@ async function api(page, method, path, body) {
     let json = null;
     try { json = await response.json(); } catch {}
     return { status: response.status, json, bindingStatus };
-  }, [method, path, body ?? null]);
+  }, [method, path, body ?? null, extra]);
 }
 
 async function open(page, origin, path) {
@@ -169,13 +175,13 @@ async function plans(page) {
 }
 
 // What one member can do right now, through the same routes the app uses.
-async function access(page) {
+async function access(page, record = true) {
   const library = await api(page, 'GET', '/v1/library');
   const artist = await api(page, 'GET', `/v1/artists/${ARTIST_ID}`);
   const requests = await api(page, 'GET', '/v1/me/track-requests');
   // Paid-mode play issue: browser playback answers 404 whenever private listening is off.
-  const play = await api(page, 'POST', '/v1/plays', { track_id: TRACK_ID, session_id: crypto.randomUUID(), takeover: true });
-  plays.push(play.status);
+  const play = await api(page, 'POST', '/v1/plays', { track_id: probeTrack, session_id: crypto.randomUUID(), takeover: true });
+  if (record && (!armed() || published)) plays.push(play.status);
   return {
     library: library.status, libraryReason: library.json?.reason, artist: artist.status,
     canRequest: requests.status === 200 && requests.json?.eligible === true, requestsStatus: requests.status,
@@ -238,8 +244,10 @@ export default async function walk(args) {
     await albumUploadMember(args);
     await journey({ ...args, fresh });
     // Publication, FLAC playback, seek and the served-media hash need the preview storage credential.
-    const storage = process.env.PREVIEW_STORAGE || 'blocked: no preview storage credential';
-    for (const step of STORAGE_STEPS) console.log(`${storage}: ${step}`);
+    if (!armed()) {
+      const storage = process.env.PREVIEW_STORAGE || 'blocked: no preview storage credential';
+      for (const step of STORAGE_STEPS) console.log(`${storage}: ${step}`);
+    }
   } catch (error) {
     await args.shot('walk-failed', pages.at(-1)).catch(() => {});
     for (const page of pages) {
@@ -250,6 +258,8 @@ export default async function walk(args) {
 }
 
 async function journey({ page: probe, origin, shot, check, fresh }) {
+  const ARMED = armed();
+  const h = { api, open, until, plans, PHONE, DESKTOP };
   const timings = [];
   const timed = async (name, action) => {
     const start = Date.now();
@@ -337,7 +347,8 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   const assigned = await access(tester);
   shown('tester', 'after assignment', assigned);
   check('tester-can-request-after-assignment', assigned.canRequest);
-  check('tester-playback-after-assignment', assigned.play === 200);
+  // Armed, nothing is published yet, so playback is proved after check 1 instead.
+  if (!ARMED) check('tester-playback-after-assignment', assigned.play === 200);
   timings.push(`tester-artist-page-after-plan ${await timeToAccess(tester, origin)}`);
   // The first request is made on a phone-sized screen, timed from click to "Requested".
   await tester.setViewportSize(PHONE);
@@ -369,6 +380,9 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   }
   await shot('tester-album-requested', tester);
   console.log(`playable tracks on the album page: ${await tester.getByRole('button', { name: /^Play / }).count()}`);
+  // Both storage requests go in now, so one source tick covers them while the walk does its other steps.
+  const asked = ARMED ? await requestMusic({ tester, origin, check, shot, h }) : null;
+  if (asked) asked.testerEmail = testerEmail;
 
   // The listener returns to their own requests and reads each one's status, on both screens, with no new search.
   const mine = await api(tester, 'GET', '/v1/me/track-requests');
@@ -399,12 +413,17 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   timings.push(`second-artist-page-after-price-change ${await timeToAccess(second, origin)}`);
   await shot('owner-price-change', owner);
 
+  if (ARMED) {
+    await proveStorage({ owner, tester, origin, check, shot, h, asked, setProbe: (trackId) => { probeTrack = trackId; published = true; } });
+  }
+
   // End only the tester's term.
   await open(owner, origin, '/admin/track-requests');
   await owner.getByRole('button', { name: `End term: ${testerEmail}`, exact: true }).click();
   await owner.getByRole('button', { name: `Confirm end term: ${testerEmail}`, exact: true }).click();
   const endedAt = Date.now();
-  const lapsed = await until(async () => (await access(tester)).library === 402);
+  // With private listening armed the tester's library answer differs, so the refusal to watch is playback.
+  const lapsed = await until(async () => { const seen = await access(tester, false); return ARMED ? seen.play >= 400 && seen.play < 500 : seen.library === 402; });
   timings.push(`end-to-tester-refusal ${lapsed ? `${Date.now() - endedAt}ms` : 'not within 20s'}`);
   const after = await plans(owner);
   check('tester-term-ended', after?.assignments?.find((one) => one.email === testerEmail)?.active === false);
@@ -416,15 +435,21 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   check('ended-tester-signed-out', await signOut(tester, origin).then(() => true, () => false));
   await timed('ended-tester-sign-in', () => signIn(tester, origin, testerEmail));
   check('ended-tester-can-sign-in', Boolean(await session(tester)));
-  const ended = await access(tester);
+  const ended = await access(tester, false);
   shown('tester', 'after term ended', ended);
-  check('ended-library-refused', ended.library === 402 && ended.libraryReason === 'lapsed');
-  check('ended-catalogue-refused', ended.artist === 402);
   check('ended-requests-refused', !ended.canRequest);
-  check('ended-playback-refused', ended.play === 402 && ended.playCode === 'subscription_required' && ended.playReason === 'lapsed');
-  timings.push(`ended-tester-artist-page ${await timeToAccess(tester, origin)}`);
-  check('ended-artist-page-says-lapsed', await tester.getByRole('heading', { level: 1, name: 'Your subscription has lapsed' })
-    .waitFor({ timeout: 10_000 }).then(() => true, () => false));
+  if (ARMED) {
+    // The same refusals, read from what armed storage answers: new playback is denied with a client error.
+    check('ended-playback-refused', ended.play >= 400 && ended.play < 500);
+    timings.push(`ended-tester-artist-page ${await timeToAccess(tester, origin)}`);
+  } else {
+    check('ended-library-refused', ended.library === 402 && ended.libraryReason === 'lapsed');
+    check('ended-catalogue-refused', ended.artist === 402);
+    check('ended-playback-refused', ended.play === 402 && ended.playCode === 'subscription_required' && ended.playReason === 'lapsed');
+    timings.push(`ended-tester-artist-page ${await timeToAccess(tester, origin)}`);
+    check('ended-artist-page-says-lapsed', await tester.getByRole('heading', { level: 1, name: 'Your subscription has lapsed' })
+      .waitFor({ timeout: 10_000 }).then(() => true, () => false));
+  }
   await shot('ended-tester-artist-refused', tester);
   await open(tester, origin, '/library');
   await shot('ended-tester-library-paywall', tester);
@@ -432,8 +457,10 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   // The second member keeps access in their own browser.
   const kept = await access(second);
   shown('second', 'after tester term ended', kept);
-  check('second-library-open', kept.library === 200);
-  check('second-catalogue-open', kept.artist === 200);
+  if (!ARMED) {
+    check('second-library-open', kept.library === 200);
+    check('second-catalogue-open', kept.artist === 200);
+  }
   check('second-can-still-request', kept.canRequest);
   check('second-playback-still-works', kept.play === 200);
   check('play-probe-never-404', plays.length > 0 && !plays.includes(404));
