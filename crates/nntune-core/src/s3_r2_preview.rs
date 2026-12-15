@@ -1,9 +1,6 @@
-//! Security-sensitive: how the R2 preview bucket pins what a preview stores.
-//!
-//! R2 keeps no object versions, so a version pin cannot exist there and an entity-tag alone is not identity.
-//! Like Kofra, a stored object lives at `{logical key}/{content address}`, written only with `If-None-Match: *`,
-//! and its pin is that address plus the entity-tag storage returned. Every read sends `If-Match` with the tag,
-//! so storage refuses a changed object, and the reader still compares the returned tag and authenticates bytes.
+//! Security-sensitive. R2 keeps no versions and an entity-tag alone is not identity, so like Kofra an object lives
+//! at `{key}/{content address}`, written with `If-None-Match: *`, pinned by address and tag, and every read sends
+//! `If-Match` before the reader compares the tag and authenticates the bytes.
 
 use crate::s3_kofra::{content_address, strong_etag};
 
