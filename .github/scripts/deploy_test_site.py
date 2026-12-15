@@ -715,7 +715,9 @@ def smoke(url, key, sha, armed=False):
                         stage.status = response.status
                 except error.HTTPError as exc:
                     stage.status = exc.code
-                    if exc.code != 403 or json.loads(exc.read(4096)) != PRIVATE_LISTENING_REFUSAL:
+                    # The Worker adds a request_id to every error a member sees, so compare the rest.
+                    body = json.loads(exc.read(4096))
+                    if exc.code != 403 or {**body, 'request_id': None} != {**PRIVATE_LISTENING_REFUSAL, 'request_id': None}:
                         raise ValueError('member without a plan is not refused') from None
                 else:
                     raise ValueError('member without a plan is not refused')

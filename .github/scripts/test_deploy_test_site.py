@@ -67,7 +67,7 @@ class SiteConfig(unittest.TestCase):
     def test_armed_smoke_requires_the_private_listening_refusal_for_a_member_without_a_plan(self, send, sleep):
         base = 'https://ts-nntunev2-pr8-web.nntune.workers.dev'
         sha = 'a' * 40
-        refusal = json.dumps(site.PRIVATE_LISTENING_REFUSAL).encode()
+        refusal = json.dumps({**site.PRIVATE_LISTENING_REFUSAL, 'request_id': 'ref-1'}).encode()
 
         def reply(status, body, path=''):
             response = addinfourl(BytesIO(body), {}, base + path, status)
