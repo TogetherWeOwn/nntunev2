@@ -374,9 +374,9 @@ def storage_plan(site, now=None):
                         separators=(',', ':'), sort_keys=True)
     media_root = os.urandom(32).hex()
     grant, custody, meter = (secrets.token_urlsafe(32) for _ in range(3))
-    # Signup accepts only the cohort's listed invites. An armed deploy always starts a fresh database, whose
-    # identity column numbers the owner's first invites 1 to 8, the most a cohort may list.
-    cohort = json.dumps({'owner_user_id': OWNER_ID, 'invite_ids': list(range(1, 9)), 'expires_at': now + 7 * 86400},
+    # Signup accepts only the cohort's listed invites. An armed deploy always starts a fresh database, so the
+    # walk's one owner invite is the first row of invite_codes, id 1.
+    cohort = json.dumps({'owner_user_id': OWNER_ID, 'invite_ids': [1], 'expires_at': now + 7 * 86400},
                         separators=(',', ':'), sort_keys=True)
     origin = f'https://{account}.r2.cloudflarestorage.com'
     prefix = f'pr{number.group(1)}/'
