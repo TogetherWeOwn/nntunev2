@@ -1132,7 +1132,9 @@ storage secret is made per deploy and reaches only Worker secrets. The prefix is
 added only where requests reach storage (see
 [`s3_storage_prefix.rs`](../crates/nntune-core/src/s3_storage_prefix.rs)), so
 stored keys and production paths are unchanged, and teardown deletes only that
-preview's prefix.
+preview's prefix. An armed preview also turns on private listening, so its
+catalogue admits only the owner and members holding a plan: a freshly minted
+member gets 403 there until the owner assigns one.
 
 Removing the label, or closing or merging the PR, tears the site down
 immediately

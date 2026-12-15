@@ -23,6 +23,8 @@ const SESSION = '__Host-nntune-session';
 const PLAN = 'tester';
 // The preview's request owner has a fixed id, so a reused database already holds it.
 const OWNER_EMAIL = 'preview-request-owner@example.test';
+// The API's answer to a signed-in member that armed private listening does not admit.
+const REFUSAL = 'private listening access required';
 
 const mailbox = (who) => `${who}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}@example.test`;
 
@@ -183,7 +185,7 @@ async function access(page, record = true) {
   const play = await api(page, 'POST', '/v1/plays', { track_id: probeTrack, session_id: crypto.randomUUID(), takeover: true });
   if (record && (!armed() || published)) plays.push(play.status);
   return {
-    library: library.status, libraryReason: library.json?.reason, artist: artist.status,
+    library: library.status, libraryReason: library.json?.reason, artist: artist.status, artistMessage: artist.json?.message,
     canRequest: requests.status === 200 && requests.json?.eligible === true, requestsStatus: requests.status,
     play: play.status, playCode: play.json?.code ?? play.json?.error, playReason: play.json?.reason,
   };
@@ -240,7 +242,13 @@ export default async function walk(args) {
   };
   try {
     // B's request surfaces and D's album upload refusal use the minted member's session, which the journey clears.
-    await requestSurfaces(args);
+    // Armed, that member holds no plan, so the catalogue refuses it and B's surfaces run later as a plan holder.
+    if (armed()) {
+      const refused = await api(args.page, 'GET', `/v1/artists/${ARTIST_ID}`);
+      args.check('member-without-plan-catalogue-refused', refused.status === 403 && refused.json?.message === REFUSAL);
+    } else {
+      await requestSurfaces(args);
+    }
     await albumUploadMember(args);
     await journey({ ...args, fresh });
     // Publication, FLAC playback, seek and the served-media hash need the preview storage credential.
@@ -308,6 +316,7 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   const signedUp = await access(tester);
   shown('tester', 'after signup, before plan', signedUp);
   check('tester-cannot-request-before-plan', signedUp.requestsStatus === 200 && !signedUp.canRequest);
+  if (ARMED) check('tester-catalogue-refused-before-plan', signedUp.artist === 403 && signedUp.artistMessage === REFUSAL);
   timings.push(`tester-artist-page-before-plan ${await timeToAccess(tester, origin)}`);
   await shot('tester-after-signup', tester);
 
@@ -347,6 +356,17 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   const assigned = await access(tester);
   shown('tester', 'after assignment', assigned);
   check('tester-can-request-after-assignment', assigned.canRequest);
+  if (ARMED) {
+    check('tester-catalogue-open-after-plan', assigned.artist === 200);
+    // B's surfaces need catalogue access, so armed they run as one more member holding the plan, in their own browser.
+    const surfacesEmail = mailbox('member');
+    await mint(probe, surfacesEmail);
+    await assign(owner, origin, surfacesEmail);
+    const surfaces = await fresh();
+    watch(surfaces, 'surfaces');
+    await signIn(surfaces, origin, surfacesEmail);
+    await requestSurfaces({ page: surfaces, origin, check, shot: (name, from = surfaces) => shot(name, from) });
+  }
   // Armed, nothing is published yet, so playback is proved after check 1 instead.
   if (!ARMED) check('tester-playback-after-assignment', assigned.play === 200);
   timings.push(`tester-artist-page-after-plan ${await timeToAccess(tester, origin)}`);
@@ -441,6 +461,7 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   if (ARMED) {
     // The same refusals, read from what armed storage answers: new playback is denied with a client error.
     check('ended-playback-refused', ended.play >= 400 && ended.play < 500);
+    check('ended-catalogue-refused', ended.artist === 403 && ended.artistMessage === REFUSAL);
     timings.push(`ended-tester-artist-page ${await timeToAccess(tester, origin)}`);
   } else {
     check('ended-library-refused', ended.library === 402 && ended.libraryReason === 'lapsed');
@@ -457,10 +478,8 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   // The second member keeps access in their own browser.
   const kept = await access(second);
   shown('second', 'after tester term ended', kept);
-  if (!ARMED) {
-    check('second-library-open', kept.library === 200);
-    check('second-catalogue-open', kept.artist === 200);
-  }
+  if (!ARMED) check('second-library-open', kept.library === 200);
+  check('second-catalogue-open', kept.artist === 200);
   check('second-can-still-request', kept.canRequest);
   check('second-playback-still-works', kept.play === 200);
   check('play-probe-never-404', plays.length > 0 && !plays.includes(404));

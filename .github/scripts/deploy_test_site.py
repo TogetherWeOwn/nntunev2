@@ -40,6 +40,8 @@ FULFILMENT_CRON = '*/5 * * * *'
 FULFILMENT_CPU_MS = 300_000
 OWNER_ID = 'preview-request-owner'
 OWNER_EMAIL = 'preview-request-owner@example.test'
+# What the API answers a signed-in member that armed private listening does not admit (handlers.rs).
+PRIVATE_LISTENING_REFUSAL = {'code': 'forbidden', 'message': 'private listening access required', 'retryable': False}
 
 
 def site_settings(key, sha, subdomain, storage=None):
@@ -627,7 +629,7 @@ def deploy(key, sha, subdomain, artifact, stream_artifact=None):
         publish({'name': f'{site}-web', 'main': str(Path('.github/scripts/test_site_gateway.mjs').resolve()),
                  'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
                  'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': gateway_key})
-    smoke('https://' + config['vars']['RP_ID'], gateway_key, sha)
+    smoke('https://' + config['vars']['RP_ID'], gateway_key, sha, armed=bool(storage))
     outputs = {'storage': BLOCKED}
     if storage:
         evidence = storage_readback(cloud, site, storage)
@@ -669,7 +671,7 @@ def open_keyed_probe(opener, probe, label):
     return opener.open(probe, timeout=20)
 
 
-def smoke(url, key, sha):
+def smoke(url, key, sha, armed=False):
     class NoRedirect(request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
             return None
@@ -701,23 +703,39 @@ def smoke(url, key, sha):
             if response.status != 201 or not isinstance(session, str):
                 raise ValueError('mint seam is not armed')
         print('Mint smoke passed (HTTP 201)')
-    with Stage('Catalogue smoke') as stage:
-        page = request.Request(f'{url}/v1/artists/{artist_mbid("quartet")}', headers={
-            'X-NNTune-Test-Site-Key': key, 'Cookie': f'__Host-nntune-session={session}'})
-        with open_keyed_probe(opener, page, 'Catalogue smoke') as response:
-            stage.status = response.status
-            if response.status != 200 or b'Preview Quartet' not in response.read(256 * 1024 + 1):
-                raise ValueError('synthetic catalogue is missing')
-        print('Catalogue smoke passed (HTTP 200)')
-    with Stage('Search smoke') as stage:
-        found = request.Request(url + '/v1/search?q=Dawn&type=track', headers={
-            'X-NNTune-Test-Site-Key': key, 'Cookie': f'__Host-nntune-session={session}'})
-        with open_keyed_probe(opener, found, 'Search smoke') as response:
-            stage.status = response.status
-            titles = [track['title'] for track in json.loads(response.read(256 * 1024 + 1))['tracks']]
-            if response.status != 200 or 'Dawn' not in titles:
-                raise ValueError('synthetic song is not searchable')
-        print('Search smoke passed: "Dawn" returns the song (HTTP 200)')
+    signed_in = {'X-NNTune-Test-Site-Key': key, 'Cookie': f'__Host-nntune-session={session}'}
+    if armed:
+        # Armed private listening admits only the owner and members holding a plan, and this member holds none.
+        # The walk proves an invited member with a plan is admitted on the same build.
+        for path, label in ((f'/v1/artists/{artist_mbid("quartet")}', 'Catalogue smoke'),
+                            ('/v1/search?q=Dawn&type=track', 'Search smoke')):
+            with Stage(label) as stage:
+                try:
+                    with open_keyed_probe(opener, request.Request(url + path, headers=signed_in), label) as response:
+                        stage.status = response.status
+                except error.HTTPError as exc:
+                    stage.status = exc.code
+                    if exc.code != 403 or json.loads(exc.read(4096)) != PRIVATE_LISTENING_REFUSAL:
+                        raise ValueError('member without a plan is not refused') from None
+                else:
+                    raise ValueError('member without a plan is not refused')
+            print(f'{label} passed: a member without a plan is refused (HTTP 403)')
+    else:
+        with Stage('Catalogue smoke') as stage:
+            page = request.Request(f'{url}/v1/artists/{artist_mbid("quartet")}', headers=signed_in)
+            with open_keyed_probe(opener, page, 'Catalogue smoke') as response:
+                stage.status = response.status
+                if response.status != 200 or b'Preview Quartet' not in response.read(256 * 1024 + 1):
+                    raise ValueError('synthetic catalogue is missing')
+            print('Catalogue smoke passed (HTTP 200)')
+        with Stage('Search smoke') as stage:
+            found = request.Request(url + '/v1/search?q=Dawn&type=track', headers=signed_in)
+            with open_keyed_probe(opener, found, 'Search smoke') as response:
+                stage.status = response.status
+                titles = [track['title'] for track in json.loads(response.read(256 * 1024 + 1))['tracks']]
+                if response.status != 200 or 'Dawn' not in titles:
+                    raise ValueError('synthetic song is not searchable')
+            print('Search smoke passed: "Dawn" returns the song (HTTP 200)')
     with Stage('Key gate smoke') as stage:
         try:
             with opener.open(url + '/healthz', timeout=20) as response:

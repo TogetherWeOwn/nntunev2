@@ -64,6 +64,53 @@ class SiteConfig(unittest.TestCase):
 
     @patch('time.sleep')
     @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_armed_smoke_requires_the_private_listening_refusal_for_a_member_without_a_plan(self, send, sleep):
+        base = 'https://ts-nntunev2-pr8-web.nntune.workers.dev'
+        sha = 'a' * 40
+        refusal = json.dumps(site.PRIVATE_LISTENING_REFUSAL).encode()
+
+        def reply(status, body, path=''):
+            response = addinfourl(BytesIO(body), {}, base + path, status)
+            response.msg = 'OK'
+            return response
+
+        def opening():
+            return [reply(200, json.dumps({'ok': True, 'build_sha': sha}).encode(), '/healthz'),
+                    reply(200, b'<html>NNTune</html>', '/'),
+                    reply(200, b'{"tone-a.flac":177175,"tone-b.flac":176198}', '/__testsite/fixtures'),
+                    reply(201, b'{"session":"s"}')]
+
+        def refused(body=refusal):
+            return HTTPError(base, 403, 'Forbidden', {}, BytesIO(body))
+
+        # Run 49434987448: an armed preview with the unarmed smoke fails on the catalogue.
+        send.side_effect = [*opening(), refused()]
+        with patch('builtins.print'), self.assertRaises(site.StageError) as caught:
+            site.smoke(base, 'key', sha)
+        self.assertEqual(str(caught.exception), 'Catalogue smoke failed (HTTP 403)')
+
+        send.side_effect = [*opening(), refused(), refused(), HTTPError(base, 404, 'gate', {}, None)]
+        with patch('builtins.print') as report:
+            site.smoke(base, 'key', sha, armed=True)
+        self.assertEqual([line.args[0] for line in report.call_args_list][4:], [
+            'Catalogue smoke passed: a member without a plan is refused (HTTP 403)',
+            'Search smoke passed: a member without a plan is refused (HTTP 403)',
+            'Key gate smoke passed (HTTP 404)', f'SMOKE PASS {base} {sha}'])
+        self.assertEqual(send.call_args_list[4].args[0].get_header('Cookie'), '__Host-nntune-session=s')
+
+        # A gate that admits everyone, or a 403 for another reason, fails closed.
+        for label, late in (('Catalogue', reply(200, b'{"name":"Preview Quartet"}')),
+                            ('Catalogue', refused(b'{"code":"forbidden","message":"other","retryable":false}')),
+                            ('Search', reply(200, b'{"tracks":[{"title":"Dawn"}]}'))):
+            with self.subTest(label=label):
+                send.side_effect = [*opening(), *([refused()] if label == 'Search' else []), late]
+                with patch('builtins.print'), self.assertRaises(site.StageError) as caught:
+                    site.smoke(base, 'key', sha, armed=True)
+                self.assertEqual(str(caught.exception).split(' failed')[0], f'{label} smoke')
+        sleep.assert_not_called()
+
+    @patch('time.sleep')
+    @patch.object(site.request.HTTPSHandler, 'https_open')
     def test_every_keyed_probe_waits_out_a_gateway_without_the_new_key(self, send, sleep):
         base = 'https://example.invalid'
 
