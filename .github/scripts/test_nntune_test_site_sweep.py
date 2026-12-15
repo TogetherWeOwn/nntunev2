@@ -184,6 +184,17 @@ class PreviewStorageCleanup(unittest.TestCase):
                 storage.delete_prefix(NAME)
             self.assertFalse([call for call in calls if call[0] == "DELETE"])
 
+    def test_readback_counts_the_prefix_and_refuses_a_key_outside_it(self):
+        import preview_storage_readback as readback
+        storage, calls = self.storage([self.listing("pr27/media/ab/cd", "pr27/media/ef/01")])
+        self.assertEqual(readback.readback("27", storage),
+                         f"Preview storage readback: bucket {site.PREVIEW_BUCKET}, prefix pr27/, 2 objects")
+        self.assertEqual([query["prefix"] for _, _, query in calls], ["pr27/"])
+        self.assertEqual(readback.readback("27", None), "Preview storage readback: blocked: no preview storage credential")
+        storage, _ = self.storage([self.listing("pr270/media/ab/cd")])
+        with self.assertRaises(RuntimeError):
+            readback.readback("27", storage)
+
     def test_sites_without_a_pr_number_touch_no_storage_and_leftovers_keep_the_database(self):
         storage, calls = self.storage([])
         self.assertTrue(storage.delete_prefix("ts-nntunev2-poll-db"))

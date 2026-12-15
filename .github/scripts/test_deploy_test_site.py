@@ -125,15 +125,221 @@ class SiteConfig(unittest.TestCase):
         send.assert_called_once()
 
 
+ACCOUNT = 'c' * 32
+KEYS = {'PREVIEW_STORAGE_ACCESS_KEY_ID': 'key-id-value', 'PREVIEW_STORAGE_SECRET_ACCESS_KEY': 'key-secret-value'}
+
+
+def armed_plan(site_name='ts-nntunev2-pr7'):
+    with patch.dict(os.environ, {**KEYS, 'CLOUDFLARE_ACCOUNT_ID': ACCOUNT}):
+        return site.storage_plan(site_name, now=1_800_000_000)
+
+
 class PreviewStorage(unittest.TestCase):
-    def test_storage_stays_off_with_or_without_the_optional_secrets(self):
-        keys = dict.fromkeys(site.PREVIEW_STORAGE_SECRETS, 'x')
-        with patch.dict(os.environ, {name: '' for name in keys}):
-            self.assertEqual(site.preview_storage(), 'blocked: no preview storage credential')
-        with patch.dict(os.environ, keys):
-            self.assertTrue(site.preview_storage().startswith('blocked: '))
-            vars_ = site.site_settings('pr7', 'a' * 40, 'example')['vars']
-        self.assertFalse({'PROGRAMMATIC_INGEST_S3_BUCKET', 'REQUEST_FULFILMENT_TEST_SOURCE', 'REQUEST_FULFILMENT_ENABLED'} & set(vars_))
+    def test_without_both_keys_nothing_is_armed(self):
+        for env in ({}, {name: '' for name in KEYS}, {'PREVIEW_STORAGE_ACCESS_KEY_ID': 'x'},
+                    {'PREVIEW_STORAGE_SECRET_ACCESS_KEY': 'x'}):
+            with self.subTest(env=env), patch.dict(os.environ, {**env, 'CLOUDFLARE_ACCOUNT_ID': ACCOUNT}, clear=False):
+                for name in KEYS:
+                    if name not in env:
+                        os.environ.pop(name, None)
+                self.assertIsNone(site.storage_plan('ts-nntunev2-pr7'))
+        config = site.site_settings('pr7', 'a' * 40, 'example')
+        self.assertNotIn('triggers', config)
+        self.assertNotIn('limits', config)
+        self.assertEqual(config['compatibility_flags'], ['nodejs_als'])
+        self.assertFalse({'PROGRAMMATIC_INGEST_S3_BUCKET', 'REQUEST_FULFILMENT_TEST_SOURCE', 'REQUEST_FULFILMENT_ENABLED',
+                          'PRIVATE_PLAYBACK_ENABLED', 'PUBLIC_BROWSER_PLAYBACK'} & set(config['vars']))
+
+    def test_keys_with_a_bad_account_or_site_fail_closed(self):
+        for account in ('', 'y', 'A' * 32, 'c' * 31):
+            with self.subTest(account=account), patch.dict(os.environ, {**KEYS, 'CLOUDFLARE_ACCOUNT_ID': account}):
+                with self.assertRaises(site.StageError):
+                    site.storage_plan('ts-nntunev2-pr7')
+        with patch.dict(os.environ, {**KEYS, 'CLOUDFLARE_ACCOUNT_ID': ACCOUNT}), self.assertRaises(site.StageError):
+            site.storage_plan('ts-nntunev2-staging')
+
+    def test_armed_vars_name_the_one_bucket_the_sites_prefix_and_an_origin_from_the_account(self):
+        plan = armed_plan()
+        config = site.site_settings('pr7', 'a' * 40, 'example', plan)
+        variables = config['vars']
+        self.assertEqual(plan['prefix'], 'pr7/')
+        self.assertLessEqual(site.site_settings('pr7', 'a' * 40, 'example')['vars'].items(), variables.items())
+        self.assertEqual(set(plan['app_vars']), {
+            'PROGRAMMATIC_INGEST_S3_BUCKET', 'PROGRAMMATIC_INGEST_S3_ORIGIN', 'PROGRAMMATIC_INGEST_S3_REGION',
+            'NATIVE_REST_PEPPER_VERSION', 'REQUEST_FULFILMENT_ENABLED', 'REQUEST_FULFILMENT_TEST_SOURCE',
+            'REQUEST_FULFILMENT_SOURCE_AUDIO', 'PRIVATE_PLAYBACK_ENABLED', 'PRIVATE_PLAYBACK_S3_BUCKET',
+            'PUBLIC_BROWSER_PLAYBACK', 'PRIVATE_PLAYBACK_ENVIRONMENT', 'PRIVATE_PLAYBACK_LIBRARY',
+            'PRIVATE_PLAYBACK_S3_CONFIGURATION', 'PRIVATE_PLAYBACK_ROOT_VERSION'})
+        self.assertEqual(variables['PROGRAMMATIC_INGEST_S3_BUCKET'], 'nntunev2-preview-private')
+        self.assertEqual(variables['PRIVATE_PLAYBACK_S3_BUCKET'], 'nntunev2-preview-private')
+        self.assertEqual(variables['PROGRAMMATIC_INGEST_S3_ORIGIN'], f'https://{ACCOUNT}.r2.cloudflarestorage.com')
+        self.assertEqual((variables['REQUEST_FULFILMENT_TEST_SOURCE'], variables['REQUEST_FULFILMENT_SOURCE_AUDIO']),
+                         ('cc0-tones', '1'))
+        # Production's ingest flag must stay absent, or the preview is no longer its own database target.
+        self.assertFalse({'PROGRAMMATIC_INGEST_PRODUCTION_ENABLED', 'NNTUNE_STAGE', 'INGEST_STAGING_ENABLED'} & set(variables))
+        self.assertEqual(variables['TEST_SITE_ORIGIN'], variables['RP_ORIGIN'])
+        for name in ('ENVIRONMENT', 'LIBRARY', 'S3_CONFIGURATION', 'ROOT_VERSION'):
+            self.assertRegex(variables[f'PRIVATE_PLAYBACK_{name}'], site.UUID_V4)
+        self.assertEqual(config['compatibility_flags'], ['nodejs_als', 'enable_request_signal'])
+        self.assertEqual(config['triggers'], {'crons': ['*/5 * * * *']})
+        self.assertEqual(config['limits'], {'cpu_ms': 300000})
+
+    def test_armed_secrets_are_made_per_deploy_agree_across_workers_and_match_the_database_rows(self):
+        plan, other = armed_plan(), armed_plan()
+        app, stream = plan['app_secrets'], plan['stream_secrets']
+        self.assertEqual(set(app) | {'PROGRAMMATIC_INGEST_DATABASE_OID'}, set(site.STORAGE_APP_SECRETS))
+        self.assertEqual(set(stream), set(site.STORAGE_STREAM_SECRETS))
+        for name in ('PLAY_GRANT_SECRET', 'PRIVATE_PLAYBACK_CUSTODY_SECRET', 'PRIVATE_PLAYBACK_ROOT_KEY', 'METER_SINK_SECRET'):
+            self.assertEqual(app[name], stream[name])
+        self.assertEqual(app['PROGRAMMATIC_INGEST_MEDIA_ROOT'], app['PRIVATE_PLAYBACK_ROOT_KEY'])
+        self.assertEqual(stream['PRIVATE_PLAYBACK_S3_ACCESS_KEY_ID'], KEYS['PREVIEW_STORAGE_ACCESS_KEY_ID'])
+        self.assertEqual(app['PROGRAMMATIC_INGEST_S3_SECRET_ACCESS_KEY'], KEYS['PREVIEW_STORAGE_SECRET_ACCESS_KEY'])
+        fixed = {'PROGRAMMATIC_INGEST_S3_ACCESS_KEY_ID', 'PROGRAMMATIC_INGEST_S3_SECRET_ACCESS_KEY', 'PRIVATE_LISTENING_COHORT'}
+        for name in set(app) - fixed:
+            self.assertNotEqual(app[name], other['app_secrets'][name], name)
+        policy = json.loads(app['PROGRAMMATIC_INGEST_POLICY'])
+        self.assertLessEqual(len(app['PROGRAMMATIC_INGEST_POLICY']), 4096)
+        self.assertEqual({key: policy[key] for key in ('environment', 'library', 'configuration', 'root_version')}, plan['pins'])
+        self.assertEqual(plan['pins']['root_version'], plan['app_vars']['PRIVATE_PLAYBACK_ROOT_VERSION'])
+        [credential] = policy['credentials']
+        self.assertRegex(plan['bearer'], r'^ntk_[A-Za-z0-9]{43}$')
+        pepper = site.base64.urlsafe_b64decode(app['NATIVE_REST_PEPPER_BASE64'] + '=' * (-len(app['NATIVE_REST_PEPPER_BASE64']) % 4))
+        self.assertGreaterEqual(len(pepper), 32)
+        self.assertEqual(credential['hmac_sha256'], site.hmac.new(pepper, plan['bearer'].encode(), 'sha256').hexdigest())
+        self.assertEqual(app['REQUEST_FULFILMENT_INGEST_BEARER'], plan['bearer'])
+        self.assertRegex(app['PRIVATE_PLAYBACK_ROOT_KEY'], r'^[0-9a-f]{64}$')
+        for name in ('PRIVATE_PLAYBACK_CUSTODY_SECRET', 'PLAY_GRANT_SECRET', 'METER_SINK_SECRET'):
+            self.assertGreaterEqual(len(app[name]), 32)
+        cohort = json.loads(app['PRIVATE_LISTENING_COHORT'])
+        self.assertEqual(cohort, {'owner_user_id': 'preview-request-owner', 'invite_ids': [], 'expires_at': 1_800_000_000 + 7 * 86400})
+
+    def test_stream_config_is_productions_without_its_routes_environments_and_dataset(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('launch', 'ci/production-launch-config.py')
+        launch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launch)
+        production = launch.stream_config({'DEPLOY_SHA': 'a' * 40})
+        plan = armed_plan()
+        config = site.stream_settings('ts-nntunev2-pr7', 'a' * 40, 'example', Path('/work/bundle/stream.js'), plan)
+        for key in ('durable_objects', 'migrations', 'observability', 'compatibility_date'):
+            self.assertEqual(config[key], production[key], key)
+        self.assertFalse({'env', 'routes', 'build', 'analytics_engine_datasets'} & set(config))
+        self.assertEqual((config['name'], config['main'], config['workers_dev'], config['preview_urls']),
+                         ('ts-nntunev2-pr7-stream', '/work/bundle/stream.js', False, False))
+        self.assertEqual(config['compatibility_flags'], ['enable_request_signal'])
+        self.assertEqual(config['services'], [{'binding': 'API', 'service': 'ts-nntunev2-pr7-app', 'entrypoint': 'SiteApi'}])
+        self.assertEqual(config['r2_buckets'], [{'binding': 'AUDIO_CACHE', 'bucket_name': 'ts-nntunev2-pr7-audio'}])
+        variables = config['vars']
+        self.assertEqual(variables['TEST_SITE_ORIGIN'], 'https://ts-nntunev2-pr7-web.example.workers.dev')
+        self.assertEqual(variables['PRIVATE_PLAYBACK_S3_ENDPOINT'], f'https://{ACCOUNT}.r2.cloudflarestorage.com')
+        self.assertEqual(variables['PRIVATE_PLAYBACK_S3_BUCKET'], 'nntunev2-preview-private')
+        self.assertNotIn('PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS', variables)
+        for name in ('PRIVATE_PLAYBACK_S3_CONFIGURATION', 'PRIVATE_PLAYBACK_ROOT_VERSION'):
+            self.assertEqual(variables[name], plan['app_vars'][name])
+
+    def test_the_overlay_is_guarded_granted_to_the_runtime_and_kept_out_of_the_ledger(self):
+        sql = site.overlay_sql('ts-nntunev2-pr7-db', 'ts-nntunev2-pr7-runtime')
+        for table in ('storage_s3_locator_intents', 'catalogue_s3_sources', 'private_library_admissions'):
+            self.assertIn(f'CREATE TABLE IF NOT EXISTS public.{table}' if table == 'storage_s3_locator_intents'
+                          else f'CREATE TABLE public.{table}', sql)
+            self.assertIn(f"to_regclass('public.{table}') IS NULL", sql)
+        self.assertLess(sql.index('storage overlay already present'), sql.index('CREATE TABLE'))
+        self.assertIn('GRANT ALL ON public.storage_s3_locator_intents', sql)
+        self.assertIn('TO "ts-nntunev2-pr7-runtime"', sql)
+        self.assertNotIn('schema_migrations', sql)
+        self.assertNotIn('BEGIN;', sql)
+
+    def test_the_seed_rows_match_the_generated_policy_and_the_rollback_removes_them(self):
+        plan = armed_plan()
+        seed, rollback = site.seed_sql(plan), site.rollback_sql('ts-nntunev2-pr7-db', plan)
+        policy = json.loads(plan['app_secrets']['PROGRAMMATIC_INGEST_POLICY'])
+        [credential] = policy['credentials']
+        self.assertIn(f"'{credential['id']}', 'preview-request-owner'", seed)
+        self.assertIn(credential['hmac_sha256'], seed)
+        self.assertIn("VALUES ('preview-request-owner', 'preview-request-owner@example.test'", seed)
+        self.assertIn(f"INSERT INTO public.storage_environments (id) VALUES ('{plan['pins']['environment']}')", seed)
+        self.assertIn(f"VALUES ('{plan['pins']['library']}', '{plan['pins']['environment']}', NULL)", seed)
+        self.assertNotIn(plan['bearer'], seed)
+        # Rows first, then the tables they never touched, and the checking function last.
+        order = [rollback.index(text) for text in (credential['id'], plan['pins']['library'], plan['pins']['environment'],
+                                                   'DROP TABLE IF EXISTS', 'DROP FUNCTION IF EXISTS')]
+        self.assertEqual(order, sorted(order))
+        for table in ('catalogue_s3_sources', 'private_library_admissions', 'storage_s3_locator_intents'):
+            self.assertIn(table, rollback)
+        self.assertNotIn('CASCADE', rollback)
+
+    @patch.object(site, 'psql')
+    @patch.object(site, 'connection_env', return_value={'PGHOST': 'db.invalid'})
+    def test_database_steps_return_the_oid_and_roll_back_only_what_they_applied(self, _env, psql):
+        plan = armed_plan('ts-nntunev2-pr7')
+        with patch.dict(os.environ, {'TEST_SITE_DATABASE_ADMIN_URL': 'mock'}):
+            psql.side_effect = ['', '', '4242\n']
+            self.assertEqual(site.prepare_storage_database('ts-nntunev2-pr7', plan), '4242')
+            overlay, seed, oid = psql.call_args_list
+            self.assertTrue(overlay.kwargs['single_transaction'] and seed.kwargs['single_transaction'])
+            self.assertIn('pg_database', oid.args[1])
+            self.assertEqual({call.args[0]['PGDATABASE'] for call in psql.call_args_list}, {'ts-nntunev2-pr7-db'})
+            # A seed that fails undoes the overlay.
+            psql.reset_mock()
+            psql.side_effect = [''] + [ApplyError('psql failed'), '']
+            with self.assertRaises(site.StageError) as caught:
+                site.prepare_storage_database('ts-nntunev2-pr7', plan)
+            self.assertEqual(str(caught.exception), 'Preview storage seed failed [ApplyError]')
+            self.assertIn('DROP TABLE IF EXISTS', psql.call_args.args[1])
+            self.assertEqual(psql.call_count, 3)
+            # An overlay that fails changes nothing, so nothing is dropped.
+            psql.reset_mock()
+            psql.side_effect = ApplyError('psql failed')
+            with self.assertRaises(site.StageError):
+                site.prepare_storage_database('ts-nntunev2-pr7', plan)
+            psql.assert_called_once()
+            # A database that answers with no identity is refused and rolled back.
+            psql.reset_mock()
+            psql.side_effect = ['', '', 'oops', '']
+            with self.assertRaises(site.StageError):
+                site.prepare_storage_database('ts-nntunev2-pr7', plan)
+            self.assertIn('DROP TABLE IF EXISTS', psql.call_args.args[1])
+
+    def readback_http(self, **change):
+        site_name = 'ts-nntunev2-pr7'
+        secret = lambda name: {'name': name, 'type': 'secret_text'}
+        bindings = {
+            'app': [*map(secret, site.STORAGE_APP_SECRETS),
+                    {'name': 'STREAM', 'type': 'service', 'service': f'{site_name}-stream', 'entrypoint': None}],
+            'stream': [*map(secret, site.STORAGE_STREAM_SECRETS),
+                       {'name': 'API', 'type': 'service', 'service': f'{site_name}-app', 'entrypoint': 'SiteApi'},
+                       {'name': 'NNTP_POOL', 'type': 'durable_object_namespace'}],
+        }
+        crons = [{'cron': '*/5 * * * *'}]
+        bindings.update(change.pop('bindings', {}))
+        crons = change.pop('crons', crons)
+
+        def http(method, url, *_):
+            path = url.split('/acct/')[1]
+            if path.endswith('/schedules'):
+                return 200, {'success': True, 'result': {'schedules': crons}}
+            worker = 'app' if path == f'workers/scripts/{site_name}-app/settings' else 'stream'
+            return 200, {'success': True, 'result': {'bindings': bindings[worker]}}
+        cloud = Mock(a='acct', t='token')
+        cloud.http.side_effect = http
+        return cloud
+
+    def test_readback_reports_names_and_counts_only_and_refuses_an_incomplete_site(self):
+        plan = armed_plan()
+        evidence = site.storage_readback(self.readback_http(), 'ts-nntunev2-pr7', plan)
+        self.assertEqual(evidence, 'app secrets 12, Stream secrets 6, STREAM and API service bindings present, '
+                                   'cron */5 * * * *, bucket nntunev2-preview-private, prefix pr7/')
+        for value in (*plan['app_secrets'].values(), ACCOUNT):
+            self.assertNotIn(value, evidence)
+        broken = [
+            {'crons': []},
+            {'crons': [{'cron': '* * * * *'}]},
+            {'bindings': {'app': [{'name': 'STREAM', 'type': 'service', 'service': 'x'}]}},
+            {'bindings': {'stream': [{'name': 'API', 'type': 'service', 'service': 'ts-nntunev2-pr7-app'}]}},
+        ]
+        for change in broken:
+            with self.subTest(change=change), self.assertRaises(site.StageError):
+                site.storage_readback(self.readback_http(**change), 'ts-nntunev2-pr7', plan)
 
 
 class Catalogue(unittest.TestCase):
@@ -196,6 +402,8 @@ class PreviewRerun(unittest.TestCase):
         (Path(self.artifact) / 'bundle/app.js').touch()
         (Path(self.artifact) / 'assets').mkdir()
         self.enterContext(patch.dict(os.environ, {**BlankCredential.ENV, 'TEST_SITE_DATABASE_ADMIN_URL': 'mock'}))
+        for name in KEYS:
+            os.environ.pop(name, None)
         self.enterContext(patch.object(site, 'connection_env', return_value={
             'PGHOST': 'db.invalid', 'PGPORT': '5432', 'PGUSER': 'admin.branch',
         }))
@@ -357,6 +565,90 @@ class PreviewRerun(unittest.TestCase):
             self.assertIn(site.insert_sql(filename, digest, 'test-site', on_conflict=False), sql)
         self.assertEqual(self.publish.call_count, 2)
         self.smoke.assert_called_once()
+
+    def armed_deploy(self, *, existing):
+        stream = Path(self.artifact) / 'stream'
+        (stream / 'bundle').mkdir(parents=True, exist_ok=True)
+        (stream / 'bundle/stream.js').touch()
+        origin = {'host': 'db.invalid', 'port': 5432, 'database': 'ts-nntunev2-pr8-db', 'scheme': 'postgres',
+                  'user': 'ts-nntunev2-pr8-runtime.branch'}
+        replies = [(origin, None), (origin, 'pw')] if existing else [(origin, 'pw')]
+        seed = self.enterContext(patch.object(site, 'seed_database', side_effect=replies))
+        remove = self.enterContext(patch.object(site, 'remove_test_site', return_value=0))
+        prepare = self.enterContext(patch.object(site, 'prepare_storage_database', return_value='4242'))
+        readback = self.enterContext(patch.object(site, 'storage_readback', return_value='evidence line'))
+        steps = Mock()
+        for name, mock in (('seed', seed), ('remove', remove), ('prepare', prepare), ('publish', self.publish),
+                           ('readback', readback), ('smoke', self.smoke)):
+            steps.attach_mock(mock, name)
+        output = Path(self.artifact) / 'output'
+        env = {**KEYS, 'CLOUDFLARE_ACCOUNT_ID': ACCOUNT, 'GITHUB_OUTPUT': str(output)}
+        with patch.dict(os.environ, env), patch('builtins.print') as report:
+            site.deploy('pr8', 'b' * 40, 'nntune', self.artifact, str(stream))
+        return steps, report, output.read_text()
+
+    def test_armed_deploy_uploads_the_app_then_stream_then_the_app_with_its_binding(self):
+        steps, report, output = self.armed_deploy(existing=False)
+        self.assertEqual([name for name, *_ in steps.mock_calls],
+                         ['seed', 'prepare', 'publish', 'publish', 'publish', 'publish', 'smoke', 'readback'])
+        app, stream, app_again, web = self.publish.call_args_list
+        self.assertEqual([call.args[0]['name'] for call in self.publish.call_args_list],
+                         ['ts-nntunev2-pr8-app', 'ts-nntunev2-pr8-stream', 'ts-nntunev2-pr8-app', 'ts-nntunev2-pr8-web'])
+        self.assertNotIn('STREAM', [binding['binding'] for binding in app.args[0]['services']])
+        self.assertIn({'binding': 'STREAM', 'service': 'ts-nntunev2-pr8-stream'}, app_again.args[0]['services'])
+        self.assertEqual({k: v for k, v in app_again.args[0].items() if k != 'services'},
+                         {k: v for k, v in app.args[0].items() if k != 'services'})
+        self.assertEqual(app.args[1], app_again.args[1])
+        self.assertLessEqual(set(site.STORAGE_APP_SECRETS), set(app.args[1]))
+        self.assertEqual(app.args[1]['PROGRAMMATIC_INGEST_DATABASE_OID'], '4242')
+        self.assertEqual(set(stream.args[1]), set(site.STORAGE_STREAM_SECRETS))
+        for name in site.STORAGE_STREAM_SECRETS[:4]:
+            self.assertEqual(stream.args[1][name], app.args[1][name])
+        self.assertEqual(stream.args[0]['main'], str(Path(self.artifact).resolve() / 'stream/bundle/stream.js'))
+        self.assertEqual(set(web.args[1]), {'TEST_SITE_KEY'})
+        self.assertEqual(app.args[0]['triggers'], {'crons': ['*/5 * * * *']})
+        self.assertIn('enable_request_signal', app.args[0]['compatibility_flags'])
+        self.assertIn('storage=armed\nstorage_evidence=evidence line\n', output)
+
+    def test_armed_deploy_prints_sanitized_evidence_and_never_a_secret_value_or_the_account(self):
+        _, report, _ = self.armed_deploy(existing=False)
+        lines = [call.args[0] for call in report.call_args_list]
+        self.assertIn('Preview storage: armed (bucket nntunev2-preview-private, prefix pr8/)', lines)
+        self.assertIn('Preview storage readback: evidence line', lines)
+        secrets_ = {**self.publish.call_args_list[0].args[1], **self.publish.call_args_list[1].args[1]}
+        for line in lines:
+            for value in (*secrets_.values(), *KEYS.values(), ACCOUNT):
+                self.assertNotIn(value, line)
+        self.assertFalse(any('Preview storage: blocked' in line for line in lines))
+
+    def test_armed_deploy_rebuilds_an_existing_preview_so_the_proof_starts_clean(self):
+        steps, _, _ = self.armed_deploy(existing=True)
+        self.assertEqual([(name, args[0] if args else None) for name, args, _ in steps.mock_calls][:4], [
+            ('seed', 'ts-nntunev2-pr8'),
+            ('remove', ['--apply', '--only', 'ts-nntunev2-pr8', '--expire-now']),
+            ('remove', ['--only', 'ts-nntunev2-pr8', '--verify-absent']),
+            ('seed', 'ts-nntunev2-pr8'),
+        ])
+        # It was rebuilt, so the fresh site's own secrets exist and no App Worker lookup was needed.
+        self.assertLessEqual({'SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64'}, self.publish.call_args_list[0].args[1].keys())
+
+    def test_armed_deploy_needs_the_stream_build_before_anything_is_created(self):
+        seed = self.enterContext(patch.object(site, 'seed_database'))
+        with patch.dict(os.environ, {**KEYS, 'CLOUDFLARE_ACCOUNT_ID': ACCOUNT}), self.assertRaisesRegex(
+                site.StageError, 'Stream artifact is missing'):
+            site.deploy('pr8', 'b' * 40, 'nntune', self.artifact)
+        seed.assert_not_called()
+        self.publish.assert_not_called()
+
+    def test_unarmed_deploy_reports_blocked_and_uploads_only_the_app_and_the_gateway(self):
+        output = Path(self.artifact) / 'output'
+        with patch.dict(os.environ, {'GITHUB_OUTPUT': str(output)}), patch('builtins.print') as report:
+            self.deploy()
+        self.assertEqual([call.args[0]['name'] for call in self.publish.call_args_list],
+                         ['ts-nntunev2-pr8-app', 'ts-nntunev2-pr8-web'])
+        report.assert_any_call('Preview storage: blocked: no preview storage credential')
+        self.assertEqual(output.read_text(), 'storage=blocked: no preview storage credential\n')
+        self.assertNotIn('triggers', self.publish.call_args_list[0].args[0])
 
     def test_refuses_partial_unknown_duplicate_and_ahead_ledgers(self):
         full = self.app + self.mirror

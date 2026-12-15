@@ -558,7 +558,9 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
 
         jobs = yaml.safe_load((ROOT / ".github/workflows/deploy-test-site.yml").read_text())["jobs"]
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", jobs["build"]["if"])
-        self.assertEqual(jobs["deploy"]["needs"], "build")
+        # Stream's toolchain pin differs from the API's, so it builds in its own job under the same same-repository gate.
+        self.assertEqual(jobs["build-stream"]["if"], jobs["build"]["if"])
+        self.assertEqual(jobs["deploy"]["needs"], ["build", "build-stream"])
 
     def test_production_web_upload_always_writes_the_rum_token(self):
         import yaml

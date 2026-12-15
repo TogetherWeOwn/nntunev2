@@ -135,6 +135,10 @@ class PreviewStorage:
                 return keys
             token = root.findtext(f"{S3_NS}NextContinuationToken")
 
+    def count(self, number):
+        """How many objects this preview holds, from a listing that refuses any key outside its pr<N>/."""
+        return len(self._list(f"pr{number}/"))
+
     def delete_prefix(self, database):
         """Delete every object under this preview's pr<N>/, then prove none is left."""
         site = PREVIEW_SITE.fullmatch(database)

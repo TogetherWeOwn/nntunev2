@@ -1,5 +1,7 @@
-export { default as SiteApi } from './api/worker/shim.mjs';
+import Api from './api/worker/shim.mjs';
 import web from './web/cloudflare/_worker.js';
+
+export { Api as SiteApi };
 
 export default {
     async fetch(request, env, ctx) {
@@ -17,5 +19,9 @@ export default {
         }
         const backend = ['/healthz', '/api/library', '/api/test-codes', '/api/test-accounts', '/api/ingest'].includes(path) || /^\/(v1|rest)\//.test(path);
         return backend ? ctx.exports.SiteApi.fetch(request) : web.fetch(request, env, ctx);
+    },
+    // The fulfilment tick: only a deploy that armed storage schedules a cron, and the API runs it as it does in production.
+    async scheduled(event, env, ctx) {
+        await new Api(ctx, env).scheduled(event);
     },
 };

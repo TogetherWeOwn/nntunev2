@@ -1112,16 +1112,24 @@ and deploy its head to a disposable workers.dev site,
 preview Cloudflare token and PlanetScale admin URL, approved once per run.
 Every push to the PR while the label is on redeploys the same site, except that
 a site whose first deploy failed before its app Worker was uploaded is removed
-and built again. Each site gets its own disposable PlanetScale database and
-runtime login, Hyperdrive, R2 bucket, queue, KV namespace and Worker-local
-secrets.
+and built again, as is every existing site when the storage keys below exist,
+so each storage proof starts from nothing. Each site gets its own disposable
+PlanetScale database and runtime login, Hyperdrive, R2 bucket, queue, KV
+namespace and Worker-local secrets.
 
 Private audio is the exception: every preview shares the one
 `nntunev2-preview-private` bucket and stores only under its own `pr<N>/`
 prefix. The optional `staging` secrets `PREVIEW_STORAGE_ACCESS_KEY_ID` and
 `PREVIEW_STORAGE_SECRET_ACCESS_KEY` hold a token scoped to that bucket. Without
-them, storage steps report `blocked: no preview storage credential`. The
-prefix is added only where requests reach storage (see
+them, storage steps report `blocked: no preview storage credential` and the
+deploy is unchanged. With them, the deploy also uploads a Stream Worker
+(`ts-nntunev2-pr<N>-stream`, built in its own job because its toolchain pin
+differs), applies the storage overlay tables to the preview database, and
+schedules the 5-minute request tick on the app Worker. Requests are then
+fulfilled from two in-process CC0 tones, and the owner's album upload works. The
+walk waits for that tick, so an armed proof takes about 15 to 35 minutes. Every
+storage secret is made per deploy and reaches only Worker secrets. The prefix is
+added only where requests reach storage (see
 [`s3_storage_prefix.rs`](../crates/nntune-core/src/s3_storage_prefix.rs)), so
 stored keys and production paths are unchanged, and teardown deletes only that
 preview's prefix.
@@ -1211,9 +1219,9 @@ Previews also carry a small invented catalogue (not MusicBrainz data): artists
 `e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with
 regional pressings and a deluxe edition, another album, a single and an EP) and
 `e565a316-6b55-5ae2-be3e-c92638159115` (Sample Duo: an album and its remaster,
-and an EP), at `/artist/<mbid>`. Its tracks are never playable, because that
-needs private-playback storage and cohort access a minted member lacks, so
-playable-only filtering cannot be checked on a preview.
+and an EP), at `/artist/<mbid>`. Its tracks are not playable unless preview
+storage is armed, and then only the tracks a request or the owner's upload
+publishes are.
 
 ## Production deploys
 
