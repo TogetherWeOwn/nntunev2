@@ -507,12 +507,17 @@ in `MIRROR_SCHEMA` (exact files applied in order to empty PostgreSQL 18).
 
 - `mirror-plan` is read only. It prints a single-use plan digest, the
   receipts to `record`, the migrations to `apply` and the sizes. It
-  refuses near the 50 GiB cap or without the `0001` import singleton.
+  refuses near the 50 GiB cap or without the `0001` import singleton,
+  except on a new database, where it plans every entry and the checkpoint
+  `seed` ([re-import](#track-titles-0105)).
 - `mirror-record` writes only missing receipts (`--record-only`), and
   only when the live schema equals the pin of the last one. The Rank 157
   mirror has no `public.schema_migrations`, so it records `0001`–`0064`.
 - `mirror-apply` applies pending entries in order, reading back each
-  receipt and schema pin.
+  receipt and schema pin, then makes any planned seed.
+
+On an imported mirror without the `0064` checkpoint table every mirror step
+refuses (`mirror_checkpoint_absent`): only `apply` creates that table, seeded.
 
 Each write needs the latest plan's digest and a merged
 [`mirror-approvals.json`](mirror-approvals.json) entry: exactly `mode`,
@@ -596,8 +601,8 @@ it), then verify the `0065` receipt, its three schema effects and that
 the readers and the applier target the restored mirror before
 re-enabling the applier. The replay outbox can recover only one packet, so restoring the
 database alone, or pairing it with a later replay state, makes replay
-stop on a diverged checkpoint. A re-import from the pinned CC0 export has no
-supported route yet ([track titles](#track-titles-0105)).
+stop on a diverged checkpoint. Without a matching pair, re-import into a new
+database ([track titles](#track-titles-0105)).
 
 ## Recording credits and redirects (0070)
 
@@ -1067,16 +1072,42 @@ replay continues without titles, so count the differing titles in the export's
 curated `mbdump-track.tsv` before starting, and remove the names with
 `titles-clear` as below if it trips.
 
-Restore a matching pair ([replay](#live-data-feed-replay)) rather than
-re-import. A re-import has no supported route yet. `plan` and the mirror steps
-refuse a new empty database before they write (`psql_failed`), only the
-dispatch may apply mirror migrations, and a schema built from the whole
-manifest leaves the 0064 checkpoint table empty, which `plan` refuses
-(`source_checkpoint_diverged`) and no mode seeds. Until the dispatch can build
-and seed a new mirror, keep the old mirror as it is and stop. Never import over
-a mirror that replay has kept: `import.sh` moves rows only forward, so it exits
-0 but keeps every row replay made newer and the old checkpoint, and a store
-prepared from the export then stops with `checkpoint_diverged`.
+Restore a matching pair ([replay](#live-data-feed-replay)) when you have one.
+Otherwise re-import into a new database, and keep the old mirror and its store
+as they are until the new one replays. Never import over a mirror that replay
+has kept: `import.sh` moves rows only forward, so it exits 0 but keeps every row
+replay made newer and the old checkpoint, and a store prepared from the export
+then stops with `checkpoint_diverged`.
+
+Only the mirror steps build a new mirror, and only in a database that is new:
+one holding nothing any role made, or only what earlier bootstrap steps wrote.
+Missing mirror tables or an empty checkpoint do not make a database new. `plan`
+and `apply` refuse a database nothing was imported into (`mirror_not_imported`),
+and the mirror steps refuse any such database that is not new
+(`unexpected_mirror_database`), all without writing. A database imported into or
+changed by hand before its seed never reads as new; start from another.
+
+1. Have a reviewed change to `main` pin the new database's host as
+   `MIRROR_HOST_SHA` and its name and branch as `VOLUME` in
+   `staging_replay_deploy.py`, and set its `volume_identity` in the host config
+   ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)). Until
+   then every mode but `rollback` refuses `unexpected_mirror_endpoint`.
+2. Dispatch `mirror-plan`. On a new database it plans every mirror migration
+   and `"seed": true`. Have it approved and dispatch `mirror-apply`: it applies
+   each migration under the `mb-mirror-bootstrap` receipt author, then seeds
+   the 190836 checkpoint. After a stop or refusal, plan again; the plan lists
+   only what is left, or just the seed.
+3. Run `import.sh` with the pinned export only after the seed. The import
+   changes the cursor digest, so every mode but `rollback` refuses
+   `unexpected_mirror_database` until a reviewed change pins the imported
+   mirror's digest as `CURSOR_SHA`.
+4. Move the old store aside, `prepare` a new one from the 190836 archive and
+   run `titles` with that archive. Release the titles as for a fresh import
+   (below).
+
+To roll back, dispatch `rollback`, put the kept store back and revert the
+pinning changes on `main`; the kept mirror then continues through `plan` and
+`apply`.
 
 A re-import starts from the pinned 190836 archive. `prepare` refuses any other
 (`source_archive_digest_mismatch`) and `apply` seeds only 190836, so a later
@@ -1086,29 +1117,17 @@ on. At a missing packet replay stops with `sequence_gap` after the last packet
 it applied and writes nothing more; `apply` refuses with `first_cycle_failed`
 and the timer stays off. Such a mirror needs that later baseline.
 
-A fresh import by this ETL writes a six-field `mbdump-track.tsv`. `import.sh`
-records each file under its sha256 in `mb_import_cursor`, so the import changes
-the cursor digest, and every protected mode but `rollback` refuses
-`unexpected_mirror_database` until a reviewed change to `main` pins the
-imported mirror's digest as `CURSOR_SHA` in `staging_replay_deploy.py`. A new
-database also needs its host pinned as `MIRROR_HOST_SHA` and its name and
-branch as `VOLUME` in that change, and its `volume_identity` in the host config
-([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)). Such a
-mirror already holds titles, so its first run stops with
-`track_titles_unnamed` before it stages a packet, and neither checkpoint moves.
-Under the protected dispatch, `apply` seeds the checkpoint, its first cycle
-fails, and `apply` refuses with `first_cycle_failed`; the replay journal shows
-`track_titles_unnamed`. While the mirror lacks a receipt for any mirror
-migration, `plan` refuses `mirror_migration_pending` until `mirror-record`
-writes them. Run `titles` with the archive the store was prepared from. Until
-you release the titles as above, every run then stops with
-`track_titles_unchecked` before it stages a packet. The release's cycle
-replays no packet, so with both checkpoints still at the seed, `apply`
-publishes the titles and then refuses with `first_cycle_not_committed`. A
-plain `plan` and `apply` then runs the first replay and enables the timer.
-An import in which no track
-differs from its recording holds no titles, so it replays like a mirror
-upgraded in place.
+A fresh import by this ETL writes a six-field `mbdump-track.tsv`, so the mirror
+already holds titles. Before `titles` runs, its first cycle stops with
+`track_titles_unnamed` before it stages a packet, neither checkpoint moves, and
+`apply` refuses with `first_cycle_failed`. Run `titles` with the archive the
+store was prepared from. Until you release the titles as above, every run then
+stops with `track_titles_unchecked` before it stages a packet. The release's
+cycle replays no packet, so with both checkpoints still at the seed, `apply`
+publishes the titles and then refuses with `first_cycle_not_committed`. A plain
+`plan` and `apply` then runs the first replay and enables the timer. An import
+in which no track differs from its recording holds no titles, so it replays like
+a mirror upgraded in place.
 
 Check free disk first. The fill extracts the export's `mbdump/track` member
 into the work directory (`tar -tvjf` lists its size), and its journal and the
@@ -1154,4 +1173,4 @@ Before that stop both checkpoints match, so `titles-clear` backs the titles out
 and replay continues as over an import without titles. After it the titles have
 diverged: `titles-clear` refuses (`checkpoints_differ`) and the packet fails
 again on every run. Restore a matching pair taken before the titles reached the
-mirror; a re-import has no supported route yet (above).
+mirror, or re-import into a new database (above).

@@ -1264,7 +1264,7 @@ from `main`'s `containers/mb-import/staging_replay_deploy.py`.
 | Mode | Effect |
 |---|---|
 | `rollback` | Stops and disables the replay timer, withdraws every plan and keeps both checkpoints, without waiting for a running dispatch to finish |
-| `mirror-plan` | Read only: prints a single-use plan, the receipts to record and the migrations to apply |
+| `mirror-plan` | Read only: prints a single-use plan, the receipts to record, the migrations to apply and, on a new database, the checkpoint seed |
 | `mirror-record`, `mirror-apply` | Runs one step of that plan once `main` holds an approval for that mode and plan |
 | `titles-clear` | Backs up and clears every mirror track title and returns a titled store to format 2, under an approved `mirror-plan` |
 | `plan` | Read only on the mirror: prints the job install plan, which replaces any earlier one, and any track titles the store has not published, and notes when the mirror's writes had ended |
@@ -1334,10 +1334,9 @@ exits 0 but keeps every row replay made newer, and the old checkpoint. To
 recover a mirror, restore a backup with a copy of the store at the same
 checkpoint and from the same side of the last title release or `titles-clear`,
 because neither moves the checkpoint, then restart through `plan` and `apply`
-([replay](../containers/mb-import/README.md#live-data-feed-replay)). A re-import
-into a new empty mirror has no supported route yet: `plan` and the mirror steps
-refuse an empty database, and no mode seeds the checkpoint table the manifest
-leaves empty
+([replay](../containers/mb-import/README.md#live-data-feed-replay)). Without
+such a pair, re-import into a new database that the mirror steps build and seed
+before the import, and keep the old pair for rollback
 ([track titles](../containers/mb-import/README.md#track-titles-0105)).
 
 **Pinning the volume.** A capacity report names the volume it measured by
