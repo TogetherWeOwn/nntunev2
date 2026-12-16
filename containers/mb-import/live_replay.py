@@ -178,6 +178,11 @@ def grant():
     return None
 
 
+def releasing():
+    """Whether this run is the first cycle of a protected apply, which writes only the release it was granted."""
+    return grant() is not None
+
+
 def backfill_titles(db, work):
     state = db.execute("SELECT state FROM track_title").fetchone()[0]
     if state == "published":

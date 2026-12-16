@@ -1020,7 +1020,9 @@ grants that cycle exactly the rows its `titles` approval and capacity report
 name ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)). That
 cycle publishes every title in one transaction guarded by the checkpoint and
 reports `titled`. Every other run, including a timer or service started by
-hand, holds them back and replays as usual. A title the mirror already holds
+hand, holds them back and replays as usual. The granted cycle writes only the
+titles: the link backfill, packets and the search views wait for the next run. A
+title the mirror already holds
 must match, or the run stops. The job marks the titles unchecked before it
 sends them, so after a publish that did not finish, every run stops with
 `track_titles_unchecked` until an `apply` retries it, which changes no rows if
@@ -1034,7 +1036,7 @@ starting, and remove the names with `titles-clear` as below if it trips.
 A mirror imported by this ETL already holds titles, so its first run stops with
 `track_titles_unnamed` before it stages a packet, and neither checkpoint moves.
 Under the protected dispatch, `apply` seeds the checkpoint, its first cycle
-fails, and `apply` refuses with `systemctl_failed`; the replay journal shows
+fails, and `apply` refuses with `first_cycle_failed`; the replay journal shows
 `track_titles_unnamed`. Run `titles` with the archive the store was prepared
 from, then release the titles as above. An import in which no track
 differs from its recording holds no titles, so it replays like a mirror
