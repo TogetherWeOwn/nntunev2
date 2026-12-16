@@ -1037,8 +1037,8 @@ pending packet, titles included. Then:
 1. As the mirror owner, in a read window, run
    `UPDATE public.mb_track SET title = NULL WHERE title IS NOT NULL`. The
    previous code never writes titles, so a title it left behind would stay on a
-   track that moves to another recording. This writes about as much WAL as the
-   publish.
+   track that moves to another recording. Its WAL stays within the publish's
+   bound above.
 2. Downgrade the store with `ALTER TABLE track DROP COLUMN name; DROP TABLE track_title; PRAGMA user_version=2;`.
 3. Reinstall the previous job code. The schema stays at the 0105 pin.
 
