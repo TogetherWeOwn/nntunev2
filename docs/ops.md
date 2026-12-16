@@ -1329,9 +1329,16 @@ retries it, which changes no rows, or `titles-clear` backs it out. While a
 session of the replay role is still open on the mirror, that run refuses with
 `replay_still_writing` instead. `rollback` and every `apply` remove the grant.
 The import and the export refresh load titles from a dump without this gate, so
-neither runs against a mirror that replay keeps. A fresh import also changes the
-cursor digest, so the dispatch refuses it until `CURSOR_SHA` is pinned again
+neither runs against a mirror that replay keeps. Over such a mirror `import.sh`
+exits 0 but keeps every row replay made newer, and the old checkpoint, so
+re-import only into a fresh empty mirror and keep the old one until the new one
+has replayed. A fresh import also changes the cursor digest, so the dispatch
+refuses it until `CURSOR_SHA` is pinned again, and a new database needs its host
+and volume pinned as well
 ([track titles](../containers/mb-import/README.md#track-titles-0105)).
+Restore a mirror backup only with a copy of the store at the same checkpoint and
+from the same side of the last title release or `titles-clear`, because neither
+moves the checkpoint ([replay](../containers/mb-import/README.md#live-data-feed-replay)).
 
 **Pinning the volume.** A capacity report names the volume it measured by
 `volume.identity`, the sha256 of
@@ -1429,7 +1436,11 @@ seed and enables the timer. If it lists them again, retry as above.
    titles included. Then start `nntunev2-mb-replay.service` once, wait until it
    is inactive, and dispatch `rollback` again. That run publishes the packet even
    when the titles exceed the 2 GiB cap, because only a granted run builds the
-   title backfill. With equal checkpoints no run is needed.
+   title backfill. With equal checkpoints no run is needed. If that run and a
+   second one both stop with `mirror_replay_failed` (SQLSTATE `P0001`), the
+   mirror's titles and the store's have diverged, and `titles-clear` cannot run
+   with the store ahead. Re-import into a fresh empty mirror instead
+   ([track titles](../containers/mb-import/README.md#track-titles-0105)).
 2. Dispatch `mirror-plan`, have a `titles-clear` approval for it merged, then
    dispatch `titles-clear` on the new head with that plan. Because it rewrites
    every titled row, it refuses while WAL archiving fails or an inactive slot

@@ -597,7 +597,7 @@ the readers and the applier target the restored mirror before
 re-enabling the applier. The replay outbox can recover only one packet, so restoring the
 database alone, or pairing it with a later replay state, makes replay
 stop on a diverged checkpoint. The mirror can also be re-imported from the pinned CC0
-export.
+export into a fresh empty mirror, as [track titles](#track-titles-0105) describes.
 
 ## Recording credits and redirects (0070)
 
@@ -901,8 +901,14 @@ backfill, restore the pre-backfill provider backup and the matching source
 store together.
 
 To pause replay, disable and stop its timer. If a rollback requires restoring
-the catalogue, restore the provider backup and the matching local source
-checkpoint together before restarting an applier.
+the catalogue, restore the provider backup and a copy of the source store
+together before restarting an applier. Their checkpoints must match, and both
+must come from the same side of the last title release or `titles-clear`,
+because neither moves the checkpoint. A store from before a release over a
+mirror from after it holds the titles back, so replay leaves the old title on
+a renamed track. The reverse stops with `mirror_replay_failed` (SQLSTATE
+`P0001`) with the store a packet ahead, and only a matching pair or a
+[re-import](#track-titles-0105) recovers it.
 
 ### Protected mirror dispatch
 
@@ -1050,11 +1056,21 @@ replay continues without titles, so count the differing titles in the export's
 curated `mbdump-track.tsv` before starting, and remove the names with
 `titles-clear` as below if it trips.
 
+Re-import only into a fresh empty mirror, and keep the old mirror as it is until
+the new one has replayed and the readers and the applier target it.
+`import.sh` moves rows only forward, so over a mirror that replay has kept it
+exits 0 but keeps every row replay made newer and the old checkpoint, and a
+store prepared from the export then stops with `checkpoint_diverged`. Import the
+pinned CC0 export and prepare a new source store from the same archive.
+
 A fresh import by this ETL writes a six-field `mbdump-track.tsv`. `import.sh`
 records each file under its sha256 in `mb_import_cursor`, so the import changes
 the cursor digest, and every protected mode but `rollback` refuses
 `unexpected_mirror_database` until a reviewed change to `main` pins the
-imported mirror's digest as `CURSOR_SHA` in `staging_replay_deploy.py`. Such a
+imported mirror's digest as `CURSOR_SHA` in `staging_replay_deploy.py`. A new
+database also needs its host pinned as `MIRROR_HOST_SHA` and its name and
+branch as `VOLUME` in that change, and its `volume_identity` in the host config
+([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)). Such a
 mirror already holds titles, so its first run stops with
 `track_titles_unnamed` before it stages a packet, and neither checkpoint moves.
 Under the protected dispatch, `apply` seeds the checkpoint, its first cycle
@@ -1109,7 +1125,7 @@ check again, so titles that reach the mirror any other way, by hand or with the
 store's state forced, are invisible to replay. A rename then leaves the old
 title in place, and the first packet that changes a titled row stops with
 `mirror_replay_failed` (SQLSTATE `P0001`) with the store a packet ahead.
-`titles-clear` backs such titles out while both checkpoints still match. After
-that stop it refuses (`checkpoints_differ`), the packet fails again on every
-run, and the mirror has to be re-imported.
-
+Before that stop both checkpoints match, so `titles-clear` backs the titles out
+and replay continues as over an import without titles. After it the titles have
+diverged: `titles-clear` refuses (`checkpoints_differ`), the packet fails again
+on every run, and only a re-import into a fresh empty mirror, as above, recovers.
