@@ -999,15 +999,20 @@ no release shows a mix of track and recording titles. That only matches a
 mirror with no titles, so before the first packet the job checks once whether
 `mb_track` holds any and records the answer in `track_title.state`. On a mirror
 upgraded in place the check scans `mb_track` once. A mirror without the column
-fails it, so nothing replays before 0105.
+fails it (`mirror_replay_failed`, SQLSTATE `42703`), so nothing replays before
+0105; apply 0105 and the next run continues.
 
 To finish the upgrade, fetch a full export whose `REPLICATION_SEQUENCE` lies
 between `since` and the store's sequence. A store prepared from the Rank 157
-archive can use that archive before its first replay; a store that has already
-replayed needs an export published after the upgrade. The export's track table
-must hold every unnamed track at the same recording, medium and position. Then,
-with the timer stopped, run
-`python3 -B live_job.py --work <dir> titles <mbdump.tar.bz2>`. Any unnamed
+archive can use that archive until it replays a packet; a store that has
+already replayed needs an export published after the upgrade. The export's
+track table must hold every unnamed track at the same recording, medium and
+position. Run `titles` only once the mirror has a checkpoint: until then the
+protected `plan` refuses any store but the pinned file
+(`baseline_digest_mismatch`), and `titles` changes the store. Stop the timer,
+wait until `systemctl is-active nntunev2-mb-replay.service` prints `inactive`,
+and run `python3 -B live_job.py --work <dir> titles <mbdump.tar.bz2>`. While a
+run holds the lock, `titles` exits 0 without output or changes. Any unnamed
 track the export cannot name refuses the whole fill (`track_names_incomplete`).
 An export outside the window refuses with `track_name_dump_out_of_range`. The
 next run publishes every title in one transaction guarded by the checkpoint
@@ -1018,11 +1023,12 @@ about 6 s. The backfill script is capped at 2 GiB (`title_backfill_too_large`).
 Count the differing titles in the export's curated `mbdump-track.tsv` before
 starting.
 
-A mirror imported by this ETL already holds titles, so run `titles` with the
-archive the store was prepared from before the first replay. A run that starts
-earlier stops with `track_titles_unnamed` before it stages a packet, so neither
-checkpoint moves. Run `titles` and start the timer again. An import in which no
-track differs from its recording holds no titles, so it replays like a mirror
+A mirror imported by this ETL already holds titles, so its first run stops with
+`track_titles_unnamed` before it stages a packet, and neither checkpoint moves.
+Under the protected dispatch, `apply` seeds the checkpoint and then refuses
+with `first_cycle_not_committed`. Run `titles` with the archive the store was
+prepared from, then `plan` and `apply` again. An import in which no track
+differs from its recording holds no titles, so it replays like a mirror
 upgraded in place.
 
 Check free disk first. The fill extracts the export's `mbdump/track` member
@@ -1034,7 +1040,8 @@ plus about 100 bytes of new row version per title.
 
 Rollback keeps the column: a migration dropping it fails the rollback-safety
 gate, because other tables still use the name `title`. Stop the timer after a
-run that succeeded, so the store's `state.seq` equals the mirror's
+run that succeeded and wait for the service to be inactive, as above, so the
+store's `state.seq` equals the mirror's
 `mb_cc0_refresh_state.sequence`. Otherwise the previous code would publish the
 pending packet, titles included. Then:
 1. As the mirror owner, in a read window, run
@@ -1042,10 +1049,15 @@ pending packet, titles included. Then:
    previous code never writes titles, so a title left in place would stay on a
    track it moves to another recording. Its WAL stays within the publish's
    bound above.
-2. Downgrade the store with `ALTER TABLE track DROP COLUMN name; DROP TABLE track_title; PRAGMA user_version=2;`.
+2. Downgrade the store with `BEGIN; ALTER TABLE track DROP COLUMN name; DROP TABLE track_title; PRAGMA user_version=2; COMMIT;`.
 3. Reinstall the previous job code. The schema stays at the 0105 pin.
 
-To go forward again, reinstall this code and run `titles` with an export
-published after the reinstall, because the upgrade records a new `since`.
-Replay continues meanwhile, because the cleared mirror holds no titles.
+To go forward again, reinstall this code. The upgrade records a new `since`,
+and replay continues because the cleared mirror holds no titles. Once the store
+has replayed past an export published after the reinstall, stop replay as above
+and run `titles` with that export. If a run instead stops with
+`track_titles_unnamed`, or with `mirror_replay_failed` (SQLSTATE `P0001`) when it
+publishes titles, the mirror holds titles the store cannot match, for example
+after a rollback that skipped step 1. Stop replay, clear them as in step 1 and
+start it again.
 
