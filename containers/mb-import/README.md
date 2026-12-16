@@ -479,7 +479,7 @@ place (cursor PK, DLQ unique, `table_name` checks), and 0030 adds its six
 tables the same way (extending the cursor/DLQ `table_name` checks in
 place). (Sources: `import.sh:178-182`
 (prune, DLQ gap), `:511-541` (single transaction, forward-only
-guard, final-chunk prune); `test-import.sh:511-523` (older dump leaves rows alone);
+guard, final-chunk prune); `test-import.sh:512-524` (older dump leaves rows alone);
 `migrations/0016_mb_track.sql:38-43` (check swaps);
 `migrations/0014_mb_import_resume_dlq.sql:28-29,46-49` (PK/unique swaps);
 `migrations/0030_mb_mirror_w6b.sql:103-114` (`table_name` check extension).)

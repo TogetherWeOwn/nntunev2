@@ -48,7 +48,7 @@ MIRROR_FILES = [
     ("0091_mb_release_barcode.sql", "b1a6899603a92a15d4bb891d691d46d4d5efb15086446454f3414954afc64f8e"),
     ("0097_mb_release_label_by_label.sql", "4955f8d8e43c1d109e093e4d869ff601e1a13e779587fb7503a13a3361c67e2a"),
     ("0100_mb_credit_and_year_indexes.sql", "0592e21ae4e806e0d45cdafeb3f8227501731ef7e199204cff555db83198607c"),
-    ("0105_mb_track_title.sql", "8e39945beb6381bc819c27d145f10bbbc9a5e24dae6d4284b22f5b2e8eabb4c0"),
+    ("0105_mb_track_title.sql", "1cde9df9a8eee836a9de88baff55b88bd9a89dc0ae0622c9716f1df8eec5e4b8"),
 ]
 
 ADVISORY_KEY = 7271901
