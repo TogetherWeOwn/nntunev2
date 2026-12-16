@@ -790,7 +790,7 @@ jobs:
           TRIAL_FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
       - name: Qualify the dormant stock PostgreSQL trial target
         if: matrix.leg == 'schema'
-        run: python3 -B workers/api/tests/fixtures/test_private_trial_selfhost.py --pull missing
+        run: python3 -B workers/api/tests/fixtures/test_private_trial_selfhost.py --pull missing --ecr-public
       - name: Install Rust stable
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
