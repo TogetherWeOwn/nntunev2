@@ -903,23 +903,23 @@ store together.
 To pause replay, disable and stop its timer. If a rollback requires restoring
 the catalogue, restore the provider backup and a copy of the source store
 together. Their checkpoints must match, and both must come from the same side
-of the last title release or `titles-clear`, because neither moves the
-checkpoint. Restart replay only through the protected `plan` and `apply`, and
-if `plan` lists titles, release them as
+of the last title release, `titles-clear` and link backfill, because none of
+them moves the checkpoint. Restart replay only through the protected `plan`
+and `apply`, and if `plan` lists titles, release them as
 [mirror releases](../../docs/ops.md#musicbrainz-mirror-releases) describes.
 Such a pair catches up to the same rows, titles and `updated_at` as a mirror
 that never stopped.
 
-A pair from opposite sides goes wrong. A store from before a release over a
-mirror from after it is safe through `apply`, which releases the same titles
-again, but started by hand it holds them back and leaves the old title on a
-renamed track. While both checkpoints still match, `titles-clear` backs those
-titles out. Once a packet changes a titled row, replay stops with
-`mirror_replay_failed` (SQLSTATE `P0001`) with the store a packet ahead. A store
-from after a release over a mirror from before it stops the same way, and
-`apply` refuses it with `first_cycle_failed` and leaves the timer off. After
-such a stop `titles-clear` refuses (`checkpoints_differ`), so restore a matching
-pair from either side.
+A pair from opposite sides goes wrong. A store that `titles` filled before a
+release, over a mirror from after it, is safe through `apply`, which releases
+the same titles again. Started by hand, or from before `titles` filled it, the
+store holds them back and can leave the old title on a renamed track. While both
+checkpoints still match, `titles-clear` backs those titles out. Once a packet
+changes a titled row, replay stops with `mirror_replay_failed` (SQLSTATE
+`P0001`) with the store a packet ahead. A store from after a release over a
+mirror from before it stops the same way, and `apply` refuses it with
+`first_cycle_failed` and leaves the timer off. After such a stop `titles-clear`
+refuses (`checkpoints_differ`), so restore a matching pair from either side.
 
 ### Protected mirror dispatch
 
@@ -1098,10 +1098,10 @@ mirror already holds titles, so its first run stops with
 `track_titles_unnamed` before it stages a packet, and neither checkpoint moves.
 Under the protected dispatch, `apply` seeds the checkpoint, its first cycle
 fails, and `apply` refuses with `first_cycle_failed`; the replay journal shows
-`track_titles_unnamed`. While the mirror lacks a receipt for any mirror
-migration, `plan` refuses `mirror_migration_pending` until `mirror-record`
-writes them. Run `titles` with the archive the store was prepared from. Until
-you release the titles as above, every run then stops with
+`track_titles_unnamed`. While the mirror lacks any mirror migration or
+its receipt, `plan` refuses `mirror_migration_pending`; dispatch the step that
+`mirror-plan` reports. Run `titles` with the archive the store was prepared
+from. Until you release the titles as above, every run then stops with
 `track_titles_unchecked` before it stages a packet. The release's cycle
 replays no packet, so with both checkpoints still at the seed, `apply`
 publishes the titles and then refuses with `first_cycle_not_committed`. A

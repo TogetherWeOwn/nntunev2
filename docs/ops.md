@@ -1332,8 +1332,9 @@ The import and the export refresh load titles from a dump without this gate, so
 neither runs against a mirror that replay keeps: over such a mirror `import.sh`
 exits 0 but keeps every row replay made newer, and the old checkpoint. To
 recover a mirror, restore a backup with a copy of the store at the same
-checkpoint and from the same side of the last title release or `titles-clear`,
-because neither moves the checkpoint, then restart through `plan` and `apply`
+checkpoint and from the same side of the last title release, `titles-clear` and
+link backfill, because none of them moves the checkpoint, then restart through
+`plan` and `apply`
 ([replay](../containers/mb-import/README.md#live-data-feed-replay)). A re-import
 into a new empty mirror has no supported route yet: `plan` and the mirror steps
 refuse an empty database, and no mode seeds the checkpoint table the manifest
