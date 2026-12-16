@@ -275,7 +275,6 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
     let deps = Dependencies {
         settings: FulfilmentSettings {
             enabled: true,
-            fetch_full_album: var("REQUEST_FULFILMENT_FULL_ALBUM").as_deref() == Some("1"),
             paid_member_requests: paid_members,
             max_simultaneous: budget.max_concurrent,
             ..FulfilmentSettings::default()
@@ -369,5 +368,9 @@ impl IngestSink for MirrorIngest<'_> {
     ) -> Result<Option<String>, HandoffError> {
         let tags = self.mirror.fulfilment_tags(file).await?;
         self.sink.adopt_twin(ticket, &tags, verified).await
+    }
+
+    async fn release(&self, tickets: &[String]) -> Result<(), HandoffError> {
+        self.sink.release(tickets).await
     }
 }

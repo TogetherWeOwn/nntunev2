@@ -78,6 +78,16 @@ pub fn isrc_match() -> MatchOutcome {
     }
 }
 
+/// A confirmed single: release `REL`, recording `REC`, disc 1 track 1.
+pub fn confirmed_match() -> MatchOutcome {
+    MatchOutcome::Match {
+        release_mbid: REL.into(),
+        recording_mbid: REC.into(),
+        medium_no: 1,
+        track_no: 1,
+    }
+}
+
 pub fn recording() -> Target {
     Target {
         kind: TargetKind::Recording,

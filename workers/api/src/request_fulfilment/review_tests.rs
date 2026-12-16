@@ -1,8 +1,8 @@
-use super::fixtures::{block_on, deps, enqueue, isrc_match, recording, track, Deps, REL};
+use super::fixtures::{block_on, confirmed_match, deps, enqueue, recording, track, Deps, REL};
 use super::*;
 
 fn in_review(target: Target, album: bool) -> Deps {
-    let d = deps(isrc_match());
+    let d = deps(confirmed_match());
     enqueue(&d, "r1", target);
     let mut candidate = Candidate::from(&track("t1", 1));
     candidate.album_source_id = album.then(|| "alb-1".into());
@@ -24,6 +24,13 @@ fn in_review(target: Target, album: bool) -> Deps {
     d
 }
 
+fn release() -> Target {
+    Target {
+        kind: TargetKind::Release,
+        mbid: REL.into(),
+    }
+}
+
 fn decide(d: &Deps, decision: ReviewDecision, version: u64) -> ReviewOutcome {
     block_on(review(d, "r1", decision, version, 10)).unwrap()
 }
@@ -36,7 +43,7 @@ fn approve(source_id: &str) -> ReviewDecision {
 
 #[test]
 fn review_approves_only_a_listed_candidate_at_the_current_version() {
-    let d = in_review(recording(), true);
+    let d = in_review(release(), true);
     assert_eq!(decide(&d, approve("t1"), 0), ReviewOutcome::Conflict);
     assert_eq!(decide(&d, approve("nope"), 1), ReviewOutcome::Conflict);
     d.store.race_after_get.set(true);
@@ -48,7 +55,7 @@ fn review_approves_only_a_listed_candidate_at_the_current_version() {
     assert_eq!(decide(&d, approve("t1"), 2), ReviewOutcome::Conflict);
     let job = d.store.job("r1").unwrap();
     assert!(job.version == 3 && matches!(job.state, State::NeedsReview { .. }));
-    let d = in_review(recording(), true);
+    let d = in_review(release(), true);
     let missing = review(&d, "nope", approve("t1"), 1, 10);
     assert_eq!(block_on(missing), Ok(ReviewOutcome::NotFound));
     assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Applied);
@@ -57,17 +64,24 @@ fn review_approves_only_a_listed_candidate_at_the_current_version() {
     let State::Fetching { scope, chosen, .. } = &job.state else {
         panic!("{job:?}")
     };
-    assert_eq!(*scope, FetchScope::Track);
+    assert_eq!(*scope, FetchScope::Album);
     assert!(!job.state.holds_source_slot() && job.state.source_job_id().is_none());
-    assert_eq!(chosen.recording_mbid, Some(recording().mbid));
+    assert_eq!(chosen.release_mbid.as_deref(), Some(REL));
     assert_eq!((job.attempts, job.due_at, job.last_error), (0, 10, None));
     assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Conflict);
 }
 
 #[test]
+fn a_recording_candidate_without_a_confirmed_release_cannot_be_approved() {
+    let d = in_review(recording(), true);
+    assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Conflict);
+    let state = d.store.job("r1").unwrap().state;
+    assert!(matches!(state, State::NeedsReview { .. }));
+}
+
+#[test]
 fn a_release_needs_a_candidate_with_a_source_album() {
-    let mut release = recording();
-    (release.kind, release.mbid) = (TargetKind::Release, REL.into());
+    let release = release();
     let d = in_review(release.clone(), false);
     assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Conflict);
     let state = d.store.job("r1").unwrap().state;

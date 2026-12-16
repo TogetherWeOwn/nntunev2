@@ -3,6 +3,45 @@ use tokio_postgres::{types::Type, Client, Transaction};
 use super::{Admission, StoreError};
 use crate::private_listening::PrivateListening;
 
+// Every playability reader requires `accepted_seq > 0`, so a negated sequence
+// holds a published track out of sight until its whole release is in (N16).
+const HOLD_SQL: &str = "UPDATE public.catalogue_s3_sources SET accepted_seq = -accepted_seq
+     WHERE track_id = $1::text::uuid AND source_job_id = $2 AND accepted_seq > 0";
+const RELEASE_SQL: &str = "UPDATE public.catalogue_s3_sources SET accepted_seq = -accepted_seq
+     WHERE source_job_id = ANY($1::text[]) AND accepted_seq < 0
+     RETURNING track_id::text, source_job_id";
+
+/// Publishes a track held: stored and replay-safe, but not yet playable.
+pub(super) async fn hold(tx: &Transaction<'_>, track: &str, ticket: &str) -> Result<(), ()> {
+    let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] =
+        [(&track, Type::TEXT), (&ticket, Type::TEXT)];
+    tx.execute_typed(HOLD_SQL, &params)
+        .await
+        .map(drop)
+        .map_err(drop)
+}
+
+/// Makes every held track of a release playable in one step and admits the
+/// members who asked for them. Releasing again changes nothing.
+pub(super) async fn release_held(
+    writer: &mut Client,
+    policy: Option<&PrivateListening>,
+    owner: &str,
+    tickets: &[String],
+) -> Result<u64, ()> {
+    let mut tx = writer.transaction().await.map_err(drop)?;
+    let rows = tx
+        .query_typed(RELEASE_SQL, &[(&tickets, Type::TEXT_ARRAY)])
+        .await
+        .map_err(drop)?;
+    for row in &rows {
+        let (track, ticket): (String, String) = (row.get(0), row.get(1));
+        admit_requesters(&mut tx, policy, owner, (&track, &ticket)).await;
+    }
+    tx.commit().await.map_err(drop)?;
+    Ok(rows.len() as u64)
+}
+
 pub(super) async fn admit_requesters(
     tx: &mut Transaction<'_>,
     policy: Option<&PrivateListening>,

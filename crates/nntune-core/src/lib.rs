@@ -15,6 +15,7 @@ pub mod digest_readback;
 #[cfg(test)]
 mod digest_test_fixture;
 pub mod digest_verifier;
+pub mod flac_check;
 #[allow(dead_code)]
 mod flac_continuity;
 #[allow(dead_code)]

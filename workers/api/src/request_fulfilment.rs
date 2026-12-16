@@ -47,6 +47,10 @@ mod queue_tests;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
 pub(crate) mod ready_check;
 mod regrant;
+#[cfg(all(test, feature = "postgres-tests"))]
+mod release_postgres_tests;
+#[cfg(test)]
+mod release_tests;
 mod review;
 #[cfg(test)]
 mod review_tests;
@@ -109,7 +113,6 @@ use serde::{Deserialize, Serialize};
 pub struct FulfilmentSettings {
     pub enabled: bool,
     pub max_simultaneous: u32,
-    pub fetch_full_album: bool,
     pub paid_member_requests: bool,
     pub max_attempts: u32,
 }
@@ -119,7 +122,6 @@ impl Default for FulfilmentSettings {
         Self {
             enabled: false,
             max_simultaneous: 1,
-            fetch_full_album: false,
             paid_member_requests: false,
             max_attempts: 5,
         }
@@ -215,6 +217,9 @@ pub struct FileProgress {
     pub recording_mbid: Option<String>,
     pub ticket: Option<String>,
     pub status: FileStatus,
+    /// Downloaded and verified; nothing is published until every file is.
+    #[serde(default)]
+    pub checked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

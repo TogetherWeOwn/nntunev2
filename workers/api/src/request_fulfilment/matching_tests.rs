@@ -3,7 +3,9 @@ use nntune_music_source::{
     SourceTrack, Upc,
 };
 
-use super::fixtures::{block_on, deps, enqueue, isrc_match, recording, track, Deps, REC, REL};
+use super::fixtures::{
+    block_on, confirmed_match, deps, enqueue, isrc_match, recording, track, Deps, REC, REL,
+};
 use super::matching::match_target;
 use super::transitions::THROTTLE_DEADLINE_SECS;
 use super::*;
@@ -54,9 +56,9 @@ fn why(job: &FulfilmentJob) -> Vec<&str> {
 }
 
 #[test]
-fn a_confirmed_recording_match_moves_to_fetching_the_track() {
-    let job = matched(&deps(isrc_match()), recording(), 3);
-    assert_eq!(fetching(&job), (FetchScope::Track, None));
+fn a_confirmed_match_moves_to_fetching_the_album() {
+    let job = matched(&deps(confirmed_match()), recording(), 3);
+    assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
     assert!(job.state.source_job_id().is_none() && !job.state.holds_source_slot());
     let State::Fetching { chosen, .. } = &job.state else {
         panic!("{job:?}")
@@ -67,25 +69,24 @@ fn a_confirmed_recording_match_moves_to_fetching_the_track() {
 }
 
 #[test]
-fn a_release_match_fetches_the_album_and_full_album_widens_human_recordings() {
+fn a_recording_match_without_a_confirmed_release_waits() {
+    assert!(parked(&matched(&deps(isrc_match()), recording(), 0)));
+}
+
+#[test]
+fn a_release_match_fetches_the_album_for_every_request() {
     let job = matched(&deps(album_on(REL)), release(), 0);
     assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
-    let mut d = deps(album_on(REL));
-    d.settings.fetch_full_album = true;
+    let d = deps(album_on(REL));
     let job = matched(&d, recording(), 0);
     assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
 
-    let mut d = deps(album_on(REL));
-    d.settings.fetch_full_album = true;
+    let d = deps(album_on(REL));
     let id = auto_popular_request_id(&recording());
     let auto = enqueue_request(&d, &id, recording(), Requester::AutoFeed, 0);
     assert_eq!(block_on(auto), Ok(EnqueueOutcome::Queued));
     let job = block_on(match_target(&d, d.store.job(&id).unwrap(), 0)).unwrap();
-    assert_eq!(fetching(&job), (FetchScope::Track, Some(REL)));
-    let mut d = deps(isrc_match());
-    d.settings.fetch_full_album = true;
-    let job = matched(&d, recording(), 0);
-    assert_eq!(fetching(&job), (FetchScope::Track, None));
+    assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
 }
 
 #[test]
@@ -104,7 +105,7 @@ fn unsure_matches_wait_for_review_with_reasons() {
 }
 
 #[test]
-fn a_shared_isrc_resolves_only_when_the_requested_recording_carries_it() {
+fn a_shared_isrc_carried_by_the_recording_still_waits_for_a_release() {
     let shared = || MatchOutcome::NeedsReview {
         reasons: vec![ReviewReason::IsrcAmbiguous],
     };
@@ -113,7 +114,7 @@ fn a_shared_isrc_resolves_only_when_the_requested_recording_carries_it() {
     let mut d = deps(shared());
     d.mirror.carriers = vec![REC.into()];
     let job = matched(&d, recording(), 0);
-    assert_eq!(fetching(&job), (FetchScope::Track, None));
+    assert!(parked(&job), "carrying the ISRC confirms no release");
     let mut d = deps(shared());
     d.mirror.carriers = vec![REC.into()];
     let job = matched(&d, release(), 0);
@@ -207,7 +208,7 @@ fn a_release_match_without_a_source_album_is_not_on_the_source() {
 
 #[test]
 fn compilation_copies_do_not_use_up_the_review_cap_before_the_album() {
-    let mut d = deps(isrc_match());
+    let mut d = deps(confirmed_match());
     let copies = |n| {
         let mut copy = track(&format!("c{n}"), 1);
         (copy.artist, copy.album) = ("Gaming Tracks".into(), Some("2020 Vibes".into()));
@@ -292,8 +293,7 @@ fn a_release_with_no_isrcs_is_confirmed_by_the_whole_source_tracklist() {
     };
     assert_eq!(chosen.recording_mbid, None);
 
-    let mut d = zama(190_000);
-    d.settings.fetch_full_album = false;
+    let d = zama(190_000);
     let job = matched(
         &d,
         Target {
@@ -302,7 +302,7 @@ fn a_release_with_no_isrcs_is_confirmed_by_the_whole_source_tracklist() {
         },
         0,
     );
-    assert_eq!(fetching(&job), (FetchScope::Track, Some(REL)));
+    assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
     let State::Fetching { chosen, .. } = &job.state else {
         panic!("{job:?}")
     };

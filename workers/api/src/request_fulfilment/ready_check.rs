@@ -34,22 +34,15 @@ impl Gap {
     }
 }
 
-fn title_key(title: &str) -> String {
-    title.trim().to_lowercase()
-}
-
 pub(super) fn off_page<'a>(expected: &'a [Track], page: &Value) -> Vec<&'a Track> {
     let shown = page["tracks"].as_array().into_iter().flatten();
-    let shown: Vec<(&str, String)> = shown
+    let shown: Vec<&str> = shown
         .filter(|track| track["available"] == true)
-        .filter_map(|track| Some((track["mbid"].as_str()?, title_key(track["title"].as_str()?))))
+        .filter_map(|track| track["mbid"].as_str())
         .collect();
     expected
         .iter()
-        .filter(|track| {
-            let title = title_key(&track.title);
-            !shown.iter().any(|(m, t)| *m == track.mbid || *t == title)
-        })
+        .filter(|track| !shown.contains(&track.mbid.as_str()))
         .collect()
 }
 
@@ -392,23 +385,23 @@ mod tests {
     }
 
     #[test]
-    fn a_track_matches_the_page_by_recording_or_title_only_when_playable() {
+    fn a_position_is_filled_only_by_its_own_playable_recording() {
         let expected = [
             track(1, "same", "Renamed on the page"),
-            track(2, "other-edition", " Busy Woman "),
+            track(2, "clean", " Busy Woman "),
             track(3, "silent", "Silent"),
             track(4, "absent", "Bad Reviews"),
         ];
         let page = json!({"tracks": [
             {"mbid": "same", "title": "One", "available": true},
-            {"mbid": "sibling", "title": "BUSY WOMAN", "available": true},
+            {"mbid": "explicit", "title": "BUSY WOMAN", "available": true},
             {"mbid": "silent", "title": "Silent", "available": false},
         ]});
         let missing: Vec<&str> = off_page(&expected, &page)
             .iter()
             .map(|t| t.mbid.as_str())
             .collect();
-        assert_eq!(missing, ["silent", "absent"]);
+        assert_eq!(missing, ["clean", "silent", "absent"]);
     }
 
     #[test]
