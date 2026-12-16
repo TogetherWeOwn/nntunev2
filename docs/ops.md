@@ -1299,10 +1299,10 @@ After a merge that changes the command, a mirror migration or the job code:
 
 1. As root on the replay host, install `main`'s
    `containers/mb-import/staging_replay_deploy.py` as root-owned 0755
-   `/usr/local/libexec/nntunev2-mb-staging` under the dispatch lock:
-   `flock -n /var/lib/nntunev2-mb-staging/deploy.lock install -m 0755 staging_replay_deploy.py /usr/local/libexec/nntunev2-mb-staging`.
-   It fails while a dispatch runs, because an older command's dispatch keeps
-   running after its file is replaced and does not honour the new `rollback`.
+   `/usr/local/libexec/nntunev2-mb-staging` under the dispatch lock. From a checkout of `main`:
+   `flock -n /var/lib/nntunev2-mb-staging/deploy.lock install -m 0755 containers/mb-import/staging_replay_deploy.py /usr/local/libexec/nntunev2-mb-staging`.
+   It exits 1 without output while a dispatch runs, because an older command's dispatch
+   keeps running after its file is replaced and does not honour the new `rollback`.
    The installed `sha256sum` must equal
    `git show origin/main:containers/mb-import/staging_replay_deploy.py | sha256sum`.
 2. Dispatch `rollback`.
@@ -1339,8 +1339,8 @@ neither runs against a mirror that replay keeps.
 3. Save that line as `titles.json` and run
    `python3 -B containers/mb-import/title_preflight.py titles.json > title-capacity.json`
    with the mirror observer's `PGHOST`, `PGUSER` and `PGPASSWORD` (it connects to
-   `postgres` with `sslmode=verify-full` and ignores other libpq variables except
-   `PGSSLROOTCERT`, default `system`, which needs libpq 16 or later) and `PLANETSCALE_ORG`,
+   `postgres` with `sslmode=verify-full` against `/etc/ssl/certs/ca-certificates.crt`
+   and ignores every other libpq variable) and `PLANETSCALE_ORG`,
    `PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` for a token
    that can read the `nntunev2-mb` `main` branch's metrics. Both reads are
    aggregates. It exits 1 unless the volume's free bytes cover three times
@@ -1398,7 +1398,8 @@ commit changes no rows.
    dispatch `titles-clear` on the new head with that plan. Because it rewrites
    every titled row, it refuses while WAL archiving fails or an inactive slot
    holds WAL (`wal_archiving_failing`, `replication_slot_retains_wal`). It also
-   refuses a store format it does not know (`unknown_store_format`). It saves the mirror's
+   refuses a store format it does not know (`unknown_store_format`) and a host without room
+   for its export, backup and downgrade (`insufficient_host_headroom`). It saves the mirror's
    titles and a copy of the store under
    `/var/lib/nntunev2-mb-staging/titles-clear-<sequence>-<titles digest>-<store digest>/`, returns a
    titled store to format 2, then clears every title in one transaction guarded by the

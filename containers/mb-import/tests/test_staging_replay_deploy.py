@@ -719,7 +719,7 @@ line'), (2, 1, 1, 3, 'Shaved Women'),
         mirror = {"titles": ["r1\t1\t1\tc1\tA recording (2009 remaster)\n"]}
         # Simulated seconds each statement takes. The server cancels one past the statement_timeout its SQL
         # sets; the client kills psql past the deadline it waits. Nothing commits after either.
-        took, killed = {}, []
+        took, killed, ran = {}, [], []
         class Psql:
             def __init__(self, args, **_):
                 self.args = args
@@ -732,6 +732,7 @@ line'), (2, 1, 1, 3, 'Shaved Women'),
             def communicate(self, data, timeout):
                 text = data.decode()
                 kind = "copy" if "COPY (" in text else "clear"
+                ran.append(kind)
                 value, unit = re.search(r"statement_timeout='(\d+)(s|min)'", text).groups()
                 limit = int(value) * (60 if unit == "min" else 1)
                 if kind == "copy":
@@ -772,8 +773,9 @@ line'), (2, 1, 1, 3, 'Shaved Women'),
             with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db:
                 return db.execute("PRAGMA user_version").fetchone()[0]
         # A dispatch died inside a downgrade large enough to spill into the store, leaving a hot journal that no
-        # read-only read gets past. The next dispatch rolls it back; its export, cut off at the server's limit,
-        # leaves no backup and changes nothing.
+        # read-only read gets past. The next dispatch rolls it back. Without room for a copy of the store it refuses
+        # before it exports anything; with room, its export, cut off at the server's limit, leaves no backup and
+        # changes nothing.
         crash = """import os, sqlite3, sys
 db = sqlite3.connect(sys.argv[1], isolation_level=None)
 db.execute("PRAGMA cache_size=10")
@@ -785,6 +787,10 @@ os._exit(0)"""
         deploy.subprocess.run([sys.executable, "-I", "-c", crash, work / "source.sqlite"], check=True)
         with patch.object(deploy, "WORK", work), self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
             deploy.source_state(remote)
+        leave(cap + size)
+        with self.assertRaisesRegex(deploy.Refused, "insufficient_host_headroom"):
+            attempt(copy=31, clear=1)
+        self.assertEqual(ran, [])
         # Room for one export, one backup and the downgrade's journal, and nothing more.
         leave(cap + 2 * size)
         with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
@@ -854,6 +860,24 @@ os._exit(0)"""
         with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db:
             db.execute("PRAGMA user_version=1")
         self.assertEqual((attempt(copy=1, clear=1)["store_format"], store_format()), (1, 1))
+        # Titles that no backup at this sequence holds get a backup of their own, even over a store with no names.
+        # Only the export shows that, so an attempt without room for the copy refuses after it and removes it.
+        mirror["titles"] = ["r2\t1\t1\tc2\tAnother title\n"]
+        leave(cap)
+        with self.assertRaisesRegex(deploy.Refused, "insufficient_host_headroom"):
+            attempt(copy=1, clear=1)
+        self.assertFalse((deploy_dir / "titles-clear.tsv").exists())
+        leave(cap + store_size())
+        attempt(copy=1, clear=1)
+        other, = set(deploy_dir.glob("titles-clear-*")) - {backup, saved, newest}
+        self.assertEqual(((other / "titles.tsv").read_text(), mirror["titles"]), ("r2\t1\t1\tc2\tAnother title\n", []))
+        # A store format this step does not know refuses before anything runs.
+        with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db:
+            db.execute("PRAGMA user_version=4")
+        ran.clear()
+        with self.assertRaisesRegex(deploy.Refused, "unknown_store_format"):
+            attempt(copy=1, clear=1)
+        self.assertEqual(ran, [])
 
     def test_capacity_evidence_must_be_whole_pinned_fresh_and_paired(self):
         titles = {"ref": "c" * 40, "job_code": "d" * 64, "checkpoint": "190900|31|" + "a" * 64, "titles": 1000,
@@ -919,15 +943,16 @@ os._exit(0)"""
                     self.assertIsNone(title_preflight.read_mirror())
         # Only the observer's host, user and password reach libpq, which must verify the server before sending them.
         hostile = {**env, "PGSSLMODE": "disable", "PGHOSTADDR": "192.0.2.1", "PGSERVICE": "elsewhere", "PGPORT": "6432",
-                   "PGDATABASE": "other"}
+                   "PGDATABASE": "other", "PGSSLROOTCERT": "/tmp/any.crt", "PGGSSENCMODE": "require"}
         with patch.dict(title_preflight.os.environ, hostile, clear=True), \
                 patch.object(title_preflight.subprocess, "run",
                              return_value=SimpleNamespace(returncode=0, stdout='{"database": "postgres"}')) as ran:
             self.assertEqual(title_preflight.read_mirror(), {"database": "postgres", "pinned_host": False})
         libpq = {key: value for key, value in ran.call_args.kwargs["env"].items() if key.startswith("PG")}
-        self.assertEqual({key: libpq.pop(key) for key in ("PGHOST", "PGPORT", "PGDATABASE", "PGSSLMODE")},
-                         {"PGHOST": "h", "PGPORT": "5432", "PGDATABASE": "postgres", "PGSSLMODE": "verify-full"})
-        self.assertEqual(set(libpq), {"PGUSER", "PGPASSWORD", "PGSSLROOTCERT", "PGCONNECT_TIMEOUT", "PGOPTIONS"})
+        pinned = {"PGHOST": "h", "PGPORT": "5432", "PGDATABASE": "postgres", "PGSSLMODE": "verify-full",
+                  "PGSSLROOTCERT": "/etc/ssl/certs/ca-certificates.crt", "PGGSSENCMODE": "disable"}
+        self.assertEqual({key: libpq.pop(key) for key in pinned}, pinned)
+        self.assertEqual(set(libpq), {"PGUSER", "PGPASSWORD", "PGCONNECT_TIMEOUT", "PGOPTIONS"})
         titles = {"ref": "c" * 40, "job_code": "d" * 64, "checkpoint": "190900|31|" + "a" * 64, "titles": 1000,
                   "title_bytes": 100 << 20, "title_digest": "e" * 64}
         report = preflight_report(titles)

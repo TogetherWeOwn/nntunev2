@@ -654,7 +654,9 @@ def clear_titles(migrator, remote):
     # A downgrade that a crash cut off leaves a hot journal, which no read-only read gets past. Opening the store
     # for writing rolls it back, while the applier locks keep the replay job out.
     with closing(sqlite3.connect(f"{store.as_uri()}?mode=rw", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
         version = db.execute("PRAGMA user_version").fetchone()[0]
+        require(version <= 3, "unknown_store_format")
         # A store that a start after a failed clear took back to format 3 has no names for a backup to keep.
         named = version == 3 and db.execute("SELECT 1 FROM track WHERE name IS NOT NULL LIMIT 1").fetchone()
     downgraded = version < 3
@@ -666,13 +668,18 @@ def clear_titles(migrator, remote):
     require(not live["archiver_failing"], "wal_archiving_failing")
     require(not live["inactive_slots"], "replication_slot_retains_wal")
     size = store.stat().st_size
+    # A backup is named for the titles and the store it holds, so an attempt reuses only one that holds both.
+    with store.open("rb") as source:
+        held = hashlib.file_digest(source, "sha256").hexdigest()
     export = DEPLOY / "titles-clear.tsv"
     # An export that a failed attempt cut off would count against the headroom, and this one replaces it.
     export.unlink(missing_ok=True)
     # The export, and until the store is downgraded the rollback journal of its downgrade, which holds at most the
-    # store and sits beside it.
+    # store and sits beside it. A store with names needs a copy too, unless an attempt that stopped kept one.
     journal_room = 0 if downgraded else size
-    require(free(DEPLOY) >= TITLE_CAP + journal_room and free(WORK) >= journal_room, "insufficient_host_headroom")
+    copy_room = size if named and not any(DEPLOY.glob(f"titles-clear-{sequence}-*-{held[:12]}/manifest.json")) else 0
+    require(free(DEPLOY) >= TITLE_CAP + journal_room + copy_room and free(WORK) >= journal_room,
+            "insufficient_host_headroom")
     # The export and the backup take long, so a stop refuses before each; the downgrade's lock is the check a
     # stop cannot slip past.
     require((DEPLOY / ARMED).exists(), "stopped_during_mirror_step")
@@ -684,9 +691,6 @@ def clear_titles(migrator, remote):
         content = hashlib.file_digest(rows, "sha256").hexdigest()
         rows.seek(0)
         titled = sum(1 for _ in rows)
-    # A backup is named for the titles and the store it holds, so an attempt reuses only one that holds both.
-    with store.open("rb") as source:
-        held = hashlib.file_digest(source, "sha256").hexdigest()
     backup = DEPLOY / f"titles-clear-{sequence}-{content[:12]}-{held[:12]}"
     if not (DEPLOY / ARMED).exists():
         export.unlink()

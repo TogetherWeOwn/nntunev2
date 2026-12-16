@@ -4,7 +4,8 @@
 usage: python3 -B title_preflight.py <titles.json> > title-capacity.json
 
 <titles.json> is the line the forced command's `plan` prints for a named store.
-PGHOST, PGUSER and PGPASSWORD read the mirror's postgres database read only over verify-full TLS, and
+PGHOST, PGUSER and PGPASSWORD read the mirror's postgres database read only over TLS verified against the
+system CA file, and
 PLANETSCALE_ORG, PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN read
 the pinned branch's volume. Exit 0 means the report passes; `apply` checks it again.
 """
@@ -38,8 +39,8 @@ def read_mirror():
     # The server proves it is that host before the password goes, and no other inherited setting reaches libpq.
     env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "PGHOST": host, "PGPORT": "5432", "PGDATABASE": "postgres",
            "PGUSER": user, "PGPASSWORD": password, "PGSSLMODE": "verify-full",
-           "PGSSLROOTCERT": os.environ.get("PGSSLROOTCERT", "system"), "PGCONNECT_TIMEOUT": "8",
-           "PGOPTIONS": "-c default_transaction_read_only=on -c statement_timeout=15s"}
+           "PGSSLROOTCERT": "/etc/ssl/certs/ca-certificates.crt", "PGGSSENCMODE": "disable",
+           "PGCONNECT_TIMEOUT": "8", "PGOPTIONS": "-c default_transaction_read_only=on -c statement_timeout=15s"}
     try:
         result = subprocess.run(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", MIRROR_METRICS],
                                 capture_output=True, text=True, env=env, timeout=60)
