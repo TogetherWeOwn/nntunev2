@@ -928,15 +928,18 @@ checkpoint, so matching checkpoints do not show which side of them a backup or
 store copy comes from, and replay does not reliably catch a pair from opposite
 sides. An `unchecked` store with unnamed tracks over a mirror with titles stops
 at its first cycle (`track_titles_unnamed`), and a store reading `none` becomes
-one when replay upgrades it. An `untitled` store with unnamed tracks over a
-mirror with titles, a `published` store over a mirror without them, and a
-`backfilled` store over a mirror whose links differ from its own stop only when
-a packet changes a title or link they differ on (`mirror_replay_failed`,
-SQLSTATE `P0001`). That packet can come after `apply` has succeeded, or never. Other
-pairs lose titles or links, or keep or bring back titles `titles-clear` backed
-out, without error. Read which side each comes from before `plan`, from the
-current store, the restored store and the restored mirror. For each store, with
-`STORE` set to its file:
+one when replay upgrades it. A `published` store over a mirror without titles
+stops only when a packet changes a track the store titles, and a `backfilled`
+store over a mirror whose links differ from its own only when a packet changes
+a link they differ on (`mirror_replay_failed`, SQLSTATE `P0001`). An `untitled`
+store with unnamed tracks over a mirror with titles stops the same way only when
+a packet changes more than the title of a track the mirror titles, such as its
+recording. A packet that only renames such a track replays without error and
+moves the checkpoint, and the mirror keeps the old title. A stop can come after
+`apply` has succeeded, or never. Other pairs lose titles or links, or keep or
+bring back titles `titles-clear` backed out, without error. Read which side
+each comes from before `plan`, from the current store, the restored store and
+the restored mirror. For each store, with `STORE` set to its file:
 
 ```sh
 python3 -I - "$STORE" <<'EOF'
@@ -1320,8 +1323,9 @@ The job records that the mirror holds no titles only after every other session
 of the replay role has left, so a cut-short publish is never missed. It does not
 check again, so titles that reach the mirror any other way, by hand or with the
 store's state forced, are invisible to replay. A rename then leaves the old
-title in place, and the first packet that changes a titled row stops with
-`mirror_replay_failed` (SQLSTATE `P0001`) with the store a packet ahead.
+title in place without error, and the first packet that changes more than the
+title of a titled row stops with `mirror_replay_failed` (SQLSTATE `P0001`) with
+the store a packet ahead.
 Before that stop both checkpoints match, so `titles-clear` backs the titles out
 and replay continues as over an import without titles. After it the titles have
 diverged: `titles-clear` refuses (`checkpoints_differ`) and the packet fails
