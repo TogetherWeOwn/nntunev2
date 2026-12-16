@@ -1,15 +1,38 @@
+import contextlib
 import hashlib
+import io
 import json
+import os
 import shutil
+import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import live_replay
 import staging_replay_deploy as deploy
+import title_preflight
+
+INSTALLED = {deploy.SELF: Path(deploy.__file__).read_bytes()}
+NOW = int(time.time())
+
+
+def preflight_report(titles, **changes):
+    report = {"titles": titles, "verdict": "pass", "reasons": [], "need_bytes": 1, "free_bytes": 1,
+              "mirror": {"database": "postgres", "database_bytes": 28 << 30, "mb_track_bytes": 10 << 30,
+                         "archiver_failing": False, "inactive_slots": 0, "read_at": NOW - 60, "pinned_host": True},
+              "volume": {"database": "nntunev2-mb", "branch": "main", "capacity_bytes": 50 << 30,
+                         "used_bytes": 19 << 30, "read_at": NOW - 30}}
+    for path, value in changes.items():
+        part, _, key = path.partition("__")
+        report[part] = {**report[part], key: value} if key else value
+    return report
 
 
 class StagingTest(unittest.TestCase):
@@ -35,34 +58,50 @@ class StagingTest(unittest.TestCase):
                 patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
                 patch.object(deploy, "revision") as revision, patch.object(deploy, "unit_off", return_value=True),
                 patch.object(deploy, "check_credentials"),
-                patch.object(deploy, "connection", side_effect=envs * 2),
+                patch.object(deploy, "applier_locks", return_value=contextlib.nullcontext()),
+                patch.object(deploy, "connection", side_effect=envs * 5),
                 patch.object(deploy, "mirror_state", return_value="absent"),
                 patch.object(deploy, "source_state", return_value=deploy.BASELINE),
                 patch.object(deploy, "runtime_role", return_value="replay"),
-                patch.object(deploy, "sql", return_value="migrator"),
+                patch.object(deploy, "sql", return_value="migrator"), patch.object(deploy, "settled", return_value=0),
                 patch.object(deploy, "migrate") as migrate, patch.object(deploy, "install") as install,
                 patch.object(deploy, "stop") as stop,
             ):
+                revision.return_value = INSTALLED.get
                 deploy.run(f"plan {'a' * 40}")
-                self.assertEqual(len((Path(work) / "plan.sha256").read_text()), 64)
+                digest = (Path(work) / "plan.sha256").read_text().split()[1]
+                self.assertEqual(len(digest), 64)
                 with self.assertRaisesRegex(deploy.Refused, "stale_plan"):
                     deploy.run(f"apply {'a' * 40} {'b' * 64}")
+                # A stop withdraws the plan, so an apply queued behind it refuses.
                 deploy.run(f"rollback {'a' * 40}")
-                stop.assert_called_once_with()
-                self.assertEqual(revision.call_count, 2)
+                with self.assertRaisesRegex(deploy.Refused, "stale_plan"):
+                    deploy.run(f"apply {'a' * 40} {digest}")
+                # Nor once a later plan of the same state is issued.
+                deploy.run(f"plan {'a' * 40}")
+                with self.assertRaisesRegex(deploy.Refused, "stale_plan"):
+                    deploy.run(f"apply {'a' * 40} {digest}")
+                revision.return_value = {deploy.SELF: b"main moved the command"}.get
+                for request in (f"plan {'a' * 40}", f"apply {'a' * 40} {'b' * 64}", f"mirror-plan {'a' * 40}"):
+                    with self.assertRaisesRegex(deploy.Refused, "installed_command_differs_from_main"):
+                        deploy.run(request)
+                deploy.run(f"rollback {'a' * 40}")
+                self.assertEqual(stop.call_count, 2)
+                self.assertEqual(revision.call_count, 8)
                 migrate.assert_not_called()
                 install.assert_not_called()
 
     def test_first_cycle_timeout_leaves_the_service_running(self):
-        def systemctl(*args, timeout=30, **_):
-            if args[1] == "start":
-                raise deploy.subprocess.TimeoutExpired(args, timeout)
-            return b""
+        def systemctl(*args, **_):
+            return b"ActiveState=activating\nUnitFileState=static\nJob=7\n" if args[1] == "show" else b""
 
         with tempfile.TemporaryDirectory() as code, patch.object(deploy, "CODE", Path(code)), \
-                patch.object(deploy, "publish"), patch.object(deploy, "command", side_effect=systemctl):
+                patch.object(deploy, "DEPLOY", Path(code)), patch.object(deploy, "publish"), \
+                patch.object(deploy, "START_TIMEOUT", 0), patch.object(deploy.time, "sleep"), \
+                patch.object(deploy, "command", side_effect=systemctl):
+            (Path(code) / deploy.ARMED).touch()
             with self.assertRaisesRegex(deploy.FirstCycleRunning, "first_cycle_still_running"):
-                deploy.install(lambda name: b"", {})
+                deploy.install(lambda name: b"", {}, None)
 
         with tempfile.TemporaryDirectory() as work:
             config = Mock()
@@ -73,22 +112,547 @@ class StagingTest(unittest.TestCase):
                                      (deploy.Refused("first_cycle_not_committed"), True)):
                 with (
                     patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
-                    patch.object(deploy, "revision"), patch.object(deploy, "unit_off", return_value=True),
-                    patch.object(deploy, "check_credentials"),
+                    patch.object(deploy, "revision", return_value=INSTALLED.get),
+                    patch.multiple(deploy, check_credentials=DEFAULT, mirror_entries=DEFAULT, migrate=DEFAULT,
+                                   unit_off=Mock(return_value=True), pending_titles=Mock(return_value=None),
+                                   applier_locks=Mock(return_value=contextlib.nullcontext()),
+                                   mirror_plan=Mock(return_value={"record": [], "apply": []}),
+                                   runtime_role=Mock(return_value="replay"), sql=Mock(return_value="migrator"),
+                                   settled=Mock(return_value=0)),
                     patch.object(deploy, "connection", side_effect=[{"PGUSER": "migrator"}, {"PGUSER": "replay"}] * 2),
                     patch.object(deploy, "mirror_state", return_value="190836|31|digest"),
                     patch.object(deploy, "source_state", return_value="190836|31|digest"),
-                    patch.object(deploy, "runtime_role", return_value="replay"),
-                    patch.object(deploy, "sql", return_value="migrator"), patch.object(deploy, "migrate"),
                     patch.object(deploy, "install", side_effect=failure), patch.object(deploy, "stop") as stop,
                     patch.object(deploy, "command") as command,
                 ):
                     deploy.run(f"plan {'a' * 40}")
-                    digest = (Path(work) / "plan.sha256").read_text()
+                    digest = (Path(work) / "plan.sha256").read_text().split()[1]
                     with self.assertRaisesRegex(deploy.Refused, str(failure)):
                         deploy.run(f"apply {'a' * 40} {digest}")
                     self.assertEqual(stop.called, stopped)
                     command.assert_not_called()
+
+    def test_a_stop_during_apply_wins_and_the_timer_stays_off(self):
+        config = Mock()
+        config.lstat.return_value = SimpleNamespace(st_uid=0, st_mode=0o600)
+        config.is_symlink.return_value = False
+        config.read_bytes.return_value = b"{}"
+        # A stop lands during apply's checks, or while the first cycle runs and holds the deploy lock.
+        for where, stops, migrated in (("checks", 1, False), ("install", 2, True)):
+            work = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, work)
+            applying = []
+            def stop_at(here):
+                def stopping(*_):
+                    if here == where and applying:
+                        deploy.run(f"rollback {'a' * 40}")
+                return stopping
+            with (
+                patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
+                patch.object(deploy, "revision", return_value=INSTALLED.get),
+                patch.multiple(deploy, check_credentials=DEFAULT, mirror_entries=DEFAULT,
+                               unit_off=Mock(return_value=True), pending_titles=Mock(side_effect=stop_at("checks")),
+                               applier_locks=Mock(return_value=contextlib.nullcontext()),
+                               mirror_plan=Mock(return_value={"record": [], "apply": []}),
+                               runtime_role=Mock(return_value="replay"), sql=Mock(return_value="migrator"),
+                               settled=Mock(return_value=0)),
+                patch.object(deploy, "connection", side_effect=[{"PGUSER": "migrator"}, {"PGUSER": "replay"}] * 2),
+                patch.object(deploy, "mirror_state", side_effect=["190836|31|digest", "190836|31|digest",
+                                                                  "190837|31|next"]),
+                patch.object(deploy, "source_state", side_effect=lambda remote: remote),
+                patch.object(deploy, "migrate") as migrate,
+                patch.object(deploy, "install", side_effect=stop_at("install")), patch.object(deploy, "stop") as stop,
+                patch.object(deploy, "command") as command,
+            ):
+                deploy.run(f"plan {'a' * 40}")
+                digest = (Path(work) / "plan.sha256").read_text().split()[1]
+                applying.append(True)
+                with self.assertRaisesRegex(deploy.Refused, "stopped_during_apply"):
+                    deploy.run(f"apply {'a' * 40} {digest}")
+                self.assertEqual(stop.call_count, stops)
+                self.assertEqual(migrate.called, migrated)
+                command.assert_not_called()
+
+    def test_titles_need_an_approval_and_a_fresh_matching_capacity_proof(self):
+        planned = "c" * 40
+        approvals, files, store = [], {deploy.CAPACITY: None}, {"installed": False, "published": True}
+        def read(path):
+            if path == deploy.APPROVALS:
+                return json.dumps({"approvals": approvals}).encode()
+            if path == deploy.CAPACITY:
+                if files[path] is None:
+                    raise deploy.Refused("git_failed")
+                return files[path].encode()
+            return INSTALLED.get(path, b"job code")
+        titles = {"checkpoint": "190900|31|" + "a" * 64, "titles": 2, "title_bytes": 180, "title_digest": "e" * 64}
+        live = {"database": "postgres", "database_bytes": 28 << 30, "mb_track_bytes": 10 << 30,
+                "archiver_failing": False, "inactive_slots": 0, "read_at": NOW}
+        mirror = {"sessions": 0, "now": NOW - 1000, "writes": 7, "tracked": "on", "local": None}
+        def sql(env, statement, **_):
+            if "pg_stat_activity" in statement:
+                return f"{mirror['sessions']}|{mirror['now']}|{mirror['writes']}|{mirror['tracked']}"
+            return json.dumps(live) if "json_build_object" in statement else "migrator"
+        def install(read, runtime, granted):
+            store["installed"] = granted
+        pending = {"record": [], "apply": [("0105_mb_track_title.sql", "1" * 64)]}
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work)
+        config = Mock()
+        config.lstat.return_value = SimpleNamespace(st_uid=0, st_mode=0o600)
+        config.is_symlink.return_value = False
+        config.read_bytes.return_value = b"{}"
+        with (
+            patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
+            patch.object(deploy, "revision", return_value=read),
+            patch.multiple(deploy, check_credentials=DEFAULT, mirror_entries=DEFAULT,
+                           unit_off=Mock(return_value=True), pending_titles=Mock(side_effect=lambda local: dict(titles)),
+                           runtime_role=Mock(return_value="replay"), sql=Mock(side_effect=sql),
+                           command=Mock(side_effect=lambda *args, **_: b"LoadState=not-found\n" if "--property=LoadState" in args
+                                        else b""),
+                           connection=Mock(side_effect=lambda config, role: {"PGUSER": role}),
+                           source_state=Mock(side_effect=lambda remote: mirror["local"] or remote),
+                           mirror_plan=Mock(side_effect=lambda env, entries: pending),
+                           mirror_state=Mock(side_effect=lambda env: "190901|31|b" if store["installed"] else "190900|31|a"),
+                           titles_published=Mock(side_effect=lambda: store["published"])),
+            patch.object(deploy, "migrate") as migrate, patch.object(deploy, "install", side_effect=install),
+            patch.object(deploy, "stop") as stop,
+            patch.object(deploy, "APPLIER_LOCKS", (Path(work) / "replay.lock", Path(work) / "absent" / "refresh.lock")),
+            patch("builtins.print") as printed,
+        ):
+            with (Path(work) / "replay.lock").open("a") as held:
+                deploy.fcntl.flock(held, deploy.fcntl.LOCK_EX)
+                with self.assertRaisesRegex(deploy.Refused, "applier_running"):
+                    deploy.run(f"plan {planned}")
+            with self.assertRaisesRegex(deploy.Refused, "mirror_migration_pending"):
+                deploy.run(f"plan {planned}")
+            pending = {"record": [], "apply": []}
+            # A release starts from equal checkpoints: a packet the mirror lacks would go first, outside the report.
+            mirror["local"] = "190901|31|b"
+            with self.assertRaisesRegex(deploy.Refused, "checkpoints_differ"):
+                deploy.run(f"plan {planned}")
+            mirror["local"] = None
+            deploy.run(f"plan {planned}")
+            shown = json.loads(printed.call_args_list[-2].args[0])
+            self.assertEqual(shown, {**titles, "ref": planned, "job_code": deploy.job_code(read)})
+            approval = {"mode": "titles", "plan": titles["title_digest"], "ref": planned, "verdict": "approve",
+                        "model": "m", "reference": "r"}
+            def apply(ref="a" * 40):
+                deploy.run(f"plan {ref}")
+                digest = printed.call_args.args[0].split()[-1]
+                deploy.run(f"apply {ref} {digest}")
+            report = preflight_report(shown)
+            cases = (
+                ([{**approval, "mode": "mirror-apply"}, {**approval, "plan": "f" * 64}], report,
+                 "titles_not_approved_on_main"),
+                ([approval], None, "capacity_proof_missing"),
+                ([approval], "{", "capacity_proof_malformed"),
+                ([approval], {**report, "verdict": "refuse"}, "capacity_proof_malformed"),
+                ([approval], preflight_report(shown, volume=None), "capacity_proof_malformed"),
+                ([approval], preflight_report(shown, volume__used_bytes="29"), "capacity_proof_malformed"),
+                ([approval], preflight_report(shown, mirror__read_at=NOW - deploy.EVIDENCE_AGE - 120,
+                                              volume__read_at=NOW - deploy.EVIDENCE_AGE - 60), "stale_evidence"),
+                ([approval], preflight_report(shown, volume__read_at=NOW - 60 - deploy.EVIDENCE_SKEW - 1),
+                 "unpaired_evidence"),
+                ([approval], preflight_report(shown, volume__database="another-database"), "unexpected_volume"),
+                ([approval], preflight_report(shown, mirror__pinned_host=False), "unexpected_mirror_endpoint"),
+                ([approval], preflight_report({**shown, "title_digest": "f" * 64}), "capacity_proof_mismatch"),
+                ([approval], preflight_report({**shown, "checkpoint": "190899|31|" + "a" * 64}),
+                 "capacity_proof_mismatch"),
+                ([approval], preflight_report({**shown, "job_code": "0" * 64}), "capacity_proof_mismatch"),
+                ([{**approval, "ref": "d" * 40}], report, "capacity_proof_mismatch"),
+                ([approval], preflight_report(shown, volume__used_bytes=(50 << 30) - (30 << 30) - 720 + 1),
+                 "insufficient_mirror_headroom"),
+            )
+            for listed, proof, reason in cases:
+                approvals[:] = listed
+                files[deploy.CAPACITY] = proof if proof is None or isinstance(proof, str) else json.dumps(proof)
+                with self.assertRaisesRegex(deploy.Refused, reason, msg=reason):
+                    apply()
+                migrate.assert_not_called()
+            approvals[:] = [approval]
+            files[deploy.CAPACITY] = json.dumps(preflight_report(shown, volume__used_bytes=(50 << 30) - (30 << 30) - 720))
+            live["database_bytes"] += 1
+            with self.assertRaisesRegex(deploy.Refused, "insufficient_mirror_headroom"):
+                apply()
+            live["database_bytes"] -= 1
+            store["published"] = False
+            with self.assertRaisesRegex(deploy.Refused, "titles_not_published"):
+                apply()
+            stop.assert_called_once_with()
+            # That apply wrote. A retry needs a report read once the mirror settled again: not while a session
+            # of the replay role still writes, nor before the plan that found none, nor before a later run.
+            store.update(installed=False, published=True)
+            room = (50 << 30) - (30 << 30) - 720
+            during = preflight_report(shown, mirror__read_at=NOW - 500, volume__read_at=NOW - 490,
+                                      volume__used_bytes=room)
+            files[deploy.CAPACITY] = json.dumps(during)
+            mirror.update(sessions=1)
+            with patch.object(deploy.time, "sleep"), self.assertRaisesRegex(deploy.Refused, "replay_still_writing"):
+                apply()
+            mirror.update(sessions=0, tracked="off")
+            with self.assertRaisesRegex(deploy.Refused, "write_counts_untracked"):
+                apply()
+            mirror.update(now=NOW - 450, tracked="on")
+            with self.assertRaisesRegex(deploy.Refused, "stale_evidence"):
+                apply()
+            after = preflight_report(shown, mirror__read_at=NOW - 150, volume__read_at=NOW - 140,
+                                     volume__used_bytes=room)
+            files[deploy.CAPACITY] = json.dumps(after)
+            # A hand run that succeeded since wrote rows, so the mirror counts more writes.
+            mirror.update(now=NOW - 440, writes=9)
+            with self.assertRaisesRegex(deploy.Refused, "stale_evidence"):
+                apply()
+            self.assertFalse(store["installed"])
+            self.assertEqual(json.loads((Path(work) / deploy.QUIET).read_text())["since"], NOW - 440)
+            files[deploy.CAPACITY] = json.dumps(preflight_report(shown, mirror__read_at=NOW - 100,
+                                                                 volume__read_at=NOW - 90, volume__used_bytes=room))
+            mirror.update(now=NOW - 50)
+            apply()
+            self.assertEqual(store["installed"], {**titles, "ref": "a" * 40, "job_code": shown["job_code"]})
+
+    def test_only_the_first_cycle_of_apply_holds_the_title_grant(self):
+        code = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, code)
+        grant, armed, seen, locked = code / deploy.GRANT, code / deploy.ARMED, [], []
+        titles = {"checkpoint": "c", "titles": 2, "title_bytes": 180, "title_digest": "e" * 64, "ref": "r",
+                  "job_code": "j"}
+        runtime = {"PGHOST": "mirror", "PGDATABASE": "postgres", "PGUSER": "replay"}
+        published, locked_writes = [], []
+        def publish(path, content, mode=0o644):
+            published.append(path)
+            locked_writes.append(stop_lock_held())
+            if path == grant:
+                path.write_bytes(content)
+        def systemctl(*args, outcome=None, **_):
+            if args[1] == "daemon-reload":
+                locked_writes.append(stop_lock_held())
+            if args[1] == "start":
+                self.assertEqual(args[2:], ("--no-block", deploy.SERVICE))
+                seen.append(json.loads(grant.read_text()) if grant.exists() else None)
+                locked.append(stop_lock_held())
+                if outcome == "stopped":
+                    armed.unlink()
+            if args[1] == "show":
+                return {"failed": b"ActiveState=failed\nUnitFileState=static\nJob=\n",
+                        "running": b"ActiveState=activating\nUnitFileState=static\nJob=9\n"}.get(
+                    outcome, b"ActiveState=inactive\nUnitFileState=static\nJob=\n")
+            return b""
+        def stop_lock_held():
+            with (code / "stop.lock").open("a") as probe:
+                try:
+                    deploy.fcntl.flock(probe, deploy.fcntl.LOCK_EX | deploy.fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                return False
+        with patch.object(deploy, "CODE", code), patch.object(deploy, "DEPLOY", code), \
+                patch.object(deploy, "START_TIMEOUT", 0), patch.object(deploy.time, "sleep"):
+            # A stop before the install writes nothing; the install writes all and queues its cycle under the lock.
+            for granted, outcome, raised, stopped in (
+                    (titles, None, "stopped_during_apply", "before"),
+                    (titles, None, None, None),
+                    (titles, "failed", "first_cycle_failed", None),
+                    (titles, "running", "first_cycle_still_running", None),
+                    (titles, "stopped", "stopped_during_apply", None),
+                    (None, None, None, None)):
+                grant.write_text("left by an interrupted apply")
+                published.clear()
+                if stopped == "before":
+                    armed.unlink(missing_ok=True)
+                else:
+                    armed.touch()
+                with patch.object(deploy, "command", side_effect=lambda *a, **k: systemctl(*a, outcome=outcome, **k)), \
+                        patch.object(deploy, "publish", side_effect=publish):
+                    if raised:
+                        with self.assertRaisesRegex(deploy.Refused, raised):
+                            deploy.install(lambda name: b"", runtime, granted)
+                    else:
+                        deploy.install(lambda name: b"", runtime, granted)
+                self.assertFalse(grant.exists())
+                self.assertEqual(published == [], stopped == "before")
+            expected = {"title_digest": "e" * 64, "titles": 2, "title_bytes": 180, "target": ["mirror", "postgres"]}
+            self.assertEqual([None if g is None else {k: g[k] for k in expected} for g in seen],
+                             [expected] * 4 + [None])
+            self.assertTrue(all(NOW < g["expires"] <= time.time() + 60 for g in seen[:4]))
+            # A stop takes the same lock, so it either finds no start queued or stops the one that is.
+            self.assertEqual(locked, [True] * 5)
+            self.assertTrue(locked_writes and all(locked_writes))
+            grant.write_text("{}")
+            with patch.object(deploy, "command"):
+                deploy.stop()
+            self.assertFalse(grant.exists())
+
+    def test_a_stop_voids_every_plan_issued_before_or_during_it(self):
+        config = Mock()
+        config.lstat.return_value = SimpleNamespace(st_uid=0, st_mode=0o600)
+        config.is_symlink.return_value = False
+        config.read_bytes.return_value = b"{}"
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work)
+        with (
+            patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
+            patch.object(deploy, "revision", return_value=INSTALLED.get),
+            patch.multiple(deploy, check_credentials=DEFAULT, mirror_entries=DEFAULT, migrate=DEFAULT, install=DEFAULT,
+                           stop=DEFAULT, command=DEFAULT, unit_off=Mock(return_value=True), pending_titles=Mock(return_value=None),
+                           applier_locks=Mock(return_value=contextlib.nullcontext()),
+                           mirror_plan=Mock(return_value={"record": [], "apply": []}),
+                           runtime_role=Mock(return_value="replay"), sql=Mock(return_value="migrator"),
+                           settled=Mock(return_value=0), source_state=Mock(side_effect=lambda remote: remote),
+                           connection=Mock(side_effect=lambda config, role: {"PGUSER": role}),
+                           mirror_state=Mock(side_effect=lambda env: "190900|31|b" if deploy.install.called
+                                             else "190836|31|a")),
+            patch("builtins.print") as printed,
+        ):
+            def plan():
+                deploy.run(f"plan {'a' * 40}")
+                return printed.call_args.args[0].split()[-1]
+            def rollback():
+                deploy.run(f"rollback {'a' * 40}")
+            # A stop while the plan reads the mirror: the plan issues nothing an apply could use.
+            deploy.settled.side_effect = lambda *_: rollback() or 0
+            with self.assertRaisesRegex(deploy.Refused, "stopped_during_plan"):
+                plan()
+            deploy.settled.side_effect = None
+            self.assertFalse((Path(work) / "plan.sha256").exists())
+            # A stop that lands while an apply waits to arm withdraws the plan that apply carries.
+            digest, stopping, landed = plan(), deploy.stopping, []
+            def queued():
+                if not landed:
+                    landed.append(True)
+                    rollback()
+                return stopping()
+            with patch.object(deploy, "stopping", side_effect=queued), \
+                    self.assertRaisesRegex(deploy.Refused, "stale_plan"):
+                deploy.run(f"apply {'a' * 40} {digest}")
+            deploy.migrate.assert_not_called()
+            # A fresh plan after the stop goes through.
+            deploy.run(f"apply {'a' * 40} {plan()}")
+            deploy.migrate.assert_called_once()
+            self.assertEqual(deploy.stop.call_count, 2)
+
+    def test_a_write_starts_under_the_stop_lock_and_a_stop_does_not_wait_for_it(self):
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work)
+        started, popen = [], deploy.subprocess.Popen
+        def spawn(*args, **kwargs):
+            with (work / "stop.lock").open("a") as probe:
+                try:
+                    deploy.fcntl.flock(probe, deploy.fcntl.LOCK_EX | deploy.fcntl.LOCK_NB)
+                except BlockingIOError:
+                    started.append("under the stop lock")
+                else:
+                    started.append("unlocked")
+            return popen(*args, **kwargs)
+        with patch.object(deploy, "DEPLOY", work), patch.object(deploy, "stop"), patch("builtins.print"), \
+                patch.object(deploy.subprocess, "Popen", side_effect=spawn):
+            with self.assertRaisesRegex(deploy.Refused, "stopped_during_apply"):
+                deploy.command("true", begin=deploy.unstopped("stopped_during_apply"))
+            self.assertEqual(started, [], "nothing starts before the dispatch arms")
+            (work / deploy.ARMED).touch()
+            output = []
+            writer = threading.Thread(target=lambda: output.append(
+                deploy.command("sh", "-c", "sleep 1; echo committed", begin=deploy.unstopped("stopped_during_apply"))))
+            writer.start()
+            while not started:
+                time.sleep(0.01)
+            stopped = time.monotonic()
+            deploy.run(f"rollback {'a' * 40}")
+            self.assertLess(time.monotonic() - stopped, 0.5, "the stop waited for the write")
+            self.assertTrue(writer.is_alive())
+            writer.join()
+            self.assertEqual(output, [b"committed\n"], "a write under way runs to its end")
+            with self.assertRaisesRegex(deploy.Refused, "stopped_during_apply"):
+                deploy.command("true", begin=deploy.unstopped("stopped_during_apply"))
+            self.assertEqual(started, ["under the stop lock"])
+
+    def test_a_stop_voids_mirror_plans_and_starts_no_further_migration(self):
+        entries = [("0001_mb_mirror.sql", "1" * 64), ("0064_mb_cc0_refresh_state.sql", "2" * 64)]
+        ledger, approvals, stop_in = [], [], []
+        def read(path):
+            if path == deploy.APPROVALS:
+                return json.dumps({"approvals": approvals}).encode()
+            return INSTALLED.get(path, b"runner")
+        def sql(env, statement, **_):
+            if "current_user;" in statement:
+                return "migrator"
+            if "to_regclass" in statement:
+                return f"{'t' if ledger else 'f'}|1|{deploy.MIRROR_SCHEMA[entries[1][0]]}|1|1"
+            return "\n".join(" ".join(row) for row in ledger)
+        def runner(read, ref, env, file, record_only):
+            if file in stop_in:
+                rollback()
+            ledger.append(next(entry for entry in entries if entry[0] == file))
+        def rollback():
+            deploy.run(f"rollback {'a' * 40}")
+        config = Mock()
+        config.lstat.return_value = SimpleNamespace(st_uid=0, st_mode=0o600)
+        config.is_symlink.return_value = False
+        config.read_bytes.return_value = b"{}"
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work)
+        planned = deploy.mirror_plan
+        with (
+            patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
+            patch.object(deploy, "revision", return_value=read),
+            patch.multiple(deploy, mirror_entries=Mock(return_value=entries), unit_off=Mock(return_value=True),
+                           mirror_state=Mock(return_value="x"), sql=Mock(side_effect=sql), stop=DEFAULT,
+                           apply_migration=Mock(side_effect=runner),
+                           connection=Mock(side_effect=lambda config, role: {"PGHOST": "mirror", "PGUSER": role}),
+                           command=Mock(return_value=b"LoadState=not-found\n"),
+                           APPLIER_LOCKS=(Path(work) / "replay.lock", Path(work) / "absent" / "refresh.lock")),
+            patch("builtins.print") as printed,
+        ):
+            def plan():
+                deploy.run(f"mirror-plan {'a' * 40}")
+                digest = json.loads(printed.call_args.args[0])["plan"]
+                approvals.append({"mode": "mirror-record", "plan": digest, "ref": "a" * 40, "verdict": "approve",
+                                  "model": "m", "reference": "r"})
+                return digest
+            def record(digest):
+                deploy.run(f"mirror-record {'c' * 40} {digest}")
+            # An approved plan issued before a stop records nothing after it.
+            digest = plan()
+            rollback()
+            with self.assertRaisesRegex(deploy.Refused, "stale_plan"):
+                record(digest)
+            # A plan still running when the stop came issues nothing.
+            with patch.object(deploy, "mirror_plan", side_effect=lambda *args: rollback() or planned(*args)), \
+                    self.assertRaisesRegex(deploy.Refused, "stopped_during_plan"):
+                plan()
+            self.assertFalse((Path(work) / deploy.MIRROR_RECEIPT).exists())
+            self.assertEqual(ledger, [])
+            # A stop while the first migration runs: it commits, and the second never starts.
+            digest = plan()
+            stop_in.append(entries[0][0])
+            with self.assertRaisesRegex(deploy.Refused, "stopped_during_mirror_step"):
+                record(digest)
+            self.assertEqual(ledger, entries[:1])
+            # A fresh plan after the stop records the rest.
+            stop_in.clear()
+            record(plan())
+            self.assertEqual(ledger, entries)
+
+    def test_pending_titles_count_copy_bytes_and_digest(self):
+        self.assertEqual(deploy.TITLE_CAP, live_replay.MAX_BACKFILL)
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work)
+        release, recording = "0A1B2C3D-0000-4000-8000-00000000000A", "0a1b2c3d-0000-4000-8000-00000000000b"
+        db = sqlite3.connect(work / "source.sqlite")
+        db.executescript(f"""CREATE TABLE release (id INTEGER PRIMARY KEY, gid TEXT);
+            CREATE TABLE recording (id INTEGER PRIMARY KEY, gid TEXT, name TEXT);
+            CREATE TABLE medium (id INTEGER PRIMARY KEY, release INTEGER, position INTEGER);
+            CREATE TABLE track (id INTEGER PRIMARY KEY, recording INTEGER, medium INTEGER, position INTEGER, name TEXT);
+            INSERT INTO release VALUES (1, '{release}');
+            INSERT INTO recording VALUES (1, '{recording}', 'Shaved Women');
+            INSERT INTO medium VALUES (1, 1, 1);
+            INSERT INTO track VALUES (1, 1, 1, 4, 'Tab	here\\back
+line'), (2, 1, 1, 3, 'Shaved Women'),
+                (3, 1, 1, 2, NULL);""")
+        db.commit()
+        local = "190900|31|digest"
+        def pending():
+            with patch.object(deploy, "WORK", work):
+                return deploy.pending_titles(local)
+        self.assertIsNone(pending(), "a store before format 3 has no titles to publish")
+        db.executescript("CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL);"
+                         "INSERT INTO track_title VALUES (190899, 'untitled');")
+        self.assertIsNone(pending(), "an unnamed track publishes nothing")
+        db.execute("UPDATE track SET name='Shaved Women (John Peel session 28/3/79)' WHERE id=3")
+        db.commit()
+        lines = (f"{release.lower()}\t{recording}\t1\t2\tShaved Women (John Peel session 28/3/79)\n"
+                 f"{release.lower()}\t{recording}\t1\t4\tTab\\there\\\\back\\nline\n").encode()
+        expected = {"checkpoint": local, "titles": 2, "title_bytes": len(lines),
+                    "title_digest": hashlib.sha256(local.encode() + lines).hexdigest()}
+        self.assertEqual(pending(), expected)
+        with patch.object(deploy, "TITLE_CAP", len(lines) + (1 << 20) - 1):
+            with self.assertRaisesRegex(deploy.Refused, "title_backfill_too_large"):
+                pending()
+        full = SimpleNamespace(f_bavail=2 * len(lines) - 1, f_frsize=1)
+        with patch.object(deploy.os, "statvfs", return_value=full):
+            with self.assertRaisesRegex(deploy.Refused, "insufficient_host_headroom"):
+                pending()
+        db.execute("UPDATE track_title SET state='published'")
+        db.commit()
+        db.close()
+        self.assertIsNone(pending())
+
+    def test_capacity_evidence_must_be_whole_pinned_fresh_and_paired(self):
+        titles = {"ref": "c" * 40, "job_code": "d" * 64, "checkpoint": "190900|31|" + "a" * 64, "titles": 1000,
+                  "title_bytes": 100 << 20, "title_digest": "e" * 64}
+        report = preflight_report(titles)
+        self.assertEqual(deploy.evidence(report, NOW), [])
+        self.assertEqual(deploy.evidence({**report, "titles": None, "volume": None}, NOW),
+                         ["missing_evidence:titles", "missing_evidence:volume"])
+        for path, value, reason in (("titles__title_bytes", -1, "malformed_evidence:titles"),
+                                    ("titles__checkpoint", "190900|30|" + "a" * 64, "malformed_evidence:titles"),
+                                    ("mirror__read_at", "2026-12-16T00:00:00Z", "malformed_evidence:mirror"),
+                                    ("mirror__archiver_failing", 0, "malformed_evidence:mirror"),
+                                    ("mirror__database", "nntunev2_staging", "unexpected_mirror_endpoint"),
+                                    ("mirror__pinned_host", False, "unexpected_mirror_endpoint"),
+                                    ("volume__branch", "dev", "unexpected_volume"),
+                                    ("volume__read_at", NOW + deploy.EVIDENCE_SKEW + 1, "stale_evidence")):
+            self.assertIn(reason, deploy.evidence(preflight_report(titles, **{path: value}), NOW), path)
+        # A report counts only once the appliers' last writes had ended and the volume metric caught up.
+        settled = NOW - 60 - deploy.EVIDENCE_LAG
+        self.assertEqual(deploy.evidence(report, NOW, settled), [])
+        self.assertEqual(deploy.evidence(report, NOW, settled + 1), ["stale_evidence"])
+        aged = preflight_report(titles, mirror__read_at=NOW - deploy.EVIDENCE_AGE, volume__read_at=NOW - deploy.EVIDENCE_AGE)
+        self.assertEqual(deploy.evidence(aged, NOW), [])
+        self.assertEqual(deploy.evidence(aged, NOW + 1), ["stale_evidence"])
+
+        mirror, volume = report["mirror"], report["volume"]
+        need = 3 * mirror["mb_track_bytes"] + 4 * titles["title_bytes"]
+        exact = {**volume, "used_bytes": volume["capacity_bytes"] - need}
+        self.assertEqual(deploy.room(titles, mirror, exact), ([], need, need))
+        short = {**exact, "used_bytes": exact["used_bytes"] + 1}
+        self.assertEqual(deploy.room(titles, mirror, short)[0], ["insufficient_mirror_headroom"])
+        for change, reason in (({"archiver_failing": True}, "wal_archiving_failing"),
+                               ({"inactive_slots": 1}, "replication_slot_retains_wal")):
+            self.assertEqual(deploy.room(titles, {**mirror, **change}, exact)[0], [reason])
+        huge = {**titles, "title_bytes": deploy.TITLE_CAP}
+        self.assertIn("title_backfill_too_large", deploy.room(huge, mirror, {**volume, "used_bytes": 0})[0])
+
+    def test_title_preflight_writes_the_report_apply_reads(self):
+        def metric(name, value):
+            return {"metric": name, "values": [{"role": "replica", "value": 1}, {"role": "primary", "value": value}]}
+        def served(*metrics):
+            body = json.dumps({"metrics": list(metrics)}).encode()
+            return patch.object(title_preflight.urllib.request, "urlopen",
+                                return_value=contextlib.nullcontext(io.BytesIO(body)))
+        capacity, used = title_preflight.METRICS
+        env = {"PGHOST": "h", "PGUSER": "u", "PGPASSWORD": "p", "PLANETSCALE_ORG": "o",
+               "PLANETSCALE_SERVICE_TOKEN_ID": "i", "PLANETSCALE_SERVICE_TOKEN": "t",
+               "PLANETSCALE_DATABASE": "another-database", "PLANETSCALE_BRANCH": "dev"}
+        with patch.dict(title_preflight.os.environ, env, clear=True), \
+                patch.object(title_preflight.time, "time", return_value=NOW):
+            with served(metric(capacity, 50 << 30), metric(used, "1024")) as opened:
+                self.assertEqual(title_preflight.read_volume(),
+                                 {"database": "nntunev2-mb", "branch": "main", "capacity_bytes": 50 << 30,
+                                  "used_bytes": 1024, "read_at": NOW})
+            self.assertIn("/databases/nntunev2-mb/branches/main/", opened.call_args.args[0].full_url)
+            for metrics in ((metric(capacity, 50 << 30),), (metric(capacity, "5.3e10"), metric(used, 1))):
+                with served(*metrics):
+                    self.assertIsNone(title_preflight.read_volume())
+            for outcome in (SimpleNamespace(returncode=0, stdout="psql: notice"),
+                            SimpleNamespace(returncode=1, stdout="{}"),
+                            deploy.subprocess.TimeoutExpired("psql", 60)):
+                with patch.object(title_preflight.subprocess, "run", side_effect=[outcome]):
+                    self.assertIsNone(title_preflight.read_mirror())
+        titles = {"ref": "c" * 40, "job_code": "d" * 64, "checkpoint": "190900|31|" + "a" * 64, "titles": 1000,
+                  "title_bytes": 100 << 20, "title_digest": "e" * 64}
+        report = preflight_report(titles)
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work)
+        path = work / "titles.json"
+        path.write_text(json.dumps(titles))
+        for volume, code, reasons in ((report["volume"], 0, []), (None, 1, ["missing_evidence:volume"])):
+            with (patch.object(title_preflight, "read_mirror", return_value=report["mirror"]),
+                  patch.object(title_preflight, "read_volume", return_value=volume),
+                  patch.object(title_preflight.time, "time", return_value=NOW), patch("builtins.print") as printed):
+                self.assertEqual(title_preflight.main(["preflight", str(path)]), code)
+            written = json.loads(printed.call_args.args[0])
+            self.assertEqual((written["verdict"], written["reasons"]), ("refuse" if reasons else "pass", reasons))
+        self.assertEqual(set(written), set(report))
+        self.assertEqual(title_preflight.main(["preflight"]), 2)
 
     def test_applier_lock_is_handed_to_the_state_directory_owner(self):
         work = Path(tempfile.mkdtemp())
@@ -184,6 +748,7 @@ class StagingTest(unittest.TestCase):
             patch.object(deploy, "APPLIER_LOCKS", (lock, Path(work) / "absent" / "refresh.lock")),
             patch.object(deploy, "command", return_value=b"LoadState=not-found\n"),
         ):
+            (Path(work) / deploy.ARMED).touch()
             refused("mirror-record", "b" * 64, "stale_plan")
             self.assertNotEqual(plan(), plan(), "every issuance is unique")
             refused("mirror-record", "b" * 64, "stale_plan")
@@ -210,9 +775,6 @@ class StagingTest(unittest.TestCase):
             digest = plan("mirror-record")
             with patch.object(deploy, "command", return_value=b"LoadState=loaded\n"):
                 refused("mirror-record", digest, "applier_lock_unavailable")
-            files[deploy.SELF] = b"other command"
-            refused("mirror-record", "b" * 64, "installed_command_differs_from_main")
-            files[deploy.SELF] = Path(deploy.__file__).read_bytes()
             digest = plan("mirror-record")
             with patch.object(deploy, "unit_off", return_value=False):
                 refused("mirror-record", digest, "competing_service_active")
@@ -233,6 +795,9 @@ class StagingTest(unittest.TestCase):
             final = json.loads(printed.call_args.args[0])
             self.assertEqual((final["schema"], final["record"], final["apply"]), (entries[2][0], [], []))
             self.assertEqual(deploy.parse(f"mirror-plan {'a' * 40}"), ("mirror-plan", "a" * 40, None))
+            self.assertEqual(deploy.parse(f"titles-clear {'a' * 40} {'b' * 64}"), ("titles-clear", "a" * 40, "b" * 64))
+            with self.assertRaisesRegex(deploy.Refused, "incorrect_plan_argument"):
+                deploy.parse(f"titles-clear {'a' * 40}")
             with self.assertRaisesRegex(deploy.Refused, "incorrect_plan_argument"):
                 deploy.parse(f"mirror-apply {'a' * 40}")
 

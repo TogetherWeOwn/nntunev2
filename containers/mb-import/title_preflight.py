@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Write the capacity proof that `apply` needs before the job may publish track titles.
+
+usage: python3 -B title_preflight.py <titles.json> > title-capacity.json
+
+<titles.json> is the line the forced command's `plan` prints for a named store.
+The libpq environment (PGHOST, PGUSER, PGPASSWORD) reads the mirror read only, and
+PLANETSCALE_ORG, PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN read
+the pinned branch's volume. Exit 0 means the report passes; `apply` checks it again.
+"""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from staging_replay_deploy import MIRROR_HOST_SHA, MIRROR_METRICS, VOLUME, evidence, room
+
+METRICS = ("planetscale_volume_capacity_bytes", "planetscale_volume_disk_usage_bytes")
+
+
+def read_titles(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def read_mirror():
+    env = {key: value for key, value in os.environ.items() if key.startswith("PG")}
+    if not all(env.get(key) for key in ("PGHOST", "PGUSER", "PGPASSWORD")):
+        return None
+    env.update(PATH="/usr/bin:/bin", LC_ALL="C",
+               PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15s")
+    try:
+        result = subprocess.run(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", MIRROR_METRICS],
+                                capture_output=True, text=True, env=env, timeout=60)
+        mirror = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if not isinstance(mirror, dict):
+        return None
+    return {**mirror, "pinned_host": hashlib.sha256(env["PGHOST"].encode()).hexdigest() == MIRROR_HOST_SHA}
+
+
+def read_volume():
+    org, token_id, token = (os.environ.get(key) for key in
+                            ("PLANETSCALE_ORG", "PLANETSCALE_SERVICE_TOKEN_ID", "PLANETSCALE_SERVICE_TOKEN"))
+    if not (org and token_id and token):
+        return None
+    url = (f"https://api.planetscale.com/v1/organizations/{urllib.parse.quote(org, safe='')}/databases/"
+           f"{VOLUME['database']}/branches/{VOLUME['branch']}/metrics/instant?metrics={','.join(METRICS)}")
+    request = urllib.request.Request(url, headers={"Authorization": f"{token_id}:{token}",
+                                                   "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            metrics = json.load(response)["metrics"]
+        primary = {metric["metric"]: value["value"] for metric in metrics for value in metric["values"]
+                   if value.get("role") == "primary"}
+        capacity, used = (int(primary[name]) for name in METRICS)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return {**VOLUME, "capacity_bytes": capacity, "used_bytes": used, "read_at": int(time.time())}
+
+
+def main(argv):
+    if len(argv) != 2:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    report = {"titles": read_titles(argv[1]), "mirror": read_mirror(), "volume": read_volume()}
+    reasons, need, free = evidence(report, int(time.time())), None, None
+    if not reasons:
+        shortfalls, need, free = room(report["titles"], report["mirror"], report["volume"])
+        reasons += shortfalls
+    report.update(verdict="refuse" if reasons else "pass", reasons=reasons, need_bytes=need, free_bytes=free)
+    print(json.dumps(report, sort_keys=True))
+    return 1 if reasons else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
