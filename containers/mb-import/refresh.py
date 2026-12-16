@@ -22,7 +22,7 @@ TABLES = {
     "release_group": ("mbid name artist_mbid \"type\"", (0,), (2, 3)),
     "release": ("mbid artist_mbid title release_type year caa_url release_group_mbid", (0,), (1, 3, 4, 5, 6)),
     "recording": ("mbid release_mbid title track_no duration_ms", (0,), (1, 3, 4)),
-    "track": ("release_mbid recording_mbid medium_no track_no", (0, 2, 3), ()),
+    "track": ("release_mbid recording_mbid medium_no track_no title", (0, 2, 3), (4,)),
     "url": ("mbid url", (0,), ()),
     "artist_url": ("artist_mbid url_mbid link_name", (0, 1, 2), ()),
     "recording_url": ("recording_mbid url_mbid link_name is_video", (0, 1, 2), ()),

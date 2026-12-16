@@ -37,7 +37,7 @@ def make_dump(path, label="A", count=2):
                 "release": [uid(100 + i), uid(i), f"{label} release {i}", "Album", "2025", r"\N",
                             uid(300 + i), stamp],
                 "recording": [uid(200 + i), uid(100 + i), f"{label} recording {i}", "1", "180000", stamp],
-                "track": [uid(100 + i), uid(200 + i), "1", "1", stamp],
+                "track": [uid(100 + i), uid(200 + i), "1", "1", r"\N", stamp],
                 "url": [uid(400 + i), f"https://example.test/{label}/{i}", stamp],
                 "artist_url": [uid(i), uid(400 + i), link_names[(i - 1) % len(link_names)], stamp],
                 "recording_url": [uid(200 + i), uid(400 + i), "free streaming",

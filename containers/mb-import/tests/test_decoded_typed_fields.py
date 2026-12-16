@@ -152,7 +152,7 @@ def literals():
         "release": [[R, A, "Title", "Album", "2024", r"\N", G, TS]],
         "recording": [[C, R, "Title", "1", "1234", TS],
                       [D, R, "Title 2", "2", "1234", TS]],
-        "track": [[R, C, "1", "2", TS]],
+        "track": [[R, C, "1", "2", r"\N", TS]],
         "url": [[U, "https://example.test/a", TS]],
         "artist_url": [[A, U, "youtube", TS]],
         "recording_url": [[C, U, "free streaming", "true", TS]],
@@ -214,7 +214,7 @@ class ImportDecodedFields(unittest.TestCase):
 
     def test_literal_normal_flow_and_completed_resume_keep_raw_hashes(self):
         rows = literals()
-        rows["track"].append([R, C, "1", "3", TS])
+        rows["track"].append([R, C, "1", "3", r"\N", TS])
         self.write_dump(rows)
         self.assert_success(self.run_import())
         first = self.state()
@@ -230,7 +230,7 @@ class ImportDecodedFields(unittest.TestCase):
         rows["artist"][0] = [encoded_uuid(A), r"literal\\N\tname\nend", "Sort", r"\\N", r"\x55S", r"\062024-02-29\04012:34:56+00:00"]
         rows["release"][0] = [encoded_uuid(R, r"\141"), encoded_uuid(A, r"\141"), "Title", "Album", r"\x32024", r"\N", encoded_uuid(G, r"\141"), TS]
         rows["recording"][0] = [encoded_uuid(C), encoded_uuid(R), "Title", r"\061", r"\x31234", TS]
-        rows["track"][0] = [encoded_uuid(R), encoded_uuid(C, r"\141"), r"\061", r"\x32", TS]
+        rows["track"][0] = [encoded_uuid(R), encoded_uuid(C, r"\141"), r"\061", r"\x32", r"\N", TS]
         rows["recording_isrc"][0] = [encoded_uuid(C), r"\x75SABC2400001", TS]
         self.write_dump(rows)
         self.assert_success(self.run_import())
@@ -280,7 +280,7 @@ class ImportDecodedFields(unittest.TestCase):
                     if completed:
                         state = self.state()
                         state["cursors"]["track:" + self.digest("track")] = 1
-                        state["rows"]["track"][R + "/1/2"] = [R, C, "1", "2", TS, "1"]
+                        state["rows"]["track"][R + "/1/2"] = [R, C, "1", "2", None, TS, "1"]
                         self.state_path.write_text(json.dumps(state))
                     result = self.run_import(chunk=1)
                     self.assertNotEqual(result.returncode, 0, "track key alias must refuse")

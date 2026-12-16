@@ -66,7 +66,7 @@ class RefreshTest(unittest.TestCase):
         os.environ["PGDATABASE"] = db
         for migration in ("0001_mb_mirror.sql", "0014_mb_import_resume_dlq.sql", "0016_mb_track.sql",
                           "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql",
-                          "0065_mb_mirror_slim.sql", "0077_mb_search_views.sql"):
+                          "0065_mb_mirror_slim.sql", "0077_mb_search_views.sql", "0105_mb_track_title.sql"):
             sql((ROOT / "migrations" / migration).read_text())
         sql((ROOT / "migrations" / "0064_mb_cc0_refresh_state.sql").read_text())
         self.assertEqual(sql("SELECT count(*) FROM pg_catalog.pg_class WHERE relname IN "

@@ -146,6 +146,26 @@ class JobTest(unittest.TestCase):
         views.assert_called_once_with(self.work)
         self.assertEqual(report["search_views"], "refreshed")
 
+    def test_a_granted_cycle_writes_only_its_release(self):
+        args = SimpleNamespace(work=self.work, token_file=self.work / "token",
+                               keyring=self.work / "keyring", signer="A" * 40)
+        feed, report = Mock(), {}
+        timestamp = datetime(2026, 11, 28, tzinfo=timezone.utc)
+        with (
+            patch.dict(sys.modules, {"live_feed": feed}),
+            patch.object(job, "require_verified_transport"),
+            patch.object(job, "read_token", return_value="synthetic-only"),
+            patch.object(job, "connect"), patch.object(job, "releasing", return_value=True),
+            patch.object(job, "publish", return_value=(190836, timestamp)),
+            patch.object(job, "backfill_links") as links, patch.object(job, "backfill_titles", return_value=3),
+            patch.object(job, "refresh_search_views") as views,
+        ):
+            job.cycle(args, report)
+        self.assertEqual((report["sequence"], report["titled"]), (190836, 3))
+        links.assert_not_called()
+        feed.latest.assert_not_called()
+        views.assert_not_called()
+
     def test_systemd_read_only_token_credential(self):
         credential = self.work / "token"
         credential.write_text("METABRAINZ_TOKEN=synthetic-only\n")
