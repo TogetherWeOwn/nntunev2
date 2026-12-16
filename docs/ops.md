@@ -1322,11 +1322,16 @@ service started by hand, holds the titles back and replays as usual. The granted
 cycle writes only those titles: the link backfill, packets and the search views wait
 for the timer's next run. `apply` clears the timer's record of its last run, so that run comes at
 the next quarter past the hour rather than at once. Before it
-sends the titles the job marks them unchecked, so after a publish that did not
-finish, replay stops with `track_titles_unchecked` until an `apply` retries it
-or `titles-clear` backs it out. `rollback` and every `apply` remove the grant.
+sends the titles the job marks them unchecked, and the next run checks the
+mirror. If the publish never committed, it finds no titles and replays as usual.
+If it committed, replay stops with `track_titles_unchecked` until an `apply`
+retries it, which changes no rows, or `titles-clear` backs it out. While a
+session of the replay role is still open on the mirror, that run refuses with
+`replay_still_writing` instead. `rollback` and every `apply` remove the grant.
 The import and the export refresh load titles from a dump without this gate, so
-neither runs against a mirror that replay keeps.
+neither runs against a mirror that replay keeps. A fresh import also changes the
+cursor digest, so the dispatch refuses it until `CURSOR_SHA` is pinned again
+([track titles](../containers/mb-import/README.md#track-titles-0105)).
 
 **Pinning the volume.** A capacity report names the volume it measured by
 `volume.identity`, the sha256 of

@@ -1004,11 +1004,12 @@ adds a nullable `track.name`, records the current sequence as
 `track_title.since` and moves the store to format 3. Older builds refuse format 3
 (`source_format_change`). From then on every packet names the tracks it
 touches. A NULL name means unknown, because MusicBrainz never stores an empty
-track name. Until every track is named, replay publishes no titles at all, so
+track name. Until a release publishes them, replay writes no titles at all, so
 no release shows a mix of track and recording titles. That only matches a
-mirror with no titles, so before the first packet the job checks once whether
-`mb_track` holds any and records the answer in `track_title.state`. On a mirror
-upgraded in place the check scans `mb_track` once. A mirror without the column
+mirror with no titles, so before the first packet the job checks whether
+`mb_track` holds any and records the answer in `track_title.state`, whether or
+not `titles` has run. On a mirror upgraded in place the check scans `mb_track`
+once. A mirror without the column
 fails it (`mirror_replay_failed`, SQLSTATE `42703`), so nothing replays before
 0105; apply 0105 and the next run continues.
 
@@ -1035,16 +1036,26 @@ imported (below). The granted cycle writes only the
 titles: the link backfill, packets and the search views wait for the next run. A
 title the mirror already holds
 must match, or the run stops. The job marks the titles unchecked before it
-sends them, so after a publish that did not finish, every run stops with
-`track_titles_unchecked` until an `apply` retries it, which changes no rows if
-the commit landed, or `titles-clear` backs it out. On
+sends them, and the next run checks the mirror again. If the publish never
+committed, the mirror holds no titles and replay continues as usual. If it
+committed, every run stops with `track_titles_unchecked` before it stages a
+packet until an `apply` retries it, which changes no rows, or `titles-clear`
+backs it out. While another session of the replay role is open on the mirror,
+as a cut-short publish that can still commit would be, the check refuses with
+`replay_still_writing` and changes nothing. On
 a synthetic 2M-track store with 14% differing titles, the fill took 11 to 14 s
 and the publish about 6 s. The backfill script is capped at 2 GiB
-(`title_backfill_too_large`). Above the cap `plan` refuses every release, so
-count the differing titles in the export's curated `mbdump-track.tsv` before
-starting, and remove the names with `titles-clear` as below if it trips.
+(`title_backfill_too_large`). Above the cap `plan` refuses every release while
+replay continues without titles, so count the differing titles in the export's
+curated `mbdump-track.tsv` before starting, and remove the names with
+`titles-clear` as below if it trips.
 
-A mirror imported by this ETL already holds titles, so its first run stops with
+A fresh import by this ETL writes a six-field `mbdump-track.tsv`. `import.sh`
+records each file under its sha256 in `mb_import_cursor`, so the import changes
+the cursor digest, and every protected mode but `rollback` refuses
+`unexpected_mirror_database` until a reviewed change to `main` pins the
+imported mirror's digest as `CURSOR_SHA` in `staging_replay_deploy.py`. Such a
+mirror already holds titles, so its first run stops with
 `track_titles_unnamed` before it stages a packet, and neither checkpoint moves.
 Under the protected dispatch, `apply` seeds the checkpoint, its first cycle
 fails, and `apply` refuses with `first_cycle_failed`; the replay journal shows

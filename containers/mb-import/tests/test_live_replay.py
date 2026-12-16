@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import subprocess
 import time
 import sys
 import tempfile
@@ -120,7 +121,7 @@ class ReplayTest(unittest.TestCase):
         with self.assertRaisesRegex(RefreshError, "track_titles_unchecked"):
             replay.stage_packet(self.db, self.packet, self.work)
         for probe, reason in ((RefreshError("mirror transaction or connection failed"), "connection"),
-                              ("t", "track_titles_unnamed")):
+                              ("writing", "replay_still_writing"), ("t", "track_titles_unnamed")):
             with patch.object(replay, "psql", side_effect=[probe]), self.assertRaisesRegex(RefreshError, reason):
                 replay.backfill_titles(self.db, self.work)
             self.assertEqual(self.db.execute("SELECT state FROM track_title").fetchone(), ("unchecked",))
@@ -143,8 +144,6 @@ class ReplayTest(unittest.TestCase):
         scripts, checks = [], []
         def sent(script):
             scripts.append(script.read())
-        def lost(script):
-            raise RefreshError("mirror_replay_failed")
         def publish(content, psql=sent):
             if content is None:
                 grant.unlink(missing_ok=True)
@@ -165,12 +164,6 @@ class ReplayTest(unittest.TestCase):
                         json.dumps({**exact, "title_bytes": 0})):
             self.assertEqual(publish(content), 0, content)
         self.assertEqual((scripts, self.db.execute("SELECT state FROM track_title").fetchone()), ([], ("untitled",)))
-        # A publish cut short may have committed, so every later run stops until a granted one retries it.
-        with self.assertRaisesRegex(RefreshError, "mirror_replay_failed"):
-            publish(json.dumps(exact), lost)
-        self.assertEqual(publish(None), 0)
-        with self.assertRaisesRegex(RefreshError, "track_titles_unchecked"):
-            replay.stage_packet(self.db, packet(sequence + 1, timestamp + timedelta(minutes=1), "c" * 64, []), self.work)
         self.assertEqual(publish(json.dumps(exact)), len(lines))
         self.assertEqual(len(scripts), 1)
         self.assertEqual(self.db.execute("SELECT state FROM track_title").fetchone(), ("published",))
@@ -360,6 +353,70 @@ class ReplayTest(unittest.TestCase):
                 replay.backfill_titles(self.db, self.work)
             self.assertEqual(self.db.execute("SELECT state FROM track_title").fetchone(), ("unchecked",))
             sql(f"UPDATE mb_track SET {restore}")
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_replay_stops_only_while_the_mirror_may_hold_unconfirmed_titles(self):
+        self.postgres_mirror(titles="absent")
+        fill_track_names(self.db, self.work / "dump")
+        renamed = {"id": "71", "recording": "50", "medium": "60", "position": "2"}
+        later = [packet(self.packet.sequence + n, self.packet.timestamp + timedelta(hours=n), f"{n}" * 64, changes)
+                 for n, changes in ((1, (change("track", "u", {**renamed, "name": "A recording (live)"},
+                                                {**renamed, "name": "Corrected edition"}),)), (2, ()))]
+        real = replay.psql
+
+        def cut(landed):
+            def psql(*, script=None, **query):
+                if script is None:
+                    return real(**query)
+                if landed:
+                    real(script=script)
+                raise RefreshError("mirror transaction or connection failed")
+            return patch.object(replay, "psql", psql)
+
+        def ordinary(step):
+            # No grant, and a backfill over any cap: titles prepared early or a publish that never committed
+            # must not hold the catalogue back.
+            with patch.object(replay, "grant", return_value=None), patch.object(replay, "MAX_BACKFILL", 1):
+                self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
+                self.assertTrue(replay.stage_packet(self.db, step, self.work))
+                self.assertEqual(replay.publish(self.db, self.work)[0], step.sequence)
+
+        ordinary(self.packet)
+        with cut(landed=False), self.assertRaises(RefreshError):
+            replay.backfill_titles(self.db, self.work)
+        ordinary(later[0])
+        self.assertEqual(sql("SELECT count(title) FROM mb_track"), "0")
+        with cut(landed=True), self.assertRaises(RefreshError):
+            replay.backfill_titles(self.db, self.work)
+        titled = sql(TITLES)
+        self.assertIn("Corrected edition", titled)
+        witness = sql("SELECT string_agg(xmin::text, ',' ORDER BY release_mbid, medium_no, track_no) FROM mb_track")
+        with patch.object(replay, "grant", return_value=None):
+            self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
+            with self.assertRaisesRegex(RefreshError, "track_titles_unchecked"):
+                replay.stage_packet(self.db, later[1], self.work)
+        # A cut-short publish's session can still commit, so while one is open nothing is decided.
+        sleeping = "FROM pg_stat_activity WHERE query = 'SELECT pg_sleep(60)'"
+        session = subprocess.Popen(["psql", "-XAtq", "-c", "SELECT pg_sleep(60)"], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        self.addCleanup(session.wait)
+        self.addCleanup(session.kill)
+        for _ in range(200):
+            if sql(f"SELECT count(*) {sleeping}") == "1":
+                break
+            time.sleep(0.05)
+        with self.assertRaisesRegex(RefreshError, "replay_still_writing"):
+            replay.backfill_titles(self.db, self.work)
+        sql(f"SELECT pg_terminate_backend(pid, 5000) {sleeping}")
+        session.wait()
+        self.assertEqual((replay.local_state(self.db)[0], replay.mirror_state()), ((later[0].sequence, "1" * 64),) * 2)
+        # The approved retry finds its rows in place and rewrites none.
+        self.assertGreater(replay.backfill_titles(self.db, self.work), 0)
+        self.assertEqual(sql("SELECT string_agg(xmin::text, ',' ORDER BY release_mbid, medium_no, track_no) "
+                             "FROM mb_track"), witness)
+        self.assertEqual(sql(TITLES), titled)
+        self.assertTrue(replay.stage_packet(self.db, later[1], self.work))
+        self.assertEqual(replay.publish(self.db, self.work)[0], later[1].sequence)
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_imported_titles_wait_for_track_names(self):

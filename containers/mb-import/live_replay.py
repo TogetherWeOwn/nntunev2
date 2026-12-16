@@ -187,16 +187,24 @@ def backfill_titles(db, work):
     state = db.execute("SELECT state FROM track_title").fetchone()[0]
     if state == "published":
         return 0
-    if db.execute("SELECT 1 FROM track WHERE name IS NULL LIMIT 1").fetchone():
-        if state == "unchecked":
-            # Replay may run before the store is named only over a mirror with
-            # no titles. This scans a legacy mb_track once, like the backfill,
-            # and fails on a mirror without the column.
-            probe = "SELECT EXISTS (SELECT FROM public.mb_track WHERE title IS NOT NULL)"
-            if psql(statement=probe, statement_timeout=1_200_000) != "f":
-                raise RefreshError("track_titles_unnamed")
+    if state == "unchecked":
+        # Replay projects no titles before `published`, so it runs only over a mirror without any: one upgraded
+        # in place, named early or left by a publish that never committed. This scans a legacy mb_track once,
+        # like the backfill, and fails on a mirror without the column. Another session of this role may be a
+        # cut-short publish that can still commit, so while one is open nothing is decided.
+        probe = """SELECT CASE WHEN EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE usename = current_user
+            AND datname = current_database() AND pid <> pg_catalog.pg_backend_pid()) THEN 'writing'
+            WHEN EXISTS (SELECT FROM public.mb_track WHERE title IS NOT NULL) THEN 't' ELSE 'f' END"""
+        found = psql(statement=probe, statement_timeout=1_200_000)
+        if found == "writing":
+            raise RefreshError("replay_still_writing")
+        if found == "f":
             with db:
                 db.execute("UPDATE track_title SET state='untitled'")
+            state = "untitled"
+    if db.execute("SELECT 1 FROM track WHERE name IS NULL LIMIT 1").fetchone():
+        if state == "unchecked":
+            raise RefreshError("track_titles_unnamed")
         return 0
     # Only the first cycle of a protected apply holds a grant; every other run keeps the titles back.
     if not (granted := grant()):
@@ -234,8 +242,9 @@ def backfill_titles(db, work):
              "WHERE live.release_mbid=new.release_mbid AND live.medium_no=new.medium_no "
              "AND live.track_no=new.track_no AND live.title IS NULL;",
              "COMMIT;")
-        # A publish cut short may still have committed. Until a granted run retries it, replay stops
-        # (track_titles_unchecked) rather than stage packets whose renames the mirror's titles would miss.
+        # A publish cut short may still have committed. Unless a later run finds the mirror without titles, replay
+        # stops (track_titles_unchecked) until a granted run retries it, rather than stage packets whose renames
+        # the mirror's titles would miss.
         with db:
             db.execute("UPDATE track_title SET state='unchecked'")
         sql.seek(0)

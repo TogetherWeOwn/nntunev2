@@ -1361,6 +1361,9 @@ jobs:
           python3 -B containers/mb-import/tests/test_live_replay.py
           ReplayTest.test_postgres_rollback_retry_and_replay_noop
           ReplayTest.test_postgres_link_backfill_lets_replay_remove_backfilled_links
+          ReplayTest.test_postgres_titles_reach_a_store_seeded_without_names
+          ReplayTest.test_postgres_replay_stops_only_while_the_mirror_may_hold_unconfirmed_titles
+          ReplayTest.test_postgres_imported_titles_wait_for_track_names
 
 
   release-checks:
