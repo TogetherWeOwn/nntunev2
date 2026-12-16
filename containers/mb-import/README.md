@@ -528,8 +528,10 @@ with the next [production deploy](../../docs/ops.md#production-deploys)
 with an announced catalogue read window.
 
 0. After any change to it, install `staging_replay_deploy.py` from `main`
-   as root-owned 0755 `/usr/local/libexec/nntunev2-mb-staging`; every mode
-   but `rollback` refuses unless it matches the dispatched SHA's blob.
+   as root-owned 0755 `/usr/local/libexec/nntunev2-mb-staging` under the
+   dispatch lock, as [mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)
+   step 1 shows; every mode but `rollback` refuses unless it matches the
+   dispatched SHA's blob.
 1. Record which applier is enabled (normally `nntunev2-mb-replay.timer`;
    the export refresh timer must stay inactive while replay owns the
    checkpoint). Disable and stop it and wait until its service is inactive.

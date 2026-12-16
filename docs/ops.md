@@ -1299,7 +1299,11 @@ After a merge that changes the command, a mirror migration or the job code:
 
 1. As root on the replay host, install `main`'s
    `containers/mb-import/staging_replay_deploy.py` as root-owned 0755
-   `/usr/local/libexec/nntunev2-mb-staging`. Its `sha256sum` must equal
+   `/usr/local/libexec/nntunev2-mb-staging` under the dispatch lock:
+   `flock -n /var/lib/nntunev2-mb-staging/deploy.lock install -m 0755 staging_replay_deploy.py /usr/local/libexec/nntunev2-mb-staging`.
+   It fails while a dispatch runs, because an older command's dispatch keeps
+   running after its file is replaced and does not honour the new `rollback`.
+   The installed `sha256sum` must equal
    `git show origin/main:containers/mb-import/staging_replay_deploy.py | sha256sum`.
 2. Dispatch `rollback`.
 3. For a mirror migration, dispatch `mirror-plan`, have its approval merged,
