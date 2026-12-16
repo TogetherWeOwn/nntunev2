@@ -8,9 +8,10 @@ import re
 import sqlite3
 import subprocess
 import tempfile
+import time
 import tomllib
 import urllib.parse
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from pathlib import Path
 
 APPLIER_LOCKS = (Path("/var/lib/nntunev2-mb-replay/replay.lock"), Path("/var/lib/nntunev2-mb-refresh/refresh.lock"))
@@ -20,6 +21,8 @@ CONFIG = Path("/etc/nntunev2/mb-replay-deploy.json")
 WORK = Path("/var/lib/nntunev2-mb-replay")
 CODE = Path("/opt/nntunev2/mb-replay-staging")
 SERVICE = "nntunev2-mb-replay.service"
+UNITS = Path("/etc/systemd/system")
+START_TIMEOUT = 1900
 TIMER = "nntunev2-mb-replay.timer"
 MIGRATION = "migrations/0064_mb_cc0_refresh_state.sql"
 MIGRATION_SHA = "016fd75a3d8209117e06d5299bc8d57f89862557ba2a4244dd452c0d1124fe28"
@@ -55,10 +58,40 @@ MIRROR_SCHEMA = {
     "0100_mb_credit_and_year_indexes.sql": "5d845de764aea56df567b4889a8a343037f86dcba43c1d198d3487493bcf7436",
 }
 DISK_CAP = 50 * 1024 ** 3
+# titles-clear's export and clear each read or rewrite every titled row. The server cancels either statement at
+# this limit; psql waits a minute longer, for connecting and its transaction's short statements.
+TITLES_STATEMENT_LIMIT = 20 * 60
+TITLES_CLIENT_LIMIT = TITLES_STATEMENT_LIMIT + 60
+TITLE_CAP = 2 << 30
+COPY_ESCAPES = str.maketrans({"\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\v": "\\v",
+                              "\\": "\\\\"})
+TITLES = """SELECT l.gid,r.gid,m.position,t.position,t.name FROM track t JOIN medium m ON m.id=t.medium
+    JOIN recording r ON r.id=t.recording JOIN release l ON l.id=m.release WHERE t.name<>r.name
+    ORDER BY l.gid,m.position,t.position"""
+GRANT = "title-release.json"
+CAPACITY = "containers/mb-import/title-capacity.json"
+EVIDENCE_AGE = 12 * 3600
+EVIDENCE_SKEW = 600
+# The volume metric can trail the moment it is read, so a report counts only from this long after the appliers'
+# last write ended. An estimate: the metric's sample interval is unconfirmed.
+EVIDENCE_LAG = 300
+QUIET = "quiet.json"
+# A dispatch's marker, from its start until a stop removes it, and the mirror steps' plan receipt.
+ARMED = "armed"
+MIRROR_RECEIPT = "mirror-plan.json"
+VOLUME = {"database": "nntunev2-mb", "branch": "main"}
+MIRROR_METRICS = """SELECT json_build_object(
+    'database', pg_catalog.current_database(),
+    'database_bytes', pg_catalog.pg_database_size(pg_catalog.current_database()),
+    'mb_track_bytes', pg_catalog.pg_total_relation_size('public.mb_track'),
+    'archiver_failing', (SELECT coalesce(last_failed_time > coalesce(last_archived_time, '-infinity'), false)
+                         FROM pg_catalog.pg_stat_archiver),
+    'inactive_slots', (SELECT count(*) FROM pg_catalog.pg_replication_slots WHERE NOT active),
+    'read_at', floor(extract(epoch FROM pg_catalog.now()))::bigint)"""
 RUNNER = (".github/scripts/apply_migration.py", ".github/scripts/migration_history.py", "migrations/manifest.toml")
 APPROVALS = "containers/mb-import/mirror-approvals.json"
 SELF = "containers/mb-import/staging_replay_deploy.py"
-MIRROR_MODES = ("mirror-plan", "mirror-record", "mirror-apply")
+MIRROR_MODES = ("mirror-plan", "mirror-record", "mirror-apply", "titles-clear")
 MB = "c.relnamespace='public'::regnamespace AND left(c.relname,3)='mb_'"
 SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     SELECT string_agg(line, E'\n' ORDER BY line COLLATE "C") FROM (
@@ -88,11 +121,25 @@ def require(condition, reason):
         raise Refused(reason)
 
 
-def command(*args, env=ENV, data=None, timeout=30, cwd=None):
-    result = subprocess.run(args, input=data, capture_output=True, env=env, timeout=timeout, cwd=cwd)
-    if result.returncode:
+def command(*args, env=ENV, data=None, timeout=30, cwd=None, begin=nullcontext()):
+    """Run a command and return its output. A write passes `begin=unstopped(...)`, held while the command starts."""
+    with begin:
+        process = subprocess.Popen(args, stdin=None if data is None else subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, env=env, cwd=cwd)
+    stdout, _ = finish(process, data, timeout)
+    if process.returncode:
         raise Refused(f"{Path(args[0]).name}_failed")
-    return result.stdout
+    return stdout
+
+
+def finish(process, data, timeout):
+    """Feed and wait for a started command as subprocess.run does, killing it if the wait fails."""
+    with process:
+        try:
+            return process.communicate(data, timeout=timeout)
+        except BaseException:
+            process.kill()
+            raise
 
 
 def parse(request):
@@ -100,7 +147,7 @@ def parse(request):
     require(len(parts) in (2, 3) and parts[0] in ("plan", "apply", "rollback", *MIRROR_MODES), "invalid_request")
     mode, ref, *proof = parts
     require(re.fullmatch(r"[a-f0-9]{40}", ref), "invalid_ref")
-    require((mode in ("apply", "mirror-record", "mirror-apply")) == bool(proof), "incorrect_plan_argument")
+    require((mode not in ("plan", "rollback", "mirror-plan")) == bool(proof), "incorrect_plan_argument")
     if proof:
         require(re.fullmatch(r"[a-f0-9]{64}", proof[0]), "invalid_plan_digest")
     return mode, ref, proof[0] if proof else None
@@ -125,9 +172,9 @@ def connection(config, role):
             "PGGSSENCMODE": "disable"}
 
 
-def sql(env, statement, *, variables=()):
+def sql(env, statement, *, variables=(), begin=nullcontext(), timeout=30):
     return command("psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", *variables, env=env,
-                   data=statement.encode()).decode().strip()
+                   data=statement.encode(), begin=begin, timeout=timeout).decode().strip()
 
 
 def mirror_state(env):
@@ -157,6 +204,135 @@ def source_state(remote):
                 (len(next_packet) == 3 and next_packet[1] == "31" and seq == int(next_packet[0]) + 1 and outbox),
                 "source_checkpoint_diverged")
     return local
+
+
+def free(path):
+    disk = os.statvfs(path)
+    return disk.f_bavail * disk.f_frsize
+
+
+def pending_titles(local):
+    with closing(sqlite3.connect(f"{(WORK / 'source.sqlite').as_uri()}?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='track_title'").fetchone():
+            return None
+        if (db.execute("SELECT state FROM track_title").fetchone()[0] == "published" or
+                db.execute("SELECT 1 FROM track WHERE name IS NULL LIMIT 1").fetchone()):
+            return None
+        digest, rows, size = hashlib.sha256(local.encode()), 0, 0
+        for release, recording, medium, track, name in db.execute(TITLES):
+            line = "\t".join((release.lower(), recording.lower(), str(int(medium)), str(int(track)),
+                              name.translate(COPY_ESCAPES))).encode() + b"\n"
+            digest.update(line)
+            rows, size = rows + 1, size + len(line)
+    require(size + (1 << 20) <= TITLE_CAP, "title_backfill_too_large")
+    require(free(WORK) >= 2 * size, "insufficient_host_headroom")
+    return {"checkpoint": local, "titles": rows, "title_bytes": size, "title_digest": digest.hexdigest()}
+
+
+def titles_published():
+    with closing(sqlite3.connect(f"{(WORK / 'source.sqlite').as_uri()}?mode=ro", uri=True)) as db:
+        return db.execute("SELECT state FROM track_title").fetchone() == ("published",)
+
+
+def job_code(read):
+    return hashlib.sha256(json.dumps(
+        [hashlib.sha256(read(f"containers/mb-import/{name}")).hexdigest() for name in MODULES]).encode()).hexdigest()
+
+
+def count(value):
+    return type(value) is int and value >= 0
+
+
+def matching(pattern):
+    return lambda value: isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def flag(value):
+    return type(value) is bool
+
+
+EVIDENCE = {
+    "titles": {"ref": matching(r"[a-f0-9]{40}"), "job_code": matching(r"[a-f0-9]{64}"),
+               "checkpoint": matching(r"[0-9]+\|31\|[a-f0-9]{64}"), "titles": count, "title_bytes": count,
+               "title_digest": matching(r"[a-f0-9]{64}")},
+    "mirror": {"database": matching(r"[a-z0-9_-]+"), "database_bytes": count, "mb_track_bytes": count,
+               "archiver_failing": flag, "inactive_slots": count, "read_at": count, "pinned_host": flag},
+    "volume": {"database": matching(r"[a-z0-9_-]+"), "branch": matching(r"[a-z0-9_-]+"),
+               "identity": matching(r"[a-f0-9]{64}"), "capacity_bytes": count, "used_bytes": count, "read_at": count},
+}
+
+
+def evidence(report, now, settled=0):
+    """Why a preflight report cannot vouch for its titles at `now` on a mirror the appliers last wrote before
+    `settled`: missing, malformed, foreign or stale parts."""
+    reasons = []
+    for name, fields in EVIDENCE.items():
+        value = report.get(name)
+        if value is None:
+            reasons.append(f"missing_evidence:{name}")
+        elif not (isinstance(value, dict) and value.keys() == fields.keys()
+                  and all(valid(value[key]) for key, valid in fields.items())):
+            reasons.append(f"malformed_evidence:{name}")
+    if reasons:
+        return reasons
+    mirror, volume = report["mirror"], report["volume"]
+    read = (mirror["read_at"], volume["read_at"])
+    return [reason for reason, failed in (
+        ("unexpected_mirror_endpoint", not mirror["pinned_host"] or mirror["database"] != "postgres"),
+        ("unexpected_volume", {key: volume[key] for key in VOLUME} != VOLUME),
+        ("stale_evidence", now - min(read) > EVIDENCE_AGE or max(read) > now + EVIDENCE_SKEW or min(read) < settled + EVIDENCE_LAG),
+        ("unpaired_evidence", abs(read[0] - read[1]) > EVIDENCE_SKEW),
+    ) if failed]
+
+
+def room(titles, mirror, volume):
+    """Why the volume cannot take publishing these titles and clearing them again, and the bytes compared."""
+    # On PostgreSQL 18.7 with WAL archiving stalled, publishing, a checkpoint and clearing peaked at up to 2.48
+    # times mb_track (titles 8% of it). That held no checkpoint mid-publish; on a table larger than
+    # max_wal_size, only an archiver that keeps up bounds the WAL.
+    need = 3 * mirror["mb_track_bytes"] + 4 * titles["title_bytes"]
+    free = volume["capacity_bytes"] - volume["used_bytes"]
+    reasons = [reason for reason, failed in (
+        ("title_backfill_too_large", titles["title_bytes"] + (1 << 20) > TITLE_CAP),
+        ("wal_archiving_failing", mirror["archiver_failing"]),
+        ("replication_slot_retains_wal", mirror["inactive_slots"] > 0),
+        ("insufficient_mirror_headroom", need > free),
+    ) if failed]
+    return reasons, need, free
+
+
+def live_mirror(env):
+    return json.loads(sql(env, f"BEGIN READ ONLY; SET LOCAL statement_timeout='15s'; {MIRROR_METRICS}; ROLLBACK;"))
+
+
+def capacity(read, migrator, titles, settled, volume):
+    """The planned ref of the committed preflight report that vouches for exactly these titles on this mirror now,
+    measured on the volume `volume` names."""
+    # A database and branch of the same name in another organization read alike, so only the host's own pin, never
+    # the report, says which organization's volume counts.
+    require(matching(r"[a-f0-9]{64}")(volume), "volume_unpinned")
+    try:
+        report = json.loads(read(CAPACITY))
+    except Refused:
+        raise Refused("capacity_proof_missing") from None
+    except ValueError:
+        raise Refused("capacity_proof_malformed") from None
+    require(isinstance(report, dict) and report.get("verdict") == "pass", "capacity_proof_malformed")
+    # A report read before every earlier write ended misses what a failed one left behind.
+    reasons = evidence(report, int(time.time()), settled)
+    require(not any(reason.startswith(("missing_", "malformed_")) for reason in reasons), "capacity_proof_malformed")
+    require(report["volume"]["identity"] == volume, "unexpected_volume")
+    if reasons:
+        raise Refused(reasons[0])
+    require({**report["titles"], "ref": titles["ref"]} == titles, "capacity_proof_mismatch")
+    live = live_mirror(migrator)
+    # Whatever the mirror grew since the report was read is no longer free.
+    grown = max(0, live["database_bytes"] - report["mirror"]["database_bytes"])
+    reasons, _, _ = room(titles, live, {**report["volume"], "used_bytes": report["volume"]["used_bytes"] + grown})
+    if reasons:
+        raise Refused(reasons[0])
+    return report["titles"]["ref"]
 
 
 def runtime_role(env, migrator, check_grants=False):
@@ -199,7 +375,8 @@ def migrate(env, remote, role, read):
         {seed}
         GRANT SELECT, INSERT, UPDATE, DELETE ON {tables} TO :"replay_role";
         GRANT SELECT, UPDATE ON {CHECKPOINT} TO :"replay_role";
-        COMMIT;""", variables=("-v", f"replay_role={role}"))
+        COMMIT;""", variables=("-v", f"replay_role={role}"), begin=unstopped("stopped_during_apply"))
+    print(f"committed {'the mirror checkpoint and ' if create else ''}the replay role's grants")
 
 
 def publish(path, content, mode=0o644):
@@ -216,9 +393,10 @@ def publish(path, content, mode=0o644):
 
 
 def stop():
-    if (Path("/etc/systemd/system") / TIMER).exists():
+    (CODE / GRANT).unlink(missing_ok=True)
+    if (UNITS / TIMER).exists():
         command("systemctl", "disable", "--now", TIMER)
-    if (Path("/etc/systemd/system") / SERVICE).exists():
+    if (UNITS / SERVICE).exists():
         command("systemctl", "stop", SERVICE)
 
 
@@ -230,30 +408,105 @@ def unit_off(unit):
     return bool(inactive) and not enabled and "Job=" in output
 
 
+def settled(migrator, role):
+    """The mirror time from which nothing has written the mirror: when a plan or apply first saw its current
+    count of row writes with no session of the replay role open. An apply or mirror step that writes ends it."""
+    # A job killed mid-statement leaves its session writing until that statement ends. The count includes
+    # aborted writes and holds a session's writes once it closes. Unit state cannot stand in: systemd frees a
+    # finished unit that nothing references, and the record of that run with it.
+    for _ in range(5):
+        sessions, now, writes, tracked = sql(migrator, """BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
+            SELECT count(*) FILTER (WHERE usename = :'role'), floor(extract(epoch FROM now()))::bigint,
+                   (SELECT coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)
+                    FROM pg_catalog.pg_stat_user_tables WHERE schemaname = 'public'),
+                   current_setting('track_counts')
+            FROM pg_catalog.pg_stat_activity;
+            ROLLBACK;""", variables=("-v", f"role={role}")).split("|")
+        if sessions == "0":
+            break
+        time.sleep(1)
+    else:
+        raise Refused("replay_still_writing")
+    require(tracked == "on", "write_counts_untracked")
+    record = DEPLOY / QUIET
+    try:
+        quiet = json.loads(record.read_bytes())
+    except (OSError, ValueError):
+        quiet = None
+    if not (isinstance(quiet, dict) and quiet.get("writes") == writes):
+        quiet = {"since": int(now), "writes": writes}
+        publish(record, json.dumps(quiet).encode(), 0o600)
+    return quiet["since"]
+
+
 def check_credentials():
     for path in ("/home/ubuntu/secure-drop/metabrainz.env", "/etc/nntunev2/mb-replay-alert.url",
                  "/etc/nntunev2/musicbrainz-signing.gpg"):
         require(Path(path).is_file(), "missing_host_credential")
 
 
-def install(read, runtime):
-    CODE.mkdir(mode=0o755, parents=True, exist_ok=True)
-    for name in MODULES:
-        publish(CODE / name, read(f"containers/mb-import/{name}"), 0o755 if name == "live_alert.py" else 0o644)
+def install(read, runtime, titles):
+    grant = CODE / GRANT
+    grant.unlink(missing_ok=True)
+    files = {CODE / name: (read(f"containers/mb-import/{name}"), 0o755 if name == "live_alert.py" else 0o644)
+             for name in MODULES}
     for name in (SERVICE, TIMER):
         unit = read(f"containers/mb-import/{name}").replace(b"/opt/nntunev2/mb-import/", str(CODE).encode() + b"/")
-        publish(Path("/etc/systemd/system") / name, unit)
+        files[UNITS / name] = unit, 0o644
     def quoted(value):
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
     env_file = "".join(f"{key}={quoted(value)}\n" for key, value in runtime.items() if key.startswith("PG"))
-    publish(Path("/etc/nntunev2/mb-replay.env"), env_file.encode(), 0o600)
-    command("systemctl", "daemon-reload")
+    files[Path("/etc/nntunev2/mb-replay.env")] = env_file.encode(), 0o600
+    # Only the journal shows that this apply's cycle ran. A start that fails on a dependency, like a cycle that
+    # finds the replay lock held, leaves the unit inactive, and systemd may free a finished unit's record.
+    cursor = command("journalctl", "--lines=0", "--show-cursor", "--quiet").decode().removeprefix("-- cursor: ").strip()
+    # Installing takes moments, so it runs whole under the stop lock. A stop so finds none of this install
+    # written, or all of it with its first cycle queued, which the stop cancels or stops.
+    with unstopped("stopped_during_apply"):
+        CODE.mkdir(mode=0o755, parents=True, exist_ok=True)
+        for path, (content, mode) in files.items():
+            publish(path, content, mode)
+        command("systemctl", "daemon-reload")
+        if titles:
+            # The job publishes titles only while a grant matches the exact rows it is about to write
+            # to this target, so only this first cycle can publish them.
+            target = [runtime["PGHOST"], runtime["PGDATABASE"]]
+            publish(grant, json.dumps({**{key: titles[key] for key in ("title_digest", "titles", "title_bytes")},
+                                       "target": target, "expires": int(time.time()) + START_TIMEOUT + 60}).encode())
+        # Queued under the stop lock, so a later stop cancels or stops this cycle and none starts after it.
+        command("systemctl", "start", "--no-block", SERVICE)
     try:
-        command("systemctl", "start", SERVICE, timeout=1900)
-    except subprocess.TimeoutExpired:
-        # Stopping now could interrupt a SQLite write and leave a hot journal that the
-        # read-only plan cannot open. The timer is still disabled, so let the cycle finish.
-        raise FirstCycleRunning("first_cycle_still_running") from None
+        deadline = time.monotonic() + START_TIMEOUT
+        while not unit_off(SERVICE):
+            # Stopping now could interrupt a SQLite write and leave a hot journal that the
+            # read-only plan cannot open. The timer is still disabled, so let the cycle finish.
+            if time.monotonic() > deadline:
+                raise FirstCycleRunning("first_cycle_still_running")
+            time.sleep(2)
+        require((DEPLOY / ARMED).exists(), "stopped_during_apply")
+        state = command("systemctl", "show", "--property=ActiveState", SERVICE).decode().split()
+        require("ActiveState=inactive" in state, "first_cycle_failed")
+        # The job reports each cycle it runs on one line, which journald can store a moment after the unit stops.
+        # An earlier boot's entries can sort after the cursor by their clock, so only this boot's count.
+        for _ in range(5):
+            journal = command("journalctl", "--boot", f"--after-cursor={cursor}", f"--unit={SERVICE}", "--output=cat",
+                              "--quiet")
+            if any(cycle_report(line) for line in journal.splitlines()):
+                break
+            time.sleep(1)
+        else:
+            raise Refused("first_cycle_did_not_run")
+    finally:
+        grant.unlink(missing_ok=True)
+
+
+def cycle_report(line):
+    """Whether a journal line is the report the replay job prints for each cycle it runs."""
+    try:
+        report = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(report, dict) and report.get("job") == "mb-live-replay"
 
 
 def mirror_entries(read):
@@ -300,10 +553,11 @@ def apply_migration(read, ref, env, file, record_only):
         url = f"postgresql://{user}:{password}@{env['PGHOST']}:5432/postgres?sslmode=verify-full"
         args = ["python3", "-E", "-s", "-B", ".github/scripts/apply_migration.py", "--file", f"migrations/{file}",
                 "--applied-by", f"mb-mirror-migrate {ref}", "--expect-database", "postgres"]
-        result = subprocess.run(args + (["--record-only"] if record_only else []), capture_output=True, text=True,
-                                env={**ENV, "DATABASE_URL": url}, cwd=root, timeout=300)
-        print((result.stdout + result.stderr).strip())
-        require(result.returncode == 0, f"runner_refused_{file}")
+        with unstopped("stopped_during_mirror_step"):
+            runner = subprocess.Popen(args + (["--record-only"] if record_only else []), stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True, env={**ENV, "DATABASE_URL": url}, cwd=root)
+        print("".join(finish(runner, None, 300)).strip())
+        require(runner.returncode == 0, f"runner_refused_{file}")
 
 
 def quiet(migrator, remote):
@@ -323,10 +577,10 @@ def approved(read, mode, digest, planned_ref):
     fields = {"mode", "plan", "ref", "verdict", "model", "reference"}
     for item in document["approvals"]:
         require(isinstance(item, dict) and set(item) == fields and all(isinstance(v, str) for v in item.values())
-                and item["mode"] in MIRROR_MODES[1:] and re.fullmatch(r"[a-f0-9]{64}", item["plan"])
+                and item["mode"] in (*MIRROR_MODES[1:], "titles") and re.fullmatch(r"[a-f0-9]{64}", item["plan"])
                 and re.fullmatch(r"[a-f0-9]{40}", item["ref"]) and item["verdict"] == "approve"
                 and item["model"].strip() and item["reference"].strip(), "invalid_approvals")
-    return any(item["mode"] == mode and item["plan"] == digest and item["ref"] == planned_ref
+    return any(item["mode"] == mode and item["plan"] == digest and planned_ref in (None, item["ref"])
                for item in document["approvals"])
 
 
@@ -348,15 +602,17 @@ def applier_locks():
 
 
 def mirror(mode, ref, proof, read, migrator):
-    require(Path(__file__).read_bytes() == read(SELF),
-            "installed_command_differs_from_main")
-    receipt = DEPLOY / "mirror-plan.json"
+    receipt = DEPLOY / MIRROR_RECEIPT
     issued = {"nonce": os.urandom(16).hex(), "ref": ref}
     if mode != "mirror-plan":
-        require(receipt.is_file(), "stale_plan")
-        issued = json.loads(receipt.read_text())
-        require(proof == issued["plan"], "stale_plan")
-        receipt.unlink()
+        # Read and used under the stop lock, as apply reads its plan, so a stop withdraws it before or after.
+        with stopping():
+            require(receipt.is_file(), "stale_plan")
+            issued = json.loads(receipt.read_text())
+            require(proof == issued["plan"], "stale_plan")
+            receipt.unlink()
+        # These steps write, so a later capacity report must wait for the mirror to settle again.
+        (DEPLOY / QUIET).unlink(missing_ok=True)
     with applier_locks():
         locked_mirror(mode, ref, read, migrator, issued, receipt)
 
@@ -374,15 +630,21 @@ def locked_mirror(mode, ref, read, migrator, issued, receipt):
     digest = hashlib.sha256(json.dumps(
         ["mirror", issued["nonce"], issued["ref"], branch, code, entries, state, remote, owner]).encode()).hexdigest()
     if mode == "mirror-plan":
-        publish(receipt, json.dumps({**issued, "plan": digest}).encode(), 0o600)
+        with unstopped("stopped_during_plan"):
+            publish(receipt, json.dumps({**issued, "plan": digest}).encode(), 0o600)
         print(json.dumps({"plan": digest, "ref": ref, **plan}))
         return
     require(digest == issued["plan"], "stale_plan")
     require(approved(read, mode, digest, issued["ref"]), "plan_not_approved_on_main")
+    if mode == "titles-clear":
+        clear_titles(migrator, remote)
+        quiet(migrator, remote)
+        return
     step = plan["record"] if mode == "mirror-record" else plan["apply"]
     require(bool(step) and not (mode == "mirror-apply" and plan["record"]), "nothing_to_do_in_this_step")
     for file, sha in step:
         quiet(migrator, remote)
+        require((DEPLOY / ARMED).exists(), "stopped_during_mirror_step")
         apply_migration(read, ref, migrator, file, mode == "mirror-record")
         after = mirror_plan(migrator, entries)
         require(after["schema"] == (plan["schema"] if mode == "mirror-record" else file) and
@@ -391,15 +653,150 @@ def locked_mirror(mode, ref, read, migrator, issued, receipt):
     print(json.dumps({"applied": [file for file, _ in step], **after}))
 
 
+def clear_titles(migrator, remote):
+    """Back up and clear every mirror title and return a titled store to format 2, as one retryable step."""
+    store = WORK / "source.sqlite"
+    # A downgrade that a crash cut off leaves a hot journal, which no read-only read gets past. Opening the store
+    # for writing rolls it back, while the applier locks keep the replay job out.
+    with closing(sqlite3.connect(f"{store.as_uri()}?mode=rw", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        require(version <= 3, "unknown_store_format")
+        # A store that a start after a failed clear took back to format 3 has no names for a backup to keep.
+        named = version == 3 and db.execute("SELECT 1 FROM track WHERE name IS NOT NULL LIMIT 1").fetchone()
+    downgraded = version < 3
+    require(re.fullmatch(r"[0-9]+\|31\|[a-f0-9]{64}", remote) is not None and source_state(remote) == remote,
+            "checkpoints_differ")
+    sequence, _, snapshot = remote.split("|")
+    # Clearing rewrites every titled row, so it waits for an archiver and slots that let that WAL go.
+    live = live_mirror(migrator)
+    require(not live["archiver_failing"], "wal_archiving_failing")
+    require(not live["inactive_slots"], "replication_slot_retains_wal")
+    size = store.stat().st_size
+    # A backup is named for the titles and the store it holds, so an attempt reuses only one that holds both.
+    with store.open("rb") as source:
+        held = hashlib.file_digest(source, "sha256").hexdigest()
+    export = DEPLOY / "titles-clear.tsv"
+    # An export that a failed attempt cut off would count against the headroom, and this one replaces it.
+    export.unlink(missing_ok=True)
+    # The export, and until the store is downgraded the rollback journal of its downgrade, which holds at most the
+    # store and sits beside it. A store with names needs a copy too, unless an attempt that stopped kept one.
+    journal_room = 0 if downgraded else size
+    copy_room = size if named and not any(DEPLOY.glob(f"titles-clear-{sequence}-*-{held[:12]}/manifest.json")) else 0
+    require(free(DEPLOY) >= TITLE_CAP + journal_room + copy_room and free(WORK) >= journal_room,
+            "insufficient_host_headroom")
+    # The export and the backup take long, so a stop refuses before each; the downgrade's lock is the check a
+    # stop cannot slip past.
+    require((DEPLOY / ARMED).exists(), "stopped_during_mirror_step")
+    sql(migrator, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='{TITLES_STATEMENT_LIMIT}s';
+        COPY (SELECT release_mbid,medium_no,track_no,recording_mbid,title FROM public.mb_track
+              WHERE title IS NOT NULL ORDER BY release_mbid,medium_no,track_no) TO STDOUT;
+        ROLLBACK;""", variables=("-o", str(export)), timeout=TITLES_CLIENT_LIMIT)
+    with export.open("rb") as rows:
+        content = hashlib.file_digest(rows, "sha256").hexdigest()
+        rows.seek(0)
+        titled = sum(1 for _ in rows)
+    backup = DEPLOY / f"titles-clear-{sequence}-{content[:12]}-{held[:12]}"
+    if not (DEPLOY / ARMED).exists():
+        export.unlink()
+        raise Refused("stopped_during_mirror_step")
+    # A store without names has nothing of its own to keep, so the latest backup at this sequence holds what an
+    # earlier downgrade dropped: one of these titles, or any once the clear has committed and the export is empty.
+    if not named:
+        titles = content[:12] if titled else "*"
+        kept = sorted(DEPLOY.glob(f"titles-clear-{sequence}-{titles}-*/manifest.json"), key=os.path.getmtime)
+        backup = kept[-1].parent if kept else backup
+    if (backup / "manifest.json").is_file():
+        export.unlink()
+    else:
+        # Only a new backup copies the store; a retry reuses the one an attempt that stopped or failed had finished.
+        if free(DEPLOY) < size + journal_room:
+            export.unlink()
+            raise Refused("insufficient_host_headroom")
+        backup.mkdir(mode=0o700, exist_ok=True)
+        export.replace(backup / "titles.tsv")
+        with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as db, \
+                closing(sqlite3.connect(backup / "source.sqlite")) as copy:
+            db.backup(copy)
+        publish(backup / "manifest.json", json.dumps({"checkpoint": remote, "titles": titled, "sha256": content}).encode(),
+                0o600)
+    # The store forgets its titles before the mirror does. A store still marked published over a
+    # cleared mirror would replay titles into packets; a mirror still titled under an unnamed store
+    # stops replay with track_titles_unnamed until this step is retried.
+    owner = store.stat()
+    with closing(sqlite3.connect(store)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA synchronous=EXTRA")
+        with db:
+            with unstopped("stopped_during_mirror_step"):
+                db.execute("BEGIN IMMEDIATE")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            require(version <= 3, "unknown_store_format")
+            if version == 3:
+                db.execute("ALTER TABLE track DROP COLUMN name")
+                journal = Path(f"{store}-journal")
+                if journal.exists():
+                    # Should this process die now, the replay user must be able to roll the journal back.
+                    os.chown(journal, owner.st_uid, owner.st_gid)
+                db.execute("DROP TABLE track_title")
+                db.execute("PRAGMA user_version=2")
+                version = 2
+    print(json.dumps({"store_format": version}))
+    sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='10s'; SET LOCAL statement_timeout='{TITLES_STATEMENT_LIMIT}s';
+        SET LOCAL search_path = pg_catalog;
+        DO $$ DECLARE cleared bigint; BEGIN
+            IF NOT EXISTS (SELECT FROM {CHECKPOINT} WHERE singleton AND sequence={sequence} AND schema_sequence=31
+                           AND snapshot_sha256='{snapshot}' FOR UPDATE) THEN
+                RAISE EXCEPTION 'mirror checkpoint changed'; END IF;
+            LOCK TABLE public.mb_track IN SHARE ROW EXCLUSIVE MODE;
+            UPDATE public.mb_track SET title = NULL WHERE title IS NOT NULL;
+            GET DIAGNOSTICS cleared = ROW_COUNT;
+            IF cleared <> {titled} THEN RAISE EXCEPTION 'titles differ from the backup'; END IF;
+        END $$;
+        COMMIT;""", begin=unstopped("stopped_during_mirror_step"), timeout=TITLES_CLIENT_LIMIT)
+    print(json.dumps({"cleared": titled, "backup": backup.name, "store_format": version}))
+
+
+def stopping():
+    """The short lock that orders a stop against a dispatch arming, issuing a plan or starting a write."""
+    handle = (DEPLOY / "stop.lock").open("a")
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    return handle
+
+
+@contextmanager
+def unstopped(reason):
+    """The stop lock, held only while a plan is issued or a write starts, and only while no stop has come since
+    this dispatch armed. A stop so finds each write refused or under way, and one under way runs to its end.
+    Callers may refuse earlier, before preparing a write; this check is the one a stop cannot slip past."""
+    with stopping():
+        require((DEPLOY / ARMED).exists(), reason)
+        yield
+
+
 def run(request):
     mode, ref, proof = parse(request)
+    armed = DEPLOY / ARMED
+    receipt = DEPLOY / "plan.sha256"
+    if mode == "rollback":
+        # A stop never waits for a running dispatch. It disarms that dispatch, which then starts no write, and
+        # withdraws both plans, so none issued before the stop, or while it ran, authorizes a write after it.
+        with stopping():
+            armed.unlink(missing_ok=True)
+            for plan in (receipt, DEPLOY / MIRROR_RECEIPT):
+                plan.unlink(missing_ok=True)
+            stop()
+        print("staging timer disabled; checkpoints preserved; a running dispatch starts no further write")
+        return
     with (DEPLOY / "deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if mode == "rollback":
-            stop()
-            print("staging timer disabled; checkpoints preserved")
-            return
+        # One dispatch runs at a time, so the marker is this one's until a stop removes it. A plan read after
+        # arming was issued after any earlier stop.
+        with stopping():
+            issued = receipt.read_text().split() if mode == "apply" and receipt.is_file() else []
+            publish(armed, b"", 0o600)
         read = revision(ref)
+        require(Path(__file__).read_bytes() == read(SELF), "installed_command_differs_from_main")
         stat = CONFIG.lstat()
         require(stat.st_uid == 0 and stat.st_mode & 0o777 == 0o600 and not CONFIG.is_symlink(), "invalid_custody")
         config = json.loads(CONFIG.read_bytes())
@@ -411,25 +808,53 @@ def run(request):
         for unit in (SERVICE, TIMER, "nntunev2-mb-refresh.service", "nntunev2-mb-refresh.timer"):
             require(unit_off(unit), "competing_service_active")
         check_credentials()
-        remote = mirror_state(migrator)
-        local = source_state(remote)
-        owner = sql(migrator, "SELECT current_user;")
-        role = runtime_role(runtime, owner)
-        plan = hashlib.sha256(json.dumps([ref, remote, local, owner, role]).encode()).hexdigest()
-        receipt = DEPLOY / "plan.sha256"
-        if mode == "plan":
-            publish(receipt, plan.encode(), 0o600)
-            print(f"staging mirror 0064 and timer plan {plan}")
-            return
-        require(proof == plan == receipt.read_text(), "stale_plan")
+        # Released before install: the first cycle needs the replay lock and skips while it is held.
+        with applier_locks():
+            remote = mirror_state(migrator)
+            local = source_state(remote)
+            titles = None
+            if remote != "absent":
+                pending = mirror_plan(migrator, mirror_entries(read))
+                require(not pending["record"] and not pending["apply"], "mirror_migration_pending")
+                titles = pending_titles(local)
+                if titles:
+                    # The first cycle writes only the titles its report covers, so no packet may wait to go first.
+                    require(local == remote, "checkpoints_differ")
+                    titles.update(ref=ref, job_code=job_code(read))
+            owner = sql(migrator, "SELECT current_user;")
+            role = runtime_role(runtime, owner)
+            settled_at = settled(migrator, role)
+            # Each plan draws a nonce, so only the last plan since a stop can authorize an apply.
+            nonce = issued[0] if issued else os.urandom(16).hex()
+            plan = hashlib.sha256(json.dumps([nonce, ref, remote, local, owner, role, titles]).encode()).hexdigest()
+            if mode == "plan":
+                with unstopped("stopped_during_plan"):
+                    publish(receipt, f"{nonce} {plan}".encode(), 0o600)
+                if titles:
+                    print(json.dumps(titles))
+                print(f"staging mirror 0064 and timer plan {plan}")
+                return
+            require(len(issued) == 2 and proof == plan == issued[1], "stale_plan")
+            if titles:
+                require(approved(read, "titles", titles["title_digest"], None), "titles_not_approved_on_main")
+                planned = capacity(read, migrator, titles, settled_at, config.get("volume_identity"))
+                require(approved(read, "titles", titles["title_digest"], planned), "capacity_proof_mismatch")
+        require(armed.exists(), "stopped_during_apply")
+        # This apply writes from here, so a later capacity report must wait for the mirror to settle again.
+        (DEPLOY / QUIET).unlink(missing_ok=True)
         migrate(migrator, remote, role, read)
         require(runtime_role(runtime, owner, check_grants=True) == role, "replay_role_changed")
         try:
-            install(read, runtime)
+            install(read, runtime, titles)
             caught_up = mirror_state(migrator)
             require(int(caught_up.split("|")[0]) > 190836 and source_state(caught_up) == caught_up,
                     "first_cycle_not_committed")
-            command("systemctl", "enable", "--now", TIMER)
+            require(not titles or titles_published(), "titles_not_published")
+            with unstopped("stopped_during_apply"):
+                # The timer is persistent, so it would run at once for an hour it missed while off. Forgetting its
+                # last run leaves the next ordinary cycle to the next quarter past the hour.
+                command("systemctl", "clean", "--what=state", TIMER)
+                command("systemctl", "enable", "--now", TIMER)
         except FirstCycleRunning:
             raise
         except Exception:
