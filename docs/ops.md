@@ -1338,9 +1338,9 @@ store, the restored store and the restored mirror as
 [replay](../containers/mb-import/README.md#live-data-feed-replay) shows. Stop
 where it finds the pair from opposite sides; otherwise run `titles` or
 `titles-clear` as it says, so the restored mirror serves the titles the current
-one did, then restart through `plan` and `apply`. A re-import into a new empty mirror has no supported route yet: `plan`
-and the mirror steps refuse an empty database, and no mode seeds the checkpoint
-table the manifest leaves empty
+one did, then restart through `plan` and `apply`. A re-import into a new empty
+mirror has no supported route yet: `plan` and the mirror steps refuse an empty
+database, and no mode seeds the checkpoint table the manifest leaves empty
 ([track titles](../containers/mb-import/README.md#track-titles-0105)).
 
 **Pinning the volume.** A capacity report names the volume it measured by

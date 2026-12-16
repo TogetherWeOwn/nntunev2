@@ -594,7 +594,8 @@ that receipt exists. Keep the applier paused, re-apply exactly `0065`
 through the protected path first (any corrective migration only after
 it), then verify the `0065` receipt, its three schema effects and that
 the readers and the applier target the restored mirror, and judge the pair as
-[replay](#live-data-feed-replay) describes, before re-enabling the applier. The replay outbox can recover only one packet, so restoring the
+[replay](#live-data-feed-replay) describes, before re-enabling the applier.
+The replay outbox can recover only one packet, so restoring the
 database alone, or pairing it with a later replay state, makes replay
 stop on a diverged checkpoint. A re-import from the pinned CC0 export has no
 supported route yet ([track titles](#track-titles-0105)).
