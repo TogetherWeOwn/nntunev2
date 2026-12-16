@@ -1332,12 +1332,15 @@ The import and the export refresh load titles from a dump without this gate, so
 neither runs against a mirror that replay keeps: over such a mirror `import.sh`
 exits 0 but keeps every row replay made newer, and the old checkpoint. To
 recover a mirror, restore a backup with a copy of the store at the same
-checkpoint and from the same side of the last title release, `titles-clear` and
-link backfill, because none of them moves the checkpoint, then restart through
-`plan` and `apply`
-([replay](../containers/mb-import/README.md#live-data-feed-replay)). Without
-such a pair, re-import into a new database that the mirror steps build and seed
-before the import, and keep the old pair for rollback
+checkpoint, keeping the current pair to undo it. A release, `titles-clear` and
+the link backfill never move the checkpoint, so before `plan` read the current
+store, the restored store and the restored mirror as
+[replay](../containers/mb-import/README.md#live-data-feed-replay) shows. Stop
+where it finds the pair from opposite sides; otherwise run `titles` or
+`titles-clear` as it says, so the restored mirror serves the titles the current
+one did, then restart through `plan` and `apply`. Without such a pair, re-import
+into a new database that the mirror steps build and seed before the import, and
+keep the old pair for rollback
 ([track titles](../containers/mb-import/README.md#track-titles-0105)).
 
 **Pinning the volume.** A capacity report names the volume it measured by
@@ -1355,10 +1358,17 @@ digest, never a PlanetScale token. Before provisioning it:
 
 1. Set `ORG` to the PlanetScale organization that issued the host's
    `migrator` and `replay` credentials, not to a preflight's `PLANETSCALE_ORG`.
-2. Set `DATABASE` and `BRANCH` to the values `VOLUME` pins, then compute
-   `printf 'organizations/%s/databases/%s/branches/%s' "$ORG" "$DATABASE" "$BRANCH" | sha256sum`
-   on a machine other than the host. A second maintainer computes it again from
-   the organization's name in PlanetScale; both digests must agree.
+2. Set `DATABASE` and `BRANCH` to the values `VOLUME` pins. On a machine other
+   than the host, URL-quote the organization as the preflight does and compute
+   the digest:
+
+   ```sh
+   ORG_PATH=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$ORG")
+   printf 'organizations/%s/databases/%s/branches/%s' "$ORG_PATH" "$DATABASE" "$BRANCH" | sha256sum
+   ```
+
+   A second maintainer computes it again from the organization's name in
+   PlanetScale; both digests must agree.
 3. Run the preflight with a token of that organization. Its report's
    `volume.identity` must equal the digest.
 4. As root, add `"volume_identity": "<digest>"` to the config, keeping it root-owned 0600. The
