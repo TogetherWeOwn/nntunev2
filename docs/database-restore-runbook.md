@@ -92,7 +92,7 @@ forward-only (§4).
 | Bad migration applied (wrong column, bad default), data recoverable in place | Forward fix: new migration correcting it (`migrations/README.md:9`). No restore. |
 | Bad data written by app bug, rows reconstructable from logs/queues/sources | Forward fix: compensating write or re-ingest. No restore. |
 | Data deleted, corrupted, or encrypted-badly with no reconstructable source (failed migration destroyed rows, operator error dropped objects, storage-level corruption) | Restore under this runbook, then forward-converge (§4). |
-| MB mirror (`nntunev2-mb`) damaged or stale | Restore a backup together with a copy of the replay store at the same checkpoint and from the same side of the last title release or `titles-clear`. Without such a pair, re-import into a new database through the protected mirror steps and keep the old pair ([track titles](../containers/mb-import/README.md#track-titles-0105)). A backup or PITR restored without its store stops replay on a diverged checkpoint. |
+| MB mirror (`nntunev2-mb`) damaged or stale | Restore a backup together with a copy of the replay store at the same checkpoint and from the same side of the last title release, `titles-clear` and link backfill. Without such a pair, re-import into a new database through the protected mirror steps and keep the old pair ([track titles](../containers/mb-import/README.md#track-titles-0105)). A backup or PITR restored without its store stops replay on a diverged checkpoint. |
 | Unsure whether data is reconstructable | Treat as forward-fix lane first; open the restore authorization in parallel but do not execute §3 until reconstruction is ruled out in writing. |
 
 ## 2. Before anything: triage and freeze (no writes)
