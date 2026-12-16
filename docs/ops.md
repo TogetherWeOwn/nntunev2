@@ -1333,19 +1333,21 @@ neither runs against a mirror that replay keeps.
 `organizations/<org>/databases/nntunev2-mb/branches/main`. A database and
 branch of that name in another PlanetScale organization would otherwise read
 alike. `apply` accepts a report only when that digest equals `volume_identity` in
-the host's root-only `/etc/nntunev2/mb-replay-deploy.json`. Without it, every
-title release refuses (`volume_unpinned`); `rollback`, `titles-clear`, mirror
+the host's root-only `/etc/nntunev2/mb-replay-deploy.json`. Without it, or with
+anything but 64 lowercase hex characters, every title release refuses
+(`volume_unpinned`); `rollback`, `titles-clear`, mirror
 steps and releases without titles never read it. The host holds only this
 digest, never a PlanetScale token. Before provisioning it:
 
-1. Take `<org>` from the PlanetScale organization that issued the host's
-   `migrator` and `replay` credentials, not from a preflight's environment.
+1. Set `ORG` to the PlanetScale organization that issued the host's
+   `migrator` and `replay` credentials, not to a preflight's `PLANETSCALE_ORG`.
 2. Compute `printf 'organizations/%s/databases/nntunev2-mb/branches/main' "$ORG" | sha256sum`
    on a machine other than the host. A second maintainer computes it again from
    the organization's name in PlanetScale; both digests must agree.
 3. Run the preflight with a token of that organization. Its report's
    `volume.identity` must equal the digest.
-4. As root, add `"volume_identity": "<digest>"` to the config, keeping it root-owned 0600.
+4. As root, add `"volume_identity": "<digest>"` to the config, keeping it root-owned 0600. The
+   digest is the 64 characters `sha256sum` prints before ` -`.
 
 With the volume pinned, release titles:
 
@@ -1409,6 +1411,12 @@ hand. So if the first cycle does not publish,
 apply again. An older report is refused (`stale_evidence`). A retry after a lost
 commit changes no rows.
 
+At the 190836 seed the granted cycle publishes the titles but has no packet to
+replay, so `apply` still stops the timer with `first_cycle_not_committed`.
+Dispatch `plan` again. If it lists no titles, they were published: `apply` that
+plan once the feed has a newer packet, and its ordinary cycle replays past the
+seed and enables the timer. If it lists them again, retry as above.
+
 **Backing titles out.** Never clear titles as the mirror owner by hand.
 
 1. Dispatch `rollback`. `titles-clear` refuses while the store holds a packet the
@@ -1428,7 +1436,11 @@ commit changes no rows.
    titled store to format 2, then clears every title in one transaction guarded by the
    checkpoint. After a refusal or a lost connection, plan and dispatch it again: a
    retry keeps the first backup and finishes the step. Until it does, replay
-   stops with `track_titles_unnamed` rather than replay titles.
+   stops with `track_titles_unnamed` rather than replay titles. A backup
+   directory without `manifest.json` is a copy an attempt did not finish, and
+   that attempt changed neither the store nor the mirror. A retry copies it
+   again; if that refuses `insufficient_host_headroom`, remove the unfinished
+   directory as root while no dispatch runs, then retry.
 3. To retire the job code as well, revert only the job code on `main`, keep the
    mirror migration and its `MIRROR_SCHEMA` pin, then `plan` and `apply`. Kept
    job code names tracks again from a later export, as its notes describe.
