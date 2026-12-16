@@ -8,8 +8,9 @@ PGHOST, PGUSER and PGPASSWORD read the mirror's postgres database read only over
 system CA file, and
 PLANETSCALE_ORG, PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN read
 the pinned branch's volume. The report names that volume by the sha256 of
-organizations/<org>/databases/nntunev2-mb/branches/main, which `apply` compares
-with the host's pinned volume_identity. Exit 0 means the report passes; `apply` checks it again.
+organizations/<org>/databases/<database>/branches/<branch>, with the database and branch
+that VOLUME pins, which `apply` compares with the host's pinned volume_identity. Exit 0
+means the report passes; `apply` checks it again.
 """
 
 import hashlib
