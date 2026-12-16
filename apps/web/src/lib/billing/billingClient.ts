@@ -22,6 +22,7 @@ export interface SubscriptionDTO {
 		| 'paused'
 		| 'incomplete'
 		| 'incomplete_expired'
+		| 'assigned'
 		| null;
 	currentPeriodEnd: string | null;
 	graceUntil: string | null;
@@ -74,7 +75,8 @@ const SUBSCRIPTION_STATUSES = [
 	'unpaid',
 	'paused',
 	'incomplete',
-	'incomplete_expired'
+	'incomplete_expired',
+	'assigned'
 ] as const;
 
 const SUBSCRIPTION_STATES = ['no_subscription', 'active', 'lapsed'] as const;

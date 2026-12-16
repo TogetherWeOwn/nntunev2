@@ -1067,6 +1067,18 @@ rules. Unset the cohort setting to use the regular paid playback gate.
 When the deadline expires, the cohort setting continues to refuse Library
 and playback until a qualified configuration change restores access.
 
+The shared deadline cannot end one tester's access. For that, give each tester
+a plan under **Plans** on `/admin/track-requests`: create a hidden plan (for
+example `tester`), switch on its requests under **Plan features**, and assign
+it by email with no end date. Assigning never goes through checkout, and only
+the owner can assign a hidden plan. **End term** ends that one member's access
+at once. They can still sign in, but Library,
+catalogue, new playback and requests are refused with the lapsed paywall,
+including when the cohort lists their invite. The plan and every other
+assignment stay as they were. Each assignment keeps the price it was given, so
+a later price edit applies only to new assignments and plan changes. Member
+requests also need `REQUEST_FULFILMENT_PAID_MEMBERS=1` on the API Worker.
+
 Open `/admin/invites/issue`, choose **Single invite**, enter the recipient's
 email, and use **Create invite** and **Signup link**. Find the resulting row
 ID in `/admin/invites`. In `/signup`, use **Email**, **Invite code (if you
@@ -1177,6 +1189,13 @@ Member pages such as `/library` and `/artist/<id>` open on the site's own origin
 only: the preview sets `TEST_SITE_ORIGIN` to it, and the web Worker still
 verifies the cookie through the site's own API. Production and staging never set
 it, and any other value keeps member pages refused with a 404.
+
+The preview Worker also adds the bearer to `POST /api/test-codes`, so a walk can
+read the email code for an `example.test` mailbox and finish the real `/signup`
+or `/login` form, and the mint seam takes `"role": "admin"` to mint an owner.
+Previews switch member requests on and name a fixed request owner
+(`REQUEST_FULFILMENT_OWNER_ID`); the minted admin takes that id once, so later
+walks sign in as it by email code. The owner still enables requests per plan.
 
 Previews also carry a small invented catalogue (not MusicBrainz data): artists
 `e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with

@@ -319,7 +319,6 @@ pub fn playback_lease_slots_live_statement() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan_limits::PlanId;
 
     const NOW: u64 = 1_800_000_000;
 
@@ -361,13 +360,13 @@ mod tests {
     #[test]
     fn subscription_gate_reasons() {
         let entitled = EffectivePlan {
-            plan: PlanId::Plus,
+            plan: "plus".to_string(),
             entitled: true,
         };
         assert_eq!(subscription_refusal(&entitled, false), None);
         assert_eq!(subscription_refusal(&entitled, true), None);
         let closed = EffectivePlan {
-            plan: PlanId::Free,
+            plan: "free".to_string(),
             entitled: false,
         };
         assert_eq!(

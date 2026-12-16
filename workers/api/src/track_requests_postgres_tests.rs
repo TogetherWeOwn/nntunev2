@@ -182,12 +182,20 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .await
         .unwrap();
     let monthly = Allowance::Monthly {
-        plan_id: "plus",
+        plan_id: "plus".into(),
         limit: 2,
     };
-    let created = create_on(&mut client, MEMBER, &song_a, monthly, month, NOW, "req-a")
-        .await
-        .unwrap();
+    let created = create_on(
+        &mut client,
+        MEMBER,
+        &song_a,
+        monthly.clone(),
+        month,
+        NOW,
+        "req-a",
+    )
+    .await
+    .unwrap();
     assert_eq!(created, CreateOutcome::Created("req-a".into()));
     let failed = serde_json::json!({
         "request_id": "req-a", "target": {"kind": "recording", "mbid": SONG_A},
@@ -200,7 +208,16 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
          INSERT INTO fulfilment_job_requests (request_id, job_id) VALUES ('req-a', 'req-a');"
     );
     client.batch_execute(&stuck).await.unwrap();
-    let refused = create_on(&mut client, OTHER, &song_a, monthly, month, NOW, "req-x").await;
+    let refused = create_on(
+        &mut client,
+        OTHER,
+        &song_a,
+        monthly.clone(),
+        month,
+        NOW,
+        "req-x",
+    )
+    .await;
     assert_eq!(refused.unwrap(), CreateOutcome::NotFindable);
     assert_eq!(usage_on(&client, OTHER, month).await.unwrap(), 0);
     let states = member_job_states_on(&client, MEMBER).await.unwrap();
@@ -211,30 +228,62 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     let unstick = "DELETE FROM fulfilment_job_requests WHERE request_id = 'req-a';
                    DELETE FROM fulfilment_jobs WHERE request_id = 'req-a';";
     client.batch_execute(unstick).await.unwrap();
-    let joined = create_on(&mut client, OTHER, &song_a, monthly, month, NOW, "req-x")
-        .await
-        .unwrap();
+    let joined = create_on(
+        &mut client,
+        OTHER,
+        &song_a,
+        monthly.clone(),
+        month,
+        NOW,
+        "req-x",
+    )
+    .await
+    .unwrap();
     assert_eq!(joined, CreateOutcome::Joined("req-a".into()));
     assert_eq!(usage_on(&client, OTHER, month).await.unwrap(), 1);
     assert_eq!(supporters_of_request(&client, "req-a").await, 2);
-    let repeat = create_on(&mut client, MEMBER, &song_a, monthly, month, NOW, "req-y")
-        .await
-        .unwrap();
+    let repeat = create_on(
+        &mut client,
+        MEMBER,
+        &song_a,
+        monthly.clone(),
+        month,
+        NOW,
+        "req-y",
+    )
+    .await
+    .unwrap();
     assert_eq!(repeat, CreateOutcome::AlreadySupporting("req-a".into()));
     assert_eq!(usage_on(&client, MEMBER, month).await.unwrap(), 1);
 
     let song_b = target(TargetKind::Recording, SONG_B);
     let release = target(TargetKind::Release, RELEASE);
     assert_eq!(
-        create_on(&mut client, MEMBER, &song_b, monthly, month, NOW, "req-b")
-            .await
-            .unwrap(),
+        create_on(
+            &mut client,
+            MEMBER,
+            &song_b,
+            monthly.clone(),
+            month,
+            NOW,
+            "req-b"
+        )
+        .await
+        .unwrap(),
         CreateOutcome::Created("req-b".into())
     );
     assert_eq!(
-        create_on(&mut client, MEMBER, &release, monthly, month, NOW, "req-r")
-            .await
-            .unwrap(),
+        create_on(
+            &mut client,
+            MEMBER,
+            &release,
+            monthly.clone(),
+            month,
+            NOW,
+            "req-r"
+        )
+        .await
+        .unwrap(),
         CreateOutcome::QuotaExhausted { used: 2, limit: 2 }
     );
     assert_eq!(
@@ -243,7 +292,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             MEMBER,
             &release,
             Allowance::Monthly {
-                plan_id: "max",
+                plan_id: "max".into(),
                 limit: 40
             },
             month,
@@ -263,7 +312,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             MEMBER,
             &release,
             Allowance::Monthly {
-                plan_id: "plus",
+                plan_id: "plus".into(),
                 limit: 3,
             },
             month,
@@ -281,7 +330,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             MEMBER,
             &release,
             Allowance::Monthly {
-                plan_id: "plus",
+                plan_id: "plus".into(),
                 limit: 0
             },
             month,
@@ -490,9 +539,17 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     let other_states = target_states_on(&client, OTHER, &wanted).await.unwrap();
     assert!(other_states.iter().any(|s| s.mbid == SONG_B && s.available));
     assert_eq!(
-        create_on(&mut client, OTHER, &song_b, monthly, month, NOW, "req-o")
-            .await
-            .unwrap(),
+        create_on(
+            &mut client,
+            OTHER,
+            &song_b,
+            monthly.clone(),
+            month,
+            NOW,
+            "req-o"
+        )
+        .await
+        .unwrap(),
         CreateOutcome::AlreadyAvailable
     );
 
@@ -512,7 +569,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             &mut client,
             MEMBER,
             &song_a,
-            monthly,
+            monthly.clone(),
             month,
             NOW,
             "req-again"
@@ -627,7 +684,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             &mut client,
             MEMBER,
             &song_b,
-            monthly,
+            monthly.clone(),
             (NOW + 1, month.1),
             NOW,
             "req-off"
@@ -945,13 +1002,16 @@ async fn concurrent_spends_serialize_on_user_and_target_locks() {
         .await
         .unwrap();
     let pro = Allowance::Monthly {
-        plan_id: "pro",
+        plan_id: "pro".into(),
         limit: 1,
     };
 
     let outcomes = hold_then_release(
         &format!("SELECT 1 FROM users WHERE id = '{C1}' FOR UPDATE"),
-        vec![(C1, X, pro, "race-x"), (C1, Y, pro, "race-y")],
+        vec![
+            (C1, X, pro.clone(), "race-x"),
+            (C1, Y, pro.clone(), "race-y"),
+        ],
     )
     .await;
     assert!(outcomes.contains(&CreateOutcome::QuotaExhausted { used: 1, limit: 1 }));
@@ -1181,7 +1241,7 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
 
     const STALE: (u64, u64) = (0, 1);
     let pro = Allowance::Monthly {
-        plan_id: "pro",
+        plan_id: "pro".into(),
         limit: 1,
     };
     let spent = CreateOutcome::QuotaExhausted { used: 1, limit: 1 };
@@ -1190,7 +1250,7 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         (Y, "rq-y", spent),
     ] {
         let wanted = target(TargetKind::Recording, mbid);
-        let made = create_on(&mut client, Q, &wanted, pro, STALE, NOW, id).await;
+        let made = create_on(&mut client, Q, &wanted, pro.clone(), STALE, NOW, id).await;
         assert_eq!(made.unwrap(), outcome);
     }
     let created = "rq-x";
@@ -1202,7 +1262,7 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
     client.batch_execute(&decline).await.unwrap();
     assert_eq!(usage_on(&client, Q, window).await.unwrap(), 0);
     let wanted = target(TargetKind::Recording, W);
-    let retry = create_on(&mut client, Q, &wanted, pro, STALE, NOW, "rq-w").await;
+    let retry = create_on(&mut client, Q, &wanted, pro.clone(), STALE, NOW, "rq-w").await;
     assert_eq!(retry.unwrap(), CreateOutcome::Created("rq-w".into()));
 
     client
@@ -1214,7 +1274,7 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         .iter()
         .any(|row| row.plan_id == "pro" && row.monthly_quota == Some(-1)));
     let wanted = target(TargetKind::Recording, X);
-    let open = create_on(&mut client, Q, &wanted, pro, STALE, NOW, "rq-x2").await;
+    let open = create_on(&mut client, Q, &wanted, pro.clone(), STALE, NOW, "rq-x2").await;
     assert_eq!(open.unwrap(), CreateOutcome::Created("rq-x2".into()));
     assert_eq!(usage_on(&client, Q, window).await.unwrap(), 2);
     for bad in [-2, 10_001] {
@@ -1232,12 +1292,15 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         .unwrap();
     let cap = Allowance::Service { limit: 1 };
     let month = month_window(NOW);
-    let ask = |user: &'static str, mbid, id| async move {
-        let wanted = target(TargetKind::Recording, mbid);
-        let mut db = connect_to("nntune_request_quota_ci").await;
-        create_on(&mut db, user, &wanted, cap, month, NOW, id)
-            .await
-            .unwrap()
+    let ask = |user: &'static str, mbid, id| {
+        let cap = cap.clone();
+        async move {
+            let wanted = target(TargetKind::Recording, mbid);
+            let mut db = connect_to("nntune_request_quota_ci").await;
+            create_on(&mut db, user, &wanted, cap, month, NOW, id)
+                .await
+                .unwrap()
+        }
     };
     assert_eq!(ask("rq-plain", Y, "rq-p").await, CreateOutcome::NotEligible);
     assert_eq!(
@@ -1263,3 +1326,6 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         CreateOutcome::Created("rq-b4".into())
     );
 }
+
+#[path = "owner_plans_postgres_tests.rs"]
+mod owner_plans;

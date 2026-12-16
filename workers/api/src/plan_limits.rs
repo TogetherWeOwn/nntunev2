@@ -11,69 +11,18 @@ pub const DAILY_INGEST_LIMIT: u32 = 5;
 pub const PLAN_LIMIT_MESSAGE: &str = "plan limit reached";
 pub const RATE_LIMIT_MESSAGE: &str = "too many requests";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PlanId {
-    Free,
-    Plus,
-    Pro,
-    Max,
-}
-
-impl PlanId {
-    pub fn all() -> [PlanId; 4] {
-        [PlanId::Free, PlanId::Plus, PlanId::Pro, PlanId::Max]
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PlanId::Free => "free",
-            PlanId::Plus => "plus",
-            PlanId::Pro => "pro",
-            PlanId::Max => "max",
-        }
-    }
-
-    pub fn parse_id(id: &str) -> Option<PlanId> {
-        match id {
-            "free" => Some(PlanId::Free),
-            "plus" => Some(PlanId::Plus),
-            "pro" => Some(PlanId::Pro),
-            "max" => Some(PlanId::Max),
-            _ => None,
-        }
-    }
-
-    pub fn caps(self) -> PlanCaps {
-        match self {
-            PlanId::Free => PlanCaps {
-                stream_seconds_month: 0,
-                max_concurrent_streams: 1,
-            },
-            PlanId::Plus => PlanCaps {
-                stream_seconds_month: 100 * 3600,
-                max_concurrent_streams: 1,
-            },
-            PlanId::Pro => PlanCaps {
-                stream_seconds_month: 300 * 3600,
-                max_concurrent_streams: 1,
-            },
-            PlanId::Max => PlanCaps {
-                stream_seconds_month: 750 * 3600,
-                max_concurrent_streams: 1,
-            },
-        }
-    }
-}
-
-pub fn resolve_or_free(id: &str) -> PlanId {
-    PlanId::parse_id(id).unwrap_or(PlanId::Free)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlanCaps {
     pub stream_seconds_month: u64,
     pub max_concurrent_streams: u32,
 }
+
+/// Caps for a member with no entitlement. Every entitled plan's caps come
+/// from its `plans` row.
+pub const FREE_CAPS: PlanCaps = PlanCaps {
+    stream_seconds_month: 0,
+    max_concurrent_streams: 1,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitDimension {
@@ -211,14 +160,10 @@ fn deny_plan(dimension: LimitDimension, caps: &PlanCaps) -> Decision {
 
 pub fn check_ingest_write(ingest_today: u32) -> Decision {
     if ingest_today >= DAILY_INGEST_LIMIT {
-        deny_plan(LimitDimension::IngestDay, &PlanId::Free.caps())
+        deny_plan(LimitDimension::IngestDay, &FREE_CAPS)
     } else {
         Decision::Allow
     }
-}
-
-pub fn check_stream_hours(plan: PlanId, stream_seconds_month: u64) -> Decision {
-    check_stream_hours_with_caps(&plan.caps(), stream_seconds_month)
 }
 
 pub fn check_stream_hours_with_caps(caps: &PlanCaps, stream_seconds_month: u64) -> Decision {
@@ -257,12 +202,11 @@ pub fn deny_track_requests_month(monthly_quota: u32) -> Denial {
     )
 }
 
-pub fn check_concurrent(plan: PlanId, concurrent_now: u32) -> Decision {
-    let caps = plan.caps();
+pub fn check_concurrent_with_caps(caps: &PlanCaps, concurrent_now: u32) -> Decision {
     if concurrent_now >= caps.max_concurrent_streams {
         Decision::Deny(Denial::rate_limited(
             LimitDimension::Concurrent,
-            LimitDimension::Concurrent.cap_value(&caps),
+            LimitDimension::Concurrent.cap_value(caps),
             LimitDimension::Concurrent.reset_hint(),
             CONCURRENT_RETRY_AFTER_SECS,
         ))
@@ -276,91 +220,40 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    #[test]
-    fn caps_match_adr_0004_decision_table() {
-        let doc = include_str!("../../../docs/adr/0004-plan-matrix.md");
-        for plan in PlanId::all() {
-            assert_eq!(PlanId::parse_id(plan.as_str()), Some(plan));
-        }
-        let mut seen = HashSet::new();
-        for line in doc.lines().filter(|l| l.starts_with('|')) {
-            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-            if cells.len() < 5 || !cells[2].starts_with('$') {
-                continue;
-            }
-            let plan = match cells[1] {
-                p if p.starts_with("Free") => PlanId::Free,
-                "Plus" => PlanId::Plus,
-                "Pro" => PlanId::Pro,
-                "Max" => PlanId::Max,
-                _ => continue,
-            };
-            let stream_hrs: u64 = cells[3]
-                .replace(',', "")
-                .parse()
-                .expect("ADR stream hrs parses");
-            let concurrent: u32 = cells[4].parse().expect("ADR concurrent parses");
-            let caps = plan.caps();
-            assert_eq!(
-                caps.stream_seconds_month,
-                stream_hrs * 3600,
-                "{plan:?} stream"
-            );
-            assert_eq!(
-                caps.max_concurrent_streams, concurrent,
-                "{plan:?} concurrent"
-            );
-            seen.insert(plan);
-        }
-        assert_eq!(seen.len(), 4, "ADR table must pin all four rows");
-    }
+    const PLUS: PlanCaps = PlanCaps {
+        stream_seconds_month: 100 * 3600,
+        max_concurrent_streams: 1,
+    };
+    const WIDE: PlanCaps = PlanCaps {
+        stream_seconds_month: 3600,
+        max_concurrent_streams: 3,
+    };
 
     #[test]
-    fn unknown_plan_ids_fail_closed_to_free() {
-        for unknown in [
-            "",
-            "FREE",
-            "pro-5x",
-            "pro-20x",
-            "pro-20",
-            "enterprise",
-            "free ",
-        ] {
-            assert_eq!(PlanId::parse_id(unknown), None, "{unknown:?}");
-            assert_eq!(resolve_or_free(unknown), PlanId::Free, "{unknown:?}");
-        }
-        let free = PlanId::Free.caps();
-        assert_eq!(free.stream_seconds_month, 0);
-        for plan in PlanId::all() {
-            let caps = plan.caps();
-            assert!(caps.stream_seconds_month >= free.stream_seconds_month);
-            assert!(caps.max_concurrent_streams >= free.max_concurrent_streams);
-        }
-        assert!(!check_stream_hours(PlanId::Free, 0).is_allow());
+    fn free_caps_allow_no_streaming() {
+        assert_eq!(FREE_CAPS.stream_seconds_month, 0);
+        assert!(!check_stream_hours_with_caps(&FREE_CAPS, 0).is_allow());
     }
 
     #[test]
     fn caps_matrix_under_at_over_per_dimension() {
-        for plan in PlanId::all() {
-            let caps = plan.caps();
+        for caps in [FREE_CAPS, PLUS, WIDE] {
             if caps.stream_seconds_month > 0 {
-                assert!(check_stream_hours(plan, 0).is_allow());
-                assert!(check_stream_hours(plan, caps.stream_seconds_month - 1).is_allow());
+                assert!(check_stream_hours_with_caps(&caps, 0).is_allow());
+                assert!(
+                    check_stream_hours_with_caps(&caps, caps.stream_seconds_month - 1).is_allow()
+                );
             }
-            assert!(!check_stream_hours(plan, caps.stream_seconds_month).is_allow());
-            assert!(
-                !check_stream_hours(plan, caps.stream_seconds_month.saturating_add(1)).is_allow()
-            );
-            assert!(!check_stream_hours(plan, u64::MAX).is_allow());
-            assert!(check_concurrent(plan, 0).is_allow());
+            assert!(!check_stream_hours_with_caps(&caps, caps.stream_seconds_month).is_allow());
+            assert!(!check_stream_hours_with_caps(&caps, u64::MAX).is_allow());
+            assert!(check_concurrent_with_caps(&caps, 0).is_allow());
             if caps.max_concurrent_streams > 1 {
-                assert!(check_concurrent(plan, caps.max_concurrent_streams - 1).is_allow());
+                assert!(
+                    check_concurrent_with_caps(&caps, caps.max_concurrent_streams - 1).is_allow()
+                );
             }
-            assert!(!check_concurrent(plan, caps.max_concurrent_streams).is_allow());
-            assert!(
-                !check_concurrent(plan, caps.max_concurrent_streams.saturating_add(1)).is_allow()
-            );
-            assert!(!check_concurrent(plan, u32::MAX).is_allow());
+            assert!(!check_concurrent_with_caps(&caps, caps.max_concurrent_streams).is_allow());
+            assert!(!check_concurrent_with_caps(&caps, u32::MAX).is_allow());
         }
         assert!(check_ingest_write(0).is_allow());
         assert!(check_ingest_write(DAILY_INGEST_LIMIT - 1).is_allow());
@@ -375,14 +268,14 @@ mod tests {
 
     #[test]
     fn stream_month_hard_stops_at_cap() {
-        let denial = check_stream_hours(PlanId::Plus, 100 * 3600)
+        let denial = check_stream_hours_with_caps(&PLUS, 100 * 3600)
             .denial()
             .expect("at-cap stream hours must deny");
         assert_eq!((denial.status, denial.code), (402, "plan_limit_exceeded"));
         assert_eq!(denial.dimension, LimitDimension::StreamHours);
         assert_eq!(denial.limit_value, 100);
         assert_eq!(denial.reset_hint, "next-utc-month");
-        assert!(check_stream_hours(PlanId::Plus, 100 * 3600 - 1).is_allow());
+        assert!(check_stream_hours_with_caps(&PLUS, 100 * 3600 - 1).is_allow());
     }
 
     #[test]
@@ -403,7 +296,7 @@ mod tests {
 
     #[test]
     fn lease_denial_carries_the_live_retry_after() {
-        let caps = PlanId::Plus.caps();
+        let caps = PLUS;
         let denial = deny_concurrent_lease(&caps, 37);
         assert_eq!((denial.status, denial.code), (429, "rate_limited"));
         assert_eq!(denial.dimension, LimitDimension::Concurrent);
@@ -418,9 +311,8 @@ mod tests {
     fn refusal_headers_name_limit_and_reset_with_retry_after_on_429() {
         let d402 = check_ingest_write(DAILY_INGEST_LIMIT).denial().unwrap();
         assert_plan_headers(&d402, 402);
-        for plan in PlanId::all() {
-            let caps = plan.caps();
-            let d429 = check_concurrent(plan, caps.max_concurrent_streams)
+        for caps in [FREE_CAPS, PLUS, WIDE] {
+            let d429 = check_concurrent_with_caps(&caps, caps.max_concurrent_streams)
                 .denial()
                 .unwrap();
             assert_plan_headers(&d429, 429);
@@ -458,7 +350,7 @@ mod tests {
         assert_eq!(v402["message"], PLAN_LIMIT_MESSAGE);
         assert_eq!(v402["retryable"], false);
         assert_eq!(v402[UPGRADE_KEY], UPGRADE_URL);
-        let d429 = check_concurrent(PlanId::Free, 1).denial().unwrap();
+        let d429 = check_concurrent_with_caps(&FREE_CAPS, 1).denial().unwrap();
         let v429: serde_json::Value = serde_json::from_str(&d429.body_json()).unwrap();
         assert_eq!(v429["code"], "rate_limited");
         assert_eq!(v429["message"], RATE_LIMIT_MESSAGE);

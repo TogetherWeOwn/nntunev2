@@ -3,7 +3,6 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import {
-		listSelectablePlans,
 		planFromDTO,
 		formatPricePerMonth,
 		planButtonName,
@@ -16,7 +15,8 @@
 		signupUrlForCheckoutFailure
 	} from '#lib/billing/billingClient.js';
 
-	let plans = $state<Plan[]>(listSelectablePlans());
+	let plans = $state<Plan[]>([]);
+	let loaded = $state(false);
 	let mounted = $state(false);
 	let checkoutError: string | null = $state(null);
 	let pendingPlan: string | null = $state(null);
@@ -32,7 +32,8 @@
 			const hydrated = dtos
 				.map((dto) => planFromDTO(dto))
 				.filter((plan): plan is Plan => plan !== undefined && plan.id !== 'free');
-			plans = hydrated.length ? hydrated : plans.map((plan) => ({ ...plan, selectable: false }));
+			plans = hydrated;
+			loaded = true;
 		} catch {} finally {
 			if (alive) mounted = true;
 		}
@@ -66,7 +67,7 @@
 	<title>Plans and pricing — NNTune v2</title>
 	<meta
 		name="description"
-		content="NNTune v2 plans: Plus, Pro and Max. Every plan includes the full catalogue and lossless audio — plans differ in monthly listening hours. No overage bills, ever."
+		content="NNTune v2 plans. Every plan includes the full catalogue and lossless audio — plans differ in monthly listening hours. No overage bills, ever."
 	/>
 </svelte:head>
 
@@ -81,6 +82,12 @@
 
 	{#if checkoutError}
 		<p role="alert">{checkoutError}</p>
+	{/if}
+
+	{#if mounted && plans.length === 0}
+		<p role={loaded ? 'status' : 'alert'}>
+			{loaded ? 'No plans are open right now.' : 'Could not load plans. Try again in a moment.'}
+		</p>
 	{/if}
 
 	<ul class="plan-grid" role="list">
