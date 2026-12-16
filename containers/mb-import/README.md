@@ -998,11 +998,11 @@ track name. Until every track is named, replay publishes no titles at all, so
 no release shows a mix of track and recording titles.
 
 To finish the upgrade, fetch a full export whose `REPLICATION_SEQUENCE` lies
-between `since` and the store's sequence. For a fresh store the Rank 157
-archive qualifies. The export's track table must hold
-every unnamed track at the same recording, medium and position. Check free
-disk first: the fill extracts the export's track table and rewrites every
-unnamed track row in one SQLite transaction. Then, with the timer stopped, run
+between `since` and the store's sequence. A store prepared from the Rank 157
+archive can use that archive before its first replay; a store that has already
+replayed needs an export published after the upgrade. The export's track table
+must hold every unnamed track at the same recording, medium and position. Then,
+with the timer stopped, run
 `python3 -B live_job.py --work <dir> titles <mbdump.tar.bz2>`. Any unnamed
 track the export cannot name refuses the whole fill (`track_names_incomplete`).
 An export outside the window refuses with `track_name_dump_out_of_range`. The
@@ -1014,8 +1014,30 @@ The backfill script is capped at 2 GiB (`title_backfill_too_large`). Count
 the differing titles in the export's curated `mbdump-track.tsv` before
 starting.
 
-Rollback, with the timer stopped:
-1. Downgrade the store with `ALTER TABLE track DROP COLUMN name; DROP TABLE track_title; PRAGMA user_version=2;`.
-2. Drop the column with a forward migration (`ALTER TABLE public.mb_track DROP COLUMN title`). The schema digest then returns to the 0100 pin.
-3. Reinstall the previous job code.
+A mirror imported by this ETL already holds titles, so run `titles` with the
+import's export before the first replay. A packet replayed earlier keeps the
+old title of a track it renames, and once the store is named the run stops
+with `mirror differs from the title backfill`. To recover, stop the timer,
+clear the titles as in rollback step 1 below, run `titles` if it has not run,
+and start the timer. The next run publishes every title.
+
+Check free disk first. The fill extracts the export's `mbdump/track` member
+into the work directory (`tar -tvjf` lists its size), and its journal and the
+new names take about 25 bytes per track plus the names, so keep the archive
+on another disk. On the mirror, the publish writes WAL of up to about twice
+`pg_total_relation_size('public.mb_track')` (1.8 times in the synthetic run)
+plus about 100 bytes of new row version per title.
+
+Rollback keeps the column: a migration dropping it fails the rollback-safety
+gate, because other tables still use the name `title`. With the timer stopped:
+1. As the mirror owner, in a read window, run
+   `UPDATE public.mb_track SET title = NULL WHERE title IS NOT NULL`. The
+   previous code never writes titles, so a title it left behind would stay on a
+   track that moves to another recording. This writes about as much WAL as the
+   publish.
+2. Downgrade the store with `ALTER TABLE track DROP COLUMN name; DROP TABLE track_title; PRAGMA user_version=2;`.
+3. Reinstall the previous job code. The schema stays at the 0105 pin.
+
+To go forward again, reinstall this code and run `titles` with an export
+published after the reinstall, because the upgrade records a new `since`.
 

@@ -7,7 +7,8 @@
 -- The column is nullable with no default, so adding it neither rewrites nor
 -- scans mb_track, and applying the file again changes nothing. The protected
 -- mirror modes refuse any mirror whose schema differs from the reviewed pins.
--- Rollback is a forward migration dropping the column.
+-- Rollback keeps the column and clears the titles
+-- (containers/mb-import/README.md).
 SET search_path = public, pg_catalog;
 
 ALTER TABLE public.mb_track ADD COLUMN IF NOT EXISTS title TEXT;
