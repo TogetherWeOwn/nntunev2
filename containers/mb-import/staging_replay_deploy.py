@@ -627,6 +627,11 @@ def locked_mirror(mode, ref, read, migrator, issued, receipt):
 
 def clear_titles(migrator, remote):
     """Back up and clear every mirror title and return the store to format 2, as one retryable step."""
+    store = WORK / "source.sqlite"
+    # A downgrade that a crash cut off leaves a hot journal, which no read-only read gets past. Opening the store
+    # for writing rolls it back, while the applier locks keep the replay job out.
+    with closing(sqlite3.connect(f"{store.as_uri()}?mode=rw", uri=True)) as db:
+        downgraded = db.execute("PRAGMA user_version").fetchone()[0] < 3
     require(re.fullmatch(r"[0-9]+\|31\|[a-f0-9]{64}", remote) is not None and source_state(remote) == remote,
             "checkpoints_differ")
     sequence, _, snapshot = remote.split("|")
@@ -634,10 +639,7 @@ def clear_titles(migrator, remote):
     live = live_mirror(migrator)
     require(not live["archiver_failing"], "wal_archiving_failing")
     require(not live["inactive_slots"], "replication_slot_retains_wal")
-    store = WORK / "source.sqlite"
     size = store.stat().st_size
-    with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as db:
-        downgraded = db.execute("PRAGMA user_version").fetchone()[0] < 3
     # Once the store is downgraded, the latest backup at this sequence holds what the downgrade dropped.
     manifests = sorted(DEPLOY.glob(f"titles-clear-{sequence}-*/manifest.json"), key=os.path.getmtime)
     kept = manifests[-1].parent if downgraded and manifests else None

@@ -637,7 +637,20 @@ line'), (2, 1, 1, 3, 'Shaved Women'),
         def store_format():
             with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db:
                 return db.execute("PRAGMA user_version").fetchone()[0]
-        # An export cut off at the server's limit leaves no backup and changes nothing.
+        # A dispatch died inside a downgrade large enough to spill into the store, leaving a hot journal that no
+        # read-only read gets past. The next dispatch rolls it back; its export, cut off at the server's limit,
+        # leaves no backup and changes nothing.
+        crash = """import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+db.execute("PRAGMA cache_size=10")
+db.execute("BEGIN IMMEDIATE")
+db.execute("ALTER TABLE track DROP COLUMN name")
+db.execute("CREATE TABLE spill AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) "
+           "SELECT zeroblob(4000) FROM n")
+os._exit(0)"""
+        deploy.subprocess.run([sys.executable, "-I", "-c", crash, work / "source.sqlite"], check=True)
+        with patch.object(deploy, "WORK", work), self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+            deploy.source_state(remote)
         with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
             attempt(copy=deploy.TITLES_STATEMENT_LIMIT + 1, clear=1)
         self.assertEqual((store_format(), len(mirror["titles"]), list(deploy_dir.glob("titles-clear-*"))), (3, 1, []))
