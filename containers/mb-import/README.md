@@ -913,13 +913,18 @@ first, with its own notes, as for [`0065`](#mirror-slimming-0065).
 
 A title release, `titles-clear` and the link backfill never move the
 checkpoint, so matching checkpoints do not show which side of them a backup or
-store copy comes from. At a matching checkpoint, replay stops by itself only
-where the store and mirror disagree about titles: a `published` store over a
-mirror without titles, or an `unnamed` store over a mirror with them. A pair
-that would lose titles or links, or keep or bring back titles `titles-clear`
-backed out, replays without error. Read which side each comes from before
-`plan`, from the current store, the restored store and the restored mirror. For
-each store, with `STORE` set to its file:
+store copy comes from, and replay does not reliably catch a pair from opposite
+sides. An `unchecked` store with unnamed tracks over a mirror with titles stops
+at its first cycle (`track_titles_unnamed`), and a store reading `none` becomes
+one when replay upgrades it. An `untitled` store with unnamed tracks over a
+mirror with titles, a `published` store over a mirror without them, and a
+`backfilled` store over a mirror whose links differ from its own stop only when
+a packet changes a title or link they differ on (`mirror_replay_failed`,
+SQLSTATE `P0001`). That packet can come after `apply` has succeeded, or never. Other
+pairs lose titles or links, or keep or bring back titles `titles-clear` backed
+out, without error. Read which side each comes from before `plan`, from the
+current store, the restored store and the restored mirror. For each store, with
+`STORE` set to its file:
 
 ```sh
 python3 -I - "$STORE" <<'EOF'
@@ -939,19 +944,68 @@ On the restored mirror, after any pending migration:
 BEGIN READ ONLY;
 SELECT sequence FROM public.mb_cc0_refresh_state;
 SELECT EXISTS (SELECT FROM public.mb_track WHERE title IS NOT NULL);
-SELECT EXISTS (SELECT FROM public.mb_artist_url WHERE link_name IN ('wikidata', 'image'));
 ROLLBACK;
 ```
 
+Then compare the links the restored store projects with the restored mirror's,
+with `STORE` set to the restored store and the `PG*` variables set so that
+`psql` reaches the restored mirror. It runs the replay's own projection and only
+reads both. It prints `links`, then each table's row count in the store and in
+the mirror:
+
+```sh
+python3 -I -B - /opt/nntunev2/mb-import "$STORE" <<'EOF'
+import hashlib, json, sqlite3, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from live_projection import BACKFILL_TABLES, LINKS, link_rows
+from live_replay import local_state, published_links
+db = sqlite3.connect(f"file:{sys.argv[2]}?mode=ro", uri=True)
+seen = {(side, table): [0, 0] for side in ("store", "mirror") for table in BACKFILL_TABLES}
+def add(side, table, line):
+    seen[side, table][0] += 1
+    seen[side, table][1] += int.from_bytes(hashlib.sha256(line).digest(), "big")
+def compare():
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='projection_link'").fetchone():
+        return "legacy"
+    if set(published_links(db)) != set(LINKS):
+        return "unverifiable"
+    for table, lines in link_rows(db, LINKS, local_state(db)[1]):
+        for line in lines:
+            add("store", table, line)
+    mirror = subprocess.Popen(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    mirror.stdin.write(b"""BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+COPY (SELECT 'url', mbid, url FROM public.mb_url) TO STDOUT;
+COPY (SELECT 'artist_url', artist_mbid, url_mbid, link_name FROM public.mb_artist_url) TO STDOUT;
+COPY (SELECT 'recording_url', recording_mbid, url_mbid, link_name, is_video::text FROM public.mb_recording_url) TO STDOUT;
+ROLLBACK;""")
+    mirror.stdin.close()
+    for row in mirror.stdout:
+        table, line = row.split(b"\t", 1)
+        add("mirror", table.decode(), line)
+    if mirror.wait():
+        return "unverifiable"
+    return "match" if all(seen["store", t] == seen["mirror", t] for t in BACKFILL_TABLES) else "differ"
+print(json.dumps({"links": compare(), **{t: [seen["store", t][0], seen["mirror", t][0]] for t in BACKFILL_TABLES}}))
+EOF
+```
+
 - Stop unless the restored store's `checkpoint` equals the mirror's `sequence`.
-- Stop if the restored store is `published` and the mirror holds no titles. Its
-  first packet that changes a titled row would fail with `mirror_replay_failed`
-  (SQLSTATE `P0001`), the store a packet ahead, and `apply` refuses with
-  `first_cycle_failed`.
-- Stop if the restored store is `backfilled` and the mirror holds no `wikidata`
-  or `image` link. No run would copy those links again, yet every cycle exits 0.
-  A `legacy` store is safe over either mirror: its first cycle runs the backfill
-  and checks the links the mirror already holds.
+  `plan` accepts a mirror one packet behind while the store still holds that
+  packet, but the gap can hide the same mismatches as a matching checkpoint.
+- Stop if the restored store is `published` and the mirror holds no titles.
+  Replay stops only at a packet that changes a titled row, with the store a
+  packet ahead. `apply` refuses with `first_cycle_failed` only if that packet
+  comes in its first cycle; otherwise a later run fails, or none does and the
+  titles stay missing.
+- Stop unless the link comparison prints `"links": "match"`, or `"legacy"` for
+  a `legacy` store. `differ` means the mirror lacks, adds or changes a link row
+  the store projects, even where both hold `wikidata` and `image` links.
+  `unverifiable` means the mirror could not be read, or the store recorded a
+  link set other than this replay's allowlist. Replay never copies a backfilled
+  store's links again, so missing ones stay missing, and the first packet that
+  changes one fails as above, if one ever does. A `legacy` store is safe over a
+  mirror with or without the backfilled links: its first cycle runs the
+  backfill and checks the links the mirror already holds.
 - A current store that is `published` means the edition's titles were on. If
   the restored store is `unnamed`, run `titles` on it before `plan`, as
   [track titles](#track-titles-0105) describes, with an export whose sequence
@@ -971,14 +1025,15 @@ ROLLBACK;
   read fails.
 
 Then dispatch `plan` and `apply`, releasing any titles `plan` lists as
-[mirror releases](../../docs/ops.md#musicbrainz-mirror-releases) describes. The
-pair catches up to the same rows, titles and links as a mirror that never
-stopped, and to the same `updated_at` except on tracks the last title release
-named, where it can differ in two cases: the restored store took an export
-older than that release's, or `titles-clear` later backed that release out and
-the pair is from before it. Those tracks can then keep an older `updated_at`
-until a packet after that release changes them. To stop, leave the timer off
-and both pairs as they are, and restore a pair from another backup.
+[mirror releases](../../docs/ops.md#musicbrainz-mirror-releases) describes. A
+pair that passes these checks catches up to the same rows, titles and links as
+a mirror that never stopped. Its `updated_at` can still be older on two kinds
+of row until a packet changes them. Tracks the last title release named keep
+an older one when the restored store took an export older than that release's,
+or when `titles-clear` later backed that release out and the pair is from
+before it. Links a `legacy` pair backfills carry its checkpoint's time, older
+than on a mirror whose backfill ran at a later checkpoint. To stop, leave the
+timer off and both pairs as they are, and restore a pair from another backup.
 
 ### Protected mirror dispatch
 

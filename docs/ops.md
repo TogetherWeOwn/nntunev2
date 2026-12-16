@@ -1334,9 +1334,9 @@ exits 0 but keeps every row replay made newer, and the old checkpoint. To
 recover a mirror, restore a backup with a copy of the store at the same
 checkpoint, keeping the current pair to undo it. A release, `titles-clear` and
 the link backfill never move the checkpoint, so before `plan` read the current
-store, the restored store and the restored mirror as
-[replay](../containers/mb-import/README.md#live-data-feed-replay) shows. Stop
-where it finds the pair from opposite sides; otherwise run `titles` or
+store, the restored store and the restored mirror, and compare the restored
+pair's links, as [replay](../containers/mb-import/README.md#live-data-feed-replay)
+shows. Stop where it finds the pair from opposite sides; otherwise run `titles` or
 `titles-clear` as it says, so the restored mirror serves the titles the current
 one did, then restart through `plan` and `apply`. A re-import into a new empty
 mirror has no supported route yet: `plan` and the mirror steps refuse an empty
