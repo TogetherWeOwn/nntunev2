@@ -42,7 +42,7 @@ class SourceTest(unittest.TestCase):
                  for ident, in self.db.execute(f"SELECT id FROM {table}")}
         timestamp = datetime(2025, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
         live_source.fill_track_names(self.db, self.work / "dump")
-        self.db.execute("UPDATE track_title SET published=1")
+        self.db.execute("UPDATE track_title SET state='published'")
         for table, actual in project(self.db, scope, timestamp).items():
             columns, _, nullable = TABLES[table]
             with (TESTS / "expected" / f"mbdump-{table}.tsv").open("rb") as rows:
