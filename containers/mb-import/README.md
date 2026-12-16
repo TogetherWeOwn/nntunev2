@@ -1009,9 +1009,9 @@ An export outside the window refuses with `track_name_dump_out_of_range`. The
 next run publishes every title in one transaction guarded by the checkpoint
 and reports `titled`. A title the mirror already holds must match, or the run
 stops. A retry after a lost commit changes no rows. On a synthetic 2M-track
-store with 14% differing titles, the fill took 13.6 s and the publish 6.4 s.
-The backfill script is capped at 2 GiB (`title_backfill_too_large`). Count
-the differing titles in the export's curated `mbdump-track.tsv` before
+store with 14% differing titles, the fill took 11 to 14 s and the publish
+about 6 s. The backfill script is capped at 2 GiB (`title_backfill_too_large`).
+Count the differing titles in the export's curated `mbdump-track.tsv` before
 starting.
 
 A mirror imported by this ETL already holds titles, so run `titles` with the
