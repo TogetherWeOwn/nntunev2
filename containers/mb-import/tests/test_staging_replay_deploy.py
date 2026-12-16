@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -19,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import live_replay
 import staging_replay_deploy as deploy
 import title_preflight
+from refresh import TABLES
 
 INSTALLED = {deploy.SELF: Path(deploy.__file__).read_bytes()}
 NOW = int(time.time())
@@ -1354,6 +1356,155 @@ json.dump(state, open({str(db)!r}, "w"))
                 deploy.run(f"plan {'a' * 40}")
                 self.assertTrue((Path(work) / "plan.sha256").exists())
             deploy.migrate.assert_not_called()
+
+@unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+class MirrorPostgresTest(unittest.TestCase):
+    """The release command's grants and title clear on a disposable mirror at 0105, alone and with the checkpoint
+    columns the next writer's migration adds (titles_sequence and revision)."""
+
+    def setUp(self):
+        port = int(os.environ.get("MB_REFRESH_TEST_PORT", "5432"))
+        admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1", "PGPORT": str(port),
+                 "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci", "PGPASSWORD": "synthetic-fixture-only"}
+        self.env = admin
+        self.assertEqual(self.sql("SELECT current_database(), current_user, pg_is_in_recovery()"),
+                         "nntune_mb_import_ci|postgres|f")
+        self.role = {name: f"mb_{name}_{os.getpid()}" for name in ("replay", "api", "readers", "worker", "partial",
+                                                                   "other")}
+        for role in self.role.values():
+            self.sql(f"CREATE ROLE {role}")
+            self.addCleanup(self.sql, f"DROP ROLE {role}", env=admin)
+        database = f"mb_release_fixture_{os.getpid()}"
+        self.sql(f"CREATE DATABASE {database}")
+        self.addCleanup(self.sql, f"DROP DATABASE {database} WITH (FORCE)", env=admin)
+        self.env = {**admin, "PGDATABASE": database}
+        root = Path(__file__).resolve().parents[3]
+        for migration in ("0001_mb_mirror.sql", "0014_mb_import_resume_dlq.sql", "0016_mb_track.sql",
+                          "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql", "0065_mb_mirror_slim.sql",
+                          "0105_mb_track_title.sql"):
+            self.sql((root / "migrations" / migration).read_text())
+        for table, (names, _, _) in TABLES.items():
+            rows = (Path(__file__).parent / "expected" / f"mbdump-{table}.tsv").read_text()
+            self.sql(f"COPY mb_{table} ({names.replace(' ', ',')},updated_at) FROM STDIN;\n{rows}\\.\n")
+        self.remote = f"190900|31|{'d' * 64}"
+        tables = ",".join(f"public.mb_{name}" for name in deploy.TABLES)
+        self.sql(f"""INSERT INTO {deploy.CHECKPOINT} VALUES (true,190900,31,now(),'{'d' * 64}');
+            GRANT SELECT, INSERT, UPDATE, DELETE ON {tables} TO {self.role['replay']};
+            GRANT SELECT, UPDATE ON {deploy.CHECKPOINT} TO {self.role['replay']};""")
+
+    def sql(self, text, env=None):
+        return subprocess.run(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], input=text, env=env or self.env, text=True,
+                              check=True, capture_output=True, timeout=30).stdout.strip()
+
+    def add_writer_columns(self):
+        self.sql(f"ALTER TABLE {deploy.CHECKPOINT} ADD COLUMN revision bigint NOT NULL DEFAULT 0, "
+                 "ADD COLUMN titles_sequence bigint")
+
+    def apply(self):
+        """The readers' grant as every apply commits it, beside the replay role's grants."""
+        deploy.sql(self.env, f"BEGIN;\n{deploy.READERS}\nCOMMIT;",
+                   variables=("-v", f"replay_role={self.role['replay']}"))
+
+    def granted(self):
+        """The roles holding SELECT on the checkpoint table itself, other than its owner."""
+        return set(self.sql(f"""SELECT x.grantee::regrole FROM pg_class c, aclexplode(c.relacl) x
+            WHERE c.oid = '{deploy.CHECKPOINT}'::regclass AND x.privilege_type = 'SELECT'
+              AND x.grantee <> c.relowner""").split())
+
+    def readable(self):
+        """The fixture roles for which a reader's has_table_privilege check on the checkpoint passes."""
+        return {name for name, role in self.role.items()
+                if self.sql(f"SELECT has_table_privilege('{role}', '{deploy.CHECKPOINT}', 'SELECT')") == "t"}
+
+    def test_postgres_apply_gives_the_checkpoint_to_whole_table_readers_of_mb_track_only(self):
+        role = self.role
+        self.sql(f"""GRANT SELECT ON public.mb_track, public.mb_recording TO {role['api']};
+            GRANT SELECT (singleton, sequence) ON {deploy.CHECKPOINT} TO {role['api']};
+            GRANT SELECT ON public.mb_track TO {role['readers']};
+            GRANT {role['readers']} TO {role['worker']};
+            GRANT SELECT (release_mbid, recording_mbid, medium_no, track_no, title) ON public.mb_track
+                TO {role['partial']};
+            GRANT SELECT ON public.mb_recording, public.mb_release TO {role['other']};""")
+        self.assertEqual(self.granted(), {role["replay"]})
+        # The next writer's migration adds columns between two applies; each apply converges on the same grants.
+        for step in ("apply at 0105", "apply again", "apply after the writer's columns"):
+            with self.subTest(step):
+                if step == "apply after the writer's columns":
+                    self.add_writer_columns()
+                self.apply()
+                self.assertEqual(self.granted(), {role["replay"], role["api"], role["readers"]})
+                self.assertEqual(self.readable(), {"replay", "api", "readers", "worker"})
+
+    def test_postgres_apply_with_no_reader_of_mb_track_grants_nothing(self):
+        self.sql(f"""GRANT SELECT ON public.mb_track TO PUBLIC;
+            GRANT SELECT (title) ON public.mb_track TO {self.role['partial']};""")
+        self.apply()
+        self.assertEqual(self.granted(), {self.role["replay"]})
+        self.assertEqual(self.readable(), {"replay"})
+
+    def test_postgres_titles_clear_withdraws_the_confirmation_with_the_titles_or_neither(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        deploy_dir, work = root / "deploy", root / "work"
+        deploy_dir.mkdir()
+        work.mkdir()
+        (deploy_dir / deploy.ARMED).touch()
+
+        def titled_store():
+            (work / "source.sqlite").unlink(missing_ok=True)
+            with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db, db:
+                db.executescript(f"""CREATE TABLE state (seq INTEGER, digest TEXT, timestamp TEXT, sql TEXT);
+                    INSERT INTO state VALUES (190900, '{'d' * 64}', 't', NULL);
+                    CREATE TABLE track (id INTEGER PRIMARY KEY, recording INTEGER, medium INTEGER, position INTEGER,
+                                        name TEXT);
+                    INSERT INTO track VALUES (70, 50, 60, 1, 'A recording (2009 remaster)');
+                    CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL);
+                    INSERT INTO track_title VALUES (190900, 'published');
+                    PRAGMA user_version=3;""")
+            # Two editions of one recording print it differently; medium 2 stays untitled.
+            self.sql("""UPDATE public.mb_track SET title = CASE
+                WHEN release_mbid <> '55555555-5555-4555-8555-555555555555' THEN 'A recording (Leeds session)'
+                WHEN track_no = 1 THEN 'A recording (2009 remaster)' ELSE 'A recording (live)' END
+                WHERE medium_no = 1""")
+
+        def state():
+            titles, checkpoint = self.sql(f"""SELECT count(title), (SELECT to_jsonb(s) FROM {deploy.CHECKPOINT} s)
+                FROM public.mb_track""").split("|", 1)
+            checkpoint = json.loads(checkpoint)
+            return int(titles), checkpoint.get("titles_sequence", "absent"), checkpoint.get("revision", "absent")
+
+        def clear(late_title=False):
+            real = deploy.sql
+
+            def sql(env, statement, **kwargs):
+                out = real(env, statement, **kwargs)
+                if late_title and "COPY (" in statement:
+                    # A title written after the export: the clear must find it and change nothing.
+                    self.sql("UPDATE public.mb_track SET title = 'A recording (demo)' WHERE medium_no = 2")
+                return out
+            with patch.multiple(deploy, DEPLOY=deploy_dir, WORK=work, free=Mock(return_value=1 << 40), sql=sql,
+                                live_mirror=Mock(return_value={"archiver_failing": False, "inactive_slots": 0})), \
+                    patch("builtins.print"):
+                deploy.clear_titles(self.env, self.remote)
+
+        for schema in ("0105", "0105 and the writer's columns"):
+            with self.subTest(schema):
+                if schema != "0105":
+                    self.add_writer_columns()
+                    self.sql(f"UPDATE {deploy.CHECKPOINT} SET titles_sequence = 190900, revision = 7")
+                confirmed = ("absent", "absent") if schema == "0105" else (190900, 7)
+                titled_store()
+                self.assertEqual(state(), (3, *confirmed))
+                with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
+                    clear(late_title=True)
+                self.assertEqual(state(), (4, *confirmed))
+                clear()
+                withdrawn = ("absent", "absent") if schema == "0105" else (None, 8)
+                self.assertEqual(state(), (0, *withdrawn))
+                # A retry after the clear committed changes nothing more.
+                clear()
+                self.assertEqual(state(), (0, *withdrawn))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1133,7 +1133,9 @@ An edition can name a track differently from its recording: "Shaved Women
 (John Peel session 28/3/79)" is the recording "Shaved Women" on one release of
 *Stations of the Crass*. `mb_track.title` holds the track's name only where it
 differs from its recording's title. NULL means the track shows the recording
-title, so readers use `coalesce(t.title, <recording title>)`. The ETL writes it
+title, so readers use `coalesce(t.title, <recording title>)`, and only while the
+checkpoint row confirms the titles
+([readers of the checkpoint](../../docs/ops.md#musicbrainz-mirror-releases)). The ETL writes it
 from `track.name`, the import and validator carry it as optional text, and
 replay re-projects every track of a renamed recording. The column is nullable
 with no default, so applying 0105 neither rewrites nor scans `mb_track`, and
@@ -1297,7 +1299,8 @@ with the protected `titles-clear` mode
 the mirror owner by hand. With both jobs stopped and the store's
 `state.seq` equal to the mirror's `mb_cc0_refresh_state.sequence`, it saves the
 mirror's titles and a copy of the store, returns the store to format 2, and then
-clears every title in one transaction guarded by the checkpoint. It refuses while
+clears every title, and any `titles_sequence` that tells readers to trust them, in
+one transaction guarded by the checkpoint. It refuses while
 the store holds a packet the mirror lacks (`checkpoints_differ`), because the
 previous code would publish it, titles included. A retry keeps the first backup
 and finishes the step. The previous code never writes titles, so a title left in

@@ -1268,7 +1268,7 @@ from `main`'s `containers/mb-import/staging_replay_deploy.py`.
 | `mirror-record`, `mirror-apply` | Runs one step of that plan once `main` holds an approval for that mode and plan |
 | `titles-clear` | Backs up and clears every mirror track title and returns a titled store to format 2, under an approved `mirror-plan` |
 | `plan` | Read only on the mirror: prints the job install plan, which replaces any earlier one, and any track titles the store has not published, and notes when the mirror's writes had ended |
-| `apply` | Installs the job code from `main`, runs one cycle, then re-enables the timer |
+| `apply` | Installs the job code from `main`, gives every role that reads `mb_track` `SELECT` on the checkpoint row, runs one cycle, then re-enables the timer |
 
 Every mode but `rollback` needs the timer stopped and no replay or refresh job
 holding its lock. A `rollback` never waits for a running dispatch to finish,
@@ -1342,6 +1342,33 @@ one did, then restart through `plan` and `apply`. Without such a pair, re-import
 into a new database that the mirror steps build and seed before the import, and
 keep the old pair for rollback
 ([track titles](../containers/mb-import/README.md#track-titles-0105)).
+
+**Readers of the checkpoint.** A reader that prints a release's own track titles
+trusts them only while its mirror login can read `mb_cc0_refresh_state` and that
+row confirms the titles at its checkpoint; otherwise it shows each recording's
+title. Every `apply` grants `SELECT` on the row to each role with a table-level
+`SELECT` on `mb_track`, other than its owner and `PUBLIC`, and a backout keeps the
+grant. A role with only column grants on `mb_track`, or none, gets nothing. Before
+an `apply`, list the roles it will grant, from any mirror login:
+
+```sql
+SELECT DISTINCT x.grantee::regrole FROM pg_class c, aclexplode(c.relacl) x
+WHERE c.oid = 'public.mb_track'::regclass AND x.privilege_type = 'SELECT'
+  AND x.grantee NOT IN (0, c.relowner);
+```
+
+The replay role is on the list too; `apply` grants it the row separately. After the
+`apply`, check each Worker's mirror login (the API's and, once provisioned, the
+MB Worker's):
+
+```sql
+SELECT has_table_privilege('<login>', 'public.mb_track', 'SELECT') AS tracks,
+       has_table_privilege('<login>', 'public.mb_cc0_refresh_state', 'SELECT') AS checkpoint;
+```
+
+Both must be `t`. With `tracks` false the login cannot read titles at all, and a
+reader that selects whole `mb_track` rows fails, so fix its `mb_track` grant
+before relying on titles.
 
 **Pinning the volume.** A capacity report names the volume it measured by
 `volume.identity`, the sha256 of
@@ -1462,9 +1489,10 @@ seed and enables the timer. If it lists them again, retry as above.
    for its export, backup and downgrade (`insufficient_host_headroom`). It saves the mirror's
    titles and a copy of the store under
    `/var/lib/nntunev2-mb-staging/titles-clear-<sequence>-<titles digest>-<store digest>/`, returns a
-   titled store to format 2, then clears every title in one transaction guarded by the
-   checkpoint. After a refusal or a lost connection, plan and dispatch it again: a
-   retry keeps the first backup and finishes the step. Until it does, replay
+   titled store to format 2, then clears every title, and any `titles_sequence` that tells
+   readers to trust them, in one transaction guarded by the checkpoint. After a refusal
+   or a lost connection, plan and dispatch it again: a retry keeps the first backup and
+   finishes the step. Until it does, replay
    stops with `track_titles_unnamed` rather than replay titles. A backup
    directory without `manifest.json` is a copy an attempt did not finish, and
    that attempt changed neither the store nor the mirror. A retry copies it

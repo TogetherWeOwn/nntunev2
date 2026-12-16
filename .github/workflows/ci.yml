@@ -1354,6 +1354,10 @@ jobs:
           MB_EXTRAS_TEST_POSTGRES: disposable-ci
           PGPASSWORD: synthetic-fixture-only
         run: python3 -B containers/mb-import/tests/test_load_extras.py
+      - name: Prove the mirror release's checkpoint grants and title clear on a disposable mirror
+        env:
+          MB_REFRESH_TEST_POSTGRES: disposable-ci
+        run: python3 -B containers/mb-import/tests/test_staging_replay_deploy.py MirrorPostgresTest
       - name: Prove Live Data Feed replay on a disposable mirror
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci

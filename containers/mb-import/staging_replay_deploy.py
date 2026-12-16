@@ -505,8 +505,21 @@ def migrate(env, remote, role, read):
         {seed}
         GRANT SELECT, INSERT, UPDATE, DELETE ON {tables} TO :"replay_role";
         GRANT SELECT, UPDATE ON {CHECKPOINT} TO :"replay_role";
+        {READERS}
         COMMIT;""", variables=("-v", f"replay_role={role}"), begin=unstopped("stopped_during_apply"))
-    print(f"committed {'the mirror checkpoint and ' if create else ''}the replay role's grants")
+    print(f"committed {'the mirror checkpoint and ' if create else ''}the replay role's and readers' grants")
+
+
+# Readers print a release's own track titles only while the checkpoint row says the writer confirmed them, and no
+# default privilege covers that row. So every apply gives each role that can read mb_track's titles (a table-level
+# SELECT; column grants do not count) SELECT on the checkpoint, leaving out the owner, PUBLIC and the replay role,
+# which holds its own grant. A backout keeps it, like the schema.
+READERS = f"""SELECT pg_catalog.format('GRANT SELECT ON {CHECKPOINT} TO %s',
+            pg_catalog.string_agg(DISTINCT x.grantee::pg_catalog.regrole::text, ','))
+        FROM pg_catalog.pg_class c, pg_catalog.aclexplode(c.relacl) x
+        WHERE c.oid = 'public.mb_track'::pg_catalog.regclass AND x.privilege_type = 'SELECT'
+          AND x.grantee NOT IN (0, c.relowner) AND x.grantee <> :'replay_role'::pg_catalog.regrole
+        HAVING count(*) > 0 \\gexec"""
 
 
 def seed(env):
@@ -915,6 +928,12 @@ def clear_titles(migrator, remote):
             UPDATE public.mb_track SET title = NULL WHERE title IS NOT NULL;
             GET DIAGNOSTICS cleared = ROW_COUNT;
             IF cleared <> {titled} THEN RAISE EXCEPTION 'titles differ from the backup'; END IF;
+            -- Where the writer confirms titles (titles_sequence), readers stop trusting them in this transaction.
+            IF EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid = '{CHECKPOINT}'::pg_catalog.regclass
+                       AND attname = 'titles_sequence' AND NOT attisdropped) THEN
+                EXECUTE 'UPDATE {CHECKPOINT} SET titles_sequence = NULL, revision = revision + 1
+                         WHERE singleton AND (titles_sequence IS NOT NULL OR $1 > 0)' USING cleared;
+            END IF;
         END $$;
         COMMIT;""", begin=unstopped("stopped_during_mirror_step"), timeout=TITLES_CLIENT_LIMIT)
     print(json.dumps({"cleared": titled, "backup": backup.name, "store_format": version}))
