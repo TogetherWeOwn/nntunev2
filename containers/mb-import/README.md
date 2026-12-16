@@ -1140,6 +1140,12 @@ then stops with `checkpoint_diverged`.
 
 Only the mirror steps build a new mirror, and only in a database that is new:
 one holding nothing any role made, or only what earlier bootstrap steps wrote.
+Its objects must then match, by kind and name, those that the migrations its
+receipts list make in an empty PostgreSQL 18 database (`MIRROR_OBJECTS`), so a
+mirror migration needs that pin as well as its `MIRROR_SCHEMA` pin. Any other
+object, such as a table, view, function, schema or extension, makes the mirror
+steps refuse, whether it was made before `mirror-plan`, between plan and apply,
+or during `mirror-apply`, which checks again before each migration and the seed.
 Missing mirror tables or an empty checkpoint do not make a database new. `plan`
 and `apply` refuse a database nothing was imported into (`mirror_not_imported`),
 and the mirror steps refuse any such database that is not new

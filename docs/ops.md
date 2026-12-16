@@ -1471,8 +1471,9 @@ seed and enables the timer. If it lists them again, retry as above.
    again; if that refuses `insufficient_host_headroom`, remove the unfinished
    directory as root while no dispatch runs, then retry.
 3. To retire the job code as well, revert only the job code on `main`, keep the
-   mirror migration and its `MIRROR_SCHEMA` pin, then `plan` and `apply`. Kept
-   job code names tracks again from a later export, as its notes describe.
+   mirror migration and its `MIRROR_SCHEMA` and `MIRROR_OBJECTS` pins, then
+   `plan` and `apply`. Kept job code names tracks again from a later export, as
+   its notes describe.
 
 ## Turnstile
 

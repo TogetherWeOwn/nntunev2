@@ -1149,7 +1149,7 @@ os._exit(0)"""
     def test_only_the_mirror_steps_build_and_seed_a_new_database(self):
         entries = [("0001_mb_mirror.sql", "1" * 64), ("0064_mb_cc0_refresh_state.sql", "2" * 64),
                    ("0065_mb_mirror_slim.sql", "3" * 64)]
-        db = {"made": False, "ledger": [], "schema": None, "rows": set(), "state": "untouched", "checkpoint": "",
+        db = {"objects": deploy.NOTHING, "ledger": [], "schema": None, "rows": set(), "state": "untouched", "checkpoint": "",
               "writes": [], "fail": None}
         def sql(env, statement, **_):
             if "current_user;" in statement:
@@ -1157,7 +1157,7 @@ os._exit(0)"""
             if "mb_import_cursor') THEN" in statement:
                 return "postgres|f"
             if "oid >= 16384" in statement:
-                return f"{int(db['made'])}|{' '.join(db['rows'])}|{'t' if db['ledger'] else 'f'}"
+                return f"{db['objects']}|{' '.join(db['rows'])}|{'t' if db['ledger'] else 'f'}"
             if "applied_by ~" in statement:
                 authored = all(author.startswith(f"{deploy.BOOTSTRAP} ") for *_, author in db["ledger"])
                 return f"{'t' if authored else 'f'}|{int(db['state'] == 'untouched')}"
@@ -1179,7 +1179,7 @@ os._exit(0)"""
         def runner(read, ref, env, file, record_only, author):
             self.assertFalse(record_only)
             db["writes"].append(file)
-            db.update(made=True, schema=deploy.MIRROR_SCHEMA[file])
+            db.update(objects=deploy.MIRROR_OBJECTS[file], schema=deploy.MIRROR_SCHEMA[file])
             db["ledger"].append((*next(entry for entry in entries if entry[0] == file), f"{author} {ref}"))
             db["rows"].add("mb_import_state")
             if db["fail"] == file:
@@ -1239,14 +1239,25 @@ os._exit(0)"""
             for change in ({"rows": {"mb_import_state", "mb_track"}}, {"state": "imported"},
                            {"checkpoint": "190900|31|" + "b" * 64},
                            {"ledger": [(file, sha, f"someone {'c' * 40}") for file, sha, _ in db["ledger"]]},
-                           {"ledger": db["ledger"][:1]}, {"ledger": [], "rows": set()}):
+                           {"ledger": db["ledger"][:1]}, {"ledger": [], "rows": set()}, {"objects": "0" * 64}):
                 kept = {key: db[key] for key in change}
                 db.update(change)
                 with self.assertRaisesRegex(deploy.Refused, "unexpected_mirror_database"):
                     plan()
                 db.update(kept)
+            # An object made between plan and apply stops apply before it writes.
+            db.update(objects=deploy.NOTHING, ledger=[], schema=None, rows=set(), checkpoint="", writes=[],
+                      fail=entries[0][0])
+            with self.assertRaisesRegex(deploy.Refused, "client_lost_after_commit"):
+                apply(plan())
+            db["fail"] = None
+            issued = plan()
+            db["objects"] = "0" * 64
+            with self.assertRaisesRegex(deploy.Refused, "unexpected_mirror_database"):
+                apply(issued)
+            self.assertEqual(db["writes"], [entries[0][0]])
             # A writer that starts during the bootstrap stops it before its next migration.
-            db.update(made=False, ledger=[], schema=None, rows=set(), checkpoint="", writes=[])
+            db.update(objects=deploy.NOTHING, ledger=[], schema=None, rows=set(), checkpoint="", writes=[])
             issued = plan()
             moved = runner
             def importing(*args):

@@ -66,6 +66,32 @@ MIRROR_SCHEMA = {
     "0100_mb_credit_and_year_indexes.sql": "5d845de764aea56df567b4889a8a343037f86dcba43c1d198d3487493bcf7436",
     "0105_mb_track_title.sql": "0e1d7aa7a22c58875b04b497793f59e92239597bcf8c83912e5b4b44eb6bcdfc",
 }
+# Every object, as OBJECTS reads it, that the runner's ledger and the mirror migrations through each file make in an
+# empty PostgreSQL 18 database. A bootstrap that stopped part way holds exactly these.
+MIRROR_OBJECTS = {
+    "0001_mb_mirror.sql": "eb8be3d53aebd132a73fdb9722193d47801752a4461d1cbd8da234789f488477",
+    "0014_mb_import_resume_dlq.sql": "aabd5f350de5595c34b6d7c1e1c88d2bebc52335924f46101d9149dd93f62cd0",
+    "0016_mb_track.sql": "bc67b3ba93e4dfbb4a5c91cb6e3a6087107bd56782e007424886e2c463569bcc",
+    "0017_mb_replication_packet_ledger.sql": "b0192d46ab79c4fbfebe6a4d331954cee28ed1354241f9cca20563c08a71830b",
+    "0030_mb_mirror_w6b.sql": "91b24cb337efc5611820a17af0f4fd265891b17eba62bb32bfb020da0829d458",
+    "0064_mb_cc0_refresh_state.sql": "e5449f9a7588dcef8e4bb114ca72c29e3d27268c5b8db974056769fddecbedac",
+    "0065_mb_mirror_slim.sql": "1a2422a02e254a8956f978c34d20dfb2cda8b6fa7be960883921459776498677",
+    "0070_mb_recording_credits.sql": "2d1b36a2a7f3b1f5c2c7851126e42643d3983c84108e73d2eff32138a13a70e1",
+    "0071_mb_url_link_indexes.sql": "8f8377be786498bc6f481b3a364525f5c9dd7947a4381395b46ce3cf4c958e4e",
+    "0077_mb_search_views.sql": "0493e0184b4dd32008ed0413131423029ffe1d0d14872b875c7659fdeb7eee83",
+    "0078_mb_suggest_indexes.sql": "fbe35fd2d4bde0fa2f85ad73321a2a7b540a97ce21956c5463ecd8f63811e38b",
+    "0079_mb_drop_narrow_prefix_indexes.sql": "b0f859f3355024a794a06a2b05e0ae7eef80f090fa21278beed02bc7c14078b9",
+    "0080_mb_release_artist_covering_index.sql": "b01d4e93453270f05409920bc32e29d3b33a3d98e5a0603d28e883dfc0315f7c",
+    "0081_mb_search_track_next.sql": "82fed9b2bd4bf51532ca3353dc783c735e839c780493074c01a57dee4f68fa79",
+    "0083_mb_search_track_swap.sql": "b01d4e93453270f05409920bc32e29d3b33a3d98e5a0603d28e883dfc0315f7c",
+    "0086_mb_recording_credit.sql": "f8547ca081ed07f6197b16d95e885de40072c7f862c9d39b9fd1c4717624a5fd",
+    "0087_mb_mirror_extras.sql": "dbfac54d26cb4f065d10c3350496dd2640f79b374019400406b95b90038f298b",
+    "0088_mb_recording_display_title.sql": "33fa6973e6e68a76138483b70087e1b77248fe6ad20d7b5c3b85d2155b60a80e",
+    "0091_mb_release_barcode.sql": "be3051fc1b52f37007e18e442360e160037e9e27f7a440d69aa7ab2675ecf679",
+    "0097_mb_release_label_by_label.sql": "fdd5a5e9349c61f76106a83370e078a3e84f1193f81d69b9785f7c41e41eb1ae",
+    "0100_mb_credit_and_year_indexes.sql": "d7535b7eefad1c64c1dd111e07c8b927909eea63bf44334b2f49cc4b561729a5",
+    "0105_mb_track_title.sql": "d7535b7eefad1c64c1dd111e07c8b927909eea63bf44334b2f49cc4b561729a5",
+}
 DISK_CAP = 50 * 1024 ** 3
 # titles-clear's export and clear each read or rewrite every titled row, and a mirror without the checkpoint table is
 # read whole before it takes the seed. The server cancels such a statement at this limit; psql waits a minute
@@ -135,16 +161,25 @@ SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
 # after the conditions that pick c.
 FILLED = """(pg_catalog.xpath('/row/n/text()', pg_catalog.query_to_xml(pg_catalog.format(
     'SELECT count(*) n FROM (SELECT FROM %s LIMIT 1) s', c.oid::pg_catalog.regclass), false, true, '')))[1]::text = '1'"""
-# This database's catalogs that hold an object some role made: initdb's own take OIDs below 16384. Sessions leave
-# their temporary schemas behind, so those do not count.
-MADE = """(SELECT count(*) FROM pg_catalog.pg_class c WHERE CASE
-    WHEN c.relnamespace = 'pg_catalog'::pg_catalog.regnamespace AND c.relkind = 'r' AND NOT c.relisshared
-        AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
+# A digest of every object some role made in this database, by kind and qualified name: initdb's own take OIDs below
+# 16384. Sessions leave their temporary schemas behind, so those do not count. TOAST storage and the triggers
+# PostgreSQL makes for constraints are named by OID, so they are left to the tables and constraints they belong to, as
+# enum labels are left to their type. PostgreSQL names large objects by pg_largeobject, not by the catalog listing them.
+OBJECTS = """pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(coalesce((
+    SELECT string_agg(CASE WHEN c.relnamespace = 'pg_catalog'::pg_catalog.regnamespace AND c.relkind = 'r'
+        AND NOT c.relisshared AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
         AND EXISTS (SELECT FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'oid')
-    THEN (pg_catalog.xpath('/row/n/text()', pg_catalog.query_to_xml(pg_catalog.format(
-        'SELECT count(*) n FROM pg_catalog.%I WHERE oid >= 16384%s', c.relname,
-        CASE c.relname WHEN 'pg_namespace' THEN ' AND nspname !~ ''^pg_(toast_)?temp_[0-9]+$''' ELSE '' END),
-        false, true, '')))[1]::text <> '0' END)"""
+    THEN (pg_catalog.xpath('/row/s/text()', pg_catalog.query_to_xml(pg_catalog.format(
+        'SELECT string_agg(l, pg_catalog.chr(10) ORDER BY l COLLATE "C") s FROM pg_catalog.%I x, '
+        'pg_catalog.pg_identify_object(%s, x.oid, 0) i, pg_catalog.concat(i.type, ''|'', i.identity) l '
+        'WHERE x.oid >= 16384%s', c.relname, CASE c.relname WHEN 'pg_largeobject_metadata'
+            THEN 'pg_catalog.pg_largeobject'::pg_catalog.regclass::pg_catalog.oid ELSE c.oid END, CASE c.relname
+            WHEN 'pg_namespace' THEN ' AND x.nspname !~ ''^pg_(toast_)?temp_[0-9]+$'''
+            WHEN 'pg_class' THEN ' AND x.relnamespace <> ''pg_toast''::pg_catalog.regnamespace'
+            WHEN 'pg_trigger' THEN ' AND NOT x.tgisinternal' WHEN 'pg_enum' THEN ' AND false' ELSE '' END),
+        false, true, '')))[1]::text END, pg_catalog.chr(10) ORDER BY c.relname COLLATE "C")
+    FROM pg_catalog.pg_class c), ''), 'UTF8')), 'hex')"""
+NOTHING = hashlib.sha256(b"").hexdigest()
 # The receipts' author on a mirror that the mirror steps built from a new database.
 BOOTSTRAP = "mb-mirror-bootstrap"
 
@@ -242,17 +277,18 @@ def mirror_state(env, entries=None):
 
 
 def new_state(env, entries):
-    """ "new" for a database holding nothing any role made, or only the mirror migrations that bootstrap steps applied
-    and none of their rows but 0001's import state; "seeded" once the bootstrap seeded the checkpoint. A database
-    without mirror tables, or with an empty checkpoint, may hold anything, so neither reads as new by itself."""
-    made, filled, ledger = sql(env, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='15s';
+    """ "new" for a database holding nothing any role made, or exactly the objects of the mirror migrations that
+    bootstrap steps applied and none of their rows but 0001's import state; "seeded" once the bootstrap seeded the
+    checkpoint. A database without mirror tables, or with an empty checkpoint, may hold anything, so neither reads as
+    new by itself."""
+    objects, filled, ledger = sql(env, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='15s';
         SET LOCAL search_path = pg_catalog;
-        SELECT {MADE}, (SELECT string_agg(c.relname, ' ') FROM pg_catalog.pg_class c
+        SELECT {OBJECTS}, (SELECT string_agg(c.relname, ' ') FROM pg_catalog.pg_class c
                         WHERE CASE WHEN {MB} AND c.relkind IN ('r','p') THEN {FILLED} END),
             pg_catalog.to_regclass('public.schema_migrations') IS NOT NULL AND
             pg_catalog.to_regclass('public.mb_import_state') IS NOT NULL;
         ROLLBACK;""").split("|")
-    if made == "0":
+    if objects == NOTHING:
         return "new"
     filled = set(filled.split())
     require(ledger == "t" and filled <= {"mb_import_state", "mb_cc0_refresh_state"}, "unexpected_mirror_database")
@@ -261,7 +297,9 @@ def new_state(env, entries):
             (SELECT count(*) FROM public.mb_import_state WHERE id = 1 AND last_packet = 0 AND last_applied_at IS NULL);
         ROLLBACK;""").split("|")
     seeded = "mb_cc0_refresh_state" in filled
-    require(authored == "t" and untouched == "1" and not mirror_plan(env, entries)["record"] and
+    plan = mirror_plan(env, entries)
+    require(authored == "t" and untouched == "1" and not plan["record"] and
+            objects == MIRROR_OBJECTS.get(plan["schema"]) and
             (not seeded or sql(env, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
                 SELECT sequence,schema_sequence,snapshot_sha256 FROM {CHECKPOINT} WHERE singleton;
                 ROLLBACK;""") == BASELINE), "unexpected_mirror_database")
@@ -736,6 +774,9 @@ def locked_mirror(mode, ref, read, migrator, issued, receipt):
                 "largest_table_bytes": 0}
     else:
         plan = mirror_plan(migrator, entries)
+    # After each of its migrations a bootstrap's database must still read as new.
+    require(remote not in ("new", "seeded") or all(file in MIRROR_OBJECTS for file, _ in entries),
+            "unpinned_mirror_migration")
     # A bootstrap seeds the checkpoint after its migrations and before anything is imported.
     plan["seed"] = remote == "new"
     sizes = ("database_bytes", "largest_table_bytes")
