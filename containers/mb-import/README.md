@@ -497,10 +497,9 @@ matching, catalogue and art reads use primary keys, `mb_track`, the
 release title trigram and the release artist and group indexes, all of
 which remain.
 
-**Apply path: the protected `mb-replay-staging.yml` mirror modes.**
-That workflow was retired with the staging environment (owner decision,
-2026-12-07) and has no replacement yet; reconcile that before dispatching
-any mode below. Never run `apply_migration.py` against the mirror by hand. The forced
+**Apply path: the protected [`mb-mirror-release.yml`](../../.github/workflows/mb-mirror-release.yml)
+mirror modes** ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)).
+Never run `apply_migration.py` against the mirror by hand. The forced
 command checks the manifest's `mirror` entries at the dispatched `main`
 SHA, holds the replay and refresh jobs' host locks for its whole run,
 and compares the live `public.mb_*` schema digest with the reviewed pins
@@ -529,8 +528,10 @@ with the next [production deploy](../../docs/ops.md#production-deploys)
 with an announced catalogue read window.
 
 0. After any change to it, install `staging_replay_deploy.py` from `main`
-   as root-owned 0755 `/usr/local/libexec/nntunev2-mb-staging`; mirror
-   modes refuse unless it matches the dispatched SHA's blob.
+   as root-owned 0755 `/usr/local/libexec/nntunev2-mb-staging` under the
+   dispatch lock, as [mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)
+   step 1 shows; every mode but `rollback` refuses unless it matches the
+   dispatched SHA's blob.
 1. Record which applier is enabled (normally `nntunev2-mb-replay.timer`;
    the export refresh timer must stay inactive while replay owns the
    checkpoint). Disable and stop it and wait until its service is inactive.
@@ -903,24 +904,32 @@ To pause replay, disable and stop its timer. If a rollback requires restoring
 the catalogue, restore the provider backup and the matching local source
 checkpoint together before restarting an applier.
 
-### Protected staging dispatch
+### Protected mirror dispatch
 
 Bootstrap a root-owned bare Git cache at `/var/lib/nntunev2-mb-staging` (0700).
 Install the reviewed host script as root-owned `/usr/local/libexec/nntunev2-mb-staging` (0755).
 Stage the verified source store, keyring and credentials at the service paths.
 Root-only `/etc/nntunev2/mb-replay-deploy.json` (0600) holds the pinned
 `host` and separate `migrator` and `replay` objects with `user` and `password`.
+A title release also needs its `volume_identity`, a digest that names the PlanetScale volume
+([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)); without it only title releases refuse.
 
 For `nntunev2-mb-deploy`, use a root-owned authorized key with
 `restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only
 that executable with no arguments in sudoers, retaining `SSH_ORIGINAL_COMMAND`.
-Set `MB_REPLAY_STAGING_SSH_HOST`, `MB_REPLAY_STAGING_SSH_KEY` and the verified
-`MB_REPLAY_STAGING_KNOWN_HOSTS` pin in protected staging.
+Set var `MB_MIRROR_SSH_HOST`, secret `MB_MIRROR_SSH_KEY` and the verified
+`MB_MIRROR_SSH_KNOWN_HOSTS` pin in the `production` Environment.
 
-After #2466 lands, dispatch `mb-replay-staging.yml` in `plan` mode on current
-main. Apply with that SHA and digest after qualification. Enablement requires
-a committed first cycle. If that cycle outlasts the 1900 s wait, `apply` refuses
-with `first_cycle_still_running` and leaves the service running with the timer
+Dispatch `mb-mirror-release.yml` in `plan` mode on current main. It refuses
+while a mirror migration on main is unapplied, and lists any track titles the
+store has not published; `apply` then needs a `titles` approval and a capacity
+report for exactly those rows, and only its first cycle may publish them
+([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)). Apply with
+that SHA and digest after qualification. Enablement requires
+a first cycle that reported in the service's journal and left both checkpoints
+equal past the 190836 seed; a start that runs no cycle, as when a mount it
+needs fails, refuses with `first_cycle_did_not_run`. If that cycle outlasts the
+1900 s wait, `apply` refuses with `first_cycle_still_running` and leaves the service running with the timer
 disabled: stopping it mid-packet could leave a hot SQLite journal that the
 read-only `plan` cannot open. Once the service is inactive with no queued start
 job, `plan` and `apply` again; both refuse until then. `rollback` stops both units and retains both checkpoints.
