@@ -1,5 +1,8 @@
+import hashlib
+import json
 import os
 import sqlite3
+import time
 import sys
 import tempfile
 import unittest
@@ -7,11 +10,12 @@ from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent))
 import live_replay as replay
+from live_projection import title_rows
 from live_source import BASELINE, TITLE_FORMAT, connect, fill_track_names
 from refresh import RefreshError, TABLES
 from test_live_source import seed_fixture
@@ -20,6 +24,7 @@ from test_refresh import sql
 
 TITLES = ("SELECT string_agg(concat_ws(':', medium_no, track_no, title), ',' "
           "ORDER BY release_mbid, medium_no, track_no) FROM mb_track")
+GRANT = replay.grant
 LEGACY_ABSENT = ("96969696-9696-4969-8969-969696969696", "97979797-9797-4979-8979-979797979797")
 
 
@@ -38,6 +43,9 @@ class ReplayTest(unittest.TestCase):
         self.db = connect(self.work / "source.sqlite")
         self.addCleanup(self.db.close)
         self.base = replay.local_state(self.db)
+        # These tests cover publishing; test_titles_publish_only_under_a_matching_grant covers the grant.
+        self.enterContext(patch.object(replay, "grant", return_value={"title_digest": ANY, "titles": ANY,
+                                                                      "title_bytes": ANY}))
         self.packet = packet(BASELINE + 1, self.base[1] + timedelta(hours=1), "a" * 64, (
             change("medium", "u", {"id": "60", "release": "30"}, {"position": "3"}),
             change("track", "d", {"id": "73", "medium": "62", "recording": "50"}, {}),
@@ -122,6 +130,40 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
         probe.assert_not_called()
         self.assertTrue(replay.stage_packet(self.db, self.packet, self.work))
+
+    def test_titles_publish_only_under_a_matching_grant(self):
+        self.untitled()
+        fill_track_names(self.db, self.work / "dump")
+        (sequence, digest), timestamp, _ = self.base
+        lines = list(title_rows(self.db, timestamp))
+        exact = {"title_digest": hashlib.sha256(f"{sequence}|31|{digest}".encode() + b"".join(lines)).hexdigest(),
+                 "titles": len(lines), "title_bytes": sum(map(len, lines)), "target": ["mirror", "postgres"],
+                 "expires": int(time.time()) + 60}
+        grant = self.work / "title-release.json"
+        scripts, checks = [], []
+        def publish(content):
+            if content is None:
+                grant.unlink(missing_ok=True)
+            else:
+                grant.write_text(content)
+            with patch.object(replay, "GRANT", grant), patch.object(replay, "grant", GRANT), \
+                    patch.object(replay, "mirror_state", side_effect=lambda: checks.append(1) or self.base[0]), \
+                    patch.object(replay, "psql", side_effect=lambda script: scripts.append(script.read())), \
+                    patch.dict(os.environ, {"PGHOST": "mirror", "PGDATABASE": "postgres"}):
+                return replay.backfill_titles(self.db, self.work)
+        for content in (None, "{", json.dumps({**exact, "expires": int(time.time()) - 1}),
+                        json.dumps({**exact, "expires": str(exact["expires"])}),
+                        json.dumps({**exact, "target": ["other", "postgres"]}), json.dumps({**exact, "checkpoint": "x"})):
+            self.assertEqual(publish(content), 0, content)
+        # Without a usable grant, a run does no title work at all.
+        self.assertEqual(checks, [])
+        for content in (json.dumps({**exact, "title_digest": "0" * 64}), json.dumps({**exact, "titles": 0}),
+                        json.dumps({**exact, "title_bytes": 0})):
+            self.assertEqual(publish(content), 0, content)
+        self.assertEqual((scripts, self.db.execute("SELECT state FROM track_title").fetchone()), ([], ("untitled",)))
+        self.assertEqual(publish(json.dumps(exact)), len(lines))
+        self.assertEqual(len(scripts), 1)
+        self.assertEqual(self.db.execute("SELECT state FROM track_title").fetchone(), ("published",))
 
     def backfill(self):
         scripts = []

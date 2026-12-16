@@ -1,5 +1,9 @@
+import hashlib
+import json
+import os
 import re
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -9,6 +13,7 @@ from refresh import SCHEMA_SEQUENCE, STATE, TABLES, RefreshError, emit, psql, wr
 
 MAX_OUTBOX = 128 << 20
 MAX_BACKFILL = 2 << 30
+GRANT = Path(__file__).with_name("title-release.json")
 
 
 def local_state(db):
@@ -159,6 +164,20 @@ def backfill_links(db, work):
     return rows
 
 
+def grant():
+    """The unexpired grant a protected apply left for this mirror, naming the title rows it may publish."""
+    try:
+        value = json.loads(GRANT.read_bytes())
+    except (OSError, ValueError):
+        return None
+    fields = {"title_digest", "titles", "title_bytes", "target", "expires"}
+    target = [os.environ.get("PGHOST"), os.environ.get("PGDATABASE")]
+    if (isinstance(value, dict) and value.keys() == fields and value["target"] == target
+            and type(value["expires"]) is int and value["expires"] > time.time()):
+        return value
+    return None
+
+
 def backfill_titles(db, work):
     state = db.execute("SELECT state FROM track_title").fetchone()[0]
     if state == "published":
@@ -174,10 +193,14 @@ def backfill_titles(db, work):
             with db:
                 db.execute("UPDATE track_title SET state='untitled'")
         return 0
+    # Only the first cycle of a protected apply holds a grant; every other run keeps the titles back.
+    if not (granted := grant()):
+        return 0
     (sequence, digest), timestamp, _ = local_state(db)
     if mirror_state() != (sequence, digest):
         raise RefreshError("checkpoint_diverged")
-    rows = 0
+    rows, size = 0, 0
+    content = hashlib.sha256(f"{sequence}|{SCHEMA_SEQUENCE}|{digest}".encode())
     key = "release_mbid,medium_no,track_no"
     with tempfile.TemporaryFile(dir=work) as sql:
         emit(sql, "BEGIN;", "SET LOCAL statement_timeout = '20min';",
@@ -190,9 +213,12 @@ def backfill_titles(db, work):
              f"COPY new_track ({TABLES['track'][0].replace(' ', ',')}) FROM STDIN;")
         for line in title_rows(db, timestamp):
             sql.write(line)
-            rows += 1
+            content.update(line)
+            rows, size = rows + 1, size + len(line)
             if sql.tell() > MAX_BACKFILL:
                 raise RefreshError("title_backfill_too_large")
+        if [content.hexdigest(), rows, size] != [granted["title_digest"], granted["titles"], granted["title_bytes"]]:
+            return 0
         emit(sql, r"\.", "DO $$ BEGIN",
              f"IF EXISTS (SELECT FROM new_track new LEFT JOIN public.mb_track live USING ({key}) WHERE "
              "live.recording_mbid IS DISTINCT FROM new.recording_mbid OR live.title <> new.title) OR EXISTS ("

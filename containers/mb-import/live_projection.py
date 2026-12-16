@@ -158,7 +158,8 @@ def link_rows(db, gids, timestamp):
 
 def title_rows(db, timestamp):
     query = """SELECT l.gid,r.gid,m.position,t.position,t.name FROM track t JOIN medium m ON m.id=t.medium
-        JOIN recording r ON r.id=t.recording JOIN release l ON l.id=m.release WHERE t.name<>r.name"""
+        JOIN recording r ON r.id=t.recording JOIN release l ON l.id=m.release WHERE t.name<>r.name
+        ORDER BY l.gid,m.position,t.position"""
     return (line for _, line, _ in curated(db, "track", query, timestamp))
 
 
