@@ -99,6 +99,21 @@ MIRROR_METRICS = """SELECT json_build_object(
     'inactive_slots', (SELECT count(*) FROM pg_catalog.pg_replication_slots WHERE NOT active),
     'read_at', floor(extract(epoch FROM pg_catalog.now()))::bigint)"""
 RUNNER = (".github/scripts/apply_migration.py", ".github/scripts/migration_history.py", "migrations/manifest.toml")
+# The runner commits its ledger table in a transaction of its own, before the migration's. On a database without the
+# ledger, a refused or interrupted first migration would leave only that table, and the database would never read as
+# new again. There the runner's own statements run in one transaction.
+WITH_LEDGER = """import os, sys
+sys.path.insert(0, ".github/scripts")
+import apply_migration as runner
+file, applied_by, *record_only = sys.argv[1:]
+try:
+    sql, name, _, target = runner.compose(file, "migrations/manifest.toml", applied_by, bool(record_only),
+                                          expect_database="postgres")
+    runner.psql(runner.connection_env(os.environ["DATABASE_URL"]), runner.ddl_sql("postgres") + sql, True)
+except runner.ApplyError as error:
+    sys.exit(f"apply-migration: {error}" + (f" [{error.reason}]" if error.reason else ""))
+print(f"apply-migration: {name} ({target}) recorded for {applied_by}")
+"""
 APPROVALS = "containers/mb-import/mirror-approvals.json"
 SELF = "containers/mb-import/staging_replay_deploy.py"
 MIRROR_MODES = ("mirror-plan", "mirror-record", "mirror-apply", "titles-clear")
@@ -642,6 +657,8 @@ def apply_migration(read, ref, env, file, record_only, author="mb-mirror-migrate
         url = f"postgresql://{user}:{password}@{env['PGHOST']}:5432/postgres?sslmode=verify-full"
         args = ["python3", "-E", "-s", "-B", ".github/scripts/apply_migration.py", "--file", f"migrations/{file}",
                 "--applied-by", f"{author} {ref}", "--expect-database", "postgres"]
+        if sql(env, "SELECT to_regclass('public.schema_migrations') IS NOT NULL;") != "t":
+            args = ["python3", "-E", "-s", "-B", "-c", WITH_LEDGER, f"migrations/{file}", f"{author} {ref}"]
         with unstopped("stopped_during_mirror_step"):
             runner = subprocess.Popen(args + (["--record-only"] if record_only else []), stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, text=True, env={**ENV, "DATABASE_URL": url}, cwd=root)

@@ -1146,6 +1146,18 @@ and the mirror steps refuse any such database that is not new
 (`unexpected_mirror_database`), all without writing. A database imported into or
 changed by hand before its seed never reads as new; start from another.
 
+`0001` creates the `pg_trgm` extension in `public`, so the mirror login needs
+`CREATE` on the new database. The database's owner has it, and `pg_trgm` is a
+trusted extension, so no superuser is needed. Leave the extension to `0001`: a
+database where it was enabled beforehand is not new until it is dropped. The
+runner commits its `public.schema_migrations` ledger before a migration's own
+transaction, so the bootstrap creates the ledger inside the first migration's
+transaction instead, and a refused or interrupted first migration leaves
+nothing behind. A database that an earlier attempt left holding only that ledger
+is not new. If the table has no rows, drop it as the mirror login and plan again:
+`mirror-plan` reads the database as new only if nothing else is left.
+Otherwise start from another.
+
 1. Have a reviewed change to `main` pin the new database's host as
    `MIRROR_HOST_SHA` and its name and branch as `VOLUME` in
    `staging_replay_deploy.py`, and set its `volume_identity` in the host config
@@ -1155,7 +1167,9 @@ changed by hand before its seed never reads as new; start from another.
    and `"seed": true`. Have it approved and dispatch `mirror-apply`: it applies
    each migration under the `mb-mirror-bootstrap` receipt author, then seeds
    the 190836 checkpoint. After a stop or refusal, plan again; the plan lists
-   only what is left, or just the seed.
+   only what is left, or just the seed. After a refused first migration, such
+   as `runner_refused_0001_mb_mirror.sql` without `CREATE`, fix its cause and
+   plan again on the same database.
 3. Run `import.sh` with the pinned export only after the seed. The import
    changes the cursor digest, so every mode but `rollback` refuses
    `unexpected_mirror_database` until a reviewed change pins the imported

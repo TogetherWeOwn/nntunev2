@@ -1257,6 +1257,50 @@ os._exit(0)"""
                 apply(issued)
             self.assertEqual(db["writes"], [entries[0][0]])
 
+    def test_a_refused_first_migration_leaves_a_new_database_new(self):
+        # The real runner, against a psql that commits each session it accepts and refuses pg_trgm until granted.
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work)
+        db = work / "db.json"
+        db.write_text(json.dumps({"denied": True, "committed": []}))
+        (work / "psql").write_text(f"""#!{sys.executable}
+import json, sys
+state = json.load(open({str(db)!r}))
+session = sys.stdin.read()
+if "--single-transaction" not in sys.argv or state["denied"] and "CREATE EXTENSION" in session:
+    sys.exit("permission denied to create extension")
+state["committed"].append(session)
+json.dump(state, open({str(db)!r}, "w"))
+""")
+        (work / "psql").chmod(0o755)
+        root = Path(__file__).resolve().parents[3]
+        committed = lambda: json.loads(db.read_text())["committed"]
+        def ledger(env, statement, **_):
+            self.assertEqual(statement, "SELECT to_regclass('public.schema_migrations') IS NOT NULL;")
+            return "t" if any("public.schema_migrations" in session for session in committed()) else "f"
+        def apply(file):
+            deploy.apply_migration(lambda path: (root / path).read_bytes(), "c" * 40,
+                                   {"PGHOST": "mirror", "PGUSER": "migrator", "PGPASSWORD": "p"}, file, False,
+                                   deploy.BOOTSTRAP)
+        with (
+            patch.object(deploy, "DEPLOY", work), patch.object(deploy, "sql", side_effect=ledger),
+            patch.object(deploy, "ENV", {**deploy.ENV, "PATH": f"{work}:/usr/bin:/bin"}), patch("builtins.print"),
+        ):
+            (work / deploy.ARMED).touch()
+            with self.assertRaisesRegex(deploy.Refused, "runner_refused_0001_mb_mirror.sql"):
+                apply("0001_mb_mirror.sql")
+            self.assertEqual(committed(), [])
+            # With the privilege granted, the retry commits the ledger, the migration and its receipt together.
+            db.write_text(json.dumps({"denied": False, "committed": []}))
+            apply("0001_mb_mirror.sql")
+            [session] = committed()
+            for part in ("CREATE TABLE IF NOT EXISTS public.schema_migrations", 'CREATE EXTENSION IF NOT EXISTS "pg_trgm"',
+                         "INSERT INTO public.schema_migrations"):
+                self.assertIn(part, session)
+            # Once the ledger exists, the runner runs as it always does.
+            apply("0014_mb_import_resume_dlq.sql")
+            self.assertEqual(len(committed()), 3)
+
     def test_an_imported_mirror_never_takes_a_seed_it_may_have_replayed_past(self):
         work = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, work)
