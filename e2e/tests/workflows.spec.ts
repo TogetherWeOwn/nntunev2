@@ -1248,7 +1248,7 @@ const mbImportDockerfile = readFileSync(
 function mbImportBaseDigest(dockerfile: string): { tag: string; digest: string } {
   const matches = [
     ...dockerfile.matchAll(
-      /^\s*FROM\s+postgres:([^\s@]+)@(sha256:[0-9a-f]{64})\s+AS\s+base\b/gim,
+      /^\s*FROM\s+public\.ecr\.aws\/docker\/library\/postgres:([^\s@]+)@(sha256:[0-9a-f]{64})\s+AS\s+base\b/gim,
     ),
   ];
   expect(matches, 'mb-import Dockerfile must carry exactly one postgres AS base FROM').toHaveLength(1);
@@ -1258,7 +1258,7 @@ function mbImportBaseDigest(dockerfile: string): { tag: string; digest: string }
 function mbImportServiceDigest(mbImportSection: string): { tag: string; digest: string } {
   const matches = [
     ...mbImportSection.matchAll(
-      /^\s*image:\s*postgres:([^\s@]+)@(sha256:[0-9a-f]{64})\b/gim,
+      /^\s*image:\s*public\.ecr\.aws\/docker\/library\/postgres:([^\s@]+)@(sha256:[0-9a-f]{64})\b/gim,
     ),
   ];
   expect(matches, 'mb-import job must carry exactly one postgres service image').toHaveLength(1);
@@ -1288,27 +1288,27 @@ test.describe('mb-import postgres parity (static pin)', () => {
     const flippedLast = base.digest.endsWith('0') ? '1' : '0';
     const mutantDigest = base.digest.slice(0, -1) + flippedLast;
     const mutantTag = `${base.tag}-mutant`;
-    const ciImageLine = `image: postgres:${base.tag}@${base.digest}`;
-    const dockerFromLine = `FROM postgres:${base.tag}@${base.digest} AS base`;
+    const ciImageLine = `image: public.ecr.aws/docker/library/postgres:${base.tag}@${base.digest}`;
+    const dockerFromLine = `FROM public.ecr.aws/docker/library/postgres:${base.tag}@${base.digest} AS base`;
     expect(ciWorkflow, 'CI fixture line for the mutant is missing').toContain(ciImageLine);
     expect(mbImportDockerfile, 'Dockerfile fixture line for the mutant is missing').toContain(
       dockerFromLine,
     );
     const ciDigestMutant = ciWorkflow.replace(
       ciImageLine,
-      `image: postgres:${base.tag}@${mutantDigest}`,
+      `image: public.ecr.aws/docker/library/postgres:${base.tag}@${mutantDigest}`,
     );
     const dockerDigestMutant = mbImportDockerfile.replace(
       dockerFromLine,
-      `FROM postgres:${base.tag}@${mutantDigest} AS base`,
+      `FROM public.ecr.aws/docker/library/postgres:${base.tag}@${mutantDigest} AS base`,
     );
     const ciTagMutant = ciWorkflow.replace(
       ciImageLine,
-      `image: postgres:${mutantTag}@${base.digest}`,
+      `image: public.ecr.aws/docker/library/postgres:${mutantTag}@${base.digest}`,
     );
     const dockerTagMutant = mbImportDockerfile.replace(
       dockerFromLine,
-      `FROM postgres:${mutantTag}@${base.digest} AS base`,
+      `FROM public.ecr.aws/docker/library/postgres:${mutantTag}@${base.digest} AS base`,
     );
     for (const [name, ci, docker] of [
       ['CI digest', ciDigestMutant, mbImportDockerfile],
