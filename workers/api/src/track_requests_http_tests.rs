@@ -222,6 +222,53 @@ fn eligibility_follows_admin_role_and_entitled_paid_plan() {
 }
 
 #[test]
+fn a_song_request_keeps_the_release_each_member_chose() {
+    const SINGLE: &str = "7a1c0e1e-0000-4000-8000-000000000002";
+    let h = enabled();
+    h.store.track_on_release.borrow_mut().extend([
+        (SONG_A.to_string(), RELEASE.to_string()),
+        (SONG_A.to_string(), SINGLE.to_string()),
+    ]);
+    seed_user(&h, "pro1", "pro@example.com");
+    seed_user(&h, "pro2", "pro2@example.com");
+    let first = magic_login(&h, "pro@example.com");
+    let second = magic_login(&h, "pro2@example.com");
+    paid(&h, "pro1", "pro");
+    paid(&h, "pro2", "pro");
+    let ask_on = |cookie: &str, kind: &str, mbid: &str, release: &str| {
+        let payload = json!({"kind": kind, "mbid": mbid, "release_mbid": release});
+        send(&h, "POST", "/v1/track-requests", Some(payload), cookie)
+    };
+
+    let created = ask_on(&first, "recording", SONG_A, &RELEASE.to_uppercase());
+    assert_eq!(created.status, 201, "{}", created.body);
+    assert_eq!(
+        (body(&created)["mbid"].clone(), body(&created)["release_mbid"].clone()),
+        (json!(SONG_A), json!(RELEASE))
+    );
+    let joined = ask_on(&second, "recording", SONG_A, SINGLE);
+    assert_eq!(body(&joined)["outcome"], "joined", "{}", joined.body);
+    assert_eq!(body(&joined)["release_mbid"], SINGLE);
+    let id = body(&created)["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        *h.store.track_supporter_releases.borrow(),
+        [
+            (id.clone(), "pro1".to_string(), Some(RELEASE.to_string())),
+            (id, "pro2".to_string(), Some(SINGLE.to_string())),
+        ]
+    );
+
+    let elsewhere = ask_on(&second, "recording", SONG_B, RELEASE);
+    assert_eq!(elsewhere.status, 404, "a song is asked for only on a release that has it");
+    for (kind, mbid, release) in [("release", RELEASE, SINGLE), ("recording", SONG_B, "single")] {
+        let refused = ask_on(&second, kind, mbid, release);
+        assert_eq!(refused.status, 422, "{kind} {release}");
+    }
+    let plain = ask(&h, &second, "recording", SONG_C);
+    assert_eq!(body(&plain)["release_mbid"], serde_json::Value::Null, "{}", plain.body);
+}
+
+#[test]
 fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
     let h = enabled();
     seed_user(&h, "plus1", "plus@example.com");
@@ -748,6 +795,7 @@ fn members_see_four_plain_progress_stages() {
     }
     assert_eq!(member_stage("open", Some("playable")), "ready");
     assert_eq!(member_stage("fulfilled", None), "ready");
+    assert_eq!(member_stage("open", Some("waiting")), "queued");
     assert_eq!(member_stage("open", Some("failed")), "not_found");
     assert_eq!(member_stage("open", Some("needs_review")), "not_found");
     assert_eq!(member_stage("declined", Some("fetching")), "not_found");

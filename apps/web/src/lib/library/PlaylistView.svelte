@@ -27,6 +27,7 @@
 	import { memberPlaylists, type PlaylistRead } from './member-playlists.svelte.js';
 	import { playlistActions, playlistHref } from './playlist-menu.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
+	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { preferences } from '../settings/preferences.svelte.js';
 	import { playlistDialogs } from './playlist-dialogs.svelte.js';
 	import { moved, trackRow, unavailable } from './playlist-rows.js';
@@ -54,7 +55,8 @@
 	const own = $derived(read?.own === true);
 	const playlist = $derived<PlaylistSummary | undefined>(own ? memberPlaylists.get(id) ?? read?.playlist : read?.playlist);
 	const trackIds = $derived((own ? memberPlaylists.tracksOf(id) : read?.playlist.track_mbids) ?? []);
-	const entries = $derived(trackIds.map((mbid) => resolved.get(mbid) ?? unavailable(mbid)));
+	const listed = $derived(trackIds.map((mbid) => resolved.get(mbid) ?? unavailable(mbid)));
+	const entries = $derived(catalogueVisibility.showUnavailable ? listed : listed.filter((track) => track.available));
 	const rows = $derived(entries.map(trackRow));
 	const arranged = $derived(arrangeRows(rows, { sort, query }));
 	const tracksByKey = $derived(new Map(entries.map((track) => [track.mbid, track])));
@@ -62,7 +64,7 @@
 	const playable = $derived(shown.filter((track) => track.available && (preferences.explicit || !track.explicit)));
 	const inPlaylist = $derived(playable.some((track) => playId(track) === playingId));
 	const playing = $derived(inPlaylist && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
-	const reorderable = $derived(own && sort === 'custom' && !query.trim() && rows.length > 1);
+	const reorderable = $derived(own && sort === 'custom' && !query.trim() && entries.length === listed.length && rows.length > 1);
 	const covers = $derived([...new Set(entries.flatMap((track) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
 	const headArt = $derived(playlist?.cover_url ?? artAt(covers[0] ?? null, 250));
 
@@ -105,7 +107,7 @@
 			if (!found) return void (status = { kind: 'missing' });
 			read = found;
 			const api = await memberPlaylists.client();
-			await readTracks(api, found.playlist.track_mbids, signal, cache);
+			await Promise.all([readTracks(api, found.playlist.track_mbids, signal, cache), catalogueVisibility.playableOnly()]);
 			if (signal.aborted) return;
 			resolved = new Map(cache);
 			status = { kind: 'ready' };
@@ -185,7 +187,7 @@
 		</section>
 	{:else if playlist}
 		{#snippet request(row: TrackRow)}
-			{#if resolved.get(row.key)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/if}
+			{#if resolved.get(row.key)}<RequestButton kind="recording" mbid={row.key} release={row.releaseMbid} title={row.title} />{/if}
 		{/snippet}
 		<CollectionHeader eyebrow={own ? 'Playlist' : 'Public playlist'} title={playlist.name} description={playlist.description}
 			artUrl={headArt} onedit={own ? () => playlistDialogs.edit(id) : undefined}>
@@ -219,6 +221,8 @@
 				onshare={(row) => shareTrack(tracksByKey.get(row.key))}
 				onmove={reorderable ? move : undefined}
 				extraActions={own ? (row) => [{ label: 'Remove from this playlist', destructive: true, run: () => void removeFromPlaylist(row.mbid ?? row.id) }] : undefined} />
+		{:else if listed.length}
+			<EmptyState icon="list-music" title="Nothing to play here yet" hint="These songs aren’t on NNTune yet, and you’ve chosen to hide songs we don’t have." action={{ label: 'Change in Settings', href: '/settings' }} />
 		{:else if own}
 			<EmptyState icon="list-music" title="Let’s find something for your playlist" hint="Search for songs to add, or pick from the recommended songs below." action={{ label: 'Find songs', href: '/search' }} />
 		{:else}

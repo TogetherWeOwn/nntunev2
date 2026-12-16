@@ -322,6 +322,15 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         one(&*client, &sql, &[(&target, Type::TEXT)]).await
     }
 
+    async fn unfinished_for(&self, targets: &[Target]) -> Result<Vec<FulfilmentJob>, StoreError> {
+        let sql = "SELECT job::text FROM fulfilment_jobs WHERE state <> 'playable' \
+                   AND (target_kind, lower(target_mbid)) IN (SELECT t->>'kind', lower(t->>'mbid') \
+                     FROM jsonb_array_elements($1::text::jsonb) t) ORDER BY request_id";
+        let targets = db(serde_json::to_string(targets))?;
+        let client = self.client.lock().await;
+        jobs(&*client, sql, &[(&targets, Type::TEXT)]).await
+    }
+
     async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError> {
         let sql = "SELECT count(*) FROM fulfilment_jobs \
                    WHERE request_id LIKE 'auto-popular.%' AND created_at > $1";

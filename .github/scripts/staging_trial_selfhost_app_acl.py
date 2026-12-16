@@ -69,6 +69,7 @@ READ = {
     "storage_digest_map_intents": "object_id map_id",
     "storage_digest_inventory_intents": "map_id media_version page_versions",
     "storage_digest_map_page_intents": "map_id page_index expected_hash",
+    "plan_assignments": "user_id ends_at",
     "schema_migrations": "file sha256",
 }
 

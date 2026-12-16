@@ -299,7 +299,7 @@ pub async fn programmatic_completion_worker_test(
                     track.clone(),
                     prepared,
                     verified,
-                    (storage.retain_until, None),
+                    storage.retain_until,
                 )
                 .await
             },
@@ -318,7 +318,7 @@ pub async fn programmatic_completion_worker_test(
         );
         let row = writer
             .query_typed_one(
-                "SELECT t.mbid::text, t.title, l.s3_version_id, r.terminal_reason
+                "SELECT t.mbid::text, t.title, l.s3_version_id, r.terminal_reason, s.accepted_seq < 0
              FROM public.catalogue_s3_sources s JOIN public.tracks t ON t.id = s.track_id
              JOIN public.storage_s3_locator_intents l USING (object_id)
              JOIN public.ingest_session_reservations r ON r.id = s.object_id
@@ -331,6 +331,7 @@ pub async fn programmatic_completion_worker_test(
         assert_eq!(row.get::<_, &str>(1), "Synthetic fixture");
         assert_eq!(row.get::<_, &str>(2), "fixture-media-version");
         assert_eq!(row.get::<_, &str>(3), "completed");
+        assert!(row.get::<_, bool>(4), "held until its release is complete");
         return Ok(());
     }
     let occupied = if mode == "reserved" {

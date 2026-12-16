@@ -37,6 +37,7 @@ use crate::{
 use super::{
     publication,
     pull::{refuse, retry},
+    service_admission::release_held,
     worker::{PULL_BUDGET_SECS, PULL_LANES},
     HandoffError, IngestStatus, VerifiedFile, DIGEST_RESERVED, OWNERLESS_CATALOGUE_SQL,
 };
@@ -97,12 +98,12 @@ pub(super) async fn connect_writer(
 ) -> Result<(StageRuntime, Client, String), &'static str> {
     let config_error = "fulfilment_ingest_unconfigured";
     let target = database_target(env).ok_or(config_error)?;
-    let runtime = StageRuntime::for_fulfilment(env, target).ok_or(config_error)?;
+    let runtime = StageRuntime::for_fulfilment(env, &target).ok_or(config_error)?;
     let (_, bucket) = runtime.sender(env).ok_or(config_error)?;
-    let writer = StageRuntime::connect_fulfilment_writer(env, target, &bucket)
+    let writer = StageRuntime::connect_fulfilment_writer(env, &target, &bucket)
         .await
         .map_err(|_| config_error)?;
-    if target == &PRODUCTION_TARGET {
+    if target == PRODUCTION_TARGET {
         let scope = runtime.scope();
         with_deadline(
             async {
@@ -131,7 +132,7 @@ impl<'a> ProgrammaticSink<'a> {
         let config_error = "fulfilment_ingest_unconfigured";
         let (runtime, first, bucket) = connect_writer(env).await?;
         let target = database_target(env).ok_or(config_error)?;
-        let second = StageRuntime::connect_fulfilment_writer(env, target, &bucket)
+        let second = StageRuntime::connect_fulfilment_writer(env, &target, &bucket)
             .await
             .map_err(|_| config_error)?;
         let bearer = secret(env, "REQUEST_FULFILMENT_INGEST_BEARER").ok_or(config_error)?;
@@ -357,7 +358,7 @@ impl<'a> ProgrammaticSink<'a> {
                         tags.track_row(),
                         prepared,
                         verified,
-                        (retain_until, self.cohort.as_ref()),
+                        retain_until,
                     )
                     .await
                 },
@@ -454,6 +455,18 @@ impl<'a> ProgrammaticSink<'a> {
         .await
     }
 
+    pub(super) async fn release(&self, tickets: &[String]) -> Result<(), HandoffError> {
+        bounded(async {
+            let mut writer = self.writer().await;
+            let policy = self.cohort.as_ref();
+            release_held(&mut writer, policy, &self.owner, tickets)
+                .await
+                .map(drop)
+                .map_err(|_| INGEST_UNAVAILABLE)
+        })
+        .await
+    }
+
     pub(super) async fn adopt_twin(
         &self,
         ticket: &str,
@@ -474,7 +487,7 @@ impl<'a> ProgrammaticSink<'a> {
                 tags.track_row(),
                 verified,
                 (&self.owner, scope.environment, scope.library),
-                (retain_until, self.cohort.as_ref()),
+                retain_until,
             )
             .await
             .map_err(upload_error)?;

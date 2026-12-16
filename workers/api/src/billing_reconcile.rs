@@ -671,7 +671,7 @@ pub fn reconcile_user_by_customer_select_statement() -> &'static str {
 }
 
 pub fn price_bindings_select_statement() -> &'static str {
-    "SELECT pp.stripe_price_id, pp.plan_id, pp.selectable AND pp.currency = 'usd' AND pp.billing_interval = 'month' AND pp.price_cents = p.price_cents AND p.price_cents > 0 AS selectable, pp.livemode FROM plan_prices pp JOIN plans p ON p.id = pp.plan_id"
+    "SELECT pp.stripe_price_id, pp.plan_id, pp.selectable AND pp.currency = 'usd' AND pp.billing_interval = 'month' AND pp.price_cents = p.price_cents AND p.price_cents > 0 AND p.enabled AND NOT p.hidden AS selectable, pp.livemode FROM plan_prices pp JOIN plans p ON p.id = pp.plan_id"
 }
 
 pub fn reconcile_live_select_statement() -> &'static str {

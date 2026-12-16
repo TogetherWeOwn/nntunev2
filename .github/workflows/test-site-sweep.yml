@@ -60,6 +60,8 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TEST_SITE_DATABASE_ADMIN_URL: ${{ secrets.TEST_SITE_DATABASE_ADMIN_URL }}
           TEST_SITE_DATABASE_HOST: ${{ vars.TEST_SITE_DATABASE_HOST }}
+          PREVIEW_STORAGE_ACCESS_KEY_ID: ${{ secrets.PREVIEW_STORAGE_ACCESS_KEY_ID }}
+          PREVIEW_STORAGE_SECRET_ACCESS_KEY: ${{ secrets.PREVIEW_STORAGE_SECRET_ACCESS_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
           SITE: ts-nntunev2-pr${{ github.event.pull_request.number }}
         run: python3 .github/scripts/nntune_test_site_sweep.py --apply --only "$SITE" --expire-now
@@ -86,6 +88,8 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TEST_SITE_DATABASE_ADMIN_URL: ${{ secrets.TEST_SITE_DATABASE_ADMIN_URL }}
           TEST_SITE_DATABASE_HOST: ${{ vars.TEST_SITE_DATABASE_HOST }}
+          PREVIEW_STORAGE_ACCESS_KEY_ID: ${{ secrets.PREVIEW_STORAGE_ACCESS_KEY_ID }}
+          PREVIEW_STORAGE_SECRET_ACCESS_KEY: ${{ secrets.PREVIEW_STORAGE_SECRET_ACCESS_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
           ONLY: ${{ inputs.only }}
         run: |

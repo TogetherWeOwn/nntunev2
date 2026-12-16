@@ -16,8 +16,8 @@ source's name.
 
 **Counting.** One request costs one unit of the plan's monthly quota,
 whatever its size: a release (full album) is 1 and each recording is 1.
-When `REQUEST_FULFILMENT_FULL_ALBUM` makes the queue fetch a whole album
-for one recording, the member still pays only for the recording.
+A recording request brings in its whole confirmed release, and the member
+still pays only for the recording.
 Supporting someone else's open request for the same target costs that
 member one unit too, and each such member is counted as a requester of
 the one pool entry for that target (amended 2026-12-06, owner order: a

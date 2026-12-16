@@ -1067,6 +1067,18 @@ rules. Unset the cohort setting to use the regular paid playback gate.
 When the deadline expires, the cohort setting continues to refuse Library
 and playback until a qualified configuration change restores access.
 
+The shared deadline cannot end one tester's access. For that, give each tester
+a plan under **Plans** on `/admin/track-requests`: create a hidden plan (for
+example `tester`), switch on its requests under **Plan features**, and assign
+it by email with no end date. Assigning never goes through checkout, and only
+the owner can assign a hidden plan. **End term** ends that one member's access
+at once. They can still sign in, but Library,
+catalogue, new playback and requests are refused with the lapsed paywall,
+including when the cohort lists their invite. The plan and every other
+assignment stay as they were. Each assignment keeps the price it was given, so
+a later price edit applies only to new assignments and plan changes. Member
+requests also need `REQUEST_FULFILMENT_PAID_MEMBERS=1` on the API Worker.
+
 Open `/admin/invites/issue`, choose **Single invite**, enter the recipient's
 email, and use **Create invite** and **Signup link**. Find the resulting row
 ID in `/admin/invites`. In `/signup`, use **Email**, **Invite code (if you
@@ -1081,8 +1093,8 @@ deadline, and revocation by removing a ledger ID while retaining the cohort
 setting. Before redemption the invite ledger's existing **Revoke** action
 also refuses enrollment. Already signed play grants can remain valid until
 their expiry, up to 15 minutes. Confirm an empty payment history and no
-Stripe credentials for the synthetic cohort. Keep the music-video interface
-off. Exclude payment checkout, paid renewal/grace, member-issued invitations,
+Stripe credentials for the synthetic cohort. Exclude payment checkout, paid
+renewal/grace, member-issued invitations,
 real media delivery, range/seek behavior and consumption metering from this
 access-only evidence. Run the existing paid signup-arrival case with the
 cohort setting absent, since it expects the Billing destination. Preserve the
@@ -1100,9 +1112,29 @@ and deploy its head to a disposable workers.dev site,
 preview Cloudflare token and PlanetScale admin URL, approved once per run.
 Every push to the PR while the label is on redeploys the same site, except that
 a site whose first deploy failed before its app Worker was uploaded is removed
-and built again. Each site gets its own disposable PlanetScale database and
-runtime login, Hyperdrive, R2 bucket, queue, KV namespace and Worker-local
-secrets.
+and built again, as is every existing site when the storage keys below exist,
+so each storage proof starts from nothing. Each site gets its own disposable
+PlanetScale database and runtime login, Hyperdrive, R2 bucket, queue, KV
+namespace and Worker-local secrets.
+
+Private audio is the exception: every preview shares the one
+`nntunev2-preview-private` bucket and stores only under its own `pr<N>/`
+prefix. The optional `staging` secrets `PREVIEW_STORAGE_ACCESS_KEY_ID` and
+`PREVIEW_STORAGE_SECRET_ACCESS_KEY` hold a token scoped to that bucket. Without
+them, storage steps report `blocked: no preview storage credential` and the
+deploy is unchanged. With them, the deploy also uploads a Stream Worker
+(`ts-nntunev2-pr<N>-stream`, built in its own job because its toolchain pin
+differs), applies the storage overlay tables to the preview database, and
+schedules the 5-minute request tick on the app Worker. Requests are then
+fulfilled from two in-process CC0 tones, and the owner's album upload works. The
+walk waits for that tick, so an armed proof takes about 15 to 35 minutes. Every
+storage secret is made per deploy and reaches only Worker secrets. The prefix is
+added only where requests reach storage (see
+[`s3_storage_prefix.rs`](../crates/nntune-core/src/s3_storage_prefix.rs)), so
+stored keys and production paths are unchanged, and teardown deletes only that
+preview's prefix. An armed preview also turns on private listening, so its
+catalogue admits only the owner and members holding a plan: a freshly minted
+member gets 403 there until the owner assigns one.
 
 Removing the label, or closing or merging the PR, tears the site down
 immediately
@@ -1178,13 +1210,20 @@ only: the preview sets `TEST_SITE_ORIGIN` to it, and the web Worker still
 verifies the cookie through the site's own API. Production and staging never set
 it, and any other value keeps member pages refused with a 404.
 
+The preview Worker also adds the bearer to `POST /api/test-codes`, so a walk can
+read the email code for an `example.test` mailbox and finish the real `/signup`
+or `/login` form, and the mint seam takes `"role": "admin"` to mint an owner.
+Previews switch member requests on and name a fixed request owner
+(`REQUEST_FULFILMENT_OWNER_ID`); the minted admin takes that id once, so later
+walks sign in as it by email code. The owner still enables requests per plan.
+
 Previews also carry a small invented catalogue (not MusicBrainz data): artists
 `e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with
 regional pressings and a deluxe edition, another album, a single and an EP) and
 `e565a316-6b55-5ae2-be3e-c92638159115` (Sample Duo: an album and its remaster,
-and an EP), at `/artist/<mbid>`. Its tracks are never playable, because that
-needs private-playback storage and cohort access a minted member lacks, so
-playable-only filtering cannot be checked on a preview.
+and an EP), at `/artist/<mbid>`. Its tracks are not playable unless preview
+storage is armed, and then only the tracks a request or the owner's upload
+publishes are.
 
 ## Production deploys
 

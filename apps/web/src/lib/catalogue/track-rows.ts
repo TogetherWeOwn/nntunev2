@@ -15,6 +15,7 @@ export function catalogueRow(track: CatalogueTrack, index: number, { album = tru
 		title: track.title,
 		...creditFields(track),
 		recordingMbid: track.mbid,
+		...(track.release_mbid && { releaseMbid: track.release_mbid }),
 		album: album ? track.release : null,
 		...(album && track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
 		artUrl: artAt(track.art_url, 250),

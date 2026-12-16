@@ -6,7 +6,7 @@ import {
 	fetchUsage,
 	type SubscriptionDTO
 } from '#lib/billing/billingClient.js';
-import { getPlan, resolveEffectivePlan } from '#lib/billing/plans.js';
+import { isBuiltInPlan, planOrCustom, resolveEffectivePlan } from '#lib/billing/plans.js';
 import { evaluateUsage, type LimitStatus, type UsageSnapshot } from '#lib/billing/usage.js';
 
 export type UsageDTO = UsageSnapshot & { period: string; resetsAt: string };
@@ -71,12 +71,12 @@ export const load: PageLoad = async ({ fetch }) => {
 		(subscription.state === 'lapsed' ||
 			(subscription.status !== null && LAPSED.has(subscription.status)));
 	let usageStatus: LimitStatus | null =
-		!planUnknown && usage ? evaluateUsage(plan, usage) : null;
+		!planUnknown && usage && isBuiltInPlan(plan.id) ? evaluateUsage(plan, usage) : null;
+	const assigned = subscription?.status === 'assigned';
 	const canUpgrade = !manageBillingOnly && subscription?.canChangePlan !== false;
 	const canResubscribe =
 		subscription?.state === 'lapsed' &&
-		subscription.status === null &&
-		subscription.planId === null;
+		((subscription.status === null && subscription.planId === null) || assigned);
 	if (!canUpgrade && usageStatus) usageStatus = { ...usageStatus, upgradeTo: null };
 
 	const notices: string[] = [];
@@ -89,7 +89,9 @@ export const load: PageLoad = async ({ fetch }) => {
 			notices.push('Could not load your subscription — showing defaults.');
 		else if (planUnknown && subscription) {
 			notices.push(
-				subscription.state === 'no_subscription'
+				assigned
+					? 'Your plan term has ended — choose a plan to keep listening. Your library and catalogue stay unavailable until you do.'
+					: subscription.state === 'no_subscription'
 					? "You don't have a subscription yet — see plans to start listening. Browsing and your library are fully usable."
 					: canResubscribe
 						? 'Your subscription has ended — see plans to subscribe again. Browsing and your library are fully usable.'
@@ -105,7 +107,7 @@ export const load: PageLoad = async ({ fetch }) => {
 	}
 
 	const billingPlan =
-		manageBillingOnly && subscription?.planId ? getPlan(subscription.planId) : undefined;
+		manageBillingOnly && subscription?.planId ? planOrCustom(subscription.planId) : undefined;
 	return {
 		owner,
 		loadSeq: ++loadSequence,
@@ -114,6 +116,7 @@ export const load: PageLoad = async ({ fetch }) => {
 		signedOut,
 		hadFetchError: !signedOut && (subFailed || usageFailed || retryableLimit),
 		manageBillingOnly,
+		assigned,
 		canUpgrade,
 		canResubscribe,
 		subscription,

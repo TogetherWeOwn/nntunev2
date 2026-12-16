@@ -9,6 +9,8 @@
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import { TRACK_REQUEST_STATUS_LABELS } from '#lib/trackRequests.js';
+	import OwnerPlans from '#lib/billing/OwnerPlans.svelte';
+	import AlbumUpload from '#lib/admin-albums/AlbumUpload.svelte';
 
 	type Plan = PlanTrackRequestFeature & { draftEnabled: boolean; draft: string; error: string; saved: boolean; stale: boolean };
 	const account = observeAccountSession(clear);
@@ -320,9 +322,12 @@
 				</dl>
 			{/if}
 		</section>
+
+		<AlbumUpload />
 	{:else if !error}
 		<p role="status">Checking access…</p>
 	{/if}
+	<OwnerPlans />
 </main>
 
 <style>

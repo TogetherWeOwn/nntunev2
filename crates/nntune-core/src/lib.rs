@@ -15,6 +15,7 @@ pub mod digest_readback;
 #[cfg(test)]
 mod digest_test_fixture;
 pub mod digest_verifier;
+pub mod flac_check;
 #[allow(dead_code)]
 mod flac_continuity;
 #[allow(dead_code)]
@@ -47,5 +48,7 @@ pub mod original_source;
 pub mod playback_custody;
 pub mod s3_kofra;
 pub mod s3_locator;
+pub mod s3_r2_preview;
 pub mod s3_signing;
+pub mod s3_storage_prefix;
 pub mod transcode;

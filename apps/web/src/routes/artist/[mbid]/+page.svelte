@@ -76,7 +76,7 @@
 
 {#snippet request(row: TrackRow)}
 	{@const track = trackOf(row)}
-	{#if track}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
+	{#if track}<RequestButton kind="recording" mbid={track.mbid} release={track.release_mbid} title={track.title} />{/if}
 {/snippet}
 
 <main class="nt-workbench-page artist" id="main-content" aria-busy={artist.view.kind === 'loading'}>

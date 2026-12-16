@@ -1,6 +1,6 @@
 use nntune_music_source::{FetchKind, FileId, JobFile, JobState};
 
-use super::fixtures::{block_on, deps, enqueue, isrc, isrc_match, recording, Deps, REC};
+use super::fixtures::{block_on, confirmed_match, deps, enqueue, isrc, recording, Deps, REC};
 use super::*;
 
 pub(super) fn file(id: &str, track_no: u32) -> JobFile {
@@ -32,17 +32,21 @@ pub(super) fn complete(d: &Deps, request_id: &str, files: Vec<JobFile>) {
 
 #[test]
 fn a_confirmed_match_runs_through_to_playable_and_notifies() {
-    let d = deps(isrc_match());
+    let d = deps(confirmed_match());
     enqueue(&d, "r1", recording());
     block_on(run_tick(&d, 0)).unwrap();
     let job = d.store.job("r1").unwrap();
     assert!(job.state.source_job_id().is_some(), "{job:?}");
     assert_eq!(job.due_at, POLL_SECS);
-    let track = vec![(FetchKind::Track, "t1".to_string())];
-    assert_eq!(started_kinds(&d), track);
+    let album = vec![(FetchKind::Album, "alb-1".to_string())];
+    assert_eq!(started_kinds(&d), album);
     assert_eq!(d.source.started.borrow()[0].client_ref.as_str(), "r1");
     complete(&d, "r1", vec![file("f1", 1)]);
     assert_eq!(block_on(on_source_callback(&d, "sj-r1", 5)), Ok(true));
+    // First the file is checked, then it is published, then it plays.
+    block_on(run_tick(&d, 5)).unwrap();
+    assert!(d.ingest.submitted.borrow().is_empty());
+    assert_eq!(d.ingest.checked.borrow().len(), 1);
     block_on(run_tick(&d, 5)).unwrap();
     assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
     assert_eq!(d.store.fulfilled(), vec!["r1".to_string()]);

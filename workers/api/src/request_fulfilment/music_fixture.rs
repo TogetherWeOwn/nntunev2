@@ -1,11 +1,11 @@
 use serde::Deserialize;
 
 const MAX_WINDOW_SECS: u64 = 1800;
-const TONE_A: (usize, &str) = (
+pub(crate) const TONE_A: (usize, &str) = (
     177_175,
     "c935d3368a1f2f22ca87b8ccfa6b9facae070e6e07be1e16abff513835a5f259",
 );
-const TONE_B: (usize, &str) = (
+pub(crate) const TONE_B: (usize, &str) = (
     176_198,
     "282e10c51971566914e576c6f562ab02226186bad3a591174ec1d4f35f732f37",
 );

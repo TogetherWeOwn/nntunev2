@@ -16,13 +16,14 @@
 	import { songRadio } from './radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { readTrack, type CatalogueTrack } from './client.js';
+	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { enqueueNext, enqueueTracks, playId, playTracks } from './play.js';
 	import { radioAction } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
 	import { catalogueRow, shareTrack, trackShareTarget } from './track-rows.js';
 
 	let { mbid }: { mbid: string } = $props();
-	type View = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; track: CatalogueTrack } | { kind: 'error'; reference?: string };
+	type View = { kind: 'loading' | 'signin' | 'missing' | 'hidden' } | { kind: 'ready'; track: CatalogueTrack } | { kind: 'error'; reference?: string };
 	let view = $state.raw<View>({ kind: 'loading' });
 	let attempt = $state(0);
 	let abort: AbortController | undefined;
@@ -37,6 +38,7 @@
 	$effect(() => {
 		const id = mbid;
 		void attempt;
+		void catalogueVisibility.version;
 		untrack(() => void load(id));
 	});
 
@@ -47,9 +49,12 @@
 		try {
 			const owner = await account.capture();
 			if (!owner) return void (view = { kind: 'error' });
-			const track = await readTrack(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), id, signal);
+			const [track, playableOnly] = await Promise.all([
+				readTrack(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), id, signal),
+				catalogueVisibility.playableOnly()
+			]);
 			if (signal.aborted) return;
-			view = track ? { kind: 'ready', track } : { kind: 'missing' };
+			view = !track ? { kind: 'missing' } : track.available || !playableOnly ? { kind: 'ready', track } : { kind: 'hidden' };
 		} catch (cause) {
 			if (signal.aborted) return;
 			if (cause instanceof ApiError && cause.status === 401) view = { kind: 'signin' };
@@ -73,10 +78,10 @@
 			{#if track.year}<span>{track.year}</span>{/if}
 			{#if track.duration_ms}<span>{formatTrackDuration(track.duration_ms)}</span>{/if}
 		{/snippet}
-		{#snippet requestSong()}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/snippet}
+		{#snippet requestSong()}<RequestButton kind="recording" mbid={track.mbid} release={track.release_mbid} title={track.title} />{/snippet}
 		<CollectionHeader eyebrow="Song" title={track.title} artUrl={track.art_url} {meta} />
 		<ActionRow
-			playing={current && (status === 'playing' || status === 'starting')} canPlay={track.available} playLabel={`Play ${track.title}`}
+			playing={current && (status === 'playing' || status === 'starting')} canPlay={track.available} playLabel={track.available ? `Play ${track.title}` : 'Nothing to play yet'}
 			lead={track.available ? undefined : requestSong}
 			onplay={() => (current ? void player.media.playCurrent() : void playTracks(player, [track], 0))} onpause={() => player.media.pauseCurrent()}
 			menu={[
@@ -107,6 +112,9 @@
 			{:else if view.kind === 'missing'}
 				<h1>We couldn’t find that song</h1>
 				<p>It may have moved, or the link is out of date. <a href="/home">Back to home</a></p>
+			{:else if view.kind === 'hidden'}
+				<h1>This song isn’t on NNTune yet</h1>
+				<p>You’ve chosen to hide songs we don’t have. <a href="/settings">Change this in Settings</a></p>
 			{:else if view.kind === 'error'}
 				<h1>This song didn’t load</h1>
 				<p>Something went wrong on our side.</p>

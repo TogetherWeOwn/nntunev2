@@ -7,7 +7,8 @@ type Reader = { get<T>(path: string, headers?: Record<string, string>, signal?: 
 
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
-export async function forwardTarget(client: Reader, kind: ShareKind, id: string, t: string | null, signal: AbortSignal): Promise<string | null> {
+/** Where a signed-in member goes: a page, a song we don't have yet (with the release it was shared from), or null when unknown. */
+export async function forwardTarget(client: Reader, kind: ShareKind, id: string, t: string | null, signal: AbortSignal): Promise<string | { release: string | null } | null> {
 	if (kind !== 'track') return realPage(kind, id);
 	let row: unknown;
 	try {
@@ -17,7 +18,7 @@ export async function forwardTarget(client: Reader, kind: ShareKind, id: string,
 		throw cause;
 	}
 	const body = typeof row === 'object' && row !== null ? (row as Record<string, unknown>) : {};
-	if (body.available === false) return null;
+	if (body.available === false) return { release: typeof body.release_mbid === 'string' && MBID.test(body.release_mbid) ? body.release_mbid.toLowerCase() : null };
 	const seconds = parseTimestampParam(t);
 	if (seconds === null) return realPage(kind, id);
 	if (typeof body.track_id !== 'string' || !MBID.test(body.track_id)) return realPage(kind, id);

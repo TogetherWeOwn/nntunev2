@@ -8,6 +8,7 @@ use nntune_core::{
     media_envelope::EnvelopeContext,
     playback_custody::{self, CustodySnapshot, PlayClock, LEASE_PATH, RESOLVE_PATH},
     s3_locator::{S3Binding, S3Locator, S3MediaMetadata},
+    s3_storage_prefix::StoragePrefix,
 };
 use zeroize::Zeroizing;
 
@@ -86,15 +87,18 @@ impl<'a> WorkerSource<'a> {
                     "PRIVATE_PLAYBACK_S3_SECRET_ACCESS_KEY",
                 )
             };
+        let bucket = var("PRIVATE_PLAYBACK_S3_BUCKET")?;
+        let storage = StoragePrefix::for_deployment(var("TEST_SITE_ORIGIN").as_deref(), &bucket)?;
         let mut reader = S3Reader::new(
             uuid(&var("PRIVATE_PLAYBACK_S3_CONFIGURATION")?)?,
-            var("PRIVATE_PLAYBACK_S3_BUCKET")?,
+            bucket,
             &var("PRIVATE_PLAYBACK_S3_ENDPOINT")?,
             var("PRIVATE_PLAYBACK_S3_REGION")?,
             secret(access_key)?.to_string(),
             secret(secret_key)?,
         )
-        .ok()?;
+        .ok()?
+        .with_storage(storage);
         reader.observation = observation;
         reader.trace = trace_id.map(str::to_owned);
         Some(Self {

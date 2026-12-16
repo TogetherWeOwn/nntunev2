@@ -40,6 +40,8 @@ struct ReleaseBody {
 struct CreateBody {
     kind: String,
     mbid: String,
+    #[serde(default)]
+    release_mbid: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -291,6 +293,7 @@ where
         Err(resp) => return resp,
     };
     sweep_owner(ctx, &user_id).await;
+    let eligible = allowance.is_some();
     let quota = match allowance {
         None => serde_json::Value::Null,
         Some(allowance) => {
@@ -311,7 +314,7 @@ where
     json_response(
         200,
         serde_json::json!({
-            "eligible": allowance.is_some(),
+            "eligible": eligible,
             "quota": quota,
             "requests": requests,
             "session_binding": claims.as_ref().map(session_binding),
@@ -510,7 +513,19 @@ where
         return validation_failed("mbid must be a MusicBrainz id");
     }
     let mbid = body.mbid.to_ascii_lowercase();
-    let target = match ctx.store.track_request_target(kind, &mbid).await {
+    let release = body.release_mbid.as_deref().map(str::to_ascii_lowercase);
+    if let Some(release) = &release {
+        if kind != TargetKind::Recording || !crate::catalogue::is_catalogue_mbid(release) {
+            return validation_failed(
+                "release_mbid must be a MusicBrainz id on a recording request",
+            );
+        }
+    }
+    let target = match ctx
+        .store
+        .track_request_target(kind, &mbid, release.as_deref())
+        .await
+    {
         Ok(Some(target)) => target,
         Ok(None) => return not_found(),
         Err(_) => return internal(),
@@ -549,6 +564,7 @@ where
             "outcome": label,
             "kind": kind.as_str(),
             "mbid": mbid,
+            "release_mbid": target.release_mbid,
             "title": target.title,
             "artist_name": target.artist_name,
         }),
@@ -906,7 +922,7 @@ where
     let Some(body) = object_body::<PlanFeatureBody>(req) else {
         return validation_failed("invalid request");
     };
-    if plan_id == crate::plan_limits::PlanId::Free.as_str() {
+    if plan_id == crate::billing::FREE_PLAN_ID {
         return validation_failed("the reserved free plan carries no features");
     }
     if ctx.cfg.track_requests_owner.is_some() && !ctx.cfg.track_requests_paid && body.enabled {
@@ -987,7 +1003,7 @@ where
     };
     let allowance = match allowance {
         Ok(allowance) => allowance.unwrap_or(Allowance::Monthly {
-            plan_id: "free",
+            plan_id: crate::billing::FREE_PLAN_ID.to_string(),
             limit: 0,
         }),
         Err(resp) => return resp,

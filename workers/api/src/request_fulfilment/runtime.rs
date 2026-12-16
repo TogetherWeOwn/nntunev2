@@ -1,14 +1,19 @@
 use std::time::Duration;
 
 use futures_util::Stream;
-use nntune_music_source::{callback::sonari_completion, ApiKey, HttpMusicSource};
+use futures_util::StreamExt;
+use nntune_music_source::transport::HttpRequest;
+use nntune_music_source::{
+    callback::sonari_completion, ApiKey, FetchJob, FetchRequest, FileId, HttpMusicSource, JobId,
+    MusicSource, MusicSourceConfig, MusicSourceError, SearchQuery, SignedLink, SourceTrack,
+};
 use serde::Deserialize;
 use tokio_postgres::types::Type;
 use worker::{Env, Method, Request, Response};
 
 use crate::{
     ingest_session_stage_policy::worker::secret,
-    music_source_runtime::{source_config_from_env, SourceUnavailable, WorkerTransport},
+    music_source_runtime::{source_config_from_env, SourceUnavailable, WorkerTransport, FLAG_VAR},
     postgres::{PgClient, PgQuery},
     private_listening::PrivateListening,
     worker_entry::{
@@ -18,19 +23,25 @@ use crate::{
 
 use super::deps::MatchDeps;
 use super::fair_share::SourceBudget;
+use super::test_tone_source::{self, TestToneSource};
 use super::{
     enqueue_request,
     queue::make_source_job_due,
     run_tick_scheduled,
     runtime_ingest::{clock, connect_writer, ProgrammaticSink},
     service_admission::admit_recording,
-    start_live, Admission, Chosen, FulfilmentDeps, FulfilmentSettings, HandoffError, IngestSink,
-    IngestStatus, LiveMatch, LiveStart, PgFulfilmentStore, PgMirror, Requester, SinkFile,
-    SourceHandoff, SourceRegrant, Target, TargetKind, VerifiedFile, WorkerDownload, LIVE_DOWNLOAD,
+    start_live, Admission, Chosen, Download, FulfilmentDeps, FulfilmentSettings, HandoffError,
+    IngestSink, IngestStatus, LiveMatch, LiveStart, PgFulfilmentStore, PgMirror, Requester,
+    SinkFile, SourceHandoff, SourceRegrant, Target, TargetKind, VerifiedFile, WorkerDownload,
+    LIVE_DOWNLOAD,
 };
 
 pub(crate) const CRON: &str = "*/5 * * * *";
 pub(crate) const CALLBACK_PATH: &str = "/v1/internal/request-fulfilment/source-callback";
+/// A preview turns the tones on with this var set to `cc0-tones`; production never sets it.
+const TEST_SOURCE_VAR: &str = "REQUEST_FULFILMENT_TEST_SOURCE";
+/// The preview app's R2 binding that holds the tone objects.
+const TEST_AUDIO_BUCKET: &str = "TEST_AUDIO";
 const CALLBACK_SECRET: &str = "MUSIC_SOURCE_CALLBACK";
 const CALLBACK_BODY_LIMIT: usize = 4096;
 
@@ -107,9 +118,141 @@ pub(crate) async fn receive_callback(mut req: Request, env: &Env) -> worker::Res
     }
 }
 
-type Source = HttpMusicSource<WorkerTransport>;
-type Handoff<'a> =
-    SourceHandoff<WorkerDownload, SourceRegrant<Source>, MirrorIngest<'a>, fn() -> u64>;
+/// The live source, or on an armed preview the in-process CC0 tones. Both are unproven for
+/// integration with the real source (see `test_tone_source`).
+enum Source {
+    Live(HttpMusicSource<WorkerTransport>),
+    TestTones(TestToneSource),
+}
+
+impl MusicSource for Source {
+    async fn search(&self, query: &SearchQuery) -> Result<Vec<SourceTrack>, MusicSourceError> {
+        match self {
+            Self::Live(source) => source.search(query).await,
+            Self::TestTones(source) => source.search(query).await,
+        }
+    }
+
+    async fn start_fetch(&self, request: &FetchRequest) -> Result<FetchJob, MusicSourceError> {
+        match self {
+            Self::Live(source) => source.start_fetch(request).await,
+            Self::TestTones(source) => source.start_fetch(request).await,
+        }
+    }
+
+    async fn job_status(&self, job: &JobId) -> Result<FetchJob, MusicSourceError> {
+        match self {
+            Self::Live(source) => source.job_status(job).await,
+            Self::TestTones(source) => source.job_status(job).await,
+        }
+    }
+
+    async fn signed_link(
+        &self,
+        job: &JobId,
+        file: &FileId,
+        now_unix: &dyn Fn() -> u64,
+    ) -> Result<SignedLink, MusicSourceError> {
+        match self {
+            Self::Live(source) => source.signed_link(job, file, now_unix).await,
+            Self::TestTones(source) => source.signed_link(job, file, now_unix).await,
+        }
+    }
+}
+
+/// Downloads from the live source, or serves the tone a marker link names from `TEST_AUDIO`.
+enum Downloads {
+    Live(WorkerDownload),
+    TestTones(worker::Bucket),
+}
+
+impl Download for Downloads {
+    type Body = <WorkerDownload as Download>::Body;
+
+    async fn open(&self, request: HttpRequest) -> Result<Self::Body, HandoffError> {
+        let bucket = match self {
+            Self::Live(download) => return download.open(request).await,
+            Self::TestTones(bucket) => bucket,
+        };
+        let refused = |code| HandoffError {
+            retryable: false,
+            code,
+        };
+        let key = test_tone_source::marker_object(&request.url)
+            .ok_or_else(|| refused("download_refused"))?;
+        let object = match bucket.get(key).execute().await {
+            Ok(Some(object)) => object,
+            Ok(None) => return Err(refused("link_gone")),
+            Err(_) => return Err(refused("download_unavailable")),
+        };
+        let body = object.body().ok_or_else(|| refused("download_refused"))?;
+        let bytes = body
+            .bytes()
+            .await
+            .map_err(|_| refused("download_unavailable"))?;
+        Ok(futures_util::stream::iter([Ok(bytes)]).boxed_local())
+    }
+}
+
+/// What the runtime talks to: the live config, or the tones' marker config on an armed preview.
+struct Wiring {
+    config: MusicSourceConfig,
+    tones: bool,
+}
+
+impl Wiring {
+    /// An armed preview (`test_source_armed`) still needs the request flag and the
+    /// `TEST_AUDIO` binding, not the source secrets. Everything else is today's live path.
+    fn from_env(env: &Env) -> Result<Self, SourceUnavailable> {
+        // Presence counts, whatever the type or value, so a flag cannot hide as a secret.
+        let present = |name: &str| {
+            let value = worker::js_sys::Reflect::get(env.as_ref(), &name.into()).ok()?;
+            (!value.is_undefined()).then(|| value.as_string().unwrap_or_default())
+        };
+        let armed = test_tone_source::test_source_armed(
+            present("TEST_SITE_ORIGIN").as_deref(),
+            present("RP_ORIGIN").as_deref(),
+            present(TEST_SOURCE_VAR).as_deref(),
+            present("PROGRAMMATIC_INGEST_PRODUCTION_ENABLED").as_deref(),
+        );
+        if !armed {
+            return source_config_from_env(env).map(|config| Self {
+                config,
+                tones: false,
+            });
+        }
+        if present(FLAG_VAR).as_deref() != Some("1") {
+            return Err(SourceUnavailable::Disabled);
+        }
+        env.bucket(TEST_AUDIO_BUCKET)
+            .map_err(|_| SourceUnavailable::Unconfigured)?;
+        let config = MusicSourceConfig::from_settings(test_tone_source::MARKER_ORIGIN, "cc0-tones")
+            .map_err(|_| SourceUnavailable::InvalidConfig)?;
+        Ok(Self {
+            config,
+            tones: true,
+        })
+    }
+
+    fn source(&self) -> Source {
+        match self.tones {
+            true => Source::TestTones(TestToneSource),
+            false => Source::Live(HttpMusicSource::new(self.config.clone(), WorkerTransport)),
+        }
+    }
+
+    fn download(&self, env: &Env) -> Result<Downloads, &'static str> {
+        match self.tones {
+            true => env
+                .bucket(TEST_AUDIO_BUCKET)
+                .map(Downloads::TestTones)
+                .map_err(|_| "music_source_unconfigured"),
+            false => Ok(Downloads::Live(LIVE_DOWNLOAD)),
+        }
+    }
+}
+
+type Handoff<'a> = SourceHandoff<Downloads, SourceRegrant<Source>, MirrorIngest<'a>, fn() -> u64>;
 
 struct Dependencies<'a> {
     settings: FulfilmentSettings,
@@ -185,7 +328,7 @@ pub(crate) async fn live_match(
     mbid: &str,
     now: i64,
 ) -> Result<LiveMatch, super::StoreError> {
-    let Ok(config) = source_config_from_env(env) else {
+    let Ok(wiring) = Wiring::from_env(env) else {
         return Ok(LiveMatch::SourceDown);
     };
     let deps = LiveDeps {
@@ -194,7 +337,7 @@ pub(crate) async fn live_match(
             max_attempts: 1,
             ..FulfilmentSettings::default()
         },
-        source: Source::new(config, WorkerTransport),
+        source: wiring.source(),
         mirror: PgMirror::new(mirror).traced(trace),
     };
     super::match_live(&deps, mbid, now).await
@@ -206,11 +349,11 @@ pub(crate) async fn live_start(
     (request_id, mbid, chosen): (&str, &str, Chosen),
     now: i64,
 ) -> Result<LiveStart, super::StoreError> {
-    let Ok(config) = source_config_from_env(env) else {
+    let Ok(wiring) = Wiring::from_env(env) else {
         return Ok(LiveStart::SourceDown);
     };
     let callback = callback_settings(env).ok().flatten().map(|(url, _)| url);
-    let source = Source::new(config, WorkerTransport);
+    let source = wiring.source();
     let store = PgFulfilmentStore::new(app);
     start_live(&source, &store, callback, request_id, mbid, chosen, now).await
 }
@@ -230,8 +373,8 @@ pub(crate) async fn admit_account(
 }
 
 pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
-    let source = match source_config_from_env(env) {
-        Ok(source) => source,
+    let wiring = match Wiring::from_env(env) {
+        Ok(wiring) => wiring,
         Err(SourceUnavailable::Disabled) => return Ok(()),
         Err(error) => return Err(error.code()),
     };
@@ -275,18 +418,17 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
     let deps = Dependencies {
         settings: FulfilmentSettings {
             enabled: true,
-            fetch_full_album: var("REQUEST_FULFILMENT_FULL_ALBUM").as_deref() == Some("1"),
             paid_member_requests: paid_members,
             max_simultaneous: budget.max_concurrent,
             ..FulfilmentSettings::default()
         },
-        source: Source::new(source.clone(), WorkerTransport),
+        source: wiring.source(),
         store: fulfilment_store(env, app, &owner),
         callback_url,
         ingest: SourceHandoff {
-            download: LIVE_DOWNLOAD,
-            regrant: SourceRegrant(Source::new(source.clone(), WorkerTransport)),
-            config: source,
+            download: wiring.download(env)?,
+            regrant: SourceRegrant(wiring.source()),
+            config: wiring.config.clone(),
             now_unix: clock,
             sink: MirrorIngest {
                 mirror: &mirror,
@@ -369,5 +511,9 @@ impl IngestSink for MirrorIngest<'_> {
     ) -> Result<Option<String>, HandoffError> {
         let tags = self.mirror.fulfilment_tags(file).await?;
         self.sink.adopt_twin(ticket, &tags, verified).await
+    }
+
+    async fn release(&self, tickets: &[String]) -> Result<(), HandoffError> {
+        self.sink.release(tickets).await
     }
 }

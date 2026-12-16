@@ -40,6 +40,7 @@ export async function installRequestMocks(page: Page, { requests = [], quota = {
 	await page.route('**/v1/track-requests/search', (route) => route.fulfill({ json: { releases: hits } }));
 	await page.route('**/v1/track-requests/release', (route) => route.fulfill({ json: releaseDetail }));
 	await page.route('**/v1/track-requests', (route) => route.fulfill({
-		status: 201, json: { id: 'req9', outcome: 'created', kind: 'recording', mbid: releaseDetail.tracks[1]!.recording_mbid, title: 'Glass Tide', artist_name: null }
+		status: 201, json: { id: 'req9', outcome: 'created', kind: 'recording', mbid: releaseDetail.tracks[1]!.recording_mbid,
+			release_mbid: (route.request().postDataJSON() as { release_mbid?: string }).release_mbid ?? null, title: 'Glass Tide', artist_name: null }
 	}));
 }

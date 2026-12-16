@@ -54,6 +54,8 @@ export const PROVIDER_AUTH_EXPIRED_CODE = 'provider_auth_expired';
 export const INDEXER_AUTH_EXPIRED_CODE = 'indexer_auth_expired';
 
 export const API_REQUEST_TIMEOUT_MS = 30_000;
+/** One album track is up to 64 MiB, so its upload gets more than an ordinary call. */
+const ALBUM_TRACK_TIMEOUT_MS = 10 * 60_000;
 
 export interface MagicLinkResult {
 	ok: true;
@@ -300,7 +302,11 @@ export interface IssuedInvite {
 const ME_TRACK_REQUESTS = '/v1/me/track-requests';
 const TRACK_REQUESTS = '/v1/track-requests';
 const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
+const ADMIN_ALBUMS = '/v1/admin/albums';
 const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
+const ADMIN_PLANS = '/v1/admin/plans';
+const ADMIN_MEMBER_PLAN = '/v1/admin/members/plan';
+const ADMIN_MEMBER_PLAN_END = '/v1/admin/members/plan/end';
 const ADMIN_TRACK_REQUEST_USAGE = '/v1/admin/track-request-usage';
 const ADMIN_API_PLAYBACK = '/v1/admin/api-playback';
 export type ApiPlaybackHolder = { user_id: string; approved: boolean; last_used_at: number | null; keys: number };
@@ -508,18 +514,17 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 		(method === 'GET' && ([ME_TRACK_REQUESTS, ADMIN_TRACK_REQUESTS, ADMIN_PLAN_FEATURES].includes(route) ||
 			route.startsWith(`${ADMIN_TRACK_REQUEST_USAGE}/`))) ||
 		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`, `${TRACK_REQUESTS}/retry`].includes(route)) ||
-		(method === 'PUT' && /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests)$/.test(route));
+		(method === 'GET' && route === ADMIN_PLANS) ||
+		(method === 'PUT' && (route === ADMIN_MEMBER_PLAN || /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests|plans\/[^/]+)$/.test(route))) ||
+		(method === 'POST' && route === ADMIN_MEMBER_PLAN_END);
 }
 
-export const STREAMING_QUALITIES = ['auto', 'lossless', 'data_saver'] as const;
 export const GENDERS = ['woman', 'man', 'non_binary', 'something_else', 'prefer_not_to_say'] as const;
-export type StreamingQuality = (typeof STREAMING_QUALITIES)[number];
 export type Gender = (typeof GENDERS)[number];
 
 export interface MemberSettings {
 	show_unavailable: boolean;
 	tailored_recommendations: boolean;
-	streaming_quality: StreamingQuality;
 	mono_audio: boolean;
 	country: string | null;
 	birthday: string | null;
@@ -562,7 +567,7 @@ export type HiddenArtist = { id: string; name: string };
 export type HiddenList = { tracks: HiddenTrack[]; artists: HiddenArtist[] };
 
 export const DEFAULT_MEMBER_SETTINGS: MemberSettings = {
-	show_unavailable: true, tailored_recommendations: true, streaming_quality: 'auto', mono_audio: false,
+	show_unavailable: true, tailored_recommendations: true, mono_audio: false,
 	country: null, birthday: null, gender: null, email_news: false, email_new_music: false, autoplay: true
 };
 
@@ -846,6 +851,12 @@ export class ApiClient {
 		return rows.map(({ id, status, issued_by, expires_at }) => ({ id, status, issued_by, expires_at }));
 	}
 
+	// Admin access only: the issue page never shows ledger rows, so a row it cannot parse must not read as "no access".
+	async checkAdminInviteAccess(signal: AbortSignal): Promise<void> {
+		const { status } = await this.requestWithStatus<unknown>(ADMIN_INVITES, { method: 'GET', cache: 'no-store', redirect: 'error', signal });
+		if (status !== 200) throw invalidAdminInvites(status);
+	}
+
 	async readAdminInviteTree(id: string, cursor: string | null, signal: AbortSignal): Promise<AdminInviteTreePage> {
 		if (!isInviteTreeUserId(id)) throw new TypeError('Invalid user ID');
 		const query = cursor === null ? '' : `?${new URLSearchParams({ cursor })}`;
@@ -1002,16 +1013,20 @@ export class ApiClient {
 		return { release: { ...hit, ...state }, tracks };
 	}
 
-	async createTrackRequest(kind: TrackRequestKind, mbid: string, signal: AbortSignal): Promise<CreatedTrackRequest> {
-		if (!isKind(kind) || !isTrackRequestMbid(mbid)) throw new TypeError('Invalid track request target');
-		const { data, status } = await this.requestWithStatus<Partial<CreatedTrackRequest> | null>(
+	/** `release` is the release a song was picked on; only a recording request names one. */
+	async createTrackRequest(kind: TrackRequestKind, mbid: string, signal: AbortSignal, release?: string | null): Promise<CreatedTrackRequest> {
+		if (!isKind(kind) || !isTrackRequestMbid(mbid) || (release && (kind !== 'recording' || !isTrackRequestMbid(release))))
+			throw new TypeError('Invalid track request target');
+		const release_mbid = release ? release.toLowerCase() : null;
+		const { data, status } = await this.requestWithStatus<(Partial<CreatedTrackRequest> & { release_mbid?: unknown }) | null>(
 			TRACK_REQUESTS, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
-				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind, mbid }) }
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind, mbid, ...(release_mbid && { release_mbid }) }) }
 		);
 		const outcome = data?.outcome;
 		if (!isTrackRequestId(data?.id) || (status === 201 ? outcome !== 'created'
 			: status !== 200 || (outcome !== 'joined' && outcome !== 'already_requested')) ||
-			data.kind !== kind || data.mbid !== mbid.toLowerCase() || !isText(data.title) || !isNullableText(data.artist_name))
+			data.kind !== kind || data.mbid !== mbid.toLowerCase() || (data.release_mbid ?? null) !== release_mbid ||
+			!isText(data.title) || !isNullableText(data.artist_name))
 			throw invalidTrackRequests(status);
 		return { id: data.id, outcome: outcome as TrackRequestOutcome, kind, mbid: data.mbid, title: data.title,
 			artist_name: data.artist_name };
@@ -1072,6 +1087,22 @@ export class ApiClient {
 			!isEpoch(start) || !isEpoch(end) || end <= start)
 			throw invalidTrackRequests(status);
 		return { user_id: userId, used, limit, period_start: start, period_end: end };
+	}
+
+	/** The body is validated by `readHeldTrack`, kept out of this shared bundle. */
+	async putAlbumTrack(release: string, file: Blob, signal: AbortSignal): Promise<unknown> {
+		return this.albumCall(`${ADMIN_ALBUMS}/${release}/tracks`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+			headers: { 'content-type': 'audio/flac' }, body: file }, ALBUM_TRACK_TIMEOUT_MS);
+	}
+
+	async completeAlbum(release: string, signal: AbortSignal): Promise<unknown> {
+		return this.albumCall(`${ADMIN_ALBUMS}/${release}/complete`, { method: 'POST', cache: 'no-store', redirect: 'error', signal });
+	}
+
+	private async albumCall(path: string, init: RequestInit, timeoutMs?: number): Promise<unknown> {
+		const { data, status } = await this.requestWithStatus<unknown>(path, init, { timeoutMs });
+		if (status !== 200) throw new ApiError(status, 'request_failed', 'Invalid album response', null, false);
+		return data;
 	}
 
 	async readApiPlayback(signal: AbortSignal): Promise<ApiPlaybackOverview> {
@@ -1229,7 +1260,8 @@ export class ApiClient {
 	private async requestWithStatus<T>(
 		path: string,
 		init: RequestInit,
-		{ expected, statusOnly, binary }: { expected?: string; statusOnly?: (status: number) => boolean; binary?: boolean } = {}
+		{ expected, statusOnly, binary, timeoutMs = API_REQUEST_TIMEOUT_MS }:
+			{ expected?: string; statusOnly?: (status: number) => boolean; binary?: boolean; timeoutMs?: number } = {}
 	): Promise<{ data: T; status: number; headers: Headers }> {
 		const route = path.split('?', 1)[0];
 		if (!route.startsWith('/') || route.startsWith('//') || route.includes('\\') ||
@@ -1275,9 +1307,9 @@ export class ApiClient {
 		let requestId: string | undefined;
 		const timer = setTimeout(() => {
 			timedOut = true;
-			controller.abort(new DOMException(`request timed out after ${API_REQUEST_TIMEOUT_MS}ms`, 'TimeoutError'));
+			controller.abort(new DOMException(`request timed out after ${timeoutMs}ms`, 'TimeoutError'));
 			bodyDeadline.abort(controller.signal.reason);
-		}, API_REQUEST_TIMEOUT_MS);
+		}, timeoutMs);
 		try {
 			assertCurrent();
 			const signal = controller.signal;
@@ -1327,6 +1359,7 @@ export class ApiClient {
 				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
 				if (limits) assertCurrent();
 				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
+				failure.body = body;
 				const siteKey = (body as { site_key?: unknown } | null)?.site_key;
 				if (parsed.code === 'turnstile_required' && typeof siteKey === 'string') failure.siteKey = siteKey;
 				const wait = response.headers.get('retry-after');
