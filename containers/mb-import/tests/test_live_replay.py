@@ -12,7 +12,7 @@ from unittest.mock import patch
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent))
 import live_replay as replay
-from live_source import BASELINE, connect
+from live_source import BASELINE, LINK_FORMAT, TITLE_FORMAT, connect, fill_track_names
 from refresh import RefreshError, TABLES
 from test_live_source import seed_fixture
 from test_refresh import sql
@@ -56,8 +56,8 @@ class ReplayTest(unittest.TestCase):
     def test_medium_delete_and_move_replay_and_commit_ack_recovery(self):
         self.assertTrue(replay.stage_packet(self.db, self.packet, self.work))
         checkpoint, _, outbox = replay.local_state(self.db)
-        self.assertIn(b"88888888-8888-4888-8888-888888888888\t3\t1\n", outbox)
-        self.assertIn(b"88888888-8888-4888-8888-888888888888\t2\t1\n", outbox)
+        self.assertIn(b"88888888-8888-4888-8888-888888888888\t3\t1\t\\N\n", outbox)
+        self.assertIn(b"88888888-8888-4888-8888-888888888888\t2\t1\t\\N\n", outbox)
         self.assertFalse(replay.stage_packet(self.db, self.packet, self.work))
         self.assertEqual(replay.local_state(self.db)[0], checkpoint)
         with patch.object(replay, "mirror_state", return_value=self.base[0]), patch.object(
@@ -80,12 +80,39 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT kind, id FROM dirty").fetchall(), [])
         self.assertNotIn(b"LOCK TABLE", outbox)
 
+    def legacy_store(self):
+        self.db.close()
+        with closing(sqlite3.connect(self.work / "source.sqlite")) as old:
+            old.executescript("ALTER TABLE track DROP COLUMN name; DROP TABLE track_title; "
+                              f"PRAGMA user_version={LINK_FORMAT};")
+        self.db = connect(self.work / "source.sqlite")
+        self.addCleanup(self.db.close)
+
+    def test_track_names_come_only_from_a_dump_inside_the_unnamed_window(self):
+        self.legacy_store()
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], TITLE_FORMAT)
+        self.assertEqual(self.db.execute("SELECT since, published FROM track_title").fetchall(), [(BASELINE, 0)])
+        dump = self.work / "dump"
+        meta = (dump / "dump-meta.json").read_text()
+        (dump / "dump-meta.json").write_text(meta.replace(f'"{BASELINE}"', f'"{BASELINE - 1}"'))
+        with self.assertRaisesRegex(RefreshError, "track_name_dump_out_of_range"):
+            fill_track_names(self.db, dump)
+        (dump / "dump-meta.json").write_text(meta)
+        tracks = (dump / "track").read_text()
+        (dump / "track").write_text(tracks.replace("\t62\t1\t1\t", "\t62\t2\t2\t"))
+        with self.assertRaisesRegex(RefreshError, "track_names_incomplete"):
+            fill_track_names(self.db, dump)
+        self.assertEqual(self.db.execute("SELECT count(name) FROM track").fetchone(), (0,))
+        (dump / "track").write_text(tracks)
+        fill_track_names(self.db, dump)
+        self.assertEqual(self.db.execute("SELECT count(name) FROM track").fetchone(), (4,))
+
     def backfill(self):
         scripts = []
 
         def psql(script):
             with closing(sqlite3.connect(self.work / "source.sqlite")) as other:
-                self.assertEqual(other.execute("PRAGMA user_version").fetchone()[0], replay.LINK_FORMAT)
+                self.assertEqual(other.execute("PRAGMA user_version").fetchone()[0], TITLE_FORMAT)
             scripts.append(script.read())
 
         with patch.object(replay, "mirror_state", return_value=self.base[0]), patch.object(replay, "psql", psql):
@@ -103,9 +130,7 @@ class ReplayTest(unittest.TestCase):
         self.assertNotIn(b"youtube", script)
         self.assertEqual(replay.published_links(self.db), replay.LINKS)
         self.assertEqual(self.backfill(), (0, []))
-        version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        self.assertNotEqual(version, 1)
-        self.assertEqual(version, replay.LINK_FORMAT)
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], TITLE_FORMAT)
         connect(self.work / "source.sqlite").close()
 
     def test_interrupted_link_marker_write_leaves_the_legacy_set(self):
@@ -139,7 +164,7 @@ class ReplayTest(unittest.TestCase):
             replay.backfill_links(self.db, self.work)
         sql.assert_not_called()
         self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
-        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], TITLE_FORMAT)
         with patch.object(replay, "MAX_BACKFILL", 100), self.assertRaisesRegex(RefreshError, "link_backfill_too_large"):
             self.backfill()
         self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
@@ -148,7 +173,7 @@ class ReplayTest(unittest.TestCase):
         ), self.assertRaises(RefreshError):
             replay.backfill_links(self.db, self.work)
         self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
-        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], replay.LINK_FORMAT)
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], TITLE_FORMAT)
         self.db.execute("CREATE TABLE projection_link (gid TEXT PRIMARY KEY)")
         self.db.execute("INSERT INTO projection_link VALUES ('00000000-0000-4000-8000-000000000000')")
         with self.assertRaisesRegex(RefreshError, "link_allowlist_narrowed"):
@@ -167,7 +192,7 @@ class ReplayTest(unittest.TestCase):
         os.environ["PGDATABASE"] = dbname
         for migration in ("0001_mb_mirror.sql", "0014_mb_import_resume_dlq.sql", "0016_mb_track.sql",
                           "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql",
-                          "0065_mb_mirror_slim.sql"):
+                          "0065_mb_mirror_slim.sql", "0105_mb_track_title.sql"):
             sql((TESTS.parents[2] / "migrations" / migration).read_text())
         for table, (names, _, _) in TABLES.items():
             contents = (TESTS / "expected" / f"mbdump-{table}.tsv").read_text()
@@ -177,6 +202,7 @@ class ReplayTest(unittest.TestCase):
             sql(f"COPY mb_{table} ({names.replace(' ', ',')},updated_at) FROM STDIN;\n{contents}\\.\n")
         (sequence, digest), timestamp, _ = self.base
         sql(f"INSERT INTO {replay.STATE} VALUES (true,{sequence},31,'{timestamp.isoformat()}','{digest}')")
+        self.assertEqual(replay.backfill_titles(self.db, self.work), 1)
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_link_backfill_lets_replay_remove_backfilled_links(self):
@@ -222,6 +248,46 @@ class ReplayTest(unittest.TestCase):
         self.assertFalse(replay.stage_packet(self.db, self.packet, self.work))
         self.assertEqual(replay.publish(self.db, self.work)[0], self.packet.sequence)
         self.assertEqual(sql(f"SELECT xmin,sequence FROM {replay.STATE}"), witness)
+
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_titles_reach_a_store_seeded_without_names(self):
+        self.postgres_mirror()
+        sql("UPDATE mb_track SET title=NULL")
+        self.legacy_store()
+        titles = ("SELECT string_agg(concat_ws(':', medium_no, track_no, title), ',' "
+                  "ORDER BY release_mbid, medium_no, track_no) FROM mb_track")
+        track = {"id": "73", "recording": "50", "medium": "62", "position": "1"}
+        renamed = packet(self.packet.sequence, self.packet.timestamp, self.packet.digest, (
+            change("track", "u", {**track, "name": "A recording"}, {**track, "name": "Edition title"}),
+        ))
+        self.assertTrue(replay.stage_packet(self.db, renamed, self.work))
+        replay.publish(self.db, self.work)
+        self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
+        self.assertEqual(sql(titles), "1:1,1:2,2:1,1:1")
+        fill_track_names(self.db, self.work / "dump")
+        self.assertEqual(replay.backfill_titles(self.db, self.work), 2)
+        self.assertEqual(sql(titles), "1:1,1:2:A recording (live),2:1:Edition title,1:1")
+
+        retitled = packet(renamed.sequence + 1, renamed.timestamp + timedelta(hours=1), "b" * 64, (
+            change("recording", "u", {"id": "50", "name": "A recording"}, {"id": "50", "name": "A recording (live)"}),
+        ))
+        self.assertTrue(replay.stage_packet(self.db, retitled, self.work))
+        replay.publish(self.db, self.work)
+        self.assertEqual(sql(titles), "1:1:A recording,1:2,2:1:Edition title,1:1:A recording")
+
+        witness = sql("SELECT string_agg(xmin::text, ',' ORDER BY release_mbid, medium_no, track_no) FROM mb_track")
+        with self.db:
+            self.db.execute("UPDATE track_title SET published=0")
+        self.assertEqual(replay.backfill_titles(self.db, self.work), 3)
+        self.assertEqual(sql("SELECT string_agg(xmin::text, ',' ORDER BY release_mbid, medium_no, track_no) "
+                             "FROM mb_track"), witness)
+        with self.db:
+            self.db.execute("UPDATE track_title SET published=0")
+        sql("UPDATE mb_track SET title='Other' WHERE title='Edition title'")
+        with self.assertRaisesRegex(RefreshError, "mirror transaction or connection failed"):
+            replay.backfill_titles(self.db, self.work)
+        self.assertEqual(self.db.execute("SELECT published FROM track_title").fetchone(), (0,))
 
 
 if __name__ == "__main__":

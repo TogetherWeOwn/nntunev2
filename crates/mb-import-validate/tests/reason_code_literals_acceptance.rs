@@ -26,7 +26,7 @@ fn valid_recording() -> String {
 }
 
 fn valid_track() -> String {
-    format!("{MBID2}\t{MBID}\t2\t0\t{TS}")
+    format!("{MBID2}\t{MBID}\t2\t0\tLive take\t{TS}")
 }
 
 fn valid_url() -> String {

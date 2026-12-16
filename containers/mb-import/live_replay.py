@@ -3,7 +3,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from live_projection import BACKFILL_TABLES, LEGACY_LINKS, LINKS, link_rows, project, scopes
+from live_projection import BACKFILL_TABLES, LEGACY_LINKS, LINKS, link_rows, project, scopes, title_rows
 from live_source import LINK_FORMAT, mutate
 from refresh import SCHEMA_SEQUENCE, STATE, TABLES, RefreshError, emit, psql, write_changes, write_delta
 
@@ -118,7 +118,7 @@ def backfill_links(db, work):
     # Fence off older replay builds before the mirror can hold backfilled rows.
     # EXTRA also syncs the journal unlink, so power loss cannot undo the fence.
     db.execute("PRAGMA synchronous=EXTRA")
-    db.execute(f"PRAGMA user_version={LINK_FORMAT}")
+    db.execute(f"PRAGMA user_version={max(LINK_FORMAT, db.execute('PRAGMA user_version').fetchone()[0])}")
     db.execute("PRAGMA synchronous=FULL")
     rows = 0
     with tempfile.TemporaryFile(dir=work) as sql:
@@ -154,4 +154,43 @@ def backfill_links(db, work):
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS projection_link (gid TEXT PRIMARY KEY)")
         db.executemany("INSERT OR IGNORE INTO projection_link VALUES (?)", ((gid,) for gid in LINKS))
+    return rows
+
+
+def backfill_titles(db, work):
+    if db.execute("SELECT published FROM track_title").fetchone()[0]:
+        return 0
+    if db.execute("SELECT 1 FROM track WHERE name IS NULL LIMIT 1").fetchone():
+        return 0
+    (sequence, digest), timestamp, _ = local_state(db)
+    if mirror_state() != (sequence, digest):
+        raise RefreshError("checkpoint_diverged")
+    rows = 0
+    key = "release_mbid,medium_no,track_no"
+    with tempfile.TemporaryFile(dir=work) as sql:
+        emit(sql, "BEGIN;", "SET LOCAL statement_timeout = '20min';",
+             "SET LOCAL search_path = pg_catalog, pg_temp;", "DO $$ BEGIN",
+             f"IF NOT EXISTS (SELECT FROM {STATE} WHERE singleton AND sequence={sequence} "
+             f"AND schema_sequence={SCHEMA_SEQUENCE} AND snapshot_sha256='{digest}' FOR UPDATE) THEN",
+             "RAISE EXCEPTION 'mirror checkpoint changed'; END IF; END $$;",
+             "LOCK TABLE public.mb_track IN SHARE ROW EXCLUSIVE MODE;",
+             f"CREATE TEMP TABLE new_track (LIKE public.mb_track INCLUDING DEFAULTS, PRIMARY KEY ({key}));",
+             f"COPY new_track ({TABLES['track'][0].replace(' ', ',')}) FROM STDIN;")
+        for line in title_rows(db, timestamp):
+            sql.write(line)
+            rows += 1
+            if sql.tell() > MAX_BACKFILL:
+                raise RefreshError("title_backfill_too_large")
+        emit(sql, r"\.", "DO $$ BEGIN",
+             f"IF EXISTS (SELECT FROM new_track new LEFT JOIN public.mb_track live USING ({key}) WHERE "
+             "live.recording_mbid IS DISTINCT FROM new.recording_mbid OR live.title <> new.title) THEN",
+             "RAISE EXCEPTION 'mirror differs from the title backfill'; END IF; END $$;",
+             f"UPDATE public.mb_track live SET title=new.title, updated_at='{timestamp.isoformat()}' FROM new_track new "
+             "WHERE live.release_mbid=new.release_mbid AND live.medium_no=new.medium_no "
+             "AND live.track_no=new.track_no AND live.title IS NULL;",
+             "COMMIT;")
+        sql.seek(0)
+        psql(script=sql)
+    with db:
+        db.execute("UPDATE track_title SET published=1")
     return rows

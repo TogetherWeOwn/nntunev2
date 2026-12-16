@@ -41,7 +41,7 @@ impl Table {
             Table::ReleaseGroup => 5,
             Table::Release => 8,
             Table::Recording => 6,
-            Table::Track => 5,
+            Table::Track => 6,
             Table::Url => 3,
             Table::ArtistUrl => 4,
             Table::RecordingUrl => 5,
@@ -140,6 +140,7 @@ pub fn validate_line(table: Table, line_no: u64, raw: &str) -> Result<String, (&
             (FieldKind::Uuid, true),
             (FieldKind::Position, true),
             (FieldKind::Position, true),
+            (FieldKind::Text, false),
             (FieldKind::Timestamp, true),
         ],
         Table::Url => &[

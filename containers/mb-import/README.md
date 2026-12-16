@@ -275,7 +275,7 @@ field order; use an extract from the matching schema revision. Derivations:
   `recording.length` milliseconds. That single canonical release is only
   the recording row's own pointer: `mbdump-track.tsv` additionally emits
   every track appearance as `(release_mbid, recording_mbid, medium_no,
-  track_no)` — medium position, then track position within the medium —
+  track_no, title)` — medium position, then track position within the medium —
   so a release listing keeps shared recordings and true album order
   (`mb_track`, migration 0016). FK orphans in that file land in the DLQ as
   `fk_missing_release` / `fk_missing_recording`; negative positions are
@@ -973,3 +973,46 @@ it has one the index-only prefix scans read the heap (about 3,000 fetches per
 artist query). Apply 0100 before reinstalling the host job code; the new job
 code fails its daily run with `search_views_vacuum_not_granted` without the grant (a bare
 `VACUUM` without `MAINTAIN` only warns and exits 0, so the job checks first).
+
+## Track titles (0105)
+
+An edition can name a track differently from its recording: "Shaved Women
+(John Peel session 28/3/79)" is the recording "Shaved Women" on one release of
+*Stations of the Crass*. `mb_track.title` holds the track's name only where it
+differs from its recording's title. NULL means the track shows the recording
+title, so readers use `coalesce(t.title, <recording title>)`. The ETL writes it
+from `track.name`, the import and validator carry it as optional text, and
+replay re-projects every track of a renamed recording. The column is nullable
+with a `NOT VALID` check, so applying 0105 neither rewrites nor scans
+`mb_track`. Apply it through the protected mirror modes before installing the
+job code. Old code ignores the column.
+
+Source stores seeded before 0105 hold no track names. On its first run the
+new code adds a nullable `track.name`, records the current sequence as
+`track_title.since` and moves the store to format 3. Older builds refuse format 3
+(`source_format_change`). From then on every packet names the tracks it
+touches. A NULL name means unknown, because MusicBrainz never stores an empty
+track name. Until every track is named, replay publishes no titles at all, so
+no release shows a mix of track and recording titles.
+
+To finish the upgrade, fetch a full export whose `REPLICATION_SEQUENCE` lies
+between `since` and the store's sequence. The export's track table must hold
+every unnamed track at the same recording, medium and position. Check free
+disk first: the fill extracts the export's track table and rewrites every
+unnamed track row in one SQLite transaction. Then, with the timer stopped, run
+`python3 -B live_job.py --work <dir> titles <mbdump.tar.bz2>`. Any unnamed
+track the export cannot name refuses the whole fill (`track_names_incomplete`).
+An export outside the window refuses with `track_name_dump_out_of_range`. The
+next run publishes every title in one transaction guarded by the checkpoint
+and reports `titled`. A title the mirror already holds must match, or the run
+stops. A retry after a lost commit changes no rows. On a synthetic 2M-track
+store with 14% differing titles, the fill took 13.6 s and the publish 6.4 s.
+The backfill script is capped at 2 GiB (`title_backfill_too_large`). Count
+the differing titles in the export's curated `mbdump-track.tsv` before
+starting.
+
+Rollback, with the timer stopped:
+1. Downgrade the store with `ALTER TABLE track DROP COLUMN name; DROP TABLE track_title; PRAGMA user_version=2;`.
+2. Drop the column with a forward migration (`ALTER TABLE public.mb_track DROP COLUMN title`). The schema digest then returns to the 0100 pin.
+3. Reinstall the previous job code.
+

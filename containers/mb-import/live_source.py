@@ -15,6 +15,7 @@ BASELINE_DIGEST = "5451e4cafee47272e75801f386a8ffd36c7b08e8ee96ab357cf3689862aed
 BASELINE_TIMESTAMP = "2026-11-28T00:22:06.607977+00:00"
 SOURCE_FORMAT = 1
 LINK_FORMAT = 2
+TITLE_FORMAT = 3
 TEXT_COLUMNS = {"gid", "name", "sort_name", "code", "url", "isrc", "entity_type0", "entity_type1"}
 
 # Schema 31 COPY positions, in source order. The first listed field identifies
@@ -32,7 +33,7 @@ SOURCE = {
     "release": ("id", "id:0 gid:1 name:2 artist_credit:3 release_group:4"),
     "recording": ("id", "id:0 gid:1 name:2 length:4"),
     "medium": ("id", "id:0 release:1 position:2"),
-    "track": ("id", "id:0 recording:2 medium:3 position:4"),
+    "track": ("id", "id:0 recording:2 medium:3 position:4 name:6"),
     "url": ("id", "id:0 gid:1 url:2"),
     "link_type": ("id", "id:0 gid:3 entity_type0:4 entity_type1:5 name:6"),
     "link": ("id", "id:0 link_type:1"),
@@ -90,9 +91,11 @@ def seed(dump, output):
         candidate = Path(directory) / "source.sqlite"
         with closing(sqlite3.connect(candidate)) as db, db:
             db.execute("PRAGMA temp_store=FILE")
-            db.execute(f"PRAGMA user_version={SOURCE_FORMAT}")
+            db.execute(f"PRAGMA user_version={TITLE_FORMAT}")
             db.execute("CREATE TABLE state (seq INTEGER NOT NULL, digest TEXT NOT NULL, timestamp TEXT NOT NULL, "
                        "sql BLOB NOT NULL)")
+            db.execute("CREATE TABLE track_title (since INTEGER NOT NULL, published INTEGER NOT NULL)")
+            db.execute("INSERT INTO track_title VALUES (?, 0)", (BASELINE,))
             for table in SOURCE:
                 keys, fields = shape(table)
                 columns = ", ".join(f"{col} {'TEXT' if col in TEXT_COLUMNS else 'INTEGER'}"
@@ -117,16 +120,51 @@ def connect(path):
         raise RefreshError("source_checkpoint_missing")
     db = sqlite3.connect(path)
     try:
-        if db.execute("PRAGMA user_version").fetchone()[0] not in (SOURCE_FORMAT, LINK_FORMAT):
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version not in (SOURCE_FORMAT, LINK_FORMAT, TITLE_FORMAT):
             raise RefreshError("source_format_change")
         db.execute("PRAGMA synchronous=FULL")
         db.execute("PRAGMA temp_store=FILE")
+        if version != TITLE_FORMAT:
+            add_track_names(db)
         for name in ("dirty", "scope"):
             db.execute(f"CREATE TEMP TABLE {name} (kind TEXT NOT NULL, id INTEGER NOT NULL, PRIMARY KEY (kind,id))")
     except Exception:
         db.close()
         raise
     return db
+
+
+def add_track_names(db):
+    # Stores seeded before titles hold no track names. MusicBrainz never stores
+    # an empty name, so NULL means unknown: packets name every track they touch
+    # from `since` on, and fill_track_names names the rest from a later dump.
+    db.execute("PRAGMA synchronous=EXTRA")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("ALTER TABLE track ADD COLUMN name TEXT")
+        db.execute("CREATE TABLE track_title (since INTEGER NOT NULL, published INTEGER NOT NULL)")
+        db.execute("INSERT INTO track_title SELECT seq, 0 FROM state")
+        db.execute(f"PRAGMA user_version={TITLE_FORMAT}")
+    db.execute("PRAGMA synchronous=FULL")
+
+
+def fill_track_names(db, dump):
+    meta = json.loads((dump / "dump-meta.json").read_text())["meta"]
+    _, fields = shape("track")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        ((since, current),) = db.execute("SELECT since, seq FROM track_title, state").fetchall()
+        if meta["SCHEMA_SEQUENCE"] != str(SCHEMA_SEQUENCE) or not since <= int(meta["REPLICATION_SEQUENCE"]) <= current:
+            raise RefreshError("track_name_dump_out_of_range")
+        # A track still unnamed has not changed since `since`, so the dump
+        # must hold it unchanged. Anything else leaves it unnamed and refuses.
+        source = iter(baseline_values(dump, "track", fields))
+        while batch := list(itertools.islice(source, 4096)):
+            db.executemany("UPDATE track SET name=? WHERE id=? AND recording IS ? AND medium IS ? AND position IS ? "
+                           "AND name IS NULL", ((row[4], *row[:4]) for row in batch))
+        if db.execute("SELECT 1 FROM track WHERE name IS NULL LIMIT 1").fetchone():
+            raise RefreshError("track_names_incomplete")
 
 
 def mark_dirty(db, table, owners, changed=None):
@@ -157,8 +195,10 @@ def mutate(db, change):
         raise RefreshError("source_key_mismatch")
     # Legacy packets carry the primary key and may include foreign keys.
     # Compare every old value we retained, including nullable columns.
+    # An unknown (NULL) track name matches any old name.
     known = tuple(column for column in fields if column in change.key)
-    condition = " AND ".join(f"{column} IS ?" for column in known)
+    condition = " AND ".join(f"({column} IS ? OR {column} IS NULL)" if (table, column) == ("track", "name")
+                             else f"{column} IS ?" for column in known)
     args = tuple(convert(column, change.key[column]) for column in known)
     columns = (owner, *(column for column in values if column != owner))
     row = db.execute(f"SELECT {','.join(columns)} FROM {table} WHERE {condition}", args).fetchone()

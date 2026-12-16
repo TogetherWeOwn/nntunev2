@@ -15,8 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from check_feed_access import TOKEN_FILE, read_token
-from live_replay import backfill_links, publish, stage_packet
-from live_source import BASELINE, BASELINE_DIGEST, connect, seed
+from live_replay import backfill_links, backfill_titles, publish, stage_packet
+from live_source import BASELINE, BASELINE_DIGEST, connect, fill_track_names, seed
 from refresh import MirrorSqlError, RefreshError, refresh_search_views, require_verified_transport
 from stream_extract import extract
 
@@ -36,6 +36,16 @@ def prepare_source(archive, work):
             seed(dump, work / "source.sqlite")
 
 
+def name_tracks(archive, work):
+    with archive.open("rb") as packed, tempfile.TemporaryDirectory(dir=work) as directory, ExitStack() as cleanup:
+        dump = Path(directory)
+        with bz2.BZ2File(packed) as source:
+            if extract(source, dump, cleanup, ("track",)):
+                raise RefreshError("source_archive_incomplete")
+        with closing(connect(work / "source.sqlite")) as db:
+            fill_track_names(db, dump)
+
+
 def cycle(args, report):
     import live_feed
 
@@ -46,6 +56,8 @@ def cycle(args, report):
         report.update(sequence=sequence, published_at=timestamp.isoformat())
         if backfilled := backfill_links(db, args.work):
             report.update(backfilled=backfilled)
+        if titled := backfill_titles(db, args.work):
+            report.update(titled=titled)
         last = sequence
         while (latest := live_feed.latest(token)) != last:
             if latest < last:
@@ -65,6 +77,8 @@ def main(argv=None):
     commands = cli.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser("prepare")
     prepare.add_argument("archive", type=Path)
+    titles = commands.add_parser("titles", help="name tracks from a dump taken after the store gained names")
+    titles.add_argument("archive", type=Path)
     run = commands.add_parser("run")
     run.add_argument("--keyring", type=Path, required=True)
     run.add_argument("--signer", required=True)
@@ -83,6 +97,8 @@ def main(argv=None):
             if args.command == "prepare":
                 prepare_source(args.archive, args.work)
                 report.update(sequence=BASELINE)
+            elif args.command == "titles":
+                name_tracks(args.archive, args.work)
             else:
                 cycle(args, report)
     except MirrorSqlError as error:

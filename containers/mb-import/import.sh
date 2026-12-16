@@ -176,8 +176,8 @@ for table in "${tables[@]}"; do
       conflict="(old_mbid)"
       ;;
     track)
-      columns="release_mbid, recording_mbid, medium_no, track_no, updated_at"
-      upsert="recording_mbid = EXCLUDED.recording_mbid, updated_at = EXCLUDED.updated_at"
+      columns="release_mbid, recording_mbid, medium_no, track_no, title, updated_at"
+      upsert="recording_mbid = EXCLUDED.recording_mbid, title = EXCLUDED.title, updated_at = EXCLUDED.updated_at"
       conflict="(release_mbid, medium_no, track_no)"
       final_prune_sql="DELETE FROM mb_track old WHERE old.updated_at < (SELECT max(t.updated_at) FROM mb_track t WHERE t.release_mbid = old.release_mbid);"
       ;;

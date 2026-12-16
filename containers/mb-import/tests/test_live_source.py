@@ -41,6 +41,7 @@ class SourceTest(unittest.TestCase):
         scope = {(kind, ident) for kind, table in owners.items()
                  for ident, in self.db.execute(f"SELECT id FROM {table}")}
         timestamp = datetime(2025, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+        self.db.execute("UPDATE track_title SET published=1")
         for table, actual in project(self.db, scope, timestamp).items():
             columns, _, nullable = TABLES[table]
             with (TESTS / "expected" / f"mbdump-{table}.tsv").open("rb") as rows:

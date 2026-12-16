@@ -41,7 +41,7 @@ GENRE_ID, GENRE_GID, GENRE_NAME = 1, 2, 3
 RECORDING_ID, RECORDING_GID, RECORDING_NAME, RECORDING_CREDIT_ID, RECORDING_LENGTH = 1, 2, 3, 4, 5
 REDIRECT_GID, REDIRECT_NEW_ID = 1, 2
 MEDIUM_ID, MEDIUM_RELEASE_ID, MEDIUM_POSITION = 1, 2, 3
-TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION = 1, 3, 4, 5
+TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION, TRACK_NAME = 1, 3, 4, 5, 7
 URL_ID, URL_GID, URL_URL = 1, 2, 3
 LINK_TYPE_ID, LINK_TYPE_GID, LINK_TYPE_ENTITY0, LINK_TYPE_ENTITY1, LINK_TYPE_NAME = 1, 4, 5, 6, 7
 LINK_TYPE_DEPRECATED = 13
@@ -964,7 +964,7 @@ def main() -> int:
                     CREATE TABLE release (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL, credit INTEGER NOT NULL, group_id INTEGER NOT NULL, canonical_id INTEGER NOT NULL);
                     CREATE TABLE recording (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL, length INTEGER, credit INTEGER NOT NULL, canonical_id INTEGER NOT NULL);
                     CREATE TABLE medium (id INTEGER PRIMARY KEY, release INTEGER NOT NULL, position INTEGER NOT NULL);
-                    CREATE TABLE track (id INTEGER PRIMARY KEY, recording INTEGER NOT NULL, medium INTEGER NOT NULL, position INTEGER NOT NULL);
+                    CREATE TABLE track (id INTEGER PRIMARY KEY, recording INTEGER NOT NULL, medium INTEGER NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL);
                     CREATE INDEX track_recording_id ON track(recording);
                     CREATE TABLE url (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, url TEXT NOT NULL);
                     CREATE TABLE link_type (
@@ -1066,7 +1066,7 @@ def main() -> int:
                     counts["recording_alias"] = load_aliases(db, dump_dir, "recording")
                 if not EXTRAS:
                     counts["medium"] = load(db, dump_dir / "medium", FIELD_COUNTS["medium"], (MEDIUM_ID, MEDIUM_RELEASE_ID, MEDIUM_POSITION), "medium", "id,release,position", as_ints("medium.id", (0, 1, 2)))
-                    counts["track"] = load(db, dump_dir / "track", FIELD_COUNTS["track"], (TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION), "track", "id,recording,medium,position", as_ints("track.id", (0, 1, 2, 3)))
+                    counts["track"] = load(db, dump_dir / "track", FIELD_COUNTS["track"], (TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION, TRACK_NAME), "track", "id,recording,medium,position,name", as_ints("track.id", (0, 1, 2, 3)))
                 kept_artist_ids: set[int] = set()
                 if EXTRAS:
                     build_kept(db)
@@ -1468,7 +1468,7 @@ def main() -> int:
                         raise ValueError(f"recording {missing_release[0]} resolves to missing release {missing_release[1]}")
                     recording_count = insert_select(db, recording_query, output_dir / curated_name("recording"), updated_at)
                     track_query = """
-                        SELECT rel.gid,rec.gid,m.position,t.position
+                        SELECT rel.gid,rec.gid,m.position,t.position,NULLIF(t.name,rec.name)
                         FROM track t
                         JOIN medium m ON m.id=t.medium
                         JOIN release rel ON rel.id=m.release

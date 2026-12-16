@@ -21,7 +21,7 @@ fn row(table: Table) -> Vec<String> {
             TS,
         ],
         Table::Recording => vec![C, R, "Title", "1", "1234", TS],
-        Table::Track => vec![R, C, "1", "2", TS],
+        Table::Track => vec![R, C, "1", "2", r"\N", TS],
         Table::Url => vec![C, "https://example.test/a", TS],
         Table::ArtistUrl => vec![A, C, "youtube", TS],
         Table::RecordingUrl => vec![C, R, "free streaming", "true", TS],
@@ -177,6 +177,7 @@ fn text_escapes_nullable_markers_and_empty_rules_are_preserved() {
         (Table::Recording, 1),
         (Table::Recording, 3),
         (Table::Recording, 4),
+        (Table::Track, 4),
     ] {
         check_field(table, index, "", r"\N");
         check_field(table, index, r"\N", r"\N");
