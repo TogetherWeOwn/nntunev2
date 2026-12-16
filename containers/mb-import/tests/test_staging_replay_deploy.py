@@ -66,7 +66,9 @@ class StagingTest(unittest.TestCase):
                 patch.object(deploy, "mirror_state", return_value="absent"),
                 patch.object(deploy, "source_state", return_value=deploy.BASELINE),
                 patch.object(deploy, "runtime_role", return_value="replay"),
-                patch.object(deploy, "sql", return_value="migrator"), patch.object(deploy, "settled", return_value=0),
+                patch.object(deploy, "sql", side_effect=lambda env, statement, **_:
+                             "f" if "updated_at >" in statement else "migrator"),
+                patch.object(deploy, "settled", return_value=0),
                 patch.object(deploy, "migrate") as migrate, patch.object(deploy, "install") as install,
                 patch.object(deploy, "stop") as stop,
             ):
@@ -1262,11 +1264,13 @@ os._exit(0)"""
         config.lstat.return_value = SimpleNamespace(st_uid=0, st_mode=0o600)
         config.is_symlink.return_value = False
         config.read_bytes.return_value = b"{}"
-        ledger = []
+        mirror = {"ledger": None, "later": "f"}
         def sql(env, statement, **_):
             if "schema_migrations') IS NOT NULL;" in statement:
-                return "t" if ledger else "f"
-            return "\n".join(ledger) if "FROM public.schema_migrations" in statement else "migrator"
+                return "f" if mirror["ledger"] is None else "t"
+            if "FROM public.schema_migrations" in statement:
+                return "\n".join(mirror["ledger"])
+            return mirror["later"] if "updated_at >" in statement else "migrator"
         with (
             patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
             patch.object(deploy, "revision", return_value=INSTALLED.get),
@@ -1281,14 +1285,17 @@ os._exit(0)"""
             # Only apply creates an imported mirror's checkpoint table, and seeds it.
             with self.assertRaisesRegex(deploy.Refused, "mirror_checkpoint_absent"):
                 deploy.run(f"mirror-plan {'a' * 40}")
-            # A ledger that reaches the checkpoint's migration once had the table, so its rows may be past the seed.
-            for files in (["0001_mb_mirror.sql", "0064_mb_cc0_refresh_state.sql"], ["0065_mb_mirror_slim.sql"]):
-                ledger[:] = files
-                with self.assertRaisesRegex(deploy.Refused, "checkpoint_table_dropped"):
-                    deploy.run(f"plan {'a' * 40}")
+            # A receipt for the checkpoint's migration, or a row stamped after the seed, shows the mirror once had
+            # the table, so it may be past the seed: whatever its ledger, neither plan nor apply seeds it again.
+            moved = [(["0001_mb_mirror.sql", "0064_mb_cc0_refresh_state.sql"], "f"), (["0065_mb_mirror_slim.sql"], "f"),
+                     (None, "t"), ([], "t"), (["0001_mb_mirror.sql", "0030_mb_mirror_w6b.sql"], "t")]
+            for mirror["ledger"], mirror["later"] in moved:
+                for request in (f"plan {'a' * 40}", f"apply {'a' * 40} {'b' * 64}"):
+                    with self.assertRaisesRegex(deploy.Refused, "checkpoint_table_dropped"):
+                        deploy.run(request)
             self.assertFalse((Path(work) / "plan.sha256").exists())
-            for files in ([], ["0001_mb_mirror.sql", "0030_mb_mirror_w6b.sql"]):
-                ledger[:] = files
+            for mirror["ledger"] in (None, [], ["0001_mb_mirror.sql", "0030_mb_mirror_w6b.sql"]):
+                mirror["later"] = "f"
                 deploy.run(f"plan {'a' * 40}")
                 self.assertTrue((Path(work) / "plan.sha256").exists())
             deploy.migrate.assert_not_called()

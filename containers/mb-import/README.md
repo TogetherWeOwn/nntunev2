@@ -517,7 +517,14 @@ in `MIRROR_SCHEMA` (exact files applied in order to empty PostgreSQL 18).
   receipt and schema pin, then makes any planned seed.
 
 On an imported mirror without the `0064` checkpoint table every mirror step
-refuses (`mirror_checkpoint_absent`): only `apply` creates that table, seeded.
+refuses (`mirror_checkpoint_absent`): only `apply` creates that table, seeded
+at 190836, and only for a mirror nothing moved past the seed. Before either
+writes, `plan` and `apply` read every catalogue row and refuse
+(`checkpoint_table_dropped`) when a receipt reaches `0064` or a row is stamped
+after the seed's publication, which only replay and the export refresh do.
+Restore a matching pair or re-import into a new database instead. A mirror
+moved only by deletions shows neither; its replay stops at the first packet
+that needs a deleted row.
 
 Each write needs the latest plan's digest and a merged
 [`mirror-approvals.json`](mirror-approvals.json) entry: exactly `mode`,

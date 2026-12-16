@@ -31,8 +31,9 @@ CURSOR_SHA = "ecca282b8b4acc7ec1bfdb94afca694b9d4509e4f51b7a89a12bdb5032edeea1"
 CHECKPOINT = "public.mb_cc0_refresh_state"
 BASELINE = "190836|31|5451e4cafee47272e75801f386a8ffd36c7b08e8ee96ab357cf3689862aedc29"
 BASELINE_FILE_SHA = "9fe759d0baab8db4ca1d3a50770d043720f258ee765f624dbfa3fc9aa85ac546"
+PUBLISHED = "2026-11-28T00:22:06.607977Z"
 SEED = f"""INSERT INTO {CHECKPOINT} VALUES
-    (true,190836,31,'2026-11-28T00:22:06.607977Z','{BASELINE.split('|')[2]}');"""
+    (true,190836,31,'{PUBLISHED}','{BASELINE.split('|')[2]}');"""
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 MODULES = ("check_feed_access.py", "etl.py", "live_alert.py", "live_feed.py", "live_job.py",
            "live_projection.py", "live_replay.py", "live_source.py", "refresh.py", "stream_extract.py")
@@ -66,8 +67,9 @@ MIRROR_SCHEMA = {
     "0105_mb_track_title.sql": "0e1d7aa7a22c58875b04b497793f59e92239597bcf8c83912e5b4b44eb6bcdfc",
 }
 DISK_CAP = 50 * 1024 ** 3
-# titles-clear's export and clear each read or rewrite every titled row. The server cancels either statement at
-# this limit; psql waits a minute longer, for connecting and its transaction's short statements.
+# titles-clear's export and clear each read or rewrite every titled row, and a mirror without the checkpoint table is
+# read whole before it takes the seed. The server cancels such a statement at this limit; psql waits a minute
+# longer, for connecting and its transaction's short statements.
 TITLES_STATEMENT_LIMIT = 20 * 60
 TITLES_CLIENT_LIMIT = TITLES_STATEMENT_LIMIT + 60
 TITLE_CAP = 2 << 30
@@ -251,12 +253,18 @@ def new_state(env, entries):
     return "seeded" if seeded else "new"
 
 
-def recorded(env):
-    if sql(env, "SELECT to_regclass('public.schema_migrations') IS NOT NULL;") != "t":
-        return []
-    return sql(env, """BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
-        SELECT file FROM public.schema_migrations ORDER BY file COLLATE "C";
-        ROLLBACK;""").split()
+def moved(env):
+    """Whether a mirror without the checkpoint table once had it, so may be past the seed: a receipt for the table's
+    migration, or a row that replay or the export refresh stamped with a packet's time, which is later than the seed's,
+    where the import stamps its dump's. Moves that only deleted rows leave no trace; replay then stops at the first
+    packet that needs a deleted row."""
+    ledger = sql(env, "SELECT to_regclass('public.schema_migrations') IS NOT NULL;") == "t"
+    receipts = sql(env, """BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
+        SELECT file FROM public.schema_migrations; ROLLBACK;""").split() if ledger else []
+    later = " OR ".join(f"EXISTS (SELECT FROM public.mb_{name} WHERE updated_at > '{PUBLISHED}')" for name in TABLES)
+    return any(file >= Path(MIGRATION).name for file in receipts) or sql(env, f"""BEGIN READ ONLY;
+        SET LOCAL statement_timeout='{TITLES_STATEMENT_LIMIT}s'; SELECT {later}; ROLLBACK;""",
+        timeout=TITLES_CLIENT_LIMIT) != "f"
 
 
 def source_state(remote):
@@ -908,9 +916,7 @@ def run(request):
         # Released before install: the first cycle needs the replay lock and skips while it is held.
         with applier_locks():
             remote = mirror_state(migrator)
-            # A mirror that recorded the checkpoint's migration had the table, so it may have replayed past the seed.
-            require(remote != "absent" or all(file < Path(MIGRATION).name for file in recorded(migrator)),
-                    "checkpoint_table_dropped")
+            require(remote != "absent" or not moved(migrator), "checkpoint_table_dropped")
             local = source_state(remote)
             titles = None
             if remote != "absent":
