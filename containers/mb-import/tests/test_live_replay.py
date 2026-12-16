@@ -358,7 +358,7 @@ class ReplayTest(unittest.TestCase):
             sql(f"UPDATE mb_track SET {stale}")
             with self.assertRaisesRegex(RefreshError, "mirror transaction or connection failed"):
                 replay.backfill_titles(self.db, self.work)
-            self.assertEqual(self.db.execute("SELECT state FROM track_title").fetchone(), ("untitled",))
+            self.assertEqual(self.db.execute("SELECT state FROM track_title").fetchone(), ("unchecked",))
             sql(f"UPDATE mb_track SET {restore}")
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
