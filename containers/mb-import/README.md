@@ -1160,9 +1160,13 @@ changed by hand before its seed never reads as new; start from another.
    changes the cursor digest, so every mode but `rollback` refuses
    `unexpected_mirror_database` until a reviewed change pins the imported
    mirror's digest as `CURSOR_SHA`.
-4. Move the old store aside, `prepare` a new one from the 190836 archive and
-   run `titles` with that archive. Release the titles as for a fresh import
-   (below).
+4. Move the old store aside and `prepare` a new one from the 190836 archive.
+   Read the old store as [replay](#live-data-feed-replay) shows. If it reads
+   `published`, run `titles` with that archive and release the titles as for a
+   fresh import (below). If it reads `untitled` or `none`, the old mirror
+   served no titles: dispatch `titles-clear`, which clears the titles the import
+   wrote, then `plan` and `apply`. Otherwise decide from the release history as
+   replay describes, or stop.
 
 To roll back, dispatch `rollback`, put the kept store back and revert the
 pinning changes on `main`; the kept mirror then continues through `plan` and
