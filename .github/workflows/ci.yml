@@ -414,7 +414,7 @@ jobs:
         09e13a10c6753d0d4fb897b7048cd45938cb2686bd66e349a59a50e3e29b0825c4237fca4c311c91d7ea7bc750b1db3ef9bc69413535a3f25dd22d4e2b1824f2 pool/main/libe/libevent/libevent-2.1-7t64_2.1.13-stable-1build1_amd64.deb
     services:
       postgres:
-        image: postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
         env:
           POSTGRES_PASSWORD: ci-throwaway
           POSTGRES_DB: nntune_ci
@@ -534,7 +534,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
         env:
           POSTGRES_PASSWORD: ci-throwaway
           POSTGRES_DB: nntune_ci
@@ -672,7 +672,7 @@ jobs:
     timeout-minutes: 25
     services:
       postgres:
-        image: postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
         env:
           POSTGRES_PASSWORD: ci-throwaway
           POSTGRES_DB: nntune_ci
@@ -790,7 +790,7 @@ jobs:
           TRIAL_FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
       - name: Qualify the dormant stock PostgreSQL trial target
         if: matrix.leg == 'schema'
-        run: python3 -B workers/api/tests/fixtures/test_private_trial_selfhost.py --pull missing
+        run: python3 -B workers/api/tests/fixtures/test_private_trial_selfhost.py --pull missing --ecr-public
       - name: Install Rust stable
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
@@ -1067,7 +1067,7 @@ jobs:
           set -euo pipefail
           docker run --rm --network none \
             -v "$PWD/workers/api/tests/prepare_migrated_stores.sh:/input/script:ro" \
-            --entrypoint bash postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336 -c '
+            --entrypoint bash public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336 -c '
               set -euo pipefail
               printf "#!/bin/bash\ntouch /tmp/docker-called\nexit 42\n" > /usr/bin/docker
               chmod +x /usr/bin/docker
@@ -1280,7 +1280,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:18-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f
+        image: public.ecr.aws/docker/library/postgres:18-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
           POSTGRES_DB: nntune_mb_import_ci
@@ -1872,7 +1872,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: ${{ contains(fromJSON('["bundles","s3","boundary","trial"]'), matrix.leg) && 'postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336' || '' }}
+        image: ${{ contains(fromJSON('["bundles","s3","boundary","trial"]'), matrix.leg) && 'public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336' || '' }}
         env:
           POSTGRES_PASSWORD: ci-throwaway
           POSTGRES_DB: nntune_ci

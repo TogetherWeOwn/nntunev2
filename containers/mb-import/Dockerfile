@@ -1,4 +1,4 @@
-FROM postgres:18-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f AS base
+FROM public.ecr.aws/docker/library/postgres:18-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f AS base
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates python3 lbzip2 \
@@ -14,7 +14,7 @@ RUN chmod 0755 /job/etl.sh /job/etl.py /job/tests/test_etl.sh /job/tests/test_et
  && bash /job/tests/test_etl_reference_graphs.sh \
  && touch /tmp/mb-import-tests-passed
 
-FROM rust:1-bookworm@sha256:48b7f435b8fc6378ce43b44f15e3a47fd8919b2825f835c39bd4bd3da50af5b8 AS validator
+FROM public.ecr.aws/docker/library/rust:1-bookworm@sha256:48b7f435b8fc6378ce43b44f15e3a47fd8919b2825f835c39bd4bd3da50af5b8 AS validator
 WORKDIR /src
 COPY . .
 RUN cargo build --locked --release -p mb-import-validate
