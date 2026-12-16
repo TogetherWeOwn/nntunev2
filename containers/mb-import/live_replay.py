@@ -183,7 +183,9 @@ def backfill_titles(db, work):
                 raise RefreshError("title_backfill_too_large")
         emit(sql, r"\.", "DO $$ BEGIN",
              f"IF EXISTS (SELECT FROM new_track new LEFT JOIN public.mb_track live USING ({key}) WHERE "
-             "live.recording_mbid IS DISTINCT FROM new.recording_mbid OR live.title <> new.title) THEN",
+             "live.recording_mbid IS DISTINCT FROM new.recording_mbid OR live.title <> new.title) OR EXISTS ("
+             f"SELECT FROM public.mb_track live LEFT JOIN new_track new USING ({key}) "
+             "WHERE live.title IS NOT NULL AND new.title IS NULL) THEN",
              "RAISE EXCEPTION 'mirror differs from the title backfill'; END IF; END $$;",
              f"UPDATE public.mb_track live SET title=new.title, updated_at='{timestamp.isoformat()}' FROM new_track new "
              "WHERE live.release_mbid=new.release_mbid AND live.medium_no=new.medium_no "

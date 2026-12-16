@@ -987,8 +987,9 @@ with a `NOT VALID` check, so applying 0105 neither rewrites nor scans
 `mb_track`. Apply it through the protected mirror modes before installing the
 job code. Old code ignores the column.
 
-Source stores seeded before 0105 hold no track names. On its first run the
-new code adds a nullable `track.name`, records the current sequence as
+A source store starts without track names, because `prepare` must still
+produce the file pinned by `BASELINE_FILE_SHA`. On its first run this code
+adds a nullable `track.name`, records the current sequence as
 `track_title.since` and moves the store to format 3. Older builds refuse format 3
 (`source_format_change`). From then on every packet names the tracks it
 touches. A NULL name means unknown, because MusicBrainz never stores an empty
@@ -996,7 +997,8 @@ track name. Until every track is named, replay publishes no titles at all, so
 no release shows a mix of track and recording titles.
 
 To finish the upgrade, fetch a full export whose `REPLICATION_SEQUENCE` lies
-between `since` and the store's sequence. The export's track table must hold
+between `since` and the store's sequence. For a fresh store the Rank 157
+archive qualifies. The export's track table must hold
 every unnamed track at the same recording, medium and position. Check free
 disk first: the fill extracts the export's track table and rewrites every
 unnamed track row in one SQLite transaction. Then, with the timer stopped, run

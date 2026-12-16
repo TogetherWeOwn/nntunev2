@@ -91,13 +91,15 @@ def seed(dump, output):
         candidate = Path(directory) / "source.sqlite"
         with closing(sqlite3.connect(candidate)) as db, db:
             db.execute("PRAGMA temp_store=FILE")
-            db.execute(f"PRAGMA user_version={TITLE_FORMAT}")
+            db.execute(f"PRAGMA user_version={SOURCE_FORMAT}")
             db.execute("CREATE TABLE state (seq INTEGER NOT NULL, digest TEXT NOT NULL, timestamp TEXT NOT NULL, "
                        "sql BLOB NOT NULL)")
-            db.execute("CREATE TABLE track_title (since INTEGER NOT NULL, published INTEGER NOT NULL)")
-            db.execute("INSERT INTO track_title VALUES (?, 0)", (BASELINE,))
             for table in SOURCE:
                 keys, fields = shape(table)
+                # The store must match the pinned baseline file, which has no
+                # track names. connect() adds them.
+                if table == "track":
+                    del fields["name"]
                 columns = ", ".join(f"{col} {'TEXT' if col in TEXT_COLUMNS else 'INTEGER'}"
                                     f"{' NOT NULL' if col in keys else ''}" for col in fields)
                 db.execute(f"CREATE TABLE {table} ({columns}, PRIMARY KEY ({','.join(keys)}))")
@@ -136,9 +138,9 @@ def connect(path):
 
 
 def add_track_names(db):
-    # Stores seeded before titles hold no track names. MusicBrainz never stores
-    # an empty name, so NULL means unknown: packets name every track they touch
-    # from `since` on, and fill_track_names names the rest from a later dump.
+    # MusicBrainz never stores an empty track name, so NULL means unknown.
+    # Packets name every track they touch from `since` on, and
+    # fill_track_names names the rest from a dump.
     db.execute("PRAGMA synchronous=EXTRA")
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -155,7 +157,9 @@ def fill_track_names(db, dump):
     with db:
         db.execute("BEGIN IMMEDIATE")
         ((since, current),) = db.execute("SELECT since, seq FROM track_title, state").fetchall()
-        if meta["SCHEMA_SEQUENCE"] != str(SCHEMA_SEQUENCE) or not since <= int(meta["REPLICATION_SEQUENCE"]) <= current:
+        sequence = meta.get("REPLICATION_SEQUENCE", "")
+        if (meta.get("SCHEMA_SEQUENCE") != str(SCHEMA_SEQUENCE) or not sequence.isdigit()
+                or not since <= int(sequence) <= current):
             raise RefreshError("track_name_dump_out_of_range")
         # A track still unnamed has not changed since `since`, so the dump
         # must hold it unchanged. Anything else leaves it unnamed and refuses.

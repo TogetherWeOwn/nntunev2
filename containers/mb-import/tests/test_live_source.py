@@ -27,9 +27,9 @@ def seed_fixture(work):
 
 class SourceTest(unittest.TestCase):
     def setUp(self):
-        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        seed_fixture(work)
-        self.db = live_source.connect(work / "source.sqlite")
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        seed_fixture(self.work)
+        self.db = live_source.connect(self.work / "source.sqlite")
         self.addCleanup(self.db.close)
 
     def test_scoped_projection_matches_rank157_output(self):
@@ -41,6 +41,7 @@ class SourceTest(unittest.TestCase):
         scope = {(kind, ident) for kind, table in owners.items()
                  for ident, in self.db.execute(f"SELECT id FROM {table}")}
         timestamp = datetime(2025, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+        live_source.fill_track_names(self.db, self.work / "dump")
         self.db.execute("UPDATE track_title SET published=1")
         for table, actual in project(self.db, scope, timestamp).items():
             columns, _, nullable = TABLES[table]

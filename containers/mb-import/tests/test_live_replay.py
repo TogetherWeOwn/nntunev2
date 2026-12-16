@@ -12,7 +12,7 @@ from unittest.mock import patch
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent))
 import live_replay as replay
-from live_source import BASELINE, LINK_FORMAT, TITLE_FORMAT, connect, fill_track_names
+from live_source import BASELINE, TITLE_FORMAT, connect, fill_track_names
 from refresh import RefreshError, TABLES
 from test_live_source import seed_fixture
 from test_refresh import sql
@@ -80,16 +80,7 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT kind, id FROM dirty").fetchall(), [])
         self.assertNotIn(b"LOCK TABLE", outbox)
 
-    def legacy_store(self):
-        self.db.close()
-        with closing(sqlite3.connect(self.work / "source.sqlite")) as old:
-            old.executescript("ALTER TABLE track DROP COLUMN name; DROP TABLE track_title; "
-                              f"PRAGMA user_version={LINK_FORMAT};")
-        self.db = connect(self.work / "source.sqlite")
-        self.addCleanup(self.db.close)
-
     def test_track_names_come_only_from_a_dump_inside_the_unnamed_window(self):
-        self.legacy_store()
         self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], TITLE_FORMAT)
         self.assertEqual(self.db.execute("SELECT since, published FROM track_title").fetchall(), [(BASELINE, 0)])
         dump = self.work / "dump"
@@ -179,7 +170,7 @@ class ReplayTest(unittest.TestCase):
         with self.assertRaisesRegex(RefreshError, "link_allowlist_narrowed"):
             self.backfill()
 
-    def postgres_mirror(self, legacy=False):
+    def postgres_mirror(self, legacy=False, titles=True):
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1",
                  "PGPORT": "5432", "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci",
                  "PGPASSWORD": "synthetic-fixture-only"}
@@ -202,7 +193,11 @@ class ReplayTest(unittest.TestCase):
             sql(f"COPY mb_{table} ({names.replace(' ', ',')},updated_at) FROM STDIN;\n{contents}\\.\n")
         (sequence, digest), timestamp, _ = self.base
         sql(f"INSERT INTO {replay.STATE} VALUES (true,{sequence},31,'{timestamp.isoformat()}','{digest}')")
-        self.assertEqual(replay.backfill_titles(self.db, self.work), 1)
+        if titles:
+            fill_track_names(self.db, self.work / "dump")
+            self.assertEqual(replay.backfill_titles(self.db, self.work), 1)
+        else:
+            sql("UPDATE mb_track SET title=NULL")
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_link_backfill_lets_replay_remove_backfilled_links(self):
@@ -252,9 +247,7 @@ class ReplayTest(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_titles_reach_a_store_seeded_without_names(self):
-        self.postgres_mirror()
-        sql("UPDATE mb_track SET title=NULL")
-        self.legacy_store()
+        self.postgres_mirror(titles=False)
         titles = ("SELECT string_agg(concat_ws(':', medium_no, track_no, title), ',' "
                   "ORDER BY release_mbid, medium_no, track_no) FROM mb_track")
         track = {"id": "73", "recording": "50", "medium": "62", "position": "1"}
@@ -284,10 +277,13 @@ class ReplayTest(unittest.TestCase):
                              "FROM mb_track"), witness)
         with self.db:
             self.db.execute("UPDATE track_title SET published=0")
-        sql("UPDATE mb_track SET title='Other' WHERE title='Edition title'")
-        with self.assertRaisesRegex(RefreshError, "mirror transaction or connection failed"):
-            replay.backfill_titles(self.db, self.work)
-        self.assertEqual(self.db.execute("SELECT published FROM track_title").fetchone(), (0,))
+        for stale, restore in (("title='Other' WHERE title='Edition title'", "title='Edition title' WHERE title='Other'"),
+                               ("title='Stale' WHERE title IS NULL", "title=NULL WHERE title='Stale'")):
+            sql(f"UPDATE mb_track SET {stale}")
+            with self.assertRaisesRegex(RefreshError, "mirror transaction or connection failed"):
+                replay.backfill_titles(self.db, self.work)
+            self.assertEqual(self.db.execute("SELECT published FROM track_title").fetchone(), (0,))
+            sql(f"UPDATE mb_track SET {restore}")
 
 
 if __name__ == "__main__":
