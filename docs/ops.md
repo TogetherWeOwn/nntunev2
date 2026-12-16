@@ -1329,23 +1329,25 @@ retries it, which changes no rows, or `titles-clear` backs it out. While a
 session of the replay role is still open on the mirror, that run refuses with
 `replay_still_writing` instead. `rollback` and every `apply` remove the grant.
 The import and the export refresh load titles from a dump without this gate, so
-neither runs against a mirror that replay keeps. Over such a mirror `import.sh`
-exits 0 but keeps every row replay made newer, and the old checkpoint, so
-re-import only into a fresh empty mirror and keep the old one until the new one
-has replayed. A fresh import also changes the cursor digest, so the dispatch
-refuses it until `CURSOR_SHA` is pinned again, and a new database needs its host
-and volume pinned as well
+neither runs against a mirror that replay keeps: over such a mirror `import.sh`
+exits 0 but keeps every row replay made newer, and the old checkpoint. To
+recover a mirror, restore a backup with a copy of the store at the same
+checkpoint and from the same side of the last title release or `titles-clear`,
+because neither moves the checkpoint, then restart through `plan` and `apply`
+([replay](../containers/mb-import/README.md#live-data-feed-replay)). A re-import
+into a new empty mirror has no supported route yet: `plan` and the mirror steps
+refuse an empty database, and no mode seeds the checkpoint table the manifest
+leaves empty
 ([track titles](../containers/mb-import/README.md#track-titles-0105)).
-Restore a mirror backup only with a copy of the store at the same checkpoint and
-from the same side of the last title release or `titles-clear`, because neither
-moves the checkpoint ([replay](../containers/mb-import/README.md#live-data-feed-replay)).
 
 **Pinning the volume.** A capacity report names the volume it measured by
 `volume.identity`, the sha256 of
-`organizations/<org>/databases/nntunev2-mb/branches/main`. A database and
-branch of that name in another PlanetScale organization would otherwise read
-alike. `apply` accepts a report only when that digest equals `volume_identity` in
-the host's root-only `/etc/nntunev2/mb-replay-deploy.json`. Without it, or with
+`organizations/<org>/databases/<database>/branches/<branch>`, with the database
+and branch that `VOLUME` pins in `staging_replay_deploy.py` (`nntunev2-mb` and
+`main` today; a new mirror database needs its own). A database and branch of
+that name in another PlanetScale organization would otherwise read alike.
+`apply` accepts a report only when that digest equals `volume_identity` in the
+host's root-only `/etc/nntunev2/mb-replay-deploy.json`. Without it, or with
 anything but 64 lowercase hex characters, every title release refuses
 (`volume_unpinned`); `rollback`, `titles-clear`, mirror
 steps and releases without titles never read it. The host holds only this
@@ -1353,7 +1355,8 @@ digest, never a PlanetScale token. Before provisioning it:
 
 1. Set `ORG` to the PlanetScale organization that issued the host's
    `migrator` and `replay` credentials, not to a preflight's `PLANETSCALE_ORG`.
-2. Compute `printf 'organizations/%s/databases/nntunev2-mb/branches/main' "$ORG" | sha256sum`
+2. Set `DATABASE` and `BRANCH` to the values `VOLUME` pins, then compute
+   `printf 'organizations/%s/databases/%s/branches/%s' "$ORG" "$DATABASE" "$BRANCH" | sha256sum`
    on a machine other than the host. A second maintainer computes it again from
    the organization's name in PlanetScale; both digests must agree.
 3. Run the preflight with a token of that organization. Its report's
@@ -1439,8 +1442,8 @@ seed and enables the timer. If it lists them again, retry as above.
    title backfill. With equal checkpoints no run is needed. If that run and a
    second one both stop with `mirror_replay_failed` (SQLSTATE `P0001`), the
    mirror's titles and the store's have diverged, and `titles-clear` cannot run
-   with the store ahead. Re-import into a fresh empty mirror instead
-   ([track titles](../containers/mb-import/README.md#track-titles-0105)).
+   with the store ahead. Restore a matching pair instead
+   ([replay](../containers/mb-import/README.md#live-data-feed-replay)).
 2. Dispatch `mirror-plan`, have a `titles-clear` approval for it merged, then
    dispatch `titles-clear` on the new head with that plan. Because it rewrites
    every titled row, it refuses while WAL archiving fails or an inactive slot

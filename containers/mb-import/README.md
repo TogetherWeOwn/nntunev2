@@ -596,8 +596,8 @@ it), then verify the `0065` receipt, its three schema effects and that
 the readers and the applier target the restored mirror before
 re-enabling the applier. The replay outbox can recover only one packet, so restoring the
 database alone, or pairing it with a later replay state, makes replay
-stop on a diverged checkpoint. The mirror can also be re-imported from the pinned CC0
-export into a fresh empty mirror, as [track titles](#track-titles-0105) describes.
+stop on a diverged checkpoint. A re-import from the pinned CC0 export has no
+supported route yet ([track titles](#track-titles-0105)).
 
 ## Recording credits and redirects (0070)
 
@@ -902,13 +902,24 @@ store together.
 
 To pause replay, disable and stop its timer. If a rollback requires restoring
 the catalogue, restore the provider backup and a copy of the source store
-together before restarting an applier. Their checkpoints must match, and both
-must come from the same side of the last title release or `titles-clear`,
-because neither moves the checkpoint. A store from before a release over a
-mirror from after it holds the titles back, so replay leaves the old title on
-a renamed track. The reverse stops with `mirror_replay_failed` (SQLSTATE
-`P0001`) with the store a packet ahead, and only a matching pair or a
-[re-import](#track-titles-0105) recovers it.
+together. Their checkpoints must match, and both must come from the same side
+of the last title release or `titles-clear`, because neither moves the
+checkpoint. Restart replay only through the protected `plan` and `apply`, and
+if `plan` lists titles, release them as
+[mirror releases](../../docs/ops.md#musicbrainz-mirror-releases) describes.
+Such a pair catches up to the same rows, titles and `updated_at` as a mirror
+that never stopped.
+
+A pair from opposite sides goes wrong. A store from before a release over a
+mirror from after it is safe through `apply`, which releases the same titles
+again, but started by hand it holds them back and leaves the old title on a
+renamed track. While both checkpoints still match, `titles-clear` backs those
+titles out. Once a packet changes a titled row, replay stops with
+`mirror_replay_failed` (SQLSTATE `P0001`) with the store a packet ahead. A store
+from after a release over a mirror from before it stops the same way, and
+`apply` refuses it with `first_cycle_failed` and leaves the timer off. After
+such a stop `titles-clear` refuses (`checkpoints_differ`), so restore a matching
+pair from either side.
 
 ### Protected mirror dispatch
 
@@ -1056,12 +1067,24 @@ replay continues without titles, so count the differing titles in the export's
 curated `mbdump-track.tsv` before starting, and remove the names with
 `titles-clear` as below if it trips.
 
-Re-import only into a fresh empty mirror, and keep the old mirror as it is until
-the new one has replayed and the readers and the applier target it.
-`import.sh` moves rows only forward, so over a mirror that replay has kept it
-exits 0 but keeps every row replay made newer and the old checkpoint, and a
-store prepared from the export then stops with `checkpoint_diverged`. Import the
-pinned CC0 export and prepare a new source store from the same archive.
+Restore a matching pair ([replay](#live-data-feed-replay)) rather than
+re-import. A re-import has no supported route yet. `plan` and the mirror steps
+refuse a new empty database before they write (`psql_failed`), only the
+dispatch may apply mirror migrations, and a schema built from the whole
+manifest leaves the 0064 checkpoint table empty, which `plan` refuses
+(`source_checkpoint_diverged`) and no mode seeds. Until the dispatch can build
+and seed a new mirror, keep the old mirror as it is and stop. Never import over
+a mirror that replay has kept: `import.sh` moves rows only forward, so it exits
+0 but keeps every row replay made newer and the old checkpoint, and a store
+prepared from the export then stops with `checkpoint_diverged`.
+
+A re-import starts from the pinned 190836 archive. `prepare` refuses any other
+(`source_archive_digest_mismatch`) and `apply` seeds only 190836, so a later
+baseline needs a reviewed re-pin of the baseline in `live_source.py` and
+`staging_replay_deploy.py`. The feed must still serve every packet from 190837
+on. At a missing packet replay stops with `sequence_gap` after the last packet
+it applied and writes nothing more; `apply` refuses with `first_cycle_failed`
+and the timer stays off. Such a mirror needs that later baseline.
 
 A fresh import by this ETL writes a six-field `mbdump-track.tsv`. `import.sh`
 records each file under its sha256 in `mb_import_cursor`, so the import changes
@@ -1075,8 +1098,10 @@ mirror already holds titles, so its first run stops with
 `track_titles_unnamed` before it stages a packet, and neither checkpoint moves.
 Under the protected dispatch, `apply` seeds the checkpoint, its first cycle
 fails, and `apply` refuses with `first_cycle_failed`; the replay journal shows
-`track_titles_unnamed`. Run `titles` with the archive the store was prepared
-from. Until you release the titles as above, every run then stops with
+`track_titles_unnamed`. While the mirror lacks a receipt for any mirror
+migration, `plan` refuses `mirror_migration_pending` until `mirror-record`
+writes them. Run `titles` with the archive the store was prepared from. Until
+you release the titles as above, every run then stops with
 `track_titles_unchecked` before it stages a packet. The release's cycle
 replays no packet, so with both checkpoints still at the seed, `apply`
 publishes the titles and then refuses with `first_cycle_not_committed`. A
@@ -1127,5 +1152,6 @@ title in place, and the first packet that changes a titled row stops with
 `mirror_replay_failed` (SQLSTATE `P0001`) with the store a packet ahead.
 Before that stop both checkpoints match, so `titles-clear` backs the titles out
 and replay continues as over an import without titles. After it the titles have
-diverged: `titles-clear` refuses (`checkpoints_differ`), the packet fails again
-on every run, and only a re-import into a fresh empty mirror, as above, recovers.
+diverged: `titles-clear` refuses (`checkpoints_differ`) and the packet fails
+again on every run. Restore a matching pair taken before the titles reached the
+mirror; a re-import has no supported route yet (above).
