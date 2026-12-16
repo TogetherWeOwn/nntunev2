@@ -913,9 +913,13 @@ first, with its own notes, as for [`0065`](#mirror-slimming-0065).
 
 A title release, `titles-clear` and the link backfill never move the
 checkpoint, so matching checkpoints do not show which side of them a backup or
-store copy comes from. Read that before `plan`, from the current store, the
-restored store and the restored mirror. For each store, with `STORE` set to its
-file:
+store copy comes from. At a matching checkpoint, replay stops by itself only
+where the store and mirror disagree about titles: a `published` store over a
+mirror without titles, or an `unnamed` store over a mirror with them. A pair
+that would lose titles or links, or keep or bring back titles `titles-clear`
+backed out, replays without error. Read which side each comes from before
+`plan`, from the current store, the restored store and the restored mirror. For
+each store, with `STORE` set to its file:
 
 ```sh
 python3 -I - "$STORE" <<'EOF'
@@ -952,9 +956,11 @@ ROLLBACK;
   the restored store is `unnamed`, run `titles` on it before `plan`, as
   [track titles](#track-titles-0105) describes, with an export whose sequence
   lies between the store's `since` and `checkpoint` (a store with `none` takes
-  only its own checkpoint). The export of the last release is in range once the
-  store has replayed to it, and at that release's checkpoint `plan` then lists
-  the same `title_digest` as its approval. If `titles` refuses, stop.
+  only its own checkpoint). A store restored at the last release's checkpoint
+  takes that release's export, and `plan` then lists the same `title_digest` as
+  its approval. For a store restored before it, `titles` refuses that export
+  (`track_name_dump_out_of_range`); use an older one, and `plan` then lists a
+  new digest to approve. If `titles` refuses, stop.
 - A current store that is `untitled` or `none` means the titles were off. If
   the restored mirror holds titles, or the restored store has names (`unnamed`
   is false), back them out with `titles-clear` before `plan`
@@ -966,11 +972,13 @@ ROLLBACK;
 
 Then dispatch `plan` and `apply`, releasing any titles `plan` lists as
 [mirror releases](../../docs/ops.md#musicbrainz-mirror-releases) describes. The
-pair catches up to the same rows, titles, links and `updated_at` as a mirror
-that never stopped. A pair from before a release that `titles-clear` later
-backed out differs only in keeping the older `updated_at` on the tracks that
-release named. To stop, leave the timer off and both pairs as they are, and
-restore a pair from another backup.
+pair catches up to the same rows, titles and links as a mirror that never
+stopped, and to the same `updated_at` except on tracks the last title release
+named, where it can differ in two cases: the restored store took an export
+older than that release's, or `titles-clear` later backed that release out and
+the pair is from before it. Those tracks can then keep an older `updated_at`
+until a packet after that release changes them. To stop, leave the timer off
+and both pairs as they are, and restore a pair from another backup.
 
 ### Protected mirror dispatch
 
