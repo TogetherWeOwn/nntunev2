@@ -141,14 +141,18 @@ class ReplayTest(unittest.TestCase):
                  "expires": int(time.time()) + 60}
         grant = self.work / "title-release.json"
         scripts, checks = [], []
-        def publish(content):
+        def sent(script):
+            scripts.append(script.read())
+        def lost(script):
+            raise RefreshError("mirror_replay_failed")
+        def publish(content, psql=sent):
             if content is None:
                 grant.unlink(missing_ok=True)
             else:
                 grant.write_text(content)
             with patch.object(replay, "GRANT", grant), patch.object(replay, "grant", GRANT), \
                     patch.object(replay, "mirror_state", side_effect=lambda: checks.append(1) or self.base[0]), \
-                    patch.object(replay, "psql", side_effect=lambda script: scripts.append(script.read())), \
+                    patch.object(replay, "psql", side_effect=psql), \
                     patch.dict(os.environ, {"PGHOST": "mirror", "PGDATABASE": "postgres"}):
                 return replay.backfill_titles(self.db, self.work)
         for content in (None, "{", json.dumps({**exact, "expires": int(time.time()) - 1}),
@@ -161,6 +165,12 @@ class ReplayTest(unittest.TestCase):
                         json.dumps({**exact, "title_bytes": 0})):
             self.assertEqual(publish(content), 0, content)
         self.assertEqual((scripts, self.db.execute("SELECT state FROM track_title").fetchone()), ([], ("untitled",)))
+        # A publish cut short may have committed, so every later run stops until a granted one retries it.
+        with self.assertRaisesRegex(RefreshError, "mirror_replay_failed"):
+            publish(json.dumps(exact), lost)
+        self.assertEqual(publish(None), 0)
+        with self.assertRaisesRegex(RefreshError, "track_titles_unchecked"):
+            replay.stage_packet(self.db, packet(sequence + 1, timestamp + timedelta(minutes=1), "c" * 64, []), self.work)
         self.assertEqual(publish(json.dumps(exact)), len(lines))
         self.assertEqual(len(scripts), 1)
         self.assertEqual(self.db.execute("SELECT state FROM track_title").fetchone(), ("published",))

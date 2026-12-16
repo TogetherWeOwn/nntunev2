@@ -1021,7 +1021,10 @@ name ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)). That
 cycle publishes every title in one transaction guarded by the checkpoint and
 reports `titled`. Every other run, including a timer or service started by
 hand, holds them back and replays as usual. A title the mirror already holds
-must match, or the run stops. A retry after a lost commit changes no rows. On
+must match, or the run stops. The job marks the titles unchecked before it
+sends them, so after a publish that did not finish, every run stops with
+`track_titles_unchecked` until an `apply` retries it, which changes no rows if
+the commit landed, or `titles-clear` backs it out. On
 a synthetic 2M-track store with 14% differing titles, the fill took 11 to 14 s
 and the publish about 6 s. The backfill script is capped at 2 GiB
 (`title_backfill_too_large`). Above the cap `plan` refuses every release, so
@@ -1044,7 +1047,9 @@ on another disk. On the mirror, publishing and then clearing the titles
 peaked at up to 2.48 times `pg_total_relation_size('public.mb_track')` with WAL
 archiving stalled, and at about 1.2 times with it working (PostgreSQL 18.7, 2M
 tracks, 14% titled), so `apply` needs a capacity report with room for three
-times that size plus four times the title bytes.
+times that size plus four times the title bytes. That bound holds only while
+archiving keeps up: with it stalled, checkpoints during the publish multiply
+the WAL ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)).
 
 Rollback keeps the column: a migration dropping it fails the rollback-safety
 gate, because other tables still use the name `title`. Clear the titles only

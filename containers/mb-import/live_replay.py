@@ -229,6 +229,10 @@ def backfill_titles(db, work):
              "WHERE live.release_mbid=new.release_mbid AND live.medium_no=new.medium_no "
              "AND live.track_no=new.track_no AND live.title IS NULL;",
              "COMMIT;")
+        # A publish cut short may still have committed. Until a granted run retries it, replay stops
+        # (track_titles_unchecked) rather than stage packets whose renames the mirror's titles would miss.
+        with db:
+            db.execute("UPDATE track_title SET state='unchecked'")
         sql.seek(0)
         psql(script=sql)
     with db:
