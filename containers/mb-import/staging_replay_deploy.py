@@ -654,7 +654,10 @@ def clear_titles(migrator, remote):
     # A downgrade that a crash cut off leaves a hot journal, which no read-only read gets past. Opening the store
     # for writing rolls it back, while the applier locks keep the replay job out.
     with closing(sqlite3.connect(f"{store.as_uri()}?mode=rw", uri=True)) as db:
-        downgraded = db.execute("PRAGMA user_version").fetchone()[0] < 3
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        # A store that a start after a failed clear took back to format 3 has no names for a backup to keep.
+        named = version == 3 and db.execute("SELECT 1 FROM track WHERE name IS NOT NULL LIMIT 1").fetchone()
+    downgraded = version < 3
     require(re.fullmatch(r"[0-9]+\|31\|[a-f0-9]{64}", remote) is not None and source_state(remote) == remote,
             "checkpoints_differ")
     sequence, _, snapshot = remote.split("|")
@@ -688,9 +691,9 @@ def clear_titles(migrator, remote):
     if not (DEPLOY / ARMED).exists():
         export.unlink()
         raise Refused("stopped_during_mirror_step")
-    # Once the store is downgraded, the latest backup at this sequence holds what the downgrade dropped: one of
-    # these titles, or any once the clear has committed and the export is empty.
-    if downgraded:
+    # A store without names has nothing of its own to keep, so the latest backup at this sequence holds what an
+    # earlier downgrade dropped: one of these titles, or any once the clear has committed and the export is empty.
+    if not named:
         titles = content[:12] if titled else "*"
         kept = sorted(DEPLOY.glob(f"titles-clear-{sequence}-{titles}-*/manifest.json"), key=os.path.getmtime)
         backup = kept[-1].parent if kept else backup

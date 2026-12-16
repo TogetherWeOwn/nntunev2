@@ -814,7 +814,12 @@ os._exit(0)"""
         with self.assertRaises(deploy.subprocess.TimeoutExpired):
             attempt(copy=31, clear=10 ** 6)
         self.assertEqual((len(killed), len(mirror["titles"])), (1, 1))
-        # A fresh retry whose statements take nearly the whole limit finishes, with the first backup.
+        # A start in this state takes the store back to format 3 with no names. A fresh retry whose statements
+        # take nearly the whole limit then finishes with the first backup, and has no room for another copy.
+        with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db:
+            db.executescript("""ALTER TABLE track ADD COLUMN name TEXT;
+                CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL); PRAGMA user_version=3;""")
+        leave(cap + store_size())
         attempt(copy=deploy.TITLES_STATEMENT_LIMIT - 1, clear=deploy.TITLES_STATEMENT_LIMIT - 1)
         self.assertEqual((store_format(), mirror["titles"], list(deploy_dir.glob("titles-clear-*"))), (2, [], [backup]))
         self.assertEqual(json.loads((backup / "manifest.json").read_text()), manifest)
