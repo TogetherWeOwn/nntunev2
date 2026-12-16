@@ -983,9 +983,10 @@ differs from its recording's title. NULL means the track shows the recording
 title, so readers use `coalesce(t.title, <recording title>)`. The ETL writes it
 from `track.name`, the import and validator carry it as optional text, and
 replay re-projects every track of a renamed recording. The column is nullable
-with a `NOT VALID` check, so applying 0105 neither rewrites nor scans
-`mb_track`. Apply it through the protected mirror modes before installing the
-job code. Old code ignores the column.
+with no default, so applying 0105 neither rewrites nor scans `mb_track`, and
+applying it again changes nothing. Apply it through the protected mirror modes
+before installing the job code; they refuse a mirror whose schema differs from
+the reviewed pins. Old code ignores the column.
 
 A source store starts without track names, because `prepare` must still
 produce the file pinned by `BASELINE_FILE_SHA`. On its first run this code
