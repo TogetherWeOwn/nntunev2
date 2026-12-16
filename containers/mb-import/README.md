@@ -1020,14 +1020,16 @@ and reports `titled`. A title the mirror already holds must match, or the run
 stops. A retry after a lost commit changes no rows. On a synthetic 2M-track
 store with 14% differing titles, the fill took 11 to 14 s and the publish
 about 6 s. The backfill script is capped at 2 GiB (`title_backfill_too_large`).
-Count the differing titles in the export's curated `mbdump-track.tsv` before
-starting.
+Above the cap every run stops before it replays a packet, so count the
+differing titles in the export's curated `mbdump-track.tsv` before starting,
+and roll back as below if it trips.
 
 A mirror imported by this ETL already holds titles, so its first run stops with
 `track_titles_unnamed` before it stages a packet, and neither checkpoint moves.
-Under the protected dispatch, `apply` seeds the checkpoint and then refuses
-with `first_cycle_not_committed`. Run `titles` with the archive the store was
-prepared from, then `plan` and `apply` again. An import in which no track
+Under the protected dispatch, `apply` seeds the checkpoint, its first cycle
+fails, and `apply` refuses with `systemctl_failed`; the replay journal shows
+`track_titles_unnamed`. Run `titles` with the archive the store was prepared
+from, then `plan` and `apply` again. An import in which no track
 differs from its recording holds no titles, so it replays like a mirror
 upgraded in place.
 
