@@ -1103,3 +1103,13 @@ publishes titles, the mirror holds titles the store cannot match, for example
 after a rollback that skipped `titles-clear`. Stop replay, run `titles-clear`
 and start it again.
 
+The job records that the mirror holds no titles only after every other session
+of the replay role has left, so a cut-short publish is never missed. It does not
+check again, so titles that reach the mirror any other way, by hand or with the
+store's state forced, are invisible to replay. A rename then leaves the old
+title in place, and the first packet that changes a titled row stops with
+`mirror_replay_failed` (SQLSTATE `P0001`) with the store a packet ahead.
+`titles-clear` backs such titles out while both checkpoints still match. After
+that stop it refuses (`checkpoints_differ`), the packet fails again on every
+run, and the mirror has to be re-imported.
+

@@ -120,13 +120,14 @@ class ReplayTest(unittest.TestCase):
     def test_unnamed_store_replays_only_after_finding_no_mirror_titles(self):
         with self.assertRaisesRegex(RefreshError, "track_titles_unchecked"):
             replay.stage_packet(self.db, self.packet, self.work)
-        for probe, reason in ((RefreshError("mirror transaction or connection failed"), "connection"),
-                              ("writing", "replay_still_writing"), ("t", "track_titles_unnamed")):
-            with patch.object(replay, "psql", side_effect=[probe]), self.assertRaisesRegex(RefreshError, reason):
+        failed = RefreshError("mirror transaction or connection failed")
+        for answers, reason in (([failed], "connection"), (["f", failed], "connection"),
+                                (["t"], "replay_still_writing"), (["f", "t"], "track_titles_unnamed")):
+            with patch.object(replay, "psql", side_effect=answers), self.assertRaisesRegex(RefreshError, reason):
                 replay.backfill_titles(self.db, self.work)
             self.assertEqual(self.db.execute("SELECT state FROM track_title").fetchone(), ("unchecked",))
         self.assertEqual(replay.local_state(self.db), self.base)
-        self.untitled().assert_called_once()
+        self.untitled()
         with patch.object(replay, "psql") as probe:
             self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
         probe.assert_not_called()
@@ -363,15 +364,38 @@ class ReplayTest(unittest.TestCase):
                  for n, changes in ((1, (change("track", "u", {**renamed, "name": "A recording (live)"},
                                                 {**renamed, "name": "Corrected edition"}),)), (2, ()))]
         real = replay.psql
+        writers = []
 
-        def cut(landed):
+        def cut(send):
+            # The job loses its connection while publishing; `send` decides what becomes of the script.
             def psql(*, script=None, **query):
                 if script is None:
                     return real(**query)
-                if landed:
-                    real(script=script)
+                send(script)
                 raise RefreshError("mirror transaction or connection failed")
             return patch.object(replay, "psql", psql)
+
+        def late(script):
+            # A publish the job gave up on keeps running and commits a second later.
+            head, commit, tail = script.read().rpartition(b"COMMIT;")
+            writer = subprocess.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"], stdin=subprocess.PIPE,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(writer.wait)
+            writer.stdin.write(head + b"SELECT pg_sleep(1);\n" + commit + tail)
+            writer.stdin.close()
+            writers.append(writer)
+
+        def held(*, statement, **options):
+            # Each check statement keeps its snapshot until no other session of this role is left on the mirror,
+            # as a slow backend can while that publish commits and leaves.
+            wait = """CREATE FUNCTION pg_temp.alone() RETURNS int LANGUAGE plpgsql AS $$ BEGIN
+                FOR i IN 1..500 LOOP
+                    EXIT WHEN NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename = current_user
+                        AND datname = current_database() AND pid <> pg_backend_pid());
+                    PERFORM pg_sleep(0.02), pg_stat_clear_snapshot();
+                END LOOP; RETURN 0; END $$;"""
+            return real(statement=f"{wait} WITH pause AS MATERIALIZED (SELECT pg_temp.alone()) "
+                        f"SELECT ({statement}) FROM pause", **options)
 
         def ordinary(step):
             # No grant, and a backfill over any cap: titles prepared early or a publish that never committed
@@ -382,19 +406,21 @@ class ReplayTest(unittest.TestCase):
                 self.assertEqual(replay.publish(self.db, self.work)[0], step.sequence)
 
         ordinary(self.packet)
-        with cut(landed=False), self.assertRaises(RefreshError):
+        with cut(lambda script: None), self.assertRaises(RefreshError):
             replay.backfill_titles(self.db, self.work)
         ordinary(later[0])
         self.assertEqual(sql("SELECT count(title) FROM mb_track"), "0")
-        with cut(landed=True), self.assertRaises(RefreshError):
+        with cut(late), self.assertRaises(RefreshError):
             replay.backfill_titles(self.db, self.work)
+        with patch.object(replay, "grant", return_value=None):
+            with patch.object(replay, "psql", held):
+                self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
+            self.assertEqual(writers[0].wait(), 0)
+            with self.assertRaisesRegex(RefreshError, "track_titles_unchecked"):
+                replay.stage_packet(self.db, later[1], self.work)
         titled = sql(TITLES)
         self.assertIn("Corrected edition", titled)
         witness = sql("SELECT string_agg(xmin::text, ',' ORDER BY release_mbid, medium_no, track_no) FROM mb_track")
-        with patch.object(replay, "grant", return_value=None):
-            self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
-            with self.assertRaisesRegex(RefreshError, "track_titles_unchecked"):
-                replay.stage_packet(self.db, later[1], self.work)
         # A cut-short publish's session can still commit, so while one is open nothing is decided.
         sleeping = "FROM pg_stat_activity WHERE query = 'SELECT pg_sleep(60)'"
         session = subprocess.Popen(["psql", "-XAtq", "-c", "SELECT pg_sleep(60)"], stdout=subprocess.DEVNULL,

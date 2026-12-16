@@ -188,17 +188,16 @@ def backfill_titles(db, work):
     if state == "published":
         return 0
     if state == "unchecked":
-        # Replay projects no titles before `published`, so it runs only over a mirror without any: one upgraded
-        # in place, named early or left by a publish that never committed. This scans a legacy mb_track once,
-        # like the backfill, and fails on a mirror without the column. Another session of this role may be a
-        # cut-short publish that can still commit, so while one is open nothing is decided.
-        probe = """SELECT CASE WHEN EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE usename = current_user
-            AND datname = current_database() AND pid <> pg_catalog.pg_backend_pid()) THEN 'writing'
-            WHEN EXISTS (SELECT FROM public.mb_track WHERE title IS NOT NULL) THEN 't' ELSE 'f' END"""
-        found = psql(statement=probe, statement_timeout=1_200_000)
-        if found == "writing":
+        # Replay projects no titles before `published`, so it runs only over a mirror without any. Another session
+        # of this role may be a cut-short publish that can still commit, so while one is open nothing is decided.
+        # Titles are read in a later statement: one statement's snapshot predates its session read, so it could
+        # miss a publish that commits and leaves in between.
+        if psql(statement="""SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE usename = current_user
+                AND datname = current_database() AND pid <> pg_catalog.pg_backend_pid())""") != "f":
             raise RefreshError("replay_still_writing")
-        if found == "f":
+        # This scans a legacy mb_track once, like the backfill, and fails on a mirror without the column.
+        if psql(statement="SELECT EXISTS (SELECT FROM public.mb_track WHERE title IS NOT NULL)",
+                statement_timeout=1_200_000) == "f":
             with db:
                 db.execute("UPDATE track_title SET state='untitled'")
             state = "untitled"
