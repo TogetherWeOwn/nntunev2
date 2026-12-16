@@ -63,6 +63,8 @@ def stage_packet(db, packet, work):
             return False
         if packet.sequence != previous[0] + 1 or packet.timestamp <= timestamp:
             raise RefreshError("sequence_gap")
+        if db.execute("SELECT state FROM track_title").fetchone()[0] == "unchecked":
+            raise RefreshError("track_titles_unchecked")
         db.execute("DELETE FROM dirty")
         db.execute("SAVEPOINT candidate")
         for change in packet.changes:
@@ -158,9 +160,19 @@ def backfill_links(db, work):
 
 
 def backfill_titles(db, work):
-    if db.execute("SELECT published FROM track_title").fetchone()[0]:
+    state = db.execute("SELECT state FROM track_title").fetchone()[0]
+    if state == "published":
         return 0
     if db.execute("SELECT 1 FROM track WHERE name IS NULL LIMIT 1").fetchone():
+        if state == "unchecked":
+            # Replay may run before the store is named only over a mirror with
+            # no titles. This scans a legacy mb_track once, like the backfill,
+            # and fails on a mirror without the column.
+            probe = "SELECT EXISTS (SELECT FROM public.mb_track WHERE title IS NOT NULL)"
+            if psql(statement=probe, statement_timeout=1_200_000) != "f":
+                raise RefreshError("track_titles_unnamed")
+            with db:
+                db.execute("UPDATE track_title SET state='untitled'")
         return 0
     (sequence, digest), timestamp, _ = local_state(db)
     if mirror_state() != (sequence, digest):
@@ -194,5 +206,5 @@ def backfill_titles(db, work):
         sql.seek(0)
         psql(script=sql)
     with db:
-        db.execute("UPDATE track_title SET published=1")
+        db.execute("UPDATE track_title SET state='published'")
     return rows

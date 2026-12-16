@@ -995,7 +995,11 @@ adds a nullable `track.name`, records the current sequence as
 (`source_format_change`). From then on every packet names the tracks it
 touches. A NULL name means unknown, because MusicBrainz never stores an empty
 track name. Until every track is named, replay publishes no titles at all, so
-no release shows a mix of track and recording titles.
+no release shows a mix of track and recording titles. That only matches a
+mirror with no titles, so before the first packet the job checks once whether
+`mb_track` holds any and records the answer in `track_title.state`. On a mirror
+upgraded in place the check scans `mb_track` once. A mirror without the column
+fails it, so nothing replays before 0105.
 
 To finish the upgrade, fetch a full export whose `REPLICATION_SEQUENCE` lies
 between `since` and the store's sequence. A store prepared from the Rank 157
@@ -1015,12 +1019,11 @@ Count the differing titles in the export's curated `mbdump-track.tsv` before
 starting.
 
 A mirror imported by this ETL already holds titles, so run `titles` with the
-import's export before the first replay. A packet replayed earlier keeps the
-old title of a track it renames. Once the store is named, every run then stops
-before replaying with `mirror_replay_failed` (SQLSTATE `P0001`), and the mirror
-logs `mirror differs from the title backfill`. To recover, stop the timer,
-clear the titles as in rollback step 1 below, run `titles` if it has not run,
-and start the timer. The next run publishes every title.
+archive the store was prepared from before the first replay. A run that starts
+earlier stops with `track_titles_unnamed` before it stages a packet, so neither
+checkpoint moves. Run `titles` and start the timer again. An import in which no
+track differs from its recording holds no titles, so it replays like a mirror
+upgraded in place.
 
 Check free disk first. The fill extracts the export's `mbdump/track` member
 into the work directory (`tar -tvjf` lists its size), and its journal and the
@@ -1044,4 +1047,5 @@ pending packet, titles included. Then:
 
 To go forward again, reinstall this code and run `titles` with an export
 published after the reinstall, because the upgrade records a new `since`.
+Replay continues meanwhile, because the cleared mirror holds no titles.
 

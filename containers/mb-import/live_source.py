@@ -139,14 +139,16 @@ def connect(path):
 
 def add_track_names(db):
     # MusicBrainz never stores an empty track name, so NULL means unknown.
-    # Packets name every track they touch from `since` on, and
-    # fill_track_names names the rest from a dump.
+    # Packets name the tracks they touch from `since` on, fill_track_names the
+    # rest. An unnamed store projects no titles, so replay waits until `state`
+    # says the mirror holds none or the backfill published them.
     db.execute("PRAGMA synchronous=EXTRA")
     with db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("ALTER TABLE track ADD COLUMN name TEXT")
-        db.execute("CREATE TABLE track_title (since INTEGER NOT NULL, published INTEGER NOT NULL)")
-        db.execute("INSERT INTO track_title SELECT seq, 0 FROM state")
+        db.execute("CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL "
+                   "CHECK (state IN ('unchecked','untitled','published')))")
+        db.execute("INSERT INTO track_title SELECT seq, 'unchecked' FROM state")
         db.execute(f"PRAGMA user_version={TITLE_FORMAT}")
     db.execute("PRAGMA synchronous=FULL")
 

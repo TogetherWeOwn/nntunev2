@@ -97,7 +97,7 @@ def projection_sql(url=scoped("url"), gids=LINK_GIDS):
             LEFT JOIN medium m ON m.id=t.medium LEFT JOIN release l ON l.id=m.release
             WHERE r.id IN {scoped('recording')}""",
         "track": f"""SELECT l.gid,r.gid,m.position,t.position,
-            CASE WHEN (SELECT published FROM track_title) THEN nullif(t.name,r.name) END
+            CASE WHEN (SELECT state FROM track_title)='published' THEN nullif(t.name,r.name) END
             FROM track t JOIN medium m ON m.id=t.medium JOIN recording r ON r.id=t.recording
             JOIN release l ON l.id=m.release WHERE t.id IN {scoped('track')}""",
         "url": f"""SELECT u.gid,u.url FROM url u WHERE u.id IN (
