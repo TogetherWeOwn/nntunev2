@@ -890,8 +890,9 @@ already holds must match or the run stops. Only then does it record the
 widened set and fetch packets. The run report carries `backfilled` rows. A
 lost commit retries as a no-op; removing a link type fails closed with
 `link_allowlist_narrowed`. Ship a widened allowlist through the normal
-rollback, plan and apply sequence, so the first cycle performs the backfill
-before the timer is enabled. Before its first mirror write the backfill
+rollback, plan and apply sequence, in an `apply` that releases no titles, so
+the first cycle performs the backfill before the timer is enabled. A title
+release's cycle skips it. Before its first mirror write the backfill
 moves the source store to format 2, which replay builds without
 `projection_link` refuse (`source_format_change`). They could otherwise drop
 a backfilled link from the store while its mirror row stays. To undo a
@@ -1020,7 +1021,8 @@ grants that cycle exactly the rows its `titles` approval and capacity report
 name ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)). That
 cycle publishes every title in one transaction guarded by the checkpoint and
 reports `titled`. Every other run, including a timer or service started by
-hand, holds them back and replays as usual. The granted cycle writes only the
+hand, holds them back and replays as usual, except over a mirror this ETL
+imported (below). The granted cycle writes only the
 titles: the link backfill, packets and the search views wait for the next run. A
 title the mirror already holds
 must match, or the run stops. The job marks the titles unchecked before it
@@ -1038,7 +1040,12 @@ A mirror imported by this ETL already holds titles, so its first run stops with
 Under the protected dispatch, `apply` seeds the checkpoint, its first cycle
 fails, and `apply` refuses with `first_cycle_failed`; the replay journal shows
 `track_titles_unnamed`. Run `titles` with the archive the store was prepared
-from, then release the titles as above. An import in which no track
+from. Until you release the titles as above, every run then stops with
+`track_titles_unchecked` before it stages a packet. The release's cycle
+replays no packet, so with both checkpoints still at the seed, `apply`
+publishes the titles and then refuses with `first_cycle_not_committed`. A
+plain `plan` and `apply` then runs the first replay and enables the timer.
+An import in which no track
 differs from its recording holds no titles, so it replays like a mirror
 upgraded in place.
 
