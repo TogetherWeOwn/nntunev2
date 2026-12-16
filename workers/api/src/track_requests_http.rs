@@ -40,6 +40,8 @@ struct ReleaseBody {
 struct CreateBody {
     kind: String,
     mbid: String,
+    #[serde(default)]
+    release_mbid: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -510,7 +512,19 @@ where
         return validation_failed("mbid must be a MusicBrainz id");
     }
     let mbid = body.mbid.to_ascii_lowercase();
-    let target = match ctx.store.track_request_target(kind, &mbid).await {
+    let release = body.release_mbid.as_deref().map(str::to_ascii_lowercase);
+    if let Some(release) = &release {
+        if kind != TargetKind::Recording || !crate::catalogue::is_catalogue_mbid(release) {
+            return validation_failed(
+                "release_mbid must be a MusicBrainz id on a recording request",
+            );
+        }
+    }
+    let target = match ctx
+        .store
+        .track_request_target(kind, &mbid, release.as_deref())
+        .await
+    {
         Ok(Some(target)) => target,
         Ok(None) => return not_found(),
         Err(_) => return internal(),
@@ -549,6 +563,7 @@ where
             "outcome": label,
             "kind": kind.as_str(),
             "mbid": mbid,
+            "release_mbid": target.release_mbid,
             "title": target.title,
             "artist_name": target.artist_name,
         }),

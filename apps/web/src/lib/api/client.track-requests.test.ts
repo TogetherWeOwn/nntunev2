@@ -161,6 +161,24 @@ describe('createTrackRequest', () => {
 			.resolves.toMatchObject({ outcome: 'joined' });
 	});
 
+	it('sends the release a song was picked on and needs it echoed back', async () => {
+		const onRelease = { ...created, release_mbid: RELEASE };
+		const { api, calls } = client(201, onRelease);
+		await expect(api.createTrackRequest('recording', RECORDING, signal(), RELEASE.toUpperCase())).resolves.toEqual(created);
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ kind: 'recording', mbid: RECORDING, release_mbid: RELEASE });
+		await expectInvalid(client(201, created).api.createTrackRequest('recording', RECORDING, signal(), RELEASE), 201);
+	});
+
+	it.each([
+		['a search row key', 'recording', `${RECORDING}:1`, null],
+		['a release on an album request', 'release', RELEASE, RELEASE],
+		['a malformed release', 'recording', RECORDING, 'single']
+	] as const)('refuses %s before sending anything', async (_name, kind, mbid, release) => {
+		const { api, fetchFn } = client(201, created);
+		await expect(api.createTrackRequest(kind, mbid, signal(), release)).rejects.toThrow('Invalid track request target');
+		expect(fetchFn).not.toHaveBeenCalled();
+	});
+
 	it('refuses to send without the summary binding', async () => {
 		const { api, fetchFn } = client(201, created, {}, null);
 		await expect(api.createTrackRequest('recording', RECORDING, signal())).rejects.toThrow('Missing verified session binding');

@@ -126,7 +126,8 @@ function fakeApi(page: Page) {
 			);
 			await page.route('**/v1/track-requests', (route) => {
 				api.posts += 1;
-				const body = route.request().postDataJSON() as { kind: 'recording'; mbid: string };
+				const body = route.request().postDataJSON() as { kind: 'recording'; mbid: string; release_mbid?: string };
+				if (body.release_mbid !== RELEASE) return route.fulfill(json({ code: 'validation_failed', message: 'wrong release', retryable: false }, 422));
 				const track = TRACKS.find((item) => item.mbid === body.mbid)!;
 				const existing = api.rows.find((row) => row.mbid === body.mbid && row.status === 'open');
 				const reply = (outcome: string, id: string, status = 200) =>
@@ -137,6 +138,7 @@ function fakeApi(page: Page) {
 								outcome,
 								kind: 'recording',
 								mbid: body.mbid,
+								release_mbid: body.release_mbid,
 								title: track.title,
 								artist_name: ARTIST
 							},

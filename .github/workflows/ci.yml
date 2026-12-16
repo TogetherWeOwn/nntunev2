@@ -859,6 +859,7 @@ jobs:
             -c 'CREATE DATABASE nntune_track_requests_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_track_requests_race_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_request_quota_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_request_order_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_owner_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_admission_ci TEMPLATE nntune_ci' \
@@ -869,11 +870,12 @@ jobs:
           inventory="$(cargo test "${args[@]}" -- --list)"
           for test_name in requests_dedupe_spend_quota_and_fulfil_on_shared_audio \
             concurrent_spends_serialize_on_user_and_target_locks \
-            quota_follows_billing_period_refunds_declines_and_serializes; do
+            quota_follows_billing_period_refunds_declines_and_serializes \
+            the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_chosen_release; do
             printf '%s\n' "$inventory" | grep -Fx "$prefix$test_name: test"
           done
           cargo test "${args[@]}" | tee "$RUNNER_TEMP/track-requests-test.log"
-          grep -F 'test result: ok. 3 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
+          grep -F 'test result: ok. 4 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::postgres_tests:: | tee "$RUNNER_TEMP/fulfilment-test.log"
           grep -F 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
           cargo test "${args[@]:0:5}" --lib popular_feed_history::postgres_tests:: | tee "$RUNNER_TEMP/feed-history-test.log"

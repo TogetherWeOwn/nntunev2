@@ -57,6 +57,7 @@ fn target(kind: TargetKind, mbid: &str) -> RequestTarget {
     RequestTarget {
         kind,
         mbid: mbid.to_string(),
+        release_mbid: None,
         title: "Fixture".to_string(),
         artist_name: Some("Fixture Artist".to_string()),
     }
@@ -142,16 +143,18 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     assert_eq!(quota("max"), Some((false, Some(40))));
     assert!(features.iter().all(|row| row.revision == 0));
 
-    let resolved = resolve_target_on(&client, TargetKind::Recording, SONG_A)
+    let resolved = resolve_target_on(&client, TargetKind::Recording, SONG_A, None)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(resolved.title, "Song A");
     assert_eq!(resolved.artist_name.as_deref(), Some("Fixture Artist"));
-    assert!(resolve_target_on(&client, TargetKind::Release, SONG_A)
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        resolve_target_on(&client, TargetKind::Release, SONG_A, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let hits = search_releases_on(&mut client, "50%").await.unwrap();
     assert_eq!(hits.len(), 1);
     assert!(
@@ -1261,5 +1264,86 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
     assert_eq!(
         ask("rq-bot", Z, "rq-b4").await,
         CreateOutcome::Created("rq-b4".into())
+    );
+}
+
+#[tokio::test]
+async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_chosen_release() {
+    const OTHER_RELEASE: &str = "7a1c0e1e-0000-4000-8000-000000000002";
+    let mut client = connect_to("nntune_request_order_ci").await;
+    seed(&client).await;
+    client
+        .batch_execute(&format!(
+            "INSERT INTO mb_release (mbid, artist_mbid, title, year) VALUES \
+               ('{OTHER_RELEASE}', '{ARTIST}', 'Fixture Single', 2002);
+             INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
+               ('{OTHER_RELEASE}', '{SONG_A}', 1, 1);
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) VALUES \
+               ('ord-new', 'release', '7a1c0e1e-0000-4000-8000-0000000000d1', 'Newer', 30), \
+               ('ord-old', 'release', '7a1c0e1e-0000-4000-8000-0000000000d2', 'Older', 10), \
+               ('ord-mid', 'release', '7a1c0e1e-0000-4000-8000-0000000000d3', 'Middle', 20), \
+               ('ord-two', 'release', '7a1c0e1e-0000-4000-8000-0000000000d4', 'Two members', 40);
+             INSERT INTO track_request_supporters (request_id, user_id, requested_at) VALUES \
+               ('ord-new', '{MEMBER}', 30), ('ord-old', '{MEMBER}', 10), ('ord-mid', '{OTHER}', 20), \
+               ('ord-two', '{MEMBER}', 40), ('ord-two', '{OTHER}', 41);"
+        ))
+        .await
+        .unwrap();
+    let order: Vec<_> = admin_requests_on(&client)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(order, ["ord-two", "ord-old", "ord-mid", "ord-new"]);
+
+    let single = resolve_target_on(&client, TargetKind::Recording, SONG_A, Some(OTHER_RELEASE))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(single.release_mbid.as_deref(), Some(OTHER_RELEASE));
+    assert!(
+        resolve_target_on(&client, TargetKind::Recording, SONG_B, Some(OTHER_RELEASE))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let album = resolve_target_on(&client, TargetKind::Recording, SONG_A, Some(RELEASE))
+        .await
+        .unwrap()
+        .unwrap();
+    let month = month_window(NOW);
+    for (user, target, id) in [(ADMIN, &single, "ord-song"), (MEMBER, &album, "unused")] {
+        let allowance = match user {
+            ADMIN => Allowance::Unlimited,
+            _ => Allowance::Monthly {
+                plan_id: "plus",
+                limit: 5,
+            },
+        };
+        client
+            .batch_execute("UPDATE plan_features SET enabled = TRUE WHERE plan_id = 'plus'")
+            .await
+            .unwrap();
+        create_on(&mut client, user, target, allowance, month, NOW, id)
+            .await
+            .unwrap();
+    }
+    let rows = client
+        .query(
+            "SELECT user_id, release_mbid FROM track_request_supporters \
+             WHERE request_id = 'ord-song' ORDER BY requested_at, user_id",
+            &[],
+        )
+        .await
+        .unwrap();
+    let chosen: Vec<(String, Option<String>)> =
+        rows.iter().map(|row| (row.get(0), row.get(1))).collect();
+    assert_eq!(
+        chosen,
+        [
+            (ADMIN.to_string(), Some(OTHER_RELEASE.to_string())),
+            (MEMBER.to_string(), Some(RELEASE.to_string())),
+        ]
     );
 }

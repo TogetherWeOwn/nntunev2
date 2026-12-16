@@ -33,7 +33,7 @@
 	onMount(() => void memberPlaylists.load());
 
 	const row = (track: CatalogueTrack): TrackRow => ({
-		key: track.mbid, id: playId(track), title: track.title, ...creditFields(track),
+		key: track.mbid, id: playId(track), title: track.title, ...creditFields(track), ...(track.release_mbid && { releaseMbid: track.release_mbid }),
 		album: track.release, ...(track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
 		artUrl: track.art_url, durationMs: track.duration_ms, playable: track.available
 	});
@@ -78,7 +78,7 @@
 				<h2 id="mix-missing">Not on NNTune yet</h2>
 				<p>Ask for these and we’ll try to add them.</p>
 				<TrackTable onradio={songRadio(player)} rows={missingRows} label="Not on NNTune yet" onplay={() => {}}>
-					{#snippet request(picked)}<RequestButton kind="recording" mbid={picked.key} title={picked.title} />{/snippet}
+					{#snippet request(picked)}<RequestButton kind="recording" mbid={picked.key} release={picked.releaseMbid} title={picked.title} />{/snippet}
 				</TrackTable>
 			</section>
 		{/if}

@@ -87,7 +87,7 @@ sweep. Member rows carry no `revision`.
 | `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
 | `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
 | `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available` (the caller can play it), the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
-| `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review |
+| `POST /v1/track-requests` `{kind, mbid, release_mbid?}` | Request a `recording` or `release`, or join its open request. Session-bound. A recording may name the release the member picked it on; the mirror must list it on that release, or the answer is 404. Each supporter keeps their own release, so joining never overwrites another member's edition. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review |
 
 Request outcomes:
 
@@ -198,7 +198,8 @@ and refunded.
 
 An open request is fulfilled when a shared library ledger row (`library`
 with a NULL owner) carries its release MBID or recording MBID, compared
-case-insensitively. The admin queue read sweeps every open request and
+case-insensitively. The admin queue lists open requests first, then by
+number of requesters, then oldest first. Its read sweeps every open request and
 reads the queue in the transaction that rechecks the admin. A member read
 sweeps only that member's requests. The ingest write path is
 unchanged. Admins can also fulfil or decline by hand. Reopening a request

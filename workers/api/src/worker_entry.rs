@@ -8410,6 +8410,7 @@ impl Store for PgStore {
                             &mirror,
                             crate::track_requests::TargetKind::Recording,
                             &row.recording_mbid,
+                            None,
                         )
                         .await?
                         .and_then(|target| target.artist_name);
@@ -9620,11 +9621,12 @@ impl Store for PgStore {
         &self,
         kind: crate::track_requests::TargetKind,
         mbid: &str,
+        release_mbid: Option<&str>,
     ) -> Result<Option<crate::track_requests::RequestTarget>, StoreError> {
         Self::bounded(
             async {
                 let mirror = self.connect_mirror().await?;
-                crate::track_requests::resolve_target_on(&mirror, kind, mbid).await
+                crate::track_requests::resolve_target_on(&mirror, kind, mbid, release_mbid).await
             },
             TOTAL_TIMEOUT_MS,
         )
