@@ -1266,7 +1266,7 @@ from `main`'s `containers/mb-import/staging_replay_deploy.py`.
 | `rollback` | Stops and disables the replay timer, withdraws every plan and keeps both checkpoints, without waiting for a running dispatch to finish |
 | `mirror-plan` | Read only: prints a single-use plan, the receipts to record and the migrations to apply |
 | `mirror-record`, `mirror-apply` | Runs one step of that plan once `main` holds an approval for that mode and plan |
-| `titles-clear` | Backs up and clears every mirror track title and returns the store to format 2, under an approved `mirror-plan` |
+| `titles-clear` | Backs up and clears every mirror track title and returns a titled store to format 2, under an approved `mirror-plan` |
 | `plan` | Read only on the mirror: prints the job install plan, which replaces any earlier one, and any track titles the store has not published, and notes when the mirror's writes had ended |
 | `apply` | Installs the job code from `main`, runs one cycle, then re-enables the timer |
 
@@ -1393,8 +1393,8 @@ commit changes no rows.
    holds WAL (`wal_archiving_failing`, `replication_slot_retains_wal`). It also
    refuses a store format it does not know (`unknown_store_format`). It saves the mirror's
    titles and a copy of the store under
-   `/var/lib/nntunev2-mb-staging/titles-clear-<sequence>-<digest>/`, returns the
-   store to format 2, then clears every title in one transaction guarded by the
+   `/var/lib/nntunev2-mb-staging/titles-clear-<sequence>-<digest>/`, returns a
+   titled store to format 2, then clears every title in one transaction guarded by the
    checkpoint. After a refusal or a lost connection, plan and dispatch it again: a
    retry keeps the first backup and finishes the step. Until it does, replay
    stops with `track_titles_unnamed` rather than replay titles.

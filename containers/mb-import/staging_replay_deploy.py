@@ -21,6 +21,7 @@ CONFIG = Path("/etc/nntunev2/mb-replay-deploy.json")
 WORK = Path("/var/lib/nntunev2-mb-replay")
 CODE = Path("/opt/nntunev2/mb-replay-staging")
 SERVICE = "nntunev2-mb-replay.service"
+UNITS = Path("/etc/systemd/system")
 START_TIMEOUT = 1900
 TIMER = "nntunev2-mb-replay.timer"
 MIGRATION = "migrations/0064_mb_cc0_refresh_state.sql"
@@ -388,9 +389,9 @@ def publish(path, content, mode=0o644):
 
 def stop():
     (CODE / GRANT).unlink(missing_ok=True)
-    if (Path("/etc/systemd/system") / TIMER).exists():
+    if (UNITS / TIMER).exists():
         command("systemctl", "disable", "--now", TIMER)
-    if (Path("/etc/systemd/system") / SERVICE).exists():
+    if (UNITS / SERVICE).exists():
         command("systemctl", "stop", SERVICE)
 
 
@@ -446,11 +447,14 @@ def install(read, runtime, titles):
              for name in MODULES}
     for name in (SERVICE, TIMER):
         unit = read(f"containers/mb-import/{name}").replace(b"/opt/nntunev2/mb-import/", str(CODE).encode() + b"/")
-        files[Path("/etc/systemd/system") / name] = unit, 0o644
+        files[UNITS / name] = unit, 0o644
     def quoted(value):
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
     env_file = "".join(f"{key}={quoted(value)}\n" for key, value in runtime.items() if key.startswith("PG"))
     files[Path("/etc/nntunev2/mb-replay.env")] = env_file.encode(), 0o600
+    # Only the journal shows that this apply's cycle ran. A start that fails on a dependency, like a cycle that
+    # finds the replay lock held, leaves the unit inactive, and systemd may free a finished unit's record.
+    cursor = command("journalctl", "--lines=0", "--show-cursor", "--quiet").decode().removeprefix("-- cursor: ").strip()
     # Installing takes moments, so it runs whole under the stop lock. A stop so finds none of this install
     # written, or all of it with its first cycle queued, which the stop cancels or stops.
     with unstopped("stopped_during_apply"):
@@ -477,6 +481,14 @@ def install(read, runtime, titles):
         require((DEPLOY / ARMED).exists(), "stopped_during_apply")
         state = command("systemctl", "show", "--property=ActiveState", SERVICE).decode().split()
         require("ActiveState=inactive" in state, "first_cycle_failed")
+        # The job reports each cycle it runs on one line, which journald can store a moment after the unit stops.
+        for _ in range(5):
+            journal = command("journalctl", f"--after-cursor={cursor}", f"--unit={SERVICE}", "--output=cat", "--quiet")
+            if any(line.startswith(b'{"job": "mb-live-replay"') for line in journal.splitlines()):
+                break
+            time.sleep(1)
+        else:
+            raise Refused("first_cycle_did_not_run")
     finally:
         grant.unlink(missing_ok=True)
 
@@ -626,7 +638,7 @@ def locked_mirror(mode, ref, read, migrator, issued, receipt):
 
 
 def clear_titles(migrator, remote):
-    """Back up and clear every mirror title and return the store to format 2, as one retryable step."""
+    """Back up and clear every mirror title and return a titled store to format 2, as one retryable step."""
     store = WORK / "source.sqlite"
     # A downgrade that a crash cut off leaves a hot journal, which no read-only read gets past. Opening the store
     # for writing rolls it back, while the applier locks keep the replay job out.
@@ -698,7 +710,8 @@ def clear_titles(migrator, remote):
                     os.chown(journal, owner.st_uid, owner.st_gid)
                 db.execute("DROP TABLE track_title")
                 db.execute("PRAGMA user_version=2")
-    print(json.dumps({"store_format": 2}))
+                version = 2
+    print(json.dumps({"store_format": version}))
     sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='10s'; SET LOCAL statement_timeout='{TITLES_STATEMENT_LIMIT}s';
         SET LOCAL search_path = pg_catalog;
         DO $$ DECLARE cleared bigint; BEGIN
@@ -711,7 +724,7 @@ def clear_titles(migrator, remote):
             IF cleared <> {titled} THEN RAISE EXCEPTION 'titles differ from the backup'; END IF;
         END $$;
         COMMIT;""", begin=unstopped("stopped_during_mirror_step"), timeout=TITLES_CLIENT_LIMIT)
-    print(json.dumps({"cleared": titled, "backup": backup.name, "store_format": 2}))
+    print(json.dumps({"cleared": titled, "backup": backup.name, "store_format": version}))
 
 
 def stopping():

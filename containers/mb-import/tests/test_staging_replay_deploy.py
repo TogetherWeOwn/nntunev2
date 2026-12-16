@@ -213,7 +213,8 @@ class StagingTest(unittest.TestCase):
                            connection=Mock(side_effect=lambda config, role: {"PGUSER": role}),
                            source_state=Mock(side_effect=lambda remote: mirror["local"] or remote),
                            mirror_plan=Mock(side_effect=lambda env, entries: pending),
-                           mirror_state=Mock(side_effect=lambda env: "190901|31|b" if store["installed"] else "190900|31|a"),
+                           # A granted cycle publishes titles and replays nothing, so the mirror stays put.
+                           mirror_state=Mock(return_value="190900|31|a"),
                            titles_published=Mock(side_effect=lambda: store["published"])),
             patch.object(deploy, "migrate") as migrate, patch.object(deploy, "install", side_effect=install),
             patch.object(deploy, "stop") as stop,
@@ -311,6 +312,105 @@ class StagingTest(unittest.TestCase):
             apply()
             self.assertEqual(store["installed"], {**titles, "ref": "a" * 40, "job_code": shown["job_code"]})
 
+    def test_the_timer_waits_for_a_reported_cycle_past_the_seed(self):
+        seed = "190836|31|" + "a" * 64
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        code, units, work = root / "code", root / "units", root / "deploy"
+        units.mkdir()
+        work.mkdir()
+        host = {"mirror": seed, "store": seed, "titles": "unchecked", "feed": 190838, "start": "runs",
+                "timer": "disabled", "journal": [], "verbs": [], "enabled": []}
+        titles = {"checkpoint": seed, "titles": 2, "title_bytes": 180, "title_digest": "e" * 64}
+        def cycle():
+            # As the job does: a granted run publishes its titles and replays nothing; any other run replays.
+            report = {"job": "mb-live-replay", "applied": 0}
+            if (code / deploy.GRANT).exists():
+                host["titles"] = "published"
+            else:
+                for number in range(int(host["mirror"].split("|")[0]) + 1, host["feed"] + 1):
+                    host["mirror"] = host["store"] = f"{number}|31|{'b' * 64}"
+                    report["applied"] += 1
+            host["journal"].append(json.dumps(report))
+        def command(*args, **_):
+            if args[0] == "journalctl":
+                if "--show-cursor" in args:
+                    return f"-- cursor: {len(host['journal'])}\n".encode()
+                return "".join(f"{line}\n" for line in host["journal"][int(args[1].split("=")[1]):]).encode()
+            verb = args[1]
+            if verb == "show":
+                return (b"ActiveState=active\nUnitFileState=enabled\nJob=\n" if args[-1] == deploy.TIMER and
+                        host["timer"] == "enabled" else b"ActiveState=inactive\nUnitFileState=static\nJob=\n")
+            host["verbs"].append(verb)
+            if verb == "start" and host["start"] == "runs":
+                cycle()
+            elif verb in ("enable", "disable"):
+                host["timer"] = f"{verb}d"
+            if verb == "enable":
+                host["enabled"].append((host["mirror"], host["store"], len(host["journal"])))
+            return b""
+        real_publish = deploy.publish
+        def publish(path, *rest):
+            if root in path.parents:
+                real_publish(path, *rest)
+        config = Mock()
+        config.lstat.return_value = SimpleNamespace(st_uid=0, st_mode=0o600)
+        config.is_symlink.return_value = False
+        config.read_bytes.return_value = b"{}"
+        with (
+            patch.multiple(deploy, DEPLOY=work, CODE=code, UNITS=units, CONFIG=config, check_credentials=DEFAULT,
+                           mirror_entries=DEFAULT, migrate=DEFAULT,
+                           revision=Mock(return_value=lambda path: INSTALLED.get(path, b"job code")),
+                           applier_locks=Mock(return_value=contextlib.nullcontext()),
+                           mirror_plan=Mock(return_value={"record": [], "apply": []}),
+                           connection=Mock(side_effect=lambda config, role: {"PGHOST": "mirror",
+                                                                             "PGDATABASE": "postgres", "PGUSER": role}),
+                           mirror_state=Mock(side_effect=lambda env: host["mirror"]),
+                           source_state=Mock(side_effect=lambda remote: host["store"]),
+                           pending_titles=Mock(side_effect=lambda local: None if host["titles"] == "published"
+                                               else dict(titles)),
+                           titles_published=Mock(side_effect=lambda: host["titles"] == "published"),
+                           approved=Mock(return_value=True), capacity=Mock(return_value="a" * 40),
+                           runtime_role=Mock(return_value="replay"), sql=Mock(return_value="migrator"),
+                           settled=Mock(return_value=0), command=Mock(side_effect=command),
+                           publish=Mock(side_effect=publish)),
+            patch.object(deploy.time, "sleep"), patch("builtins.print") as printed,
+        ):
+            def release():
+                deploy.run(f"plan {'a' * 40}")
+                deploy.run(f"apply {'a' * 40} {printed.call_args.args[0].split()[-1]}")
+            # A title release at the seed publishes the titles with packets waiting, replays none, and stops.
+            with self.assertRaisesRegex(deploy.Refused, "first_cycle_not_committed"):
+                release()
+            self.assertEqual((host["titles"], host["mirror"], host["store"]), ("published", seed, seed))
+            self.assertEqual((host["timer"], host["verbs"][-3:]), ("disabled", ["start", "disable", "stop"]))
+            self.assertFalse((code / deploy.GRANT).exists())
+            # A plain release then runs an ordinary cycle. With no newer packet it stays at the seed and stops too.
+            host["feed"] = 190836
+            with self.assertRaisesRegex(deploy.Refused, "first_cycle_not_committed"):
+                release()
+            self.assertEqual((host["mirror"], host["timer"], len(host["journal"])), (seed, "disabled", 2))
+            # Its retry replays past the seed, and the timer starts only once both checkpoints match there.
+            host["feed"] = 190838
+            release()
+            caught_up = f"190838|31|{'b' * 64}"
+            self.assertEqual((host["timer"], host["verbs"][-3:]), ("enabled", ["start", "clean", "enable"]))
+            self.assertEqual(host["enabled"], [(caught_up, caught_up, 3)])
+            self.assertEqual(printed.call_args.args[0], "staging timer enabled after first cycle at 190838")
+            # A later release whose start fails on a dependency runs no cycle. Its checkpoints match past the seed,
+            # and only the missing report refuses it.
+            deploy.run(f"rollback {'a' * 40}")
+            host["start"] = "dependency"
+            with self.assertRaisesRegex(deploy.Refused, "first_cycle_did_not_run"):
+                release()
+            self.assertEqual((host["timer"], host["verbs"][-3:], len(host["enabled"])),
+                             ("disabled", ["start", "disable", "stop"], 1))
+            self.assertFalse((code / deploy.GRANT).exists())
+            # A retry runs a cycle with nothing newer to replay; it reported, so the timer starts again.
+            host["start"] = "runs"
+            release()
+            self.assertEqual((host["timer"], host["enabled"][-1]), ("enabled", (caught_up, caught_up, 4)))
+
     def test_only_the_first_cycle_of_apply_holds_the_title_grant(self):
         code = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, code)
@@ -325,6 +425,8 @@ class StagingTest(unittest.TestCase):
             if path == grant:
                 path.write_bytes(content)
         def systemctl(*args, outcome=None, **_):
+            if args[0] == "journalctl":
+                return b"-- cursor: s=0\n" if "--show-cursor" in args else b'{"job": "mb-live-replay", "applied": 0}\n'
             if args[1] == "daemon-reload":
                 locked_writes.append(stop_lock_held())
             if args[1] == "start":
@@ -433,7 +535,8 @@ class StagingTest(unittest.TestCase):
     def test_a_write_starts_under_the_stop_lock_and_a_stop_does_not_wait_for_it(self):
         work = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, work)
-        started, popen = [], deploy.subprocess.Popen
+        started, spawned, popen, gate = [], threading.Event(), deploy.subprocess.Popen, work / "gate"
+        os.mkfifo(gate)
         def spawn(*args, **kwargs):
             with (work / "stop.lock").open("a") as probe:
                 try:
@@ -442,24 +545,31 @@ class StagingTest(unittest.TestCase):
                     started.append("under the stop lock")
                 else:
                     started.append("unlocked")
-            return popen(*args, **kwargs)
+            try:
+                return popen(*args, **kwargs)
+            finally:
+                spawned.set()
         with patch.object(deploy, "DEPLOY", work), patch.object(deploy, "stop"), patch("builtins.print"), \
                 patch.object(deploy.subprocess, "Popen", side_effect=spawn):
             with self.assertRaisesRegex(deploy.Refused, "stopped_during_apply"):
                 deploy.command("true", begin=deploy.unstopped("stopped_during_apply"))
             self.assertEqual(started, [], "nothing starts before the dispatch arms")
             (work / deploy.ARMED).touch()
+            # The write commits only once the test opens the gate, so the stop must finish while it is under way.
             output = []
-            writer = threading.Thread(target=lambda: output.append(
-                deploy.command("sh", "-c", "sleep 1; echo committed", begin=deploy.unstopped("stopped_during_apply"))))
+            write = ("sh", "-c", 'read go < "$0"; echo committed', str(gate))
+            writer = threading.Thread(daemon=True, target=lambda: output.append(
+                deploy.command(*write, begin=deploy.unstopped("stopped_during_apply"))))
             writer.start()
-            while not started:
-                time.sleep(0.01)
-            stopped = time.monotonic()
-            deploy.run(f"rollback {'a' * 40}")
-            self.assertLess(time.monotonic() - stopped, 0.5, "the stop waited for the write")
+            self.assertTrue(spawned.wait(10), "the write never started")
+            stop = threading.Thread(daemon=True, target=deploy.run, args=(f"rollback {'a' * 40}",))
+            stop.start()
+            stop.join(10)
+            self.assertFalse(stop.is_alive(), "the stop waited for the write")
             self.assertTrue(writer.is_alive())
-            writer.join()
+            with gate.open("w") as go:
+                go.write("go\n")
+            writer.join(10)
             self.assertEqual(output, [b"committed\n"], "a write under way runs to its end")
             with self.assertRaisesRegex(deploy.Refused, "stopped_during_apply"):
                 deploy.command("true", begin=deploy.unstopped("stopped_during_apply"))
@@ -632,8 +742,9 @@ line'), (2, 1, 1, 3, 'Shaved Women'),
             took.update(copy=copy, clear=clear)
             with patch.multiple(deploy, DEPLOY=deploy_dir, WORK=work, free=free,
                                 live_mirror=Mock(return_value={"archiver_failing": False, "inactive_slots": 0})), \
-                    patch.object(deploy.subprocess, "Popen", Psql), patch("builtins.print"):
+                    patch.object(deploy.subprocess, "Popen", Psql), patch("builtins.print") as printed:
                 deploy.clear_titles({}, remote)
+            return json.loads(printed.call_args.args[0])
         def store_format():
             with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db:
                 return db.execute("PRAGMA user_version").fetchone()[0]
@@ -684,11 +795,15 @@ os._exit(0)"""
         with self.assertRaisesRegex(deploy.Refused, "insufficient_host_headroom"):
             attempt(copy=1, clear=1)
         spare[0] = 2 * size
-        attempt(copy=1, clear=1)
+        self.assertEqual(attempt(copy=1, clear=1)["store_format"], 2)
         saved, = set(deploy_dir.glob("titles-clear-*")) - {backup}
         with contextlib.closing(sqlite3.connect(saved / "source.sqlite")) as db:
             self.assertEqual(db.execute("SELECT name FROM track").fetchall(), [("Live in Leeds",)])
         self.assertEqual(store_format(), 2)
+        # A store from before the link backfill has no titles to drop: the step leaves its format and says so.
+        with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db:
+            db.execute("PRAGMA user_version=1")
+        self.assertEqual((attempt(copy=1, clear=1)["store_format"], store_format()), (1, 1))
 
     def test_capacity_evidence_must_be_whole_pinned_fresh_and_paired(self):
         titles = {"ref": "c" * 40, "job_code": "d" * 64, "checkpoint": "190900|31|" + "a" * 64, "titles": 1000,

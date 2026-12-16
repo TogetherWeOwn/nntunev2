@@ -921,8 +921,10 @@ store has not published; `apply` then needs a `titles` approval and a capacity
 report for exactly those rows, and only its first cycle may publish them
 ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)). Apply with
 that SHA and digest after qualification. Enablement requires
-a committed first cycle. If that cycle outlasts the 1900 s wait, `apply` refuses
-with `first_cycle_still_running` and leaves the service running with the timer
+a first cycle that reported in the service's journal and left both checkpoints
+equal past the 190836 seed; a start that runs no cycle, as when a mount it
+needs fails, refuses with `first_cycle_did_not_run`. If that cycle outlasts the
+1900 s wait, `apply` refuses with `first_cycle_still_running` and leaves the service running with the timer
 disabled: stopping it mid-packet could leave a hot SQLite journal that the
 read-only `plan` cannot open. Once the service is inactive with no queued start
 job, `plan` and `apply` again; both refuse until then. `rollback` stops both units and retains both checkpoints.
