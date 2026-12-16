@@ -1201,19 +1201,23 @@ has kept: `import.sh` moves rows only forward, so it exits 0 but keeps every row
 replay made newer and the old checkpoint, and a store prepared from the export
 then stops with `checkpoint_diverged`.
 
-Only the mirror steps build a new mirror, and only in a database that is new:
-one holding nothing any role made, or only what earlier bootstrap steps wrote.
-Its objects must then match, by kind and name, those that the migrations its
-receipts list make in an empty PostgreSQL 18 database (`MIRROR_OBJECTS`), so a
-mirror migration needs that pin as well as its `MIRROR_SCHEMA` pin. Any other
-object, such as a table, view, function, schema or extension, makes the mirror
-steps refuse, whether it was made before `mirror-plan`, between plan and apply,
-or during `mirror-apply`, which checks again before each migration and the seed.
-Missing mirror tables or an empty checkpoint do not make a database new. `plan`
-and `apply` refuse a database nothing was imported into (`mirror_not_imported`),
-and the mirror steps refuse any such database that is not new
-(`unexpected_mirror_database`), all without writing. A database imported into or
-changed by hand before its seed never reads as new; start from another.
+Only the mirror steps build a new mirror, and only in a database that reads as
+new: no role made an object in it, or its objects are exactly those earlier
+bootstrap steps made. They compare objects by kind and name with those that the
+migrations its receipts list make in an empty PostgreSQL 18 database
+(`MIRROR_OBJECTS`), so a mirror migration needs that pin as well as its
+`MIRROR_SCHEMA` pin. Any other object, such as a table, view, function, schema,
+extension, policy or column default, makes the mirror steps refuse, whether it
+was made before `mirror-plan`, between plan and apply, or during
+`mirror-apply`, which checks again before each migration and the seed. The
+check sees only objects. A comment, a grant, row-level security turned on, a
+column added to the `schema_migrations` ledger or a database setting passes it,
+so start from a database nobody has changed by hand. Missing mirror tables or
+an empty checkpoint do not make a database new. `plan` and `apply` refuse a
+database nothing was imported into (`mirror_not_imported`), and the mirror
+steps refuse any such database that is not new (`unexpected_mirror_database`),
+all without writing. A database imported into before its seed never reads as
+new; start from another.
 
 `0001` creates the `pg_trgm` extension in `public`, so the mirror login needs
 `CREATE` on the new database. The database's owner has it, and `pg_trgm` is a
