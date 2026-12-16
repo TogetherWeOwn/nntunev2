@@ -482,15 +482,26 @@ def install(read, runtime, titles):
         state = command("systemctl", "show", "--property=ActiveState", SERVICE).decode().split()
         require("ActiveState=inactive" in state, "first_cycle_failed")
         # The job reports each cycle it runs on one line, which journald can store a moment after the unit stops.
+        # An earlier boot's entries can sort after the cursor by their clock, so only this boot's count.
         for _ in range(5):
-            journal = command("journalctl", f"--after-cursor={cursor}", f"--unit={SERVICE}", "--output=cat", "--quiet")
-            if any(line.startswith(b'{"job": "mb-live-replay"') for line in journal.splitlines()):
+            journal = command("journalctl", "--boot", f"--after-cursor={cursor}", f"--unit={SERVICE}", "--output=cat",
+                              "--quiet")
+            if any(cycle_report(line) for line in journal.splitlines()):
                 break
             time.sleep(1)
         else:
             raise Refused("first_cycle_did_not_run")
     finally:
         grant.unlink(missing_ok=True)
+
+
+def cycle_report(line):
+    """Whether a journal line is the report the replay job prints for each cycle it runs."""
+    try:
+        report = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(report, dict) and report.get("job") == "mb-live-replay"
 
 
 def mirror_entries(read):
@@ -652,16 +663,13 @@ def clear_titles(migrator, remote):
     require(not live["archiver_failing"], "wal_archiving_failing")
     require(not live["inactive_slots"], "replication_slot_retains_wal")
     size = store.stat().st_size
-    # Once the store is downgraded, the latest backup at this sequence holds what the downgrade dropped.
-    manifests = sorted(DEPLOY.glob(f"titles-clear-{sequence}-*/manifest.json"), key=os.path.getmtime)
-    kept = manifests[-1].parent if downgraded and manifests else None
     export = DEPLOY / "titles-clear.tsv"
     # An export that a failed attempt cut off would count against the headroom, and this one replaces it.
     export.unlink(missing_ok=True)
-    # The export, and until the store is downgraded its backup and the rollback journal of its downgrade, which
-    # holds at most the store and sits beside it.
-    require(free(DEPLOY) >= TITLE_CAP + (0 if kept else size) + (0 if downgraded else size) and
-            (downgraded or free(WORK) >= size), "insufficient_host_headroom")
+    # The export, and until the store is downgraded the rollback journal of its downgrade, which holds at most the
+    # store and sits beside it.
+    journal_room = 0 if downgraded else size
+    require(free(DEPLOY) >= TITLE_CAP + journal_room and free(WORK) >= journal_room, "insufficient_host_headroom")
     # The export and the backup take long, so a stop refuses before each; the downgrade's lock is the check a
     # stop cannot slip past.
     require((DEPLOY / ARMED).exists(), "stopped_during_mirror_step")
@@ -673,16 +681,26 @@ def clear_titles(migrator, remote):
         content = hashlib.file_digest(rows, "sha256").hexdigest()
         rows.seek(0)
         titled = sum(1 for _ in rows)
-    backup = DEPLOY / f"titles-clear-{sequence}-{content[:12]}"
+    # A backup is named for the titles and the store it holds, so an attempt reuses only one that holds both.
+    with store.open("rb") as source:
+        held = hashlib.file_digest(source, "sha256").hexdigest()
+    backup = DEPLOY / f"titles-clear-{sequence}-{content[:12]}-{held[:12]}"
     if not (DEPLOY / ARMED).exists():
         export.unlink()
         raise Refused("stopped_during_mirror_step")
-    # A retry after the clear committed exports nothing and keeps that backup.
-    if kept and not titled:
-        backup = kept
+    # Once the store is downgraded, the latest backup at this sequence holds what the downgrade dropped: one of
+    # these titles, or any once the clear has committed and the export is empty.
+    if downgraded:
+        titles = content[:12] if titled else "*"
+        kept = sorted(DEPLOY.glob(f"titles-clear-{sequence}-{titles}-*/manifest.json"), key=os.path.getmtime)
+        backup = kept[-1].parent if kept else backup
     if (backup / "manifest.json").is_file():
         export.unlink()
     else:
+        # Only a new backup copies the store; a retry reuses the one an attempt that stopped or failed had finished.
+        if free(DEPLOY) < size + journal_room:
+            export.unlink()
+            raise Refused("insufficient_host_headroom")
         backup.mkdir(mode=0o700, exist_ok=True)
         export.replace(backup / "titles.tsv")
         with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as db, \

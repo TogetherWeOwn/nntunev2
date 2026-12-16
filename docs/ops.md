@@ -1334,7 +1334,9 @@ neither runs against a mirror that replay keeps.
    inactive, then plan again.
 3. Save that line as `titles.json` and run
    `python3 -B containers/mb-import/title_preflight.py titles.json > title-capacity.json`
-   with the mirror observer's libpq variables and `PLANETSCALE_ORG`,
+   with the mirror observer's `PGHOST`, `PGUSER` and `PGPASSWORD` (it connects to
+   `postgres` with `sslmode=verify-full` and ignores other libpq variables except
+   `PGSSLROOTCERT`, default `system`, which needs libpq 16 or later) and `PLANETSCALE_ORG`,
    `PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` for a token
    that can read the `nntunev2-mb` `main` branch's metrics. Both reads are
    aggregates. It exits 1 unless the volume's free bytes cover three times
@@ -1373,7 +1375,8 @@ if it keeps none). An `apply` or mirror step that writes, or any change in that
 count, starts that over. That count includes
 writes that were rolled back and writes from a replay or refresh run started by
 hand. So if the first cycle does not publish,
-`apply` stops the timer (`titles_not_published`, `first_cycle_failed`); after
+`apply` stops the timer (`titles_not_published`, `first_cycle_failed`, or
+`first_cycle_did_not_run` when the service ran no cycle; its journal says why); after
 `first_cycle_still_running`, wait until the service is inactive. Then dispatch
 `plan`, take a new report at least five minutes later, have it merged, and plan and
 apply again. An older report is refused (`stale_evidence`). A retry after a lost
@@ -1393,7 +1396,7 @@ commit changes no rows.
    holds WAL (`wal_archiving_failing`, `replication_slot_retains_wal`). It also
    refuses a store format it does not know (`unknown_store_format`). It saves the mirror's
    titles and a copy of the store under
-   `/var/lib/nntunev2-mb-staging/titles-clear-<sequence>-<digest>/`, returns a
+   `/var/lib/nntunev2-mb-staging/titles-clear-<sequence>-<titles digest>-<store digest>/`, returns a
    titled store to format 2, then clears every title in one transaction guarded by the
    checkpoint. After a refusal or a lost connection, plan and dispatch it again: a
    retry keeps the first backup and finishes the step. Until it does, replay

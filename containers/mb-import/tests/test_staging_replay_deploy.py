@@ -320,7 +320,7 @@ class StagingTest(unittest.TestCase):
         units.mkdir()
         work.mkdir()
         host = {"mirror": seed, "store": seed, "titles": "unchecked", "feed": 190838, "start": "runs",
-                "timer": "disabled", "journal": [], "verbs": [], "enabled": []}
+                "timer": "disabled", "journal": [], "cycles": 0, "verbs": [], "enabled": []}
         titles = {"checkpoint": seed, "titles": 2, "title_bytes": 180, "title_digest": "e" * 64}
         def cycle():
             # As the job does: a granted run publishes its titles and replays nothing; any other run replays.
@@ -331,23 +331,30 @@ class StagingTest(unittest.TestCase):
                 for number in range(int(host["mirror"].split("|")[0]) + 1, host["feed"] + 1):
                     host["mirror"] = host["store"] = f"{number}|31|{'b' * 64}"
                     report["applied"] += 1
+            host["cycles"] += 1
             host["journal"].append(json.dumps(report))
         def command(*args, **_):
             if args[0] == "journalctl":
                 if "--show-cursor" in args:
                     return f"-- cursor: {len(host['journal'])}\n".encode()
-                return "".join(f"{line}\n" for line in host["journal"][int(args[1].split("=")[1]):]).encode()
+                self.assertIn("--boot", args)
+                after, = (int(arg.removeprefix("--after-cursor=")) for arg in args if arg.startswith("--after-cursor="))
+                return "".join(f"{line}\n" for line in host["journal"][after:]).encode()
             verb = args[1]
             if verb == "show":
                 return (b"ActiveState=active\nUnitFileState=enabled\nJob=\n" if args[-1] == deploy.TIMER and
                         host["timer"] == "enabled" else b"ActiveState=inactive\nUnitFileState=static\nJob=\n")
             host["verbs"].append(verb)
-            if verb == "start" and host["start"] == "runs":
-                cycle()
+            if verb == "start":
+                # systemd logs each start under the unit as well; only a cycle that runs adds the job's report.
+                host["journal"].append(f"{'Starting' if host['start'] == 'runs' else 'Dependency failed for'} "
+                                       f"{deploy.SERVICE} - Apply signed MusicBrainz Live Data Feed packets...")
+                if host["start"] == "runs":
+                    cycle()
             elif verb in ("enable", "disable"):
                 host["timer"] = f"{verb}d"
             if verb == "enable":
-                host["enabled"].append((host["mirror"], host["store"], len(host["journal"])))
+                host["enabled"].append((host["mirror"], host["store"], host["cycles"]))
             return b""
         real_publish = deploy.publish
         def publish(path, *rest):
@@ -389,7 +396,7 @@ class StagingTest(unittest.TestCase):
             host["feed"] = 190836
             with self.assertRaisesRegex(deploy.Refused, "first_cycle_not_committed"):
                 release()
-            self.assertEqual((host["mirror"], host["timer"], len(host["journal"])), (seed, "disabled", 2))
+            self.assertEqual((host["mirror"], host["timer"], host["cycles"]), (seed, "disabled", 2))
             # Its retry replays past the seed, and the timer starts only once both checkpoints match there.
             host["feed"] = 190838
             release()
@@ -537,6 +544,11 @@ class StagingTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, work)
         started, spawned, popen, gate = [], threading.Event(), deploy.subprocess.Popen, work / "gate"
         os.mkfifo(gate)
+        def release():
+            # Should the test fail with the write still waiting, the gate opens, so its shell does not outlive it.
+            with contextlib.suppress(OSError):
+                os.close(os.open(gate, os.O_WRONLY | os.O_NONBLOCK))
+        self.addCleanup(release)
         def spawn(*args, **kwargs):
             with (work / "stop.lock").open("a") as probe:
                 try:
@@ -733,14 +745,25 @@ line'), (2, 1, 1, 3, 'Shaved Women'),
                 elif self.returncode == 0:
                     mirror["titles"] = []
                 return b"", b""
-        size, spare = (work / "source.sqlite").stat().st_size, [0]
+        # The deploy disk has `room` bytes beyond what the deploy directory holds when it is set; the store's disk
+        # has room for the store once more. A small title cap lets the room an export leaves matter.
+        size, cap, room = (work / "source.sqlite").stat().st_size, 1024, [0]
+        def store_size():
+            return (work / "source.sqlite").stat().st_size
+        def used():
+            return sum(f.stat().st_size for f in deploy_dir.rglob("*") if f.is_file())
+        def leave(extra):
+            room[0] = used() + extra
         def free(path):
-            # Room for the first attempt's export, backup and journal, and nothing more.
-            used = sum(f.stat().st_size for f in deploy_dir.rglob("*") if f.is_file())
-            return 2 * size + deploy.TITLE_CAP + spare[0] - used if path == deploy_dir else size
-        def attempt(copy, clear):
+            return room[0] - used() if path == deploy_dir else store_size()
+        def attempt(copy, clear, stop_after_backup=False):
             took.update(copy=copy, clear=clear)
-            with patch.multiple(deploy, DEPLOY=deploy_dir, WORK=work, free=free,
+            publish = deploy.publish
+            def published(path, *rest):
+                publish(path, *rest)
+                if stop_after_backup and path.name == "manifest.json":
+                    (deploy_dir / deploy.ARMED).unlink()
+            with patch.multiple(deploy, DEPLOY=deploy_dir, WORK=work, free=free, TITLE_CAP=cap, publish=published,
                                 live_mirror=Mock(return_value={"archiver_failing": False, "inactive_slots": 0})), \
                     patch.object(deploy.subprocess, "Popen", Psql), patch("builtins.print") as printed:
                 deploy.clear_titles({}, remote)
@@ -762,21 +785,32 @@ os._exit(0)"""
         deploy.subprocess.run([sys.executable, "-I", "-c", crash, work / "source.sqlite"], check=True)
         with patch.object(deploy, "WORK", work), self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
             deploy.source_state(remote)
+        # Room for one export, one backup and the downgrade's journal, and nothing more.
+        leave(cap + 2 * size)
         with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
             attempt(copy=deploy.TITLES_STATEMENT_LIMIT + 1, clear=1)
         self.assertEqual((store_format(), len(mirror["titles"]), list(deploy_dir.glob("titles-clear-*"))), (3, 1, []))
-        # The retry's headroom does not count that export. A clear cut off at the limit keeps the titles; the
-        # store is already at format 2 and the backup holds both.
+        # The retry's headroom does not count that export. A stop that lands while it writes the backup lets the
+        # backup finish, and the downgrade refuses.
+        with self.assertRaisesRegex(deploy.Refused, "stopped_during_mirror_step"):
+            attempt(copy=31, clear=1, stop_after_backup=True)
+        (deploy_dir / deploy.ARMED).touch()
+        backup, = deploy_dir.glob("titles-clear-*")
+        self.assertEqual((store_format(), len(mirror["titles"])), (3, 1))
+        # The next retry reuses that backup, so it needs room for an export and the journal, not a second copy of the
+        # store. A clear cut off at the limit keeps the titles; the store is at format 2 and the backup holds both.
+        leave(cap + store_size())
         with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
             attempt(copy=31, clear=deploy.TITLES_STATEMENT_LIMIT + 1)
-        self.assertEqual((store_format(), len(mirror["titles"])), (2, 1))
-        backup, = deploy_dir.glob("titles-clear-*")
+        self.assertEqual((store_format(), len(mirror["titles"]), list(deploy_dir.glob("titles-clear-*"))),
+                         (2, 1, [backup]))
         manifest = json.loads((backup / "manifest.json").read_text())
         self.assertEqual(hashlib.sha256((backup / "titles.tsv").read_bytes()).hexdigest(), manifest["sha256"])
         with contextlib.closing(sqlite3.connect(backup / "source.sqlite")) as saved:
             self.assertEqual(saved.execute("SELECT name FROM track").fetchall(), [("A recording (2009 remaster)",)])
         # With the backup kept and the store downgraded, a retry needs room for the export alone. A connection
         # that hangs past the server's limit is cut by the client, and nothing commits.
+        leave(cap)
         with self.assertRaises(deploy.subprocess.TimeoutExpired):
             attempt(copy=31, clear=10 ** 6)
         self.assertEqual((len(killed), len(mirror["titles"])), (1, 1))
@@ -792,14 +826,25 @@ os._exit(0)"""
         with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db:
             db.executescript("""ALTER TABLE track ADD COLUMN name TEXT; UPDATE track SET name = 'Live in Leeds';
                 CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL); PRAGMA user_version=3;""")
+        leave(cap + store_size())
         with self.assertRaisesRegex(deploy.Refused, "insufficient_host_headroom"):
             attempt(copy=1, clear=1)
-        spare[0] = 2 * size
+        self.assertFalse((deploy_dir / "titles-clear.tsv").exists())
+        leave(cap + 2 * store_size())
         self.assertEqual(attempt(copy=1, clear=1)["store_format"], 2)
         saved, = set(deploy_dir.glob("titles-clear-*")) - {backup}
         with contextlib.closing(sqlite3.connect(saved / "source.sqlite")) as db:
             self.assertEqual(db.execute("SELECT name FROM track").fetchall(), [("Live in Leeds",)])
         self.assertEqual(store_format(), 2)
+        # Another such backout at this sequence saves its own store, rather than take the last one's backup for it.
+        with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db:
+            db.executescript("""ALTER TABLE track ADD COLUMN name TEXT; UPDATE track SET name = 'Live at Wembley';
+                CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL); PRAGMA user_version=3;""")
+        leave(cap + 2 * store_size())
+        attempt(copy=1, clear=1)
+        newest, = set(deploy_dir.glob("titles-clear-*")) - {backup, saved}
+        with contextlib.closing(sqlite3.connect(newest / "source.sqlite")) as db:
+            self.assertEqual(db.execute("SELECT name FROM track").fetchall(), [("Live at Wembley",)])
         # A store from before the link backfill has no titles to drop: the step leaves its format and says so.
         with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db:
             db.execute("PRAGMA user_version=1")
@@ -867,6 +912,17 @@ os._exit(0)"""
                             deploy.subprocess.TimeoutExpired("psql", 60)):
                 with patch.object(title_preflight.subprocess, "run", side_effect=[outcome]):
                     self.assertIsNone(title_preflight.read_mirror())
+        # Only the observer's host, user and password reach libpq, which must verify the server before sending them.
+        hostile = {**env, "PGSSLMODE": "disable", "PGHOSTADDR": "192.0.2.1", "PGSERVICE": "elsewhere", "PGPORT": "6432",
+                   "PGDATABASE": "other"}
+        with patch.dict(title_preflight.os.environ, hostile, clear=True), \
+                patch.object(title_preflight.subprocess, "run",
+                             return_value=SimpleNamespace(returncode=0, stdout='{"database": "postgres"}')) as ran:
+            self.assertEqual(title_preflight.read_mirror(), {"database": "postgres", "pinned_host": False})
+        libpq = {key: value for key, value in ran.call_args.kwargs["env"].items() if key.startswith("PG")}
+        self.assertEqual({key: libpq.pop(key) for key in ("PGHOST", "PGPORT", "PGDATABASE", "PGSSLMODE")},
+                         {"PGHOST": "h", "PGPORT": "5432", "PGDATABASE": "postgres", "PGSSLMODE": "verify-full"})
+        self.assertEqual(set(libpq), {"PGUSER", "PGPASSWORD", "PGSSLROOTCERT", "PGCONNECT_TIMEOUT", "PGOPTIONS"})
         titles = {"ref": "c" * 40, "job_code": "d" * 64, "checkpoint": "190900|31|" + "a" * 64, "titles": 1000,
                   "title_bytes": 100 << 20, "title_digest": "e" * 64}
         report = preflight_report(titles)
