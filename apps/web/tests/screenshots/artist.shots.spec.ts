@@ -2,7 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test as base, type Page } from '@playwright/test';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { mkdir } from 'node:fs/promises';
-import { artists, bareArtist, installCatalogueMocks } from '../fixtures/catalogue-mocks.js';
+import { albums, artists, bareArtist, installCatalogueMocks, tracks } from '../fixtures/catalogue-mocks.js';
 import { withIsolatedViteFixture } from '../vite-fixture.helpers.js';
 
 const webRoot = decodeURIComponent(new URL('../../', import.meta.url).pathname);
@@ -95,21 +95,54 @@ test('an unknown artist says so and a failure shows its reference', async ({ pag
 	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Paper Satellites');
 });
 
-test('the discography page lists every release, filters them and shares the artist states', async ({ page, origin }) => {
+test('discography shows songs, sorts and filters the grid and shares artist states', async ({ page, origin }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await open(page, origin, artists[0].mbid, true);
 	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Aurora Signals');
-	await expect(page.getByText('Discography', { exact: true })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'Back to artist' })).toHaveAttribute('href', `/artist/${artists[0].mbid}`);
+	await expect(page.getByRole('heading', { level: 1 }).getByRole('link')).toHaveAttribute('href', `/artist/${artists[0].mbid}`);
+	await expect(page.getByRole('list', { name: 'Northern Drift tracks' }).getByRole('listitem')).toHaveCount(2);
+	const sort = page.getByRole('button', { name: 'Sort and view' });
+	await sort.click();
+	await page.getByRole('menuitemcheckbox', { name: 'Grid' }).click();
 	const releases = page.getByRole('region', { name: 'Releases' }).getByRole('link');
 	await expect(releases).toHaveText(['Northern Drift', 'Glass Harbor']);
-	await page.getByRole('button', { name: 'Singles and EPs' }).click();
+	await sort.click();
+	await page.getByRole('menuitemcheckbox', { name: 'Title' }).click();
+	await expect(releases).toHaveText(['Glass Harbor', 'Northern Drift']);
+	await page.getByRole('button', { name: 'Release type: All' }).click();
+	await page.getByRole('menuitemcheckbox', { name: 'Singles and EPs' }).click();
 	await expect(releases).toHaveText(['Glass Harbor']);
+	await sort.click();
+	await page.getByRole('menuitemcheckbox', { name: 'List' }).click();
+	await expect(page.getByRole('list', { name: 'Glass Harbor tracks' })).toBeVisible();
+	await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Glass Harbor']);
 	const { violations } = await new AxeBuilder({ page }).analyze();
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
 
 	await open(page, origin, '10000000-0000-4000-8000-0000000000ff', true);
 	await expect(page.getByRole('heading', { name: 'Artist not found' })).toBeVisible();
+});
+
+test('keyboard browsing reaches a later edition and requests its missing song on that release', async ({ page, origin }) => {
+	await page.setViewportSize({ width: 1100, height: 300 });
+	await installCatalogueMocks(page);
+	const artist = artists[0];
+	const deluxe = { ...albums[0], title: 'Northern Drift Deluxe', release_mbid: albums[2].release_mbid };
+	const versions = [albums[0], deluxe].map(album => ({ ...album, track_count: 1, playable_count: 0 }));
+	await page.route(`**/v1/artists/${artist.mbid}`, route => route.fulfill({ json: {
+		artist, albums: [...albums.slice(0, 2).map(album => ({ ...album, original: true })), deluxe], top_tracks: []
+	} }));
+	await page.route(`**/v1/release-groups/${deluxe.release_mbid}`, route => route.fulfill({ json: {
+		album: deluxe, versions, tracks: [{ ...tracks[0], available: false, release_mbid: deluxe.release_mbid }]
+	} }));
+	await page.goto(`${origin}?mbid=${artist.mbid}&discography`);
+	const more = page.getByRole('button', { name: 'More releases' });
+	await more.focus();
+	await page.keyboard.press('Enter');
+	await expect(page.getByRole('link', { name: deluxe.title })).toBeFocused();
+	const request = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/track-requests'));
+	await page.getByRole('button', { name: 'Request Northern Drift on this version' }).click();
+	expect((await request).postDataJSON()).toEqual({ kind: 'release', mbid: deluxe.release_mbid });
 });
 
 const devices = [

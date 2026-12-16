@@ -20,12 +20,13 @@
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { artistImagePath, readAlbum, readArtist, type AlbumDetail, type AlbumVersion, type CatalogueAlbum } from './client.js';
+	import { cardId } from './artist-view.svelte.js';
 	import MediaCard from './MediaCard.svelte';
 	import { radioAction } from './radio-actions.js';
 	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks, shuffled } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import Shelf from './Shelf.svelte';
-	import { albumRows, shareTrack } from './track-rows.js';
+	import { albumRows, albumTrackRequest, shareTrack } from './track-rows.js';
 
 	let { mbid }: { mbid: string } = $props();
 	type View = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; data: AlbumDetail } | { kind: 'error'; reference?: string };
@@ -55,7 +56,6 @@
 	const startAt = (track = order[firstPlayIndex(order)]) => track && playTracks(player, order, order.indexOf(track));
 	const songs = (n: number) => `${n} ${n === 1 ? 'song' : 'songs'}`;
 	const pageId = (album: AlbumDetail['album']) => (mbid.toLowerCase() === album.mbid ? album.mbid : (album.release_mbid ?? album.mbid));
-	const laterVersion = ({ album, versions }: AlbumDetail) => versions.length > 1 && versions[0]?.release_mbid !== album.release_mbid;
 	const versionLines = (v: AlbumVersion) => [[v.year, songs(v.track_count)].filter(Boolean).join(' · '), v.countries.join(', ')].filter(Boolean);
 
 	$effect(() => {
@@ -137,8 +137,7 @@
 		/>
 		{#snippet request(row: TrackRow)}
 			{@const track = trackOf.get(row.key)}
-			{#if track && (track.other_version || laterVersion(data)) && album.release_mbid}<RequestButton kind="release" mbid={album.release_mbid} title={`${track.title} on this version`} />
-			{:else if track}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
+			{#if track}<RequestButton {...albumTrackRequest(data, track)} />{/if}
 		{/snippet}
 		{#if tracks.length || catalogueVisibility.showUnavailable}
 			{#if shown.length || !query}
@@ -170,7 +169,7 @@
 		{#if more.length}
 			<Shelf title={`More by ${album.artist}`} href={`/artist/${album.artist_mbid}/discography`}>
 				{#each more as other (other.mbid)}
-					<MediaCard title={other.title} lines={[[other.year, other.type].filter(Boolean).join(' · ')]} art={artAt(other.art_url, 250)} href={`/album/${other.mbid}`} />
+					<MediaCard title={other.title} lines={[[other.year, other.type].filter(Boolean).join(' · ')]} art={artAt(other.art_url, 250)} href={`/album/${cardId(other)}`} />
 				{/each}
 			</Shelf>
 		{/if}

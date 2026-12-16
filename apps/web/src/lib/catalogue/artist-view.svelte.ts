@@ -15,12 +15,11 @@ export type ArtistView =
 export const releaseFilters = [
 	{ id: 'all', label: 'All', match: (_: CatalogueAlbum) => true },
 	{ id: 'albums', label: 'Albums', match: (album: CatalogueAlbum) => album.type === 'Album' },
-	{ id: 'singles', label: 'Singles and EPs', match: (album: CatalogueAlbum) => album.type === 'Single' || album.type === 'EP' }
+	{ id: 'singles', label: 'Singles and EPs', match: (album: CatalogueAlbum) => album.type === 'Single' || album.type === 'EP' },
+	{ id: 'compilations', label: 'Compilations', match: (album: CatalogueAlbum) => album.type === 'Compilation' }
 ];
 
-export const cardId = (album: CatalogueAlbum) => album.release_mbid ?? album.mbid;
-
-export const saveId = (album: CatalogueAlbum) => (album.original ? album.mbid : cardId(album));
+export const cardId = (album: CatalogueAlbum) => album.original ? album.mbid : album.release_mbid ?? album.mbid;
 
 export function cardLines(albums: readonly CatalogueAlbum[]) {
 	const key = (album: CatalogueAlbum) => `${album.title}\n${album.year}`;
