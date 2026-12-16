@@ -1041,7 +1041,7 @@ Check free disk first. The fill extracts the export's `mbdump/track` member
 into the work directory (`tar -tvjf` lists its size), and its journal and the
 new names take about 25 bytes per track plus the names, so keep the archive
 on another disk. On the mirror, publishing and then clearing the titles
-peaked at 2.44 times `pg_total_relation_size('public.mb_track')` with WAL
+peaked at up to 2.48 times `pg_total_relation_size('public.mb_track')` with WAL
 archiving stalled, and at about 1.2 times with it working (PostgreSQL 18.7, 2M
 tracks, 14% titled), so `apply` needs a capacity report with room for three
 times that size plus four times the title bytes.
