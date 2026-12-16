@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -574,6 +575,107 @@ line'), (2, 1, 1, 3, 'Shaved Women'),
         db.commit()
         db.close()
         self.assertIsNone(pending())
+
+    def test_titles_clear_waits_out_long_statements_and_a_retry_finishes_after_any_failure(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        deploy_dir, work = root / "deploy", root / "work"
+        deploy_dir.mkdir()
+        work.mkdir()
+        (deploy_dir / deploy.ARMED).touch()
+        remote = f"190900|31|{'d' * 64}"
+        with sqlite3.connect(work / "source.sqlite") as db:
+            db.executescript(f"""CREATE TABLE state (seq INTEGER, digest TEXT, timestamp TEXT, sql TEXT);
+                INSERT INTO state VALUES (190900, '{'d' * 64}', 't', NULL);
+                CREATE TABLE track (id INTEGER PRIMARY KEY, recording INTEGER, medium INTEGER, position INTEGER,
+                                    name TEXT);
+                INSERT INTO track VALUES (1, 1, 1, 1, 'A recording (2009 remaster)');
+                CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL);
+                INSERT INTO track_title VALUES (190900, 'published');
+                PRAGMA user_version=3;""")
+        db.close()
+        mirror = {"titles": ["r1\t1\t1\tc1\tA recording (2009 remaster)\n"]}
+        # Simulated seconds each statement takes. The server cancels one past the statement_timeout its SQL
+        # sets; the client kills psql past the deadline it waits. Nothing commits after either.
+        took, killed = {}, []
+        class Psql:
+            def __init__(self, args, **_):
+                self.args = args
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                pass
+            def kill(self):
+                killed.append(self.args)
+            def communicate(self, data, timeout):
+                text = data.decode()
+                kind = "copy" if "COPY (" in text else "clear"
+                value, unit = re.search(r"statement_timeout='(\d+)(s|min)'", text).groups()
+                limit = int(value) * (60 if unit == "min" else 1)
+                if kind == "copy":
+                    out = Path(self.args[self.args.index("-o") + 1])
+                    out.write_text("cut off\n" * 4)
+                if took[kind] > timeout:
+                    raise deploy.subprocess.TimeoutExpired(self.args, timeout)
+                self.returncode = 3 if took[kind] > limit else 0
+                if self.returncode == 0 and kind == "copy":
+                    out.write_text("".join(mirror["titles"]))
+                elif self.returncode == 0:
+                    mirror["titles"] = []
+                return b"", b""
+        size, spare = (work / "source.sqlite").stat().st_size, [0]
+        def free(path):
+            # Room for the first attempt's export, backup and journal, and nothing more.
+            used = sum(f.stat().st_size for f in deploy_dir.rglob("*") if f.is_file())
+            return 2 * size + deploy.TITLE_CAP + spare[0] - used if path == deploy_dir else size
+        def attempt(copy, clear):
+            took.update(copy=copy, clear=clear)
+            with patch.multiple(deploy, DEPLOY=deploy_dir, WORK=work, free=free,
+                                live_mirror=Mock(return_value={"archiver_failing": False, "inactive_slots": 0})), \
+                    patch.object(deploy.subprocess, "Popen", Psql), patch("builtins.print"):
+                deploy.clear_titles({}, remote)
+        def store_format():
+            with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db:
+                return db.execute("PRAGMA user_version").fetchone()[0]
+        # An export cut off at the server's limit leaves no backup and changes nothing.
+        with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
+            attempt(copy=deploy.TITLES_STATEMENT_LIMIT + 1, clear=1)
+        self.assertEqual((store_format(), len(mirror["titles"]), list(deploy_dir.glob("titles-clear-*"))), (3, 1, []))
+        # The retry's headroom does not count that export. A clear cut off at the limit keeps the titles; the
+        # store is already at format 2 and the backup holds both.
+        with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
+            attempt(copy=31, clear=deploy.TITLES_STATEMENT_LIMIT + 1)
+        self.assertEqual((store_format(), len(mirror["titles"])), (2, 1))
+        backup, = deploy_dir.glob("titles-clear-*")
+        manifest = json.loads((backup / "manifest.json").read_text())
+        self.assertEqual(hashlib.sha256((backup / "titles.tsv").read_bytes()).hexdigest(), manifest["sha256"])
+        with contextlib.closing(sqlite3.connect(backup / "source.sqlite")) as saved:
+            self.assertEqual(saved.execute("SELECT name FROM track").fetchall(), [("A recording (2009 remaster)",)])
+        # With the backup kept and the store downgraded, a retry needs room for the export alone. A connection
+        # that hangs past the server's limit is cut by the client, and nothing commits.
+        with self.assertRaises(deploy.subprocess.TimeoutExpired):
+            attempt(copy=31, clear=10 ** 6)
+        self.assertEqual((len(killed), len(mirror["titles"])), (1, 1))
+        # A fresh retry whose statements take nearly the whole limit finishes, with the first backup.
+        attempt(copy=deploy.TITLES_STATEMENT_LIMIT - 1, clear=deploy.TITLES_STATEMENT_LIMIT - 1)
+        self.assertEqual((store_format(), mirror["titles"], list(deploy_dir.glob("titles-clear-*"))), (2, [], [backup]))
+        self.assertEqual(json.loads((backup / "manifest.json").read_text()), manifest)
+        # A retry after the clear committed, as when the job died before hearing back, keeps that backup.
+        attempt(copy=1, clear=1)
+        self.assertEqual(list(deploy_dir.glob("titles-clear-*")), [backup])
+        # A later backout at this sequence, whose store holds titles the mirror never got, needs room to save the
+        # store again, and saves it.
+        with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db:
+            db.executescript("""ALTER TABLE track ADD COLUMN name TEXT; UPDATE track SET name = 'Live in Leeds';
+                CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL); PRAGMA user_version=3;""")
+        with self.assertRaisesRegex(deploy.Refused, "insufficient_host_headroom"):
+            attempt(copy=1, clear=1)
+        spare[0] = 2 * size
+        attempt(copy=1, clear=1)
+        saved, = set(deploy_dir.glob("titles-clear-*")) - {backup}
+        with contextlib.closing(sqlite3.connect(saved / "source.sqlite")) as db:
+            self.assertEqual(db.execute("SELECT name FROM track").fetchall(), [("Live in Leeds",)])
+        self.assertEqual(store_format(), 2)
 
     def test_capacity_evidence_must_be_whole_pinned_fresh_and_paired(self):
         titles = {"ref": "c" * 40, "job_code": "d" * 64, "checkpoint": "190900|31|" + "a" * 64, "titles": 1000,

@@ -57,6 +57,10 @@ MIRROR_SCHEMA = {
     "0100_mb_credit_and_year_indexes.sql": "5d845de764aea56df567b4889a8a343037f86dcba43c1d198d3487493bcf7436",
 }
 DISK_CAP = 50 * 1024 ** 3
+# titles-clear's export and clear each read or rewrite every titled row. The server cancels either statement at
+# this limit; psql waits a minute longer, for connecting and its transaction's short statements.
+TITLES_STATEMENT_LIMIT = 20 * 60
+TITLES_CLIENT_LIMIT = TITLES_STATEMENT_LIMIT + 60
 TITLE_CAP = 2 << 30
 COPY_ESCAPES = str.maketrans({"\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\v": "\\v",
                               "\\": "\\\\"})
@@ -167,9 +171,9 @@ def connection(config, role):
             "PGGSSENCMODE": "disable"}
 
 
-def sql(env, statement, *, variables=(), begin=nullcontext()):
+def sql(env, statement, *, variables=(), begin=nullcontext(), timeout=30):
     return command("psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", *variables, env=env,
-                   data=statement.encode(), begin=begin).decode().strip()
+                   data=statement.encode(), begin=begin, timeout=timeout).decode().strip()
 
 
 def mirror_state(env):
@@ -632,26 +636,36 @@ def clear_titles(migrator, remote):
     require(not live["inactive_slots"], "replication_slot_retains_wal")
     store = WORK / "source.sqlite"
     size = store.stat().st_size
-    # The export, the store's backup and the rollback journal of its downgrade, which holds at most the store
-    # and sits beside it.
-    require(free(DEPLOY) >= 2 * size + TITLE_CAP and free(WORK) >= size, "insufficient_host_headroom")
+    with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as db:
+        downgraded = db.execute("PRAGMA user_version").fetchone()[0] < 3
+    # Once the store is downgraded, the latest backup at this sequence holds what the downgrade dropped.
+    manifests = sorted(DEPLOY.glob(f"titles-clear-{sequence}-*/manifest.json"), key=os.path.getmtime)
+    kept = manifests[-1].parent if downgraded and manifests else None
     export = DEPLOY / "titles-clear.tsv"
+    # An export that a failed attempt cut off would count against the headroom, and this one replaces it.
+    export.unlink(missing_ok=True)
+    # The export, and until the store is downgraded its backup and the rollback journal of its downgrade, which
+    # holds at most the store and sits beside it.
+    require(free(DEPLOY) >= TITLE_CAP + (0 if kept else size) + (0 if downgraded else size) and
+            (downgraded or free(WORK) >= size), "insufficient_host_headroom")
     # The export and the backup take long, so a stop refuses before each; the downgrade's lock is the check a
     # stop cannot slip past.
     require((DEPLOY / ARMED).exists(), "stopped_during_mirror_step")
-    sql(migrator, """BEGIN READ ONLY; SET LOCAL statement_timeout='20min';
+    sql(migrator, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='{TITLES_STATEMENT_LIMIT}s';
         COPY (SELECT release_mbid,medium_no,track_no,recording_mbid,title FROM public.mb_track
               WHERE title IS NOT NULL ORDER BY release_mbid,medium_no,track_no) TO STDOUT;
-        ROLLBACK;""", variables=("-o", str(export)))
+        ROLLBACK;""", variables=("-o", str(export)), timeout=TITLES_CLIENT_LIMIT)
     with export.open("rb") as rows:
         content = hashlib.file_digest(rows, "sha256").hexdigest()
         rows.seek(0)
         titled = sum(1 for _ in rows)
-    # A retry after the clear committed exports nothing and keeps the earlier backup.
     backup = DEPLOY / f"titles-clear-{sequence}-{content[:12]}"
     if not (DEPLOY / ARMED).exists():
-        export.unlink()  # a retry's headroom check would count it
+        export.unlink()
         raise Refused("stopped_during_mirror_step")
+    # A retry after the clear committed exports nothing and keeps that backup.
+    if kept and not titled:
+        backup = kept
     if (backup / "manifest.json").is_file():
         export.unlink()
     else:
@@ -683,7 +697,7 @@ def clear_titles(migrator, remote):
                 db.execute("DROP TABLE track_title")
                 db.execute("PRAGMA user_version=2")
     print(json.dumps({"store_format": 2}))
-    sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='10s'; SET LOCAL statement_timeout='20min';
+    sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='10s'; SET LOCAL statement_timeout='{TITLES_STATEMENT_LIMIT}s';
         SET LOCAL search_path = pg_catalog;
         DO $$ DECLARE cleared bigint; BEGIN
             IF NOT EXISTS (SELECT FROM {CHECKPOINT} WHERE singleton AND sequence={sequence} AND schema_sequence=31
@@ -694,7 +708,7 @@ def clear_titles(migrator, remote):
             GET DIAGNOSTICS cleared = ROW_COUNT;
             IF cleared <> {titled} THEN RAISE EXCEPTION 'titles differ from the backup'; END IF;
         END $$;
-        COMMIT;""", begin=unstopped("stopped_during_mirror_step"))
+        COMMIT;""", begin=unstopped("stopped_during_mirror_step"), timeout=TITLES_CLIENT_LIMIT)
     print(json.dumps({"cleared": titled, "backup": backup.name, "store_format": 2}))
 
 
