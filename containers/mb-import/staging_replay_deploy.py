@@ -258,8 +258,8 @@ EVIDENCE = {
                "title_digest": matching(r"[a-f0-9]{64}")},
     "mirror": {"database": matching(r"[a-z0-9_-]+"), "database_bytes": count, "mb_track_bytes": count,
                "archiver_failing": flag, "inactive_slots": count, "read_at": count, "pinned_host": flag},
-    "volume": {"database": matching(r"[a-z0-9_-]+"), "branch": matching(r"[a-z0-9_-]+"), "capacity_bytes": count,
-               "used_bytes": count, "read_at": count},
+    "volume": {"database": matching(r"[a-z0-9_-]+"), "branch": matching(r"[a-z0-9_-]+"),
+               "identity": matching(r"[a-f0-9]{64}"), "capacity_bytes": count, "used_bytes": count, "read_at": count},
 }
 
 
@@ -306,8 +306,12 @@ def live_mirror(env):
     return json.loads(sql(env, f"BEGIN READ ONLY; SET LOCAL statement_timeout='15s'; {MIRROR_METRICS}; ROLLBACK;"))
 
 
-def capacity(read, migrator, titles, settled):
-    """The planned ref of the committed preflight report that vouches for exactly these titles on this mirror now."""
+def capacity(read, migrator, titles, settled, volume):
+    """The planned ref of the committed preflight report that vouches for exactly these titles on this mirror now,
+    measured on the volume `volume` names."""
+    # A database and branch of the same name in another organization read alike, so only the host's own pin, never
+    # the report, says which organization's volume counts.
+    require(matching(r"[a-f0-9]{64}")(volume), "volume_unpinned")
     try:
         report = json.loads(read(CAPACITY))
     except Refused:
@@ -318,6 +322,7 @@ def capacity(read, migrator, titles, settled):
     # A report read before every earlier write ended misses what a failed one left behind.
     reasons = evidence(report, int(time.time()), settled)
     require(not any(reason.startswith(("missing_", "malformed_")) for reason in reasons), "capacity_proof_malformed")
+    require(report["volume"]["identity"] == volume, "unexpected_volume")
     if reasons:
         raise Refused(reasons[0])
     require({**report["titles"], "ref": titles["ref"]} == titles, "capacity_proof_mismatch")
@@ -832,7 +837,7 @@ def run(request):
             require(len(issued) == 2 and proof == plan == issued[1], "stale_plan")
             if titles:
                 require(approved(read, "titles", titles["title_digest"], None), "titles_not_approved_on_main")
-                planned = capacity(read, migrator, titles, settled_at)
+                planned = capacity(read, migrator, titles, settled_at, config.get("volume_identity"))
                 require(approved(read, "titles", titles["title_digest"], planned), "capacity_proof_mismatch")
         require(armed.exists(), "stopped_during_apply")
         # This apply writes from here, so a later capacity report must wait for the mirror to settle again.

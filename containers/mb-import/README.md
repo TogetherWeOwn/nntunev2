@@ -910,6 +910,8 @@ Install the reviewed host script as root-owned `/usr/local/libexec/nntunev2-mb-s
 Stage the verified source store, keyring and credentials at the service paths.
 Root-only `/etc/nntunev2/mb-replay-deploy.json` (0600) holds the pinned
 `host` and separate `migrator` and `replay` objects with `user` and `password`.
+A title release also needs its `volume_identity`, a digest that names the PlanetScale volume
+([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)); without it only title releases refuse.
 
 For `nntunev2-mb-deploy`, use a root-owned authorized key with
 `restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only

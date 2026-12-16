@@ -7,7 +7,9 @@ usage: python3 -B title_preflight.py <titles.json> > title-capacity.json
 PGHOST, PGUSER and PGPASSWORD read the mirror's postgres database read only over TLS verified against the
 system CA file, and
 PLANETSCALE_ORG, PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN read
-the pinned branch's volume. Exit 0 means the report passes; `apply` checks it again.
+the pinned branch's volume. The report names that volume by the sha256 of
+organizations/<org>/databases/nntunev2-mb/branches/main, which `apply` compares
+with the host's pinned volume_identity. Exit 0 means the report passes; `apply` checks it again.
 """
 
 import hashlib
@@ -57,19 +59,22 @@ def read_volume():
                             ("PLANETSCALE_ORG", "PLANETSCALE_SERVICE_TOKEN_ID", "PLANETSCALE_SERVICE_TOKEN"))
     if not (org and token_id and token):
         return None
-    url = (f"https://api.planetscale.com/v1/organizations/{urllib.parse.quote(org, safe='')}/databases/"
-           f"{VOLUME['database']}/branches/{VOLUME['branch']}/metrics/instant?metrics={','.join(METRICS)}")
+    path = (f"organizations/{urllib.parse.quote(org, safe='')}/databases/{VOLUME['database']}/branches/"
+            f"{VOLUME['branch']}")
+    url = f"https://api.planetscale.com/v1/{path}/metrics/instant?metrics={','.join(METRICS)}"
     request = urllib.request.Request(url, headers={"Authorization": f"{token_id}:{token}",
                                                    "Accept": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             metrics = json.load(response)["metrics"]
-        primary = {metric["metric"]: value["value"] for metric in metrics for value in metric["values"]
-                   if value.get("role") == "primary"}
-        capacity, used = (int(primary[name]) for name in METRICS)
+        # A second primary reading of either metric would leave unclear which volume was measured.
+        (capacity,), (used,) = ([value["value"] for metric in metrics if metric["metric"] == name
+                                 for value in metric["values"] if value.get("role") == "primary"] for name in METRICS)
+        capacity, used = int(capacity), int(used)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
-    return {**VOLUME, "capacity_bytes": capacity, "used_bytes": used, "read_at": int(time.time())}
+    return {**VOLUME, "identity": hashlib.sha256(path.encode()).hexdigest(), "capacity_bytes": capacity,
+            "used_bytes": used, "read_at": int(time.time())}
 
 
 def main(argv):

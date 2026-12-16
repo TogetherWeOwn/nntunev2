@@ -1328,6 +1328,27 @@ or `titles-clear` backs it out. `rollback` and every `apply` remove the grant.
 The import and the export refresh load titles from a dump without this gate, so
 neither runs against a mirror that replay keeps.
 
+**Pinning the volume.** A capacity report names the volume it measured by
+`volume.identity`, the sha256 of
+`organizations/<org>/databases/nntunev2-mb/branches/main`. A database and
+branch of that name in another PlanetScale organization would otherwise read
+alike. `apply` accepts a report only when that digest equals `volume_identity` in
+the host's root-only `/etc/nntunev2/mb-replay-deploy.json`. Without it, every
+title release refuses (`volume_unpinned`); `rollback`, `titles-clear`, mirror
+steps and releases without titles never read it. The host holds only this
+digest, never a PlanetScale token. Before provisioning it:
+
+1. Take `<org>` from the PlanetScale organization that issued the host's
+   `migrator` and `replay` credentials, not from a preflight's environment.
+2. Compute `printf 'organizations/%s/databases/nntunev2-mb/branches/main' "$ORG" | sha256sum`
+   on a machine other than the host. A second maintainer computes it again from
+   the organization's name in PlanetScale; both digests must agree.
+3. Run the preflight with a token of that organization. Its report's
+   `volume.identity` must equal the digest.
+4. As root, add `"volume_identity": "<digest>"` to the config, keeping it root-owned 0600.
+
+With the volume pinned, release titles:
+
 1. Dispatch `rollback`, then run `titles` as the job code's notes describe.
 2. Dispatch `plan`. It prints `{"ref", "job_code", "checkpoint", "titles",
    "title_bytes", "title_digest"}`: the planned commit, a digest of the job code,
@@ -1342,7 +1363,7 @@ neither runs against a mirror that replay keeps.
    `postgres` with `sslmode=verify-full` against `/etc/ssl/certs/ca-certificates.crt`
    and ignores every other libpq variable) and `PLANETSCALE_ORG`,
    `PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` for a token
-   that can read the `nntunev2-mb` `main` branch's metrics. Both reads are
+   that can read the pinned organization's `nntunev2-mb` `main` branch's metrics. Both reads are
    aggregates. It exits 1 unless the volume's free bytes cover three times
    `mb_track`'s total size plus four times the title bytes, WAL archiving is
    healthy and no inactive replication slot holds WAL. That bound covers the peak
@@ -1359,11 +1380,13 @@ neither runs against a mirror that replay keeps.
    `containers/mb-import/title-capacity.json`. Dispatch `plan` again on the new
    head, then `apply`.
 
-`apply` refuses without that approval (`titles_not_approved_on_main`) or report
-(`capacity_proof_missing`), with a report that is malformed or not a pass
-(`capacity_proof_malformed`), older than 12 hours or with its two reads more
+`apply` refuses while the host has no volume pin (`volume_unpinned`), without
+that approval (`titles_not_approved_on_main`) or report
+(`capacity_proof_missing`), with a report that is malformed, not a pass or from
+a preflight that did not name its volume (`capacity_proof_malformed`), older than 12 hours or with its two reads more
 than 10 minutes apart (`stale_evidence`, `unpaired_evidence`), from another host
-or volume (`unexpected_mirror_endpoint`, `unexpected_volume`), or for other rows,
+or volume, including the same database in another organization
+(`unexpected_mirror_endpoint`, `unexpected_volume`), or for other rows,
 checkpoint, job code or planned commit (`capacity_proof_mismatch`). It reads the
 mirror again and counts its growth since the report as used
 (`insufficient_mirror_headroom`).

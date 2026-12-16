@@ -22,13 +22,15 @@ import title_preflight
 
 INSTALLED = {deploy.SELF: Path(deploy.__file__).read_bytes()}
 NOW = int(time.time())
+# A synthetic volume pin, as the host's config would hold it, for a database in organization "target".
+PIN = hashlib.sha256(b"organizations/target/databases/nntunev2-mb/branches/main").hexdigest()
 
 
 def preflight_report(titles, **changes):
     report = {"titles": titles, "verdict": "pass", "reasons": [], "need_bytes": 1, "free_bytes": 1,
               "mirror": {"database": "postgres", "database_bytes": 28 << 30, "mb_track_bytes": 10 << 30,
                          "archiver_failing": False, "inactive_slots": 0, "read_at": NOW - 60, "pinned_host": True},
-              "volume": {"database": "nntunev2-mb", "branch": "main", "capacity_bytes": 50 << 30,
+              "volume": {"database": "nntunev2-mb", "branch": "main", "identity": PIN, "capacity_bytes": 50 << 30,
                          "used_bytes": 19 << 30, "read_at": NOW - 30}}
     for path, value in changes.items():
         part, _, key = path.partition("__")
@@ -201,7 +203,7 @@ class StagingTest(unittest.TestCase):
         config = Mock()
         config.lstat.return_value = SimpleNamespace(st_uid=0, st_mode=0o600)
         config.is_symlink.return_value = False
-        config.read_bytes.return_value = b"{}"
+        config.read_bytes.return_value = pinned = json.dumps({"volume_identity": PIN}).encode()
         with (
             patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
             patch.object(deploy, "revision", return_value=read),
@@ -256,6 +258,10 @@ class StagingTest(unittest.TestCase):
                 ([approval], preflight_report(shown, volume__read_at=NOW - 60 - deploy.EVIDENCE_SKEW - 1),
                  "unpaired_evidence"),
                 ([approval], preflight_report(shown, volume__database="another-database"), "unexpected_volume"),
+                ([approval], preflight_report(shown, volume__identity="f" * 64), "unexpected_volume"),
+                # An older preflight's report never named its organization.
+                ([approval], {**report, "volume": {key: value for key, value in report["volume"].items()
+                                                   if key != "identity"}}, "capacity_proof_malformed"),
                 ([approval], preflight_report(shown, mirror__pinned_host=False), "unexpected_mirror_endpoint"),
                 ([approval], preflight_report({**shown, "title_digest": "f" * 64}), "capacity_proof_mismatch"),
                 ([approval], preflight_report({**shown, "checkpoint": "190899|31|" + "a" * 64}),
@@ -272,6 +278,13 @@ class StagingTest(unittest.TestCase):
                     apply()
                 migrate.assert_not_called()
             approvals[:] = [approval]
+            files[deploy.CAPACITY] = json.dumps(report)
+            for unpinned in (b"{}", b'{"volume_identity": ""}', b'{"volume_identity": null}'):
+                config.read_bytes.return_value = unpinned
+                with self.assertRaisesRegex(deploy.Refused, "volume_unpinned"):
+                    apply()
+            config.read_bytes.return_value = pinned
+            migrate.assert_not_called()
             files[deploy.CAPACITY] = json.dumps(preflight_report(shown, volume__used_bytes=(50 << 30) - (30 << 30) - 720))
             live["database_bytes"] += 1
             with self.assertRaisesRegex(deploy.Refused, "insufficient_mirror_headroom"):
@@ -923,17 +936,23 @@ os._exit(0)"""
             return patch.object(title_preflight.urllib.request, "urlopen",
                                 return_value=contextlib.nullcontext(io.BytesIO(body)))
         capacity, used = title_preflight.METRICS
-        env = {"PGHOST": "h", "PGUSER": "u", "PGPASSWORD": "p", "PLANETSCALE_ORG": "o",
+        env = {"PGHOST": "h", "PGUSER": "u", "PGPASSWORD": "p", "PLANETSCALE_ORG": "target",
                "PLANETSCALE_SERVICE_TOKEN_ID": "i", "PLANETSCALE_SERVICE_TOKEN": "t",
                "PLANETSCALE_DATABASE": "another-database", "PLANETSCALE_BRANCH": "dev"}
         with patch.dict(title_preflight.os.environ, env, clear=True), \
                 patch.object(title_preflight.time, "time", return_value=NOW):
             with served(metric(capacity, 50 << 30), metric(used, "1024")) as opened:
-                self.assertEqual(title_preflight.read_volume(),
-                                 {"database": "nntunev2-mb", "branch": "main", "capacity_bytes": 50 << 30,
-                                  "used_bytes": 1024, "read_at": NOW})
-            self.assertIn("/databases/nntunev2-mb/branches/main/", opened.call_args.args[0].full_url)
-            for metrics in ((metric(capacity, 50 << 30),), (metric(capacity, "5.3e10"), metric(used, 1))):
+                target = title_preflight.read_volume()
+            self.assertEqual(target, {"database": "nntunev2-mb", "branch": "main", "identity": PIN,
+                                      "capacity_bytes": 50 << 30, "used_bytes": 1024, "read_at": NOW})
+            self.assertIn("/v1/organizations/target/databases/nntunev2-mb/branches/main/",
+                          opened.call_args.args[0].full_url)
+            # The same readings from a database of that name in another organization name another volume.
+            with patch.dict(title_preflight.os.environ, PLANETSCALE_ORG="different"), \
+                    served(metric(capacity, 50 << 30), metric(used, "1024")):
+                foreign = title_preflight.read_volume()
+            for metrics in ((metric(capacity, 50 << 30),), (metric(capacity, "5.3e10"), metric(used, 1)),
+                            (metric(capacity, 50 << 30), metric(used, 1), metric(used, 2))):
                 with served(*metrics):
                     self.assertIsNone(title_preflight.read_volume())
             for outcome in (SimpleNamespace(returncode=0, stdout="psql: notice"),
@@ -969,6 +988,14 @@ os._exit(0)"""
             self.assertEqual((written["verdict"], written["reasons"]), ("refuse" if reasons else "pass", reasons))
         self.assertEqual(set(written), set(report))
         self.assertEqual(title_preflight.main(["preflight"]), 2)
+        # apply takes the target's reading and refuses the same reading from the other organization.
+        def check(volume):
+            committed = {deploy.CAPACITY: json.dumps({**report, "volume": volume}).encode()}
+            return deploy.capacity(committed.get, None, titles, 0, PIN)
+        with patch.object(deploy, "live_mirror", return_value=report["mirror"]):
+            self.assertEqual(check(target), titles["ref"])
+            with self.assertRaisesRegex(deploy.Refused, "unexpected_volume"):
+                check(foreign)
 
     def test_applier_lock_is_handed_to_the_state_directory_owner(self):
         work = Path(tempfile.mkdtemp())
