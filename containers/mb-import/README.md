@@ -1016,8 +1016,9 @@ starting.
 
 A mirror imported by this ETL already holds titles, so run `titles` with the
 import's export before the first replay. A packet replayed earlier keeps the
-old title of a track it renames, and once the store is named the run stops
-with `mirror differs from the title backfill`. To recover, stop the timer,
+old title of a track it renames. Once the store is named, every run then stops
+before replaying with `mirror_replay_failed` (SQLSTATE `P0001`), and the mirror
+logs `mirror differs from the title backfill`. To recover, stop the timer,
 clear the titles as in rollback step 1 below, run `titles` if it has not run,
 and start the timer. The next run publishes every title.
 
@@ -1029,7 +1030,10 @@ on another disk. On the mirror, the publish writes WAL of up to about twice
 plus about 100 bytes of new row version per title.
 
 Rollback keeps the column: a migration dropping it fails the rollback-safety
-gate, because other tables still use the name `title`. With the timer stopped:
+gate, because other tables still use the name `title`. Stop the timer after a
+run that succeeded, so the store's `state.seq` equals the mirror's
+`mb_cc0_refresh_state.sequence`. Otherwise the previous code would publish the
+pending packet, titles included. Then:
 1. As the mirror owner, in a read window, run
    `UPDATE public.mb_track SET title = NULL WHERE title IS NOT NULL`. The
    previous code never writes titles, so a title it left behind would stay on a

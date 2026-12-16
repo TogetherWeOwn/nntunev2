@@ -57,6 +57,11 @@ for table in "${tables[@]}"; do
     exit 1
   fi
 done
+# A track dump curated before 0105 has five fields; refuse it before any write.
+if ! head -n 1 "$dump_dir/mbdump-track.tsv" | awk -F'\t' '{ exit NF != 6 }'; then
+  echo "import: refusing mbdump-track.tsv curated before 0105 (five fields); rerun this image's ETL" >&2
+  exit 1
+fi
 
 if [[ -n "${DUMP_SEQ:-}" ]]; then
   if [[ ! "$DUMP_SEQ" =~ ^[0-9]+$ ]]; then
