@@ -31,6 +31,9 @@ CURSOR_SHA = "ecca282b8b4acc7ec1bfdb94afca694b9d4509e4f51b7a89a12bdb5032edeea1"
 CHECKPOINT = "public.mb_cc0_refresh_state"
 BASELINE = "190836|31|5451e4cafee47272e75801f386a8ffd36c7b08e8ee96ab357cf3689862aedc29"
 BASELINE_FILE_SHA = "9fe759d0baab8db4ca1d3a50770d043720f258ee765f624dbfa3fc9aa85ac546"
+PUBLISHED = "2026-11-28T00:22:06.607977Z"
+SEED = f"""INSERT INTO {CHECKPOINT} VALUES
+    (true,190836,31,'{PUBLISHED}','{BASELINE.split('|')[2]}');"""
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 MODULES = ("check_feed_access.py", "etl.py", "live_alert.py", "live_feed.py", "live_job.py",
            "live_projection.py", "live_replay.py", "live_source.py", "refresh.py", "stream_extract.py")
@@ -40,6 +43,11 @@ CURSORS = """pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     SELECT string_agg(concat_ws('|',table_name,dump_id,lines_done), E'\n' ORDER BY table_name COLLATE "C")
     FROM public.mb_import_cursor), 'UTF8')), 'hex')"""
 MIRROR_SCHEMA = {
+    "0001_mb_mirror.sql": "047b8ddb3028503811f31c8384b0de2b1d55dfe0305d5a8abe78d95629a05de2",
+    "0014_mb_import_resume_dlq.sql": "aa278e6ea3d1b104e38f6250a71909949a903f23bc8ef31efed6eb48cc42cb67",
+    "0016_mb_track.sql": "cbe47051a2c03aa3dd727ed0b62235c3277318cc99ce4261a0940bcdd047c29d",
+    "0017_mb_replication_packet_ledger.sql": "e16f45cfaccf7218265808ac9b6d8a5538b9ec75e713d61c710d87ec857cbe1c",
+    "0030_mb_mirror_w6b.sql": "8b6ac63e26c45b34db151e8c1e0ef703d630b7993c7162cb819e3e2ff04543a1",
     "0064_mb_cc0_refresh_state.sql": "01c4e5389b2a8f7a3c06e3d72e45a4e8e65818b8861f720574b123182b440df9",
     "0065_mb_mirror_slim.sql": "c0e8c4fe4c13a9fe1f0255d93fcd115cd7a879906d3503844def8132b285a93d",
     "0070_mb_recording_credits.sql": "1c02beb2effc873918a7e3c8f1990371f9535244febc32046f61d2df0a91139e",
@@ -58,9 +66,36 @@ MIRROR_SCHEMA = {
     "0100_mb_credit_and_year_indexes.sql": "5d845de764aea56df567b4889a8a343037f86dcba43c1d198d3487493bcf7436",
     "0105_mb_track_title.sql": "0e1d7aa7a22c58875b04b497793f59e92239597bcf8c83912e5b4b44eb6bcdfc",
 }
+# Every object, as OBJECTS reads it, that the runner's ledger and the mirror migrations through each file make in an
+# empty PostgreSQL 18 database. A bootstrap that stopped part way holds exactly these.
+MIRROR_OBJECTS = {
+    "0001_mb_mirror.sql": "eb8be3d53aebd132a73fdb9722193d47801752a4461d1cbd8da234789f488477",
+    "0014_mb_import_resume_dlq.sql": "aabd5f350de5595c34b6d7c1e1c88d2bebc52335924f46101d9149dd93f62cd0",
+    "0016_mb_track.sql": "bc67b3ba93e4dfbb4a5c91cb6e3a6087107bd56782e007424886e2c463569bcc",
+    "0017_mb_replication_packet_ledger.sql": "b0192d46ab79c4fbfebe6a4d331954cee28ed1354241f9cca20563c08a71830b",
+    "0030_mb_mirror_w6b.sql": "91b24cb337efc5611820a17af0f4fd265891b17eba62bb32bfb020da0829d458",
+    "0064_mb_cc0_refresh_state.sql": "e5449f9a7588dcef8e4bb114ca72c29e3d27268c5b8db974056769fddecbedac",
+    "0065_mb_mirror_slim.sql": "1a2422a02e254a8956f978c34d20dfb2cda8b6fa7be960883921459776498677",
+    "0070_mb_recording_credits.sql": "2d1b36a2a7f3b1f5c2c7851126e42643d3983c84108e73d2eff32138a13a70e1",
+    "0071_mb_url_link_indexes.sql": "8f8377be786498bc6f481b3a364525f5c9dd7947a4381395b46ce3cf4c958e4e",
+    "0077_mb_search_views.sql": "0493e0184b4dd32008ed0413131423029ffe1d0d14872b875c7659fdeb7eee83",
+    "0078_mb_suggest_indexes.sql": "fbe35fd2d4bde0fa2f85ad73321a2a7b540a97ce21956c5463ecd8f63811e38b",
+    "0079_mb_drop_narrow_prefix_indexes.sql": "b0f859f3355024a794a06a2b05e0ae7eef80f090fa21278beed02bc7c14078b9",
+    "0080_mb_release_artist_covering_index.sql": "b01d4e93453270f05409920bc32e29d3b33a3d98e5a0603d28e883dfc0315f7c",
+    "0081_mb_search_track_next.sql": "82fed9b2bd4bf51532ca3353dc783c735e839c780493074c01a57dee4f68fa79",
+    "0083_mb_search_track_swap.sql": "b01d4e93453270f05409920bc32e29d3b33a3d98e5a0603d28e883dfc0315f7c",
+    "0086_mb_recording_credit.sql": "f8547ca081ed07f6197b16d95e885de40072c7f862c9d39b9fd1c4717624a5fd",
+    "0087_mb_mirror_extras.sql": "dbfac54d26cb4f065d10c3350496dd2640f79b374019400406b95b90038f298b",
+    "0088_mb_recording_display_title.sql": "33fa6973e6e68a76138483b70087e1b77248fe6ad20d7b5c3b85d2155b60a80e",
+    "0091_mb_release_barcode.sql": "be3051fc1b52f37007e18e442360e160037e9e27f7a440d69aa7ab2675ecf679",
+    "0097_mb_release_label_by_label.sql": "fdd5a5e9349c61f76106a83370e078a3e84f1193f81d69b9785f7c41e41eb1ae",
+    "0100_mb_credit_and_year_indexes.sql": "d7535b7eefad1c64c1dd111e07c8b927909eea63bf44334b2f49cc4b561729a5",
+    "0105_mb_track_title.sql": "d7535b7eefad1c64c1dd111e07c8b927909eea63bf44334b2f49cc4b561729a5",
+}
 DISK_CAP = 50 * 1024 ** 3
-# titles-clear's export and clear each read or rewrite every titled row. The server cancels either statement at
-# this limit; psql waits a minute longer, for connecting and its transaction's short statements.
+# titles-clear's export and clear each read or rewrite every titled row, and a mirror without the checkpoint table is
+# read whole before it takes the seed. The server cancels such a statement at this limit; psql waits a minute
+# longer, for connecting and its transaction's short statements.
 TITLES_STATEMENT_LIMIT = 20 * 60
 TITLES_CLIENT_LIMIT = TITLES_STATEMENT_LIMIT + 60
 TITLE_CAP = 2 << 30
@@ -90,6 +125,21 @@ MIRROR_METRICS = """SELECT json_build_object(
     'inactive_slots', (SELECT count(*) FROM pg_catalog.pg_replication_slots WHERE NOT active),
     'read_at', floor(extract(epoch FROM pg_catalog.now()))::bigint)"""
 RUNNER = (".github/scripts/apply_migration.py", ".github/scripts/migration_history.py", "migrations/manifest.toml")
+# The runner commits its ledger table in a transaction of its own, before the migration's. On a database without the
+# ledger, a refused or interrupted first migration would leave only that table, and the database would never read as
+# new again. There the runner's own statements run in one transaction.
+WITH_LEDGER = """import os, sys
+sys.path.insert(0, ".github/scripts")
+import apply_migration as runner
+file, applied_by, *record_only = sys.argv[1:]
+try:
+    sql, name, _, target = runner.compose(file, "migrations/manifest.toml", applied_by, bool(record_only),
+                                          expect_database="postgres")
+    runner.psql(runner.connection_env(os.environ["DATABASE_URL"]), runner.ddl_sql("postgres") + sql, True)
+except runner.ApplyError as error:
+    sys.exit(f"apply-migration: {error}" + (f" [{error.reason}]" if error.reason else ""))
+print(f"apply-migration: {name} ({target}) recorded for {applied_by}")
+"""
 APPROVALS = "containers/mb-import/mirror-approvals.json"
 SELF = "containers/mb-import/staging_replay_deploy.py"
 MIRROR_MODES = ("mirror-plan", "mirror-record", "mirror-apply", "titles-clear")
@@ -107,6 +157,31 @@ SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     UNION ALL SELECT concat_ws('|','trg',c.relname,pg_catalog.pg_get_triggerdef(t.oid))
     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid WHERE {MB} AND NOT t.tgisinternal
     ) lines), 'UTF8')), 'hex')"""
+# Whether relation c holds a row, read without scanning past the first. Only inside a CASE does PostgreSQL run it
+# after the conditions that pick c.
+FILLED = """(pg_catalog.xpath('/row/n/text()', pg_catalog.query_to_xml(pg_catalog.format(
+    'SELECT count(*) n FROM (SELECT FROM %s LIMIT 1) s', c.oid::pg_catalog.regclass), false, true, '')))[1]::text = '1'"""
+# A digest of every object some role made in this database, by kind and qualified name: initdb's own take OIDs below
+# 16384. Sessions leave their temporary schemas behind, so those do not count. TOAST storage and the triggers
+# PostgreSQL makes for constraints are named by OID, so they are left to the tables and constraints they belong to, as
+# enum labels are left to their type. PostgreSQL names large objects by pg_largeobject, not by the catalog listing them.
+OBJECTS = """pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(coalesce((
+    SELECT string_agg(CASE WHEN c.relnamespace = 'pg_catalog'::pg_catalog.regnamespace AND c.relkind = 'r'
+        AND NOT c.relisshared AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
+        AND EXISTS (SELECT FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'oid')
+    THEN (pg_catalog.xpath('/row/s/text()', pg_catalog.query_to_xml(pg_catalog.format(
+        'SELECT string_agg(l, pg_catalog.chr(10) ORDER BY l COLLATE "C") s FROM pg_catalog.%I x, '
+        'pg_catalog.pg_identify_object(%s, x.oid, 0) i, pg_catalog.concat(i.type, ''|'', i.identity) l '
+        'WHERE x.oid >= 16384%s', c.relname, CASE c.relname WHEN 'pg_largeobject_metadata'
+            THEN 'pg_catalog.pg_largeobject'::pg_catalog.regclass::pg_catalog.oid ELSE c.oid END, CASE c.relname
+            WHEN 'pg_namespace' THEN ' AND x.nspname !~ ''^pg_(toast_)?temp_[0-9]+$'''
+            WHEN 'pg_class' THEN ' AND x.relnamespace <> ''pg_toast''::pg_catalog.regnamespace'
+            WHEN 'pg_trigger' THEN ' AND NOT x.tgisinternal' WHEN 'pg_enum' THEN ' AND false' ELSE '' END),
+        false, true, '')))[1]::text END, pg_catalog.chr(10) ORDER BY c.relname COLLATE "C")
+    FROM pg_catalog.pg_class c), ''), 'UTF8')), 'hex')"""
+NOTHING = hashlib.sha256(b"").hexdigest()
+# The receipts' author on a mirror that the mirror steps built from a new database.
+BOOTSTRAP = "mb-mirror-bootstrap"
 
 
 class Refused(Exception):
@@ -178,7 +253,18 @@ def sql(env, statement, *, variables=(), begin=nullcontext(), timeout=30):
                    data=statement.encode(), begin=begin, timeout=timeout).decode().strip()
 
 
-def mirror_state(env):
+def mirror_state(env, entries=None):
+    """An imported mirror's checkpoint: its row, "" without one, or "absent" without its table. Only the mirror steps,
+    which pass the manifest's mirror `entries`, accept a database nothing was imported into: see new_state."""
+    database, imported = sql(env, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
+        SET LOCAL search_path = pg_catalog;
+        SELECT current_database(), EXISTS (SELECT FROM pg_catalog.pg_class c
+            WHERE CASE WHEN c.oid = pg_catalog.to_regclass('public.mb_import_cursor') THEN {FILLED} END);
+        ROLLBACK;""").split("|")
+    require(database == "postgres", "unexpected_mirror_database")
+    if imported != "t":
+        require(entries is not None, "mirror_not_imported")
+        return new_state(env, entries)
     result = sql(env, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
         SELECT current_database(), {CURSORS}, to_regclass('{CHECKPOINT}') IS NOT NULL;
         ROLLBACK;""")
@@ -188,6 +274,50 @@ def mirror_state(env):
     return sql(env, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
         SELECT sequence,schema_sequence,snapshot_sha256 FROM {CHECKPOINT} WHERE singleton;
         ROLLBACK;""")
+
+
+def new_state(env, entries):
+    """ "new" for a database holding nothing any role made, or exactly the objects of the mirror migrations that
+    bootstrap steps applied and none of their rows but 0001's import state; "seeded" once the bootstrap seeded the
+    checkpoint. A database without mirror tables, or with an empty checkpoint, may hold anything, so neither reads as
+    new by itself."""
+    objects, filled, ledger = sql(env, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='15s';
+        SET LOCAL search_path = pg_catalog;
+        SELECT {OBJECTS}, (SELECT string_agg(c.relname, ' ') FROM pg_catalog.pg_class c
+                        WHERE CASE WHEN {MB} AND c.relkind IN ('r','p') THEN {FILLED} END),
+            pg_catalog.to_regclass('public.schema_migrations') IS NOT NULL AND
+            pg_catalog.to_regclass('public.mb_import_state') IS NOT NULL;
+        ROLLBACK;""").split("|")
+    if objects == NOTHING:
+        return "new"
+    filled = set(filled.split())
+    require(ledger == "t" and filled <= {"mb_import_state", "mb_cc0_refresh_state"}, "unexpected_mirror_database")
+    authored, untouched = sql(env, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
+        SELECT (SELECT bool_and(applied_by ~ '^{BOOTSTRAP} [a-f0-9]{{40}}$') FROM public.schema_migrations),
+            (SELECT count(*) FROM public.mb_import_state WHERE id = 1 AND last_packet = 0 AND last_applied_at IS NULL);
+        ROLLBACK;""").split("|")
+    seeded = "mb_cc0_refresh_state" in filled
+    plan = mirror_plan(env, entries)
+    require(authored == "t" and untouched == "1" and not plan["record"] and
+            objects == MIRROR_OBJECTS.get(plan["schema"]) and
+            (not seeded or sql(env, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
+                SELECT sequence,schema_sequence,snapshot_sha256 FROM {CHECKPOINT} WHERE singleton;
+                ROLLBACK;""") == BASELINE), "unexpected_mirror_database")
+    return "seeded" if seeded else "new"
+
+
+def moved(env):
+    """Whether a mirror without the checkpoint table once had it, so may be past the seed: a receipt for the table's
+    migration, or a row that replay or the export refresh stamped with a packet's time, which is later than the seed's,
+    where the import stamps its dump's. Moves that only deleted rows leave no trace; replay then stops at the first
+    packet that needs a deleted row."""
+    ledger = sql(env, "SELECT to_regclass('public.schema_migrations') IS NOT NULL;") == "t"
+    receipts = sql(env, """BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
+        SELECT file FROM public.schema_migrations; ROLLBACK;""").split() if ledger else []
+    later = " OR ".join(f"EXISTS (SELECT FROM public.mb_{name} WHERE updated_at > '{PUBLISHED}')" for name in TABLES)
+    return any(file >= Path(MIGRATION).name for file in receipts) or sql(env, f"""BEGIN READ ONLY;
+        SET LOCAL statement_timeout='{TITLES_STATEMENT_LIMIT}s'; SELECT {later}; ROLLBACK;""",
+        timeout=TITLES_CLIENT_LIMIT) != "f"
 
 
 def source_state(remote):
@@ -365,8 +495,7 @@ def migrate(env, remote, role, read):
     migration = read(MIGRATION)
     require(hashlib.sha256(migration).hexdigest() == MIGRATION_SHA, "unexpected_migration")
     create = migration.decode() if remote == "absent" else ""
-    seed = f"""INSERT INTO {CHECKPOINT} VALUES
-        (true,190836,31,'2026-11-28T00:22:06.607977Z','{BASELINE.split('|')[2]}');""" if create else ""
+    seed = SEED if create else ""
     tables = ",".join(f"public.mb_{name}" for name in TABLES)
     sql(env, f"""BEGIN; SET LOCAL lock_timeout='10s'; SET LOCAL statement_timeout='15s';
         LOCK TABLE public.mb_import_cursor IN SHARE MODE;
@@ -391,6 +520,18 @@ READERS = f"""SELECT pg_catalog.format('GRANT SELECT ON {CHECKPOINT} TO %s',
         WHERE c.oid = 'public.mb_track'::pg_catalog.regclass AND x.privilege_type = 'SELECT'
           AND x.grantee NOT IN (0, c.relowner) AND x.grantee <> :'replay_role'::pg_catalog.regrole
         HAVING count(*) > 0 \\gexec"""
+
+
+def seed(env):
+    """Seed a bootstrapped mirror's checkpoint before anything is imported, so no imported mirror lacks one."""
+    sql(env, f"""BEGIN; SET LOCAL lock_timeout='10s'; SET LOCAL statement_timeout='15s';
+        LOCK TABLE public.mb_import_cursor, public.mb_import_state, {CHECKPOINT} IN SHARE MODE;
+        DO $$ BEGIN IF current_database() <> 'postgres' OR EXISTS (SELECT FROM public.mb_import_cursor)
+            OR EXISTS (SELECT FROM {CHECKPOINT}) OR NOT EXISTS (SELECT FROM public.mb_import_state
+                WHERE id = 1 AND last_packet = 0 AND last_applied_at IS NULL)
+            THEN RAISE EXCEPTION 'mirror is not new'; END IF; END $$;
+        {SEED}
+        COMMIT;""", begin=unstopped("stopped_during_mirror_step"))
 
 
 def publish(path, content, mode=0o644):
@@ -557,7 +698,7 @@ def mirror_plan(env, entries):
             "apply": entries[done:], "database_bytes": int(size), "largest_table_bytes": int(largest)}
 
 
-def apply_migration(read, ref, env, file, record_only):
+def apply_migration(read, ref, env, file, record_only, author="mb-mirror-migrate"):
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         for path in (*RUNNER, f"migrations/{file}"):
@@ -566,7 +707,9 @@ def apply_migration(read, ref, env, file, record_only):
         user, password = (urllib.parse.quote(env[key], safe="") for key in ("PGUSER", "PGPASSWORD"))
         url = f"postgresql://{user}:{password}@{env['PGHOST']}:5432/postgres?sslmode=verify-full"
         args = ["python3", "-E", "-s", "-B", ".github/scripts/apply_migration.py", "--file", f"migrations/{file}",
-                "--applied-by", f"mb-mirror-migrate {ref}", "--expect-database", "postgres"]
+                "--applied-by", f"{author} {ref}", "--expect-database", "postgres"]
+        if sql(env, "SELECT to_regclass('public.schema_migrations') IS NOT NULL;") != "t":
+            args = ["python3", "-E", "-s", "-B", "-c", WITH_LEDGER, f"migrations/{file}", f"{author} {ref}"]
         with unstopped("stopped_during_mirror_step"):
             runner = subprocess.Popen(args + (["--record-only"] if record_only else []), stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, text=True, env={**ENV, "DATABASE_URL": url}, cwd=root)
@@ -574,10 +717,10 @@ def apply_migration(read, ref, env, file, record_only):
         require(runner.returncode == 0, f"runner_refused_{file}")
 
 
-def quiet(migrator, remote):
+def quiet(migrator, remote, entries):
     for unit in (SERVICE, TIMER, "nntunev2-mb-refresh.service", "nntunev2-mb-refresh.timer"):
         require(unit_off(unit), "competing_service_active")
-    require(remote is None or mirror_state(migrator) == remote, "replay_checkpoint_moved")
+    require(remote is None or mirror_state(migrator, entries) == remote, "replay_checkpoint_moved")
 
 
 def approved(read, mode, digest, planned_ref):
@@ -633,10 +776,22 @@ def mirror(mode, ref, proof, read, migrator):
 
 def locked_mirror(mode, ref, read, migrator, issued, receipt):
     entries = mirror_entries(read)
-    quiet(migrator, None)
-    remote = mirror_state(migrator)
+    quiet(migrator, None, entries)
+    remote = mirror_state(migrator, entries)
+    # Only apply creates an imported mirror's checkpoint, seeded; these steps would leave it empty.
+    require(remote != "absent", "mirror_checkpoint_absent")
     owner = sql(migrator, "SELECT current_user;")
-    plan = mirror_plan(migrator, entries)
+    if remote == "new" and sql(migrator, "SELECT to_regclass('public.mb_import_state') IS NULL;") == "t":
+        require(all(file in MIRROR_SCHEMA for file, _ in entries), "unpinned_mirror_migration")
+        plan = {"schema": None, "recorded": [], "record": [], "apply": entries, "database_bytes": 0,
+                "largest_table_bytes": 0}
+    else:
+        plan = mirror_plan(migrator, entries)
+    # After each of its migrations a bootstrap's database must still read as new.
+    require(remote not in ("new", "seeded") or all(file in MIRROR_OBJECTS for file, _ in entries),
+            "unpinned_mirror_migration")
+    # A bootstrap seeds the checkpoint after its migrations and before anything is imported.
+    plan["seed"] = remote == "new"
     sizes = ("database_bytes", "largest_table_bytes")
     state = {key: value for key, value in plan.items() if key not in sizes}
     code = [hashlib.sha256(read(path)).hexdigest() for path in (*RUNNER, SELF)]
@@ -652,19 +807,26 @@ def locked_mirror(mode, ref, read, migrator, issued, receipt):
     require(approved(read, mode, digest, issued["ref"]), "plan_not_approved_on_main")
     if mode == "titles-clear":
         clear_titles(migrator, remote)
-        quiet(migrator, remote)
+        quiet(migrator, remote, entries)
         return
     step = plan["record"] if mode == "mirror-record" else plan["apply"]
-    require(bool(step) and not (mode == "mirror-apply" and plan["record"]), "nothing_to_do_in_this_step")
+    seeding = mode == "mirror-apply" and plan["seed"]
+    require((bool(step) or seeding) and not (mode == "mirror-apply" and plan["record"]), "nothing_to_do_in_this_step")
+    author = BOOTSTRAP if remote in ("new", "seeded") else "mb-mirror-migrate"
     for file, sha in step:
-        quiet(migrator, remote)
+        quiet(migrator, remote, entries)
         require((DEPLOY / ARMED).exists(), "stopped_during_mirror_step")
-        apply_migration(read, ref, migrator, file, mode == "mirror-record")
+        apply_migration(read, ref, migrator, file, mode == "mirror-record", author)
         after = mirror_plan(migrator, entries)
         require(after["schema"] == (plan["schema"] if mode == "mirror-record" else file) and
                 after["recorded"][-1:] == [(file, sha)], "readback_mismatch")
-    quiet(migrator, remote)
-    print(json.dumps({"applied": [file for file, _ in step], **after}))
+    if seeding:
+        quiet(migrator, remote, entries)
+        seed(migrator)
+        remote = "seeded"
+    quiet(migrator, remote, entries)
+    print(json.dumps({"applied": [file for file, _ in step], **({"seeded": BASELINE} if seeding else {}),
+                      **mirror_plan(migrator, entries)}))
 
 
 def clear_titles(migrator, remote):
@@ -831,6 +993,7 @@ def run(request):
         # Released before install: the first cycle needs the replay lock and skips while it is held.
         with applier_locks():
             remote = mirror_state(migrator)
+            require(remote != "absent" or not moved(migrator), "checkpoint_table_dropped")
             local = source_state(remote)
             titles = None
             if remote != "absent":

@@ -302,12 +302,12 @@ def mirror_schema_pins():
     spec = importlib.util.spec_from_file_location("staging_replay_deploy", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.SCHEMA, module.MIRROR_SCHEMA
+    return module.SCHEMA, module.MIRROR_SCHEMA, module.OBJECTS, module.MIRROR_OBJECTS
 
 
 def case_mirror_manifest(env):
     assert_frozen_mirror(REAL_MANIFEST)
-    schema_sql, pins = mirror_schema_pins()
+    schema_sql, pins, objects_sql, objects_pins = mirror_schema_pins()
 
     with fresh_database(env, "nntune_rt_mirror_ref") as (ref_env, _ref_url):
         for name, _sha in MIRROR_FILES:
@@ -333,6 +333,9 @@ def case_mirror_manifest(env):
             assert receipts(menv) == expected, f"ledger prefix after {name}"
             assert count(menv, "public.schema_migrations") == str(index)
             assert mirror_seed(menv) == reference_seed, f"seed parity after {name}"
+            assert _base().scalar(menv, "BEGIN READ ONLY; SET LOCAL search_path = pg_catalog; "
+                                  f"SELECT {objects_sql}; ROLLBACK;") == objects_pins.get(name), \
+                f"MIRROR_OBJECTS pin differs from the objects after {name}"
             prefix_catalog = catalog_fingerprint(menv)
             prefix_rows = receipt_rows(menv)
             with tempfile.TemporaryDirectory() as tmp:

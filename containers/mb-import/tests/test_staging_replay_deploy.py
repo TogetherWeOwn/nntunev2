@@ -48,7 +48,7 @@ class StagingTest(unittest.TestCase):
         with patch.object(deploy, "MIRROR_HOST_SHA", hashlib.sha256(config["host"].encode()).hexdigest()):
             env = deploy.connection(config, "replay")
         self.assertEqual((env["PGDATABASE"], env["PGSSLMODE"]), ("postgres", "verify-full"))
-        with patch.object(deploy, "sql", return_value=f"nntunev2_staging|{deploy.CURSOR_SHA}|f"):
+        with patch.object(deploy, "sql", return_value="nntunev2_staging|t"):
             with self.assertRaisesRegex(deploy.Refused, "unexpected_mirror_database"):
                 deploy.mirror_state(env)
 
@@ -68,7 +68,9 @@ class StagingTest(unittest.TestCase):
                 patch.object(deploy, "mirror_state", return_value="absent"),
                 patch.object(deploy, "source_state", return_value=deploy.BASELINE),
                 patch.object(deploy, "runtime_role", return_value="replay"),
-                patch.object(deploy, "sql", return_value="migrator"), patch.object(deploy, "settled", return_value=0),
+                patch.object(deploy, "sql", side_effect=lambda env, statement, **_:
+                             "f" if "updated_at >" in statement else "migrator"),
+                patch.object(deploy, "settled", return_value=0),
                 patch.object(deploy, "migrate") as migrate, patch.object(deploy, "install") as install,
                 patch.object(deploy, "stop") as stop,
             ):
@@ -615,7 +617,7 @@ class StagingTest(unittest.TestCase):
             if "to_regclass" in statement:
                 return f"{'t' if ledger else 'f'}|1|{deploy.MIRROR_SCHEMA[entries[1][0]]}|1|1"
             return "\n".join(" ".join(row) for row in ledger)
-        def runner(read, ref, env, file, record_only):
+        def runner(read, ref, env, file, record_only, *_):
             if file in stop_in:
                 rollback()
             ledger.append(next(entry for entry in entries if entry[0] == file))
@@ -1064,7 +1066,7 @@ os._exit(0)"""
             if "to_regclass" in statement:
                 return f"{'t' if db['ledger'] else 'f'}|1|{db['schema']}|1|1"
             return "\n".join(" ".join(row) for row in db["ledger"])
-        def runner(read, ref, env, file, record_only):
+        def runner(read, ref, env, file, record_only, *_):
             if db["fail"] == "silent":
                 return
             if not record_only:
@@ -1146,6 +1148,214 @@ os._exit(0)"""
             with self.assertRaisesRegex(deploy.Refused, "incorrect_plan_argument"):
                 deploy.parse(f"mirror-apply {'a' * 40}")
 
+    def test_only_the_mirror_steps_build_and_seed_a_new_database(self):
+        entries = [("0001_mb_mirror.sql", "1" * 64), ("0064_mb_cc0_refresh_state.sql", "2" * 64),
+                   ("0065_mb_mirror_slim.sql", "3" * 64)]
+        db = {"objects": deploy.NOTHING, "ledger": [], "schema": None, "rows": set(), "state": "untouched", "checkpoint": "",
+              "writes": [], "fail": None}
+        def sql(env, statement, **_):
+            if "current_user;" in statement:
+                return "migrator"
+            if "mb_import_cursor') THEN" in statement:
+                return "postgres|f"
+            if "oid >= 16384" in statement:
+                return f"{db['objects']}|{' '.join(db['rows'])}|{'t' if db['ledger'] else 'f'}"
+            if "applied_by ~" in statement:
+                authored = all(author.startswith(f"{deploy.BOOTSTRAP} ") for *_, author in db["ledger"])
+                return f"{'t' if authored else 'f'}|{int(db['state'] == 'untouched')}"
+            if "mb_import_state') IS NULL" in statement:
+                return "f" if db["ledger"] else "t"
+            if "pg_database_size" in statement:
+                return f"{'t' if db['ledger'] else 'f'}|1|{db['schema']}|1|1"
+            if "file || ' ' || sha256" in statement:
+                return "\n".join(f"{file} {sha}" for file, sha, _ in db["ledger"])
+            if "WHERE singleton" in statement:
+                return db["checkpoint"]
+            self.assertIn(deploy.SEED, statement)
+            if db["fail"] == "seed":
+                raise deploy.Refused("psql_failed")
+            db["writes"].append("seed")
+            db["rows"].add("mb_cc0_refresh_state")
+            db["checkpoint"] = deploy.BASELINE
+            return ""
+        def runner(read, ref, env, file, record_only, author):
+            self.assertFalse(record_only)
+            db["writes"].append(file)
+            db.update(objects=deploy.MIRROR_OBJECTS[file], schema=deploy.MIRROR_SCHEMA[file])
+            db["ledger"].append((*next(entry for entry in entries if entry[0] == file), f"{author} {ref}"))
+            db["rows"].add("mb_import_state")
+            if db["fail"] == file:
+                raise deploy.Refused("client_lost_after_commit")
+        approvals = []
+        def read(path):
+            if path == deploy.APPROVALS:
+                return json.dumps({"approvals": approvals}).encode()
+            return INSTALLED.get(path, b"")
+        def plan():
+            with patch("builtins.print") as printed:
+                deploy.mirror("mirror-plan", "a" * 40, None, read, env)
+            issued = json.loads(printed.call_args.args[0])
+            approvals.append({"mode": "mirror-apply", "plan": issued["plan"], "ref": "a" * 40, "verdict": "approve",
+                              "model": "m", "reference": "r"})
+            return issued
+        def apply(issued):
+            deploy.mirror("mirror-apply", "c" * 40, issued["plan"], read, env)
+        env = {"PGHOST": "mirror", "PGUSER": "migrator"}
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work)
+        with (
+            patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "mirror_entries", return_value=entries),
+            patch.object(deploy, "unit_off", return_value=True), patch.object(deploy, "sql", side_effect=sql),
+            patch.object(deploy, "apply_migration", side_effect=runner),
+            patch.object(deploy, "APPLIER_LOCKS", (Path(work) / "replay.lock", Path(work) / "absent" / "refresh.lock")),
+            patch.object(deploy, "command", return_value=b"LoadState=not-found\n"), patch("builtins.print"),
+        ):
+            (Path(work) / deploy.ARMED).touch()
+            # plan and apply never write a database nothing was imported into.
+            with self.assertRaisesRegex(deploy.Refused, "mirror_not_imported"):
+                deploy.mirror_state(env)
+            issued = plan()
+            self.assertEqual((issued["apply"], issued["record"], issued["seed"]),
+                             ([list(entry) for entry in entries], [], True))
+            # A step cut short after its second migration committed leaves the rest, and the seed, to a fresh plan.
+            db["fail"] = entries[1][0]
+            with self.assertRaisesRegex(deploy.Refused, "client_lost_after_commit"):
+                apply(issued)
+            db["fail"] = "seed"
+            issued = plan()
+            self.assertEqual((issued["apply"], issued["seed"]), ([list(entries[2])], True))
+            with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
+                apply(issued)
+            db["fail"] = None
+            issued = plan()
+            self.assertEqual((issued["apply"], issued["seed"]), ([], True))
+            apply(issued)
+            self.assertEqual(db["writes"], [file for file, _ in entries] + ["seed"])
+            self.assertTrue(all(author == f"{deploy.BOOTSTRAP} {'c' * 40}" for *_, author in db["ledger"]))
+            self.assertEqual(deploy.mirror_state(env, entries), "seeded")
+            issued = plan()
+            self.assertEqual((issued["apply"], issued["seed"]), ([], False))
+            with self.assertRaisesRegex(deploy.Refused, "nothing_to_do_in_this_step"):
+                apply(issued)
+            # Only an untouched database or one the bootstrap alone wrote reads as new; nothing else is written.
+            for change in ({"rows": {"mb_import_state", "mb_track"}}, {"state": "imported"},
+                           {"checkpoint": "190900|31|" + "b" * 64},
+                           {"ledger": [(file, sha, f"someone {'c' * 40}") for file, sha, _ in db["ledger"]]},
+                           {"ledger": db["ledger"][:1]}, {"ledger": [], "rows": set()}, {"objects": "0" * 64}):
+                kept = {key: db[key] for key in change}
+                db.update(change)
+                with self.assertRaisesRegex(deploy.Refused, "unexpected_mirror_database"):
+                    plan()
+                db.update(kept)
+            # An object made between plan and apply stops apply before it writes.
+            db.update(objects=deploy.NOTHING, ledger=[], schema=None, rows=set(), checkpoint="", writes=[],
+                      fail=entries[0][0])
+            with self.assertRaisesRegex(deploy.Refused, "client_lost_after_commit"):
+                apply(plan())
+            db["fail"] = None
+            issued = plan()
+            db["objects"] = "0" * 64
+            with self.assertRaisesRegex(deploy.Refused, "unexpected_mirror_database"):
+                apply(issued)
+            self.assertEqual(db["writes"], [entries[0][0]])
+            # A writer that starts during the bootstrap stops it before its next migration.
+            db.update(objects=deploy.NOTHING, ledger=[], schema=None, rows=set(), checkpoint="", writes=[])
+            issued = plan()
+            moved = runner
+            def importing(*args):
+                moved(*args)
+                db["rows"].add("mb_track")
+            with patch.object(deploy, "apply_migration", side_effect=importing), \
+                    self.assertRaisesRegex(deploy.Refused, "unexpected_mirror_database"):
+                apply(issued)
+            self.assertEqual(db["writes"], [entries[0][0]])
+
+    def test_a_refused_first_migration_leaves_a_new_database_new(self):
+        # The real runner, against a psql that commits each session it accepts and refuses pg_trgm until granted.
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work)
+        db = work / "db.json"
+        db.write_text(json.dumps({"denied": True, "committed": []}))
+        (work / "psql").write_text(f"""#!{sys.executable}
+import json, sys
+state = json.load(open({str(db)!r}))
+session = sys.stdin.read()
+if "--single-transaction" not in sys.argv or state["denied"] and "CREATE EXTENSION" in session:
+    sys.exit("permission denied to create extension")
+state["committed"].append(session)
+json.dump(state, open({str(db)!r}, "w"))
+""")
+        (work / "psql").chmod(0o755)
+        root = Path(__file__).resolve().parents[3]
+        committed = lambda: json.loads(db.read_text())["committed"]
+        def ledger(env, statement, **_):
+            self.assertEqual(statement, "SELECT to_regclass('public.schema_migrations') IS NOT NULL;")
+            return "t" if any("public.schema_migrations" in session for session in committed()) else "f"
+        def apply(file):
+            deploy.apply_migration(lambda path: (root / path).read_bytes(), "c" * 40,
+                                   {"PGHOST": "mirror", "PGUSER": "migrator", "PGPASSWORD": "p"}, file, False,
+                                   deploy.BOOTSTRAP)
+        with (
+            patch.object(deploy, "DEPLOY", work), patch.object(deploy, "sql", side_effect=ledger),
+            patch.object(deploy, "ENV", {**deploy.ENV, "PATH": f"{work}:/usr/bin:/bin"}), patch("builtins.print"),
+        ):
+            (work / deploy.ARMED).touch()
+            with self.assertRaisesRegex(deploy.Refused, "runner_refused_0001_mb_mirror.sql"):
+                apply("0001_mb_mirror.sql")
+            self.assertEqual(committed(), [])
+            # With the privilege granted, the retry commits the ledger, the migration and its receipt together.
+            db.write_text(json.dumps({"denied": False, "committed": []}))
+            apply("0001_mb_mirror.sql")
+            [session] = committed()
+            for part in ("CREATE TABLE IF NOT EXISTS public.schema_migrations", 'CREATE EXTENSION IF NOT EXISTS "pg_trgm"',
+                         "INSERT INTO public.schema_migrations"):
+                self.assertIn(part, session)
+            # Once the ledger exists, the runner runs as it always does.
+            apply("0014_mb_import_resume_dlq.sql")
+            self.assertEqual(len(committed()), 3)
+
+    def test_an_imported_mirror_never_takes_a_seed_it_may_have_replayed_past(self):
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work)
+        config = Mock()
+        config.lstat.return_value = SimpleNamespace(st_uid=0, st_mode=0o600)
+        config.is_symlink.return_value = False
+        config.read_bytes.return_value = b"{}"
+        mirror = {"ledger": None, "later": "f"}
+        def sql(env, statement, **_):
+            if "schema_migrations') IS NOT NULL;" in statement:
+                return "f" if mirror["ledger"] is None else "t"
+            if "FROM public.schema_migrations" in statement:
+                return "\n".join(mirror["ledger"])
+            return mirror["later"] if "updated_at >" in statement else "migrator"
+        with (
+            patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
+            patch.object(deploy, "revision", return_value=INSTALLED.get),
+            patch.multiple(deploy, unit_off=Mock(return_value=True), check_credentials=DEFAULT,
+                           applier_locks=Mock(return_value=contextlib.nullcontext()),
+                           connection=Mock(side_effect=lambda config, role: {"PGHOST": "mirror", "PGUSER": role}),
+                           mirror_entries=Mock(return_value=[]), mirror_state=Mock(return_value="absent"),
+                           source_state=Mock(return_value=deploy.BASELINE), runtime_role=Mock(return_value="replay"),
+                           sql=Mock(side_effect=sql), settled=Mock(return_value=0), migrate=DEFAULT),
+            patch("builtins.print"),
+        ):
+            # Only apply creates an imported mirror's checkpoint table, and seeds it.
+            with self.assertRaisesRegex(deploy.Refused, "mirror_checkpoint_absent"):
+                deploy.run(f"mirror-plan {'a' * 40}")
+            # A receipt for the checkpoint's migration, or a row stamped after the seed, shows the mirror once had
+            # the table, so it may be past the seed: whatever its ledger, neither plan nor apply seeds it again.
+            moved = [(["0001_mb_mirror.sql", "0064_mb_cc0_refresh_state.sql"], "f"), (["0065_mb_mirror_slim.sql"], "f"),
+                     (None, "t"), ([], "t"), (["0001_mb_mirror.sql", "0030_mb_mirror_w6b.sql"], "t")]
+            for mirror["ledger"], mirror["later"] in moved:
+                for request in (f"plan {'a' * 40}", f"apply {'a' * 40} {'b' * 64}"):
+                    with self.assertRaisesRegex(deploy.Refused, "checkpoint_table_dropped"):
+                        deploy.run(request)
+            self.assertFalse((Path(work) / "plan.sha256").exists())
+            for mirror["ledger"] in (None, [], ["0001_mb_mirror.sql", "0030_mb_mirror_w6b.sql"]):
+                mirror["later"] = "f"
+                deploy.run(f"plan {'a' * 40}")
+                self.assertTrue((Path(work) / "plan.sha256").exists())
+            deploy.migrate.assert_not_called()
 
 @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
 class MirrorPostgresTest(unittest.TestCase):

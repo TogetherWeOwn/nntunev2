@@ -1264,7 +1264,7 @@ from `main`'s `containers/mb-import/staging_replay_deploy.py`.
 | Mode | Effect |
 |---|---|
 | `rollback` | Stops and disables the replay timer, withdraws every plan and keeps both checkpoints, without waiting for a running dispatch to finish |
-| `mirror-plan` | Read only: prints a single-use plan, the receipts to record and the migrations to apply |
+| `mirror-plan` | Read only: prints a single-use plan, the receipts to record, the migrations to apply and, on a new database, the checkpoint seed |
 | `mirror-record`, `mirror-apply` | Runs one step of that plan once `main` holds an approval for that mode and plan |
 | `titles-clear` | Backs up and clears every mirror track title and returns a titled store to format 2, under an approved `mirror-plan` |
 | `plan` | Read only on the mirror: prints the job install plan, which replaces any earlier one, and any track titles the store has not published, and notes when the mirror's writes had ended |
@@ -1338,9 +1338,9 @@ store, the restored store and the restored mirror, and compare the restored
 pair's links, as [replay](../containers/mb-import/README.md#live-data-feed-replay)
 shows. Stop where it finds the pair from opposite sides; otherwise run `titles` or
 `titles-clear` as it says, so the restored mirror serves the titles the current
-one did, then restart through `plan` and `apply`. A re-import into a new empty
-mirror has no supported route yet: `plan` and the mirror steps refuse an empty
-database, and no mode seeds the checkpoint table the manifest leaves empty
+one did, then restart through `plan` and `apply`. Without such a pair, re-import
+into a new database that the mirror steps build and seed before the import, and
+keep the old pair for rollback
 ([track titles](../containers/mb-import/README.md#track-titles-0105)).
 
 **Readers of the checkpoint.** A reader that prints a release's own track titles
@@ -1499,8 +1499,9 @@ seed and enables the timer. If it lists them again, retry as above.
    again; if that refuses `insufficient_host_headroom`, remove the unfinished
    directory as root while no dispatch runs, then retry.
 3. To retire the job code as well, revert only the job code on `main`, keep the
-   mirror migration and its `MIRROR_SCHEMA` pin, then `plan` and `apply`. Kept
-   job code names tracks again from a later export, as its notes describe.
+   mirror migration and its `MIRROR_SCHEMA` and `MIRROR_OBJECTS` pins, then
+   `plan` and `apply`. Kept job code names tracks again from a later export, as
+   its notes describe.
 
 ## Turnstile
 
