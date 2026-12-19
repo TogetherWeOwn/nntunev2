@@ -105,6 +105,15 @@ const RELEASE_EXISTS_SQL: &str = "SELECT 1 FROM mb_release WHERE mbid = $1::text
 
 const RELEASE_RECORDINGS_SQL: &str = include_str!("release_recordings.sql");
 
+const STATE_READABLE_SQL: &str = "SELECT coalesce(has_table_privilege(\
+     to_regclass('mb_cc0_refresh_state'), 'SELECT'), false)";
+
+/// The checkpoint and revision of a mirror whose state row (0106) vouches for its track titles.
+const PRINTED_TITLES_SQL: &str = "SELECT s.sequence, (j ->> 'revision')::bigint \
+     FROM mb_cc0_refresh_state s, to_jsonb(s) j \
+     WHERE s.singleton AND j ->> 'titles_sequence' = s.sequence::text \
+       AND j ->> 'revision' IS NOT NULL";
+
 const GROUP_EXISTS_SQL: &str = "SELECT 1 FROM mb_release_group WHERE mbid = $1::text::uuid";
 
 const GROUP_LOOKUP_SQL: &str =
@@ -396,8 +405,14 @@ fn lookup_cache_key(kind: Kind, mbid: &str) -> String {
     format!("mb:lookup:{}:{}", kind.as_str(), mbid.to_lowercase())
 }
 
-fn release_recordings_cache_key(release_mbid: &str) -> String {
-    format!("mb:release-recordings:{}", release_mbid.to_lowercase())
+fn release_recordings_cache_key(release_mbid: &str, titles: TrackTitles) -> String {
+    let key = format!("mb:release-recordings:{}", release_mbid.to_lowercase());
+    match titles {
+        TrackTitles::Recorded => key,
+        TrackTitles::Printed { sequence, revision } => {
+            format!("{key}:printed:{sequence}.{revision}")
+        }
+    }
 }
 
 fn release_group_cache_key(mbid: &str) -> String {
@@ -516,6 +531,15 @@ pub struct Release {
     pub release_type: Option<String>,
     pub year: Option<i16>,
     pub caa_url: Option<String>,
+}
+
+/// Use printed track titles only when `titles_sequence` matches the checkpoint.
+/// Missing or unreadable state falls back to recording titles.
+/// Cache by checkpoint and revision so a rename invalidates the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackTitles {
+    Recorded,
+    Printed { sequence: i64, revision: i64 },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -729,9 +753,14 @@ pub trait MbRepo {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<SearchHit>, RepoError>;
+    /// Read before a release's track list, so its cache key names the titles it holds.
+    async fn track_titles(&self) -> TrackTitles {
+        TrackTitles::Recorded
+    }
     async fn release_recordings(
         &self,
         release_mbid: &str,
+        titles: TrackTitles,
     ) -> Result<Option<Vec<Recording>>, RepoError>;
     async fn release_group(&self, mbid: &str) -> Result<Option<ReleaseGroup>, RepoError> {
         let _ = mbid;
@@ -1137,14 +1166,15 @@ pub async fn handle_release_recordings<R: MbRepo, C: SuccessCache>(
     if !is_valid_mbid(release_mbid) {
         return error_response(ApiError::invalid_request("invalid mbid (must be UUID)"));
     }
-    let key = release_recordings_cache_key(release_mbid);
+    let titles = repo.track_titles().await;
+    let key = release_recordings_cache_key(release_mbid, titles);
     if let Some(body) = cache.get(&key).await {
         if is_valid_cached_recordings(&body, release_mbid) {
             return success_response(body, LOOKUP_CACHE_TTL_S);
         }
     }
     let release_mbid = release_mbid.to_lowercase();
-    match repo.release_recordings(&release_mbid).await {
+    match repo.release_recordings(&release_mbid, titles).await {
         Ok(Some(mut recordings)) => {
             recordings.truncate(RELEASE_RECORDINGS_LIMIT);
             let body = serde_json::json!({
@@ -1639,6 +1669,25 @@ mod http_layer {
     }
 
     impl MbRepo for PgRepo {
+        async fn track_titles(&self) -> TrackTitles {
+            let Ok(client) = self.connect().await else {
+                return TrackTitles::Recorded;
+            };
+            let state = async {
+                let readable = client.query_one(STATE_READABLE_SQL, &[]).await.ok()?;
+                if !readable.try_get::<_, bool>(0).ok()? {
+                    return None;
+                }
+                let row = client.query_opt(PRINTED_TITLES_SQL, &[]).await.ok()??;
+                Some(TrackTitles::Printed {
+                    sequence: row.try_get(0).ok()?,
+                    revision: row.try_get(1).ok()?,
+                })
+            };
+            let state = with_db_deadline(Self::db_budget(), async { Ok(state.await) }).await;
+            state.ok().flatten().unwrap_or(TrackTitles::Recorded)
+        }
+
         async fn lookup(&self, kind: Kind, mbid: &str) -> Result<Option<Entity>, RepoError> {
             let outcome: Result<Option<Entity>, RepoError> = async {
                 let client = self.connect().await?;
@@ -1724,7 +1773,9 @@ mod http_layer {
         async fn release_recordings(
             &self,
             release_mbid: &str,
+            titles: TrackTitles,
         ) -> Result<Option<Vec<Recording>>, RepoError> {
+            let printed = matches!(titles, TrackTitles::Printed { .. });
             let outcome: Result<Option<Vec<Recording>>, RepoError> = async {
                 let client = self.connect().await?;
                 let exists = with_db_deadline(Self::db_budget(), async {
@@ -1739,7 +1790,7 @@ mod http_layer {
                 }
                 let rows = with_db_deadline(Self::db_budget(), async {
                     client
-                        .query(RELEASE_RECORDINGS_SQL, &[&release_mbid])
+                        .query(RELEASE_RECORDINGS_SQL, &[&release_mbid, &printed])
                         .await
                         .map_err(|_| RepoError::new(RepoStage::Query))
                 })
@@ -2610,6 +2661,7 @@ mod tests {
         async fn release_recordings(
             &self,
             release_mbid: &str,
+            _titles: TrackTitles,
         ) -> Result<Option<Vec<Recording>>, RepoError> {
             *self.recordings_calls.borrow_mut() += 1;
             *self.last_recordings_mbid.borrow_mut() = release_mbid.to_string();
@@ -2893,6 +2945,103 @@ mod tests {
         assert_eq!(resp.status, 404);
         assert_eq!(resp.cache_ttl, None);
         assert!(cache.puts.borrow().is_empty());
+    }
+
+    /// A mirror holding one recording that a release prints as `printed` while it vouches.
+    struct Printing {
+        titles: std::cell::Cell<TrackTitles>,
+        printed: RefCell<&'static str>,
+        reads: std::cell::Cell<u32>,
+    }
+
+    impl MbRepo for Printing {
+        async fn lookup(&self, _kind: Kind, _mbid: &str) -> Result<Option<Entity>, RepoError> {
+            Ok(None)
+        }
+        async fn search(
+            &self,
+            _kind: Kind,
+            _q: &str,
+            _limit: u32,
+            _offset: u32,
+        ) -> Result<Vec<SearchHit>, RepoError> {
+            Ok(Vec::new())
+        }
+        async fn track_titles(&self) -> TrackTitles {
+            self.titles.get()
+        }
+        async fn release_recordings(
+            &self,
+            release_mbid: &str,
+            titles: TrackTitles,
+        ) -> Result<Option<Vec<Recording>>, RepoError> {
+            self.reads.set(self.reads.get() + 1);
+            let title = match titles {
+                TrackTitles::Printed { .. } => *self.printed.borrow(),
+                TrackTitles::Recorded => "Song",
+            };
+            Ok(Some(vec![Recording {
+                mbid: "123e4567-e89b-12d3-a456-426614170001".into(),
+                release_mbid: Some(release_mbid.into()),
+                title: title.into(),
+                track_no: Some(1),
+                duration_ms: Some(123_000),
+                medium_no: Some(1),
+            }]))
+        }
+    }
+
+    #[test]
+    fn a_track_list_shows_vouched_titles_and_reads_a_rename_or_rollback_fresh() {
+        let mirror = Printing {
+            titles: std::cell::Cell::new(TrackTitles::Printed {
+                sequence: 7,
+                revision: 1,
+            }),
+            printed: RefCell::new("Song (Live)"),
+            reads: std::cell::Cell::new(0),
+        };
+        let cache = FakeCache::default();
+        let shown = || {
+            let resp = block_on(handle_release_recordings(&mirror, &cache, MBID));
+            assert_eq!(resp.status, 200, "{}", resp.body);
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap_or_default();
+            let title = body["recordings"][0]["title"].as_str().unwrap_or_default();
+            format!("{title} after {} reads", mirror.reads.get())
+        };
+        assert_eq!(shown(), "Song (Live) after 1 reads");
+        assert_eq!(shown(), "Song (Live) after 1 reads", "a warm hit");
+        // A packet renames the track: the revision moves, so the cached list is not served.
+        *mirror.printed.borrow_mut() = "Song (Live at Leeds)";
+        mirror.titles.set(TrackTitles::Printed {
+            sequence: 8,
+            revision: 2,
+        });
+        assert_eq!(shown(), "Song (Live at Leeds) after 2 reads");
+        // A rolled-back writer: the titles lapse, and the recording's own title shows.
+        mirror.titles.set(TrackTitles::Recorded);
+        assert_eq!(shown(), "Song after 3 reads");
+        mirror.titles.set(TrackTitles::Printed {
+            sequence: 9,
+            revision: 4,
+        });
+        assert_eq!(shown(), "Song (Live at Leeds) after 4 reads");
+        let keys: Vec<String> = cache
+            .puts
+            .borrow()
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect();
+        let at = |tail: &str| format!("mb:release-recordings:{MBID}{tail}");
+        assert_eq!(
+            keys,
+            [
+                at(":printed:7.1"),
+                at(":printed:8.2"),
+                at(""),
+                at(":printed:9.4")
+            ]
+        );
     }
 
     #[test]

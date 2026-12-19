@@ -7,6 +7,7 @@ import time
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
@@ -18,9 +19,9 @@ sys.path.insert(0, str(TESTS.parent))
 import live_replay as replay
 from live_projection import title_rows
 from live_source import BASELINE, TITLE_FORMAT, connect, fill_track_names
-from refresh import RefreshError, TABLES
+from refresh import MirrorSqlError, RefreshError, TABLES
 from test_live_source import seed_fixture
-from test_refresh import sql
+from test_refresh import install_gate, sql
 
 
 TITLES = ("SELECT string_agg(concat_ws(':', medium_no, track_no, title), ',' "
@@ -86,7 +87,7 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(replay.local_state(self.db)[2], outbox)
         with patch.object(replay, "mirror_state", return_value=checkpoint), patch.object(replay, "psql") as sql:
             self.assertEqual(replay.publish(self.db, self.work)[0], self.packet.sequence)
-            sql.assert_not_called()
+            sql.assert_called_once_with(statement=replay.placement.recover("packet", *checkpoint))
 
     def test_unretained_lookup_update_advances_without_expanding_scope(self):
         self.untitled()
@@ -166,8 +167,9 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(publish(content), 0, content)
         self.assertEqual((scripts, self.db.execute("SELECT state FROM track_title").fetchone()), ([], ("untitled",)))
         self.assertEqual(publish(json.dumps(exact)), len(lines))
-        self.assertEqual(len(scripts), 1)
         self.assertEqual(self.db.execute("SELECT state FROM track_title").fetchone(), ("published",))
+        self.assertEqual(publish(json.dumps({**exact, "title_digest": "0" * 64})), 0)
+        self.assertEqual(len(scripts), 1)
 
     def backfill(self):
         scripts = []
@@ -241,7 +243,7 @@ class ReplayTest(unittest.TestCase):
         with self.assertRaisesRegex(RefreshError, "link_allowlist_narrowed"):
             self.backfill()
 
-    def postgres_mirror(self, legacy=False, titles="named"):
+    def postgres_mirror(self, legacy=False, titles="named", gate=True):
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1",
                  "PGPORT": "5432", "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci",
                  "PGPASSWORD": "synthetic-fixture-only"}
@@ -254,7 +256,9 @@ class ReplayTest(unittest.TestCase):
         os.environ["PGDATABASE"] = dbname
         for migration in ("0001_mb_mirror.sql", "0014_mb_import_resume_dlq.sql", "0016_mb_track.sql",
                           "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql",
-                          "0065_mb_mirror_slim.sql", "0105_mb_track_title.sql"):
+                          "0065_mb_mirror_slim.sql", "0077_mb_search_views.sql", "0105_mb_track_title.sql",
+                          "0111_mb_release_disambiguation.sql", "0118_mb_title_confirmation.sql",
+                          "0119_mb_search_edition.sql"):
             sql((TESTS.parents[2] / "migrations" / migration).read_text())
         for table, (names, _, _) in TABLES.items():
             contents = (TESTS / "expected" / f"mbdump-{table}.tsv").read_text()
@@ -264,6 +268,8 @@ class ReplayTest(unittest.TestCase):
             sql(f"COPY mb_{table} ({names.replace(' ', ',')},updated_at) FROM STDIN;\n{contents}\\.\n")
         (sequence, digest), timestamp, _ = self.base
         sql(f"INSERT INTO {replay.STATE} VALUES (true,{sequence},31,'{timestamp.isoformat()}','{digest}')")
+        if gate:
+            install_gate()
         if titles == "named":
             fill_track_names(self.db, self.work / "dump")
             self.assertEqual(replay.backfill_titles(self.db, self.work), 1)
@@ -281,6 +287,7 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
         sql("DELETE FROM mb_url WHERE mbid='97979797-9797-4979-8979-979797979797'")
         self.assertEqual(replay.backfill_links(self.db, self.work), 4)
+        self.assertEqual(sql(f"SELECT revision FROM {replay.STATE}"), "2")
         self.assertEqual(sql("SELECT string_agg(link_name, ',' ORDER BY link_name) FROM mb_artist_url"),
                          "free streaming,image,wikidata,youtube")
         self.db.execute("DROP TABLE projection_link")
@@ -296,25 +303,205 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(sql("SELECT count(*) FROM mb_url WHERE mbid='96969696-9696-4969-8969-969696969696'"), "0")
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
-    def test_postgres_rollback_retry_and_replay_noop(self):
+    def test_postgres_waits_for_publication_and_blocks_new_admission(self):
         self.postgres_mirror()
+        self.assertTrue(replay.stage_packet(self.db, self.packet, self.work))
+        gate = replay.placement.GATE
+        ledger = replay.placement.CLAIMS
+        self.register_publisher()
+
+        def admit(xid="pg_current_xact_id()"):
+            return sql(f"""WITH counted AS (UPDATE {gate} SET in_flight=in_flight+1
+                    WHERE singleton AND installed AND NOT offline AND writer IS NULL AND operation IS NULL
+                    RETURNING 1)
+            INSERT INTO {ledger}(claim,publisher,app_xid,created_at)
+            SELECT gen_random_uuid(),'fixture',{xid},now()-interval '1 day' FROM counted
+            RETURNING app_xid""")
+
+        def deliver():
+            with closing(connect(self.work / "source.sqlite")) as db:
+                return replay.publish(db, self.work)
+
+        # The old, bound claim must survive the writer timeout. Its application
+        # transaction ends later without the publisher calling settle.
+        with subprocess.Popen(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+            app.stdin.write("BEGIN; SELECT pg_current_xact_id();\n")
+            app.stdin.flush()
+            xid = int(app.stdout.readline())
+            self.assertEqual(admit(f"'{xid}'"), str(xid))
+            with patch.object(replay.placement, "WAIT_MS", 150), self.assertRaises(MirrorSqlError) as error:
+                replay.publish(self.db, self.work)
+            self.assertEqual(error.exception.sqlstate, "57014")
+            self.assertEqual(sql(f"SELECT in_flight FROM {gate}"), "1")
+            old = sql(f"SELECT writer FROM {gate}")
+            self.assertTrue(old)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                result = pool.submit(deliver)
+                try:
+                    deadline = time.monotonic() + 5
+                    while sql(f"SELECT writer FROM {gate}") == old:
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.02)
+                    self.assertEqual(admit(), "")
+                    self.assertFalse(result.done())
+                    self.assertEqual(replay.mirror_state(), self.base[0])
+                finally:
+                    app.communicate("COMMIT;\n", timeout=5)
+                self.assertEqual(result.result(timeout=10)[0], self.packet.sequence)
+        self.assertEqual(sql(f"SELECT count(*) FROM {ledger} WHERE retired_at IS NULL"), "0")
+        self.assertEqual(sql(f"SELECT in_flight FROM {gate}"), "0")
+        self.assertTrue(admit())
+
+    def register_publisher(self):
+        sql("""INSERT INTO public.nntune_placement_local_app_v1
+            SELECT 'fixture', (pg_control_system()).system_identifier, pg_postmaster_start_time(), datname, oid
+            FROM pg_database WHERE datname=current_database()""")
+
+    def check_recovery_authority(self):
+        """Leave three interrupted claims for the retry that fails inside the mirror transaction."""
+        gate, ledger = replay.placement.GATE, replay.placement.CLAIMS
+        authority = "public.nntune_placement_local_app_v1"
+        aborted = sql("BEGIN; SELECT pg_current_xact_id(); ROLLBACK;")
+        sql(f"""BEGIN;
+            UPDATE {gate} SET in_flight=3;
+            INSERT INTO {ledger}(claim,publisher,app_xid) VALUES
+                (gen_random_uuid(),'fixture',NULL),
+                (gen_random_uuid(),'fixture',pg_current_xact_id()),
+                (gen_random_uuid(),'fixture','{int(aborted)}');
+            COMMIT""")
+        self.register_publisher()
+        for field in ("system_id=0", "app_oid=0", "started_at='epoch'", "publisher='unrelated'"):
+            sql(f"UPDATE {authority} SET {field}")
+            with self.subTest(field=field), patch.object(replay.placement, "WAIT_MS", 150), \
+                    self.assertRaises(MirrorSqlError) as error:
+                replay.publish(self.db, self.work)
+            self.assertEqual(error.exception.sqlstate, "57014")
+            self.assertEqual(sql(f"SELECT in_flight,writer IS NOT NULL FROM {gate}"), "3|t")
+            self.assertEqual(sql(f"SELECT count(*) FROM {ledger} WHERE retired_at IS NULL"), "3")
+            self.assertEqual(replay.mirror_state(), self.base[0])
+            sql(f"DELETE FROM {authority}")
+            self.register_publisher()
+
+    def check_recovered_once(self):
+        gate, ledger = replay.placement.GATE, replay.placement.CLAIMS
+        self.assertEqual(sql(f"SELECT count(*) FROM {ledger} WHERE retired_at IS NOT NULL"), "3")
+        # A late binder and a publisher repeating its retire cannot win after recovery.
+        self.assertEqual(sql(f"UPDATE {ledger} SET app_xid=pg_current_xact_id() "
+                             "WHERE retired_at IS NULL AND app_xid IS NULL RETURNING 1"), "")
+        self.assertEqual(sql(f"UPDATE {ledger} SET retired_at=now() WHERE retired_at IS NULL RETURNING 1"), "")
+        self.assertEqual(sql(f"SELECT in_flight,writer IS NOT NULL FROM {gate}"), "0|t")
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_rollback_retry_and_replay_noop(self):
+        self.postgres_mirror(gate=False)
+        self.assertTrue(replay.stage_packet(self.db, self.packet, self.work))
+        outbox = replay.local_state(self.db)[2]
+        with self.assertRaises(RefreshError):
+            replay.publish(self.db, self.work)
+        self.assertEqual(replay.mirror_state(), self.base[0])
+        install_gate()
+        gate = replay.placement.GATE
+        sql(f"UPDATE {gate} SET in_flight=1")
+        # A damaged count cannot be cleared from the ledger alone.
+        with self.assertRaises(MirrorSqlError) as error:
+            replay.publish(self.db, self.work)
+        self.assertEqual(error.exception.sqlstate, "P0001")
+        self.assertEqual(replay.local_state(self.db)[2], outbox)
+        self.assertEqual(sql(f"SELECT writer IS NOT NULL, in_flight FROM {gate}"), "t|1")
+        self.assertEqual(replay.mirror_state(), self.base[0])
+        self.assertEqual(sql(f"UPDATE {gate} SET offline=false WHERE writer IS NULL RETURNING singleton"), "")
+        sql(f"UPDATE {gate} SET in_flight=0")
+        self.check_recovery_authority()
         sql(f"""CREATE FUNCTION refuse_checkpoint() RETURNS trigger LANGUAGE plpgsql
             AS $$ BEGIN RAISE EXCEPTION 'fixture rollback'; END $$;
             CREATE TRIGGER reject_refresh BEFORE UPDATE ON {replay.STATE}
                 FOR EACH ROW EXECUTE FUNCTION refuse_checkpoint();""")
-        self.assertTrue(replay.stage_packet(self.db, self.packet, self.work))
         with self.assertRaisesRegex(RefreshError, "mirror transaction or connection failed"):
             replay.publish(self.db, self.work)
         self.assertEqual(replay.mirror_state(), self.base[0])
+        proof = f"SELECT revision,titles_sequence=sequence FROM {replay.STATE}"
+        self.assertEqual(sql(proof), "1|t")
         self.assertEqual(sql("SELECT count(*) FROM mb_track"), "4")
+        self.check_recovered_once()
         sql(f"DROP TRIGGER reject_refresh ON {replay.STATE}")
-        self.assertEqual(replay.publish(self.db, self.work)[0], self.packet.sequence)
+        # A retry cannot reopen on a lost response, even if the server committed.
+        send = replay.psql
+
+        def lose_reply(*, script=None, **options):
+            result = send(script=script, **options)
+            if script is not None:
+                raise RefreshError("acknowledgement lost")
+            return result
+
+        with patch.object(replay, "psql", lose_reply), self.assertRaisesRegex(RefreshError, "lost"):
+            replay.publish(self.db, self.work)
+        self.assertEqual(sql(f"SELECT writer IS NOT NULL FROM {gate}"), "t")
+        # A committed checkpoint alone cannot clear a claim missing from the count.
+        ledger = replay.placement.CLAIMS
+        sql(f"INSERT INTO {ledger}(claim,publisher) VALUES (gen_random_uuid(),'fixture')")
+        with self.assertRaises(MirrorSqlError):
+            replay.publish(self.db, self.work)
+        self.assertEqual(sql(f"SELECT writer IS NOT NULL FROM {gate}"), "t")
+        sql(f"DELETE FROM {ledger} WHERE publisher='fixture' AND retired_at IS NULL")
+        with closing(connect(self.work / "source.sqlite")) as restarted:
+            self.assertEqual(replay.publish(restarted, self.work)[0], self.packet.sequence)
+        self.assertEqual(sql(f"SELECT writer IS NULL FROM {gate}"), "t")
         self.assertEqual(sql("SELECT count(*) FROM mb_track"), "3")
+        self.assertEqual(sql(proof), "2|t")
         witness = sql(f"SELECT xmin,sequence FROM {replay.STATE}")
         self.assertFalse(replay.stage_packet(self.db, self.packet, self.work))
         self.assertEqual(replay.publish(self.db, self.work)[0], self.packet.sequence)
         self.assertEqual(sql(f"SELECT xmin,sequence FROM {replay.STATE}"), witness)
 
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_recheck_requires_a_matching_publication(self):
+        self.postgres_mirror()
+        sql(f"UPDATE {replay.STATE} SET titles_sequence=NULL, revision=0")
+        proof = f"SELECT revision,titles_sequence=sequence FROM {replay.STATE}"
+        with patch.object(replay, "grant", return_value=None):
+            self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
+        self.assertEqual(sql(proof), "0|")
+        # A first publication can fill the gap. A recheck must refuse it.
+        sql("UPDATE mb_track SET title=NULL")
+        with self.assertRaisesRegex(RefreshError, "mirror transaction or connection failed"):
+            replay.backfill_titles(self.db, self.work)
+        self.assertEqual(sql(proof), "0|")
+        self.assertEqual(self.db.execute("SELECT state FROM track_title").fetchone(), ("published",))
+        sql("UPDATE mb_track SET title='A recording (live)' WHERE track_no=2")
+        witness = "SELECT xmin FROM mb_track WHERE title IS NOT NULL"
+        before = sql(witness)
+        for _ in range(2):
+            self.assertEqual(replay.backfill_titles(self.db, self.work), 1)
+            self.assertEqual(sql(proof), "1|t")
+            self.assertEqual(sql(witness), before)
+        # A delta alone cannot confirm a store restored over an unconfirmed mirror.
+        sql(f"UPDATE {replay.STATE} SET titles_sequence=NULL")
+        self.assertTrue(replay.stage_packet(self.db, self.packet, self.work))
+        replay.publish(self.db, self.work)
+        self.assertEqual(sql(proof), "2|")
+        # Conversely a store from before publication cannot carry the mirror's proof forward.
+        with self.db:
+            self.db.execute("UPDATE track_title SET state='untitled'")
+        sql(f"UPDATE {replay.STATE} SET titles_sequence=sequence")
+        quiet = packet(self.packet.sequence + 1, self.packet.timestamp + timedelta(hours=1), "b" * 64, ())
+        self.assertTrue(replay.stage_packet(self.db, quiet, self.work))
+        replay.publish(self.db, self.work)
+        self.assertEqual(sql(proof), "3|")
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_replay_keeps_each_release_disambiguation(self):
+        """Replay rewrites a release's own columns and leaves 0111's, which only the loader writes."""
+        self.postgres_mirror()
+        sql("UPDATE mb_release SET disambiguation='clean'")
+        renamed = packet(self.packet.sequence, self.packet.timestamp, self.packet.digest, (
+            change("release", "u", {"id": "30"}, {"name": "Renamed release"}),
+        ))
+        self.assertTrue(replay.stage_packet(self.db, renamed, self.work))
+        self.assertEqual(replay.publish(self.db, self.work)[0], renamed.sequence)
+        self.assertEqual(sql("SELECT string_agg(title || ':' || coalesce(disambiguation, '-'), ',' ORDER BY title) "
+                             "FROM mb_release"), "Renamed release:clean,Second release:clean")
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_titles_reach_a_store_seeded_without_names(self):
@@ -338,6 +525,7 @@ class ReplayTest(unittest.TestCase):
         self.assertTrue(replay.stage_packet(self.db, retitled, self.work))
         replay.publish(self.db, self.work)
         self.assertEqual(sql(TITLES), "1:1:A recording,1:2,2:1:Edition title,1:1:A recording")
+        self.assertEqual(sql(f"SELECT titles_sequence=sequence FROM {replay.STATE}"), "t")
 
         witness = sql("SELECT string_agg(xmin::text, ',' ORDER BY release_mbid, medium_no, track_no) FROM mb_track")
         with self.db:
@@ -447,6 +635,11 @@ class ReplayTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_imported_titles_wait_for_track_names(self):
         self.postgres_mirror(titles="imported")
+        editions = ("SELECT release_mbid, recording_mbid, medium_no, track_no, title FROM mb_search_edition "
+                    "WHERE lower(title) LIKE 'a recording%' OR 'corrected edition' <% title ORDER BY medium_no")
+        live = "55555555-5555-4555-8555-555555555555|88888888-8888-4888-8888-888888888888|1|2|"
+        moved_title = "55555555-5555-4555-8555-555555555555|dddddddd-dddd-4ddd-8ddd-dddddddddddd|2|1|"
+        self.assertEqual(sql(editions), "")
         imported = sql(TITLES)
         self.assertEqual(imported, "1:1,1:2:A recording (live),2:1,1:1")
         renamed = {"id": "71", "recording": "50", "medium": "60", "position": "2"}
@@ -464,9 +657,11 @@ class ReplayTest(unittest.TestCase):
         fill_track_names(self.db, self.work / "dump")
         self.assertEqual(replay.backfill_titles(self.db, self.work), 1)
         self.assertEqual(sql(TITLES), imported)
+        self.assertEqual(sql(editions), live + "A recording (live)")
         self.assertTrue(replay.stage_packet(self.db, early, self.work))
         self.assertEqual(replay.publish(self.db, self.work)[0], early.sequence)
         self.assertEqual(sql(TITLES), "1:1,1:2:Corrected edition,2:1:A recording,1:1")
+        self.assertEqual(sql(editions), live + "Corrected edition\n" + moved_title + "A recording")
 
 
 if __name__ == "__main__":

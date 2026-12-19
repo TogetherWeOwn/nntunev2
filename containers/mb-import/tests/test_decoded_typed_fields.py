@@ -141,7 +141,7 @@ def psql_stub():
         table, digest = re.search(r"VALUES \('(\w+)', '([a-f0-9]{64})', 0\)", sql).groups()
         state["cursors"].setdefault(table + ":" + digest, 0)
         save()
-    else:
+    elif "UPDATE public.nntune_placement_gate_v1 SET writer=" not in sql:
         raise ValueError("unrecognized SQL at offline psql boundary")
 
 

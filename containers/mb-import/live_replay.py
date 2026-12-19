@@ -7,6 +7,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import placement
 from live_projection import BACKFILL_TABLES, LEGACY_LINKS, LINKS, link_rows, project, scopes, title_rows
 from live_source import LINK_FORMAT, mutate
 from refresh import SCHEMA_SEQUENCE, STATE, TABLES, RefreshError, emit, psql, write_changes, write_delta
@@ -25,16 +26,18 @@ def local_state(db):
 
 
 def mirror_state():
-    fields = psql(statement=f"SELECT sequence,schema_sequence,snapshot_sha256 FROM {STATE} WHERE singleton").split("|")
-    if len(fields) != 3:
+    # Read both confirmation columns to refuse a mirror without 0118 before a packet is staged for it.
+    fields = psql(statement=f"SELECT sequence,schema_sequence,snapshot_sha256,revision,titles_sequence FROM {STATE} "
+                            "WHERE singleton").split("|")
+    if len(fields) != 5:
         raise RefreshError("mirror_checkpoint_missing")
-    sequence, schema, digest = fields
+    sequence, schema, digest, _, _ = fields
     if schema != str(SCHEMA_SEQUENCE):
         raise RefreshError("schema_sequence_change")
     return int(sequence), digest
 
 
-def prepare_mirror_sql(previous, packet, before, after, work):
+def prepare_mirror_sql(previous, packet, before, after, work, titled):
     old_seq, old_digest = previous
     if not re.fullmatch(r"[a-f0-9]{64}", old_digest) or not re.fullmatch(r"[a-f0-9]{64}", packet.digest):
         raise RefreshError("invalid_checkpoint_digest")
@@ -52,8 +55,11 @@ def prepare_mirror_sql(previous, packet, before, after, work):
                         stream.writelines(rows[key] for key in sorted(rows))
                 write_delta(table, old, new, sql)
             write_changes(sql, packet.timestamp)
+        # A delta can carry existing confirmation forward. Only a full comparison can establish it.
+        titles = f"CASE WHEN titles_sequence={old_seq} THEN {packet.sequence} END" if titled else "NULL"
         emit(sql, f"UPDATE {STATE} SET sequence={packet.sequence},snapshot_sha256='{packet.digest}',"
-             f"published_at='{packet.timestamp.isoformat()}' WHERE singleton;", "COMMIT;")
+             f"published_at='{packet.timestamp.isoformat()}',revision=revision+1,titles_sequence={titles} "
+             "WHERE singleton;", "COMMIT;")
         if sql.tell() > MAX_OUTBOX:
             raise RefreshError("mirror_delta_too_large")
         sql.seek(0)
@@ -68,7 +74,8 @@ def stage_packet(db, packet, work):
             return False
         if packet.sequence != previous[0] + 1 or packet.timestamp <= timestamp:
             raise RefreshError("sequence_gap")
-        if db.execute("SELECT state FROM track_title").fetchone()[0] == "unchecked":
+        titles = db.execute("SELECT state FROM track_title").fetchone()[0]
+        if titles == "unchecked":
             raise RefreshError("track_titles_unchecked")
         db.execute("DELETE FROM dirty")
         db.execute("SAVEPOINT candidate")
@@ -84,7 +91,7 @@ def stage_packet(db, packet, work):
         for change in packet.changes:
             mutate(db, change)
         after = project(db, owners, packet.timestamp)
-        sql = prepare_mirror_sql(previous, packet, before, after, work)
+        sql = prepare_mirror_sql(previous, packet, before, after, work, titles == "published")
         db.execute("UPDATE state SET seq=?,digest=?,timestamp=?,sql=?",
                    (packet.sequence, packet.digest, packet.timestamp.isoformat(), sql))
     return True
@@ -94,15 +101,24 @@ def publish(db, work):
     local, timestamp, sql = local_state(db)
     remote = mirror_state()
     if local == remote:
+        if sql:
+            psql(statement=placement.recover("packet", *local))
         return local[0], timestamp
     if local[0] != remote[0] + 1 or not sql:
         raise RefreshError("checkpoint_diverged")
+    # Add the guard at delivery, including for an outbox staged by the previous writer.
+    if not sql.startswith(b"BEGIN;\n"):
+        raise RefreshError("invalid_mirror_transaction")
+    close, guard, finish = placement.claim("packet", remote, local)
     with tempfile.TemporaryFile(dir=work) as script:
-        script.write(sql)
+        emit(script, "BEGIN;", guard)
+        script.write(sql[len(b"BEGIN;\n"):])
         script.seek(0)
+        psql(statement=close)
         psql(script=script)
     if mirror_state() != local:
         raise RefreshError("checkpoint_diverged")
+    psql(statement=finish)
     return local[0], timestamp
 
 
@@ -154,7 +170,7 @@ def backfill_links(db, work):
                  "RAISE EXCEPTION 'mirror differs from the link backfill'; END IF; END $$;",
                  f"INSERT INTO public.mb_{table} ({','.join(columns)},updated_at) SELECT {','.join(columns)},"
                  f"'{timestamp.isoformat()}' FROM new_{table} ON CONFLICT ({key}) DO NOTHING;")
-        emit(sql, "COMMIT;")
+        emit(sql, f"UPDATE {STATE} SET revision=revision+1 WHERE singleton;", "COMMIT;")
         sql.seek(0)
         psql(script=sql)
     with db:
@@ -185,7 +201,7 @@ def releasing():
 
 def backfill_titles(db, work):
     state = db.execute("SELECT state FROM track_title").fetchone()[0]
-    if state == "published":
+    if state == "published" and not releasing():
         return 0
     if state == "unchecked":
         # Replay projects no titles before `published`, so it runs only over a mirror without any. Another session
@@ -202,7 +218,7 @@ def backfill_titles(db, work):
                 db.execute("UPDATE track_title SET state='untitled'")
             state = "untitled"
     if db.execute("SELECT 1 FROM track WHERE name IS NULL LIMIT 1").fetchone():
-        if state == "unchecked":
+        if state != "untitled":
             raise RefreshError("track_titles_unnamed")
         return 0
     # Only the first cycle of a protected apply holds a grant; every other run keeps the titles back.
@@ -231,23 +247,30 @@ def backfill_titles(db, work):
                 raise RefreshError("title_backfill_too_large")
         if [content.hexdigest(), rows, size] != [granted["title_digest"], granted["titles"], granted["title_bytes"]]:
             return 0
+        # A published store is being rechecked. Even a missing title is a mismatch, never a repair.
+        differs = "IS DISTINCT FROM" if state == "published" else "<>"
         emit(sql, r"\.", "DO $$ BEGIN",
              f"IF EXISTS (SELECT FROM new_track new LEFT JOIN public.mb_track live USING ({key}) WHERE "
-             "live.recording_mbid IS DISTINCT FROM new.recording_mbid OR live.title <> new.title) OR EXISTS ("
+             f"live.recording_mbid IS DISTINCT FROM new.recording_mbid OR live.title {differs} new.title) OR EXISTS ("
              f"SELECT FROM public.mb_track live LEFT JOIN new_track new USING ({key}) "
              "WHERE live.title IS NOT NULL AND new.title IS NULL) THEN",
              "RAISE EXCEPTION 'mirror differs from the title backfill'; END IF; END $$;",
-             f"UPDATE public.mb_track live SET title=new.title, updated_at='{timestamp.isoformat()}' FROM new_track new "
-             "WHERE live.release_mbid=new.release_mbid AND live.medium_no=new.medium_no "
-             "AND live.track_no=new.track_no AND live.title IS NULL;",
+             # A retry with matching titles and confirmation leaves the cache revision alone.
+             f"WITH named AS (UPDATE public.mb_track live SET title=new.title, updated_at='{timestamp.isoformat()}' "
+             "FROM new_track new WHERE live.release_mbid=new.release_mbid AND live.medium_no=new.medium_no "
+             "AND live.track_no=new.track_no AND live.title IS NULL RETURNING 1) "
+             f"UPDATE {STATE} SET titles_sequence=sequence,revision=revision+1 WHERE singleton "
+             "AND (titles_sequence IS DISTINCT FROM sequence OR EXISTS (SELECT FROM named));",
              "COMMIT;")
         # A publish cut short may still have committed. Unless a later run finds the mirror without titles, replay
         # stops (track_titles_unchecked) until a granted run retries it, rather than stage packets whose renames
         # the mirror's titles would miss.
-        with db:
-            db.execute("UPDATE track_title SET state='unchecked'")
+        if state != "published":
+            with db:
+                db.execute("UPDATE track_title SET state='unchecked'")
         sql.seek(0)
         psql(script=sql)
-    with db:
-        db.execute("UPDATE track_title SET state='published'")
+    if state != "published":
+        with db:
+            db.execute("UPDATE track_title SET state='published'")
     return rows

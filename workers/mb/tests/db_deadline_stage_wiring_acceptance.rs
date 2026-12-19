@@ -40,15 +40,15 @@ fn every_connect_and_query_call_site_uses_the_deadline_helper() {
     let http = http_layer_source();
     let call_sites = http.matches("with_db_deadline(").count();
     assert!(
-        call_sites == 5,
-        "expected exactly 5 with_db_deadline call sites in the HTTP layer \
-         (connect + lookup + search + 2x release_recordings), found {call_sites}"
+        call_sites == 6,
+        "expected exactly 6 with_db_deadline call sites in the HTTP layer \
+         (connect + track_titles + lookup + search + 2x release_recordings), found {call_sites}"
     );
     let budgeted = http.matches("with_db_deadline(Self::db_budget()").count();
     assert!(
-        budgeted == 5,
+        budgeted == 6,
         "every deadline call site must use the shared Self::db_budget() shape, \
-         found {budgeted} of 5"
+         found {budgeted} of 6"
     );
     let deadline_ms = http.matches("DB_OPERATION_DEADLINE_MS").count();
     assert!(

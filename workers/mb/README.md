@@ -65,7 +65,10 @@ search success is `{"q", "type", "limit", "offset", "results": [{"mbid", "name"|
 "Artist - Album" queries against the artist instead of the title-only
 score; release-recordings success is `{"release_mbid",
 "recordings": [{"mbid", "release_mbid", "title", "track_no",
-"duration_ms", "medium_no"}]}`. The listing reads `mb_track`
+"duration_ms", "medium_no"}]}`. A track's `title` is the one the
+release prints (`mb_track.title`) while the mirror's state row vouches
+for its titles (`titles_sequence = sequence`), else the recording's;
+ingest reads only the MBIDs and their order. The listing reads `mb_track`
 (`migrations/0016_mb_track.sql`), which stores every track appearance
 with its medium position — unlike `mb_recording.release_mbid`, which
 keeps one canonical release per recording and would drop a reissue's
@@ -92,7 +95,9 @@ Hyperdrive-only reads `lib.rs:570-627`.)
   the same TTL is served as `Cache-Control` and stored via the Cache API.
   (Sources: key `lib.rs:117`; TTL `lib.rs:6`; headers `lib.rs:661-669`.)
 - Release recordings: KV key `mb:release-recordings:<mbid>` (lowercase
-  MBID), same 24 h TTL and edge treatment as lookups. An existing
+  MBID), with `:printed:<sequence>.<revision>` appended while the list
+  carries printed titles, so a renamed track is read fresh; same 24 h TTL
+  and edge treatment as lookups. An existing
   release with zero recordings is a cacheable success; a missing
   release (`404`) is not cached.
   (Sources: key `lib.rs:119-121`; core `lib.rs:298-322`.)

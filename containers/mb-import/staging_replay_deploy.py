@@ -36,7 +36,7 @@ SEED = f"""INSERT INTO {CHECKPOINT} VALUES
     (true,190836,31,'{PUBLISHED}','{BASELINE.split('|')[2]}');"""
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 MODULES = ("check_feed_access.py", "etl.py", "live_alert.py", "live_feed.py", "live_job.py",
-           "live_projection.py", "live_replay.py", "live_source.py", "refresh.py", "stream_extract.py")
+           "live_projection.py", "live_replay.py", "live_source.py", "placement.py", "refresh.py", "stream_extract.py")
 TABLES = ("artist", "release_group", "release", "recording", "track", "url", "artist_url",
           "recording_url", "recording_music_video", "recording_isrc")
 CURSORS = """pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
@@ -65,6 +65,12 @@ MIRROR_SCHEMA = {
     "0097_mb_release_label_by_label.sql": "38bfcb831270557caede60c082132ed729992720b75bde6ed3deaeff312ee824",
     "0100_mb_credit_and_year_indexes.sql": "5d845de764aea56df567b4889a8a343037f86dcba43c1d198d3487493bcf7436",
     "0105_mb_track_title.sql": "0e1d7aa7a22c58875b04b497793f59e92239597bcf8c83912e5b4b44eb6bcdfc",
+    "0111_mb_release_disambiguation.sql": "a45600c10470c078df6410e5753bf74e8fa6ed77d40ca4f8a7be07e650418223",
+    "0112_mb_release_group_title_prefix.sql": "67cf282f4f8758fab1592cff7fae52b7826aff73c9851714de56beab94fbb45a",
+    "0113_mb_artist_title_indexes.sql": "5a64136fc9dbf54b571a707ee87e563c644fdc1e75f2ff73ff971a8223d0f72e",
+    "0114_mb_search_album_pair.sql": "5b6f8fab903c6132683104c29a95636bf51683ed095b41e5152f667a978ebbc7",
+    "0118_mb_title_confirmation.sql": "817ad0c5cd21f1769aaf2fe50fec32c4e59680d1f7246853a38315de36af4101",
+    "0119_mb_search_edition.sql": "a19469cbf3384eca8eb491543efd20c51dea12cd6fb6e4ced26db9de48168805",
 }
 # Every object, as OBJECTS reads it, that the runner's ledger and the mirror migrations through each file make in an
 # empty PostgreSQL 18 database. A bootstrap that stopped part way holds exactly these.
@@ -91,6 +97,12 @@ MIRROR_OBJECTS = {
     "0097_mb_release_label_by_label.sql": "fdd5a5e9349c61f76106a83370e078a3e84f1193f81d69b9785f7c41e41eb1ae",
     "0100_mb_credit_and_year_indexes.sql": "d7535b7eefad1c64c1dd111e07c8b927909eea63bf44334b2f49cc4b561729a5",
     "0105_mb_track_title.sql": "d7535b7eefad1c64c1dd111e07c8b927909eea63bf44334b2f49cc4b561729a5",
+    "0111_mb_release_disambiguation.sql": "d7535b7eefad1c64c1dd111e07c8b927909eea63bf44334b2f49cc4b561729a5",
+    "0112_mb_release_group_title_prefix.sql": "e883b627f1f54dcca82aeb307ae25aaaa875c31e96bacc326b5bf0a4ce1d9497",
+    "0113_mb_artist_title_indexes.sql": "1e88304943a89195db3f5c0364ffe0f95cb212720a9193b10686854d29092678",
+    "0114_mb_search_album_pair.sql": "ee80d3ff3f76b08cda84b3aa341dd544a6d37e91d805f6e8b30291cc1efe83a9",
+    "0118_mb_title_confirmation.sql": "abeb93d120858f3795c639dd63c9399bfe52790d402c9c298fb434cf9ddbde7c",
+    "0119_mb_search_edition.sql": "3f582f02abb4fef47d090da30652b520fa9e058c1476c00ac8f1e7deaece95de",
 }
 DISK_CAP = 50 * 1024 ** 3
 # titles-clear's export and clear each read or rewrite every titled row, and a mirror without the checkpoint table is
@@ -156,6 +168,8 @@ SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     FROM pg_catalog.pg_index x JOIN pg_catalog.pg_class c ON c.oid=x.indrelid WHERE {MB}
     UNION ALL SELECT concat_ws('|','trg',c.relname,pg_catalog.pg_get_triggerdef(t.oid))
     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid WHERE {MB} AND NOT t.tgisinternal
+    UNION ALL SELECT concat_ws('|','view',c.relname,c.reloptions,pg_catalog.pg_get_viewdef(c.oid))
+    FROM pg_catalog.pg_class c WHERE {MB} AND c.relkind='v' AND c.relname='mb_search_edition'
     ) lines), 'UTF8')), 'hex')"""
 # Whether relation c holds a row, read without scanning past the first. Only inside a CASE does PostgreSQL run it
 # after the conditions that pick c.
@@ -342,13 +356,20 @@ def free(path):
     return disk.f_bavail * disk.f_frsize
 
 
-def pending_titles(local):
+def titles_confirmed(env):
+    return sql(env, f"SELECT titles_sequence=sequence FROM {CHECKPOINT} WHERE singleton;") == "t"
+
+
+def pending_titles(local, env):
     with closing(sqlite3.connect(f"{(WORK / 'source.sqlite').as_uri()}?mode=ro", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='track_title'").fetchone():
             return None
-        if (db.execute("SELECT state FROM track_title").fetchone()[0] == "published" or
-                db.execute("SELECT 1 FROM track WHERE name IS NULL LIMIT 1").fetchone()):
+        published = db.execute("SELECT state FROM track_title").fetchone()[0] == "published"
+        if published and titles_confirmed(env):
+            return None
+        if db.execute("SELECT 1 FROM track WHERE name IS NULL LIMIT 1").fetchone():
+            require(not published, "track_titles_unnamed")
             return None
         digest, rows, size = hashlib.sha256(local.encode()), 0, 0
         for release, recording, medium, track, name in db.execute(TITLES):
@@ -513,11 +534,18 @@ def migrate(env, remote, role, read):
 # Readers print a release's own track titles only while the checkpoint row says the writer confirmed them, and no
 # default privilege covers that row. So every apply gives each role that can read mb_track's titles (a table-level
 # SELECT; column grants do not count) SELECT on the checkpoint, leaving out the owner, PUBLIC and the replay role,
-# which holds its own grant. A backout keeps it, like the schema.
+# which holds its own grant. Repeat the search view grant for readers added after the mirror was built.
 READERS = f"""SELECT pg_catalog.format('GRANT SELECT ON {CHECKPOINT} TO %s',
             pg_catalog.string_agg(DISTINCT x.grantee::pg_catalog.regrole::text, ','))
         FROM pg_catalog.pg_class c, pg_catalog.aclexplode(c.relacl) x
         WHERE c.oid = 'public.mb_track'::pg_catalog.regclass AND x.privilege_type = 'SELECT'
+          AND x.grantee NOT IN (0, c.relowner) AND x.grantee <> :'replay_role'::pg_catalog.regrole
+        HAVING count(*) > 0 \\gexec
+        SELECT pg_catalog.format('GRANT SELECT ON public.mb_search_edition TO %s',
+            pg_catalog.string_agg(DISTINCT x.grantee::pg_catalog.regrole::text, ','))
+        FROM pg_catalog.pg_class c, pg_catalog.aclexplode(c.relacl) x
+        WHERE c.oid = pg_catalog.to_regclass('public.mb_search_track') AND x.privilege_type = 'SELECT'
+          AND pg_catalog.to_regclass('public.mb_search_edition') IS NOT NULL
           AND x.grantee NOT IN (0, c.relowner) AND x.grantee <> :'replay_role'::pg_catalog.regrole
         HAVING count(*) > 0 \\gexec"""
 
@@ -999,7 +1027,7 @@ def run(request):
             if remote != "absent":
                 pending = mirror_plan(migrator, mirror_entries(read))
                 require(not pending["record"] and not pending["apply"], "mirror_migration_pending")
-                titles = pending_titles(local)
+                titles = pending_titles(local, migrator)
                 if titles:
                     # The first cycle writes only the titles its report covers, so no packet may wait to go first.
                     require(local == remote, "checkpoints_differ")
@@ -1032,7 +1060,7 @@ def run(request):
             caught_up = mirror_state(migrator)
             require(int(caught_up.split("|")[0]) > 190836 and source_state(caught_up) == caught_up,
                     "first_cycle_not_committed")
-            require(not titles or titles_published(), "titles_not_published")
+            require(not titles or (titles_published() and titles_confirmed(migrator)), "titles_not_published")
             with unstopped("stopped_during_apply"):
                 # The timer is persistent, so it would run at once for an hour it missed while off. Forgetting its
                 # last run leaves the next ordinary cycle to the next quarter past the hour.

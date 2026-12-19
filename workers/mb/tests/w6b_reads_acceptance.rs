@@ -85,6 +85,7 @@ impl MbRepo for W6bRepo {
     async fn release_recordings(
         &self,
         _release_mbid: &str,
+        _titles: nntune_mb::TrackTitles,
     ) -> Result<Option<Vec<nntune_mb::Recording>>, RepoError> {
         Ok(None)
     }

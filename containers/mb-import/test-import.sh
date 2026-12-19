@@ -40,7 +40,26 @@ check() {
   fi
 }
 
+# The shipped image runs only this mounted test script. Model the offline
+# coordinator in the guarded scratch database, never in the importer.
+db -c "CREATE TABLE public.nntune_placement_gate_v1 (
+    singleton boolean PRIMARY KEY CHECK (singleton), installed boolean NOT NULL,
+    offline boolean NOT NULL, in_flight bigint NOT NULL CHECK (in_flight >= 0),
+    writer uuid, operation text, CHECK ((writer IS NULL) = (operation IS NULL))
+);
+INSERT INTO public.nntune_placement_gate_v1 VALUES (true, true, true, 0);
+CREATE TABLE public.nntune_placement_claims_v1 (
+    claim uuid PRIMARY KEY, publisher text NOT NULL, app_xid xid8,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(), retired_at timestamptz
+);
+-- The offline loader test has no publisher and cannot attest to any transaction.
+CREATE FUNCTION public.nntune_placement_ready_v2(uuid,text[],xid8[]) RETURNS boolean
+    LANGUAGE sql RETURN false;
+CREATE FUNCTION public.nntune_placement_disconnect_v2(uuid) RETURNS void
+    LANGUAGE sql RETURN NULL::void;" >/dev/null
+
 reset_db() {
+  db -c "UPDATE public.nntune_placement_gate_v1 SET writer=NULL, operation=NULL, offline=true" >/dev/null
   db -c "TRUNCATE mb_release_barcode, mb_recording_display_title, mb_recording_credit, mb_recording_artist, mb_recording_redirect, mb_artist_redirect, mb_track, mb_recording_isrc, mb_recording_music_video, mb_recording_url, mb_artist_url, mb_recording, mb_release, mb_url, mb_release_group, mb_artist, mb_import_dlq;" \
      -c "UPDATE mb_import_cursor SET lines_done = 0;" \
      -c "UPDATE mb_import_state SET last_packet = 0, last_applied_at = NULL, lag_seconds = NULL;" >/dev/null
@@ -105,6 +124,13 @@ echo "--- target: $(db -c "SELECT current_database() || chr(47) || current_user 
 
 echo "=== 1. full import: counts, cursor, DLQ ==="
 reset_db
+db -c "UPDATE public.nntune_placement_gate_v1 SET offline=false"
+if bash "$SELF_DIR/import.sh" "$FIX" >/dev/null 2>&1; then
+  echo "FAIL: import into a serving catalogue" >&2
+  exit 1
+fi
+check "online target refused before cursors" "0" "$(db -c 'SELECT count(*) FROM mb_import_cursor;')"
+db -c "UPDATE public.nntune_placement_gate_v1 SET offline=true"
 bash "$SELF_DIR/import.sh" "$FIX" >/dev/null
 check "artists loaded" "120" "$(db -c 'SELECT count(*) FROM mb_artist;')"
 check "artist COPY name bytes" "c38963686f094c696e650a4261636b5c736c617368" \
@@ -306,6 +332,7 @@ else
 fi
 db -c "UPDATE mb_import_cursor SET lines_done = 123 WHERE table_name='artist' AND dump_id='$(dump_id "$FIX/mbdump-artist.tsv")';" >/dev/null
 
+bash "$SELF_DIR/import.sh" "$FIX" >/dev/null
 echo "=== 7. DUMP_SEQ seeds forward only ==="
 db -c "UPDATE mb_import_state SET last_packet = 0;" >/dev/null
 DUMP_SEQ=7 bash "$SELF_DIR/import.sh" "$FIX" >/dev/null
@@ -599,12 +626,18 @@ if MB_IMPORT_CHUNK_LINES=4 MB_VALIDATE_BIN="$SPLITTOOLS/fail-second-track-valida
 else
   echo "ok: injected failure stopped the split import between track chunks"
 fi
+check "split: fence survives interruption" "t" "$(db -c 'SELECT offline AND writer IS NOT NULL FROM public.nntune_placement_gate_v1;')"
+if bash "$SELF_DIR/import.sh" "$SPLIT" >/dev/null 2>&1; then
+  echo "FAIL: a different dump took over the interrupted import" >&2
+  exit 1
+fi
 check "split: track cursor stopped after chunk 1" "4" "$(cursor track "$SPLITN/mbdump-track.tsv")"
 check "split: interrupted import keeps all 10 old positions" "10" "$(db -c 'SELECT count(*) FROM mb_track;')"
 check "split: not-yet-reloaded position 10 still present" "1" "$(db -c 'SELECT count(*) FROM mb_track WHERE track_no = 10;')"
 check "split: positions unchanged while interrupted" "1,2,3,4,5,6,7,8,9,10" \
   "$(db -c 'SELECT string_agg(track_no::text, chr(44) ORDER BY track_no) FROM mb_track;')"
 MB_IMPORT_CHUNK_LINES=4 bash "$SELF_DIR/import.sh" "$SPLITN" >/dev/null
+check "split: finished but still offline" "t" "$(db -c 'SELECT offline AND writer IS NULL FROM public.nntune_placement_gate_v1;')"
 check "split: resumed import completes cursor" "9" "$(cursor track "$SPLITN/mbdump-track.tsv")"
 check "split: final prune drops position 10" "9" "$(db -c 'SELECT count(*) FROM mb_track;')"
 check "split: track 1 repointed after resume" "$(python3 -c 'import uuid; print(uuid.UUID(int=200010))')" \
@@ -765,6 +798,9 @@ check "credits: older dump refused over newer partial" "yes|0|$A1,1|$A1" "$refus
 MB_IMPORT_CREDITS=1 bash "$SELF_DIR/import.sh" "$CRED/c" >/dev/null
 check "credits: newer re-run completes and prunes" "0|$A1" "$(credit_of "$R1")"
 rm -r -- "$CRED"
+db -c "DROP TABLE public.nntune_placement_claims_v1, public.nntune_placement_gate_v1;
+       DROP FUNCTION public.nntune_placement_ready_v2(uuid,text[],xid8[]),
+                     public.nntune_placement_disconnect_v2(uuid)"
 
 rm -rf "$FIX" "$DUPE" "$NEWER" "$FKDIR" "$POISON" "$CHG" "$CHG-newer" "$CHG-old" "$SPLIT" "$SPLITN" "$SPLITTOOLS" "$REL" "$REL-newer" "$REL-old"
 if (( fail != 0 )); then

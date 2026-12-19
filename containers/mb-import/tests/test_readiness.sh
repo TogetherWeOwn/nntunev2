@@ -28,6 +28,7 @@ CREATE ROLE fixture_observer LOGIN;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO fixture_observer;
 ALTER ROLE fixture_observer SET log_statement = 'all';
 SQL
+db -f "$repo/containers/mb-import/tests/placement_fixture.sql" -f "$repo/containers/mb-import/tests/placement_local.sql"
 
 mkdir "$scratch/curated"
 python3 -I - "$repo/containers/mb-import/tests/expected" "$scratch" <<'PY'
