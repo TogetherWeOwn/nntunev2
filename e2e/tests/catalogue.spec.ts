@@ -108,14 +108,15 @@ test('Library renders the real API state for a fresh account', async ({ page }) 
   expect(isDeepStrictEqual(rows, expected), 'browser Library must receive the same account rows as the versioned API').toBe(true);
   await expectOwnBinding(page, baseURL, response);
   await waitForHydration(page, 'catalogue');
-  await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { level: 1, name: 'New on NNTune', exact: true })).toBeVisible();
   if (sharedPublished) {
-    const first = page.getByTestId('library-item').first();
-    await expect(first).toBeVisible();
-    const id = await first.getAttribute('data-id');
-    expect(rows.some((row) => row.id === id), 'rendered track must be present in the live Library response').toBe(true);
+    const items = main.getByTestId('library-item');
+    await expect(items.first()).toBeVisible();
+    const ids = await items.evaluateAll((elements) => elements.map((item) => item.getAttribute('data-id')));
+    expect(isDeepStrictEqual(ids, rows.map((row) => row.id)), 'rendered tracks must match the account Library').toBe(true);
   } else {
-    await expect(page.getByRole('status').filter({ hasText: /^Your library is empty\.$/ })).toBeVisible();
+    await expect(main.getByRole('heading', { level: 2, name: 'Nothing new yet', exact: true })).toBeVisible();
     await expect(page.getByTestId('library-item')).toHaveCount(0);
   }
   await expect(page.getByTestId('library-stale-badge')).toHaveCount(0);
