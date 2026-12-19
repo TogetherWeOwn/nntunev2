@@ -20,6 +20,13 @@ FROM m LEFT JOIN public.tracks t ON t.id = CASE WHEN m.kind = 'track' AND m.targ
     '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN m.target_id::uuid END \
 ORDER BY m.part, m.at DESC, m.target_id";
 
+// Published is not playable for every caller: the mix still asks which of these are.
+const NEWEST_SQL: &str = "\
+SELECT t.mbid::text AS mbid FROM public.catalogue_s3_sources s \
+JOIN public.tracks t ON t.id = s.track_id \
+WHERE s.accepted_seq > 0 AND t.mbid IS NOT NULL \
+ORDER BY s.accepted_seq DESC LIMIT 300";
+
 const SONGS_SQL: &str = "\
 SELECT DISTINCT ON (rec.mbid) rec.mbid::text AS mbid, rec.title, rec.duration_ms, \
     r.mbid::text AS release_mbid, r.title AS release, r.year, \
@@ -121,6 +128,11 @@ fn song(row: &Row) -> Result<Song, Error> {
         medium_no: row.try_get("medium_no")?,
         track_no: row.try_get("track_no")?,
     })
+}
+
+pub async fn newest(db: &impl PgQuery) -> Result<Vec<String>, Error> {
+    let rows = db.query_typed(NEWEST_SQL, &[]).await?;
+    rows.iter().map(|row| row.try_get("mbid")).collect()
 }
 
 pub async fn songs(

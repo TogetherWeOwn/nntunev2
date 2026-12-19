@@ -93,6 +93,14 @@ impl Candidates {
     }
 }
 
+pub fn is_new_listener(history: &[Listen], marks: &[Mark]) -> bool {
+    let plays: u32 = history.iter().map(|l| l.plays).sum();
+    let has_like = marks
+        .iter()
+        .any(|m| matches!(m, Mark::LoveTrack(_) | Mark::LoveRelease(_)));
+    plays < MIN_PLAYS && !has_like
+}
+
 pub fn known_recordings(history: &[Listen], marks: &[Mark]) -> Vec<String> {
     let mut played: Vec<&Listen> = history.iter().collect();
     let weight = |l: &Listen| f64::from(l.plays) - 0.5 * f64::from(l.skips);
@@ -205,23 +213,19 @@ pub fn wanted_artists(candidates: &Candidates) -> Vec<String> {
 pub fn build(user_id: &str, now: u64, candidates: &Candidates, playable: &Playable) -> Mixes {
     let (generated_for, week, year) = calendar(now);
     let view = View::new(candidates, playable, now);
-    let plays: u32 = candidates.history.iter().map(|l| l.plays).sum();
-    let has_like = candidates
-        .marks
-        .iter()
-        .any(|m| matches!(m, Mark::LoveTrack(_) | Mark::LoveRelease(_)));
-    if plays < MIN_PLAYS && !has_like {
+    let day_seed = hash64(&[user_id, &generated_for]);
+    let week_seed = hash64(&[user_id, &week]);
+    if is_new_listener(&candidates.history, &candidates.marks) {
+        let start = view.discover(week_seed, "Songs to start with, until we know your taste");
         return Mixes {
             generated_for,
             week,
-            mixes: Vec::new(),
+            mixes: start.into_iter().collect(),
             reason: Some("no_history"),
         };
     }
-    let day_seed = hash64(&[user_id, &generated_for]);
-    let week_seed = hash64(&[user_id, &week]);
     let mut mixes = view.daily(day_seed);
-    mixes.extend(view.discover(week_seed));
+    mixes.extend(view.discover(week_seed, "Songs you have not heard, picked for you"));
     mixes.extend(view.release_radar(week_seed, year));
     mixes.extend(view.on_repeat());
     mixes.extend(view.repeat_rewind());
@@ -516,7 +520,7 @@ impl<'a> View<'a> {
         )
     }
 
-    fn discover<'s>(&'s self, seed: u64) -> Option<Mix> {
+    fn discover<'s>(&'s self, seed: u64, subtitle: &str) -> Option<Mix> {
         let top = self.affinity.values().copied().fold(0.0, f64::max).max(1.0);
         let score = |s: &Song| {
             let fit: f64 = taste_keys(s)
@@ -555,7 +559,7 @@ impl<'a> View<'a> {
             "discover".into(),
             "discover",
             "Discover",
-            "Songs you have not heard, picked for you".into(),
+            subtitle.into(),
             tracks,
             missing,
         )
@@ -1000,11 +1004,14 @@ mod tests {
     }
 
     #[test]
-    fn little_listening_is_no_history_and_a_like_is_enough() {
+    fn little_listening_gets_only_a_start_and_a_like_is_enough() {
         let mut case = member();
         case.candidates.history.truncate(1);
         let out = case.build("m", NOW);
-        assert_eq!((out.mixes.len(), out.reason), (0, Some("no_history")));
+        assert_eq!((out.mixes.len(), out.reason), (1, Some("no_history")));
+        let start = find(&out, "discover").unwrap();
+        assert!(start.tracks.len() >= MIN_TRACKS && start.tracks.iter().all(|t| t.available));
+        assert!(!ids(start).contains(&case.candidates.history[0].mbid.as_str()));
         case.candidates.marks.push(Mark::LoveRelease(
             "b0000000-0000-4000-8000-000000000000".into(),
         ));

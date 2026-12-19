@@ -8323,7 +8323,14 @@ impl Store for PgStore {
                             _ => mixes::Mark::BlockTrack(row.mbid),
                         }),
                 );
-                let known = mixes::known_recordings(&history, &marks);
+                let mut known = mixes::known_recordings(&history, &marks);
+                if mixes::is_new_listener(&history, &marks) {
+                    known.extend(
+                        mixes_store::newest(&app)
+                            .await
+                            .map_err(fail("api.db.statement_failed.mix_newest"))?,
+                    );
+                }
                 let mut candidates = mixes::Candidates::new(history, marks, follow.to_vec());
                 self.require_mirror()?;
                 let mut mirror = self.connect_mirror().await?;
