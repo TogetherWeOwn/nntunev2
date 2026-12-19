@@ -1647,10 +1647,12 @@ async fn album_page_lists_each_edition_and_opens_the_one_asked_for() {
             .iter()
             .map(version)
             .collect();
+        // Two releases alike in title, year and songs are still two editions.
         assert_eq!(
             versions,
             [
-                (2000.into(), serde_json::json!(["DE", "US"]), 1.into()),
+                (2000.into(), serde_json::json!(["DE"]), 1.into()),
+                (2000.into(), serde_json::json!(["US"]), 1.into()),
                 (2008.into(), serde_json::json!([]), 1.into()),
                 (2020.into(), serde_json::json!([]), 2.into()),
             ],
@@ -1745,6 +1747,7 @@ async fn artist_page_lists_each_edition_as_its_own_card() {
         let audio = Audio {
             release: release.map(str::to_owned),
             track_id: None,
+            position: None,
         };
         let playable = Playable::from_iter([(recording.to_owned(), audio)]);
         cards(Some(&playable))
@@ -1776,7 +1779,7 @@ async fn share_card_reads_one_mirror_row_per_kind() {
                  ('{RELEASE}', 'Album (Deluxe)', 2005, '{SNAPSHOT_ARTIST}', '{GROUP}'),
                  ('{EARLY}', 'Album', 1999, '{SNAPSHOT_ARTIST}', '{GROUP}');
              INSERT INTO mb_recording VALUES ('{RECORDING}', 'Song', 1234), ('{LORN}', 'Loose', 1);
-             INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 1, 1), ('{EARLY}', '{RECORDING}', 1, 1);"
+             INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 1, 1), ('{EARLY}', '{RECORDING}', 1, 1), ('{RELEASE}', '{RECORDING}', 2, 1), ('{EARLY}', '{LORN}', 1, 2);"
         ))
         .await
         .unwrap();
@@ -1788,10 +1791,29 @@ async fn share_card_reads_one_mirror_row_per_kind() {
             .unwrap()
             .map(|share| serde_json::to_value(share).unwrap())
     };
+    for id in [
+        RECORDING.to_string(),
+        format!("{RECORDING}?release={RELEASE}"),
+        format!("{RECORDING}?release={EARLY}&disc=1&track=2"),
+        format!("{RECORDING}?release={GROUP}&disc=1&track=1"),
+    ] {
+        assert!(read("track", &id).await.is_none(), "{id}");
+    }
+    let repeat = read(
+        "track",
+        &format!("{RECORDING}?release={RELEASE}&disc=2&track=1"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(repeat["place"]["medium_no"], 2);
+    assert_eq!(repeat["album"], "Album (Deluxe)");
     assert_eq!(
-        read("track", RECORDING).await.unwrap(),
+        read("track", &format!("{RECORDING}?release={EARLY}"))
+            .await
+            .unwrap(),
         serde_json::json!({
             "kind": "track", "mbid": RECORDING, "title": "Song", "artist": "Artist",
+            "release_mbid": EARLY, "place": {"medium_no":1, "track_no":1},
             "album": "Album", "year": 1999, "art_url": format!("/v1/art/release/{EARLY}/500"),
         })
     );
@@ -1809,12 +1831,9 @@ async fn share_card_reads_one_mirror_row_per_kind() {
             "album": null, "year": null, "art_url": format!("/v1/art/artist/{SNAPSHOT_ARTIST}/500"),
         })
     );
-    let loose = read("track", LORN).await.unwrap();
-    assert_eq!(
-        (&loose["artist"], &loose["album"]),
-        (&serde_json::Value::Null, &serde_json::Value::Null)
-    );
-    assert_eq!(loose["art_url"], "/v1/art/placeholder");
+    let unique = read("track", LORN).await.unwrap();
+    assert_eq!(unique["release_mbid"], EARLY);
+    assert_eq!(unique["place"]["track_no"], 2);
     assert!(read("track", GROUP).await.is_none());
     assert!(read("album", RECORDING).await.is_none());
     assert!(read("artist", RECORDING).await.is_none());
@@ -1924,7 +1943,12 @@ fn keyset_ids(n: u32) -> (String, String) {
 
 /// Temp tables are per-session, so every read reseeds new connections.
 async fn keyset_store(rows: &[(&str, u32, u32)]) -> impl Store {
+    keyset_store_with(rows, "").await
+}
+
+async fn keyset_store_with(rows: &[(&str, u32, u32)], mirror_sql: &str) -> impl Store {
     let (app, mirror) = (client(false).await, mirror_client().await);
+    mirror.batch_execute(mirror_sql).await.unwrap();
     for (owner, position, recording) in rows {
         let release = keyset_ids(*position).0;
         let recording = keyset_ids(*recording).1;
@@ -2032,6 +2056,32 @@ async fn track_read_store_returns_the_first_member_occurrence_only() {
         .await
         .unwrap();
     assert_eq!(absent, None);
+    // An id MusicBrainz merged away reads as the recording it merged into, one hop only, while
+    // the mirror vouches for its redirects (0106); without them it reads as absent, as above.
+    let (merged, onward) = (keyset_ids(98).1, keyset_ids(97).1);
+    let (old, older) = (merged.clone(), onward.clone());
+    let redirects = move |filled: &str| {
+        format!(
+            "CREATE TEMP TABLE mb_recording_redirect (old_mbid uuid PRIMARY KEY, recording_mbid uuid NOT NULL);
+             INSERT INTO mb_recording_redirect VALUES ('{old}', '{}'), ('{older}', '{old}');
+             CREATE TEMP TABLE mb_cc0_refresh_state (singleton boolean PRIMARY KEY, sequence bigint, filled_sequence bigint);
+             INSERT INTO mb_cc0_refresh_state VALUES (true, 7, {filled});",
+            keyset_ids(12).1
+        )
+    };
+    let read = |mbid: String, filled: &'static str| {
+        let redirects = redirects(filled);
+        let rows = &rows;
+        async move {
+            let store = keyset_store_with(rows, &redirects).await;
+            let found = store.mirror_track(&mbid).await.unwrap();
+            found.map(|row| (row.recording_mbid, row.release_mbid))
+        }
+    };
+    let survivor = (keyset_ids(12).1, keyset_ids(12).0);
+    assert_eq!(read(merged.clone(), "7").await, Some(survivor));
+    assert_eq!(read(onward, "7").await, None);
+    assert_eq!(read(merged, "NULL").await, None);
 }
 
 async fn credits_mirror() -> Client {
@@ -2437,6 +2487,56 @@ async fn member_devices_sync_command_cap_and_isolation() {
             return Err("expired command not purged".into());
         }
 
+        // A device's queue: stored as sent (repeats kept), kept across syncs without one, read only by name, only
+        // within the account, and a transfer may carry the full bound.
+        let with = |user: &str, id: &str, extra: &str| {
+            let (user, body) = (user.to_owned(), format!(r#"{{"device_id":"{id}","label":"Device {id}","kind":"phone"{extra}}}"#));
+            let fresh = &fresh;
+            async move {
+                let sync = Sync::parse(body.as_bytes()).ok_or("queue sync body")?;
+                match fresh().await?.device_sync(&user, &sync).await.map_err(|_| "queue sync failed")? {
+                    SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
+                    SyncOutcome::Throttled => Err("throttled".to_string()),
+                }
+            }
+        };
+        let row = |reply: &SyncReply, id: &str| reply.devices.iter().find(|d| d.device_id == id).cloned();
+        let stored = with(&alice, "d-a", r#","queue":{"rev":"3-a","ids":["t1","t2","t1"]}"#).await?;
+        let own = row(&stored, "d-a").ok_or("own row")?;
+        if (own.queue_rev.as_deref(), own.queue.is_some()) != (Some("3-a"), false) {
+            return Err(format!("queue not stored, or sent back unasked: {own:?}"));
+        }
+        age(2.0).await?;
+        let read = with(&alice, "d-b", r#","queue_of":"d-a""#).await?;
+        let (other, me) = (row(&read, "d-a").ok_or("other row")?, row(&read, "d-b").ok_or("self row")?);
+        if other.queue.as_deref() != Some(&["t1".to_string(), "t2".into(), "t1".into()][..]) || me.queue.is_some() || me.queue_rev.is_some() {
+            return Err(format!("queue read by name wrong: {other:?} {me:?}"));
+        }
+        age(2.0).await?;
+        let kept = with(&alice, "d-a", "").await?;
+        if row(&kept, "d-a").and_then(|d| d.queue_rev).as_deref() != Some("3-a") {
+            return Err("a sync without a queue dropped the stored one".into());
+        }
+        age(2.0).await?;
+        let foreign = with(&bob, "d-x", r#","queue_of":"d-a""#).await?;
+        if foreign.devices.iter().any(|d| d.device_id != "d-x" || d.queue.is_some()) {
+            return Err("account isolation: another member read a queue".into());
+        }
+        let long: Vec<String> = (0..nntune_api::member_devices::MAX_QUEUE)
+            .map(|n| format!("00000000-0000-4000-8000-{n:012}_ed{n:08}"))
+            .collect();
+        let full = serde_json::json!({"kind": "transfer", "args": {"track_id": long[0], "position_ms": 1, "paused": false, "queue": long}});
+        let full = Command::parse(full.to_string().as_bytes()).ok_or("full transfer")?;
+        if !fresh().await?.device_command(&alice, "d-b", &full).await.map_err(|_| "full transfer refused")? {
+            return Err("a full transfer was not stored".into());
+        }
+        age(2.0).await?;
+        let got = run(&alice, "d-b", false).await?;
+        if got.commands.len() != 1 || got.commands[0].args["queue"].as_array().map(Vec::len) != Some(long.len()) {
+            return Err("a full transfer did not arrive whole".into());
+        }
+        age(2.0).await?;
+
         db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '60 seconds' WHERE user_id = $1 AND device_id = 'd-a'", &[&alice]).await.map_err(|e| e.to_string())?;
         if fresh().await?.device_command(&alice, "d-a", &volume).await.map_err(|_| "cmd")? {
             return Err("a dead device accepted a command".into());
@@ -2486,6 +2586,126 @@ async fn member_devices_sync_command_cap_and_isolation() {
         if orphans != 0 {
             return Err("account deletion left device rows".into());
         }
+        Ok(())
+    }.await;
+    accounts.cleanup().await;
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
+    use nntune_api::member_devices::{Handoff, HandoffOutcome, Sync, SyncOutcome, SyncReply};
+
+    let accounts = disposable_accounts::Accounts::new(2).await;
+    let (alice, bob) = (accounts.id(0).to_owned(), accounts.id(1).to_owned());
+    let db = &accounts.observer;
+    let result: Result<(), String> = async {
+        let fresh = || async {
+            Ok::<_, String>(catalogue_store_for_postgres_test(
+                private_client().await?, false, Err(StoreError), Rc::new(Cell::new(0)),
+            ))
+        };
+        // Each sync first ages both accounts' rows past the 250 ms throttle, as the next poll would be.
+        let both = &vec![alice.clone(), bob.clone()];
+        let sync = |user: &str, id: &str, state: &str| {
+            let (user, id, state) = (user.to_owned(), id.to_owned(), state.to_owned());
+            let fresh = &fresh;
+            async move {
+                db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '1 second' WHERE user_id = ANY($1)", &[both]).await.map_err(|e| e.to_string())?;
+                let body = format!(r#"{{"device_id":"{id}","label":"Device {id}","kind":"phone"{state}}}"#);
+                let sync = Sync::parse(body.as_bytes()).ok_or("sync body")?;
+                match fresh().await?.device_sync(&user, &sync).await.map_err(|_| "sync failed")? {
+                    SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
+                    SyncOutcome::Throttled => Err("throttled".to_string()),
+                }
+            }
+        };
+        let playing = |track: &str, at: i32| format!(r#","state":{{"track_id":"{track}","position_ms":{at},"paused":false,"volume":70}}"#);
+        let paused = |track: &str, at: i32| format!(r#","state":{{"track_id":"{track}","position_ms":{at},"paused":true,"volume":70}}"#);
+        let idle = r#","state":{"track_id":null,"position_ms":0,"paused":true,"volume":70}"#.to_string();
+        let handoff = |user: &str, to: &str, from: &str, after: Option<i64>| {
+            let (user, to) = (user.to_owned(), to.to_owned());
+            let request = Handoff { from: from.to_owned(), after };
+            let fresh = &fresh;
+            async move { fresh().await?.device_handoff(&user, &to, &request).await.map_err(|_| "handoff failed".to_string()) }
+        };
+        let kinds = |reply: &SyncReply| reply.commands.iter().map(|c| (c.kind.clone(), c.handoff)).collect::<Vec<_>>();
+        let notice = |reply: &SyncReply| reply.handoff.as_ref().map(|h| (h.seq, h.destination.clone()));
+        let waits = || async {
+            db.query_one("SELECT waits FROM public.member_handoffs WHERE user_id = $1", &[&alice]).await.map(|row| row.get::<_, Vec<String>>(0)).map_err(|e| e.to_string())
+        };
+        let check = |ok: bool, what: &str| if ok { Ok(()) } else { Err(what.to_string()) };
+
+        sync(&alice, "phone", &format!(r#"{},"queue":{{"rev":"3-a","ids":["t1","t2","t1"]}}"#, playing("t1", 9_000))).await?;
+        sync(&alice, "computer", &idle).await?;
+        sync(&alice, "fresh", &idle).await?;
+        sync(&bob, "other", &playing("t9", 1)).await?;
+
+        // Two Play here requests from devices that both still list the phone: server order makes the second the newest,
+        // and neither may start while the phone plays.
+        check(handoff(&alice, "computer", "phone", None).await? == HandoffOutcome::Accepted(1), "first handoff")?;
+        check(handoff(&alice, "fresh", "phone", None).await? == HandoffOutcome::Accepted(2), "second handoff")?;
+        check(waits().await? == ["phone"], "the playing phone is the only wait")?;
+        let computer = sync(&alice, "computer", &idle).await?;
+        check(computer.commands.is_empty() && notice(&computer) == Some((2, "fresh".into())), "the earlier destination hears it was replaced")?;
+        check(sync(&alice, "fresh", &idle).await?.commands.is_empty(), "no start while the phone plays")?;
+        let phone = sync(&alice, "phone", &playing("t1", 9_200)).await?;
+        check(kinds(&phone) == [("pause".into(), None), ("pause".into(), None)], "each handoff pauses the phone, in the reply that shows it")?;
+        check(sync(&alice, "fresh", &idle).await?.commands.is_empty(), "a report from before the phone heard the handoff is not a pause")?;
+        sync(&alice, "phone", &paused("t1", 9_400)).await?;
+        let started = sync(&alice, "fresh", &idle).await?;
+        check(kinds(&started) == [("transfer".into(), Some(2))], "the newest destination starts once the phone has paused")?;
+        check(started.commands[0].args == serde_json::json!({"track_id": "t1", "position_ms": 9_400, "paused": false, "queue": ["t1", "t2", "t1"]}), "from the phone's place and queue")?;
+        check(sync(&alice, "fresh", &idle).await?.commands.is_empty(), "a start goes out once")?;
+        check(sync(&alice, "computer", &idle).await?.commands.is_empty(), "the replaced request never starts")?;
+        check(handoff(&alice, "phone", "phone", Some(1)).await? == HandoffOutcome::Superseded, "a fallback for a replaced request cannot revive it")?;
+        check(handoff(&alice, "phone", "phone", Some(2)).await? == HandoffOutcome::Superseded, "a fallback cannot undo a start that went out")?;
+
+        // Another account sees none of it and cannot name these devices.
+        let other = sync(&bob, "other", &playing("t9", 2)).await?;
+        check(other.handoff.is_none() && other.commands.is_empty(), "isolation: another account's sync")?;
+        check(handoff(&bob, "fresh", "phone", None).await? == HandoffOutcome::Unknown, "isolation: another account's devices")?;
+        check(handoff(&alice, "fresh", "nobody", None).await? == HandoffOutcome::Unknown, "a source that is not a device")?;
+        check(handoff(&alice, "fresh", "computer", None).await? == HandoffOutcome::Unknown, "a source with no track")?;
+
+        // Pulled again while the start to `fresh` may still be on its way: it reported paused before it heard of it, so it
+        // is waited on as the destination that went out, and the new handoff goes on from there.
+        sync(&alice, "fresh", &playing("t1", 12_000)).await?;
+        check(handoff(&alice, "computer", "phone", None).await? == HandoffOutcome::Accepted(3), "third handoff")?;
+        check(waits().await? == ["fresh"], "the earlier destination is waited on")?;
+        sync(&alice, "fresh", &paused("t1", 12_500)).await?;
+        check(sync(&alice, "computer", &idle).await?.commands.is_empty(), "a pause sent before hearing of the handoff does not count")?;
+        sync(&alice, "fresh", &paused("t1", 12_500)).await?;
+        let pulled = sync(&alice, "computer", &idle).await?;
+        check(kinds(&pulled) == [("transfer".into(), Some(3))] && pulled.commands[0].args["position_ms"] == 12_500, "the place it moved to, not the phone's")?;
+
+        // A device that says it is leaving stops being waited on; one that only drops out of the list never does.
+        sync(&alice, "phone", &playing("t1", 20_000)).await?;
+        check(handoff(&alice, "fresh", "phone", None).await? == HandoffOutcome::Accepted(4), "fourth handoff")?;
+        check(waits().await? == ["computer", "phone"], "the playing phone and the computer the start went to")?;
+        fresh().await?.device_remove(&alice, "computer").await.map_err(|_| "remove")?;
+        check(waits().await? == ["phone"], "a forgotten device is no longer waited on")?;
+        db.execute("DELETE FROM public.member_devices WHERE user_id = $1 AND device_id = 'phone'", &[&alice]).await.map_err(|e| e.to_string())?;
+        check(sync(&alice, "fresh", &idle).await?.commands.is_empty(), "a device that vanished is not taken as silent")?;
+
+        // Expired: once the 30 s hold is over a handoff never starts, and a fallback naming it still can.
+        sync(&alice, "phone", &playing("t1", 30_000)).await?;
+        check(handoff(&alice, "computer", "phone", None).await? == HandoffOutcome::Unknown, "a removed device is not a destination")?;
+        sync(&alice, "computer", &idle).await?;
+        check(handoff(&alice, "computer", "phone", Some(4)).await? == HandoffOutcome::Accepted(5), "a fallback naming the newest handoff")?;
+        db.execute("UPDATE public.member_handoffs SET created_at = created_at - interval '31 seconds' WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?;
+        sync(&alice, "phone", &playing("t1", 30_000)).await?;
+        sync(&alice, "phone", &paused("t1", 30_100)).await?;
+        check(sync(&alice, "computer", &idle).await?.commands.is_empty(), "an expired handoff never starts")?;
+
+        // Give-back: the source is the destination, so it is told to play on.
+        check(handoff(&alice, "phone", "phone", Some(5)).await? == HandoffOutcome::Accepted(6), "give back")?;
+        let back = sync(&alice, "phone", &paused("t1", 30_100)).await?;
+        check(kinds(&back) == [("play".into(), Some(6))], "the source resumes")?;
+
+        db.execute("DELETE FROM public.users WHERE id = $1", &[&alice]).await.map_err(|e| e.to_string())?;
+        let left: i64 = db.query_one("SELECT count(*) FROM public.member_handoffs WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?.get(0);
+        check(left == 0, "account deletion left a handoff")?;
         Ok(())
     }.await;
     accounts.cleanup().await;

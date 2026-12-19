@@ -299,10 +299,30 @@ async fn store_candidate(
         .collect();
     let tx = begin(writer).await.map_err(|_| Unconfirmed)?;
     let expiry = ingest_session_complete::lock_authorized(&tx, auth, intent, reload).await?;
-    ingest_session_complete::mark_validation(&tx, intent, claim, request).await?;
+    // A validation interrupted after this point resumes with the candidate it already stored,
+    // and only when this readback proves the same pages.
+    let stored: Option<Vec<Vec<u8>>> = tx
+        .query_typed_one(
+            "SELECT CASE WHEN EXISTS (SELECT FROM public.storage_digest_map_intents
+                                      WHERE map_id = $1::text::uuid AND object_id = $2::text::uuid)
+                 THEN ARRAY(SELECT expected_hash FROM public.storage_digest_map_page_intents
+                            WHERE map_id = $1::text::uuid ORDER BY page_index) END",
+            &[(&uuid_text(map_id), Type::TEXT), (&object, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| Unconfirmed)?
+        .try_get(0)
+        .map_err(|_| Unconfirmed)?;
+    match &stored {
+        None => ingest_session_complete::mark_validation(&tx, intent, claim, request).await?,
+        Some(stored) if *stored == hashes => {}
+        Some(_) => return Err(Refused),
+    }
     let generation = tx
         .query_typed_one(
-            "SELECT public.reserve_storage_digest($1::text::uuid, 3600)",
+            "SELECT COALESCE(public.reserve_storage_digest($1::text::uuid, 3600),
+                 (SELECT generation FROM public.storage_digest_reservations
+                  WHERE object_id = $1::text::uuid AND expires_at > clock_timestamp()))",
             &[(&object, Type::TEXT)],
         )
         .await
@@ -310,20 +330,22 @@ async fn store_candidate(
         .try_get::<_, Option<i64>>(0)
         .map_err(|_| Unconfirmed)?
         .ok_or(Refused)?;
-    tx.query_typed_one(
-        "SELECT public.store_storage_digest_candidate(
-             $1::text::uuid, $2::text::uuid, $3::text::uuid, $4::text::uuid, $5, $6)::text",
-        &[
-            (&environment, Type::TEXT),
-            (&library, Type::TEXT),
-            (&object, Type::TEXT),
-            (&uuid_text(map_id), Type::TEXT),
-            (&generation, Type::INT8),
-            (&hashes, Type::BYTEA_ARRAY),
-        ],
-    )
-    .await
-    .map_err(|_| Unconfirmed)?;
+    if stored.is_none() {
+        tx.query_typed_one(
+            "SELECT public.store_storage_digest_candidate(
+                 $1::text::uuid, $2::text::uuid, $3::text::uuid, $4::text::uuid, $5, $6)::text",
+            &[
+                (&environment, Type::TEXT),
+                (&library, Type::TEXT),
+                (&object, Type::TEXT),
+                (&uuid_text(map_id), Type::TEXT),
+                (&generation, Type::INT8),
+                (&hashes, Type::BYTEA_ARRAY),
+            ],
+        )
+        .await
+        .map_err(|_| Unconfirmed)?;
+    }
     ingest_session_complete::commit(tx, &intent.session, expiry).await?;
     Ok(CandidateIntent {
         identities,

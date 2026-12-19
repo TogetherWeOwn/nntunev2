@@ -40,6 +40,9 @@ struct ReleaseBody {
 struct CreateBody {
     kind: String,
     mbid: String,
+    #[serde(default)]
+    release_mbid: Option<String>,
+    place: Option<crate::member_playlists::Place>,
 }
 
 #[derive(Deserialize)]
@@ -291,6 +294,7 @@ where
         Err(resp) => return resp,
     };
     sweep_owner(ctx, &user_id).await;
+    let eligible = allowance.is_some();
     let quota = match allowance {
         None => serde_json::Value::Null,
         Some(allowance) => {
@@ -311,7 +315,7 @@ where
     json_response(
         200,
         serde_json::json!({
-            "eligible": allowance.is_some(),
+            "eligible": eligible,
             "quota": quota,
             "requests": requests,
             "session_binding": claims.as_ref().map(session_binding),
@@ -413,7 +417,7 @@ where
     };
     let all_playable =
         !recordings.is_empty() && recordings.iter().all(|mbid| playable.contains(*mbid));
-    let state_of = |kind: TargetKind, mbid: &str| {
+    let state_of = |kind: TargetKind, mbid: &str, track: Option<&tr::ReleaseTrackHit>| {
         states
             .iter()
             .find(|state| state.kind == kind.as_str() && state.mbid == mbid)
@@ -422,11 +426,18 @@ where
                     TargetKind::Recording => playable.contains(mbid),
                     TargetKind::Release => state.available || all_playable,
                 };
+                // The queue groups recordings. Only mark the member's own occurrence.
+                let matches = track.is_none_or(|t| {
+                    state.requested_release.as_deref() == Some(release.mbid.as_str())
+                        && state.requested_place.map_or(t.unique_on_release, |p| {
+                            (p.medium_no, p.track_no) == (t.medium_no, t.track_no)
+                        })
+                });
                 serde_json::json!({
                     "available": available,
-                    "request_id": state.request_id,
-                    "request_status": state.request_status,
-                    "supporting": state.supporting,
+                    "request_id": matches.then_some(&state.request_id),
+                    "request_status": matches.then_some(&state.request_status),
+                    "supporting": matches && state.supporting,
                     "open_request": state.open_request,
                 })
             })
@@ -438,7 +449,7 @@ where
             let mut value = serde_json::json!(track);
             if let (Some(object), serde_json::Value::Object(state)) = (
                 value.as_object_mut(),
-                state_of(TargetKind::Recording, &track.recording_mbid),
+                state_of(TargetKind::Recording, &track.recording_mbid, Some(track)),
             ) {
                 object.extend(state);
             }
@@ -448,7 +459,7 @@ where
     let mut release_value = serde_json::json!(release);
     if let (Some(object), serde_json::Value::Object(state)) = (
         release_value.as_object_mut(),
-        state_of(TargetKind::Release, &release.mbid),
+        state_of(TargetKind::Release, &release.mbid, None),
     ) {
         object.extend(state);
     }
@@ -510,7 +521,25 @@ where
         return validation_failed("mbid must be a MusicBrainz id");
     }
     let mbid = body.mbid.to_ascii_lowercase();
-    let target = match ctx.store.track_request_target(kind, &mbid).await {
+    let release = body.release_mbid.as_deref().map(str::to_ascii_lowercase);
+    if let Some(release) = &release {
+        if kind != TargetKind::Recording || !crate::catalogue::is_catalogue_mbid(release) {
+            return validation_failed(
+                "release_mbid must be a MusicBrainz id on a recording request",
+            );
+        }
+    }
+    if body
+        .place
+        .is_some_and(|p| release.is_none() || p.medium_no < 0 || p.track_no < 0)
+    {
+        return validation_failed("invalid track position");
+    }
+    let target = match ctx
+        .store
+        .track_request_target(kind, &mbid, release.as_deref(), body.place)
+        .await
+    {
         Ok(Some(target)) => target,
         Ok(None) => return not_found(),
         Err(_) => return internal(),
@@ -519,9 +548,10 @@ where
         return internal();
     };
     let month = tr::month_window(ctx.now);
+    let plays = async || plays_exactly(ctx, user_id, &target).await;
     let outcome = match ctx
         .store
-        .create_track_request(user_id, &target, allowance, month, ctx.now, &new_id)
+        .create_track_request(user_id, &target, allowance, month, ctx.now, &new_id, plays)
         .await
     {
         Ok(outcome) => outcome,
@@ -549,10 +579,56 @@ where
             "outcome": label,
             "kind": kind.as_str(),
             "mbid": mbid,
+            "release_mbid": target.release_mbid,
+            "place": target.place,
             "title": target.title,
             "artist_name": target.artist_name,
         }),
     )
+}
+
+/// What the listener can play right now: a recording from any copy unless the member picked it on
+/// a release, a release only when each of its positions has a copy published under that release.
+/// Another edition, or part of this one, is not this release.
+async fn plays_exactly<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    user_id: &str,
+    target: &tr::RequestTarget,
+) -> Result<bool, StoreError>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let positions = match target.kind {
+        TargetKind::Recording => vec![target.mbid.clone()],
+        TargetKind::Release => match ctx.store.track_request_release(&target.mbid).await? {
+            Some((_, tracks)) => tracks.into_iter().map(|t| t.recording_mbid).collect(),
+            None => return Ok(false),
+        },
+    };
+    let mut asked: Vec<&str> = positions.iter().map(String::as_str).collect();
+    asked.sort_unstable();
+    asked.dedup();
+    let playable = available_recordings(ctx.store, ctx.cfg, user_id, None, &asked).await?;
+    let release = match target.kind {
+        TargetKind::Release => Some(target.mbid.as_str()),
+        TargetKind::Recording => target.release_mbid.as_deref(),
+    };
+    if let Some(place) = target.place {
+        return Ok(playable.copies(&target.mbid).iter().any(|copy| {
+            copy.release.as_deref() == release
+                && copy.position == Some((place.medium_no, place.track_no))
+        }));
+    }
+    // A recording a release holds twice needs a copy at each position.
+    let filled = |recording: &&str| {
+        let copies = playable.copies(recording).iter();
+        let on_release = copies.filter(|a| release.is_none() || a.release.as_deref() == release);
+        on_release.count() >= positions.iter().filter(|p| p == recording).count()
+    };
+    Ok(!asked.is_empty() && asked.iter().all(filled))
 }
 
 pub(crate) fn seed_key_matches(configured: &str, authorization: Option<&str>) -> bool {
@@ -987,7 +1063,7 @@ where
     };
     let allowance = match allowance {
         Ok(allowance) => allowance.unwrap_or(Allowance::Monthly {
-            plan_id: "free",
+            plan_id: "free".into(),
             limit: 0,
         }),
         Err(resp) => return resp,

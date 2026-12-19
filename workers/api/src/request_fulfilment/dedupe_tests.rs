@@ -1,4 +1,4 @@
-use super::fixtures::{block_on, deps, isrc_match, recording};
+use super::fixtures::{block_on, confirmed_match, deps, recording};
 use super::worker_tests::{complete, file};
 use super::*;
 use EnqueueOutcome::{AlreadyQueued, Queued};
@@ -8,7 +8,7 @@ const HEX: &str = "abcdef12-3456-4789-8abc-def123456789";
 
 #[test]
 fn one_job_serves_every_request_on_a_target() {
-    let d = deps(isrc_match());
+    let d = deps(confirmed_match());
     let auto_id = auto_popular_request_id(&recording());
     let enq = |id: &str, who: Requester| block_on(enqueue_request(&d, id, recording(), who, 0));
     assert_eq!(enq(&auto_id, AutoFeed), Ok(Queued));
@@ -35,6 +35,7 @@ fn one_job_serves_every_request_on_a_target() {
     block_on(run_tick(&d, 0)).unwrap();
     complete(&d, &auto_id, vec![file("f1", 1)]);
     block_on(run_tick(&d, POLL_SECS)).unwrap();
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
     assert_eq!(d.source.started.borrow().len(), 1);
     let both = vec!["r1".to_string(), "r3".to_string()];
     let notified = (d.store.fulfilled(), d.store.notices());
@@ -45,7 +46,7 @@ fn one_job_serves_every_request_on_a_target() {
 
 #[test]
 fn an_auto_request_never_joins_a_human_job() {
-    let d = deps(isrc_match());
+    let d = deps(confirmed_match());
     let auto_id = auto_popular_request_id(&recording());
     let enq = |id: &str, who: Requester| block_on(enqueue_request(&d, id, recording(), who, 0));
     assert_eq!(enq("h1", SuperAdmin), Ok(Queued));
@@ -56,6 +57,7 @@ fn an_auto_request_never_joins_a_human_job() {
     assert_eq!((human.origin, human.version), (Origin::Human, 0));
     block_on(run_tick(&d, 0)).unwrap();
     complete(&d, "h1", vec![file("f1", 1)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
     block_on(run_tick(&d, POLL_SECS)).unwrap();
     assert_eq!(d.store.job("h1").unwrap().state, State::Playable);
     let auto = enq(&auto_id, AutoFeed);

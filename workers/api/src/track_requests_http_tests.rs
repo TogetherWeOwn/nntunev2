@@ -222,6 +222,53 @@ fn eligibility_follows_admin_role_and_entitled_paid_plan() {
 }
 
 #[test]
+fn a_song_request_keeps_the_release_each_member_chose() {
+    const SINGLE: &str = "7a1c0e1e-0000-4000-8000-000000000002";
+    let h = enabled();
+    h.store.track_on_release.borrow_mut().extend([
+        (SONG_A.to_string(), RELEASE.to_string()),
+        (SONG_A.to_string(), SINGLE.to_string()),
+    ]);
+    seed_user(&h, "pro1", "pro@example.com");
+    seed_user(&h, "pro2", "pro2@example.com");
+    let first = magic_login(&h, "pro@example.com");
+    let second = magic_login(&h, "pro2@example.com");
+    paid(&h, "pro1", "pro");
+    paid(&h, "pro2", "pro");
+    let ask_on = |cookie: &str, kind: &str, mbid: &str, release: &str| {
+        let payload = json!({"kind": kind, "mbid": mbid, "release_mbid": release});
+        send(&h, "POST", "/v1/track-requests", Some(payload), cookie)
+    };
+
+    let created = ask_on(&first, "recording", SONG_A, &RELEASE.to_uppercase());
+    assert_eq!(created.status, 201, "{}", created.body);
+    assert_eq!(
+        (body(&created)["mbid"].clone(), body(&created)["release_mbid"].clone()),
+        (json!(SONG_A), json!(RELEASE))
+    );
+    let joined = ask_on(&second, "recording", SONG_A, SINGLE);
+    assert_eq!(body(&joined)["outcome"], "joined", "{}", joined.body);
+    assert_eq!(body(&joined)["release_mbid"], SINGLE);
+    let id = body(&created)["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        *h.store.track_supporter_releases.borrow(),
+        [
+            (id.clone(), "pro1".to_string(), Some(RELEASE.to_string())),
+            (id, "pro2".to_string(), Some(SINGLE.to_string())),
+        ]
+    );
+
+    let elsewhere = ask_on(&second, "recording", SONG_B, RELEASE);
+    assert_eq!(elsewhere.status, 404, "a song is asked for only on a release that has it");
+    for (kind, mbid, release) in [("release", RELEASE, SINGLE), ("recording", SONG_B, "single")] {
+        let refused = ask_on(&second, kind, mbid, release);
+        assert_eq!(refused.status, 422, "{kind} {release}");
+    }
+    let plain = ask(&h, &second, "recording", SONG_C);
+    assert_eq!(body(&plain)["release_mbid"], serde_json::Value::Null, "{}", plain.body);
+}
+
+#[test]
 fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
     let h = enabled();
     seed_user(&h, "plus1", "plus@example.com");
@@ -748,6 +795,7 @@ fn members_see_four_plain_progress_stages() {
     }
     assert_eq!(member_stage("open", Some("playable")), "ready");
     assert_eq!(member_stage("fulfilled", None), "ready");
+    assert_eq!(member_stage("open", Some("waiting")), "queued");
     assert_eq!(member_stage("open", Some("failed")), "not_found");
     assert_eq!(member_stage("open", Some("needs_review")), "not_found");
     assert_eq!(member_stage("declined", Some("fetching")), "not_found");
@@ -1031,6 +1079,7 @@ fn confirmed() -> crate::request_fulfilment::LiveMatch {
         },
         release_mbid: None,
         recording_mbid: Some(SONG_A.into()),
+        by_barcode: false,
     }))
 }
 
@@ -1127,4 +1176,53 @@ fn only_a_service_key_may_ask_for_a_live_track() {
     let cookie = h.call_full("POST", "/v1/live-requests", Some(json!({"mbid": SONG_A}).to_string()), Some(plain), Some(ORIGIN));
     assert_eq!(cookie.status, 404);
     assert!(h.store.live_started.borrow().is_empty());
+}
+
+#[test]
+fn a_page_opened_before_the_album_played_is_answered_with_the_album_not_a_request() {
+    const OTHER: &str = "7a1c0e1e-0000-4000-8000-000000000003";
+    let mut h = enabled();
+    seed_user(&h, "pro1", "pro@example.com");
+    paid(&h, "pro1", "pro");
+    let pro = magic_login(&h, "pro@example.com");
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    let policy = json!({"owner_user_id": "owner", "invite_ids": [1], "expires_at": 4_000_000_000u64});
+    h.config.private_listening = crate::private_listening::PrivateListening::parse(&policy.to_string());
+    h.store.browser_playback_armed.set(true);
+    let mirror = (TargetKind::Release, "Fixture Album, other edition".to_string());
+    h.store.track_mirror.borrow_mut().insert(OTHER.into(), mirror);
+    let publish = |recording: &str, release: &str| {
+        let empty = [(String::new(), None::<String>)];
+        let mut copy = crate::catalogue::Playable::from_iter(empty).copies("")[0].clone();
+        copy.release = Some(release.to_string());
+        h.store.browser_playable.borrow_mut().push((recording.to_string(), copy));
+    };
+
+    // Part of the album, with the rest only on another edition, is not this album.
+    publish(SONG_A, RELEASE);
+    publish(SONG_B, RELEASE);
+    publish(SONG_C, OTHER);
+    assert_eq!(ask(&h, &admin, "release", RELEASE).status, 201);
+    assert_eq!(ask(&h, &admin, "release", OTHER).status, 201);
+
+    // Once every position plays from this release, an old page's request gets the album instead.
+    publish(SONG_C, RELEASE);
+    let requests = h.store.track_requests.borrow().len();
+    for (kind, mbid) in [("release", RELEASE), ("recording", SONG_C)] {
+        let answer = ask(&h, &pro, kind, mbid);
+        assert_eq!(
+            (answer.status, body(&answer)["message"].clone()),
+            (409, json!("already available")),
+            "{kind}"
+        );
+    }
+    assert_eq!(h.store.track_requests.borrow().len(), requests);
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &pro));
+    assert_eq!(me["quota"]["used"], 0);
+
+    // A song picked on another edition is asked for there, even though this album plays it.
+    h.store.track_on_release.borrow_mut().extend([(SONG_A.to_string(), OTHER.to_string())]);
+    let payload = json!({"kind": "recording", "mbid": SONG_A, "release_mbid": OTHER});
+    let picked = send(&h, "POST", "/v1/track-requests", Some(payload), &pro);
+    assert_eq!(picked.status, 201, "{}", picked.body);
 }

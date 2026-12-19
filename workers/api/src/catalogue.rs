@@ -13,7 +13,15 @@ macro_rules! display_title_join {
         " LEFT JOIN mb_recording_display_title dt ON dt.recording_mbid = rec.mbid"
     };
 }
-pub(crate) use {display_title, display_title_join};
+/// [`TrackTitles::shown`] removes the printed title unless the mirror confirms it.
+/// `to_jsonb(t)` tolerates a missing title column during rollout or rollback.
+/// The display choice never affects release selection or ordering.
+macro_rules! track_title {
+    () => {
+        "coalesce(/* titles:begin */to_jsonb(t) ->> 'title', /* titles:end */dt.title, rec.title)"
+    };
+}
+pub(crate) use {display_title, display_title_join, track_title};
 
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -327,6 +335,8 @@ pub fn library_entry(row: &LibraryDbRow) -> LibraryEntry {
 pub struct Audio {
     pub release: Option<String>,
     pub track_id: Option<String>,
+    /// Disc and track number on `release`, when the source says.
+    pub position: Option<(i16, i16)>,
 }
 
 /// What a caller can play, by recording. An original and its remaster share
@@ -367,6 +377,21 @@ impl Playable {
     pub fn track_id(&self, recording: &str, release: Option<&str>) -> Option<String> {
         self.audio(recording, release)?.track_id.clone()
     }
+
+    /// The copy published under exactly `release`: another release's copy of the
+    /// same recording may be different audio. `position` tells repeats of one
+    /// recording apart; a song the release holds once stays its song when renumbered.
+    pub fn exact(
+        &self,
+        recording: &str,
+        release: &str,
+        position: Option<(i16, i16)>,
+    ) -> Option<&Audio> {
+        let at = |a: &Audio| a.position.zip(position).is_none_or(|(a, b)| a == b);
+        // A copy without a release comes from request state, which names none.
+        let on = |a: &Audio| a.release.as_deref().is_none_or(|r| r == release);
+        (self.copies(recording).iter()).find(|a| on(a) && at(a))
+    }
 }
 
 impl FromIterator<(String, Audio)> for Playable {
@@ -381,8 +406,13 @@ impl FromIterator<(String, Option<String>)> for Playable {
     fn from_iter<I: IntoIterator<Item = (String, Option<String>)>>(iter: I) -> Self {
         iter.into_iter()
             .map(|(recording, track_id)| {
-                let release = None;
-                (recording, Audio { release, track_id })
+                let (release, position) = (None, None);
+                let audio = Audio {
+                    release,
+                    track_id,
+                    position,
+                };
+                (recording, audio)
             })
             .collect()
     }
@@ -401,6 +431,14 @@ pub fn assemble_release_detail(
 ) -> ReleaseDetail {
     let detail = release_response(release);
     let release = &release.row;
+    let copy = |track: &ReleaseTrackDbRow| {
+        let mut same = tracks
+            .iter()
+            .filter(|t| t.recording_mbid == track.recording_mbid);
+        let repeated = same.nth(1).is_some();
+        let position = track.medium_no.zip(track.track_no).filter(|_| repeated);
+        available.exact(&track.recording_mbid, &release.mbid, position)
+    };
     ReleaseDetail {
         tracks: tracks
             .iter()
@@ -425,8 +463,8 @@ pub fn assemble_release_detail(
                 medium_no: track.medium_no,
                 art_url: detail.art_url.clone(),
                 cover_dominant_color: detail.cover_dominant_color.clone(),
-                available: available.contains(&track.recording_mbid),
-                track_id: available.track_id(&track.recording_mbid, Some(&release.mbid)),
+                available: copy(track).is_some(),
+                track_id: copy(track).and_then(|a| a.track_id.clone()),
                 explicit: None,
             })
             .map(TrackResponse::single_credit)
@@ -687,8 +725,17 @@ pub fn owned_track_target_statement() -> &'static str {
     "SELECT 1 FROM library WHERE user_id = $1 AND (job_id = $2 OR ($2 ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' AND EXISTS (SELECT 1 FROM unnest(recording_mbids) AS m WHERE lower(m) = lower($2)))) LIMIT 1"
 }
 
+/// A track a member may like: a library job or recording of theirs or the shared library, or a
+/// recording the shared catalogue has published. A publication held for its release or kept
+/// in a member's own namespace does not count.
 pub fn resolve_member_track_statement() -> &'static str {
-    "SELECT CASE WHEN EXISTS (SELECT 1 FROM library WHERE (user_id = $1 OR user_id IS NULL) AND job_id = $2) THEN $2 WHEN $2 ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' AND EXISTS (SELECT 1 FROM library l, unnest(l.recording_mbids) AS m WHERE (l.user_id = $1 OR l.user_id IS NULL) AND lower(m) = lower($2)) THEN lower($2) ELSE NULL END AS target_id"
+    "SELECT CASE WHEN EXISTS (SELECT 1 FROM library WHERE (user_id = $1 OR user_id IS NULL) AND job_id = $2) THEN $2 WHEN $2 ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' AND EXISTS (SELECT 1 FROM library l, unnest(l.recording_mbids) AS m WHERE (l.user_id = $1 OR l.user_id IS NULL) AND lower(m) = lower($2)) THEN lower($2) \
+     WHEN EXISTS (SELECT 1 FROM public.tracks t JOIN public.catalogue_s3_sources s ON s.track_id = t.id \
+     JOIN public.storage_validated_digest_winners w ON w.object_id = s.object_id \
+     JOIN public.storage_library_namespaces n ON (n.id, n.environment_id) = (w.library_id, w.environment_id) \
+     WHERE t.mbid = CASE WHEN $2 ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN $2::uuid END \
+     AND s.accepted_seq > 0 AND n.owner_id IS NULL AND NOT w.quarantined AND w.deleting_at IS NULL) THEN lower($2) \
+     ELSE NULL END AS target_id"
 }
 
 pub fn member_target_statement(kind: crate::target_identity::TargetKind) -> &'static str {
@@ -745,7 +792,7 @@ fn track_occurrences(cell: &'static OnceLock<String>, inner: &str) -> &'static s
             concat!(
                 "SELECT t.release_mbid::text AS release_mbid, \
                  t.recording_mbid::text AS recording_mbid, ",
-                display_title!(),
+                track_title!(),
                 " AS title, rec.duration_ms, t.medium_no, \
                  t.track_no, r.title AS release_title, ra.mbid::text AS artist_mbid, \
                  a.name AS artist_name FROM ("
@@ -767,14 +814,16 @@ fn track_occurrences(cell: &'static OnceLock<String>, inner: &str) -> &'static s
     })
 }
 
-pub fn tracks_list_statement() -> &'static str {
+pub fn tracks_list_statement(titles: TrackTitles) -> &'static str {
     static SQL: OnceLock<String> = OnceLock::new();
-    track_occurrences(
+    static RECORDED: OnceLock<String> = OnceLock::new();
+    let sql = track_occurrences(
         &SQL,
         "SELECT t.* FROM mb_track t JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) \
      ON t.release_mbid = p.rel AND t.recording_mbid = p.rec \
      ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $3",
-    )
+    );
+    titles.shown(&RECORDED, sql)
 }
 
 /// One release with its artist by MBID. Parameters: release MBID ($1, text
@@ -791,13 +840,14 @@ pub fn release_read_statement() -> &'static str {
      WHERE r.mbid = $1::text::uuid"
 }
 
-pub fn release_tracks_statement() -> &'static str {
+pub fn release_tracks_statement(titles: TrackTitles) -> &'static str {
     static SQL: OnceLock<String> = OnceLock::new();
-    with_artist_join(
+    static RECORDED: OnceLock<String> = OnceLock::new();
+    let sql = with_artist_join(
         &SQL,
         concat!(
             "SELECT t.recording_mbid::text AS recording_mbid, ",
-            display_title!(),
+            track_title!(),
             " AS title, rec.duration_ms, \
      t.medium_no, t.track_no, ra.mbid::text AS artist_mbid, a.name AS artist_name \
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
@@ -806,26 +856,180 @@ pub fn release_tracks_statement() -> &'static str {
         ),
         "WHERE t.release_mbid = $1::text::uuid \
      ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2",
-    )
+    );
+    titles.shown(&RECORDED, sql)
 }
 
-pub fn recording_occurrence_statement() -> &'static str {
+pub fn recording_occurrence_statement(titles: TrackTitles) -> &'static str {
     static SQL: OnceLock<String> = OnceLock::new();
-    track_occurrences(
+    static RECORDED: OnceLock<String> = OnceLock::new();
+    let sql = track_occurrences(
         &SQL,
         "SELECT t.* FROM mb_track t WHERE t.recording_mbid = $1::text::uuid \
      ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT 1",
-    )
+    );
+    titles.shown(&RECORDED, sql)
 }
 
-pub fn recordings_occurrence_statement() -> &'static str {
+pub fn recordings_occurrence_statement(titles: TrackTitles) -> &'static str {
     static SQL: OnceLock<String> = OnceLock::new();
-    track_occurrences(
+    static RECORDED: OnceLock<String> = OnceLock::new();
+    let sql = track_occurrences(
         &SQL,
         "SELECT DISTINCT ON (t.recording_mbid) t.* FROM mb_track t \
      WHERE t.recording_mbid = ANY($1::text[]::uuid[]) \
      ORDER BY t.recording_mbid ASC, t.release_mbid ASC, t.medium_no ASC, t.track_no ASC",
-    )
+    );
+    titles.shown(&RECORDED, sql)
+}
+
+/// Whether the mirror vouches, at its checkpoint, for the tables replay fills (credits,
+/// barcodes, redirects): 0106's `filled_sequence` equal to `sequence`. A mirror before 0106, or
+/// one whose state row the API may not read, cannot say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Filled {
+    Vouched,
+    Withdrawn,
+    Unknown,
+}
+
+pub(crate) async fn filled(db: &impl crate::postgres::PgQuery) -> Filled {
+    match vouches(db, "filled_sequence").await {
+        Some(true) => Filled::Vouched,
+        Some(false) => Filled::Withdrawn,
+        None => Filled::Unknown,
+    }
+}
+
+/// A rolled-back writer can advance the checkpoint without updating printed titles.
+/// Use them only while `titles_sequence` matches `sequence`. Missing or unreadable
+/// state leaves the recording titles in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackTitles {
+    Printed,
+    Recorded,
+}
+
+pub(crate) async fn track_titles(db: &impl crate::postgres::PgQuery) -> TrackTitles {
+    match vouches(db, "titles_sequence").await {
+        Some(true) => TrackTitles::Printed,
+        _ => TrackTitles::Recorded,
+    }
+}
+
+impl TrackTitles {
+    /// `sql` as these titles read it: whole, or without what sits between its `titles` markers.
+    pub(crate) fn shown(self, cell: &'static OnceLock<String>, sql: &'static str) -> &'static str {
+        match self {
+            Self::Printed => sql,
+            Self::Recorded => cell.get_or_init(|| cut(sql, "titles")),
+        }
+    }
+}
+
+/// `sql` without each block between its `/* {marker}:begin */` and `/* {marker}:end */`.
+pub(crate) fn cut(sql: &str, marker: &str) -> String {
+    let (begin, end) = (
+        format!("/* {marker}:begin */"),
+        format!("/* {marker}:end */"),
+    );
+    let mut kept = String::with_capacity(sql.len());
+    let mut rest = sql;
+    while let Some((head, tail)) = rest.split_once(begin.as_str()) {
+        kept.push_str(head);
+        rest = tail.split_once(end.as_str()).map_or("", |(_, after)| after);
+    }
+    kept.push_str(rest);
+    kept
+}
+
+const STATE_READABLE_SQL: &str =
+    "SELECT coalesce(has_table_privilege(to_regclass('mb_cc0_refresh_state'), 'SELECT'), false) AS readable";
+const VOUCHES_SQL: &str = "SELECT CASE WHEN j ? $1 \
+     THEN coalesce(j ->> $1 = s.sequence::text, false) END AS vouched \
+     FROM mb_cc0_refresh_state s, to_jsonb(s) j WHERE s.singleton";
+
+/// Whether the mirror's state row (0106) vouches for `column` at its checkpoint; `None` before
+/// 0106, without a row, or where the API may not read it. `to_jsonb` reads the column only
+/// where it exists. The privilege is checked first so the read never aborts the caller's
+/// transaction.
+async fn vouches(db: &impl crate::postgres::PgQuery, column: &str) -> Option<bool> {
+    use tokio_postgres::types::Type;
+    let readable = db.query_typed_one(STATE_READABLE_SQL, &[]).await;
+    if !readable.is_ok_and(|row| row.try_get("readable").unwrap_or(false)) {
+        return None;
+    }
+    let row = db
+        .query_typed_opt(VOUCHES_SQL, &[(&column, Type::TEXT)])
+        .await;
+    row.ok()??.try_get("vouched").ok()?
+}
+
+/// The kinds of MusicBrainz entity a member's link or request names, with their mirror table
+/// and redirect table (0070, 0106).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Entity {
+    Recording,
+    Release,
+    ReleaseGroup,
+}
+
+macro_rules! identity_sql {
+    ($table:literal, $target:literal) => {
+        (
+            concat!(
+                "SELECT EXISTS (SELECT 1 FROM ",
+                $table,
+                " WHERE mbid = $1::text::uuid) AS held, \
+                 coalesce(has_table_privilege(to_regclass('",
+                $table,
+                "_redirect'), 'SELECT'), false) \
+                 AS redirects"
+            ),
+            concat!(
+                "SELECT e.mbid::text AS mbid FROM ",
+                $table,
+                "_redirect r JOIN ",
+                $table,
+                " e ON e.mbid = r.",
+                $target,
+                " WHERE r.old_mbid = $1::text::uuid"
+            ),
+        )
+    };
+}
+
+impl Entity {
+    fn sql(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Recording => identity_sql!("mb_recording", "recording_mbid"),
+            Self::Release => identity_sql!("mb_release", "release_mbid"),
+            Self::ReleaseGroup => identity_sql!("mb_release_group", "release_group_mbid"),
+        }
+    }
+}
+
+/// Follow one confirmed MusicBrainz redirect within the same entity kind.
+/// An absent target or unconfirmed redirect resolves to nothing.
+/// Saved references retain their original IDs.
+pub(crate) async fn current(
+    db: &impl crate::postgres::PgQuery,
+    entity: Entity,
+    mbid: &str,
+) -> Result<Option<String>, tokio_postgres::Error> {
+    use tokio_postgres::types::Type;
+    let (held_sql, redirect_sql) = entity.sql();
+    let row = db.query_typed_one(held_sql, &[(&mbid, Type::TEXT)]).await?;
+    if row.try_get("held")? {
+        return Ok(Some(mbid.to_ascii_lowercase()));
+    }
+    if !row.try_get::<_, bool>("redirects")? || filled(db).await != Filled::Vouched {
+        return Ok(None);
+    }
+    db.query_typed_opt(redirect_sql, &[(&mbid, Type::TEXT)])
+        .await?
+        .map(|row| row.try_get("mbid"))
+        .transpose()
 }
 
 pub const CATALOGUE_TRACKS_MAX_LIMIT: usize = 100;
@@ -879,6 +1083,60 @@ impl TrackCursor {
             track_no: track.parse().ok().filter(|n: &i16| *n >= 0)?,
         };
         (cursor.encode() == raw).then_some(cursor)
+    }
+}
+
+/// The edition a saved song names: the release it was saved on and, when the save named one,
+/// its disc and track there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edition {
+    pub release: String,
+    pub place: Option<(i16, i16)>,
+}
+
+impl Edition {
+    /// A track read's `release=<mbid>`, with `disc=<n>&track=<n>` for a place. `None` for a
+    /// malformed query, `Some(None)` for one that names no edition.
+    pub fn from_query(query: &str) -> Option<Option<Self>> {
+        let (mut release, mut disc, mut track) = (None, None, None);
+        for pair in query.split('&').filter(|_| !query.is_empty()) {
+            let (name, value) = pair.split_once('=')?;
+            let number = || value.parse::<i16>().ok().filter(|n| *n >= 0);
+            match name {
+                "release" if release.is_none() && is_catalogue_mbid(value) => {
+                    release = Some(value.to_ascii_lowercase());
+                }
+                "disc" if disc.is_none() => disc = Some(number()?),
+                "track" if track.is_none() => track = Some(number()?),
+                _ => return None,
+            }
+        }
+        let place = match (disc, track) {
+            (None, None) => None,
+            (Some(disc), Some(track)) => Some((disc, track)),
+            _ => return None,
+        };
+        match (release, place) {
+            (None, None) => Some(None),
+            (Some(release), place) => Some(Some(Self { release, place })),
+            (None, Some(_)) => None,
+        }
+    }
+
+    /// The song `ids` names as this edition lists it: at its place, or where the release lists it
+    /// once. A release that lists it twice and a save that named no place say neither.
+    pub fn track(
+        &self,
+        release: &ReleaseWithGroup,
+        tracks: &[ReleaseTrackDbRow],
+        ids: &[&str],
+    ) -> Option<TrackResponse> {
+        let detail = assemble_release_detail(release, tracks, &Playable::default());
+        let mut on = (detail.tracks.into_iter()).filter(|t| ids.contains(&t.mbid.as_str()));
+        match self.place {
+            Some(place) => on.find(|t| t.medium_no.zip(t.track_no) == Some(place)),
+            None => on.next().filter(|_| on.next().is_none()),
+        }
     }
 }
 
@@ -957,16 +1215,18 @@ pub fn first_member_occurrence(rows: Vec<TrackDbRow>, recording_mbid: &str) -> O
         .map(|(_, row)| row)
 }
 
-pub fn tracks_page_statement() -> &'static str {
+pub fn tracks_page_statement(titles: TrackTitles) -> &'static str {
     static SQL: OnceLock<String> = OnceLock::new();
-    track_occurrences(
+    static RECORDED: OnceLock<String> = OnceLock::new();
+    let sql = track_occurrences(
         &SQL,
         "SELECT t.* FROM mb_track t JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) \
      ON t.release_mbid = p.rel AND t.recording_mbid = p.rec \
      WHERE $3::text IS NULL \
      OR (t.release_mbid, t.medium_no, t.track_no) > ($3::text::uuid, $4::int2, $5::int2) \
      ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $6",
-    )
+    );
+    titles.shown(&RECORDED, sql)
 }
 
 pub fn catalogue_member_pair_batch_statement() -> &'static str {
@@ -994,6 +1254,88 @@ pub fn catalogue_member_recording_pairs_statement() -> &'static str {
      WHERE (l.user_id = $1 OR l.user_id IS NULL) AND l.release_mbid IS NOT NULL \
      AND EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m WHERE lower(m) = $2) \
      ORDER BY release_mbid ASC"
+}
+
+/// The checkpoints a mirror passes through (0106), each with whether edition titles may show
+/// there, as a temp `mb_cc0_refresh_state` that hides the database's own.
+#[cfg(all(test, feature = "postgres-tests"))]
+pub(crate) mod checkpoints {
+    pub(crate) const STEPS: [(&str, &str, bool); 10] = [
+        (
+            "before 0106",
+            "DROP TABLE IF EXISTS pg_temp.mb_cc0_refresh_state;
+             CREATE TEMP TABLE mb_cc0_refresh_state (singleton boolean PRIMARY KEY, sequence bigint);
+             INSERT INTO pg_temp.mb_cc0_refresh_state VALUES (true, 6)",
+            false,
+        ),
+        (
+            "0106 confirms the titles",
+            "ALTER TABLE pg_temp.mb_cc0_refresh_state
+               ADD titles_sequence bigint, ADD filled_sequence bigint, ADD revision bigint;
+             UPDATE pg_temp.mb_cc0_refresh_state
+               SET sequence = 7, titles_sequence = 7, filled_sequence = 7, revision = 1",
+            true,
+        ),
+        (
+            "the fill lapses alone",
+            "UPDATE pg_temp.mb_cc0_refresh_state SET filled_sequence = NULL, revision = 2",
+            true,
+        ),
+        (
+            "a rolled-back writer moves the sequence, the titles kept",
+            "UPDATE pg_temp.mb_cc0_refresh_state SET sequence = 8, revision = 3",
+            false,
+        ),
+        (
+            "the fill is confirmed alone",
+            "UPDATE pg_temp.mb_cc0_refresh_state SET filled_sequence = 8, revision = 4",
+            false,
+        ),
+        (
+            "a backfill confirms the titles at the same sequence",
+            "UPDATE pg_temp.mb_cc0_refresh_state SET titles_sequence = 8, revision = 5",
+            true,
+        ),
+        (
+            "the titles are withdrawn",
+            "UPDATE pg_temp.mb_cc0_refresh_state SET titles_sequence = NULL, revision = 6",
+            false,
+        ),
+        (
+            "the titles are confirmed again",
+            "UPDATE pg_temp.mb_cc0_refresh_state SET titles_sequence = 8, revision = 7",
+            true,
+        ),
+        (
+            "no checkpoint row",
+            "DELETE FROM pg_temp.mb_cc0_refresh_state",
+            false,
+        ),
+        (
+            "the row is back",
+            "INSERT INTO pg_temp.mb_cc0_refresh_state VALUES (true, 8, 8, 8, 8)",
+            true,
+        ),
+    ];
+
+    /// A mirror at 0106 that vouches for its titles.
+    pub(crate) const CONFIRMED: &str = "DROP TABLE IF EXISTS pg_temp.mb_cc0_refresh_state;
+         CREATE TEMP TABLE mb_cc0_refresh_state (singleton boolean PRIMARY KEY, sequence bigint,
+           titles_sequence bigint, filled_sequence bigint, revision bigint);
+         INSERT INTO pg_temp.mb_cc0_refresh_state VALUES (true, 7, 7, 7, 1)";
+
+    /// The last step, confirmed, read by `role`, which may read the session's temp tables and
+    /// every table in `also` but not the checkpoint. `RESET ROLE` reads it again.
+    pub(crate) fn unreadable(role: &str, also: &str) -> String {
+        format!(
+            "CREATE ROLE {role};
+             DO $$ BEGIN EXECUTE format('GRANT USAGE ON SCHEMA %1$s TO {role};
+               GRANT SELECT ON ALL TABLES IN SCHEMA {also}%1$s TO {role}',
+               pg_my_temp_schema()::regnamespace); END $$;
+             REVOKE SELECT ON pg_temp.mb_cc0_refresh_state FROM {role};
+             SET ROLE {role}"
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1214,10 +1556,10 @@ mod tests {
             artists_list_statement(),
             releases_list_statement(),
             releases_list_with_group_statement(),
-            tracks_list_statement(),
+            tracks_list_statement(TrackTitles::Printed),
             release_read_statement(),
-            release_tracks_statement(),
-            recording_occurrence_statement(),
+            release_tracks_statement(TrackTitles::Printed),
+            recording_occurrence_statement(TrackTitles::Printed),
         ] {
             assert!(
                 !statement.contains("caa_url"),
@@ -1228,14 +1570,18 @@ mod tests {
 
     #[test]
     fn every_title_read_shows_the_display_title() {
+        assert!(library_enrichment_statement().contains(display_title!()));
         for statement in [
-            library_enrichment_statement(),
-            tracks_list_statement(),
-            release_tracks_statement(),
-            recording_occurrence_statement(),
+            tracks_list_statement,
+            release_tracks_statement,
+            recording_occurrence_statement,
+            recordings_occurrence_statement,
+            tracks_page_statement,
         ] {
-            assert!(statement.contains(display_title!()));
-            assert!(statement.contains(display_title_join!()));
+            assert!(statement(TrackTitles::Printed).contains(track_title!()));
+            let recorded = statement(TrackTitles::Recorded);
+            assert!(recorded.contains(display_title!()) && !recorded.contains("to_jsonb"));
+            assert!(recorded.contains(display_title_join!()));
         }
     }
 
@@ -1293,12 +1639,16 @@ mod tests {
             "release list must cast exactly its member release array"
         );
         assert_eq!(
-            tracks_list_statement().matches("::uuid[]").count(),
+            tracks_list_statement(TrackTitles::Printed)
+                .matches("::uuid[]")
+                .count(),
             2,
             "track list must cast exactly its member pair columns"
         );
         assert_eq!(
-            release_tracks_statement().matches("::text::uuid").count(),
+            release_tracks_statement(TrackTitles::Printed)
+                .matches("::text::uuid")
+                .count(),
             1,
             "release tracks must cast exactly its release input"
         );
@@ -1783,7 +2133,7 @@ mod tests {
 
     #[test]
     fn page_statements_keep_the_keyset_and_member_rules() {
-        let page = tracks_page_statement();
+        let page = tracks_page_statement(TrackTitles::Printed);
         assert!(page.contains("unnest($1::uuid[], $2::uuid[])"));
         assert!(page.contains(
             "(t.release_mbid, t.medium_no, t.track_no) > ($3::text::uuid, $4::int2, $5::int2)"

@@ -16,7 +16,7 @@ const mediaVersion = 'fixture-media-version';
 const pageVersion = 'fixture-page-version';
 const sha = (bytes) => createHash('sha256').update(bytes).digest();
 const modes = ['unopened', 'provider-integrity', 'authentication', 'envelope-authentication',
-  'invalid-media', 'wire-header', 'reserved', 'late-revoke', 'busy', 'fulfilment'];
+  'invalid-media', 'wire-header', 'reserved', 'late-revoke', 'busy'];
 
 function id(fill) {
   const raw = Buffer.alloc(16, fill);
@@ -36,7 +36,7 @@ function seed() {
   const namespaces = modes.map((_, index) => `
     INSERT INTO public.storage_environments VALUES ('${id(31 + index)}');
     INSERT INTO public.storage_library_namespaces VALUES
-      ('${id(41 + index)}', '${id(31 + index)}', ${modes[index] === 'fulfilment' ? "NULL" : "'programmatic-composition-fixture'"});
+      ('${id(41 + index)}', '${id(31 + index)}', 'programmatic-composition-fixture');
   `).join('\n');
   execFileSync('psql', ['-Xwq', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', '5432',
     '-U', 'postgres', '-d', database], {
@@ -145,7 +145,7 @@ module.exports = (complete) => {
           }
           assert.match(object, /^media-digests\/[a-f0-9]{32}\/[a-f0-9]{32}\/[a-f0-9]{32}\/00000000$/);
           if (request.method === 'PUT') {
-            assert.ok(['busy', 'late-revoke', 'fulfilment'].includes(mode));
+            assert.ok(['busy', 'late-revoke'].includes(mode));
             sidecar = Buffer.from(await request.arrayBuffer());
             return new Response(null, { headers: { 'x-amz-version-id': pageVersion } });
           }

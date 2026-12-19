@@ -1,7 +1,8 @@
 -- Every published track that browser play would open for this caller, with
 -- its release: the joins and filters of private_catalogue_read.sql. $5 is the
 -- recordings to check, or NULL for the first $11 playable tracks.
-SELECT t.mbid::text AS mbid, t.release_id::text AS release_mbid, t.id::text AS track_id
+SELECT t.mbid::text AS mbid, t.release_id::text AS release_mbid, t.id::text AS track_id,
+  t.medium_no::smallint AS medium_no, t.track_no::smallint AS track_no
 FROM public.catalogue_s3_sources s
 JOIN public.tracks t ON t.id = s.track_id
 JOIN public.storage_validated_digest_winners w USING (object_id)

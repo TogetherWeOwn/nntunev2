@@ -7,7 +7,7 @@ use nntune_music_source::transport::HttpRequest;
 
 use super::pull::{refuse, retry};
 use super::{Download, HandoffError};
-use crate::music_source_runtime::AbortOnDrop;
+use crate::music_source_runtime::{AbortOnDrop, SourceRoute};
 
 pub struct WorkerDownload {
     pub open_ms: u64,
@@ -42,6 +42,17 @@ impl Download for WorkerDownload {
     type Body = LocalBoxStream<'static, Result<Vec<u8>, ()>>;
 
     async fn open(&self, request: HttpRequest) -> Result<Self::Body, HandoffError> {
+        self.open_on(request, &SourceRoute::Public).await
+    }
+}
+
+impl WorkerDownload {
+    /// Opens a signed file link on the source's route, with the same deadlines and status rules.
+    pub async fn open_on(
+        &self,
+        request: HttpRequest,
+        route: &SourceRoute,
+    ) -> Result<<Self as Download>::Body, HandoffError> {
         let unavailable = || retry("download_unavailable");
         let headers = worker::Headers::new();
         for (name, value) in &request.headers {
@@ -57,9 +68,9 @@ impl Download for WorkerDownload {
         let controller = worker::AbortController::default();
         let signal = controller.signal();
         let guard = AbortOnDrop(Some(controller));
-        let fetch = worker::Fetch::Request(req);
-        let sent = fetch.send_with_signal(&signal);
-        let sent = within(self.open_ms, sent).await.ok_or_else(unavailable)?;
+        let sent = within(self.open_ms, route.send(req, &signal))
+            .await
+            .ok_or_else(unavailable)?;
         let mut response = sent.map_err(|_| unavailable())?;
         if response.status_code() != 200 {
             return Err(status_error(response.status_code()));
