@@ -10,6 +10,8 @@ use nntune_core::{
     media_envelope::{wrap_scheme2, EnvelopeContext},
     playback_custody::CustodySnapshot,
     s3_locator::{S3Locator, S3MediaMetadata},
+    s3_r2_preview::R2PreviewPin,
+    s3_storage_prefix::PREVIEW_BUCKET,
 };
 use worker::{
     wasm_bindgen::{self, prelude::*},
@@ -161,8 +163,12 @@ impl PlaybackFixture {
         fault: &str,
     ) -> io::Result<Vec<u8>> {
         let configuration = if fault == "provider" { id(8) } else { id(5) };
+        // `r2*` reads the preview bucket: its own pr7/, another preview's pr8/, or no prefix at all.
+        let r2 = fault.starts_with("r2");
         let bucket = if fault == "bucket" {
             "other-media"
+        } else if r2 {
+            PREVIEW_BUCKET
         } else {
             BUCKET
         };
@@ -174,6 +180,19 @@ impl PlaybackFixture {
             "FixtureAccess".into(),
             Zeroizing::new("fixture-reader-signing-material".into()),
         )?;
+        let reader = match fault {
+            "r2" => reader.with_storage(StoragePrefix::preview("7", PREVIEW_BUCKET).unwrap()),
+            "r2-other-preview" => {
+                reader.with_storage(StoragePrefix::preview("8", PREVIEW_BUCKET).unwrap())
+            }
+            _ => reader,
+        };
+        let r2_pin = R2PreviewPin::encode(&"a".repeat(64), "\"media\"", None).unwrap();
+        let (binding, media_version) = if r2 {
+            (S3Binding::R2Preview(r2_pin.clone()), r2_pin.as_str())
+        } else {
+            (S3Binding::VersionId(VERSION.into()), VERSION)
+        };
         let alternate = match fault {
             "comma" => Some(S3Binding::VersionId("version,duplicate".into())),
             "etag" => Some(S3Binding::Etag("\"version\"".into())),
@@ -182,9 +201,9 @@ impl PlaybackFixture {
         let alternate =
             alternate.map(|binding| S3Locator::new(BUCKET.into(), KEY.into(), binding).unwrap());
         let locator = S3Locator::new(
-            BUCKET.into(),
+            if r2 { PREVIEW_BUCKET } else { BUCKET }.into(),
             KEY.into(),
-            S3Binding::VersionId(VERSION.into()),
+            binding,
         )
         .unwrap();
         let media = S3MediaMetadata::from_trusted_context(locator, &self.context).unwrap();
@@ -200,7 +219,7 @@ impl PlaybackFixture {
             plaintext_len: LEN,
             plaintext_sha256: *self.manifest.plaintext_sha256(),
             map_id: id(6),
-            media_version: VERSION,
+            media_version,
             page_versions: &versions,
             usable_until: now() + Duration::from_millis(milliseconds.into()),
         };

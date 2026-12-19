@@ -15,6 +15,7 @@ use nntune_core::{
     media_envelope::{wrap_scheme2, EnvelopeContext},
     origin_sealer::SealedChunk,
     s3_locator::S3Binding,
+    s3_storage_prefix::{StoragePrefix, PREVIEW_BUCKET},
 };
 use sha2::{Digest, Sha256};
 use wasm_bindgen_futures::JsFuture;
@@ -238,8 +239,11 @@ async fn run(
 ) -> Result<String, JsValue> {
     let configuration = id(7);
     let kofra = mode == "readback-kofra";
+    let r2 = mode == "readback-r2";
     let bucket = if kofra || mode == "sidecar-kofra" {
         "nntune-staging"
+    } else if r2 {
+        PREVIEW_BUCKET
     } else {
         "fixture-bucket"
     };
@@ -264,6 +268,13 @@ async fn run(
         "fixture-secret".into(),
     )
     .map_err(|_| JsValue::from_str("invalid configuration"))?;
+    let sender = if r2 {
+        sender
+            .with_storage(StoragePrefix::preview("7", PREVIEW_BUCKET).unwrap())
+            .unwrap()
+    } else {
+        sender
+    };
     let identities = [0, 1, 2, 0xab, 0xcd, 7].map(id);
     if mode.starts_with("sidecar") {
         let map_id = id(0xef);
@@ -335,7 +346,7 @@ async fn run(
     let root = [17; 32];
     let record =
         readback.then(|| wrap_scheme2(&root, &context, enrollment.key().expose_secret()).unwrap());
-    let sender = if kofra {
+    let sender = if kofra || r2 {
         sender.with_media_address(record.as_ref().unwrap(), &Sha256::digest(plaintext).into())
     } else {
         sender

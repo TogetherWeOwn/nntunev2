@@ -1,5 +1,6 @@
 //! Incremental native FLAC metadata framing (RFC 9639). Ancillary payloads
-//! are opaque here. Reaching audio is not proof of even one valid frame.
+//! are opaque here and go to the caller's sink. Reaching audio is not proof
+//! of even one valid frame.
 
 use std::ops::RangeInclusive;
 
@@ -20,6 +21,18 @@ enum State {
     Skip { left: usize, last: bool },
     Audio,
     Failed,
+}
+
+/// Sees every metadata block as it is framed: STREAMINFO first, then each
+/// later block in file order, its payload split across any number of calls.
+pub(crate) trait MetadataSink {
+    fn block(&mut self, kind: u8, len: u32);
+    fn payload(&mut self, bytes: &[u8]);
+}
+
+impl MetadataSink for () {
+    fn block(&mut self, _: u8, _: u32) {}
+    fn payload(&mut self, _: &[u8]) {}
 }
 
 pub(crate) struct FlacPreamble {
@@ -59,11 +72,23 @@ impl FlacPreamble {
         &mut self,
         bytes: &'a [u8],
     ) -> Result<Option<(StreamInfo, &'a [u8])>, ()> {
-        self.consume(bytes)
+        self.push_with(bytes, &mut ())
+    }
+
+    pub(crate) fn push_with<'a>(
+        &mut self,
+        bytes: &'a [u8],
+        sink: &mut impl MetadataSink,
+    ) -> Result<Option<(StreamInfo, &'a [u8])>, ()> {
+        self.consume(bytes, sink)
             .inspect_err(|()| self.state = State::Failed)
     }
 
-    fn consume<'a>(&mut self, mut bytes: &'a [u8]) -> Result<Option<(StreamInfo, &'a [u8])>, ()> {
+    fn consume<'a>(
+        &mut self,
+        mut bytes: &'a [u8],
+        sink: &mut impl MetadataSink,
+    ) -> Result<Option<(StreamInfo, &'a [u8])>, ()> {
         loop {
             self.state = match self.state {
                 State::StreamInfo => {
@@ -103,6 +128,8 @@ impl FlacPreamble {
                         total_samples: packed & ((1 << 36) - 1),
                         pcm_md5: info[18..].try_into().map_err(|_| ())?,
                     });
+                    sink.block(0, 34);
+                    sink.payload(&self.scratch[8..]);
                     self.filled = 0;
                     if flags == 128 {
                         State::Audio
@@ -119,20 +146,24 @@ impl FlacPreamble {
                         return Err(());
                     }
                     self.filled = 0;
+                    let len = u32::from_be_bytes([0, a, b, c]);
+                    sink.block(flags & 127, len);
                     State::Skip {
-                        left: u32::from_be_bytes([0, a, b, c]) as usize,
+                        left: len as usize,
                         last: flags & 128 != 0,
                     }
                 }
                 State::Skip { left, last } => {
-                    if left > bytes.len() {
+                    let (payload, rest) = bytes.split_at(left.min(bytes.len()));
+                    sink.payload(payload);
+                    bytes = rest;
+                    if payload.len() < left {
                         self.state = State::Skip {
-                            left: left - bytes.len(),
+                            left: left - payload.len(),
                             last,
                         };
                         return Ok(None);
                     }
-                    bytes = &bytes[left..];
                     if last {
                         State::Audio
                     } else {

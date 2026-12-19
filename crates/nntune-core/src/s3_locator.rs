@@ -3,8 +3,12 @@ use std::fmt::{self, Write as _};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    media::ciphertext_size, media_envelope::EnvelopeContext, s3_kofra::KofraPin,
+    media::ciphertext_size,
+    media_envelope::EnvelopeContext,
+    s3_kofra::KofraPin,
+    s3_r2_preview::R2PreviewPin,
     s3_signing::encode_query_value,
+    s3_storage_prefix::{StoragePrefix, PREVIEW_BUCKET},
 };
 
 const MAX_LOCATOR_JSON: usize = 8 * 1024;
@@ -19,6 +23,44 @@ pub enum S3Binding {
     Etag(String),
     /// NNTune content address and observed provider identity, encoded for custody.
     Kofra(String),
+    /// NNTune content address and the entity-tag R2 returned, in the preview bucket only.
+    R2Preview(String),
+}
+
+/// How a bucket pins the objects NNTune stores in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum S3Provider {
+    /// The provider returns an immutable version ID for each write.
+    Versioned,
+    Kofra,
+    /// The preview bucket behind a preview's own prefix: R2, with no versions.
+    R2Preview,
+}
+
+impl S3Provider {
+    pub fn of(bucket: &str, storage: &StoragePrefix) -> Self {
+        if KofraPin::bucket(bucket) {
+            Self::Kofra
+        } else if bucket == PREVIEW_BUCKET && !storage.is_identity() {
+            Self::R2Preview
+        } else {
+            Self::Versioned
+        }
+    }
+
+    /// Objects live at `{logical key}/{content address}` and are never overwritten or deleted.
+    pub fn content_addressed(self) -> bool {
+        self != Self::Versioned
+    }
+
+    /// The pin for a content-addressed object from what storage reported after the write.
+    pub fn content_pin(self, address: &str, etag: &str, version: Option<&str>) -> Option<String> {
+        match self {
+            Self::Versioned => None,
+            Self::Kofra => KofraPin::encode(address, etag, version),
+            Self::R2Preview => R2PreviewPin::encode(address, etag, version),
+        }
+    }
 }
 
 impl S3Binding {
@@ -26,6 +68,8 @@ impl S3Binding {
     pub fn from_pin(bucket: &str, pin: String) -> Self {
         if KofraPin::bucket(bucket) && pin.starts_with("kofra:") {
             Self::Kofra(pin)
+        } else if bucket == PREVIEW_BUCKET && R2PreviewPin::parse(&pin).is_some() {
+            Self::R2Preview(pin)
         } else {
             Self::VersionId(pin)
         }
@@ -33,7 +77,7 @@ impl S3Binding {
 
     pub fn storage_pin(&self) -> Option<&str> {
         match self {
-            Self::VersionId(pin) | Self::Kofra(pin) => Some(pin),
+            Self::VersionId(pin) | Self::Kofra(pin) | Self::R2Preview(pin) => Some(pin),
             Self::Etag(_) => None,
         }
     }
@@ -49,6 +93,15 @@ impl S3Binding {
                 ))
             }
             Self::Kofra(pin) => Some(KofraPin::parse(pin)?.request(logical_key)),
+            Self::R2Preview(pin) => Some(R2PreviewPin::parse(pin)?.request(logical_key)),
+            _ => None,
+        }
+    }
+
+    /// The entity-tag a read must send as `If-Match`, so storage refuses a changed object.
+    pub fn if_match(&self) -> Option<&str> {
+        match self {
+            Self::R2Preview(pin) => Some(R2PreviewPin::parse(pin)?.etag()),
             _ => None,
         }
     }
@@ -57,6 +110,9 @@ impl S3Binding {
         match self {
             Self::VersionId(id) => version == Some(id),
             Self::Kofra(pin) => KofraPin::parse(pin).is_some_and(|pin| pin.matches(etag, version)),
+            Self::R2Preview(pin) => {
+                R2PreviewPin::parse(pin).is_some_and(|pin| pin.matches(etag, version))
+            }
             Self::Etag(_) => false,
         }
     }
@@ -92,6 +148,10 @@ impl S3Locator {
             return Err(S3LocatorError::Key);
         }
         let valid_binding = match &binding {
+            // The preview bucket keeps no versions, and a tag alone is never identity.
+            _ if bucket == PREVIEW_BUCKET => {
+                matches!(&binding, S3Binding::R2Preview(pin) if R2PreviewPin::parse(pin).is_some())
+            }
             S3Binding::VersionId(id) => {
                 id != "null"
                     && opaque_token(id)
@@ -102,6 +162,7 @@ impl S3Locator {
                 .and_then(|tag| tag.strip_suffix('"'))
                 .is_some_and(|tag| opaque_token(tag) && !tag.contains('"')),
             S3Binding::Kofra(pin) => KofraPin::bucket(&bucket) && KofraPin::parse(pin).is_some(),
+            S3Binding::R2Preview(_) => false,
         };
         if !valid_binding {
             return Err(S3LocatorError::Binding);
