@@ -2625,7 +2625,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         let idle = r#","state":{"track_id":null,"position_ms":0,"paused":true,"volume":70}"#.to_string();
         let handoff = |user: &str, to: &str, from: &str, after: Option<i64>| {
             let (user, to) = (user.to_owned(), to.to_owned());
-            let request = Handoff { from: from.to_owned(), after };
+            let request = Handoff { from: from.to_owned(), after, local: false };
             let fresh = &fresh;
             async move { fresh().await?.device_handoff(&user, &to, &request).await.map_err(|_| "handoff failed".to_string()) }
         };
@@ -2702,6 +2702,38 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         check(handoff(&alice, "phone", "phone", Some(5)).await? == HandoffOutcome::Accepted(6), "give back")?;
         let back = sync(&alice, "phone", &paused("t1", 30_100)).await?;
         check(kinds(&back) == [("play".into(), Some(6))], "the source resumes")?;
+
+        // A paused row may be older than a local selection. Losing the POST reply must still send the source a pause.
+        sync(&alice, "phone", &paused("ed05a", 10_000)).await?;
+        let push = Handoff { from: "phone".into(), after: None, local: true };
+        let request = fresh().await?.device_handoff(&alice, "computer", &push).await.map_err(|_| "push")?;
+        check(request == HandoffOutcome::Accepted(7) && waits().await? == ["phone"], "even a cached pause needs a fresh report")?;
+        check(sync(&alice, "computer", &idle).await?.commands.is_empty(), "a cached selection cannot start")?;
+        check(kinds(&sync(&alice, "phone", &playing("ed05b", 26_900)).await?) == [("pause".into(), None)], "pause without a POST reply")?;
+        check(sync(&alice, "computer", &idle).await?.commands.is_empty(), "a delayed report cannot confirm silence")?;
+        let order = r#","queue":{"rev":"q2-order","ids":["ed05b","ed25a","ed05a","ed05b"]}"#;
+        sync(&alice, "phone", &format!("{}{order}", paused("ed05b", 27_000))).await?;
+        let delivered = sync(&alice, "computer", &idle).await?;
+        check(kinds(&delivered) == [("transfer".into(), Some(7))] && delivered.commands[0].args ==
+            serde_json::json!({"track_id":"ed05b", "position_ms":27000, "paused":false, "queue":["ed05b","ed25a","ed05a","ed05b"]}), "fresh edition, place and order")?;
+
+        // Eviction clears the report, not responsibility for the start. A different member cannot release the wait.
+        sync(&alice, "computer", &playing("ed05b", 28_000)).await?;
+        db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '50 seconds' WHERE user_id = $1 AND device_id = 'computer'", &[&alice]).await.map_err(|e| e.to_string())?;
+        sync(&alice, "phone", &paused("ed05b", 27_000)).await?;
+        for seq in [8, 9] {
+            check(handoff(&alice, "phone", "phone", None).await? == HandoffOutcome::Accepted(seq), "ordinary Play")?;
+            sync(&bob, "computer", &idle).await?;
+            fresh().await?.device_remove(&bob, "computer").await.map_err(|_| "remove")?;
+            check(waits().await? == ["computer"] && sync(&alice, "phone", &paused("ed05b", 27_000)).await?.commands.is_empty(), "no start while absent")?;
+        }
+        sync(&alice, "computer", &playing("ed05b", 78_000)).await?;
+        check(sync(&alice, "phone", &paused("ed05b", 27_000)).await?.commands.is_empty(), "reconnecting is not silence")?;
+        sync(&alice, "computer", &format!("{}{order}", paused("ed05b", 78_100))).await?;
+        let resumed = sync(&alice, "phone", &paused("ed05b", 27_000)).await?;
+        check(kinds(&resumed) == [("transfer".into(), Some(9))] && resumed.commands[0].args["position_ms"] == 78_100 &&
+            resumed.commands[0].args["queue"] == delivered.commands[0].args["queue"], "resume the last position and order")?;
+
 
         db.execute("DELETE FROM public.users WHERE id = $1", &[&alice]).await.map_err(|e| e.to_string())?;
         let left: i64 = db.query_one("SELECT count(*) FROM public.member_handoffs WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?.get(0);

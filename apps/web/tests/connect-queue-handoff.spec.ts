@@ -59,6 +59,7 @@ function deviceStore() {
 			let start: Record<string, unknown> | undefined;
 			if (h && h.destination === self && !h.delivered && now - h.at < 30_000 && h.waits.every((wait) => answered(wait, h.seq))) {
 				h.delivered = true;
+				h.waits = [self];
 				const source = rows.get(h.source), track = source?.state?.track_id as string | undefined;
 				if (h.source === self) start = { id: -h.seq, kind: 'play', args: {}, handoff: h.seq };
 				else if (track) {
@@ -80,18 +81,22 @@ function deviceStore() {
 			post(target, body);
 		},
 		// As HANDOFF_SQL: 404 for a device that is not live (or a source with no track), 409 for a stale fallback.
-		handoff(to: string, { from, after }: { from: string; after?: number }): { status: number; seq?: number } {
+		handoff(to: string, { from, after, local }: { from: string; after?: number; local?: boolean }): { status: number; seq?: number } {
 			if (!live(to) || !live(from) || !rows.get(from)?.state?.track_id) return { status: 404 };
 			const prev = current;
 			if (after !== undefined && (prev?.seq !== after || prev.delivered)) return { status: 409 };
 			const startHeld = (device: string) => (inbox.get(device) ?? [])
 				.some(({ kind, at }) => (kind === 'play' || kind === 'transfer') && Date.now() - at < 30_000);
 			const sounding = [...rows.keys()].filter((device) => !paused(rows.get(device)) || startHeld(device));
-			const carried = prev ? prev.waits.filter((wait) => !answered(wait, prev.seq)) : [];
-			const waits = [...new Set([...sounding, ...carried, ...(prev?.delivered ? [prev.destination] : [])])]
-				.filter((wait) => wait !== to && rows.has(wait)).sort();
-			const source = prev?.delivered && prev.source === from && prev.destination !== to && paused(rows.get(from)) &&
-				rows.get(prev.destination)?.state?.track_id ? prev.destination : from;
+			const carried = prev ? prev.waits.filter((wait) => prev.delivered || !answered(wait, prev.seq)) : [];
+			let source = from;
+			if (prev?.delivered && !local && prev.source === from && prev.destination !== to && paused(rows.get(from)) &&
+				(rows.get(prev.destination)?.state?.track_id || (!rows.has(prev.destination) && prev.waits.includes(prev.destination)))) {
+				source = prev.destination;
+			} else if (prev && !prev.delivered && after === undefined && to === from && prev.destination === to && prev.waits.includes(prev.source)) {
+				source = prev.source;
+			}
+			const waits = [...new Set([source, ...sounding, ...carried])].filter((wait) => wait !== to).sort();
 			current = { seq: (prev?.seq ?? 0) + 1, destination: to, source, waits, delivered: false, at: Date.now() };
 			for (const wait of waits) post(wait, { kind: 'pause', args: {} });
 			return { status: 200, seq: current.seq };

@@ -85,11 +85,11 @@ export function createBrowserPlaybackSession(
 			});
 		},
 		open(trackId: string, current: () => boolean, publish: (source: BrowserPlaybackSource) => void, playId?: string,
-			onDiscarded?: () => void, autoAdvance?: boolean) {
+			onDiscarded?: () => void, autoAdvance?: boolean, onMissing?: () => void) {
 			return serialize(() => grant.open({ trackId, playId, autoAdvance }, signal, () => {
 				if (expired?.()) expire();
 				return (playId !== undefined || !uncertain) && current();
-			}, publish, onDiscarded));
+			}, publish, onDiscarded, onMissing));
 		}
 	};
 }

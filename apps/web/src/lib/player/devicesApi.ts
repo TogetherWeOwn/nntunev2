@@ -78,7 +78,7 @@ export function createDevicesApi(client: ApiClient) {
 			await client.post<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}/commands`, { kind, args: 'args' in rest ? rest.args : {} });
 		},
 		/** Moves the member's playback to `deviceId` from `from`; with `after`, only while that is still the newest handoff. */
-		async requestHandoff(deviceId: string, body: { from: string; after?: number }): Promise<number> {
+		async requestHandoff(deviceId: string, body: { from: string; after?: number; local?: boolean }): Promise<number> {
 			const reply = await client.post<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}/handoff`, body);
 			if (!isRecord(reply) || !Number.isSafeInteger(reply.seq)) throw new ApiError(502, 'request_failed', 'Invalid handoff response');
 			return reply.seq as number;

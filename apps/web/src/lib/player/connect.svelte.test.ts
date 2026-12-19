@@ -148,7 +148,7 @@ test('picking another player asks the API to move playback there from here, and 
 	const stop = vi.spyOn(player, 'stopPlayback');
 	const done = connect.transferTo(connect.others[0]!);
 	await tick(1);
-	expect(sent).toEqual([{ device: 'phone-1', body: { kind: 'handoff', from: player.device!.id } }]);
+	expect(sent).toEqual([{ device: 'phone-1', body: { kind: 'handoff', from: player.device!.id, local: true } }]);
 	await tick(3_000);
 	expect(stop).not.toHaveBeenCalled();
 	reply.devices = [playing('first', 0)];

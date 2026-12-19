@@ -5690,6 +5690,7 @@ impl Store for PgStore {
                             (&destination, Type::TEXT),
                             (&handoff.from, Type::TEXT),
                             (&handoff.after, Type::INT8),
+                            (&handoff.local, Type::BOOL),
                         ],
                     )
                     .await

@@ -266,7 +266,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			startBy = handoff.destination === mine?.id ? Date.now() + COMMAND_HOLD_MS : 0;
 			if (handoff.destination !== mine?.id) {
 				starts++;
-				if (starting) media.pauseCurrent();
+				if (starting || media.preparing) media.pauseCurrent();
 			}
 		}
 		for (const command of reply.commands) {
@@ -450,7 +450,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		// A later batch can be slow. Publish the ready prefix on the normal syncs as well as
 		// at the end of the read, leaving everything beyond the first gap in the reported order.
 		const append = () => {
-			if (!owns() || starting || media.advancing) return;
+			if (!owns() || starting || media.preparing || media.advancing) return;
 			if (at) {
 				pending.ids = pending.ids.slice(at);
 				mineQueue = undefined;
@@ -502,10 +502,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const since = Date.now();
 		let seq: number;
 		try {
-			seq = await client.requestHandoff(target, { from });
+			seq = await client.requestHandoff(target, { from, ...(!source && target !== from && { local: true }) });
 		} catch {
 			return false;
 		}
+		if (client !== api || mine !== session) return undefined;
 		if (!source) media.pauseCurrent();
 		const outcome = await observe(target, (row) => {
 			if (seen > seq) return 'replaced' as const;
@@ -524,12 +525,15 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 
 	/**
 	 * Play here with this device's own track: the API pauses whatever may be sounding, then hands this device its start.
-	 * Unless `displaced`, only while another device plays. A press while a move is under way waits for that move.
+	 * A missing play alone does not establish a takeover. A press while a move is under way waits for that move.
 	 */
 	function reclaim(displaced: boolean): Promise<void> | undefined {
 		const holder = active;
-		if (!mine || (!displaced && !holder && !moving)) return;
+		if (!mine) return;
 		if (moving) return Promise.resolve();
+		// A missing receipt is ambiguous without another player. With no grant, a previous move still needs
+		// the server's clearance even after its destination has disappeared from the live device list.
+		if (!holder && (displaced || !seen)) return;
 		moving = true;
 		lost = displaced;
 		return handOff(mine.id, undefined).then((moved) => {

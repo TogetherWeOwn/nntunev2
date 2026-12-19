@@ -52,7 +52,8 @@ function store(queues = true) {
 			if (offline.has(device)) throw new TypeError('Failed to fetch');
 			const gone = method === 'DELETE' && /^\/v1\/me\/devices\/([^/]+)$/.exec(path);
 			if (gone) {
-				if (rows.delete(gone[1]!) && handoff) handoff.waits = handoff.waits.filter((wait) => wait !== gone[1]);
+				rows.delete(gone[1]!);
+				if (handoff) handoff.waits = handoff.waits.filter((wait) => wait !== gone[1]);
 				return new Response(null, { status: 204 });
 			}
 			if (path === '/v1/me/devices/sync') {
@@ -74,6 +75,7 @@ function store(queues = true) {
 				let start: (DeviceCommand & { id: number; handoff: number }) | undefined;
 				if (now && now.destination === self && !now.delivered && Date.now() - now.at < 30_000 && now.waits.every((wait) => answered(wait, now.seq))) {
 					now.delivered = true;
+					now.waits = [self];
 					const source = rows.get(now.source);
 					const track = source?.state?.track_id;
 					if (now.source === self) start = { id: -now.seq, kind: 'play', handoff: now.seq };
@@ -96,11 +98,15 @@ function store(queues = true) {
 				if (after !== undefined && (handoff?.seq !== after || handoff.delivered)) return Response.json({ code: 'conflict', message: 'replaced', retryable: false }, { status: 409 });
 				const prev = handoff;
 				const sounding = [...rows.keys()].filter((other) => !paused(rows.get(other)) || startHeld(other));
-				const carried = prev ? prev.waits.filter((wait) => !answered(wait, prev.seq)) : [];
-				const waits = [...new Set([...sounding, ...carried, ...(prev?.delivered ? [prev.destination] : [])])]
-					.filter((wait) => wait !== to && rows.has(wait)).sort();
-				const source = prev?.delivered && prev.source === from && prev.destination !== to && paused(rows.get(from)) &&
-					rows.get(prev.destination)?.state?.track_id ? prev.destination : from;
+				const carried = prev ? prev.waits.filter((wait) => prev.delivered || !answered(wait, prev.seq)) : [];
+				let source = from;
+				if (prev?.delivered && !body!.local && prev.source === from && prev.destination !== to && paused(rows.get(from)) &&
+					(rows.get(prev.destination)?.state?.track_id || (!rows.has(prev.destination) && prev.waits.includes(prev.destination)))) {
+					source = prev.destination;
+				} else if (prev && !prev.delivered && after === undefined && to === from && prev.destination === to && prev.waits.includes(prev.source)) {
+					source = prev.source;
+				}
+				const waits = [...new Set([source, ...sounding, ...carried])].filter((wait) => wait !== to).sort();
 				handoff = { seq: (prev?.seq ?? 0) + 1, destination: to, source, waits, delivered: false, at: Date.now() };
 				for (const wait of waits) inbox.set(wait, [...(inbox.get(wait) ?? []), { kind: 'pause', id: ++id, at: Date.now() }]);
 				return Response.json({ seq: handoff.seq });
@@ -1352,4 +1358,145 @@ test('Play on a paused tab whose playback a phone took over asks whether it stil
 	const asked = computer.fetchFn.mock.calls.slice(from).map(([path, init]) => String(path) === '/v1/plays' && JSON.parse(String(init?.body)));
 	expect([rig.sounding(), seen.from.get(computer.id)]).toEqual([[true, false], expect.closeTo(10, 0)]);
 	expect(asked.filter((body) => body && body.play_id)).toHaveLength(1);
+});
+
+test.each([false, true])('a cached pause cannot supply an old edition or start before silence (lost reply %s)', async (lost) => {
+	const rig = owned();
+	const { computer, phone, server, step, peer, watch, seen } = rig;
+	server.throttle = true;
+	await playing(computer, 4, 10);
+	computer.media.pauseCurrent();
+	await step(4_500);
+	await computer.media.playSelected(computer.queue.snapshot, 22, computer.queue.sourceForQueuedPlay(edition(5, 'b'))!);
+	computer.player.moveQueuedTrack(25, 23);
+	computer.media.audio!.currentTime = 27;
+	const order = computer.ids();
+	expect(order).toEqual([edition(5, 'b'), edition(25), edition(23), edition(24)]);
+	const handle = server.handle.bind(server);
+	let dropped = false;
+	server.handle = (device, path, ...args) => {
+		const reply = handle(device, path, ...args);
+		if (lost && path.endsWith('/handoff') && reply.ok) {
+			dropped = true;
+			throw new TypeError('Lost response');
+		}
+		return reply;
+	};
+	server.syncInMs = vi.fn().mockReturnValueOnce(900);
+	computer.connect.refresh();
+	await step(80);
+	watch();
+	void computer.connect.transferTo(peer(computer, phone));
+	await step(100);
+	phone.connect.refresh();
+	for (let i = 0; i < 100; i++) await step();
+	expect([dropped, seen.both, seen.unleased, rig.sounding()]).toEqual([lost, 0, 0, [false, true]]);
+	expect(phone.ids()).toEqual(order);
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([edition(5, 'b')]);
+	expect(seen.from.get(phone.id)).toBeGreaterThanOrEqual(27);
+	expect(seen.from.get(phone.id)).toBeLessThan(29);
+	if (lost) expect(seen.from.get(phone.id)).toBeCloseTo(computer.media.audio!.currentTime, 0);
+});
+
+test.each(['503', 'trackId', 'playbackSessionId', 'playId', 'sessionBinding'])(
+	'an uncertain %s resume keeps the original private play until an explicit retry', async (failure) => {
+		const { computer, phone, tick, server } = devices();
+		await computer.player.setPrivateListening(true);
+		await playing(computer, 0, 27);
+		computer.media.pauseCurrent();
+		await computer.player.setPrivateListening(false);
+		// Even a visible peer is not evidence that a failed confirmation lost this device's play.
+		await playing(phone, 3, 5);
+		await tick(5_000);
+		expect(computer.connect.remote?.device_id).toBe(phone.id);
+		const grant = computer.delayGrant(), src = computer.src();
+		const play = computer.media.playCurrent();
+		await grant.started;
+		const confirm = { session_id: computer.id, track_id: edition(1), play_id: 'play-1' };
+		expect(computer.requests().at(-1)).toEqual(confirm);
+		grant.reply(failure === '503' ? new Response(null, { status: 503 }) :
+			Response.json({ ...receipt(computer.id, edition(1), 'play-1'), [failure]: 'B'.repeat(43) }));
+		await tick(7_000);
+		await play;
+		expect(server.handoff).toBeUndefined();
+		expect(phone.playing()).toBe(true);
+		phone.media.pauseCurrent();
+		await tick(2_500);
+		expect(computer.player.queueAnnouncement.text).toBe('Could not start playback.');
+		expect([computer.playing(), computer.src(), computer.media.audio?.currentTime]).toEqual([false, src, 27]);
+		await computer.media.playCurrent();
+		expect([computer.playing(), computer.src(), computer.media.audio?.currentTime]).toEqual([true, src, 27]);
+		expect(computer.starts).toEqual([true]);
+		expect(computer.requests().filter((body) => body.track_id)).toEqual([
+			{ session_id: computer.id, track_id: edition(1) }, confirm, confirm
+		]);
+	}
+);
+
+test.each(['tail first', 'grant first', 'pause', 'selection', 'handoff', 'sign out'])('resume during a slow queue read: %s', async (order) => {
+	const { computer, phone, server, tick, move } = devices();
+	const fifth = Promise.withResolvers<void>();
+	server.beforeRead = async (path) => { if (path.endsWith(mbid(5))) await fifth.promise; };
+	await playing(computer, 0, 27);
+	await move(computer, phone);
+	expect(phone.ids()).toHaveLength(4);
+	phone.media.pauseCurrent();
+	const grant = phone.delayGrant();
+	const resume = phone.media.playCurrent();
+	await grant.started;
+	if (order === 'pause') phone.media.pauseCurrent();
+	if (order === 'selection') phone.player.replaceQueue({ tracks: QUEUE, currentIndex: 2 });
+	if (order === 'sign out') phone.lifetime.abort();
+	if (order === 'handoff') {
+		server.handle(computer.id, `/v1/me/devices/${computer.id}/handoff`, { from: phone.id });
+		phone.connect.refresh();
+		await tick(1_000);
+	}
+	if (order === 'grant first') grant.reply(undefined);
+	else fifth.resolve();
+	await tick(100);
+	if (order === 'grant first') fifth.resolve();
+	else grant.reply(undefined);
+	await resume;
+	await tick(7_000);
+	const valid = order === 'tail first' || order === 'grant first';
+	expect(phone.playing()).toBe(valid);
+	expect(phone.starts).toEqual([false]);
+	if (valid) {
+		expect(phone.ids()).toEqual(computer.ids());
+		expect(phone.media.audio?.currentTime).toBe(27);
+	}
+	if (order === 'selection') expect(phone.ids()[0]).toBe(edition(3));
+	if (order === 'sign out') expect(phone.ids()).toEqual([]);
+});
+
+test.each([10, 50, 90])('ordinary Play waits for the buffered phone after %i seconds offline, including another attempt', async (seconds) => {
+	const rig = owned();
+	const { computer, phone, server, step, until, peer, watch, seen } = rig;
+	await playing(computer, 0, 10);
+	await until(() => !!peer(computer, phone));
+	void computer.connect.transferTo(peer(computer, phone));
+	await until(() => phone.playing() && !computer.connect.moving);
+	phone.player.moveQueuedTrack(25, 1);
+	const order = phone.ids();
+	server.offline.add(phone.id);
+	for (let i = 0; i < seconds * 20; i++) await step();
+	expect(!!peer(computer, phone)).toBe(seconds < 45);
+	watch();
+	void computer.media.playCurrent();
+	for (let i = 0; i < 100; i++) await step();
+	expect([seen.both, rig.sounding(), rig.holder]).toEqual([0, [false, true], phone.id]);
+	if (seconds === 50) {
+		await until(() => !computer.connect.moving);
+		void computer.media.playCurrent();
+		for (let i = 0; i < 100; i++) await step();
+		expect([seen.both, rig.sounding()]).toEqual([0, [false, true]]);
+	}
+	const place = phone.media.audio!.currentTime;
+	server.offline.delete(phone.id);
+	phone.connect.refresh();
+	await until(() => !computer.connect.moving && computer.playing());
+	expect([seen.both, seen.unleased, rig.sounding(), rig.holder]).toEqual([0, 0, [true, false], computer.id]);
+	expect(seen.from.get(computer.id)).toBeGreaterThanOrEqual(place);
+	expect(computer.ids()).toEqual(order);
 });

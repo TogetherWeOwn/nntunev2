@@ -31,13 +31,13 @@ export type MediaSelection = {
 	commit: (queue: QueueState, grant?: BrowserPlaybackSource) => boolean;
 	streamFor?: (track: Track | null) => string;
 	prepare?: (trackId: string, isCurrent: () => boolean, publish: (source: BrowserPlaybackSource) => void,
-		options?: { retry?: boolean; autoAdvance?: boolean; retireSuperseded?: () => boolean }) => Promise<boolean>;
+		options?: { retry?: boolean; autoAdvance?: boolean; retireSuperseded?: () => boolean; onMissing?: () => void }) => Promise<boolean>;
 	flush: () => Promise<void>;
 	browseCopy: { invalidate: () => void };
 	announce: (message: string, replay?: boolean) => void;
 	/**
-	 * Brings the member's playback to this tab once no other device of theirs may be sounding: always when the API says
-	 * this tab no longer holds it (`displaced`), otherwise only while another device plays. Undefined when it will not.
+	 * Ask Connect to arrange a start after the previous player stops. A missing play requires corroboration
+	 * from another device. Undefined if there is no handoff to make.
 	 */
 	reclaim?: (displaced: boolean) => Promise<void> | undefined;
 };
@@ -420,7 +420,7 @@ export function createMediaController(
 		const revision = queue.revision, position = positionIntent, version = attachmentVersion;
 		const current = () => !destroyed && pendingGrant === request && queue.isCurrent(revision) && isEligible() &&
 			intent === playIntent && position === positionIntent && version === attachmentVersion;
-		let playback: Promise<void> | undefined, declined = false;
+		let playback: Promise<void> | undefined, declined = false, missing = false;
 		try {
 			const accepted = await selection.prepare(trackId, current, (grant) => {
 				// The resume grant is complete. Native play() can still be pending at
@@ -428,13 +428,14 @@ export function createMediaController(
 				if (retry && pendingGrant === request) pendingGrant = undefined;
 				playback = publish(grant);
 			}, {
-				retry, autoAdvance, retireSuperseded: retireSuperseded ? () => pendingGrant === request : undefined
+				retry, autoAdvance, onMissing: () => { missing = true; }, retireSuperseded: retireSuperseded ? () => pendingGrant === request : undefined
 			});
 			declined = !accepted && current();
 			if (declined && advisory) advisory();
 			await playback;
 		} finally { if (pendingGrant === request) pendingGrant = undefined; }
-		if (declined && !advisory) await (refused?.() ?? selection.announce(failureMessage, true));
+		// Only a missing play can require a new grant. An uncertain reply must leave this play and its privacy intact.
+		if (declined && !advisory) await ((missing && refused?.()) || selection.announce(failureMessage, true));
 	}
 
 	async function playSelected(
@@ -1021,6 +1022,8 @@ export function createMediaController(
 		},
 		reset, purgeAtAuthBoundary,
 		transition: { settle: transition.settle, get phase() { return transition.phase; } },
+		// A queue revision would invalidate the member's outstanding selection or resume.
+		get preparing() { return grantBusy() && pendingGrant?.intent === playIntent; },
 		// Between tracks of its own accord: the old one has ended and the next one's grant is on its way, or the next one
 		// waits for the old one's last seconds. Paused or not, playback goes on without anyone pressing anything.
 		get advancing() {

@@ -220,14 +220,17 @@ account's devices. There is no push channel: each player polls.
   member's newest handoff.
 - Play here, and moving playback to another device, go through
   `POST /v1/me/devices/{device_id}/handoff` with the device whose track,
-  place and queue it takes (`from`). The member has one handoff at a time;
+  place and queue it takes (`from`). A sender pushing its own selection sets
+  `local: true` so a previous move cannot redirect it to the old destination.
+  The member has one handoff at a time;
   each request takes the next number under a row lock, so the API's order
   decides, and a newer request replaces an older one even while that one's
   start is on its way. Two members' devices pressing Play here a moment
   apart each read the same phone pause, so no client-side wait can pick one
   of them: only the API can.
 - A handoff waits on every device that may be sounding or about to start:
-  each reporting playback or holding a start command, each an earlier
+  the source even if its last report said paused, each device reporting
+  playback or holding a start command, each an earlier
   handoff waited on that has not yet answered, and the earlier destination
   once its start went out. Each is sent a pause. A device answers with a sync
   of its own that says paused and comes after the sync that first showed it
@@ -249,11 +252,12 @@ account's devices. There is no push channel: each player polls.
   spoken from a status region outside the queue panel, so a screen reader
   hears them with the queue closed.
 - A paused player sounds again only once a start naming its own `play_id`
-  confirms it still holds the lease. When it does not, another device took
-  the member's playback and may still be sounding, so the player asks for a
-  handoff to itself from itself and starts only from the start that delivers,
-  with a new play where its own lease is gone. A player with no grant does
-  the same while another device plays.
+  confirms it still holds the lease. A failed request or mismatched reply
+  leaves the original play paused with its privacy unchanged. A missing
+  play and another device reporting playback allow a handoff back to this
+  tab. A player with no grant also checks with the API after a move, even
+  if the destination has dropped off the list. Its last position and order
+  come from its own pause report when it reconnects.
 - `POST /v1/me/devices/{device_id}/commands` sends `play`, `pause`, `next`,
   `previous`, `volume` or `transfer` to another live device (`404` when it is
   not the member's or not live). At most 60 a minute per account. A command is

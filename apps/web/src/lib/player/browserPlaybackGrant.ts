@@ -1,3 +1,4 @@
+import { ApiError } from '../api/errors.js';
 import { validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { ProtectedPlay } from './protected/play.js';
 import type { QueuedPlaySource } from './queueController.js';
@@ -26,7 +27,7 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 		dispose: () => lifetime.abort(),
 		async open(
 			{ trackId, playId, autoAdvance }: Target, cancellation: AbortSignal, isCurrent: () => boolean,
-			publish: (source: BrowserPlaybackSource, durationMs: number) => void, onDiscarded?: () => void
+			publish: (source: BrowserPlaybackSource, durationMs: number) => void, onDiscarded?: () => void, onMissing?: () => void
 		): Promise<boolean> {
 			const signal = AbortSignal.any([owner.signal, lifetime.signal, cancellation]);
 			const ownsAccount = () => !signal.aborted && owner.isCurrent();
@@ -37,7 +38,10 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 			let discardProtected: (() => void) | undefined;
 			try {
 				const dispatched = await owner.run(() => current() && {
-					pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(autoAdvance && { autoAdvance }) }, signal).catch(() => undefined)
+					pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(autoAdvance && { autoAdvance }) }, signal).catch((error) => {
+						if (playId && current() && error instanceof ApiError && error.status === 404 && error.code === 'not_found' && !error.retryable) onMissing?.();
+						return undefined;
+					})
 				});
 				if (!dispatched) return false;
 				const prepared = await dispatched.pending;
