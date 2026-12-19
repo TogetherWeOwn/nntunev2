@@ -26,16 +26,48 @@
 </script>
 <script lang="ts">
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
-	let { children, claimShareEntry, signedOut, mode = 'inline', openNowPlaying }: {
+	let { children, shareHistory: router, signedOut, mode = 'inline', openNowPlaying }: {
 		children: Snippet<[nowPlaying: Snippet | null]>;
-		claimShareEntry?: (owner: string, restoredQueue: boolean) => boolean;
+		shareHistory?: Pick<typeof import('$app/navigation'), 'snapshot' | 'beforeNavigate'> & Pick<typeof import('$app/state'), 'page'>;
 		signedOut?: boolean;
 		mode?: 'inline' | 'sticky' | 'expanded';
 		openNowPlaying?: (event: MouseEvent) => void;
 	} = $props();
 	const sticky = $derived(mode === 'sticky');
 	const expanded = $derived(mode === 'expanded');
+
+	// Register with the router once for the lifetime of this player.
+	const shareHistory = untrack(() => router);
+	let shareEntryOwner: string | undefined;
+	if (shareHistory && typeof window !== 'undefined') {
+		shareHistory.snapshot({
+			id: 'library-share-owner',
+			capture: () => shareEntryOwner,
+			restore: (owner) => { shareEntryOwner = owner; },
+			reset: () => { shareEntryOwner = undefined; }
+		});
+		// Back and Forward switch history entries before the route finishes loading.
+		// A reload in that gap must capture the arriving entry's claim.
+		shareHistory.beforeNavigate(({ type }) => {
+			if (type === 'popstate' && window.navigation?.currentEntry) {
+				shareEntryOwner = window.navigation.currentEntry.getState()?.libraryShareOwner;
+			}
+		});
+	}
+
 	let shareOwner: string | undefined;
+	function claimShare(restoredQueue = false) {
+		if (!shareHistory) return true;
+		const libraryShareOwner = (shareOwner ??= crypto.randomUUID());
+		const previous = shareEntryOwner ?? shareHistory.page.state.libraryShareOwner;
+		if (previous === libraryShareOwner) return false;
+		shareEntryOwner = libraryShareOwner;
+		// Record the claim without starting a navigation that could cancel a pending link.
+		const entry = window.navigation?.currentEntry;
+		if (entry) window.navigation.updateCurrentEntry({ state: { ...entry.getState(), libraryShareOwner } });
+		return !previous || !restoredQueue;
+	}
+
 	const controller = createPlayerController(createQueue([]), { flush: tick }, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined, isQueueTrackBlocked);
 	let miniPlayerOpen = $state(false);
 	const tools: PlayerTools = {
@@ -45,7 +77,7 @@
 		openShortcuts: (from) => void openShortcutHelp(from)
 	};
 	const player = setAppPlayer(Object.assign(controller, { currentFavorite: createCurrentTrackFavorite(controller.queue), tools, connect: createDeviceConnect(controller),
-		claimShareEntry: (restoredQueue = false) => claimShareEntry?.(shareOwner ??= crypto.randomUUID(), restoredQueue) ?? true }));
+		claimShareEntry: claimShare }));
 	const { queue, media } = player;
 	const { speed, speed: { state: speedState }, repeat } = media;
 	const attachNativeAudio = media.attach;

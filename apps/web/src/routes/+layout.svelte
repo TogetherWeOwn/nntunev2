@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
-	import { afterNavigate, goto, snapshot } from '$app/navigation';
-	import { navigating, page } from '$app/state';
+	import { afterNavigate, beforeNavigate, goto, snapshot } from '$app/navigation';
+	import { page } from '$app/state';
 	import { onPaywall } from '#lib/billing/paywall-bus.js';
 	import type { PaywallModel } from '#lib/billing/planLimit.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
@@ -21,29 +21,7 @@
 	const focusedPlayer = $derived(page.route.id === '/now-playing');
 	setShellAppearance(() => appearanceControl);
 
-	let shareEntryOwner: string | undefined;
-	if (typeof window !== 'undefined') {
-		snapshot({
-			id: 'library-share-owner',
-			// During Back or Forward, reload saves the snapshot for the incoming
-			// history entry while the outgoing page can still be mounted.
-			capture: () => navigating.type === 'popstate' && window.navigation?.currentEntry
-				? window.navigation.currentEntry.getState()?.libraryShareOwner
-				: shareEntryOwner,
-			restore: (owner) => { shareEntryOwner = owner; },
-			reset: () => { shareEntryOwner = undefined; }
-		});
-	}
-
-	function claimShareEntry(libraryShareOwner: string, restoredQueue: boolean): boolean {
-		const previous = shareEntryOwner ?? page.state.libraryShareOwner;
-		if (previous === libraryShareOwner) return false;
-		// Record the claim without starting a navigation that could cancel a pending link.
-		const entry = window.navigation?.currentEntry;
-		if (entry) window.navigation.updateCurrentEntry({ state: { ...entry.getState(), libraryShareOwner } });
-		shareEntryOwner = libraryShareOwner;
-		return !previous || !restoredQueue;
-	}
+	const shareHistory = { snapshot, beforeNavigate, page };
 
 	type Appearance = 'system' | 'light' | 'dark';
 
@@ -430,7 +408,7 @@
 	{#if page.route.id === null || !AppPlayer}
 		{@render appBody()}
 	{:else}
-		<AppPlayer {claimShareEntry} {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
+		<AppPlayer {shareHistory} {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
 			signedOut={page.route.id === '/account/billing' && page.data.signedOut === true} />
 	{/if}
 	{#if !focusedPlayer}<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-tabbar">
