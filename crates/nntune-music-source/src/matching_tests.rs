@@ -321,6 +321,7 @@ fn zama_release() -> MbTracklist {
             listed(1, "STIEK UIT", 204_000),
             listed(2, "UGLY BOY", 190_000),
         ],
+        elsewhere: Some(Vec::new()),
     }
 }
 
@@ -366,6 +367,39 @@ fn a_whole_tracklist_confirms_a_release_with_no_isrcs() {
 }
 
 #[test]
+fn a_tracklist_where_two_recordings_could_pass_for_each_other_never_confirms() {
+    let first = zama_release().tracks[0].recording_mbid.clone();
+    let other = "bbbbbbbb-0000-4000-8000-000000000099";
+    // "Intro" opens the release and returns at track 3, `ms` long.
+    let release = |third: &str, ms: u32| {
+        let mut release = zama_release();
+        release.tracks[0].title = "Intro".into();
+        release.tracks.push(MbListedTrack {
+            recording_mbid: third.into(),
+            ..listed(3, "Intro", ms)
+        });
+        release
+    };
+    let album = |ms: u32| {
+        let mut album = zama_album();
+        album[0].title = "Intro".into();
+        album.push(zama(1, 3, "Intro", ms));
+        album
+    };
+    assert!(tracklist_confirms(
+        &album(204_000),
+        &release(&first, 204_000)
+    ));
+    assert!(tracklist_confirms(
+        &album(209_000),
+        &release(other, 209_000)
+    ));
+    for ms in [204_000, 205_000, 207_000, 208_000] {
+        assert!(!tracklist_confirms(&album(ms), &release(other, ms)), "{ms}");
+    }
+}
+
+#[test]
 fn a_recording_is_the_source_track_at_its_release_position() {
     let release = zama_release();
     let album = zama_album();
@@ -375,4 +409,35 @@ fn a_recording_is_the_source_track_at_its_release_position() {
         Some("UGLY BOY")
     );
     assert!(track_of_recording(&album, &release, "cccccccc-0000-4000-8000-000000000001").is_none());
+}
+
+#[test]
+fn a_file_proves_its_position_only_by_title_and_length_together() {
+    let listed = MbListedTrack {
+        medium_no: 1,
+        track_no: 2,
+        recording_mbid: "dusk".into(),
+        title: "Dusk".into(),
+        length_ms: Some(200_000),
+    };
+    let file = |title: Option<&str>, length_ms| HeardTrack {
+        title: title.map(str::to_owned),
+        length_ms,
+    };
+    let heard = |title, length_ms| listed.heard(&file(Some(title), Some(length_ms)));
+    assert_eq!(heard("dusk", 201_900), Heard::Confirmed);
+    // Equal length never makes up for another title, a version the source
+    // tags after it included, nor a title for length.
+    assert_eq!(heard("Dawn", 200_000), Heard::Contradicted);
+    assert_eq!(heard("Dusk (Instrumental)", 200_000), Heard::Contradicted);
+    assert_eq!(heard("Dusk", 202_100), Heard::Contradicted);
+    assert_eq!(listed.heard(&file(None, Some(200_000))), Heard::Unknown);
+    let unmeasured = MbListedTrack {
+        length_ms: None,
+        ..listed
+    };
+    assert_eq!(
+        unmeasured.heard(&file(Some("Dusk"), Some(200_000))),
+        Heard::Unknown
+    );
 }

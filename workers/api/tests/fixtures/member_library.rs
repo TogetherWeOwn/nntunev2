@@ -88,16 +88,17 @@ fn saved_albums_read_back_with_the_cover_their_page_shows() {
                 art_url: format!("/v1/release-groups/{group}/art"),
             },
             release_mbid: None,
+            disambiguation: None,
         },
         requested: None,
         editions: vec![Edition {
-            releases: vec![edition.into()],
+            release: edition.into(),
             title: "Album".into(),
             year: Some(1999),
             countries: Vec::new(),
+            disambiguation: None,
             tracks: Vec::new(),
         }],
-        group: Vec::new(),
     };
     h.store.group_pages.replace(vec![group_page(&shown, &id(101)), group_page(&shown_too, &id(102))]);
     let save = |kind: &str, id: &str, art: &str| {

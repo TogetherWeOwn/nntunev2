@@ -16,6 +16,7 @@ hmac = "0.13"
 # hmac 0.13 uses digest 0.11: sha2 must be 0.11 (same digest) or the
 # Hmac<Sha256> trait bounds fail with two digest versions in the graph.
 sha2 = "0.11"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # wasm32-unknown-unknown has no OS RNG: the `wasm_js` feature routes
 # getrandom through Web Crypto (native builds keep the OS backend).
 getrandom = { version = "0.4", features = ["wasm_js"] }
@@ -25,8 +26,8 @@ nntune-logging = { version = "0.1.0", path = "../../crates/nntune-logging" }
 nntune-ssrf-guard = { version = "0.1.0", path = "../../crates/nntune-ssrf-guard" }
 nntune-music-source = { version = "0.1.0", path = "../../crates/nntune-music-source" }
 nntune-popular-feed = { version = "0.1.0", path = "../../crates/nntune-popular-feed" }
-nntune-core = { version = "0.1.0", path = "../../crates/nntune-core", default-features = false }
-nntune-ingest = { version = "0.1.0", path = "../ingest", default-features = false, features = ["upload-caller"], optional = true }
+nntune-core = { version = "0.1.0", path = "../../crates/nntune-core", default-features = false, features = ["fingerprint"] }
+nntune-ingest = { version = "0.1.0", path = "../ingest", default-features = false }
 zeroize = { version = "1", features = ["derive"] }
 url = "2"
 subtle = "2"
@@ -47,12 +48,12 @@ tokio = { version = "1", features = ["io-util"] }
 worker = "0.9"
 
 [features]
-encrypted-upload-caller = ["dep:nntune-ingest"]
+encrypted-upload-caller = ["nntune-ingest/upload-caller"]
 browser-playback-worker = []
 staging-fixture-cleanup = ["encrypted-upload-caller"]
 postgres-tests = []
 request-fulfilment-test-support = []
-staging-body-wasm-test = []
+staging-body-wasm-test = ["request-fulfilment-test-support"]
 catalogue-playback-wasm-test = ["staging-body-wasm-test"]
 billing-owned-wasm-test = []
 ledger-wasm-test = []
@@ -83,7 +84,6 @@ name = "ingest_classifications_postgres"
 required-features = ["postgres-tests"]
 
 [dev-dependencies]
-nntune-ingest = { version = "0.1.0", path = "../ingest", default-features = false }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = "1"
 rand = "0.10"

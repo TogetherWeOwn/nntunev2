@@ -105,6 +105,30 @@ impl StagePolicy {
     }
 }
 
+/// Why a stage role could not be connected.
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoleConnectError {
+    /// The database accepted the role's login, then gave no answer before the deadline.
+    Busy,
+    /// Anything else, including a timeout before the login was accepted.
+    Setup,
+}
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+impl RoleConnectError {
+    /// Only a login the database accepted proves the binding, credentials and role are
+    /// right, so only a deadline after it is temporary. A refusal at login, such as
+    /// too many connections for the role, can also come from the role's own setup.
+    pub fn from_probe(class: &str, phase: &str) -> Self {
+        if class == "deadline" && phase == "role_query" {
+            Self::Busy
+        } else {
+            Self::Setup
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "../tests/fixtures/ingest_session_stage_policy.rs"]
 mod tests;
@@ -117,12 +141,14 @@ pub mod worker {
     use worker::Env;
     use zeroize::Zeroizing;
 
-    use super::StagePolicy;
+    use super::{RoleConnectError, StagePolicy};
+    use nntune_core::s3_storage_prefix::StoragePrefix;
+
     use crate::{
         handlers::{private_trial::registration::connect_role_in_database, StoreError},
         ingest_session_auth::{Action, Grant},
         ingest_session_caller::{CurrentAuthorization, AUTHORITY_TIMEOUT_MS},
-        ingest_session_http::{DatabaseTarget, PRODUCTION_TARGET},
+        ingest_session_http::{Arming, DatabaseTarget, PRODUCTION_TARGET},
         ingest_session_key::CreateScope,
         native_rest::Pepper,
         storage_digest_read::uuid_text,
@@ -209,23 +235,28 @@ pub mod worker {
             }
         }
 
-        pub async fn connect_reader(env: &Env) -> Result<Client, StoreError> {
-            let target = database_target(env).ok_or(StoreError)?;
-            connect_role(env, "PROGRAMMATIC_INGEST_AUTH_DB", target.reader, target).await
+        pub async fn connect_reader(env: &Env) -> Result<Client, RoleConnectError> {
+            let target = database_target(env).ok_or(RoleConnectError::Setup)?;
+            let binding = target.binding("PROGRAMMATIC_INGEST_AUTH_DB");
+            connect_role(env, binding, &target.reader, &target).await
         }
 
-        pub async fn connect_writer(env: &Env) -> Result<Client, StoreError> {
-            let target = database_target(env).ok_or(StoreError)?;
-            connect_role(env, "PROGRAMMATIC_INGEST_WRITER_DB", target.writer, target).await
+        pub async fn connect_writer(env: &Env) -> Result<Client, RoleConnectError> {
+            let target = database_target(env).ok_or(RoleConnectError::Setup)?;
+            let binding = target.binding("PROGRAMMATIC_INGEST_WRITER_DB");
+            connect_role(env, binding, &target.writer, &target).await
         }
 
         pub(crate) async fn connect_fulfilment_writer(
             env: &Env,
             target: &DatabaseTarget,
             bucket: &str,
-        ) -> Result<Client, StoreError> {
-            let role = target.fulfilment_writer(bucket).ok_or(StoreError)?;
-            connect_role(env, "REQUEST_FULFILMENT_INGEST_DB", role, target).await
+        ) -> Result<Client, RoleConnectError> {
+            let role = target
+                .fulfilment_writer(bucket)
+                .ok_or(RoleConnectError::Setup)?;
+            let binding = target.binding("REQUEST_FULFILMENT_INGEST_DB");
+            connect_role(env, binding, role, target).await
         }
 
         pub async fn read_authority(
@@ -288,7 +319,11 @@ pub mod worker {
                 secret(env, &format!("{prefix}_ACCESS_KEY_ID"))?.to_string(),
                 secret(env, &format!("{prefix}_SECRET_ACCESS_KEY"))?.to_string(),
             )
-            .ok()?;
+            .ok()?
+            .with_storage(match database_target(env) {
+                Some(target) => target.storage_prefix(&bucket)?,
+                None => StoragePrefix::for_deployment(None, &bucket)?,
+            })?;
             Some((sender, bucket))
         }
 
@@ -298,14 +333,24 @@ pub mod worker {
         }
     }
 
-    pub fn database_target(env: &Env) -> Option<&'static DatabaseTarget> {
-        crate::ingest_session_http::database_target(
-            arm_flag(env, "NNTUNE_STAGE").as_deref(),
-            arm_flag(env, "INGEST_STAGING_ENABLED").as_deref(),
-            var(env, "RP_ORIGIN").as_deref(),
-            var(env, "PROGRAMMATIC_INGEST_S3_BUCKET").as_deref(),
-            arm_flag(env, "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED").as_deref(),
-        )
+    pub fn database_target(env: &Env) -> Option<DatabaseTarget> {
+        let [stage, staging_flag, production_flag, test_site_origin] = [
+            "NNTUNE_STAGE",
+            "INGEST_STAGING_ENABLED",
+            "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED",
+            "TEST_SITE_ORIGIN",
+        ]
+        .map(|name| arm_flag(env, name));
+        let [origin, bucket] =
+            ["RP_ORIGIN", "PROGRAMMATIC_INGEST_S3_BUCKET"].map(|name| var(env, name));
+        crate::ingest_session_http::database_target(&Arming {
+            stage: stage.as_deref(),
+            staging_flag: staging_flag.as_deref(),
+            origin: origin.as_deref(),
+            bucket: bucket.as_deref(),
+            production_flag: production_flag.as_deref(),
+            test_site_origin: test_site_origin.as_deref(),
+        })
     }
 
     fn arm_flag(env: &Env, name: &str) -> Option<String> {
@@ -318,15 +363,15 @@ pub mod worker {
         binding: &str,
         role: &str,
         target: &DatabaseTarget,
-    ) -> Result<Client, StoreError> {
+    ) -> Result<Client, RoleConnectError> {
         let oid = secret(env, "PROGRAMMATIC_INGEST_DATABASE_OID")
             .and_then(|raw| raw.parse::<u32>().ok())
             .filter(|oid| *oid != 0)
-            .ok_or(StoreError)?;
+            .ok_or(RoleConnectError::Setup)?;
         let phase = std::cell::Cell::new("");
-        connect_role_in_database(env, binding, role, Some(oid), target.database, &phase)
+        connect_role_in_database(env, binding, role, Some(oid), &target.database, &phase)
             .await
-            .map_err(|_| StoreError)
+            .map_err(|error| RoleConnectError::from_probe(error.class, phase.get()))
     }
 
     pub(super) fn var(env: &Env, name: &str) -> Option<String> {

@@ -57,7 +57,8 @@ visible again when the var returns.
   qualifies.
 - Each new request or joined request costs one unit of the plan's
   `monthly_quota` for the UTC calendar month. Asking again for a request
-  you already support costs nothing. A missing quota counts as 0.
+  you already support costs nothing, and a declined request gives its unit
+  back. A missing quota counts as 0.
 
 Seeded defaults: Plus 5, Pro 15 and Max 40 per month, all disabled until
 an admin enables them. A spend re-resolves the caller's live plan and its
@@ -87,12 +88,14 @@ sweep. Member rows carry no `revision`.
 | `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
 | `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
 | `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available` (the caller can play it), the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
-| `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review |
+| `POST /v1/track-requests` `{kind, mbid, release_mbid?}` | Request a `recording` or `release`, or join its open request. Session-bound. A recording may name the release the member picked it on; the mirror must list it on that release, or the answer is 404. Each supporter keeps their own release, so joining never overwrites another member's edition. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review; a request the source is asked about again each week (`not_on_source` or `album_tracklist_mismatch`) can still be joined |
 
 Request outcomes:
 
 - `201 created` or `200 joined`/`already_requested`.
-- `409 conflict` when the caller can already play the target.
+- `409 conflict` when the caller can already play the target: a release only
+  when each of its positions plays from a copy published under that release.
+  A page opened before an album was published links to it from this answer.
 - `402 plan_limit_exceeded` when the quota is spent. The response carries
   `x-plan-limit: track_requests_month=<n>` and
   `x-plan-reset: next-utc-month`. Both headers are exposed to the
@@ -188,36 +191,201 @@ time or charged), `{"status":"not_available"}` when
 no source candidate is confirmed to be that recording or the shared library
 holds it in a way the account cannot be given (nothing is fetched or
 charged), and otherwise `{"status":"live","request_id","track"}` after
-starting one single-track fetch at the highest priority. The request is
-charged like any other (a repeat or a join costs what ADR 0018 says), and the
-normal callback, pull and ingest finish it, so the next play comes from the
-library. A source that is down gives 503 and the request it made is declined
+starting a fetch of the whole release the recording is confirmed on, first in
+the queue. The source takes album jobs only at normal priority, and the
+recording plays once its complete release is published, like any request. The
+request is charged like any other (a repeat or a join costs what ADR 0018 says),
+and the normal callback, pull and ingest finish it, so the next play comes from
+the library. A source that is down gives 503 and the request it made is declined
 and refunded.
 
 ## Fulfilment
 
-An open request is fulfilled when a shared library ledger row (`library`
-with a NULL owner) carries its release MBID or recording MBID, compared
-case-insensitively. The admin queue read sweeps every open request and
-reads the queue in the transaction that rechecks the admin. A member read
-sweeps only that member's requests. The ingest write path is
-unchanged. Admins can also fulfil or decline by hand. Reopening a request
-refuses while another request for the same target is open.
+Members who request the same recording share a request ID. Each keeps the
+release they chose. A choice queues the whole release, and supporters of the
+same choice share its work. The queue ranks outstanding choices by the number
+of active supporters, oldest first on ties. A supporter gets one notice and
+sees Ready when the selected recording is published on that release, at their
+chosen position if given. The shared request stays open for the others.
+Completing another release later preserves the first notice and its time.
 
-When fulfilment publishes a track, it also admits it to each service account
-supporting an open request for that recording, under the private-listening
+The admin queue lists open requests first, then by number of requesters,
+oldest first on ties. Its read checks every open request against the shared
+library ledger in the transaction that rechecks the admin. A member read
+checks only that member's requests. The ledger can settle an album or a
+recording requested without a release. A request with any selected release
+needs publication evidence for each selection, including when an admin tries
+to mark it fulfilled by hand. Reopening a request
+refuses while another request for the same target is open. A request reopened
+while its audio is already here stays open until an admin resolves it: no sweep
+or job fulfils, fetches or announces it again, and its members see it queued
+rather than ready. Any other reopened request goes back in the queue.
+
+A queued request of either kind brings in the whole release it is confirmed on,
+a single or an EP included; a recording matched without a release waits for one.
+Nothing new from that release is published until the delivered disc and track
+list has every expected position once and every file has downloaded and decoded
+as FLAC with a matching audio checksum. ISRCs, or disc and track numbers when
+codes are missing, partial or unknown, only nominate the files: codes, tags and
+lengths travel with swapped audio. Whether the source delivered a file or the
+owner uploaded it, it fills its position only when its exact decoded samples are
+the reference recorded at that position of that release. A reference is an
+original obtained through a channel independent of the source, such as a label's
+master, which is checked against the listing and recorded without being
+published (`request_fulfilment/reference.rs`). That channel is the private
+`REQUEST_FULFILMENT_REFERENCES` secret: a JSON list of generated or CC0 masters,
+each pinned by bytes and SHA-256 to the release, disc, track and recording a
+maintainer established for it without any source, with an HTTPS URL to fetch it
+from, its licence (`generated` or `CC0-1.0`) and where it came from. Before each
+tick the cron fetches every master not yet recorded and refuses one whose bytes
+differ from the pin or whose position the edition lists for another recording.
+The recording must still occupy that position on replay and when the album
+becomes playable. If a catalogue refresh changes it, the old approval stays
+with its original recording. Missing or conflicting recording IDs leave the
+position unapproved, even for identical samples. Withdraw the obsolete
+reference and independently confirm the replacement before pinning it.
+A plan with a malformed entry, or two entries at one position, records nothing.
+The cron records references on its API login. The fulfilment writer never reads
+the import tables: it delivers through the shared catalogue's
+`request_fulfilment_references` and `request_fulfilment_decoded` views and the
+four import entry points. Until both logins hold what they need, each cron logs
+`fulfilment_imports_not_ready` and leaves every request as it was, so code that
+ships before its grants delays fulfilment and fails no request. This includes
+a reference view that predates the recording ID. Before reverting to a writer
+that ignores recording IDs, pause imports, drain work and withdraw the import
+grants. Leave imports off until recording checks are in place again.
+Each import records the acoustic fingerprint the core computes from its own
+decode, as evidence only, and its version names how it was made: Chromaprint,
+or band levels for audio Chromaprint cannot describe, such as a short
+interlude or 1000 Hz audio. Audio shorter than one band-level window (a tenth
+of its sample rate in whole frames) or below 177 Hz has no fingerprint and is
+refused as `fulfilment_fingerprint_unavailable`, so its position has no
+reference and its release waits. A publication never
+becomes a reference, and references that disagree leave the position with none. Tags, a length, a code, a
+fingerprint or an owner who listened never approve audio, so until a reference
+exists the delivery waits as `not_on_source`, and a file the owner or another
+job already holds there counts only as the exact audio it holds. Two recordings
+of a release that share a title and close lengths never confirm it by tracklist
+alone, so the request waits in `needs_review`. No route approves a candidate
+there, and a request a member supports cannot be retried. It finishes once a
+release that lists its recording plays whole, as below. A file whose samples
+are another position's reference, whose length is not its position's, or whose
+comments name another position, edition or recording fails as
+`album_tracklist_mismatch`: a title, disc or track number,
+MusicBrainz release or recording id, or an ISRC or barcode the mirror lists
+elsewhere. Every value of every comment counts on its own, so order and repeats
+hide nothing. A value that does not read as its kind, such as `ISRC=XX` or a
+superscript track number, and a comment block that does not read whole, hold
+the delivery as `not_on_source`; a file without comments is judged by its
+samples alone. Release-track ids, album and artist names, and codes the mirror
+does not list are not compared. Before the new tracks are released, each file's
+proof is checked again against the current reference and the audio its ticket
+stores; one that no longer holds releases nothing and the delivery waits as
+`not_on_source`. A short, unconfirmed or ambiguous delivery waits as
+`not_on_source` and the request stays open. A release request takes only files
+that fill that release: another release of the same recordings, even one from
+the same year that splits them across discs differently, fails as
+`album_tracklist_mismatch`, and the request stays open. Like `not_on_source`,
+the source is asked again a week later and its new files are judged afresh, so
+a request a member also supports, which the owner cannot retry, still completes
+once the source corrects it; the owner can retry their own sooner. Until then
+the request waits as `not_on_source` does: members can join it and see it
+queued, and the owner sees "Not available yet".
+Both waits last only while a request on the job is still open: once the owner
+has declined or fulfilled each, the source is not asked again, and reopening
+one puts the job back in the weekly check.
+A delivered file that is not a valid FLAC fails as `fulfilment_invalid_flac`,
+and one whose comments or pictures don't read whole as
+`fulfilment_unreadable_tags`, both for the owner to retry once the source has a
+good copy.
+Tracks already serving a position are kept. A new file is stored as a FLAC
+without its tags or pictures, and one stored FLAC serves several releases only
+when their decoded samples and format are exactly the same, so a retagged or
+re-encoded copy reuses it while clean and explicit copies stay separate. Each
+release keeps its own titles, order and cover.
+
+New imports stay staged until the entire release can be published in one
+transaction. Older jobs may already have held tracks with a negative
+`catalogue_s3_sources.accepted_seq`. Readers require `accepted_seq > 0`.
+Release verifies every position and makes the held and staged tracks visible
+together. An interruption leaves previously playable copies alone.
+
+An owner can supply a whole album for a waiting request or an unrequested
+release through the admin album API. The client decodes each file and hashes
+its samples in the layout of an import's `decoded_sha256`.
+`POST /v1/admin/albums/identify` nominates positions whose references have
+the same samples. The client ranks editions by how many positions the files
+fill, counting each file and position once. A tie requires an explicit choice.
+The client compares tags with the listing, including its barcode and ISRCs.
+Tags can flag a discrepancy for the owner but never place a file or prove it.
+The upload must match the reference samples at the confirmed release, disc
+and track. A different take or a missing reference leaves that position open.
+A malformed comment or picture block fails as `fulfilment_invalid_flac` with
+`tags: "unreadable"`. Preserve the original before repairing tags.
+
+An album nobody requested needs only its
+masters in the plan: the next cron records them. A position already holding its
+reference takes the same audio again without storing anything. A held file that
+is no longer its position's reference gives way to the proven one; a released
+track is never replaced. Uploads start only while
+`REQUEST_FULFILMENT_START_IMPORTS=1`. Completing the album refuses while any
+position is missing or holds other audio, then releases every track in one step
+and moves each unfinished job for the release, or for a recording on it, to
+`playable`, including one the source is still delivering, one awaiting review
+and one that failed. The proven files settle those jobs: no
+source candidate is approved or fetched, and a declined request stays declined.
+It then fulfils each open request for them that the cron's rule
+(`REQUEST_FULFILMENT_PAID_MEMBERS`) serves, with a job or before its first one,
+except a delivery reopened by hand. Only supporters whose choice arrived
+receive a notice. Its
+reply reads the requests back: those it fulfilled and those still open. It
+names the open ones that are deliveries reopened by hand, which stay open until
+an admin resolves them; the rest wait for the rule, such as one a member joined
+while members are not served. Each cron fulfils,
+and notifies once, every open request its rule serves whose job is already
+playable, so that one is fulfilled by the first cron after members are served
+again. Each cron also finishes a job held in review or failed, whoever published
+its music: once the catalogue plays a release whole, every position the mirror
+lists released with its own recording and proven by its reference, a job for
+that release or for a recording it lists moves to `playable`. That fulfils its
+open requests the rule serves and notifies each listener once. No candidate is
+approved or fetched, and a request reopened by hand or declined stays as it is.
+Only
+`REQUEST_FULFILMENT_OWNER_ID` may upload, on a fresh session, the sink refuses
+real audio unless `REQUEST_FULFILMENT_SOURCE_AUDIO=1`, and one track body is
+capped at 64 MiB.
+
+When fulfilment releases a track, it also admits it to each service account
+supporting an open request for that recording and any specified release
+and position, under the private-listening
 cohort's invite that account redeemed, so the bot can play it. This is best
-effort inside the publish transaction: if the writer's grants
+effort inside the release transaction: if the writer's grants
 (`scripts/request_fulfilment_grants.sql`) were not re-applied, the ingest still
 succeeds and the track is simply not admitted.
 
+### Pausing new imports
+
+The cron starts new imports only while the API Worker var
+`REQUEST_FULFILMENT_START_IMPORTS` is exactly `"1"`. An unset value pauses new imports. Paused, the cron records no references and pulls no file. A
+request that reaches its files waits there as `fulfilment_imports_paused`,
+keeping its source slot and spending no attempt and none of its pull deadline.
+Everything else runs: requests are matched and fetched, imports already stored
+are released with their notices, and members keep asking and playing. Tracks a
+paused request already published stay held until it resumes. Each paused cron
+logs `request fulfilment new imports paused: tick ran <true|false>, <n>
+releasing, <m> waiting to import`.
+
+Pausing imports and withdrawing database rights are separate operations.
+Before withdrawing rights, pause imports and confirm a tick with no releases
+in progress. Keep stored audio and publication receipts in place for replay.
+
 ### Ready requests play in full
 
-Each edition of an album is its own page and plays only its own copies or
-copies from outside the album, never another edition's. So a release request is
-complete when each of its tracks has a playable match on the page of the edition
-it names (same recording, or same title ignoring case), and a recording request
-when the recording is playable anywhere.
+Releases can list the same recordings in a different order or across
+different discs. A release request completes when every position plays the
+recording listed there on that release, and
+a recording request when the recording plays on the chosen release. Only a
+request without a release accepts a playable copy anywhere.
 
 The cron checks every ready request on its first run of each hour
 (`request_fulfilment/ready_check.rs`). A release track that is not in the
@@ -226,7 +394,8 @@ to it, so nothing is charged, it yields the source slot to requested work, and
 it shares the hourly job budget. A follow-up that cannot be fetched stays
 `failed` with its reason and is not tried again. A job whose target the source
 does not carry (reason `not_on_source`, shown to the owner as "Not available
-yet") is matched again after a week; `needs_review` is kept for a real doubt
+yet" and to members as queued) is matched again after a week, and an owner
+approval the source cannot deliver as a confirmed album waits the same way; `needs_review` is kept for a real doubt
 between candidates.
 
 Results are in the API Worker's logs, under one `trace_id` per run:
@@ -252,7 +421,7 @@ Results are in the API Worker's logs, under one `trace_id` per run:
 `workers/api/src/music_source_runtime.rs` builds the generic music-source
 configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
 `"1"`, then reads the Worker secrets `MUSIC_SOURCE_BASE_URL` and
-`MUSIC_SOURCE_API_KEY`, never logging either. No caller uses it yet.
+`MUSIC_SOURCE_API_KEY`, never logging either. The fulfilment worker uses this configuration for the source connection.
 
 Production arms it only when the repository variable
 `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy

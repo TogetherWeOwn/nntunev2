@@ -84,7 +84,8 @@ where
     let target = match timed(
         steps,
         "target_ms",
-        ctx.store.track_request_target(TargetKind::Recording, &mbid),
+        ctx.store
+            .track_request_target(TargetKind::Recording, &mbid, None, None),
     )
     .await
     {
@@ -154,9 +155,15 @@ where
         return internal();
     };
     let month = tr::month_window(ctx.now);
-    let charged = ctx
-        .store
-        .create_track_request(&user_id, &target, allowance, month, ctx.now, &new_id);
+    let charged = ctx.store.create_track_request(
+        &user_id,
+        &target,
+        allowance,
+        month,
+        ctx.now,
+        &new_id,
+        async || Ok(false),
+    );
     let charged = timed(steps, "charged_ms", charged).await;
     let (request_id, created) = match charged {
         Ok(CreateOutcome::Created(id)) => (id, true),

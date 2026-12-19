@@ -100,6 +100,17 @@ where
         .filter_map(|(mbid, track_id)| {
             let row = rows.iter().find(|row| row.recording_mbid == mbid)?;
             let mut track = crate::catalogue::track_response(row, true);
+            // The mirror's recording row may describe a different occurrence than
+            // the copy in the daylist. Share only the place of the selected audio.
+            let audio = available.audio(&mbid, None)?;
+            if let Some(release) = &audio.release {
+                if release != &track.release_mbid {
+                    track.release_mbid.clone_from(release);
+                    track.release.clear();
+                    track.art_url = crate::catalogue::release_art_path(release);
+                }
+                (track.medium_no, track.track_no) = audio.position.unzip();
+            }
             track.track_id = Some(track_id);
             Some(track)
         })

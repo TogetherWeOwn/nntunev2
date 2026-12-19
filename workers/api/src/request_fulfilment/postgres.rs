@@ -1,6 +1,7 @@
 use futures_util::lock::Mutex;
 use tokio_postgres::types::{FromSql, ToSql, Type};
 
+use super::transitions::RECHECKED;
 use super::{
     FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target, FOLLOW_UP, LIVE_PRIORITY,
 };
@@ -36,6 +37,89 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
         Ok(jobs(&*client, sql, &[(&key, Type::TEXT)]).await?.pop())
     }
 
+    /// Jobs still releasing tracks they published, and jobs waiting at their
+    /// files to import. Paused, none is releasing once the imports started
+    /// before the pause have drained.
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    pub(crate) async fn import_work(&self) -> Result<(u32, u32), StoreError> {
+        let releasing = "SELECT count(*) FROM fulfilment_jobs WHERE state = 'ingesting'";
+        let waiting = "SELECT count(*) FROM fulfilment_jobs WHERE state = 'pulling'";
+        Ok((
+            self.count(releasing, &[]).await?,
+            self.count(waiting, &[]).await?,
+        ))
+    }
+
+    /// Fulfils every open request for these targets that the cron's rule
+    /// serves, whether or not it has a job yet or its job is already playable,
+    /// and notifies its listeners under the same rule. A delivery the owner
+    /// reopened stays open. Returns those requests.
+    #[cfg(any(
+        all(test, feature = "postgres-tests"),
+        all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+    ))]
+    pub(crate) async fn fulfil_served(
+        &self,
+        targets: &[Target],
+        now: i64,
+    ) -> Result<Vec<String>, StoreError> {
+        let sql = format!(
+            "SELECT r.id, (SELECT lower(t->>'mbid') FROM jsonb_array_elements($1::text::jsonb) t
+                            WHERE t->>'kind' = 'release')
+             FROM track_requests r WHERE r.status = 'open' AND r.resolved_by IS NULL
+               AND {ANY_TARGET} AND {SERVED} ORDER BY r.id FOR UPDATE OF r"
+        );
+        let targets = db(serde_json::to_string(targets))?;
+        let mut client = self.client.lock().await;
+        let tx = db(client.read_committed().await)?;
+        let marked = fulfil(&tx, &sql, (&targets, Type::TEXT), now, &self.owner).await?;
+        db(tx.commit().await)?;
+        Ok(marked)
+    }
+
+    /// Fulfils every open request the cron's rule serves whose job is already
+    /// playable, such as one a member joined, once members are served again,
+    /// and notifies its listeners under the same rule. Returns those requests.
+    #[cfg(any(
+        all(test, feature = "postgres-tests"),
+        all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+    ))]
+    pub(crate) async fn fulfil_playable(&self, now: i64) -> Result<Vec<String>, StoreError> {
+        let mut client = self.client.lock().await;
+        let tx = db(client.read_committed().await)?;
+        let sql = fulfil_sql("j.state = $1");
+        let marked = fulfil(&tx, &sql, (&"playable", Type::TEXT), now, &self.owner).await?;
+        db(tx.commit().await)?;
+        Ok(marked)
+    }
+
+    /// The id, title and status of each request for these targets that is
+    /// open, or is one of `known`. A delivery reopened by hand reads `reopened`.
+    #[cfg(any(
+        all(test, feature = "postgres-tests"),
+        all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+    ))]
+    pub(crate) async fn requests_for(
+        &self,
+        targets: &[Target],
+        known: &[String],
+    ) -> Result<Vec<(String, String, String)>, StoreError> {
+        let sql = format!(
+            "SELECT r.id, r.title, CASE WHEN r.status = 'open' AND r.resolved_by IS NOT NULL \
+               THEN 'reopened' ELSE r.status END FROM track_requests r \
+             WHERE {ANY_TARGET} AND (r.status = 'open' OR r.id = ANY($2)) \
+             ORDER BY r.created_at, r.id"
+        );
+        let targets = db(serde_json::to_string(targets))?;
+        let client = self.client.lock().await;
+        let params: [Param<'_>; 2] = [(&targets, Type::TEXT), (&known, Type::TEXT_ARRAY)];
+        let rows = db(client.query_typed(&sql, &params).await)?;
+        let column = |row: &tokio_postgres::Row, i| db(row.try_get::<_, String>(i));
+        rows.iter()
+            .map(|row| Ok((column(row, 0)?, column(row, 1)?, column(row, 2)?)))
+            .collect()
+    }
+
     async fn count(&self, sql: &str, params: &[Param<'_>]) -> Result<u32, StoreError> {
         let client = self.client.lock().await;
         let row = db(client.query_typed_one(sql, params).await)?;
@@ -54,9 +138,12 @@ async fn one<T: for<'a> FromSql<'a>>(pg: &impl PgQuery, sql: &str, p: &[Param<'_
     db(db(pg.query_typed_one(sql, p).await)?.try_get(0))
 }
 
+fn job(row: &tokio_postgres::Row) -> Res<FulfilmentJob> {
+    db(serde_json::from_str(db(row.try_get(0))?))
+}
+
 async fn jobs(pg: &impl PgQuery, sql: &str, p: &[Param<'_>]) -> Res<Vec<FulfilmentJob>> {
     let rows = db(pg.query_typed(sql, p).await)?;
-    let job = |r: &tokio_postgres::Row| db(serde_json::from_str(db(r.try_get(0))?));
     rows.iter().map(job).collect()
 }
 
@@ -67,11 +154,24 @@ const OWNER_REQUEST: &str = "fulfilment_jobs.origin = 'human' AND EXISTS ( \
     SELECT FROM track_request_supporters s \
     JOIN track_requests r ON r.id = s.request_id AND r.status = 'open' \
     JOIN users u ON u.id = s.user_id AND u.role = 'admin' AND u.deleting_at IS NULL \
-    WHERE s.user_id = $2 AND r.id = fulfilment_jobs.request_id \
-      AND r.target_kind = fulfilment_jobs.target_kind \
-      AND r.target_mbid = lower(fulfilment_jobs.target_mbid) \
+    WHERE s.user_id = $2 AND coalesce(r.id || '.' || s.release_mbid, r.id) = fulfilment_jobs.request_id \
+      AND (CASE WHEN s.release_mbid IS NULL THEN r.target_kind ELSE 'release' END) = fulfilment_jobs.target_kind \
+      AND coalesce(s.release_mbid, r.target_mbid) = lower(fulfilment_jobs.target_mbid) \
       AND NOT EXISTS (SELECT FROM track_request_supporters other \
                      WHERE other.request_id = r.id AND other.user_id <> $2))";
+
+// A held job made for a track request is asked about again only while one of
+// its requests still waits, so a decline ends the weekly source work and a
+// reopen restores it. Feed and follow-up jobs have no request of their own.
+const STILL_WANTED: &str = "(NOT EXISTS (SELECT FROM fulfilment_job_requests own \
+      WHERE own.request_id = fulfilment_jobs.request_id) \
+    OR EXISTS (SELECT FROM fulfilment_job_requests m \
+      JOIN track_requests r ON r.id = split_part(m.request_id, '.', 1) \
+      JOIN track_request_supporters s ON s.request_id = r.id \
+        AND coalesce(r.id || '.' || s.release_mbid, r.id) = m.request_id \
+      LEFT JOIN track_request_notices n ON n.request_id = r.id AND n.user_id = s.user_id \
+      WHERE m.job_id = fulfilment_jobs.request_id AND n.user_id IS NULL \
+        AND r.status = 'open' AND r.resolved_by IS NULL))";
 
 fn in_scope() -> String {
     format!(
@@ -86,14 +186,17 @@ const RETRYABLE: &str = "NOT holds_slot AND (state = 'needs_review' OR
     (state = 'failed' AND job->'state'->>'reason' IN ('source_job_failed',
      'target_not_in_mirror', 'album_tracklist_mismatch', 'too_many_files',
      'target_file_missing', 'pull_overdue', 'pull_timed_out', 'rejected_in_review',
-     'not_on_source')))";
+     'not_on_source', 'fulfilment_invalid_flac', 'fulfilment_unreadable_tags',
+     'fulfilment_occurrence_unconfirmed', 'source_job_mismatch')))";
 
 pub(crate) async fn owner_progress(pg: &impl PgQuery, owner: &str) -> Res<OwnerProgress> {
     let sql = format!(
-        "SELECT COALESCE(jsonb_object_agg(request_id, jsonb_build_object('state', state,
+        "SELECT COALESCE(jsonb_object_agg(split_part(request_id, '.', 1), jsonb_build_object('state', state,
              'reason', COALESCE(job->'state'->>'reason', job->'state'->'reasons'->>0, job->>'last_error'),
              'retry_version', CASE WHEN {RETRYABLE} THEN version END)), '{{}}')::text
-         FROM fulfilment_jobs WHERE {OWNER_REQUEST} AND request_id IN (
+         FROM fulfilment_jobs WHERE {OWNER_REQUEST}
+           AND (state <> 'playable' OR position('.' in request_id) = 0)
+           AND split_part(request_id, '.', 1) IN (
              SELECT request_id FROM track_request_supporters WHERE user_id = $2
              ORDER BY requested_at DESC, request_id LIMIT $1)"
     );
@@ -124,7 +227,7 @@ pub(crate) async fn retry_owner_request(
              'due_at', $4, 'updated_at', $4, 'created_at', $4,
              'version', version + 1, 'last_error', NULL::text
          )
-         WHERE request_id = $1 AND version = $3 AND {RETRYABLE}
+         WHERE split_part(request_id, '.', 1) = $1 AND version = $3 AND {RETRYABLE}
            AND EXISTS (SELECT FROM actor) AND {OWNER_REQUEST}"
     );
     let params: [Param<'_>; 4] = [
@@ -157,13 +260,24 @@ pub(crate) async fn member_admissions(
     if room == 0 {
         return Ok(Vec::new());
     }
-    let waiting_sql = "SELECT r.id, r.target_kind, r.target_mbid FROM track_requests r \
-         CROSS JOIN LATERAL (SELECT count(*) AS requesters FROM track_request_supporters s \
-           JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL \
-           WHERE s.request_id = r.id) c \
-         WHERE r.status = 'open' AND c.requesters > 0 AND NOT EXISTS \
-           (SELECT FROM fulfilment_job_requests m WHERE m.request_id = r.id) \
-         ORDER BY c.requesters DESC, r.created_at, r.id LIMIT $1";
+    // Rank each outstanding choice by its own supporters. For a shared
+    // recording, measure age from the first supporter of that choice.
+    let waiting_sql = "SELECT coalesce(r.id || '.' || s.release_mbid, r.id) AS work,
+             CASE WHEN s.release_mbid IS NULL THEN r.target_kind ELSE 'release' END,
+             coalesce(s.release_mbid, r.target_mbid)
+         FROM track_requests r JOIN track_request_supporters s ON s.request_id = r.id
+         JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL
+         WHERE r.status = 'open' AND r.resolved_by IS NULL
+           AND NOT EXISTS (SELECT FROM track_request_notices n
+             WHERE n.request_id = r.id AND n.user_id = s.user_id)
+           AND NOT EXISTS (SELECT FROM fulfilment_job_requests m
+             WHERE m.request_id = coalesce(r.id || '.' || s.release_mbid, r.id))
+         GROUP BY r.id, s.release_mbid
+         ORDER BY count(*) DESC,
+           CASE WHEN EXISTS (SELECT FROM track_request_supporters chosen
+                   WHERE chosen.request_id = r.id AND chosen.release_mbid IS NOT NULL)
+                THEN min(s.requested_at) ELSE r.created_at END,
+           r.id, s.release_mbid LIMIT $1";
     let limit = i64::from(room);
     let rows = db(pg.query_typed(waiting_sql, &[(&limit, Type::INT8)]).await)?;
     let mut admitted = Vec::with_capacity(rows.len());
@@ -216,21 +330,110 @@ const JOIN_SQL: &str = "UPDATE fulfilment_jobs SET job = job \
         THEN '{\"state\": {\"state\": \"matching\"}}'::jsonb ELSE '{}'::jsonb END \
      WHERE request_id = $1";
 
-const FULFIL_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $2, \
-       resolved_by = NULL, revision = r.revision + 1 \
-     FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
-     WHERE m.job_id = $1 AND r.id = m.request_id AND r.status = 'open' \
-       AND r.target_kind = j.target_kind AND r.target_mbid = lower(j.target_mbid) \
-       AND ($3::text IS NULL OR j.priority >= $4 OR (EXISTS (SELECT FROM track_request_supporters s \
-           WHERE s.request_id = r.id AND s.user_id = $3) AND NOT EXISTS (SELECT \
-           FROM track_request_supporters s WHERE s.request_id = r.id AND s.user_id <> $3))) \
-     RETURNING r.id";
+/// Whether the cron's rule serves open request `r`: every request while members
+/// are served (`$2` NULL), otherwise one at live priority (`$3`) or the owner's alone.
+const SERVED: &str = "($2::text IS NULL OR EXISTS (SELECT FROM fulfilment_job_requests m \
+       JOIN fulfilment_jobs j ON j.request_id = m.job_id \
+       WHERE m.request_id = r.id AND j.priority >= $3) \
+     OR (EXISTS (SELECT FROM track_request_supporters s WHERE s.request_id = r.id AND s.user_id = $2) \
+       AND NOT EXISTS (SELECT FROM track_request_supporters s \
+         WHERE s.request_id = r.id AND s.user_id <> $2)))";
 
-const NOTICE_SQL: &str = "INSERT INTO track_request_notices (request_id, user_id, created_at) \
-     SELECT s.request_id, s.user_id, $2 FROM track_request_supporters s \
-     JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL WHERE s.request_id = ANY($1) \
-       AND ($3::text IS NULL OR s.user_id = $3) \
-     FOR KEY SHARE OF s ON CONFLICT (request_id, user_id) DO NOTHING";
+// A supporter can select a release of a recording. The public request stays
+// shared, but each such release has a separate work key. Public request ids
+// never contain dots. Plain recording and album keys stay unchanged.
+fn fulfil_sql(jobs: &str) -> String {
+    format!(
+        "SELECT r.id, CASE WHEN j.target_kind = 'release' THEN lower(j.target_mbid) END
+         FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id
+         JOIN track_requests r ON r.id = split_part(m.request_id, '.', 1)
+         WHERE {jobs} AND r.status = 'open' AND r.resolved_by IS NULL AND {SERVED}
+           AND ((m.request_id = r.id AND r.target_kind = j.target_kind
+                 AND r.target_mbid = lower(j.target_mbid))
+             OR (r.target_kind = 'recording' AND j.target_kind = 'release'
+                 AND m.request_id = r.id || '.' || lower(j.target_mbid)))
+         ORDER BY r.id FOR UPDATE OF r"
+    )
+}
+
+// Lock requests in a stable order before reading supporters. At READ COMMITTED
+// the next statement sees joins and notices that committed while we waited.
+// A notice is the durable, unique receipt for that supporter. Close the parent
+// only after the last choice has arrived, in this same transaction.
+async fn fulfil(
+    pg: &impl PgQuery,
+    sql: &str,
+    selected: Param<'_>,
+    now: i64,
+    owner: &Option<String>,
+) -> Res<Vec<String>> {
+    let params: [Param<'_>; 3] = [selected, (owner, Type::TEXT), (&LIVE_PRIORITY, Type::INT2)];
+    let rows = db(pg.query_typed(sql, &params).await)?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut ids = Vec::<String>::new();
+    let mut releases = Vec::<Option<String>>::new();
+    for row in rows {
+        ids.push(db(row.try_get(0))?);
+        releases.push(db(row.try_get(1))?);
+    }
+    let params: [Param<'_>; 4] = [
+        (&ids, Type::TEXT_ARRAY),
+        (&now, Type::INT8),
+        (owner, Type::TEXT),
+        (&releases, Type::TEXT_ARRAY),
+    ];
+    // The publication overlay is absent in installations without imports.
+    let choices = "SELECT to_regclass('public.catalogue_s3_sources') IS NOT NULL
+                   AND EXISTS (SELECT FROM track_request_supporters
+                   WHERE request_id = ANY($1) AND release_mbid IS NOT NULL)";
+    let exact = if one::<bool>(pg, choices, &params[..1]).await? {
+        PUBLISHED
+    } else {
+        "FALSE"
+    };
+    let notice = format!(
+        "INSERT INTO track_request_notices (request_id, user_id, created_at)
+         SELECT s.request_id, s.user_id, $2 FROM unnest($1, $4) d(id, release)
+         JOIN track_requests r ON r.id = d.id
+         JOIN track_request_supporters s ON s.request_id = r.id
+         JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL
+         WHERE ($3::text IS NULL OR s.user_id = $3)
+           AND (s.release_mbid IS NULL OR (s.release_mbid = d.release AND {exact}))
+         FOR KEY SHARE OF s ON CONFLICT (request_id, user_id) DO NOTHING"
+    );
+    db(pg.execute_typed(&notice, &params).await)?;
+    let close = "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $2,
+                   resolved_by = NULL, revision = revision + 1
+                 WHERE r.id = ANY($1) AND r.status = 'open' AND r.resolved_by IS NULL
+                   AND NOT EXISTS (
+                     SELECT FROM track_request_supporters s JOIN users u ON u.id = s.user_id
+                     WHERE s.request_id = r.id AND s.release_mbid IS NOT NULL AND u.deleting_at IS NULL
+                       AND NOT EXISTS (SELECT FROM track_request_notices n
+                         WHERE n.request_id = s.request_id AND n.user_id = s.user_id))
+                 RETURNING r.id";
+    db(pg.query_typed(close, &params[..2]).await)?
+        .iter()
+        .map(|row| db(row.try_get(0)))
+        .collect()
+}
+
+// Require the actual recording on the published release. A held track has
+// a negative sequence. Older supporters have no disc/track selection.
+const PUBLISHED: &str = "EXISTS (
+    SELECT FROM public.tracks t JOIN public.catalogue_s3_sources src ON src.track_id = t.id
+    WHERE src.accepted_seq > 0 AND t.duration_ms > 0 AND t.mbid = r.target_mbid::uuid
+      AND t.release_id = s.release_mbid::uuid
+      AND (to_jsonb(s)->>'medium_no' IS NULL OR
+           (t.medium_no, t.track_no) = ((to_jsonb(s)->>'medium_no')::int, (to_jsonb(s)->>'track_no')::int)))";
+
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+const ANY_TARGET: &str = "(r.target_kind, r.target_mbid) IN \
+     (SELECT t->>'kind', lower(t->>'mbid') FROM jsonb_array_elements($1::text::jsonb) t)";
 
 impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError> {
@@ -292,10 +495,13 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
     }
 
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
+        // The rows State::is_workable picks, less held jobs nobody waits for.
+        let rechecked = RECHECKED.map(|reason| format!("'{reason}'")).join(", ");
         let sql = format!(
             "SELECT job::text FROM fulfilment_jobs WHERE due_at <= $1 \
                    AND (state NOT IN ('needs_review', 'playable', 'failed') \
-                     OR (state = 'failed' AND job->'state'->>'reason' = 'not_on_source')) \
+                     OR (state = 'failed' AND job->'state'->>'reason' IN ({rechecked}) \
+                       AND {STILL_WANTED})) \
                    AND {} \
                    ORDER BY (holds_slot OR state IN ('pulling', 'ingesting')) DESC, priority DESC, due_at, \
                      created_at, request_id LIMIT $3",
@@ -303,16 +509,22 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         );
         let limit = db(i64::try_from(limit))?;
         let client = self.client.lock().await;
-        jobs(
-            &*client,
-            &sql,
-            &[
-                (&now, Type::INT8),
-                (&self.owner, Type::TEXT),
-                (&limit, Type::INT8),
-            ],
-        )
-        .await
+        let params: [Param<'_>; 3] = [
+            (&now, Type::INT8),
+            (&self.owner, Type::TEXT),
+            (&limit, Type::INT8),
+        ];
+        let rows = db(client.query_typed(&sql, &params).await)?;
+        // A job this version cannot read keeps its row; the rest still run.
+        let readable = |row| {
+            let read = job(row);
+            #[cfg(target_arch = "wasm32")]
+            if read.is_err() {
+                ::worker::console_error!("request fulfilment job unreadable");
+            }
+            read.ok()
+        };
+        Ok(rows.iter().filter_map(readable).collect())
     }
 
     async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError> {
@@ -320,6 +532,15 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         let target = db(serde_json::to_string(target))?;
         let client = self.client.lock().await;
         one(&*client, &sql, &[(&target, Type::TEXT)]).await
+    }
+
+    async fn unfinished_for(&self, targets: &[Target]) -> Result<Vec<FulfilmentJob>, StoreError> {
+        let sql = "SELECT job::text FROM fulfilment_jobs WHERE state <> 'playable' \
+                   AND (target_kind, lower(target_mbid)) IN (SELECT t->>'kind', lower(t->>'mbid') \
+                     FROM jsonb_array_elements($1::text::jsonb) t) ORDER BY request_id";
+        let targets = db(serde_json::to_string(targets))?;
+        let client = self.client.lock().await;
+        jobs(&*client, sql, &[(&targets, Type::TEXT)]).await
     }
 
     async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError> {
@@ -394,26 +615,32 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
             return Err(StoreError);
         }
         if job.state == State::Playable && current.state != State::Playable {
-            let params: [Param<'_>; 4] = [
-                (&job.request_id, Type::TEXT),
-                (&job.updated_at, Type::INT8),
-                (&self.owner, Type::TEXT),
-                (&LIVE_PRIORITY, Type::INT2),
-            ];
-            let rows = db(tx.query_typed(FULFIL_SQL, &params).await)?;
-            let marked: Vec<String> = rows
-                .iter()
-                .map(|r| db(r.try_get(0)))
-                .collect::<Result<_, _>>()?;
-            let params: [Param<'_>; 3] = [
-                (&marked, Type::TEXT_ARRAY),
-                (&job.updated_at, Type::INT8),
-                (&self.owner, Type::TEXT),
-            ];
-            db(tx.execute_typed(NOTICE_SQL, &params).await)?;
+            let sql = fulfil_sql("m.job_id = $1");
+            let id: Param<'_> = (&job.request_id, Type::TEXT);
+            fulfil(&tx, &sql, id, job.updated_at, &self.owner).await?;
         }
         db(tx.commit().await)?;
         Ok(true)
+    }
+
+    async fn held(&self, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
+        let sql = format!(
+            "SELECT job::text FROM fulfilment_jobs WHERE state IN ('needs_review', 'failed') \
+               AND EXISTS (SELECT FROM fulfilment_job_requests m \
+                 JOIN track_requests r ON r.id = m.request_id \
+                 JOIN track_request_supporters s ON s.request_id = r.id \
+                 JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL \
+                 WHERE m.job_id = fulfilment_jobs.request_id \
+                   AND r.status = 'open' AND r.resolved_by IS NULL) \
+               AND {} ORDER BY created_at, request_id LIMIT $1",
+            in_scope()
+        );
+        let limit = db(i64::try_from(limit))?;
+        let client = self.client.lock().await;
+        let params: [Param<'_>; 2] = [(&limit, Type::INT8), (&self.owner, Type::TEXT)];
+        let rows = db(client.query_typed(&sql, &params).await)?;
+        // A job this version cannot read stays as it is, as in `due`.
+        Ok(rows.iter().filter_map(|row| job(row).ok()).collect())
     }
 }
 

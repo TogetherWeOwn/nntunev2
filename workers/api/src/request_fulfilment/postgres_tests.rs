@@ -11,7 +11,7 @@ pub(super) async fn connect() -> Client {
     connect_to("nntune_fulfilment_ci").await
 }
 
-async fn connect_to(database: &str) -> Client {
+pub(super) async fn connect_to(database: &str) -> Client {
     let url = std::env::var("NNTUNE_TEST_DATABASE_URL").expect("the disposable Actions database");
     let mut config: Config = url.parse().unwrap();
     assert_eq!(config.get_dbname(), Some("nntune_track_requests_ci"));
@@ -26,7 +26,7 @@ async fn connect_to(database: &str) -> Client {
     client
 }
 
-fn job(id: &str, kind: &str, mbid: &str, origin: Origin) -> FulfilmentJob {
+pub(super) fn job(id: &str, kind: &str, mbid: &str, origin: Origin) -> FulfilmentJob {
     serde_json::from_value(json!({
         "request_id": id, "target": {"kind": kind, "mbid": mbid}, "origin": origin,
         "priority": origin.priority(), "state": {"state": "queued"}, "attempts": 0,
@@ -330,9 +330,12 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         super::retry_owner_request(&observer, actor, &only.request_id, version, NOW as u64)
     };
     let mut stopped = only.clone();
-    for (version, reason, can_retry) in
-        [(0, "ingest_overdue", false), (1, "source_job_failed", true)]
-    {
+    for (version, reason, can_retry) in [
+        (0, "ingest_overdue", false),
+        (1, "source_job_failed", true),
+        (3, "fulfilment_invalid_flac", true),
+        (5, "fulfilment_unreadable_tags", true),
+    ] {
         stopped.state = State::Failed {
             reason: reason.into(),
         };
@@ -440,9 +443,9 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
     assert_eq!(text(&observer, &state("rf-sole")).await, "declined");
     assert_eq!(text(&observer, &state("rf-shared")).await, "open");
 
-    use super::fixtures::{deps, isrc_match, REC as FIXTURE_REC};
+    use super::fixtures::{confirmed_match, deps, REC as FIXTURE_REC};
     use super::{match_live, start_live, LiveMatch, LiveStart};
-    let source = deps(isrc_match());
+    let source = deps(confirmed_match());
     let LiveMatch::Confirmed(chosen) = match_live(&source, FIXTURE_REC, 0).await.unwrap() else {
         panic!("not confirmed");
     };
@@ -530,6 +533,8 @@ async fn member_admission_orders_by_live_requesters_then_age_within_the_budget()
     assert_eq!(admitted(1, 600, NOW + 7200).await, ["b1"]);
     assert_eq!(admitted(8, 2, NOW + 1).await, ["b1"]);
     assert!(admitted(8, 1, NOW + 1).await.is_empty());
+    creek_releases(database, true).await;
+    creek_releases("nntune_manual_album_ci", false).await;
     assert_eq!(admitted(8, 1, NOW + 3600).await, ["b1"]);
 }
 
@@ -593,6 +598,15 @@ async fn a_published_track_is_admitted_only_to_service_accounts_that_asked_for_i
     assert_eq!(admit(None, owner, ticket).await, 0);
     assert_eq!(admit(Some(&all), owner, (track, "other-ticket")).await, 0);
     assert_eq!(admit(Some(&policy(owner, "[702]")), owner, ticket).await, 0);
+    client
+        .batch_execute("UPDATE track_request_supporters SET release_mbid = gen_random_uuid()::text")
+        .await
+        .unwrap();
+    assert_eq!(admit(Some(&all), owner, ticket).await, 0);
+    client
+        .batch_execute("UPDATE track_request_supporters SET release_mbid = (SELECT release_id::text FROM tracks WHERE title = 'Song')")
+        .await
+        .unwrap();
     assert_eq!(admit(Some(&all), owner, ticket).await, 1);
     assert_eq!(text(&client, admissions).await, bot);
     assert_eq!(
@@ -666,4 +680,501 @@ async fn a_published_track_is_admitted_only_to_service_accounts_that_asked_for_i
         admit_mbid(Some(&all), bot, mbid).await,
         Admission::Unadmittable
     );
+}
+
+/// The owner's Reopen outlives every sweep and tick once the audio is here,
+/// and never costs a supporter a second notice. A reopen with no audio yet
+/// only puts the request back in line.
+#[tokio::test]
+async fn a_reopened_delivery_stays_open_until_the_owner_resolves_it() {
+    use crate::track_requests::{
+        admin_queue_on, admin_set_status_on, member_job_states_on, member_requests_on,
+        member_stage, member_sweep_on, sweep_fulfilled_on,
+        RequestStatus::{self, Declined, Fulfilled, Open},
+        StatusOutcome,
+    };
+    let database = "nntune_reopen_ci";
+    let mbid = |n: u8| format!("c0c0c0c0-0000-4000-8000-0000000003{n:02}");
+    let mut pg = connect_to(database).await;
+    pg.batch_execute(&format!(
+        "INSERT INTO users (id, email, created_at, role) VALUES
+           ('ro-admin', 'ro-admin@example.test', 1, 'admin'),
+           ('ro-a', 'ro-a@example.test', 1, 'member');
+         INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) VALUES
+           ('ro-job', 'recording', '{}', 'Fetched', 1), ('ro-shared', 'recording', '{}', 'Shared', 1),
+           ('ro-undo', 'recording', '{}', 'Undone', 1), ('ro-back', 'recording', '{}', 'Back', 1);
+         INSERT INTO track_request_supporters (request_id, user_id, requested_at)
+           SELECT id, 'ro-a', 1 FROM track_requests;
+         INSERT INTO library (idempotency_key, job_id, user_id, release_mbid, recording_mbids)
+           VALUES ('ro-shared', 'ro-shared', NULL, NULL, ARRAY['{}']);",
+        mbid(1),
+        mbid(2),
+        mbid(3),
+        mbid(4),
+        mbid(2),
+    ))
+    .await
+    .unwrap();
+    let store = PgFulfilmentStore::new(connect_to(database).await);
+    let observer = connect_to(database).await;
+    let statuses = async || {
+        let sql = "SELECT string_agg(id || ':' || status, ',' ORDER BY id) FROM track_requests";
+        text(&observer, sql).await
+    };
+    let notices = async || {
+        let sql = "SELECT COALESCE(string_agg(request_id || ':' || created_at, ',' \
+                   ORDER BY request_id), '') FROM track_request_notices";
+        text(&observer, sql).await
+    };
+    let deliver = async |id: &str, at: i64| {
+        let rewind =
+            "UPDATE fulfilment_jobs SET job = job || '{\"state\": {\"state\": \"queued\"}}' \
+                      WHERE request_id = $1";
+        observer.execute(rewind, &[&id]).await.unwrap();
+        let mut job = store.get(id).await.unwrap().unwrap();
+        (job.state, job.updated_at) = (State::Playable, at);
+        assert!(store.save(&job, job.version).await.unwrap());
+    };
+    let set = async |pg: &mut Client, id: &str, from: RequestStatus, to: RequestStatus| {
+        let sql = "SELECT revision FROM track_requests WHERE id = $1";
+        let revision: i64 = observer.query_one(sql, &[&id]).await.unwrap().get(0);
+        let (revision, ip) = (u64::try_from(revision).unwrap(), "198.51.100.9");
+        let set = admin_set_status_on(pg, "ro-admin", id, from, revision, to, ip, 50).await;
+        assert_eq!(set.unwrap(), StatusOutcome::Applied { previous: from });
+    };
+
+    // One request is delivered by its job, one by a shared library row.
+    assert!(admit(&store, "ro-job", &mbid(1), Origin::Human).await);
+    deliver("ro-job", 10).await;
+    admin_queue_on(&mut pg, "ro-admin", 20).await.unwrap();
+    for id in ["ro-job", "ro-shared"] {
+        set(&mut pg, id, Fulfilled, Open).await;
+    }
+    // Two are resolved by hand and put back before any audio arrives.
+    set(&mut pg, "ro-undo", Open, Fulfilled).await;
+    set(&mut pg, "ro-undo", Fulfilled, Open).await;
+    set(&mut pg, "ro-back", Open, Declined).await;
+    set(&mut pg, "ro-back", Declined, Open).await;
+
+    let all_open = "ro-back:open,ro-job:open,ro-shared:open,ro-undo:open";
+    let queue = admin_queue_on(&mut pg, "ro-admin", 60).await.unwrap();
+    assert!(queue.unwrap().iter().all(|row| row.status == "open"));
+    assert!(member_sweep_on(&mut pg, "ro-a", 61).await.unwrap());
+    assert_eq!(sweep_fulfilled_on(&pg, 62, None).await.unwrap(), 0);
+    deliver("ro-job", 63).await;
+    assert_eq!(statuses().await, all_open);
+    assert_eq!(notices().await, "ro-job:10");
+    // The member's list reads the same two queries as GET /v1/me/track-requests.
+    let stage = async |id: &str| {
+        let rows = member_requests_on(&observer, "ro-a").await.unwrap();
+        let jobs = member_job_states_on(&observer, "ro-a").await.unwrap();
+        let row = rows.iter().find(|row| row.id == id).unwrap();
+        member_stage(&row.status, jobs.get(id).map(String::as_str))
+    };
+    assert_eq!(stage("ro-job").await, "queued");
+
+    // The source fetches only what still lacks audio, then delivers it as usual.
+    let budget = super::fair_share::SourceBudget::from_vars(|_| Some("8".into()));
+    let mut waiting = super::postgres::member_admissions(&pg, budget, 70)
+        .await
+        .unwrap();
+    waiting.sort_by(|a, b| a.0.cmp(&b.0));
+    let waiting: Vec<_> = waiting.into_iter().map(|(id, _)| id).collect();
+    assert_eq!(waiting, ["ro-back", "ro-undo"]);
+    for (id, n) in [("ro-undo", 3), ("ro-back", 4)] {
+        assert!(admit(&store, id, &mbid(n), Origin::Human).await);
+        deliver(id, 80).await;
+    }
+    assert_eq!(
+        statuses().await,
+        "ro-back:fulfilled,ro-job:open,ro-shared:open,ro-undo:fulfilled"
+    );
+
+    // Only the owner resolves a reopened delivery, and nobody is told twice.
+    set(&mut pg, "ro-job", Open, Fulfilled).await;
+    set(&mut pg, "ro-shared", Open, Fulfilled).await;
+    admin_queue_on(&mut pg, "ro-admin", 90).await.unwrap();
+    assert!(!statuses().await.contains("open"));
+    assert_eq!(stage("ro-job").await, "ready");
+    assert_eq!(notices().await, "ro-back:80,ro-job:10,ro-undo:80");
+
+    // A held wrong edition is asked about again only while one of its requests
+    // waits. Feed and follow-up work keeps its own weekly recheck.
+    let ids = ["ro-held", "ro-absent", "ro-running", "ro-follow"];
+    for (id, n) in ids.into_iter().zip([5, 6, 7, 9]) {
+        let sql = "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) \
+                   VALUES ($1, 'recording', $2, 'Held', 1)";
+        observer.execute(sql, &[&id, &mbid(n)]).await.unwrap();
+        let sql = "INSERT INTO track_request_supporters VALUES ($1, 'ro-a', 1)";
+        observer.execute(sql, &[&id]).await.unwrap();
+    }
+    let feed = format!("auto-popular.recording.{}", mbid(8));
+    assert!(admit(&store, &feed, &mbid(8), Origin::AutoPopular).await);
+    let follow_up = super::follow_up(&mbid(9), NOW).request_id;
+    assert!(admit(&store, &follow_up, &mbid(9), Origin::AutoPopular).await);
+    for (id, n) in ids.into_iter().zip([5, 6, 7, 9]) {
+        assert!(admit(&store, id, &mbid(n), Origin::Human).await);
+    }
+    let hold = async |id: &str, reason: &str| {
+        let mut job = store.get(id).await.unwrap().unwrap();
+        (job.state, job.due_at) = (
+            State::Failed {
+                reason: reason.into(),
+            },
+            100,
+        );
+        assert!(store.save(&job, job.version).await.unwrap());
+    };
+    let due = async || {
+        let jobs = store.due(100, 16).await.unwrap();
+        let mut ids: Vec<_> = jobs.into_iter().map(|job| job.request_id).collect();
+        ids.sort();
+        ids.join(",")
+    };
+    hold("ro-held", "album_tracklist_mismatch").await;
+    for id in ["ro-absent", feed.as_str(), follow_up.as_str()] {
+        hold(id, "not_on_source").await;
+    }
+    let others = format!("{feed},{follow_up}");
+    assert_eq!(due().await, format!("{others},ro-absent,ro-held"));
+    for id in ["ro-held", "ro-absent", "ro-follow"] {
+        set(&mut pg, id, Open, Declined).await;
+    }
+    assert_eq!(due().await, others);
+
+    // A request made while a declined one's job still runs joins that job,
+    // keeps it asked about while held, and alone is told when it arrives.
+    set(&mut pg, "ro-running", Open, Declined).await;
+    let again = format!(
+        "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) \
+         VALUES ('ro-again', 'recording', '{}', 'Again', 2); \
+         INSERT INTO track_request_supporters VALUES ('ro-again', 'ro-a', 2)",
+        mbid(7)
+    );
+    observer.batch_execute(&again).await.unwrap();
+    assert!(admit(&store, "ro-again", &mbid(7), Origin::Human).await);
+    hold("ro-running", "not_on_source").await;
+    assert_eq!(due().await, format!("{others},ro-running"));
+    deliver("ro-running", 110).await;
+    let held = vec!["ro-again", "ro-held", "ro-running"];
+    let sql = "SELECT string_agg(id || ':' || status, ',' ORDER BY id) FROM track_requests \
+               WHERE id = ANY($1)";
+    let got: String = observer.query_one(sql, &[&held]).await.unwrap().get(0);
+    assert_eq!(
+        got,
+        "ro-again:fulfilled,ro-held:declined,ro-running:declined"
+    );
+    let told = "ro-again:110,ro-back:80,ro-job:10,ro-undo:80";
+    assert_eq!(notices().await, told);
+
+    // Reopening puts a held job back in the weekly recheck at once.
+    set(&mut pg, "ro-held", Declined, Open).await;
+    assert_eq!(due().await, format!("{others},ro-held"));
+}
+
+/// The store, with the catalogue and mirror as the tick reads them.
+struct Settling {
+    store: PgFulfilmentStore<Client>,
+    source: super::memory::MemorySource,
+    mirror: super::memory::MemoryMirror,
+    ingest: super::memory::FakeIngest,
+    settings: super::FulfilmentSettings,
+}
+
+impl super::FulfilmentDeps for Settling {
+    type Source = super::memory::MemorySource;
+    type Store = PgFulfilmentStore<Client>;
+    type Mirror = super::memory::MemoryMirror;
+    type Ingest = super::memory::FakeIngest;
+    fn settings(&self) -> &super::FulfilmentSettings {
+        &self.settings
+    }
+    fn source(&self) -> &Self::Source {
+        &self.source
+    }
+    fn store(&self) -> &Self::Store {
+        &self.store
+    }
+    fn mirror(&self) -> &Self::Mirror {
+        &self.mirror
+    }
+    fn ingest(&self) -> &Self::Ingest {
+        &self.ingest
+    }
+    async fn delay(&self, _: u64) {}
+}
+
+#[tokio::test]
+async fn a_held_request_finishes_from_the_catalogue_once_and_only_while_it_waits() {
+    use super::settle::settle_held;
+    let observer = connect().await;
+    let release = "5e770000-0000-4000-8000-000000000100";
+    let rec = |n: u32| format!("5e770000-0000-4000-8000-0000000001{n:02}");
+    // Request, supporter, state, request status, resolved by.
+    let review = || State::NeedsReview {
+        reasons: vec!["title_only".into()],
+        candidates: Vec::new(),
+    };
+    let failed = || State::Failed {
+        reason: "source_job_failed".into(),
+    };
+    let rows = [
+        ("st-held", "st-a", review(), "open", "NULL"),
+        ("st-failed", "st-a", failed(), "open", "NULL"),
+        ("st-own", "st-owner", review(), "open", "NULL"),
+        ("st-stale", "st-a", review(), "open", "NULL"),
+        ("st-reopened", "st-a", review(), "open", "'st-owner'"),
+        ("st-declined", "st-a", failed(), "declined", "'st-owner'"),
+        ("st-unsupported", "st-gone", review(), "open", "NULL"),
+        ("st-queued", "st-a", State::Queued, "open", "NULL"),
+        ("st-other", "st-a", review(), "open", "NULL"),
+    ];
+    observer
+        .batch_execute(
+            "INSERT INTO users (id, email, created_at, role, deleting_at) VALUES \
+               ('st-owner', 'st-owner@example.test', 1, 'admin', NULL), \
+               ('st-a', 'st-a@example.test', 1, 'member', NULL), \
+               ('st-gone', 'st-gone@example.test', 1, 'member', now())",
+        )
+        .await
+        .unwrap();
+    let store = PgFulfilmentStore::new(connect().await);
+    for (n, (id, supporter, state, status, resolved_by)) in (1..).zip(rows) {
+        let resolved_at = if status == "open" { "NULL" } else { "2" };
+        let seed = format!(
+            "INSERT INTO track_requests (id, target_kind, target_mbid, title, status, created_at, \
+               resolved_at, resolved_by) VALUES ('{id}', 'recording', '{}', 'Song', '{status}', 1, \
+               {resolved_at}, {resolved_by}); \
+             INSERT INTO track_request_supporters VALUES ('{id}', '{supporter}', 1)",
+            rec(n)
+        );
+        observer.batch_execute(&seed).await.unwrap();
+        let mut held = job(id, "recording", &rec(n), Origin::Human);
+        // Nothing here is due to another test's tick.
+        (held.state, held.due_at) = (state, NOW + 10 * 365 * 86_400);
+        assert!(store.insert(&held).await.unwrap());
+    }
+    let mine = |jobs: Vec<FulfilmentJob>| {
+        let ids = jobs.into_iter().map(|j| j.request_id);
+        ids.filter(|id| id.starts_with("st-")).collect::<Vec<_>>()
+    };
+    let held = mine(store.held(10_000).await.unwrap());
+    assert_eq!(
+        held,
+        ["st-failed", "st-held", "st-other", "st-own", "st-stale"]
+    );
+    let owner_only = PgFulfilmentStore::for_owner(connect().await, "st-owner".into());
+    assert_eq!(mine(owner_only.held(10_000).await.unwrap()), ["st-own"]);
+
+    // The release lists every recording but `st-other`'s, and plays each.
+    let tracks: Vec<_> = (1..=8)
+        .map(|n| nntune_music_source::MbListedTrack {
+            medium_no: 1,
+            track_no: n,
+            recording_mbid: rec(n),
+            title: "Song".into(),
+            length_ms: None,
+        })
+        .collect();
+    let positions = tracks
+        .iter()
+        .map(|t| ((1, t.track_no), t.recording_mbid.clone()));
+    let mut deps = Settling {
+        store,
+        source: Default::default(),
+        mirror: Default::default(),
+        ingest: Default::default(),
+        settings: Default::default(),
+    };
+    deps.ingest.catalogue = vec![super::Playing {
+        release: release.into(),
+        positions: positions.collect(),
+    }];
+    deps.mirror.tracklist = Some(nntune_music_source::MbTracklist {
+        release_mbid: release.into(),
+        artist: "Artist".into(),
+        tracks,
+        elsewhere: Some(Vec::new()),
+    });
+
+    // Another writer changes `st-stale` while the settle waits for it.
+    let writer = connect().await;
+    let lock = "BEGIN; SELECT 1 FROM fulfilment_jobs WHERE request_id = 'st-stale' FOR UPDATE";
+    writer.batch_execute(lock).await.unwrap();
+    let change = async {
+        await_blocked(&writer).await;
+        let bump = "UPDATE fulfilment_jobs SET job = job || jsonb_build_object('version', \
+                    (job->>'version')::bigint + 1) WHERE request_id = 'st-stale'; COMMIT";
+        writer.batch_execute(bump).await.unwrap();
+    };
+    let (settled, ()) = tokio::join!(settle_held(&deps, NOW), change);
+    assert_eq!(settled.unwrap(), (3, 1));
+
+    let read = async || {
+        let sql = "SELECT string_agg(r.id || ':' || r.status || ':' || j.state || ':' || \
+                     (SELECT count(*) FROM track_request_notices n WHERE n.request_id = r.id), \
+                     ',' ORDER BY r.id) \
+                   FROM track_requests r JOIN fulfilment_jobs j ON j.request_id = r.id \
+                   WHERE r.id LIKE 'st-%'";
+        text(&observer, sql).await
+    };
+    let expect = |stale: &str| {
+        format!(
+            "st-declined:declined:failed:0,st-failed:fulfilled:playable:1,\
+             st-held:fulfilled:playable:1,st-other:open:needs_review:0,\
+             st-own:fulfilled:playable:1,st-queued:open:queued:0,st-reopened:open:needs_review:0,\
+             {stale},st-unsupported:open:needs_review:0"
+        )
+    };
+    assert_eq!(read().await, expect("st-stale:open:needs_review:0"));
+
+    // Still held and still covered, the changed job settles on the next tick;
+    // after that nothing repeats.
+    assert_eq!(settle_held(&deps, NOW + 1).await.unwrap(), (1, 0));
+    assert_eq!(settle_held(&deps, NOW + 2).await.unwrap(), (0, 0));
+    assert_eq!(read().await, expect("st-stale:fulfilled:playable:1"));
+    let told = "SELECT string_agg(request_id || ':' || user_id, ',' ORDER BY request_id) \
+                FROM track_request_notices WHERE request_id LIKE 'st-%'";
+    let told = text(&observer, told).await;
+    assert_eq!(
+        told,
+        "st-failed:st-a,st-held:st-a,st-own:st-owner,st-stale:st-a"
+    );
+}
+
+const CREEK: &str = "334941db-38b9-5e42-8363-010e7811a3f5";
+const PAPER: &str = "460094ec-b903-5483-93cb-a427f2b07c8e";
+const HOURS: &str = "d8a2b2d3-2e25-54b1-98aa-6d2f9dfbf2ef";
+
+// The same song on Paper Boats (track two) and Small Hours (track one).
+async fn creek_releases(db: &str, automatic: bool) {
+    use crate::track_requests::{
+        member_job_states_on, member_requests_on, member_stage, sweep_fulfilled_on,
+    };
+    let pg = connect_to(db).await;
+    pg.batch_execute(&format!(
+        "INSERT INTO users (id,email,created_at) VALUES
+          ('boats','boats@example.test',1),('hours','hours@example.test',1);
+         INSERT INTO track_requests (id,target_kind,target_mbid,title,created_at)
+          VALUES ('creek','recording','{CREEK}','Creek',1);
+         INSERT INTO track_request_supporters (request_id,user_id,requested_at,release_mbid)
+          VALUES ('creek','boats',1,'{PAPER}'),('creek','hours',2,'{HOURS}');
+         CREATE TABLE catalogue_s3_sources (track_id UUID PRIMARY KEY, accepted_seq BIGINT);
+         WITH held AS (INSERT INTO tracks (id,mbid,release_id,title,medium_no,track_no,duration_ms)
+           VALUES (gen_random_uuid(),'{CREEK}','{PAPER}','Creek',1,2,180000),
+                  (gen_random_uuid(),'{CREEK}','{HOURS}','Creek',1,1,180000) RETURNING id)
+         INSERT INTO catalogue_s3_sources SELECT id,-1 FROM held;"
+    ))
+    .await
+    .unwrap();
+    let snapshot = async || {
+        text(
+            &pg,
+            "SELECT r.status || '/' || r.revision || '/' ||
+              COALESCE(string_agg(n.user_id, ',' ORDER BY n.user_id), '-')
+              FROM track_requests r LEFT JOIN track_request_notices n ON n.request_id=r.id
+              WHERE r.id='creek' GROUP BY r.id",
+        )
+        .await
+    };
+    let stage = async |user: &str| {
+        let rows = member_requests_on(&pg, user).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "creek");
+        let jobs = member_job_states_on(&pg, user).await.unwrap();
+        member_stage(&rows[0].status, jobs.get("creek").map(String::as_str))
+    };
+    let store = PgFulfilmentStore::new(connect_to(db).await);
+    let waiting = async || {
+        let budget = super::fair_share::SourceBudget {
+            max_concurrent: 8,
+            max_jobs_per_hour: 50,
+        };
+        super::postgres::member_admissions(&pg, budget, NOW)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(key, _)| key.starts_with("creek"))
+            .collect::<Vec<_>>()
+    };
+    let submissions = waiting().await;
+    assert_eq!(submissions.len(), 2);
+    for ((key, target), release) in submissions.iter().zip([PAPER, HOURS]) {
+        assert_eq!(target.kind, super::TargetKind::Release);
+        assert_eq!(target.mbid, release);
+        if automatic {
+            assert!(store
+                .insert(&job(key, "release", release, Origin::Human))
+                .await
+                .unwrap());
+        }
+    }
+    assert_eq!(snapshot().await, "open/0/-");
+    for (release, at) in [(HOURS, 10), (PAPER, 20)] {
+        let key = submissions
+            .iter()
+            .find(|(_, t)| t.mbid == release)
+            .unwrap()
+            .0
+            .as_str();
+        let album = [
+            job("album", "release", release, Origin::Human).target,
+            job("song", "recording", CREEK, Origin::Human).target,
+        ];
+        let publish = "UPDATE catalogue_s3_sources src SET accepted_seq = 1 FROM tracks t
+                       WHERE t.id = src.track_id AND t.release_id = $1::text::uuid";
+        assert_eq!(pg.execute(publish, &[&release]).await.unwrap(), 1);
+        if automatic {
+            let mut j = store.get(key).await.unwrap().unwrap();
+            j.state = State::Playable;
+            j.updated_at = at;
+            let race = PgFulfilmentStore::new(connect_to(db).await);
+            let (a, b) = tokio::join!(store.save(&j, 0), race.save(&j, 0));
+            assert_ne!(a.unwrap(), b.unwrap());
+            j.state = State::Failed {
+                reason: "source_job_failed".into(),
+            };
+            assert!(!store.save(&j, 0).await.unwrap());
+        } else {
+            super::manual_album::settle(&store, &album, at)
+                .await
+                .unwrap();
+            super::manual_album::settle(&store, &album, at + 1)
+                .await
+                .unwrap();
+        }
+        assert!(store.fulfil_playable(at + 2).await.unwrap().is_empty());
+        if release == HOURS {
+            pg.batch_execute(&format!(
+                "INSERT INTO library
+                (idempotency_key,job_id,user_id,release_mbid,recording_mbids)
+                VALUES ('hours','hours',NULL,'{HOURS}',ARRAY['{CREEK}'])"
+            ))
+            .await
+            .unwrap();
+            sweep_fulfilled_on(&pg, 15, Some("boats")).await.unwrap();
+            assert_eq!(snapshot().await, "open/0/hours");
+            assert_eq!(stage("boats").await, "queued");
+            assert_eq!(stage("hours").await, "ready");
+            if !automatic {
+                let pending = waiting().await;
+                assert_eq!(pending, submissions[..1]);
+            }
+        }
+    }
+    assert_eq!(snapshot().await, "fulfilled/1/boats,hours");
+    assert_eq!(stage("boats").await, "ready");
+    assert!(waiting().await.is_empty());
+    let heard = text(
+        &pg,
+        "SELECT string_agg(n.user_id || '/' || n.created_at || '/' || t.track_no,
+        ',' ORDER BY n.created_at) FROM track_request_notices n
+        JOIN track_request_supporters s USING(request_id,user_id)
+        JOIN track_requests r ON r.id=s.request_id
+        JOIN tracks t ON t.release_id=s.release_mbid::uuid AND t.mbid=r.target_mbid::uuid
+        JOIN catalogue_s3_sources src ON src.track_id=t.id AND src.accepted_seq>0
+        WHERE r.id='creek'",
+    )
+    .await;
+    assert_eq!(heard, "hours/10/1,boats/20/2");
 }

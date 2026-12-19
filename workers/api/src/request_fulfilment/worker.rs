@@ -1,16 +1,21 @@
 use futures_util::future::{join_all, select, Either};
 use nntune_music_source::{
-    FetchJob, FetchKind, FetchRequest, FileId, JobFile, JobId, JobState, MusicSource,
-    MusicSourceError, SourceId,
+    FetchJob, FetchKind, FetchRequest, FileId, Heard, JobFile, JobId, JobState, MbTracklist,
+    MusicSource, MusicSourceError, SourceId,
 };
 
-use super::matching::match_target;
-use super::transitions::{fail, retry, source_failure, transition, wait, NOT_ON_SOURCE, POLL_SECS};
+use super::import::Decoded;
+use super::matching::{match_target, still_matched};
+use super::placement::{codes, place, Delivered, Placement, Reference, Slot};
+use super::transitions::{
+    fail, mismatch, not_on_source, retry, source_failure, transition, wait, IMPORTS_PAUSED,
+    PLACEMENT_CLOSED, POLL_SECS,
+};
 use super::{
-    is_follow_up, Chosen, FetchScope, FileProgress, FileStatus, FulfilmentDeps,
+    is_follow_up, Checked, Chosen, Entry, FetchScope, FileProgress, FileStatus, FulfilmentDeps,
     FulfilmentJob as Job, FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff,
-    IngestStatus, Mirror, Origin, PulledFile, State, StoreError, Target, TargetKind,
-    DIGEST_RESERVED,
+    IngestStatus, Mirror, Origin, PulledFile, Released, Releasing, Staged, State, StoreError,
+    Target, TargetKind, DIGEST_RESERVED,
 };
 use nntune_music_source::MusicSourceError as E;
 
@@ -44,6 +49,9 @@ pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickRepor
             _ => break,
         }
     }
+    let (settled, lost) = super::settle::settle_held(deps, at).await?;
+    report.advanced += settled;
+    report.lost_races += lost;
     Ok(report)
 }
 
@@ -78,6 +86,11 @@ async fn run_round<D: FulfilmentDeps>(
             if !deps.store().save(&next, expected).await? {
                 report.lost_races += 1;
                 break;
+            }
+            // Saved, so no step of this job will release what it staged.
+            let dropped = dropped(&job, &next);
+            if !dropped.is_empty() {
+                let _ = deps.ingest().unstage(&dropped).await;
             }
             report.advanced += 1;
             claimed = next.last_error.as_deref() == Some(START_SENT);
@@ -118,6 +131,10 @@ fn held_failure(s: &FulfilmentSettings, job: Job, e: MusicSourceError, now: i64)
     if rejected || matches!(e, E::InvalidInput(_) | E::InvalidConfig(_)) {
         return source_failure(s, job, e, now);
     }
+    unconfirmed(s, job, now)
+}
+
+fn unconfirmed(s: &FulfilmentSettings, job: Job, now: i64) -> Job {
     let mut endless = s.clone();
     endless.max_attempts = u32::MAX;
     retry(&endless, job, "source_unconfirmed", now)
@@ -135,6 +152,26 @@ fn held(scope: FetchScope, chosen: Chosen, id: Option<String>) -> State {
 
 type Step = Result<Job, StoreError>;
 
+fn files(state: &State) -> &[FileProgress] {
+    match state {
+        State::Pulling { files, .. } | State::Ingesting { files, .. } => files,
+        _ => &[],
+    }
+}
+
+/// The tickets of files `from` staged that `to` no longer carries. A playable
+/// job carries none: an import its release promoted has no staged reference
+/// left, so unstaging its ticket removes only copies a lost step staged.
+fn dropped(from: &Job, to: &Job) -> Vec<String> {
+    let carried =
+        |ticket: &String| (files(&to.state).iter()).any(|f| f.ticket.as_ref() == Some(ticket));
+    (files(&from.state).iter())
+        .filter(|f| f.staged.is_some())
+        .filter_map(|f| f.ticket.clone())
+        .filter(|ticket| !carried(ticket))
+        .collect()
+}
+
 async fn step<D: FulfilmentDeps>(
     deps: &D,
     mut job: Job,
@@ -143,6 +180,18 @@ async fn step<D: FulfilmentDeps>(
     pull_by: i64,
 ) -> Step {
     let settings = deps.settings();
+    // The release recorded here may have committed after its publisher was lost.
+    if let Some(releasing) = &job.releasing {
+        if whole(deps.ingest(), &job.target, releasing).await {
+            // Covers its publisher may not have linked before it was lost.
+            let entries: Vec<_> = (files(&job.state).iter())
+                .filter_map(FileProgress::entry)
+                .filter(|e| releasing.tickets.contains(&e.ticket))
+                .collect();
+            deps.ingest().link_covers(&entries).await;
+            return Ok(transition(job, State::Playable, now, now));
+        }
+    }
     Ok(match job.state.clone() {
         State::Queued => transition(job, State::Matching, now, now),
         State::Matching => {
@@ -208,8 +257,14 @@ async fn step<D: FulfilmentDeps>(
                 return Ok(fail(job, "invalid_source_id", now));
             };
             match deps.source().job_status(&job_id).await {
+                Ok(f) if f.job_id != job_id => unconfirmed(settings, job, now),
                 Ok(f) if !same_item(scope, &chosen, &job.request_id, &f) => {
-                    fail(job, "source_job_mismatch", now)
+                    // A cancellation for another item cannot release this reservation.
+                    if f.state == JobState::Cancelled {
+                        unconfirmed(settings, job, now)
+                    } else {
+                        fail(job, "source_job_mismatch", now)
+                    }
                 }
                 Ok(fetch) => match fetch.state {
                     JobState::Queued | JobState::Running
@@ -218,25 +273,32 @@ async fn step<D: FulfilmentDeps>(
                         wait(job, Some(3600), "fetch_overdue", now)
                     }
                     JobState::Queued | JobState::Running => later(job, now + POLL_SECS),
-                    JobState::Failed { .. } => fail(job, "source_job_failed", now),
+                    JobState::Failed { .. } | JobState::Cancelled => {
+                        fail(job, "source_job_failed", now)
+                    }
                     JobState::Completed { files } if files.len() > MAX_JOB_FILES => {
                         fail(job, "too_many_files", now)
                     }
                     JobState::Completed { files } => {
+                        if !still_matched(deps.mirror(), &job.target, &chosen).await? {
+                            return Ok(not_on_source(job, now));
+                        }
+                        let mut chosen = chosen;
                         let album = match (scope, chosen.release_mbid.as_deref()) {
                             (FetchScope::Album, Some(release)) => {
                                 deps.mirror().album_files_match(release, &files).await?
                             }
                             _ => None,
                         };
-                        let mut chosen = chosen;
-                        let mut files = identify_files(&job.target, scope, &chosen, files);
+                        let mut files = identify_files(&job.target, &chosen, files);
+                        // Every expected disc and track must arrive as its own recording
+                        // before any new track of the release is published.
                         match album {
                             Some(album)
                                 if job.target.kind == TargetKind::Release
                                     && !album.same_edition =>
                             {
-                                return Ok(fail(job, "album_tracklist_mismatch", now));
+                                return Ok(mismatch(job, now));
                             }
                             Some(album) => {
                                 chosen.release_mbid = Some(album.release_mbid);
@@ -245,11 +307,12 @@ async fn step<D: FulfilmentDeps>(
                                     at.is_some_and(|at| album.positions.contains(&at))
                                 });
                             }
-                            None if scope == FetchScope::Track => {}
-                            None if job.target.kind == TargetKind::Release => {
-                                return Ok(fail(job, "album_tracklist_mismatch", now));
+                            // Only an earlier build fetched single tracks. One can't publish
+                            // on its own, so its job looks for the release now.
+                            None if scope == FetchScope::Track => {
+                                return Ok(transition(job, State::Matching, now, now));
                             }
-                            None => files.retain(|file| file.recording_mbid.is_some()),
+                            None => return Ok(not_on_source(job, now)),
                         }
                         if job.target.kind == TargetKind::Recording
                             && !files.iter().any(|f| f.recording_mbid.is_some())
@@ -268,13 +331,23 @@ async fn step<D: FulfilmentDeps>(
                 Err(e) => held_failure(settings, job, e, now),
             }
         }
+        // Paused: nothing is pulled, so no import starts. Tracks the job
+        // already published stay held until it resumes and releases them.
+        State::Pulling { .. } if !settings.start_imports => wait(job, None, IMPORTS_PAUSED, now),
         State::Pulling {
             source_job_id,
             chosen,
             mut files,
         } => {
+            // The pull deadline counts no time spent paused.
+            if job.last_error.as_deref() == Some(IMPORTS_PAUSED) {
+                job.updated_at = now;
+            }
             if now - job.updated_at >= PULL_DEADLINE_SECS {
                 return Ok(fail(job, "pull_overdue", now));
+            }
+            if !still_matched(deps.mirror(), &job.target, &chosen).await? {
+                return Ok(not_on_source(job, now));
             }
             let Ok(job_id) = JobId::parse(&source_job_id) else {
                 return Ok(fail(job, "invalid_source_id", now));
@@ -289,17 +362,45 @@ async fn step<D: FulfilmentDeps>(
                 last_error: None,
                 ..job.clone()
             };
-            let todo: Vec<_> = (0..files.len())
-                .filter(|&i| files[i].ticket.is_none())
-                .take(PULL_LANES)
+            let unpublished = |i: &usize| files[*i].ticket.is_none();
+            let unchecked: Vec<_> = (0..files.len())
+                .filter(unpublished)
+                .filter(|&i| !files[i].checked)
                 .collect();
+            let checking = !unchecked.is_empty();
+            let todo: Vec<_> = match checking {
+                true => unchecked,
+                false => (0..files.len()).filter(unpublished).collect(),
+            };
+            let todo = &todo[..todo.len().min(PULL_LANES)];
             let release = chosen.release_mbid.as_deref();
+            // Tags, codes, titles and verified bytes can all travel with
+            // swapped audio, so every file, codes or not, must be the exact
+            // audio approved at its position of the edition.
+            let slots = match (checking, release) {
+                (false, _) => Vec::new(),
+                (true, None) => return Ok(not_on_source(job, now)),
+                (true, Some(mbid)) => {
+                    let target = Target {
+                        kind: TargetKind::Release,
+                        mbid: mbid.to_owned(),
+                    };
+                    let Some(listed) = deps.mirror().tracklist(&target).await? else {
+                        return Ok(not_on_source(job, now));
+                    };
+                    match deps.ingest().approved(mbid).await {
+                        Ok(approved) => slots(&listed, &approved),
+                        Err(e) => return Ok(handoff_failure(settings, keep(files), e, now)),
+                    }
+                }
+            };
+            let mbid = release.unwrap_or_default();
             let started = clock(deps).map_or(now, |t| t.max(now));
             let limit = u64::try_from(pull_by - started).unwrap_or(0);
             let pulls = todo.iter().map(|&i| {
                 let file = files[i].clone();
                 let _bytes = file.bytes;
-                let pull = pull_file(deps, &job.request_id, &job_id, file, release, now);
+                let pull = pull_file(deps, &job.request_id, &job_id, file, release, checking, now);
                 async move {
                     let over = std::pin::pin!(deps.delay(limit));
                     match select(std::pin::pin!(pull), over).await {
@@ -316,17 +417,68 @@ async fn step<D: FulfilmentDeps>(
                     }
                 }
             });
-            let mut failed = None;
+            let (mut failed, mut heard, mut delivered) = (None, Heard::Confirmed, Vec::new());
             for (i, pull) in todo.iter().copied().zip(join_all(pulls).await) {
-                match pull {
-                    Ok(ticket) => files[i].ticket = Some(ticket),
+                let shown = match pull {
+                    Ok(Pulled::Checked(Checked::Heard(verified, shown))) => {
+                        files[i].sha256 = Some(verified.sha256);
+                        shown
+                    }
+                    // Bound now, so a position that stops serving before the
+                    // files publish can never take this file's bytes unheard.
+                    // A file already held there, such as an owner's upload,
+                    // counts only as the exact audio it holds.
+                    Ok(Pulled::Checked(Checked::Serving(ticket))) => {
+                        let audio = deps.ingest().audio(&ticket).await.ok().flatten();
+                        files[i].ticket = Some(ticket);
+                        Delivered {
+                            audio,
+                            ..Delivered::default()
+                        }
+                    }
+                    Ok(Pulled::Published(ticket, staged)) => {
+                        (files[i].ticket, files[i].staged) = (Some(ticket), staged);
+                        continue;
+                    }
                     Err(e) => {
                         failed = match failed {
                             Some(PullError::Handoff(r)) if r.code == DIGEST_RESERVED => Some(e),
                             failed => failed.or(Some(e)),
-                        }
+                        };
+                        continue;
+                    }
+                };
+                files[i].checked = true;
+                let at = files[i].disc_number.zip(files[i].track_number);
+                delivered.push((i, at.unwrap_or_default(), shown));
+            }
+            // Every ISRC and barcode claimed in this pass, asked of the mirror at once.
+            let claimed: Vec<_> = (delivered.iter())
+                .flat_map(|(_, at, shown)| codes(mbid, &slots, *at, shown))
+                .collect();
+            let misnamed = match claimed.is_empty() {
+                true => Vec::new(),
+                false => deps.mirror().misnamed(&claimed).await?,
+            };
+            for (i, at, shown) in delivered {
+                match place(mbid, &slots, &misnamed, at, &shown) {
+                    Placement::Place(proof) => files[i].proof = Some(proof),
+                    Placement::Review(_doubt) => {
+                        #[cfg(target_arch = "wasm32")]
+                        ::worker::console_warn!("request fulfilment held {at:?}: {_doubt:?}");
+                        heard = heard.max(Heard::Unknown);
+                    }
+                    Placement::Block(_conflict) => {
+                        #[cfg(target_arch = "wasm32")]
+                        ::worker::console_warn!("request fulfilment refused {at:?}: {_conflict:?}");
+                        heard = Heard::Contradicted;
                     }
                 }
+            }
+            match heard {
+                Heard::Contradicted => return Ok(mismatch(job, now)),
+                Heard::Unknown => return Ok(not_on_source(job, now)),
+                Heard::Confirmed => {}
             }
             if let Some(e) = failed {
                 let job = keep(files);
@@ -347,17 +499,29 @@ async fn step<D: FulfilmentDeps>(
             let ingesting = State::Ingesting {
                 files,
                 source_job_id: Some(source_job_id),
+                chosen: Some(chosen),
             };
             transition(job, ingesting, now, now)
         }
         State::Ingesting {
             mut files,
             source_job_id,
+            chosen,
         } => {
             let mut error = None;
             for file in files.iter_mut().filter(|f| f.status == FileStatus::Pending) {
                 let ticket = file.ticket.clone().unwrap_or_default();
-                match deps.ingest().poll(&ticket).await {
+                let polled = match &file.staged {
+                    // Stored once staged, and still stored once a release,
+                    // perhaps another tick's, promotes it. Only a drop loses it.
+                    Some(_) => match stored(deps.ingest(), file).await {
+                        Ok(Some(_)) => Ok(IngestStatus::Playable),
+                        Ok(None) => Ok(IngestStatus::Failed { reason: "unstaged" }),
+                        Err(e) => Err(e),
+                    },
+                    None => deps.ingest().poll(&ticket).await,
+                };
+                match polled {
                     Ok(IngestStatus::Pending) => {}
                     Ok(IngestStatus::Playable) => file.status = FileStatus::Playable,
                     Ok(IngestStatus::Failed { .. }) => file.status = FileStatus::Failed,
@@ -365,22 +529,64 @@ async fn step<D: FulfilmentDeps>(
                     Err(e) => error = Some(e),
                 }
             }
-            let done = target_playable(&job.target, &files);
+            // Members first hear all the new tracks at the release.
+            let publication = if target_playable(&job.target, &files) {
+                let Some(choice) = &chosen else {
+                    return Ok(not_on_source(job, now));
+                };
+                let Some(release) = choice.release_mbid.as_deref() else {
+                    return Ok(not_on_source(job, now));
+                };
+                if !still_matched(deps.mirror(), &job.target, choice).await?
+                    || !still_proven(deps.ingest(), release, &files).await
+                {
+                    return Ok(not_on_source(job, now));
+                }
+                let entries: Vec<Entry> = files.iter().filter_map(FileProgress::entry).collect();
+                let tickets = entries.iter().map(|e| e.ticket.clone()).collect();
+                let releasing = Releasing {
+                    release: release.to_owned(),
+                    tickets,
+                };
+                let shown = match job.releasing.as_ref() == Some(&releasing) {
+                    true => None,
+                    false => Some(deps.ingest().released(release, &entries).await),
+                };
+                match shown {
+                    // Recorded before any held ticket can become visible; the next step releases.
+                    Some(Ok(Released::Held)) => {
+                        let mut job = job;
+                        job.state = State::Ingesting {
+                            files,
+                            source_job_id,
+                            chosen,
+                        };
+                        job.releasing = Some(releasing);
+                        return Ok(job);
+                    }
+                    Some(Err(e)) => Some(Err(e)),
+                    _ => Some(deps.ingest().release(release, &entries).await),
+                }
+            } else {
+                None
+            };
             let pending = files.iter().any(|f| f.status == FileStatus::Pending);
             let mut job = job;
             job.state = State::Ingesting {
                 files,
                 source_job_id,
+                chosen,
             };
-            match error {
-                _ if done => transition(job, State::Playable, now, now),
+            match (publication, error) {
+                (Some(Ok(())), _) => transition(job, State::Playable, now, now),
+                (Some(Err(e)), _) => handoff_failure(settings, job, e, now),
                 _ if now - job.updated_at >= DEADLINE_SECS => fail(job, "ingest_overdue", now),
-                Some(e) => retry(settings, job, e.code, now),
-                None if !pending => fail(job, "ingest_failed", now),
-                None => later(job, now + POLL_SECS),
+                (None, Some(e)) => retry(settings, job, e.code, now),
+                (None, None) if !pending => fail(job, "ingest_failed", now),
+                (None, None) => later(job, now + POLL_SECS),
             }
         }
-        State::Failed { reason } if reason == NOT_ON_SOURCE => {
+        State::Failed { .. } if job.state.is_workable() => {
             let mut job = job;
             job.created_at = now;
             transition(job, State::Queued, now, now)
@@ -397,14 +603,20 @@ enum PullError {
     Handoff(HandoffError),
 }
 
+enum Pulled {
+    Checked(Checked),
+    Published(String, Option<Staged>),
+}
+
 async fn pull_file<D: FulfilmentDeps>(
     deps: &D,
     request_id: &str,
     job_id: &JobId,
     file: FileProgress,
     release_mbid: Option<&str>,
+    checking: bool,
     now: i64,
-) -> Result<String, PullError> {
+) -> Result<Pulled, PullError> {
     let file_id = FileId::parse(&file.file_id).map_err(|_| PullError::FileId)?;
     let clock = || deps.now_unix().unwrap_or(u64::try_from(now).unwrap_or(0));
     let sent = deps.source().signed_link(job_id, &file_id, &clock);
@@ -420,24 +632,104 @@ async fn pull_file<D: FulfilmentDeps>(
         file,
         release_mbid: release_mbid.map(str::to_owned),
     };
-    let submitted = deps.ingest().submit(&pulled).await;
-    submitted.map_err(PullError::Handoff)
+    let ingest = deps.ingest();
+    match checking {
+        true => ingest.check_heard(&pulled).await.map(Pulled::Checked),
+        false => (ingest.submit(&pulled).await).map(|(t, s)| Pulled::Published(t, s)),
+    }
+    .map_err(PullError::Handoff)
+}
+
+pub(super) fn slots(listed: &MbTracklist, approved: &[Reference]) -> Vec<Slot> {
+    (listed.tracks.iter())
+        .map(|t| {
+            let at = (t.medium_no, t.track_no);
+            let approved = Reference::audio_at(approved, at, &t.recording_mbid);
+            Slot {
+                at,
+                recording: t.recording_mbid.clone(),
+                title: t.title.clone(),
+                length_ms: t.length_ms,
+                approved,
+            }
+        })
+        .collect()
+}
+
+/// Whether the release recorded on this job has since become visible whole,
+/// each ticket playing its approved original, and carries the job's target.
+async fn whole<I: IngestHandoff>(ingest: &I, target: &Target, releasing: &Releasing) -> bool {
+    // Whole reads the tickets alone: a committed release staged nothing.
+    let entries: Vec<_> = (releasing.tickets.iter())
+        .map(|ticket| Entry {
+            ticket: ticket.clone(),
+            at: (0, 0),
+            staged: None,
+        })
+        .collect();
+    let shown = ingest.released(&releasing.release, &entries).await;
+    let Ok(Released::Whole(recordings)) = shown else {
+        return false;
+    };
+    match target.kind {
+        TargetKind::Release => target.mbid.eq_ignore_ascii_case(&releasing.release),
+        TargetKind::Recording => recordings
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(&target.mbid)),
+    }
+}
+
+/// Whether every file still has a proof that holds against the audio approved
+/// now and against the audio its ticket stores. A lookup that fails holds
+/// nothing.
+async fn still_proven<I: IngestHandoff>(ingest: &I, release: &str, files: &[FileProgress]) -> bool {
+    let Ok(approved) = ingest.approved(release).await else {
+        return false;
+    };
+    for f in files {
+        let (Some(proof), Some(_)) = (&f.proof, &f.ticket) else {
+            return false;
+        };
+        let at = f.disc_number.zip(f.track_number).unwrap_or_default();
+        let Ok(stored) = stored(ingest, f).await else {
+            return false;
+        };
+        if !proof.approved_by(release, at, &approved) || !proof.holds(release, at, stored.as_ref())
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// The exact audio a file stores: its staged copy, or once a release has
+/// promoted that, the audio its ticket plays.
+async fn stored<I: IngestHandoff>(
+    ingest: &I,
+    file: &FileProgress,
+) -> Result<Option<Decoded>, HandoffError> {
+    if let Some(staged) = &file.staged {
+        if let Some(audio) = ingest.staged(&staged.import).await? {
+            return Ok(Some(audio));
+        }
+    }
+    ingest
+        .audio(file.ticket.as_deref().unwrap_or_default())
+        .await
 }
 
 fn target_playable(target: &Target, files: &[FileProgress]) -> bool {
-    if target.kind == TargetKind::Release {
-        return !files.is_empty() && files.iter().all(|f| f.status == FileStatus::Playable);
-    }
-    files.iter().any(|f| {
-        f.status == FileStatus::Playable
-            && f.recording_mbid
-                .as_deref()
-                .is_some_and(|m| m.eq_ignore_ascii_case(&target.mbid))
-    })
+    let every = !files.is_empty() && files.iter().all(|f| f.status == FileStatus::Playable);
+    every
+        && (target.kind == TargetKind::Release
+            || files.iter().any(|f| {
+                f.recording_mbid
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(&target.mbid))
+            }))
 }
 
-fn identify_files(t: &Target, s: FetchScope, ch: &Chosen, fs: Vec<JobFile>) -> Vec<FileProgress> {
-    let single = s == FetchScope::Track && fs.len() == 1;
+fn identify_files(t: &Target, ch: &Chosen, fs: Vec<JobFile>) -> Vec<FileProgress> {
     let c = &ch.candidate;
     let mut out: Vec<FileProgress> = fs
         .into_iter()
@@ -447,11 +739,10 @@ fn identify_files(t: &Target, s: FetchScope, ch: &Chosen, fs: Vec<JobFile>) -> V
                 (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
                 _ => true,
             };
-            let same_slot = single
-                || (f.disc_number.is_some()
-                    && f.disc_number == c.disc_number
-                    && f.track_number.is_some()
-                    && f.track_number == c.track_number);
+            let same_slot = f.disc_number.is_some()
+                && f.disc_number == c.disc_number
+                && f.track_number.is_some()
+                && f.track_number == c.track_number;
             let is_target = t.kind == TargetKind::Recording && same_isrc && same_slot;
             let recording_mbid = ch.recording_mbid.clone().filter(|_| is_target);
             FileProgress {
@@ -464,6 +755,9 @@ fn identify_files(t: &Target, s: FetchScope, ch: &Chosen, fs: Vec<JobFile>) -> V
                 sha256: f.sha256,
                 ticket: None,
                 status: FileStatus::Pending,
+                checked: false,
+                proof: None,
+                staged: None,
             }
         })
         .collect();
@@ -474,7 +768,11 @@ fn identify_files(t: &Target, s: FetchScope, ch: &Chosen, fs: Vec<JobFile>) -> V
 }
 
 fn handoff_failure(s: &FulfilmentSettings, job: Job, err: HandoffError, now: i64) -> Job {
-    if err.retryable {
+    if err.code == "fulfilment_proof_changed" {
+        not_on_source(job, now)
+    } else if err.code == PLACEMENT_CLOSED {
+        wait(job, None, PLACEMENT_CLOSED, now)
+    } else if err.retryable {
         retry(s, job, err.code, now)
     } else {
         fail(job, err.code, now)

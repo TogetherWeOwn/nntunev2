@@ -332,6 +332,12 @@ pub(crate) fn catalogue_page_id(path: &str) -> Option<&str> {
         .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
+/// One song read, which may name the edition it was saved on.
+pub(crate) fn track_page_id(path: &str) -> Option<&str> {
+    path.strip_prefix("/v1/tracks/")
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+}
+
 pub(crate) fn like_track_target(path: &str) -> Option<&str> {
     path.strip_prefix("/v1/me/likes/track/")
         .filter(|target| !target.is_empty() && !target.contains('/'))

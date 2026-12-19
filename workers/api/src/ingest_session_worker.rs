@@ -37,7 +37,7 @@ const UNAVAILABLE: Problem = Problem(503, "unavailable");
 pub(crate) async fn dispatch(mut req: Request, env: &Env) -> worker::Result<Response> {
     let target = crate::ingest_session_stage_policy::worker::database_target(env);
     let admitted = match target {
-        Some(target) if target == &PRODUCTION_TARGET => req
+        Some(target) if target == PRODUCTION_TARGET => req
             .url()
             .ok()
             .is_some_and(|url| url.origin().ascii_serialization() == "https://nntune.com"),

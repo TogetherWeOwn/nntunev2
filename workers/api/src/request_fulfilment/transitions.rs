@@ -4,8 +4,16 @@ use super::{FulfilmentJob as Job, FulfilmentSettings, State};
 
 pub const POLL_SECS: i64 = 60;
 pub const THROTTLE_DEADLINE_SECS: i64 = 7 * 86_400;
+/// A job that reached its files while new imports are paused.
+pub const IMPORTS_PAUSED: &str = "fulfilment_imports_paused";
+/// A release reached while a catalogue change holds the placement gate, or
+/// with no gate in service. It waits without spending an attempt.
+pub const PLACEMENT_CLOSED: &str = "fulfilment_placement_closed";
 
 pub(super) fn transition(mut job: Job, to: State, due: i64, now: i64) -> Job {
+    if to == State::Playable {
+        job.releasing = None;
+    }
     job.state = to;
     job.attempts = 0;
     job.due_at = due;
@@ -14,18 +22,40 @@ pub(super) fn transition(mut job: Job, to: State, due: i64, now: i64) -> Job {
     job
 }
 
+/// A reason in [`RECHECKED`] is asked again a week later; any other is final.
 pub(super) fn fail(job: Job, reason: &str, now: i64) -> Job {
+    let due = match RECHECKED.contains(&reason) {
+        true => now + RECHECK_SECS,
+        false => now,
+    };
     let reason = reason.to_owned();
-    transition(job, State::Failed { reason }, now, now)
+    transition(job, State::Failed { reason }, due, now)
 }
 
 pub(super) const NOT_ON_SOURCE: &str = "not_on_source";
-pub(super) const NOT_ON_SOURCE_RECHECK_SECS: i64 = 7 * 86_400;
+pub(super) const ALBUM_TRACKLIST_MISMATCH: &str = "album_tracklist_mismatch";
+/// Retry temporary misses and mismatches weekly. Only the cron can retry a member request.
+/// Never repeat an uncertain start or a permanent refusal automatically.
+pub(crate) const RECHECKED: [&str; 5] = [
+    NOT_ON_SOURCE,
+    ALBUM_TRACKLIST_MISMATCH,
+    // Its codes name no position of the edition the mirror lists.
+    "fulfilment_occurrence_unconfirmed",
+    // The source's job is for another item.
+    "source_job_mismatch",
+    // The requested recording is not among the files.
+    "target_file_missing",
+];
+pub(super) const RECHECK_SECS: i64 = 7 * 86_400;
 
 pub(super) fn not_on_source(job: Job, now: i64) -> Job {
-    let reason = NOT_ON_SOURCE.to_owned();
-    let due = now + NOT_ON_SOURCE_RECHECK_SECS;
-    transition(job, State::Failed { reason }, due, now)
+    fail(job, NOT_ON_SOURCE, now)
+}
+
+/// The delivery is not the edition. Its files are judged again only when the
+/// source is asked again, a week later.
+pub(super) fn mismatch(job: Job, now: i64) -> Job {
+    fail(job, ALBUM_TRACKLIST_MISMATCH, now)
 }
 
 pub(super) fn wait(mut job: Job, s: Option<u32>, code: &str, now: i64) -> Job {

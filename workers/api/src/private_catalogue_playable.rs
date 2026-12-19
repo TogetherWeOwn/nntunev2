@@ -48,9 +48,14 @@ pub(crate) async fn playable_tracks(
     rows.iter()
         .map(|row| {
             let get = |column| row.try_get(column).map_err(|_| StoreError);
+            let at = |column| {
+                row.try_get::<_, Option<i16>>(column)
+                    .map_err(|_| StoreError)
+            };
             let audio = Audio {
                 release: get("release_mbid")?,
                 track_id: get("track_id")?,
+                position: at("medium_no")?.zip(at("track_no")?),
             };
             Ok((get("mbid")?.unwrap_or_default(), audio))
         })

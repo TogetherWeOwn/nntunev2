@@ -16,29 +16,57 @@ const ALBUMS_SHOWN: usize = 3;
 const PLAYABLE_WIDEN: usize = 3;
 pub const PLAYABLE_ARTISTS: usize = ARTISTS_SHOWN * PLAYABLE_WIDEN;
 
+// The prefix index also finds single-release albums omitted by the search view.
+// When the mirror confirms edition titles, `mb_search_edition` can add one
+// edition per otherwise missing recording, preferring its own release.
 const PREFIX_SQL: &str = "\
 (SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note, \
    NULL::text AS release_mbid, NULL::text AS group_mbid, NULL::text AS artist_mbid \
  FROM mb_search_artist WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
  ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) \
 UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
- FROM mb_search_album WHERE $3 >= 4 AND lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
+ FROM (SELECT mbid, name, artist_name, type, releases FROM mb_search_album \
+  UNION ALL SELECT g.mbid, g.name, a.name, g.type, r.releases \
+  FROM (SELECT mbid, name, \"type\", artist_mbid FROM mb_release_group \
+        WHERE $3 >= 4 AND lower(left(name, 200)) COLLATE \"C\" LIKE $2 \
+        ORDER BY lower(left(name, 200)) COLLATE \"C\" LIMIT 300) g \
+  CROSS JOIN LATERAL (SELECT count(*)::integer AS releases FROM mb_release x WHERE x.release_group_mbid = g.mbid) r \
+  LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
+  WHERE r.releases > 0 AND NOT EXISTS (SELECT FROM mb_search_album v WHERE v.mbid = g.mbid)) s \
+ WHERE $3 >= 4 AND lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
  ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $6) \
-UNION ALL (SELECT 2, mbid::text, title, artist_name, NULL, release_mbid::text, release_group_mbid::text, \
-   artist_mbid::text FROM ( \
+UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) ->> 'title', /* titles:end */t.title), \
+   t.artist_name, NULL, \
+   t.release_mbid::text, t.release_group_mbid::text, t.artist_mbid::text FROM ( \
  (SELECT s.mbid, coalesce(d.title, s.title) AS title, s.artist_name, s.release_mbid, s.release_group_mbid, \
-    s.artist_mbid, similarity(s.title, $1) + 0.3 * ln(1 + s.pop) AS score \
+    s.artist_mbid, similarity(s.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL::text AS edition \
   FROM mb_search_track s LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
   WHERE $3 >= 5 AND lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)) \
   ORDER BY score DESC, s.title, s.mbid LIMIT $7) \
  UNION ALL \
  (SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
-    similarity(d.title, $1) + 0.3 * ln(1 + s.pop) AS score \
+    similarity(d.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL \
   FROM mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
   WHERE $3 >= 5 AND lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)) \
     AND NOT (lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4))) \
-  ORDER BY score DESC, d.title, s.mbid LIMIT $7)) t \
- ORDER BY score DESC, title, mbid LIMIT $7)";
+  ORDER BY score DESC, d.title, s.mbid LIMIT $7) \
+ /* titles:begin *//* editions:begin */ UNION ALL \
+ (SELECT * FROM (SELECT DISTINCT ON (e.mbid) e.mbid, e.title, e.artist_name, e.release_mbid, \
+    r.release_group_mbid, e.artist_mbid, similarity(e.title, $1) + 0.3 * ln(1 + e.pop) AS score, e.title AS edition \
+  FROM (SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.release_mbid AS canonical \
+        FROM mb_search_edition p JOIN mb_search_track s ON s.mbid = p.recording_mbid \
+        LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
+        WHERE $3 >= 5 AND lower(p.title) LIKE $2 AND ($4::text IS NULL OR p.title ~* ('^' || $4)) \
+          AND NOT coalesce(lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)), false) \
+          AND NOT coalesce(lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)), false) \
+        ORDER BY lower(p.title) LIMIT 300) e \
+  JOIN mb_release r ON r.mbid = e.release_mbid \
+  ORDER BY e.mbid, e.release_mbid = e.canonical DESC, e.release_mbid, e.title) x \
+  ORDER BY score DESC, title, mbid LIMIT $7) /* editions:end *//* titles:end */) t \
+ LEFT JOIN LATERAL (SELECT * FROM mb_track p WHERE p.release_mbid = t.release_mbid \
+   AND p.recording_mbid = t.mbid ORDER BY coalesce(to_jsonb(p) ->> 'title' = t.edition, false) DESC, \
+   p.medium_no, p.track_no LIMIT 1) printed ON true \
+ ORDER BY t.score DESC, t.title, t.mbid LIMIT $7)";
 
 const FILL_SQL: &str = "\
 SELECT 1 AS k, mbid::text AS mbid, name AS title, artist_name AS artist, type AS note \
@@ -203,9 +231,12 @@ pub(crate) async fn suggest_mirror(
     let pattern = query.like_pattern();
     let [artists, albums, tracks] = query.rows();
     let exact = crate::catalogue_search::exact_pattern(q);
+    static PREFIX: [std::sync::OnceLock<String>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    let editions = crate::catalogue_search::Editions::read(db).await?;
+    let statement = editions.statement(&PREFIX, PREFIX_SQL);
     let rows = db
         .query_typed(
-            PREFIX_SQL,
+            statement,
             &[
                 (q, Type::TEXT),
                 (&pattern, Type::TEXT),

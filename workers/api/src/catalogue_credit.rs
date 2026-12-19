@@ -75,8 +75,13 @@ impl FromIterator<(String, CreditedArtist)> for Credits {
 }
 
 impl Credits {
+    /// The credits the mirror holds for `recordings`. While it has withdrawn its fill (a packet
+    /// waits for the fill's reconcile, or a rolled-back replay stopped keeping it) they may be
+    /// stale, so none are read and each recording shows its release artist.
     pub async fn read(db: &impl PgQuery, recordings: &[&str]) -> Result<Self, StoreError> {
-        if recordings.is_empty() {
+        if recordings.is_empty()
+            || crate::catalogue::filled(db).await == crate::catalogue::Filled::Withdrawn
+        {
             return Ok(Self::default());
         }
         let rows = db

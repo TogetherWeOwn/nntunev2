@@ -433,6 +433,13 @@ pub fn without_edition(title: &str) -> String {
     }
 }
 
+/// Whether two track titles name the same track once edition labels such as
+/// "(Remastered 2022)" are set aside. A version that is another recording,
+/// such as "(Instrumental)", still differs.
+pub fn same_title(a: &str, b: &str) -> bool {
+    fold(&without_edition(a)) == fold(&without_edition(b))
+}
+
 /// One track of a release the mirror knows no ISRC for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MbListedTrack {
@@ -443,20 +450,78 @@ pub struct MbListedTrack {
     pub length_ms: Option<u32>,
 }
 
+/// What a delivered FLAC says it is: the title tag the source wrote into it and
+/// the length of its decoded audio.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeardTrack {
+    pub title: Option<String>,
+    pub length_ms: Option<u32>,
+}
+
+/// How a delivered file stands against the track listed at its position,
+/// ordered from best to worst.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Heard {
+    Confirmed,
+    Unknown,
+    Contradicted,
+}
+
+impl MbListedTrack {
+    /// Use the title and length rules from [`tracklist_confirms`].
+    /// Any contradiction rules out a match. Equal lengths alone cannot
+    /// distinguish a song from its instrumental version.
+    pub fn heard(&self, file: &HeardTrack) -> Heard {
+        let title = (file.title.as_deref()).map(|t| fold(t) == fold(&self.title));
+        let length = (file.length_ms.zip(self.length_ms))
+            .map(|(a, b)| a.abs_diff(b) <= ARTIST_TITLE_LENGTH_TOLERANCE_MS);
+        match (title, length) {
+            (Some(false), _) | (_, Some(false)) => Heard::Contradicted,
+            (Some(true), Some(true)) => Heard::Confirmed,
+            _ => Heard::Unknown,
+        }
+    }
+}
+
 /// A release whose tracks carry no ISRC at all, and its album artist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MbTracklist {
     pub release_mbid: String,
     pub artist: String,
     pub tracks: Vec<MbListedTrack>,
+    /// Recordings the release group's other editions carry and this release
+    /// does not, such as the clean take of an explicit track. `None` when
+    /// there are too many to compare, which leaves every position unresolved.
+    pub elsewhere: Option<Vec<MbListedTrack>>,
 }
 
-/// Whether a source album (all the tracks sharing one barcode) is exactly
-/// the release: the same artist, the same positions, every title folding
-/// equal and every length known on both sides and within the artist + title
-/// tolerance. Anything less is not a confirmation.
+impl MbTracklist {
+    /// Whether two different recordings, both on this release or one on another
+    /// edition of it, share a title and lengths close enough that one source
+    /// track could pass for either, so title, length and position cannot say
+    /// which is which.
+    pub fn has_lookalikes(&self) -> bool {
+        let Some(elsewhere) = &self.elsewhere else {
+            return true;
+        };
+        let tracks = &self.tracks;
+        tracks.iter().enumerate().any(|(i, a)| {
+            (tracks[i + 1..].iter().chain(elsewhere)).any(|b| {
+                !a.recording_mbid.eq_ignore_ascii_case(&b.recording_mbid)
+                    && fold(&a.title) == fold(&b.title)
+                    && (a.length_ms.zip(b.length_ms))
+                        .is_none_or(|(x, y)| x.abs_diff(y) <= 2 * ARTIST_TITLE_LENGTH_TOLERANCE_MS)
+            })
+        })
+    }
+}
+
+/// A barcode group needs matching positions, folded titles and artist names.
+/// Each length must be known on both sides and within tolerance,
+/// and no two recordings may be interchangeable.
 pub fn tracklist_confirms(album: &[crate::SourceTrack], release: &MbTracklist) -> bool {
-    if release.tracks.is_empty() || album.len() != release.tracks.len() {
+    if release.tracks.is_empty() || album.len() != release.tracks.len() || release.has_lookalikes()
+    {
         return false;
     }
     let artist = fold(&release.artist);

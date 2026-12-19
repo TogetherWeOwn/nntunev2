@@ -4,7 +4,11 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::{types::Type, Error};
 
 use crate::{
-    catalogue::{is_catalogue_mbid, with_artist_join, ART_PLACEHOLDER},
+    catalogue::{
+        display_title_join, is_catalogue_mbid, track_title, track_titles, with_artist_join,
+        Edition, TrackTitles, ART_PLACEHOLDER,
+    },
+    member_playlists::Place,
     postgres::PgQuery,
 };
 
@@ -40,15 +44,19 @@ impl Kind {
 pub struct Target {
     pub kind: Kind,
     pub mbid: String,
+    pub edition: Option<Edition>,
 }
 
 impl Target {
     pub fn parse(path: &str) -> Option<Self> {
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let edition = Edition::from_query(query)?;
         let (kind, mbid) = path.strip_prefix(PREFIX)?.split_once('/')?;
         let kind = [Kind::Track, Kind::Album, Kind::Artist]
             .into_iter()
             .find(|candidate| candidate.name() == kind)?;
-        is_catalogue_mbid(mbid).then(|| Self {
+        (is_catalogue_mbid(mbid) && (kind == Kind::Track || edition.is_none())).then(|| Self {
+            edition,
             kind,
             mbid: mbid.to_ascii_lowercase(),
         })
@@ -63,6 +71,10 @@ impl Target {
 pub struct Share {
     pub kind: Kind,
     pub mbid: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_mbid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
@@ -78,33 +90,69 @@ const ALBUM_SQL: &str = "SELECT g.name AS title, a.name AS artist, NULL::text AS
      WHERE g.mbid = COALESCE((SELECT release_group_mbid FROM mb_release WHERE mbid = $1::text::uuid), \
        $1::text::uuid)";
 
-fn track_sql() -> &'static str {
+// An old link may omit the release, or a release may list the song twice. Only a
+// single surviving occurrence identifies a song. Never break ties by date or id.
+fn track_sql(titles: TrackTitles) -> &'static str {
     static SQL: OnceLock<String> = OnceLock::new();
-    with_artist_join(
+    static RECORDED: OnceLock<String> = OnceLock::new();
+    let sql = with_artist_join(
         &SQL,
-        "SELECT rec.title, a.name AS artist, r.title AS album, r.year, r.mbid::text AS art \
-         FROM mb_recording rec LEFT JOIN LATERAL (SELECT r1.mbid, r1.title, r1.year, r1.artist_mbid \
-         FROM mb_track t JOIN mb_release r1 ON r1.mbid = t.release_mbid \
-         WHERE t.recording_mbid = rec.mbid ORDER BY r1.year ASC NULLS LAST, r1.mbid ASC LIMIT 1) r \
-         ON true",
-        "WHERE rec.mbid = $1::text::uuid",
-    )
+        concat!(
+            "SELECT ",
+            track_title!(),
+            " AS title, a.name AS artist, r.title AS album, r.year, \
+         r.mbid::text AS art, t.medium_no, t.track_no FROM mb_recording rec \
+         JOIN mb_track t ON t.recording_mbid = rec.mbid \
+         JOIN mb_release r ON r.mbid = t.release_mbid",
+            display_title_join!()
+        ),
+        "WHERE rec.mbid = $1::text::uuid AND ($2::text IS NULL OR r.mbid = $2::text::uuid) \
+         AND ($3::smallint IS NULL OR (t.medium_no = $3 AND t.track_no = $4)) LIMIT 2",
+    );
+    titles.shown(&RECORDED, sql)
 }
 
 pub async fn read(db: &impl PgQuery, target: &Target) -> Result<Option<Share>, Error> {
-    let sql = match target.kind {
-        Kind::Track => track_sql(),
-        Kind::Album => ALBUM_SQL,
-        Kind::Artist => ARTIST_SQL,
+    let rows = match target.kind {
+        Kind::Track => {
+            let release = target.edition.as_ref().map(|e| e.release.as_str());
+            let (disc, track) = target.edition.as_ref().and_then(|e| e.place).unzip();
+            db.query_typed(
+                track_sql(track_titles(db).await),
+                &[
+                    (&target.mbid, Type::TEXT),
+                    (&release, Type::TEXT),
+                    (&disc, Type::INT2),
+                    (&track, Type::INT2),
+                ],
+            )
+            .await?
+        }
+        Kind::Album => {
+            db.query_typed(ALBUM_SQL, &[(&target.mbid, Type::TEXT)])
+                .await?
+        }
+        Kind::Artist => {
+            db.query_typed(ARTIST_SQL, &[(&target.mbid, Type::TEXT)])
+                .await?
+        }
     };
-    let rows = db.query_typed(sql, &[(&target.mbid, Type::TEXT)]).await?;
-    let Some(row) = rows.first() else {
+    let [row] = rows.as_slice() else {
         return Ok(None);
     };
     let art: Option<String> = row.try_get("art")?;
     Ok(Some(Share {
         kind: target.kind,
         mbid: target.mbid.clone(),
+        release_mbid: art.clone().filter(|_| target.kind == Kind::Track),
+        place: if target.kind == Kind::Track {
+            Some(Place {
+                medium_no: row.try_get("medium_no")?,
+                track_no: row.try_get("track_no")?,
+            })
+        } else {
+            None
+        },
         title: row.try_get("title")?,
         artist: row.try_get("artist")?,
         album: row.try_get("album")?,
@@ -134,6 +182,9 @@ mod tests {
             format!("share/track/{MBID}")
         );
         for bad in [
+            format!("/v1/share/album/{MBID}?release={MBID}"),
+            format!("/v1/share/track/{MBID}?release={MBID}&track=2"),
+            format!("/v1/share/track/{MBID}?release={MBID}&release={MBID}"),
             format!("/v1/share/playlist/{MBID}"),
             format!("/v1/share/release/{MBID}"),
             format!("/v1/share/Track/{MBID}"),
@@ -156,6 +207,11 @@ mod tests {
         let share = Share {
             kind: Kind::Track,
             mbid: MBID.to_owned(),
+            release_mbid: Some(MBID.to_owned()),
+            place: Some(Place {
+                medium_no: 2,
+                track_no: 3,
+            }),
             title: "Song".to_owned(),
             artist: Some("Artist".to_owned()),
             album: None,
@@ -166,7 +222,7 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({
-                "kind": "track", "mbid": MBID, "title": "Song", "artist": "Artist",
+                "kind": "track", "mbid": MBID, "release_mbid": MBID, "place": {"medium_no":2,"track_no":3}, "title": "Song", "artist": "Artist",
                 "album": null, "year": 1999, "art_url": format!("/v1/art/release/{MBID}/500"),
             })
         );

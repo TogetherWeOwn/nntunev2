@@ -7,8 +7,8 @@ use nntune_music_source::{
 };
 
 use super::{
-    FulfilmentJob, FulfilmentStore, HandoffError, IngestHandoff, IngestStatus, Mirror, Origin,
-    PulledFile, State, StoreError, Target, TargetHints,
+    Checked, FulfilmentJob, FulfilmentStore, HandoffError, IngestHandoff, IngestStatus, Mirror,
+    Origin, PulledFile, State, StoreError, Target, TargetHints, VerifiedFile,
 };
 
 #[derive(Default)]
@@ -22,6 +22,8 @@ pub struct MemoryMirror {
     pub albums: BTreeMap<String, MatchOutcome>,
     pub other_editions: BTreeSet<String>,
     pub tracklist: Option<nntune_music_source::MbTracklist>,
+    /// Claimed codes the mirror says name something else.
+    pub misnamed: Vec<super::placement::Code>,
 }
 
 impl Mirror for MemoryMirror {
@@ -77,6 +79,13 @@ impl Mirror for MemoryMirror {
         Ok(self.tracklist.clone())
     }
 
+    async fn tracklist(
+        &self,
+        _: &Target,
+    ) -> Result<Option<nntune_music_source::MbTracklist>, StoreError> {
+        Ok(self.tracklist.clone())
+    }
+
     async fn album_files_match(
         &self,
         release: &str,
@@ -92,6 +101,17 @@ impl Mirror for MemoryMirror {
             positions: files.iter().filter_map(positions).collect(),
         });
         Ok(matched)
+    }
+
+    async fn misnamed(
+        &self,
+        codes: &[super::placement::Code],
+    ) -> Result<Vec<super::placement::Code>, StoreError> {
+        Ok(codes
+            .iter()
+            .filter(|c| self.misnamed.contains(c))
+            .cloned()
+            .collect())
     }
 }
 
@@ -198,6 +218,22 @@ impl FulfilmentStore for MemoryStore {
         }))
     }
 
+    async fn unfinished_for(&self, targets: &[Target]) -> Result<Vec<FulfilmentJob>, StoreError> {
+        let wanted = |j: &&FulfilmentJob| {
+            targets
+                .iter()
+                .any(|t| j.target.kind == t.kind && j.target.mbid.eq_ignore_ascii_case(&t.mbid))
+        };
+        let jobs = self.jobs.borrow();
+        let unfinished = |j: &&FulfilmentJob| j.state != State::Playable;
+        Ok(jobs
+            .values()
+            .filter(wanted)
+            .filter(unfinished)
+            .cloned()
+            .collect())
+    }
+
     async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError> {
         self.calls.borrow_mut().push("count");
         let js = self.jobs.borrow();
@@ -265,6 +301,24 @@ impl FulfilmentStore for MemoryStore {
         }
         Ok(true)
     }
+
+    async fn held(&self, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
+        let (jobs, joined) = (self.jobs.borrow(), self.joined.borrow());
+        let waited_on =
+            |j: &&FulfilmentJob| joined.get(&j.request_id).is_some_and(|r| !r.is_empty());
+        let resting = |j: &&FulfilmentJob| {
+            matches!(j.state, State::NeedsReview { .. } | State::Failed { .. })
+        };
+        let mut held: Vec<_> = jobs
+            .values()
+            .filter(resting)
+            .filter(waited_on)
+            .cloned()
+            .collect();
+        held.sort_by(|a, b| (a.created_at, &a.request_id).cmp(&(b.created_at, &b.request_id)));
+        held.truncate(limit);
+        Ok(held)
+    }
 }
 
 #[derive(Default)]
@@ -276,10 +330,94 @@ pub struct FakeIngest {
     pub stalled: Vec<String>,
     pub poll_errors: RefCell<Vec<HandoffError>>,
     pub reserved: RefCell<Vec<String>>,
+    pub checked: RefCell<Vec<String>>,
+    pub invalid: Vec<String>,
+    /// What each file says it is, by file id; a file not listed says nothing.
+    pub heard: BTreeMap<String, nntune_music_source::HeardTrack>,
+    /// Each file's comments after its title, by file id.
+    pub tags: BTreeMap<String, Vec<(String, String)>>,
+    /// Each file's exact decoded audio, by file id; a file not listed has none.
+    pub decoded: BTreeMap<String, super::import::Decoded>,
+    /// The audio approved at each position, by release.
+    pub approved: BTreeMap<String, Vec<super::placement::Reference>>,
+    /// Tickets made playable; a submitted ticket is held until released.
+    pub released: RefCell<Vec<String>>,
+    /// A catalogue change holds the placement gate: releases are refused.
+    pub gate_closed: std::cell::Cell<bool>,
+    /// The ticket already holding each file's position, by file id, such as
+    /// an owner's upload: the file is bound to it unheard, and the audio it
+    /// holds is that file id's `decoded` audio.
+    pub held: BTreeMap<String, String>,
+    /// The releases the catalogue plays, as [`super::IngestHandoff::playing`]
+    /// reads them.
+    pub catalogue: Vec<super::Playing>,
 }
 
 impl IngestHandoff for FakeIngest {
-    async fn submit(&self, file: &PulledFile) -> Result<String, HandoffError> {
+    async fn check(&self, file: &PulledFile) -> Result<Option<VerifiedFile>, HandoffError> {
+        let published = self
+            .submitted
+            .borrow()
+            .iter()
+            .any(|f| ticket(f) == ticket(file));
+        if published {
+            return Ok(None);
+        }
+        let id = &file.file.file_id;
+        if self.invalid.contains(id) {
+            return Err(super::pull::refuse("fulfilment_invalid_flac"));
+        }
+        let bytes = file
+            .file
+            .bytes
+            .ok_or(super::pull::refuse("file_size_unknown"))?;
+        self.checked.borrow_mut().push(id.clone());
+        let sha256 = file.file.sha256.clone().unwrap_or_else(|| "cd".repeat(32));
+        Ok(Some(VerifiedFile { bytes, sha256 }))
+    }
+
+    async fn check_heard(&self, file: &PulledFile) -> Result<Checked, HandoffError> {
+        let id = &file.file.file_id;
+        if let Some(ticket) = self.held.get(id) {
+            return Ok(Checked::Serving(ticket.clone()));
+        }
+        let heard = self.heard.get(id).cloned().unwrap_or_default();
+        let tags = self.tags.get(id).cloned().unwrap_or_default();
+        let title = heard.title.map(|t| ("TITLE".to_owned(), t));
+        let shown = super::placement::Delivered {
+            audio: self.decoded.get(id).copied(),
+            tags: title.into_iter().chain(tags).collect(),
+            length_ms: heard.length_ms,
+            sounds_like: None,
+        };
+        Ok(match self.check(file).await? {
+            Some(verified) => Checked::Heard(verified, shown),
+            None => Checked::Serving(ticket(file)),
+        })
+    }
+
+    async fn approved(
+        &self,
+        release_mbid: &str,
+    ) -> Result<Vec<super::placement::Reference>, HandoffError> {
+        Ok(self.approved.get(release_mbid).cloned().unwrap_or_default())
+    }
+
+    async fn audio(&self, ticket_id: &str) -> Result<Option<super::import::Decoded>, HandoffError> {
+        let submitted = self.submitted.borrow();
+        let published = (submitted.iter()).find(|f| ticket(f) == ticket_id);
+        let held = self.held.iter().find(|(_, t)| *t == ticket_id);
+        let id = (published.map(|f| &f.file.file_id)).or(held.map(|(id, _)| id));
+        Ok(id.and_then(|id| self.decoded.get(id).copied()))
+    }
+
+    async fn submit(
+        &self,
+        file: &PulledFile,
+    ) -> Result<(String, Option<super::Staged>), HandoffError> {
+        if file.file.proof.is_none() {
+            return Err(super::pull::refuse("fulfilment_proof_missing"));
+        }
         let hex = |d: &str| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit());
         if file.file.bytes.is_none() || !file.file.sha256.as_deref().is_none_or(hex) {
             let code = "unverifiable_file";
@@ -298,12 +436,13 @@ impl IngestHandoff for FakeIngest {
         if !submitted.iter().any(|f| ticket(f) == ticket(file)) {
             submitted.push(file.clone());
         }
-        Ok(ticket(file))
+        Ok((ticket(file), None))
     }
 
     async fn poll(&self, ticket_id: &str) -> Result<IngestStatus, HandoffError> {
         let submitted = self.submitted.borrow();
-        let known = submitted.iter().any(|f| ticket(f) == ticket_id);
+        let known = submitted.iter().any(|f| ticket(f) == ticket_id)
+            || self.held.values().any(|t| t == ticket_id);
         if let Some(e) = self.poll_errors.borrow_mut().pop() {
             return Err(e);
         }
@@ -325,6 +464,34 @@ impl IngestHandoff for FakeIngest {
             retryable: false,
             code: "unknown_ticket",
         })
+    }
+    async fn playing(
+        &self,
+        targets: &[Target],
+        limit: usize,
+    ) -> Result<Vec<super::Playing>, HandoffError> {
+        let wanted = |mbid: &str| targets.iter().any(|t| t.mbid.eq_ignore_ascii_case(mbid));
+        let plays =
+            |p: &&super::Playing| wanted(&p.release) || p.positions.values().any(|r| wanted(r));
+        Ok(self
+            .catalogue
+            .iter()
+            .filter(plays)
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+    async fn release(&self, _: &str, entries: &[super::Entry]) -> Result<(), HandoffError> {
+        if self.gate_closed.get() {
+            return Err(super::pull::retry(super::transitions::PLACEMENT_CLOSED));
+        }
+        let mut released = self.released.borrow_mut();
+        for entry in entries {
+            if !released.contains(&entry.ticket) {
+                released.push(entry.ticket.clone());
+            }
+        }
+        Ok(())
     }
 }
 
