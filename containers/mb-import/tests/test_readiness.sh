@@ -110,6 +110,8 @@ grep -Fq "EXECUTE release_search(convert_from(decode('612072656c65617365', 'hex'
   "$scratch/postgres.log"
 echo 'ok: PostgreSQL received the normalized release search term'
 
+grep -Fq "EXECUTE release_recordings('55555555-5555-4555-8555-555555555555', false);" "$scratch/postgres.log"
+
 echo '=== Wrong evidence against completed import ==='
 expect_readiness 1 mismatch 'url: mismatch cursor=None rows=5 dlq=0' \
   'recording: mismatch cursor=2 rows=2 dlq=0' \

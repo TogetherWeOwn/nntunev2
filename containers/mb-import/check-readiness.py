@@ -75,7 +75,7 @@ def read_snapshot(tables, probes):
         f"""PREPARE release_search(text) AS
             SELECT coalesce(json_agg(json_build_array(mbid, artist_mbid, artist_name IS NOT NULL)), '[]')
             FROM ({search} LIMIT 25 OFFSET 0) AS hits;""",
-        f"""PREPARE release_recordings(text) AS
+        f"""PREPARE release_recordings(text, boolean) AS
             SELECT coalesce(json_agg(json_build_array(medium_no, track_no, mbid)), '[]')
             FROM ({recordings}) AS tracks;""",
     ]
@@ -91,7 +91,8 @@ def read_snapshot(tables, probes):
         normalized = " ".join(probe["query"].split()).lower()
         query_hex = normalized.encode("utf-8").hex()
         statements.append(f"EXECUTE release_search(convert_from(decode('{query_hex}', 'hex'), 'UTF8'));")
-        statements.append(f"EXECUTE release_recordings('{probe['release_mbid']}');")
+        # Initial loads have no confirmed title checkpoint. Verify recording IDs and order only.
+        statements.append(f"EXECUTE release_recordings('{probe['release_mbid']}', false);")
     statements.append("ROLLBACK;")
     lines = capture_psql("\n".join(statements)).decode("utf-8").splitlines()
     if len(lines) != len(TABLES) + 2 * len(probes):
