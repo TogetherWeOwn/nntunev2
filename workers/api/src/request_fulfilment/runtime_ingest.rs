@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::{Duration, UNIX_EPOCH};
 
 use futures_util::{
@@ -43,15 +44,15 @@ use super::{
     import_store::{self, Fingerprint, Position, Scope},
     placement::{At, Reference},
     placement_gate::{Claim, Gate},
-    publication,
+    publication, published,
     pull::{hex, refuse, retry},
     reference::{self, Master, Recorded, NOT_READY},
     service_admission::{admit_requesters, release_held},
     stored_import::{decoded, stored_flac, Imported},
     transitions::PLACEMENT_CLOSED,
     worker::{PULL_BUDGET_SECS, PULL_LANES},
-    Download, Entry, HandoffError, IngestStatus, Mirror, Playing, Released, Staged, Target,
-    TargetKind, VerifiedFile, DIGEST_RESERVED, OWNERLESS_CATALOGUE_SQL,
+    Download, Entry, HandoffError, IngestStatus, Mirror, Released, Staged, Target, TargetKind,
+    VerifiedFile, DIGEST_RESERVED, OWNERLESS_CATALOGUE_SQL,
 };
 
 pub(super) struct ProgrammaticSink<'a> {
@@ -578,13 +579,30 @@ impl<'a> ProgrammaticSink<'a> {
         .await
     }
 
-    /// The releases that play these targets, read on the writer without the
-    /// mirror ([`publication::playing`]).
+    /// The releases that play each target after its own, read on the writer
+    /// without the mirror ([`published::playing`]).
     pub(super) async fn playing(
         &self,
-        targets: &[Target],
+        wanted: &[(Target, Option<String>)],
         limit: usize,
-    ) -> Result<Vec<Playing>, HandoffError> {
+    ) -> Result<Vec<Vec<String>>, HandoffError> {
+        bounded(async {
+            let (environment, library) = self.scope();
+            let mine = (self.owner.as_str(), environment.as_str(), library.as_str());
+            let mut writer = self.writer().await;
+            let read = writer.transaction().await.map_err(|_| INGEST_UNAVAILABLE)?;
+            let playing = published::playing(&read, mine, wanted, limit).await;
+            playing.map_err(|_| INGEST_UNAVAILABLE)
+        })
+        .await
+    }
+
+    /// What `release` plays, read on the writer without the mirror
+    /// ([`publication::played`]).
+    pub(super) async fn positions(
+        &self,
+        release: &str,
+    ) -> Result<Option<BTreeMap<(u32, u32), String>>, HandoffError> {
         bounded(async {
             let (environment, library) = self.scope();
             let scope = Scope {
@@ -594,8 +612,8 @@ impl<'a> ProgrammaticSink<'a> {
             };
             let mut writer = self.writer().await;
             let read = writer.transaction().await.map_err(|_| INGEST_UNAVAILABLE)?;
-            let playing = publication::playing(&read, scope, targets, limit).await;
-            playing.map_err(|_| INGEST_UNAVAILABLE)
+            let played = publication::played(&read, scope, release).await;
+            played.map_err(|_| INGEST_UNAVAILABLE)
         })
         .await
     }

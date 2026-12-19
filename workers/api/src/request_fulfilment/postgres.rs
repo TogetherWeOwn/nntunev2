@@ -632,7 +632,8 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
                  JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL \
                  WHERE m.job_id = fulfilment_jobs.request_id \
                    AND r.status = 'open' AND r.resolved_by IS NULL) \
-               AND {} ORDER BY created_at, request_id LIMIT $1",
+               AND {} ORDER BY coalesce((job #>> '{{settle,at}}')::bigint, created_at), created_at, \
+                 request_id LIMIT $1",
             in_scope()
         );
         let limit = db(i64::try_from(limit))?;
@@ -641,6 +642,24 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         let rows = db(client.query_typed(&sql, &params).await)?;
         // A job this version cannot read stays as it is, as in `due`.
         Ok(rows.iter().filter_map(|row| job(row).ok()).collect())
+    }
+
+    async fn walked(&self, jobs: &[FulfilmentJob]) -> Result<(), StoreError> {
+        let sql = "UPDATE fulfilment_jobs f SET job = jsonb_set(f.job, '{settle}', m.walk::jsonb) \
+                   FROM unnest($1::text[], $2::int8[], $3::text[]) AS m (id, version, walk) \
+                   WHERE f.request_id = m.id AND f.version = m.version";
+        let ids: Vec<&str> = jobs.iter().map(|j| j.request_id.as_str()).collect();
+        let versions = (jobs.iter()).map(|j| db(i64::try_from(j.version)));
+        let versions = versions.collect::<Result<Vec<_>, _>>()?;
+        let walks = (jobs.iter()).map(|j| db(serde_json::to_string(&j.settle)));
+        let walks = walks.collect::<Result<Vec<_>, _>>()?;
+        let params: [Param<'_>; 3] = [
+            (&ids, Type::TEXT_ARRAY),
+            (&versions, Type::INT8_ARRAY),
+            (&walks, Type::TEXT_ARRAY),
+        ];
+        let client = self.client.lock().await;
+        db(client.execute_typed(sql, &params).await).map(drop)
     }
 }
 

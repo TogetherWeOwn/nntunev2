@@ -4,10 +4,11 @@ use nntune_music_source::{MbListedTrack, MbTracklist};
 
 use super::fixtures::block_on;
 use super::manual_album::complete_waiting;
+use super::memory::Playing;
 use super::settle::album_targets;
 use super::{
     run_tick, Candidate, FulfilmentJob, FulfilmentSettings, FulfilmentStore, MemoryDeps, Origin,
-    Playing, State, Target, TargetKind,
+    State, Target, TargetKind,
 };
 
 const CLEAN: &str = "c1ea0000-0000-4000-8000-000000000001";
@@ -108,6 +109,7 @@ fn hold(d: &MemoryDeps, id: &str, target: Target, state: State, created_at: i64)
         version: 0,
         last_error: None,
         releasing: None,
+        settle: None,
     };
     assert!(block_on(d.store.insert(&job)).unwrap());
     let held = FulfilmentJob { state, ..job };
@@ -175,6 +177,147 @@ fn a_held_request_finishes_once_when_its_release_plays_whole() {
     assert!(completed.unwrap().is_empty());
     assert_eq!(d.store.notices(), ["member", "album"]);
     assert_eq!(state(&d, "other"), ("needs_review", 1));
+    assert_eq!(
+        d.store.job("other").unwrap().settle,
+        None,
+        "a quiet tick writes nothing"
+    );
+}
+
+/// 256 held jobs nothing plays, all older than the member's, fill a tick's
+/// batch, and eight releases that play the member's recording but not their
+/// listing sort before the clean edition. The member's request still settles
+/// within ceil(256 / 256) + ceil(9 / 8) ticks, and nothing ahead of it moves.
+#[test]
+fn a_held_request_is_reached_behind_held_jobs_and_releases_that_never_settle() {
+    let mut d = deps();
+    let ahead: Vec<String> = (0..256).map(|n| format!("ahead-{n:03}")).collect();
+    for (n, id) in (0..).zip(&ahead) {
+        let nothing = format!("0b0b{n:04}-0000-4000-8000-000000000000");
+        hold(&d, id, target(TargetKind::Recording, &nothing), review(), n);
+    }
+    let member = target(TargetKind::Recording, OPENING);
+    hold(&d, "member", member, review(), 1_000);
+    hold(
+        &d,
+        "album",
+        target(TargetKind::Release, CLEAN),
+        review(),
+        1_001,
+    );
+    d.mirror.tracklist = Some(clean());
+    let at = [(1, 1, OPENING), (1, 2, SHARED), (2, 1, CLOSER)];
+    let mut catalogue: Vec<Playing> = (1..=8)
+        .map(|n| plays(&format!("b000000{n}-0000-4000-8000-000000000000"), &at))
+        .collect();
+    catalogue.push(whole(&clean()));
+    d.ingest.catalogue = catalogue;
+
+    let bound = 1 + 2;
+    for tick in 0..bound {
+        block_on(run_tick(&d, 2_000 + tick)).unwrap();
+    }
+    assert_eq!(state(&d, "member"), ("playable", 2));
+    assert_eq!(state(&d, "album"), ("playable", 2));
+    assert_eq!(d.store.notices(), ["member", "album"]);
+    for id in &ahead {
+        assert_eq!(state(&d, id), ("needs_review", 1), "{id}");
+    }
+
+    // Replay settles nothing again.
+    block_on(run_tick(&d, 3_000)).unwrap();
+    assert_eq!(d.store.notices(), ["member", "album"]);
+    assert_eq!(state(&d, "member"), ("playable", 2));
+}
+
+/// The first of eight releases becomes playable behind the cursor.
+/// Finishing the pass puts the job behind 768 newer jobs. It settles
+/// after one rotation, in 1 + ceil(513 / 256 + 1 / 8) ticks.
+#[test]
+fn a_release_that_comes_to_play_behind_a_walk_settles_after_one_rotation() {
+    let mut d = deps();
+    hold(
+        &d,
+        "member",
+        target(TargetKind::Recording, OPENING),
+        review(),
+        0,
+    );
+    let behind: Vec<String> = (0..768).map(|n| format!("behind-{n:03}")).collect();
+    for (n, id) in (1..).zip(&behind) {
+        let nothing = format!("0b0b{n:04}-0000-4000-8000-000000000000");
+        hold(&d, id, target(TargetKind::Recording, &nothing), review(), n);
+    }
+    let at = [(1, 1, OPENING), (1, 2, SHARED), (2, 1, CLOSER)];
+    let releases: Vec<String> = (1..=8)
+        .map(|n| format!("b000000{n}-0000-4000-8000-000000000000"))
+        .collect();
+    d.ingest.catalogue = releases.iter().map(|r| plays(r, &at)).collect();
+    d.mirror.tracklist = Some(clean());
+    block_on(run_tick(&d, 1_000)).unwrap();
+
+    d.mirror.tracklist = Some(listing(&releases[0], &at));
+    for tick in 1..=4 {
+        block_on(run_tick(&d, 1_000 + tick)).unwrap();
+    }
+    assert_eq!(state(&d, "member"), ("playable", 2));
+    assert_eq!(d.store.notices(), ["member"]);
+    for id in &behind {
+        assert_eq!(state(&d, id), ("needs_review", 1), "{id}");
+    }
+}
+
+/// A release whose positions cannot be read, as when a writer holds its rows
+/// past the read's deadline, plays nothing for the rest of the pass that met
+/// it. It holds neither the jobs behind its own nor the member's other
+/// releases, and it finishes nothing.
+#[test]
+fn a_release_that_cannot_be_read_holds_no_other_request_or_release() {
+    const UNREADABLE: &str = "b0000001-0000-4000-8000-000000000000";
+    const OTHER: &str = "0b0b0000-0000-4000-8000-000000000001";
+    let at = [(1, 1, OPENING), (1, 2, SHARED), (2, 1, CLOSER)];
+    let cases = [
+        (
+            "an older job's only release",
+            plays(UNREADABLE, &[(1, 1, OTHER)]),
+        ),
+        (
+            "the member's own release before the clean one",
+            plays(UNREADABLE, &at),
+        ),
+    ];
+    for (label, unreadable) in cases {
+        let mut d = deps();
+        hold(
+            &d,
+            "older",
+            target(TargetKind::Recording, OTHER),
+            review(),
+            1,
+        );
+        hold(
+            &d,
+            "member",
+            target(TargetKind::Recording, OPENING),
+            review(),
+            2,
+        );
+        d.mirror.tracklist = Some(clean());
+        d.ingest.catalogue = vec![unreadable, whole(&clean())];
+        d.ingest.unreadable = vec![UNREADABLE.to_owned()];
+        for tick in 0..2 {
+            block_on(run_tick(&d, 10 + tick)).unwrap();
+        }
+        assert_eq!(state(&d, "member"), ("playable", 2), "{label}");
+        assert_eq!(state(&d, "older"), ("needs_review", 1), "{label}");
+        assert_eq!(d.store.notices(), ["member"], "{label}");
+
+        // Readable again, it still plays nothing whole.
+        d.ingest.unreadable.clear();
+        block_on(run_tick(&d, 20)).unwrap();
+        assert_eq!(state(&d, "older"), ("needs_review", 1), "{label}");
+        assert_eq!(d.store.notices(), ["member"], "{label}");
+    }
 }
 
 #[test]
