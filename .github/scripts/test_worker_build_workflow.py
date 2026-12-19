@@ -501,6 +501,12 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             self.assertRegex(step, r"(?m)^\s+if: matrix\.leg == '(ledger|s3|boundary|trial)'$")
             self.assertNotIn("GITHUB_ENV", step)
             self.assertNotIn("worker-build --release", step)
+        stack = '-C link-arg=-zstack-size=4194304'
+        self.assertEqual(ci.count(stack), 1)
+        upload = next(step for step in wrapped if stack in step)
+        self.assertIn("if: matrix.leg == 'trial'", upload)
+        self.assertIn(f'RUSTFLAGS="{stack}" RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --lib', upload)
+        self.assertIn("staging-body-wasm-test,encrypted-upload-caller", upload)
         self.assertNotIn("RUSTC_WRAPPER", ci.split("    steps:", 1)[0])
         setup = next(step for step in items if "id: fixture-compiler\n" in step)
         self.assertIn("if: matrix.leg != 'bundles'", setup)
