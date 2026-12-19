@@ -5521,7 +5521,10 @@ impl Store for PgStore {
                 let queue = sync.queue.as_ref();
                 let has_queue = queue.is_some();
                 let queue_ids = queue.map(|queue| queue.ids.as_slice());
-                let queue_rev = queue.map(|queue| queue.rev.as_str());
+                // Mark a coordinated device on insertion, before its first queue upload.
+                let queue_rev = queue
+                    .map(|queue| queue.rev.as_str())
+                    .or(sync.coordinated.then_some("q3-pending"));
                 let written = db
                     .query_typed_one(
                         devices::UPSERT_SQL,
@@ -5679,7 +5682,12 @@ impl Store for PgStore {
         handoff: &crate::member_devices::Handoff,
     ) -> Result<crate::member_devices::HandoffOutcome, StoreError> {
         use crate::member_devices::{Handoff, HandoffOutcome, HANDOFF_SQL};
-        let Handoff { from, after, local } = handoff;
+        let Handoff {
+            from,
+            after,
+            local,
+            displaced,
+        } = handoff;
         Self::bounded(
             async {
                 let db = self.connect().await?;
@@ -5692,6 +5700,7 @@ impl Store for PgStore {
                             (from, Type::TEXT),
                             (after, Type::INT8),
                             (local, Type::BOOL),
+                            (displaced, Type::BOOL),
                         ],
                     )
                     .await

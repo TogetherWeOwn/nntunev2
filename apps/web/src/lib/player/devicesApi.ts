@@ -71,14 +71,14 @@ function parseDeviceSync(value: unknown): DeviceSync {
 export function createDevicesApi(client: ApiClient) {
 	return {
 		async syncDevices(body: { device_id: string; label: string; kind: DeviceKind; state?: DeviceState; queue?: DeviceQueue }, signal?: AbortSignal): Promise<DeviceSync> {
-			return parseDeviceSync(await client.post<unknown>(`${DEVICES}/sync`, body, signal));
+			return parseDeviceSync(await client.post<unknown>(`${DEVICES}/sync`, { ...body, coordinated: true }, signal));
 		},
 		async sendDeviceCommand(deviceId: string, command: DeviceCommand): Promise<void> {
 			const { kind, ...rest } = command;
 			await client.post<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}/commands`, { kind, args: 'args' in rest ? rest.args : {} });
 		},
 		/** Moves the member's playback to `deviceId` from `from`; with `after`, only while that is still the newest handoff. */
-		async requestHandoff(deviceId: string, body: { from: string; after?: number; local?: boolean }): Promise<number> {
+		async requestHandoff(deviceId: string, body: { from: string; local: boolean; after?: number; displaced?: boolean }): Promise<number> {
 			const reply = await client.post<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}/handoff`, body);
 			if (!isRecord(reply) || !Number.isSafeInteger(reply.seq)) throw new ApiError(502, 'request_failed', 'Invalid handoff response');
 			return reply.seq as number;

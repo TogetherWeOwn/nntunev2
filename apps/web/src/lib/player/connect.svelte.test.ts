@@ -172,8 +172,9 @@ test('a player that never starts is not left holding the only copy: this one ask
 	await tick(32_000);
 	await done;
 	expect(stop).not.toHaveBeenCalled();
-	expect(announce).toHaveBeenCalledWith('Could not move playback. Playing here.', true);
-	expect(sent.at(-1)).toEqual({ device: player.device!.id, body: { kind: 'handoff', from: player.device!.id, after: 1 } });
+	expect(announce).not.toHaveBeenCalledWith('Could not move playback. Playing here.', true);
+	expect(announce).toHaveBeenCalledWith('Could not confirm playback on Safari on iPhone.', true);
+	expect(sent.at(-1)).toEqual({ device: player.device!.id, body: { kind: 'handoff', from: player.device!.id, after: 1, local: false } });
 });
 
 test('only a fresh playing report for the selected edition confirms a move', async () => {
@@ -207,7 +208,7 @@ test('picking a third player moves the listening one\'s playback, not this tab\'
 	await tick(1);
 	void connect.transferTo(connect.others.find((device) => device.device_id === 'tablet-1')!);
 	await tick(1);
-	expect(sent).toEqual([{ device: 'tablet-1', body: { kind: 'handoff', from: 'phone-1' } }]);
+	expect(sent).toEqual([{ device: 'tablet-1', body: { kind: 'handoff', from: 'phone-1', local: false } }]);
 });
 
 const tablet = { ...other(null), device_id: 'tablet-1', label: 'iPad', kind: 'tablet' as const };
@@ -268,7 +269,7 @@ test('Play here asks the API for the other player\'s playback and starts it here
 	expect(connect.remote?.device_id).toBe('phone-1');
 	const pull = connect.playHereFromRemote();
 	await tick(1);
-	expect(sent).toEqual([{ device: player.device!.id, body: { kind: 'handoff', from: 'phone-1' } }]);
+	expect(sent).toEqual([{ device: player.device!.id, body: { kind: 'handoff', from: 'phone-1', local: false } }]);
 	expect(connect.moving).toBe(true);
 	await tick(1_000);
 	expect(fetchFn.mock.calls.some(([path]) => String(path).endsWith('/plays'))).toBe(false);

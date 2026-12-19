@@ -6,7 +6,7 @@ fn member_device_routes_are_cookie_only_and_validate_before_the_store() {
     let routes = [
         ("POST", "/v1/me/devices/sync", sync_body),
         ("POST", "/v1/me/devices/tab-2/commands", command_body),
-        ("POST", "/v1/me/devices/tab-2/handoff", r#"{"from":"tab-1"}"#),
+        ("POST", "/v1/me/devices/tab-2/handoff", r#"{"from":"tab-1","local":true}"#),
         ("DELETE", "/v1/me/devices/tab-2", ""),
     ];
     for (method, path, body) in routes {
@@ -58,7 +58,7 @@ fn member_device_routes_are_cookie_only_and_validate_before_the_store() {
         );
         assert_eq!(command.status, 400, "{bad}");
     }
-    for bad in [r#"{"from":"a/b"}"#, r#"{"from":"tab-1","after":0}"#, "[]"] {
+    for bad in [r#"{"from":"tab-1"}"#, r#"{"from":"a/b","local":true}"#, r#"{"from":"tab-1","local":false,"after":0}"#, "[]"] {
         let handoff = h.call_full(
             "POST",
             "/v1/me/devices/tab-2/handoff",

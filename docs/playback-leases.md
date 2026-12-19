@@ -217,11 +217,17 @@ account's devices. There is no push channel: each player polls.
   has its stored `queue_rev`, so a player sends its queue only when that
   differs, and the `queue_of` device also has its `queue`. A player sends
   no queue to an API whose reply has no `queue_rev`. The reply also names the
-  member's newest handoff.
+  member's newest handoff. Coordinated players send `coordinated: true`
+  from their first poll and name their queues with the `q3-` prefix.
+  The API lists compatible peers together so a player that starts pulls
+  locally cannot pick a coordinated source. Update the API and reload both
+  players before transferring. An older API rejects the new sync field.
 - Play here, and moving playback to another device, go through
   `POST /v1/me/devices/{device_id}/handoff` with the device whose track,
   place and queue it takes (`from`). A sender pushing its own selection sets
   `local: true` so a previous move cannot redirect it to the old destination.
+  Other moves send `local: false`. The API refuses an omitted direction
+  or a source or destination without the coordinated queue format.
   The member has one handoff at a time;
   each request takes the next number under a row lock, so the API's order
   decides, and a newer request replaces an older one even while that one's
@@ -240,28 +246,35 @@ account's devices. There is no push channel: each player polls.
   a move. A newer handoff to another device cancels that start.
   Neither a lease takeover nor a device dropping
   off the list shows it is silent: audio it has buffered goes on, and a phone
-  out of signal keeps playing. Only a device's own sign-off (`DELETE`) stops
-  the wait on it.
+  out of signal keeps playing. A device's own sign-off (`DELETE`) or its
+  subsequent paused report clears its wait before eviction. After reporting
+  a pause, the destination registers a resume through another handoff before
+  it can sound again. The sender cannot resume on an old grant while the
+  destination is loading, even if the transfer reply went missing.
 - Once every wait has answered, the destination's next sync carries the
   start: a `transfer` with the source's stored position and queue, or `play`
   when it is its own source. It is delivered once, within 30 s of the
   request. A player gives up after that plus 2 s and asks for playback back
   where it was with `after`, which the API accepts only while that handoff is
-  still the newest and started nothing; otherwise a target that took the
-  move and went quiet is left as it is, with a notice. Connect notices are
+  still the newest and started nothing. The player confirms a local return
+  only after audio starts. Otherwise it reports an unconfirmed move.
+  Connect notices are
   spoken from a status region outside the queue panel, so a screen reader
   hears them with the queue closed.
 - A paused player sounds again only once a start naming its own `play_id`
   confirms it still holds the lease. A failed request or mismatched reply
   leaves the original play paused with its privacy unchanged. A missing
-  play and another device reporting playback allow a handoff back to this
-  tab. A player with no grant also checks with the API after a move, even
+  play alone cannot authorize a fresh start. For `displaced: true` the
+  API checks the member's lease names another live player and waits for
+  its pause even if its cached state already says paused. A player with no
+  grant also checks with the API after a move, even
   if the destination has dropped off the list. Its last position and order
   come from its own pause report when it reconnects.
 - `POST /v1/me/devices/{device_id}/commands` sends `play`, `pause`, `next`,
   `previous`, `volume` or `transfer` to another live device (`404` when it is
   not the member's or not live). At most 60 a minute per account. A command is
-  held 30 s and delivered once, by the target's next sync.
+  held 30 s and delivered once, by the target's next sync. Direct transfer
+  commands are only for legacy destinations.
 - `DELETE /v1/me/devices/{device_id}` signs a closing tab off. It is best
   effort, since a closed tab also lapses on its own.
 

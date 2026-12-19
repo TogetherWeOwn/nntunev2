@@ -56,6 +56,8 @@ function deviceStore() {
 			rows.set(self, mine);
 			const h = current;
 			if (h && mine.takenSeq !== h.seq) Object.assign(mine, { takenSeq: h.seq, taken: ++clock });
+			if (h?.delivered && h.destination === self && body.state) h.waits = paused(mine) ? [] : [self];
+			if (h && !h.delivered && answered(self, h.seq)) h.waits = h.waits.filter((id) => id !== self);
 			let start: Record<string, unknown> | undefined;
 			if (h && h.destination === self && !h.delivered && now - h.at < 30_000 && h.waits.every((wait) => answered(wait, h.seq))) {
 				h.delivered = true;
@@ -81,7 +83,8 @@ function deviceStore() {
 			post(target, body);
 		},
 		// As HANDOFF_SQL: 404 for a device that is not live (or a source with no track), 409 for a stale fallback.
-		handoff(to: string, { from, after, local }: { from: string; after?: number; local?: boolean }): { status: number; seq?: number } {
+		handoff(to: string, { from, after, local }: { from: string; after?: number; local: boolean }): { status: number; seq?: number } {
+			if (typeof local !== 'boolean') return { status: 400 };
 			if (!live(to) || !live(from) || !rows.get(from)?.state?.track_id) return { status: 404 };
 			const prev = current;
 			if (after !== undefined && (prev?.seq !== after || prev.delivered)) return { status: 409 };

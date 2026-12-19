@@ -112,7 +112,7 @@ export function createPlayerController(
 	const media = createMediaController(queue, {
 		...effects, browseCopy, streamFor, announce: announceQueue,
 		commit: (next, source) => commitQueue(next, 'replace', undefined, source),
-		reclaim: (displaced) => reclaim?.(displaced),
+		reclaim: (reason) => reclaim?.(reason),
 		prepare: browserPlayback ? async (id, current, publish, { retry, autoAdvance, retireSuperseded, onMissing } = {}) => {
 			const entry = browserSession;
 			if (!entry) return false;

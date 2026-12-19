@@ -71,6 +71,7 @@ pub struct Sync {
     pub state: Option<DeviceState>,
     pub queue: Option<DeviceQueue>,
     pub queue_of: Option<String>,
+    pub coordinated: bool,
 }
 
 /// A device's remaining queue, from its current entry on. `rev` is the device's own name for this exact list;
@@ -91,6 +92,8 @@ struct SyncBody {
     state: Option<StateBody>,
     queue: Option<DeviceQueue>,
     queue_of: Option<String>,
+    #[serde(default)]
+    coordinated: bool,
 }
 
 #[derive(Deserialize)]
@@ -139,7 +142,9 @@ impl Sync {
             }
         };
         if body.queue.as_ref().is_some_and(|queue| {
-            !is_valid_key_field(&queue.rev, MAX_QUEUE_REV_LEN) || !valid_queue(&queue.ids)
+            body.coordinated != queue.rev.starts_with("q3-")
+                || !is_valid_key_field(&queue.rev, MAX_QUEUE_REV_LEN)
+                || !valid_queue(&queue.ids)
         }) || body
             .queue_of
             .as_deref()
@@ -154,6 +159,7 @@ impl Sync {
             state,
             queue: body.queue,
             queue_of: body.queue_of,
+            coordinated: body.coordinated,
         })
     }
 }
@@ -316,8 +322,10 @@ pub struct Handoff {
     pub from: String,
     pub after: Option<i64>,
     /// This device is pushing its own selection, even if an earlier handoff took its previous one elsewhere.
-    #[serde(default)]
     pub local: bool,
+    /// A missing confirmation needs independent evidence before replacing a play.
+    #[serde(default)]
+    pub displaced: bool,
 }
 
 impl Handoff {
@@ -371,14 +379,52 @@ pub fn delivered_command(
     })
 }
 
-pub const UPSERT_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), evicted AS (DELETE FROM public.member_devices WHERE user_id = (SELECT id FROM account) AND device_id <> $2 AND device_id NOT IN (SELECT device_id FROM public.member_devices WHERE user_id = $1 AND device_id <> $2 AND seen_at > now() - interval '45 seconds' ORDER BY seen_at DESC, device_id LIMIT 7)), written AS (INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue, queue_rev) SELECT id, $2, $3, $4, $6, $7, $8, $9, CASE WHEN $5 THEN now() END, now(), CASE WHEN $10 THEN $11 END, CASE WHEN $10 THEN $12 END FROM account ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, seen_at = EXCLUDED.seen_at, queue = CASE WHEN $10 THEN EXCLUDED.queue ELSE d.queue END, queue_rev = CASE WHEN $10 THEN EXCLUDED.queue_rev ELSE d.queue_rev END, track_id = CASE WHEN $5 THEN EXCLUDED.track_id ELSE d.track_id END, position_ms = CASE WHEN $5 THEN EXCLUDED.position_ms ELSE d.position_ms END, paused = CASE WHEN $5 THEN EXCLUDED.paused ELSE d.paused END, volume = CASE WHEN $5 THEN EXCLUDED.volume ELSE d.volume END, state_at = CASE WHEN $5 THEN EXCLUDED.state_at ELSE d.state_at END WHERE d.seen_at <= now() - interval '250 milliseconds' RETURNING 1) SELECT (SELECT count(*) FROM account) AS accounts, (SELECT count(*) FROM written) AS written";
+pub const UPSERT_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), evicted AS (DELETE FROM public.member_devices WHERE user_id = (SELECT id FROM account) AND device_id <> $2 AND device_id NOT IN (SELECT device_id FROM public.member_devices WHERE user_id = $1 AND device_id <> $2 AND seen_at > now() - interval '45 seconds' ORDER BY seen_at DESC, device_id LIMIT 7)), written AS (INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue, queue_rev) SELECT id, $2, $3, $4, $6, $7, $8, $9, CASE WHEN $5 THEN now() END, now(), CASE WHEN $10 THEN $11 END, $12 FROM account ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, seen_at = EXCLUDED.seen_at, queue = CASE WHEN $10 THEN EXCLUDED.queue ELSE d.queue END, queue_rev = CASE WHEN $10 THEN EXCLUDED.queue_rev ELSE d.queue_rev END, track_id = CASE WHEN $5 THEN EXCLUDED.track_id ELSE d.track_id END, position_ms = CASE WHEN $5 THEN EXCLUDED.position_ms ELSE d.position_ms END, paused = CASE WHEN $5 THEN EXCLUDED.paused ELSE d.paused END, volume = CASE WHEN $5 THEN EXCLUDED.volume ELSE d.volume END, state_at = CASE WHEN $5 THEN EXCLUDED.state_at ELSE d.state_at END WHERE d.seen_at <= now() - interval '250 milliseconds' RETURNING 1) SELECT (SELECT count(*) FROM account) AS accounts, (SELECT count(*) FROM written) AS written";
 
-pub const LIST_SQL: &str = "SELECT device_id, label, kind, track_id, position_ms, paused, volume::int4 AS volume, device_id = $2 AS is_self, queue_rev, CASE WHEN device_id = $3 THEN queue END AS queue, GREATEST(0, (EXTRACT(EPOCH FROM now() - seen_at) * 1000)::bigint) AS seen_ago_ms, CASE WHEN state_at IS NULL THEN NULL ELSE GREATEST(0, (EXTRACT(EPOCH FROM now() - state_at) * 1000)::bigint) END AS state_ago_ms FROM public.member_devices WHERE user_id = $1 AND seen_at > now() - interval '45 seconds' ORDER BY device_id";
+pub const LIST_SQL: &str = r#"
+SELECT device_id, label, kind, track_id, position_ms, paused, volume::int4 AS volume, device_id = $2 AS is_self, queue_rev,
+    CASE WHEN device_id = $3 THEN queue END AS queue,
+    GREATEST(0, (EXTRACT(EPOCH FROM now() - seen_at) * 1000)::bigint) AS seen_ago_ms,
+    CASE WHEN state_at IS NULL THEN NULL ELSE
+    GREATEST(0, (EXTRACT(EPOCH FROM now() - state_at) * 1000)::bigint) END AS state_ago_ms
+FROM public.member_devices WHERE user_id = $1
+    AND COALESCE(queue_rev LIKE 'q3-%', FALSE) =
+    (SELECT (me.queue_rev LIKE 'q3-%') IS TRUE FROM public.member_devices me WHERE me.user_id = $1 AND me.device_id = $2)
+    AND seen_at > now() - interval '45 seconds' ORDER BY device_id
+"#;
 
 /// After the device's own report: records that this sync shows it the newest handoff, delivers that handoff to it when it
 /// is the destination and every device it waits on has paused on a later sync, and pops its commands. One statement, so a
 /// reply that shows a handoff also carries the pause that handoff queued for this device.
-pub const STEP_SQL: &str = "WITH h AS (SELECT seq, destination FROM public.member_handoffs WHERE user_id = $1), taken AS (UPDATE public.member_devices d SET taken_seq = h.seq, taken_at = now() FROM h WHERE d.user_id = $1 AND d.device_id = $2 AND d.taken_seq IS DISTINCT FROM h.seq RETURNING 1), delivered AS (UPDATE public.member_handoffs m SET delivered = TRUE, waits = ARRAY[m.destination] WHERE m.user_id = $1 AND m.destination = $2 AND NOT m.delivered AND m.created_at > now() - interval '30 seconds' AND NOT EXISTS (SELECT 1 FROM unnest(m.waits) AS w (device_id) LEFT JOIN public.member_devices d ON d.user_id = $1 AND d.device_id = w.device_id WHERE d.taken_seq IS NULL OR d.taken_seq < m.seq OR d.state_at IS NULL OR d.state_at <= d.taken_at OR NOT d.paused) RETURNING m.seq, m.source), popped AS (DELETE FROM public.device_commands WHERE user_id = $1 AND (target_device_id = $2 OR created_at <= now() - interval '30 seconds') RETURNING id, target_device_id, kind, args, created_at) SELECT h.seq, h.destination, delivered.seq AS delivered_seq, delivered.source = $2 AS resume, s.track_id, s.position_ms, s.queue, COALESCE((SELECT json_agg(json_build_object('id', id, 'kind', kind, 'args', args) ORDER BY id) FROM popped WHERE target_device_id = $2 AND created_at > now() - interval '30 seconds'), '[]')::text AS commands FROM (SELECT 1) AS one LEFT JOIN h ON TRUE LEFT JOIN delivered ON TRUE LEFT JOIN public.member_devices s ON s.user_id = $1 AND s.device_id = delivered.source";
+pub const STEP_SQL: &str = r#"
+WITH h AS (SELECT seq, destination FROM public.member_handoffs WHERE user_id = $1),
+taken AS (UPDATE public.member_devices d SET taken_seq = h.seq, taken_at = now() FROM h WHERE d.user_id = $1 AND d.device_id = $2 AND d.taken_seq IS DISTINCT FROM h.seq RETURNING 1),
+answered AS (
+    UPDATE public.member_handoffs m
+    SET waits = CASE WHEN d.paused THEN array_remove(m.waits, $2) ELSE ARRAY[$2::text] END
+    FROM public.member_devices d
+    WHERE m.user_id = $1 AND d.user_id = $1 AND d.device_id = $2
+      AND d.taken_seq = m.seq AND d.state_at > d.taken_at
+      AND ((m.delivered AND m.destination = $2 AND d.paused = ($2 = ANY(m.waits)))
+        OR (NOT m.delivered AND m.destination <> $2 AND d.paused AND $2 = ANY(m.waits)))
+),
+delivered AS (
+    UPDATE public.member_handoffs m SET delivered = TRUE, waits = ARRAY[m.destination]
+    WHERE m.user_id = $1 AND m.destination = $2 AND NOT m.delivered
+    AND EXISTS (SELECT 1 FROM public.member_devices src WHERE src.user_id = $1 AND src.device_id = m.source AND src.track_id IS NOT NULL)
+    AND m.created_at > now() - interval '30 seconds'
+    AND NOT EXISTS (SELECT 1 FROM unnest(m.waits) AS w (device_id)
+    LEFT JOIN public.member_devices d ON d.user_id = $1 AND d.device_id = w.device_id
+    WHERE d.taken_seq IS NULL OR d.taken_seq < m.seq OR d.state_at IS NULL OR d.state_at <= d.taken_at OR NOT d.paused)
+    RETURNING m.seq, m.source),
+popped AS (
+    DELETE FROM public.device_commands WHERE user_id = $1 AND (target_device_id = $2 OR created_at <= now() - interval '30 seconds') RETURNING id, target_device_id, kind, args, created_at)
+SELECT h.seq, h.destination, delivered.seq AS delivered_seq, delivered.source = $2 AS resume, s.track_id, s.position_ms, s.queue,
+    COALESCE((SELECT json_agg(json_build_object('id', id, 'kind', kind, 'args', args) ORDER BY id)
+    FROM popped WHERE target_device_id = $2 AND created_at > now() - interval '30 seconds'), '[]')::text AS commands
+FROM (SELECT 1) AS one LEFT JOIN h ON TRUE LEFT JOIN delivered ON TRUE
+    LEFT JOIN public.member_devices s ON s.user_id = $1 AND s.device_id = delivered.source
+"#;
 
 /// A remote picker can lag a move, but a local push always uses its own selection. Even a cached pause can
 /// predate that selection, so wait for the source to report again. STEP_SQL retains the delivered destination
@@ -388,11 +434,16 @@ WITH account AS MATERIALIZED (
     SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE
 ), named AS MATERIALIZED (
     SELECT d.user_id FROM public.member_devices d JOIN account ON account.id = d.user_id
-    WHERE d.device_id IN ($2, $3) AND d.seen_at > now() - interval '45 seconds'
+    WHERE d.device_id IN ($2, $3) AND d.queue_rev LIKE 'q3-%' AND d.seen_at > now() - interval '45 seconds'
+      AND (NOT $6 OR ($2 = $3 AND EXISTS (
+          SELECT 1 FROM public.playback_leases l JOIN public.member_devices peer
+            ON peer.user_id = l.user_id AND peer.device_id = l.session_id
+          WHERE l.user_id = $1 AND l.session_id <> $2 AND peer.track_id IS NOT NULL
+            AND peer.seen_at > now() - interval '45 seconds' AND peer.queue_rev LIKE 'q3-%')))
     GROUP BY d.user_id HAVING bool_or(d.device_id = $2) AND bool_or(d.device_id = $3 AND d.track_id IS NOT NULL)
 ), sounding AS MATERIALIZED (
     SELECT d.device_id FROM public.member_devices d WHERE d.user_id = $1 AND d.device_id <> $2
-      AND (NOT d.paused OR d.device_id IN (
+      AND (NOT d.paused OR ($6 AND d.device_id IN (SELECT session_id FROM public.playback_leases WHERE user_id = $1)) OR d.device_id IN (
           SELECT c.target_device_id FROM public.device_commands c
           WHERE c.user_id = $1 AND c.kind IN ('play', 'transfer') AND c.created_at > now() - interval '30 seconds'))
 ), made AS (
@@ -408,8 +459,6 @@ WITH account AS MATERIALIZED (
                     LEFT JOIN public.member_devices d ON d.user_id = m.user_id AND d.device_id = w.device_id
                     WHERE w.device_id <> $2 AND CASE WHEN m.delivered THEN w.device_id = m.destination
                         ELSE (d.taken_seq >= m.seq AND d.paused AND d.state_at > d.taken_at) IS NOT TRUE END
-                UNION SELECT m.destination WHERE m.delivered AND m.destination <> $2 AND EXISTS (
-                    SELECT 1 FROM public.member_devices p WHERE p.user_id = m.user_id AND p.device_id = m.destination)
                 ORDER BY 1
             ) FROM (SELECT CASE
                 WHEN NOT $5 AND m.delivered AND m.source = $3 AND m.destination <> $2
@@ -433,7 +482,15 @@ WITH account AS MATERIALIZED (
 SELECT (SELECT count(*) FROM named) AS named, (SELECT seq FROM made) AS seq
 "#;
 
-pub const COMMAND_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), purged AS (DELETE FROM public.device_commands WHERE user_id = $1 AND created_at <= now() - interval '30 seconds') INSERT INTO public.device_commands (user_id, target_device_id, kind, args, created_at) SELECT d.user_id, d.device_id, $3, $4::jsonb, now() FROM public.member_devices d JOIN account ON account.id = d.user_id WHERE d.device_id = $2 AND d.seen_at > now() - interval '45 seconds' RETURNING id";
+pub const COMMAND_SQL: &str = r#"
+WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE),
+purged AS (DELETE FROM public.device_commands WHERE user_id = $1 AND created_at <= now() - interval '30 seconds')
+INSERT INTO public.device_commands (user_id, target_device_id, kind, args, created_at)
+SELECT d.user_id, d.device_id, $3, $4::jsonb, now() FROM public.member_devices d JOIN account ON account.id = d.user_id
+WHERE d.device_id = $2
+    AND ($3 <> 'transfer' OR (d.queue_rev LIKE 'q3-%') IS NOT TRUE)
+    AND d.seen_at > now() - interval '45 seconds' RETURNING id
+"#;
 
 /// A device that says it is leaving is silent: no handoff waits on it any longer.
 pub const REMOVE_SQL: &str = "WITH gone AS (DELETE FROM public.member_devices WHERE user_id = $1 AND device_id = $2 RETURNING device_id) UPDATE public.member_handoffs SET waits = array_remove(waits, $2) WHERE user_id = $1 AND $2 = ANY(waits)";
@@ -533,6 +590,8 @@ mod tests {
         for bad in [
             json!({"queue": {"rev": "1", "ids": over}}),
             json!({"queue": {"rev": "", "ids": []}}),
+            json!({"queue": {"rev": "q3-a", "ids": []}}),
+            json!({"coordinated": true, "queue": {"rev": "q2-a", "ids": []}}),
             json!({"queue": {"rev": long_rev, "ids": []}}),
             json!({"queue": {"rev": "1", "ids": ["a b"]}}),
             json!({"queue": {"rev": "1", "ids": [], "at": 0}}),
@@ -612,24 +671,26 @@ mod tests {
     fn a_handoff_names_a_device_and_at_most_the_handoff_it_replaces() {
         let parse = |body: Value| Handoff::parse(body.to_string().as_bytes());
         assert_eq!(
-            parse(json!({"from": "tab-2"})),
+            parse(json!({"from": "tab-2", "local": false})),
             Some(Handoff {
                 from: "tab-2".into(),
                 after: None,
-                local: false
+                local: false,
+                displaced: false
             })
         );
         assert_eq!(
-            parse(json!({"from": "tab-2", "after": 7})).and_then(|h| h.after),
+            parse(json!({"from": "tab-2", "local": false, "after": 7})).and_then(|h| h.after),
             Some(7)
         );
         for bad in [
             json!({}),
-            json!({"from": ""}),
+            json!({"from": "tab-2"}),
+            json!({"from": "", "local": false}),
             json!({"from": "a/b"}),
-            json!({"from": "tab-2", "after": 0}),
-            json!({"from": "tab-2", "after": -1}),
-            json!({"from": "tab-2", "after": "7"}),
+            json!({"from": "tab-2", "local": false, "after": 0}),
+            json!({"from": "tab-2", "local": false, "after": -1}),
+            json!({"from": "tab-2", "local": false, "after": "7"}),
             json!({"from": "tab-2", "to": "tab-3"}),
             json!(["tab-2"]),
         ] {

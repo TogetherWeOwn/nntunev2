@@ -39,7 +39,7 @@ export type MediaSelection = {
 	 * Ask Connect to arrange a start after the previous player stops. A missing play requires corroboration
 	 * from another device. Undefined if there is no handoff to make.
 	 */
-	reclaim?: (displaced: boolean) => Promise<void> | undefined;
+	reclaim?: (reason: 'resume' | 'missing' | 'start') => Promise<void> | undefined;
 };
 
 const REPEAT_KEY = 'nntune:library-repeat:v1';
@@ -259,13 +259,15 @@ export function createMediaController(
 			const id = currentTrack(base)?.id;
 			if (!selectedSource()) {
 				const evidence = id && queue.sourceForQueuedPlay(id);
-				if (evidence) return (!refused && selection.reclaim?.(false)) || playSelected(base, base.currentIndex, evidence);
+				if (evidence) return (!refused && selection.reclaim?.('start')) || playSelected(base, base.currentIndex, evidence);
 			} else if (id) {
+				const held = !refused && selection.reclaim?.('resume');
+				if (held) return held;
 				const target = transportTarget();
 				if (target && (target.audio.paused || target.audio.ended) && !target.audio.error) {
 					if (grantBusy()) return Promise.resolve();
 					return preparePlay(id, target.matches, () => startCurrent(false),
-						{ retry: true, refused: refused ?? (() => selection.reclaim?.(true)) });
+						{ retry: true, refused: refused ?? (() => selection.reclaim?.('missing')) });
 				}
 			}
 		}

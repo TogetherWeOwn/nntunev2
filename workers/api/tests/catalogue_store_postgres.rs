@@ -2612,7 +2612,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
             let fresh = &fresh;
             async move {
                 db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '1 second' WHERE user_id = ANY($1)", &[both]).await.map_err(|e| e.to_string())?;
-                let body = format!(r#"{{"device_id":"{id}","label":"Device {id}","kind":"phone"{state}}}"#);
+                let body = format!(r#"{{"device_id":"{id}","label":"Device {id}","kind":"phone","coordinated":true{state}}}"#);
                 let sync = Sync::parse(body.as_bytes()).ok_or("sync body")?;
                 match fresh().await?.device_sync(&user, &sync).await.map_err(|_| "sync failed")? {
                     SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
@@ -2625,7 +2625,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         let idle = r#","state":{"track_id":null,"position_ms":0,"paused":true,"volume":70}"#.to_string();
         let handoff = |user: &str, to: &str, from: &str, after: Option<i64>| {
             let (user, to) = (user.to_owned(), to.to_owned());
-            let request = Handoff { from: from.to_owned(), after, local: false };
+            let request = Handoff { from: from.to_owned(), after, local: false, displaced: false };
             let fresh = &fresh;
             async move { fresh().await?.device_handoff(&user, &to, &request).await.map_err(|_| "handoff failed".to_string()) }
         };
@@ -2636,7 +2636,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         };
         let check = |ok: bool, what: &str| if ok { Ok(()) } else { Err(what.to_string()) };
 
-        sync(&alice, "phone", &format!(r#"{},"queue":{{"rev":"3-a","ids":["t1","t2","t1"]}}"#, playing("t1", 9_000))).await?;
+        sync(&alice, "phone", &format!(r#"{},"queue":{{"rev":"q3-a","ids":["t1","t2","t1"]}}"#, playing("t1", 9_000))).await?;
         sync(&alice, "computer", &idle).await?;
         sync(&alice, "fresh", &idle).await?;
         sync(&bob, "other", &playing("t9", 1)).await?;
@@ -2705,13 +2705,13 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
 
         // A paused row may be older than a local selection. Losing the POST reply must still send the source a pause.
         sync(&alice, "phone", &paused("ed05a", 10_000)).await?;
-        let push = Handoff { from: "phone".into(), after: None, local: true };
+        let push = Handoff { from: "phone".into(), after: None, local: true, displaced: false };
         let request = fresh().await?.device_handoff(&alice, "computer", &push).await.map_err(|_| "push")?;
         check(request == HandoffOutcome::Accepted(7) && waits().await? == ["phone"], "even a cached pause needs a fresh report")?;
         check(sync(&alice, "computer", &idle).await?.commands.is_empty(), "a cached selection cannot start")?;
         check(kinds(&sync(&alice, "phone", &playing("ed05b", 26_900)).await?) == [("pause".into(), None)], "pause without a POST reply")?;
         check(sync(&alice, "computer", &idle).await?.commands.is_empty(), "a delayed report cannot confirm silence")?;
-        let order = r#","queue":{"rev":"q2-order","ids":["ed05b","ed25a","ed05a","ed05b"]}"#;
+        let order = r#","queue":{"rev":"q3-order","ids":["ed05b","ed25a","ed05a","ed05b"]}"#;
         sync(&alice, "phone", &format!("{}{order}", paused("ed05b", 27_000))).await?;
         let delivered = sync(&alice, "computer", &idle).await?;
         check(kinds(&delivered) == [("transfer".into(), Some(7))] && delivered.commands[0].args ==
@@ -2734,6 +2734,43 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         check(kinds(&resumed) == [("transfer".into(), Some(9))] && resumed.commands[0].args["position_ms"] == 78_100 &&
             resumed.commands[0].args["queue"] == delivered.commands[0].args["queue"], "resume the last position and order")?;
 
+        // A post-delivery pause releases the wait even if the tab never sends DELETE.
+        sync(&alice, "phone", &paused("ed05b", 79_000)).await?;
+        check(waits().await?.is_empty(), "a pause after delivery clears the destination")?;
+        db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '1 day' WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?;
+        sync(&alice, "new-source", &playing("t2", 27_000)).await?;
+        sync(&alice, "new-target", &idle).await?;
+        check(handoff(&alice, "new-target", "new-source", None).await? == HandoffOutcome::Accepted(10), "fresh pair")?;
+        check(waits().await? == ["new-source"], "the old tab's confirmed pause survives eviction")?;
+        sync(&alice, "new-source", &paused("t2", 27_000)).await?;
+        sync(&alice, "new-source", &paused("t2", 27_000)).await?;
+        let moved = sync(&alice, "new-target", &idle).await?;
+        check(kinds(&moved) == [("transfer".into(), Some(10))] && moved.commands[0].args["position_ms"] == 27_000, "fresh pair starts")?;
+        sync(&alice, "new-target", &paused("t2", 28_000)).await?;
+
+        // A listed peer, even with a track, is not proof of displacement. The member's lease must name it.
+        let reclaim = Handoff { from: "new-target".into(), after: None, local: false, displaced: true };
+        let request = || async {
+            fresh().await?.device_handoff(&alice, "new-target", &reclaim).await.map_err(|_| "reclaim failed".to_string())
+        };
+        check(request().await? == HandoffOutcome::Unknown, "no lease cannot prove displacement")?;
+        db.execute("INSERT INTO public.playback_leases (user_id, session_id, track_id, play_id, epoch, expires_at, updated_at) VALUES ($1,'new-target','t2','test-play',1,200,100)", &[&alice]).await.map_err(|e| e.to_string())?;
+        check(request().await? == HandoffOutcome::Unknown, "a missing confirmation from the owner fails closed")?;
+        db.execute("UPDATE public.playback_leases SET session_id = 'new-source' WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?;
+        check(request().await? == HandoffOutcome::Accepted(11) && waits().await? == ["new-source"], "a confirmed takeover needs silence even with a cached pause")?;
+        sync(&alice, "new-source", &paused("t2", 30_000)).await?;
+        sync(&alice, "new-source", &paused("t2", 30_000)).await?;
+        check(kinds(&sync(&alice, "new-target", &paused("t2", 28_000)).await?) == [("play".into(), Some(11))], "resume the displaced selection")?;
+
+        // Legacy players start pulls locally and can truncate a queue. Only compatible peers may offer a move.
+        let legacy = Sync::parse(br#"{"device_id":"old","label":"Legacy","kind":"phone","state":{"track_id":"t1","position_ms":0,"paused":true,"volume":70}}"#).ok_or("legacy sync")?;
+        let SyncOutcome::Synced(view) = fresh().await?.device_sync(&alice, &legacy).await.map_err(|_| "legacy store")? else { return Err("legacy throttle".into()) };
+        check(view.devices.iter().all(|d| d.is_self), "no legacy pull from a coordinated device")?;
+        check(!sync(&alice, "new-target", &idle).await?.devices.iter().any(|d| d.device_id == "old"), "no coordinated pull from legacy")?;
+        check(handoff(&alice, "new-source", "old", None).await? == HandoffOutcome::Unknown, "no legacy source")?;
+        check(handoff(&alice, "old", "new-source", None).await? == HandoffOutcome::Unknown, "no legacy destination")?;
+        let direct = nntune_api::member_devices::Command::parse(br#"{"kind":"transfer","args":{"track_id":"t1","position_ms":0,"paused":false,"queue":["t1"]}}"#).ok_or("legacy transfer")?;
+        check(!fresh().await?.device_command(&alice, "new-source", &direct).await.map_err(|_| "legacy command")?, "no direct transfer into a coordinated player")?;
 
         db.execute("DELETE FROM public.users WHERE id = $1", &[&alice]).await.map_err(|e| e.to_string())?;
         let left: i64 = db.query_one("SELECT count(*) FROM public.member_handoffs WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?.get(0);
