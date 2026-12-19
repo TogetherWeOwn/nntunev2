@@ -8,6 +8,8 @@ export class ApiError extends Error {
 	retryAfterSeconds?: number;
 	requestId?: string;
 	siteKey?: string;
+	/** The decoded error body, unvalidated, for callers that read a typed reason from it. */
+	body?: unknown;
 
 	constructor(
 		status: number,
