@@ -28,6 +28,7 @@ CREATE ROLE fixture_observer LOGIN;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO fixture_observer;
 ALTER ROLE fixture_observer SET log_statement = 'all';
 SQL
+db -f "$repo/containers/mb-import/tests/placement_fixture.sql" -f "$repo/containers/mb-import/tests/placement_local.sql"
 
 mkdir "$scratch/curated"
 python3 -I - "$repo/containers/mb-import/tests/expected" "$scratch" <<'PY'
@@ -108,6 +109,8 @@ expect_readiness 0 evidence 'track: ok cursor=4 rows=4 dlq=0' \
 grep -Fq "EXECUTE release_search(convert_from(decode('612072656c65617365', 'hex'), 'UTF8'));" \
   "$scratch/postgres.log"
 echo 'ok: PostgreSQL received the normalized release search term'
+
+grep -Fq "EXECUTE release_recordings('55555555-5555-4555-8555-555555555555', false);" "$scratch/postgres.log"
 
 echo '=== Wrong evidence against completed import ==='
 expect_readiness 1 mismatch 'url: mismatch cursor=None rows=5 dlq=0' \

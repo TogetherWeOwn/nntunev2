@@ -92,7 +92,7 @@ def psql(root):
             if not re.search(r"WHERE id\s*=\s*1 AND last_packet\s*<\s*[0-9]+", sql):
                 raise RuntimeError("state seed lost forward-only predicate")
             state["last_packet"] = max(state["last_packet"], sequence)
-        else:
+        elif "UPDATE public.nntune_placement_gate_v1 SET writer=" not in sql:
             raise RuntimeError("unsupported SQL: " + sql)
         state_path.write_text(json.dumps(state))
     return 0

@@ -620,6 +620,8 @@ jobs:
         run: python3 containers/mb-import/tests/test_recording_display_title_load.py
       - name: Run mb-import release barcode loader tests
         run: python3 containers/mb-import/tests/test_release_barcode_load.py
+      - name: Run mb-import release disambiguation extraction tests
+        run: python3 containers/mb-import/tests/test_release_disambiguation_load.py ExtractTest
       - name: Run offline MusicBrainz source projection tests
         run: python3 -B containers/mb-import/tests/test_live_source.py
       - name: Run offline MusicBrainz checkpoint tests
@@ -1302,7 +1304,7 @@ jobs:
       - name: Apply mirror migrations
         run: |
           psql "host=localhost port=5432 user=postgres dbname=postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntune_mb_import_scratch'
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql -f migrations/0071_mb_url_link_indexes.sql -f migrations/0077_mb_search_views.sql -f migrations/0078_mb_suggest_indexes.sql -f migrations/0079_mb_drop_narrow_prefix_indexes.sql -f migrations/0080_mb_release_artist_covering_index.sql -f migrations/0081_mb_search_track_next.sql -f migrations/0083_mb_search_track_swap.sql -f migrations/0086_mb_recording_credit.sql -f migrations/0087_mb_mirror_extras.sql -f migrations/0088_mb_recording_display_title.sql -f migrations/0091_mb_release_barcode.sql -f migrations/0097_mb_release_label_by_label.sql -f migrations/0100_mb_credit_and_year_indexes.sql -f migrations/0105_mb_track_title.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0064_mb_cc0_refresh_state.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql -f migrations/0071_mb_url_link_indexes.sql -f migrations/0077_mb_search_views.sql -f migrations/0078_mb_suggest_indexes.sql -f migrations/0079_mb_drop_narrow_prefix_indexes.sql -f migrations/0080_mb_release_artist_covering_index.sql -f migrations/0081_mb_search_track_next.sql -f migrations/0083_mb_search_track_swap.sql -f migrations/0086_mb_recording_credit.sql -f migrations/0087_mb_mirror_extras.sql -f migrations/0088_mb_recording_display_title.sql -f migrations/0091_mb_release_barcode.sql -f migrations/0097_mb_release_label_by_label.sql -f migrations/0100_mb_credit_and_year_indexes.sql -f migrations/0105_mb_track_title.sql -f migrations/0111_mb_release_disambiguation.sql -f migrations/0112_mb_release_group_title_prefix.sql -f migrations/0113_mb_artist_title_indexes.sql -f migrations/0114_mb_search_album_pair.sql -f migrations/0118_mb_title_confirmation.sql -f migrations/0119_mb_search_edition.sql
         env:
           DATABASE_URL: host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch
           PGOPTIONS: '-c search_path=public,pg_catalog'
@@ -1349,6 +1351,15 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -d postgres -c 'DROP SCHEMA mb_pruned CASCADE'
           assert_refused -d postgres
           assert_refused -d postgres -v compact_expected_checkpoint="101|31|$snapshot_sha256"
+      - name: Prove release disambiguation loads in a separate scratch database
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGDATABASE: nntune_mb_disambiguation_ci
+        run: |
+          createdb "$PGDATABASE"
+          python3 -B containers/mb-import/tests/test_release_disambiguation_load.py -v LoadTest
       - name: Prove the extra-table loader on a disposable mirror
         env:
           MB_EXTRAS_TEST_POSTGRES: disposable-ci
@@ -1358,12 +1369,19 @@ jobs:
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
         run: python3 -B containers/mb-import/tests/test_staging_replay_deploy.py MirrorPostgresTest
+      # The local publisher checks the address seen by PostgreSQL. A forwarded port is not loopback there.
       - name: Prove Live Data Feed replay on a disposable mirror
         env:
-          MB_REFRESH_TEST_POSTGRES: disposable-ci
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: >-
-          python3 -B containers/mb-import/tests/test_live_replay.py
+          docker run --rm --network "container:$POSTGRES_CONTAINER"
+          -e MB_REFRESH_TEST_POSTGRES=disposable-ci
+          -v "$GITHUB_WORKSPACE:/src:ro" mb-import:ci
+          python3 -B /src/containers/mb-import/tests/test_live_replay.py -v
+          ReplayTest.test_postgres_waits_for_publication_and_blocks_new_admission
           ReplayTest.test_postgres_rollback_retry_and_replay_noop
+          ReplayTest.test_postgres_recheck_requires_a_matching_publication
+          ReplayTest.test_postgres_replay_keeps_each_release_disambiguation
           ReplayTest.test_postgres_link_backfill_lets_replay_remove_backfilled_links
           ReplayTest.test_postgres_titles_reach_a_store_seeded_without_names
           ReplayTest.test_postgres_replay_stops_only_while_the_mirror_may_hold_unconfirmed_titles

@@ -1,4 +1,4 @@
-use super::{Entity, Kind, MbRepo, Recording, RepoError, SearchHit, SuccessCache};
+use super::{Entity, Kind, MbRepo, Recording, RepoError, SearchHit, SuccessCache, TrackTitles};
 use std::cell::RefCell;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
@@ -81,6 +81,7 @@ impl MbRepo for FakePagedRepo {
     async fn release_recordings(
         &self,
         _release_mbid: &str,
+        _titles: TrackTitles,
     ) -> Result<Option<Vec<Recording>>, RepoError> {
         Ok(None)
     }

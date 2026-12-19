@@ -95,6 +95,7 @@ case "$sql" in
     printf '%s\n' "$end" ;;
   *"INSERT INTO mb_import_cursor"*) : ;;
   *"UPDATE mb_import_state SET last_packet"*) : ;;
+  *"UPDATE public.nntune_placement_gate_v1 SET writer="*) : ;;
   *FAKE_CAPTURE_SELFTEST*) printf 'selftest-ok\n' ;;
   *) echo "fake-psql: unrecognised SQL (invocation $id)" >&2; exit 3 ;;
 esac
