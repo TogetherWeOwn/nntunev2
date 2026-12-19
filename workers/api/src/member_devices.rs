@@ -380,12 +380,9 @@ pub const LIST_SQL: &str = "SELECT device_id, label, kind, track_id, position_ms
 /// reply that shows a handoff also carries the pause that handoff queued for this device.
 pub const STEP_SQL: &str = "WITH h AS (SELECT seq, destination FROM public.member_handoffs WHERE user_id = $1), taken AS (UPDATE public.member_devices d SET taken_seq = h.seq, taken_at = now() FROM h WHERE d.user_id = $1 AND d.device_id = $2 AND d.taken_seq IS DISTINCT FROM h.seq RETURNING 1), delivered AS (UPDATE public.member_handoffs m SET delivered = TRUE, waits = ARRAY[m.destination] WHERE m.user_id = $1 AND m.destination = $2 AND NOT m.delivered AND m.created_at > now() - interval '30 seconds' AND NOT EXISTS (SELECT 1 FROM unnest(m.waits) AS w (device_id) LEFT JOIN public.member_devices d ON d.user_id = $1 AND d.device_id = w.device_id WHERE d.taken_seq IS NULL OR d.taken_seq < m.seq OR d.state_at IS NULL OR d.state_at <= d.taken_at OR NOT d.paused) RETURNING m.seq, m.source), popped AS (DELETE FROM public.device_commands WHERE user_id = $1 AND (target_device_id = $2 OR created_at <= now() - interval '30 seconds') RETURNING id, target_device_id, kind, args, created_at) SELECT h.seq, h.destination, delivered.seq AS delivered_seq, delivered.source = $2 AS resume, s.track_id, s.position_ms, s.queue, COALESCE((SELECT json_agg(json_build_object('id', id, 'kind', kind, 'args', args) ORDER BY id) FROM popped WHERE target_device_id = $2 AND created_at > now() - interval '30 seconds'), '[]')::text AS commands FROM (SELECT 1) AS one LEFT JOIN h ON TRUE LEFT JOIN delivered ON TRUE LEFT JOIN public.member_devices s ON s.user_id = $1 AND s.device_id = delivered.source";
 
-/// Lock the member's handoff to choose the next sequence and effective source together. A local push always
-/// uses its own selection. A remote picker can still show the old source after a move, so follow that move.
-/// Even a cached pause can predate a new selection. Require the source's post-pause report before delivery.
-///
-/// On delivery STEP_SQL replaces the answered waits with the one device now allowed to start. An absent row
-/// cannot answer. Keep waiting across evictions and replacements until a new report or an explicit sign-off.
+/// A remote picker can lag a move, but a local push always uses its own selection. Even a cached pause can
+/// predate that selection, so wait for the source to report again. STEP_SQL retains the delivered destination
+/// as a possible player across eviction until a fresh report or explicit sign-off.
 pub const HANDOFF_SQL: &str = r#"
 WITH account AS MATERIALIZED (
     SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE

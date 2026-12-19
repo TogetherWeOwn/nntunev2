@@ -5678,7 +5678,8 @@ impl Store for PgStore {
         destination: &str,
         handoff: &crate::member_devices::Handoff,
     ) -> Result<crate::member_devices::HandoffOutcome, StoreError> {
-        use crate::member_devices::{HandoffOutcome, HANDOFF_SQL};
+        use crate::member_devices::{Handoff, HandoffOutcome, HANDOFF_SQL};
+        let Handoff { from, after, local } = handoff;
         Self::bounded(
             async {
                 let db = self.connect().await?;
@@ -5688,9 +5689,9 @@ impl Store for PgStore {
                         &[
                             (&user_id, Type::TEXT),
                             (&destination, Type::TEXT),
-                            (&handoff.from, Type::TEXT),
-                            (&handoff.after, Type::INT8),
-                            (&handoff.local, Type::BOOL),
+                            (from, Type::TEXT),
+                            (after, Type::INT8),
+                            (local, Type::BOOL),
                         ],
                     )
                     .await
