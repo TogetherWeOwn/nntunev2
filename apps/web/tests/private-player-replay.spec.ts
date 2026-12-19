@@ -13,9 +13,9 @@ test('Play replays the ended final private track with repeat off', async ({ page
 	const fixture = await mockInvitedLibraryPlayback(page, origin, {
 		libraryItems: () => [track], playableTrackId: () => track.id, audio: tone.body
 	});
-	const grants: string[] = [];
+	const grants: unknown[] = [];
 	page.on('request', (request) => {
-		if (request.url() === origin + player.plays) grants.push(request.postDataJSON()?.track_id);
+		if (request.url() === origin + player.plays) grants.push(request.postDataJSON());
 	});
 	const transport = page.getByRole('region', { name: 'Player', exact: true });
 	const play = transport.getByRole('button', { name: 'Play', exact: true });
@@ -51,6 +51,8 @@ test('Play replays the ended final private track with repeat off', async ({ page
 	await expect(audio).toHaveJSProperty('currentSrc', source);
 	expect(await audio.evaluate((node, { node: original }) => node === original, replay)).toBe(true);
 	expect(await replay.evaluate(({ reloadEvents }) => reloadEvents), 'Replay should keep the attached decoder loaded').toEqual([]);
-	expect(grants).toEqual([track.id]);
+	const [sessionId, playId] = source.split('/').slice(-2);
+	const start = { track_id: track.id, session_id: sessionId };
+	expect(grants).toStrictEqual([start, { ...start, play_id: playId }]);
 	await replay.dispose();
 });
