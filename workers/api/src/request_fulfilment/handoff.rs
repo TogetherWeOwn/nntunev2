@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use futures_util::{Stream, StreamExt};
 use nntune_music_source::transport::HttpRequest;
 use nntune_music_source::{MusicSourceConfig, SignedLink};
@@ -11,8 +13,8 @@ use super::pull::{check_size, hex, refuse, verify_flac_stream};
 use super::stored_import::{self, decoded, delivered, Imported};
 use super::{download_request, held_to, verify_stream, VerifiedFile};
 use super::{
-    Checked, Entry, FileProgress, HandoffError, IngestHandoff, IngestStatus, Playing, PulledFile,
-    Released, Staged, Target,
+    Checked, Entry, FileProgress, HandoffError, IngestHandoff, IngestStatus, PulledFile, Released,
+    Staged, Target,
 };
 
 const LINK_REUSE_SECS: u64 = 120;
@@ -72,10 +74,16 @@ pub trait IngestSink {
     }
     async fn playing(
         &self,
-        _targets: &[Target],
+        _wanted: &[(Target, Option<String>)],
         _limit: usize,
-    ) -> Result<Vec<Playing>, HandoffError> {
+    ) -> Result<Vec<Vec<String>>, HandoffError> {
         Ok(Vec::new())
+    }
+    async fn positions(
+        &self,
+        _release: &str,
+    ) -> Result<Option<BTreeMap<(u32, u32), String>>, HandoffError> {
+        Ok(None)
     }
     async fn unstage(&self, _tickets: &[String]) -> Result<(), HandoffError> {
         Ok(())
@@ -225,10 +233,17 @@ where
 
     async fn playing(
         &self,
-        targets: &[Target],
+        wanted: &[(Target, Option<String>)],
         limit: usize,
-    ) -> Result<Vec<Playing>, HandoffError> {
-        self.sink.playing(targets, limit).await
+    ) -> Result<Vec<Vec<String>>, HandoffError> {
+        self.sink.playing(wanted, limit).await
+    }
+
+    async fn positions(
+        &self,
+        release: &str,
+    ) -> Result<Option<BTreeMap<(u32, u32), String>>, HandoffError> {
+        self.sink.positions(release).await
     }
 
     async fn unstage(&self, tickets: &[String]) -> Result<(), HandoffError> {

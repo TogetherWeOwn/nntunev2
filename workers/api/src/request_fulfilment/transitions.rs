@@ -14,6 +14,7 @@ pub(super) fn transition(mut job: Job, to: State, due: i64, now: i64) -> Job {
     if to == State::Playable {
         job.releasing = None;
     }
+    job.settle = None;
     job.state = to;
     job.attempts = 0;
     job.due_at = due;

@@ -966,6 +966,25 @@ async fn a_held_request_finishes_from_the_catalogue_once_and_only_while_it_waits
     let owner_only = PgFulfilmentStore::for_owner(connect().await, "st-owner".into());
     assert_eq!(mine(owner_only.held(10_000).await.unwrap()), ["st-own"]);
 
+    // A finished walk puts its job behind the others without a new version;
+    // a mark at a version another writer has moved past is dropped.
+    let walk = |id: &str, version, at| FulfilmentJob {
+        version,
+        settle: Some(super::Settle { at, after: None }),
+        ..job(id, "recording", REC, Origin::Human)
+    };
+    let marks = [walk("st-failed", 0, NOW + 1), walk("st-held", 7, NOW + 1)];
+    store.walked(&marks).await.unwrap();
+    assert_eq!(
+        mine(store.held(10_000).await.unwrap()),
+        ["st-held", "st-other", "st-own", "st-stale", "st-failed"]
+    );
+    let marked =
+        "SELECT string_agg(request_id || ':' || version || ':' || (job->'settle')::text, ',') \
+                  FROM fulfilment_jobs WHERE request_id LIKE 'st-%' AND job ? 'settle'";
+    let marked = text(&observer, marked).await;
+    assert_eq!(marked, format!("st-failed:0:{{\"at\": {}}}", NOW + 1));
+
     // The release lists every recording but `st-other`'s, and plays each.
     let tracks: Vec<_> = (1..=8)
         .map(|n| nntune_music_source::MbListedTrack {
@@ -986,7 +1005,7 @@ async fn a_held_request_finishes_from_the_catalogue_once_and_only_while_it_waits
         ingest: Default::default(),
         settings: Default::default(),
     };
-    deps.ingest.catalogue = vec![super::Playing {
+    deps.ingest.catalogue = vec![super::memory::Playing {
         release: release.into(),
         positions: positions.collect(),
     }];
@@ -1039,6 +1058,120 @@ async fn a_held_request_finishes_from_the_catalogue_once_and_only_while_it_waits
     assert_eq!(
         told,
         "st-failed:st-a,st-held:st-a,st-own:st-owner,st-stale:st-a"
+    );
+    let marked = "SELECT count(*)::text FROM fulfilment_jobs \
+                  WHERE request_id LIKE 'st-%' AND job ? 'settle'";
+    assert_eq!(
+        text(&observer, marked).await,
+        "0",
+        "a settled job keeps no mark"
+    );
+
+    catalogue_answers_each_walk(&observer, &rec).await;
+}
+
+/// The catalogue's own answer to a tick: for each held target, the releases
+/// where a released track of the owner's plays it, in id order after the
+/// release its walk passed, and the tickets of one release.
+async fn catalogue_answers_each_walk(observer: &Client, rec: &dyn Fn(u32) -> String) {
+    use super::published::{playing, tickets};
+    use super::{Target, TargetKind};
+
+    let (environment, library) = (
+        "5e770000-0000-4000-8000-0000000000e1",
+        "5e770000-0000-4000-8000-0000000000e2",
+    );
+    let release = |n: u32| format!("5e770000-0000-4000-8000-0000000002{n:02}");
+    // Release, position, recording, owner, library, accepted: A, B and C are
+    // the owner's; D waits unreleased, E is in another library, F is
+    // another account's.
+    let (x, y) = (rec(1), rec(2));
+    let other = "5e770000-0000-4000-8000-0000000000e3";
+    let rows = [
+        (1, 1, &x, "st-owner", library, 1),
+        (2, 1, &x, "st-owner", library, 2),
+        (3, 1, &x, "st-owner", library, 3),
+        (3, 2, &y, "st-owner", library, 4),
+        (4, 1, &x, "st-owner", library, -5),
+        (5, 1, &x, "st-owner", other, 6),
+        (6, 1, &x, "st-a", library, 7),
+    ];
+    let mut seed = "SET session_replication_role = replica;
+        CREATE TABLE IF NOT EXISTS public.catalogue_s3_sources (track_id UUID PRIMARY KEY,
+          source_job_id TEXT, accepted_seq BIGINT NOT NULL, object_id UUID NOT NULL);"
+        .to_owned();
+    for (n, (at, track_no, recording, user, library, seq)) in (1..).zip(rows) {
+        let (track, object) = (
+            format!("5e770000-0000-4000-8000-0000000003{n:02}"),
+            format!("5e770000-0000-4000-8000-0000000004{n:02}"),
+        );
+        seed += &format!(
+            "INSERT INTO tracks (id, mbid, release_id, title, medium_no, track_no)
+               VALUES ('{track}', '{recording}', '{}', 'Song', 1, {track_no});
+             INSERT INTO ingest_jobs (id, user_id, idempotency_key, status)
+               VALUES ('pc-{n}', '{user}', 'pc-{n}', 'done');
+             INSERT INTO catalogue_s3_sources VALUES ('{track}', 'pc-{n}', {seq}, '{object}');
+             INSERT INTO storage_validated_digest_winners (object_id, environment_id, library_id,
+                 plaintext_bytes, plaintext_sha256, root_version_id, retain_until)
+               VALUES ('{object}', '{environment}', '{library}', 1000,
+                 decode(lpad(to_hex({n}), 64, '0'), 'hex'), '{object}', now() + interval '1 day');
+             INSERT INTO storage_validated_digest_references (environment_id, library_id, reference_id, object_id)
+               VALUES ('{environment}', '{library}', '{track}', '{object}');",
+            release(at)
+        );
+    }
+    seed += "SET session_replication_role = origin;";
+    observer.batch_execute(&seed).await.unwrap();
+
+    let target = |kind, mbid: &str| Target {
+        kind,
+        mbid: mbid.to_owned(),
+    };
+    let (a, c) = (release(1), release(3));
+    let wanted = [
+        (target(TargetKind::Recording, &x.to_uppercase()), None),
+        (target(TargetKind::Recording, &x), Some(a.clone())),
+        (target(TargetKind::Release, &c), None),
+        (target(TargetKind::Recording, &y), Some(c.clone())),
+        (target(TargetKind::Recording, "not-an-id"), None),
+        (
+            target(TargetKind::Recording, &x),
+            Some("not-an-id".to_owned()),
+        ),
+    ];
+    let mut reader = connect().await;
+    let tx = reader.transaction().await.unwrap();
+    let scope = ("st-owner", environment, library);
+    let ids = |ns: &[u32]| ns.iter().map(|&n| release(n)).collect::<Vec<_>>();
+    assert_eq!(
+        playing(&tx, scope, &wanted, 8).await.unwrap(),
+        [
+            ids(&[1, 2, 3]),
+            ids(&[2, 3]),
+            ids(&[3]),
+            ids(&[]),
+            ids(&[]),
+            ids(&[1, 2, 3])
+        ]
+    );
+    assert_eq!(
+        playing(&tx, scope, &wanted, 2).await.unwrap(),
+        [
+            ids(&[1, 2]),
+            ids(&[2, 3]),
+            ids(&[3]),
+            ids(&[]),
+            ids(&[]),
+            ids(&[1, 2])
+        ]
+    );
+    let mut on_c = tickets(&tx, scope, &c).await.unwrap();
+    on_c.sort();
+    assert_eq!(on_c, ["pc-3", "pc-4"]);
+    let unreleased = tickets(&tx, scope, &release(4)).await.unwrap();
+    assert!(
+        unreleased.is_empty(),
+        "an unreleased track has no ticket here"
     );
 }
 

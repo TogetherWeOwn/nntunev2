@@ -328,9 +328,11 @@ function flac({ pcm, rate, channels }, { bits = 16, block = 4096, tags = [], pic
     head.writeUIntBE(body.length, 1, 3);
     parts.push(head, body);
   });
+  const rateCode = { 8000: 4, 44100: 9, 48000: 10 }[rate];
+  assert.ok(rateCode, `unsupported fixture rate ${rate}`);
   for (let f = 0, start = 0; start < frames; f++, start += block) {
     const n = Math.min(block, frames - start);
-    const head = [0xff, 0xf8, 0x70 | (rate === 48000 ? 0xa : 0x9), ((channels - 1) << 4) | ((bits === 24 ? 6 : 4) << 1),
+    const head = [0xff, 0xf8, 0x70 | rateCode, ((channels - 1) << 4) | ((bits === 24 ? 6 : 4) << 1),
       ...frameNumber(f), (n - 1) >> 8, (n - 1) & 0xff];
     head.push(crc8(head));
     const body = Buffer.alloc(channels * (1 + n * width));
@@ -856,14 +858,17 @@ test('new FLAC imports store exact audio once and publish each release on its ow
   // A two-disc album whose 1-2 and 2-1 are different recordings both titled
   // "Echo", of one length. Each original comes from the generator, a channel
   // independent of the source; Sonari's files are other encodings of them.
+  // The request cases decode each stereo tone many times in debug Wasm.
+  // Keep their duration at 8 kHz and retain 44.1 kHz for rollout, seeks and multipart.
+  const albumRate = 8000;
   let codeNo = 0;
   // A track is [disc, no, title, wave], or a track of another release whose
   // recording and audio it shares at [disc, no].
-  const album = (name, specs, coded = () => false) => {
+  const album = (name, specs, coded = () => false, rate = albumRate) => {
     const r = release(name);
     r.tracks = specs.map(([disc, no, title, wave], i) => typeof title === 'object'
       ? { ...title, disc, no, sent: undefined }
-      : { disc, no, title, ms: 2000, recording: randomUUID(), pcm: samples({ seconds: 2, wave }),
+      : { disc, no, title, ms: 2000, recording: randomUUID(), pcm: samples({ seconds: 2, wave, rate }),
         code: coded(i) ? `XXFIX26${String(++codeNo).padStart(5, '0')}` : null });
     for (const t of r.tracks) {
       t.original ??= flac(t.pcm, { block: 1152, tags: [`TITLE=${t.title}`] });
@@ -926,7 +931,7 @@ test('new FLAC imports store exact audio once and publish each release on its ow
   // The same performance with a word muted at one second, as a clean edition has.
   const muted = (pcm) => {
     const out = { ...pcm, pcm: Int32Array.from(pcm.pcm) };
-    out.pcm.fill(0, pcm.rate * pcm.channels, (pcm.rate + 4410) * pcm.channels);
+    out.pcm.fill(0, pcm.rate * pcm.channels, (pcm.rate + pcm.rate / 10) * pcm.channels);
     return out;
   };
   const nothing = (out, label) => {
@@ -1022,13 +1027,14 @@ test('new FLAC imports store exact audio once and publish each release on its ow
     const [dawn, one, two, dusk] = r.tracks;
     const at = (t) => ({ disc: t.disc, track: t.no, recording: t.recording });
     const extra = Buffer.concat([dawn.original, Buffer.alloc(9)]);
+    const longer = flac(samples({ seconds: 5, wave: 698, rate: dusk.pcm.rate }), {});
     const cases = {
       'bytes that are not the pinned ones': [[master(r, dawn.original, at(dawn))], [flip(dawn.original)]],
       'more bytes than pinned': [[master(r, dawn.original, at(dawn))], [extra]],
       'another recording than the edition lists there': [[master(r, dawn.original, { ...at(dawn), recording: dusk.recording })], [dawn.original]],
       'a position the edition does not list': [[master(r, dawn.original, { ...at(dawn), disc: 3 })], [dawn.original]],
       'another position\'s title': [[master(r, flac(dusk.pcm, { tags: ['TITLE=Dawn'] }), at(dusk))], [flac(dusk.pcm, { tags: ['TITLE=Dawn'] })]],
-      'another length': [[master(r, flac(samples({ seconds: 5, wave: 698 }), {}), at(dusk))], [flac(samples({ seconds: 5, wave: 698 }), {})]],
+      'another length': [[master(r, longer, at(dusk))], [longer]],
       'no fingerprint, as production has': [[master(r, dawn.original, at(dawn))], [dawn.original], { fingerprint: false }],
     };
     const outs = {};
@@ -1107,7 +1113,7 @@ test('new FLAC imports store exact audio once and publish each release on its ow
       denied[`${role} ${relation}`] = await refused(`SET ROLE ${role}; SELECT FROM public.${relation} LIMIT 1`);
     }
     const before = await ready();
-    const r = album('rollout', [[1, 1, 'Wait', 392], [1, 2, 'Go', 440]], codes.all);
+    const r = album('rollout', [[1, 1, 'Wait', 392], [1, 2, 'Go', 440]], codes.all, 44100);
     await listed(r);
     const [shut, open] = [release('rollout-shut'), release('rollout-open')];
     const body = flac(samples({ seconds: 2, wave: 494 }), {});

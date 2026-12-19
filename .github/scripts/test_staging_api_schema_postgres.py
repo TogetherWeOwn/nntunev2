@@ -212,8 +212,27 @@ def assert_purge_census(env):
     print("staging-purge-census-postgres: passed exact query and database refusal")
 
 
+def run_off_runner_refusals():
+    ci = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+          "SCHEMA_GATE_TEST_DATABASE_URL": TEST_URL}
+    off_runner = [{}, {**ci, "RUNNER_ENVIRONMENT": "self-hosted"},
+                  *({k: v for k, v in ci.items() if k != missing} for missing in ci)]
+    for environment in off_runner:
+        with patch.dict(os.environ, environment, clear=True), \
+                patch.object(subprocess, "run") as started:
+            try:
+                main()
+            except RuntimeError as error:
+                assert str(error) == "requires the exact disposable PostgreSQL CI service", error
+            else:
+                raise AssertionError(f"started off the runner with {sorted(environment)}")
+        started.assert_not_called()
+    print("staging-schema-postgres: passed off-runner-refused")
+
+
 def main():
     if (os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.environ.get("SCHEMA_GATE_TEST_DATABASE_URL") != TEST_URL):
         raise RuntimeError("requires the exact disposable PostgreSQL CI service")
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL")}
@@ -269,4 +288,5 @@ def main():
 
 
 if __name__ == "__main__":
+    run_off_runner_refusals()
     main()

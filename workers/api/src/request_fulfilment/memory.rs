@@ -315,9 +315,25 @@ impl FulfilmentStore for MemoryStore {
             .filter(waited_on)
             .cloned()
             .collect();
-        held.sort_by(|a, b| (a.created_at, &a.request_id).cmp(&(b.created_at, &b.request_id)));
+        let key = |j: &FulfilmentJob| {
+            let at = j.settle.as_ref().map_or(j.created_at, |s| s.at);
+            (at, j.created_at, j.request_id.clone())
+        };
+        held.sort_by_key(key);
         held.truncate(limit);
         Ok(held)
+    }
+
+    async fn walked(&self, walked: &[FulfilmentJob]) -> Result<(), StoreError> {
+        let mut jobs = self.jobs.borrow_mut();
+        for job in walked {
+            if let Some(stored) =
+                (jobs.get_mut(&job.request_id)).filter(|j| j.version == job.version)
+            {
+                stored.settle = job.settle.clone();
+            }
+        }
+        Ok(())
     }
 }
 
@@ -349,8 +365,19 @@ pub struct FakeIngest {
     /// holds is that file id's `decoded` audio.
     pub held: BTreeMap<String, String>,
     /// The releases the catalogue plays, as [`super::IngestHandoff::playing`]
-    /// reads them.
-    pub catalogue: Vec<super::Playing>,
+    /// and [`super::IngestHandoff::positions`] read them.
+    pub catalogue: Vec<Playing>,
+    /// Releases whose positions cannot be read, as when a writer holds their
+    /// rows past the read's deadline.
+    pub unreadable: Vec<String>,
+}
+
+/// A release of the owner's in the catalogue: the recording each released
+/// track plays, by disc and track.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Playing {
+    pub release: String,
+    pub positions: BTreeMap<(u32, u32), String>,
 }
 
 impl IngestHandoff for FakeIngest {
@@ -467,19 +494,35 @@ impl IngestHandoff for FakeIngest {
     }
     async fn playing(
         &self,
-        targets: &[Target],
+        wanted: &[(Target, Option<String>)],
         limit: usize,
-    ) -> Result<Vec<super::Playing>, HandoffError> {
-        let wanted = |mbid: &str| targets.iter().any(|t| t.mbid.eq_ignore_ascii_case(mbid));
-        let plays =
-            |p: &&super::Playing| wanted(&p.release) || p.positions.values().any(|r| wanted(r));
-        Ok(self
-            .catalogue
-            .iter()
-            .filter(plays)
-            .take(limit)
-            .cloned()
-            .collect())
+    ) -> Result<Vec<Vec<String>>, HandoffError> {
+        let next = |(target, after): &(Target, Option<String>)| {
+            let plays = |p: &&Playing| {
+                let it = |mbid: &str| mbid.eq_ignore_ascii_case(&target.mbid);
+                it(&p.release) || p.positions.values().any(|r| it(r))
+            };
+            let mut releases: Vec<String> = (self.catalogue.iter())
+                .filter(plays)
+                .map(|p| p.release.to_ascii_lowercase())
+                .filter(|r| after.as_ref().is_none_or(|a| r > a))
+                .collect();
+            releases.sort();
+            releases.dedup();
+            releases.truncate(limit);
+            releases
+        };
+        Ok(wanted.iter().map(next).collect())
+    }
+    async fn positions(
+        &self,
+        release: &str,
+    ) -> Result<Option<BTreeMap<(u32, u32), String>>, HandoffError> {
+        if (self.unreadable.iter()).any(|r| r.eq_ignore_ascii_case(release)) {
+            return Err(super::pull::retry("fulfilment_writer_timed_out"));
+        }
+        let found = (self.catalogue.iter()).find(|p| p.release.eq_ignore_ascii_case(release));
+        Ok(found.map(|p| p.positions.clone()))
     }
     async fn release(&self, _: &str, entries: &[super::Entry]) -> Result<(), HandoffError> {
         if self.gate_closed.get() {
