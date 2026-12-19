@@ -128,6 +128,11 @@ class StageRollbackTest(unittest.TestCase):
             with self.subTest(reason=reason, args=sorted(kw)):
                 self.refused("hold_hidden_plans", reason, **kw)
 
+        release = next(row for row in app if row.startswith("0107_track_request_release.sql "))
+        unverified = release.replace("0107_", "0105_")
+        for history in (lines(app).replace(release, unverified), lines(app + [unverified])):
+            self.refused("hold_hidden_plans", "ledger_unknown", app_ledger=self.file("unknown-name.txt", history))
+
         aliases = [(e, old) for e in self.entries() if e["target"] == "app" for old in e.get("renamed_from", [])]
         self.assertTrue(aliases)
         for entry, old in aliases:
