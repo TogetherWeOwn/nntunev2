@@ -2,7 +2,6 @@ import { createRawSnippet } from 'svelte';
 import { render } from 'svelte/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('$app/navigation', () => ({ afterNavigate: () => {} }));
 vi.mock('$app/state', () => ({
 	page: {
 		data: {},
