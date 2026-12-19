@@ -559,8 +559,12 @@ impl Page {
             }
             Self::Album(page) => {
                 let (album, mut tracks, mut versions) = page.resolve(available);
-                tracks.retain(|t| t.available || !playable_only);
-                versions.retain(|v| v.playable_count > 0 || !playable_only);
+                if playable_only {
+                    tracks.retain(|t| t.available);
+                    versions.retain(|v| {
+                        v.playable_count > 0 || album.release_mbid.as_ref() == Some(&v.release_mbid)
+                    });
+                }
                 let tracks: Vec<_> = tracks
                     .into_iter()
                     .map(|t| Played {
@@ -1096,9 +1100,9 @@ mod tests {
         )]
         .into_iter()
         .collect();
-        let listed = |requested, playable_only| {
+        let listed = |requested, playable_only, copies: &Playable| {
             let rendered = page(requested).render(
-                &available,
+                copies,
                 &Default::default(),
                 playable_only,
                 &Default::default(),
@@ -1111,14 +1115,24 @@ mod tests {
                 .collect();
             (ids, rendered["album"]["release_mbid"].clone())
         };
-        assert_eq!(listed(None, false).0, [FIRST, DELUXE, LIVE]);
-        assert_eq!(listed(None, true).0, [FIRST]);
-        // A direct link to an edition nothing plays from still opens it, and offers the one that plays.
+        assert_eq!(listed(None, false, &available).0, [FIRST, DELUXE, LIVE]);
+        assert_eq!(listed(None, true, &available).0, [FIRST]);
         assert_eq!(
-            listed(Some(DELUXE), true),
-            (vec![FIRST.to_owned()], DELUXE.into())
+            listed(Some(DELUXE), true, &available),
+            (vec![FIRST.to_owned(), DELUXE.to_owned()], DELUXE.into())
         );
-        assert_eq!(listed(Some(DELUXE), false).0, [FIRST, DELUXE, LIVE]);
+        assert_eq!(
+            listed(Some(DELUXE), false, &available).0,
+            [FIRST, DELUXE, LIVE]
+        );
+        assert_eq!(
+            listed(None, true, &Playable::default()),
+            (vec![FIRST.to_owned()], FIRST.into())
+        );
+        assert_eq!(
+            listed(Some(LIVE), true, &Playable::default()),
+            (vec![LIVE.to_owned()], LIVE.into())
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { test, expect, type APIResponse, type Page, type Response } from '@playwright/test';
 import { accessHeaders, readApiBody, stagingBaseUrl } from '../helpers/access.js';
 import { API, catalogueLibraryRows } from '../helpers/contract.js';
+import albumVersions, { showUnavailable } from '../preview/album-versions.js';
 import {
   apiGet,
   applyAccountToPage,
@@ -149,15 +150,14 @@ test('the show-unavailable setting starts on and the member can turn it off', as
   await mintFreshAccount(page, baseURL);
   expect(await readCollection(page, baseURL, '/v1/me/settings'), 'every member starts with songs we lack shown')
     .toMatchObject({ show_unavailable: true, autoplay: true });
-  await page.goto(`${baseURL}/settings`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-  await waitForHydration(page, 'catalogue');
-  const toggle = page.getByRole('switch', { name: 'Show songs we don’t have yet' });
-  await expect(toggle).toBeChecked();
-  await Promise.all([
-    page.waitForResponse((response) => response.url() === `${baseURL}/v1/me/settings` && response.request().method() === 'PUT'),
-    toggle.click(),
-  ]);
-  await expect(toggle).not.toBeChecked();
+  await showUnavailable(page, baseURL, false);
   expect(await readCollection(page, baseURL, '/v1/me/settings'), 'the choice is saved on the account')
     .toMatchObject({ show_unavailable: false, autoplay: true });
+});
+
+test('Other versions follows the missing music setting across reloads without losing the opened edition', async ({ page }) => {
+  const origin = stagingBaseUrl('fail-closed', 'catalogue');
+  if (!origin) throw new Error('The catalogue journey needs a preview origin.');
+  await mintFreshAccount(page, origin);
+  await albumVersions({ page, origin, check: (name, ok) => expect(ok, name).toBe(true) });
 });
