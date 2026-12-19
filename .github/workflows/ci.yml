@@ -2132,7 +2132,7 @@ jobs:
             -c "SELECT oid FROM pg_catalog.pg_database WHERE datname = 'nntunev2_production'")
           export PROGRAMMATIC_PRODUCTION_OID
           # An unoptimised album upload needs more than the 1 MiB stack the release build fits in.
-          RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo rustc --lib --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test,encrypted-upload-caller --target-dir "$RUNNER_TEMP/upload-caller-target" -- -C link-arg=-zstack-size=4194304
+          RUSTFLAGS="-C link-arg=-zstack-size=4194304" RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --lib --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test,encrypted-upload-caller --target-dir "$RUNNER_TEMP/upload-caller-target"
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/upload-caller-js" "$RUNNER_TEMP/upload-caller-target/wasm32-unknown-unknown/debug/nntune_api.wasm"
           PRIVATE_TRIAL_DISPATCH_WASM_JS="$RUNNER_TEMP/upload-caller-js/nntune_api.js" \
             timeout -k 5s 240s node --test workers/api/tests/fixtures/private_trial_dispatch_wasm.cjs workers/api/tests/fixtures/private_trial_cleanup_wasm.cjs
