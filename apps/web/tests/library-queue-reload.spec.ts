@@ -94,6 +94,14 @@ test('Library restores arranged order and selection only after authorization', a
 });
 
 test('share verification preserves a pending route navigation and consumes the Library entry', async ({ page }) => {
+	await checkShareReload(page, 'normal');
+});
+
+test('reloading while Back is loading a consumed share keeps the selected song', async ({ page }) => {
+	await checkShareReload(page, 'pending');
+});
+
+async function checkShareReload(page: Page, back: 'normal' | 'pending') {
 	await mockLibrary(page);
 	const verifying = deferred(), releaseVerification = deferred();
 	const loadingDestination = deferred(), releaseDestination = deferred();
@@ -135,13 +143,27 @@ test('share verification preserves a pending route navigation and consumes the L
 	}
 	await expect(page).toHaveURL('/account/security');
 	await expect(page.getByRole('heading', { name: 'Account security' })).toBeVisible();
-	await page.goBack();
-	await expect(page).toHaveURL(link);
-	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
-	await page.reload();
+	const loadingLibrary = deferred(), releaseLibrary = deferred();
+	if (back === 'pending') {
+		await page.route((url) => url.pathname === '/library/tracks/__data.json', async (route) => {
+			loadingLibrary.resolve();
+			await releaseLibrary.promise;
+			await route.continue();
+		}, { times: 1 });
+	}
+	try {
+		await page.goBack();
+		await expect(page).toHaveURL(link);
+		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
+		if (back === 'pending') await loadingLibrary.promise;
+		await page.reload();
+	} finally {
+		releaseLibrary.resolve();
+	}
 	await openQueue(page);
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
-});
+	expect(await storedQueue(page)).toEqual([{ orderIds: ['first', 'third'], currentId: 'third' }]);
+}
 
 test('a failed catalogue load leaves the saved queue unread until Retry', async ({ page }) => {
 	await mockLibrary(page);
