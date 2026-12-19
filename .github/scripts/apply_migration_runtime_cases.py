@@ -889,8 +889,8 @@ def case_app_schema_pins(env):
 
 def case_staging_write_rechecks(env):
     """The staging CLI's write re-checks, under the runner's lock, what another session committed while it waited: a
-    later app migration's row, or a change to the recorded prefix's schema, refuses that write. The install then runs
-    on its one connection to the pinned final state."""
+    later app migration's row, or a change to the recorded prefix's schema, refuses that write, as does a session that
+    does not hold the install lock. The install then runs on its one connection to the pinned final state."""
     import staging_app_schema
     import staging_apply
     from staging_api_schema_gate import load_expected
@@ -905,12 +905,16 @@ def case_staging_write_rechecks(env):
     with fresh_database(env, database) as (senv, url), tempfile.TemporaryDirectory() as tmp:
         def install(last):
             done, err = [], io.StringIO()
+            session = staging_apply.Session(_am().connection_env(url))
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                 try:
-                    staging_apply.install(files[:position[last] + 1], expected, position, pins, url, REPO_ROOT,
+                    session.run(staging_apply.ADMIT_SQL)
+                    staging_apply.install(session, files[:position[last] + 1], expected, position, pins, REPO_ROOT,
                                           "runtime", database, str(pathlib.Path(tmp) / "progress"), done)
                 except staging_apply.StagingApplyError as exc:
                     return done, f"{exc}; {err.getvalue()}"
+                finally:
+                    session.close()
             return done, ""
 
         def meanwhile(change):
@@ -933,6 +937,12 @@ def case_staging_write_rechecks(env):
                 return result.result(timeout=120)
 
         assert install(files[2]) == (files[:3], "")
+        # The next file's write, run on a session that does not hold the install lock, refuses and writes nothing.
+        sql, *_ = _am().compose(REPO_ROOT / "migrations" / files[3], REAL_MANIFEST, "runtime", expect_database=database,
+                                precondition=staging_apply.write_precondition(expected, pins, 3))
+        unlocked = subprocess.run(_base().ARGS, input=f"BEGIN;\n{sql}COMMIT;", env=_am().connection_env(url), text=True,
+                                  capture_output=True, timeout=60)
+        assert unlocked.returncode != 0 and staging_apply.LOCK_LOST in unlocked.stderr, unlocked.stderr[-300:]
         later = expected[4]
         done, refusal = meanwhile("INSERT INTO public.schema_migrations (file, sha256, applied_by) "
                                   f"VALUES ('{later[0]}', '{later[1]}', 'another writer');")

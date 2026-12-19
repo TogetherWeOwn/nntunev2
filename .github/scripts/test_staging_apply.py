@@ -20,6 +20,28 @@ URL_REQUIRE = ("postgresql://migrator:secretpw@ep.example.com"
                f"/{DB}?sslmode=require")
 URL_FULL = ("postgresql://migrator:secretpw@ep.example.com"
             f"/{DB}?sslmode=verify-full")
+CONSOLE_URL = "postgresql://console:consolepw@ep.example.com/pgbouncer?sslmode=require"
+RESERVED = 4242
+# What the pooler's console reports for an install reservation: the staging database capped at one server session,
+# session pooling, and that session held idle as the migrator.
+RESERVATION = {
+    "SHOW DATABASES": [{"name": DB, "database": DB, "force_user": "migrator", "pool_mode": "session",
+                        "max_connections": "1"}],
+    "SHOW USERS": [{"name": "migrator", "pool_mode": ""}],
+    "SHOW CONFIG": [{"key": "pool_mode", "value": "transaction"}],
+    "SHOW SERVERS": [{"user": "migrator", "database": DB, "state": "idle", "close_needed": "0",
+                      "remote_pid": str(RESERVED)}],
+}
+
+
+def console_output(views):
+    """The four SHOW views as the CLI's psql prints them: a header row, then rows, a blank line between views."""
+    blocks = []
+    for view in ("SHOW DATABASES", "SHOW USERS", "SHOW CONFIG", "SHOW SERVERS"):
+        head = ["name", "database", "user", "key", "value", "force_user", "pool_mode", "max_connections", "state",
+                "close_needed", "remote_pid"]
+        blocks.append("\n".join(["|".join(head)] + ["|".join(row.get(k, "") for k in head) for row in views[view]]))
+    return "\n\n".join(blocks) + "\n"
 
 
 def manifest_text():
@@ -91,9 +113,10 @@ class FakeConnection:
     """The staging CLI's one connection to a fake database holding `rows` and a clean install's schema (plus `extra`
     unless `schema` replaces it). Each write records its file, unless `fail` gives the output psql prints as it stops."""
 
-    def __init__(self, rows, locked=True, untracked=(), schema=None, extra=None, fail=None, refuse_connect=False):
+    def __init__(self, rows, locked=True, untracked=(), schema=None, extra=None, fail=None, refuse_connect=False,
+                 pid=RESERVED, lock_free=True):
         self.rows, self.locked, self.untracked, self.schema, self.extra = rows, locked, list(untracked), schema, extra
-        self.fail, self.refuse_connect = fail or {}, refuse_connect
+        self.fail, self.refuse_connect, self.pid, self.lock_free = fail or {}, refuse_connect, pid, lock_free
         self.opened, self.steps, self.closed = 0, [], False
 
     def __call__(self, child):
@@ -105,14 +128,15 @@ class FakeConnection:
             raise staging_apply.SessionEnded(["psql: error: connection to server at \"ep.example.com\" failed: FATAL:  "
                                               "remaining connection slots are reserved for roles with the SUPERUSER "
                                               "attribute"])
-        if "pg_advisory_lock(" in sql:
+        if "pg_try_advisory_lock(" in sql:
             self.steps.append("lock")
-            return [""]
+            return [f"{self.pid}|{str(self.lock_free).lower()}"]
         if "has_ledger" in sql:
             self.steps.append("read")
             schema = (CLEAN[min(len(self.rows), 2)] | (self.extra or {})) if self.schema is None else self.schema
             return [json.dumps({"database": DB, "rows": self.rows, "locked": self.locked,
                                 "untracked": self.untracked, "schema": schema})]
+        assert staging_apply.LOCK_LOST in sql, "every write re-checks the install lock"
         if "CREATE TABLE IF NOT EXISTS public.schema_migrations" in sql:
             self.steps.append("ledger ddl")
             return []
@@ -145,9 +169,11 @@ class StagingApplyTests(unittest.TestCase):
             (data / "migrations" / name).write_text(APP_SQL)
         return data, trusted, root
 
-    def _install(self, connection, file="0055_second.sql", mode="all-pending", manifest=None, pins=PINS):
-        """The staging CLI's apply on a fake connection; returns what it raised (or None), its stdout and stderr, and
-        its applied_files output. `pins` replaces the trusted pins file (a string as written, None to remove it)."""
+    def _install(self, connection, file="0055_second.sql", mode="all-pending", manifest=None, pins=PINS,
+                 console=(CONSOLE_URL, RESERVATION)):
+        """The staging CLI's apply on a fake connection, behind a pooler whose console reports `console`'s views (None:
+        it does not answer); returns what it raised (or None), its stdout and stderr, and its applied_files output.
+        `pins` replaces the trusted pins file (a string as written, None to remove it)."""
         import contextlib
         import io
         from unittest.mock import patch
@@ -158,12 +184,24 @@ class StagingApplyTests(unittest.TestCase):
             pinned.unlink()
         else:
             pinned.write_text(pins if isinstance(pins, str) else json.dumps(pins))
+        console_url, views = console
         env = {staging_apply.SECRET_ENV: URL_REQUIRE, "APPLY_PROGRESS": str(root / "progress"),
                "GITHUB_OUTPUT": str(root / "outputs")}
+        if console_url:
+            env[staging_apply.RESERVATION_ENV] = console_url
+        self.console_reads = []
+
+        def pooler_console(argv, input, env, **kwargs):
+            if env.get("PGDATABASE") != "pgbouncer":
+                raise AssertionError("a second connection")
+            self.console_reads.append((env["PGHOST"], env["PGPORT"], env.get("PGOPTIONS"), input))
+            return SimpleNamespace(returncode=2 if views is None else 0, stderr="",
+                                   stdout="" if views is None else console_output(views))
+
         out, err = io.StringIO(), io.StringIO()
         raised = None
         with patch.object(staging_apply, "Session", connection), \
-                patch.object(staging_apply.subprocess, "run", side_effect=AssertionError("a second connection")), \
+                patch.object(staging_apply.subprocess, "run", pooler_console), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 staging_apply.apply_files(str(trusted), str(data), file, "tester", mode, DB, env, exclusive=True)
@@ -542,11 +580,53 @@ target = "app"
         self.assertRegex(str(raised), "manifest order")
         self.assertEqual(connection.steps, ["lock", "read"])
 
+    def test_install_defers_before_any_login_unless_the_pooler_holds_its_one_session(self):
+        def views(view, **changed):
+            return dict(RESERVATION, **{view: [dict(RESERVATION[view][0], **changed)]})
+
+        unavailable = {
+            "no reservation configured": (None, RESERVATION, "no install reservation is configured"),
+            "migrator not routed through that pooler": (CONSOLE_URL.replace("ep.", "pooler."), RESERVATION,
+                                                        "does not reach the reservation's pooler"),
+            "console does not answer": (CONSOLE_URL, None, "did not answer"),
+            "no entry for the staging database": (CONSOLE_URL, dict(RESERVATION, **{"SHOW DATABASES": []}),
+                                                  "does not cap the staging database at one server session"),
+            "entry without a server cap": (CONSOLE_URL, views("SHOW DATABASES", max_connections="0"), "at one server"),
+            "entry capped at two": (CONSOLE_URL, views("SHOW DATABASES", max_connections="2"), "at one server"),
+            "transaction pooling by default": (CONSOLE_URL, views("SHOW DATABASES", pool_mode=""),
+                                               "does not keep each client on one server session"),
+            "the migrator's own pool mode": (CONSOLE_URL, views("SHOW USERS", pool_mode="transaction"),
+                                             "does not keep each client on one server session"),
+            "no held session": (CONSOLE_URL, dict(RESERVATION, **{"SHOW SERVERS": []}), "holds no idle session"),
+            "held for another login": (CONSOLE_URL, views("SHOW SERVERS", user="other"), "holds no idle session"),
+            "in use by another client": (CONSOLE_URL, views("SHOW SERVERS", state="active"), "holds no idle session"),
+            "about to be closed": (CONSOLE_URL, views("SHOW SERVERS", close_needed="1"), "holds no idle session"),
+        }
+        for label, (console_url, reported, why) in unavailable.items():
+            connection = FakeConnection([])
+            raised, _out, _err, applied = self._install(connection, console=(console_url, reported))
+            with self.subTest(label):
+                self.assertRegex(str(raised), f"deferred before any database login: .*{why}.*nothing was written; "
+                                              "retry later")
+                self.assertEqual(connection.opened, 0, "no PostgreSQL login")
+                self.assertEqual(applied.strip(), "applied_files=")
+                for host, port, options, _sql in self.console_reads:
+                    self.assertEqual((host, port, options), ("ep.example.com", "5432", None))
+        connection = FakeConnection([])
+        raised, *_ = self._install(connection, console=(CONSOLE_URL, views("SHOW DATABASES", pool_mode="")
+                                                        | {"SHOW CONFIG": [{"key": "pool_mode", "value": "session"}]}))
+        self.assertIsNone(raised, "session pooling by default reserves the session too")
+        self.assertEqual((connection.opened, connection.steps[0]), (1, "lock"))
+
     def test_exclusive_install_fails_closed_when_its_connection_cannot_hold(self):
         lost = "psql:<stdin>:9: server closed the connection unexpectedly"
         for label, connection, message, reason, steps in (
                 ("no free connection slot", FakeConnection([], refuse_connect=True),
                  r"could not connect .*\[connect-too-many-connections\]; nothing was written; retry later", "", []),
+                ("the pooler opened a new session instead", FakeConnection([], pid=RESERVED + 1),
+                 "a session other than the reserved one; nothing was written; retry later", "", ["lock"]),
+                ("another install holds the lock", FakeConnection([], lock_free=False),
+                 "another install holds the staging install lock; nothing was written; retry later", "", ["lock"]),
                 ("the lock is not this connection's", FakeConnection([], locked=False),
                  "does not hold the staging install lock", "", ["lock", "read"]),
                 ("the connection ends during a write", FakeConnection([], fail={"0055_second.sql": lost}),
@@ -566,6 +646,8 @@ target = "app"
         drifted = (f"psql:<stdin>:40: ERROR:  {staging_apply.SCHEMA_CHANGED} (function public.gone(), table public.first)"
                    "\nCONTEXT:  PL/pgSQL function inline_code_block line 12 at RAISE")
         for label, output, reason in (
+                ("the install lock no longer this session's", f"ERROR:  {staging_apply.LOCK_LOST}",
+                 "this run no longer holds the staging install lock; refused before writing"),
                 ("a later app migration recorded meanwhile", f"ERROR:  {staging_apply.LATER_RECORDED}",
                  "a later app migration was recorded while it waited"),
                 ("the schema rolled back meanwhile", drifted, r"the schema changed while migrations/0054_first\.sql "
@@ -703,16 +785,20 @@ target = "app"
         (trusted_scripts / "staging_app_schema.json").write_text(json.dumps(PINS))
         fake_bin = workspace / "bin"
         fake_bin.mkdir()
-        # A psql that answers the CLI's steps over its pipe: the ledger read from the rows it has recorded, and each
-        # step's closing SELECT with its own text, as psql --tuples-only prints it.
+        # A psql that answers the pooler console's views, and the CLI's steps over its pipe: the reserved session's pid
+        # and the lock, the ledger read from the rows it has recorded, and each step's closing SELECT with its own text,
+        # as psql --tuples-only prints it.
         (fake_bin / "psql").write_text(
-            "#!/usr/bin/env python3\nimport json, pathlib, re, sys\n"
-            "pathlib.Path('psql-started').open('a').write('psql\\n')\n"
+            "#!/usr/bin/env python3\nimport json, os, pathlib, re, sys\n"
+            "pathlib.Path('psql-started').open('a').write(os.environ['PGDATABASE'] + '\\n')\n"
+            "if os.environ['PGDATABASE'] == 'pgbouncer':\n"
+            f"    sys.stdin.read(); print({json.dumps(console_output(RESERVATION))}, end=''); sys.exit(0)\n"
             f"clean, rows = {json.dumps(CLEAN)}, []\n"
             "for line in sys.stdin:\n"
             "    pathlib.Path('psql-input.log').open('a').write(line)\n"
-            "    if line.startswith('SELECT pg_advisory_lock('):\n"
+            "    if line.startswith('SELECT pg_backend_pid()'):\n"
             "        pathlib.Path('lock-taken').touch()\n"
+            f"        print('{RESERVED}|true', flush=True)\n"
             "    if (found := re.fullmatch(r\"    '(\\d{4}_\\w+[.]sql)',\\n\", line)):\n"
             "        rows.append([found.group(1), '" + APP_SHA + "'])\n"
             "    if line.startswith(\"SELECT json_build_object('database', current_database(), 'rows', COALESCE(\"):\n"
@@ -725,7 +811,7 @@ target = "app"
         (data_migrations / "0054_first.sql").write_text(APP_SQL)
         output = workspace / "outputs.txt"
         output.write_text("")
-        env = {"PLANETSCALE_MIGRATOR_URL_STAGING": URL_REQUIRE,
+        env = {"PLANETSCALE_MIGRATOR_URL_STAGING": URL_REQUIRE, staging_apply.RESERVATION_ENV: CONSOLE_URL,
                "GITHUB_OUTPUT": str(output),
                "APPLY_PROGRESS": str(workspace / "progress"),
                "PATH": f"{fake_bin}:{os.environ['PATH']}", "HOME": "/tmp"}
@@ -740,7 +826,8 @@ target = "app"
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("applied_files=0054_first.sql", output.read_text())
         self.assertTrue((workspace / "lock-taken").is_file(), "the CLI applies under the staging install lock")
-        self.assertEqual((workspace / "psql-started").read_text(), "psql\n", "one connection for the whole run")
+        self.assertEqual((workspace / "psql-started").read_text(), f"pgbouncer\n{DB}\n",
+                         "the pooler's console, then one connection for the whole run")
         sent = (workspace / "psql-input.log").read_text()
         self.assertIn("INSERT INTO public.schema_migrations", sent)
         self.assertIn(staging_apply.SCHEMA_CHANGED, sent)
