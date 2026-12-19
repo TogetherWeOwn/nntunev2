@@ -2610,7 +2610,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         let sync = |user: &str, id: &str, state: &str| {
             let (user, id, state) = (user.to_owned(), id.to_owned(), state.to_owned());
             let fresh = &fresh;
-            async move {
+            Box::pin(async move {
                 db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '1 second' WHERE user_id = ANY($1)", &[both]).await.map_err(|e| e.to_string())?;
                 let accepted = if state.contains("\"accepted\"") { "" } else { r#","accepted":0"# };
                 let body = format!(r#"{{"device_id":"{id}","label":"Device {id}","kind":"phone","coordinated":true{accepted}{state}}}"#);
@@ -2619,7 +2619,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
                     SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
                     SyncOutcome::Throttled => Err("throttled".to_string()),
                 }
-            }
+            })
         };
         let playing = |track: &str, at: i32| format!(r#","state":{{"track_id":"{track}","position_ms":{at},"paused":false,"volume":70}}"#);
         let paused = |track: &str, at: i32| format!(r#","state":{{"track_id":"{track}","position_ms":{at},"paused":true,"volume":70}}"#);

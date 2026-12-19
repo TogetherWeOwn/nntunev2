@@ -419,11 +419,9 @@ FROM public.member_devices WHERE user_id = $1
     AND seen_at > now() - interval '45 seconds' ORDER BY device_id
 "#;
 
-/// After the device's own report: records that this sync shows it the newest handoff, delivers that handoff to it when it
-/// is the destination and every device it waits on has paused on a later sync, and pops its commands. One statement, so a
-/// reply that shows a handoff also carries the pause that handoff queued for this device.
-/// For the destination, taken_seq records an acknowledged start only. A paused report can clear a
-/// wait even after a lost response, but cannot make the receiver's previous queue authoritative.
+/// Return the newest handoff and its pause commands together. For the destination, taken_seq
+/// records an acknowledged start only. After a lost reply, a later pause clears the wait
+/// without making the receiver's previous queue authoritative.
 pub const STEP_SQL: &str = r#"
 WITH h AS (SELECT seq, destination, delivered, created_at FROM public.member_handoffs WHERE user_id = $1),
 taken AS (
