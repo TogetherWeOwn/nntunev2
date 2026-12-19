@@ -22,7 +22,7 @@ function store(queues = true) {
 	const inbox = new Map<string, (DeviceCommand & { id: number; at: number })[]>();
 	const live = (device: string) => Date.now() - (rows.get(device)?.seenAt ?? -Infinity) < 45_000;
 	let id = 0, clock = 0;
-	let handoff: { seq: number; destination: string; source: string; waits: string[]; delivered: boolean; at: number } | undefined;
+	let handoff: { seq: number; destination: string; source: string; waits: string[]; delivered: boolean; accepted?: boolean; at: number } | undefined;
 	const paused = (row: Row | undefined) => row?.state?.paused ?? true;
 	// A device has answered handoff `seq` when a report of its own, after the sync that showed it `seq`, says it is paused.
 	const answered = (device: string, seq: number) => {
@@ -42,6 +42,7 @@ function store(queues = true) {
 		latencyMs: 0,
 		// A command or handoff POST waits this much longer on its way in.
 		commandMs: 0,
+		replyMs: 0,
 		// A handoff POST from one device that waits this much longer on its way in.
 		slow: new Map<string, number>(),
 		// How much longer each sync takes to reach the database, drawn per request.
@@ -73,15 +74,16 @@ function store(queues = true) {
 				// STEP_SQL: this reply shows the newest handoff, delivers it here once every wait has answered, and pops commands.
 				const now = handoff;
 				if (now && mine.takenSeq !== now.seq) Object.assign(mine, { takenSeq: now.seq, taken: ++clock });
+				if (now?.delivered && now.destination === self && body!.accepted === now.seq) now.accepted = true;
 				if (now?.delivered && now.destination === self && body!.state) now.waits = paused(mine) ? [] : [self];
 				if (now && !now.delivered && answered(self, now.seq)) now.waits = now.waits.filter((id) => id !== self);
-				let start: (DeviceCommand & { id: number; handoff: number }) | undefined;
+				let start: (DeviceCommand & { id: number; handoff: number; args?: unknown }) | undefined;
 				if (now && now.destination === self && !now.delivered && Date.now() - now.at < 30_000 && now.waits.every((wait) => answered(wait, now.seq))) {
 					now.delivered = true;
 					now.waits = [self];
 					const source = rows.get(now.source);
 					const track = source?.state?.track_id;
-					if (now.source === self) start = { id: -now.seq, kind: 'play', handoff: now.seq };
+					if (now.source === self) start = { id: -now.seq, kind: 'play', handoff: now.seq, args: { displaced: !!this.holder && this.holder !== self && live(this.holder) } };
 					else if (track) start = { id: -now.seq, kind: 'transfer', handoff: now.seq, args: { track_id: track, position_ms: source.state!.position_ms,
 						paused: false, queue: source.queue?.ids ?? [] } };
 				}
@@ -91,7 +93,7 @@ function store(queues = true) {
 					is_self: device_id === body!.device_id, seen_ago_ms: Date.now() - row.seenAt,
 					state: row.state ? { ...row.state, state_ago_ms: Date.now() - row.stateAt } : null,
 					...(queues && { queue_rev: row.queue?.rev ?? null }) }));
-				return Response.json({ devices, commands, poll_hint_ms: 2_000, handoff: now ? { seq: now.seq, destination: now.destination } : null });
+				return Response.json({ devices, commands, poll_hint_ms: 2_000, handoff: now ? { seq: now.seq, destination: now.destination, accepted: !!now.accepted } : null });
 			}
 			const moved = /^\/v1\/me\/devices\/([^/]+)\/handoff$/.exec(path);
 			if (moved) {
@@ -102,11 +104,12 @@ function store(queues = true) {
 				if (!live(to) || !live(from) || !rows.get(from)?.state?.track_id) return Response.json({ code: 'not_found', message: 'Not found', retryable: false }, { status: 404 });
 				if (after !== undefined && (handoff?.seq !== after || handoff.delivered)) return Response.json({ code: 'conflict', message: 'replaced', retryable: false }, { status: 409 });
 				const prev = handoff;
-				const sounding = [...rows.keys()].filter((other) => !paused(rows.get(other)) || startHeld(other) || (body!.displaced && other === this.holder));
+				const sounding = [...rows.keys()].filter((other) => !paused(rows.get(other)) || startHeld(other) || (to === from && after === undefined && other === this.holder && live(other)));
 				const carried = prev ? prev.waits.filter((wait) => prev.delivered || !answered(wait, prev.seq)) : [];
 				let source = from;
-				if (prev?.delivered && !body!.local && prev.source === from && prev.destination !== to && paused(rows.get(from)) &&
-					(rows.get(prev.destination)?.state?.track_id || (!rows.has(prev.destination) && prev.waits.includes(prev.destination)))) {
+				if (prev?.delivered && !body!.local && (prev.source === from || body!.follow === prev.destination) && prev.destination !== to && paused(rows.get(from)) &&
+					((prev.accepted && rows.get(prev.destination)?.state?.track_id) || (body!.follow === prev.destination &&
+					prev.waits.includes(prev.destination) && (prev.source === prev.destination || !rows.has(prev.destination))))) {
 					source = prev.destination;
 				} else if (prev && !prev.delivered && after === undefined && to === from && prev.destination === to && prev.waits.includes(prev.source)) {
 					source = prev.source;
@@ -157,6 +160,7 @@ function devices(queues = true) {
 				if (syncIn) await new Promise((done) => setTimeout(done, syncIn));
 				const answer = server.handle(fixture.player.device!.id, String(input), init?.body ? JSON.parse(String(init.body)) : undefined, init?.method);
 				if (server.latencyMs) await new Promise((done) => setTimeout(done, server.latencyMs));
+				if (server.replyMs && String(input).endsWith('/handoff')) await new Promise((done) => setTimeout(done, server.replyMs));
 				return answer;
 			};
 			const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } });
@@ -1630,7 +1634,7 @@ test('unconfirmed fallback never claims local playback while a buffered device h
 	expect(messages).toHaveBeenCalledWith(expect.stringMatching(/^Could not confirm playback/), true);
 });
 
-test('a transferred player can resume after the other device takes over and pauses', async () => {
+test.each([0, 3_500])('a transferred player can resume after takeover and pause (reply delayed %i ms)', async (delay) => {
 	const rig = owned();
 	const { computer, phone, step, until, peer } = rig;
 	await playing(computer, 0, 10);
@@ -1644,9 +1648,12 @@ test('a transferred player can resume after the other device takes over and paus
 	await until(() => !!phone.connect.remote);
 	computer.media.pauseCurrent();
 	await until(() => !!peer(phone, computer).state?.paused);
+	rig.server.replyMs = delay;
+	const posted = vi.spyOn(rig.server, 'handle');
 	rig.watch();
 	void phone.media.playCurrent();
 	for (let i = 0; i < 200; i++) await step();
+	expect(posted.mock.calls.filter(([, path]) => path.endsWith('/handoff'))).toHaveLength(1);
 	expect([rig.sounding(), rig.seen.both, phone.ids()]).toEqual([[false, true], 0, QUEUE.map(({ id }) => id)]);
 	expect(rig.seen.from.get(phone.id)).toBeCloseTo(place, 0);
 	expect(phone.requests().map((r) => r.play_id)).toEqual([undefined, 'lease-2', undefined]);
@@ -1672,3 +1679,127 @@ test.each([true, false])('an unrelated peer cannot turn a missing private play i
 	expect([computer.starts, computer.src(), computer.playing(), computer.media.audio?.currentTime]).toEqual([[true], src, false, 27]);
 	expect(computer.requests().filter((body) => body.track_id).map((body) => body.play_id)).toEqual([undefined, 'play-1']);
 });
+
+for (const stale of [3, 4]) test('losing the delivered sync preserves the private play over a stale track ' + stale, async () => {
+	const { computer, phone, server, tick, peer } = devices();
+	await playing(phone, stale, 7);
+	phone.media.pauseCurrent();
+	await computer.player.setPrivateListening(true);
+	await playing(computer, 4, 27);
+	const src = computer.src(), ids = computer.ids();
+	await tick(5_000);
+	const handle = server.handle.bind(server);
+	let dropped = 0;
+	server.handle = (device, path, ...args) => {
+		const already = server.handoff?.delivered;
+		const reply = handle(device, path, ...args);
+		if (device === phone.id && !already && server.handoff?.delivered) {
+			dropped++;
+			throw new TypeError('Lost sync reply');
+		}
+		return reply;
+	};
+	void computer.connect.transferTo(peer(computer, phone));
+	await tick(36_000);
+	expect(dropped).toBe(1);
+	expect(computer.player.queueAnnouncement.text).toMatch(/^Could not confirm playback/);
+	expect([computer.playing(), phone.playing()]).toEqual([false, false]);
+	await computer.player.setPrivateListening(false);
+	void computer.media.playCurrent();
+	await tick(9_000);
+	expect(phone.requests()).toHaveLength(1);
+	expect(computer.requests().filter((r) => r.track_id)).toEqual([
+		{ session_id: computer.id, track_id: edition(5) },
+		{ session_id: computer.id, track_id: edition(5), play_id: 'play-1' }
+	]);
+	expect([computer.starts, computer.src(), computer.media.audio?.currentTime, computer.ids()]).toEqual([[true], src, 27, ids]);
+	expect([computer.playing(), phone.playing()]).toEqual([true, false]);
+});
+
+for (const reverse of [false, true]) for (const when of ['immediately', 'reported', 'reconnected', 'lost push']) {
+	test(`ordinary Play returns the resumed edits (reverse ${reverse}, ${when})`, async () => {
+		const outage = when === 'reconnected' || when === 'lost push';
+		const rig = owned();
+		const { computer, phone, server, step, until, peer, seen } = rig;
+		const [a, b] = reverse ? [phone, computer] : [computer, phone];
+		await playing(a, 0, 10);
+		await until(() => !!peer(a, b));
+		const handle = server.handle.bind(server);
+		if (when === 'lost push') {
+			server.handle = (device, path, ...args) => {
+				const result = handle(device, path, ...args);
+				if (path.endsWith('/handoff')) throw new TypeError('Lost push');
+				return result;
+			};
+		}
+		void a.connect.transferTo(peer(a, b));
+		await until(() => b.playing() && !a.connect.moving && b.ids().length === QUEUE.length);
+		server.handle = handle;
+		b.player.moveQueuedTrack(25, 1);
+		const order = b.ids();
+		b.media.audio!.currentTime = 27;
+		b.media.pauseCurrent();
+		await until(() => !!peer(a, b).state?.paused);
+		void b.media.playCurrent();
+		await until(() => b.playing() && (when === 'immediately' || !!a.connect.remote));
+		rig.watch();
+		if (outage) {
+			server.offline.add(b.id);
+			for (let i = 0; i < 1_000; i++) await step();
+		}
+		void a.media.playCurrent();
+		if (outage) {
+			for (let i = 0; i < 100; i++) await step();
+			expect([a.playing(), b.playing()]).toEqual([false, true]);
+			server.offline.delete(b.id);
+			b.connect.refresh();
+		}
+		await until(() => a.playing());
+		expect([seen.both, seen.unleased, b.playing()]).toEqual([0, 0, false]);
+		expect(a.ids()).toEqual(order);
+		expect(order[1]).toBe(edition(25));
+		expect(seen.from.get(a.id)).toBeCloseTo(b.media.audio!.currentTime, 2);
+		expect(seen.from.get(a.id)).toBeGreaterThanOrEqual(27);
+	});
+}
+
+for (const displaced of [false, true]) for (const lost of [false, true]) {
+	test(`polling receives the start before the handoff reply (displaced ${displaced}, lost ${lost})`, async () => {
+		const rig = owned();
+		const { computer, phone, server, step, until, peer, seen } = rig;
+		await playing(computer, 0, 10);
+		if (displaced) {
+			computer.media.pauseCurrent();
+			await playing(phone, 3, 5);
+			await until(() => !!computer.connect.remote);
+		} else {
+			await until(() => !!peer(computer, phone));
+			void computer.connect.transferTo(peer(computer, phone));
+			await until(() => phone.playing() && !computer.connect.moving);
+		}
+		phone.media.audio!.currentTime = 27;
+		phone.media.pauseCurrent();
+		await until(() => !!peer(computer, phone).state?.paused);
+		await step(2_500);
+		const target = displaced ? computer : phone;
+		const notice = vi.spyOn(target.player, 'announceQueue');
+		const handle = server.handle.bind(server);
+		let moves = 0;
+		server.replyMs = 3_500;
+		server.handle = (device, path, ...args) => {
+			const result = handle(device, path, ...args);
+			if (!path.endsWith('/handoff')) return result;
+			moves++;
+			if (lost) throw new TypeError('Lost handoff reply');
+			return result;
+		};
+		rig.watch();
+		void target.media.playCurrent();
+		for (let i = 0; i < 180; i++) await step();
+		expect(moves).toBe(1);
+		expect(notice).not.toHaveBeenCalled();
+		expect([seen.both, seen.unleased, rig.sounding(), target.connect.moving]).toEqual([0, 0, [displaced, !displaced], false]);
+		expect(seen.from.get(target.id)).toBeCloseTo(displaced ? 10 : 27, 2);
+		expect(target.requests().map((r) => r.play_id)).toEqual(displaced ? [undefined, 'lease-1', undefined] : [undefined, 'lease-2']);
+	});
+}

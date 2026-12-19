@@ -151,6 +151,7 @@ test('picking another player asks the API to move playback there from here, and 
 	expect(sent).toEqual([{ device: 'phone-1', body: { kind: 'handoff', from: player.device!.id, local: true } }]);
 	await tick(3_000);
 	expect(stop).not.toHaveBeenCalled();
+	reply.handoff = { seq: 1, destination: 'phone-1', accepted: true };
 	reply.devices = [playing('first', 0)];
 	await tick(1_000);
 	await done;
@@ -186,6 +187,11 @@ test('only a fresh playing report for the selected edition confirms a move', asy
 	const stop = vi.spyOn(player, 'stopPlayback');
 	const done = connect.transferTo(connect.others[0]!);
 	const exact = playing(`${M1}_${P2}`);
+	reply.devices = [exact];
+	reply.handoff = { seq: 1, destination: 'phone-1', accepted: false };
+	await tick(1_000);
+	expect(stop).not.toHaveBeenCalled();
+	reply.handoff.accepted = true;
 	for (const report of [
 		playing(`${M1}_${P1}`), playing(M1), playing(`${T1}_${P2}`),
 		other({ ...exact.state!, paused: true }), other({ ...exact.state!, state_ago_ms: 20_000 })

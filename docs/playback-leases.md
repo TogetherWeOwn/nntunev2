@@ -218,7 +218,9 @@ account's devices. There is no push channel: each player polls.
   differs, and the `queue_of` device also has its `queue`. A player sends
   no queue to an API whose reply has no `queue_rev`. The reply also names the
   member's newest handoff. Coordinated players send `coordinated: true`
-  from their first poll and name their queues with the `q3-` prefix.
+  and `accepted: 0` from their first poll and name queues with the `q4-` prefix.
+  The destination reports the accepted sequence only after playback starts.
+  An earlier paused selection cannot confirm a move whose reply was lost.
   The API lists compatible peers together so a player that starts pulls
   locally cannot pick a coordinated source. Update the API and reload both
   players before transferring. An older API rejects the new sync field.
@@ -226,6 +228,8 @@ account's devices. There is no push channel: each player polls.
   `POST /v1/me/devices/{device_id}/handoff` with the device whose track,
   place and queue it takes (`from`). A sender pushing its own selection sets
   `local: true` so a previous move cannot redirect it to the old destination.
+  A sender returning to a queue it saw start names that player in `follow`.
+  This keeps its edits even if it paused and resumed in the meantime.
   Other moves send `local: false`. The API refuses an omitted direction
   or a source or destination without the coordinated queue format.
   The member has one handoff at a time;
@@ -266,7 +270,10 @@ account's devices. There is no push channel: each player polls.
   leaves the original play paused with its privacy unchanged. A missing
   play alone cannot authorize a fresh start. For `displaced: true` the
   API checks the member's lease names another live player and waits for
-  its pause even if its cached state already says paused. A player with no
+  its pause even if its cached state already says paused. The start command
+  carries the lease check after that pause so a poll can recover the same
+  selection even if the request reply arrives late or never arrives.
+  A player with no
   grant also checks with the API after a move, even
   if the destination has dropped off the list. Its last position and order
   come from its own pause report when it reconnects.

@@ -14,9 +14,9 @@ export type DeviceCommand =
 	| { kind: 'volume'; args: { level: number } }
 	| { kind: 'transfer'; args: { track_id: string; position_ms: number; paused: boolean; queue: string[] } };
 /** A command from the mailbox, or the start a handoff delivers, tagged with that handoff's `seq`. */
-export type PendingCommand = DeviceCommand & { id: number; handoff?: number };
+export type PendingCommand = DeviceCommand & { id: number; handoff?: number; displaced?: boolean };
 /** The member's newest handoff: only its destination may start playback from it. */
-export type Handoff = { seq: number; destination: string };
+export type Handoff = { seq: number; destination: string; accepted?: boolean };
 export type DeviceSync = { devices: MemberDevice[]; commands: PendingCommand[]; poll_hint_ms: number; handoff: Handoff | null };
 
 const DEVICES = '/v1/me/devices';
@@ -35,7 +35,7 @@ function parseDeviceState(value: unknown): MemberDevice['state'] {
 
 function parseDeviceCommand(value: unknown): PendingCommand | null {
 	if (!isRecord(value) || !Number.isSafeInteger(value.id)) return null;
-	const tag = Number.isSafeInteger(value.handoff) ? { handoff: value.handoff as number } : {};
+	const tag = Number.isSafeInteger(value.handoff) ? { handoff: value.handoff as number, ...(isRecord(value.args) && value.args.displaced === true && { displaced: true }) } : {};
 	const command = parseCommand(value);
 	return command && { id: value.id as number, ...command, ...tag };
 }
@@ -64,21 +64,21 @@ function parseDeviceSync(value: unknown): DeviceSync {
 	});
 	const commands = value.commands.flatMap((row) => parseDeviceCommand(row) ?? []);
 	const handoff = isRecord(value.handoff) && Number.isSafeInteger(value.handoff.seq) && typeof value.handoff.destination === 'string'
-		? { seq: value.handoff.seq as number, destination: value.handoff.destination } : null;
+		? { seq: value.handoff.seq as number, destination: value.handoff.destination, accepted: value.handoff.accepted === true } : null;
 	return { devices, commands, poll_hint_ms: value.poll_hint_ms, handoff };
 }
 
 export function createDevicesApi(client: ApiClient) {
 	return {
-		async syncDevices(body: { device_id: string; label: string; kind: DeviceKind; state?: DeviceState; queue?: DeviceQueue }, signal?: AbortSignal): Promise<DeviceSync> {
-			return parseDeviceSync(await client.post<unknown>(`${DEVICES}/sync`, { ...body, coordinated: true }, signal));
+		async syncDevices(body: { device_id: string; label: string; kind: DeviceKind; state?: DeviceState; queue?: DeviceQueue; accepted?: number }, signal?: AbortSignal): Promise<DeviceSync> {
+			return parseDeviceSync(await client.post<unknown>(`${DEVICES}/sync`, { ...body, coordinated: true, accepted: body.accepted ?? 0 }, signal));
 		},
 		async sendDeviceCommand(deviceId: string, command: DeviceCommand): Promise<void> {
 			const { kind, ...rest } = command;
 			await client.post<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}/commands`, { kind, args: 'args' in rest ? rest.args : {} });
 		},
 		/** Moves the member's playback to `deviceId` from `from`; with `after`, only while that is still the newest handoff. */
-		async requestHandoff(deviceId: string, body: { from: string; local: boolean; after?: number; displaced?: boolean }): Promise<number> {
+		async requestHandoff(deviceId: string, body: { from: string; local: boolean; after?: number; displaced?: boolean; follow?: string }): Promise<number> {
 			const reply = await client.post<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}/handoff`, body);
 			if (!isRecord(reply) || !Number.isSafeInteger(reply.seq)) throw new ApiError(502, 'request_failed', 'Invalid handoff response');
 			return reply.seq as number;

@@ -20,7 +20,7 @@ const parseWire = (wire: string) => {
 
 // Only peers advertising this queue format can receive a release hint. State, grants and
 // acknowledgements always use the original IDs. Artwork can suggest a lookup, never an identity.
-const QUEUE_VERSION = 'q3-';
+const QUEUE_VERSION = 'q4-';
 function queueId(track: Track): string {
 	const wire = wireId(track);
 	const release = /^\/v1\/art\/release\/([^/]+)\/(?:250|500|1200)$/.exec(track.artworkUrl ?? '')?.[1];
@@ -176,8 +176,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let fastUntil = 0;
 	let hint = RETRY_MS;
 	let moving = $state.raw(false);
-	// This device moves playback to itself because the API said it no longer holds it: its delivered start needs no check.
-	let displacedSeq: number | undefined;
+	// The confirmation that failed belongs to this grant. A poll can deliver the move before its POST returns.
+	let missingGrant: string | undefined;
+	let accepted = 0;
+	let confirmed: DeviceSync['handoff'] = null;
+	let follow: string | undefined;
 	// A paused grant can still be valid while the other device loads. It no longer authorizes a local resume.
 	let yielded: { grant: string; to: string; until: number } | undefined;
 	let fallback: number | undefined;
@@ -264,6 +267,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (queueToSend()) again = true;
 		if (yielded && reply.devices.some((device) => device.device_id === yielded?.to && isPlaying(device))) yielded.until = 0;
 		const handoff = reply.handoff;
+		if (handoff?.accepted) confirmed = handoff;
 		if (handoff && handoff.seq > seen) {
 			seen = handoff.seq;
 			again = answer = true;
@@ -281,21 +285,24 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const start = command.kind === 'play' || command.kind === 'transfer';
 			const allowed = starts;
 			if (start) starting++;
-			commands = commands.then(() => allowed === starts ? apply(command, allowed) : undefined).catch(() => undefined).finally(() => {
+			const missing = missingGrant;
+			commands = commands.then(() => allowed === starts ? apply(command, allowed, missing) : undefined).catch(() => undefined).finally(() => {
 				if (!start) return;
 				starting--;
 				// A newer handoff went elsewhere while this start ran: it stops before this device reports itself paused.
 				if (allowed !== starts) media.pauseCurrent();
+				const sounding = player.transportStatus === 'playing' && media.audio?.paused === false;
+				if (command.handoff === seen && allowed === starts && sounding) accepted = seen;
 				if (fallback !== undefined && command.handoff === fallback && seen === fallback) {
 					fallback = undefined;
-					if (player.transportStatus === 'playing' && media.audio?.paused === false) {
+					if (sounding) {
 						player.announceQueue('Could not move playback. Playing here.', true);
 					}
 				}
 				kick();
 			});
 			if (command.handoff !== undefined) {
-				yielded = undefined;
+				follow = yielded = undefined;
 				startBy = 0;
 				delivered = { seq: command.handoff, done: commands };
 			}
@@ -319,7 +326,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (state.paused && delivered?.seq === seen && player.selection.streamUrl) {
 				yielded = { grant: player.selection.streamUrl, to: session.id, until: 0 };
 			}
-			reply = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, state,
+			reply = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, state, accepted,
 				...(own && { queue: own }) }, lifetime.signal);
 		} catch (error) {
 			if (error instanceof ApiError && STOP_STATUSES.has(error.status)) stopped = true;
@@ -369,7 +376,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			filling = handed = undefined;
 			priorSelection = null;
 			moving = false;
-			yielded = fallback = displacedSeq = undefined;
+			yielded = fallback = missingGrant = follow = undefined;
+			accepted = 0;
+			confirmed = null;
 			lifetime.abort();
 			api = mine = undefined;
 			known.clear();
@@ -392,7 +401,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		untrack(() => { if (playing) { resumableId = undefined; waiting = false; } kick(); });
 	});
 
-	async function apply(command: PendingCommand, allowed: number): Promise<void> {
+	async function apply(command: PendingCommand, allowed: number, missing: string | undefined): Promise<void> {
 		owed = true;
 		// A start the API handed here from this device's own track: it resumes while this tab still holds the member's
 		// playback, and otherwise plays that track again from where it stopped, now that nothing else sounds.
@@ -401,11 +410,14 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				const track = player.selection.track, audio = media.audio;
 				return track ? playHere(wireId(track), audio && !audio.ended ? Math.round(audio.currentTime * 1000) : 0, undefined, allowed) : undefined;
 			};
-			if (command.handoff === displacedSeq) await restart();
-			else await media.playCurrent(() => {
-				// Finish this command before the new handoff asks for our track and joins the same mailbox.
-				if (command.handoff !== fallback && reclaim('missing')) return Promise.resolve();
-			});
+			if (missing) {
+				if (command.displaced && missing === player.selection.streamUrl) await restart();
+				else player.announceQueue('Could not start playback.', true);
+			} else {
+				// A transferred player can discover the takeover during this very resume.
+				// The same command already waited on the holder, so only a definite miss can restart it.
+				await media.playCurrent(() => command.displaced && command.handoff !== fallback ? restart() : undefined);
+			}
 		}
 		else if (command.kind === 'play') await media.playCurrent();
 		else if (command.kind === 'pause') media.pauseCurrent();
@@ -518,26 +530,44 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	 * On refusal or timeout, try to return playback to the source only while this move still owns it.
 	 */
 	async function handOff(target: string, source: MemberDevice | undefined, trackId?: string, displaced = false):
-		Promise<'started' | 'delivered' | 'replaced' | 'unconfirmed' | false | undefined> {
+		Promise<'started' | 'observed' | 'delivered' | 'replaced' | 'unconfirmed' | false | undefined> {
 		const client = api, session = mine;
 		if (!client || !session) return undefined;
 		const from = source?.device_id ?? session.id;
 		const wasPlaying = source ? isPlaying(source) : playing;
 		const since = Date.now();
+		const previous = seen, self = !source && target === session.id;
+		const hasStarted = (row: MemberDevice | null, seq: number) => {
+			const state = row?.state;
+			return confirmed?.seq === seq && confirmed.destination === target && state && state.track_id === trackId &&
+				!state.paused && state.state_ago_ms < Date.now() - since;
+		};
 		let seq: number;
 		try {
-			seq = await client.requestHandoff(target, { from, local: !source && target !== from, ...(displaced && { displaced: true }) });
-		} catch {
-			return false;
+			seq = await client.requestHandoff(target, { from, local: !source && target !== from,
+				...(displaced ? { displaced: true } : self && follow ? { follow } : {}) });
+		} catch (error) {
+			if (client !== api || mine !== session) return undefined;
+			// A missing response cannot tell us whether the server committed. The mailbox still can.
+			if (error instanceof ApiError && error.status < 500) return false;
+			if (target === session.id && delivered?.seq === seen && seen > previous) return 'delivered';
+			return observe(target, (row) => {
+				if (seen <= previous) return;
+				if (target === session.id && delivered?.seq === seen) return 'delivered' as const;
+				if (hasStarted(row, seen)) return 'observed' as const;
+			});
 		}
 		if (client !== api || mine !== session) return undefined;
-		if (displaced) displacedSeq = seq;
-		if (!source) media.pauseCurrent();
+		if (seen > seq) return 'replaced';
+		if (!source && !self) {
+			follow = undefined;
+			media.pauseCurrent();
+		}
+		if (self && delivered?.seq === seq) return 'delivered';
 		const outcome = await observe(target, (row) => {
 			if (seen > seq) return 'replaced' as const;
 			if (target === session.id) return delivered?.seq === seq ? 'delivered' as const : undefined;
-			const state = row?.state;
-			if (state && state.track_id === trackId && !state.paused && state.state_ago_ms < Date.now() - since) return 'started' as const;
+			if (hasStarted(row, seq)) return 'started' as const;
 		});
 		if (outcome === 'delivered' && source) {
 			await delivered?.done;
@@ -570,7 +600,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (reason === 'start' && !holder && !seen) return;
 		if (reason === 'missing' && !others.some((device) => device.state?.track_id)) return;
 		moving = true;
+		if (reason === 'missing') missingGrant = player.selection.streamUrl;
 		return handOff(mine.id, undefined, undefined, reason === 'missing').then((moved) => {
+			if (moved === undefined) return;
+			missingGrant = undefined;
 			moving = false;
 			if (moved === false) player.announceQueue(holder ? `Could not reach ${holder.label}.` : 'Could not start playback.', true);
 			kick(0);
@@ -646,7 +679,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const moved = await handOff(device.device_id, from, trackId);
 			moving = false;
 			if (moved === undefined) return;
-			if (moved === 'started' && !from) player.stopPlayback();
+			if ((moved === 'started' || moved === 'observed') && !from) {
+				follow = device.device_id;
+				// Without our POST's sequence, keep the paused grant behind the handoff.
+				if (moved === 'started') player.stopPlayback();
+			}
 			if (moved === false) player.announceQueue('Could not move playback.', true);
 			// It took the move and has not been heard from since; it may be playing out of reach, so this one stays quiet.
 			if (moved === 'unconfirmed') player.announceQueue(`Could not confirm playback on ${device.label}.`, true);

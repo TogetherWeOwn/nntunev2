@@ -5524,6 +5524,7 @@ impl Store for PgStore {
                 // Mark a coordinated device on insertion, before its first queue upload.
                 let queue_rev = queue
                     .map(|queue| queue.rev.as_str())
+                    .or(sync.accepted.map(|_| "q4-pending"))
                     .or(sync.coordinated.then_some("q3-pending"));
                 let written = db
                     .query_typed_one(
@@ -5600,7 +5601,11 @@ impl Store for PgStore {
                 let step = db
                     .query_typed_one(
                         devices::STEP_SQL,
-                        &[(&user_id, Type::TEXT), (&sync.device_id, Type::TEXT)],
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&sync.device_id, Type::TEXT),
+                            (&sync.accepted, Type::INT8),
+                        ],
                     )
                     .await
                     .map_err(|_| StoreError)?;
@@ -5619,6 +5624,7 @@ impl Store for PgStore {
                         step.try_get::<_, Option<bool>>("resume")
                             .map_err(|_| StoreError)?
                             .unwrap_or(false),
+                        step.try_get("displaced").map_err(|_| StoreError)?,
                         step.try_get("track_id").map_err(|_| StoreError)?,
                         step.try_get("position_ms").map_err(|_| StoreError)?,
                         step.try_get("queue").map_err(|_| StoreError)?,
@@ -5630,6 +5636,7 @@ impl Store for PgStore {
                 {
                     Some(seq) => Some(devices::HandoffView {
                         seq,
+                        accepted: step.try_get("accepted").map_err(|_| StoreError)?,
                         destination: step.try_get("destination").map_err(|_| StoreError)?,
                     }),
                     None => None,
@@ -5687,6 +5694,7 @@ impl Store for PgStore {
             after,
             local,
             displaced,
+            follow,
         } = handoff;
         Self::bounded(
             async {
@@ -5701,6 +5709,7 @@ impl Store for PgStore {
                             (after, Type::INT8),
                             (local, Type::BOOL),
                             (displaced, Type::BOOL),
+                            (follow, Type::TEXT),
                         ],
                     )
                     .await

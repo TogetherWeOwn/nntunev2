@@ -30,7 +30,7 @@ function tone(hz: number): Buffer {
 type Queue = { rev: string; ids: string[] };
 type Row = { label: string; kind: string; state: Record<string, any> | null; stateAt: number; seenAt: number; queue?: Queue;
 	reported?: number; takenSeq?: number; taken?: number };
-type Handoff = { seq: number; destination: string; source: string; waits: string[]; delivered: boolean; at: number };
+type Handoff = { seq: number; destination: string; source: string; waits: string[]; delivered: boolean; accepted?: boolean; at: number };
 function deviceStore() {
 	const rows = new Map<string, Row>();
 	const inbox = new Map<string, (Record<string, unknown> & { at: number })[]>();
@@ -48,7 +48,7 @@ function deviceStore() {
 		inbox.set(target, [...(inbox.get(target) ?? []), { ...body, id: ++id, at: Date.now() }]);
 	return {
 		rows, transfers,
-		sync(body: { device_id: string; label: string; kind: string; state?: Record<string, unknown>; queue?: Queue }) {
+		sync(body: { device_id: string; label: string; kind: string; state?: Record<string, unknown>; queue?: Queue; accepted?: number }) {
 			const now = Date.now(), self = body.device_id, row = rows.get(self);
 			const mine: Row = { ...row, label: body.label, kind: body.kind, state: body.state ?? row?.state ?? null,
 				stateAt: body.state ? now : row?.stateAt ?? now, seenAt: now, queue: body.queue ?? row?.queue,
@@ -56,6 +56,7 @@ function deviceStore() {
 			rows.set(self, mine);
 			const h = current;
 			if (h && mine.takenSeq !== h.seq) Object.assign(mine, { takenSeq: h.seq, taken: ++clock });
+			if (h?.delivered && h.destination === self && body.accepted === h.seq) h.accepted = true;
 			if (h?.delivered && h.destination === self && body.state) h.waits = paused(mine) ? [] : [self];
 			if (h && !h.delivered && answered(self, h.seq)) h.waits = h.waits.filter((id) => id !== self);
 			let start: Record<string, unknown> | undefined;
@@ -77,13 +78,13 @@ function deviceStore() {
 				device_id, label: row.label, kind: row.kind, is_self: device_id === self, seen_ago_ms: now - row.seenAt,
 				state: row.state && { ...row.state, state_ago_ms: now - row.stateAt }, queue_rev: row.queue?.rev ?? null }));
 			return { devices, commands, poll_hint_ms: devices.length > 1 ? 2_000 : 15_000,
-				handoff: h ? { seq: h.seq, destination: h.destination } : null };
+				handoff: h ? { seq: h.seq, destination: h.destination, accepted: !!h.accepted } : null };
 		},
 		command(target: string, body: Record<string, any>) {
 			post(target, body);
 		},
 		// As HANDOFF_SQL: 404 for a device that is not live (or a source with no track), 409 for a stale fallback.
-		handoff(to: string, { from, after, local }: { from: string; after?: number; local: boolean }): { status: number; seq?: number } {
+		handoff(to: string, { from, after, local, follow }: { follow?: string; from: string; after?: number; local: boolean }): { status: number; seq?: number } {
 			if (typeof local !== 'boolean') return { status: 400 };
 			if (!live(to) || !live(from) || !rows.get(from)?.state?.track_id) return { status: 404 };
 			const prev = current;
@@ -93,8 +94,9 @@ function deviceStore() {
 			const sounding = [...rows.keys()].filter((device) => !paused(rows.get(device)) || startHeld(device));
 			const carried = prev ? prev.waits.filter((wait) => prev.delivered || !answered(wait, prev.seq)) : [];
 			let source = from;
-			if (prev?.delivered && !local && prev.source === from && prev.destination !== to && paused(rows.get(from)) &&
-				(rows.get(prev.destination)?.state?.track_id || (!rows.has(prev.destination) && prev.waits.includes(prev.destination)))) {
+			if (prev?.delivered && !local && (prev.source === from || follow === prev.destination) && prev.destination !== to && paused(rows.get(from)) &&
+				((prev.accepted && rows.get(prev.destination)?.state?.track_id) || (follow === prev.destination &&
+					prev.waits.includes(prev.destination) && (prev.source === prev.destination || !rows.has(prev.destination))))) {
 				source = prev.destination;
 			} else if (prev && !prev.delivered && after === undefined && to === from && prev.destination === to && prev.waits.includes(prev.source)) {
 				source = prev.source;
