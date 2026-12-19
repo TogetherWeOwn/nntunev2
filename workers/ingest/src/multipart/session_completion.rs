@@ -121,7 +121,10 @@ impl<'a> SessionCompletion<'a> {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn kofra_checksum(&self, upload: &DurableUpload<'_>) -> Result<&str, DispatchError> {
+    pub(super) fn addressed_checksum(
+        &self,
+        upload: &DurableUpload<'_>,
+    ) -> Result<&str, DispatchError> {
         if !upload.matches(self.binding, self.context) || self.validate_request().is_err() {
             return Err(DispatchError::InvalidRequest);
         }
