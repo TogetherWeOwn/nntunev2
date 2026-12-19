@@ -28,10 +28,11 @@ from staging_apply import load_entries
 
 FIXTURE = Path('fixtures/synthetic-flac/private-staging')
 TONES = dict(zip(FIXTURE_NAMES, (177175, 176198), strict=True))
-PREVIEW_BASELINES = {'app': 83, 'mirror': 21}
+# Older schemas need non-additive changes. Require a fresh site instead of replaying them on reuse.
+PREVIEW_BASELINES = {'app': 94, 'mirror': 28}
 # These mirror migrations replace some of their own intermediate objects.
 # Only install the reviewed set together, into a site with no mirror objects.
-MIRROR_BOOTSTRAP = '8cb608415bec4d40b1c1aed22297a86a8f2a29b14d2e9026d3781b5d9333c09a'
+MIRROR_BOOTSTRAP = '1c330aaef9ac490a2537d681e79e6e110c16765e88c719c285db013b96e6668d'
 
 
 def site_settings(key, sha, subdomain):
@@ -262,7 +263,8 @@ def apply_pending(owner, runtime, rows, pending):
             DO $read$ DECLARE tbl name; BEGIN
                 FOR tbl IN SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace
                     AND left(relname, 3) = 'mb_' AND left(relname, 10) <> 'mb_import_'
-                    AND relkind IN ('r', 'm') AND relowner = current_user::regrole
+                    AND (relkind IN ('r', 'm') OR (relkind = 'v' AND relname = 'mb_search_edition'))
+                    AND relowner = current_user::regrole
                 LOOP EXECUTE format('GRANT SELECT ON public.%I TO %I', tbl, '{runtime}'); END LOOP;
             END $read$;""")
     psql(owner, '\n'.join(sql), single_transaction=True)

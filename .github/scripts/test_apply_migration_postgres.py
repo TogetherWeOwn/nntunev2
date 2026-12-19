@@ -363,6 +363,9 @@ def main():
                                    "DROP ROLE apply_column_sneak;")
             print("apply-migration-postgres: passed column-write-privileges-pinned")
 
+            # The cases below each bring a manifest that lists none of these rows, and the runner refuses a
+            # ledger holding rows its manifest does not list, so they start from an empty ledger.
+            run_psql(test_env, "DELETE FROM public.schema_migrations;")
             run_history_cases(fixture, history_manifest(fixture.root), test_env)
             run_concurrent_apply(fixture.root, test_env)
 
