@@ -9,6 +9,7 @@ const settings = { [months]: 9, [quota]: 17, [expiry]: 12 };
 const fields = ['Required paid months (months)', 'Per-window quota (invites)', 'Default invite expiry (days)'];
 const generation = 'nntune.auth.generation.v1';
 const controls = (page: Page) => page.locator('main input');
+const saveFor = (page: Page, name: string) => page.getByRole('form', { name, exact: true }).getByRole('button');
 
 async function mock(page: Page, write?: (route: Route) => Promise<void>, read?: (route: Route) => Promise<void>) {
 	const writes: unknown[] = [];
@@ -71,6 +72,7 @@ test('opens from authorized windows and saves exactly one setting by keyboard at
 	await monthInput.fill('10');
 	await monthInput.press('Tab');
 	const save = page.getByRole('button', { name: 'Save required paid months' });
+	await expect(save).toBeEnabled();
 	await expect(save).toBeFocused();
 	await save.press('Enter');
 	await expect(save).toBeDisabled();
@@ -92,11 +94,13 @@ test('rejects invalid input and accepts both inclusive endpoints for all setting
 		const input = page.getByRole('textbox', { name: fields[index], exact: true });
 		for (const invalid of ['', '1.5', '1e1', 'abc', String(min - 1), String(max + 1)]) {
 			await input.fill(invalid);
+			await expect(saveFor(page, fields[index])).toBeEnabled();
 			await input.press('Enter');
 			await expect(page.getByRole('alert')).toContainText(`whole number from ${min} to ${max}`);
 		}
 		for (const value of [min, max]) {
 			await input.fill(String(value));
+			await expect(saveFor(page, fields[index])).toBeEnabled();
 			await input.press('Enter');
 			await expect(input.locator('..').locator('..').getByRole('status')).toContainText(`Saved ${value} `);
 		}
@@ -116,6 +120,7 @@ for (const [name, status, code, message, key = months, value = 4] of [
 	await page.goto(path);
 	const input = page.getByRole('textbox', { name: fields[0], exact: true });
 	await input.fill('4');
+	await expect(saveFor(page, fields[0])).toBeEnabled();
 	await input.press('Enter');
 	await expect(page.getByRole('alert')).toContainText(message);
 	await expect(page.getByText(/^Saved /)).toHaveCount(0);
@@ -129,6 +134,7 @@ test('does not dispatch a write using an old generation, even before the storage
 	await page.goto(path);
 	const input = page.getByRole('textbox', { name: fields[0], exact: true });
 	await input.fill('4');
+	await expect(saveFor(page, fields[0])).toBeEnabled();
 	await input.evaluate((el, key) => {
 		localStorage.setItem(key, 'different fixture generation');
 		el.closest('form')!.requestSubmit();
@@ -170,6 +176,7 @@ for (const method of ['GET', 'PUT']) test(`ignores late ${method} data across an
 	if (method === 'PUT') {
 		const input = page.getByRole('textbox', { name: fields[0], exact: true });
 		await input.fill('4');
+		await expect(saveFor(page, fields[0])).toBeEnabled();
 		await input.press('Enter');
 	}
 	await expect(page.locator('html')).toHaveAttribute('data-policy-fixture', 'held');
