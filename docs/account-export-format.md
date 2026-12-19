@@ -26,7 +26,7 @@ rows. Times are ISO 8601 UTC with six fractional digits and `Z`.
 | --- | --- | --- |
 | `account` (single object) | always | id, email, created_at, deleting_at |
 | `sign_in_methods` | collected | cred_id, registered_at, sign_count |
-| `likes` | collected | kind, target_id, added_at |
+| `likes` | collected | kind, target_id, added_at; release_mbid and place when the member saved the song from one edition |
 | `listening_history` | collected | track_id, event, recorded_at, playback_id |
 | `settings` | collected | the `GET /v1/me/settings` fields (one row) |
 | `taste_exclusions` | collected | kind, target_id, created_at |

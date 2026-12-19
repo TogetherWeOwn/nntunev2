@@ -5,10 +5,14 @@ export interface PlaylistSummary {
 	id: string; name: string; description: string; is_public: boolean; folder_id: string | null;
 	track_count: number; cover_url: string | null; updated_at: number;
 }
-export interface PlaylistDetail extends PlaylistSummary { track_mbids: string[] }
+export interface Place { medium_no: number; track_no: number }
+export interface PlaylistEntry { id: string; track_mbid: string; release_mbid: string | null; place: Place | null }
+export interface PlaylistDetail extends PlaylistSummary { track_mbids: string[]; entries?: PlaylistEntry[] }
 export interface PlaylistLibrary { folders: PlaylistFolder[]; playlists: PlaylistSummary[] }
 export type PlaylistPatch = Partial<Pick<PlaylistSummary, 'name' | 'description' | 'is_public' | 'folder_id'>>;
 export interface LocalPlaylist { local_id: string; name: string; track_mbids: string[] }
+/** A song as a page had it: the published copy it played, and the edition it showed. A recording alone names neither. */
+export interface NewSong { track_mbid: string; track_id?: string; release_mbid?: string; place?: Place }
 
 const invalidPlaylists = (status: number) => new ApiError(status, 'request_failed', 'Invalid playlist response', null, false);
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -35,7 +39,17 @@ function toPlaylist(value: unknown): PlaylistSummary | null {
 function toPlaylistDetail(value: unknown, status: number): PlaylistDetail {
 	const head = toPlaylist(value), mbids = record(value)?.track_mbids;
 	if (!head || !Array.isArray(mbids) || !mbids.every(text)) throw invalidPlaylists(status);
-	return { ...head, track_mbids: mbids };
+	const entries = record(value)?.entries;
+	if (entries === undefined) return { ...head, track_mbids: mbids };
+	if (!Array.isArray(entries) || entries.length !== mbids.length) throw invalidPlaylists(status);
+	const rows = entries.map((item, index): PlaylistEntry => {
+		const row = record(item), mbid = mbids[index]!;
+		if (!row || row.id !== mbid || row.track_mbid !== mbid || !(row.release_mbid === null || text(row.release_mbid))) throw invalidPlaylists(status);
+		const place = record(row.place);
+		if (row.place != null && (!row.release_mbid || !place || !Number.isInteger(place.medium_no) || !Number.isInteger(place.track_no))) throw invalidPlaylists(status);
+		return { id: mbid, track_mbid: mbid, release_mbid: row.release_mbid, place: place ? { medium_no: Number(place.medium_no), track_no: Number(place.track_no) } : null };
+	});
+	return { ...head, track_mbids: mbids, entries: rows };
 }
 
 const PLAYLISTS = '/v1/me/playlists';
@@ -55,7 +69,7 @@ export class PlaylistClient extends ApiClient {
 		return { folders: folders as PlaylistFolder[], playlists: playlists as PlaylistSummary[] };
 	}
 
-	async createPlaylist(input: { name?: string; description?: string; folder_id?: string; track_mbids?: string[] }): Promise<PlaylistSummary> {
+	async createPlaylist(input: { name?: string; description?: string; folder_id?: string; tracks?: NewSong[] }): Promise<PlaylistSummary> {
 		const row = toPlaylist(await this.playlistJson<unknown>(PLAYLISTS, 'POST', input));
 		if (!row) throw invalidPlaylists(201);
 		return row;
@@ -92,8 +106,8 @@ export class PlaylistClient extends ApiClient {
 		return row;
 	}
 
-	async addPlaylistTracks(id: string, track_mbids: readonly string[]): Promise<void> {
-		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks`, 'POST', { track_mbids });
+	async addPlaylistTracks(id: string, tracks: readonly NewSong[]): Promise<void> {
+		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks`, 'POST', { tracks });
 	}
 
 	async removePlaylistTrack(id: string, mbid: string): Promise<void> {

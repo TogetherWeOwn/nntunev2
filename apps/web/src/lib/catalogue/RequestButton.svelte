@@ -13,7 +13,7 @@
 	import { quotaSpent, spentMessage } from '../trackRequests.js';
 	import { nextUtcMonthStart } from '../billing/planLimit.js';
 
-	let { kind, mbid, title, round = false, label = 'Request', compactOnMobile = true }: { kind: TrackRequestKind; mbid: string; title: string; round?: boolean; label?: string; compactOnMobile?: boolean } = $props();
+	let { kind, mbid, release, place, title, round = false, label = 'Request', compactOnMobile = true }: { kind: TrackRequestKind; mbid: string; release?: string; place?: { medium_no: number; track_no: number }; title: string; round?: boolean; label?: string; compactOnMobile?: boolean } = $props();
 	const key = $derived(`${kind}:${mbid.toLowerCase()}`);
 	const unavailable = 'Track requests aren’t available right now.';
 	let busy = $state(false);
@@ -37,7 +37,7 @@
 			if (!summary.eligible) return void (failure = { message: unavailable });
 			if (summary.requests.some((row) => row.status === 'open' && `${row.kind}:${row.mbid}` === key)) return void requested.add(key);
 			if (quotaSpent(summary.quota)) return void (failure = { message: spentMessage(summary.quota, nextUtcMonthStart()) });
-			await client.createTrackRequest(kind, mbid, signal);
+			await client.createTrackRequest(kind, mbid, signal, release, place);
 			requested.add(key);
 		} catch (cause) {
 			if (!signal.aborted) failure = { message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };

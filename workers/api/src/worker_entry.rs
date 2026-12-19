@@ -2465,6 +2465,15 @@ fn like_row_from_row(
         created_at: row.try_get(0).map_err(|_| StoreError)?,
         kind: row.try_get(1).map_err(|_| StoreError)?,
         target_id: row.try_get(2).map_err(|_| StoreError)?,
+        release_mbid: row.try_get(3).map_err(|_| StoreError)?,
+        place: match (row.try_get(4), row.try_get(5)) {
+            (Ok(Some(medium_no)), Ok(Some(track_no))) => Some(crate::member_playlists::Place {
+                medium_no,
+                track_no,
+            }),
+            (Ok(_), Ok(_)) => None,
+            _ => return Err(StoreError),
+        },
     })
 }
 
@@ -4582,6 +4591,36 @@ impl Store for PgStore {
                     return Err(StoreError);
                 }
                 taste_row_from_row(&rows[0])
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn like_track(
+        &self,
+        user_id: &str,
+        target: &str,
+        copy: Option<&str>,
+        now: u64,
+    ) -> Result<Option<i64>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let row = client
+                    .query_typed_opt(
+                        crate::preference_rows::like_track_statement(),
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&target, Type::TEXT),
+                            (&i64_of(now)?, Type::INT8),
+                            (&copy, Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.taste_upsert"))?;
+                row.map(|row| row.try_get(0).map_err(|_| StoreError))
+                    .transpose()
             },
             TOTAL_TIMEOUT_MS,
         )

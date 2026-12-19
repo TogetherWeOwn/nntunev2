@@ -62,6 +62,57 @@ test('a playlist shows what resolves, dims what cannot play and removes a row fr
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical').map(({ id, nodes }) => [id, nodes.map((n) => n.html)])).toEqual([]);
 });
 
+test('a song we don’t have still goes into another playlist from its menu', async ({ page, origin }) => {
+	const missing = tracks[2]!;
+	const api = seed();
+	await installCatalogueMocks(page);
+	await installPlaylistMocks(page, api);
+	await page.route('**/v1/me/settings', (route) => route.fulfill({ json: { show_unavailable: true } }));
+	await page.route(`**/v1/tracks/${missing.mbid}`, (route) => route.fulfill({ json: { ...missing, available: false } }));
+	await page.goto(`${origin}?id=mix`);
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	await list.getByRole('button', { name: `More options for ${missing.title}`, exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Add to playlist' }).click();
+	await page.getByRole('menuitem', { name: 'Focus' }).click();
+	await expect.poll(() => api.playlists.get('other')!.track_mbids).toEqual([tracks[1]!.mbid, missing.mbid]);
+});
+
+test('a playable song saves to Liked Songs by itself, and a missing one offers no save', async ({ page, origin }) => {
+	const missing = tracks[2]!;
+	const writes: string[] = [];
+	await installCatalogueMocks(page);
+	await installPlaylistMocks(page, seed());
+	await page.route('**/v1/me/settings', (route) => route.fulfill({ json: { show_unavailable: true } }));
+	await page.route(`**/v1/tracks/${missing.mbid}`, (route) => route.fulfill({ json: { ...missing, available: false } }));
+	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: { items: [], session_binding: `${'a'.repeat(42)}A` } }));
+	await page.route('**/v1/me/likes/track/*', (route) => {
+		const method = route.request().method(), target = new URL(route.request().url()).pathname.split('/').pop()!;
+		writes.push(`${method} ${target}`);
+		return route.fulfill({ json: method === 'PUT' ? { target_id: target, liked_at: 1 } : { target_id: target, liked: false } });
+	});
+	await page.goto(`${origin}?id=mix`);
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	const heart = list.getByRole('button', { name: 'Like Northern Drift', exact: true });
+	await expect(heart).toHaveAttribute('aria-pressed', 'false');
+	await heart.click();
+	await expect(heart).toHaveAttribute('aria-pressed', 'true');
+	await expect(list.getByRole('button', { name: /^Like /, pressed: true })).toHaveCount(1);
+	await expect(list.getByRole('button', { name: `Like ${missing.title}`, exact: true })).toHaveCount(0);
+	await heart.click();
+	await expect(heart).toHaveAttribute('aria-pressed', 'false');
+	expect(writes).toEqual([`PUT ${tracks[0]!.mbid}`, `DELETE ${tracks[0]!.mbid}`]);
+});
+
+test('hiding unavailable tracks preserves their slots and disables reordering', async ({ page, origin }) => {
+	await installCatalogueMocks(page);
+	await installPlaylistMocks(page, seed());
+	await page.route('**/v1/me/settings', (route) => route.fulfill({ json: { show_unavailable: false } }));
+	await page.goto(`${origin}?id=mix`);
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	await expect(list.getByRole('listitem')).toHaveCount(4);
+	await expect(list.getByRole('button', { name: /^Reorder / })).toHaveCount(0);
+});
+
 test('an empty playlist points to search and an unknown one says so', async ({ page, origin }) => {
 	await open(page, origin, 'empty');
 	await expect(page.getByRole('link', { name: 'Find songs' })).toHaveAttribute('href', '/search');

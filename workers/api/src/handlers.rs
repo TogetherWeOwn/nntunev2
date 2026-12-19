@@ -1939,6 +1939,17 @@ pub trait Store {
     ) -> impl Future<Output = Result<bool, StoreError>> {
         async { Err(StoreError) }
     }
+    /// Likes a track on the published copy `copy` names, keeping its release and place; `None`
+    /// when that copy is not of this track. With no copy the like keeps its edition, or none.
+    fn like_track(
+        &self,
+        _user_id: &str,
+        _target: &str,
+        _copy: Option<&str>,
+        _now: u64,
+    ) -> impl Future<Output = Result<Option<i64>, StoreError>> {
+        async { Err(StoreError) }
+    }
     fn like_delete(
         &self,
         _user_id: &str,
@@ -2714,6 +2725,7 @@ where
 
 async fn me_like_track<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
     target: &str,
     claims: SessionClaims,
 ) -> Response
@@ -2723,11 +2735,24 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    use crate::target_identity::{valid_target_id, TargetKind};
-    use crate::taste_signal::TasteSignal;
+    use crate::target_identity::valid_target_id;
+
+    /// `track_id` is the published copy the member heard: the like keeps its edition. Anything
+    /// else in the body is ignored, as it always was.
+    #[derive(Default, Deserialize)]
+    struct Body {
+        track_id: Option<String>,
+    }
 
     if !valid_target_id(target) {
         return not_found();
+    }
+    let copy = parse_body::<Body>(req).unwrap_or_default().track_id;
+    if copy
+        .as_deref()
+        .is_some_and(|copy| !crate::catalogue::is_catalogue_mbid(copy))
+    {
+        return validation_failed("invalid like request");
     }
     let target = match ctx
         .store
@@ -2740,21 +2765,15 @@ where
     };
     match ctx
         .store
-        .taste_upsert(
-            &claims.user_id,
-            TargetKind::Track,
-            &target,
-            TasteSignal::Love,
-            None,
-            ctx.now,
-        )
+        .like_track(&claims.user_id, &target, copy.as_deref(), ctx.now)
         .await
     {
-        Ok(row) => json_response(
+        Ok(Some(liked_at)) => json_response(
             200,
-            serde_json::json!({"target_id": target, "liked_at": row.created_at}),
+            serde_json::json!({"target_id": target, "liked_at": liked_at}),
         ),
-        Err(_) => unavailable(),
+        Ok(None) if copy.is_some() => not_found(),
+        Ok(None) | Err(_) => unavailable(),
     }
 }
 
@@ -10407,7 +10426,7 @@ where
             Ok(items) => me_likes_import(ctx, claims, items).await,
             Err(resp) => resp,
         },
-        LikeTrack(target) => me_like_track(ctx, target, claims).await,
+        LikeTrack(target) => me_like_track(ctx, req, target, claims).await,
         UnlikeTrack(target) => me_unlike_track(ctx, target, claims).await,
         TasteList { .. } => me_taste_list(ctx, claims, binding).await,
         TastePut { .. } => me_taste_put(ctx, req, claims, binding).await,
@@ -11012,6 +11031,7 @@ pub(crate) mod tests {
 
     #[derive(Default)]
     struct FakeStore {
+        like_editions: RefCell<HashMap<(String, String), crate::catalogue::Audio>>,
         taste_rows: RefCell<HashMap<(String, String, String), crate::preference_rows::TasteDbRow>>,
         taste_write_attempts: std::cell::Cell<usize>,
         preference_failure: std::cell::Cell<Option<(PreferenceFailure, &'static str)>>,
@@ -13483,6 +13503,40 @@ pub(crate) mod tests {
             rows.truncate(500);
             Ok(rows)
         }
+        async fn like_track(
+            &self,
+            user_id: &str,
+            target: &str,
+            copy: Option<&str>,
+            now: u64,
+        ) -> Result<Option<i64>, StoreError> {
+            use crate::target_identity::TargetKind::Track;
+            let found = copy.map(|copy| {
+                (self.browser_playable.borrow().iter())
+                    .find(|(mbid, a)| mbid == target && a.track_id.as_deref() == Some(copy))
+                    .map(|(_, audio)| audio.clone())
+            });
+            if found.as_ref().is_some_and(Option::is_none) {
+                return Ok(None);
+            }
+            let key = (user_id.to_string(), target.to_string());
+            let had = (self.taste_rows.borrow()).contains_key(&(
+                user_id.into(),
+                "track".into(),
+                target.into(),
+            ));
+            let love = crate::taste_signal::TasteSignal::Love;
+            let row = self
+                .taste_upsert(user_id, Track, target, love, None, now)
+                .await?;
+            let mut editions = self.like_editions.borrow_mut();
+            match found.flatten() {
+                Some(audio) => _ = editions.insert(key, audio),
+                None if !had => _ = editions.remove(&key),
+                None => {}
+            }
+            Ok(Some(row.created_at))
+        }
         async fn likes_list(
             &self,
             user_id: &str,
@@ -13490,15 +13544,26 @@ pub(crate) mod tests {
             if *self.fail_taste_read.borrow() {
                 return Err(StoreError);
             }
+            let editions = self.like_editions.borrow();
             let mut rows: Vec<_> = self
                 .taste_rows
                 .borrow()
                 .iter()
                 .filter(|((owner, _, _), row)| owner == user_id && row.signal == "love")
-                .map(|(_, row)| crate::preference_rows::LikeRow {
-                    created_at: row.created_at,
-                    kind: row.kind.clone(),
-                    target_id: row.target_id.clone(),
+                .map(|(_, row)| {
+                    let edition = editions.get(&(user_id.into(), row.target_id.clone()));
+                    crate::preference_rows::LikeRow {
+                        created_at: row.created_at,
+                        kind: row.kind.clone(),
+                        target_id: row.target_id.clone(),
+                        release_mbid: edition.and_then(|a| a.release.clone()),
+                        place: edition
+                            .and_then(|a| a.position)
+                            .map(|(medium_no, track_no)| crate::member_playlists::Place {
+                                medium_no,
+                                track_no,
+                            }),
+                    }
                 })
                 .collect();
             rows.sort_by_key(|row| std::cmp::Reverse(row.created_at));
@@ -23915,6 +23980,8 @@ pub(crate) mod tests {
     include!("listen_history_receiver_tests.rs");
     #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
     include!("search_playable_postgres_tests.rs");
+    #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+    include!("song_likes_postgres_tests.rs");
 
     fn assert_play_bearer_refused(
         h: &Harness,

@@ -20,13 +20,32 @@ pub struct ImportRow {
     pub tracks: Vec<String>,
 }
 
+/// A song as a member adds it: its recording and the published copy the page played, else the
+/// edition the page showed it on. A song that names neither keeps no edition; none is guessed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewSong {
+    pub track_mbid: String,
+    pub copy: Option<String>,
+    pub release_mbid: Option<String>,
+    pub place: Option<Place>,
+}
+
+impl From<String> for NewSong {
+    fn from(track_mbid: String) -> Self {
+        Self {
+            track_mbid,
+            ..Self::default()
+        }
+    }
+}
+
 pub enum Command<'a> {
     List,
     Create {
         name: String,
         description: String,
         folder_id: Option<String>,
-        tracks: Vec<String>,
+        tracks: Vec<NewSong>,
     },
     Read(&'a str),
     ReadPublic(&'a str),
@@ -44,7 +63,7 @@ pub enum Command<'a> {
     },
     Delete(&'a str),
     Duplicate(&'a str),
-    AddTracks(&'a str, Vec<String>),
+    AddTracks(&'a str, Vec<NewSong>),
     RemoveTrack(&'a str, String),
     Reorder(&'a str, Vec<String>),
     SetCover(&'a str, Vec<u8>),
@@ -107,7 +126,13 @@ macro_rules! summary {
 macro_rules! track_list {
     () => {
         "jsonb_build_object('track_mbids', COALESCE((SELECT jsonb_agg(t.track_mbid ORDER BY t.position) \
-         FROM public.member_playlist_tracks t WHERE t.playlist_id = p.id), '[]'::jsonb))"
+         FROM public.member_playlist_tracks t WHERE t.playlist_id = p.id), '[]'::jsonb)) \
+         || COALESCE((SELECT jsonb_build_object('entries', jsonb_agg(jsonb_build_object( \
+           'id', t.track_mbid, 'track_mbid', t.track_mbid, 'release_mbid', t.release_mbid, \
+           'place', CASE WHEN t.medium_no IS NOT NULL THEN jsonb_build_object( \
+             'medium_no', t.medium_no, 'track_no', t.track_no) END) ORDER BY t.position)) \
+         FROM public.member_playlist_tracks t WHERE t.playlist_id = p.id \
+         HAVING bool_or(t.release_mbid IS NOT NULL)), '{}'::jsonb)"
     };
 }
 
@@ -176,16 +201,20 @@ const DUPLICATE: &str = "INSERT INTO public.member_playlists \
     SELECT $3, user_id, folder_id, left(name, 93) || ' (copy)', description, cover, cover_version, $4, $4 \
     FROM public.member_playlists WHERE user_id = $1 AND id = $2";
 const COPY_TRACKS: &str =
-    "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, position, added_at) \
-    SELECT $2, track_mbid, position, $3 FROM public.member_playlist_tracks WHERE playlist_id = $1";
-const APPEND: &str =
-    "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, position, added_at) \
-    SELECT $1, m.mbid, (SELECT COALESCE(max(position) + 1, 0) FROM public.member_playlist_tracks \
+    "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, release_mbid, medium_no, track_no, position, added_at) \
+    SELECT $2, track_mbid, release_mbid, medium_no, track_no, position, $3 FROM public.member_playlist_tracks WHERE playlist_id = $1";
+/// A song keeps the release and place of the copy it names, else the edition it was shown on.
+const APPEND: &str = "INSERT INTO public.member_playlist_tracks \
+    (playlist_id, track_mbid, release_mbid, medium_no, track_no, position, added_at) \
+    SELECT $1, m.mbid, COALESCE(c.release_id::text, m.release), COALESCE(c.medium_no, m.disc), COALESCE(c.track_no, m.num), \
+      (SELECT COALESCE(max(position) + 1, 0) FROM public.member_playlist_tracks \
       WHERE playlist_id = $1) + row_number() OVER (ORDER BY m.ord) - 1, $3 \
-    FROM (SELECT DISTINCT ON (u.mbid) u.mbid, u.ord \
-      FROM unnest($2::text[]) WITH ORDINALITY AS u(mbid, ord) ORDER BY u.mbid, u.ord) m \
-    WHERE NOT EXISTS (SELECT 1 FROM public.member_playlist_tracks t \
-      WHERE t.playlist_id = $1 AND t.track_mbid = m.mbid)";
+    FROM (SELECT DISTINCT ON (u.mbid) u.mbid, u.copy, u.release, u.disc, u.num, u.ord \
+      FROM unnest($2::text[], $4::text[], $5::text[], $6::smallint[], $7::smallint[]) WITH ORDINALITY AS u(mbid, copy, release, disc, num, ord) \
+      ORDER BY u.mbid, u.ord) m \
+    LEFT JOIN public.tracks c ON c.id = m.copy::uuid AND c.mbid::text = m.mbid \
+    WHERE NOT EXISTS (SELECT 1 FROM public.member_playlist_tracks e \
+      WHERE e.playlist_id = $1 AND e.track_mbid = m.mbid)";
 const REMOVE: &str =
     "DELETE FROM public.member_playlist_tracks WHERE playlist_id = $1 AND track_mbid = $2";
 const IS_PERMUTATION: &str = "SELECT (SELECT count(*) FROM unnest($2::text[])) \
@@ -280,10 +309,26 @@ async fn append(
     db: &impl PgQuery,
     user: &str,
     id: &str,
-    tracks: &[String],
+    tracks: &[NewSong],
     now: i64,
 ) -> Result<Option<&'static str>, StoreError> {
-    let args = [text(&id), (&tracks, Type::TEXT_ARRAY), (&now, Type::INT8)];
+    let mbids: Vec<_> = tracks.iter().map(|s| s.track_mbid.as_str()).collect();
+    let copies: Vec<_> = tracks.iter().map(|s| s.copy.as_deref()).collect();
+    let releases: Vec<_> = tracks.iter().map(|s| s.release_mbid.as_deref()).collect();
+    let discs: Vec<_> = tracks
+        .iter()
+        .map(|s| s.place.map(|p| p.medium_no))
+        .collect();
+    let numbers: Vec<_> = tracks.iter().map(|s| s.place.map(|p| p.track_no)).collect();
+    let args = [
+        text(&id),
+        (&mbids, Type::TEXT_ARRAY),
+        (&now, Type::INT8),
+        (&copies, Type::TEXT_ARRAY),
+        (&releases, Type::TEXT_ARRAY),
+        (&discs, Type::INT2_ARRAY),
+        (&numbers, Type::INT2_ARRAY),
+    ];
     db.execute_typed(APPEND, &args)
         .await
         .map_err(|_| StoreError)?;
@@ -556,7 +601,8 @@ async fn write(
                     .map_err(|_| StoreError)?;
                 let id: String = row.try_get(0).map_err(|_| StoreError)?;
                 if row.try_get::<_, bool>(1).map_err(|_| StoreError)? {
-                    if let Some(why) = append(tx, user, &id, &item.tracks, now).await? {
+                    let tracks: Vec<_> = item.tracks.into_iter().map(NewSong::from).collect();
+                    if let Some(why) = append(tx, user, &id, &tracks, now).await? {
                         return Ok(Outcome::Invalid(why));
                     }
                 }

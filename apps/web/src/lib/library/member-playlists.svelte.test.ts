@@ -67,7 +67,7 @@ it('adds a song once and says when it is already there', async () => {
 	expect((await toasts()).at(-1)?.message).toBe('Already in Mix');
 	fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: 2 })] }));
 	await store.add('a', [MBID(1), MBID(2)]);
-	expect(bodyOf(2)).toEqual({ track_mbids: [MBID(2)] });
+	expect(bodyOf(2)).toEqual({ tracks: [{ track_mbid: MBID(2) }] });
 	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(2)]);
 	expect(store.holds('a', MBID(2))).toBe(true);
 });
@@ -115,6 +115,6 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	expect(store.freeName('Liked Songs')).toBe('Liked Songs 3');
 	fetchMock.mockResolvedValueOnce(Response.json(row('c', 'Liked Songs 3'), { status: 201 }));
 	await store.create({ name: store.freeName('Liked Songs'), tracks: [MBID(2), MBID(1)] });
-	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', track_mbids: [MBID(2), MBID(1)] });
+	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', tracks: [{ track_mbid: MBID(2) }, { track_mbid: MBID(1) }] });
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
 });

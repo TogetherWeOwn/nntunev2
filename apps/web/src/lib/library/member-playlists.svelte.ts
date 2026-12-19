@@ -1,7 +1,7 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiError } from '../api/client.js';
 import {
-	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistLibrary, type PlaylistPatch, type PlaylistSummary
+	PlaylistClient, type LocalPlaylist, type NewSong, type PlaylistDetail, type PlaylistFolder, type PlaylistLibrary, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
 import { observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
@@ -15,6 +15,16 @@ export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
 
 const cleanName = (name: string) => name.trim().slice(0, MAX_PLAYLIST_NAME);
 const now = () => Math.floor(Date.now() / 1000);
+
+/** Each song once, a bare recording as one that names no edition. */
+function songsOf(items: readonly (string | NewSong)[] = []): NewSong[] {
+	const songs = new Map<string, NewSong>();
+	for (const item of items) {
+		const song = typeof item === 'string' ? { track_mbid: item } : item;
+		if (isMbid(song.track_mbid) && !songs.has(song.track_mbid)) songs.set(song.track_mbid, song);
+	}
+	return [...songs.values()];
+}
 
 function createMemberPlaylists() {
 	let playlists = $state.raw<PlaylistSummary[]>([]);
@@ -193,16 +203,16 @@ function createMemberPlaylists() {
 			return parseTracks(body?.tracks);
 		},
 
-		async create(options: { name?: string; tracks?: readonly string[]; folder?: string } = {}): Promise<PlaylistSummary | undefined> {
+		async create(options: { name?: string; tracks?: readonly (string | NewSong)[]; folder?: string } = {}): Promise<PlaylistSummary | undefined> {
 			const at = epoch;
 			try {
-				const track_mbids = [...new Set(options.tracks?.filter(isMbid))];
+				const songs = songsOf(options.tracks);
 				const row = await (await client()).createPlaylist({
-					name: options.name ?? newName(), ...(track_mbids.length && { track_mbids }), ...(options.folder && { folder_id: options.folder })
+					name: options.name ?? newName(), ...(songs.length && { tracks: songs }), ...(options.folder && { folder_id: options.folder })
 				});
 				if (at !== epoch) return;
 				playlists = [row, ...playlists];
-				setTracks(row.id, track_mbids);
+				setTracks(row.id, songs.map((song) => song.track_mbid));
 				return row;
 			} catch (cause) {
 				fail(cause, 'We couldn’t make that playlist.');
@@ -235,25 +245,27 @@ function createMemberPlaylists() {
 			}
 		},
 
-		async add(id: string, ids: readonly string[]): Promise<boolean> {
-			const mbids = [...new Set(ids.filter(isMbid))];
-			if (!mbids.length) {
+		async add(id: string, items: readonly (string | NewSong)[]): Promise<boolean> {
+			const songs = songsOf(items);
+			if (!songs.length) {
 				pushToast('That song can’t go in a playlist.');
 				return false;
 			}
 			const have = tracks.get(id);
-			const fresh = have ? mbids.filter((mbid) => !have.includes(mbid)) : mbids;
+			const fresh = have ? songs.filter((song) => !have.includes(song.track_mbid)) : songs;
 			if (!fresh.length) {
 				pushToast(`Already in ${nameOf(id)}`);
 				return true;
 			}
 			const sent = await change('We couldn’t add that song.', () => {
 				if (have) {
-					setTracks(id, [...have, ...fresh]);
+					setTracks(id, [...have, ...fresh.map((song) => song.track_mbid)]);
 					patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + fresh.length });
 				}
 			}, (api) => api.addPlaylistTracks(id, fresh), id);
 			if (sent) {
+				// Read back the authoritative edition and position of any new copy.
+				if (have && fresh.some((song) => song.track_id || song.release_mbid)) dropTracks(id);
 				pushToast(`Added to ${nameOf(id)}`);
 				void refresh();
 			}

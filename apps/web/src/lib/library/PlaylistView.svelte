@@ -6,7 +6,7 @@
 	import type { PlaylistSummary } from '../api/playlist-client.js';
 	import { observeAccountSession } from '../auth-fence.js';
 	import { artAt } from './art.js';
-	import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
+	import { readTracks, songKey, type SavedSong, type CatalogueTrack } from '../catalogue/client.js';
 	import { enhanceAction, playlistRadioAction, smartShuffleAction } from '../catalogue/radio-actions.js';
 	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks, shuffled } from '../catalogue/play.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
@@ -29,7 +29,9 @@
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { preferences } from '../settings/preferences.svelte.js';
 	import { playlistDialogs } from './playlist-dialogs.svelte.js';
-	import { moved, trackRow, unavailable } from './playlist-rows.js';
+	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
+	import { createSongLikes } from './song-likes.svelte.js';
+	import { moved, savedSongs, trackRow, unavailable } from './playlist-rows.js';
 	import RecommendedSongs from './RecommendedSongs.svelte';
 
 	let { id }: { id: string } = $props();
@@ -44,9 +46,10 @@
 	let query = $state('');
 	let sort = $state<SortId>('custom');
 	let view = $state<'list' | 'compact'>('list');
-	const cache = new Map<string, CatalogueTrack | null>();
+	let cache = new Map<string, CatalogueTrack | null>();
 	const account = observeAccountSession(() => { abort?.abort(); read = null; status = { kind: 'signin' }; });
-	onDestroy(() => { abort?.abort(); account.dispose(); });
+	const songLikes = createSongLikes();
+	onDestroy(() => { abort?.abort(); account.dispose(); songLikes.dispose(); });
 
 	const player = getAppPlayer();
 	const queueStore = player.queue;
@@ -54,16 +57,22 @@
 	const own = $derived(read?.own === true);
 	const playlist = $derived<PlaylistSummary | undefined>(own ? memberPlaylists.get(id) ?? read?.playlist : read?.playlist);
 	const trackIds = $derived((own ? memberPlaylists.tracksOf(id) : read?.playlist.track_mbids) ?? []);
-	const entries = $derived(trackIds.map((mbid) => resolved.get(mbid) ?? unavailable(mbid)));
-	const rows = $derived(entries.map(trackRow));
+	const selections = $derived(new Map(read?.playlist.entries?.map((row) => [row.track_mbid, row])));
+	function selected(mbid: string): SavedSong {
+		const entry = selections.get(mbid);
+		return entry ? { mbid, release_mbid: entry.release_mbid, place: entry.place } : { mbid };
+	}
+	const listed = $derived(trackIds.map((mbid) => ({ mbid, track: resolved.get(songKey(selected(mbid))) ?? unavailable(mbid) })));
+	const entries = $derived(catalogueVisibility.showUnavailable ? listed : listed.filter(({ track }) => track.available));
+	const rows = $derived(entries.map(({ mbid, track }) => ({ ...trackRow(track), key: mbid })));
 	const arranged = $derived(arrangeRows(rows, { sort, query }));
-	const tracksByKey = $derived(new Map(entries.map((track) => [track.mbid, track])));
+	const tracksByKey = $derived(new Map(entries.map(({ mbid, track }) => [mbid, track])));
 	const shown = $derived(arranged.map((row) => tracksByKey.get(row.key)!));
 	const playable = $derived(shown.filter((track) => track.available && (preferences.explicit || !track.explicit)));
 	const inPlaylist = $derived(playable.some((track) => playId(track) === playingId));
 	const playing = $derived(inPlaylist && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
-	const reorderable = $derived(own && sort === 'custom' && !query.trim() && rows.length > 1);
-	const covers = $derived([...new Set(entries.flatMap((track) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
+	const reorderable = $derived(own && sort === 'custom' && !query.trim() && entries.length === listed.length && rows.length > 1);
+	const covers = $derived([...new Set(entries.flatMap(({ track }) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
 	const headArt = $derived(playlist?.cover_url ?? artAt(covers[0] ?? null, 250));
 
 	onMount(() => { void memberPlaylists.load(); void tasteExclusions.load(); });
@@ -79,14 +88,18 @@
 	});
 
 	$effect(() => {
-		const missing = trackIds.filter((mbid) => !cache.has(mbid));
+		const missing = trackIds.map(selected).filter((song) => !cache.has(songKey(song)));
 		if (status.kind === 'ready' && missing.length) untrack(() => void resolve(missing));
 	});
 
-	async function resolve(wanted: readonly string[]) {
+	async function resolve(wanted: readonly SavedSong[]) {
+		const signal = abort?.signal;
+		if (!signal) return;
 		try {
 			const api = await memberPlaylists.client();
-			await readTracks(api, wanted, abort?.signal ?? new AbortController().signal, cache);
+			if (signal.aborted) return;
+			await readTracks(api, wanted, signal, cache);
+			if (signal.aborted) return;
 			resolved = new Map(cache);
 		} catch {}
 	}
@@ -95,6 +108,8 @@
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
 		status = { kind: 'loading' };
+		cache = new Map();
+		resolved = new Map();
 		read = null;
 		recommended = [];
 		try {
@@ -105,7 +120,8 @@
 			if (!found) return void (status = { kind: 'missing' });
 			read = found;
 			const api = await memberPlaylists.client();
-			await readTracks(api, found.playlist.track_mbids, signal, cache);
+			if (signal.aborted) return;
+			await Promise.all([readTracks(api, found.playlist.track_mbids.map(selected), signal, cache), catalogueVisibility.playableOnly()]);
 			if (signal.aborted) return;
 			resolved = new Map(cache);
 			status = { kind: 'ready' };
@@ -130,7 +146,7 @@
 		cache.set(track.mbid, track);
 		resolved = new Map(cache);
 		recommended = recommended.filter(({ mbid }) => mbid !== track.mbid);
-		void memberPlaylists.add(id, [track.mbid]);
+		void memberPlaylists.add(id, savedSongs([track]));
 	}
 
 	const removeFromPlaylist = (mbid: string) => memberPlaylists.removeTrack(id, mbid);
@@ -185,7 +201,10 @@
 		</section>
 	{:else if playlist}
 		{#snippet request(row: TrackRow)}
-			{#if resolved.get(row.key)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/if}
+			{@const song = selected(row.key)}
+			{#if resolved.get(songKey(song)) && (!song.release_mbid || song.release_mbid === row.releaseMbid)}
+				<RequestButton kind="recording" mbid={row.mbid ?? row.key} release={row.releaseMbid} place={row.releaseMbid ? row.place : undefined} title={row.title} />
+			{/if}
 		{/snippet}
 		<CollectionHeader eyebrow={own ? 'Playlist' : 'Public playlist'} title={playlist.name} description={playlist.description}
 			artUrl={headArt} onedit={own ? () => playlistDialogs.edit(id) : undefined}>
@@ -214,11 +233,14 @@
 			<div role="status"><span class="nt-visually-hidden">Loading tracks</span>{#each { length: Math.min(trackIds.length || 3, 6) } as _}<i class="skeleton row"></i>{/each}</div>
 		{:else if rows.length}
 			<TrackTable onradio={songRadio(player)} rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={(row) => playFrom(arranged.indexOf(row))}
+				likes={(row) => (row.playable ? songLikes.controls(row.mbid, row.id) : undefined)}
 				onplaynext={(row) => enqueueNext(player, [tracksByKey.get(row.key)!])}
 				onqueue={(row) => enqueueTracks(player, [tracksByKey.get(row.key)!])}
 				onshare={(row) => shareTrack(tracksByKey.get(row.key))}
 				onmove={reorderable ? move : undefined}
-				extraActions={own ? (row) => [{ label: 'Remove from this playlist', destructive: true, run: () => void removeFromPlaylist(row.mbid ?? row.id) }] : undefined} />
+				extraActions={own ? (row) => [{ label: 'Remove from this playlist', destructive: true, run: () => void removeFromPlaylist(row.key) }] : undefined} />
+		{:else if listed.length}
+			<EmptyState icon="list-music" title="Nothing to play here yet" hint="These songs aren’t on NNTune yet, and you’ve chosen to hide songs we don’t have." action={{ label: 'Change in Settings', href: '/settings' }} />
 		{:else if own}
 			<EmptyState icon="list-music" title="Let’s find something for your playlist" hint="Search for songs to add, or pick from the recommended songs below." action={{ label: 'Find songs', href: '/search' }} />
 		{:else}

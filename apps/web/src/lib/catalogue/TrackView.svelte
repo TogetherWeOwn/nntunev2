@@ -5,6 +5,7 @@
 	import { goto } from '$app/navigation';
 	import { ApiClient, ApiError } from '../api/client.js';
 	import { observeAccountSession } from '../auth-fence.js';
+	import { createSongLikes } from '../library/song-likes.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
@@ -27,7 +28,8 @@
 	let attempt = $state(0);
 	let abort: AbortController | undefined;
 	const account = observeAccountSession(() => { abort?.abort(); view = { kind: 'signin' }; });
-	onDestroy(() => { abort?.abort(); account.dispose(); });
+	const songLikes = createSongLikes();
+	onDestroy(() => { abort?.abort(); account.dispose(); songLikes.dispose(); });
 
 	const player = getAppPlayer();
 	const queueStore = player.queue;
@@ -90,6 +92,7 @@
 		/>
 		<TrackTable onradio={songRadio(player)}
 			rows={[catalogueRow(track, 0)]} label={`${track.title} song`} {playingId} playing={status === 'playing' || status === 'starting'}
+			likes={(row) => (row.playable ? songLikes.controls(row.recordingMbid, row.id) : undefined)}
 			onplay={() => void playTracks(player, [track], 0)}
 			onplaynext={() => enqueueNext(player, [track])}
 			onqueue={() => enqueueTracks(player, [track])}

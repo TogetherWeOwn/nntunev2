@@ -6,7 +6,7 @@
 	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
 	import { openCredits } from '../catalogue/openCredits.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
-	import { recordingIds } from '../library/playlist-rows.js';
+	import { recordingIds, savedSongs } from '../library/playlist-rows.js';
 	import { tasteExclusionActions } from '../library/taste-exclusion-menu.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { hidden, hiddenMenuActions } from '../settings/hidden.svelte.js';
@@ -70,7 +70,7 @@
 			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
 			...(songs.length ? [{ label: 'Show credits', run: () => void openCredits(songs[0]!) }] : []),
-			...(row.playable && songs.length ? [addToPlaylistAction(songs)] : []),
+			...(songs.length ? [addToPlaylistAction(savedSongs([row]))] : []),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
 			...tasteExclusionActions('track', row.id),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),

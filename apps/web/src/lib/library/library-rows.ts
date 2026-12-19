@@ -16,7 +16,8 @@ export function rowFromCatalogue(target: string, track: CatalogueTrack): TrackRo
 		key: target, id: playId(track), title: track.title, artist: track.artist,
 		...(artistHref && { artistHref }), album: track.release, ...(albumHref && { albumHref }),
 		artUrl: track.art_url, durationMs: track.duration_ms, likeTargetId: target, playable: track.available,
-		recordingMbid: track.mbid, ...(track.artist_mbid && { artistMbid: track.artist_mbid }),
+		recordingMbid: track.mbid, ...(track.release_mbid && { releaseMbid: track.release_mbid }),
+		...(track.artist_mbid && { artistMbid: track.artist_mbid }),
 		unlinkable: true
 	};
 }

@@ -1,6 +1,6 @@
 import { tasteExclusionActions } from './taste-exclusion-menu.js';
 import { goto } from '$app/navigation';
-import type { PlaylistSummary } from '../api/playlist-client.js';
+import type { NewSong, PlaylistSummary } from '../api/playlist-client.js';
 import type { MenuAction } from '../interactions/context-menu.js';
 import { pushToast } from '../shell/toasts.js';
 import { memberPlaylists } from './member-playlists.svelte.js';
@@ -15,19 +15,20 @@ export async function createPlaylistAndOpen(folder?: string) {
 	if (row) await goto(playlistHref(row.id));
 }
 
-export async function playlistFromLiked(ids: readonly string[]) {
+export async function playlistFromLiked(songs: readonly NewSong[]) {
 	await memberPlaylists.load();
-	const row = await memberPlaylists.create({ name: memberPlaylists.freeName('Liked Songs'), tracks: ids });
+	const row = await memberPlaylists.create({ name: memberPlaylists.freeName('Liked Songs'), tracks: songs });
 	if (row) await goto(playlistHref(row.id));
 }
 
 export const createFolder = () =>
 	playlistDialogs.folder({ title: 'Create folder', label: 'Name', initial: 'New folder', submit: (name) => void memberPlaylists.createFolder(name) });
 
-export function addToPlaylistAction(ids: readonly string[]): MenuAction {
+/** Adds songs as the page had them: each keeps the edition it played or showed. */
+export function addToPlaylistAction(songs: readonly NewSong[]): MenuAction {
 	void memberPlaylists.load();
 	const create = async () => {
-		const row = await memberPlaylists.create({ tracks: ids });
+		const row = await memberPlaylists.create({ tracks: songs });
 		if (row) pushToast(`Added to ${row.name}`, { action: { label: 'View', run: () => void goto(playlistHref(row.id)) } });
 	};
 	const { playlists } = memberPlaylists;
@@ -39,8 +40,8 @@ export function addToPlaylistAction(ids: readonly string[]): MenuAction {
 			{ label: 'New playlist', pinned: true, run: () => void create() },
 			...playlists.map(({ id, name }) => ({
 				label: name,
-				checked: ids.length > 0 && ids.every((mbid) => memberPlaylists.holds(id, mbid)) ? true : undefined,
-				run: () => void memberPlaylists.add(id, ids)
+				checked: songs.length > 0 && songs.every((song) => memberPlaylists.holds(id, song.track_mbid)) ? true : undefined,
+				run: () => void memberPlaylists.add(id, songs)
 			}))
 		]
 	};

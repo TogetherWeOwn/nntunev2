@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { albumRows, catalogueRow } from '../catalogue/track-rows.js';
 import { queuedTrack } from '../catalogue/play.js';
 import { rowFromCatalogue } from './library-rows.js';
-import { moved, recordingIds, trackRow, unavailable } from './playlist-rows.js';
+import { moved, recordingIds, savedSongs, trackRow, unavailable } from './playlist-rows.js';
 
 it('moves one entry and leaves the list alone when the move goes nowhere', () => {
 	expect(moved(['a', 'b', 'c', 'd'], 0, 2)).toEqual(['b', 'c', 'a', 'd']);
@@ -29,4 +29,12 @@ it('adds the recording MBID, not the player id, from every kind of row and from 
 
 it('leaves out songs that have no recording MBID', () => {
 	expect(recordingIds([{}, { recordingMbid: 'not-an-mbid' }, undefined])).toEqual([]);
+});
+
+it('keeps disc two when filing a missing album row and the played copy when filing it from the queue', () => {
+	const release = '22222222-2222-4333-8444-555555555555';
+	const missing = { ...unavailable(MBID), medium_no: 2, track_no: 1 };
+	const row = albumRows([missing], release)[0]!;
+	expect(savedSongs([row])).toEqual([{ track_mbid: MBID, release_mbid: release, place: { medium_no: 2, track_no: 1 } }]);
+	expect(savedSongs([queuedTrack(song)])).toEqual([{ track_mbid: MBID, track_id: LIBRARY_TRACK }]);
 });

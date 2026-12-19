@@ -2,6 +2,7 @@ import { BUILD_SHA } from '#lib/build.js';
 import { addWebErrorReference, finishWebRequest, startWebRequest } from '#lib/observability/web-request.js';
 import { allowFraming, EMBED_ROUTE, withProtectedPlayerCsp } from '#lib/security/headers.js';
 import { webAnalyticsBeacon, withWebAnalytics } from '#lib/observability/web-analytics.js';
+import { withFirstLoadTitle } from '#lib/shell/first-load-titles.js';
 import { memberPageDenial } from '#lib/server/member-session.js';
 import { building } from '$app/env';
 import { CF_WEB_ANALYTICS_TOKEN, PROTECTED_PLAYER } from '$app/env/private';
@@ -37,9 +38,12 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const denial = canonical
 		? new Response(null, { status: 308, headers: { location: 'https://nntune.com' + event.url.pathname + event.url.search } })
 		: await memberPageDenial(event);
-	let response = denial ?? (beacon
-		? await resolve(event, { transformPageChunk: ({ html }) => withWebAnalytics(html, beacon) })
-		: await resolve(event));
+	let response = denial ?? await resolve(event, {
+		transformPageChunk: ({ html }) => {
+			const titled = withFirstLoadTitle(html, event.route.id);
+			return beacon ? withWebAnalytics(titled, beacon) : titled;
+		}
+	});
 	const csp = response.headers.get('content-security-policy');
 	if (csp) response.headers.set('content-security-policy', withProtectedPlayerCsp(csp, PROTECTED_PLAYER));
 	if (response.status >= 400 && event.request.method !== 'HEAD' && needsErrorReference(response)) {

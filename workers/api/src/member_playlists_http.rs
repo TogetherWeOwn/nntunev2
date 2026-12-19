@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     catalogue_detail::{Kind, Page},
     catalogue_search::TrackHit,
-    member_playlists::{is_cover, Command, ImportRow, Outcome, MAX_TRACKS},
+    member_playlists::{is_cover, Command, ImportRow, NewSong, Outcome, Place, MAX_TRACKS},
     native_rest::PlaylistRoute,
 };
 use std::collections::HashSet;
@@ -25,6 +25,57 @@ struct CreateBody {
     description: Option<String>,
     folder_id: Option<String>,
     track_mbids: Option<Vec<String>>,
+    tracks: Option<Vec<SongBody>>,
+}
+
+/// A song as the page had it: `track_id` is the copy it played, `release_mbid` the edition it
+/// showed. `track_mbids` names songs without either.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SongBody {
+    track_mbid: String,
+    track_id: Option<String>,
+    release_mbid: Option<String>,
+    place: Option<Place>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SongsBody {
+    track_mbids: Option<Vec<String>>,
+    tracks: Option<Vec<SongBody>>,
+}
+
+fn new_songs(mbids: Option<Vec<String>>, songs: Option<Vec<SongBody>>) -> Option<Vec<NewSong>> {
+    let id = |id: Option<String>| match id {
+        Some(id) => is_mbid(&id).then(|| Some(id.to_ascii_lowercase())),
+        None => Some(None),
+    };
+    match (mbids, songs) {
+        (mbids, None) => Some(
+            lower_mbids(mbids.unwrap_or_default())?
+                .into_iter()
+                .map(NewSong::from)
+                .collect(),
+        ),
+        (None, Some(songs)) if songs.len() <= MAX_TRACKS => songs
+            .into_iter()
+            .map(|song| {
+                if song.place.is_some_and(|p| {
+                    song.release_mbid.is_none() || p.medium_no < 0 || p.track_no < 0
+                }) {
+                    return None;
+                }
+                Some(NewSong {
+                    place: song.place,
+                    track_mbid: id(Some(song.track_mbid))??,
+                    copy: id(song.track_id)?,
+                    release_mbid: id(song.release_mbid)?,
+                })
+            })
+            .collect(),
+        _ => None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -153,7 +204,7 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
                 .description
                 .as_deref()
                 .map_or(Some(String::new()), description_of);
-            let tracks = lower_mbids(body.track_mbids.unwrap_or_default());
+            let tracks = new_songs(body.track_mbids, body.tracks);
             let (Some(name), Some(description), Some(tracks)) = (name, description, tracks) else {
                 return invalid("invalid playlist");
             };
@@ -194,7 +245,16 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
         }
         ("DELETE", Playlist(id)) => (204, Command::Delete(id)),
         ("POST", Duplicate(id)) => (201, Command::Duplicate(id)),
-        ("POST", Tracks(id)) => (200, Command::AddTracks(id, track_list(req)?)),
+        ("POST", Tracks(id)) => {
+            let body: SongsBody = json_body(req)?;
+            let songs = (body.track_mbids.is_some() || body.tracks.is_some())
+                .then(|| new_songs(body.track_mbids, body.tracks))
+                .flatten();
+            let Some(songs) = songs else {
+                return Err(validation_failed("invalid track_mbids"));
+            };
+            (200, Command::AddTracks(id, songs))
+        }
         ("PUT", Order(id)) => (204, Command::Reorder(id, track_list(req)?)),
         ("DELETE", Track(id, mbid)) if is_mbid(mbid) => {
             (204, Command::RemoveTrack(id, mbid.to_ascii_lowercase()))

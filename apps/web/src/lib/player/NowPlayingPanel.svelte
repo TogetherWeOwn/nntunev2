@@ -6,7 +6,7 @@
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { menuAt, type MenuRequest } from '../interactions/context-menu.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
-	import { recordingIds } from '../library/playlist-rows.js';
+	import { recordingIds, savedSongs } from '../library/playlist-rows.js';
 	import { displayArtist, displayTitle } from '../library/order.js';
 	import { hiddenMenuActions, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
@@ -76,7 +76,7 @@
 			<span class="tools">
 				{#if songs.length}
 					<button type="button" class="close" aria-label="More options" aria-haspopup="menu"
-						onclick={(event) => (menu = menuAt(event.currentTarget, 'More options', [addToPlaylistAction(songs), { label: 'Show credits', run: () => void openCredits(songs[0]!) }]))}><Icon name="more-horizontal" size={18} /></button>
+						onclick={(event) => (menu = menuAt(event.currentTarget, 'More options', [addToPlaylistAction(savedSongs([track ?? undefined])), { label: 'Show credits', run: () => void openCredits(songs[0]!) }]))}><Icon name="more-horizontal" size={18} /></button>
 				{/if}
 				<CurrentTrackFavorite currentFavorite={player.currentFavorite} snapshot={$queue} compact />
 			</span>

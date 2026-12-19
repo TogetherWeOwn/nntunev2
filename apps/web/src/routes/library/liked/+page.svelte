@@ -3,14 +3,15 @@
 	import { onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient } from '#lib/api/client.js';
-	import { readTracks, type CatalogueTrack } from '#lib/catalogue/client.js';
+	import { readTracks, songKey, type CatalogueTrack, type SavedSong } from '#lib/catalogue/client.js';
 	import { shuffled } from '#lib/catalogue/play.js';
 	import { rowFromCatalogue, rowsFromLibrary } from '#lib/library/library-rows.js';
 	import { createLibraryListing } from '#lib/library/listing.svelte.js';
+	import type { LibraryLike } from '#lib/library/likes.js';
 	import MoveFavorites from '#lib/library/MoveFavorites.svelte';
 	import { addRowsToQueue, copyRowLink, playRows } from '#lib/library/play-rows.js';
 	import { playlistFromLiked } from '#lib/library/playlist-menu.js';
-	import { recordingIds } from '#lib/library/playlist-rows.js';
+	import { savedSongs } from '#lib/library/playlist-rows.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { currentTrack } from '#lib/player/queue.js';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
@@ -32,11 +33,13 @@
 
 	const listed = $derived(new Map(rowsFromLibrary(listing.items).flatMap((row) => (row.likeTargetId ? [[row.likeTargetId, row] as const] : []))));
 	const songs = $derived((likes?.likes ?? []).filter((like) => like.kind === 'track'));
+	// A song liked on an edition reads as that edition; one liked before editions were kept, by its recording.
+	const saved = (like: LibraryLike): SavedSong => ({ mbid: like.targetId, release_mbid: like.release, place: like.place });
 	const cache = new Map<string, CatalogueTrack | null>();
 	let found = $state.raw<ReadonlyMap<string, CatalogueTrack | null>>(new Map());
 	let lookupFailed = $state(false);
-	const unlisted = $derived(listing.loading ? [] : songs.filter((like) => !listed.has(like.targetId)).map((like) => like.targetId));
-	const resolving = $derived(!lookupFailed && unlisted.some((target) => !found.has(target)));
+	const unlisted = $derived(listing.loading ? [] : songs.filter((like) => like.release || !listed.has(like.targetId)).map(saved));
+	const resolving = $derived(!lookupFailed && unlisted.some((song) => !found.has(songKey(song))));
 
 	$effect(() => {
 		const wanted = unlisted;
@@ -53,8 +56,8 @@
 	});
 
 	const rows = $derived(songs.flatMap((like): TrackRow[] => {
-		const track = found.get(like.targetId);
-		const row = listed.get(like.targetId) ?? (track ? rowFromCatalogue(like.targetId, track) : undefined);
+		const track = found.get(songKey(saved(like)));
+		const row = (like.release ? undefined : listed.get(like.targetId)) ?? (track ? rowFromCatalogue(like.targetId, track) : undefined);
 		if (!row || likes?.controlsForTarget(like.targetId)?.liked === false) return [];
 		return [{ ...row, key: `${row.key}:${like.targetId}`, addedAt: like.createdAt > 1e11 ? like.createdAt / 1000 : like.createdAt }];
 	}));
@@ -106,7 +109,7 @@
 				onshuffle={() => void playRows(player, shuffled(shown))}
 				menu={[
 					{ label: 'Add all to queue', run: () => addRowsToQueue(player, shown) },
-					{ label: 'Make this a playlist', run: () => void playlistFromLiked(recordingIds(shown)) }
+					{ label: 'Make this a playlist', run: () => void playlistFromLiked(savedSongs(shown)) }
 				]}
 				bind:query bind:sort bind:view sorts={sortChoices(rows)} />
 			{#if shown.length === 0}

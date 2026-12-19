@@ -49,8 +49,12 @@ fn new_playlist(name: &str, tracks: Vec<String>) -> Command<'_> {
         name: name.into(),
         description: String::new(),
         folder_id: None,
-        tracks,
+        tracks: songs(tracks),
     }
+}
+
+fn songs(tracks: Vec<String>) -> Vec<NewSong> {
+    tracks.into_iter().map(NewSong::from).collect()
 }
 
 fn jpeg(side: u8) -> Vec<u8> {
@@ -93,7 +97,7 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         name: "Mix".into(),
         description: "d".into(),
         folder_id: Some(folder_id.clone()),
-        tracks: vec![a.clone(), b.clone(), c.clone(), a.clone()],
+        tracks: songs(vec![a.clone(), b.clone(), c.clone(), a.clone()]),
     };
     let mix = done(&mut db, &alice, create).await;
     let id = mix["id"].as_str().unwrap().to_owned();
@@ -124,7 +128,7 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
     done(
         &mut db,
         &alice,
-        Command::AddTracks(&id, vec![c.clone(), d.clone()]),
+        Command::AddTracks(&id, songs(vec![c.clone(), d.clone()])),
     )
     .await;
     done(&mut db, &alice, Command::RemoveTrack(&id, b.clone())).await;
@@ -195,7 +199,7 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         },
         Command::Delete(&id),
         Command::Duplicate(&id),
-        Command::AddTracks(&id, vec![a.clone()]),
+        Command::AddTracks(&id, songs(vec![a.clone()])),
         Command::RemoveTrack(&id, a.clone()),
         Command::Reorder(&id, vec![d.clone(), a.clone(), c.clone()]),
         Command::SetCover(&id, image.clone()),
@@ -234,7 +238,12 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
     let full = done(&mut db, &alice, full).await;
     let full_id = full["id"].as_str().unwrap().to_owned();
     assert!(is(
-        run(&mut db, &alice, Command::AddTracks(&full_id, vec![mbid(1)])).await,
+        run(
+            &mut db,
+            &alice,
+            Command::AddTracks(&full_id, songs(vec![mbid(1)]))
+        )
+        .await,
         "invalid"
     ));
     assert!(is(
