@@ -173,7 +173,7 @@ export async function readArtist(client: Reader, mbid: string, signal: AbortSign
 export async function readAlbum(client: Reader, mbid: string, signal: AbortSignal, playableOnly = false) {
 	if (!id(mbid)) throw new TypeError('Invalid album MBID');
 	const detail = parseAlbum(await client.get(`/v1/release-groups/${mbid}${playableOnly ? '?playable=1' : ''}`, undefined, signal));
-	return { ...detail, tracks: playable(detail.tracks, playableOnly) };
+	return { ...detail, tracks: playable(detail.tracks, playableOnly), versions: playableOnly ? detail.versions.filter((v) => v.playable_count > 0) : detail.versions };
 }
 
 export async function readTrack(client: Reader, mbid: string, signal: AbortSignal): Promise<CatalogueTrack | null> {
