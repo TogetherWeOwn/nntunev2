@@ -1,15 +1,16 @@
 import { untrack } from 'svelte';
 import { fromStore } from 'svelte/store';
 import { ApiClient, ApiError } from '../api/client.js';
-import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
+import { isMbid, readAlbum, readTrack, readTracks, songKey, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
 import { queuedTrack } from '../catalogue/play.js';
 import type { createPlayerController } from './controller.svelte.js';
 import { activeDevice, describeDevice, isPlaying, nameDevices, positionAfter } from './devices.js';
-import type { DeviceCommand, DevicesApi, DeviceState, DeviceSync, MemberDevice } from './devicesApi.js';
-import { selectTrack, type QueueState } from './queue.js';
+import type { DeviceCommand, DeviceQueue, DevicesApi, DeviceState, DeviceSync, MemberDevice, PendingCommand } from './devicesApi.js';
+import { selectTrack, type QueueState, type Track } from './queue.js';
 
 type Player = ReturnType<typeof createPlayerController>;
 type Api = DevicesApi & Pick<ApiClient, 'get'>;
+type PendingQueue = { current: Track; ids: string[]; onSync?: () => void };
 
 const wireId = ({ id, recordingMbid }: { id: string; recordingMbid?: string }) => recordingMbid && recordingMbid !== id ? `${recordingMbid}_${id}` : id;
 const parseWire = (wire: string) => {
@@ -17,12 +18,119 @@ const parseWire = (wire: string) => {
 	return at < 0 ? { recording: wire } : { recording: wire.slice(0, at), edition: wire.slice(at + 1) };
 };
 
+// Only peers advertising this queue format can receive a release hint. State, grants and
+// acknowledgements always use the original IDs. Artwork can suggest a lookup, never an identity.
+const QUEUE_VERSION = 'q2-';
+function queueId(track: Track): string {
+	const wire = wireId(track);
+	const release = /^\/v1\/art\/release\/([^/]+)\/(?:250|500|1200)$/.exec(track.artworkUrl ?? '')?.[1];
+	return release && isMbid(release) && track.recordingMbid && isMbid(track.recordingMbid) && isMbid(track.id) && wire !== track.id
+		? `${release}--${wire}` : wire;
+}
+
+function queueEntry(id: string) {
+	const [release, candidate, extra] = id.split('--');
+	if (candidate && release && extra === undefined && isMbid(release)) {
+		const { recording, edition } = parseWire(candidate);
+		if (edition && isMbid(recording) && isMbid(edition)) {
+			return { wire: candidate, edition, song: { mbid: recording, release_mbid: release } };
+		}
+	}
+	const { recording, edition } = parseWire(id);
+	return { wire: id, edition, song: { mbid: recording, release_mbid: undefined } };
+}
+
 const QUICK_MS = 400;
+// The API refuses a device's sync within 250 ms of its last one, timed when each reaches the database. The last one got
+// there before its reply came back, so a sync that starts this long after that reply is never refused.
+const PACE_MS = 260;
 const RETRY_MS = 15_000;
 const THROTTLED_MS = 1_000;
 const HIDDEN_MS = 15_000;
-const CONFIRM_MS = 20_000;
-const TRANSFER_QUEUE = 20;
+// The API delivers a handoff for 30 s. A move waits that long, and a little more for the report that follows, for the
+// target to start; once it gives up, that handoff can no longer start anything.
+const COMMAND_HOLD_MS = 30_000;
+const CONFIRM_MS = COMMAND_HOLD_MS + 2_000;
+// The API takes up to 2000 queue ids (the longest playlist) in a body of at most 320 KiB.
+const QUEUE_MAX = 2_000;
+const QUEUE_BYTES = 300_000;
+const WIRE_ID = /^[A-Za-z0-9_-]{1,512}$/;
+// Playback starts once the first entries are known; the rest of a long queue fills in behind it.
+const FIRST_READ = 4;
+
+function boundedQueue(wires: readonly string[]): DeviceQueue {
+	const ids: string[] = [];
+	let bytes = 0, hash = 0x811c9dc5;
+	for (const id of wires.slice(0, QUEUE_MAX)) {
+		if (!WIRE_ID.test(id)) continue;
+		if ((bytes += id.length + 3) > QUEUE_BYTES) break;
+		ids.push(id);
+		for (const char of `${id}\n`) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
+	}
+	return { rev: `${QUEUE_VERSION}${ids.length}-${hash.toString(36)}`, ids };
+}
+
+// Each move owns its misses. A confirmed absence can be skipped, a rejected read leaves a gap.
+// Wait for its neighbours too, so retrying the gap never repeats successful reads.
+function queueReader(client: Api, signal: AbortSignal, tracks: Track[]) {
+	const local = new Map(tracks.map((track) => [wireId(track), track]));
+	const found = new Map<string, Promise<CatalogueTrack | null>>();
+	function lookup(song: SavedSong) {
+		const key = songKey(song);
+		const cached = found.get(key);
+		if (cached) return cached;
+		const request = readTrack(client, song, signal).catch((error) => {
+			found.delete(key);
+			throw error;
+		});
+		found.set(key, request);
+		return request;
+	}
+	// A repeated recording has no single result for a release without a disc and track
+	// number. The release page lists each position with its own playable ID.
+	const releases = new Map<string, Promise<CatalogueTrack[]>>();
+	function releaseTracks(release: string) {
+		const cached = releases.get(release);
+		if (cached) return cached;
+		const request = readAlbum(client, release, signal)
+			.then(({ album, tracks }) => album.release_mbid === release ? tracks : [])
+			.catch((error) => {
+				if (error instanceof ApiError && error.status === 404) return [];
+				releases.delete(release);
+				throw error;
+			});
+		releases.set(release, request);
+		return request;
+	}
+	async function resolve(id: string): Promise<Track | null> {
+		const { wire, edition, song } = queueEntry(id);
+		const cached = local.get(wire);
+		if (cached && !(cached.titleIsFallback && song.release_mbid)) return cached;
+		let row = await lookup(song);
+		if (song.release_mbid && (!row?.available || row.release_mbid !== song.release_mbid)) {
+			// A stale cover can point off the release. Only an exact match can recover a miss.
+			const generic = await lookup({ mbid: song.mbid });
+			if (generic?.track_id === edition) row = generic;
+			else if (row && !row.available && row.mbid === song.mbid && edition) {
+				const tracks = await releaseTracks(song.release_mbid);
+				const matches = tracks.filter((t) => t.mbid === song.mbid && t.release_mbid === song.release_mbid && t.track_id === edition);
+				row = matches.length === 1 ? matches[0]! : null;
+			}
+		}
+		if (!row?.available || row.mbid !== song.mbid) return null;
+		// A recording-only response can describe another edition. Keep the sender's playable ID
+		// for the grant, without borrowing the other edition's title, duration, album or artwork.
+		const track = edition && row.track_id !== edition
+			? { id: edition, recordingMbid: song.mbid, title: 'Unknown track', titleIsFallback: true, artist: '', streamUrl: '' }
+			: queuedTrack(row);
+		return wireId(track) === wire ? track : null;
+	}
+	return async (ids: string[]) => {
+		const rows = await Promise.allSettled(ids.map(resolve));
+		return rows.map((row) => row.status === 'fulfilled' ? row.value : undefined);
+	};
+}
+
 const STOP_STATUSES = new Set([401, 403, 404]);
 const PIN_MS = 6_000;
 
@@ -34,6 +142,7 @@ const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 		get: client.get.bind(client),
 		syncDevices: async (body, signal) => (await load()).syncDevices(body, signal),
 		sendDeviceCommand: async (deviceId, command) => (await load()).sendDeviceCommand(deviceId, command),
+		requestHandoff: async (deviceId, body) => (await load()).requestHandoff(deviceId, body),
 		// pagehide cannot wait for this chunk to download; with none loaded, nothing was ever reported.
 		forgetDevice: async (deviceId) => loaded?.forgetDevice(deviceId)
 	};
@@ -42,6 +151,7 @@ const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 export function createDeviceConnect(player: Player, makeApi: (device: NonNullable<Player['device']>) => Api = defaultApi) {
 	const { media, queue } = player;
 	const sound = fromStore(media.sound.state);
+	const queued = fromStore(queue);
 	const self = typeof navigator === 'undefined' ? { label: 'Browser', kind: 'desktop' as const }
 		: describeDevice(navigator.userAgent, navigator.maxTouchPoints);
 
@@ -57,36 +167,82 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let api: Api | undefined;
 	let mine: NonNullable<Player['device']> | undefined;
 	let lifetime = new AbortController();
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	let busy = false, again = false, stopped = false, throttled = false;
+	let timer: ReturnType<typeof setTimeout> | undefined, due = 0, replied = 0;
+	let busy = false, again = false, answer = false, stopped = false, throttled = false;
 	let pinned: { id: string; until: number; paused?: boolean; volume?: number } | undefined;
 	let commands = Promise.resolve();
 	const known = new Map<string, CatalogueTrack | null>();
 	let owed = false;
 	let fastUntil = 0;
+	let hint = RETRY_MS;
 	let moving = $state.raw(false);
-	let watch: { check: (rows: MemberDevice[]) => void; cancel: () => void } | undefined;
+	// This device moves playback to itself because the API said it no longer holds it: its delivered start needs no check.
+	let lost = false;
+	// A wait on one other device: each sync it spans runs quickly and hands over that device's row as the API sent it,
+	// null once it is no longer live.
+	let watch: { id: string; check: (row: MemberDevice | null) => void; cancel: () => void } | undefined;
+	// The newest handoff this device has heard of. Only its destination may start from it: every other device drops any
+	// start it has not yet made, and reports itself playing until that start has finished or stopped.
+	let seen = 0;
+	let starts = 0, starting = 0;
+	let delivered: { seq: number; done: Promise<void> } | undefined;
+	let startBy = 0;
+	let mineQueue: { of: QueueState; filling: typeof filling; hints: boolean; queue: DeviceQueue } | undefined;
+	// Entries a start is still reading; until they land this device reports the order it is about to play.
+	let filling: PendingQueue | undefined;
+	// Where a start was handed its track; until the element has moved there this device reports that place.
+	let handed: { id: string; ms: number } | undefined;
+	// A later handoff can use the previous destination as its source. Its old selection must stay local
+	// if the transfer failed before installing the sender's track.
+	let priorSelection: Track | null = null;
 
 	const hidden = () => document.visibilityState !== 'visible';
 	const runnable = () => !stopped && (!hidden() || playing || owed || !!player.selection.track);
 
-	function localState(): DeviceState | undefined {
+	/** Paused only when nothing here sounds or may yet start: a handoff waits on that report. */
+	function localState(): DeviceState {
 		const track = player.selection.track;
-		if (!track) return undefined;
 		const seconds = media.audio?.currentTime;
-		return { track_id: wireId(track), position_ms: Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000),
-			paused: !playing, volume: Math.round(sound.current.volume * 100) };
+		const ms = Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000);
+		if (handed && (handed.id !== track?.id || (player.transportStatus === 'playing' && ms > 0))) handed = undefined;
+		if (playing || track !== priorSelection) priorSelection = null;
+		// A pending start must hold up a competing handoff, but it cannot yet confirm playback to the sender.
+		const reported = starting || priorSelection ? null : track;
+		return { track_id: reported ? wireId(reported) : null, position_ms: reported ? handed?.ms ?? ms : 0,
+			paused: !playing && !media.advancing && !starting, volume: Math.round(sound.current.volume * 100) };
+	}
+
+	function ownQueue(): DeviceQueue {
+		const of = queue.snapshot;
+		const hints = devices.length > 1 && devices.every((device) => device.is_self || device.queue_rev?.startsWith(QUEUE_VERSION));
+		if (mineQueue?.of !== of || mineQueue.filling !== filling || mineQueue.hints !== hints) {
+			const ahead = of.currentIndex < 0 ? [] : of.tracks.slice(of.currentIndex).map(hints ? queueId : wireId);
+			let pending = filling && of.tracks.includes(filling.current) ? filling.ids : [];
+			if (!hints) pending = pending.map((id) => queueEntry(id).wire);
+			mineQueue = { of, filling, hints, queue: boundedQueue([...ahead, ...pending]) };
+		}
+		return mineQueue.queue;
+	}
+
+	/** Sends this device's queue only to an API that stores queues and holds a different one. */
+	function queueToSend(): DeviceQueue | undefined {
+		const stored = devices.find((device) => device.is_self)?.queue_rev;
+		const own = ownQueue();
+		return stored !== undefined && stored !== own.rev ? own : undefined;
 	}
 
 	function schedule(delay: number): void {
 		clearTimeout(timer);
+		delay = Math.max(delay, replied + PACE_MS - Date.now());
+		due = Date.now() + delay;
 		timer = runnable() ? setTimeout(() => void sync(), delay) : undefined;
 	}
 
+	/** Syncs within `delay`, never later than a sync already due. */
 	function kick(delay = QUICK_MS): void {
 		if (!api) return;
 		if (busy) again = true;
-		else schedule(delay);
+		else if (!timer || Date.now() + delay < due) schedule(delay);
 	}
 
 	function receive(reply: DeviceSync): void {
@@ -102,8 +258,35 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		});
 		if (pin && pin.paused === undefined && pin.volume === undefined) pinned = undefined;
 		receivedAt = performance.now();
-		watch?.check(devices);
-		for (const command of reply.commands) commands = commands.then(() => apply(command)).catch(() => undefined);
+		if (queueToSend()) again = true;
+		const handoff = reply.handoff;
+		if (handoff && handoff.seq > seen) {
+			seen = handoff.seq;
+			again = answer = true;
+			startBy = handoff.destination === mine?.id ? Date.now() + COMMAND_HOLD_MS : 0;
+			if (handoff.destination !== mine?.id) {
+				starts++;
+				if (starting) media.pauseCurrent();
+			}
+		}
+		for (const command of reply.commands) {
+			if (command.handoff !== undefined && command.handoff < seen) continue;
+			const start = command.kind === 'play' || command.kind === 'transfer';
+			const allowed = starts;
+			if (start) starting++;
+			commands = commands.then(() => allowed === starts ? apply(command, allowed) : undefined).catch(() => undefined).finally(() => {
+				if (!start) return;
+				starting--;
+				// A newer handoff went elsewhere while this start ran: it stops before this device reports itself paused.
+				if (allowed !== starts) media.pauseCurrent();
+				kick();
+			});
+			if (command.handoff !== undefined) {
+				startBy = 0;
+				delivered = { seq: command.handoff, done: commands };
+			}
+		}
+		if (!starting) filling?.onSync?.();
 	}
 
 	async function sync(): Promise<void> {
@@ -113,23 +296,33 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (busy) { again = true; return; }
 		busy = true;
 		owed = false;
-		let reply: DeviceSync | undefined;
+		let reply: DeviceSync | undefined, unanswered = false;
+		const asked = watch;
 		try {
-			const state = localState();
-			reply = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, ...(state && { state }) }, lifetime.signal);
+			const own = queueToSend();
+			reply = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, state: localState(),
+				...(own && { queue: own }) }, lifetime.signal);
 		} catch (error) {
 			if (error instanceof ApiError && STOP_STATUSES.has(error.status)) stopped = true;
 			else if (error instanceof ApiError && error.status === 429) throttled = true;
+			else unanswered = !(error instanceof ApiError);
 		}
 		busy = false;
+		replied = Date.now();
 		if (client !== api) return;
 		if (reply) receive(reply);
 		else if (stopped) devices = [];
+		if (reply && asked === watch) asked?.check(reply.devices.find((device) => device.device_id === asked.id) ?? null);
 		const quick = again;
 		again = false;
-		const pace = hidden() && !playing ? HIDDEN_MS : reply ? Math.min(60_000, Math.max(1_000, reply.poll_hint_ms)) : RETRY_MS;
-		schedule(throttled ? THROTTLED_MS : quick || Date.now() < fastUntil ? QUICK_MS : pace);
-		throttled = false;
+		if (reply) hint = Math.min(60_000, Math.max(1_000, reply.poll_hint_ms));
+		// A sync that never reached the API (offline) tries again at the usual pace, so a player back online hears a pause
+		// at once; an error the API answered with backs off.
+		const pace = hidden() && !playing ? HIDDEN_MS : reply || unanswered ? hint : RETRY_MS;
+		const now = Date.now();
+		schedule(throttled ? (watch ? QUICK_MS : THROTTLED_MS) : answer ? 0
+			: quick || now < fastUntil || now < startBy ? QUICK_MS : pace);
+		throttled = answer = false;
 	}
 
 	function start(session: NonNullable<Player['device']>): () => void {
@@ -144,18 +337,25 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		document.addEventListener('visibilitychange', wake);
 		window.addEventListener('pagehide', leave);
 		window.addEventListener('pageshow', back);
+		const unclaim = player.reclaimWith(reclaim);
 		kick(0);
 		return () => {
+			unclaim();
 			document.removeEventListener('visibilitychange', wake);
 			window.removeEventListener('pagehide', leave);
 			window.removeEventListener('pageshow', back);
 			clearTimeout(timer);
+			timer = undefined;
 			watch?.cancel();
-			moving = false;
+			filling = handed = undefined;
+			priorSelection = null;
+			moving = lost = false;
 			lifetime.abort();
 			api = mine = undefined;
 			known.clear();
-			busy = again = false;
+			busy = again = answer = false;
+			seen = startBy = 0;
+			delivered = undefined;
 			devices = [];
 			resumableId = undefined;
 			waiting = false;
@@ -168,67 +368,189 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	});
 
 	$effect(() => {
-		void [player.selection.track?.id, playing, sound.current.volume];
+		void [player.selection.track?.id, playing, sound.current.volume, queued.current];
 		untrack(() => { if (playing) { resumableId = undefined; waiting = false; } kick(); });
 	});
 
-	async function apply(command: DeviceCommand): Promise<void> {
+	async function apply(command: PendingCommand, allowed: number): Promise<void> {
 		owed = true;
-		if (command.kind === 'play') void media.playCurrent();
+		// A start the API handed here from this device's own track: it resumes while this tab still holds the member's
+		// playback, and otherwise plays that track again from where it stopped, now that nothing else sounds.
+		if (command.kind === 'play' && command.handoff !== undefined) {
+			const restart = () => {
+				const track = player.selection.track, audio = media.audio;
+				return track ? playHere(wireId(track), audio && !audio.ended ? Math.round(audio.currentTime * 1000) : 0, undefined, allowed) : undefined;
+			};
+			await (lost ? restart() : media.playCurrent(restart));
+		}
+		else if (command.kind === 'play') await media.playCurrent();
 		else if (command.kind === 'pause') media.pauseCurrent();
 		else if (command.kind === 'next') media.nextFromQueue();
 		else if (command.kind === 'previous') media.previousFromTransport();
 		else if (command.kind === 'volume') media.sound.setVolume(command.args.level / 100);
-		else await playHere(command.args.track_id, command.args.position_ms, command.args.queue);
+		// An empty queue: the sender stored none, so this device plays on from its own copy.
+		else await playHere(command.args.track_id, command.args.position_ms, command.args.queue.length ? command.args.queue : undefined, allowed);
 		kick();
 	}
 
-	async function playHere(trackId: string, positionMs: number, ids?: readonly string[]): Promise<void> {
+	async function playHere(trackId: string, positionMs: number, ids: readonly string[] | undefined, allowed: number): Promise<void> {
 		const session = mine, client = api;
 		if (!session || !client) return;
-		const here = () => mine === session && !queue.purging;
+		const here = () => mine === session && !queue.purging && allowed === starts;
 		player.ensurePlaybackSession();
 		player.stopPlayback();
+		waiting = false;
+		priorSelection = player.selection.track;
 		let base: QueueState;
-		const held = queue.snapshot.tracks.findIndex((track) => track.id === trackId || wireId(track) === trackId);
+		let read: ReturnType<typeof queueReader> | undefined;
+		let later: string[] = [];
+		const named = (track?: Track) => !!track && wireId(track) === trackId;
+		const held = named(queue.snapshot.tracks[queue.snapshot.currentIndex]) ? queue.snapshot.currentIndex : queue.snapshot.tracks.findIndex(named);
 		if (!ids && held >= 0) {
 			base = selectTrack(queue.snapshot, held);
 		} else {
-			const wanted = [...new Set([trackId, ...(ids ?? [])])].map(parseWire);
-			const found = await readTracks(client, wanted.map(({ recording }) => recording), lifetime.signal, known).catch(() => known);
+			const at = ids?.findIndex((id) => queueEntry(id).wire === trackId) ?? -1;
+			const order = at >= 0 ? ids!.slice(at) : [trackId, ...(ids ?? [])];
+			read = queueReader(client, lifetime.signal, queue.snapshot.tracks);
+			const rows = await read(order.slice(0, FIRST_READ));
 			if (!here()) return;
-			const tracks = wanted.flatMap(({ recording, edition }) => {
-				const row = found.get(recording);
-				return row?.available ? [{ ...queuedTrack(row), ...(edition && { id: edition }) }] : [];
-			});
-			if (tracks[0]?.recordingMbid !== parseWire(trackId).recording) return void player.announceQueue('Could not start playback.', true);
+			// Only upcoming entries can be skipped. A failed selection needs an explicit new move.
+			if (!rows[0]) return void player.announceQueue('Could not start playback.', true);
+			const gap = rows.indexOf(undefined);
+			const end = gap < 0 ? rows.length : gap;
+			const tracks = rows.slice(0, end).filter((track): track is Track => !!track);
+			later = order.slice(end);
 			queue.adoptCatalogueTracks(tracks.map((track) => track.id));
 			base = { tracks, currentIndex: 0 };
 		}
 		if (!player.replaceQueue(base)) return;
 		const current = queue.snapshot.tracks[queue.snapshot.currentIndex];
-		const source = current && queue.sourceForQueuedPlay(current.id);
-		if (!current || !source) return;
+		if (!current || !named(current)) return;
+		priorSelection = null;
+		const source = queue.sourceForQueuedPlay(current.id);
+		if (!source) return;
+		// Resuming our own selection keeps any outstanding reads for that same queue.
+		if (read) filling = later.length ? { current, ids: later } : undefined;
+		const pending = filling;
+		handed = { id: current.id, ms: positionMs };
 		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000 }, here);
 		await media.playSelected(queue.snapshot, queue.snapshot.currentIndex, source);
 		// Autoplay policy: a browser can refuse play() that no tap started, so this player offers the tap.
 		waiting = here() && !!player.selection.streamUrl && (media.audio?.paused ?? true);
 		resumableId = undefined;
+		if (read && pending) void fillQueue(pending, read);
+	}
+
+	// Start and advance grants depend on the queue revision. Append between grants, even on a
+	// paused source, but never let a late response write into a replacement move.
+	async function fillQueue(pending: PendingQueue, read: ReturnType<typeof queueReader>, delay = THROTTLED_MS) {
+		const owns = () => filling === pending && !stopped && !queue.purging && queue.snapshot.tracks.includes(pending.current);
+		let more: Track[] = [];
+		let at = 0, reading = true;
+		// A later batch can be slow. Publish the ready prefix on the normal syncs as well as
+		// at the end of the read, leaving everything beyond the first gap in the reported order.
+		const append = () => {
+			if (!owns() || starting || media.advancing) return;
+			if (at) {
+				pending.ids = pending.ids.slice(at);
+				mineQueue = undefined;
+				at = 0;
+				delay = THROTTLED_MS;
+				if (more.length) {
+					queue.adoptCatalogueTracks(more.map((track) => track.id));
+					player.replaceQueue({ ...queue.snapshot, tracks: [...queue.snapshot.tracks, ...more] });
+					more = [];
+				}
+			}
+			if (reading) return;
+			if (!pending.ids.length) {
+				filling = undefined;
+				return;
+			}
+			// Retry on a successful device sync. No extra polling while disconnected.
+			const after = Date.now() + delay;
+			pending.onSync = () => {
+				if (Date.now() >= after) void fillQueue(pending, read, Math.min(RETRY_MS, delay * 2));
+			};
+		};
+		pending.onSync = append;
+		while (owns() && at < pending.ids.length) {
+			const rows = await read(pending.ids.slice(at, at + FIRST_READ));
+			for (const track of rows) {
+				if (track === undefined) break;
+				if (track) more.push(track);
+				at++;
+			}
+			if (rows.includes(undefined)) break;
+		}
+		reading = false;
+		append();
 	}
 
 	const send = (device: MemberDevice, command: DeviceCommand) => api?.sendDeviceCommand(device.device_id, command);
+
+	/**
+	 * The API waits for fresh pause confirmations before starting the target. A newer handoff supersedes this one.
+	 * On refusal or timeout, try to return playback to the source only while this move still owns it.
+	 */
+	async function handOff(target: string, source: MemberDevice | undefined, trackId?: string):
+		Promise<'started' | 'delivered' | 'replaced' | 'returned' | 'unconfirmed' | false | undefined> {
+		const client = api, session = mine;
+		if (!client || !session) return undefined;
+		const from = source?.device_id ?? session.id;
+		const wasPlaying = source ? isPlaying(source) : playing;
+		const since = Date.now();
+		let seq: number;
+		try {
+			seq = await client.requestHandoff(target, { from });
+		} catch {
+			return false;
+		}
+		if (!source) media.pauseCurrent();
+		const outcome = await observe(target, (row) => {
+			if (seen > seq) return 'replaced' as const;
+			if (target === session.id) return delivered?.seq === seq ? 'delivered' as const : undefined;
+			const state = row?.state;
+			if (state && state.track_id === trackId && !state.paused && state.state_ago_ms < Date.now() - since) return 'started' as const;
+		});
+		if (outcome === 'delivered' && source) {
+			await delivered?.done;
+			if (seen !== seq) return 'replaced';
+			if (!playing && !waiting) resumableId = source.device_id;
+		}
+		if (outcome !== false || !wasPlaying) return outcome;
+		return client.requestHandoff(from, { from, after: seq }).then(() => 'returned' as const, () => 'unconfirmed' as const);
+	}
+
+	/**
+	 * Play here with this device's own track: the API pauses whatever may be sounding, then hands this device its start.
+	 * Unless `displaced`, only while another device plays. A press while a move is under way waits for that move.
+	 */
+	function reclaim(displaced: boolean): Promise<void> | undefined {
+		const holder = active;
+		if (!mine || (!displaced && !holder && !moving)) return;
+		if (moving) return Promise.resolve();
+		moving = true;
+		lost = displaced;
+		return handOff(mine.id, undefined).then((moved) => {
+			moving = lost = false;
+			if (moved === false) player.announceQueue(holder ? `Could not reach ${holder.label}.` : 'Could not start playback.', true);
+			kick(0);
+		});
+	}
 
 	function pin(device: MemberDevice, patch: { paused?: boolean; volume?: number }): void {
 		pinned = { ...(pinned?.id === device.device_id ? pinned : {}), ...patch, id: device.device_id, until: Date.now() + PIN_MS };
 		devices = devices.map((row) => row.device_id === device.device_id && row.state ? { ...row, state: { ...row.state, ...patch } } : row);
 	}
 
-	function confirm(target: MemberDevice, trackId: string): Promise<boolean | undefined> {
-		const sentAt = Date.now();
-		fastUntil = sentAt + CONFIRM_MS;
+	/** What `accept` makes of `target`'s row on the syncs from now on; false after CONFIRM_MS, undefined if this player stops. */
+	function observe<T>(target: string, accept: (row: MemberDevice | null) => T | undefined): Promise<T | false | undefined> {
+		watch?.cancel();
+		fastUntil = Date.now() + CONFIRM_MS;
 		kick(0);
 		return new Promise((resolve) => {
-			const finish = (result: boolean | undefined) => {
+			const finish = (result: T | false | undefined) => {
 				clearTimeout(limit);
 				if (watch === me) watch = undefined;
 				fastUntil = 0;
@@ -236,9 +558,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			};
 			const limit = setTimeout(() => finish(false), CONFIRM_MS);
 			const me = {
-				check: (rows: MemberDevice[]) => {
-					const state = rows.find((row) => row.device_id === target.device_id)?.state;
-					if (state && state.track_id && parseWire(state.track_id).recording === parseWire(trackId).recording && !state.paused && state.state_ago_ms < Date.now() - sentAt) finish(true);
+				id: target,
+				check: (row: MemberDevice | null) => {
+					const result = accept(row);
+					if (result !== undefined) finish(result);
 				},
 				cancel: () => finish(undefined)
 			};
@@ -263,54 +586,43 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		track: async (id: string): Promise<CatalogueTrack | null> => {
 			const client = api;
 			if (!client) return null;
-			const { recording } = parseWire(id);
-			return (await readTracks(client, [recording], lifetime.signal, known).catch(() => known)).get(recording) ?? null;
+			const { recording, edition } = parseWire(id);
+			const local = queue.snapshot.tracks.find((track) => wireId(track) === id);
+			if (local) return {
+				mbid: recording, track_id: edition, title: local.title, artist: local.artist, artist_mbid: local.artistMbid ?? null,
+				release: local.album ?? null, art_url: local.artworkUrl ?? null, duration_ms: local.durationMs ?? null,
+				available: true, release_mbid: null, year: null, medium_no: null, track_no: null
+			};
+			const row = (await readTracks(client, [recording], lifetime.signal, known).catch(() => known)).get(recording);
+			return row && row.mbid === recording && (!edition || row.track_id === edition) ? row : null;
 		},
 
 		async transferTo(device: MemberDevice): Promise<void> {
 			if (moving || !mine || device.device_id === mine.id) return;
 			const from = remote;
 			if (device.device_id === from?.device_id) return;
-			const { tracks, currentIndex } = queue.snapshot;
-			const current = tracks[currentIndex];
+			const current = queue.snapshot.tracks[queue.snapshot.currentIndex];
 			const trackId = from ? from.state?.track_id : current && wireId(current);
 			if (!trackId) return;
-			const wasPlaying = from ? isPlaying(from) : playing;
-			const seconds = media.audio?.currentTime;
-			const position_ms = from ? positionAfter(from, performance.now() - receivedAt)
-				: Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000);
-			const ids = from ? [trackId] : tracks.slice(currentIndex, currentIndex + TRANSFER_QUEUE).map(wireId);
-			let moved: boolean | undefined = false;
 			moving = true;
-			try {
-				if (from) await send(from, { kind: 'pause' });
-				else media.pauseCurrent();
-				await send(device, { kind: 'transfer', args: { track_id: trackId, paused: false, position_ms, queue: ids } });
-				moved = await confirm(device, trackId);
-			} catch {}
+			const moved = await handOff(device.device_id, from, trackId);
 			moving = false;
 			if (moved === undefined) return;
-			if (moved) {
-				if (!from) player.stopPlayback();
-				return kick(0);
-			}
-			void send(device, { kind: 'pause' })?.catch(() => undefined);
-			if (wasPlaying) {
-				if (from) void send(from, { kind: 'play' })?.catch(() => undefined);
-				else void media.playCurrent();
-			}
-			player.announceQueue(!wasPlaying ? 'Could not move playback.'
-				: from ? `Could not move playback. Still playing on ${from.label}.` : 'Could not move playback. Playing here.', true);
+			if (moved === 'started' && !from) player.stopPlayback();
+			if (moved === false) player.announceQueue('Could not move playback.', true);
+			if (moved === 'returned') player.announceQueue(`Could not move playback. ${from ? `Still playing on ${from.label}.` : 'Playing here.'}`, true);
+			// It took the move and has not been heard from since; it may be playing out of reach, so this one stays quiet.
+			if (moved === 'unconfirmed') player.announceQueue(`Could not confirm playback on ${device.label}.`, true);
 			kick(0);
 		},
 
 		async playHereFromRemote(): Promise<void> {
 			const device = remote;
-			const trackId = device?.state?.track_id;
-			if (moving || !device || !trackId) return;
-			const position = positionAfter(device, performance.now() - receivedAt);
-			void send(device, { kind: 'pause' })?.catch(() => undefined);
-			await playHere(trackId, position);
+			if (moving || !mine || !device?.state?.track_id) return;
+			moving = true;
+			const moved = await handOff(mine.id, device);
+			moving = false;
+			if (moved === false || moved === 'returned' || moved === 'unconfirmed') player.announceQueue(`Could not reach ${device.label}.`, true);
 			kick(0);
 		},
 

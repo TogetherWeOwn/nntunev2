@@ -5,7 +5,9 @@ use crate::ledger::{is_valid_key_field, MAX_TRACK_ID_LEN};
 
 pub const MAX_DEVICE_ID_LEN: usize = 128;
 const MAX_LABEL_CHARS: usize = 40;
-const MAX_QUEUE: usize = 100;
+/// The longest playlist a member can keep (member_library.rs): a queue played from one moves whole.
+pub const MAX_QUEUE: usize = 2000;
+const MAX_QUEUE_REV_LEN: usize = 64;
 pub const BUSY_POLL_MS: u64 = 2_000;
 pub const IDLE_POLL_MS: u64 = 15_000;
 
@@ -20,6 +22,10 @@ pub fn valid_device_id(id: &str) -> bool {
 
 fn valid_track_id(id: &str) -> bool {
     is_valid_key_field(id, MAX_TRACK_ID_LEN)
+}
+
+fn valid_queue(ids: &[String]) -> bool {
+    ids.len() <= MAX_QUEUE && ids.iter().all(|id| valid_track_id(id))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -63,6 +69,17 @@ pub struct Sync {
     pub label: String,
     pub kind: DeviceKind,
     pub state: Option<DeviceState>,
+    pub queue: Option<DeviceQueue>,
+    pub queue_of: Option<String>,
+}
+
+/// A device's remaining queue, from its current entry on. `rev` is the device's own name for this exact list;
+/// it comes back on every sync so the device sends the list again only when the stored copy differs.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceQueue {
+    pub rev: String,
+    pub ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +89,8 @@ struct SyncBody {
     label: String,
     kind: DeviceKind,
     state: Option<StateBody>,
+    queue: Option<DeviceQueue>,
+    queue_of: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -119,11 +138,22 @@ impl Sync {
                 })
             }
         };
+        if body.queue.as_ref().is_some_and(|queue| {
+            !is_valid_key_field(&queue.rev, MAX_QUEUE_REV_LEN) || !valid_queue(&queue.ids)
+        }) || body
+            .queue_of
+            .as_deref()
+            .is_some_and(|id| !valid_device_id(id))
+        {
+            return None;
+        }
         Some(Self {
             device_id: body.device_id,
             label: label.to_owned(),
             kind: body.kind,
             state,
+            queue: body.queue,
+            queue_of: body.queue_of,
         })
     }
 }
@@ -145,19 +175,34 @@ pub struct DeviceView {
     pub is_self: bool,
     pub state: Option<StateView>,
     pub seen_ago_ms: i64,
+    pub queue_rev: Option<String>,
+    /// Only for the device a sync named in `queue_of`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingCommand {
     pub id: i64,
     pub kind: String,
     pub args: Value,
+    /// The handoff this start answers; a device ignores one older than the newest it has seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<i64>,
+}
+
+/// The member's newest handoff, on every sync: a device that is not its destination stops any start it has not made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HandoffView {
+    pub seq: i64,
+    pub destination: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncReply {
     pub devices: Vec<DeviceView>,
     pub commands: Vec<PendingCommand>,
+    pub handoff: Option<HandoffView>,
 }
 
 impl SyncReply {
@@ -233,8 +278,7 @@ impl Command {
                 let transfer: Transfer = serde_json::from_value(args).ok()?;
                 (valid_track_id(&transfer.track_id)
                     && transfer.position_ms >= 0
-                    && transfer.queue.len() <= MAX_QUEUE
-                    && transfer.queue.iter().all(|id| valid_track_id(id)))
+                    && valid_queue(&transfer.queue))
                 .then_some(Self::Transfer(transfer))
             }
             _ => None,
@@ -263,16 +307,86 @@ impl Command {
     }
 }
 
-pub const UPSERT_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), evicted AS (DELETE FROM public.member_devices WHERE user_id = (SELECT id FROM account) AND device_id <> $2 AND device_id NOT IN (SELECT device_id FROM public.member_devices WHERE user_id = $1 AND device_id <> $2 AND seen_at > now() - interval '45 seconds' ORDER BY seen_at DESC, device_id LIMIT 7)), written AS (INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at) SELECT id, $2, $3, $4, $6, $7, $8, $9, CASE WHEN $5 THEN now() END, now() FROM account ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, seen_at = EXCLUDED.seen_at, track_id = CASE WHEN $5 THEN EXCLUDED.track_id ELSE d.track_id END, position_ms = CASE WHEN $5 THEN EXCLUDED.position_ms ELSE d.position_ms END, paused = CASE WHEN $5 THEN EXCLUDED.paused ELSE d.paused END, volume = CASE WHEN $5 THEN EXCLUDED.volume ELSE d.volume END, state_at = CASE WHEN $5 THEN EXCLUDED.state_at ELSE d.state_at END WHERE d.seen_at <= now() - interval '250 milliseconds' RETURNING 1) SELECT (SELECT count(*) FROM account) AS accounts, (SELECT count(*) FROM written) AS written";
+/// A request to move the member's playback to one device: `from` is the device whose track, place and queue it takes,
+/// and is the destination itself to resume there. `after` makes it a fallback: it applies only while handoff `after` is
+/// the member's newest and has started nothing, so it can never undo a move that went out or replace a later one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handoff {
+    pub from: String,
+    pub after: Option<i64>,
+}
 
-pub const LIST_SQL: &str = "SELECT device_id, label, kind, track_id, position_ms, paused, volume::int4 AS volume, device_id = $2 AS is_self, GREATEST(0, (EXTRACT(EPOCH FROM now() - seen_at) * 1000)::bigint) AS seen_ago_ms, CASE WHEN state_at IS NULL THEN NULL ELSE GREATEST(0, (EXTRACT(EPOCH FROM now() - state_at) * 1000)::bigint) END AS state_ago_ms FROM public.member_devices WHERE user_id = $1 AND seen_at > now() - interval '45 seconds' ORDER BY device_id";
+impl Handoff {
+    pub fn parse(body: &[u8]) -> Option<Self> {
+        if !is_object(body) {
+            return None;
+        }
+        let handoff: Self = serde_json::from_slice(body).ok()?;
+        (valid_device_id(&handoff.from) && handoff.after.is_none_or(|after| after > 0))
+            .then_some(handoff)
+    }
+}
 
-pub const POP_SQL: &str = "WITH popped AS (DELETE FROM public.device_commands WHERE user_id = $1 AND (target_device_id = $2 OR created_at <= now() - interval '30 seconds') RETURNING id, target_device_id, kind, args::text AS args, created_at) SELECT id, kind, args FROM popped WHERE target_device_id = $2 AND created_at > now() - interval '30 seconds' ORDER BY id";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoffOutcome {
+    Accepted(i64),
+    /// The destination or `from` is not a live device of the member, or `from` has no track.
+    Unknown,
+    /// `after` is no longer the newest handoff, or has already gone out.
+    Superseded,
+}
+
+/// What a handoff's destination is told once every device it waits on has paused: the source's track, place and
+/// queue, or to play on when it is its own source.
+pub fn delivered_command(
+    seq: i64,
+    resume: bool,
+    track_id: Option<String>,
+    position_ms: Option<i32>,
+    queue: Option<Vec<String>>,
+) -> Option<PendingCommand> {
+    let (kind, args) = if resume {
+        ("play", serde_json::json!({}))
+    } else {
+        let track_id = track_id?;
+        // With no stored queue the destination plays on from its own copy, or the one track.
+        let queue = queue.unwrap_or_default();
+        let transfer = Transfer {
+            position_ms: position_ms.unwrap_or(0),
+            track_id,
+            paused: false,
+            queue,
+        };
+        ("transfer", serde_json::to_value(transfer).ok()?)
+    };
+    Some(PendingCommand {
+        id: -seq,
+        kind: kind.to_owned(),
+        args,
+        handoff: Some(seq),
+    })
+}
+
+pub const UPSERT_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), evicted AS (DELETE FROM public.member_devices WHERE user_id = (SELECT id FROM account) AND device_id <> $2 AND device_id NOT IN (SELECT device_id FROM public.member_devices WHERE user_id = $1 AND device_id <> $2 AND seen_at > now() - interval '45 seconds' ORDER BY seen_at DESC, device_id LIMIT 7)), written AS (INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue, queue_rev) SELECT id, $2, $3, $4, $6, $7, $8, $9, CASE WHEN $5 THEN now() END, now(), CASE WHEN $10 THEN $11 END, CASE WHEN $10 THEN $12 END FROM account ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, seen_at = EXCLUDED.seen_at, queue = CASE WHEN $10 THEN EXCLUDED.queue ELSE d.queue END, queue_rev = CASE WHEN $10 THEN EXCLUDED.queue_rev ELSE d.queue_rev END, track_id = CASE WHEN $5 THEN EXCLUDED.track_id ELSE d.track_id END, position_ms = CASE WHEN $5 THEN EXCLUDED.position_ms ELSE d.position_ms END, paused = CASE WHEN $5 THEN EXCLUDED.paused ELSE d.paused END, volume = CASE WHEN $5 THEN EXCLUDED.volume ELSE d.volume END, state_at = CASE WHEN $5 THEN EXCLUDED.state_at ELSE d.state_at END WHERE d.seen_at <= now() - interval '250 milliseconds' RETURNING 1) SELECT (SELECT count(*) FROM account) AS accounts, (SELECT count(*) FROM written) AS written";
+
+pub const LIST_SQL: &str = "SELECT device_id, label, kind, track_id, position_ms, paused, volume::int4 AS volume, device_id = $2 AS is_self, queue_rev, CASE WHEN device_id = $3 THEN queue END AS queue, GREATEST(0, (EXTRACT(EPOCH FROM now() - seen_at) * 1000)::bigint) AS seen_ago_ms, CASE WHEN state_at IS NULL THEN NULL ELSE GREATEST(0, (EXTRACT(EPOCH FROM now() - state_at) * 1000)::bigint) END AS state_ago_ms FROM public.member_devices WHERE user_id = $1 AND seen_at > now() - interval '45 seconds' ORDER BY device_id";
+
+/// After the device's own report: records that this sync shows it the newest handoff, delivers that handoff to it when it
+/// is the destination and every device it waits on has paused on a later sync, and pops its commands. One statement, so a
+/// reply that shows a handoff also carries the pause that handoff queued for this device.
+pub const STEP_SQL: &str = "WITH h AS (SELECT seq, destination FROM public.member_handoffs WHERE user_id = $1), taken AS (UPDATE public.member_devices d SET taken_seq = h.seq, taken_at = now() FROM h WHERE d.user_id = $1 AND d.device_id = $2 AND d.taken_seq IS DISTINCT FROM h.seq RETURNING 1), delivered AS (UPDATE public.member_handoffs m SET delivered = TRUE WHERE m.user_id = $1 AND m.destination = $2 AND NOT m.delivered AND m.created_at > now() - interval '30 seconds' AND NOT EXISTS (SELECT 1 FROM unnest(m.waits) AS w (device_id) LEFT JOIN public.member_devices d ON d.user_id = $1 AND d.device_id = w.device_id WHERE d.taken_seq IS NULL OR d.taken_seq < m.seq OR d.state_at IS NULL OR d.state_at <= d.taken_at OR NOT d.paused) RETURNING m.seq, m.source), popped AS (DELETE FROM public.device_commands WHERE user_id = $1 AND (target_device_id = $2 OR created_at <= now() - interval '30 seconds') RETURNING id, target_device_id, kind, args, created_at) SELECT h.seq, h.destination, delivered.seq AS delivered_seq, delivered.source = $2 AS resume, s.track_id, s.position_ms, s.queue, COALESCE((SELECT json_agg(json_build_object('id', id, 'kind', kind, 'args', args) ORDER BY id) FROM popped WHERE target_device_id = $2 AND created_at > now() - interval '30 seconds'), '[]')::text AS commands FROM (SELECT 1) AS one LEFT JOIN h ON TRUE LEFT JOIN delivered ON TRUE LEFT JOIN public.member_devices s ON s.user_id = $1 AND s.device_id = delivered.source";
+
+/// Takes the member's next handoff `seq` under the row lock, so the newest request in server order wins. It waits on
+/// every device of the member reporting playback or holding a start command, each device the previous handoff waited on
+/// that has not since paused, and the previous destination once its start went out; each of them is sent a pause. A
+/// previous handoff that already moved `from`'s playback elsewhere hands on from there instead.
+pub const HANDOFF_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), named AS MATERIALIZED (SELECT d.user_id FROM public.member_devices d JOIN account ON account.id = d.user_id WHERE d.device_id IN ($2, $3) AND d.seen_at > now() - interval '45 seconds' GROUP BY d.user_id HAVING bool_or(d.device_id = $2) AND bool_or(d.device_id = $3 AND d.track_id IS NOT NULL)), made AS (INSERT INTO public.member_handoffs AS m (user_id, seq, destination, source, waits, delivered, created_at) SELECT user_id, 1, $2, $3, ARRAY(SELECT d.device_id FROM public.member_devices d WHERE d.user_id = $1 AND d.device_id <> $2 AND (NOT d.paused OR d.device_id IN (SELECT c.target_device_id FROM public.device_commands c WHERE c.user_id = $1 AND c.kind IN ('play', 'transfer') AND c.created_at > now() - interval '30 seconds')) ORDER BY d.device_id), FALSE, now() FROM named WHERE $4::int8 IS NULL OR EXISTS (SELECT 1 FROM public.member_handoffs WHERE user_id = $1) ON CONFLICT (user_id) DO UPDATE SET seq = m.seq + 1, destination = EXCLUDED.destination, source = CASE WHEN m.delivered AND m.source = EXCLUDED.source AND m.destination <> EXCLUDED.destination AND EXISTS (SELECT 1 FROM public.member_devices s WHERE s.user_id = m.user_id AND s.device_id = m.source AND s.paused) AND EXISTS (SELECT 1 FROM public.member_devices p WHERE p.user_id = m.user_id AND p.device_id = m.destination AND p.track_id IS NOT NULL) THEN m.destination ELSE EXCLUDED.source END, waits = ARRAY(SELECT DISTINCT w.device_id FROM unnest(EXCLUDED.waits || ARRAY(SELECT o.device_id FROM unnest(m.waits) AS o (device_id) JOIN public.member_devices d ON d.user_id = m.user_id AND d.device_id = o.device_id WHERE NOT (d.taken_seq >= m.seq AND d.paused AND d.state_at > d.taken_at)) || CASE WHEN m.delivered THEN ARRAY[m.destination] ELSE ARRAY[]::text[] END) AS w (device_id) WHERE w.device_id <> EXCLUDED.destination AND EXISTS (SELECT 1 FROM public.member_devices r WHERE r.user_id = m.user_id AND r.device_id = w.device_id) ORDER BY w.device_id), delivered = FALSE, created_at = now() WHERE $4::int8 IS NULL OR (m.seq = $4 AND NOT m.delivered) RETURNING m.seq, m.waits), purged AS (DELETE FROM public.device_commands WHERE user_id = $1 AND created_at <= now() - interval '30 seconds'), paused AS (INSERT INTO public.device_commands (user_id, target_device_id, kind, args, created_at) SELECT $1, w, 'pause', '{}'::jsonb, now() FROM made, unnest(made.waits) AS w) SELECT (SELECT count(*) FROM named) AS named, (SELECT seq FROM made) AS seq";
 
 pub const COMMAND_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), purged AS (DELETE FROM public.device_commands WHERE user_id = $1 AND created_at <= now() - interval '30 seconds') INSERT INTO public.device_commands (user_id, target_device_id, kind, args, created_at) SELECT d.user_id, d.device_id, $3, $4::jsonb, now() FROM public.member_devices d JOIN account ON account.id = d.user_id WHERE d.device_id = $2 AND d.seen_at > now() - interval '45 seconds' RETURNING id";
 
-pub const REMOVE_SQL: &str =
-    "DELETE FROM public.member_devices WHERE user_id = $1 AND device_id = $2";
+/// A device that says it is leaving is silent: no handoff waits on it any longer.
+pub const REMOVE_SQL: &str = "WITH gone AS (DELETE FROM public.member_devices WHERE user_id = $1 AND device_id = $2 RETURNING device_id) UPDATE public.member_handoffs SET waits = array_remove(waits, $2) WHERE user_id = $1 AND EXISTS (SELECT 1 FROM gone)";
 
 #[cfg(test)]
 mod tests {
@@ -355,6 +469,33 @@ mod tests {
     }
 
     #[test]
+    fn sync_carries_a_bounded_queue_and_names_one_device_to_read() {
+        let full: Vec<String> = (0..MAX_QUEUE).map(|n| format!("t{}", n % 7)).collect();
+        let sync = Sync::parse(&sync_body(
+            json!({"queue": {"rev": "2000-abc", "ids": full}, "queue_of": "tab-2"}),
+        ))
+        .unwrap();
+        assert_eq!(sync.queue.map(|queue| queue.ids.len()), Some(MAX_QUEUE));
+        assert_eq!(sync.queue_of.as_deref(), Some("tab-2"));
+
+        let over: Vec<String> = (0..=MAX_QUEUE).map(|n| format!("t{n}")).collect();
+        let long_rev = "r".repeat(65);
+        for bad in [
+            json!({"queue": {"rev": "1", "ids": over}}),
+            json!({"queue": {"rev": "", "ids": []}}),
+            json!({"queue": {"rev": long_rev, "ids": []}}),
+            json!({"queue": {"rev": "1", "ids": ["a b"]}}),
+            json!({"queue": {"rev": "1", "ids": [], "at": 0}}),
+            json!({"queue": {"ids": []}}),
+            json!({"queue": ["t1"]}),
+            json!({"queue_of": "a/b"}),
+            json!({"queue_of": ""}),
+        ] {
+            assert_eq!(Sync::parse(&sync_body(bad.clone())), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn commands_take_exactly_their_own_args() {
         let parse = |body: Value| Command::parse(body.to_string().as_bytes());
         assert_eq!(parse(json!({"kind": "pause"})), Some(Command::Pause));
@@ -375,8 +516,8 @@ mod tests {
         assert_eq!((parsed.track_id.as_str(), parsed.queue.len()), ("t1", 2));
 
         let queue = |ids: Vec<String>| json!({"kind": "transfer", "args": {"track_id": "t", "position_ms": 0, "paused": true, "queue": ids}});
-        let full: Vec<String> = (0..100).map(|n| format!("t{n}")).collect();
-        let over: Vec<String> = (0..101).map(|n| format!("t{n}")).collect();
+        let full: Vec<String> = (0..MAX_QUEUE).map(|n| format!("t{n}")).collect();
+        let over: Vec<String> = (0..=MAX_QUEUE).map(|n| format!("t{n}")).collect();
         assert!(parse(queue(full)).is_some());
         for bad in [
             json!({"kind": "stop"}),
@@ -418,6 +559,62 @@ mod tests {
     }
 
     #[test]
+    fn a_handoff_names_a_device_and_at_most_the_handoff_it_replaces() {
+        let parse = |body: Value| Handoff::parse(body.to_string().as_bytes());
+        assert_eq!(
+            parse(json!({"from": "tab-2"})),
+            Some(Handoff {
+                from: "tab-2".into(),
+                after: None
+            })
+        );
+        assert_eq!(
+            parse(json!({"from": "tab-2", "after": 7})).and_then(|h| h.after),
+            Some(7)
+        );
+        for bad in [
+            json!({}),
+            json!({"from": ""}),
+            json!({"from": "a/b"}),
+            json!({"from": "tab-2", "after": 0}),
+            json!({"from": "tab-2", "after": -1}),
+            json!({"from": "tab-2", "after": "7"}),
+            json!({"from": "tab-2", "to": "tab-3"}),
+            json!(["tab-2"]),
+        ] {
+            assert_eq!(parse(bad.clone()), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_delivered_handoff_is_a_transfer_older_clients_already_run() {
+        let transfer = delivered_command(
+            4,
+            false,
+            Some("t2".into()),
+            Some(7_000),
+            Some(vec!["t2".into(), "t3".into()]),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&transfer).unwrap(),
+            json!({"id": -4, "kind": "transfer", "handoff": 4,
+                "args": {"track_id": "t2", "position_ms": 7_000, "paused": false, "queue": ["t2", "t3"]}})
+        );
+        let bare = delivered_command(5, false, Some("t2".into()), Some(0), None).unwrap();
+        assert_eq!(bare.args["queue"], json!([]));
+        let resume = delivered_command(6, true, None, None, None).unwrap();
+        assert_eq!((resume.kind.as_str(), &resume.args), ("play", &json!({})));
+        assert_eq!(delivered_command(7, false, None, None, None), None);
+        let popped: Vec<PendingCommand> =
+            serde_json::from_str(r#"[{"id":3,"kind":"pause","args":{}}]"#).unwrap();
+        assert_eq!(
+            serde_json::to_value(&popped[0]).unwrap(),
+            json!({"id": 3, "kind": "pause", "args": {}})
+        );
+    }
+
+    #[test]
     fn poll_hint_is_fast_only_beside_another_device() {
         let device = |is_self| DeviceView {
             device_id: "d".into(),
@@ -426,10 +623,13 @@ mod tests {
             is_self,
             state: None,
             seen_ago_ms: 0,
+            queue_rev: None,
+            queue: None,
         };
         let reply = |devices| SyncReply {
             devices,
             commands: Vec::new(),
+            handoff: None,
         };
         assert_eq!(reply(vec![]).poll_hint_ms(), IDLE_POLL_MS);
         assert_eq!(reply(vec![device(true)]).poll_hint_ms(), IDLE_POLL_MS);

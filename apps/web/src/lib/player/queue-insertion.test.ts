@@ -67,6 +67,15 @@ describe('insertTracks', () => {
 		expect(result.currentIndex).toBe(2);
 	});
 
+	it('keeps every copy of a song listed twice, and the playing copy', () => {
+		const played = insertTracks(createQueue([]), [track('c'), track('n'), track('n'), track('c')], null);
+		expect(ids(played)).toEqual(['c', 'n', 'n', 'c']);
+		const second = { ...played, currentIndex: 2 };
+		const result = insertTracks(second, [track('x')], 'c');
+		expect(ids(result)).toEqual(['c', 'n', 'n', 'x', 'c']);
+		expect(result.currentIndex).toBe(2);
+	});
+
 	it('fills an empty queue and selects the first track', () => {
 		const result = insertTracks(createQueue([]), [track('x'), track('y')], null);
 		expect(ids(result)).toEqual(['x', 'y']);

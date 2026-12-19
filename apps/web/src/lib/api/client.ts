@@ -1359,7 +1359,8 @@ export class ApiClient {
 				assertCurrent();
 				requestId ??= responseReference(response.headers, body);
 				const parsed = parseErrorBody(body, response.status);
-				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)/.test(route);
+				// A per-minute throttle, and a device syncing again too soon, are pacing, not a plan limit.
+				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)|^\/v1\/me\/devices\//.test(route);
 				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
 				if (limits) assertCurrent();
 				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);

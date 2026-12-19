@@ -2,6 +2,12 @@ import type { Page } from '@playwright/test';
 import { audio, expect, liveSuite, playLover, test } from './fixtures.js';
 
 const position = (page: Page) => audio(page).evaluate((a: HTMLAudioElement) => a.currentTime);
+// The queue as its panel lists it, one "Move … up" button per entry, in order.
+const queueOrder = async (page: Page) => {
+  const toggle = page.locator('#nt-player-queue');
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  return page.getByRole('button', { name: /^Move .+ up$/ }).evaluateAll((buttons) => buttons.map((b) => b.getAttribute('aria-label')));
+};
 const paused = async (page: Page) => (await audio(page).count()) === 0 || audio(page).evaluate((a: HTMLAudioElement) => a.paused).catch(() => true);
 
 liveSuite('live connect', () => {
@@ -52,12 +58,22 @@ liveSuite('live connect', () => {
         await page.getByTestId('remote-play-pause').click();
         await expect.poll(() => paused(second).then((value) => !value), { timeout: 20_000 }).toBe(true);
       });
-      await journey.step('play here brings it back', async () => {
+      let reordered: (string | null)[] = [];
+      await journey.step('reorder the queue on the second tab', async () => {
+        const before = await queueOrder(second);
+        const third = second.getByRole('button', { name: /^Move .+ up$/ }).nth(2);
+        await third.focus();
+        await second.keyboard.press('Enter');
+        await expect.poll(() => queueOrder(second)).not.toEqual(before);
+        reordered = await queueOrder(second);
+      });
+      await journey.step('play here brings it back in the second tab\'s order', async () => {
         const left = await position(second);
         await page.getByTestId('play-here').click();
         await expect.poll(() => paused(page).then((value) => !value), { timeout: 30_000 }).toBe(true);
         expect(await position(page)).toBeGreaterThanOrEqual(left - 1);
         await expect.poll(() => paused(second), { timeout: 20_000 }).toBe(true);
+        await expect.poll(() => queueOrder(page), { timeout: 20_000 }).toEqual(reordered);
       });
     } finally {
       await audio(page).evaluate((a: HTMLAudioElement) => a.pause()).catch(() => undefined);

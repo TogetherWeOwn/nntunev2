@@ -6,6 +6,7 @@ fn member_device_routes_are_cookie_only_and_validate_before_the_store() {
     let routes = [
         ("POST", "/v1/me/devices/sync", sync_body),
         ("POST", "/v1/me/devices/tab-2/commands", command_body),
+        ("POST", "/v1/me/devices/tab-2/handoff", r#"{"from":"tab-1"}"#),
         ("DELETE", "/v1/me/devices/tab-2", ""),
     ];
     for (method, path, body) in routes {
@@ -56,6 +57,16 @@ fn member_device_routes_are_cookie_only_and_validate_before_the_store() {
             Some(ORIGIN),
         );
         assert_eq!(command.status, 400, "{bad}");
+    }
+    for bad in [r#"{"from":"a/b"}"#, r#"{"from":"tab-1","after":0}"#, "[]"] {
+        let handoff = h.call_full(
+            "POST",
+            "/v1/me/devices/tab-2/handoff",
+            Some(bad.into()),
+            Some(cookie.clone()),
+            Some(ORIGIN),
+        );
+        assert_eq!(handoff.status, 400, "{bad}");
     }
     // An id that cannot be a device id is no route at all.
     for path in [

@@ -18,18 +18,13 @@ export function createBrowserPlaybackSession(
 			createProtectedStarter((...args) => api.fetchPlayPiece(...args))).catch(() => undefined)
 		: undefined;
 	const grant = createBrowserPlaybackGrant(owner, binding, async ({ trackId, playbackSessionId, playId, autoAdvance }, signal) => {
-		const wall = Date.now(), monotonic = performance.now();
 		const post = (clientPub?: string) => api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId,
 			auto_advance: autoAdvance, ...(clientPub && { client_pub: clientPub }) }, signal);
 		const starter = protectedStarter && await protectedStarter;
 		const started = starter && await starter.start({ trackId, playbackSessionId, playId }, post);
-		const { status, data, headers } = started?.reply ?? await post();
+		const { status, data } = started?.reply ?? await post();
 		if (status !== 200) return void started?.discard?.();
-		const protectedPlay = started?.play && { protectedPlay: started.play, discardProtected: started.discard };
-		const ttl = headers.get('x-nntune-playback-ttl');
-		if (ttl === null || !/^\d{1,3}$/.test(ttl)) return { data, ...protectedPlay };
-		const duration = Number(ttl) * 1000;
-		return { data, ...protectedPlay, expired: () => Math.max(Date.now() - wall, performance.now() - monotonic) >= duration };
+		return { data, ...(started?.play && { protectedPlay: started.play, discardProtected: started.discard }) };
 	}, playbackSessionId);
 	let enabled = false, uncertain = false, pending = false;
 	let tail = Promise.resolve();

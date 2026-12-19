@@ -34,11 +34,15 @@ export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks
 	const intent = ++latestPlay;
 	await bindBrowserSession(player);
 	if (intent !== latestPlay) return;
-	await playQueue(player, tracks.filter((track) => track.available).map((track) => suggested(track, suggestions?.get(track.mbid))), playId(start));
+	const at = tracks.slice(0, startIndex).filter((track) => track.available).length;
+	await playQueue(player, tracks.filter((track) => track.available).map((track) => suggested(track, suggestions?.get(track.mbid))), at);
 }
 
-export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], startId: string): Promise<void> {
+/** Plays `playable` from position `start`; a song listed twice keeps both places. */
+export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], start: number): Promise<void> {
 	latestPlay++;
+	const startId = playable[start]?.id;
+	if (!startId) return;
 	const { queue, media } = player;
 	queue.adoptCatalogueTracks(playable.map((track) => track.id));
 	const current = queue.snapshot;
@@ -46,7 +50,7 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 	const boundary = current.tracks.slice(current.currentIndex + 1).find((track) => !chosen.has(track.id));
 	const base = insertTracks(current, playable, boundary?.id ?? null);
 	const evidence = queue.sourceForQueuedPlay(startId);
-	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => track.id === startId), evidence);
+	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => chosen.has(track.id)) + start, evidence);
 }
 
 export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestion?: Suggestion): Promise<void> {

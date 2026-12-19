@@ -211,6 +211,49 @@ account's devices. There is no push channel: each player polls.
   A device is its playback `session_id` and is live for 45 s after its last
   sync, the lease TTL. A member keeps at most 8; a ninth evicts the one seen
   longest ago. One device may sync at most four times a second (`429`).
+  A sync may also carry the device's remaining `queue` (`ids` from its current
+  entry on, at most 2000, the longest playlist, and a `rev` naming that list)
+  and `queue_of`, another of the member's devices. Every device in the reply
+  has its stored `queue_rev`, so a player sends its queue only when that
+  differs, and the `queue_of` device also has its `queue`. A player sends
+  no queue to an API whose reply has no `queue_rev`. The reply also names the
+  member's newest handoff.
+- Play here, and moving playback to another device, go through
+  `POST /v1/me/devices/{device_id}/handoff` with the device whose track,
+  place and queue it takes (`from`). The member has one handoff at a time;
+  each request takes the next number under a row lock, so the API's order
+  decides, and a newer request replaces an older one even while that one's
+  start is on its way. Two members' devices pressing Play here a moment
+  apart each read the same phone pause, so no client-side wait can pick one
+  of them: only the API can.
+- A handoff waits on every device that may be sounding or about to start:
+  each reporting playback or holding a start command, each an earlier
+  handoff waited on that has not yet answered, and the earlier destination
+  once its start went out. Each is sent a pause. A device answers with a sync
+  of its own that says paused and comes after the sync that first showed it
+  the handoff, so a report sent before it knew cannot count. A pending start
+  or automatic advance holds up the next handoff. Until a start finishes,
+  the player withholds the track ID so a pending play request cannot confirm
+  a move. A newer handoff to another device cancels that start.
+  Neither a lease takeover nor a device dropping
+  off the list shows it is silent: audio it has buffered goes on, and a phone
+  out of signal keeps playing. Only a device's own sign-off (`DELETE`) stops
+  the wait on it.
+- Once every wait has answered, the destination's next sync carries the
+  start: a `transfer` with the source's stored position and queue, or `play`
+  when it is its own source. It is delivered once, within 30 s of the
+  request. A player gives up after that plus 2 s and asks for playback back
+  where it was with `after`, which the API accepts only while that handoff is
+  still the newest and started nothing; otherwise a target that took the
+  move and went quiet is left as it is, with a notice. Connect notices are
+  spoken from a status region outside the queue panel, so a screen reader
+  hears them with the queue closed.
+- A paused player sounds again only once a start naming its own `play_id`
+  confirms it still holds the lease. When it does not, another device took
+  the member's playback and may still be sounding, so the player asks for a
+  handoff to itself from itself and starts only from the start that delivers,
+  with a new play where its own lease is gone. A player with no grant does
+  the same while another device plays.
 - `POST /v1/me/devices/{device_id}/commands` sends `play`, `pause`, `next`,
   `previous`, `volume` or `transfer` to another live device (`404` when it is
   not the member's or not live). At most 60 a minute per account. A command is
@@ -218,7 +261,10 @@ account's devices. There is no push channel: each player polls.
 - `DELETE /v1/me/devices/{device_id}` signs a closing tab off. It is best
   effort, since a closed tab also lapses on its own.
 
-A `transfer` carries track ids and a position, never a grant, URL or receipt.
+A `transfer` carries track ids (up to the same 2000) and a position, never a grant, URL or receipt.
+The selected entry must resolve in its own slot. A later entry cannot take
+its place. The sender confirms a move only on a fresh playing report for
+the exact recording and edition it sent.
 The target starts the track through its own `POST /v1/plays`, so the plan,
 monthly hours and private-listening rules apply to it exactly as to any other
 start. The sending player must end its own play first, or the target's start

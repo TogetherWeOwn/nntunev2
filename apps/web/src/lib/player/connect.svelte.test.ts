@@ -24,7 +24,8 @@ function connected(bound = true) {
 	if (!bound) fixture.player.registerDevice(fixture.account, binding);
 	const syncs: Record<string, any>[] = [];
 	const sent: { device: string; body: Record<string, any> }[] = [];
-	const reply: DeviceSync & { status?: number } = { devices: [], commands: [], poll_hint_ms: 15_000 };
+	const reply: DeviceSync & { status?: number } = { devices: [], commands: [], poll_hint_ms: 15_000, handoff: null };
+	let seq = 0;
 	const fetchFn: typeof fetch = async (input, init) => {
 		const path = String(input);
 		const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -37,6 +38,8 @@ function connected(bound = true) {
 		}
 		const command = /^\/v1\/me\/devices\/([^/]+)\/commands$/.exec(path);
 		if (command) { sent.push({ device: command[1]!, body }); return Response.json({ ok: true }, { status: 202 }); }
+		const handoff = /^\/v1\/me\/devices\/([^/]+)\/handoff$/.exec(path);
+		if (handoff) { sent.push({ device: handoff[1]!, body: { kind: 'handoff', ...body } }); return Response.json({ seq: ++seq }); }
 		const track = /^\/v1\/tracks\/(.+)$/.exec(path);
 		if (track) return [P1, P2].includes(track[1]!) ? new Response(null, { status: 404 }) : Response.json({ ...catalogue(track[1]!), ...(track[1] === M1 && { track_id: P1 }) });
 		return new Response(null, { status: 404 });
@@ -116,15 +119,14 @@ test('a transfer names the recording and the edition, and keeps two editions of 
 	expect(syncs.at(-1)).toMatchObject({ state: { track_id: `${M1}_${P1}` } });
 });
 
-test('picking another player sends each queued edition under its own id', async () => {
-	const { player, connect, sent, reply, tick } = connected();
+test('the queue a move hands over names each queued edition under its own id', async () => {
+	const { player, syncs, reply, tick } = connected();
 	const entry = (id: string) => ({ id, recordingMbid: M1, title: 'Song', artist: 'Fixture Band', streamUrl: '' });
 	player.replaceQueue({ tracks: [entry(P1), entry(P2)], currentIndex: 0 });
-	reply.devices = [other(null)];
+	reply.devices = [{ ...other(null), device_id: player.device!.id, is_self: true, queue_rev: null }, other(null)];
 	await tick(1);
-	void connect.transferTo(connect.others[0]!);
-	await tick(1);
-	expect(sent[0]!.body.args).toMatchObject({ track_id: `${M1}_${P1}`, queue: [`${M1}_${P1}`, `${M1}_${P2}`] });
+	await tick(500);
+	expect(syncs.at(-1)).toMatchObject({ state: { track_id: `${M1}_${P1}` }, queue: { ids: [`${M1}_${P1}`, `${M1}_${P2}`] } });
 });
 
 test('a browser that will not start audio is offered a tap', async () => {
@@ -139,15 +141,14 @@ test('a browser that will not start audio is offered a tap', async () => {
 	expect(connect.waiting).toBe(false);
 });
 
-test('picking another player hands over the track, place and what follows, and lets go only once it is playing there', async () => {
+test('picking another player asks the API to move playback there from here, and lets go only once it is playing there', async () => {
 	const { player, connect, sent, reply, tick } = connected();
 	reply.devices = [other(null)];
 	await tick(1);
 	const stop = vi.spyOn(player, 'stopPlayback');
 	const done = connect.transferTo(connect.others[0]!);
 	await tick(1);
-	expect(sent).toEqual([{ device: 'phone-1', body: { kind: 'transfer',
-		args: { track_id: 'first', position_ms: 0, paused: false, queue: ['first', 'second'] } } }]);
+	expect(sent).toEqual([{ device: 'phone-1', body: { kind: 'handoff', from: player.device!.id } }]);
 	await tick(3_000);
 	expect(stop).not.toHaveBeenCalled();
 	reply.devices = [playing('first', 0)];
@@ -156,29 +157,57 @@ test('picking another player hands over the track, place and what follows, and l
 	expect(stop).toHaveBeenCalled();
 });
 
-test('a player that never starts is not left holding the only copy: this one takes it back and says so', async () => {
-	const { player, connect, sent, reply, tick } = connected();
+test('a player that never starts is not left holding the only copy: this one asks for it back, unless the move went out, and says so', async () => {
+	const { player, connect, media, attach, play, sent, reply, tick } = connected();
 	reply.devices = [other(null)];
+	await play(0);
+	const audio = attach();
+	await media.playCurrent();
+	audio.dispatchEvent(new Event('playing'));
 	await tick(1);
+	expect(connect.playing).toBe(true);
 	const stop = vi.spyOn(player, 'stopPlayback');
 	const announce = vi.spyOn(player, 'announceQueue');
 	const done = connect.transferTo(connect.others[0]!);
-	await tick(20_000);
+	await tick(32_000);
 	await done;
 	expect(stop).not.toHaveBeenCalled();
-	expect(announce).toHaveBeenCalledWith(expect.stringMatching(/^Could not move playback\./), true);
-	expect(sent.at(-1)).toEqual({ device: 'phone-1', body: { kind: 'pause', args: {} } });
+	expect(announce).toHaveBeenCalledWith('Could not move playback. Playing here.', true);
+	expect(sent.at(-1)).toEqual({ device: player.device!.id, body: { kind: 'handoff', from: player.device!.id, after: 1 } });
 });
 
-test('picking a third player moves what the listening player has, not this tab\'s queue', async () => {
+test('only a fresh playing report for the selected edition confirms a move', async () => {
+	const { player, connect, reply, tick } = connected();
+	const track = { id: P2, recordingMbid: M1, title: 'Song', artist: 'Band', streamUrl: '' };
+	player.replaceQueue({ tracks: [track], currentIndex: 0 });
+	reply.devices = [other(null)];
+	await tick(1);
+	const stop = vi.spyOn(player, 'stopPlayback');
+	const done = connect.transferTo(connect.others[0]!);
+	const exact = playing(`${M1}_${P2}`);
+	for (const report of [
+		playing(`${M1}_${P1}`), playing(M1), playing(`${T1}_${P2}`),
+		other({ ...exact.state!, paused: true }), other({ ...exact.state!, state_ago_ms: 20_000 })
+	]) {
+		reply.devices = [report];
+		await tick(2_000);
+		expect(stop).not.toHaveBeenCalled();
+		expect(connect.moving).toBe(true);
+	}
+	reply.devices = [exact];
+	await tick(500);
+	await done;
+	expect(stop).toHaveBeenCalledOnce();
+});
+
+test('picking a third player moves the listening one\'s playback, not this tab\'s queue', async () => {
 	const { connect, sent, reply, tick } = connected();
-	reply.devices = [playing('second', 30_000), { ...other(null), device_id: 'tablet-1', label: 'iPad', kind: 'tablet' }];
+	const iPad = { ...other(null), device_id: 'tablet-1', label: 'iPad', kind: 'tablet' as const };
+	reply.devices = [playing('second', 30_000), iPad];
 	await tick(1);
 	void connect.transferTo(connect.others.find((device) => device.device_id === 'tablet-1')!);
 	await tick(1);
-	expect(sent.map(({ device, body }) => [device, body.kind])).toEqual([['phone-1', 'pause'], ['tablet-1', 'transfer']]);
-	expect(sent[1]!.body.args).toMatchObject({ track_id: 'second', paused: false, queue: ['second'] });
-	expect(sent[1]!.body.args.position_ms).toBeGreaterThanOrEqual(31_000);
+	expect(sent).toEqual([{ device: 'tablet-1', body: { kind: 'handoff', from: 'phone-1' } }]);
 });
 
 const tablet = { ...other(null), device_id: 'tablet-1', label: 'iPad', kind: 'tablet' as const };
@@ -193,8 +222,8 @@ test('a pick while a transfer is pending sends nothing', async () => {
 	expect(connect.moving).toBe(true);
 	await connect.transferTo(connect.others.find((device) => device.device_id === 'tablet-1')!);
 	await tick(1);
-	expect(sent.map(({ device, body }) => [device, body.kind])).toEqual([['phone-1', 'transfer']]);
-	await tick(20_000);
+	expect(sent.map(({ device, body }) => [device, body.kind])).toEqual([['phone-1', 'handoff']]);
+	await tick(32_000);
 	expect(connect.moving).toBe(false);
 	expect(announce).toHaveBeenCalledTimes(1);
 });
@@ -206,8 +235,8 @@ test('a failed move gives playback back only to a player that was playing', asyn
 	await connect.control('pause');
 	const announce = vi.spyOn(player, 'announceQueue');
 	void connect.transferTo(connect.others.find((device) => device.device_id === 'tablet-1')!);
-	await tick(20_000);
-	expect(sent.some(({ device, body }) => device === 'phone-1' && body.kind === 'play')).toBe(false);
+	await tick(32_000);
+	expect(sent.map(({ device, body }) => [device, body.kind])).toEqual([['phone-1', 'pause'], ['tablet-1', 'handoff']]);
 	expect(announce).toHaveBeenCalledWith('Could not move playback.', true);
 });
 
@@ -232,16 +261,25 @@ test('a hidden player with a track keeps listening for commands, slowly', async 
 	expect(syncs).toHaveLength(2);
 });
 
-test('Play here asks the other player to pause and starts its track here from where it has got to', async () => {
-	const { connect, sent, fetchFn, queue, media, reply, tick } = connected();
+test('Play here asks the API for the other player\'s playback and starts it here, from where it stopped, once handed over', async () => {
+	const { connect, player, sent, fetchFn, queue, media, reply, tick } = connected();
 	reply.devices = [playing('second', 30_000)];
 	await tick(1);
 	expect(connect.remote?.device_id).toBe('phone-1');
-	await connect.playHereFromRemote();
-	expect(sent[0]).toEqual({ device: 'phone-1', body: { kind: 'pause', args: {} } });
+	const pull = connect.playHereFromRemote();
+	await tick(1);
+	expect(sent).toEqual([{ device: player.device!.id, body: { kind: 'handoff', from: 'phone-1' } }]);
+	expect(connect.moving).toBe(true);
+	await tick(1_000);
+	expect(fetchFn.mock.calls.some(([path]) => String(path).endsWith('/plays'))).toBe(false);
+	reply.handoff = { seq: 1, destination: player.device!.id };
+	reply.commands = [{ id: -1, handoff: 1, kind: 'transfer', args: { track_id: 'second', position_ms: 31_500, paused: false, queue: ['second'] } }];
+	await tick(500);
+	await pull;
 	expect(JSON.parse(String(fetchFn.mock.calls.at(-1)![1]!.body)).track_id).toBe('second');
 	expect(currentTrack(queue.snapshot)?.id).toBe('second');
-	expect(media.audio?.currentTime).toBeGreaterThanOrEqual(31);
+	expect(media.audio?.currentTime).toBeGreaterThanOrEqual(31.5);
+	expect(media.audio?.currentTime).toBeLessThan(32);
 });
 
 test('a pause sent from here shows at once and keeps the bar so the other player can be resumed', async () => {

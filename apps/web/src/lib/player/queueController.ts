@@ -58,13 +58,12 @@ export function createQueueController(initial: QueueState) {
 				urls.add(resolveStreamUrl(item));
 				sources.set(item.id, urls);
 			}
-			const currentId = currentTrack(snapshot)?.id;
-			const tracks = snapshot.tracks.filter((track) => sources.has(track.id));
-			if (tracks.length === snapshot.tracks.length) {
+			const kept = snapshot.tracks.flatMap((track, index) => (sources.has(track.id) ? [{ track, index }] : []));
+			if (kept.length === snapshot.tracks.length) {
 				return { next: snapshot, sources };
 			}
-			const selected = tracks.findIndex((track) => track.id === currentId);
-			return { next: { tracks, currentIndex: tracks.length ? Math.max(0, selected) : -1 }, sources };
+			const selected = kept.findIndex(({ index }) => index === snapshot.currentIndex);
+			return { next: { tracks: kept.map(({ track }) => track), currentIndex: kept.length ? Math.max(0, selected) : -1 }, sources };
 		},
 		adoptCatalogueTracks(ids: readonly string[]): void {
 			if (!alive || purging) return;

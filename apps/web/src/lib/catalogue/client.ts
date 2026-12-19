@@ -120,7 +120,8 @@ export function parseAlbum(value: unknown): AlbumDetail {
 	const body = obj(value) ?? {};
 	const head = album(obj(body.album) ?? {});
 	if (!head) throw new Error('Invalid album');
-	const tracks = rows(body.tracks, track).map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
+	const tracks = rows(body.tracks, (row) => track({ ...row, release_mbid: row.release_mbid ?? head.release_mbid }))
+		.map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
 	return { album: head, tracks, versions: rows(body.versions, version) };
 }
 
@@ -176,10 +177,18 @@ export async function readAlbum(client: Reader, mbid: string, signal: AbortSigna
 	return { ...detail, tracks: playable(detail.tracks, playableOnly) };
 }
 
-export async function readTrack(client: Reader, mbid: string, signal: AbortSignal): Promise<CatalogueTrack | null> {
-	if (!id(mbid)) return null;
+/** A saved song: its recording and, when it was saved on one, the edition. */
+export type SavedSong = { mbid: string; release_mbid?: string | null };
+/** One key per saved song: a recording alone, or with its edition. */
+export const songKey = (song: string | SavedSong) => typeof song === 'string' ? song
+	: [song.mbid, song.release_mbid].filter(Boolean).join('@');
+
+/** A song saved on an edition reads as that edition's copy or as unavailable, never as another edition's. */
+export async function readTrack(client: Reader, song: string | SavedSong, signal: AbortSignal): Promise<CatalogueTrack | null> {
+	const { mbid, release_mbid: release } = typeof song === 'string' ? { mbid: song } : song;
+	if (!id(mbid) || (release && !id(release))) return null;
 	try {
-		const row = obj(await client.get(`/v1/tracks/${mbid}`, undefined, signal));
+		const row = obj(await client.get(`/v1/tracks/${mbid}${release ? `?release=${release}` : ''}`, undefined, signal));
 		return row && track({ available: true, ...row });
 	} catch (cause) {
 		if (cause instanceof ApiError && cause.status === 404) return null;

@@ -6,12 +6,11 @@ type Target = { readonly trackId: string; readonly playId?: string; readonly aut
 type Owner = { readonly sessionBinding: string; readonly playbackSessionId: string };
 type Reply = Owner & { trackId: string; playId: string; durationMs: number };
 type Prepare = (request: Owner & Target, signal: AbortSignal) => Promise<{
-	data: unknown; expired?: () => boolean; protectedPlay?: ProtectedPlay; discardProtected?: () => void
+	data: unknown; protectedPlay?: ProtectedPlay; discardProtected?: () => void
 } | undefined>;
 export type BrowserPlaybackSource = QueuedPlaySource & {
 	readonly trackId: string;
 	readonly playId: string;
-	readonly expired?: () => boolean;
 	readonly protectedPlay?: ProtectedPlay;
 };
 
@@ -56,7 +55,7 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 					}
 					const protectedPlay = prepared?.protectedPlay;
 					publish({ streamUrl: protectedPlay ? `protected:${issuedPlayId}` : `/v1/plays/media/${trackId}/${playbackSessionId}/${issuedPlayId}`, trackId,
-						playId: issuedPlayId, expired: prepared?.expired, isCurrent: ownsAccount, ...(protectedPlay && { protectedPlay }) }, durationMs);
+						playId: issuedPlayId, isCurrent: ownsAccount, ...(protectedPlay && { protectedPlay }) }, durationMs);
 					discardProtected = undefined;
 					return true;
 				})) ?? false;
