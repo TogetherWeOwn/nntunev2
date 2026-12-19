@@ -369,6 +369,12 @@ jobs:
           python3 .github/scripts/test_migration_snapshot.py
           python3 .github/scripts/test_apply_migration.py
           python3 .github/scripts/test_schema_migrations_backfill.py
+      - name: Test rollback staging
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/test_stage_rollback.py -v 2>&1 | tee "$RUNNER_TEMP/stage-rollback-test.log"
+          grep -E '^Ran 6 tests in ' "$RUNNER_TEMP/stage-rollback-test.log"
+          grep -Fx OK "$RUNNER_TEMP/stage-rollback-test.log"
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
@@ -620,6 +626,8 @@ jobs:
         run: python3 containers/mb-import/tests/test_recording_display_title_load.py
       - name: Run mb-import release barcode loader tests
         run: python3 containers/mb-import/tests/test_release_barcode_load.py
+      - name: Run mb-import release disambiguation extraction tests
+        run: python3 containers/mb-import/tests/test_release_disambiguation_load.py ExtractTest
       - name: Run offline MusicBrainz source projection tests
         run: python3 -B containers/mb-import/tests/test_live_source.py
       - name: Run offline MusicBrainz checkpoint tests
@@ -737,6 +745,20 @@ jobs:
         run: bash workers/api/tests/storage_digest_reservation_race.sh
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
+      - name: Prove new FLAC import identity across sessions, rollback and runtime grants
+        if: matrix.leg == 'schema'
+        run: |
+          set -euo pipefail
+          bash workers/api/tests/flac_import_identity_proof.sh
+          bash workers/api/tests/flac_import_staging_proof.sh
+          bash workers/api/tests/publication_receipts_proof.sh
+        env:
+          DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
+      - name: Prove request fulfilment's new-import grants deploy, withdraw and persist
+        if: matrix.leg == 'schema'
+        run: bash workers/api/tests/request_fulfilment_import_grants_proof.sh
+        env:
+          DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Exercise exact staging schema SQL and verdict mutants on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_api_schema_postgres.py
@@ -758,6 +780,9 @@ jobs:
       - name: Rehearse the protected private trial schema on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_trial_schema_postgres.py
+      - name: Rehearse the programmatic ingest schema upgrade on disposable PostgreSQL
+        if: matrix.leg == 'schema'
+        run: python3 .github/scripts/test_staging_programmatic_schema_postgres.py
       - name: Rehearse production publication and lyrics schema grants
         if: matrix.leg == 'schema'
         run: |
@@ -859,27 +884,37 @@ jobs:
             -c 'CREATE DATABASE nntune_track_requests_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_track_requests_race_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_request_quota_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_request_order_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_owner_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_admission_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_member_fulfilment_ci TEMPLATE nntune_ci' \
-            -c 'CREATE DATABASE nntune_feed_history_ci TEMPLATE nntune_ci'
+            -c 'CREATE DATABASE nntune_feed_history_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_release_hold_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_manual_album_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_reopen_ci TEMPLATE nntune_ci'
           prefix='track_requests::postgres_tests::'
           args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$prefix")
           inventory="$(cargo test "${args[@]}" -- --list)"
           for test_name in requests_dedupe_spend_quota_and_fulfil_on_shared_audio \
             concurrent_spends_serialize_on_user_and_target_locks \
-            quota_follows_billing_period_refunds_declines_and_serializes; do
+            quota_follows_billing_period_refunds_declines_and_serializes \
+            the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_chosen_release \
+            a_merged_recording_is_requested_as_the_one_it_merged_into; do
             printf '%s\n' "$inventory" | grep -Fx "$prefix$test_name: test"
           done
           cargo test "${args[@]}" | tee "$RUNNER_TEMP/track-requests-test.log"
-          grep -F 'test result: ok. 3 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
+          grep -F 'test result: ok. 5 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::postgres_tests:: | tee "$RUNNER_TEMP/fulfilment-test.log"
-          grep -F 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
+          grep -F 'test result: ok. 8 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
           cargo test "${args[@]:0:5}" --lib popular_feed_history::postgres_tests:: | tee "$RUNNER_TEMP/feed-history-test.log"
           grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/feed-history-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::mirror_postgres_tests:: | tee "$RUNNER_TEMP/mirror-test.log"
-          grep -F 'test result: ok. 7 passed; 0 failed;' "$RUNNER_TEMP/mirror-test.log"
+          grep -F 'test result: ok. 8 passed; 0 failed;' "$RUNNER_TEMP/mirror-test.log"
+          cargo test "${args[@]:0:5}" --lib request_fulfilment::position_postgres_tests:: | tee "$RUNNER_TEMP/position-test.log"
+          grep -F 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/position-test.log"
+          cargo test "${args[@]:0:5}" --lib request_fulfilment::release_postgres_tests:: | tee "$RUNNER_TEMP/release-test.log"
+          grep -F 'test result: ok. 4 passed; 0 failed;' "$RUNNER_TEMP/release-test.log"
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
@@ -975,7 +1010,7 @@ jobs:
           inventory="$(cargo test "${args[@]}" -- --exact --ignored --list)"
           printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
           cargo test "${args[@]}" -- --exact --ignored
-      - name: Exercise listen history, lyrics storage and search on disposable PostgreSQL
+      - name: Exercise listen history and lyrics storage on disposable PostgreSQL
         if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
@@ -986,12 +1021,27 @@ jobs:
             catalogue_credit::postgres_tests::reads_every_position_in_order_and_skips_unloaded_recordings \
             listen_history::postgres_tests::play_counts_are_read_only_from_three_distinct_members \
             handlers::tests::unmounted_history_receiver_writes_through_pg_store \
-            lyrics_store::tests::cache_expiry_and_takedown_refuse_late_fill \
-            catalogue_search::postgres_tests::tag_new_finds_only_releases_of_this_calendar_year \
-            catalogue_search::postgres_tests::punctuation_matches_its_own_spellings_and_no_other_character; do
+            lyrics_store::tests::cache_expiry_and_takedown_refuse_late_fill; do
             inventory="$(cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name" -- --list)"
             test "$(printf '%s\n' "$inventory" | grep -Fxc "$test_name: test")" -eq 1
             cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name" -- --exact
+          done
+      - name: Exercise every catalogue search test on PostgreSQL, one at a time
+        if: matrix.leg == 'schema'
+        env:
+          NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
+        run: |
+          set -euo pipefail
+          # One process per test: each refreshes the shared mirror views, and run together their DDL deadlocks.
+          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib)
+          for module in catalogue_search::postgres_tests:: catalogue_detail::editions_postgres_tests::; do
+            tests="$(cargo test "${args[@]}" "$module" -- --list | sed -n "s/^\(${module}[a-z0-9_]*\): test\$/\1/p")"
+            printf '%s\n' "$tests"
+            test "$(printf '%s\n' "$tests" | grep -c .)" -eq 8
+            for test_name in $tests; do
+              cargo test "${args[@]}" "$test_name" -- --exact | tee "$RUNNER_TEMP/catalogue-search-test.log"
+              grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/catalogue-search-test.log"
+            done
           done
       - name: Exercise production session retry adapter under PostgreSQL contention
         if: matrix.leg == 'retry'
@@ -1302,7 +1352,7 @@ jobs:
       - name: Apply mirror migrations
         run: |
           psql "host=localhost port=5432 user=postgres dbname=postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntune_mb_import_scratch'
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql -f migrations/0071_mb_url_link_indexes.sql -f migrations/0077_mb_search_views.sql -f migrations/0078_mb_suggest_indexes.sql -f migrations/0079_mb_drop_narrow_prefix_indexes.sql -f migrations/0080_mb_release_artist_covering_index.sql -f migrations/0081_mb_search_track_next.sql -f migrations/0083_mb_search_track_swap.sql -f migrations/0086_mb_recording_credit.sql -f migrations/0087_mb_mirror_extras.sql -f migrations/0088_mb_recording_display_title.sql -f migrations/0091_mb_release_barcode.sql -f migrations/0097_mb_release_label_by_label.sql -f migrations/0100_mb_credit_and_year_indexes.sql -f migrations/0105_mb_track_title.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0064_mb_cc0_refresh_state.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql -f migrations/0071_mb_url_link_indexes.sql -f migrations/0077_mb_search_views.sql -f migrations/0078_mb_suggest_indexes.sql -f migrations/0079_mb_drop_narrow_prefix_indexes.sql -f migrations/0080_mb_release_artist_covering_index.sql -f migrations/0081_mb_search_track_next.sql -f migrations/0083_mb_search_track_swap.sql -f migrations/0086_mb_recording_credit.sql -f migrations/0087_mb_mirror_extras.sql -f migrations/0088_mb_recording_display_title.sql -f migrations/0091_mb_release_barcode.sql -f migrations/0097_mb_release_label_by_label.sql -f migrations/0100_mb_credit_and_year_indexes.sql -f migrations/0105_mb_track_title.sql -f migrations/0111_mb_release_disambiguation.sql -f migrations/0112_mb_release_group_title_prefix.sql -f migrations/0113_mb_artist_title_indexes.sql -f migrations/0114_mb_search_album_pair.sql -f migrations/0118_mb_title_confirmation.sql -f migrations/0119_mb_search_edition.sql
         env:
           DATABASE_URL: host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch
           PGOPTIONS: '-c search_path=public,pg_catalog'
@@ -1349,6 +1399,15 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -d postgres -c 'DROP SCHEMA mb_pruned CASCADE'
           assert_refused -d postgres
           assert_refused -d postgres -v compact_expected_checkpoint="101|31|$snapshot_sha256"
+      - name: Prove release disambiguation loads in a separate scratch database
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGDATABASE: nntune_mb_disambiguation_ci
+        run: |
+          createdb "$PGDATABASE"
+          python3 -B containers/mb-import/tests/test_release_disambiguation_load.py -v LoadTest
       - name: Prove the extra-table loader on a disposable mirror
         env:
           MB_EXTRAS_TEST_POSTGRES: disposable-ci
@@ -1362,8 +1421,10 @@ jobs:
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
         run: >-
-          python3 -B containers/mb-import/tests/test_live_replay.py
+          python3 -B containers/mb-import/tests/test_live_replay.py -v
           ReplayTest.test_postgres_rollback_retry_and_replay_noop
+          ReplayTest.test_postgres_recheck_requires_a_matching_publication
+          ReplayTest.test_postgres_replay_keeps_each_release_disambiguation
           ReplayTest.test_postgres_link_backfill_lets_replay_remove_backfilled_links
           ReplayTest.test_postgres_titles_reach_a_store_seeded_without_names
           ReplayTest.test_postgres_replay_stops_only_while_the_mirror_may_hold_unconfirmed_titles
@@ -2070,10 +2131,13 @@ jobs:
             -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntunev2_production TEMPLATE nntune_ci' \
             -c "SELECT oid FROM pg_catalog.pg_database WHERE datname = 'nntunev2_production'")
           export PROGRAMMATIC_PRODUCTION_OID
-          RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test,encrypted-upload-caller --target-dir "$RUNNER_TEMP/upload-caller-target"
+          # An unoptimised album upload needs more than the 1 MiB stack the release build fits in.
+          RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo rustc --lib --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test,encrypted-upload-caller --target-dir "$RUNNER_TEMP/upload-caller-target" -- -C link-arg=-zstack-size=4194304
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/upload-caller-js" "$RUNNER_TEMP/upload-caller-target/wasm32-unknown-unknown/debug/nntune_api.wasm"
           PRIVATE_TRIAL_DISPATCH_WASM_JS="$RUNNER_TEMP/upload-caller-js/nntune_api.js" \
-            timeout -k 5s 45s node --test workers/api/tests/fixtures/private_trial_dispatch_wasm.cjs workers/api/tests/fixtures/private_trial_cleanup_wasm.cjs
+            timeout -k 5s 240s node --test workers/api/tests/fixtures/private_trial_dispatch_wasm.cjs workers/api/tests/fixtures/private_trial_cleanup_wasm.cjs
+          FULFILMENT_IMPORT_WASM_JS="$RUNNER_TEMP/upload-caller-js/nntune_api.js" \
+            timeout -k 5s 300s node --test workers/api/tests/fixtures/fulfilment_import_wasm.cjs
       - name: Exercise ingest queue and signed S3 completion in a synthetic WASM runtime
         if: matrix.leg == 's3'
         env:
