@@ -1,5 +1,5 @@
 import type { NewSong, Place } from '../api/playlist-client.js';
-import { isMbid, type CatalogueTrack } from '../catalogue/client.js';
+import { isMbid, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
 import { creditFields, playId } from '../catalogue/play.js';
 import type { TrackRow } from '../ui/track-table.js';
 
@@ -29,11 +29,24 @@ export const recordingIds = (songs: readonly ({ mbid?: string; recordingMbid?: s
 	...new Set(songs.flatMap((song) => { const id = song?.mbid ?? song?.recordingMbid; return id && isMbid(id) ? [id] : []; }))
 ];
 
-export function trackRow(track: CatalogueTrack): TrackRow {
+/** On an unavailable song the catalogue position can be just the first listing of a repeated recording. */
+export function rowSelection(track: CatalogueTrack, saved?: SavedSong) {
+	const missing = track.available ? undefined : saved;
+	const mbid = missing?.mbid ?? track.mbid;
+	const release = missing ? missing.release_mbid : track.release_mbid;
+	const place = missing ? missing.place : track.medium_no != null && track.track_no != null
+		? { medium_no: track.medium_no, track_no: track.track_no } : undefined;
 	return {
-		key: track.mbid, id: playId(track), mbid: track.mbid, title: track.title, ...creditFields(track), album: track.release,
-		...(track.medium_no != null && track.track_no != null && { place: { medium_no: track.medium_no, track_no: track.track_no } }),
-		...(track.release_mbid && { releaseMbid: track.release_mbid, albumHref: `/album/${track.release_mbid}` }), artUrl: track.art_url,
+		mbid, id: missing ? mbid : playId(track),
+		...(release && { releaseMbid: release, ...(place && { place }) })
+	};
+}
+
+export function trackRow(track: CatalogueTrack, saved?: SavedSong): TrackRow {
+	const selection = rowSelection(track, saved);
+	return {
+		key: selection.mbid, ...selection, title: track.title, ...creditFields(track), album: track.release,
+		...(track.release_mbid && { albumHref: `/album/${track.release_mbid}` }), artUrl: track.art_url,
 		durationMs: track.duration_ms, playable: track.available
 	};
 }

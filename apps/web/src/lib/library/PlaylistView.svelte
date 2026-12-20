@@ -64,7 +64,7 @@
 	}
 	const listed = $derived(trackIds.map((mbid) => ({ mbid, track: resolved.get(songKey(selected(mbid))) ?? unavailable(mbid) })));
 	const entries = $derived(catalogueVisibility.showUnavailable ? listed : listed.filter(({ track }) => track.available));
-	const rows = $derived(entries.map(({ mbid, track }) => ({ ...trackRow(track), key: mbid })));
+	const rows = $derived(entries.map(({ mbid, track }) => ({ ...trackRow(track, selected(mbid)), key: mbid })));
 	const arranged = $derived(arrangeRows(rows, { sort, query }));
 	const tracksByKey = $derived(new Map(entries.map(({ mbid, track }) => [mbid, track])));
 	const shown = $derived(arranged.map((row) => tracksByKey.get(row.key)!));
@@ -202,7 +202,8 @@
 	{:else if playlist}
 		{#snippet request(row: TrackRow)}
 			{@const song = selected(row.key)}
-			{#if resolved.get(songKey(song)) && (!song.release_mbid || song.release_mbid === row.releaseMbid)}
+			{@const track = resolved.get(songKey(song))}
+			{#if track && (!song.release_mbid || song.release_mbid === track.release_mbid)}
 				<RequestButton kind="recording" mbid={row.mbid ?? row.key} release={row.releaseMbid} place={row.releaseMbid ? row.place : undefined} title={row.title} />
 			{/if}
 		{/snippet}
