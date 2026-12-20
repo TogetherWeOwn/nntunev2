@@ -176,11 +176,12 @@ it apart from the replay login. It can count claims, bind and retire them, hold 
 gate for a reference write and read the columns a publication rereads. It cannot
 install or open the gate, delete a row or change the catalogue. The file pins the
 primary the way `MB_PLACEMENT_AUTHORITY` pins `mirror`, so a standby, a copy or
-another start gets no grant. The pins are checked only when the file runs. After a
-restart or restore the gate's own rules decide whether it may open.
+another start gets no grant. The pins are checked only when the file runs, and they
+do not say where the API's binding leads. After a restart or restore the gate's own
+rules decide whether it may open.
 `bash containers/mb-import/tests/test_placement_coordinator.sh` checks all of this
 on a disposable primary and standby. The [runbook](../../docs/ops.md#placement-coordinator-binding)
-has the order of steps.
+has the order of steps and the check of the binding's own route.
 
 ### SQL coordinator fixtures
 

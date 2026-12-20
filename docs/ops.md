@@ -823,12 +823,34 @@ gate is in service in production, so leave it unset until one is. Then:
    [`placement_coordinator_grants.sql`](../containers/mb-import/placement_coordinator_grants.sql)
    on the direct route, with the `mirror` pins the writer already uses. It refuses
    any other server or start, an unsafe login and any right beyond its list, and
-   then changes nothing.
+   then changes nothing. If it names `mb_cc0_refresh_state`, the login can read the
+   mirror's checkpoint, usually through a grant to `PUBLIC`. The API would then ask
+   for confirmed titles the login cannot read, and nothing would publish. Grant that
+   read to the roles that need it instead, as replay's `apply` does, and run the
+   file again. The same grant made later stops publication too, and running the file
+   again names it.
 3. Create a Hyperdrive config for that login with `--caching-disabled` and
    `--origin-connection-limit 5`.
    `workers/api/check_hyperdrive_cache.sh --config-id <id>` must pass, because a
    cached read can show a gate that has since closed as open.
-4. Set the variable in the `production` Environment and dispatch a deploy. The
+4. Prove that the config leads to the intended primary. An open gate does not: a
+   copy or a restored backup of the mirror has the same gate, open, and the same
+   login. Read the config back with `wrangler hyperdrive get <id>`. Its host, port
+   and database must be those of the `mirror` pins, and its user the whole new
+   login, because one host can lead to several servers. Then run this as that login
+   on exactly that route. It only reads the server's identity:
+
+   ```sql
+   SELECT pg_is_in_recovery() AS standby, current_setting('cluster_name') AS incarnation,
+          (extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint AS started_us,
+          (SELECT oid FROM pg_database WHERE datname = current_database()) AS database_oid;
+   ```
+
+   `standby` must be false and every other value must equal its pin. If one does
+   not, leave the variable unset, and never take a new pin from the server you are
+   checking. Neither the deploy nor the API makes this check, so repeat it after the
+   mirror restarts or is restored.
+5. Set the variable in the `production` Environment and dispatch a deploy. The
    deploy refuses an ID that another binding uses, and ignores the variable while
    request fulfilment is off.
 
