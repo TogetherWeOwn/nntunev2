@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { browserStorage, invalidateLibraryCache, libraryItemKey, type LibraryItem } from '#lib/library/cache.js';
 	import { mountLibraryRefresher } from '#lib/library/mount-refresher.js';
 	import { displayArtist, displayTitle } from '#lib/library/order.js';
@@ -14,9 +14,9 @@
 	import { loadCollections, type Collection } from '#lib/library/collections.js';
 	import { loadRecentPlays } from '#lib/library/recent-plays.js';
 	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
-	import { saved, type SavedItem } from '#lib/library/saved.svelte.js';
+	import { saved } from '#lib/library/saved.svelte.js';
 	import { observeAccountSession } from '#lib/auth-fence.js';
-	import { mixes, readMixLibrary, watchFollows, type MixSelection } from '#lib/catalogue/mixes.svelte.js';
+	import { mixes, openMixLibrary, type MixLibrary } from '#lib/catalogue/mixes.svelte.js';
 	import NewReleasesShelf from './NewReleasesShelf.svelte';
 	import DaylistCard from './DaylistCard.svelte';
 	import QuickAccess from './QuickAccess.svelte';
@@ -33,16 +33,18 @@
 
 	let recentIds = $state<string[]>([]);
 	let collections = $state<Collection[]>([]);
-	let selection = $state.raw<(MixSelection & { items: SavedItem[] }) | null>(null);
+	let selection = $state.raw<MixLibrary | null>(null);
 	let pending: AbortController | undefined;
 	const account = observeAccountSession(clearShelves);
-	let refreshSelection: (() => void) | undefined;
 
-	watchFollows(() => refreshSelection?.());
+	// Runs again when the listener's follows change, and when a refused save puts one back.
+	$effect.pre(() => {
+		const library = selection;
+		if (library?.following) untrack(() => void mixes.load(true, library));
+	});
 
 	function clearShelves() {
 		pending?.abort();
-		refreshSelection = undefined;
 		selection = null;
 		recentIds = [];
 		collections = [];
@@ -88,19 +90,9 @@
 
 		// Home can remount while the shared saved list still contains the last listener.
 		// Derive both filters and Quick access from one current account read.
-		let read: AbortController | undefined;
-		refreshSelection = () => {
-			if (!active()) return;
-			read?.abort();
-			const request = (read = new AbortController());
-			void readMixLibrary(client, owner, AbortSignal.any([signal, request.signal])).catch(() => []).then((items) => {
-				if (!active() || request.signal.aborted) return;
-				const following = items.filter((item) => item.kind === 'artist').map((item) => item.id);
-				selection = { owner, items, following };
-				void mixes.load(true, selection);
-			});
-		};
-		refreshSelection();
+		void openMixLibrary(owner, client.getMemberLibrary(signal).catch(() => [])).then((library) => {
+			if (active()) selection = library;
+		});
 
 		const [plays, albums, artists] = await Promise.all([
 			loadRecentPlays(client).catch(() => []),

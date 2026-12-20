@@ -1,5 +1,5 @@
 import type { ApiClient, MemberLibraryItem, MemberLibraryWrite } from '../api/client.js';
-import { AUTH_GENERATION_KEY, observeAccountSession } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { pushToast } from '../shell/toasts.js';
 import {
@@ -77,6 +77,9 @@ function parseStored(raw: string | null): { items: SavedItem[]; legacy: LegacyPl
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const norm = (id: string) => id.toLowerCase();
 const sameItem = (kind: SavedKind, id: string) => (entry: SavedItem) => entry.kind === kind && entry.id === id;
+
+/** One item's saves the account may not hold yet. `before` is what it held last, and `settled` is when the last save ended. */
+type Edit = { open: number; settled: number; before: SavedItem | undefined; owner?: AccountSession };
 const IMPORTED_KEY = 'nntune.library.saved-imported.v1';
 
 function fromWire(rows: readonly MemberLibraryItem[]): { items: SavedItem[]; legacy: LegacyPlaylist[] } {
@@ -130,13 +133,17 @@ function createSavedStore() {
 	let ready: Promise<unknown> = Promise.resolve();
 	let writes: Promise<unknown> = Promise.resolve();
 	let touched = false;
+	let edits = $state.raw<ReadonlyMap<string, Edit>>(new Map());
+	let clock = 0;
 	const account = observeAccountSession(() => (hydratedKey = null));
 
 	function reload(adopt = false) {
 		if (!adopt) attempted = false;
 		const sameAccount = unsavedGeneration === undefined || unsavedGeneration === authGeneration();
 		const unsaved = adopt && !loadedKey && sameAccount ? items : [];
-		loadedKey = currentKey();
+		const key = currentKey();
+		if (!key || key !== loadedKey) edits = new Map();
+		loadedKey = key;
 		if (loadedKey || !adopt) unsavedGeneration = undefined;
 		try {
 			({ items, legacy } = loadedKey ? parseStored(browserStorage('local')?.getItem(loadedKey) ?? null) : { items: [], legacy: [] });
@@ -184,6 +191,34 @@ function createSavedStore() {
 		} catch {}
 	}
 
+	function begin({ kind, id }: Pick<SavedItem, 'kind' | 'id'>, before: SavedItem | undefined, owner = account.capture()): Edit {
+		const name = `${kind}:${id}`;
+		const held = edits.get(name);
+		if (held?.open) {
+			held.open++;
+			return held;
+		}
+		const edit: Edit = { open: 1, settled: 0, before };
+		void owner.then((session) => (edit.owner = session));
+		edits = new Map(edits).set(name, edit);
+		return edit;
+	}
+
+	function end(edit: Edit) {
+		if (--edit.open === 0) edit.settled = ++clock;
+	}
+
+	/** The account's items from one read, with this list's copy of anything saved while it ran or since. */
+	async function accountItems(owner: AccountSession, read: Promise<readonly MemberLibraryItem[]>): Promise<() => SavedItem[]> {
+		const since = clock;
+		const { items: rows } = fromWire(await read);
+		const missed = ({ kind, id }: SavedItem) => {
+			const edit = edits.get(`${kind}:${id}`);
+			return !!edit && (edit.open > 0 || edit.settled > since) && (!edit.owner || edit.owner === owner);
+		};
+		return () => [...items.filter(missed), ...rows.filter((row) => !missed(row))].sort((a, b) => b.savedAt - a.savedAt);
+	}
+
 	function dropLegacy(ids: readonly string[]) {
 		sync();
 		legacy = legacy.filter((playlist) => !ids.includes(playlist.id));
@@ -229,6 +264,10 @@ function createSavedStore() {
 		const queued = writes;
 		const session = browserStorage('session');
 		const imported = `${IMPORTED_KEY}.${key}`;
+		// The import below sends what only this device holds.
+		const unsent = session?.getItem(imported) ? [] : items;
+		const owner = unsent.length ? account.capture() : undefined;
+		const sending = unsent.map((item) => begin(item, item, owner));
 		ready = (async () => {
 			try {
 				await queued;
@@ -252,11 +291,14 @@ function createSavedStore() {
 				}
 			} catch {
 				if (hydratedKey === key) hydratedKey = null;
+			} finally {
+				sending.forEach(end);
 			}
 		})();
 	}
 
 	function push(kind: SavedKind, id: string, before: SavedItem | undefined, send: (api: ApiClient) => Promise<unknown>) {
+		const edit = begin({ kind, id }, before);
 		const key = loadedKey;
 		if (!key) return;
 		touched = true;
@@ -266,12 +308,15 @@ function createSavedStore() {
 			if (loadedKey !== key) return;
 			try {
 				await send(await client());
+				edit.before = applied;
+				end(edit);
 			} catch (cause) {
+				end(edit);
 				if (loadedKey !== key) return;
 				hydratedKey = null;
-				if (items.find(sameItem(kind, id)) === applied) {
+				if (!edit.open) {
 					const rest = items.filter((entry) => !sameItem(kind, id)(entry));
-					commit(before ? [before, ...rest] : rest);
+					commit(edit.before ? [edit.before, ...rest] : rest);
 				}
 				pushToast(failure(cause));
 			}
@@ -321,6 +366,7 @@ function createSavedStore() {
 			return legacy;
 		},
 		dropLegacy,
+		accountItems,
 		settled: () => ready.then(() => undefined),
 		list: (kind?: SavedKind) => (kind ? items.filter((entry) => entry.kind === kind) : [...items]),
 		has,

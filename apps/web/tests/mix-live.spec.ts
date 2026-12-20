@@ -129,3 +129,116 @@ test('Home can unfollow an existing artist on the first visit', async ({ page })
 	expect((await write).request().method()).toBe('DELETE');
 	await check(false);
 });
+
+/** An account that finishes each save, and a held library read, only when the test says so. */
+async function slowAccount(page: Page, following: boolean) {
+	const account = { following, saves: [] as PromiseWithResolvers<void>[], reads: [] as boolean[], reply: Promise.resolve() };
+	const items = () => (account.following ? [row] : []);
+	const save = async (on: boolean) => {
+		const answer = Promise.withResolvers<void>();
+		account.saves.push(answer);
+		await answer.promise;
+		account.following = on;
+	};
+	// The session the Library page verified signs the listing that Home reads.
+	await page.route('**/api/library', (route) => route.fulfill({ headers: { 'x-nntune-session-binding': 'a'.repeat(42) + 'A' }, json: [] }));
+	await page.route('**/v1/me/library', async (route) => {
+		const seen = items();
+		account.reads.push(account.following);
+		await account.reply;
+		return route.fulfill({ json: { items: seen } });
+	});
+	await page.route('**/v1/me/library/import', async (route) => {
+		await save(true);
+		return route.fulfill({ json: { items: items() } });
+	});
+	await page.route('**/v1/me/library/artist/' + artist.mbid, async (route) => {
+		const on = route.request().method() === 'PUT';
+		await save(on);
+		return route.fulfill({ json: on ? row : {} });
+	});
+	return account;
+}
+
+/** Follows a link inside the app, so the page keeps its state. */
+const visit = (page: Page, path: string) => page.evaluate((href) => {
+	const link = Object.assign(document.createElement('a'), { href });
+	document.body.append(link);
+	link.click();
+	link.remove();
+}, path);
+
+for (const path of ['/home', '/made-for-you', '/made-for-you/release-radar']) {
+	const artistPath = '/artist/' + artist.mbid;
+	const toggle = (page: Page, on: boolean) => page.getByRole('main').getByRole('button', { name: on ? 'Following' : 'Follow', exact: true });
+
+	/** Opens Discovery while the last save is unanswered, then answers it before or after the library read. */
+	async function arrive(page: Page, account: Awaited<ReturnType<typeof slowAccount>>, late: boolean) {
+		const last = account.saves.length;
+		const reply = Promise.withResolvers<void>();
+		if (late) account.reply = reply.promise;
+		const reads = account.reads.length;
+		const read = page.waitForResponse((response) => response.url().endsWith('/v1/me/library'));
+		await visit(page, path);
+		await expect(page).toHaveURL(path);
+		await expect.poll(() => account.reads.length).toBe(reads + 1);
+		if (!late) await read;
+		const answer = page.waitForResponse((response) => response.url().includes('/v1/me/library/'));
+		account.saves[last - 1]!.resolve();
+		await answer;
+		reply.resolve();
+		await read;
+		await page.waitForLoadState('networkidle');
+	}
+
+	for (const late of [false, true]) {
+		const order = late ? 'after' : 'before';
+
+		test(`${path} first opened during a save is right when its read ends ${order} the save`, async ({ page }) => {
+			const check = await discovery(page, path);
+			for (const on of [false, true]) {
+				const account = await slowAccount(page, !on);
+				await page.goto('/library');
+				if (!on) await expect(page.getByRole('main').getByRole('link', { name: artist.name, exact: true })).toBeVisible();
+				await visit(page, artistPath);
+				await toggle(page, !on).click();
+				await expect.poll(() => account.saves.length).toBe(1);
+				await arrive(page, account, late);
+				expect(account.reads.at(-1)).toBe(!on);
+				expect(account.following).toBe(on);
+				await check(on);
+			}
+		});
+
+		test(`${path} is right when a follow was changed back and its read ends ${order} the last save`, async ({ page }) => {
+			const check = await discovery(page, path);
+			for (const on of [true, false]) {
+				const account = await slowAccount(page, on);
+				await page.goto('/library');
+				if (on) await expect(page.getByRole('main').getByRole('link', { name: artist.name, exact: true })).toBeVisible();
+				await visit(page, path);
+				await check(on);
+				await visit(page, artistPath);
+				await toggle(page, on).click();
+				await toggle(page, !on).click();
+				account.saves[0]!.resolve();
+				await expect.poll(() => account.saves.length).toBe(2);
+				await arrive(page, account, late);
+				expect(account.reads.at(-1)).toBe(!on);
+				expect(account.following).toBe(on);
+				await check(on);
+			}
+		});
+	}
+
+	test(`${path} has an artist followed first in a new tab`, async ({ page }) => {
+		const check = await discovery(page, path);
+		const account = await slowAccount(page, false);
+		await page.goto(artistPath);
+		await toggle(page, false).click();
+		await expect.poll(() => account.saves.length).toBe(1);
+		await arrive(page, account, false);
+		expect(account.following).toBe(true);
+		await check(true);
+	});
+}
