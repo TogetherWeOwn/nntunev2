@@ -93,9 +93,40 @@ impl Engine {
             })
     }
 
-    pub fn read_stream_info(&mut self) {
+    pub fn begin_piece(&mut self, n: u32, expected_bytes: f64, now_s: f64) -> u32 {
+        let expected = if expected_bytes >= 0.0 && expected_bytes.is_finite() {
+            Some(expected_bytes as usize)
+        } else {
+            None
+        };
+        self.session
+            .as_mut()
+            .map_or(crate::Fault::Decode as u32, |s| {
+                code(s.begin_piece(n, expected, now_s as u64))
+            })
+    }
+
+    pub fn push_piece_chunk(&mut self, n: u32, chunk: &[u8]) -> u32 {
+        self.session
+            .as_mut()
+            .map_or(crate::Fault::Decode as u32, |s| {
+                code(s.push_piece_chunk(n, chunk))
+            })
+    }
+
+    pub fn finish_piece(&mut self, n: u32) -> u32 {
+        self.session
+            .as_mut()
+            .map_or(crate::Fault::Decode as u32, |s| code(s.finish_piece(n)))
+    }
+
+    pub fn abort_piece(&mut self, n: u32) -> bool {
+        self.session.as_mut().is_some_and(|s| s.abort_piece(n))
+    }
+
+    pub fn prime_start(&mut self) {
         if let Some(s) = &mut self.session {
-            s.read_stream_info();
+            s.prime_start();
         }
     }
 
@@ -125,16 +156,14 @@ impl Engine {
         }
     }
 
-    /// Render into `left` and `right`, then do one unit of decrypt or decode.
+    /// Render into `left` and `right`, then step bounded decrypt and decode work.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) -> u32 {
         let Some(s) = &mut self.session else {
             left.fill(0.0);
             right.fill(0.0);
             return 0;
         };
-        let written = s.render(left, right);
-        s.work_unit();
-        written as u32
+        s.step_quantum(left, right) as u32
     }
 
     /// 0 paused, 1 playing, 2 buffering, 3 ended, 4 faulted, 5 no session.

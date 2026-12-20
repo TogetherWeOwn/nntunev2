@@ -10,6 +10,7 @@ export interface WorkletStatus {
 	queued: number;
 	seekReady: boolean;
 	seekSeq: number;
+	pieceSeq: number;
 	lateMs: number;
 	at: number;
 }
@@ -17,7 +18,11 @@ export interface WorkletStatus {
 type Outgoing =
 	| { type: 'begin'; seed: ArrayBuffer }
 	| { type: 'open'; session: number; playId: Uint8Array; trackId: Uint8Array; serverPub: Uint8Array; durationMs: number }
-	| { type: 'piece'; session: number; n: number; bytes: ArrayBuffer; nowS: number }
+	| { type: 'piece'; session: number; n: number; bytes: ArrayBuffer; nowS: number; pieceSeq: number }
+	| { type: 'piece_begin'; session: number; n: number; totalBytes: number; nowS: number }
+	| { type: 'piece_chunk'; session: number; n: number; bytes: ArrayBuffer }
+	| { type: 'piece_end'; session: number; n: number; pieceSeq: number }
+	| { type: 'piece_abort'; session: number; n: number }
 	| { type: 'seek'; session: number; seq: number; ms: number; allowLate: boolean }
 	| { type: 'finish'; session: number }
 	| { type: 'play'; session: number; playing: boolean }

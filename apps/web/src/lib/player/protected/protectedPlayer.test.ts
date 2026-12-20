@@ -27,14 +27,20 @@ class FakePlayback extends EventTarget implements EnginePlayback {
 }
 
 const engine = vi.hoisted(() => ({
-	loads: 0, begins: 0, disposed: 0, failLoad: undefined as unknown, failBegin: undefined as unknown, serverProtocol: 2, opened: [] as { args: Record<string, unknown>; playback: unknown }[], make: undefined as unknown as (ms: number) => unknown
+	loads: 0, begins: 0, disposed: 0, failLoad: undefined as unknown, failBegin: undefined as unknown, serverProtocol: 2, opened: [] as { args: Record<string, unknown>; playback: unknown }[], make: undefined as unknown as (ms: number) => unknown, connect: undefined as unknown as ReturnType<typeof vi.fn>, destination: undefined as unknown
 }));
 const unsupported = Object.assign(new Error('unsupported'), { code: 'unsupported' });
 vi.mock('../engine/index.js', () => ({
 	loadEngine: async () => {
 		engine.loads += 1;
 		if (engine.failLoad) throw engine.failLoad;
+		const destination = {};
+		const connect = vi.fn();
+		engine.connect = connect;
+		engine.destination = destination;
 		return {
+			context: { destination },
+			output: { connect },
 			begin: async () => {
 				const crashed = engine.failBegin;
 				engine.failBegin = undefined;
@@ -307,4 +313,12 @@ test('the protected host answers to the player test id and carries no audio elem
 		play: { playId: 'play-1', view, playback: new FakePlayback(1), follow: () => () => {}, replace() {}, close() {} } } });
 	expect(body).toContain('data-testid="audio-player"');
 	expect(body).not.toContain('<audio');
+});
+
+test('connects the loaded engine output to the audio context destination', async () => {
+	const { media, destroy } = await setup(true);
+	await media.playCurrent();
+	expect(engine.connect).toHaveBeenCalledTimes(1);
+	expect(engine.connect).toHaveBeenCalledWith(engine.destination);
+	destroy();
 });

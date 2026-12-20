@@ -18,6 +18,14 @@ class Engine {
         wasm.__wbg_engine_free(ptr, 0);
     }
     /**
+     * @param {number} n
+     * @returns {boolean}
+     */
+    abort_piece(n) {
+        const ret = wasm.engine_abort_piece(this.__wbg_ptr, n);
+        return ret !== 0;
+    }
+    /**
      * A fresh key pair from 32 random bytes. Returns the 65-byte public key,
      * or nothing when the seed is not 32 bytes.
      * @param {Uint8Array} seed
@@ -37,6 +45,16 @@ class Engine {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
+    }
+    /**
+     * @param {number} n
+     * @param {number} expected_bytes
+     * @param {number} now_s
+     * @returns {number}
+     */
+    begin_piece(n, expected_bytes, now_s) {
+        const ret = wasm.engine_begin_piece(this.__wbg_ptr, n, expected_bytes, now_s);
+        return ret >>> 0;
     }
     /**
      * Drop the play and its keys. A key pair made by `begin` for the next play stays.
@@ -61,6 +79,14 @@ class Engine {
     }
     finish_input() {
         wasm.engine_finish_input(this.__wbg_ptr);
+    }
+    /**
+     * @param {number} n
+     * @returns {number}
+     */
+    finish_piece(n) {
+        const ret = wasm.engine_finish_piece(this.__wbg_ptr, n);
+        return ret >>> 0;
     }
     /**
      * @returns {boolean}
@@ -110,8 +136,11 @@ class Engine {
         const ret = wasm.engine_position_ms(this.__wbg_ptr);
         return ret;
     }
+    prime_start() {
+        wasm.engine_prime_start(this.__wbg_ptr);
+    }
     /**
-     * Render into `left` and `right`, then do one unit of decrypt or decode.
+     * Render into `left` and `right`, then step bounded decrypt and decode work.
      * @param {Float32Array} left
      * @param {Float32Array} right
      * @returns {number}
@@ -145,14 +174,22 @@ class Engine {
         return ret >>> 0;
     }
     /**
+     * @param {number} n
+     * @param {Uint8Array} chunk
+     * @returns {number}
+     */
+    push_piece_chunk(n, chunk) {
+        const ptr0 = passArray8ToWasm0(chunk, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.engine_push_piece_chunk(this.__wbg_ptr, n, ptr0, len0);
+        return ret >>> 0;
+    }
+    /**
      * @returns {number}
      */
     queued_pieces() {
         const ret = wasm.engine_queued_pieces(this.__wbg_ptr);
         return ret >>> 0;
-    }
-    read_stream_info() {
-        wasm.engine_read_stream_info(this.__wbg_ptr);
     }
     /**
      * @param {number} ms
@@ -427,6 +464,7 @@ class NntuneEngineProcessor extends AudioWorkletProcessor {
 		this.lastSignature = '';
 		this.session = 0;
 		this.seekSeq = 0;
+		this.pieceSeq = 0;
 		this.scratch = new Float32Array(128);
 		this.port.onmessage = (event) => {
 			try {
@@ -451,13 +489,30 @@ class NntuneEngineProcessor extends AudioWorkletProcessor {
 			case 'open': {
 				this.session = msg.session;
 				this.seekSeq = 0;
+				this.pieceSeq = 0;
 				const code = engine.open(msg.playId, msg.trackId, msg.serverPub, msg.durationMs);
 				this.port.postMessage({ type: 'reply', id: msg.id, code });
 				break;
 			}
 			case 'piece':
+				this.pieceSeq = msg.pieceSeq ?? this.pieceSeq;
 				engine.push_piece(msg.n, new Uint8Array(msg.bytes), msg.nowS);
-					engine.read_stream_info();
+				engine.prime_start();
+				break;
+			case 'piece_begin':
+				engine.begin_piece(msg.n, msg.totalBytes, msg.nowS);
+				break;
+			case 'piece_chunk':
+				engine.push_piece_chunk(msg.n, new Uint8Array(msg.bytes));
+				engine.prime_start();
+				break;
+			case 'piece_end':
+				this.pieceSeq = msg.pieceSeq ?? this.pieceSeq;
+				engine.finish_piece(msg.n);
+				engine.prime_start();
+				break;
+			case 'piece_abort':
+				engine.abort_piece(msg.n);
 				break;
 			case 'seek': {
 				this.seekSeq = msg.seq;
@@ -496,6 +551,7 @@ class NntuneEngineProcessor extends AudioWorkletProcessor {
 			queued: e.queued_pieces(),
 			seekReady: e.seek_ready(),
 			seekSeq: this.seekSeq,
+			pieceSeq: this.pieceSeq,
 			lateMs: e.late_ms(),
 			at: currentTime
 		};
@@ -520,7 +576,7 @@ class NntuneEngineProcessor extends AudioWorkletProcessor {
 
 	signature() {
 		const e = this.engine;
-		return [e.state(), e.fault(), e.has_stream_info(), e.starved(), e.queued_pieces(), e.seek_ready(), e.late_ms()].join();
+		return [e.state(), e.fault(), e.has_stream_info(), e.decoded_until_ms() > 0, e.starved(), e.queued_pieces(), e.seek_ready(), e.late_ms()].join();
 	}
 
 	changed() {

@@ -6,14 +6,14 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use std::cell::RefCell;
 use std::ops::Range;
-use std::rc::Rc;
 use std::task::{Context, Poll};
 
 use nntune_core::original_source::SourceError;
 use nntune_core::playback_custody::MAX_PLAY_OPEN_BODY_BYTES;
 use nntune_piece::{
-    seal_piece, Agreement, Epoch, Header, PieceGeometry, PieceIndex, PieceKey, PieceSlot, PlayId,
-    PublicKey, Salt, SharedSecret, TrackId, TransportKey, PROTOCOL_VERSION, SALT_BYTES,
+    seal_piece, Agreement, Epoch, Header, PieceGeometry, PieceIndex, PieceKey, PieceSealer,
+    PieceSlot, PlayId, PublicKey, Salt, SharedSecret, TrackId, TransportKey, PROTOCOL_VERSION,
+    SALT_BYTES, SUBCHUNK_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -572,44 +572,112 @@ pub fn seal(
     seal_piece(&header, &key, plaintext).ok()
 }
 
-pub struct CollectingWriter {
-    out: Rc<RefCell<Vec<u8>>>,
-    cap: usize,
+pub fn sealer(
+    play_id: &str,
+    epoch: u64,
+    n: u32,
+    reply: &PieceReply,
+    expires_at: u64,
+    plaintext_len: u64,
+) -> Option<PieceSealer> {
+    let (salt, key) = reply.decode()?;
+    let header = Header {
+        slot: PieceSlot {
+            play_id: PlayId::new(play_id.as_bytes()).ok()?,
+            epoch: Epoch(epoch),
+            piece: PieceIndex(n),
+        },
+        salt,
+        expires_at,
+    };
+    PieceSealer::new(&header, &key, plaintext_len).ok()
 }
 
-impl CollectingWriter {
-    pub fn new(out: Rc<RefCell<Vec<u8>>>, cap: u64) -> Self {
+pub struct StreamingPieceWriter<W> {
+    inner: W,
+    sealer: Option<PieceSealer>,
+    buf: Vec<u8>,
+    pos: usize,
+    in_flight_plain: Option<usize>,
+}
+
+impl<W> StreamingPieceWriter<W> {
+    pub fn new(inner: W, sealer: PieceSealer) -> Self {
         Self {
-            out,
-            cap: usize::try_from(cap).unwrap_or(usize::MAX),
+            inner,
+            sealer: Some(sealer),
+            buf: Vec::new(),
+            pos: 0,
+            in_flight_plain: None,
         }
     }
 }
 
-impl OriginalWriter for CollectingWriter {
-    fn poll_cancel(&mut self, _: &mut Context<'_>) -> Poll<SourceError> {
-        Poll::Pending
+impl<W: OriginalWriter> StreamingPieceWriter<W> {
+    fn poll_flush_buf(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), SourceError>> {
+        while self.pos < self.buf.len() {
+            match self.inner.poll_write(cx, &self.buf[self.pos..]) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Ok(0)) => return Poll::Ready(Err(SourceError::Transport)),
+                Poll::Ready(Ok(n)) => self.pos += n,
+                Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+            }
+        }
+        self.buf.clear();
+        self.pos = 0;
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<W: OriginalWriter> OriginalWriter for StreamingPieceWriter<W> {
+    fn poll_cancel(&mut self, cx: &mut Context<'_>) -> Poll<SourceError> {
+        self.inner.poll_cancel(cx)
     }
 
     fn poll_write(
         &mut self,
-        _: &mut Context<'_>,
+        cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<Result<usize, SourceError>> {
-        let mut out = self.out.borrow_mut();
-        if out.len().saturating_add(bytes.len()) > self.cap {
-            return Poll::Ready(Err(SourceError::Bounds));
+        if self.in_flight_plain.is_none() {
+            let Some(sealer) = self.sealer.as_mut() else {
+                return Poll::Ready(Err(SourceError::Cancelled));
+            };
+            let take = bytes.len().min(SUBCHUNK_BYTES);
+            if sealer.push(&bytes[..take], &mut self.buf).is_err() {
+                return Poll::Ready(Err(SourceError::Bounds));
+            }
+            self.in_flight_plain = Some(take);
         }
-        out.extend_from_slice(bytes);
-        Poll::Ready(Ok(bytes.len()))
+        match self.poll_flush_buf(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(())) => Poll::Ready(Ok(self.in_flight_plain.take().unwrap_or(0))),
+            Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
+        }
     }
 
-    fn poll_close(&mut self, _: &mut Context<'_>) -> Poll<Result<(), SourceError>> {
-        Poll::Ready(Ok(()))
+    fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), SourceError>> {
+        if self.in_flight_plain.is_some() {
+            return Poll::Ready(Err(SourceError::Cancelled));
+        }
+        if let Some(sealer) = self.sealer.take() {
+            if sealer.finish(&mut self.buf).is_err() {
+                return Poll::Ready(Err(SourceError::Bounds));
+            }
+        }
+        match self.poll_flush_buf(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
+            Poll::Ready(Ok(())) => self.inner.poll_close(cx),
+        }
     }
 
     fn abort(&mut self) {
-        self.out.borrow_mut().clear();
+        self.sealer = None;
+        self.buf.clear();
+        self.pos = 0;
+        self.in_flight_plain = None;
+        self.inner.abort();
     }
 }
 
@@ -1292,21 +1360,88 @@ mod tests {
     }
 
     #[test]
-    fn the_collecting_writer_keeps_what_it_is_given_and_refuses_more_than_announced() {
-        let out = Rc::new(RefCell::new(Vec::new()));
-        let mut writer = CollectingWriter::new(out.clone(), 5);
+    fn the_streaming_piece_writer_matches_batch_seal_under_backpressure_and_refuses_overflow() {
+        struct StepWriter {
+            out: Vec<u8>,
+            pending_next: bool,
+            closed: bool,
+            aborted: bool,
+        }
+        impl OriginalWriter for StepWriter {
+            fn poll_cancel(&mut self, _: &mut Context<'_>) -> Poll<SourceError> {
+                Poll::Pending
+            }
+            fn poll_write(
+                &mut self,
+                _: &mut Context<'_>,
+                bytes: &[u8],
+            ) -> Poll<Result<usize, SourceError>> {
+                if self.pending_next {
+                    self.pending_next = false;
+                    return Poll::Pending;
+                }
+                let take = bytes.len().min(7_000);
+                self.out.extend_from_slice(&bytes[..take]);
+                self.pending_next = true;
+                Poll::Ready(Ok(take))
+            }
+            fn poll_close(&mut self, _: &mut Context<'_>) -> Poll<Result<(), SourceError>> {
+                self.closed = true;
+                Poll::Ready(Ok(()))
+            }
+            fn abort(&mut self) {
+                self.aborted = true;
+            }
+        }
+
+        let reply = PieceReply {
+            salt: hex_encode(&[9u8; 16]),
+            piece_key: hex_encode(&[5u8; 32]),
+        };
+        let plain: Vec<u8> = (0..40_000u32).map(|i| (i % 251) as u8).collect();
+        let expected = seal("play-1", 42, 0, &reply, 999, &plain).expect("batch seal");
+        let piece_sealer =
+            sealer("play-1", 42, 0, &reply, 999, plain.len() as u64).expect("sealer");
+        assert_eq!(piece_sealer.sealed_len(), expected.len() as u64);
+
+        let inner = StepWriter {
+            out: Vec::new(),
+            pending_next: true,
+            closed: false,
+            aborted: false,
+        };
+        let mut writer = StreamingPieceWriter::new(inner, piece_sealer);
         let mut cx = Context::from_waker(Waker::noop());
-        assert_eq!(writer.poll_write(&mut cx, b"abc"), Poll::Ready(Ok(3)));
+        for mut chunk in plain.chunks(20_000) {
+            while !chunk.is_empty() {
+                match writer.poll_write(&mut cx, chunk) {
+                    Poll::Pending => continue,
+                    Poll::Ready(Ok(n)) => {
+                        assert!(n > 0 && n <= SUBCHUNK_BYTES);
+                        chunk = &chunk[n..];
+                    }
+                    Poll::Ready(Err(e)) => panic!("unexpected write error: {e:?}"),
+                }
+            }
+            if !writer.inner.out.is_empty() {
+                assert!(writer.inner.out.len() <= expected.len());
+            }
+        }
         assert_eq!(
-            writer.poll_write(&mut cx, b"def"),
+            writer.poll_write(&mut cx, b"x"),
             Poll::Ready(Err(SourceError::Bounds))
         );
-        assert_eq!(writer.poll_write(&mut cx, b"de"), Poll::Ready(Ok(2)));
-        assert_eq!(writer.poll_close(&mut cx), Poll::Ready(Ok(())));
-        assert!(writer.poll_cancel(&mut cx).is_pending());
-        assert_eq!(out.borrow().as_slice(), b"abcde");
+        loop {
+            match writer.poll_close(&mut cx) {
+                Poll::Pending => continue,
+                Poll::Ready(Ok(())) => break,
+                Poll::Ready(Err(e)) => panic!("unexpected close error: {e:?}"),
+            }
+        }
+        assert!(writer.inner.closed);
+        assert_eq!(writer.inner.out, expected);
         writer.abort();
-        assert!(out.borrow().is_empty());
+        assert!(writer.inner.aborted);
     }
 
     #[tokio::test]

@@ -67,6 +67,20 @@ describe('ApiClient.fetchPlayPiece', () => {
 		await expect(client.fetchPlayPiece('track', 'tab', 'play', -1, signal)).rejects.toBeInstanceOf(RangeError);
 		await expect(new ApiClient({ baseUrl: 'https://api.example.com', fetchFn }).fetchPlayPiece('track', 'tab', 'play', 0, signal)).rejects.toThrow('same-origin');
 	});
+
+	it('passes the response to an optional streaming reader', async () => {
+		const fetchFn = (async () =>
+			new Response(new Uint8Array([4, 5, 6]), { status: 200, headers: { 'content-type': 'application/octet-stream', 'content-length': '3' } })) as unknown as typeof fetch;
+		const client = new ApiClient({ baseUrl: '', fetchFn });
+		const seen: number[] = [];
+		const piece = await client.fetchPlayPiece('track', 'tab', 'play', 0, new AbortController().signal, async (response) => {
+			const buf = await response.arrayBuffer();
+			seen.push(...new Uint8Array(buf));
+			return buf;
+		});
+		expect(seen).toEqual([4, 5, 6]);
+		expect(piece.kind === 'piece' && [...new Uint8Array(piece.bytes)]).toEqual([4, 5, 6]);
+	});
 });
 
 describe('ApiClient', () => {

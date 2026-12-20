@@ -1,7 +1,7 @@
 use nntune_piece::{
     open_piece, seal_piece, Agreement, Epoch, Error, Header, PieceGeometry, PieceIndex, PieceKey,
-    PieceSlot, PlayId, PublicKey, SealedPiece, SharedSecret, TrackId, TransportKey, SUBCHUNK_BYTES,
-    TAG_BYTES,
+    PieceOpener, PieceSealer, PieceSlot, PlayId, PublicKey, SealedPiece, SharedSecret, TrackId,
+    TransportKey, SUBCHUNK_BYTES, TAG_BYTES,
 };
 use serde_json::Value;
 
@@ -425,4 +425,57 @@ fn hostile_input_is_an_error_not_a_panic() {
     );
     assert_eq!(PlayId::new(&[]), Err(Error::BadId));
     assert_eq!(PlayId::new(&[b'a'; 513]), Err(Error::BadId));
+}
+
+#[test]
+fn streaming_sealer_and_opener_match_batch_and_reject_truncation() {
+    let mut rng = Rng(0x5eed_cafe);
+    let key = PieceKey::from_bytes(rng.bytes());
+    let header = Header {
+        slot: slot("play-stream", 9, 0),
+        salt: rng.bytes(),
+        expires_at: 1_700_000_000,
+    };
+    for len in [
+        0usize,
+        1,
+        SUBCHUNK_BYTES - 1,
+        SUBCHUNK_BYTES,
+        SUBCHUNK_BYTES + 1,
+        SUBCHUNK_BYTES * 3 + 77,
+    ] {
+        let plain = pattern(len);
+        let batch = seal_piece(&header, &key, &plain).unwrap();
+        let mut sealer = PieceSealer::new(&header, &key, len as u64).unwrap();
+        assert_eq!(sealer.sealed_len() as usize, batch.len());
+        let mut streamed = Vec::new();
+        for chunk in plain.chunks(5_003) {
+            sealer.push(chunk, &mut streamed).unwrap();
+        }
+        sealer.finish(&mut streamed).unwrap();
+        assert_eq!(streamed, batch, "len={len}");
+
+        let (parsed, header_len) = Header::parse_prefix(&streamed).unwrap().unwrap();
+        assert_eq!(parsed, header);
+        let body = &streamed[header_len..];
+        let count = body.len().div_ceil(SEALED_CHUNK);
+        let mut opener = PieceOpener::new(&streamed[..header_len], &key).unwrap();
+        let mut out = Vec::new();
+        for i in 0..count {
+            let chunk = &body[i * SEALED_CHUNK..body.len().min((i + 1) * SEALED_CHUNK)];
+            out.extend_from_slice(&opener.open_next(chunk, i + 1 == count).unwrap());
+        }
+        assert!(opener.is_finished());
+        assert_eq!(out, plain, "len={len}");
+        assert_eq!(
+            opener.open_next(&[0; TAG_BYTES], true),
+            Err(Error::OutOfRange)
+        );
+    }
+
+    let plain = pattern(SUBCHUNK_BYTES + 100);
+    let mut sealer = PieceSealer::new(&header, &key, plain.len() as u64).unwrap();
+    let mut out = Vec::new();
+    sealer.push(&plain[..100], &mut out).unwrap();
+    assert_eq!(sealer.finish(&mut out), Err(Error::Malformed));
 }

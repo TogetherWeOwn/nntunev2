@@ -15,6 +15,7 @@ class NntuneEngineProcessor extends AudioWorkletProcessor {
 		this.lastSignature = '';
 		this.session = 0;
 		this.seekSeq = 0;
+		this.pieceSeq = 0;
 		this.scratch = new Float32Array(128);
 		this.port.onmessage = (event) => {
 			try {
@@ -39,13 +40,30 @@ class NntuneEngineProcessor extends AudioWorkletProcessor {
 			case 'open': {
 				this.session = msg.session;
 				this.seekSeq = 0;
+				this.pieceSeq = 0;
 				const code = engine.open(msg.playId, msg.trackId, msg.serverPub, msg.durationMs);
 				this.port.postMessage({ type: 'reply', id: msg.id, code });
 				break;
 			}
 			case 'piece':
+				this.pieceSeq = msg.pieceSeq ?? this.pieceSeq;
 				engine.push_piece(msg.n, new Uint8Array(msg.bytes), msg.nowS);
-					engine.read_stream_info();
+				engine.prime_start();
+				break;
+			case 'piece_begin':
+				engine.begin_piece(msg.n, msg.totalBytes, msg.nowS);
+				break;
+			case 'piece_chunk':
+				engine.push_piece_chunk(msg.n, new Uint8Array(msg.bytes));
+				engine.prime_start();
+				break;
+			case 'piece_end':
+				this.pieceSeq = msg.pieceSeq ?? this.pieceSeq;
+				engine.finish_piece(msg.n);
+				engine.prime_start();
+				break;
+			case 'piece_abort':
+				engine.abort_piece(msg.n);
 				break;
 			case 'seek': {
 				this.seekSeq = msg.seq;
@@ -84,6 +102,7 @@ class NntuneEngineProcessor extends AudioWorkletProcessor {
 			queued: e.queued_pieces(),
 			seekReady: e.seek_ready(),
 			seekSeq: this.seekSeq,
+			pieceSeq: this.pieceSeq,
 			lateMs: e.late_ms(),
 			at: currentTime
 		};
@@ -108,7 +127,7 @@ class NntuneEngineProcessor extends AudioWorkletProcessor {
 
 	signature() {
 		const e = this.engine;
-		return [e.state(), e.fault(), e.has_stream_info(), e.starved(), e.queued_pieces(), e.seek_ready(), e.late_ms()].join();
+		return [e.state(), e.fault(), e.has_stream_info(), e.decoded_until_ms() > 0, e.starved(), e.queued_pieces(), e.seek_ready(), e.late_ms()].join();
 	}
 
 	changed() {

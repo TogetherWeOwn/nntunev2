@@ -1,5 +1,5 @@
 import { ApiError, protectedStartReply, type PlayPiece } from '../../api/client.js';
-import type { PlayerEngine } from '../engine/types.js';
+import type { PieceReader, PlayerEngine } from '../engine/types.js';
 import { createProtectedPlay, type ProtectedPlay } from './play.js';
 
 export type StartReply = { status: number; data: unknown; headers: Headers };
@@ -9,7 +9,7 @@ export type ProtectedStart = {
 	play?: ProtectedPlay;
 	discard?: () => void;
 };
-type FetchPiece = (trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal) => Promise<PlayPiece>;
+type FetchPiece = (trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal, read?: PieceReader) => Promise<PlayPiece>;
 
 const BROWSER_CANNOT = new Set(['unsupported', 'wasm_failed', 'worklet_failed']);
 const cannotRun = (error: unknown) => error instanceof Error && 'code' in error && typeof error.code === 'string' && BROWSER_CANNOT.has(error.code);
@@ -42,7 +42,10 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 			if (disposed || (playId !== undefined && !renewing) || (useOldPlayer && !renewing)) return;
 			let starting: Promise<PlayerEngine>, loaded: PlayerEngine, shown: ProtectedPlay['view'], clientPub: string;
 			try {
-				starting = engine ??= import('../engine/index.js').then(({ loadEngine }) => loadEngine());
+				starting = engine ??= import('../engine/index.js').then(({ loadEngine }) => loadEngine().then((loaded) => {
+					loaded.output?.connect(loaded.context.destination);
+					return loaded;
+				}));
 				view ??= import('./ProtectedAudio.svelte').then((module) => module.default);
 				[loaded, shown] = await Promise.all([starting, view]);
 			} catch (error) {
@@ -80,7 +83,7 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 			let playback;
 			try {
 				playback = await loaded.open({ trackId, playId: answer.playId, serverPub: keys.serverPub, durationMs: answer.durationMs, protocol: keys.protocol,
-					fetchPiece: (n, signal) => fetchPiece(trackId, playbackSessionId, answer.playId, n, signal) });
+					fetchPiece: (n, signal, read) => fetchPiece(trackId, playbackSessionId, answer.playId, n, signal, read) });
 			} catch (error) {
 				if (!cannotRun(error) || renewing) throw error;
 				return oldPlayer(reply, !(error instanceof Error && 'code' in error && error.code === 'unsupported'));

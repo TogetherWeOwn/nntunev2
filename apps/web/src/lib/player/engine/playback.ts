@@ -2,7 +2,7 @@ import { ApiError } from '../../api/errors.js';
 import { EngineError, faultCode } from './errors.js';
 import type { LinkHandlers, Scoped, WorkletLink, WorkletStatus } from './link.js';
 import { PieceCache } from './pieceCache.js';
-import type { EngineErrorCode, EnginePlayback, EngineState, PieceFetch } from './types.js';
+import type { EngineErrorCode, EnginePlayback, EngineState, PieceFetch, PieceReader } from './types.js';
 
 export const PIECE_MS = 10_000;
 const FETCH_WHEN_AHEAD_MS = 5_000;
@@ -10,7 +10,7 @@ const NETWORK_RETRIES = 3;
 const MIN_BUDGET_WAIT_S = 1;
 const MAX_BUDGET_WAIT_S = 60;
 
-type Fetched = { kind: 'piece'; bytes: ArrayBuffer } | { kind: 'missing' };
+type Fetched = { kind: 'piece'; bytes: ArrayBuffer; streamed: boolean } | { kind: 'missing' };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -64,6 +64,8 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private wantsPlay = false;
 	private rate = 1;
 	private pushed = -1;
+	private completed = -1;
+	private streaming = false;
 	private inputFinished = false;
 	private budgetWait = false;
 	private failure: EngineErrorCode | null = null;
@@ -72,6 +74,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private abort = new AbortController();
 	private seekJob: SeekJob | null = null;
 	private seekCalls = 0;
+	private pieceSeq = 0;
 	private pumping = false;
 	private again = false;
 	private waiters = new Set<() => void>();
@@ -115,7 +118,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 	}
 
 	bufferedUntilMs(): number {
-		const queued = this.pushed < 0 ? 0 : (this.pushed + 1) * PIECE_MS;
+		const queued = this.completed < 0 ? 0 : (this.completed + 1) * PIECE_MS;
 		return Math.min(this.durationMs, Math.max(this.status?.decodedUntilMs ?? 0, queued));
 	}
 
@@ -153,6 +156,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 			this.abort.abort();
 			this.abort = new AbortController();
 			this.budgetWait = false;
+			this.streaming = false;
 		}
 		return new Promise<void>((resolve) => {
 			const job: SeekJob = {
@@ -183,6 +187,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 	close(): void {
 		if (this.closed) return;
 		this.closed = true;
+		this.streaming = false;
 		this.abort.abort();
 		this.seekJob?.done();
 		this.cache.clear();
@@ -279,6 +284,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private fail(code: EngineErrorCode): void {
 		if (this.failure || this.closed) return;
 		this.failure = code;
+		this.streaming = false;
 		this.abort.abort();
 		this.seekJob?.done();
 		this.refresh();
@@ -300,6 +306,8 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (code) return this.fail(code);
 		if (this.seekJob !== job) return;
 		this.pushed = -1;
+		this.completed = -1;
+		this.streaming = false;
 		this.inputFinished = false;
 		this.refresh();
 		await this.feed(job.piece);
@@ -315,10 +323,20 @@ export class Playback extends EventTarget implements EnginePlayback {
 				return this.finishInput();
 			}
 			this.pushed = n;
-			this.send({ type: 'piece', n, bytes: fetched.bytes, nowS: Math.floor(Date.now() / 1000) }, [fetched.bytes]);
+			this.completed = n;
+			this.streaming = false;
+			const pieceSeq = ++this.pieceSeq;
+			if (fetched.streamed) {
+				this.send({ type: 'piece_end', n, pieceSeq });
+			} else {
+				this.send({ type: 'piece', n, bytes: fetched.bytes, nowS: Math.floor(Date.now() / 1000), pieceSeq }, [fetched.bytes]);
+			}
 			if (n >= this.maxIndex) this.finishInput();
 		} catch (error) {
-			if (!signal.aborted) this.crashed(error);
+			if (!signal.aborted) {
+				this.streaming = false;
+				this.crashed(error);
+			}
 		}
 	}
 
@@ -329,16 +347,70 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private async obtain(n: number, signal: AbortSignal): Promise<Fetched> {
 		const cached = this.cache.get(n);
-		if (cached) return { kind: 'piece', bytes: cached };
+		if (cached) return { kind: 'piece', bytes: cached, streamed: false };
 		let failures = 0;
 		for (;;) {
+			let streamed = false;
+			const reader: PieceReader = async (response) => {
+				if (!response.body) return response.arrayBuffer();
+				const rawLen = response.headers.get('content-length');
+				const total = rawLen && /^\d+$/.test(rawLen) ? Number(rawLen) : -1;
+				const body = response.body.getReader();
+				const fixed = total > 0 ? new Uint8Array(total) : null;
+				const parts: Uint8Array[] = [];
+				let offset = 0;
+				const nowS = Math.floor(Date.now() / 1000);
+				try {
+					for (;;) {
+						const { done, value } = await body.read();
+						if (done) break;
+						if (!value || value.byteLength === 0) continue;
+						if (signal.aborted || this.closed) {
+							await body.cancel().catch(() => {});
+							throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+						}
+						if (!streamed) {
+							streamed = true;
+							this.streaming = true;
+							this.pushed = n;
+							this.setBudgetWait(false);
+							this.send({ type: 'piece_begin', n, totalBytes: total, nowS });
+						}
+						if (fixed && offset + value.byteLength <= fixed.byteLength) {
+							fixed.set(value, offset);
+						} else {
+							if (fixed && offset > 0 && parts.length === 0) parts.push(fixed.subarray(0, offset).slice());
+							parts.push(value.slice());
+						}
+						offset += value.byteLength;
+						const copy = value.slice().buffer;
+						this.send({ type: 'piece_chunk', n, bytes: copy }, [copy]);
+					}
+				} catch (error) {
+					await body.cancel().catch(() => {});
+					throw error;
+				}
+				if (fixed && parts.length === 0 && offset === fixed.byteLength) return fixed.buffer;
+				const combined = new Uint8Array(offset);
+				if (fixed && parts.length === 0) {
+					combined.set(fixed.subarray(0, offset), 0);
+				} else {
+					let pos = 0;
+					for (const part of parts) {
+						combined.set(part, pos);
+						pos += part.byteLength;
+					}
+				}
+				return combined.buffer;
+			};
+
 			try {
-				const piece = await this.fetchPiece(n, signal);
+				const piece = await this.fetchPiece(n, signal, reader);
 				switch (piece.kind) {
 					case 'piece':
-						this.cache.put(n, piece.bytes.slice(0));
+						this.cache.put(n, streamed ? piece.bytes : piece.bytes.slice(0));
 						this.setBudgetWait(false);
-						return { kind: 'piece', bytes: piece.bytes };
+						return { kind: 'piece', bytes: piece.bytes, streamed };
 					case 'budget': {
 						this.setBudgetWait(true);
 						const seconds = Math.min(MAX_BUDGET_WAIT_S, Math.max(MIN_BUDGET_WAIT_S, piece.retryAfterSeconds ?? MIN_BUDGET_WAIT_S));
@@ -352,6 +424,11 @@ export class Playback extends EventTarget implements EnginePlayback {
 						return { kind: 'missing' };
 				}
 			} catch (error) {
+				if (streamed && !signal.aborted) {
+					this.streaming = false;
+					if (!this.closed) this.send({ type: 'piece_abort', n });
+					throw new EngineError('unavailable', undefined, { cause: error });
+				}
 				if (signal.aborted || error instanceof EngineError) throw error;
 				if (error instanceof ApiError && (error.status === 401 || error.status === 403)) throw new EngineError('auth', undefined, { cause: error });
 				if (++failures > NETWORK_RETRIES) throw new EngineError('unavailable', undefined, { cause: error });
@@ -387,8 +464,8 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (!s || this.closed || this.failure) return;
 		const job = this.seekJob;
 		if (job) return this.stepSeek(job, s);
-		if (this.inputFinished) return;
-		const next = this.pushed + 1;
+		if (this.streaming || this.inputFinished || s.pieceSeq < this.pieceSeq) return;
+		const next = this.completed + 1;
 		if (next === 0 || next > this.maxIndex || s.queued > 1) return;
 		const ahead = this.bufferedUntilMs() - s.positionMs;
 		if (ahead <= FETCH_WHEN_AHEAD_MS || (s.starved && s.queued === 0)) {
@@ -398,15 +475,15 @@ export class Playback extends EventTarget implements EnginePlayback {
 	}
 
 	private async stepSeek(job: SeekJob, s: WorkletStatus): Promise<void> {
-		if (s.seekSeq !== job.seq) return;
+		if (s.seekSeq !== job.seq || s.pieceSeq < this.pieceSeq) return;
 		if (s.lateMs >= 0 && job.piece > 0) {
 			job.piece -= 1;
 			await this.restartSeek(job);
 		} else if (s.seekReady) {
 			job.done();
 			this.refresh();
-		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && this.pushed < this.maxIndex) {
-			await this.feed(this.pushed + 1);
+		} else if (!this.streaming && s.starved && s.queued === 0 && this.completed >= 0 && this.completed < this.maxIndex) {
+			await this.feed(this.completed + 1);
 			this.again = true;
 		}
 	}

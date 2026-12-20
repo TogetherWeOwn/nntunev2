@@ -113,6 +113,7 @@ impl<'a> WorkerSource<'a> {
 
     pub(super) fn reusing_across_pieces(mut self) -> Self {
         self.reuse = true;
+        self.pipelined = true;
         self
     }
 

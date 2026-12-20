@@ -485,3 +485,77 @@ fn opens_the_shared_protocol_vectors() {
         Unit::Decrypted { bytes: 16_384 }
     ));
 }
+
+#[test]
+fn streaming_piece_decodes_first_frame_from_first_subchunk_and_matches_claxon() {
+    let spec = Spec {
+        seconds: 3.0,
+        padding: 40_000,
+        ..Spec::stereo16()
+    };
+    let bytes = flac(&spec);
+    let want = reference(&bytes);
+    let server = Server::new();
+    let sealed = server.seal(0, &bytes);
+    let mut s = server.open(duration_ms(want.len(), spec.rate), spec.rate);
+    s.begin_piece(0, Some(sealed.len()), NOW).unwrap();
+
+    let first_chunk = &sealed[..sealed.len().min(66_000)];
+    s.push_piece_chunk(0, first_chunk).unwrap();
+    s.prime_start();
+    assert!(s.has_stream_info(), "stream info parsed from first chunk");
+    assert!(
+        s.decoded_until_ms() > 0.0,
+        "first frame decoded before the rest of piece 0 arrived"
+    );
+
+    for chunk in sealed[first_chunk.len()..].chunks(16_384) {
+        s.push_piece_chunk(0, chunk).unwrap();
+    }
+    s.finish_piece(0).unwrap();
+    s.finish_input();
+    s.set_playing(true);
+
+    let (mut l, mut r) = ([0f32; 128], [0f32; 128]);
+    let mut out = Vec::new();
+    for _ in 0..40_000 {
+        let n = s.step_quantum(&mut l, &mut r);
+        out.extend((0..n).map(|i| [l[i], r[i]]));
+        if s.state() == State::Ended {
+            break;
+        }
+    }
+    assert_eq!(s.fault(), None);
+    assert_eq!(s.state(), State::Ended);
+    assert_eq!(out.len(), want.len());
+    assert_audio_eq(&out, &want, "streaming piece");
+}
+
+#[test]
+fn truncated_or_oversized_streaming_piece_fails_auth() {
+    let bytes = flac(&Spec {
+        seconds: 1.0,
+        ..Spec::stereo16()
+    });
+    let server = Server::new();
+    let sealed = server.seal(0, &bytes);
+
+    let mut s = server.open(1000, 44_100);
+    s.begin_piece(0, Some(sealed.len()), NOW).unwrap();
+    s.push_piece_chunk(0, &sealed[..sealed.len() - 10]).unwrap();
+    assert_eq!(s.finish_piece(0), Err(Fault::Auth));
+
+    let mut s = server.open(1000, 44_100);
+    s.begin_piece(0, None, NOW).unwrap();
+    s.push_piece_chunk(0, &sealed[..sealed.len() - 1]).unwrap();
+    s.finish_piece(0).unwrap();
+    while s.fault().is_none() && !s.starved() {
+        s.work_unit();
+    }
+    assert_eq!(s.fault(), Some(Fault::Auth));
+
+    let mut s = server.open(1000, 44_100);
+    s.begin_piece(0, Some(sealed.len()), NOW).unwrap();
+    s.push_piece_chunk(0, &sealed).unwrap();
+    assert_eq!(s.push_piece_chunk(0, &[0]), Err(Fault::Auth));
+}

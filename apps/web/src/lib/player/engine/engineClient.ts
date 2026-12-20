@@ -64,12 +64,12 @@ function supported(): boolean {
 
 /** Start the worklet with the compiled module; a browser that cannot clone a module into a worklet gets the bytes instead. */
 async function spawn(context: AudioContext, module: WebAssembly.Module, bytes: ArrayBuffer): Promise<{ node: AudioWorkletNode; link: WorkletLink; protocol: number; transport: 'module' | 'bytes' }> {
-	const attempts: Array<['module' | 'bytes', Record<string, unknown>]> = [['module', { module }], ['bytes', { bytes: bytes.slice(0) }]];
+	const attempts: Array<['module' | 'bytes', () => Record<string, unknown>]> = [['module', () => ({ module })], ['bytes', () => ({ bytes: bytes.slice(0) })]];
 	let last: unknown;
 	for (const [transport, processorOptions] of attempts) {
 		let node: AudioWorkletNode | undefined;
 		try {
-			node = new AudioWorkletNode(context, 'nntune-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions });
+			node = new AudioWorkletNode(context, 'nntune-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: processorOptions() });
 			const link = new WorkletLink(node);
 			return { node, link, protocol: await link.started(), transport };
 		} catch (error) {
@@ -111,17 +111,27 @@ export class EngineClient implements PlayerEngine {
 		const context = options.context ?? new AudioContext({ latencyHint: 'playback' });
 		try {
 			const manifest = await loadManifest(base);
-			const bytes = await (await fetchChecked(`${base}${manifest.wasm}`)).arrayBuffer();
-			if ((await sha256Hex(bytes)) !== manifest.sha256) throw new EngineError('wasm_failed', 'engine hash mismatch');
-			const module = await WebAssembly.compile(bytes).catch((cause) => {
-				throw new EngineError('wasm_failed', undefined, { cause });
-			});
-			if (!modulesAdded.has(context)) {
-				await context.audioWorklet.addModule(`${base}${manifest.worklet}`).catch((cause) => {
-					throw new EngineError('worklet_failed', undefined, { cause });
-				});
-				modulesAdded.add(context);
-			}
+			const wasmTask = (async () => {
+				const bytes = await (await fetchChecked(`${base}${manifest.wasm}`)).arrayBuffer();
+				const [digest, module] = await Promise.all([
+					sha256Hex(bytes),
+					WebAssembly.compile(bytes).catch((cause) => {
+						throw new EngineError('wasm_failed', undefined, { cause });
+					})
+				]);
+				if (digest !== manifest.sha256) throw new EngineError('wasm_failed', 'engine hash mismatch');
+				return { bytes, module };
+			})();
+			const workletTask = modulesAdded.has(context)
+				? Promise.resolve()
+				: context.audioWorklet.addModule(`${base}${manifest.worklet}`).then(
+					() => { modulesAdded.add(context); },
+					(cause) => { throw new EngineError('worklet_failed', undefined, { cause }); }
+				);
+			const [wasmResult, workletResult] = await Promise.allSettled([wasmTask, workletTask]);
+			if (wasmResult.status === 'rejected') throw wasmResult.reason;
+			if (workletResult.status === 'rejected') throw workletResult.reason;
+			const { bytes, module } = wasmResult.value;
 			const { node, link, protocol, transport } = await spawn(context, module, bytes);
 			if (protocol !== manifest.protocol) throw new EngineError('wasm_failed', 'manifest protocol differs from the engine');
 			const volume = context.createGain();
