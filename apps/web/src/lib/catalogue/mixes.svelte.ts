@@ -1,11 +1,10 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { onMount, untrack } from 'svelte';
 import { ApiClient, ApiError } from '../api/client.js';
-import { observeAccountSession } from '../auth-fence.js';
-import { saved } from '../library/saved.svelte.js';
-import { ensureLibraryScope } from '../library/scope.js';
-import { isMbid } from './client.js';
+import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { getMixes, type Mixes } from './mixes-client.js';
+
+export type MixSelection = { owner: AccountSession; following: string[] };
 
 type MixesState =
 	| { kind: 'idle' | 'loading' | 'signin' }
@@ -16,19 +15,17 @@ const FRESH_MS = 60_000;
 
 function createMixesStore() {
 	let state = $state.raw<MixesState>({ kind: 'idle' });
-	let readKey = '';
 	let readAt = 0;
-	let pendingKey = '';
 	let pending: Promise<void> | undefined;
 	let abort: AbortController | undefined;
-	const account = observeAccountSession(() => {
+	const account = observeAccountSession(clear);
+
+	function clear() {
 		abort?.abort();
 		pending = undefined;
 		readAt = 0;
 		state = { kind: 'idle' };
-	});
-
-	const follow = () => saved.list('artist').map((item) => item.id).filter(isMbid).sort();
+	}
 
 	async function withoutOwner(signal: AbortSignal): Promise<MixesState> {
 		try {
@@ -40,7 +37,7 @@ function createMixesStore() {
 		}
 	}
 
-	async function read(key: string, ids: string[]) {
+	async function read(selection?: MixSelection) {
 		const { signal } = (abort = new AbortController());
 		try {
 			const owner = await account.capture();
@@ -50,9 +47,13 @@ function createMixesStore() {
 				if (!signal.aborted) state = result;
 				return;
 			}
-			const data = await getMixes(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), ids, signal);
-			if (signal.aborted) return;
-			readKey = key;
+			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+			// A direct mix URL has no Home snapshot. Never reuse a previous listener's follows.
+			const ids = selection?.owner === owner ? selection.following : (await client.getMemberLibrary(signal))
+				.filter((item) => item.kind === 'artist').map((item) => item.id);
+			if (signal.aborted || !owner.isCurrent()) return;
+			const data = await getMixes(client, ids, signal);
+			if (signal.aborted || !owner.isCurrent()) return;
 			readAt = Date.now();
 			state = { kind: 'ready', data };
 		} catch (cause) {
@@ -67,21 +68,14 @@ function createMixesStore() {
 		get state() {
 			return state;
 		},
-		async load(retry = false): Promise<void> {
-			// A cold Home mount has no local follows yet. Use the same account's
-			// library snapshot for the shelf and the mix it opens.
-			await ensureLibraryScope();
-			saved.sync();
-			await saved.settled();
+		clear,
+		async load(retry = false, selection?: MixSelection): Promise<void> {
 			account.prepare();
-			const ids = follow();
-			const key = ids.join(',');
-			if (!retry && !pending && state.kind === 'ready' && key === readKey && Date.now() - readAt < FRESH_MS) return;
-			if (!retry && pending && key === pendingKey) return pending;
-			if (state.kind !== 'ready') state = { kind: 'loading' };
-			pendingKey = key;
+			if (!retry && pending) return pending;
+			if (!retry && state.kind === 'ready' && Date.now() - readAt < FRESH_MS) return;
 			abort?.abort();
-			return (pending = read(key, ids));
+			state = { kind: 'loading' };
+			return (pending = read(selection));
 		}
 	};
 }
