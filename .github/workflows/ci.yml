@@ -912,7 +912,7 @@ jobs:
           cargo test "${args[@]:0:5}" --lib request_fulfilment::mirror_postgres_tests:: | tee "$RUNNER_TEMP/mirror-test.log"
           grep -F 'test result: ok. 8 passed; 0 failed;' "$RUNNER_TEMP/mirror-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::position_postgres_tests:: | tee "$RUNNER_TEMP/position-test.log"
-          grep -F 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/position-test.log"
+          grep -F 'test result: ok. 7 passed; 0 failed;' "$RUNNER_TEMP/position-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::release_postgres_tests:: | tee "$RUNNER_TEMP/release-test.log"
           grep -F 'test result: ok. 4 passed; 0 failed;' "$RUNNER_TEMP/release-test.log"
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
