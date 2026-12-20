@@ -5522,10 +5522,7 @@ impl Store for PgStore {
                 let has_queue = queue.is_some();
                 let queue_ids = queue.map(|queue| queue.ids.as_slice());
                 // Mark a coordinated device on insertion, before its first queue upload.
-                let queue_rev = queue
-                    .map(|queue| queue.rev.as_str())
-                    .or(sync.accepted.map(|_| "q4-pending"))
-                    .or(sync.coordinated.then_some("q3-pending"));
+                let queue_rev = queue.map(|queue| queue.rev.as_str()).or(sync.pending_rev);
                 let written = db
                     .query_typed_one(
                         devices::UPSERT_SQL,
@@ -5636,6 +5633,8 @@ impl Store for PgStore {
                 {
                     Some(seq) => Some(devices::HandoffView {
                         seq,
+                        source: step.try_get("source").map_err(|_| StoreError)?,
+                        pending: step.try_get("pending").map_err(|_| StoreError)?,
                         accepted: step.try_get("accepted").map_err(|_| StoreError)?,
                         destination: step.try_get("destination").map_err(|_| StoreError)?,
                     }),

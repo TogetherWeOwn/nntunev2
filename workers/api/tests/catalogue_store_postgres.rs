@@ -2613,7 +2613,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
             Box::pin(async move {
                 db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '1 second' WHERE user_id = ANY($1)", &[both]).await.map_err(|e| e.to_string())?;
                 let accepted = if state.contains("\"accepted\"") { "" } else { r#","accepted":0"# };
-                let body = format!(r#"{{"device_id":"{id}","label":"Device {id}","kind":"phone","coordinated":true{accepted}{state}}}"#);
+                let body = format!(r#"{{"device_id":"{id}","label":"Device {id}","kind":"phone","coordinated":true,"queue_version":5{accepted}{state}}}"#);
                 let sync = Sync::parse(body.as_bytes()).ok_or("sync body")?;
                 match fresh().await?.device_sync(&user, &sync).await.map_err(|_| "sync failed")? {
                     SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
@@ -2637,7 +2637,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         };
         let check = |ok: bool, what: &str| if ok { Ok(()) } else { Err(what.to_string()) };
 
-        sync(&alice, "phone", &format!(r#"{},"queue":{{"rev":"q4-a","ids":["t1","t2","t1"]}}"#, playing("t1", 9_000))).await?;
+        sync(&alice, "phone", &format!(r#"{},"queue":{{"rev":"q5-a","ids":["t1","t2","t1"]}}"#, playing("t1", 9_000))).await?;
         sync(&alice, "computer", &idle).await?;
         sync(&alice, "fresh", &idle).await?;
         sync(&bob, "other", &playing("t9", 1)).await?;
@@ -2713,7 +2713,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         check(sync(&alice, "computer", &idle).await?.commands.is_empty(), "a cached selection cannot start")?;
         check(kinds(&sync(&alice, "phone", &playing("ed05b", 26_900)).await?) == [("pause".into(), None)], "pause without a POST reply")?;
         check(sync(&alice, "computer", &idle).await?.commands.is_empty(), "a delayed report cannot confirm silence")?;
-        let order = r#","queue":{"rev":"q4-order","ids":["ed05b","ed25a","ed05a","ed05b"]}"#;
+        let order = r#","queue":{"rev":"q5-order","ids":["ed05b","ed25a","ed05a","ed05b"]}"#;
         sync(&alice, "phone", &format!("{}{order}", paused("ed05b", 27_000))).await?;
         let delivered = sync(&alice, "computer", &idle).await?;
         check(kinds(&delivered) == [("transfer".into(), Some(7))] && delivered.commands[0].args ==
@@ -2776,9 +2776,11 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
             sync(&alice, "new-source", &paused("t2", 27_000)).await?;
             let lost = sync(&alice, "new-target", &paused(stale, 7_000)).await?;
             check(kinds(&lost) == [("transfer".into(), Some(seq))], "lost delivery")?;
+            let pending = sync(&alice, "new-source", &paused("t2", 27_000)).await?;
+            check(pending.handoff.is_some_and(|h| h.pending && !h.accepted && h.source == "new-source"), "delivery is unresolved until the receiver answers")?;
             sync(&alice, "new-target", &format!(r#"{},"accepted":11"#, paused(stale, 7_000))).await?;
             let report = sync(&alice, "new-source", &paused("t2", 27_000)).await?;
-            check(waits().await?.is_empty() && report.handoff.is_some_and(|h| !h.accepted), "silence cannot accept this delivery")?;
+            check(waits().await?.is_empty() && report.handoff.is_some_and(|h| !h.accepted && !h.pending), "silence cannot accept this delivery")?;
             check(handoff(&alice, "new-source", "new-source", None).await? == HandoffOutcome::Accepted(seq+1), "ordinary resume")?;
             let back = sync(&alice, "new-source", &paused("t2", 27_000)).await?;
             check(kinds(&back) == [("play".into(), Some(seq+1))] && back.commands[0].args == serde_json::json!({}), "confirm the original play")?;
@@ -2793,6 +2795,12 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         check(handoff(&alice, "old", "new-source", None).await? == HandoffOutcome::Unknown, "no legacy destination")?;
         let direct = nntune_api::member_devices::Command::parse(br#"{"kind":"transfer","args":{"track_id":"t1","position_ms":0,"paused":false,"queue":["t1"]}}"#).ok_or("legacy transfer")?;
         check(!fresh().await?.device_command(&alice, "new-source", &direct).await.map_err(|_| "legacy command")?, "no direct transfer into a coordinated player")?;
+
+        let older = Sync::parse(br#"{"device_id":"q4","label":"Older","kind":"phone","coordinated":true,"accepted":0,"state":{"track_id":"t1","position_ms":7000,"paused":true,"volume":70}}"#).ok_or("q4 sync")?;
+        let SyncOutcome::Synced(view) = fresh().await?.device_sync(&alice, &older).await.map_err(|_| "q4 sync")? else { return Err("q4 throttled".into()) };
+        check(view.devices.iter().all(|d| d.is_self), "the previous client cannot pick a new source")?;
+        check(handoff(&alice, "q4", "new-source", None).await? == HandoffOutcome::Unknown, "no move to an older receiver")?;
+        check(handoff(&alice, "new-source", "q4", None).await? == HandoffOutcome::Unknown, "no move from an older sender")?;
 
         db.execute("DELETE FROM public.users WHERE id = $1", &[&alice]).await.map_err(|e| e.to_string())?;
         let left: i64 = db.query_one("SELECT count(*) FROM public.member_handoffs WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?.get(0);

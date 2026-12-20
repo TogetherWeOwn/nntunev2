@@ -22,7 +22,7 @@ function store(queues = true) {
 	const inbox = new Map<string, (DeviceCommand & { id: number; at: number })[]>();
 	const live = (device: string) => Date.now() - (rows.get(device)?.seenAt ?? -Infinity) < 45_000;
 	let id = 0, clock = 0;
-	let handoff: { seq: number; destination: string; source: string; waits: string[]; delivered: boolean; accepted?: boolean; at: number } | undefined;
+	let handoff: { seq: number; destination: string; source: string; waits: string[]; delivered: boolean; at: number } | undefined;
 	const paused = (row: Row | undefined) => row?.state?.paused ?? true;
 	// A device has answered handoff `seq` when a report of its own, after the sync that showed it `seq`, says it is paused.
 	const answered = (device: string, seq: number) => {
@@ -73,12 +73,12 @@ function store(queues = true) {
 				rows.set(self, mine);
 				// STEP_SQL: this reply shows the newest handoff, delivers it here once every wait has answered, and pops commands.
 				const now = handoff;
-				if (now && mine.takenSeq !== now.seq) Object.assign(mine, { takenSeq: now.seq, taken: ++clock });
-				if (now?.delivered && now.destination === self && body!.accepted === now.seq) now.accepted = true;
+				if (now && now.destination !== self && mine.takenSeq !== now.seq) Object.assign(mine, { takenSeq: now.seq, taken: ++clock });
+				if (now?.delivered && now.destination === self && body!.accepted === now.seq) mine.takenSeq = now.seq;
 				if (now?.delivered && now.destination === self && body!.state) now.waits = paused(mine) ? [] : [self];
 				if (now && !now.delivered && answered(self, now.seq)) now.waits = now.waits.filter((id) => id !== self);
 				let start: (DeviceCommand & { id: number; handoff: number; args?: unknown }) | undefined;
-				if (now && now.destination === self && !now.delivered && Date.now() - now.at < 30_000 && now.waits.every((wait) => answered(wait, now.seq))) {
+				if (now && rows.get(now.source)?.state?.track_id && now.destination === self && !now.delivered && Date.now() - now.at < 30_000 && now.waits.every((wait) => answered(wait, now.seq))) {
 					now.delivered = true;
 					now.waits = [self];
 					const source = rows.get(now.source);
@@ -93,7 +93,9 @@ function store(queues = true) {
 					is_self: device_id === body!.device_id, seen_ago_ms: Date.now() - row.seenAt,
 					state: row.state ? { ...row.state, state_ago_ms: Date.now() - row.stateAt } : null,
 					...(queues && { queue_rev: row.queue?.rev ?? null }) }));
-				return Response.json({ devices, commands, poll_hint_ms: 2_000, handoff: now ? { seq: now.seq, destination: now.destination, accepted: !!now.accepted } : null });
+				return Response.json({ devices, commands, poll_hint_ms: 2_000, handoff: now ? { seq: now.seq, destination: now.destination, source: now.source,
+					accepted: now.delivered && rows.get(now.destination)?.takenSeq === now.seq,
+					pending: now.delivered ? now.waits.includes(now.destination) : Date.now() - now.at < 30_000 } : null });
 			}
 			const moved = /^\/v1\/me\/devices\/([^/]+)\/handoff$/.exec(path);
 			if (moved) {
@@ -108,7 +110,7 @@ function store(queues = true) {
 				const carried = prev ? prev.waits.filter((wait) => prev.delivered || !answered(wait, prev.seq)) : [];
 				let source = from;
 				if (prev?.delivered && !body!.local && (prev.source === from || body!.follow === prev.destination) && prev.destination !== to && paused(rows.get(from)) &&
-					((prev.accepted && rows.get(prev.destination)?.state?.track_id) || (body!.follow === prev.destination &&
+					((rows.get(prev.destination)?.takenSeq === prev.seq && rows.get(prev.destination)?.state?.track_id) || (body!.follow === prev.destination &&
 					prev.waits.includes(prev.destination) && (prev.source === prev.destination || !rows.has(prev.destination))))) {
 					source = prev.destination;
 				} else if (prev && !prev.delivered && after === undefined && to === from && prev.destination === to && prev.waits.includes(prev.source)) {
@@ -1803,3 +1805,82 @@ for (const displaced of [false, true]) for (const lost of [false, true]) {
 		expect(target.requests().map((r) => r.play_id)).toEqual(displaced ? [undefined, 'lease-1', undefined] : [undefined, 'lease-2']);
 	});
 }
+
+// The same missing acknowledgment can mean that the receiver never got a start (above) or is still sounding offline.
+for (const reverse of [false, true]) for (const seconds of [35, 50]) {
+	test(`Play waits for a receiver offline before its first acceptance (reverse ${reverse}, ${seconds}s)`, async () => {
+		const rig = owned();
+		const { computer, phone, server, step, until, peer, seen } = rig;
+		const [a, b] = reverse ? [phone, computer] : [computer, phone];
+		await playing(a, 0, 10);
+		await until(() => !!peer(a, b));
+		void a.connect.transferTo(peer(a, b));
+		await until(() => b.playing());
+		server.offline.add(b.id);
+		b.player.moveQueuedTrack(25, 1);
+		b.media.audio!.currentTime = 27;
+		const order = b.ids();
+		for (let i = 0; i < seconds * 20; i++) await step();
+		rig.watch();
+		void a.media.playCurrent();
+		for (let i = 0; i < 100; i++) await step();
+		expect([a.playing(), b.playing(), a.requests().length]).toEqual([false, true, 1]);
+		server.offline.delete(b.id);
+		b.connect.refresh();
+		await until(() => a.playing() && a.ids().length === order.length);
+		expect([b.playing(), seen.both, seen.unleased, a.ids()]).toEqual([false, 0, 0, order]);
+		expect(seen.from.get(a.id)).toBeCloseTo(b.media.audio!.currentTime, 2);
+	});
+}
+
+for (const move of ['pull', 'immediate pause', 'immediate next']) {
+	test('ordinary Play follows receiver edits after local resume and ' + move, async () => {
+		const rig = owned();
+		const { computer: a, phone: b, until, peer, seen } = rig;
+		await playing(a, 0, 10);
+		await until(() => !!b.connect.remote && !!peer(a, b));
+		if (move === 'pull') void b.connect.playHereFromRemote();
+		else void a.connect.transferTo(peer(a, b));
+		await until(() => b.playing() && b.ids().length === QUEUE.length);
+		if (move === 'pull') await until(() => !b.connect.moving && !!a.connect.remote);
+		b.player.moveQueuedTrack(22, 1);
+		b.player.moveQueuedTrack(25, 2);
+		if (move !== 'immediate pause') {
+			b.media.nextFromQueue();
+			await until(() => b.playing() && b.ids()[0] === 'ed05b');
+		}
+		const order = b.ids();
+		b.media.audio!.currentTime = 27;
+		b.media.pauseCurrent();
+		await until(() => !!peer(a, b).state?.paused && !a.connect.moving && !b.connect.moving);
+		void b.media.playCurrent();
+		await until(() => b.playing() && !!a.connect.remote);
+		rig.watch();
+		void a.media.playCurrent();
+		await until(() => a.playing() && a.ids().length >= order.length);
+		expect([b.playing(), seen.both, seen.unleased, a.ids()]).toEqual([false, 0, 0, order]);
+		expect(a.requests().at(-1)?.track_id).toBe(order[0]);
+		expect(seen.from.get(a.id)).toBeCloseTo(b.media.audio!.currentTime, 2);
+	});
+}
+
+test.each(['push', 'pull'])('remote Pause and Play resume the transferred grant after a %s', async (move) => {
+	const rig = owned();
+	const { computer: a, phone: b, until, peer, step, seen } = rig;
+	await playing(a, 0, 10);
+	await until(() => !!b.connect.remote && !!peer(a, b));
+	if (move === 'pull') void b.connect.playHereFromRemote();
+	else void a.connect.transferTo(peer(a, b));
+	await until(() => b.playing() && !!a.connect.remote && !a.connect.moving && !b.connect.moving);
+	await a.connect.control('pause');
+	await until(() => !b.playing());
+	const at = b.media.audio!.currentTime;
+	await step(4_000);
+	const say = vi.spyOn(b.player, 'announceQueue');
+	rig.watch();
+	await a.connect.control('play');
+	await until(() => b.playing() && !b.connect.moving);
+	expect([a.playing(), seen.both, seen.unleased, say.mock.calls]).toEqual([false, 0, 0, []]);
+	expect(b.requests().map((r) => r.play_id)).toEqual([undefined, 'lease-2']);
+	expect(seen.from.get(b.id)).toBeCloseTo(at, 2);
+});

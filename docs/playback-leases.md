@@ -217,8 +217,9 @@ account's devices. There is no push channel: each player polls.
   has its stored `queue_rev`, so a player sends its queue only when that
   differs, and the `queue_of` device also has its `queue`. A player sends
   no queue to an API whose reply has no `queue_rev`. The reply also names the
-  member's newest handoff. Coordinated players send `coordinated: true`
-  and `accepted: 0` from their first poll and name queues with the `q4-` prefix.
+  member's newest handoff. Coordinated players send `coordinated: true`,
+  `accepted: 0` and `queue_version: 5` from their first poll and name
+  queues with the `q5-` prefix.
   The destination reports the accepted sequence only after playback starts.
   An earlier paused selection cannot confirm a move whose reply was lost.
   The API lists compatible peers together so a player that starts pulls
@@ -228,8 +229,13 @@ account's devices. There is no push channel: each player polls.
   `POST /v1/me/devices/{device_id}/handoff` with the device whose track,
   place and queue it takes (`from`). A sender pushing its own selection sets
   `local: true` so a previous move cannot redirect it to the old destination.
-  A sender returning to a queue it saw start names that player in `follow`.
-  This keeps its edits even if it paused and resumed in the meantime.
+  The handoff names the device that supplied the queue even when the
+  receiver initiated the move. On ordinary Play that source names the
+  receiver in `follow` so edits survive a local pause and resume.
+  A receiver can go offline between starting and acknowledging. While its
+  answer is pending, the source keeps the move in place. A fresh acceptance
+  lets it ask for the receiver's current queue and position. A pause without
+  acceptance leaves the original play available for confirmation.
   Other moves send `local: false`. The API refuses an omitted direction
   or a source or destination without the coordinated queue format.
   The member has one handoff at a time;
@@ -247,7 +253,9 @@ account's devices. There is no push channel: each player polls.
   the handoff, so a report sent before it knew cannot count. A pending start
   or automatic advance holds up the next handoff. Until a start finishes,
   the player withholds the track ID so a pending play request cannot confirm
-  a move. A newer handoff to another device cancels that start.
+  a move. Remote Play that needs a local handoff keeps the paused track
+  available until that handoff delivers the start. A newer handoff to
+  another device cancels that start.
   Neither a lease takeover nor a device dropping
   off the list shows it is silent: audio it has buffered goes on, and a phone
   out of signal keeps playing. A device's own sign-off (`DELETE`) or its

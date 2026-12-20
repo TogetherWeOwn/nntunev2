@@ -71,7 +71,7 @@ pub struct Sync {
     pub state: Option<DeviceState>,
     pub queue: Option<DeviceQueue>,
     pub queue_of: Option<String>,
-    pub coordinated: bool,
+    pub pending_rev: Option<&'static str>,
     pub accepted: Option<i64>,
 }
 
@@ -95,6 +95,7 @@ struct SyncBody {
     queue_of: Option<String>,
     #[serde(default)]
     coordinated: bool,
+    queue_version: Option<u8>,
     accepted: Option<i64>,
 }
 
@@ -143,24 +144,24 @@ impl Sync {
                 })
             }
         };
-        let prefix = if body.accepted.is_some() {
-            "q4-"
-        } else {
-            "q3-"
+        let (prefix, pending_rev) = match (body.coordinated, body.accepted, body.queue_version) {
+            (true, Some(0..), Some(5)) => (Some("q5-"), Some("q5-pending")),
+            (true, Some(0..), None) => (Some("q4-"), Some("q4-pending")),
+            (true, None, None) => (Some("q3-"), Some("q3-pending")),
+            (false, None, None) => (None, None),
+            _ => return None,
         };
-        if body
-            .accepted
-            .is_some_and(|seq| !body.coordinated || seq < 0)
-            || body.queue.as_ref().is_some_and(|queue| {
-                body.coordinated != queue.rev.starts_with(prefix)
-                    || (!body.coordinated && queue.rev.starts_with("q4-"))
-                    || !is_valid_key_field(&queue.rev, MAX_QUEUE_REV_LEN)
-                    || !valid_queue(&queue.ids)
-            })
-            || body
-                .queue_of
-                .as_deref()
-                .is_some_and(|id| !valid_device_id(id))
+        if body.queue.as_ref().is_some_and(|queue| {
+            let version = ["q3-", "q4-", "q5-"]
+                .into_iter()
+                .find(|p| queue.rev.starts_with(p));
+            version != prefix
+                || !is_valid_key_field(&queue.rev, MAX_QUEUE_REV_LEN)
+                || !valid_queue(&queue.ids)
+        }) || body
+            .queue_of
+            .as_deref()
+            .is_some_and(|id| !valid_device_id(id))
         {
             return None;
         }
@@ -171,7 +172,7 @@ impl Sync {
             state,
             queue: body.queue,
             queue_of: body.queue_of,
-            coordinated: body.coordinated,
+            pending_rev,
             accepted: body.accepted,
         })
     }
@@ -214,6 +215,8 @@ pub struct PendingCommand {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HandoffView {
     pub seq: i64,
+    pub source: String,
+    pub pending: bool,
     pub accepted: bool,
     pub destination: String,
 }
@@ -340,7 +343,7 @@ pub struct Handoff {
     /// A missing confirmation needs independent evidence before replacing a play.
     #[serde(default)]
     pub displaced: bool,
-    /// A previous destination this player saw accept its queue, even across a local resume there.
+    /// The peer to which this device last supplied a queue, even across a local resume there.
     pub follow: Option<String>,
 }
 
@@ -414,8 +417,8 @@ SELECT device_id, label, kind, track_id, position_ms, paused, volume::int4 AS vo
     CASE WHEN state_at IS NULL THEN NULL ELSE
     GREATEST(0, (EXTRACT(EPOCH FROM now() - state_at) * 1000)::bigint) END AS state_ago_ms
 FROM public.member_devices WHERE user_id = $1
-    AND COALESCE(substring(queue_rev FROM '^q[34]-'), '') =
-    (SELECT COALESCE(substring(me.queue_rev FROM '^q[34]-'), '') FROM public.member_devices me WHERE me.user_id = $1 AND me.device_id = $2)
+    AND COALESCE(substring(queue_rev FROM '^q[345]-'), '') =
+    (SELECT COALESCE(substring(me.queue_rev FROM '^q[345]-'), '') FROM public.member_devices me WHERE me.user_id = $1 AND me.device_id = $2)
     AND seen_at > now() - interval '45 seconds' ORDER BY device_id
 "#;
 
@@ -423,7 +426,7 @@ FROM public.member_devices WHERE user_id = $1
 /// records an acknowledged start only. After a lost reply, a later pause clears the wait
 /// without making the receiver's previous queue authoritative.
 pub const STEP_SQL: &str = r#"
-WITH h AS (SELECT seq, destination, delivered, created_at FROM public.member_handoffs WHERE user_id = $1),
+WITH h AS (SELECT seq, destination, source, waits, delivered, created_at FROM public.member_handoffs WHERE user_id = $1),
 taken AS (
     UPDATE public.member_devices d
     SET taken_seq = CASE WHEN h.destination <> $2 OR (h.delivered AND $3 = h.seq) THEN h.seq END,
@@ -459,9 +462,11 @@ SELECT h.seq, h.destination, delivered.seq AS delivered_seq, delivered.source = 
             ON peer.user_id = l.user_id AND peer.device_id = l.session_id
         WHERE l.user_id = $1 AND l.session_id <> $2 AND peer.paused AND peer.taken_seq = delivered.seq
             AND peer.state_at > peer.taken_at AND peer.seen_at > now() - interval '45 seconds'
-            AND peer.queue_rev LIKE 'q4-%' AND peer.track_id IS NOT NULL) AS displaced,
+            AND peer.queue_rev LIKE 'q5-%' AND peer.track_id IS NOT NULL) AS displaced,
     COALESCE((SELECT json_agg(json_build_object('id', id, 'kind', kind, 'args', args) ORDER BY id)
-    FROM popped WHERE target_device_id = $2 AND created_at > now() - interval '30 seconds'), '[]')::text AS commands
+    FROM popped WHERE target_device_id = $2 AND created_at > now() - interval '30 seconds'), '[]')::text AS commands,
+    h.source, CASE WHEN h.delivered THEN h.destination = ANY(h.waits)
+        ELSE h.created_at > now() - interval '30 seconds' END AS pending
 FROM (SELECT 1) AS one LEFT JOIN h ON TRUE LEFT JOIN delivered ON TRUE
     LEFT JOIN public.member_devices s ON s.user_id = $1 AND s.device_id = delivered.source
 "#;
@@ -475,12 +480,12 @@ WITH account AS MATERIALIZED (
     SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE
 ), named AS MATERIALIZED (
     SELECT d.user_id FROM public.member_devices d JOIN account ON account.id = d.user_id
-    WHERE d.device_id IN ($2, $3) AND d.queue_rev LIKE 'q4-%' AND d.seen_at > now() - interval '45 seconds'
+    WHERE d.device_id IN ($2, $3) AND d.queue_rev LIKE 'q5-%' AND d.seen_at > now() - interval '45 seconds'
       AND (NOT $6 OR ($2 = $3 AND EXISTS (
           SELECT 1 FROM public.playback_leases l JOIN public.member_devices peer
             ON peer.user_id = l.user_id AND peer.device_id = l.session_id
           WHERE l.user_id = $1 AND l.session_id <> $2 AND peer.track_id IS NOT NULL
-            AND peer.seen_at > now() - interval '45 seconds' AND peer.queue_rev LIKE 'q4-%')))
+            AND peer.seen_at > now() - interval '45 seconds' AND peer.queue_rev LIKE 'q5-%')))
     GROUP BY d.user_id HAVING bool_or(d.device_id = $2) AND bool_or(d.device_id = $3 AND d.track_id IS NOT NULL)
 ), sounding AS MATERIALIZED (
     SELECT d.device_id FROM public.member_devices d WHERE d.user_id = $1 AND d.device_id <> $2
@@ -530,7 +535,7 @@ purged AS (DELETE FROM public.device_commands WHERE user_id = $1 AND created_at 
 INSERT INTO public.device_commands (user_id, target_device_id, kind, args, created_at)
 SELECT d.user_id, d.device_id, $3, $4::jsonb, now() FROM public.member_devices d JOIN account ON account.id = d.user_id
 WHERE d.device_id = $2
-    AND ($3 <> 'transfer' OR (d.queue_rev ~ '^q[34]-') IS NOT TRUE)
+    AND ($3 <> 'transfer' OR (d.queue_rev ~ '^q[345]-') IS NOT TRUE)
     AND d.seen_at > now() - interval '45 seconds' RETURNING id
 "#;
 
@@ -634,6 +639,11 @@ mod tests {
             json!({"queue": {"rev": "", "ids": []}}),
             json!({"queue": {"rev": "q3-a", "ids": []}}),
             json!({"queue": {"rev": "q4-a", "ids": []}}),
+            json!({"queue": {"rev": "q5-a", "ids": []}}),
+            json!({"coordinated": true, "queue_version": 5}),
+            json!({"coordinated": true, "accepted": 1, "queue_version": 6}),
+            json!({"coordinated": true, "accepted": 1, "queue_version": 5, "queue": {"rev": "q4-a", "ids": []}}),
+            json!({"coordinated": true, "accepted": 1, "queue": {"rev": "q5-a", "ids": []}}),
             json!({"coordinated": true, "accepted": -1}),
             json!({"accepted": 1}),
             json!({"coordinated": true, "accepted": 1, "queue": {"rev": "q3-a", "ids": []}}),

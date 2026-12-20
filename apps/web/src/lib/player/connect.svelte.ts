@@ -20,7 +20,8 @@ const parseWire = (wire: string) => {
 
 // Only peers advertising this queue format can receive a release hint. State, grants and
 // acknowledgements always use the original IDs. Artwork can suggest a lookup, never an identity.
-const QUEUE_VERSION = 'q4-';
+const DEVICE_QUEUE_VERSION = 5;
+const QUEUE_PREFIX = `q${DEVICE_QUEUE_VERSION}-`;
 function queueId(track: Track): string {
 	const wire = wireId(track);
 	const release = /^\/v1\/art\/release\/([^/]+)\/(?:250|500|1200)$/.exec(track.artworkUrl ?? '')?.[1];
@@ -67,7 +68,7 @@ function boundedQueue(wires: readonly string[]): DeviceQueue {
 		ids.push(id);
 		for (const char of `${id}\n`) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
 	}
-	return { rev: `${QUEUE_VERSION}${ids.length}-${hash.toString(36)}`, ids };
+	return { rev: `${QUEUE_PREFIX}${ids.length}-${hash.toString(36)}`, ids };
 }
 
 // Each move owns its misses. A confirmed absence can be skipped, a rejected read leaves a gap.
@@ -179,7 +180,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	// The confirmation that failed belongs to this grant. A poll can deliver the move before its POST returns.
 	let missingGrant: string | undefined;
 	let accepted = 0;
-	let confirmed: DeviceSync['handoff'] = null;
+	let currentMove: DeviceSync['handoff'] = null;
 	let follow: string | undefined;
 	// A paused grant can still be valid while the other device loads. It no longer authorizes a local resume.
 	let yielded: { grant: string; to: string; until: number } | undefined;
@@ -220,7 +221,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 
 	function ownQueue(): DeviceQueue {
 		const of = queue.snapshot;
-		const hints = devices.length > 1 && devices.every((device) => device.is_self || device.queue_rev?.startsWith(QUEUE_VERSION));
+		const hints = devices.length > 1 && devices.every((device) => device.is_self || device.queue_rev?.startsWith(QUEUE_PREFIX));
 		if (mineQueue?.of !== of || mineQueue.filling !== filling || mineQueue.hints !== hints) {
 			const ahead = of.currentIndex < 0 ? [] : of.tracks.slice(of.currentIndex).map(hints ? queueId : wireId);
 			let pending = filling && of.tracks.includes(filling.current) ? filling.ids : [];
@@ -267,7 +268,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (queueToSend()) again = true;
 		if (yielded && reply.devices.some((device) => device.device_id === yielded?.to && isPlaying(device))) yielded.until = 0;
 		const handoff = reply.handoff;
-		if (handoff?.accepted) confirmed = handoff;
+		currentMove = handoff;
+		if (handoff && handoff.source === mine?.id && handoff.destination !== mine?.id) follow = handoff.destination;
 		if (handoff && handoff.seq > seen) {
 			seen = handoff.seq;
 			again = answer = true;
@@ -282,7 +284,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		}
 		for (const command of reply.commands) {
 			if (command.handoff !== undefined && command.handoff < seen) continue;
-			const start = command.kind === 'play' || command.kind === 'transfer';
+			// A remote Play on a yielded grant asks for a handoff. Only its eventual mailbox start
+			// may withhold the source track, which the API needs to deliver that very handoff.
+			const delegated = command.kind === 'play' && !command.handoff && yielded && yielded.grant === player.selection.streamUrl;
+			const start = !delegated && (command.kind === 'play' || command.kind === 'transfer');
 			const allowed = starts;
 			if (start) starting++;
 			const missing = missingGrant;
@@ -326,7 +331,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (state.paused && delivered?.seq === seen && player.selection.streamUrl) {
 				yielded = { grant: player.selection.streamUrl, to: session.id, until: 0 };
 			}
-			reply = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, state, accepted,
+			reply = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, state, queue_version: DEVICE_QUEUE_VERSION, accepted,
 				...(own && { queue: own }) }, lifetime.signal);
 		} catch (error) {
 			if (error instanceof ApiError && STOP_STATUSES.has(error.status)) stopped = true;
@@ -378,7 +383,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			moving = false;
 			yielded = fallback = missingGrant = follow = undefined;
 			accepted = 0;
-			confirmed = null;
+			currentMove = null;
 			lifetime.abort();
 			api = mine = undefined;
 			known.clear();
@@ -537,9 +542,19 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const wasPlaying = source ? isPlaying(source) : playing;
 		const since = Date.now();
 		const previous = seen, self = !source && target === session.id;
+		// Keep the previous move intact until its receiver answers. It may have started
+		// and gone offline before reporting acceptance, or never received the start.
+		if (self && !displaced && currentMove && currentMove.destination === follow && currentMove.pending && !currentMove.accepted) {
+			const selection = player.selection.track;
+			const answered = await observe(follow, () => {
+				if (seen !== previous || selection !== player.selection.track) return 'replaced' as const;
+				if (!currentMove?.pending || currentMove.accepted) return true;
+			});
+			if (answered !== true) return answered;
+		}
 		const hasStarted = (row: MemberDevice | null, seq: number) => {
 			const state = row?.state;
-			return confirmed?.seq === seq && confirmed.destination === target && state && state.track_id === trackId &&
+			return currentMove?.accepted && currentMove.seq === seq && currentMove.destination === target && state && state.track_id === trackId &&
 				!state.paused && state.state_ago_ms < Date.now() - since;
 		};
 		let seq: number;
@@ -559,10 +574,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		}
 		if (client !== api || mine !== session) return undefined;
 		if (seen > seq) return 'replaced';
-		if (!source && !self) {
-			follow = undefined;
-			media.pauseCurrent();
-		}
+		if (!source && !self) media.pauseCurrent();
 		if (self && delivered?.seq === seq) return 'delivered';
 		const outcome = await observe(target, (row) => {
 			if (seen > seq) return 'replaced' as const;

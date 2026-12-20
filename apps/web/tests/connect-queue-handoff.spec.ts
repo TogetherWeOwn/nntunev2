@@ -30,7 +30,7 @@ function tone(hz: number): Buffer {
 type Queue = { rev: string; ids: string[] };
 type Row = { label: string; kind: string; state: Record<string, any> | null; stateAt: number; seenAt: number; queue?: Queue;
 	reported?: number; takenSeq?: number; taken?: number };
-type Handoff = { seq: number; destination: string; source: string; waits: string[]; delivered: boolean; accepted?: boolean; at: number };
+type Handoff = { seq: number; destination: string; source: string; waits: string[]; delivered: boolean; at: number };
 function deviceStore() {
 	const rows = new Map<string, Row>();
 	const inbox = new Map<string, (Record<string, unknown> & { at: number })[]>();
@@ -55,12 +55,12 @@ function deviceStore() {
 				reported: body.state ? ++clock : row?.reported };
 			rows.set(self, mine);
 			const h = current;
-			if (h && mine.takenSeq !== h.seq) Object.assign(mine, { takenSeq: h.seq, taken: ++clock });
-			if (h?.delivered && h.destination === self && body.accepted === h.seq) h.accepted = true;
+			if (h && h.destination !== self && mine.takenSeq !== h.seq) Object.assign(mine, { takenSeq: h.seq, taken: ++clock });
+			if (h?.delivered && h.destination === self && body.accepted === h.seq) mine.takenSeq = h.seq;
 			if (h?.delivered && h.destination === self && body.state) h.waits = paused(mine) ? [] : [self];
 			if (h && !h.delivered && answered(self, h.seq)) h.waits = h.waits.filter((id) => id !== self);
 			let start: Record<string, unknown> | undefined;
-			if (h && h.destination === self && !h.delivered && now - h.at < 30_000 && h.waits.every((wait) => answered(wait, h.seq))) {
+			if (h && rows.get(h.source)?.state?.track_id && h.destination === self && !h.delivered && now - h.at < 30_000 && h.waits.every((wait) => answered(wait, h.seq))) {
 				h.delivered = true;
 				h.waits = [self];
 				const source = rows.get(h.source), track = source?.state?.track_id as string | undefined;
@@ -78,7 +78,9 @@ function deviceStore() {
 				device_id, label: row.label, kind: row.kind, is_self: device_id === self, seen_ago_ms: now - row.seenAt,
 				state: row.state && { ...row.state, state_ago_ms: now - row.stateAt }, queue_rev: row.queue?.rev ?? null }));
 			return { devices, commands, poll_hint_ms: devices.length > 1 ? 2_000 : 15_000,
-				handoff: h ? { seq: h.seq, destination: h.destination, accepted: !!h.accepted } : null };
+				handoff: h ? { seq: h.seq, destination: h.destination, source: h.source,
+				accepted: h.delivered && rows.get(h.destination)?.takenSeq === h.seq,
+				pending: h.delivered ? h.waits.includes(h.destination) : now - h.at < 30_000 } : null };
 		},
 		command(target: string, body: Record<string, any>) {
 			post(target, body);
@@ -95,7 +97,7 @@ function deviceStore() {
 			const carried = prev ? prev.waits.filter((wait) => prev.delivered || !answered(wait, prev.seq)) : [];
 			let source = from;
 			if (prev?.delivered && !local && (prev.source === from || follow === prev.destination) && prev.destination !== to && paused(rows.get(from)) &&
-				((prev.accepted && rows.get(prev.destination)?.state?.track_id) || (follow === prev.destination &&
+				((rows.get(prev.destination)?.takenSeq === prev.seq && rows.get(prev.destination)?.state?.track_id) || (follow === prev.destination &&
 					prev.waits.includes(prev.destination) && (prev.source === prev.destination || !rows.has(prev.destination))))) {
 				source = prev.destination;
 			} else if (prev && !prev.delivered && after === undefined && to === from && prev.destination === to && prev.waits.includes(prev.source)) {
@@ -431,3 +433,24 @@ for (const [pause, seconds] of [['late', 5], ['lost', 35]] as const) {
 		}
 	});
 }
+
+test('remote Pause then Play resumes the phone at its place with the same queue', async ({ browser, origin }) => {
+	const { store, computer, phone, close } = await pair(browser, origin);
+	try {
+		await landed(phone, computer, await moveTo(computer, /Safari on iPhone/));
+		const toggle = computer.page.getByTestId('remote-play-pause');
+		await expect(toggle).toHaveAccessibleName('Pause');
+		await toggle.click();
+		await expect.poll(phone.sounding, { timeout: 20_000 }).toBe(false);
+		await expect.poll(() => [...store.rows.values()].find((row) => row.label.includes('iPhone'))?.state?.paused,
+			{ timeout: 20_000 }).toBe(true);
+		const at = await phone.position();
+		await expect(toggle).toHaveAccessibleName('Play');
+		await toggle.click();
+		await expect.poll(phone.sounding, { timeout: 20_000 }).toBe(true);
+		await expect.poll(phone.position).toBeGreaterThan(at + 1);
+		expect(await computer.sounding()).toBe(false);
+		expect(phone.grants.map(({ track_id }) => track_id)).toEqual([ids[1], ids[1]]);
+		expect(await phone.queue()).toEqual(ids.slice(1));
+	} finally { await close(); }
+});
