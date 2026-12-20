@@ -114,7 +114,12 @@ SELECT CASE WHEN count(*) > 0 THEN
              WHERE i.release_id = $1::text::uuid AND (i.medium_no, i.track_no) = ($2, $3)
                AND (i.environment_id, i.library_id) = ($4::text::uuid, $5::text::uuid)
                AND i.rejected_reason IS NULL
-               AND jsonb_typeof(i.metadata -> 'reference') = 'object';
+               AND jsonb_typeof(i.metadata -> 'reference') = 'object'
+               AND NOT EXISTS (SELECT FROM public.flac_imports w
+             WHERE (w.environment_id, w.library_id, w.release_id, w.medium_no, w.track_no)
+                 = (i.environment_id, i.library_id, i.release_id, i.medium_no, i.track_no)
+               AND w.rejected_reason IS NULL
+               AND w.metadata -> 'reference' -> 'withdraws' ? i.import_id::text);
 PREPARE approved_today(text, text, text) AS
 SELECT i.medium_no, i.track_no, i.decoded_sha256, i.sample_rate, i.bits_per_sample,
                     i.channel_count, i.channel_mask, i.sample_count, i.recording_id::text
@@ -122,7 +127,12 @@ SELECT i.medium_no, i.track_no, i.decoded_sha256, i.sample_rate, i.bits_per_samp
              WHERE i.release_id = $1::text::uuid
                AND (i.environment_id, i.library_id) = ($2::text::uuid, $3::text::uuid)
                AND i.rejected_reason IS NULL
-               AND jsonb_typeof(i.metadata -> 'reference') = 'object';
+               AND jsonb_typeof(i.metadata -> 'reference') = 'object'
+               AND NOT EXISTS (SELECT FROM public.flac_imports w
+             WHERE (w.environment_id, w.library_id, w.release_id, w.medium_no, w.track_no)
+                 = (i.environment_id, i.library_id, i.release_id, i.medium_no, i.track_no)
+               AND w.rejected_reason IS NULL
+               AND w.metadata -> 'reference' -> 'withdraws' ? i.import_id::text);
 SQL
 published='FROM public.ingest_jobs j
      JOIN public.catalogue_s3_sources s ON s.source_job_id = j.id

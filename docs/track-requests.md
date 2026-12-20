@@ -242,8 +242,27 @@ differ from the pin or whose position the edition lists for another recording.
 The recording must still occupy that position on replay and when the album
 becomes playable. If a catalogue refresh changes it, the old approval stays
 with its original recording. Missing or conflicting recording IDs leave the
-position unapproved, even for identical samples. Withdraw the obsolete
-reference and independently confirm the replacement before pinning it.
+position unapproved, even for identical samples. A new pin there alone is
+refused as `fulfilment_reference_occupied`. To replace the obsolete reference,
+pin the independently confirmed master with `withdraws`: the recording and
+SHA-256 the obsolete one was pinned to. The cron records it like any master,
+and only while every reference at that position is the one named and no
+publication is in flight or catalogue change under way
+(`fulfilment_reference_claimed` waits for the next tick). It checks again as
+it writes, one write per position at a time. It closes the placement gate for
+that write and reopens it only once the write has provably committed or
+aborted, so neither can start meanwhile, even if a connection or the attempt
+is lost. Each tick reopens a gate an earlier attempt left closed once the app
+primary shows the import, even after a restart or restore, or shows the write
+aborted under the start it began in. A write lost to a restart or restore
+shows neither, so the gate stays closed, as it does for a publication claim,
+until a maintainer reopens it
+([steps](#reopening-the-gate-after-a-restart-or-restore)). A write whose
+transaction number a crash lost keeps it closed too, and the steps stop. A
+reference recorded there meanwhile wins: the same pin counts as recorded, and
+any other is `fulfilment_reference_occupied`. The obsolete reference stays recorded and
+stops counting once its replacement is recorded. Nothing is deleted, and an
+earlier build still sees both and leaves the position unapproved.
 A plan with a malformed entry, or two entries at one position, records nothing.
 The cron records references on its API login. The fulfilment writer never reads
 the import tables: it delivers through the shared catalogue's
@@ -378,6 +397,246 @@ releasing, <m> waiting to import`.
 Pausing imports and withdrawing database rights are separate operations.
 Before withdrawing rights, pause imports and confirm a tick with no releases
 in progress. Keep stored audio and publication receipts in place for replay.
+
+### Recovery access
+
+A maintainer works the
+[reopening steps](#reopening-the-gate-after-a-restart-or-restore) with two
+read-only recovery roles and nothing else: `nntune_recovery_mirror` on the
+mirror for step 1, and `nntune_recovery_reader` on each app primary for the
+pins and step 2. Neither can change the gate or any table, and neither holds
+a runtime, replay or owner right. Only the Operator reopens a hold (step 4).
+A maintainer gets the roles on a login of their own, which the Operator
+creates through the provider's role path with no other role, attribute or
+grant **[UNVERIFIED — confirm in console: the PlanetScale Postgres role
+primitive]**. Evidence records name the roles, never the login.
+
+The Operator sets access up as the database owner through the authorized host
+path, before any planned change to an app primary. Run the first block on the
+mirror and the second on every app primary the steps may judge, each with
+`psql -X -q -At -v ON_ERROR_STOP=1 -v login=<the maintainer's login>`. Either
+block can run again, and the first takes away any other right the mirror role
+has.
+
+```sql
+DO $$BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'nntune_recovery_mirror') THEN
+    CREATE ROLE nntune_recovery_mirror NOLOGIN;
+  END IF;
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO nntune_recovery_mirror', current_database());
+END$$;
+GRANT USAGE ON SCHEMA public TO nntune_recovery_mirror;
+REVOKE ALL ON public.nntune_placement_gate_v1, public.nntune_placement_claims_v1 FROM nntune_recovery_mirror;
+GRANT SELECT (singleton, writer, operation) ON public.nntune_placement_gate_v1 TO nntune_recovery_mirror;
+GRANT nntune_recovery_mirror TO :"login" WITH INHERIT TRUE;
+```
+
+```sql
+DO $$BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'nntune_recovery_reader') THEN
+    CREATE ROLE nntune_recovery_reader NOLOGIN;
+  END IF;
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO nntune_recovery_reader', current_database());
+END$$;
+GRANT USAGE ON SCHEMA public TO nntune_recovery_reader;
+GRANT SELECT (import_id) ON public.flac_imports TO nntune_recovery_reader;
+GRANT nntune_recovery_reader TO :"login" WITH INHERIT TRUE;
+```
+
+Then run this block with the same flags on the mirror and on each of those app
+primaries. It lists each right the login has, including through `PUBLIC` or an
+inherited role, to change a table or sequence, run a security definer function
+or create objects, in every schema but the system catalogs. It must print no
+row. Otherwise withdraw access and stop.
+
+```sql
+SELECT c.oid::regclass::text AS object, p.privilege
+  FROM pg_class c, unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS p(privilege)
+ WHERE c.relnamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
+   AND CASE WHEN c.relkind = 'S'
+              THEN p.privilege = 'UPDATE' AND has_sequence_privilege(:'login', c.oid, 'USAGE, UPDATE')
+            WHEN c.relkind IN ('r', 'p', 'v', 'm', 'f')
+              THEN has_table_privilege(:'login', c.oid, p.privilege)
+                OR p.privilege IN ('INSERT', 'UPDATE') AND has_any_column_privilege(:'login', c.oid, p.privilege)
+            ELSE false END
+UNION ALL
+SELECT f.oid::regprocedure::text, 'EXECUTE (security definer)'
+  FROM pg_proc f
+ WHERE f.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace) AND f.prosecdef
+   AND has_function_privilege(:'login', f.oid, 'EXECUTE')
+UNION ALL
+SELECT 'schema ' || n.nspname, 'CREATE' FROM pg_namespace n WHERE has_schema_privilege(:'login', n.oid, 'CREATE')
+UNION ALL
+SELECT 'database', 'CREATE' WHERE has_database_privilege(:'login', current_database(), 'CREATE');
+```
+
+Withdraw access when the incident closes. Run the first block below on the
+mirror and the second on every app primary that has the role, then remove the
+login through the provider's role path. Either block can run again.
+Withdrawal leaves any hold in place, so the gate stays closed until access is
+set up again and the steps reopen it.
+
+```sql
+DO $$BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'nntune_recovery_mirror') THEN
+    REVOKE ALL ON public.nntune_placement_gate_v1, public.nntune_placement_claims_v1 FROM nntune_recovery_mirror;
+    REVOKE ALL ON SCHEMA public FROM nntune_recovery_mirror;
+    EXECUTE format('REVOKE ALL ON DATABASE %I FROM nntune_recovery_mirror', current_database());
+    DROP ROLE nntune_recovery_mirror;
+  END IF;
+END$$;
+```
+
+```sql
+DO $$BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'nntune_recovery_reader') THEN
+    REVOKE ALL ON public.flac_imports FROM nntune_recovery_reader;
+    REVOKE ALL ON SCHEMA public FROM nntune_recovery_reader;
+    EXECUTE format('REVOKE ALL ON DATABASE %I FROM nntune_recovery_reader', current_database());
+    DROP ROLE nntune_recovery_reader;
+  END IF;
+END$$;
+```
+
+### Reopening the gate after a restart or restore
+
+A replacement's hold names its import as `writer` and, as `operation`, the
+app transaction, primary start and incarnation that write it:
+`reference:<transaction>:<start in microseconds>:<incarnation>`. Reopen a hold
+only by these steps, whichever build runs. A code rollback never settles one:
+earlier builds keep publications out until this build is back or the hold is
+reopened here. Neither a missing import nor elapsed time proves the write
+ended. Stop at any error, any other output or any doubt, and leave the gate
+closed.
+
+Run each block with `psql -X -q -At -v ON_ERROR_STOP=1`, passing its variables as
+`-v name=value`.
+
+**Pins.** At launch, and after each app cutover once no replacement holds the
+gate, record the app primary's identity with app reader access, through the
+authorized read-only path
+([restore runbook](database-restore-runbook.md#3-restore-step-order-operator-executes)
+step 3), never from a primary under suspicion. Keep every primary's pins in the
+operations record. No row means a standby: stop.
+
+```sql
+SELECT (pg_control_system()).system_identifier AS system,
+       ('x' || left(pg_walfile_name(pg_current_wal_lsn()), 8))::bit(32)::integer AS timeline,
+       (SELECT oid FROM pg_database WHERE datname = current_database()) AS database
+ WHERE NOT pg_is_in_recovery();
+```
+
+**Before a planned change.** Before a planned cutover, restart or stop of an
+app primary, check that the operations record holds its pins. The Operator,
+who makes the change, makes the primary's stop record (step 3) just before it
+stops. Record both in the incident's
+[evidence record](database-restore-runbook.md#6-evidence-record-copy-per-incident).
+An unplanned change leaves no stop record, so step 3 stops unless step 2 can
+still run on the server process that ran the write.
+
+1. **Read the hold** on the authoritative mirror with mirror recovery
+   access. Copy both values exactly. No row means no replacement holds the
+   gate, and nothing here applies.
+
+   ```sql
+   SELECT writer, operation FROM public.nntune_placement_gate_v1
+    WHERE singleton AND operation LIKE 'reference:%';
+   ```
+
+2. **Judge it** on the app primary the API's binding reaches now, through the
+   authorized read-only path, with app reader access. Pass the step 1 values
+   as `writer` and `operation`, and the pins as `system`, `timeline` and
+   `database`.
+
+   ```sql
+   SELECT CASE
+     WHEN pg_is_in_recovery() THEN 'standby'
+     WHEN :'writer' !~ '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$'
+       OR :'operation' !~ '^reference:[0-9]+:[0-9]+:[0-9a-f]{32}$' THEN 'unknown'
+     WHEN EXISTS (SELECT FROM public.flac_imports WHERE import_id = :'writer'::uuid) THEN 'recorded'
+     WHEN ((pg_control_system()).system_identifier,
+           ('x' || left(pg_walfile_name(pg_current_wal_lsn()), 8))::bit(32)::integer,
+           (SELECT oid FROM pg_database WHERE datname = current_database()))
+          IS DISTINCT FROM (:'system'::bigint, :'timeline'::integer, :'database'::oid) THEN 'restored'
+     WHEN split_part(:'operation', ':', 3)::bigint
+          <> (extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint THEN 'restarted'
+     WHEN split_part(:'operation', ':', 4) <> current_setting('cluster_name') THEN 'unknown'
+     ELSE CASE pg_xact_status(split_part(:'operation', ':', 2)::xid8)
+       WHEN 'in progress' THEN 'running' WHEN 'aborted' THEN 'aborted' ELSE 'unknown' END
+   END AS verdict;
+   ```
+
+   | Verdict | Meaning | Next |
+   | --- | --- | --- |
+   | `recorded` | The import committed in this history. | Wait for a tick to reopen it. |
+   | `aborted` | The write aborted under the start it began in. | Wait for a tick to reopen it. |
+   | `running` | The write is still open. | Wait, then judge again. |
+   | `restarted` | Same pins, but another server process than the one that ran the write: a restart, or a copy of this primary. | Step 3. |
+   | `restored` | Other pins: not the pinned primary. | Step 3. |
+   | `standby` | Not a primary. | Stop. |
+   | `unknown` | The hold or its write's outcome cannot be read here. | Stop. |
+
+   If a tick passes and step 1 still shows the same hold after `recorded` or
+   `aborted`, check the cron's route to the mirror instead of reopening.
+   A crash the primary recovers from in place keeps its start. If the crash
+   lost the write's transaction number, step 2 fails with `transaction ID
+   <number> is in the future`. Stop there.
+
+3. **Prove the write ended.** After `restarted` or `restored`, the server
+   process that ran the write may still be running, and nothing on this
+   primary shows whether it is. A copy can keep the pins and names of the
+   primary it came from, and the provider's event history can leave a
+   restore out, so neither proves anything. Reopen only on one of these
+   proofs.
+
+   | Proof | Next |
+   | --- | --- |
+   | Step 2 on another primary, with that primary's pins, reads `recorded` or `aborted`. | Step 4. |
+   | Step 2 there reads `running`. | Wait, then judge again there. |
+   | A stop record names the pinned system and the hold's start. | Step 4. |
+   | None of these. | Stop. |
+
+   Step 2 reads `aborted` or `running` only on the server process that ran
+   the write. The Operator, who stops and restarts app primaries, makes each
+   one's stop record: run this block on it just before, and record the output
+   with the provider's confirmation that the stop completed. Only a record the
+   Operator made counts. A record that lacks either value or the confirmation
+   proves nothing, and so does one with another start.
+
+   ```sql
+   SELECT (pg_control_system()).system_identifier AS system,
+          (extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint AS start
+    WHERE NOT pg_is_in_recovery();
+   ```
+
+   Without a proof, leave the gate closed. What is missing is step 2 on the
+   server process that began at the hold's start (`operation` field 3), or
+   that process's stop record. Never cut back to that other primary afterwards.
+
+4. **Reopen.** Only the Operator reopens, as the database owner through the
+   authorized host path, under the incident's authorization
+   ([restore runbook](database-restore-runbook.md#0-scope-and-authority)).
+   A maintainer's hold values, verdicts and records are a request, not
+   evidence. The Operator repeats step 1 and stops unless it reads the same
+   values. It then proves the write ended itself: step 2 on the primary the
+   proof names, with that primary's pins from the operations record, reads
+   `recorded` or `aborted`, or a stop record the Operator made names the
+   pinned system and the hold's start. Without that, stop. Otherwise run this
+   block on the mirror with the values the Operator read. It must print
+   `reopened` once. No row means the hold changed, another owner holds the
+   gate or a claim is open: start again at step 1.
+
+   ```sql
+   UPDATE public.nntune_placement_gate_v1 SET writer = NULL, operation = NULL
+    WHERE singleton AND writer = :'writer' AND operation = :'operation'
+      AND operation LIKE 'reference:%' AND in_flight = 0
+      AND NOT EXISTS (SELECT FROM public.nntune_placement_claims_v1 WHERE retired_at IS NULL)
+   RETURNING 'reopened';
+   ```
+
+5. **Confirm.** The next tick records the replacement once, and a later one
+   records nothing. Step 1 then returns no row, and repeating the steps
+   changes nothing. After a cutover, record the new primary's pins.
 
 ### Ready requests play in full
 

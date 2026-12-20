@@ -43,7 +43,7 @@ use super::{
 use super::{
     import::Decoded,
     placement::Reference,
-    reference::{self, Recorded},
+    reference::{self, PlacementGate, Recorded},
     stored_import::Imported,
 };
 
@@ -466,14 +466,17 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
     if !sink.ready().await.map_err(|e| e.code)? {
         return Err(reference::NOT_READY);
     }
-    let (app, mirror) = connect_fulfilment(env)
+    let (mut app, mirror) = connect_fulfilment(env)
         .await
         .map_err(|_| "fulfilment_database_unavailable")?;
+    // A replacement an earlier tick lost keeps publications and catalogue
+    // changes out until its write is proven to have ended.
+    sink.settle(&mut app).await;
     let mirror = PgMirror::new(mirror);
     let var = |name: &str| env.var(name).ok().map(|value| value.to_string());
     let start_imports = var(START_IMPORTS).as_deref() == Some("1");
     if start_imports {
-        record_references(env, &wiring.masters(env)?, &sink, &app, &mirror).await;
+        record_references(env, &wiring.masters(env)?, &sink, &mut app, &mirror).await;
     }
     let now = i64::try_from(clock()).map_err(|_| "fulfilment_clock_unavailable")?;
     let paid_members = paid_members(env);
@@ -569,7 +572,7 @@ async fn record_references(
     env: &Env,
     download: &Masters,
     sink: &ProgrammaticSink<'_>,
-    app: &PgClient,
+    app: &mut PgClient,
     mirror: &PgMirror<PgClient>,
 ) {
     let Some(raw) = secret(env, reference::PLAN) else {

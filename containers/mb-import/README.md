@@ -33,8 +33,12 @@ every way of turning publication back on, must share one coordinator. It
 owns a permanent, logged single row in `public.nntune_placement_gate_v1`
 on the authoritative writable mirror. The only key is `singleton=true`.
 The required non-null fields are `installed boolean`, `offline boolean`
-and `in_flight bigint` (nonnegative). The writer alone sets or clears
-`writer uuid` and `operation text` together. Start offline and uninstalled.
+and `in_flight bigint` (nonnegative). Only the writer, and the coordinator
+for one reference replacement (a `reference:` operation it settles itself),
+set or clear `writer uuid` and `operation text`, always together. After a
+restart or restore, the replay login reopens such a hold only by
+[these steps](../../docs/track-requests.md#reopening-the-gate-after-a-restart-or-restore).
+Start offline and uninstalled.
 Keep the existing reader read-only. The coordinator needs its own trusted
 path to the primary and the logged `public.nntune_placement_claims_v1`
 [ledger](tests/placement_fixture.sql). Keep the claim UUID and publisher
