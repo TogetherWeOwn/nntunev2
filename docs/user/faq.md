@@ -12,9 +12,11 @@ Tracks that are not available are hidden by default. On plans that include reque
 
 Each plan has a monthly request allowance. A request always uses one, even when someone else already asked for the same track. Tracks more members asked for are added first.
 
-## Can I import a Spotify playlist?
+## How do I import a playlist?
 
-In **Library**, choose **Create** → **Import a playlist**. Pick the `Playlist1.json` file from your [Spotify account data](https://support.spotify.com/us/article/understanding-your-data/). Choose one playlist and select **Preview**. The file stays on your device. NNTune checks song, artist and album names against the catalogue.
+Unzip your account data export and look for `Playlist1.json`. The supported JSON file contains a `playlists` list. Each playlist has a name and an ordered `items` list of songs, episodes or local tracks.
+
+In **Library**, choose **Create** → **Import a playlist**. Open `Playlist1.json`, choose one playlist and select **Preview**. The file stays on your device. NNTune checks song, artist and album names against the catalogue.
 
 Check any suggested editions, including clean or explicit versions and disc numbers. Choose **Not sure** to keep a row without assigning a recording. **Cancel** leaves your Library unchanged. Confirming the same playlist again opens the copy you already imported.
 

@@ -78,7 +78,7 @@
 		if (signal.aborted || !session.isCurrent()) return;
 		const found = parsePlaylistExport(text);
 		if (!found?.length) {
-			problem = { message: 'We couldn’t read every playlist in that file. Choose Playlist1.json from your Spotify account data.' };
+			problem = { message: 'We couldn’t read every playlist. Unzip your account data and choose the original Playlist1.json file.' };
 			return;
 		}
 		playlists = found;
@@ -162,7 +162,7 @@
 
 <main class="nt-workbench-page nt-signed-page import" id="main-content" aria-busy={busy}>
 	<h1>Import a playlist</h1>
-	<p class="lead">Choose the Playlist1.json file from your Spotify account data. The file stays on this device. We check the songs in the playlist you pick and save it only when you confirm.</p>
+	<p class="lead">Choose Playlist1.json from your unzipped account data. The file stays on this device. We check the songs in the playlist you pick and save it only when you confirm.</p>
 	<div class="pick">
 		<label>Playlist file <input bind:this={fileInput} type="file" accept=".json,application/json" onchange={choose} disabled={busy} /></label>
 		{#if playlists.length > 1}

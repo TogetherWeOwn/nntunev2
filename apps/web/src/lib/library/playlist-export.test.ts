@@ -3,13 +3,13 @@ import type { ImportChoice, ImportPreviewRow } from '../api/playlist-client.js';
 import { confirmedRows, lookups, nameKey, parsePlaylistExport, previewRows, rowPicks, sourceOf, type ExportRow } from './playlist-export.js';
 
 const song = (title: string, album: string, uri: string) =>
-	({ track: { trackName: title, artistName: 'Quartet', albumName: album, trackUri: `spotify:track:${uri}` }, episode: null, localTrack: null, addedDate: '2026-01-02' });
+	({ track: { trackName: title, artistName: 'Quartet', albumName: album, trackUri: `fixture:track:${uri}` }, episode: null, localTrack: null, addedDate: '2026-01-02' });
 const FILE = JSON.stringify({
 	playlists: [{
 		name: 'Road', lastModifiedDate: '2026-01-03', description: null, numberOfFollowers: 0,
 		items: [
 			song('Tide', 'Night', 'a'), song('Dawn', 'Early', 'clean'), song('Lost', 'Gone', 'b'), song('Dawn', 'Early', 'explicit'),
-			{ track: null, episode: { episodeName: 'Talk', showName: 'Show', episodeUri: 'spotify:episode:e' }, localTrack: null },
+			{ track: null, episode: { episodeName: 'Talk', showName: 'Show', episodeUri: 'fixture:episode:e' }, localTrack: null },
 			song('Tide', 'Night', 'a'), song('Shore', 'Night', 'c')
 		]
 	}]
@@ -52,9 +52,16 @@ it('keeps every row of an exported playlist in place and decides only what the c
 	expect(parsePlaylistExport('not json')).toBeNull();
 });
 
+it('keeps replay keys stable when a local item precedes a song or stands alone', async () => {
+	const local = { localTrack: { trackName: 'Home' } };
+	const read = (items: unknown[]) => parsePlaylistExport(JSON.stringify({ playlists: [{ name: 'Road', items }] }))![0]!;
+	expect(await sourceOf(read([local, song('Tide', 'Night', 'a')]))).toBe('8149d9afd337d6f1101f4e532843e991f8221693de8c3f1c85b0613abd3428a7');
+	expect(await sourceOf(read([local]))).toBe('920e7ff847afe6790ebd24fc0444f1eb1abcedac2392ecb539f9b15210c5e6ec');
+});
+
 it('keeps each repeat row’s own pick or clearing, and fills an untouched repeat only with the same choice', () => {
 	const at = (track_no: number, release = 'reprise'): ImportChoice => ({ ...choice('creek', release), place: { medium_no: 1, track_no } });
-	const creek = (album: string): ExportRow => ({ kind: 'song', uri: 'spotify:track:creek', names: { title: 'Creek', artist: 'Duo', album } });
+	const creek = (album: string): ExportRow => ({ kind: 'song', uri: 'fixture:track:creek', names: { title: 'Creek', artist: 'Duo', album } });
 	// Rows of one URI; each album answers with its own choices, in its own order.
 	const preview = (albums: string[], answers: Record<string, ImportChoice[]>) =>
 		previewRows(albums.map(creek), new Map(Object.entries(answers).map(([album, choices]) => [nameKey(creek(album).names), { match: 'uncertain', choices }])));

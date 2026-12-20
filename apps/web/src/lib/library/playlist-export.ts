@@ -28,7 +28,7 @@ function row(value: unknown): ExportRow | null {
 }
 
 /**
- * The playlists in a Spotify account data file (`Playlist1.json`): `{ playlists: [{ name, items: [{ track, episode, localTrack }] }] }`.
+ * Read named playlists and their ordered items from an account data export (`Playlist1.json`).
  * Null when the text is not such a file.
  */
 export function parsePlaylistExport(text: string): ExportPlaylist[] | null {
@@ -68,7 +68,10 @@ export function lookups(rows: readonly ExportRow[]): ExportNames[] {
 
 /** Identifies the file's playlist, so confirming it again finds the playlist it already made. */
 export async function sourceOf(playlist: ExportPlaylist): Promise<string> {
-	const shape = JSON.stringify(['spotify-playlist1', playlist.name, playlist.rows.map(({ kind, uri, names }) => [kind, uri, names.title, names.artist, names.album])]);
+	// Keep the source namespace from the export’s URIs so retries find the same saved playlist.
+	const scheme = playlist.rows.find((row) => row.uri)?.uri?.match(/^([a-z][a-z0-9+.-]*):/i)?.[1];
+	const format = scheme ? `${scheme}-playlist1` : 'playlist1';
+	const shape = JSON.stringify([format, playlist.name, playlist.rows.map(({ kind, uri, names }) => [kind, uri, names.title, names.artist, names.album])]);
 	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(shape));
 	return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
