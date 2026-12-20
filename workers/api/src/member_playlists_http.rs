@@ -2,19 +2,24 @@ use super::*;
 use crate::{
     catalogue_detail::{Kind, Page},
     catalogue_search::TrackHit,
-    member_playlists::{is_cover, Command, ImportRow, NewSong, Outcome, Place, MAX_TRACKS},
+    member_playlists::{
+        is_cover, Command, ExportRow, ImportRow, NewSong, Outcome, Place, MAX_TRACKS,
+    },
     native_rest::PlaylistRoute,
+    playlist_import::{Names, Row, MAX_ROWS},
 };
+use hmac::{Hmac, KeyInit, Mac};
 use std::collections::HashSet;
 
 const DEFAULT_NAME: &str = "New playlist";
 const MAX_IMPORT: usize = 500;
+const MAX_LABEL_CHARS: usize = 300;
 const RECOMMEND_ARTISTS: usize = 3;
 const RECOMMEND_POOL: usize = 400;
 
-fn double_option<'de, D: serde::Deserializer<'de>>(
+fn double_option<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     de: D,
-) -> Result<Option<Option<String>>, D::Error> {
+) -> Result<Option<Option<T>>, D::Error> {
     Option::deserialize(de).map(Some)
 }
 
@@ -102,6 +107,17 @@ struct TracksBody {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PlaceBody {
+    track_mbid: String,
+    release_mbid: String,
+    /// The place the page showed, null for none: required, so no caller overwrites a choice it never saw.
+    #[serde(default, deserialize_with = "double_option")]
+    seen: Option<Option<Place>>,
+    place: Place,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ImportBody {
     playlists: Vec<ImportItem>,
 }
@@ -112,6 +128,38 @@ struct ImportItem {
     local_id: String,
     name: String,
     track_mbids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewBody {
+    source: String,
+    rows: Vec<Names>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportBody {
+    preview: String,
+    source: String,
+    name: String,
+    rows: Vec<ExportRowBody>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum ExportRowBody {
+    Song {
+        track_mbid: String,
+        release_mbid: String,
+        #[serde(default)]
+        place: Option<Place>,
+    },
+    Unmatched {
+        title: String,
+        artist: String,
+        album: String,
+    },
 }
 
 fn name_of(raw: &str) -> Option<String> {
@@ -152,13 +200,6 @@ fn import_item(item: ImportItem) -> Option<ImportRow> {
     if local_id.is_empty() || local_id.chars().count() > 128 {
         return None;
     }
-    let name: String = item
-        .name
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(100)
-        .collect();
     let mut seen = HashSet::new();
     let tracks = item
         .track_mbids
@@ -168,16 +209,56 @@ fn import_item(item: ImportItem) -> Option<ImportRow> {
         .filter(|m| seen.insert(m.clone()))
         .take(MAX_TRACKS)
         .collect();
-    let name = if name.is_empty() {
-        "Untitled".into()
-    } else {
-        name
-    };
     Some(ImportRow {
         local_id,
-        name,
+        name: imported_name(&item.name),
         tracks,
     })
+}
+
+fn label(raw: &str, max: usize) -> String {
+    let visible = raw.trim().chars().filter(|c| !c.is_control());
+    visible.take(max).collect()
+}
+
+fn imported_name(raw: &str) -> String {
+    Some(label(raw, 100))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Untitled".into())
+}
+
+/// The import key of a file the browser hashed, so a retry finds the playlist it already made.
+fn export_key(source: &str) -> Option<String> {
+    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    (source.len() == 64 && source.bytes().all(hex)).then(|| format!("export:{source}"))
+}
+
+fn export_row(row: ExportRowBody) -> Option<ExportRow> {
+    match row {
+        ExportRowBody::Song {
+            track_mbid,
+            release_mbid,
+            place,
+        } => (is_mbid(&track_mbid)
+            && is_mbid(&release_mbid)
+            && place.is_none_or(|p| p.medium_no >= 0 && p.track_no >= 0))
+        .then(|| ExportRow::Song {
+            track_mbid: track_mbid.to_ascii_lowercase(),
+            release_mbid: release_mbid.to_ascii_lowercase(),
+            place,
+        }),
+        ExportRowBody::Unmatched {
+            title,
+            artist,
+            album,
+        } => Some(label(&title, MAX_LABEL_CHARS))
+            .filter(|title| !title.is_empty())
+            .map(|title| ExportRow::Unmatched {
+                title,
+                artist: label(&artist, MAX_LABEL_CHARS),
+                album: label(&album, MAX_LABEL_CHARS),
+            }),
+    }
 }
 
 fn folder_name(req: &Request) -> Result<String, Response> {
@@ -190,7 +271,29 @@ fn track_list(req: &Request) -> Result<Vec<String>, Response> {
     lower_mbids(body.track_mbids).ok_or_else(|| validation_failed("invalid track_mbids"))
 }
 
-fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Command<'a>), Response> {
+// A read-only preview issues a receipt for this sign-in and this source digest.
+// A cookie change between preview and confirmation must never move a list.
+fn preview_mac(
+    secret: &[u8],
+    claims: &SessionClaims,
+    source: &str,
+) -> Result<Hmac<sha2::Sha256>, Response> {
+    let mut tag = Hmac::new_from_slice(secret).map_err(|_| unavailable())?;
+    tag.update(b"nntune:playlist-preview:v1\0");
+    tag.update(claims.session_id.as_bytes());
+    tag.update(&[0]);
+    tag.update(claims.user_id.as_bytes());
+    tag.update(&[0]);
+    tag.update(source.as_bytes());
+    Ok(tag)
+}
+
+fn command<'a>(
+    req: &'a Request,
+    route: PlaylistRoute<'a>,
+    claims: &SessionClaims,
+    secret: &[u8],
+) -> Result<(u16, Command<'a>), Response> {
     use PlaylistRoute::*;
     Ok(match (req.method.as_str(), route) {
         ("GET", Playlists) => (200, Command::List),
@@ -226,6 +329,25 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
                 None => return invalid("invalid import"),
             }
         }
+        ("POST", ImportExport) => {
+            let body: ExportBody = json_body(req)?;
+            let rows: Option<Vec<_>> = body.rows.into_iter().map(export_row).collect();
+            let rows = rows.filter(|rows| (1..=MAX_TRACKS).contains(&rows.len()));
+            let (Some(key), Some(rows)) = (export_key(&body.source), rows) else {
+                return invalid("invalid import");
+            };
+            let receipt = preview_mac(secret, claims, &body.source)?;
+            if !crate::b64::decode(&body.preview)
+                .is_ok_and(|bytes| receipt.verify_slice(&bytes).is_ok())
+            {
+                return Err(json_response(
+                    412,
+                    serde_json::json!({"error":"preview required"}),
+                ));
+            }
+            let name = imported_name(&body.name);
+            (200, Command::ImportExport { key, name, rows })
+        }
         ("GET", Playlist(id)) => (200, Command::Read(id)),
         ("PATCH", Playlist(id)) => {
             let body: PatchBody = json_body(req)?;
@@ -258,6 +380,34 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
         ("PUT", Order(id)) => (204, Command::Reorder(id, track_list(req)?)),
         ("DELETE", Track(id, mbid)) if is_mbid(mbid) => {
             (204, Command::RemoveTrack(id, mbid.to_ascii_lowercase()))
+        }
+        ("PUT", Track(id, entry)) if is_mbid(entry) => {
+            let body: PlaceBody = json_body(req)?;
+            let Some(seen) = body.seen else {
+                return invalid("invalid place");
+            };
+            let Some(ExportRow::Song {
+                track_mbid,
+                release_mbid,
+                place: Some(place),
+            }) = export_row(ExportRowBody::Song {
+                track_mbid: body.track_mbid,
+                release_mbid: body.release_mbid,
+                place: Some(body.place),
+            })
+            else {
+                return invalid("invalid place");
+            };
+            let entry = entry.to_ascii_lowercase();
+            let place = Command::PlaceTrack {
+                id,
+                entry,
+                track_mbid,
+                release_mbid,
+                seen,
+                place,
+            };
+            (204, place)
         }
         ("PUT", Cover(id)) if is_cover(&req.body) => (200, Command::SetCover(id, req.body.clone())),
         ("PUT", Cover(_)) => return invalid("cover must be a 512x512 JPEG of at most 100 KB"),
@@ -337,16 +487,56 @@ where
             _ => not_found(),
         };
     }
-    let (status, command) = match command(req, route) {
+    if let ("POST", PlaylistRoute::PreviewExport) = (req.method.as_str(), &route) {
+        return preview_export(ctx, &claims, req)
+            .await
+            .unwrap_or_else(|resp| resp);
+    }
+    let (status, command) = match command(req, route, &claims, &ctx.cfg.session_secret) {
         Ok(found) => found,
         Err(resp) => return resp,
     };
+    let detail = matches!(command, Command::Read(_) | Command::ReadPublic(_));
+    let songs: Option<Vec<_>> = match &command {
+        Command::ImportExport { rows, .. } => {
+            let songs: HashSet<(String, String, Option<Place>)> = (rows.iter())
+                .filter_map(|row| match row {
+                    ExportRow::Song {
+                        track_mbid,
+                        release_mbid,
+                        place,
+                    } => Some((track_mbid.clone(), release_mbid.clone(), *place)),
+                    ExportRow::Unmatched { .. } => None,
+                })
+                .collect();
+            Some(songs.into_iter().collect())
+        }
+        Command::PlaceTrack {
+            track_mbid,
+            release_mbid,
+            place,
+            ..
+        } => Some(vec![(
+            track_mbid.clone(),
+            release_mbid.clone(),
+            Some(*place),
+        )]),
+        _ => None,
+    };
+    if let Some(songs) = songs {
+        match ctx.store.recordings_on_releases(&songs).await {
+            Ok(true) => {}
+            Ok(false) => return validation_failed("a song is not on its release"),
+            Err(_) => return unavailable(),
+        }
+    }
     match ctx
         .store
         .member_playlists(&claims.user_id, ctx.now, command)
         .await
     {
         Ok(Outcome::Done(serde_json::Value::Null)) => serialized_json_response(204, String::new()),
+        Ok(Outcome::Done(body)) if detail => playlist_response(body, query),
         Ok(Outcome::Done(body)) => json_response(status, body),
         Ok(Outcome::NotFound | Outcome::Cover(_)) => not_found(),
         Ok(Outcome::Conflict) => {
@@ -356,6 +546,124 @@ where
         Ok(Outcome::Invalid(what)) => validation_failed(what),
         Err(_) => unavailable(),
     }
+}
+
+// Keep each serialized response within the shared web reader's byte limit.
+// Library reads one entry per recording. A reader requesting positions gets
+// the ordered entries instead, including repeats and unmatched labels.
+const PLAYLIST_BYTES: usize = 1 << 20;
+
+fn playlist_response(mut body: serde_json::Value, query: &str) -> Response {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    let Some(offset) = query.strip_prefix("positions=") else {
+        if let Some(entries) = body["entries"].as_array_mut() {
+            entries.retain(|e| e["id"] == e["track_mbid"]);
+        }
+        let mut wire = body.to_string();
+        if wire.len() > PLAYLIST_BYTES {
+            // Library cannot page. Even 5,000 distinct releases fit without
+            // optional disc annotations. Never discard a song or its release.
+            if let Some(entries) = body["entries"].as_array_mut() {
+                for entry in entries {
+                    if let Some(fields) = entry.as_object_mut() {
+                        fields.remove("place");
+                    }
+                }
+            }
+            wire = body.to_string();
+        }
+        return bounded_playlist(wire);
+    };
+    let Ok(start) = offset.parse::<usize>() else {
+        return validation_failed("invalid playlist offset");
+    };
+    let wire = body.to_string();
+    if start == 0 && wire.len() <= PLAYLIST_BYTES {
+        return serialized_json_response(200, wire);
+    }
+    let serde_json::Value::Array(entries) = body["entries"].take() else {
+        return validation_failed("invalid playlist offset");
+    };
+    if start >= entries.len() || entries.len() > MAX_TRACKS {
+        return validation_failed("invalid playlist offset");
+    }
+    // Timestamps have second precision. Never splice pages from different
+    // orders, even if an edit has the same timestamp and row count.
+    body["revision"] = json!(crate::b64::encode(&Sha256::digest(wire.as_bytes())));
+    body["offset"] = json!(start);
+    let mut remaining = PLAYLIST_BYTES.saturating_sub(body.to_string().len());
+    let mut page = Vec::new();
+    for entry in entries.into_iter().skip(start) {
+        let bytes = entry.to_string().len() + 1;
+        if bytes > remaining {
+            break;
+        }
+        remaining -= bytes;
+        page.push(entry);
+    }
+    if page.is_empty() {
+        return unavailable();
+    }
+    body["entries"] = serde_json::Value::Array(page);
+    bounded_playlist(body.to_string())
+}
+
+fn bounded_playlist(wire: String) -> Response {
+    if wire.len() > PLAYLIST_BYTES {
+        return unavailable();
+    }
+    serialized_json_response(200, wire)
+}
+
+/// Reads only: nothing is kept until the member confirms.
+async fn preview_export<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    claims: &SessionClaims,
+    req: &Request,
+) -> Result<Response, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let user = &claims.user_id;
+    let body: PreviewBody = json_body(req)?;
+    let short = |row: &Names| {
+        [&row.title, &row.artist, &row.album]
+            .iter()
+            .all(|name| name.chars().count() <= MAX_LABEL_CHARS)
+    };
+    let key = export_key(&body.source)
+        .filter(|_| body.rows.len() <= MAX_ROWS && body.rows.iter().all(short))
+        .ok_or_else(|| validation_failed("invalid import"))?;
+    let imported = ctx
+        .store
+        .member_playlists(user, ctx.now, Command::Exported(key))
+        .await;
+    let Ok(Outcome::Done(imported)) = imported else {
+        return Err(unavailable());
+    };
+    let choices = ctx.store.playlist_import_choices(&body.rows).await;
+    let mut rows = choices.map_err(|_| unavailable())?;
+    let recordings: HashSet<String> = (rows.iter().flatten())
+        .map(|choice| choice.track_mbid.clone())
+        .collect();
+    let recordings: Vec<&str> = recordings.iter().map(String::as_str).collect();
+    let available = available_recordings(ctx.store, ctx.cfg, user, None, &recordings)
+        .await
+        .map_err(|_| unavailable())?;
+    let receipt = preview_mac(&ctx.cfg.session_secret, claims, &body.source)?;
+    for choice in rows.iter_mut().flatten() {
+        choice.set_playable(&available);
+    }
+    let rows: Vec<Row> = rows.into_iter().map(Row::from).collect();
+    Ok(json_response(
+        200,
+        serde_json::json!({ "playlist_id": imported["id"], "rows": rows, "preview": crate::b64::encode(&receipt.finalize().into_bytes()) }),
+    ))
 }
 
 async fn recommendations<S, M, D, N>(
@@ -502,5 +810,64 @@ where
         Ok(Outcome::Cover(bytes)) => Ok(bytes),
         Ok(_) => Err(not_found()),
         Err(_) => Err(unavailable()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    #[test]
+    #[cfg(not(feature = "browser-playback-worker"))]
+    fn worker_forwards_the_requested_playlist_position() {
+        for prefix in ["/v1/me/playlists", "/v1/public-playlists"] {
+            let path = format!("{prefix}/abcdefghijklmnopqrstuv");
+            let requested = format!("{path}?positions=4501");
+            let routed = crate::worker_entry::route_path(worker::Method::Get, path, || {
+                url::Url::parse(&format!("https://example.test{requested}")).ok()
+            });
+            assert_eq!(routed, requested);
+        }
+    }
+
+    #[test]
+    fn large_reads_keep_the_edition_and_do_not_mix_occurrences_with_library_songs() {
+        let songs: Vec<_> = (0..MAX_TRACKS - 1)
+            .map(|n| format!("00000000-0000-4000-8000-{n:012}"))
+            .collect();
+        let mut rows: Vec<_> = songs
+            .iter()
+            .map(|id| {
+                json!({
+                    "id": id, "track_mbid": id, "release_mbid": songs[4],
+                    "place": {"medium_no": 2, "track_no": 1}
+                })
+            })
+            .collect();
+        rows.push(json!({"id":"episode","title":"海".repeat(300)}));
+        let body = json!({"track_mbids":songs,"entries":rows,"track_count":MAX_TRACKS});
+        let read = |query: &str| {
+            let response = playlist_response(body.clone(), query);
+            assert_eq!(response.status, 200);
+            assert!(response.body.len() <= PLAYLIST_BYTES);
+            serde_json::from_str::<Value>(&response.body).unwrap()
+        };
+        let legacy = read("");
+        assert_eq!(legacy["track_mbids"], body["track_mbids"]);
+        assert_eq!(legacy["entries"].as_array().unwrap().len(), songs.len());
+        for (i, entry) in legacy["entries"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(entry["id"], songs[i]);
+            assert_eq!(entry["track_mbid"], songs[i]);
+            assert_eq!(entry["release_mbid"], songs[4]);
+        }
+        let first = read("positions=0");
+        let mut all = first["entries"].as_array().unwrap().clone();
+        assert!(!all.is_empty() && all.len() < MAX_TRACKS);
+        let last = read(&format!("positions={}", all.len()));
+        assert_eq!(last["revision"], first["revision"]);
+        assert_eq!(last["offset"], all.len());
+        all.extend_from_slice(last["entries"].as_array().unwrap());
+        assert_eq!(all, rows);
     }
 }

@@ -466,3 +466,764 @@ async fn a_deleting_account_writes_no_playlist() {
         .collect();
     assert_eq!(names, ["Kept"]);
 }
+
+#[tokio::test]
+async fn an_imported_playlist_keeps_repeats_editions_and_unmatched_rows_in_place() {
+    let mut db = connect().await;
+    let id: String = db
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let (alice, bob) = (format!("pl-i-{id}"), format!("pl-j-{id}"));
+    seed_owner(&db, &alice).await;
+    seed_owner(&db, &bob).await;
+    let [a, b, c, original, remaster] = [mbid(1), mbid(2), mbid(3), mbid(8), mbid(9)];
+    let song = |track: &str, release: &str| ExportRow::Song {
+        track_mbid: track.into(),
+        release_mbid: release.into(),
+        place: None,
+    };
+    let rows = vec![
+        song(&a, &original),
+        song(&b, &original),
+        ExportRow::Unmatched {
+            title: "Home demo".into(),
+            artist: "Someone".into(),
+            album: String::new(),
+        },
+        song(&a, &original),
+        song(&a, &remaster),
+    ];
+    let import = || Command::ImportExport {
+        key: "export:1".into(),
+        name: "Road".into(),
+        rows: rows.clone(),
+    };
+    let shape = |playlist: &Value| -> Vec<(String, String)> {
+        let text = |row: &Value, key: &str| row[key].as_str().unwrap_or("-").to_owned();
+        let entries = playlist["entries"].as_array().unwrap();
+        (entries.iter())
+            .map(|e| match e["track_mbid"].as_str() {
+                Some(track) => (track.to_owned(), text(e, "release_mbid")),
+                None => (text(e, "title"), text(e, "artist")),
+            })
+            .collect()
+    };
+    let pair = |x: &str, y: &str| (x.to_owned(), y.to_owned());
+    let whole = [
+        pair(&a, &original),
+        pair(&b, &original),
+        pair("Home demo", "Someone"),
+        pair(&a, &original),
+        pair(&a, &remaster),
+    ];
+
+    let first = done(&mut db, &alice, import()).await;
+    assert_eq!(first["created"], true);
+    let list = first["id"].as_str().unwrap().to_owned();
+    let again = done(&mut db, &alice, import()).await;
+    assert_eq!(again, json!({"id": list, "created": false}));
+    let found = done(&mut db, &alice, Command::Exported("export:1".into())).await;
+    assert_eq!(found["id"], list);
+    let theirs = done(&mut db, &bob, Command::Exported("export:1".into())).await;
+    assert_eq!(theirs["id"], Value::Null);
+    assert!(is(
+        run(&mut db, &bob, Command::Read(&list)).await,
+        "not_found"
+    ));
+
+    let read = done(&mut db, &alice, Command::Read(&list)).await;
+    assert_eq!(
+        (shape(&read), &read["track_count"]),
+        (whole.to_vec(), &5.into())
+    );
+    assert_eq!(tracks(&read), [a.clone(), b.clone()]);
+
+    let copy = done(&mut db, &alice, Command::Duplicate(&list)).await;
+    let copy = copy["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        shape(&done(&mut db, &alice, Command::Read(&copy)).await),
+        whole
+    );
+
+    let ids: Vec<String> = (read["entries"].as_array().unwrap().iter())
+        .map(|e| e["id"].as_str().unwrap().to_owned())
+        .collect();
+    let mut order = ids.clone();
+    order.rotate_left(2);
+    let short = order[1..].to_vec();
+    assert!(is(
+        run(&mut db, &alice, Command::Reorder(&list, short)).await,
+        "conflict"
+    ));
+    done(&mut db, &alice, Command::Reorder(&list, order)).await;
+    // Only the repeat goes, not every row of its recording.
+    done(&mut db, &alice, Command::RemoveTrack(&list, ids[3].clone())).await;
+    done(
+        &mut db,
+        &alice,
+        Command::AddTracks(&list, songs(vec![a.clone(), c.clone()])),
+    )
+    .await;
+    let read = done(&mut db, &alice, Command::Read(&list)).await;
+    assert_eq!(
+        shape(&read),
+        [
+            pair("Home demo", "Someone"),
+            pair(&a, &remaster),
+            pair(&a, &original),
+            pair(&b, &original),
+            pair(&c, "-"),
+        ]
+    );
+
+    // An older build numbers only first copies, so its reorder can give one the
+    // position of a repeat. The first copy reads first, whatever id the slot drew.
+    for low in ["00000000", "ffffffff"] {
+        db.execute(
+            "UPDATE public.member_playlist_slots SET id = $3 || substr(id, 9) \
+             WHERE playlist_id = $1 AND release_mbid = $2",
+            &[&list, &remaster, &low],
+        )
+        .await
+        .unwrap();
+        db.execute(
+            "UPDATE public.member_playlist_tracks SET position = 2 \
+             WHERE playlist_id = $1 AND track_mbid = $2",
+            &[&list, &b],
+        )
+        .await
+        .unwrap();
+        let tied = done(&mut db, &alice, Command::Read(&list)).await;
+        assert_eq!(
+            shape(&tied)[1..3],
+            [pair(&b, &original), pair(&a, &remaster)]
+        );
+    }
+
+    let exported = db
+        .query(crate::preference_rows::export_saved_statement(), &[&alice])
+        .await
+        .unwrap();
+    let mut sizes: Vec<usize> = (exported.iter())
+        .map(|row| row.get::<_, String>("track_ids").split('\u{1f}').count())
+        .collect();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [5, 5]);
+    db.execute(
+        "DELETE FROM public.users WHERE id = ANY($1)",
+        &[&vec![alice, bob]],
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_export_row_is_matched_only_when_one_edition_carries_its_names() {
+    use crate::playlist_import::{choices, on_releases, Match, Names, Row};
+    let db = connect().await;
+    let ids: Vec<String> = db
+        .query(
+            "SELECT gen_random_uuid()::text FROM generate_series(1, 13)",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let [artist, night, early, late, first, pressing, remaster, clean, explicit, tide, shore, dawn, dusk] =
+        <[String; 13]>::try_from(ids).unwrap();
+    let name = format!("Quartet {}", &artist[..8]);
+    // Night: one album, two pressings and a 2021 remaster. Early and Late: an album sold clean and explicit.
+    db.batch_execute(&format!(
+        "INSERT INTO mb_artist (mbid, name) VALUES ('{artist}', '{name}');
+         INSERT INTO mb_release_group (mbid, artist_mbid, name, type) VALUES
+           ('{night}', '{artist}', 'Night', 'Album'), ('{early}', '{artist}', 'Early', 'Album'),
+           ('{late}', '{artist}', 'Late', 'Album');
+         INSERT INTO mb_release (mbid, title, artist_mbid, release_group_mbid, year) VALUES
+           ('{first}', 'Night', '{artist}', '{night}', 2001), ('{pressing}', 'Night', '{artist}', '{night}', 2001),
+           ('{remaster}', 'Night (2021 Remaster)', '{artist}', '{night}', 2021),
+           ('{clean}', 'Early', '{artist}', '{early}', 2005), ('{explicit}', 'Early', '{artist}', '{early}', 2005);
+         INSERT INTO mb_recording (mbid, title, duration_ms) VALUES ('{tide}', 'Tide', 1000), ('{shore}', 'Shore', 1000),
+           ('{dawn}', 'Dawn', 1000), ('{dusk}', 'Dawn', 1000);
+         INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES
+           ('{first}', '{tide}', 1, 1), ('{first}', '{shore}', 1, 2),
+           ('{pressing}', '{tide}', 1, 1), ('{pressing}', '{shore}', 1, 2),
+           ('{remaster}', '{tide}', 1, 1), ('{remaster}', '{shore}', 1, 2),
+           ('{clean}', '{dawn}', 1, 1), ('{explicit}', '{dusk}', 1, 1);"
+    ))
+    .await
+    .unwrap();
+    let names = |title: &str, artist: &str, album: &str| Names {
+        title: title.into(),
+        artist: artist.into(),
+        album: album.into(),
+    };
+    let found = choices(
+        &db,
+        &[
+            names("Tide", &name, "Night"),
+            names("TIDE!", &name.to_uppercase(), "Night (2021 Remaster)"),
+            names("Dawn", &name, "Early"),
+            names("Tide (feat. Nobody)", &name, "Night"),
+            names("Tide", &name, "Best Of"),
+            names("Tide", "Quartet", "Night"),
+            names("", "", ""),
+        ],
+    )
+    .await;
+    let known = on_releases(&db, &[(tide.clone(), remaster.clone(), None)]).await;
+    let unknown = on_releases(&db, &[(tide.clone(), clean.clone(), None)]).await;
+    db.batch_execute(&format!(
+        "DELETE FROM mb_release WHERE artist_mbid = '{artist}'; DELETE FROM mb_release_group WHERE artist_mbid = '{artist}';
+         DELETE FROM mb_artist WHERE mbid = '{artist}';
+         DELETE FROM mb_recording WHERE mbid IN ('{tide}', '{shore}', '{dawn}', '{dusk}');"
+    ))
+    .await
+    .unwrap();
+    let rows: Vec<Row> = found.unwrap().into_iter().map(Row::from).collect();
+    let releases = |row: &Row| -> Vec<String> {
+        (row.choices.iter())
+            .map(|choice| choice.release_mbid.clone())
+            .collect()
+    };
+    let (lead, next) = if first < pressing {
+        (first, pressing)
+    } else {
+        (pressing, first)
+    };
+    let kinds: Vec<Match> = rows.iter().map(|row| row.r#match).collect();
+    use Match::{Matched, NotFound, Uncertain};
+    // The two pressings of Night are alike in every name and position, so neither is picked.
+    assert_eq!(
+        kinds,
+        [Uncertain, Matched, Uncertain, Uncertain, Uncertain, NotFound, NotFound]
+    );
+    assert_eq!(releases(&rows[0]), [lead.clone(), next.clone()]);
+    assert_eq!(releases(&rows[1]), std::slice::from_ref(&remaster));
+    let pair: std::collections::HashSet<_> = (rows[2].choices.iter())
+        .map(|choice| (choice.track_mbid.clone(), choice.release_mbid.clone()))
+        .collect();
+    assert_eq!(pair, [(dawn, clean), (dusk, explicit)].into());
+    assert_eq!(
+        releases(&rows[3]),
+        [lead.clone(), next.clone(), remaster.clone()]
+    );
+    assert_eq!(releases(&rows[4]), [lead, next, remaster]);
+    assert!(known.unwrap() && !unknown.unwrap());
+}
+
+#[tokio::test]
+async fn an_export_row_keeps_the_edition_it_names_and_leaves_lookalike_editions_to_the_member() {
+    use crate::playlist_import::{choices, Match, Names, Row};
+    let db = connect().await;
+    let mut ids: Vec<String> = db
+        .query(
+            "SELECT gen_random_uuid()::text FROM generate_series(1, 13)",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    // Each named second sorts after its first, so a wrong pick of the first shows.
+    ids[2..4].sort();
+    ids[4..6].sort();
+    ids[6..8].sort();
+    ids[8..10].sort();
+    let [artist, group, one_disc, two_discs, plain, anniversary, pair_one, pair_two, year_one, year_two, intro, outro, bridge] =
+        <[String; 13]>::try_from(ids).unwrap();
+    let name = format!("River {}", &artist[..8]);
+    // One group, all 2020 unless noted. Intro twice on one disc, or once on each of two discs;
+    // the same one-disc layout under two titles; two "Pair" editions that split their discs
+    // differently; and two "Years" editions that differ only by year.
+    db.batch_execute(&format!(
+        "INSERT INTO mb_artist (mbid, name) VALUES ('{artist}', '{name}');
+         INSERT INTO mb_release_group (mbid, artist_mbid, name, type) VALUES ('{group}', '{artist}', 'Edition', 'Album');
+         INSERT INTO mb_release (mbid, title, artist_mbid, release_group_mbid, year) VALUES
+           ('{one_disc}', 'Edition 1', '{artist}', '{group}', 2020), ('{two_discs}', 'Edition 2', '{artist}', '{group}', 2020),
+           ('{plain}', 'Sky', '{artist}', '{group}', 2020), ('{anniversary}', 'Sky (Anniversary)', '{artist}', '{group}', 2020),
+           ('{pair_one}', 'Pair', '{artist}', '{group}', 2020), ('{pair_two}', 'Pair', '{artist}', '{group}', 2020),
+           ('{year_one}', 'Years', '{artist}', '{group}', 2020), ('{year_two}', 'Years', '{artist}', '{group}', 2021);
+         INSERT INTO mb_recording (mbid, title, duration_ms) VALUES ('{intro}', 'Intro', 9000), ('{outro}', 'Outro', 9000),
+           ('{bridge}', 'Bridge', 9000);
+         INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES
+           ('{one_disc}', '{intro}', 1, 1), ('{one_disc}', '{intro}', 1, 2),
+           ('{two_discs}', '{intro}', 1, 1), ('{two_discs}', '{intro}', 2, 1),
+           ('{plain}', '{outro}', 1, 1), ('{anniversary}', '{outro}', 1, 1),
+           ('{pair_one}', '{intro}', 1, 1), ('{pair_one}', '{bridge}', 1, 2),
+           ('{pair_two}', '{intro}', 1, 1), ('{pair_two}', '{bridge}', 2, 1),
+           ('{year_one}', '{intro}', 1, 1), ('{year_two}', '{intro}', 1, 1);"
+    ))
+    .await
+    .unwrap();
+    let names = |title: &str, album: &str| Names {
+        title: title.into(),
+        artist: name.clone(),
+        album: album.into(),
+    };
+    let found = choices(
+        &db,
+        &[
+            names("Intro", "Edition 2"),
+            names("Intro", "Edition 1"),
+            names("Outro", "Sky (Anniversary)"),
+            names("Outro", "Sky (Live)"),
+            names("Intro", "Pair"),
+            names("Intro", "Years"),
+        ],
+    )
+    .await;
+    db.batch_execute(&format!(
+        "DELETE FROM mb_release WHERE artist_mbid = '{artist}'; DELETE FROM mb_release_group WHERE artist_mbid = '{artist}';
+         DELETE FROM mb_artist WHERE mbid = '{artist}'; DELETE FROM mb_recording WHERE mbid IN ('{intro}', '{outro}', '{bridge}');"
+    ))
+    .await
+    .unwrap();
+    let rows: Vec<Row> = found.unwrap().into_iter().map(Row::from).collect();
+    let shown = |row: &Row| -> Vec<(String, String)> {
+        (row.choices.iter())
+            .map(|choice| (choice.album.clone(), choice.release_mbid.clone()))
+            .collect()
+    };
+    let pick = |album: &str, release: &String| (album.to_owned(), release.clone());
+    use Match::{Matched, Uncertain};
+    let kinds: Vec<Match> = rows.iter().map(|row| row.r#match).collect();
+    assert_eq!(
+        kinds,
+        [Uncertain, Uncertain, Matched, Uncertain, Uncertain, Uncertain]
+    );
+    // Each edition lists Intro twice, and the file does not say which: one choice per place.
+    let places = |row: &Row| -> Vec<(String, Option<(i16, i16)>)> {
+        (row.choices.iter())
+            .map(|c| {
+                (
+                    c.release_mbid.clone(),
+                    c.place.map(|p| (p.medium_no, p.track_no)),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        places(&rows[0]),
+        [
+            (two_discs.clone(), Some((1, 1))),
+            (two_discs.clone(), Some((2, 1)))
+        ]
+    );
+    assert_eq!(
+        places(&rows[1]),
+        [
+            (one_disc.clone(), Some((1, 1))),
+            (one_disc.clone(), Some((1, 2)))
+        ]
+    );
+    assert_eq!(shown(&rows[2]), [pick("Sky (Anniversary)", &anniversary)]);
+    let mut sky = shown(&rows[3]);
+    sky.sort();
+    assert_eq!(
+        sky,
+        [pick("Sky", &plain), pick("Sky (Anniversary)", &anniversary)]
+    );
+    let discs: Vec<(String, i32)> = (rows[4].choices.iter())
+        .map(|choice| (choice.release_mbid.clone(), choice.disc_count))
+        .collect();
+    assert_eq!(discs, [(pair_one, 1), (pair_two, 2)]);
+    assert_eq!(
+        shown(&rows[5]),
+        [pick("Years", &year_one), pick("Years", &year_two)]
+    );
+}
+
+#[tokio::test]
+async fn releases_alike_in_every_listed_name_and_position_stay_separate_choices() {
+    use crate::playlist_import::{choices, Match, Names, Row};
+    let db = connect().await;
+    let ids: Vec<String> = db
+        .query(
+            "SELECT gen_random_uuid()::text FROM generate_series(1, 4)",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let [artist, group, song, solo] = <[String; 4]>::try_from(ids).unwrap();
+    // Two pressings alike in title, year, layout and recording, inserted high ID first, so
+    // neither insert order nor ID order can pick one; and a single that only one release carries.
+    let (low, high) = (format!("0{}", &artist[1..]), format!("f{}", &artist[1..]));
+    let name = format!("Twin {}", &artist[..8]);
+    db.batch_execute(&format!(
+        "INSERT INTO mb_artist (mbid, name) VALUES ('{artist}', '{name}');
+         INSERT INTO mb_release_group (mbid, artist_mbid, name, type) VALUES ('{group}', '{artist}', 'Twin', 'Album');
+         INSERT INTO mb_release (mbid, title, artist_mbid, release_group_mbid, year) VALUES
+           ('{high}', 'Twin', '{artist}', '{group}', 2019), ('{low}', 'Twin', '{artist}', '{group}', 2019),
+           ('{solo}', 'Twin (Single)', '{artist}', '{group}', 2019);
+         UPDATE mb_release SET disambiguation='Clean version' WHERE mbid='{low}';
+         UPDATE mb_release SET disambiguation='explicit' WHERE mbid='{high}';
+         INSERT INTO mb_release_info (release_mbid, country) VALUES ('{high}', 'US'), ('{low}', 'GB');
+         INSERT INTO mb_recording (mbid, title, duration_ms) VALUES ('{song}', 'Song', 9000);
+         INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES
+           ('{high}', '{song}', 1, 1), ('{low}', '{song}', 1, 1), ('{solo}', '{song}', 1, 1);"
+    ))
+    .await
+    .unwrap();
+    let names = |album: &str| Names {
+        title: "Song".into(),
+        artist: name.clone(),
+        album: album.into(),
+    };
+    let found = choices(&db, &[names("Twin"), names("Twin (Single)")]).await;
+    db.batch_execute(&format!(
+        "DELETE FROM mb_release_info WHERE release_mbid IN ('{low}', '{high}');
+         DELETE FROM mb_release WHERE artist_mbid = '{artist}'; DELETE FROM mb_release_group WHERE artist_mbid = '{artist}';
+         DELETE FROM mb_artist WHERE mbid = '{artist}'; DELETE FROM mb_recording WHERE mbid = '{song}';"
+    ))
+    .await
+    .unwrap();
+    let rows: Vec<Row> = found.unwrap().into_iter().map(Row::from).collect();
+    let shown: Vec<(String, Option<String>)> = (rows[0].choices.iter())
+        .map(|choice| (choice.release_mbid.clone(), choice.country.clone()))
+        .collect();
+    assert_eq!(rows[0].r#match, Match::Uncertain);
+    assert_eq!(shown, [(low, Some("GB".into())), (high, Some("US".into()))]);
+    assert_eq!(rows[1].r#match, Match::Matched);
+    assert_eq!(rows[1].choices[0].release_mbid, solo);
+    // All three share a recording. Only two pressings identify their cut.
+    assert_eq!(rows[0].choices[0].edition_label.as_deref(), Some("clean"));
+    assert_eq!(
+        rows[0].choices[1].edition_label.as_deref(),
+        Some("explicit")
+    );
+    assert_eq!(rows[1].choices[0].edition_label, None);
+}
+
+#[tokio::test]
+async fn an_imported_row_keeps_the_place_it_chose_through_edits_and_copies() {
+    let mut db = connect().await;
+    let id: String = db
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let alice = format!("pl-p-{id}");
+    seed_owner(&db, &alice).await;
+    let [creek, night, reprise] = [mbid(21), mbid(22), mbid(23)];
+    let at = |medium_no, track_no| {
+        Some(Place {
+            medium_no,
+            track_no,
+        })
+    };
+    let song = |track: &str, place| ExportRow::Song {
+        track_mbid: track.into(),
+        release_mbid: reprise.clone(),
+        place,
+    };
+    // The release lists Creek at 1.1 and 1.3; the member chose a different place on each row.
+    let rows = vec![
+        song(&creek, at(1, 1)),
+        song(&night, None),
+        song(&creek, at(1, 3)),
+    ];
+    let made = done(
+        &mut db,
+        &alice,
+        Command::ImportExport {
+            key: "export:place".into(),
+            name: "Reprise".into(),
+            rows,
+        },
+    )
+    .await;
+    let list = made["id"].as_str().unwrap().to_owned();
+    let shape = |playlist: &Value| -> Vec<(String, Value)> {
+        (playlist["entries"].as_array().unwrap().iter())
+            .map(|e| {
+                (
+                    e["track_mbid"].as_str().unwrap_or("-").to_owned(),
+                    e["place"].clone(),
+                )
+            })
+            .collect()
+    };
+    let place =
+        |medium_no: i16, track_no: i16| json!({"medium_no": medium_no, "track_no": track_no});
+    let read = done(&mut db, &alice, Command::Read(&list)).await;
+    let whole = vec![
+        (creek.clone(), place(1, 1)),
+        (night.clone(), Value::Null),
+        (creek.clone(), place(1, 3)),
+    ];
+    assert_eq!(shape(&read), whole);
+
+    let copy = done(&mut db, &alice, Command::Duplicate(&list)).await;
+    let copy = copy["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        shape(&done(&mut db, &alice, Command::Read(&copy)).await),
+        whole
+    );
+
+    // A place moves with its row and stays when another row of its recording goes.
+    let ids: Vec<String> = (read["entries"].as_array().unwrap().iter())
+        .map(|e| e["id"].as_str().unwrap().to_owned())
+        .collect();
+    let order = vec![ids[2].clone(), ids[1].clone(), ids[0].clone()];
+    done(&mut db, &alice, Command::Reorder(&list, order)).await;
+    done(&mut db, &alice, Command::RemoveTrack(&list, ids[0].clone())).await;
+    // An ordinary add names neither an edition nor a place.
+    done(
+        &mut db,
+        &alice,
+        Command::AddTracks(&list, songs(vec![mbid(24)])),
+    )
+    .await;
+    // A row an older build saved, without a place, reads as it was stored.
+    db.execute(
+        "INSERT INTO member_playlist_slots (playlist_id, track_mbid, release_mbid, position, added_at) \
+         VALUES ($1, $2, $3, 9, 0)",
+        &[&list, &creek, &reprise],
+    )
+    .await
+    .unwrap();
+    let read = done(&mut db, &alice, Command::Read(&list)).await;
+    assert_eq!(
+        shape(&read),
+        [
+            (creek.clone(), place(1, 3)),
+            (night.clone(), Value::Null),
+            (mbid(24), Value::Null),
+            (creek.clone(), Value::Null),
+        ]
+    );
+    assert_eq!(
+        read["entries"][2].get("release_mbid"),
+        Some(&serde_json::Value::Null)
+    );
+    db.execute("DELETE FROM public.users WHERE id = $1", &[&alice])
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_song_a_release_lists_twice_is_a_choice_at_each_place() {
+    use crate::playlist_import::{choices, on_releases, Match, Names, Row};
+    let db = connect().await;
+    let ids: Vec<String> = db
+        .query(
+            "SELECT gen_random_uuid()::text FROM generate_series(1, 6)",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let [artist, group, creek, night, reprise, single] = <[String; 6]>::try_from(ids).unwrap();
+    let name = format!("Duo {}", &artist[..8]);
+    db.batch_execute(&format!(
+        "INSERT INTO mb_artist (mbid, name) VALUES ('{artist}', '{name}');
+         INSERT INTO mb_release_group (mbid, artist_mbid, name, type) VALUES ('{group}', '{artist}', 'Hours', 'Album');
+         INSERT INTO mb_release (mbid, title, artist_mbid, release_group_mbid, year) VALUES
+           ('{reprise}', 'Hours (Reprise)', '{artist}', '{group}', 2021), ('{single}', 'Hours (Single)', '{artist}', '{group}', 2021);
+         INSERT INTO mb_recording (mbid, title, duration_ms) VALUES ('{creek}', 'Creek', 9000), ('{night}', 'Night', 9000);
+         INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES
+           ('{reprise}', '{creek}', 1, 1), ('{reprise}', '{night}', 1, 2), ('{reprise}', '{creek}', 1, 3),
+           ('{single}', '{creek}', 1, 1);"
+    ))
+    .await
+    .unwrap();
+    let names = |title: &str, album: &str| Names {
+        title: title.into(),
+        artist: name.clone(),
+        album: album.into(),
+    };
+    let found = choices(
+        &db,
+        &[
+            names("Creek", "Hours (Reprise)"),
+            names("Night", "Hours (Reprise)"),
+            names("Creek", "Hours (Single)"),
+        ],
+    )
+    .await;
+    let at = |medium_no, track_no| {
+        Some(Place {
+            medium_no,
+            track_no,
+        })
+    };
+    let song = |release: &str, place| (creek.clone(), release.to_owned(), place);
+    let mut checked = Vec::new();
+    for songs in [
+        vec![song(&reprise, at(1, 1)), song(&reprise, at(1, 3))],
+        vec![song(&single, None)],
+        vec![song(&reprise, None)],
+        vec![song(&reprise, at(1, 2))],
+        vec![song(&reprise, at(2, 1))],
+    ] {
+        checked.push(on_releases(&db, &songs).await.unwrap());
+    }
+    db.batch_execute(&format!(
+        "DELETE FROM mb_release WHERE artist_mbid = '{artist}'; DELETE FROM mb_release_group WHERE artist_mbid = '{artist}';
+         DELETE FROM mb_artist WHERE mbid = '{artist}'; DELETE FROM mb_recording WHERE mbid IN ('{creek}', '{night}');"
+    ))
+    .await
+    .unwrap();
+    let rows: Vec<Row> = found.unwrap().into_iter().map(Row::from).collect();
+    let offered = |row: &Row| -> Vec<(String, Option<Place>)> {
+        (row.choices.iter())
+            .map(|c| (c.release_mbid.clone(), c.place))
+            .collect()
+    };
+    // The file names the edition but not the place, so neither place is picked for the member.
+    assert_eq!(rows[0].r#match, Match::Uncertain);
+    assert_eq!(
+        offered(&rows[0]),
+        [(reprise.clone(), at(1, 1)), (reprise.clone(), at(1, 3))]
+    );
+    assert_eq!(rows[1].r#match, Match::Matched);
+    assert_eq!(offered(&rows[1]), [(reprise.clone(), None)]);
+    assert_eq!(rows[2].r#match, Match::Matched);
+    assert_eq!(offered(&rows[2]), [(single.clone(), None)]);
+    // A confirmed row names a place the release lists the song at, or none when it lists it once.
+    assert_eq!(checked, [true, true, false, false, false]);
+}
+
+#[tokio::test]
+async fn an_owner_chooses_the_place_of_a_row_saved_without_one() {
+    let mut db = connect().await;
+    let id: String = db
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let (alice, bob) = (format!("pl-c-{id}"), format!("pl-d-{id}"));
+    seed_owner(&db, &alice).await;
+    seed_owner(&db, &bob).await;
+    let [creek, night, reprise, single] = [mbid(31), mbid(32), mbid(33), mbid(34)];
+    let song = |track: &str| ExportRow::Song {
+        track_mbid: track.into(),
+        release_mbid: reprise.clone(),
+        place: None,
+    };
+    // Rows as a build without places saved them: the release lists Creek at 1.1 and 1.3, every Creek row names neither.
+    let rows = vec![song(&creek), song(&night), song(&creek), song(&creek)];
+    let made = done(
+        &mut db,
+        &alice,
+        Command::ImportExport {
+            key: "export:prior".into(),
+            name: "Prior".into(),
+            rows,
+        },
+    )
+    .await;
+    let list = made["id"].as_str().unwrap().to_owned();
+    let places = |playlist: &Value| -> Vec<Value> {
+        (playlist["entries"].as_array().unwrap().iter())
+            .map(|e| e["place"].clone())
+            .collect()
+    };
+    let read = done(&mut db, &alice, Command::Read(&list)).await;
+    let ids: Vec<String> = (read["entries"].as_array().unwrap().iter())
+        .map(|e| e["id"].as_str().unwrap().to_owned())
+        .collect();
+    let at = |track_no| Place {
+        medium_no: 1,
+        track_no,
+    };
+    // `seen` is the place the page showed: the choice is saved only over that one.
+    let choose = |entry: &str, release: &str, seen: Option<i16>, track_no| Command::PlaceTrack {
+        id: &list,
+        entry: entry.into(),
+        track_mbid: creek.clone(),
+        release_mbid: release.into(),
+        seen: seen.map(at),
+        place: at(track_no),
+    };
+    let place = |track_no: i16| json!({"medium_no": 1, "track_no": track_no});
+
+    // Two pages show the same rows with no place. In each table the first page's choice is kept,
+    // and the second page, which still shows none, is refused without touching it.
+    done(&mut db, &alice, choose(&ids[2], &reprise, None, 3)).await;
+    assert!(is(
+        run(&mut db, &alice, choose(&ids[2], &reprise, None, 1)).await,
+        "conflict"
+    ));
+    done(&mut db, &alice, choose(&ids[0], &reprise, None, 1)).await;
+    assert!(is(
+        run(&mut db, &alice, choose(&ids[0], &reprise, None, 3)).await,
+        "conflict"
+    ));
+    let mut want = vec![place(1), Value::Null, place(3), Value::Null];
+    assert_eq!(
+        places(&done(&mut db, &alice, Command::Read(&list)).await),
+        want
+    );
+
+    // A change that names the place it replaces goes through; one that names an older place does not.
+    done(&mut db, &alice, choose(&ids[2], &reprise, Some(3), 1)).await;
+    done(&mut db, &alice, choose(&ids[0], &reprise, Some(1), 3)).await;
+    assert!(is(
+        run(&mut db, &alice, choose(&ids[2], &reprise, Some(3), 3)).await,
+        "conflict"
+    ));
+    assert!(is(
+        run(&mut db, &alice, choose(&ids[0], &reprise, Some(1), 1)).await,
+        "conflict"
+    ));
+    want = vec![place(3), Value::Null, place(1), Value::Null];
+    assert_eq!(
+        places(&done(&mut db, &alice, Command::Read(&list)).await),
+        want
+    );
+
+    // Another account cannot choose for it, and a choice made on a stale row changes nothing.
+    assert!(is(
+        run(&mut db, &bob, choose(&ids[3], &reprise, None, 1)).await,
+        "not_found"
+    ));
+    assert!(is(
+        run(&mut db, &alice, choose(&ids[3], &single, None, 1)).await,
+        "conflict"
+    ));
+    assert!(is(
+        run(&mut db, &alice, choose(&ids[1], &reprise, None, 1)).await,
+        "conflict"
+    ));
+    assert!(is(
+        run(&mut db, &alice, choose(&mbid(39), &reprise, None, 1)).await,
+        "conflict"
+    ));
+    assert_eq!(
+        places(&done(&mut db, &alice, Command::Read(&list)).await),
+        want
+    );
+
+    // The place stays with its row through a reorder.
+    done(&mut db, &alice, choose(&ids[3], &reprise, None, 1)).await;
+    done(&mut db, &alice, choose(&ids[3], &reprise, Some(1), 3)).await;
+    want[3] = place(3);
+    let order = vec![
+        ids[3].clone(),
+        ids[0].clone(),
+        ids[1].clone(),
+        ids[2].clone(),
+    ];
+    done(&mut db, &alice, Command::Reorder(&list, order)).await;
+    want.rotate_right(1);
+    assert_eq!(
+        places(&done(&mut db, &alice, Command::Read(&list)).await),
+        want
+    );
+    for user in [&alice, &bob] {
+        db.execute("DELETE FROM public.users WHERE id = $1", &[user])
+            .await
+            .unwrap();
+    }
+}

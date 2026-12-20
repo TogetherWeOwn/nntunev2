@@ -120,7 +120,8 @@ export function parseAlbum(value: unknown): AlbumDetail {
 	const body = obj(value) ?? {};
 	const head = album(obj(body.album) ?? {});
 	if (!head) throw new Error('Invalid album');
-	const tracks = rows(body.tracks, track).map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
+	// A later occurrence can make even the first track ambiguous. Read the whole edition.
+	const tracks = rows(body.tracks, track, Infinity).map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
 	return { album: head, tracks, versions: rows(body.versions, version) };
 }
 

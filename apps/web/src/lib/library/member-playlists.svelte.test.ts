@@ -88,6 +88,34 @@ it('sends writes to one playlist one after another', async () => {
 	expect(calls().slice(2)).toEqual([`DELETE /v1/me/playlists/a/tracks/${MBID(1)}`, 'PUT /v1/me/playlists/a/tracks/order']);
 });
 
+it('rejects a broken position instead of playing a different copy of the recording', async () => {
+	const store = await loaded([row('a', 'Road')]);
+	const entry = { id: MBID(1), track_mbid: MBID(1), release_mbid: MBID(9), place: { medium_no: 2 } };
+	fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', name: 'Road', is_public: false, track_mbids: [MBID(1)], entries: [entry] }));
+	await expect(store.read('a')).rejects.toThrow();
+	expect(store.entriesOf('a')).toBeUndefined();
+});
+
+it('keeps the repeats and unmatched rows of an imported playlist, and removes one position at a time', async () => {
+	const store = await loaded([row('a', 'Road', { track_count: 4 })]);
+	const slot = 'aaaaaaaa-0000-4000-8000-000000000001';
+	const entries = [
+		{ id: MBID(1), track_mbid: MBID(1), release_mbid: MBID(9) },
+		{ id: 'bbbbbbbb-0000-4000-8000-000000000002', title: 'Home demo', artist: 'Someone' },
+		{ id: slot, track_mbid: MBID(1), release_mbid: MBID(9) },
+		{ id: MBID(2), track_mbid: MBID(2) }
+	];
+	fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', name: 'Road', is_public: false, track_mbids: [MBID(1), MBID(2)], entries: [entries[0], entries[3]], positions: entries }));
+	await store.read('a');
+	expect(store.entriesOf('a')?.map(({ id }) => id)).toEqual(entries.map(({ id }) => id));
+	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(2)]);
+	fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+	await store.removeTrack('a', slot);
+	expect(calls().at(-1)).toBe(`DELETE /v1/me/playlists/a/tracks/${slot}`);
+	expect(store.entriesOf('a')?.map(({ id }) => id)).toEqual([MBID(1), entries[1]!.id, MBID(2)]);
+	expect(store.holds('a', MBID(1))).toBe(true);
+});
+
 it('moves device-local playlists to the account once the list has loaded, and drops them only after it says yes', async () => {
 	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1), MBID(1), 'queue-id'] }];
 	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [] })).mockResolvedValueOnce(new Response(null, { status: 500 }));
@@ -117,4 +145,50 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	await store.create({ name: store.freeName('Liked Songs'), tracks: [MBID(2), MBID(1)] });
 	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', tracks: [{ track_mbid: MBID(2) }, { track_mbid: MBID(1) }] });
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
+});
+
+it('chooses the place of one row saved without one, and reads the list again when that row has changed', async () => {
+	const store = await loaded([row('a', 'Road', { track_count: 3 })]);
+	const [first, repeat] = ['aaaaaaaa-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-000000000002'];
+	const entries = [
+		{ id: MBID(1), track_mbid: MBID(1), release_mbid: MBID(9) },
+		{ id: first, track_mbid: MBID(1), release_mbid: MBID(9) },
+		{ id: repeat, track_mbid: MBID(1), release_mbid: MBID(9) }
+	];
+	fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', name: 'Road', is_public: false, track_mbids: [MBID(1)], entries }));
+	await store.read('a');
+	fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+	expect(await store.placeTrack('a', first, { medium_no: 1, track_no: 3 })).toBe(true);
+	expect(calls().at(-1)).toBe(`PUT /v1/me/playlists/a/tracks/${first}`);
+	expect(bodyOf(2)).toEqual({ track_mbid: MBID(1), release_mbid: MBID(9), seen: null, place: { medium_no: 1, track_no: 3 } });
+	expect(store.entriesOf('a')?.map((entry) => entry.place ?? null)).toEqual([null, { medium_no: 1, track_no: 3 }, null]);
+	// A change names the place it replaces, so the server keeps a choice another page made since.
+	fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+	expect(await store.placeTrack('a', first, { medium_no: 1, track_no: 1 })).toBe(true);
+	expect(bodyOf(3)).toMatchObject({ seen: { medium_no: 1, track_no: 3 }, place: { medium_no: 1, track_no: 1 } });
+	// The row went in another tab: nothing is guessed, and the playlist is read again.
+	fetchMock.mockResolvedValueOnce(Response.json({ code: 'conflict', message: 'the list has changed' }, { status: 409 }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Road', { track_count: 2 })] }));
+	expect(await store.placeTrack('a', repeat, { medium_no: 1, track_no: 1 })).toBe(false);
+	expect((await toasts()).at(-1)?.message).toBe('We couldn’t save that choice.');
+	expect(store.entriesOf('a')).toBeUndefined();
+});
+
+it('opens every occurrence together and rejects a page from a concurrent edit', async () => {
+	const store = await loaded([row('a', 'Road', { track_count: 3 })]);
+	const song = { id: MBID(1), track_mbid: MBID(1), release_mbid: MBID(9), place: { medium_no: 2, track_no: 1 } };
+	const header = { ...row('a', 'Road', { track_count: 3 }), track_mbids: [song.id], revision: 'original' };
+	const first = { ...header, offset: 0, entries: [song, { id: MBID(2), title: 'Episode' }] };
+	const last = { ...header, offset: 2, entries: [{ ...song, id: MBID(3), place: { medium_no: 1, track_no: 1 } }] };
+	for (const bad of [{ revision: 'edited' }, { offset: 1 }, { entries: [] }]) {
+		fetchMock.mockResolvedValueOnce(Response.json(first)).mockResolvedValueOnce(Response.json({ ...last, ...bad }));
+		await expect(store.read('a')).rejects.toThrow();
+		expect(store.entriesOf('a')).toBeUndefined();
+	}
+	fetchMock.mockResolvedValueOnce(Response.json(first)).mockResolvedValueOnce(Response.json(last));
+	await store.read('a');
+	expect(calls().slice(-2)).toEqual(['GET /v1/me/playlists/a?positions=0', 'GET /v1/me/playlists/a?positions=2']);
+	expect(store.entriesOf('a')?.map((e) => [e.id, e.title, e.place?.medium_no])).toEqual([
+		[MBID(1), null, 2], [MBID(2), 'Episode', undefined], [MBID(3), null, 1]
+	]);
 });

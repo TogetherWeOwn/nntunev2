@@ -5,9 +5,21 @@ export interface PlaylistSummary {
 	id: string; name: string; description: string; is_public: boolean; folder_id: string | null;
 	track_count: number; cover_url: string | null; updated_at: number;
 }
+/** Disc and track number on a release, kept when the release lists a song more than once. */
 export interface Place { medium_no: number; track_no: number }
-export interface PlaylistEntry { id: string; track_mbid: string; release_mbid: string | null; place: Place | null }
-export interface PlaylistDetail extends PlaylistSummary { track_mbids: string[]; entries?: PlaylistEntry[] }
+/** One position in a playlist. `id` is the recording for a song added once, else the row's own id. */
+export interface PlaylistEntry {
+	id: string; track_mbid: string | null; release_mbid: string | null; place?: Place; title: string | null; artist: string | null; album: string | null;
+}
+export interface PlaylistDetail extends PlaylistSummary { track_mbids: string[]; entries: PlaylistEntry[] }
+/** A row of a playlist from another service, as its file names it. */
+export interface ExportNames { title: string; artist: string; album: string }
+export interface ImportChoice {
+	track_mbid: string; release_mbid: string; place?: Place; title: string; artist: string; album: string; year: number | null;
+	duration_ms: number | null; track_count: number; disc_count: number; country: string | null; available: boolean; edition_label?: 'clean' | 'explicit';
+}
+export interface ImportPreviewRow { match: 'matched' | 'uncertain' | 'not_found'; choices: ImportChoice[] }
+export type ImportRow = { track_mbid: string; release_mbid: string; place?: Place } | ExportNames;
 export interface PlaylistLibrary { folders: PlaylistFolder[]; playlists: PlaylistSummary[] }
 export type PlaylistPatch = Partial<Pick<PlaylistSummary, 'name' | 'description' | 'is_public' | 'folder_id'>>;
 export interface LocalPlaylist { local_id: string; name: string; track_mbids: string[] }
@@ -36,20 +48,54 @@ function toPlaylist(value: unknown): PlaylistSummary | null {
 	};
 }
 
+const song = (mbid: string): PlaylistEntry => ({ id: mbid, track_mbid: mbid, release_mbid: null, title: null, artist: null, album: null });
+const optional = (value: unknown) => (text(value) ? value : null);
+const position = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 32767;
+const placeOf = (value: unknown): Place | undefined => {
+	const place = record(value);
+	return place && position(place.medium_no) && position(place.track_no) ? { medium_no: place.medium_no, track_no: place.track_no } : undefined;
+};
+
+function toEntry(value: unknown): PlaylistEntry | null {
+	const row = record(value);
+	if (!row || !isNonEmptyString(row.id)) return null;
+	if (row.track_mbid != null && !text(row.track_mbid)) return null;
+	if (row.release_mbid != null && !text(row.release_mbid)) return null;
+	if (row.place != null && (!row.release_mbid || !placeOf(row.place))) return null;
+	const entry = {
+		id: row.id, track_mbid: optional(row.track_mbid), release_mbid: optional(row.release_mbid), ...(placeOf(row.place) && { place: placeOf(row.place) }),
+		title: optional(row.title), artist: optional(row.artist), album: optional(row.album)
+	};
+	return entry.track_mbid || entry.title ? entry : null;
+}
+
 function toPlaylistDetail(value: unknown, status: number): PlaylistDetail {
-	const head = toPlaylist(value), mbids = record(value)?.track_mbids;
+	const head = toPlaylist(value), mbids = record(value)?.track_mbids, listed = record(value)?.positions ?? record(value)?.entries;
 	if (!head || !Array.isArray(mbids) || !mbids.every(text)) throw invalidPlaylists(status);
-	const entries = record(value)?.entries;
-	if (entries === undefined) return { ...head, track_mbids: mbids };
-	if (!Array.isArray(entries) || entries.length !== mbids.length) throw invalidPlaylists(status);
-	const rows = entries.map((item, index): PlaylistEntry => {
-		const row = record(item), mbid = mbids[index]!;
-		if (!row || row.id !== mbid || row.track_mbid !== mbid || !(row.release_mbid === null || text(row.release_mbid))) throw invalidPlaylists(status);
-		const place = record(row.place);
-		if (row.place != null && (!row.release_mbid || !place || !Number.isInteger(place.medium_no) || !Number.isInteger(place.track_no))) throw invalidPlaylists(status);
-		return { id: mbid, track_mbid: mbid, release_mbid: row.release_mbid, place: place ? { medium_no: Number(place.medium_no), track_no: Number(place.track_no) } : null };
-	});
-	return { ...head, track_mbids: mbids, entries: rows };
+	if (listed !== undefined && !Array.isArray(listed)) throw invalidPlaylists(status);
+	const entries = listed ? listed.map(toEntry) : mbids.map(song);
+	if (!entries.every((entry) => entry !== null) || new Set(entries.map((entry) => entry.id)).size !== entries.length) throw invalidPlaylists(status);
+	const originals = entries.filter((entry) => entry.id === entry.track_mbid);
+	if (originals.length !== mbids.length || originals.some((entry, i) => entry.id !== mbids[i])) throw invalidPlaylists(status);
+	return { ...head, track_mbids: mbids, entries };
+}
+
+function toChoice(value: unknown): ImportChoice | null {
+	const row = record(value);
+	if (!row || ![row.track_mbid, row.release_mbid, row.title, row.artist, row.album].every(text) || typeof row.available !== 'boolean' || (row.place != null && !placeOf(row.place))) return null;
+	const number = (field: unknown) => (typeof field === 'number' ? field : null);
+	return {
+		track_mbid: row.track_mbid as string, release_mbid: row.release_mbid as string, ...(placeOf(row.place) && { place: placeOf(row.place) }), title: row.title as string,
+		artist: row.artist as string, album: row.album as string, year: number(row.year), duration_ms: number(row.duration_ms),
+		track_count: number(row.track_count) ?? 0, disc_count: number(row.disc_count) ?? 1, country: typeof row.country === 'string' ? row.country : null, available: row.available,
+		edition_label: row.edition_label === 'clean' || row.edition_label === 'explicit' ? row.edition_label : undefined
+	};
+}
+
+function toPreviewRow(value: unknown): ImportPreviewRow | null {
+	const row = record(value), choices = Array.isArray(row?.choices) ? row.choices.map(toChoice) : null;
+	if (!row || !['matched', 'uncertain', 'not_found'].includes(row.match as string) || !choices?.every((choice) => choice)) return null;
+	return { match: row.match as ImportPreviewRow['match'], choices: choices as ImportChoice[] };
 }
 
 const PLAYLISTS = '/v1/me/playlists';
@@ -75,12 +121,36 @@ export class PlaylistClient extends ApiClient {
 		return row;
 	}
 
-	async readPlaylist(id: string, signal?: AbortSignal): Promise<PlaylistDetail> {
-		return toPlaylistDetail(await this.get<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}`, undefined, signal), 200);
+	// Older APIs ignore the query and return a complete detail. Large responses
+	// from a paging API must describe one consistent ordering before we expose it.
+	private async readDetail(path: string, signal?: AbortSignal): Promise<PlaylistDetail> {
+		const read = async (offset: number) => record(await this.get<unknown>(`${path}?positions=${offset}`, undefined, signal));
+		const first = await read(0);
+		if (!first || first.revision === undefined) return toPlaylistDetail(first, 200);
+		const { revision, track_count: count } = first;
+		if (!isNonEmptyString(revision) || !position(count) || count > 5000) throw invalidPlaylists(200);
+		const entries: unknown[] = [];
+		let page = first;
+		// 5,000 rows of three 300-character labels fit well within 32 pages
+		// even at four UTF-8 bytes per character. Bound a faulty server too.
+		for (let n = 0; n < 32; n++) {
+			if (page.id !== first.id || page.revision !== revision || page.offset !== entries.length || page.track_count !== count ||
+				!Array.isArray(page.entries) || !page.entries.length || entries.length + page.entries.length > count) throw invalidPlaylists(200);
+			entries.push(...page.entries);
+			if (entries.length === count) return toPlaylistDetail({ ...first, entries }, 200);
+			const next = await read(entries.length);
+			if (!next) throw invalidPlaylists(200);
+			page = next;
+		}
+		throw invalidPlaylists(200);
 	}
 
-	async readPublicPlaylist(id: string, signal?: AbortSignal): Promise<PlaylistDetail> {
-		return toPlaylistDetail(await this.get<unknown>(`/v1/public-playlists/${encodeURIComponent(id)}`, undefined, signal), 200);
+	readPlaylist(id: string, signal?: AbortSignal): Promise<PlaylistDetail> {
+		return this.readDetail(`${PLAYLISTS}/${encodeURIComponent(id)}`, signal);
+	}
+
+	readPublicPlaylist(id: string, signal?: AbortSignal): Promise<PlaylistDetail> {
+		return this.readDetail(`/v1/public-playlists/${encodeURIComponent(id)}`, signal);
 	}
 
 	async searchPublicPlaylists(q: string, limit: number, signal?: AbortSignal): Promise<PlaylistSummary[]> {
@@ -114,6 +184,11 @@ export class PlaylistClient extends ApiClient {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/${encodeURIComponent(mbid)}`, 'DELETE');
 	}
 
+	/** Chooses the place of one row, which must still hold this song on this release and the place `seen`, null for none. */
+	async placePlaylistTrack(id: string, entry: string, song: { track_mbid: string; release_mbid: string; seen: Place | null; place: Place }): Promise<void> {
+		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/${encodeURIComponent(entry)}`, 'PUT', song);
+	}
+
 	async reorderPlaylistTracks(id: string, track_mbids: readonly string[]): Promise<void> {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/order`, 'PUT', { track_mbids });
 	}
@@ -144,5 +219,21 @@ export class PlaylistClient extends ApiClient {
 
 	async importPlaylists(playlists: readonly LocalPlaylist[]): Promise<void> {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/import`, 'POST', { playlists });
+	}
+
+	/** Reads only. `playlist_id` names the playlist this file already made, if any. */
+	async previewImport(source: string, rows: readonly ExportNames[], signal?: AbortSignal): Promise<{ preview: string; playlist_id: string | null; rows: ImportPreviewRow[] }> {
+		const body = record(await this.request<unknown>(`${PLAYLISTS}/import/preview`, {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source, rows }), signal
+		}));
+		const found = Array.isArray(body?.rows) ? body.rows.map(toPreviewRow) : null;
+		if (!body || !isNonEmptyString(body.preview) || !found?.every((row) => row) || found.length !== rows.length) throw invalidPlaylists(200);
+		return { preview: body.preview, playlist_id: isNonEmptyString(body.playlist_id) ? body.playlist_id : null, rows: found as ImportPreviewRow[] };
+	}
+
+	async confirmImport(source: string, name: string, rows: readonly ImportRow[], preview: string): Promise<{ id: string; created: boolean }> {
+		const body = record(await this.playlistJson<unknown>(`${PLAYLISTS}/import/confirm`, 'POST', { source, name, rows, preview }));
+		if (!body || !isNonEmptyString(body.id) || typeof body.created !== 'boolean') throw invalidPlaylists(200);
+		return { id: body.id, created: body.created };
 	}
 }

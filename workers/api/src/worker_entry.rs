@@ -5421,6 +5421,46 @@ impl Store for PgStore {
         .await
     }
 
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn playlist_import_choices(
+        &self,
+        rows: &[crate::playlist_import::Names],
+    ) -> Result<Vec<Vec<crate::playlist_import::Choice>>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                crate::playlist_import::choices(&tx, rows)
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.playlist_import"))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn recordings_on_releases(
+        &self,
+        songs: &[(String, String, Option<crate::member_playlists::Place>)],
+    ) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let db = self.connect_mirror().await?;
+                crate::playlist_import::on_releases(&db, songs)
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.playlist_import"))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn hidden_list(
         &self,
         user_id: &str,
@@ -11286,7 +11326,9 @@ pub(crate) fn route_path(
             if matches!(
                 crate::native_rest::playlist_route(path),
                 Some(
-                    crate::native_rest::PlaylistRoute::Recommendations(_)
+                    crate::native_rest::PlaylistRoute::Playlist(_)
+                        | crate::native_rest::PlaylistRoute::Public(_)
+                        | crate::native_rest::PlaylistRoute::Recommendations(_)
                         | crate::native_rest::PlaylistRoute::Search
                 )
             ) => {}

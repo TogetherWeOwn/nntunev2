@@ -1,9 +1,10 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiError } from '../api/client.js';
 import {
-	PlaylistClient, type LocalPlaylist, type NewSong, type PlaylistDetail, type PlaylistFolder, type PlaylistLibrary, type PlaylistPatch, type PlaylistSummary
+	PlaylistClient, type ImportRow, type LocalPlaylist, type NewSong, type PlaylistDetail, type PlaylistEntry, type PlaylistFolder,
+	type PlaylistLibrary, type PlaylistPatch, type PlaylistSummary, type Place
 } from '../api/playlist-client.js';
-import { observeAccountSession } from '../auth-fence.js';
+import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
 import { pushToast } from '../shell/toasts.js';
 import { saved } from './saved.svelte.js';
@@ -15,7 +16,7 @@ export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
 
 const cleanName = (name: string) => name.trim().slice(0, MAX_PLAYLIST_NAME);
 const now = () => Math.floor(Date.now() / 1000);
-
+const song = (mbid: string): PlaylistEntry => ({ id: mbid, track_mbid: mbid, release_mbid: null, title: null, artist: null, album: null });
 /** Each song once, a bare recording as one that names no edition. */
 function songsOf(items: readonly (string | NewSong)[] = []): NewSong[] {
 	const songs = new Map<string, NewSong>();
@@ -25,14 +26,16 @@ function songsOf(items: readonly (string | NewSong)[] = []): NewSong[] {
 	}
 	return [...songs.values()];
 }
+const entryOf = ({ track_mbid, release_mbid, place }: NewSong): PlaylistEntry => ({ ...song(track_mbid), release_mbid: release_mbid ?? null, place });
+const recordings = (entries: readonly PlaylistEntry[]) => [...new Set(entries.flatMap(({ track_mbid }) => (track_mbid ? [track_mbid] : [])))];
 
 function createMemberPlaylists() {
 	let playlists = $state.raw<PlaylistSummary[]>([]);
 	let folders = $state.raw<PlaylistFolder[]>([]);
 	let status = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
-	let tracks = $state.raw<ReadonlyMap<string, readonly string[]>>(new Map());
-	const setTracks = (id: string, order: readonly string[]) => (tracks = new Map(tracks).set(id, order));
-	const dropTracks = (id: string) => (tracks = new Map([...tracks].filter(([key]) => key !== id)));
+	let entries = $state.raw<ReadonlyMap<string, readonly PlaylistEntry[]>>(new Map());
+	const setEntries = (id: string, list: readonly PlaylistEntry[]) => (entries = new Map(entries).set(id, list));
+	const dropTracks = (id: string) => (entries = new Map([...entries].filter(([key]) => key !== id)));
 	let epoch = 0;
 	let loading: Promise<void> | undefined;
 	let refreshing: Promise<void> | undefined;
@@ -45,13 +48,13 @@ function createMemberPlaylists() {
 		folders = [];
 		status = 'idle';
 		loading = refreshing = undefined;
-		tracks = new Map();
+		entries = new Map();
 	});
 
-	async function client() {
+	async function client(expected?: AccountSession) {
 		account.prepare();
 		const owner = await account.capture();
-		if (!owner) throw new Error('No account session');
+		if (!owner || (expected && owner !== expected)) throw new DOMException('Session changed', 'AbortError');
 		return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	}
 
@@ -177,14 +180,15 @@ function createMemberPlaylists() {
 		freeName,
 		load,
 		client,
-		tracksOf: (id: string): readonly string[] | undefined => tracks.get(id),
-		holds: (id: string, mbid: string) => tracks.get(id)?.includes(mbid) ?? false,
+		entriesOf: (id: string): readonly PlaylistEntry[] | undefined => entries.get(id),
+		tracksOf: (id: string): readonly string[] | undefined => { const list = entries.get(id); return list && recordings(list); },
+		holds: (id: string, mbid: string) => entries.get(id)?.some((entry) => entry.track_mbid === mbid) ?? false,
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
 			const api = await client();
 			try {
 				const playlist = await api.readPlaylist(id, signal);
-				setTracks(id, playlist.track_mbids);
+				setEntries(id, playlist.entries);
 				if (!playlists.some((row) => row.id === id)) playlists = [playlist, ...playlists];
 				return { own: true, playlist };
 			} catch (cause) {
@@ -206,13 +210,13 @@ function createMemberPlaylists() {
 		async create(options: { name?: string; tracks?: readonly (string | NewSong)[]; folder?: string } = {}): Promise<PlaylistSummary | undefined> {
 			const at = epoch;
 			try {
-				const songs = songsOf(options.tracks);
+				const tracks = songsOf(options.tracks);
 				const row = await (await client()).createPlaylist({
-					name: options.name ?? newName(), ...(songs.length && { tracks: songs }), ...(options.folder && { folder_id: options.folder })
+					name: options.name ?? newName(), ...(tracks.length && { tracks }), ...(options.folder && { folder_id: options.folder })
 				});
 				if (at !== epoch) return;
 				playlists = [row, ...playlists];
-				setTracks(row.id, songs.map((song) => song.track_mbid));
+				setEntries(row.id, tracks.map(entryOf));
 				return row;
 			} catch (cause) {
 				fail(cause, 'We couldn’t make that playlist.');
@@ -245,26 +249,26 @@ function createMemberPlaylists() {
 			}
 		},
 
+		/** Adds songs as the page had them: a song keeps the edition it played or showed. */
 		async add(id: string, items: readonly (string | NewSong)[]): Promise<boolean> {
 			const songs = songsOf(items);
 			if (!songs.length) {
 				pushToast('That song can’t go in a playlist.');
 				return false;
 			}
-			const have = tracks.get(id);
-			const fresh = have ? songs.filter((song) => !have.includes(song.track_mbid)) : songs;
+			const have = entries.get(id);
+			const fresh = have ? songs.filter((item) => !have.some((entry) => entry.track_mbid === item.track_mbid)) : songs;
 			if (!fresh.length) {
 				pushToast(`Already in ${nameOf(id)}`);
 				return true;
 			}
 			const sent = await change('We couldn’t add that song.', () => {
 				if (have) {
-					setTracks(id, [...have, ...fresh.map((song) => song.track_mbid)]);
+					setEntries(id, [...have, ...fresh.map(entryOf)]);
 					patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + fresh.length });
 				}
 			}, (api) => api.addPlaylistTracks(id, fresh), id);
 			if (sent) {
-				// Read back the authoritative edition and position of any new copy.
 				if (have && fresh.some((song) => song.track_id || song.release_mbid)) dropTracks(id);
 				pushToast(`Added to ${nameOf(id)}`);
 				void refresh();
@@ -272,16 +276,42 @@ function createMemberPlaylists() {
 			return sent;
 		},
 
-		removeTrack(id: string, mbid: string) {
-			const have = tracks.get(id);
+		/** Removes one position: `entry` is its id, which for a song added once is its recording. */
+		removeTrack(id: string, entry: string) {
+			const have = entries.get(id);
 			return change('We couldn’t remove that song.', () => {
-				if (have) setTracks(id, have.filter((entry) => entry !== mbid));
+				if (have) setEntries(id, have.filter((row) => row.id !== entry));
 				patchRow(id, { track_count: Math.max(0, (playlists.find((row) => row.id === id)?.track_count ?? 1) - 1) });
-			}, (api) => api.removePlaylistTrack(id, mbid), id);
+			}, (api) => api.removePlaylistTrack(id, entry), id);
 		},
 
+		/** Chooses which of its release's places a row plays, for a song the release lists more than once. */
+		placeTrack(id: string, entry: string, place: Place) {
+			const have = entries.get(id), row = have?.find((item) => item.id === entry);
+			if (!have || !row?.track_mbid || !row.release_mbid) return Promise.resolve(false);
+			const song = { track_mbid: row.track_mbid, release_mbid: row.release_mbid, seen: row.place ?? null, place };
+			return change('We couldn’t save that choice.', () => setEntries(id, have.map((item) => (item === row ? { ...row, place } : item))),
+				(api) => api.placePlaylistTrack(id, entry, song), id);
+		},
+
+		/** `order` lists every entry id in its new place. */
 		reorderTracks(id: string, order: readonly string[]) {
-			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => api.reorderPlaylistTracks(id, order), id);
+			const have = new Map(entries.get(id)?.map((entry) => [entry.id, entry]));
+			const next = order.flatMap((key) => have.get(key) ?? []);
+			return change('We couldn’t save the new order.', () => next.length === order.length && setEntries(id, next),
+				(api) => api.reorderPlaylistTracks(id, order), id);
+		},
+
+		/** Makes the playlist from a file, or finds the one this file already made. */
+		async importExport(source: string, name: string, rows: readonly ImportRow[], api: PlaylistClient, receipt: string): Promise<{ id: string; created: boolean } | undefined> {
+			const at = epoch;
+			try {
+				const made = await api.confirmImport(source, cleanName(name) || 'Imported playlist', rows, receipt);
+				if (at === epoch) await refresh();
+				return at === epoch ? made : undefined;
+			} catch (cause) {
+				if (at === epoch) fail(cause, 'We couldn’t import that playlist.');
+			}
 		},
 
 		async setCover(id: string, cover: Blob | null) {
