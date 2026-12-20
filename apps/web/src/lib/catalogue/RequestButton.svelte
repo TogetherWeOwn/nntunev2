@@ -1,8 +1,3 @@
-<script module lang="ts">
-	import { SvelteSet } from 'svelte/reactivity';
-	const requested = new SvelteSet<string>();
-</script>
-
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
@@ -14,33 +9,44 @@
 	import { nextUtcMonthStart } from '../billing/planLimit.js';
 
 	let { kind, mbid, release, place, title, round = false, label = 'Request', compactOnMobile = true }: { kind: TrackRequestKind; mbid: string; release?: string; place?: { medium_no: number; track_no: number }; title: string; round?: boolean; label?: string; compactOnMobile?: boolean } = $props();
-	const key = $derived(`${kind}:${mbid.toLowerCase()}`);
+	const selection = $derived({ kind, mbid, release, place: place && { ...place } });
+	let requested = $state.raw<typeof selection>();
 	const unavailable = 'Track requests aren’t available right now.';
 	let busy = $state(false);
-	let failure = $state<{ message: string; reference?: string }>();
+	let failure = $state.raw<{ target: typeof selection; message: string; reference?: string }>();
 	let abort: AbortController | undefined;
-	const account = observeAccountSession(() => abort?.abort());
+	const account = observeAccountSession(() => {
+		abort?.abort();
+		requested = undefined;
+		failure = undefined;
+	});
 	onDestroy(() => { abort?.abort(); account.dispose(); });
 
 	async function ask() {
 		if (busy) return;
+		const target = selection;
 		busy = true;
 		failure = undefined;
 		const { signal } = (abort = new AbortController());
 		try {
 			const owner = await account.capture();
-			if (!owner) return void (failure = { message: unavailable });
+			if (signal.aborted) return;
+			if (!owner) return void (failure = { target, message: unavailable });
 			const options = { baseUrl: PUBLIC_API_BASE_URL };
 			const binding = await new ApiClient({ ...options, session: { owner } }).readSessionBinding(signal);
 			const client = new ApiClient({ ...options, session: { owner, binding } });
 			const summary = await client.readTrackRequests(signal);
-			if (!summary.eligible) return void (failure = { message: unavailable });
-			if (summary.requests.some((row) => row.status === 'open' && `${row.kind}:${row.mbid}` === key)) return void requested.add(key);
-			if (quotaSpent(summary.quota)) return void (failure = { message: spentMessage(summary.quota, nextUtcMonthStart()) });
-			await client.createTrackRequest(kind, mbid, signal, release, place);
-			requested.add(key);
+			if (signal.aborted || !owner.isCurrent()) return;
+			if (!summary.eligible) return void (failure = { target, message: unavailable });
+			// The summary omits release and position. Only the write can confirm an exact
+			// duplicate, which the server still accepts when the monthly quota is spent.
+			const open = summary.requests.some((row) => row.status === 'open' && row.kind === target.kind && row.mbid === target.mbid.toLowerCase());
+			if (open && !target.release) return void (requested = target);
+			if (!open && quotaSpent(summary.quota)) return void (failure = { target, message: spentMessage(summary.quota, nextUtcMonthStart()) });
+			await client.createTrackRequest(target.kind, target.mbid, signal, target.release, target.place);
+			if (!signal.aborted && owner.isCurrent()) requested = target;
 		} catch (cause) {
-			if (!signal.aborted) failure = { message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };
+			if (!signal.aborted) failure = { target, message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };
 		} finally {
 			busy = false;
 		}
@@ -48,7 +54,7 @@
 </script>
 
 <span class="request" class:round>
-	{#if requested.has(key)}
+	{#if requested === selection}
 		<span class="state" role="status">
 			{#if round}<Icon name="check" size={20} /><span class="nt-visually-hidden">Requested: {title}</span>{:else}Requested{/if}
 		</span>
@@ -57,7 +63,7 @@
 			<Icon name="download" size={round ? 20 : 16} />{#if !round}<span class:compactOnMobile>{label}</span>{/if}
 		</button>
 	{/if}
-	{#if failure}
+	{#if failure?.target === selection}
 		<span class="failure" role="alert">{failure.message}{#if failure.reference} <ErrorReference reference={failure.reference} />{/if}</span>
 	{/if}
 </span>

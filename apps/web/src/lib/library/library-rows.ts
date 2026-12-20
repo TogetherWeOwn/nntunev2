@@ -23,6 +23,16 @@ export function rowFromCatalogue(target: string, track: CatalogueTrack, saved?: 
 	};
 }
 
+// A private row plays by copy ID. An ordinary multi-song row already names
+// its recording in id, so never pick an arbitrary entry from the list.
+function libraryRecording(item: LibraryItem): string | undefined {
+	const ids = item.recording_mbids;
+	if (Array.isArray(ids) && ids.length === 1 && typeof ids[0] === 'string' && MBID.test(ids[0])) return ids[0];
+	if (item.occurrence_key === `private:${item.id}`) return;
+	if (ids === undefined) return item.id;
+	if (Array.isArray(ids) && ids.some((id) => typeof id === 'string' && id.toLowerCase() === item.id.toLowerCase())) return item.id;
+}
+
 export function rowsFromLibrary(items: readonly LibraryItem[]): TrackRow[] {
 	return items.map((item) => {
 		const release = typeof item.release === 'string' && item.release.trim() ? item.release : null;
@@ -33,7 +43,7 @@ export function rowsFromLibrary(items: readonly LibraryItem[]): TrackRow[] {
 		return {
 			key: libraryItemKey(item),
 			id: item.id,
-			recordingMbid: item.id,
+			recordingMbid: libraryRecording(item),
 			...(typeof item.artist_mbid === 'string' && { artistMbid: item.artist_mbid }),
 			title: displayTitle(item),
 			artist: displayArtist(item),

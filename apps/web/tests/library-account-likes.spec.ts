@@ -149,6 +149,34 @@ test('a liked song that is no longer among the newest is looked up in the catalo
 	await expect(row.getByRole('button', { name: /^\d+\. Play Older Favourite$/ })).toHaveCount(0);
 });
 
+test('an open recording request cannot confirm a different disc in Liked Songs', async ({ page }) => {
+	await seedLibrary(page);
+	const mbid = 'abcd0000-0000-4000-8000-000000000008';
+	const place = { medium_no: 2, track_no: 1 };
+	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes([
+		{ ...likedTrack, target_id: mbid, release_mbid: RELEASE, place }
+	]) }));
+	await page.route(`**/v1/tracks/${mbid}?release=${RELEASE}&disc=2&track=1`, (route) => route.fulfill({ json: {
+		mbid, title: 'Reprise', available: false, release_mbid: RELEASE, ...place
+	} }));
+	await page.route('**/v1/me/track-requests', (route) => route.fulfill({ json: {
+		session_binding: BINDING, eligible: true, quota: { limit: 1, used: 1, remaining: 0, resets_at: 1_800_000_000 },
+		requests: [{ id: 'existing', kind: 'recording', mbid, artist_name: null, title: 'Reprise',
+			status: 'open', created_at: likedTrack.created_at, resolved_at: null, supporters: 1 }]
+	} }));
+	const sent: unknown[] = [];
+	await page.route('**/v1/track-requests', (route) => {
+		sent.push(route.request().postDataJSON());
+		return route.fulfill({ status: 409, json: { code: 'conflict' } });
+	});
+	await page.goto('/library/liked');
+	const row = page.getByRole('main').getByRole('listitem');
+	await row.getByRole('button', { name: 'Request Reprise' }).click();
+	await expect(row.getByRole('alert')).toBeVisible();
+	await expect(row.getByText('Requested', { exact: true })).toHaveCount(0);
+	expect(sent).toEqual([{ kind: 'recording', mbid, release_mbid: RELEASE, place }]);
+});
+
 test('making a playlist keeps the saved positions of unavailable Liked Songs', async ({ page }) => {
 	await seedLibrary(page);
 	await installPlaylistMocks(page);
