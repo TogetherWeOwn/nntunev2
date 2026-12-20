@@ -1139,7 +1139,7 @@ async fn an_owner_chooses_the_place_of_a_row_saved_without_one() {
         track_no,
     };
     // `seen` is the place the page showed: the choice is saved only over that one.
-    let choose = |entry: &str, release: &str, seen: Option<i16>, track_no| Command::PlaceTrack {
+    let assign = |entry: &str, release: &str, seen: Option<i16>, track_no| Command::PlaceTrack {
         id: &list,
         entry: entry.into(),
         track_mbid: creek.clone(),
@@ -1151,14 +1151,14 @@ async fn an_owner_chooses_the_place_of_a_row_saved_without_one() {
 
     // Two pages show the same rows with no place. In each table the first page's choice is kept,
     // and the second page, which still shows none, is refused without touching it.
-    done(&mut db, &alice, choose(&ids[2], &reprise, None, 3)).await;
+    done(&mut db, &alice, assign(&ids[2], &reprise, None, 3)).await;
     assert!(is(
-        run(&mut db, &alice, choose(&ids[2], &reprise, None, 1)).await,
+        run(&mut db, &alice, assign(&ids[2], &reprise, None, 1)).await,
         "conflict"
     ));
-    done(&mut db, &alice, choose(&ids[0], &reprise, None, 1)).await;
+    done(&mut db, &alice, assign(&ids[0], &reprise, None, 1)).await;
     assert!(is(
-        run(&mut db, &alice, choose(&ids[0], &reprise, None, 3)).await,
+        run(&mut db, &alice, assign(&ids[0], &reprise, None, 3)).await,
         "conflict"
     ));
     let mut want = vec![place(1), Value::Null, place(3), Value::Null];
@@ -1168,14 +1168,14 @@ async fn an_owner_chooses_the_place_of_a_row_saved_without_one() {
     );
 
     // A change that names the place it replaces goes through; one that names an older place does not.
-    done(&mut db, &alice, choose(&ids[2], &reprise, Some(3), 1)).await;
-    done(&mut db, &alice, choose(&ids[0], &reprise, Some(1), 3)).await;
+    done(&mut db, &alice, assign(&ids[2], &reprise, Some(3), 1)).await;
+    done(&mut db, &alice, assign(&ids[0], &reprise, Some(1), 3)).await;
     assert!(is(
-        run(&mut db, &alice, choose(&ids[2], &reprise, Some(3), 3)).await,
+        run(&mut db, &alice, assign(&ids[2], &reprise, Some(3), 3)).await,
         "conflict"
     ));
     assert!(is(
-        run(&mut db, &alice, choose(&ids[0], &reprise, Some(1), 1)).await,
+        run(&mut db, &alice, assign(&ids[0], &reprise, Some(1), 1)).await,
         "conflict"
     ));
     want = vec![place(3), Value::Null, place(1), Value::Null];
@@ -1186,19 +1186,19 @@ async fn an_owner_chooses_the_place_of_a_row_saved_without_one() {
 
     // Another account cannot choose for it, and a choice made on a stale row changes nothing.
     assert!(is(
-        run(&mut db, &bob, choose(&ids[3], &reprise, None, 1)).await,
+        run(&mut db, &bob, assign(&ids[3], &reprise, None, 1)).await,
         "not_found"
     ));
     assert!(is(
-        run(&mut db, &alice, choose(&ids[3], &single, None, 1)).await,
+        run(&mut db, &alice, assign(&ids[3], &single, None, 1)).await,
         "conflict"
     ));
     assert!(is(
-        run(&mut db, &alice, choose(&ids[1], &reprise, None, 1)).await,
+        run(&mut db, &alice, assign(&ids[1], &reprise, None, 1)).await,
         "conflict"
     ));
     assert!(is(
-        run(&mut db, &alice, choose(&mbid(39), &reprise, None, 1)).await,
+        run(&mut db, &alice, assign(&mbid(39), &reprise, None, 1)).await,
         "conflict"
     ));
     assert_eq!(
@@ -1207,8 +1207,8 @@ async fn an_owner_chooses_the_place_of_a_row_saved_without_one() {
     );
 
     // The place stays with its row through a reorder.
-    done(&mut db, &alice, choose(&ids[3], &reprise, None, 1)).await;
-    done(&mut db, &alice, choose(&ids[3], &reprise, Some(1), 3)).await;
+    done(&mut db, &alice, assign(&ids[3], &reprise, None, 1)).await;
+    done(&mut db, &alice, assign(&ids[3], &reprise, Some(1), 3)).await;
     want[3] = place(3);
     let order = vec![
         ids[3].clone(),
