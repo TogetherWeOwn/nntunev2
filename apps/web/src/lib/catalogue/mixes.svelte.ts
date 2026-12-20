@@ -3,6 +3,7 @@ import { onMount, untrack } from 'svelte';
 import { ApiClient, ApiError } from '../api/client.js';
 import { observeAccountSession } from '../auth-fence.js';
 import { saved } from '../library/saved.svelte.js';
+import { ensureLibraryScope } from '../library/scope.js';
 import { isMbid } from './client.js';
 import { getMixes, type Mixes } from './mixes-client.js';
 
@@ -43,7 +44,12 @@ function createMixesStore() {
 		const { signal } = (abort = new AbortController());
 		try {
 			const owner = await account.capture();
-			if (!owner) return void (state = await withoutOwner(signal));
+			if (signal.aborted) return;
+			if (!owner) {
+				const result = await withoutOwner(signal);
+				if (!signal.aborted) state = result;
+				return;
+			}
 			const data = await getMixes(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), ids, signal);
 			if (signal.aborted) return;
 			readKey = key;
@@ -61,12 +67,16 @@ function createMixesStore() {
 		get state() {
 			return state;
 		},
-		load(retry = false): Promise<void> {
-			account.prepare();
+		async load(retry = false): Promise<void> {
+			// A cold Home mount has no local follows yet. Use the same account's
+			// library snapshot for the shelf and the mix it opens.
+			await ensureLibraryScope();
 			saved.sync();
+			await saved.settled();
+			account.prepare();
 			const ids = follow();
 			const key = ids.join(',');
-			if (!retry && state.kind === 'ready' && key === readKey && Date.now() - readAt < FRESH_MS) return Promise.resolve();
+			if (!retry && !pending && state.kind === 'ready' && key === readKey && Date.now() - readAt < FRESH_MS) return;
 			if (!retry && pending && key === pendingKey) return pending;
 			if (state.kind !== 'ready') state = { kind: 'loading' };
 			pendingKey = key;

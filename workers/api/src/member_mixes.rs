@@ -55,7 +55,7 @@ where
     if browser_playback_policy(ctx.store, ctx.cfg).is_none() {
         return no_store(catalogue_response(&crate::mixes::Mixes::empty(ctx.now)));
     }
-    let candidates = match ctx
+    let mut candidates = match ctx
         .store
         .member_mix_candidates(&claims.user_id, ctx.now, &follow)
         .await
@@ -67,10 +67,16 @@ where
     let mixes = match browser_playable(ctx.store, ctx.cfg, &claims.user_id, Some(&recordings)).await
     {
         Ok(Some(found)) => {
-            let playable = found
-                .recordings()
-                .filter_map(|mbid| Some((mbid.clone(), found.track_id(mbid, None)?)))
-                .collect();
+            let wanted = candidates.editions(&found);
+            let editions = if wanted.is_empty() {
+                Default::default()
+            } else {
+                match ctx.store.member_mix_editions(&wanted).await {
+                    Ok(songs) => songs,
+                    Err(_) => return unavailable(),
+                }
+            };
+            let playable = candidates.resolve(&found, editions);
             crate::mixes::build(&claims.user_id, ctx.now, &candidates, &playable)
         }
         Ok(None) => crate::mixes::Mixes::empty(ctx.now),

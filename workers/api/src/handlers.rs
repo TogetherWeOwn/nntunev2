@@ -2217,6 +2217,13 @@ pub trait Store {
     ) -> impl Future<Output = Result<crate::mixes::Candidates, StoreError>> {
         async { Err(StoreError) }
     }
+    fn member_mix_editions(
+        &self,
+        _wanted: &[crate::mixes::Edition<'_>],
+    ) -> impl Future<Output = Result<std::collections::HashMap<String, crate::mixes::Song>, StoreError>>
+    {
+        async { Err(StoreError) }
+    }
     fn service_catalogue_tracks(
         &self,
         _user_id: &str,

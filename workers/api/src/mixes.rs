@@ -56,6 +56,22 @@ pub enum Mark {
     BlockArtist(String),
 }
 
+impl Song {
+    fn matches_placement(&self, audio: &crate::catalogue::Audio) -> bool {
+        audio.release.is_some()
+            && self.release_mbid == audio.release
+            && audio.position.is_some()
+            && self.medium_no.zip(self.track_no) == audio.position
+    }
+}
+
+pub struct Edition<'a> {
+    pub recording: &'a str,
+    pub release: &'a str,
+    pub disc: i16,
+    pub slot: i16,
+}
+
 pub type Playable = HashMap<String, String>;
 
 #[derive(Debug, Clone, Default)]
@@ -86,6 +102,52 @@ impl Candidates {
                 self.songs.push(song);
             }
         }
+    }
+
+    // The mirror's representative release might not be the published copy.
+    // Ask for only the placements that need different metadata, in one batch.
+    pub fn editions<'a>(&'a self, found: &'a crate::catalogue::Playable) -> Vec<Edition<'a>> {
+        self.songs
+            .iter()
+            .filter_map(|song| {
+                let audio = found.audio(&song.mbid, None)?;
+                let release = audio.release.as_deref()?;
+                let (disc, slot) = audio.position?;
+                (!song.matches_placement(audio)).then_some(Edition {
+                    recording: &song.mbid,
+                    release,
+                    disc,
+                    slot,
+                })
+            })
+            .collect()
+    }
+
+    pub fn resolve(
+        &mut self,
+        found: &crate::catalogue::Playable,
+        mut editions: HashMap<String, Song>,
+    ) -> Playable {
+        let mut playable = Playable::new();
+        self.songs.retain_mut(|song| {
+            let Some(audio) = found.audio(&song.mbid, None) else {
+                return true; // Genuine missing music still belongs in the request list.
+            };
+            if let Some(edition) = editions.remove(&song.mbid) {
+                *song = edition;
+            }
+            // A stale or incomplete mirror is not evidence that the song is missing.
+            let Some(id) = audio
+                .track_id
+                .as_ref()
+                .filter(|_| song.matches_placement(audio))
+            else {
+                return false;
+            };
+            playable.insert(song.mbid.clone(), id.clone());
+            true
+        });
+        playable
     }
 
     pub fn recordings(&self) -> Vec<&str> {
@@ -901,6 +963,58 @@ mod tests {
             year: Some(year),
             ..Song::default()
         }
+    }
+
+    #[test]
+    fn a_repeated_recording_uses_one_published_placement_or_none() {
+        let original = Song {
+            medium_no: Some(1),
+            track_no: Some(1),
+            ..song(1, 1, "GB", 2001)
+        };
+        let later = Song {
+            release_mbid: Some("b0000000-0000-4000-8000-000000000011".into()),
+            release: Some("Deluxe".into()),
+            year: Some(2011),
+            track_no: Some(3),
+            ..original.clone()
+        };
+        let id = original.mbid.clone();
+        let audio = |song: &Song, track: &str| crate::catalogue::Audio {
+            release: song.release_mbid.clone(),
+            position: song.medium_no.zip(song.track_no),
+            track_id: Some(track.into()),
+        };
+        let mut candidates = Candidates::default();
+        candidates.add_songs([original.clone()]);
+        let mut found = crate::catalogue::Playable::default();
+        found.add(id.clone(), audio(&later, "later"));
+        let wanted = candidates.editions(&found);
+        assert_eq!(wanted.len(), 1);
+        assert_eq!((wanted[0].disc, wanted[0].slot), (1, 3));
+        assert_eq!(Some(wanted[0].release), later.release_mbid.as_deref());
+
+        let mut stale = candidates.clone();
+        let first = Song {
+            track_no: Some(1),
+            ..later.clone()
+        };
+        assert!(stale
+            .resolve(&found, HashMap::from([(id.clone(), first)]))
+            .is_empty());
+        assert!(stale.recordings().is_empty());
+
+        let mut resolved = candidates.clone();
+        let chosen = resolved.resolve(&found, HashMap::from([(id.clone(), later.clone())]));
+        assert_eq!(chosen[&id], "later");
+        assert_eq!(resolved.songs, std::slice::from_ref(&later));
+
+        let mut both = crate::catalogue::Playable::default();
+        both.add(id.clone(), audio(&original, "original"));
+        both.add(id.clone(), audio(&later, "later"));
+        assert!(candidates.editions(&both).is_empty());
+        assert_eq!(candidates.resolve(&both, HashMap::new())[&id], "original");
+        assert_eq!(candidates.songs, [original]);
     }
 
     fn listen(s: &Song, plays: u32, skips: u32, days_ago: u64, recent: u32) -> Listen {

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import { tracks } from './fixtures/catalogue-mocks.js';
+import { installAccountLibrary } from './fixtures/account-library-mock.js';
+import { artists, tracks } from './fixtures/catalogue-mocks.js';
 import { installHomeMocks } from './fixtures/home-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js';
 
@@ -8,6 +9,20 @@ const songs = tracks.filter((track) => track.available).slice(0, 8).map((song) =
 }));
 const missing = tracks.find((track) => !track.available)!;
 const mix = { id: 'daily-1', kind: 'daily', title: 'Daily Mix 1', subtitle: 'Aurora Signals', tracks: songs, missing: [missing] };
+
+test('Home shows a mix from a followed artist when the library arrives after mount', async ({ page }) => {
+	await installHomeMocks(page, { saved: false });
+	const artist = artists[0]!;
+	await installAccountLibrary(page, [{
+		kind: 'artist', id: artist.mbid, title: artist.name, subtitle: 'Artist', artPath: null, savedAt: 1
+	}]);
+	await page.route((url) => url.pathname === '/v1/me/mixes', (route) => {
+		const followed = new URL(route.request().url()).searchParams.get('follow') === artist.mbid;
+		return route.fulfill({ json: { mixes: followed ? [mix] : [] } });
+	});
+	await page.goto('/home');
+	await expect(page.getByRole('region', { name: 'Made for you' }).getByRole('link', { name: mix.title })).toBeVisible();
+});
 
 async function openMix(page: Page) {
 	const playlists = new PlaylistApi();

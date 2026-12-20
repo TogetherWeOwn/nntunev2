@@ -8357,6 +8357,23 @@ impl Store for PgStore {
         .await
     }
 
+    async fn member_mix_editions(
+        &self,
+        wanted: &[crate::mixes::Edition<'_>],
+    ) -> Result<std::collections::HashMap<String, crate::mixes::Song>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let db = self.connect_mirror().await?;
+                crate::mixes_store::editions(&db, wanted)
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.mix_editions"))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn service_catalogue_tracks(
         &self,
         user_id: &str,
