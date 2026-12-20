@@ -440,13 +440,23 @@ pub fn same_title(a: &str, b: &str) -> bool {
     fold(&without_edition(a)) == fold(&without_edition(b))
 }
 
+/// Whether two titles are the same words. Unlike [`same_title`], an edition
+/// label such as "(Clean)" has to match too.
+pub fn exact_title(a: &str, b: &str) -> bool {
+    fold(a) == fold(b)
+}
+
 /// One track of a release the mirror knows no ISRC for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MbListedTrack {
     pub medium_no: u32,
     pub track_no: u32,
     pub recording_mbid: String,
+    /// The recording's title, which is what matching and publication use.
     pub title: String,
+    /// The title the edition prints at this position, read only while the
+    /// mirror confirms its printed titles.
+    pub printed: Option<String>,
     pub length_ms: Option<u32>,
 }
 

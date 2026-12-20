@@ -831,6 +831,7 @@ where
         at,
         recording: tags.recording.clone(),
         title: tags.title.clone(),
+        printed: None,
         length_ms: None,
         approved: here,
     };

@@ -292,7 +292,10 @@ are another position's reference, whose length is not its position's, or whose
 comments name another position, edition or recording fails as
 `album_tracklist_mismatch`: a title, disc or track number,
 MusicBrainz release or recording id, or an ISRC or barcode the mirror lists
-elsewhere. Every value of every comment counts on its own, so order and repeats
+elsewhere. A title fits a position when it is the recording's title, edition
+labels aside, or word for word the title the edition prints there, labels
+included. The printed title counts only while the mirror confirms its printed
+titles, and never when it also names another recording on the release. Every value of every comment counts on its own, so order and repeats
 hide nothing. A value that does not read as its kind, such as `ISRC=XX` or a
 superscript track number, and a comment block that does not read whole, hold
 the delivery as `not_on_source`; a file without comments is judged by its

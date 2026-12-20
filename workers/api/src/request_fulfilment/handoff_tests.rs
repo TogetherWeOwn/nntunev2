@@ -303,6 +303,7 @@ fn submit_refuses_bad_sizes_digests_and_any_later_pass_that_is_not_the_heard_fil
         at: (1, 1),
         recording: "00000000-0000-4000-8000-0000000000b1".into(),
         title: "Tone".into(),
+        printed: None,
         length_ms: None,
         approved: Some(tone_b),
     };

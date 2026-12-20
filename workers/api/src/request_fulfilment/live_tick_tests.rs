@@ -58,6 +58,7 @@ fn references(mirror: &mut MemoryMirror, sink: &KeepSink, ids: &[&str]) {
             track_no: t.track_number,
             recording_mbid: format!("{REL}/{}", t.source_id),
             title: t.title.clone(),
+            printed: None,
             length_ms: Some(t.duration_ms),
         })
         .collect();

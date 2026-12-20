@@ -29,6 +29,7 @@ fn album(approved: bool) -> Vec<Slot> {
             at: (1, track),
             recording: format!("recording-{track}"),
             title: title.into(),
+            printed: None,
             length_ms: Some(ms),
             approved: approved.then(|| audio(track as u8, 24)),
         })
@@ -160,6 +161,7 @@ fn two_discs_with_the_same_title_and_length_are_told_apart_by_their_samples_alon
         at,
         recording: recording.into(),
         title: "Intro".into(),
+        printed: None,
         length_ms: Some(60_000),
         approved,
     };
@@ -198,6 +200,71 @@ fn two_discs_with_the_same_title_and_length_are_told_apart_by_their_samples_alon
 }
 
 #[test]
+fn a_printed_title_fills_only_its_own_position_and_never_stands_in_for_the_samples() {
+    // (track, recording, its title, the title printed there)
+    let slots = |listed: &[(u32, &str, &str, Option<&str>)]| -> Vec<Slot> {
+        let slot = |&(track, recording, title, printed): &(u32, &str, &str, Option<&str>)| Slot {
+            at: (1, track),
+            recording: recording.into(),
+            title: title.into(),
+            printed: printed.map(Into::into),
+            length_ms: None,
+            approved: Some(audio(track as u8, 24)),
+        };
+        listed.iter().map(slot).collect()
+    };
+    // The samples approved at `track`, tagged `title`.
+    let tagged = |slots: &[Slot], track: u32, title: &str| {
+        let approved = slots[track as usize - 1].approved;
+        verdict(slots, (1, track), &file(approved, Some(title), 0))
+    };
+    let placed =
+        |slots: &[Slot], track, title| matches!(tagged(slots, track, title), Placement::Place(_));
+    let not_here =
+        |other: Option<u32>| Placement::Block(Conflict::Title(other.map(|track| (1, track))));
+
+    let ledger = slots(&[
+        (1, "lantern", "Lantern", Some("Night Ledger (Clean)")),
+        (2, "harbour", "Harbour", Some("Harbour")),
+        (3, "harbour", "Harbour", Some("Harbour\u{2019}s Return")),
+    ]);
+    assert!(placed(&ledger, 1, "night  ledger (clean)"));
+    assert!(placed(&ledger, 1, "Lantern"));
+    // The label is part of what is printed, so the other version is refused.
+    for other in ["Night Ledger (Explicit)", "Night Ledger", "Day Ledger"] {
+        assert_eq!(tagged(&ledger, 1, other), not_here(None), "{other}");
+    }
+    assert_eq!(
+        tagged(&ledger, 2, "Night Ledger (Clean)"),
+        not_here(Some(1))
+    );
+    // One recording at two positions, each printing its own title.
+    assert!(placed(&ledger, 3, "Harbour's Return"));
+    assert_eq!(tagged(&ledger, 2, "Harbour's Return"), not_here(Some(3)));
+
+    // A title the mirror does not confirm is not there to compare with.
+    let unconfirmed = slots(&[(1, "lantern", "Lantern", None)]);
+    assert_eq!(
+        tagged(&unconfirmed, 1, "Night Ledger (Clean)"),
+        not_here(None)
+    );
+
+    // A title two recordings print, or one prints and another is called, names neither.
+    let shared = slots(&[
+        (1, "first", "Interlude I", Some("Interlude")),
+        (2, "second", "Interlude II", Some("Interlude")),
+        (3, "coda", "Coda", Some("Interlude I")),
+    ]);
+    assert_eq!(tagged(&shared, 1, "Interlude"), not_here(Some(2)));
+    assert_eq!(tagged(&shared, 2, "Interlude"), not_here(Some(1)));
+    assert_eq!(tagged(&shared, 3, "Interlude I"), not_here(Some(1)));
+
+    let wrong = file(Some(audio(99, 24)), Some("Night Ledger (Clean)"), 0);
+    let apart = Placement::Review(Doubt::NotTheApprovedAudio);
+    assert_eq!(verdict(&ledger, (1, 1), &wrong), apart);
+}
+
+#[test]
 fn every_value_of_every_claim_is_read_on_its_own_and_one_that_does_not_read_holds_the_file() {
     const REC1: &str = "5e3a1b7c-1d2e-4f60-8a9b-0c1d2e3f4a51";
     const REC2: &str = "5e3a1b7c-1d2e-4f60-8a9b-0c1d2e3f4a52";
@@ -207,6 +274,7 @@ fn every_value_of_every_claim_is_read_on_its_own_and_one_that_does_not_read_hold
             at: (1, track),
             recording: recording.into(),
             title: title.into(),
+            printed: None,
             length_ms: Some(122_976),
             approved: Some(audio(track as u8, 24)),
         })
