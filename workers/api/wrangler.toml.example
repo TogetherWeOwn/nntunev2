@@ -25,6 +25,14 @@ SESSION_TTL_SECS = "86400"
 # binding = "MB_DB"
 # id = "<verified mirror id for this environment>"
 
+# The placement gate and its claims, on the mirror's writable primary and never
+# the MB_DB reader. Needs --caching-disabled and the login that
+# containers/mb-import/placement_coordinator_grants.sql checks. Left out, nothing
+# a music source delivers is published.
+# [[hyperdrive]]
+# binding = "MB_PLACEMENT_DB"
+# id = "<placement coordinator id for this environment>"
+
 # [env.staging.observability]
 # enabled = true
 # head_sampling_rate = 1.0

@@ -796,6 +796,40 @@ attestation, fail-closed generic 500 otherwise).
 Template and contract:
 `workers/api/wrangler.toml.example`, `workers/api/README.md`.
 
+### Placement coordinator binding
+
+`MB_PLACEMENT_DB` is the API's only write path to the MusicBrainz mirror. The API
+counts each publication in and out of the
+[placement gate](../containers/mb-import/README.md#publication-during-catalogue-changes)
+there and rereads the release before it publishes. The binding must reach the
+mirror's writable primary, not the `MB_DB` reader, a standby or the app database.
+
+It is off by default: with `PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID` unset, the
+deploy renders no such binding and the API publishes nothing from the source. A
+binding to a standby, or to a database without the gate, refuses the same way. No
+gate is in service in production, so leave it unset until one is. Then:
+
+1. Have the Operator create a login on that primary through the provider's role
+   path, with `CONNECTION LIMIT 6`, no other attribute, no role and nothing owned.
+2. As the owner of the gate and catalogue tables, run
+   [`placement_coordinator_grants.sql`](../containers/mb-import/placement_coordinator_grants.sql)
+   on the direct route, with the `mirror` pins the writer already uses. It refuses
+   any other server or start, an unsafe login and any right beyond its list, and
+   then changes nothing.
+3. Create a Hyperdrive config for that login with `--caching-disabled` and
+   `--origin-connection-limit 5`.
+   `workers/api/check_hyperdrive_cache.sh --config-id <id>` must pass, because a
+   cached read can show a gate that has since closed as open.
+4. Set the variable in the `production` Environment and dispatch a deploy. The
+   deploy refuses an ID that another binding uses, and ignores the variable while
+   request fulfilment is off.
+
+To roll back, unset the variable, dispatch a deploy and run
+[`placement_coordinator_revert.sql`](../containers/mb-import/placement_coordinator_revert.sql),
+then delete the config and the login. The revert refuses while a publication claim
+or a reference hold is open. The bound API settles its own, so set the variable
+again, let a tick finish and repeat. Requests that were waiting stay open.
+
 UNDO: consolidation is not reversed by reusing the deleted branch's URLs or by
 blindly restoring the old PS-40 resize command. The authorized host executor's
 consolidation receipt records per-step rollback; consult it with current data,

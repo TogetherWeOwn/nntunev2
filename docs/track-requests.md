@@ -326,6 +326,11 @@ when their decoded samples and format are exactly the same, so a retagged or
 re-encoded copy reuses it while clean and explicit copies stay separate. Each
 release keeps its own titles, order and cover.
 
+Publishing also needs the API's own path to the placement gate, the
+[`MB_PLACEMENT_DB` binding](ops.md#placement-coordinator-binding). Without it, or
+while it reaches anything but the gate's writable primary, a whole delivery
+waits with `fulfilment_placement_closed` and the owner's Complete returns 503.
+
 New imports stay staged until the entire release can be published in one
 transaction. Older jobs may already have held tracks with a negative
 `catalogue_s3_sources.accepted_seq`. Readers require `accepted_seq > 0`.
