@@ -231,7 +231,10 @@ account's devices. There is no push channel: each player polls.
   `local: true` so a previous move cannot redirect it to the old destination.
   The handoff names the device that supplied the queue even when the
   receiver initiated the move. On ordinary Play that source names the
-  receiver in `follow` so edits survive a local pause and resume.
+  receiver in `follow`. Once the receiver accepts, the source remembers
+  it across local resume attempts there. Returning Play asks it directly
+  for a fresh pause with its edited queue and position, waiting for it to
+  report again if it went quiet. A different move supersedes that choice.
   A receiver can go offline between starting and acknowledging. While its
   answer is pending, the source keeps the move in place. A fresh acceptance
   lets it ask for the receiver's current queue and position. A pause without

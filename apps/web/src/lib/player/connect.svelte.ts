@@ -182,6 +182,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let accepted = 0;
 	let currentMove: DeviceSync['handoff'] = null;
 	let follow: string | undefined;
+	// A self-resume on the receiver replaces the handoff row even if its start never arrives.
+	let confirmedReceiver: string | undefined;
 	// A paused grant can still be valid while the other device loads. It no longer authorizes a local resume.
 	let yielded: { grant: string; to: string; until: number } | undefined;
 	let fallback: number | undefined;
@@ -270,6 +272,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const handoff = reply.handoff;
 		currentMove = handoff;
 		if (handoff && handoff.source === mine?.id && handoff.destination !== mine?.id) follow = handoff.destination;
+		if (handoff && handoff.seq > seen && (handoff.source !== confirmedReceiver || handoff.destination !== confirmedReceiver)) {
+			confirmedReceiver = undefined;
+		}
+		if (handoff?.accepted && handoff.destination === follow) confirmedReceiver = follow;
 		if (handoff && handoff.seq > seen) {
 			seen = handoff.seq;
 			again = answer = true;
@@ -311,7 +317,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				kick();
 			});
 			if (command.handoff !== undefined) {
-				follow = yielded = undefined;
+				confirmedReceiver = follow = yielded = undefined;
 				startBy = 0;
 				delivered = { seq: command.handoff, done: commands };
 			}
@@ -385,7 +391,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			filling = handed = undefined;
 			priorSelection = null;
 			moving = false;
-			yielded = fallback = missingGrant = follow = undefined;
+			yielded = fallback = missingGrant = confirmedReceiver = follow = undefined;
 			accepted = 0;
 			currentMove = null;
 			lifetime.abort();
@@ -542,13 +548,25 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		Promise<'started' | 'observed' | 'delivered' | 'replaced' | 'unconfirmed' | false | undefined> {
 		const client = api, session = mine;
 		if (!client || !session) return undefined;
-		const from = source?.device_id ?? session.id;
 		const wasPlaying = source ? isPlaying(source) : playing;
 		const since = Date.now();
 		const previous = seen, self = !source && target === session.id;
+		const returning = self && !displaced && !playing ? confirmedReceiver : undefined;
+		// Ask that receiver for its current pause, even after its row expires. If it missed a
+		// background heartbeat, wait for a fresh report so the row cannot age out in transit.
+		const peer = returning && others.find((device) => device.device_id === returning);
+		if (returning && (!peer || !peer.state?.track_id || peer.seen_ago_ms + performance.now() - receivedAt >= HIDDEN_MS)) {
+			const selection = player.selection.track;
+			const ready = await observe(returning, (row) => {
+				if (seen !== previous || selection !== player.selection.track) return 'replaced' as const;
+				if (row?.state?.track_id && row.seen_ago_ms < Date.now() - since) return true;
+			});
+			if (ready !== true) return ready;
+		}
+		const from = returning ?? source?.device_id ?? session.id;
 		// Keep the previous move intact until its receiver answers. It may have started
 		// and gone offline before reporting acceptance, or never received the start.
-		if (self && !displaced && currentMove && currentMove.destination === follow && currentMove.pending && !currentMove.accepted) {
+		if (!returning && self && !displaced && currentMove && currentMove.destination === follow && currentMove.pending && !currentMove.accepted) {
 			const selection = player.selection.track;
 			const answered = await observe(follow, () => {
 				if (seen !== previous || selection !== player.selection.track) return 'replaced' as const;
@@ -563,7 +581,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		};
 		let seq: number;
 		try {
-			seq = await client.requestHandoff(target, { from, local: !source && target !== from,
+			seq = await client.requestHandoff(target, { from, local: !source && !self,
 				...(displaced ? { displaced: true } : self && follow ? { follow } : {}) });
 		} catch (error) {
 			if (client !== api || mine !== session) return undefined;

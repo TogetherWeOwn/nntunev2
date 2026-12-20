@@ -185,10 +185,10 @@ function devices(queues = true) {
 	return { server, computer, phone, tick, peer, move, join };
 }
 
-async function playing(device: ReturnType<typeof devices>['computer'], index: number, seconds: number) {
-	device.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
-	device.player.replaceQueue({ tracks: QUEUE, currentIndex: 0 });
-	await device.media.playSelected(device.queue.snapshot, index, device.queue.sourceForQueuedPlay(QUEUE[index]!.id)!);
+async function playing(device: ReturnType<typeof devices>['computer'], index: number, seconds: number, tracks = QUEUE) {
+	device.queue.adoptCatalogueTracks(tracks.map(({ id }) => id));
+	device.player.replaceQueue({ tracks, currentIndex: 0 });
+	await device.media.playSelected(device.queue.snapshot, index, device.queue.sourceForQueuedPlay(tracks[index]!.id)!);
 	device.media.audio!.currentTime = seconds;
 }
 
@@ -1885,3 +1885,62 @@ test.each(['push', 'pull'])('remote Pause and Play resume the transferred grant 
 	expect(b.requests().map((r) => r.play_id)).toEqual([undefined, 'lease-2']);
 	expect(seen.from.get(b.id)).toBeCloseTo(at, 2);
 });
+
+for (const reverse of [false, true]) for (const during of ['lost reply', 'pending resume', 'expiry', 'expired']) {
+	test(`Play returns the confirmed paused edition during ${during} (reverse ${reverse})`, async () => {
+		const rig = owned();
+		const { computer, phone, server, step, until, peer, seen } = rig;
+		const [a, b] = reverse ? [phone, computer] : [computer, phone];
+		const tracks = [entry(5), ...QUEUE.filter((t) => t.id !== 'ed05a'), entry(25), entry(5), entry(6), entry(5, 'b')];
+		await playing(a, 0, 10, tracks);
+		await until(() => !!peer(a, b));
+		void a.connect.transferTo(peer(a, b));
+		await until(() => b.playing() && !a.connect.moving && b.ids().length === tracks.length);
+		b.player.moveQueuedTrack(b.ids().indexOf('ed05b'), 1);
+		b.player.moveQueuedTrack(28, 21);
+		b.media.nextFromQueue();
+		await until(() => b.playing() && b.ids()[0] === 'ed05b');
+		b.media.audio!.currentTime = 27;
+		b.media.pauseCurrent();
+		await until(() => !!peer(a, b)?.state?.paused && peer(a, b)?.state?.position_ms === 27_000);
+		const order = b.ids();
+		expect([order.length, order[0], order.at(-1)]).toEqual([29, 'ed05b', 'ed05b']);
+		if (during === 'lost reply') {
+			const send = server.handle.bind(server);
+			let dropped = false;
+			server.handle = (device, path, ...args) => {
+				const pending = server.handoff?.delivered === false;
+				const reply = send(device, path, ...args);
+				if (device === b.id && pending && server.handoff?.delivered) {
+					dropped = true;
+					throw new TypeError('Lost the sync carrying the local start');
+				}
+				return reply;
+			};
+			void b.media.playCurrent();
+			await until(() => dropped && !b.connect.moving);
+			server.handle = send;
+		} else if (during === 'pending resume') {
+			void b.media.playCurrent();
+			await until(() => server.handoff?.seq === 2);
+			expect(server.handoff?.delivered).toBe(false);
+		} else {
+			server.offline.add(b.id);
+			const duration = during === 'expired' ? 52_500 : 43_750;
+			for (let ms = 0; ms < duration; ms += 50) await step();
+			if (during === 'expiry') server.commandMs = 1_500;
+		}
+		rig.watch();
+		void a.media.playCurrent();
+		if (server.offline.has(b.id)) {
+			for (let ms = 0; ms < 5_000; ms += 50) await step();
+			expect([a.playing(), b.playing(), a.requests().length]).toEqual([false, false, 1]);
+			server.offline.delete(b.id);
+			b.connect.refresh();
+		}
+		await until(() => a.playing() && a.ids().length === order.length);
+		expect([b.playing(), seen.both, seen.unleased, a.ids()]).toEqual([false, 0, 0, order]);
+		expect(a.requests().map((r) => r.track_id)).toEqual(['ed05a', 'ed05b']);
+		expect(seen.from.get(a.id)).toBeCloseTo(27, 2);
+	});
+}
