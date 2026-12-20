@@ -83,7 +83,7 @@ export function createMediaController(
 	let attachmentVersion = 0;
 	let endGeneration = 0;
 	let playIntent = 0;
-	let pendingGrant: { retry: boolean; advisory: boolean; autoAdvance: boolean; intent: number } | undefined;
+	let pendingGrant: { retry: boolean; advisory: boolean; autoAdvance: boolean; intent: number; atEnd?: () => boolean } | undefined;
 	let pendingPlay: { result: Promise<PlayOutcome>; finish: (outcome: PlayOutcome) => void } | undefined;
 	const playbackStatus = writable<PlaybackStatus>('unavailable');
 	const sound = createNativeSound();
@@ -418,10 +418,13 @@ export function createMediaController(
 			refused?: () => Promise<void> | undefined } = {}) {
 		if (!selection?.prepare || destroyed || queue.purging || !isEligible()) return;
 		const intent = playIntent;
-		const request = pendingGrant = { retry: retry === true, advisory: advisory !== undefined, autoAdvance: autoAdvance === true, intent };
+		const request: NonNullable<typeof pendingGrant> = {
+			retry: retry === true, advisory: advisory !== undefined, autoAdvance: autoAdvance === true, intent
+		};
+		pendingGrant = request;
 		const revision = queue.revision, position = positionIntent, version = attachmentVersion;
 		const current = () => !destroyed && pendingGrant === request && queue.isCurrent(revision) && isEligible() &&
-			intent === playIntent && position === positionIntent && version === attachmentVersion;
+			intent === playIntent && position === positionIntent && version === attachmentVersion && (!request.atEnd || request.atEnd());
 		let playback: Promise<void> | undefined, declined = false, missing = false;
 		try {
 			const accepted = await selection.prepare(trackId, current, (grant) => {
@@ -430,7 +433,8 @@ export function createMediaController(
 				if (retry && pendingGrant === request) pendingGrant = undefined;
 				playback = publish(grant);
 			}, {
-				retry, autoAdvance, onMissing: () => { missing = true; }, retireSuperseded: retireSuperseded ? () => pendingGrant === request : undefined
+				retry, autoAdvance, onMissing: () => { missing = true; },
+				retireSuperseded: retireSuperseded || advisory ? () => pendingGrant === request && !request.advisory : undefined
 			});
 			declined = !accepted && current();
 			if (declined && advisory) advisory();
@@ -692,7 +696,8 @@ export function createMediaController(
 	): Promise<void> {
 		listeners ??= current === attachment ? current.listeners.signal : undefined;
 		if (attachment.audio.ended && matchesOrigin()) {
-			if (!grantBusy()) invalidatePlay();
+			// A pending request for the successor can still supply this end.
+			if (!pendingGrant) invalidatePlay();
 			else settlePlay();
 			readPlayback(attachment.audio, matchesOrigin, 'playing');
 		}
@@ -738,19 +743,27 @@ export function createMediaController(
 			const index = result.queue.currentIndex;
 			const failureMessage = index !== base.currentIndex
 				? 'Could not start the next track. Choose a track to continue.' : undefined;
-			let held = transition.claim(track.id);
-			const handoff = () => {
-				const early = held;
-				held = undefined;
-				return early ? playSelected(result.queue, index, early, '', early) : preparePlay(track.id,
-					() => audio.ended && evidence.isCurrent() && ownsOrigin(),
+			const armed = playIntent;
+			const atEnd = () => playIntent === armed && audio.ended && evidence.isCurrent() && ownsOrigin();
+			const handoff = async () => {
+				const pending = transition.pending(track.id);
+				if (pending) {
+					// The early request now belongs to this end. A pause or replacement
+					// while it resolves cancels both the start and the fallback.
+					if (pendingGrant?.advisory) {
+						pendingGrant.advisory = false;
+						pendingGrant.atEnd = atEnd;
+					}
+					await pending;
+					if (!atEnd() || grantBusy()) return;
+				}
+				const early = transition.claim(track.id);
+				return early ? playSelected(result.queue, index, early, '', early) : preparePlay(track.id, atEnd,
 					(grant) => playSelected(result.queue, index, grant, '', grant),
 					{ autoAdvance: true, failureMessage, retireSuperseded: true });
 			};
-			const armed = playIntent;
 			let onlineSeen = false, retryStarted = false, listenerArmed = false;
-			const canRetry = () => !!failureMessage && !!listeners && !listeners.aborted &&
-				playIntent === armed && audio.ended && evidence.isCurrent() && ownsOrigin();
+			const canRetry = () => !!failureMessage && !!listeners && !listeners.aborted && atEnd();
 			const armReconnect = () => {
 				if (!listeners || retryStarted || listenerArmed || globalThis.navigator?.onLine !== false || !canRetry()) return;
 				cancelPendingReconnect();

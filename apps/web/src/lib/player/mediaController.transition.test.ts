@@ -130,3 +130,37 @@ test('a pause before the new track has started cancels its start', async () => {
 	expect(successor.play).not.toHaveBeenCalled();
 	expect(first.pause).toHaveBeenCalledOnce();
 });
+
+test.each(['success', 'refusal', 'pause', 'sign out', 'replay'] as const)('an early request spans the end of the track: %s', async (outcome) => {
+	const { media, queue, first, delayGrant, requests, src, lifetime } = await playing();
+	const delayed = delayGrant();
+	advance(first, 119.4);
+	await delayed.started;
+	first.dispatchEvent(new Event('playing'));
+	first.paused = first.ended = true;
+	first.dispatchEvent(new Event('pause'));
+	first.dispatchEvent(new Event('ended'));
+	expect(media.advancing).toBe(true);
+	if (outcome === 'pause') media.pauseCurrent();
+	if (outcome === 'sign out') lifetime.abort();
+	if (outcome === 'replay') {
+		first.ended = first.paused = false;
+		first.currentTime = 0;
+		first.dispatchEvent(new Event('play'));
+	}
+	delayed.reply(outcome === 'refusal' ? new Response(null, { status: 409 }) : undefined);
+	await vi.waitFor(() => expect(media.advancing).toBe(false));
+	const [start, ...advances] = requests();
+	const next = { track_id: 'second', session_id: start!.session_id, auto_advance: true };
+	if (outcome === 'pause' || outcome === 'sign out' || outcome === 'replay') {
+		expect(advances).toEqual([next]);
+		expect(queue.snapshot.currentIndex).toBe(outcome === 'sign out' ? -1 : 0);
+		if (outcome === 'replay') expect(src()).toBe('');
+		expect(media.audio?.paused ?? true).toBe(true);
+		return;
+	}
+	await vi.waitFor(() => expect(queue.snapshot.currentIndex).toBe(1));
+	expect(requests().slice(1)).toEqual(outcome === 'refusal' ? [next, next] : [next]);
+	expect(src()).toBe(`/v1/plays/media/second/${start!.session_id}/play-2`);
+	expect(media.audio?.play).toHaveBeenCalledOnce();
+});
