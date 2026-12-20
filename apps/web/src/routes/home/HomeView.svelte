@@ -14,9 +14,9 @@
 	import { loadCollections, type Collection } from '#lib/library/collections.js';
 	import { loadRecentPlays } from '#lib/library/recent-plays.js';
 	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
-	import type { SavedItem } from '#lib/library/saved.svelte.js';
+	import { saved, type SavedItem } from '#lib/library/saved.svelte.js';
 	import { observeAccountSession } from '#lib/auth-fence.js';
-	import { mixes, type MixSelection } from '#lib/catalogue/mixes.svelte.js';
+	import { mixes, readMixLibrary, watchFollows, type MixSelection } from '#lib/catalogue/mixes.svelte.js';
 	import NewReleasesShelf from './NewReleasesShelf.svelte';
 	import DaylistCard from './DaylistCard.svelte';
 	import QuickAccess from './QuickAccess.svelte';
@@ -36,9 +36,13 @@
 	let selection = $state.raw<(MixSelection & { items: SavedItem[] }) | null>(null);
 	let pending: AbortController | undefined;
 	const account = observeAccountSession(clearShelves);
+	let refreshSelection: (() => void) | undefined;
+
+	watchFollows(() => refreshSelection?.());
 
 	function clearShelves() {
 		pending?.abort();
+		refreshSelection = undefined;
 		selection = null;
 		recentIds = [];
 		collections = [];
@@ -78,23 +82,31 @@
 		const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner }, signal });
 		const active = () => !signal.aborted && owner.isCurrent() && current();
 
+		// The initial Home refresh can establish Library scope after the
+		// sidebar mounted. Hydrate its toggle state before showing save actions.
+		saved.sync();
+
 		// Home can remount while the shared saved list still contains the last listener.
 		// Derive both filters and Quick access from one current account read.
-		void client.getMemberLibrary(signal).catch(() => []).then((rows) => {
+		let read: AbortController | undefined;
+		refreshSelection = () => {
 			if (!active()) return;
-			const items = rows.flatMap((row): SavedItem[] => row.kind === 'playlist' ? [] : [{
-				kind: row.kind, id: row.id, title: row.title, subtitle: row.subtitle,
-				artPath: row.art_path, savedAt: row.saved_at
-			}]);
-			const following = items.filter((item) => item.kind === 'artist').map((item) => item.id);
-			selection = { owner, items, following };
-			void mixes.load(true, selection);
-		});
+			read?.abort();
+			const request = (read = new AbortController());
+			void readMixLibrary(client, owner, AbortSignal.any([signal, request.signal])).catch(() => []).then((items) => {
+				if (!active() || request.signal.aborted) return;
+				const following = items.filter((item) => item.kind === 'artist').map((item) => item.id);
+				selection = { owner, items, following };
+				void mixes.load(true, selection);
+			});
+		};
+		refreshSelection();
 
 		const [plays, albums, artists] = await Promise.all([
 			loadRecentPlays(client).catch(() => []),
 			loadCollections(client, 'albums').catch(() => []),
-			loadCollections(client, 'artists').catch(() => [])
+			loadCollections(client, 'artists').catch(() => []),
+			saved.settled()
 		]);
 		if (!active()) return;
 		recentIds = [...new Set(plays.map((play) => play.trackId))].slice(0, 12);

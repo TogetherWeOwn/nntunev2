@@ -2,6 +2,7 @@ import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { untrack } from 'svelte';
 import { ApiClient, ApiError } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
+import { saved, type SavedItem } from '../library/saved.svelte.js';
 import { getMixes, type Mixes } from './mixes-client.js';
 
 export type MixSelection = { owner: AccountSession; following: string[] };
@@ -12,6 +13,75 @@ type MixesState =
 	| { kind: 'error'; reference?: string };
 
 const FRESH_MS = 60_000;
+
+const artists = (items: SavedItem[]) => items.filter((item) => item.kind === 'artist');
+const localArtists = () => new Set(artists(saved.items).map((item) => item.id));
+
+// Library may hydrate and then change while the listener is on an artist
+// page. Keep observing until the listener changes, even between routes.
+type Follows = { selected: Set<string>; pending: Set<string> };
+const changes = new WeakMap<AccountSession, Follows>();
+const mounted = new Set<() => void>();
+
+export function watchFollows(refresh: () => void) {
+	$effect.pre(() => {
+		mounted.add(refresh);
+		return () => mounted.delete(refresh);
+	});
+}
+
+function followChanges(owner: AccountSession) {
+	const existing = changes.get(owner);
+	if (existing) return existing;
+	let previous = localArtists();
+	const follows: Follows = { selected: previous, pending: new Set() };
+	changes.set(owner, follows);
+	const dispose = $effect.root(() => {
+		$effect.pre(() => {
+			const next = localArtists();
+			let changed = false;
+			for (const id of new Set([...previous, ...next])) {
+				if (previous.has(id) === next.has(id)) continue;
+				// Loading a follow already present in the last read isn't a new save.
+				if (follows.selected.has(id) === next.has(id)) {
+					follows.pending.delete(id);
+					continue;
+				}
+				follows.pending.add(id);
+				changed = true;
+			}
+			previous = next;
+			if (changed && owner.isCurrent()) untrack(() => mounted.forEach((refresh) => refresh()));
+		});
+	});
+	owner.signal?.addEventListener('abort', dispose, { once: true });
+	return follows;
+}
+
+export async function readMixLibrary(client: ApiClient, owner: AccountSession, signal: AbortSignal) {
+	// Compare local changes only within one listener. The whole saved list can
+	// still belong to a previous listener when Discovery mounts.
+	const follows = followChanges(owner);
+	const pending = follows.pending;
+	const rows = await client.getMemberLibrary(signal);
+	if (signal.aborted || !owner.isCurrent()) return [];
+	const items = rows.flatMap((row): SavedItem[] => row.kind === 'playlist' ? [] : [{
+		kind: row.kind, id: row.id, title: row.title, subtitle: row.subtitle,
+		artPath: row.art_path, savedAt: row.saved_at
+	}]);
+
+	// The read can beat the save or arrive late. Keep only the changes the
+	// server hasn't reflected yet. A rejected write reverses saved.items.
+	const local = localArtists();
+	const remote = new Set(artists(items).map((item) => item.id));
+	for (const id of pending) {
+		if (remote.has(id) === local.has(id)) pending.delete(id);
+	}
+	const added = artists(saved.items).filter((item) => pending.has(item.id));
+	const selection = [...added, ...items.filter((item) => item.kind !== 'artist' || !pending.has(item.id))];
+	follows.selected = new Set(artists(selection).map((item) => item.id));
+	return selection;
+}
 
 function createMixesStore() {
 	let state = $state.raw<MixesState>({ kind: 'idle' });
@@ -49,7 +119,7 @@ function createMixesStore() {
 			}
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 			// A direct mix URL has no Home snapshot. Never reuse a previous listener's follows.
-			const ids = selection?.owner === owner ? selection.following : (await client.getMemberLibrary(signal))
+			const ids = selection?.owner === owner ? selection.following : (await readMixLibrary(client, owner, signal))
 				.filter((item) => item.kind === 'artist').map((item) => item.id);
 			if (signal.aborted || !owner.isCurrent()) return;
 			// A return from an artist page can change the mix even within its freshness window.
@@ -80,6 +150,7 @@ function createMixesStore() {
 export const mixes = createMixesStore();
 
 export function loadMixesWhileMounted() {
+	watchFollows(() => void mixes.load());
 	let first = true;
 	$effect.pre(() => {
 		if (mixes.state.kind !== 'idle' && !first) return;
