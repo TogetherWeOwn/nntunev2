@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -15,12 +16,6 @@ sys.path.insert(0, str(IMPORT))
 import load_extras
 
 MIGRATION = "0087_mb_mirror_extras.sql"
-MIRROR_CHAIN = ("0001_mb_mirror.sql", "0014_mb_import_resume_dlq.sql", "0016_mb_track.sql",
-                "0017_mb_replication_packet_ledger.sql", "0030_mb_mirror_w6b.sql", "0065_mb_mirror_slim.sql",
-                "0070_mb_recording_credits.sql", "0071_mb_url_link_indexes.sql", "0077_mb_search_views.sql",
-                "0078_mb_suggest_indexes.sql", "0079_mb_drop_narrow_prefix_indexes.sql",
-                "0080_mb_release_artist_covering_index.sql", "0081_mb_search_track_next.sql",
-                "0083_mb_search_track_swap.sql", MIGRATION)
 TS = "2026-12-05T00:00:00Z"
 A, B = ("11111111-1111-4111-8111-11111111111%d" % i for i in (1, 2))
 REC, WORK, REL, LABEL, LABEL2, AREA, GENRE, RG = (f"{i}{i}" * 4 + "-0000-4000-8000-000000000000"
@@ -133,7 +128,8 @@ class PostgresTest(unittest.TestCase):
         self.sql(f"CREATE DATABASE {db}")
         self.addCleanup(self.sql, f"DROP DATABASE {db}", PGDATABASE="postgres")
         self.env["PGDATABASE"] = db
-        for migration in MIRROR_CHAIN:
+        manifest = tomllib.loads((ROOT / "migrations" / "manifest.toml").read_text())["migration"]
+        for migration in (entry["file"] for entry in manifest if entry["target"] == "mirror"):
             self.sql((ROOT / "migrations" / migration).read_text(), PGOPTIONS="-c search_path=public,pg_catalog")
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         write_fixture(self.dir)
