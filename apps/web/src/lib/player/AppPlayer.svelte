@@ -49,9 +49,9 @@
 		// Back and Forward switch history entries before the route finishes loading.
 		// A reload in that gap must capture the arriving entry's claim.
 		shareHistory.beforeNavigate(({ type }) => {
-			if (type === 'popstate' && window.navigation?.currentEntry) {
-				shareEntryOwner = window.navigation.currentEntry.getState()?.libraryShareOwner;
-			}
+			if (type !== 'popstate') return;
+			const entry = window.navigation?.currentEntry;
+			shareEntryOwner = (entry ? entry.getState() : history.state)?.libraryShareOwner;
 		});
 	}
 
@@ -64,7 +64,12 @@
 		shareEntryOwner = libraryShareOwner;
 		// Record the claim without starting a navigation that could cancel a pending link.
 		const entry = window.navigation?.currentEntry;
-		if (entry) window.navigation.updateCurrentEntry({ state: { ...entry.getState(), libraryShareOwner } });
+		if (entry) {
+			window.navigation.updateCurrentEntry({ state: { ...entry.getState(), libraryShareOwner } });
+		} else {
+			// Keep the router's metadata intact and the claim local to this history entry.
+			history.replaceState({ ...history.state, libraryShareOwner }, '');
+		}
 		return !previous || !restoredQueue;
 	}
 

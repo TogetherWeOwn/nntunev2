@@ -101,7 +101,14 @@ test('reloading while Back is loading a consumed share keeps the selected song',
 	await checkShareReload(page, 'pending');
 });
 
-async function checkShareReload(page: Page, back: 'normal' | 'pending') {
+for (const direction of ['Back', 'Forward'] as const) {
+	test(`reloading during ${direction} keeps the selected song without navigation entries`, async ({ page }) => {
+		await page.addInitScript(() => Object.defineProperty(window, 'navigation', { value: undefined }));
+		await checkShareReload(page, 'pending', direction);
+	});
+}
+
+async function checkShareReload(page: Page, timing: 'normal' | 'pending', direction: 'Back' | 'Forward' = 'Back') {
 	await mockLibrary(page);
 	const verifying = deferred(), releaseVerification = deferred();
 	const loadingDestination = deferred(), releaseDestination = deferred();
@@ -143,8 +150,23 @@ async function checkShareReload(page: Page, back: 'normal' | 'pending') {
 	}
 	await expect(page).toHaveURL('/account/security');
 	await expect(page.getByRole('heading', { name: 'Account security' })).toBeVisible();
+	if (direction === 'Forward') {
+		// A new entry for the identical URL should select first exactly once.
+		await page.evaluate((href) => {
+			const anchor = document.createElement('a');
+			anchor.href = href;
+			document.body.append(anchor);
+			anchor.click();
+		}, link);
+		await expect(page).toHaveURL(link);
+		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'first');
+		await nextButton(page).click();
+		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
+		await page.goBack();
+		await expect(page.getByRole('heading', { name: 'Account security' })).toBeVisible();
+	}
 	const loadingLibrary = deferred(), releaseLibrary = deferred();
-	if (back === 'pending') {
+	if (timing === 'pending') {
 		await page.route((url) => url.pathname === '/library/tracks/__data.json', async (route) => {
 			loadingLibrary.resolve();
 			await releaseLibrary.promise;
@@ -152,14 +174,16 @@ async function checkShareReload(page: Page, back: 'normal' | 'pending') {
 		}, { times: 1 });
 	}
 	try {
-		await page.goBack();
+		if (direction === 'Forward') await page.goForward();
+		else await page.goBack();
 		await expect(page).toHaveURL(link);
 		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
-		if (back === 'pending') await loadingLibrary.promise;
+		if (timing === 'pending') await loadingLibrary.promise;
 		await page.reload();
 	} finally {
 		releaseLibrary.resolve();
 	}
+	await expect(listings(page)).toHaveCount(3);
 	await openQueue(page);
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
 	expect(await storedQueue(page)).toEqual([{ orderIds: ['first', 'third'], currentId: 'third' }]);
