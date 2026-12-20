@@ -152,12 +152,10 @@ impl Gate {
         )
     }
 
-    /// Closes the gate for the reference `import` that `tx` is about to
-    /// write, bound to `tx` and its primary, so no publication or catalogue
-    /// change starts until [`Gate::settle_reference`] proves that write ended,
-    /// whatever connection is lost meanwhile. False when either is in flight,
-    /// the primary has no incarnation to prove an abort by, or the commit is
-    /// unconfirmed; then do not write.
+    /// Closes the gate to publications and catalogue changes, bound to `tx` and its primary,
+    /// until [`Gate::settle_reference`] proves `tx`'s write of reference `import` ended, even
+    /// if connections drop. On false, do not write: either is in flight, the primary has no
+    /// incarnation to prove an abort by, or the commit is unconfirmed.
     pub(crate) async fn hold(&mut self, tx: &impl PgQuery, import: &str) -> bool {
         let Ok(row) = tx.query_typed_one(XACT_SQL, &[]).await else {
             return false;

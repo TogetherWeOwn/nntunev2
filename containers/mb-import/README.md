@@ -36,7 +36,7 @@ The required non-null fields are `installed boolean`, `offline boolean`
 and `in_flight bigint` (nonnegative). Only the writer, and the coordinator
 for one reference replacement (a `reference:` operation it settles itself),
 set or clear `writer uuid` and `operation text`, always together. After a
-restart or restore, the replay login reopens such a hold only by
+restart or restore, only the Operator reopens such a hold, and only by
 [these steps](../../docs/track-requests.md#reopening-the-gate-after-a-restart-or-restore).
 Start offline and uninstalled.
 Keep the existing reader read-only. The coordinator needs its own trusted
