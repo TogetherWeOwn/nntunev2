@@ -92,10 +92,12 @@ export function track(row: Json): CatalogueTrack | null {
 	const mbid = id(row.mbid), title = text(row.title);
 	if (!mbid || !title || typeof row.available !== 'boolean') return null;
 	const release_mbid = id(row.release_mbid), track_id = id(row.track_id), plays = count(row.plays);
+	// Search names a song's place on its edition as one `position` pair.
+	const [medium_no, track_no] = Array.isArray(row.position) ? row.position : [row.medium_no, row.track_no];
 	const artists = credits(row.artists), artist_credit = text(row.artist_credit);
 	return {
 		mbid, title, artist: text(row.artist), artist_mbid: id(row.artist_mbid), release_mbid, release: text(row.release),
-		year: count(row.year), duration_ms: count(row.duration_ms), medium_no: count(row.medium_no), track_no: count(row.track_no),
+		year: count(row.year), duration_ms: count(row.duration_ms), medium_no: count(medium_no), track_no: count(track_no),
 		art_url: catalogueArt('release', release_mbid, row.art_url), available: row.available,
 		...(artists.length && { artists }), ...(artist_credit && { artist_credit }),
 		...(plays !== null && { plays }), ...(track_id && { track_id }), ...(row.other_version === true && { other_version: true as const }), ...(row.explicit === true && { explicit: true as const })

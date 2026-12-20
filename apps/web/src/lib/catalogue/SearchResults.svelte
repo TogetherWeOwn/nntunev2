@@ -15,6 +15,7 @@
 	import { catalogueRow } from './track-rows.js';
 	import { songRadio } from './radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
+	import type { TrackRow } from '../ui/track-table.js';
 	import type { CatalogueAlbum, CatalogueTrack } from './client.js';
 
 	let { results, lyrics = [], playlists = [], tab, tabHref, playingId, playing = false, onplay }: {
@@ -32,16 +33,19 @@
 	const albumLines = (album: CatalogueAlbum) => [[album.year, album.artist].filter(Boolean).join(' · ')];
 </script>
 
+{#snippet requestSong(row: TrackRow)}
+	{#if row.recordingMbid}<RequestButton kind="recording" mbid={row.recordingMbid} release={row.releaseMbid} place={row.place} title={row.title} />{/if}
+{/snippet}
 {#snippet songTable()}
 	<TrackTable onradio={songRadio(player)} rows={songs.map((track, index) => catalogueRow(track, index))} label="Songs" {playingId} {playing}
 		onplay={(row) => onplay(songs, songs.findIndex((track) => playId(track) === row.id))}>
-		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
+		{#snippet request(row)}{@render requestSong(row)}{/snippet}
 	</TrackTable>
 {/snippet}
 {#snippet lyricsTable()}
 	<TrackTable onradio={songRadio(player)} rows={lyrics.map((track, index) => catalogueRow(track, index))} label="Lyrics match" {playingId} {playing}
 		onplay={(row) => onplay(lyrics, lyrics.findIndex((track) => playId(track) === row.id))}>
-		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
+		{#snippet request(row)}{@render requestSong(row)}{/snippet}
 	</TrackTable>
 {/snippet}
 {#snippet playlistCards()}
