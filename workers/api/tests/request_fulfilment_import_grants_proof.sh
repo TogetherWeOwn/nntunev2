@@ -23,6 +23,7 @@ url="${url_base%/*}/$db${DATABASE_URL:${#url_base}}"
 lane_url="${url_base%/*}/$db"
 host=$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).hostname)' "$DATABASE_URL")
 work="$(mktemp -d)"
+proof="grants-${work##*/}"
 export PGOPTIONS='-c search_path=public,pg_catalog -c client_min_messages=warning'
 
 admin() { psql "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 "$@"; }
@@ -30,8 +31,9 @@ run() { psql "$url" -X -q -At -v ON_ERROR_STOP=1 "$@"; }
 fail() { printf 'request fulfilment import grants proof: %s\n' "$*" >&2; exit 1; }
 cleanup() {
   if [[ -n ${roles:-} ]]; then
-    admin -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" -c "DROP ROLE IF EXISTS $app, $writer, $other" \
-      >/dev/null 2>&1 || true
+    # Let our own clients finish on failure. Never disconnect another waiter.
+    wait
+    admin -c "DROP DATABASE IF EXISTS $db" -c "DROP ROLE IF EXISTS $app, $writer, $other" >/dev/null
   fi
   rm -rf "$work"
 }
@@ -215,10 +217,12 @@ denied() {
 # set to SETTING. The disposable server has no TLS, so only the step's verify-full is lifted.
 deploy() {
   REQUEST_FULFILMENT_MIGRATOR_URL=$lane_url REQUEST_FULFILMENT_DB_HOST=$host REQUEST_FULFILMENT_DB_OID=${2:-$oid} \
-    REQUEST_FULFILMENT_RUNTIME_LOGIN=$app REQUEST_FULFILMENT_IMPORTS=$1 python3 -I - "$root/.github/scripts" <<'PY'
+    REQUEST_FULFILMENT_RUNTIME_LOGIN=$app REQUEST_FULFILMENT_IMPORTS=$1 python3 -I - "$root/.github/scripts" "$proof" <<'PY'
 import os, sys
 sys.path.insert(0, sys.argv[1])
 import request_fulfilment_database as step
+connection_env = step.connection_env
+step.connection_env = lambda url: {**connection_env(url), "PGAPPNAME": sys.argv[2]}
 checked = step.normalize_url
 step.normalize_url = lambda raw, database: checked(raw, database).replace("sslmode=verify-full", "sslmode=disable")
 sys.exit(step.main(["production"], os.environ))
@@ -244,7 +248,7 @@ refused() {
 wait_for() {
   local got
   for _ in {1..100}; do
-    got=$(run -c "$1")
+    got=$(run -c "$1") || fail "query failed while waiting for: $1"
     if [[ -n $got ]]; then printf '%s\n' "$got"; return; fi
     sleep 0.1
   done
@@ -266,7 +270,7 @@ member_reference=f1ac0000-0000-4000-8000-000000000151
 self_approved=f1ac0000-0000-4000-8000-000000000103
 trespass=f1ac0000-0000-4000-8000-000000000104
 late=f1ac0000-0000-4000-8000-000000000105
-ticket=proof-ticket-1
+ticket='proof-ticket-1'
 job="$ticket-f1ac0000-0000-4000-8000-000000000901"
 until=$(( $(date +%s) + 3600 ))
 # record(principal, library, import, job, release, metadata, stored label, stored bytes): the tone's evidence.
@@ -473,7 +477,7 @@ echo 'other changes: the writer was refused (42501) reading import metadata, upl
 
 # The caller is disabled, and the import it had in flight drains before the withdrawal.
 drained=f1ac0000-0000-4000-8000-000000000106
-drain_job=proof-ticket-4-f1ac0000-0000-4000-8000-000000000904
+drain_job='proof-ticket-4-f1ac0000-0000-4000-8000-000000000904'
 as "$writer" -c 'BEGIN' -c "$(record flac-owner "$shared" "$drained" "$drain_job" "$release" "$delivered" stored-4 40004)" \
   -c 'SELECT pg_sleep(2)' -c 'COMMIT' >/dev/null &
 importer=$!
@@ -487,18 +491,28 @@ wait "$importer" || fail 'the import in flight failed'
 echo "drain: the import in flight committed after $(ms "$start") ms; no writer session and no held track remain"
 
 # The first withdrawal deploy loses its connection while a pinned lookup holds the import table.
-as "$app" -c 'BEGIN' -c "$pinned" -c 'SELECT pg_sleep(30)' >/dev/null 2>&1 &
+as "$app" -c 'BEGIN' -c "SET LOCAL application_name = '$proof-reader'" \
+  -c "$pinned" -c 'SELECT pg_sleep(30)' >/dev/null 2>&1 &
 reader=$!
-reading=$(wait_for "SELECT pid FROM pg_stat_activity WHERE usename = '$app' AND wait_event = 'PgSleep'")
+reader_query="SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+  AND usename = '$app' AND application_name = '$proof-reader' AND wait_event = 'PgSleep'"
+reading=$(wait_for "SELECT ($reader_query)")
 deploy '' >"$work/interrupted.out" 2>&1 &
 deploying=$!
-blocked=$(wait_for "SELECT pid FROM pg_stat_activity WHERE datname = '$db' AND wait_event_type = 'Lock'")
-run -c "SELECT pg_terminate_backend($blocked)" >/dev/null
+# A scalar subquery waits on no match and rejects multiple matches before signalling anyone.
+interrupted=$(wait_for "SELECT pg_terminate_backend((
+  SELECT a.pid FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
+  WHERE a.datname = current_database() AND a.usename = current_user AND a.application_name = '$proof'
+    AND a.wait_event_type = 'Lock' AND $reading = ANY(pg_blocking_pids(a.pid))
+    AND NOT l.granted AND l.relation = 'public.flac_imports'::regclass AND l.mode = 'AccessExclusiveLock'
+))")
+[[ $interrupted == t ]] || fail 'could not interrupt the withdrawal'
 if wait "$deploying"; then fail 'the interrupted withdrawal finished'; fi
 grep -q 'Request fulfilment grants refused' "$work/interrupted.out" || fail "interrupted: $(<"$work/interrupted.out")"
-same granted 'the interrupted withdrawal'
-run -c "SELECT pg_cancel_backend($reading)" >/dev/null
+# Release the reader before inspecting views. Another queued lock can block pg_get_viewdef.
+[[ $(run -c "SELECT pg_cancel_backend($reading) WHERE $reading = ($reader_query)") == t ]] || fail 'reader changed'
 wait "$reader" || true
+same granted 'the interrupted withdrawal'
 echo 'interrupted: the withdrawal deploy lost its connection waiting on the import table; every grant stands'
 
 deployed '' 'withdrawal, the retry'
