@@ -796,6 +796,14 @@ attestation, fail-closed generic 500 otherwise).
 Template and contract:
 `workers/api/wrangler.toml.example`, `workers/api/README.md`.
 
+UNDO: consolidation is not reversed by reusing the deleted branch's URLs or by
+blindly restoring the old PS-40 resize command. The authorized host executor's
+consolidation receipt records per-step rollback; consult it with current data,
+backup/retention requirements, credential-version fences, and spend authority.
+No resize, split, role change, branch recreation, deletion, or credential rotation
+is authorized here. Decommissioning would require consumer removal and the
+applicable data-retention gate before deleting configs, roles, or databases.
+
 ### Placement coordinator binding
 
 `MB_PLACEMENT_DB` is the API's only write path to the MusicBrainz mirror. The API
@@ -829,14 +837,6 @@ To roll back, unset the variable, dispatch a deploy and run
 then delete the config and the login. The revert refuses while a publication claim
 or a reference hold is open. The bound API settles its own, so set the variable
 again, let a tick finish and repeat. Requests that were waiting stay open.
-
-UNDO: consolidation is not reversed by reusing the deleted branch's URLs or by
-blindly restoring the old PS-40 resize command. The authorized host executor's
-consolidation receipt records per-step rollback; consult it with current data,
-backup/retention requirements, credential-version fences, and spend authority.
-No resize, split, role change, branch recreation, deletion, or credential rotation
-is authorized here. Decommissioning would require consumer removal and the
-applicable data-retention gate before deleting configs, roles, or databases.
 
 ## Cost basis
 
