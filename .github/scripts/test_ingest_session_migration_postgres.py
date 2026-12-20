@@ -55,8 +55,14 @@ STATEMENTS = (
 )
 
 
+def require_disposable_runner():
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise SystemExit("requires the disposable GitHub-hosted PostgreSQL service")
+
+
 @contextmanager
 def scratch_database(env, name):
+    require_disposable_runner()
     run_psql(env, f"CREATE DATABASE {name} TEMPLATE template0;")
     try:
         yield {**env, "PGDATABASE": name}

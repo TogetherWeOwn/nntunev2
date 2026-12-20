@@ -57,6 +57,11 @@ mod postgres;
 mod postgres_tests;
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 pub(crate) mod publication;
+#[cfg(any(
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller"),
+    all(test, feature = "postgres-tests")
+))]
+mod published;
 mod pull;
 #[cfg(test)]
 mod pull_tests;
@@ -103,8 +108,8 @@ mod worker_edge_tests;
 mod worker_tests;
 
 pub use seams::{
-    AlbumMatch, Checked, Entry, HandoffError, IngestHandoff, IngestStatus, Mirror, Playing,
-    PulledFile, Released, Staged, TargetHints,
+    AlbumMatch, Checked, Entry, HandoffError, IngestHandoff, IngestStatus, Mirror, PulledFile,
+    Released, Staged, TargetHints,
 };
 
 pub use deps::FulfilmentDeps;
@@ -386,6 +391,24 @@ pub struct FulfilmentJob {
     /// can become visible. Cleared once the job is playable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub releasing: Option<Releasing>,
+    /// Where the automatic check of this held job stands. Cleared on every
+    /// transition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle: Option<Settle>,
+}
+
+/// How far the automatic check has walked a held job's releases, so that no
+/// number of jobs or releases ahead of it holds it back for good. Writing it
+/// leaves the job's version alone, and a job without one reads as checked
+/// when it was created.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settle {
+    /// When the job last finished a pass over the releases that play its
+    /// target. Held jobs are checked in this order.
+    pub at: i64,
+    /// The last release of this pass, in id order, that did not play whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
 }
 
 /// A release about to become visible, recorded while some of its tickets are
@@ -455,6 +478,7 @@ fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
         version: 0,
         last_error: None,
         releasing: None,
+        settle: None,
     }
 }
 
@@ -484,6 +508,10 @@ pub trait FulfilmentStore {
     ) -> Result<Option<FulfilmentJob>, StoreError>;
     async fn save(&self, job: &FulfilmentJob, expected_version: u64) -> Result<bool, StoreError>;
     /// Jobs held in review or failed that an open request, unresolved and
-    /// supported, still waits on, in the tick's scope, oldest first.
+    /// supported, still waits on, in the tick's scope, least recently checked
+    /// first ([`Settle::at`]).
     async fn held(&self, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError>;
+    /// Records each job's [`Settle`] where the job is still at the version it
+    /// was read, changing nothing else.
+    async fn walked(&self, jobs: &[FulfilmentJob]) -> Result<(), StoreError>;
 }

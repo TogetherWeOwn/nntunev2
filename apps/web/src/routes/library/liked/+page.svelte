@@ -4,6 +4,7 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient } from '#lib/api/client.js';
 	import { readTracks, songKey, type CatalogueTrack, type SavedSong } from '#lib/catalogue/client.js';
+	import RequestButton from '#lib/catalogue/RequestButton.svelte';
 	import { shuffled } from '#lib/catalogue/play.js';
 	import { rowFromCatalogue, rowsFromLibrary } from '#lib/library/library-rows.js';
 	import { createLibraryListing } from '#lib/library/listing.svelte.js';
@@ -11,7 +12,7 @@
 	import MoveFavorites from '#lib/library/MoveFavorites.svelte';
 	import { addRowsToQueue, copyRowLink, playRows } from '#lib/library/play-rows.js';
 	import { playlistFromLiked } from '#lib/library/playlist-menu.js';
-	import { savedSongs } from '#lib/library/playlist-rows.js';
+	import { savedSongs, unavailable } from '#lib/library/playlist-rows.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { currentTrack } from '#lib/player/queue.js';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
@@ -56,8 +57,10 @@
 	});
 
 	const rows = $derived(songs.flatMap((like): TrackRow[] => {
-		const track = found.get(songKey(saved(like)));
-		const row = (like.release ? undefined : listed.get(like.targetId)) ?? (track ? rowFromCatalogue(like.targetId, track) : undefined);
+		const song = saved(like);
+		const result = found.get(songKey(song));
+		const track = result === null && like.release ? unavailable(like.targetId) : result;
+		const row = (like.release ? undefined : listed.get(like.targetId)) ?? (track ? rowFromCatalogue(like.targetId, track, song) : undefined);
 		if (!row || likes?.controlsForTarget(like.targetId)?.liked === false) return [];
 		return [{ ...row, key: `${row.key}:${like.targetId}`, addedAt: like.createdAt > 1e11 ? like.createdAt / 1000 : like.createdAt }];
 	}));
@@ -115,7 +118,15 @@
 			{#if shown.length === 0}
 				<p class="notice">No songs match “{query}”.</p>
 			{:else}
-				<TrackTable onradio={songRadio(player)}
+				{#snippet request(row: TrackRow)}
+					{#if row.recordingMbid && row.releaseMbid}
+						{@const song = { mbid: row.recordingMbid, release_mbid: row.releaseMbid, place: row.place }}
+						{#if found.get(songKey(song))?.release_mbid === song.release_mbid}
+							<RequestButton kind="recording" mbid={song.mbid} release={song.release_mbid} place={song.place} title={row.title} />
+						{/if}
+					{/if}
+				{/snippet}
+				<TrackTable {request} onradio={songRadio(player)}
 					rows={shown} label="Liked Songs" {view} {playingId} {playing}
 					onplay={(row) => void playRows(player, shown, row.id)}
 					onqueue={(row) => addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(player, row)}

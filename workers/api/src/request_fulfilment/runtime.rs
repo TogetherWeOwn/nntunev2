@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use futures_util::Stream;
@@ -36,8 +37,8 @@ use super::{
     service_admission::admit_recording,
     start_live, Admission, Chosen, Download, Entry, FulfilmentDeps, FulfilmentSettings,
     HandoffError, IngestSink, IngestStatus, LiveMatch, LiveStart, PgFulfilmentStore, PgMirror,
-    Playing, Released, Requester, ScheduledTick, SinkFile, SourceHandoff, SourceRegrant, Staged,
-    Target, TargetKind, WorkerDownload, LIVE_DOWNLOAD,
+    Released, Requester, ScheduledTick, SinkFile, SourceHandoff, SourceRegrant, Staged, Target,
+    TargetKind, WorkerDownload, LIVE_DOWNLOAD,
 };
 use super::{
     import::Decoded,
@@ -671,10 +672,17 @@ impl IngestSink for MirrorIngest<'_> {
 
     async fn playing(
         &self,
-        targets: &[Target],
+        wanted: &[(Target, Option<String>)],
         limit: usize,
-    ) -> Result<Vec<Playing>, HandoffError> {
-        self.sink.playing(targets, limit).await
+    ) -> Result<Vec<Vec<String>>, HandoffError> {
+        self.sink.playing(wanted, limit).await
+    }
+
+    async fn positions(
+        &self,
+        release: &str,
+    ) -> Result<Option<BTreeMap<(u32, u32), String>>, HandoffError> {
+        self.sink.positions(release).await
     }
 
     async fn unstage(&self, tickets: &[String]) -> Result<(), HandoffError> {

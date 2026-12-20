@@ -13,6 +13,7 @@ it('moves one entry and leaves the list alone when the move goes nowhere', () =>
 
 const MBID = 'b1a9c0e9-d55b-4e5c-8b5d-3b6a1f0c2d41';
 const LIBRARY_TRACK = '11111111-2222-4333-8444-555555555555';
+const release = '22222222-2222-4333-8444-555555555555';
 const song = { ...unavailable(MBID), title: 'Song', available: true, track_id: LIBRARY_TRACK };
 
 it('adds the recording MBID, not the player id, from every kind of row and from the queue', () => {
@@ -32,9 +33,31 @@ it('leaves out songs that have no recording MBID', () => {
 });
 
 it('keeps disc two when filing a missing album row and the played copy when filing it from the queue', () => {
-	const release = '22222222-2222-4333-8444-555555555555';
 	const missing = { ...unavailable(MBID), medium_no: 2, track_no: 1 };
 	const row = albumRows([missing], release)[0]!;
 	expect(savedSongs([row])).toEqual([{ track_mbid: MBID, release_mbid: release, place: { medium_no: 2, track_no: 1 } }]);
 	expect(savedSongs([queuedTrack(song)])).toEqual([{ track_mbid: MBID, track_id: LIBRARY_TRACK }]);
+});
+
+const unplaced = { mbid: MBID, release_mbid: release, place: null };
+const placed = { ...unplaced, place: { medium_no: 2, track_no: 1 } };
+
+it('does not turn a repeated recording’s display position into a saved selection', () => {
+	const display = { ...unavailable(MBID), release_mbid: release, medium_no: 1, track_no: 1 };
+	expect(savedSongs([trackRow(display, unplaced)])).toEqual([{ track_mbid: MBID, release_mbid: release }]);
+	expect(savedSongs([trackRow(display, { mbid: MBID })])).toEqual([{ track_mbid: MBID }]);
+});
+
+it('keeps a playlist selection when the catalogue cannot find the track', () => {
+	expect(savedSongs([trackRow(unavailable(MBID), placed)])).toEqual([{ track_mbid: MBID, release_mbid: release, place: placed.place }]);
+});
+
+it('keeps the saved place on a Liked Songs row and in bulk even when the song disappears', () => {
+	const missing = { ...unavailable(MBID), release_mbid: release, ...placed.place };
+	const expected = { track_mbid: MBID, release_mbid: release, place: placed.place };
+	for (const track of [missing, unavailable(MBID)]) {
+		const row = rowFromCatalogue(MBID, track, placed);
+		expect(savedSongs([row])).toEqual([expected]);
+		expect(savedSongs([row, trackRow(unavailable(LIBRARY_TRACK))])).toEqual([expected, { track_mbid: LIBRARY_TRACK }]);
+	}
 });
