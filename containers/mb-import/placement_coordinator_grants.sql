@@ -96,7 +96,16 @@ BEGIN
         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
         WHERE p.prosecdef AND p.prorettype <> 'pg_catalog.trigger'::pg_catalog.regtype
           AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND pg_catalog.has_function_privilege(coordinator, p.oid, 'EXECUTE')) found;
+          AND pg_catalog.has_function_privilege(coordinator, p.oid, 'EXECUTE')
+        UNION ALL
+        -- A login that can read the checkpoint is also asked for the titles it confirms.
+        SELECT 'SELECT on mb_cc0_refresh_state without mb_track.title'
+        WHERE pg_catalog.has_table_privilege(coordinator,
+                pg_catalog.to_regclass('public.mb_cc0_refresh_state'), 'SELECT')
+          AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute
+            WHERE attrelid = 'public.mb_track'::pg_catalog.regclass AND attname = 'title'
+              AND NOT attisdropped
+              AND pg_catalog.has_column_privilege(coordinator, attrelid, attnum, 'SELECT'))) found;
     IF excess IS NOT NULL THEN
         RAISE EXCEPTION 'placement coordinator refused: it can do more than publish: %', excess;
     END IF;
