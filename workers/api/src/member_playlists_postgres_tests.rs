@@ -1000,6 +1000,7 @@ async fn an_imported_row_keeps_the_place_it_chose_through_edits_and_copies() {
             (creek.clone(), Value::Null),
         ]
     );
+    assert_eq!(read["entries"][1].get("place"), Some(&Value::Null));
     assert_eq!(
         read["entries"][2].get("release_mbid"),
         Some(&serde_json::Value::Null)

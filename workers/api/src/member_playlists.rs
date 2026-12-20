@@ -172,11 +172,11 @@ macro_rules! track_list {
          || CASE WHEN EXISTS (SELECT 1 FROM public.member_playlist_entries e WHERE e.playlist_id = p.id \
              AND (e.release_mbid IS NOT NULL OR e.id IS DISTINCT FROM e.track_mbid)) \
            THEN jsonb_build_object('entries', (SELECT jsonb_agg( \
-             jsonb_build_object('id', e.id, 'release_mbid', e.release_mbid) || jsonb_strip_nulls(jsonb_build_object( \
-             'track_mbid', e.track_mbid, \
-             'place', CASE WHEN e.medium_no IS NOT NULL THEN jsonb_build_object( \
-               'medium_no', e.medium_no, 'track_no', e.track_no) END, \
-             'title', e.title, 'artist', e.artist, 'album', e.album)) ORDER BY e.position, e.is_slot, e.id) \
+             jsonb_build_object('id', e.id, 'release_mbid', e.release_mbid, \
+               'place', CASE WHEN e.medium_no IS NOT NULL THEN jsonb_build_object( \
+                 'medium_no', e.medium_no, 'track_no', e.track_no) END) \
+             || jsonb_strip_nulls(jsonb_build_object('track_mbid', e.track_mbid, \
+               'title', e.title, 'artist', e.artist, 'album', e.album)) ORDER BY e.position, e.is_slot, e.id) \
              FROM public.member_playlist_entries e WHERE e.playlist_id = p.id)) \
            ELSE '{}'::jsonb END"
     };

@@ -562,11 +562,17 @@ fn playlist_response(mut body: serde_json::Value, query: &str) -> Response {
             entries.retain(|e| e["id"] == e["track_mbid"]);
         }
         let mut wire = body.to_string();
-        if wire.len() > PLAYLIST_BYTES {
-            // Library cannot page. Even 5,000 distinct releases fit without
-            // optional disc annotations. Never discard a song or its release.
+        // Library cannot page. Drop empty places before any actual selections.
+        // Even 5,000 distinct releases fit without optional disc annotations.
+        for empty_only in [true, false] {
+            if wire.len() <= PLAYLIST_BYTES {
+                break;
+            }
             if let Some(entries) = body["entries"].as_array_mut() {
                 for entry in entries {
+                    if empty_only && !entry["place"].is_null() {
+                        continue;
+                    }
                     if let Some(fields) = entry.as_object_mut() {
                         fields.remove("place");
                     }
