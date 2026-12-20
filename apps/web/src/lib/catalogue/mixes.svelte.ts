@@ -1,5 +1,5 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { onMount, untrack } from 'svelte';
+import { untrack } from 'svelte';
 import { ApiClient, ApiError } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { getMixes, type Mixes } from './mixes-client.js';
@@ -8,22 +8,18 @@ export type MixSelection = { owner: AccountSession; following: string[] };
 
 type MixesState =
 	| { kind: 'idle' | 'loading' | 'signin' }
-	| { kind: 'ready'; data: Mixes }
+	| { kind: 'ready'; data: Mixes; owner: AccountSession; follows: string; readAt: number }
 	| { kind: 'error'; reference?: string };
 
 const FRESH_MS = 60_000;
 
 function createMixesStore() {
 	let state = $state.raw<MixesState>({ kind: 'idle' });
-	let readAt = 0;
-	let pending: Promise<void> | undefined;
 	let abort: AbortController | undefined;
 	const account = observeAccountSession(clear);
 
 	function clear() {
 		abort?.abort();
-		pending = undefined;
-		readAt = 0;
 		state = { kind: 'idle' };
 	}
 
@@ -37,7 +33,11 @@ function createMixesStore() {
 		}
 	}
 
-	async function read(selection?: MixSelection) {
+	async function load(retry = false, selection?: MixSelection) {
+		account.prepare();
+		abort?.abort();
+		const previous = state;
+		state = { kind: 'loading' };
 		const { signal } = (abort = new AbortController());
 		try {
 			const owner = await account.capture();
@@ -52,15 +52,19 @@ function createMixesStore() {
 			const ids = selection?.owner === owner ? selection.following : (await client.getMemberLibrary(signal))
 				.filter((item) => item.kind === 'artist').map((item) => item.id);
 			if (signal.aborted || !owner.isCurrent()) return;
+			// A return from an artist page can change the mix even within its freshness window.
+			const follows = JSON.stringify(ids);
+			if (!retry && previous.kind === 'ready' && previous.owner === owner &&
+				previous.follows === follows && Date.now() - previous.readAt < FRESH_MS) {
+				state = previous;
+				return;
+			}
 			const data = await getMixes(client, ids, signal);
 			if (signal.aborted || !owner.isCurrent()) return;
-			readAt = Date.now();
-			state = { kind: 'ready', data };
+			state = { kind: 'ready', data, owner, follows, readAt: Date.now() };
 		} catch (cause) {
 			if (signal.aborted) return;
 			state = cause instanceof ApiError && cause.status === 401 ? { kind: 'signin' } : { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
-		} finally {
-			if (abort?.signal === signal) pending = undefined;
 		}
 	}
 
@@ -69,22 +73,17 @@ function createMixesStore() {
 			return state;
 		},
 		clear,
-		async load(retry = false, selection?: MixSelection): Promise<void> {
-			account.prepare();
-			if (!retry && pending) return pending;
-			if (!retry && state.kind === 'ready' && Date.now() - readAt < FRESH_MS) return;
-			abort?.abort();
-			state = { kind: 'loading' };
-			return (pending = read(selection));
-		}
+		load
 	};
 }
 
 export const mixes = createMixesStore();
 
 export function loadMixesWhileMounted() {
-	onMount(() => void mixes.load());
-	$effect(() => {
-		if (mixes.state.kind === 'idle') untrack(() => void mixes.load());
+	let first = true;
+	$effect.pre(() => {
+		if (mixes.state.kind !== 'idle' && !first) return;
+		first = false;
+		untrack(() => void mixes.load());
 	});
 }
