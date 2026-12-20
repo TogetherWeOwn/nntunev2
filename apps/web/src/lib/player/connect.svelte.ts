@@ -297,7 +297,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				// A newer handoff went elsewhere while this start ran: it stops before this device reports itself paused.
 				if (allowed !== starts) media.pauseCurrent();
 				const sounding = player.transportStatus === 'playing' && media.audio?.paused === false;
-				if (command.handoff === seen && allowed === starts && sounding) accepted = seen;
+				if (command.handoff === seen && allowed === starts && sounding) {
+					accepted = seen;
+					// Playback can pause again before the first sync. Keep the listener's new place.
+					if ((media.audio?.currentTime ?? 0) > 0) handed = undefined;
+				}
 				if (fallback !== undefined && command.handoff === fallback && seen === fallback) {
 					fallback = undefined;
 					if (sounding) {

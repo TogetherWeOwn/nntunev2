@@ -1807,8 +1807,8 @@ for (const displaced of [false, true]) for (const lost of [false, true]) {
 }
 
 // The same missing acknowledgment can mean that the receiver never got a start (above) or is still sounding offline.
-for (const reverse of [false, true]) for (const seconds of [35, 50]) {
-	test(`Play waits for a receiver offline before its first acceptance (reverse ${reverse}, ${seconds}s)`, async () => {
+for (const reverse of [false, true]) for (const seconds of [35, 50]) for (const pause of [false, true]) {
+	test(`Play waits for a receiver offline before its first acceptance (reverse ${reverse}, ${seconds}s, pause ${pause})`, async () => {
 		const rig = owned();
 		const { computer, phone, server, step, until, peer, seen } = rig;
 		const [a, b] = reverse ? [phone, computer] : [computer, phone];
@@ -1819,12 +1819,13 @@ for (const reverse of [false, true]) for (const seconds of [35, 50]) {
 		server.offline.add(b.id);
 		b.player.moveQueuedTrack(25, 1);
 		b.media.audio!.currentTime = 27;
+		if (pause) b.media.pauseCurrent();
 		const order = b.ids();
 		for (let i = 0; i < seconds * 20; i++) await step();
 		rig.watch();
 		void a.media.playCurrent();
 		for (let i = 0; i < 100; i++) await step();
-		expect([a.playing(), b.playing(), a.requests().length]).toEqual([false, true, 1]);
+		expect([a.playing(), b.playing(), a.requests().length]).toEqual([false, !pause, 1]);
 		server.offline.delete(b.id);
 		b.connect.refresh();
 		await until(() => a.playing() && a.ids().length === order.length);
