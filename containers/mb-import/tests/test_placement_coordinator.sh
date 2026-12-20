@@ -112,6 +112,7 @@ for grant, undo in (
         (f'GRANT SELECT ON public.mb_cc0_refresh_state TO {LOGIN}', f'REVOKE ALL ON public.mb_cc0_refresh_state FROM {LOGIN}'),
         (f'GRANT SELECT (sequence) ON public.mb_cc0_refresh_state TO {LOGIN}',
          f'REVOKE ALL ON public.mb_cc0_refresh_state FROM {LOGIN}'),
+        ('GRANT SELECT ON public.mb_cc0_refresh_state TO PUBLIC', 'REVOKE ALL ON public.mb_cc0_refresh_state FROM PUBLIC'),
         ('GRANT UPDATE (title) ON public.mb_track TO PUBLIC', 'REVOKE ALL ON public.mb_track FROM PUBLIC'),
         ('GRANT CREATE ON SCHEMA public TO PUBLIC', 'REVOKE CREATE ON SCHEMA public FROM PUBLIC'),
         (f'GRANT CREATE ON DATABASE postgres TO {LOGIN}', f'REVOKE CREATE ON DATABASE postgres FROM {LOGIN}'),
