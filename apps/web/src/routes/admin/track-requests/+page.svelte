@@ -9,6 +9,7 @@
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import { TRACK_REQUEST_STATUS_LABELS } from '#lib/trackRequests.js';
+	import AlbumUpload from '#lib/admin-albums/AlbumUpload.svelte';
 
 	type Plan = PlanTrackRequestFeature & { draftEnabled: boolean; draft: string; error: string; saved: boolean; stale: boolean };
 	const account = observeAccountSession(clear);
@@ -33,6 +34,12 @@
 	let usageError = $state('');
 	let error = $state('');
 	let heading: HTMLHeadingElement;
+	let albumFor = $state.raw<TrackRequest>();
+
+	function uploadFor(row: TrackRequest) {
+		albumFor = row;
+		requestAnimationFrame(() => document.getElementById('album-heading')?.focus());
+	}
 
 	function clear(message = unavailable) {
 		if (queue && heading?.parentElement?.contains(document.activeElement)) heading.focus();
@@ -241,6 +248,10 @@
 												<button type="button" class="nt-button" aria-label={`${action.label}: ${row.title}`}
 													aria-disabled={!!request || unsettled.includes(row.id)} onclick={() => setStatus(row, action.status)}>{action.label}</button>
 											{/each}
+											{#if row.status === 'open'}
+												<button type="button" class="nt-button nt-button--ghost" aria-label={`Upload album: ${row.title}`}
+													onclick={() => uploadFor(row)}>Upload album</button>
+											{/if}
 										</div>
 									</td>
 								</tr>
@@ -320,6 +331,8 @@
 				</dl>
 			{/if}
 		</section>
+
+		{#key albumFor?.id}<AlbumUpload request={albumFor} ondismiss={() => (albumFor = undefined)} />{/key}
 	{:else if !error}
 		<p role="status">Checking access…</p>
 	{/if}
