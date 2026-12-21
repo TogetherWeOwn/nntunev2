@@ -66,7 +66,7 @@ describe('album upload client', () => {
 		expect(publishedMessage(published)).toBe('The album is playable: 2 tracks. Fulfilled: Night Edition, Opening.');
 		expect(publishedMessage({ ...published, tracks: 1, fulfilled: [] })).toBe('The album is playable: 1 track. No request is waiting for it.');
 		expect(publishedMessage({ ...published, fulfilled: [], open: [{ id: 'abc', title: 'Night Edition' }] })).toBe(
-			'The album is playable: 2 tracks. Still open: Night Edition. Requests other members support are fulfilled automatically once member requests are on.');
+			'The album is playable: 2 tracks. Still open: Night Edition. A request closes on its own once every edition its members chose is published and member requests are on.');
 		// A delivery reopened by hand stays open whoever is served, so it gets no promise, and never says who reopened it.
 		// The Worker lists it in `open` too, for pages that don't read `reopened`; one that doesn't reads the same.
 		const [solo, night] = [{ id: 'ghi', title: 'Solo Sketches' }, { id: 'abc', title: 'Night Edition' }];
@@ -76,7 +76,7 @@ describe('album upload client', () => {
 		}
 		expect(publishedMessage({ ...published, fulfilled: [{ id: 'def', title: 'Opening' }], open: [{ id: 'jkl', title: 'Echo' }, solo, night],
 			reopened: [solo, night] })).toBe('The album is playable: 2 tracks. Fulfilled: Opening. Still open: Echo. '
-			+ 'Requests other members support are fulfilled automatically once member requests are on. '
+			+ 'A request closes on its own once every edition its members chose is published and member requests are on. '
 			+ 'Reopened, so left open: Solo Sketches, Night Edition. Fulfil or decline them in the request queue.');
 		for (const bad of [{ ...reply, open: undefined }, { ...reply, fulfilled: ['abc'] }, { ...reply, completed: ['abc'], fulfilled: undefined },
 			{ ...reply, reopened: null }, { ...reply, reopened: [{ id: 'ghi' }] }, { ...reply, release: RELEASE.replace(/.$/, '0') }]) {
@@ -123,6 +123,7 @@ describe('album messages', () => {
 		[new ApiError(413, 'payload_too_large', ''), 'This track is too large to upload.', false],
 		[new ApiError(404, 'not_found', ''), 'Access was lost. Refresh this page to check access again.', true],
 		[new ApiError(403, 'forbidden', ''), 'Access was lost. Refresh this page to check access again.', true],
+		[new ApiError(401, 'reauth_required', ''), 'Sign out and sign in again, then reopen this page to upload.', true],
 		[conflict('something_new'), 'Upload could not be confirmed. Publish again; held tracks are kept.', false],
 		[new TypeError('network'), 'Upload could not be confirmed. Publish again; held tracks are kept.', false]
 	])('explains an upload failure', (cause, message, lost) => {

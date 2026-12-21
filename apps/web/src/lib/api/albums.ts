@@ -126,15 +126,23 @@ function refusal(cause: ApiError): string | undefined {
  */
 export type HeardAt = 'original' | 'not_the_reference' | 'no_reference' | 'fulfilment_invalid_flac';
 
+type Failure = { message: string; lost: boolean };
+
+/** The owner can't go on until they regain access. A sign-in that is only too old is not renewed by a refresh. */
+function lostAccess(cause: unknown): Failure | undefined {
+	if (!(cause instanceof ApiError) || ![401, 403, 404].includes(cause.status)) return;
+	return { lost: true, message: cause.code === 'reauth_required' ? 'Sign out and sign in again, then reopen this page to upload.'
+		: 'Access was lost. Refresh this page to check access again.' };
+}
+
 /**
  * `lost` means the owner no longer has access, so the remaining uploads should stop. A file refused for its tags is
  * told to fix them only when its audio is the original; otherwise new tags won't save it, and `heard` says why.
  */
-export function trackFailure(cause: unknown, heard: HeardAt): { message: string; lost: boolean } {
+export function trackFailure(cause: unknown, heard: HeardAt): Failure {
+	const lost = lostAccess(cause);
+	if (lost) return lost;
 	const status = cause instanceof ApiError ? cause.status : 0;
-	if ([401, 403, 404].includes(status)) {
-		return { message: 'Access was lost. Refresh this page to check access again.', lost: true };
-	}
 	let message = 'Upload could not be confirmed. Publish again; held tracks are kept.';
 	if (status === 400) message = 'This file could not be read as FLAC.';
 	else if (status === 413) message = 'This track is too large to upload.';
@@ -145,22 +153,20 @@ export function trackFailure(cause: unknown, heard: HeardAt): { message: string;
 	return { message, lost: false };
 }
 
-export function identifyFailure(cause: unknown): { message: string; lost: boolean } {
+export function identifyFailure(cause: unknown): Failure {
+	const lost = lostAccess(cause);
+	if (lost) return lost;
 	const status = cause instanceof ApiError ? cause.status : 0;
-	if ([401, 403, 404].includes(status)) {
-		return { message: 'Access was lost. Refresh this page to check access again.', lost: true };
-	}
 	const refused = status === 409 && cause instanceof ApiError ? refusal(cause) : undefined;
 	return { message: refused ?? 'The files could not be matched. Try again.', lost: false };
 }
 
 const MISSING_SHOWN = 20;
 
-export function completeFailure(cause: unknown): { message: string; lost: boolean } {
+export function completeFailure(cause: unknown): Failure {
+	const lost = lostAccess(cause);
+	if (lost) return lost;
 	const status = cause instanceof ApiError ? cause.status : 0;
-	if ([401, 403, 404].includes(status)) {
-		return { message: 'Access was lost. Refresh this page to check access again.', lost: true };
-	}
 	const gaps = status === 409 && cause instanceof ApiError ? readGaps(cause.body) : undefined;
 	if (gaps) {
 		const list = (label: string, at: AlbumPosition[]) => {
@@ -181,7 +187,7 @@ export function publishedMessage({ tracks, fulfilled, open, reopened }: Publishe
 	// Without `reopened`, any open request may be one reopened by hand, which no rule serves, so nothing is promised.
 	const waiting = open.filter(({ id }) => !reopened?.some((request) => request.id === id));
 	if (waiting.length) {
-		const promise = reopened ? ' Requests other members support are fulfilled automatically once member requests are on.' : '';
+		const promise = reopened ? ' A request closes on its own once every edition its members chose is published and member requests are on.' : '';
 		parts.push(`Still open: ${titles(waiting)}.${promise}`);
 	}
 	if (reopened?.length) {

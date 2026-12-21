@@ -19,7 +19,7 @@
 	/** `heard` says the page decoded the file's audio, so the recorded originals were searched for it. */
 	type Entry = AlbumFile & { file: File; heard: boolean; heldAt?: string };
 	type Picked = { file: File; path: string };
-	let { request: forRequest, ondismiss }: { request?: ForRequest; ondismiss?: () => void } = $props();
+	let { request: forRequest, ondismiss, onpublished }: { request?: ForRequest; ondismiss?: () => void; onpublished?: () => void } = $props();
 
 	const MAX_FILES = 200;
 	const account = observeAccountSession(clear);
@@ -156,8 +156,10 @@
 	async function dropped(event: DragEvent) {
 		event.preventDefault();
 		over = false;
+		// Read before waiting, which empties the drop: an entry that can't be read leaves the plain files.
+		const files = picked(event.dataTransfer?.files ?? null);
 		const items = Array.from(event.dataTransfer?.items ?? []).map((item) => item.webkitGetAsEntry?.()).filter((item) => !!item);
-		await identify(items.length ? (await Promise.all(items.map(filesOf))).flat() : picked(event.dataTransfer?.files ?? null));
+		await identify(items.length ? await Promise.all(items.map(filesOf)).then((found) => found.flat(), () => files) : files);
 	}
 
 	function chosenFiles(event: Event & { currentTarget: HTMLInputElement }) {
@@ -251,7 +253,8 @@
 					held++;
 				} catch (cause) {
 					if (attempt.signal.aborted) return;
-					const failure = trackFailure(cause);
+					const failure = trackFailure(cause, !track.original ? 'no_reference' : !entry.heard ? 'fulfilment_invalid_flac'
+						: entry.nominated.some((n) => n.release === target.release && atKey(n) === key) ? 'original' : 'not_the_reference');
 					rows[key] = failure.message;
 					if (failure.lost) return clear(failure.message);
 				}
@@ -268,6 +271,7 @@
 			const listed = [...published.fulfilled, ...published.open].some(({ id }) => id === forRequest?.id);
 			const settled = forRequest && has(target, forRequest) && !listed ? ` “${forRequest.title}” was no longer open when the album was published.` : '';
 			result = publishedMessage(published) + settled;
+			onpublished?.();
 		} catch (cause) {
 			if (attempt.signal.aborted) return;
 			const failure = completeFailure(cause);
@@ -284,7 +288,9 @@
 
 	function requestNote(target: ListedRelease, wanted: ForRequest): string {
 		if (wanted.kind === 'release') return has(target, wanted) ? 'This is the edition the request names.' : 'This isn’t the edition the request names.';
-		return has(target, wanted) ? 'This edition has the requested track.' : 'This edition doesn’t have the requested track.';
+		// The queue doesn't say which edition a member chose, so the page can't either.
+		return has(target, wanted) ? 'This edition has the requested track. If a member chose another edition, the request stays open until that one is published too.'
+			: 'This edition doesn’t have the requested track.';
 	}
 </script>
 

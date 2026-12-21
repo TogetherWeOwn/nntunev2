@@ -332,7 +332,8 @@
 			{/if}
 		</section>
 
-		{#key albumFor?.id}<AlbumUpload request={albumFor} ondismiss={() => (albumFor = undefined)} />{/key}
+		{#key albumFor?.id}<AlbumUpload request={albumFor} ondismiss={() => (albumFor = undefined)}
+			onpublished={() => { if (owner && !request) void reloadQueue(owner); }} />{/key}
 	{:else if !error}
 		<p role="status">Checking access…</p>
 	{/if}
