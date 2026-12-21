@@ -349,6 +349,7 @@
 	.controls input { inline-size: 8rem; max-inline-size: 100%; }
 	button[aria-disabled='true'] { opacity: 0.65; }
 	.nt-table td { white-space: nowrap; }
+	.nt-table tbody th { overflow-wrap: break-word; }
 	#usage-member { inline-size: 16rem; }
 	.num { font-variant-numeric: tabular-nums; }
 	dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--nt-space-px-4) var(--nt-space-px-12); margin-block: var(--nt-space-px-8); }

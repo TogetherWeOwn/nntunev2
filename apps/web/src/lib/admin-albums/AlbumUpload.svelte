@@ -399,4 +399,7 @@
 	label.nt-button { cursor: pointer; }
 	button[aria-disabled='true'] { opacity: 0.65; cursor: not-allowed; }
 	.nt-row { overflow-wrap: anywhere; }
+	/* A long check must not squeeze the titles and file names it is about. */
+	tbody th { overflow-wrap: break-word; }
+	td:has(select) { min-inline-size: 16rem; }
 </style>
