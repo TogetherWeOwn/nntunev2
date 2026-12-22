@@ -137,6 +137,31 @@ test.describe('saves and playlists made before the library listing loads', () =>
 		await expect(page).toHaveURL(/\/library$/);
 	});
 
+	test('says neither Public nor Private after a Make public without an answer, also once reloaded, and can take it back', async ({ page }) => {
+		const api = await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'p0', name: 'Late night drive' }] }));
+		let land: (() => void) | undefined;
+		await page.route('**/v1/me/playlists/p0', (route) => {
+			if (route.request().method() !== 'PATCH' || land) return route.fallback();
+			land = () => void (api.playlists.get('p0')!.is_public = true);
+			return route.abort();
+		});
+		await page.goto('/playlist/p0');
+		const main = page.getByRole('main'), rail = page.locator('a.row[href="/playlist/p0"]'), unsure = 'Visibility unknown';
+		const choose = async (name: RegExp) => {
+			await main.getByRole('button', { name: 'More options', exact: true }).click();
+			await page.getByRole('menuitem', { name }).click();
+		};
+		await choose(/^Make public/);
+		await expect(main.getByText(unsure)).toBeVisible();
+		await page.reload();
+		await expect(main.getByText(unsure)).toBeVisible();
+		await expect(rail).toContainText(unsure);
+		land!();
+		await choose(/^Make private/);
+		await expect(main.getByText('Private', { exact: true })).toBeVisible();
+		expect(api.playlists.get('p0')!.is_public).toBe(false);
+	});
+
 	/** The data of a page the app opens, held back as on a slow connection. */
 	const holdPage = async (page: Page, path: string) => {
 		let release = () => {};

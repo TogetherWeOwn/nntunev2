@@ -200,7 +200,7 @@ test('another member’s public playlist opens read-only', async ({ page, origin
 	await expect(page.getByRole('menuitem', { name: 'Delete' })).toHaveCount(0);
 });
 
-test('a change that may not be saved is put back and shows its reference', async ({ page, origin }) => {
+test('a change that may not be saved leaves the visibility unknown and shows its reference', async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
 	await page.route('**/v1/me/playlists/mix', (route) => route.request().method() === 'PATCH'
 		? route.fulfill({ status: 500, headers: { 'x-request-id': '0123456789abcdef' }, json: { code: 'internal', message: 'Boom', retryable: true } })
@@ -209,7 +209,7 @@ test('a change that may not be saved is put back and shows its reference', async
 	await page.getByRole('menuitem', { name: /Make public/ }).click();
 	await expect(page.getByText('We couldn’t check whether that change was saved.')).toBeVisible();
 	await expect(page.getByText('0123456789abcdef').first()).toBeVisible();
-	await expect(page.getByText('Private', { exact: true })).toBeVisible();
+	await expect(page.getByRole('main').getByText('Visibility unknown')).toBeVisible();
 	expect(api.playlists.get('mix')!.is_public).toBe(false);
 });
 
