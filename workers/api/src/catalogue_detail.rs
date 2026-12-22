@@ -38,7 +38,9 @@ pub(crate) const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, relea
      ORDER BY rel.ord ASC, t.medium_no ASC, t.track_no ASC LIMIT 2000";
 const ARTIST_RECORDINGS_SQL: &str = "SELECT t.recording_mbid::text AS mbid \
      FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
-     WHERE r.artist_mbid = $1::text::uuid LIMIT 50000";
+     WHERE r.artist_mbid = $1::text::uuid LIMIT $2";
+/// A song list this long is cut short: the artist has more.
+pub(crate) const ARTIST_RECORDINGS_MAX: usize = 50_000;
 const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
        (SELECT DISTINCT ON (t.recording_mbid) t.recording_mbid::text AS mbid, \
          t.release_mbid::text AS release_mbid, r.year \
@@ -608,8 +610,9 @@ pub(crate) async fn read(
 }
 
 pub(crate) async fn artist_recordings(db: &impl PgQuery, mbid: &str) -> Result<Vec<String>, Error> {
+    let most = ARTIST_RECORDINGS_MAX as i64;
     let rows = db
-        .query_typed(ARTIST_RECORDINGS_SQL, &[param(&mbid)])
+        .query_typed(ARTIST_RECORDINGS_SQL, &[param(&mbid), (&most, Type::INT8)])
         .await?;
     rows.iter().map(|row| row.try_get("mbid")).collect()
 }

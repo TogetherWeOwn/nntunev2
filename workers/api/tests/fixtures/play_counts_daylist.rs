@@ -110,7 +110,20 @@ fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() 
     list(vec![recording(1), recording(2)]);
     check("missing music hidden", "?playable=1", &["held"]);
     check("missing music shown", "", &["missing", "held"]);
-    // The list is capped and cached apart from the page.
+    // A list at its limit lacks songs, so the member's library is read instead.
+    let reads = |list_len: usize, query: &str, cards: &[&str]| -> Vec<bool> {
+        list((100..100 + list_len).map(recording).collect());
+        h.store.playable_reads.borrow_mut().clear();
+        check(&format!("{list_len} songs listed{query}"), query, cards);
+        h.store.playable_reads.borrow().iter().map(Option::is_none).collect()
+    };
+    for (query, cards) in [("?playable=1", &["held"][..]), ("", &["missing", "held"])] {
+        assert_eq!(reads(50_000, query, cards), [true]);
+    }
+    assert_eq!(reads(49_999, "", &["missing", "held"]), [false]);
+    h.store.whole_library_fails.set(true);
+    assert_eq!(reads(50_000, "", &["missing", "held"]), [true, false]);
+    // The list is cached apart from the page.
     list(vec![recording(9)]);
     check("the list lacks the song", "", &["missing", "held"]);
     h.store.artist_failures.borrow_mut().insert(ARTIST.into());

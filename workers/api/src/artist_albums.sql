@@ -27,12 +27,18 @@ distribution AS (
            bool_or(country = 'XW' AND (barcoded OR labelled)) AS worldwide
     FROM releases GROUP BY gid
 ),
+-- Every release scans these rows, and the caller's library can be far larger than
+-- what they hold by this artist, so narrow it once.
+held AS MATERIALIZED (
+    SELECT p.recording::uuid AS recording_mbid, p.source::uuid AS source
+    FROM unnest($2::text[], $3::text[]) AS p(recording, source)
+    WHERE EXISTS (SELECT FROM mb_track t JOIN releases r ON r.mbid = t.release_mbid
+                  WHERE t.recording_mbid = p.recording::uuid)
+),
 -- Apply the album page's copy rule before choosing a pressing. A remaster can
 -- share recording IDs with the original without making the original playable.
 audio AS (
-    SELECT p.recording::uuid AS recording_mbid, p.source::uuid AS source, s.release_group_mbid AS gid, s.year
-    FROM unnest($2::text[], $3::text[]) AS p(recording, source)
-    LEFT JOIN mb_release s ON s.mbid = p.source::uuid
+    SELECT h.*, s.release_group_mbid AS gid, s.year FROM held h LEFT JOIN mb_release s ON s.mbid = h.source
 ),
 cards AS (
     SELECT DISTINCT ON (r.gid, r.variant) r.*,

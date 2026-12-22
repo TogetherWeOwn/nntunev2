@@ -5983,11 +5983,10 @@ where
         && browser_playback_policy(ctx.store, ctx.cfg).is_some();
     let mut playable = None;
     if browser_artist && wanted {
-        let Ok(recordings) = ctx.store.artist_recordings(mbid).await else {
+        let Ok(listed) = ctx.store.artist_recordings(mbid).await else {
             return unavailable();
         };
-        let asked: Vec<&str> = recordings.iter().map(String::as_str).collect();
-        playable = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&asked)).await {
+        playable = match artist_playable(ctx.store, ctx.cfg, &user_id, &listed, &[]).await {
             Ok(playable) => playable,
             Err(_) => return unavailable(),
         };
@@ -6002,12 +6001,11 @@ where
         Err(_) => return unavailable(),
     };
     if browser_artist && !wanted {
-        // The artist's list is capped and cached apart from the page, so it can
-        // lack a song the page shows.
+        // The artist's list is cached apart from the page, so it can lack a song
+        // the page shows.
         let listed = ctx.store.artist_recordings(mbid).await.unwrap_or_default();
-        let mut asked = page.recordings();
-        asked.extend(listed.iter().map(String::as_str));
-        playable = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&asked)).await {
+        let on_page = page.recordings();
+        playable = match artist_playable(ctx.store, ctx.cfg, &user_id, &listed, &on_page).await {
             Ok(playable) => playable,
             Err(_) => return unavailable(),
         };
@@ -6473,6 +6471,26 @@ async fn browser_playable(
         .browser_playable_tracks(user_id, policy, valid.as_deref())
         .await?;
     Ok(Some(found))
+}
+
+/// What the member can play by an artist, given the artist's song list and any
+/// other songs to check. A list cut short can't say what it lacks, so then this
+/// reads the member's whole library, which has its own smaller limit.
+async fn artist_playable(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    listed: &[String],
+    also: &[&str],
+) -> Result<Option<crate::catalogue::Playable>, StoreError> {
+    if listed.len() >= crate::catalogue_detail::ARTIST_RECORDINGS_MAX {
+        if let Ok(library) = browser_playable(store, cfg, user_id, None).await {
+            return Ok(library);
+        }
+    }
+    let listed = listed.iter().map(String::as_str);
+    let asked: Vec<&str> = listed.chain(also.iter().copied()).collect();
+    browser_playable(store, cfg, user_id, Some(&asked)).await
 }
 
 async fn catalogue_service_query(
@@ -11041,6 +11059,7 @@ pub(crate) mod tests {
         detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
         playable_page: RefCell<Option<crate::catalogue_detail::Page>>,
         playable_page_fails: Cell<bool>,
+        whole_library_fails: Cell<bool>,
         group_pages: RefCell<Vec<crate::catalogue_detail::AlbumPage>>,
         artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::About>>,
         artist_pick_page: RefCell<Option<crate::catalogue_artist_extras::PickCandidates>>,
@@ -11694,6 +11713,9 @@ pub(crate) mod tests {
             self.playable_reads
                 .borrow_mut()
                 .push(recordings.map(|r| r.iter().map(ToString::to_string).collect()));
+            if recordings.is_none() && self.whole_library_fails.get() {
+                return Err(StoreError);
+            }
             let playable = self.browser_playable.borrow();
             self.playable_asked
                 .borrow_mut()
