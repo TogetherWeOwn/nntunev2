@@ -85,6 +85,31 @@ test('Request on the artist page asks which position when the release lists the 
 	expect(sent.at(-1)).toEqual({ ...song, place });
 });
 
+test('a song the member already asked for elsewhere says the earlier request is still open, and says it only for that refusal and that member', async ({ page }) => {
+	await open(page, true);
+	let refusal = 'an earlier shared request is still open';
+	await page.route('**/v1/track-requests', (route) => route.fulfill({ status: 409, json: { code: 'conflict', message: refusal, retryable: false } }));
+	await page.goto(`/album/${release.mbid}`);
+	const songs = page.getByRole('main').getByRole('list', { name: `${release.title} tracks` });
+	const ask = songs.getByRole('button', { name: `Request ${missing.title}`, exact: true }).last();
+	await ask.click();
+	await expect(songs.getByRole('alert')).toHaveText('An earlier shared request is still open.');
+	await expect(songs.getByRole('status')).toHaveCount(0);
+
+	refusal = 'already available';
+	await ask.click();
+	await expect(songs.getByRole('alert')).toHaveText('The request wasn’t sent. Try again.');
+
+	refusal = 'an earlier shared request is still open';
+	await ask.click();
+	await expect(songs.getByRole('alert')).toHaveText('An earlier shared request is still open.');
+	await page.evaluate(() => {
+		localStorage.setItem('nntune.auth.generation.v1', 'another-member');
+		window.dispatchEvent(new StorageEvent('storage', { key: 'nntune.auth.generation.v1' }));
+	});
+	await expect(page.getByRole('alert').filter({ hasText: 'An earlier shared request' })).toHaveCount(0);
+});
+
 test('with songs we don’t have hidden, no surface lists or offers the missing song, even by direct link', async ({ page }) => {
 	const sent = await open(page, false);
 	for (const [path, list] of [

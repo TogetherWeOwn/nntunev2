@@ -167,12 +167,12 @@ test('an open recording request cannot confirm a different disc in Liked Songs',
 	const sent: unknown[] = [];
 	await page.route('**/v1/track-requests', (route) => {
 		sent.push(route.request().postDataJSON());
-		return route.fulfill({ status: 409, json: { code: 'conflict' } });
+		return route.fulfill({ status: 409, json: { code: 'conflict', message: 'an earlier shared request is still open', retryable: false } });
 	});
 	await page.goto('/library/liked');
 	const row = page.getByRole('main').getByRole('listitem');
 	await row.getByRole('button', { name: 'Request Reprise' }).click();
-	await expect(row.getByRole('alert')).toBeVisible();
+	await expect(row.getByRole('alert')).toHaveText('An earlier shared request is still open.');
 	await expect(row.getByText('Requested', { exact: true })).toHaveCount(0);
 	expect(sent).toEqual([{ kind: 'recording', mbid, release_mbid: RELEASE, place }]);
 });
