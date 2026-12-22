@@ -378,8 +378,7 @@ Full workspace tests, clippy and wasm checks run in GitHub Actions
 open a draft PR while incomplete; cite the exact-head run/job links rather
 than running a local workspace checklist.
 
-Local execution is only for one failing test or crate, using the
-[focused reproduction policy](../../CONTRIBUTING.md#focused-reproduction-only).
+Local execution is only for one failing test or crate.
 Small Rust reproductions use the bounded Cargo pool; heavy focused work
 uses guarded Boat with `--no-env`, source-only export and cleanup. Neither
 Boat fallback nor a free pool authorizes full workspace verification.
