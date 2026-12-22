@@ -166,13 +166,13 @@ async function device(browser: Browser, origin: string, store: ReturnType<typeof
 		return route.fulfill({ status: 204 });
 	});
 	await context.route(origin + contract.plays, (route) => {
-		const { track_id, session_id, check } = route.request().postDataJSON();
+		const { track_id, session_id, play_id, check } = route.request().postDataJSON();
 		const index = TRACKS.findIndex(({ id }) => id === track_id);
 		if (index < 0) return route.fulfill({ status: 404 });
 		if (check) return route.fulfill({ json: { turnstile: null } });
 		const playId = `private_browser_${String.fromCharCode(97 + (index % 26)).repeat(22)}`;
 		audio.set(`${origin}${contract.plays}/media/${track_id}/${session_id}/${playId}`, tone(200 + index * 20));
-		grants.push({ track_id });
+		if (!play_id) grants.push({ track_id });
 		return route.fulfill({ json: { trackId: track_id, playbackSessionId: session_id, sessionBinding: binding, playId, durationMs: SECONDS * 1000 } });
 	});
 	await context.route(`${origin}${contract.plays}/media/**`, (route) => {
@@ -489,7 +489,7 @@ test('remote Pause then Play resumes the phone at its place with the same queue'
 		await expect.poll(phone.sounding, { timeout: 20_000 }).toBe(true);
 		await expect.poll(phone.position).toBeGreaterThan(at + 1);
 		expect(await computer.sounding()).toBe(false);
-		expect(phone.grants.map(({ track_id }) => track_id)).toEqual([ids[1], ids[1]]);
+		expect(phone.grants.map(({ track_id }) => track_id)).toEqual([ids[1]]);
 		expect(await phone.queue()).toEqual(ids.slice(1));
 	} finally { await close(); }
 });
