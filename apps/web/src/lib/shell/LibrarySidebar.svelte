@@ -6,6 +6,7 @@
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
 	import { browserStorage, LIBRARY_SAVED_KEY } from '../library/cache.js';
+	import { leavePlaylist } from '../library/leave-playlist.js';
 	import { likedCount } from '../library/liked-count.svelte.js';
 	import { memberPlaylists } from '../library/member-playlists.svelte.js';
 	import { readOpened, recordOpened, type Opened } from '../library/opened.js';
@@ -67,7 +68,7 @@
 
 	function itemActions(item: LibraryItem) {
 		const playlist = item.kind === 'playlist' ? memberPlaylists.get(item.id) : undefined;
-		return playlist ? playlistActions(playlist) : undefined;
+		return playlist ? playlistActions(playlist, leavePlaylist(playlist.id)) : undefined;
 	}
 
 	function openSearch() {

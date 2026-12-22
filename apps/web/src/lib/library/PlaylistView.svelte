@@ -1,7 +1,6 @@
 <script lang="ts">
 	import '../design/signed-in.css';
 	import { onDestroy, onMount, untrack } from 'svelte';
-	import { goto } from '$app/navigation';
 	import { ApiError } from '../api/client.js';
 	import type { PlaylistSummary } from '../api/playlist-client.js';
 	import { observeAccountSession } from '../auth-fence.js';
@@ -24,6 +23,7 @@
 	import { songRadio } from '../catalogue/radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
+	import { leavePlaylist } from './leave-playlist.js';
 	import { memberPlaylists, type PlaylistRead } from './member-playlists.svelte.js';
 	import { playlistActions, playlistHref } from './playlist-menu.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
@@ -154,13 +154,11 @@
 		}
 	}
 
-	const leave = (from: string) => () => location.pathname === playlistHref(from) ? goto('/library') : undefined;
-
 	const out = $derived(own && tasteExclusions.has('playlist', id));
 	const radio = $derived<MenuAction[]>(playlist && playable.length
 		? [smartShuffleAction(player, playable), playlistRadioAction(player, playable.map((track) => track.mbid), playlist.name)] : []);
 	const menu = $derived<MenuAction[]>(playlist && own
-		? [...radio, ...playlistActions(playlist, leave(playlist.id))]
+		? [...radio, ...playlistActions(playlist, leavePlaylist(playlist.id))]
 		: [...radio, ...(playlist?.is_public !== false ? [{ label: 'Copy link', run: () => void copyLink() }] : [])]);
 
 	const summary = $derived(rowsSummary(rows));

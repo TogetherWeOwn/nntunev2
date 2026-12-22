@@ -5,7 +5,7 @@ import {
 } from '../api/playlist-client.js';
 import { observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
-import { clearToasts, pushToast } from '../shell/toasts.js';
+import { clearToasts, hideRequestReference, pushToast, showRequestReference } from '../shell/toasts.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
 
@@ -13,9 +13,13 @@ export const MAX_PLAYLIST_NAME = 100;
 export const MAX_PLAYLIST_DESCRIPTION = 300;
 
 export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
+/** How to see that an edit was saved from what the server holds (`null`: no such playlist), and what to say when it cannot tell. */
+type Check = { saved: (found: PlaylistDetail | null) => boolean; unsure: string };
 
 const cleanName = (name: string) => name.trim().slice(0, MAX_PLAYLIST_NAME);
 const now = () => Math.floor(Date.now() / 1000);
+const missing = (cause: unknown) => cause instanceof ApiError && cause.status === 404;
+const refused = (cause: unknown) => cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && !missing(cause);
 
 function createMemberPlaylists() {
 	let playlists = $state.raw<PlaylistSummary[]>([]);
@@ -29,8 +33,8 @@ function createMemberPlaylists() {
 	let refreshing: Promise<void> | undefined;
 	const lanes = new Map<string, Promise<void>>();
 	let edits: Promise<void> | undefined;
-	let reads = 0;
-	/** Own playlists read one by one, and when: a list asked for before that must not undo it. */
+	let reads = 0, listed = 0;
+	/** Own playlists read one by one, and when each was asked for: of two reads, the one asked for last counts. */
 	const details = new Map<string, { at: number; playlist: PlaylistSummary }>();
 
 	const account = observeAccountSession(() => {
@@ -95,6 +99,7 @@ function createMemberPlaylists() {
 			return api.listPlaylists();
 		});
 		if (at !== epoch) return;
+		listed = asked;
 		({ playlists, folders } = library);
 		for (const detail of details.values()) if (detail.at > asked) put(detail.playlist);
 	}
@@ -192,15 +197,32 @@ function createMemberPlaylists() {
 	/** Shows the edit at once. One with `leaving` takes access away, so it shows only that until the server confirms it. */
 	async function change(
 		message: string, show: () => unknown, send: (api: PlaylistClient) => Promise<unknown>, id: string, after?: () => unknown,
-		{ lane, leaving }: { lane?: string; leaving?: PlaylistSummary['leaving'] } = {}
+		{ lane, leaving, check }: { lane?: string; leaving?: PlaylistSummary['leaving']; check?: Check } = {}
 	): Promise<boolean> {
 		if (gone(id, message)) return false;
 		const at = epoch;
-		const settle = () => leaving && playlists.find((row) => row.id === id)?.leaving === leaving && patchRow(id, { leaving: undefined });
-		if (leaving) patchRow(id, { leaving });
-		else show();
+		let notice = message;
+		const shown = () => playlists.find((row) => row.id === id)?.leaving;
+		const settle = () => leaving && shown() === leaving && patchRow(id, { leaving: undefined });
+		/** A reply can fail or get lost after the server has saved, so ask what it holds before the next edit goes out. */
+		const verified = async (api: PlaylistClient) => {
+			try {
+				await send(api);
+			} catch (cause) {
+				if (!check || refused(cause)) throw cause;
+				const reference = cause instanceof ApiError ? cause.requestId : undefined;
+				hideRequestReference(reference);
+				const found = await api.readPlaylist(id).catch((failed) => (missing(failed) ? null : undefined));
+				if (found !== undefined && check.saved(found)) return;
+				if (found === undefined) notice = check.unsure;
+				if (current(at)) showRequestReference(reference);
+				throw cause;
+			}
+		};
+		if (!leaving) show();
+		else if (shown() !== 'Deleting…') patchRow(id, { leaving });
 		try {
-			await write(send, id, lane);
+			await write(verified, id, lane);
 			if (!current(at)) return false;
 			if (leaving) {
 				await show();
@@ -210,7 +232,7 @@ function createMemberPlaylists() {
 			return true;
 		} catch (cause) {
 			if (current(at)) settle();
-			await recover(at, cause, message, id);
+			await recover(at, cause, notice, id);
 			return false;
 		}
 	}
@@ -245,19 +267,23 @@ function createMemberPlaylists() {
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
 			const api = await client(), at = epoch;
 			try {
-				const playlist = await settled(() => lanes.get(id), () => api.readPlaylist(id, signal), signal);
+				let asked = 0;
+				const playlist = await settled(() => lanes.get(id), () => {
+					asked = ++reads;
+					return api.readPlaylist(id, signal);
+				}, signal);
 				if (at !== epoch) throw new Error('No account session');
 				setTracks(id, playlist.track_mbids);
-				details.set(id, { at: ++reads, playlist });
-				put(playlist);
+				details.set(id, { at: asked, playlist });
+				if (asked > listed) put(playlist);
 				return { own: true, playlist };
 			} catch (cause) {
-				if (!(cause instanceof ApiError && cause.status === 404)) throw cause;
+				if (!missing(cause)) throw cause;
 			}
 			try {
 				return { own: false, playlist: await api.readPublicPlaylist(id, signal) };
 			} catch (cause) {
-				if (cause instanceof ApiError && cause.status === 404) return null;
+				if (missing(cause)) return null;
 				throw cause;
 			}
 		},
@@ -292,7 +318,11 @@ function createMemberPlaylists() {
 			if (name === '') return Promise.resolve(false);
 			const next = { ...patch, ...(name !== undefined && { name }) };
 			// Who can open it does not depend on the other edits, so it does not wait for them.
-			const access = patch.is_public === undefined ? {} : { lane: `access ${id}`, leaving: patch.is_public ? undefined : 'Making private…' as const };
+			const { is_public } = patch;
+			const access = is_public === undefined ? {} : {
+				lane: `access ${id}`, leaving: is_public ? undefined : 'Making private…' as const,
+				check: { saved: (found: PlaylistDetail | null) => found?.is_public === is_public, unsure: 'We couldn’t check whether that change was saved.' }
+			};
 			return change('We couldn’t save that change.', () => patchRow(id, { ...next, updated_at: now() }), (api) => api.patchPlaylist(id, next), id, undefined, access);
 		},
 
@@ -302,7 +332,10 @@ function createMemberPlaylists() {
 				await done?.();
 				playlists = playlists.filter((row) => row.id !== id);
 				dropTracks(id);
-			}, (api) => api.deletePlaylist(id), id, undefined, { lane: `copy ${id}`, leaving: 'Deleting…' });
+			}, (api) => api.deletePlaylist(id), id, undefined, {
+				lane: `copy ${id}`, leaving: 'Deleting…',
+				check: { saved: (found) => !found, unsure: 'We couldn’t check whether that playlist was deleted.' }
+			});
 		},
 
 		async duplicate(id: string, done?: (row: PlaylistSummary) => void): Promise<PlaylistSummary | undefined> {
