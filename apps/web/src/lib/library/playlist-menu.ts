@@ -13,6 +13,21 @@ export const playlistHref = (id: string) => `/playlist/${encodeURIComponent(id)}
 
 const open = ({ id }: PlaylistSummary) => void goto(playlistHref(id));
 
+/** Set while a click on the playlist page is still loading; resolves once the last such click has ended. */
+export const leaving: { page?: Promise<void> } = {};
+
+/** Opens the library from the page of a deleted playlist, unless the member is on the way elsewhere or another account signs in. */
+async function leavePlaylist(id: string) {
+	const session = heldAccountSession();
+	await leaving.page;
+	if (!session?.isCurrent() || location.pathname !== playlistHref(id)) return;
+	// SvelteKit cannot cancel a navigation, so one that stays on this page takes its place.
+	const stay = () => void goto(location.href, { shallow: true, replace: true });
+	session.signal.addEventListener('abort', stay, { once: true });
+	await goto('/library');
+	session.signal.removeEventListener('abort', stay);
+}
+
 /** A stale View must not take the next account to this playlist. */
 function view(row: PlaylistSummary) {
 	const session = heldAccountSession();
@@ -71,7 +86,7 @@ async function copyLink(id: string) {
 	}
 }
 
-export function playlistActions(playlist: PlaylistSummary, leave?: () => void): MenuAction[] {
+export function playlistActions(playlist: PlaylistSummary): MenuAction[] {
 	const { id, is_public } = playlist;
 	return [
 		{ label: 'Edit details', run: () => playlistDialogs.edit(id) },
@@ -82,7 +97,7 @@ export function playlistActions(playlist: PlaylistSummary, leave?: () => void): 
 		...(is_public ? [{ label: 'Copy link', run: () => void copyLink(id) }] : []),
 		folderAction(playlist),
 		...tasteExclusionActions('playlist', id),
-		{ label: 'Delete', destructive: true, run: () => playlistDialogs.remove(id, leave) }
+		{ label: 'Delete', destructive: true, run: () => playlistDialogs.remove(id, () => leavePlaylist(id)) }
 	];
 }
 

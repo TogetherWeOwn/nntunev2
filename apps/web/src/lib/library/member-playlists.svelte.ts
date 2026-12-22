@@ -5,7 +5,7 @@ import {
 } from '../api/playlist-client.js';
 import { observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
-import { clearToasts, hideRequestReference, pushToast, showRequestReference } from '../shell/toasts.js';
+import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
 
@@ -194,6 +194,13 @@ function createMemberPlaylists() {
 		return true;
 	}
 
+	/** Takes back the bare reference that every 5xx reply shows, until it is known whether the edit failed. */
+	function hideReference(reference: string | undefined) {
+		onToasts((toasts) => toasts.forEach(({ id, message, requestId }) => {
+			if (reference && !message && requestId === reference) dismissToast(id);
+		}))();
+	}
+
 	/** Shows the edit at once. One with `leaving` takes access away, so it shows only that until the server confirms it. */
 	async function change(
 		message: string, show: () => unknown, send: (api: PlaylistClient) => Promise<unknown>, id: string, after?: () => unknown,
@@ -211,7 +218,7 @@ function createMemberPlaylists() {
 			} catch (cause) {
 				if (!check || refused(cause)) throw cause;
 				const reference = cause instanceof ApiError ? cause.requestId : undefined;
-				hideRequestReference(reference);
+				hideReference(reference);
 				const found = await api.readPlaylist(id).catch((failed) => (missing(failed) ? null : undefined));
 				if (found !== undefined && check.saved(found)) return;
 				if (found === undefined) notice = check.unsure;

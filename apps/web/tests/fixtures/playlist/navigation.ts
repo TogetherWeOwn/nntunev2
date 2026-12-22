@@ -2,4 +2,4 @@
 export async function goto(url: string): Promise<void> {
 	(window as unknown as { __went?: string }).__went = url;
 }
-export const navigating = { complete: null };
+export const afterNavigate = () => {}, beforeNavigate = () => {};

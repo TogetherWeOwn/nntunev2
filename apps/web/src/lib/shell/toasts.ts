@@ -111,8 +111,3 @@ export function showRequestReference(requestId: string | undefined): void {
 	if (!requestId || typeof window === 'undefined' || active.some((toast) => toast.requestId === requestId)) return;
 	pushToast('', { requestId });
 }
-
-/** Takes back a bare reference while it is not known yet whether the edit failed. */
-export function hideRequestReference(requestId: string | undefined): void {
-	for (const { id, message, requestId: shown } of active) if (requestId && !message && shown === requestId) dismissToast(id);
-}
