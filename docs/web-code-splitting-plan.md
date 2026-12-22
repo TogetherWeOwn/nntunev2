@@ -64,8 +64,7 @@ own vendor and shared chunk placement.
 5. **Measure in the pull request.** Push the PR branch (draft while
    incomplete) and use the exact-head Actions `web-build` job, which runs
    the build and `check_web_bundle_budget.py`. Link the job and record the
-   new total and headroom; do not mirror the build gate locally. Follow
-   [verification policy](../CONTRIBUTING.md#verification-github-actions-first).
+   new total and headroom; do not mirror the build gate locally.
    A change that halves the remaining headroom needs a splitting note like
    this one.
 

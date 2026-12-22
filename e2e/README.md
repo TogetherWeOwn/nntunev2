@@ -144,7 +144,6 @@ use the guarded `boat` PATH wrapper with `--no-env`, source-only export and
 verified cleanup; do not forward staging or host credentials. A fallback
 cannot authorize a full suite or heavy raw-host run. If the reproduction
 cannot meet these limits, use Actions or route its actual prerequisite.
-See [verification policy](../CONTRIBUTING.md#verification-github-actions-first).
 
 If `NODE_ENV=production` is exported in your shell, install with
 `npm install --include=dev` — otherwise npm silently omits the dev
