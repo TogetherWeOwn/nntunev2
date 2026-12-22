@@ -48,7 +48,16 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 			requests: [{
 				id: 'AbCdEfGhIjKlMnOpQrStUv', mbid: visualRelease.mbid, title: visualRelease.title,
 				artist_name: visualRelease.artist_name, kind: 'release', status: 'open',
-				created_at: 1_891_000_000, resolved_at: null, supporters: 2, revision: 1
+				created_at: 1_891_000_000, resolved_at: null, supporters: 2, revision: 1, reopened: false, wanted: []
+			}, {
+				id: 'BbCdEfGhIjKlMnOpQrStUv', mbid: '7a1c0e1e-0000-4000-8000-0000000000a1', title: 'Low Water',
+				artist_name: visualRelease.artist_name, kind: 'recording', status: 'open',
+				created_at: 1_891_000_000, resolved_at: null, supporters: 3, revision: 0, reopened: false,
+				wanted: [
+					{ release_mbid: visualRelease.mbid, place: { medium_no: 2, track_no: 1 }, published: false,
+						edition: { title: visualRelease.title, disambiguation: 'deluxe edition', year: 2026 } },
+					{ release_mbid: null, place: null, published: false, edition: null }
+				]
 			}]
 		} }));
 		await page.route('**/v1/admin/track-request-usage/fixture-member', (route) => route.fulfill({ json: {

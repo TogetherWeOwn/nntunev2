@@ -2,24 +2,24 @@
 	import { onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import Icon from '#lib/design/Icon.svelte';
-	import { ApiClient } from '#lib/api/client.js';
+	import { ApiClient, type AdminTrackRequest } from '#lib/api/client.js';
 	import {
 		MAX_TRACK_BYTES, albumGuidance, assignFiles, atKey, claimDoubt, completeAlbum, completeFailure, identifyAlbum, identifyFailure,
-		judgeClaims, publishedMessage, rankEditions, taggedReleases, trackFailure, uploadTrack, type AlbumFile, type Identified,
-		type ListedRelease, type ListedTrack, type Selected
+		judgeClaims, publishedMessage, rankEditions, requestNote, taggedReleases, trackFailure, uploadTrack, wantedOn, type AlbumFile,
+		type Identified, type ListedRelease, type ListedTrack, type Selected
 	} from '#lib/api/albums.js';
 	import { artUrl } from '#lib/library/art.js';
+	import { wantedLabel } from '#lib/trackRequests.js';
 	import { readFlac, type FlacFile } from './flac.js';
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 
-	/** A pending request the owner is uploading for, if they came from its row. */
-	type ForRequest = { id: string; kind: 'recording' | 'release'; mbid: string; title: string };
 	/** `heard` says the page decoded the file's audio, so the recorded originals were searched for it. */
 	type Entry = AlbumFile & { file: File; heard: boolean; heldAt?: string };
 	type Picked = { file: File; path: string };
-	let { request: forRequest, ondismiss, onpublished }: { request?: ForRequest; ondismiss?: () => void; onpublished?: () => void } = $props();
+	/** `request` is the request the owner is uploading for, if they came from its row, as the queue last read it. */
+	let { request: forRequest, ondismiss, onpublished }: { request?: AdminTrackRequest; ondismiss?: () => void; onpublished?: () => void } = $props();
 
 	const MAX_FILES = 200;
 	const account = observeAccountSession(clear);
@@ -192,8 +192,9 @@
 				reads.push(file.size > MAX_TRACK_BYTES ? { comments: [] } : await readFlac(file).catch(() => ({ comments: null })));
 			}
 			const heard = reads.flatMap((read, i) => read.audio ? [{ i, audio: read.audio }] : []);
-			const named = [forRequest?.kind === 'release' ? forRequest.mbid : undefined, ...reads.flatMap((read) => taggedReleases(read.comments))];
-			const releases = [...new Set(named.filter((id): id is string => !!id))].slice(0, 8);
+			const asked = forRequest?.kind === 'release' ? [forRequest.mbid] : forRequest?.wanted.map((choice) => choice.release_mbid) ?? [];
+			const named = [...asked, ...reads.flatMap((read) => taggedReleases(read.comments))];
+			const releases = [...new Set(named.filter((id) => id !== null))].slice(0, 8);
 			progress = 'Matching each file’s audio to the recorded originals…';
 			const found = heard.length || releases.length
 				? await send(fence, attempt, (client) => identifyAlbum(client, heard.map((h) => h.audio), releases, attempt.signal))
@@ -283,15 +284,8 @@
 		}
 	}
 
-	const has = (target: ListedRelease, wanted: ForRequest) =>
-		wanted.kind === 'release' ? target.release === wanted.mbid : target.tracks.some((t) => t.recording === wanted.mbid);
-
-	function requestNote(target: ListedRelease, wanted: ForRequest): string {
-		if (wanted.kind === 'release') return has(target, wanted) ? 'This is the edition the request names.' : 'This isn’t the edition the request names.';
-		// The queue doesn't say which edition a member chose, so the page can't either.
-		return has(target, wanted) ? 'This edition has the requested track. If a member chose another edition, the request stays open until that one is published too.'
-			: 'This edition doesn’t have the requested track.';
-	}
+	const has = (target: ListedRelease, asked: AdminTrackRequest) =>
+		asked.kind === 'release' ? target.release === asked.mbid : target.tracks.some((t) => t.recording === asked.mbid);
 </script>
 
 <svelte:window onpagehide={() => clear('')} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
@@ -299,6 +293,10 @@
 	<h2 class="nt-workbench-heading" id="album-heading" tabindex="-1" bind:this={heading}>Upload an album</h2>
 	{#if forRequest}
 		<p>For the request “{forRequest.title}”. <button type="button" class="nt-button nt-button--ghost" onclick={ondismiss}>Upload without a request</button></p>
+		{#if forRequest.wanted.length}
+			<p id="album-wanted">Members are waiting for:</p>
+			<ul aria-labelledby="album-wanted">{#each forRequest.wanted as choice, i (i)}<li>{wantedLabel(choice)}</li>{/each}</ul>
+		{/if}
 	{/if}
 	<p>Choose or drop every FLAC file of one album, or its folder. Tags aren’t needed: NNTune matches each file’s audio to the recorded originals and fills in the album’s details and artwork. Check what it found, correct it if needed, then publish once. A track is published only when its audio is exactly the original.</p>
 	<div class="nt-panel drop" class:over role="group" aria-label="Album files"
@@ -321,18 +319,19 @@
 			<fieldset>
 				<legend>Edition</legend>
 				{#each ranked as { release: option, matched } (option.release)}
+					{@const wanted = forRequest ? wantedOn(option.release, forRequest) : ''}
 					<label class="edition">
 						<input type="radio" name="album-edition" value={option.release} checked={edition === option.release}
 							onchange={() => choose(option.release)} disabled={!!request} />
 						<img src={artUrl('release', option.release, 250)} alt="" width="56" height="56" loading="lazy" />
 						<span><strong>{option.title}</strong><br />{[option.artist, option.year].filter(Boolean).join(' · ')}
-							· {matched} of {option.tracks.length} tracks found</span>
+							· {matched} of {option.tracks.length} tracks found{#if wanted}<br />Still wanted: {wanted}{/if}</span>
 					</label>
 				{/each}
 			</fieldset>
 		{/if}
 		{#if release}
-			{#if forRequest}<p>{requestNote(release, forRequest)}</p>{/if}
+			{#if forRequest && !result}<p>{requestNote(release, forRequest)}</p>{/if}
 			<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the table.) -->
 			<div class="nt-table-wrap" tabindex="0" role="region" aria-label={`Tracks of ${release.title}`}>
 				<table class="nt-table">
@@ -380,7 +379,7 @@
 			<div class="nt-actions">
 				<button type="button" class="nt-button" aria-disabled={!!request || !!blockers.length} onclick={publish}>Publish album</button>
 			</div>
-		{:else if !ranked.length}
+		{:else if !ranked.some(({ matched }) => matched)}
 			<ul class="nt-rows" role="list" aria-label="Files not matched">
 				{#each entries as entry, i (i)}<li class="nt-row"><bdi>{entry.name}</bdi> · {unused(entry)}</li>{/each}
 			</ul>

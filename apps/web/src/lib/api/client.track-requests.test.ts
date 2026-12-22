@@ -248,14 +248,22 @@ describe('createTrackRequest', () => {
 
 describe('admin track requests', () => {
 	it('reads the queue with its binding and puts a bound status from the expected one', async () => {
-		const queue = client(200, { requests: [row({ revision: 3 })], session_binding: BINDING });
-		await expect(queue.api.readAdminTrackRequests(signal())).resolves.toEqual({ requests: [row({ revision: 3 })], binding: BINDING });
+		const wanted = [
+			{ release_mbid: RELEASE, place: { medium_no: 2, track_no: 1 }, published: false, edition: { title: 'Album', disambiguation: 'deluxe', year: 2026 } },
+			{ release_mbid: RELEASE, place: null, published: true, edition: null },
+			{ release_mbid: null, place: null, published: false, edition: null }
+		];
+		const open = (over: Record<string, unknown> = {}) => row({ revision: 3, reopened: false, wanted, ...over });
+		const queue = client(200, { requests: [open()], session_binding: BINDING });
+		await expect(queue.api.readAdminTrackRequests(signal())).resolves.toEqual({ requests: [open()], binding: BINDING });
 		expect([queue.calls[0].init.method, bindingOf(queue.calls[0])]).toEqual(['GET', BINDING]);
-		await expectInvalid(client(200, { requests: [row({ supporters: -1, revision: 3 })], session_binding: BINDING })
-			.api.readAdminTrackRequests(signal()), 200);
-		await expectInvalid(client(200, { requests: [row({ revision: 3 })] }).api.readAdminTrackRequests(signal()), 200);
-		await expectInvalid(client(200, { requests: [row()], session_binding: BINDING })
-			.api.readAdminTrackRequests(signal()), 200);
+		await expectInvalid(client(200, { requests: [open()] }).api.readAdminTrackRequests(signal()), 200);
+		for (const bad of [{ supporters: -1 }, { revision: undefined }, { reopened: undefined }, { wanted: undefined },
+			{ wanted: [{ ...wanted[0], release_mbid: 'x' }] }, { wanted: [{ ...wanted[0], place: { medium_no: 2 } }] },
+			{ wanted: [{ ...wanted[2], place: { medium_no: 2, track_no: 1 } }] }, { wanted: [{ ...wanted[0], published: undefined }] },
+			{ wanted: [{ ...wanted[0], edition: { title: '', disambiguation: null, year: null } }] }]) {
+			await expectInvalid(client(200, { requests: [open(bad)], session_binding: BINDING }).api.readAdminTrackRequests(signal()), 200);
+		}
 
 		const { api, calls } = client(200, { id: ID, status: 'declined', previous_status: 'open' });
 		await expect(api.setAdminTrackRequestStatus(ID, 'declined', { status: 'open', revision: 3 }, signal())).resolves.toBe('declined');

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiClient, ApiError } from './client.js';
 import {
 	albumGuidance, assignFiles, claimDoubt, completeAlbum, completeFailure, identifyAlbum, isReleaseId, judgeClaims, publishedMessage,
-	rankEditions, taggedReleases, trackFailure, uploadTrack, type AlbumFile, type Identified, type ListedRelease
+	rankEditions, requestNote, taggedReleases, trackFailure, uploadTrack, type AlbumFile, type Identified, type ListedRelease
 } from './albums.js';
 
 const RELEASE = '0f2b8e5c-1c2d-4e3f-9a8b-7c6d5e4f3a21';
@@ -99,6 +99,54 @@ describe('album upload client', () => {
 		const error = await client(409, { code: 'conflict', message: 'x', reason: 'incomplete', missing: [{ disc: 1, track: 3 }] })
 			.api.completeAlbum(RELEASE, signal()).catch((cause: unknown) => cause);
 		expect(completeFailure(error).message).toBe('The album is incomplete. Missing: disc 1 track 3. Nothing was published.');
+	});
+});
+
+describe('what an edition would do for the request', () => {
+	const SONG = '0f2b8e5c-1c2d-4e3f-9a8b-7c6d5e4f3a31', GONE = '0f2b8e5c-1c2d-4e3f-9a8b-7c6d5e4f3a23';
+	const at = (disc: number, track: number, recording = SONG) => ({ disc, track, title: 'Opening', recording, length_ms: 2000, original: true });
+	const edition = (release: string, tracks = [at(1, 1), at(1, 2, CLEAN), at(2, 1)]): ListedRelease =>
+		({ release, title: 'Night Edition', artist: 'Night Quartet', year: 2024, tracks });
+	const choice = (release_mbid: string | null, place: [number, number] | null = null, published = false) => ({
+		release_mbid, place: place && { medium_no: place[0], track_no: place[1] }, published, edition: null
+	});
+	const request = (wanted: ReturnType<typeof choice>[], over = {}) => ({
+		id: 'abc', kind: 'recording' as const, mbid: SONG, title: 'Opening', artist_name: null, status: 'open' as const, created_at: 1,
+		resolved_at: null, supporters: 2, revision: 0, reopened: false, wanted, ...over
+	});
+	const others = 'The request stays open until the other editions listed above are published too.';
+
+	it.each([
+		['both positions of one recording', [choice(RELEASE, [2, 1]), choice(RELEASE, [1, 1])],
+			'The requested track is still wanted on this edition: disc 2 track 1, disc 1 track 1.'],
+		['two editions', [choice(RELEASE, [2, 1]), choice(CLEAN, [1, 1])],
+			`The requested track is still wanted on this edition: disc 2 track 1. ${others}`],
+		['only another edition', [choice(CLEAN, [1, 1])],
+			`This edition has the requested track, but everyone waiting chose another edition. ${others}`],
+		['a choice stored without a position', [choice(RELEASE)],
+			'The requested track is still wanted on this edition: any position (none recorded).'],
+		['a choice of no edition', [choice(null), choice(GONE)],
+			`This edition has the requested track. Nobody waiting chose it, but a member who chose no edition will get the track from it. ${others}`],
+		['a position the track has left', [choice(RELEASE, [1, 2])],
+			'The requested track is still wanted on this edition: disc 1 track 2. The track isn’t at disc 1 track 2 there now, so publishing it can’t complete that choice.'],
+		['music that is already here', [choice(RELEASE, [1, 1], true), choice(CLEAN, [1, 1], true)],
+			'What members chose on this edition is already published.'],
+		['nobody', [], 'This edition has the requested track, but nobody is waiting for it.']
+	])('says so when a song is wanted by %s', (_name, wanted, note) => {
+		expect(requestNote(edition(RELEASE), request(wanted))).toBe(note);
+	});
+
+	it('says when an edition lost the track, the request is closed, or only the owner can close it', () => {
+		const without = edition(RELEASE, [at(1, 1, CLEAN)]), wanted = [choice(RELEASE, [1, 1])];
+		expect(requestNote(without, request(wanted))).toBe('This edition doesn’t have the requested track, though a member chose it here.');
+		expect(requestNote(without, request([choice(CLEAN)]))).toBe(`This edition doesn’t have the requested track. ${others}`);
+		expect(requestNote(edition(RELEASE), request([], { status: 'fulfilled' }))).toBe('The request is no longer open, so it isn’t waiting for this album.');
+		const reopened = 'It was reopened by hand, so it stays open until you fulfil or decline it.';
+		expect(requestNote(edition(RELEASE), request(wanted, { reopened: true }))).toBe(
+			`The requested track is still wanted on this edition: disc 1 track 1. ${reopened}`);
+		const album = { kind: 'release' as const, mbid: RELEASE };
+		expect(requestNote(edition(RELEASE), request([], album))).toBe('This is the edition the request names.');
+		expect(requestNote(edition(CLEAN), request([], { ...album, reopened: true }))).toBe(`This isn’t the edition the request names. ${reopened}`);
 	});
 });
 

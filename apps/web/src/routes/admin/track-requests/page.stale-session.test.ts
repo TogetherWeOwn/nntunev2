@@ -239,6 +239,25 @@ describe('admin track-request page', () => {
 		]);
 	});
 
+	it('reads the queue after an album is published during another change, once that change is answered', async () => {
+		let save: (saved: object) => void = () => {};
+		const { page, calls, source } = await mount({
+			readAdminTrackRequests: QUEUE, readAdminPlanFeatures: PLANS(),
+			writeAdminPlanFeature: () => new Promise((resolve) => { save = resolve; })
+		});
+		const form = planForm(page, source, () => page.read().plans[0]);
+		form.check(true);
+		form.type('5');
+		void form.submit();
+		await flush();
+		(page.attr(attribute(source, '<AlbumUpload', 'onpublished')) as () => void)();
+		await flush();
+		expect(calls.at(-1)).toBe('writeAdminPlanFeature');
+		save({ enabled: true, monthly_quota: 5 });
+		await flush();
+		expect(calls.slice(4)).toEqual(['readAdminTrackRequests', 'readAdminPlanFeatures']);
+	});
+
 	it('saves the unlimited allowance as -1 from the Unlimited checkbox and shows it as unlimited', async () => {
 		const { page, source, sent } = await mount({
 			readAdminTrackRequests: QUEUE,

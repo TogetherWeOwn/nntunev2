@@ -1,6 +1,7 @@
-import type { ApiClient } from './client.js';
+import type { AdminTrackRequest, ApiClient } from './client.js';
 import { ApiError } from './errors.js';
 import type { Audio, Comment } from '#lib/admin-albums/flac.js';
+import { placeLabel } from '#lib/trackRequests.js';
 
 /** The API refuses a larger track body, so the page refuses it before uploading. */
 export const MAX_TRACK_BYTES = 64 * 1024 * 1024;
@@ -260,6 +261,34 @@ export function albumGuidance(view: { heard: boolean; matched: boolean; selected
 	const skipped = view.skipped === 1 ? 'One file that isn’t FLAC was skipped.'
 		: view.skipped ? `${view.skipped} files that aren’t FLAC were skipped.` : '';
 	return [why, next, skipped].filter(Boolean).join(' ');
+}
+
+/** Where on this edition the requested song is still to be uploaded. */
+export const wantedOn = (release: string, { wanted }: AdminTrackRequest) =>
+	wanted.filter((choice) => choice.release_mbid === release && !choice.published).map(({ place }) => placeLabel(place)).join(', ');
+
+/** What publishing this edition would do for the request the owner came from. */
+export function requestNote(target: ListedRelease, request: AdminTrackRequest): string {
+	if (request.status !== 'open') return 'The request is no longer open, so it isn’t waiting for this album.';
+	const reopened = request.reopened ? ['It was reopened by hand, so it stays open until you fulfil or decline it.'] : [];
+	if (request.kind === 'release') {
+		return [target.release === request.mbid ? 'This is the edition the request names.' : 'This isn’t the edition the request names.', ...reopened].join(' ');
+	}
+	const lists = (at?: { medium_no: number; track_no: number } | null) => target.tracks.some((t) =>
+		t.recording === request.mbid && (!at || (t.disc === at.medium_no && t.track === at.track_no)));
+	const here = request.wanted.filter((choice) => choice.release_mbid === target.release);
+	const due = wantedOn(target.release, request), moved = here.filter(({ place, published }) => !published && !lists(place));
+	const others = request.wanted.some((choice) => choice.release_mbid && choice.release_mbid !== target.release && !choice.published);
+	return [
+		!lists() ? `This edition doesn’t have the requested track${here.length ? ', though a member chose it here' : ''}.`
+			: due ? `The requested track is still wanted on this edition: ${due}.`
+			: here.length ? 'What members chose on this edition is already published.'
+			: request.wanted.some((choice) => !choice.release_mbid) ? 'This edition has the requested track. Nobody waiting chose it, but a member who chose no edition will get the track from it.'
+			: `This edition has the requested track, but ${request.wanted.length ? 'everyone waiting chose another edition' : 'nobody is waiting for it'}.`,
+		...(lists() && moved.length ? [`The track isn’t at ${moved.map(({ place }) => placeLabel(place)).join(' or ')} there now, so publishing it can’t complete that choice.`] : []),
+		...(others ? ['The request stays open until the other editions listed above are published too.'] : []),
+		...reopened
+	].join(' ');
 }
 
 /**
