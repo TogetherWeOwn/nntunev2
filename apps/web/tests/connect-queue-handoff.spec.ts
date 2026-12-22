@@ -39,7 +39,8 @@ function deviceStore() {
 	let id = 0, clock = 0, current: Handoff | undefined;
 	const live = (device: string) => Date.now() - (rows.get(device)?.seenAt ?? -Infinity) < 45_000;
 	const paused = (row: Row | undefined) => row?.state?.paused ?? true;
-	// As STEP_SQL: a device answers handoff `seq` with a paused report after the sync that first showed it `seq`.
+	// As STEP_SQL: a device answers handoff `seq` with a paused report that has heard of it, or without `heard`, with
+	// one after the sync that first showed it.
 	const answered = (device: string, seq: number) => {
 		const row = rows.get(device);
 		return !!row && (row.takenSeq ?? 0) >= seq && paused(row) && (row.reported ?? 0) > (row.taken ?? Infinity);
@@ -48,16 +49,16 @@ function deviceStore() {
 		inbox.set(target, [...(inbox.get(target) ?? []), { ...body, id: ++id, at: Date.now() }]);
 	return {
 		rows, transfers,
-		sync(body: { device_id: string; label: string; kind: string; state?: Record<string, unknown>; queue?: Queue; accepted?: number }) {
+		sync(body: { device_id: string; label: string; kind: string; state?: Record<string, unknown>; queue?: Queue; accepted?: number; heard?: number }) {
 			const now = Date.now(), self = body.device_id, row = rows.get(self);
 			const mine: Row = { ...row, label: body.label, kind: body.kind, state: body.state ?? row?.state ?? null,
 				stateAt: body.state ? now : row?.stateAt ?? now, seenAt: now, queue: body.queue ?? row?.queue,
 				reported: body.state ? ++clock : row?.reported };
 			rows.set(self, mine);
-			const h = current;
-			if (h && h.destination !== self && mine.takenSeq !== h.seq) Object.assign(mine, { takenSeq: h.seq, taken: ++clock });
+			const h = current, knows = body.heard === undefined || (paused(mine) && body.heard >= (h?.seq ?? 0));
+			if (h && h.destination !== self && mine.takenSeq !== h.seq && knows) Object.assign(mine, { takenSeq: h.seq, taken: body.heard === undefined ? ++clock : 0 });
 			if (h?.delivered && h.destination === self && body.accepted === h.seq) mine.takenSeq = h.seq;
-			if (h?.delivered && h.destination === self && body.state) h.waits = paused(mine) ? [] : [self];
+			if (h?.delivered && h.destination === self && body.state && (knows || !paused(mine))) h.waits = paused(mine) ? [] : [self];
 			if (h && !h.delivered && answered(self, h.seq)) h.waits = h.waits.filter((id) => id !== self);
 			let start: Record<string, unknown> | undefined;
 			if (h && rows.get(h.source)?.state?.track_id && h.destination === self && !h.delivered && now - h.at < 30_000 && h.waits.every((wait) => answered(wait, h.seq))) {
@@ -78,7 +79,7 @@ function deviceStore() {
 				device_id, label: row.label, kind: row.kind, is_self: device_id === self, seen_ago_ms: now - row.seenAt,
 				state: row.state && { ...row.state, state_ago_ms: now - row.stateAt }, queue_rev: row.queue?.rev ?? null }));
 			return { devices, commands, poll_hint_ms: devices.length > 1 ? 2_000 : 15_000,
-				handoff: h ? { seq: h.seq, destination: h.destination, source: h.source,
+				handoff: h ? { seq: h.seq, destination: h.destination, source: h.source, heard: h.destination !== self || h.delivered ? h.seq : h.seq - 1,
 				accepted: h.delivered && rows.get(h.destination)?.takenSeq === h.seq,
 				pending: h.delivered ? h.waits.includes(h.destination) : now - h.at < 30_000 } : null };
 		},

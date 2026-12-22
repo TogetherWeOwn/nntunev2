@@ -35,6 +35,8 @@ function store(queues = true) {
 	return {
 		offline,
 		holder: undefined as string | undefined,
+		// False for an API from before a sync said which handoff it had heard of: it refuses the field.
+		hears: true,
 		readMs: 0,
 		beforeRead: undefined as ((path: string) => Promise<void>) | undefined,
 		// Every request waits this long each way; with `throttle`, a device syncing again within 250 ms of its last
@@ -64,7 +66,7 @@ function store(queues = true) {
 				}
 				synced.set(body!.device_id, Date.now());
 				const row = rows.get(body!.device_id);
-				if (!queues && body!.queue) return Response.json({ code: 'invalid_request' }, { status: 400 });
+				if ((!queues && body!.queue) || (!this.hears && 'heard' in body!)) return Response.json({ code: 'invalid_request' }, { status: 400 });
 				const self = body!.device_id as string;
 				for (const other of rows.keys()) if (other !== self && !live(other)) rows.delete(other);
 				const mine: Row = { ...row, label: body!.label, kind: body!.kind, state: body!.state ?? row?.state,
@@ -72,10 +74,10 @@ function store(queues = true) {
 					reported: body!.state ? ++clock : row?.reported };
 				rows.set(self, mine);
 				// STEP_SQL: this reply shows the newest handoff, delivers it here once every wait has answered, and pops commands.
-				const now = handoff;
-				if (now && now.destination !== self && mine.takenSeq !== now.seq) Object.assign(mine, { takenSeq: now.seq, taken: ++clock });
+				const now = handoff, knows = body!.heard === undefined || (paused(mine) && body!.heard >= (now?.seq ?? 0));
+				if (now && now.destination !== self && mine.takenSeq !== now.seq && knows) Object.assign(mine, { takenSeq: now.seq, taken: body!.heard === undefined ? ++clock : 0 });
 				if (now?.delivered && now.destination === self && body!.accepted === now.seq) mine.takenSeq = now.seq;
-				if (now?.delivered && now.destination === self && body!.state) now.waits = paused(mine) ? [] : [self];
+				if (now?.delivered && now.destination === self && body!.state && (knows || !paused(mine))) now.waits = paused(mine) ? [] : [self];
 				if (now && !now.delivered && answered(self, now.seq)) now.waits = now.waits.filter((id) => id !== self);
 				let start: (DeviceCommand & { id: number; handoff: number; args?: unknown }) | undefined;
 				if (now && rows.get(now.source)?.state?.track_id && now.destination === self && !now.delivered && Date.now() - now.at < 30_000 && now.waits.every((wait) => wait === self || answered(wait, now.seq))) {
@@ -94,6 +96,7 @@ function store(queues = true) {
 					state: row.state ? { ...row.state, state_ago_ms: Date.now() - row.stateAt } : null,
 					...(queues && { queue_rev: row.queue?.rev ?? null }) }));
 				return Response.json({ devices, commands, poll_hint_ms: 2_000, handoff: now ? { seq: now.seq, destination: now.destination, source: now.source,
+					...(this.hears && { heard: now.destination !== self || now.delivered ? now.seq : now.seq - 1 }),
 					accepted: now.delivered && rows.get(now.destination)?.takenSeq === now.seq,
 					pending: now.delivered ? now.waits.includes(now.destination) : Date.now() - now.at < 30_000 } : null });
 			}
@@ -1666,9 +1669,73 @@ test.each([false, true])('a lost reply that carried the pause still leaves only 
 	rig.watch();
 	for (let at = 0; at < 10_000; at += 50) await step();
 	expect(rig.sounding()).toEqual([false, true]);
-	// A resume the computer made before it heard of the move ends with its next sync, 2 s later at most.
-	expect(seen.both * 50).toBeLessThanOrEqual(resumed ? 2_000 : 0);
+	expect(seen.both).toBe(0);
 	expect(phone.ids()).toEqual(QUEUE.map(({ id }) => id));
+	expect([computer, phone].map((d) => d.requests().filter((r) => !r.play_id).length)).toEqual([1, 1]);
+});
+
+test.each([[false, true], [true, true], [false, false]])('a pause that reaches the API after the member resumed and moved starts nothing beside it (back %s, API with the new field %s)', async (back, hears) => {
+	const rig = owned();
+	const { computer, phone, step, server, until, seen } = rig;
+	const [from, to] = back ? [phone, computer] : [computer, phone];
+	server.hears = hears;
+	await playing(from, 0, 10);
+	await until(() => to.connect.remote?.device_id === from.id);
+	const handle = server.handle.bind(server);
+	let late: (() => void) | undefined, taken = false;
+	server.handle = (device, path, body, ...rest) => {
+		if (device !== from.id || path !== '/v1/me/devices/sync') return handle(device, path, body, ...rest);
+		if (body?.state?.paused && !late && (hears || !('heard' in body))) {
+			late = () => handle(device, path, body, ...rest);
+			throw new TypeError('Failed to fetch');
+		}
+		const answer = handle(device, path, body, ...rest);
+		if (!server.handoff || taken) return answer;
+		// The API has shown the move to this device, and the old pause lands before the answer does.
+		taken = true;
+		late?.();
+		throw new TypeError('Failed to fetch');
+	};
+	from.media.pauseCurrent();
+	await until(() => !!late);
+	void from.media.playCurrent();
+	await until(() => to.connect.remote?.device_id === from.id && from.playing());
+	rig.watch();
+	void to.connect.playHereFromRemote();
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([from.playing(), to.playing(), taken]).toEqual([false, true, true]);
+	// An API from before the field cannot tell this pause from an answer. The first device then stops with its next sync.
+	if (hears) expect(seen.both).toBe(0);
+	else expect(seen.both * 50).toBeLessThanOrEqual(2_000);
+	expect(to.ids()).toEqual(QUEUE.map(({ id }) => id));
+	expect(from.requests().concat(to.requests()).filter((r) => !r.play_id)).toHaveLength(2);
+});
+
+test('a page that learns of a move from its first answer, and plays on, asks before it plays again after a pause', async () => {
+	const { server, computer, phone, tick, join } = devices();
+	const handle = server.handle.bind(server);
+	let deaf = true;
+	server.handle = (device, path, ...rest) => {
+		const answer = handle(device, path, ...rest);
+		if (!deaf || device === computer.id || device === phone.id || path !== '/v1/me/devices/sync') return answer;
+		// The last answer that is lost is the one that carried the pause.
+		deaf = !server.handoff;
+		throw new TypeError('Failed to fetch');
+	};
+	const tablet = join();
+	await playing(tablet, 0, 10);
+	await tick(6_000);
+	expect(phone.connect.remote?.device_id).toBe(tablet.id);
+	void phone.connect.playHereFromRemote();
+	for (let i = 0; i < 1_300 && !tablet.connect.others.length; i++) await tick(20);
+	expect([tablet.playing(), server.handoff]).toEqual([true, expect.objectContaining({ destination: phone.id, delivered: false })]);
+	tablet.media.pauseCurrent();
+	for (let i = 0; i < 300 && server.handoff!.waits.includes(tablet.id); i++) await tick(10);
+	expect(server.handoff!.waits).not.toContain(tablet.id);
+	void tablet.media.playCurrent();
+	let both = 0;
+	for (let at = 0; at < 10_000; at += 50) { await tick(50); if (tablet.playing() && phone.playing()) both++; }
+	expect([tablet.playing() !== phone.playing(), both]).toEqual([true, 0]);
 });
 
 test('unconfirmed fallback never claims local playback while a buffered device has not answered', async () => {

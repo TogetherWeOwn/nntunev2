@@ -73,6 +73,7 @@ pub struct Sync {
     pub queue_of: Option<String>,
     pub pending_rev: Option<&'static str>,
     pub accepted: Option<i64>,
+    pub heard: Option<i64>,
 }
 
 /// A device's remaining queue, from its current entry on. `rev` is the device's own name for this exact list;
@@ -97,6 +98,7 @@ struct SyncBody {
     coordinated: bool,
     queue_version: Option<u8>,
     accepted: Option<i64>,
+    heard: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -162,6 +164,9 @@ impl Sync {
             .queue_of
             .as_deref()
             .is_some_and(|id| !valid_device_id(id))
+            || body
+                .heard
+                .is_some_and(|seq| seq < 0 || body.queue_version != Some(5))
         {
             return None;
         }
@@ -174,7 +179,15 @@ impl Sync {
             queue_of: body.queue_of,
             pending_rev,
             accepted: body.accepted,
+            heard: body.heard,
         })
+    }
+
+    /// The newest handoff this report can answer with silence: none while it plays, and unknown (`None`) from a
+    /// player that does not say what it had heard.
+    pub fn answers(&self) -> Option<i64> {
+        let silent = self.state.as_ref().is_some_and(|state| state.paused);
+        self.heard.map(|heard| if silent { heard } else { -1 })
     }
 }
 
@@ -219,6 +232,9 @@ pub struct HandoffView {
     pub pending: bool,
     pub accepted: bool,
     pub destination: String,
+    /// The newest handoff this reply settles for its device: one that moves playback elsewhere, or whose start has gone
+    /// out. The device's next sync repeats it, so a "paused" from before it knew is told from an answer.
+    pub heard: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -431,18 +447,20 @@ WITH h AS (SELECT seq, destination, source, waits, delivered, created_at FROM pu
 taken AS (
     UPDATE public.member_devices d
     SET taken_seq = CASE WHEN h.destination <> $2 OR (h.delivered AND $3 = h.seq) THEN h.seq END,
-        taken_at = now()
+        taken_at = CASE WHEN h.destination <> $2 AND $4 >= h.seq THEN h.created_at ELSE now() END
     FROM h WHERE d.user_id = $1 AND d.device_id = $2 AND d.taken_seq IS DISTINCT FROM h.seq
-      AND (h.destination <> $2 OR d.taken_at IS NULL OR d.taken_at < h.created_at OR (h.delivered AND $3 = h.seq))
+      AND CASE WHEN h.destination <> $2 THEN $4 IS NULL OR $4 >= h.seq
+        ELSE d.taken_at IS NULL OR d.taken_at < h.created_at OR (h.delivered AND $3 = h.seq) END
 ),
 answered AS (
     UPDATE public.member_handoffs m
     SET waits = CASE WHEN d.paused THEN array_remove(m.waits, $2) ELSE ARRAY[$2::text] END
     FROM public.member_devices d
     WHERE m.user_id = $1 AND d.user_id = $1 AND d.device_id = $2
-      AND d.state_at > d.taken_at AND d.taken_at >= m.created_at
+      AND CASE WHEN d.paused AND $4 IS NOT NULL THEN $4 >= m.seq
+        ELSE d.state_at > d.taken_at AND d.taken_at >= m.created_at AND (m.destination = $2 OR d.taken_seq = m.seq) END
       AND ((m.delivered AND m.destination = $2 AND d.paused = ($2 = ANY(m.waits)))
-        OR (NOT m.delivered AND m.destination <> $2 AND d.taken_seq = m.seq AND d.paused AND $2 = ANY(m.waits)))
+        OR (NOT m.delivered AND m.destination <> $2 AND d.paused AND $2 = ANY(m.waits)))
 ),
 delivered AS (
     UPDATE public.member_handoffs m SET delivered = TRUE, waits = ARRAY[m.destination]
@@ -467,7 +485,8 @@ SELECT h.seq, h.destination, delivered.seq AS delivered_seq, delivered.source = 
     COALESCE((SELECT json_agg(json_build_object('id', id, 'kind', kind, 'args', args) ORDER BY id)
     FROM popped WHERE target_device_id = $2 AND created_at > now() - interval '30 seconds'), '[]')::text AS commands,
     h.source, CASE WHEN h.delivered THEN h.destination = ANY(h.waits)
-        ELSE h.created_at > now() - interval '30 seconds' END AS pending
+        ELSE h.created_at > now() - interval '30 seconds' END AS pending,
+    CASE WHEN h.destination <> $2 OR h.delivered OR delivered.seq IS NOT NULL THEN h.seq ELSE h.seq - 1 END AS heard
 FROM (SELECT 1) AS one LEFT JOIN h ON TRUE LEFT JOIN delivered ON TRUE
     LEFT JOIN public.member_devices s ON s.user_id = $1 AND s.device_id = delivered.source
 "#;
@@ -643,6 +662,8 @@ mod tests {
             json!({"queue": {"rev": "q5-a", "ids": []}}),
             json!({"coordinated": true, "queue_version": 5}),
             json!({"coordinated": true, "accepted": 1, "queue_version": 6}),
+            json!({"coordinated": true, "accepted": 1, "queue_version": 5, "heard": -1}),
+            json!({"coordinated": true, "accepted": 1, "heard": 1}),
             json!({"coordinated": true, "accepted": 1, "queue_version": 5, "queue": {"rev": "q4-a", "ids": []}}),
             json!({"coordinated": true, "accepted": 1, "queue": {"rev": "q5-a", "ids": []}}),
             json!({"coordinated": true, "accepted": -1}),

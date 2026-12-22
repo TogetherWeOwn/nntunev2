@@ -193,6 +193,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	// The newest handoff this device has heard of. Only its destination may start from it: every other device drops any
 	// start it has not yet made, and reports itself playing until that start has finished or stopped.
 	let seen = 0;
+	// The newest handoff the last reply settled here, repeated on each sync: only a pause sent after that answers it.
+	// Undefined with an API from before this field, which refuses it.
+	let heard: number | undefined = 0;
 	let starts = 0, starting = 0;
 	let delivered: { seq: number; done: Promise<void> } | undefined;
 	let startBy = 0;
@@ -267,6 +270,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		});
 		if (pin && pin.paused === undefined && pin.volume === undefined) pinned = undefined;
 		receivedAt = performance.now();
+		if (reply.handoff) heard = reply.handoff.heard;
 		if (queueToSend()) again = true;
 		if (yielded && reply.devices.some((device) => device.device_id === yielded?.to && isPlaying(device))) yielded.until = 0;
 		const handoff = reply.handoff;
@@ -337,17 +341,17 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		let reply: DeviceSync | undefined, unanswered = false;
 		const asked = watch;
 		try {
-			const own = queueToSend(), state = localState();
+			const own = queueToSend(), state = localState(), grant = player.selection.streamUrl;
 			// A paused report releases the destination even if its reply is lost. Before resuming, put it
 			// back under the handoff lock so an immediate disconnect cannot hide buffered playback.
-			if (state.paused && delivered?.seq === seen && player.selection.streamUrl) {
-				yielded = { grant: player.selection.streamUrl, to: session.id, until: 0 };
-			}
-			reply = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, state, queue_version: DEVICE_QUEUE_VERSION, accepted,
+			const releases = currentMove?.pending && currentMove.destination !== session.id && yielded?.grant !== grant;
+			if (state.paused && grant && (delivered?.seq === seen || releases)) yielded = { grant, to: session.id, until: 0 };
+			reply = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, state, queue_version: DEVICE_QUEUE_VERSION, accepted, heard,
 				...(own && { queue: own }) }, lifetime.signal);
 		} catch (error) {
 			if (error instanceof ApiError && STOP_STATUSES.has(error.status)) stopped = true;
 			else if (error instanceof ApiError && error.status === 429) throttled = true;
+			else if (error instanceof ApiError && error.status === 400 && heard !== undefined) { heard = undefined; again = true; }
 			else unanswered = !(error instanceof ApiError);
 		}
 		busy = false;
@@ -400,7 +404,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			api = mine = undefined;
 			known.clear();
 			busy = again = answer = false;
-			seen = startBy = 0;
+			seen = heard = startBy = 0;
 			delivered = undefined;
 			devices = [];
 			resumableId = undefined;

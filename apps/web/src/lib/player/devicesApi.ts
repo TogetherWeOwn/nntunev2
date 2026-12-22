@@ -15,8 +15,8 @@ export type DeviceCommand =
 	| { kind: 'transfer'; args: { track_id: string; position_ms: number; paused: boolean; queue: string[] } };
 /** A command from the mailbox, or the start a handoff delivers, tagged with that handoff's `seq`. */
 export type PendingCommand = DeviceCommand & { id: number; handoff?: number; displaced?: boolean };
-/** The member's newest handoff: only its destination may start playback from it. */
-export type Handoff = { seq: number; destination: string; source?: string; pending?: boolean; accepted?: boolean };
+/** The member's newest handoff: only its destination may start playback from it. `heard` goes back on the next sync. */
+export type Handoff = { seq: number; destination: string; source?: string; pending?: boolean; accepted?: boolean; heard?: number };
 export type DeviceSync = { devices: MemberDevice[]; commands: PendingCommand[]; poll_hint_ms: number; handoff: Handoff | null };
 
 const DEVICES = '/v1/me/devices';
@@ -66,13 +66,14 @@ function parseDeviceSync(value: unknown): DeviceSync {
 	const handoff = isRecord(value.handoff) && Number.isSafeInteger(value.handoff.seq) && typeof value.handoff.destination === 'string'
 		? { seq: value.handoff.seq as number, destination: value.handoff.destination,
 			source: typeof value.handoff.source === 'string' ? value.handoff.source : undefined,
-			pending: value.handoff.pending === true, accepted: value.handoff.accepted === true } : null;
+			pending: value.handoff.pending === true, accepted: value.handoff.accepted === true,
+			heard: Number.isSafeInteger(value.handoff.heard) ? value.handoff.heard as number : undefined } : null;
 	return { devices, commands, poll_hint_ms: value.poll_hint_ms, handoff };
 }
 
 export function createDevicesApi(client: ApiClient) {
 	return {
-		async syncDevices(body: { device_id: string; label: string; kind: DeviceKind; state?: DeviceState; queue?: DeviceQueue; queue_version?: number; accepted?: number }, signal?: AbortSignal): Promise<DeviceSync> {
+		async syncDevices(body: { device_id: string; label: string; kind: DeviceKind; state?: DeviceState; queue?: DeviceQueue; queue_version?: number; accepted?: number; heard?: number }, signal?: AbortSignal): Promise<DeviceSync> {
 			return parseDeviceSync(await client.post<unknown>(`${DEVICES}/sync`, { ...body, coordinated: true, accepted: body.accepted ?? 0 }, signal));
 		},
 		async sendDeviceCommand(deviceId: string, command: DeviceCommand): Promise<void> {

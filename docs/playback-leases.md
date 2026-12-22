@@ -251,9 +251,15 @@ account's devices. There is no push channel: each player polls.
   the source even if its last report said paused, each device reporting
   playback or holding a start command, each an earlier
   handoff waited on that has not yet answered, and the earlier destination
-  once its start went out. Each is sent a pause. A device answers with a sync
-  of its own that says paused and comes after the sync that first showed it
-  the handoff, so a report sent before it knew cannot count. A pending start
+  once its start went out. Each is sent a pause. The reply names in `heard`
+  the newest handoff it settles for the device that asked, and the player
+  repeats that number on its next sync. Only a paused sync that carries this
+  handoff's number answers it. A report from before the device knew cannot
+  count, even if a reply was lost or the report reached the database late.
+  A player that sends no `heard` answers with the first paused sync after the
+  one that showed it the handoff. If its member resumes in between, both
+  devices can sound until its next sync. An API from before `heard` refuses
+  it with `400`, and the player syncs again at once without it. A pending start
   or automatic advance holds up the next handoff. Until a start finishes,
   the player withholds the track ID so a pending play request cannot confirm
   a move. Remote Play that needs a local handoff keeps the paused track

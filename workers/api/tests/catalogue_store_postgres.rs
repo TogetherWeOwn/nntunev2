@@ -2800,6 +2800,34 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         sync(&alice, "new-target", &paused("t2", 40_200)).await?;
         check(kinds(&sync(&alice, "new-source", &paused("t2", 40_000)).await?) == [("play".into(), Some(18))], "then this device plays on")?;
 
+        // A player that says what it had heard answers a move only with a pause it sent after that, whatever lands when.
+        let heard = |state: String, seq: i64| format!(r#"{state},"heard":{seq}"#);
+        let settled = |reply: &SyncReply| reply.handoff.as_ref().map(|h| h.heard);
+        sync(&alice, "new-source", &heard(playing("t2", 40_300), 18)).await?;
+        check(handoff(&alice, "new-target", "new-source", None).await? == HandoffOutcome::Accepted(19), "move away once more")?;
+        let lost = sync(&alice, "new-source", &heard(playing("t2", 41_000), 18)).await?;
+        check(kinds(&lost) == [("pause".into(), None)] && settled(&lost) == Some(19), "the reply that shows the move, which the player never gets")?;
+        // It pauses, plays again, and the pause also lands once more after that.
+        for state in [paused("t2", 41_100), playing("t2", 41_200), paused("t2", 41_100)] {
+            sync(&alice, "new-source", &heard(state, 18)).await?;
+            let target = sync(&alice, "new-target", &heard(paused("t2", 7_000), 17)).await?;
+            check(waits().await? == ["new-source"] && target.commands.is_empty(), "a pause from before it heard of the move starts nothing")?;
+            check(settled(&target) == Some(18), "nor is the move settled for a device whose start is still to come")?;
+        }
+        sync(&alice, "new-source", &heard(paused("t2", 41_300), 19)).await?;
+        check(waits().await?.is_empty(), "a pause sent after it heard answers at once")?;
+        let start = sync(&alice, "new-target", &heard(paused("t2", 7_000), 18)).await?;
+        check(kinds(&start) == [("transfer".into(), Some(19))] && start.commands[0].args["position_ms"] == 41_300 && settled(&start) == Some(19), "one start, from the last place")?;
+        // The receiver's own pause from before its start lands after it, and the member takes the music back.
+        sync(&alice, "new-target", &heard(paused("t2", 7_000), 18)).await?;
+        check(waits().await? == ["new-target"], "the start on its way is still waited on")?;
+        check(handoff(&alice, "new-source", "new-source", None).await? == HandoffOutcome::Accepted(20), "taken back")?;
+        check(sync(&alice, "new-source", &heard(paused("t2", 41_300), 19)).await?.commands.is_empty(), "no start beside the receiver")?;
+        sync(&alice, "new-target", &format!(r#"{},"accepted":19"#, heard(playing("t2", 41_400), 19))).await?;
+        sync(&alice, "new-target", &heard(paused("t2", 41_500), 20)).await?;
+        let back = sync(&alice, "new-source", &heard(paused("t2", 41_300), 19)).await?;
+        check(back.commands.len() == 1 && back.commands[0].handoff == Some(20), "one start once the receiver is silent")?;
+
         // Legacy players start pulls locally and can truncate a queue. Only compatible peers may offer a move.
         let legacy = Sync::parse(br#"{"device_id":"old","label":"Legacy","kind":"phone","state":{"track_id":"t1","position_ms":0,"paused":true,"volume":70}}"#).ok_or("legacy sync")?;
         let SyncOutcome::Synced(view) = fresh().await?.device_sync(&alice, &legacy).await.map_err(|_| "legacy store")? else { return Err("legacy throttle".into()) };

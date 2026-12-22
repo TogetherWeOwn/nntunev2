@@ -5602,6 +5602,7 @@ impl Store for PgStore {
                             (&user_id, Type::TEXT),
                             (&sync.device_id, Type::TEXT),
                             (&sync.accepted, Type::INT8),
+                            (&sync.answers(), Type::INT8),
                         ],
                     )
                     .await
@@ -5637,6 +5638,7 @@ impl Store for PgStore {
                         pending: step.try_get("pending").map_err(|_| StoreError)?,
                         accepted: step.try_get("accepted").map_err(|_| StoreError)?,
                         destination: step.try_get("destination").map_err(|_| StoreError)?,
+                        heard: step.try_get("heard").map_err(|_| StoreError)?,
                     }),
                     None => None,
                 };
