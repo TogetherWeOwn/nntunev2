@@ -59,6 +59,7 @@ pub(super) async fn exercise(
         .unwrap();
         let intent = CandidateIntent {
             identities: [environment, library, object, generation, configuration],
+            plaintext_len: 256 * 65536 + 1,
             map_id,
             ..*old_intent
         };
@@ -70,7 +71,7 @@ pub(super) async fn exercise(
             intent,
             locator,
             plaintext_sha256: &[0xfd; 32],
-            page_versions: &["new-page-pin"],
+            page_versions: &["page-zero-pin", "page-one-pin"],
             ..old
         });
 
@@ -123,6 +124,18 @@ pub(super) async fn exercise(
     .unwrap();
     refuse(&mut tx, &first_match, &old).await;
     assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
+    tx.rollback().await.unwrap();
+
+    let reversed_pins = PublishedObject {
+        page_versions: &["page-one-pin", "page-zero-pin"],
+        ..new
+    };
+    let mut tx = writer.transaction().await.unwrap();
+    refuse(&mut tx, &next_match, &reversed_pins).await;
+    assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
+    stage(&mut tx, &next_match, &new).await.unwrap();
+    let staged = tx.query_one(ROWS, &[&RELEASE]).await.unwrap();
+    assert_eq!(staged.get::<_, &str>(1), "catalogue-new");
     tx.rollback().await.unwrap();
 
     let mut tx = writer.transaction().await.unwrap();

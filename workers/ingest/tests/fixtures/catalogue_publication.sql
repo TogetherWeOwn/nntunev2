@@ -28,6 +28,8 @@ DECLARE
     private_library CONSTANT UUID := pg_temp.catalogue_id('81');
     candidate RECORD;
     digest CONSTANT BYTEA := decode(repeat('fd', 32), 'hex');
+    two_pages CONSTANT BIGINT := 256 * 65536 + 1;
+    two_pages_sealed CONSTANT BIGINT := 48 + two_pages + 16 * 257;
     prior public.storage_object_intents%ROWTYPE;
     envelope public.storage_object_envelope_intents%ROWTYPE;
 BEGIN
@@ -46,25 +48,27 @@ BEGIN
     LOOP
         INSERT INTO public.storage_object_intents VALUES (
             candidate.object_id, candidate.generation_id, candidate.environment_id, candidate.library_id,
-            prior.provider_configuration_version_id, prior.plaintext_bytes, prior.envelope_bytes, prior.header_tag);
+            prior.provider_configuration_version_id, two_pages, two_pages_sealed, prior.header_tag);
         INSERT INTO public.storage_object_envelope_intents VALUES (
             candidate.object_id, envelope.root_version_id,
             substring(envelope.wrapped_record for 26)
             || uuid_send(candidate.environment_id) || uuid_send(candidate.library_id)
             || uuid_send(candidate.object_id) || uuid_send(candidate.generation_id)
-            || substring(envelope.wrapped_record from 91));
+            || substring(envelope.wrapped_record from 91 for 16)
+            || int8send(two_pages) || int8send(two_pages_sealed)
+            || substring(envelope.wrapped_record from 123));
         INSERT INTO public.storage_plaintext_digest_claim_intents VALUES (
-            candidate.object_id, candidate.environment_id, candidate.library_id, prior.plaintext_bytes, digest);
+            candidate.object_id, candidate.environment_id, candidate.library_id, two_pages, digest);
         INSERT INTO public.storage_digest_map_intents (map_id, object_id, environment_id, library_id, plaintext_bytes)
-            VALUES (candidate.map_id, candidate.object_id, candidate.environment_id, candidate.library_id, prior.plaintext_bytes);
+            VALUES (candidate.map_id, candidate.object_id, candidate.environment_id, candidate.library_id, two_pages);
         INSERT INTO public.storage_digest_map_page_intents (map_id, chunk_count, page_index, expected_hash)
-            SELECT candidate.map_id, chunk_count, page_index, expected_hash FROM public.storage_digest_map_page_intents
-            WHERE map_id = (SELECT map_id FROM public.storage_digest_map_intents WHERE object_id = old_object);
-        INSERT INTO public.storage_digest_inventory_intents VALUES (candidate.map_id, 'new-media-pin', ARRAY['new-page-pin']);
+            SELECT candidate.map_id, 257, page_index, digest FROM generate_series(0, 1) page_index;
+        INSERT INTO public.storage_digest_inventory_intents
+            VALUES (candidate.map_id, 'new-media-pin', ARRAY['page-zero-pin', 'page-one-pin']);
         INSERT INTO public.storage_validated_digest_winners
             (object_id, environment_id, library_id, plaintext_bytes, plaintext_sha256, root_version_id, retain_until)
             SELECT candidate.object_id, candidate.environment_id, candidate.library_id,
-                   plaintext_bytes, digest, root_version_id, retain_until
+                   two_pages, digest, root_version_id, retain_until
             FROM public.storage_validated_digest_winners WHERE object_id = old_object;
     END LOOP;
     INSERT INTO public.storage_s3_locator_intents
