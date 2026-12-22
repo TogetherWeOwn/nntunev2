@@ -301,6 +301,8 @@ pub struct AdminRequestRow {
     pub request: TrackRequestRow,
     /// Reopened by hand, so no publication closes it.
     pub reopened: bool,
+    /// [`WantedChoice::start_unconfirmed`] for a release request someone still waits for.
+    pub start_unconfirmed: bool,
     /// What an open song request still waits for. A release request names its own edition.
     pub wanted: Vec<WantedChoice>,
 }
@@ -314,6 +316,9 @@ pub struct WantedChoice {
     pub place: Option<Place>,
     /// Its music is already published, so nothing is left to upload for it.
     pub published: bool,
+    /// The source never confirmed its one download, which is never asked for again. Only an
+    /// owner's upload can bring it.
+    pub start_unconfirmed: bool,
     /// None when no edition was chosen, or the mirror can't name it.
     pub edition: Option<EditionName>,
 }
@@ -546,13 +551,30 @@ pub fn member_stage(status: &str, job_state: Option<&str>) -> &'static str {
     }
 }
 
-const ADMIN_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title, r.artist_name, \
-     r.status, r.created_at, r.resolved_at, r.revision, count(s.user_id) AS supporters, \
-     (r.status = 'open' AND r.resolved_by IS NOT NULL) AS reopened \
-     FROM track_requests r LEFT JOIN track_request_supporters s ON s.request_id = r.id \
-     GROUP BY r.id \
-     ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END ASC, \
-       count(s.user_id) DESC, r.created_at ASC, r.id ASC LIMIT $1";
+/// Fulfilment gave up on the work at `key` because its start was never confirmed. A request
+/// reopened by hand waits for an admin instead.
+fn start_unconfirmed(key: &str) -> String {
+    format!(
+        "(r.status = 'open' AND r.resolved_by IS NULL AND EXISTS (\
+           SELECT FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
+           WHERE m.request_id = {key} AND j.state = 'failed' \
+             AND j.job->'state'->>'reason' = 'source_start_unconfirmed'))"
+    )
+}
+
+fn admin_list_sql() -> String {
+    format!(
+        "SELECT r.id, r.target_kind, r.target_mbid, r.title, r.artist_name, \
+         r.status, r.created_at, r.resolved_at, r.revision, count(s.user_id) AS supporters, \
+         (r.status = 'open' AND r.resolved_by IS NOT NULL) AS reopened, \
+         (r.target_kind = 'release' AND count(s.user_id) > 0 AND {}) AS start_unconfirmed \
+         FROM track_requests r LEFT JOIN track_request_supporters s ON s.request_id = r.id \
+         GROUP BY r.id \
+         ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END ASC, \
+           count(s.user_id) DESC, r.created_at ASC, r.id ASC LIMIT $1",
+        start_unconfirmed("r.id")
+    )
+}
 
 // A supporter's notice is their choice's receipt, except on a request reopened by hand.
 // Fulfilment and the member's own list read it the same way.
@@ -567,7 +589,8 @@ fn wanted_sql(publications: bool) -> String {
         "FALSE".into()
     };
     format!(
-        "SELECT r.id AS request_id, s.release_mbid, s.medium_no, s.track_no, {published} AS published \
+        "SELECT r.id AS request_id, s.release_mbid, s.medium_no, s.track_no, \
+           {published} AS published, {} AS start_unconfirmed \
          FROM (SELECT s.request_id, s.release_mbid, s.medium_no, s.track_no, \
                  count(*) AS supporters, min(s.requested_at) AS first_asked \
                FROM track_requests r JOIN track_request_supporters s ON s.request_id = r.id \
@@ -577,13 +600,14 @@ fn wanted_sql(publications: bool) -> String {
                    WHERE n.request_id = s.request_id AND n.user_id = s.user_id)) \
                GROUP BY s.request_id, s.release_mbid, s.medium_no, s.track_no) s \
          JOIN track_requests r ON r.id = s.request_id \
-         ORDER BY s.supporters DESC, s.first_asked, s.release_mbid, s.medium_no, s.track_no"
+         ORDER BY s.supporters DESC, s.first_asked, s.release_mbid, s.medium_no, s.track_no",
+        start_unconfirmed("coalesce(r.id || '.' || s.release_mbid, r.id)")
     )
 }
 
 pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<AdminRequestRow>, StoreError> {
     let rows = client
-        .query_typed(ADMIN_LIST_SQL, &[(&ADMIN_LIST_MAX, Type::INT8)])
+        .query_typed(&admin_list_sql(), &[(&ADMIN_LIST_MAX, Type::INT8)])
         .await
         .map_err(|_| StoreError)?;
     let mut queue = rows
@@ -592,6 +616,7 @@ pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<AdminRequest
             Ok(AdminRequestRow {
                 request: request_row(row)?,
                 reopened: get(row, "reopened")?,
+                start_unconfirmed: get(row, "start_unconfirmed")?,
                 wanted: Vec::new(),
             })
         })
@@ -619,6 +644,7 @@ pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<AdminRequest
             release_mbid: get(choice, "release_mbid")?,
             place: supporter_place(choice)?,
             published: get(choice, "published")?,
+            start_unconfirmed: get(choice, "start_unconfirmed")?,
             edition: None,
         });
     }

@@ -1699,6 +1699,38 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
         want(None, None),
     ];
     assert_eq!(song().await, (false, everyone.to_vec()));
+
+    // Only a start nobody confirmed asks for an upload, and only for the edition it was sent for.
+    let failed = async |key: &str, target: &str, reason: &str| {
+        let sql = format!(
+            "INSERT INTO fulfilment_jobs (request_id, holds_slot, job) VALUES ('{key}', FALSE, \
+               jsonb_build_object('request_id', '{key}', 'target', jsonb_build_object('kind', 'release', \
+                 'mbid', '{target}'), 'origin', 'human', 'priority', 100, 'attempts', 0, 'due_at', 1, \
+                 'created_at', 1, 'updated_at', 1, 'version', 0, 'last_error', NULL, \
+                 'state', jsonb_build_object('state', 'failed', 'reason', '{reason}'))); \
+             INSERT INTO fulfilment_job_requests VALUES ('{key}', '{key}')"
+        );
+        client.batch_execute(&sql).await.unwrap();
+    };
+    let unconfirmed = async || {
+        let queue = admin_requests_on(&client).await.unwrap();
+        (queue.into_iter())
+            .flat_map(|row| {
+                let own = row.start_unconfirmed.then(|| row.request.id.clone());
+                let choices = row.wanted.into_iter().filter(|c| c.start_unconfirmed);
+                own.into_iter()
+                    .chain(choices.map(|c| c.release_mbid.unwrap()))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let (sent, other) = ("source_start_unconfirmed", "source_job_failed");
+    failed(&format!("ord-song.{RELEASE}"), RELEASE, other).await;
+    failed("ord-old", "7a1c0e1e-0000-4000-8000-0000000000d2", other).await;
+    assert!(unconfirmed().await.is_empty());
+    failed(&format!("ord-song.{OTHER_RELEASE}"), OTHER_RELEASE, sent).await;
+    failed("ord-new", "7a1c0e1e-0000-4000-8000-0000000000d1", sent).await;
+    assert_eq!(unconfirmed().await, [OTHER_RELEASE, "ord-new"]);
     client
         .batch_execute(&format!(
             "INSERT INTO track_request_notices (request_id, user_id, created_at) VALUES \
@@ -1717,6 +1749,14 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
     };
     resolve(&format!("resolved_by = '{ADMIN}'")).await;
     assert_eq!(song().await, (true, everyone.to_vec()), "reopened by hand");
+    assert_eq!(
+        unconfirmed().await,
+        ["ord-new"],
+        "an upload closes no reopened request"
+    );
+    let nobody = "DELETE FROM track_request_supporters WHERE request_id = 'ord-new'";
+    client.batch_execute(nobody).await.unwrap();
+    assert!(unconfirmed().await.is_empty(), "nobody waits for it");
     resolve(&format!("status = 'fulfilled', resolved_at = {NOW}")).await;
     assert_eq!(
         song().await,
