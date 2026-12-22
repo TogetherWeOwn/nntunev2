@@ -33,7 +33,7 @@ The exit code is 0 when the promise holds, 1 when it breaks, and 2 when the chec
 
 ## Coverage
 
-Sync commit: `4a2d7e799eed430afe6477160373edf011e7577f`.
+Sync commit: `8b490032d1256dfd13a08b27d248dafc639b5706`.
 
 | File | Code | Model step | Digest |
 | --- | --- | --- | --- |
@@ -45,11 +45,12 @@ Sync commit: `4a2d7e799eed430afe6477160373edf011e7577f`.
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `bf3b3b73c4ec` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `a27f55c8a99d` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `46dabe2c2186` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `55a6841ae158` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `9f97d3dbc2f4` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `f6a9465fe9eb` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `80ae2fdffe12` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `da60d922c1ab` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `4c4fe4f342cc` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `7b4805af8fa6` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `bringBack` | Request | `da0817482de1` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `ebfef15d65b6` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `a8c14bd27438` |
 
 Each Rust constant is one SQL statement, so each is one step in the model. A player step is code that runs without an `await`.
 
@@ -64,7 +65,7 @@ Each Rust constant is one SQL statement, so each is one step in the model. A pla
 - In the runs without "play pressed at any time", a paused device plays again only while no move is under way, and the next move either starts from that device or comes after its next sync.
 - In the runs without "a late sync", requests from one device reach the database in the order the device sent them.
 
-**Not covered:** which track, position and queue move, plain Play and Pause sent to another device, the stream lease's own refusals, account changes, and how long a step takes.
+**Not covered:** which track, position and queue move, plain Play and Pause sent to another device, the stream lease's own refusals, which the player asks about before a request, account changes, and how long a step takes.
 
 ## Players from before the last two guards
 

@@ -37,6 +37,7 @@ COVERED = {
     (PLAYER, "start"): "Leave",
     (PLAYER, "handOff"): "Request",
     (PLAYER, "reclaim"): "Request, Resume",
+    (PLAYER, "bringBack"): "Request",
     (PLAYER, "take"): "Request",
     (PLAYER, "arrange"): "Request",
 }
