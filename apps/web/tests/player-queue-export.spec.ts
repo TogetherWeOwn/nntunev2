@@ -2,52 +2,6 @@ import { expect, test, type Page } from '@playwright/test';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-/**
- * Test-Author owned RED acceptance for QUEUEEXPORT: copy or download the
- * arranged demo queue as a track list. The Builder wires `/demo/player` (plus
- * the queue.ts export formatters) to satisfy this file and must not edit it.
- *
- * LOCKED PAGE CONTRACT (new hooks on `/demo/player`; existing share-copy,
- * queue, and comfort hooks are unchanged):
- * - `queue-export-copy`: a NATIVE <button> labeled "Copy queue as text"
- *   (accessible name matches /copy queue as text/i). Keyboard reachable with
- *   visible focus (:focus-visible + outline/box-shadow). Disabled while the
- *   queue is empty.
- * - `queue-export-download`: a NATIVE <button> labeled "Download queue.m3u"
- *   (accessible name matches /download queue\.m3u/i). Keyboard reachable with
- *   visible focus. Disabled while the queue is empty.
- * - `queue-export-status`: aria-live="polite" region (or role="status"). Copy
- *   success announces a concise (<100 chars) confirmation matching /copied/i;
- *   download success matches /downloaded|saved/i. Fallback/refusal/empty
- *   never claim success (no /copied|success/i on a failed copy). Cleared on
- *   queue change (select/move/add/remove/clear) and on fresh mount; late
- *   completion from a superseded action is ignored. While the queue is empty
- *   the region names it (/empty/i) as the reason both actions are disabled.
- * - `queue-export-fallback`: a LABELED readonly <input> or <textarea> holding
- *   the track-list text as its value (exact export bytes as safe text, never
- *   innerHTML). Shown only when the Clipboard API is absent or rejects.
- *   Focusable and selectable (select() covers the full value). Focus stays on
- *   the copy button when the fallback appears (no focus steal).
- * - `queue-export-instructions`: actionable manual-copy instructions shown
- *   with the fallback (names a copy gesture: Ctrl/Cmd/right-click/etc.,
- *   matches /copy/i). Never claims success (no /copied|success/i).
- * - Activation reads the CURRENT queue order at click time (no stale
- *   snapshot) and exports the WHOLE queue regardless of selection: numbered
- *   `N. title — artist` lines via the Clipboard API, or UTF-8 M3U bytes
- *   (`#EXTM3U` + `#EXTINF` + bare id lines) as a Blob download named
- *   queue.m3u. Never stream URLs, signed grants, provider info, or identity.
- * - Only explicit activation touches the clipboard or starts a download: no
- *   writes on load, select, move, add, remove, clear, seek, or timeupdate. No
- *   `document.execCommand` calls, no backend contact, no new persistence.
- * - Copy and download never play, pause, seek, change queue/order/rate, or
- *   persist anything (localStorage and sessionStorage unchanged).
- * - Scope is the existing synthetic demo queue on `/demo/player` only.
- *
- * RED NOW: the export hooks do not exist, so every case below fails at its
- * button assertion with a NEXT action. No import/compile failure counts
- * as RED: this file imports only `@playwright/test` and node builtins.
- */
-
 const COPY_LABEL = /copy queue as text/i;
 const DOWNLOAD_LABEL = /download queue\.m3u/i;
 
@@ -65,7 +19,6 @@ const DEFAULT_M3U =
 	'#EXTINF:-1,Third Light — Session Players\n' +
 	'third-light';
 
-// After moving demo-track one slot down: second-signal, demo-track, third-light.
 const MOVED_DOWN_TEXT =
 	'1. Second Signal — Fixture Band\n' +
 	'2. Demo track — Fixture Band\n' +
@@ -80,7 +33,6 @@ const MOVED_DOWN_M3U =
 	'#EXTINF:-1,Third Light — Session Players\n' +
 	'third-light';
 
-// After clearing and re-adding third-light, demo-track, second-signal in that order.
 const REadded_TEXT =
 	'1. Third Light — Session Players\n' +
 	'2. Demo track — Fixture Band\n' +
@@ -90,7 +42,6 @@ const LEAK_TOKENS = ['/api/', 'http', 'token', 'grant', 'bearer', 'provider', '@
 
 type ClipboardMode = 'fulfilled' | 'rejected' | 'missing' | 'delayed';
 
-/** Keep media synthetic and pending; stub clipboard/media per mode. */
 async function openQueue(page: Page, options: { clipboard?: ClipboardMode } = {}) {
 	const { clipboard = 'fulfilled' } = options;
 	await page.route('**/api/demo/audio**', () => {});
@@ -297,7 +248,6 @@ test('[QUEUEEXPORT-06] empty queue disables both actions with an empty-queue rea
 		'disabled actions must not show a fallback'
 	).toBe(0);
 
-	// Re-adding restores both actions and clears the reason.
 	await page.getByTestId('queue-add-demo-track').click();
 	await expect(copy, 'copy must re-enable once the queue is non-empty').toBeEnabled();
 	await expect(download, 'download must re-enable once the queue is non-empty').toBeEnabled();
@@ -322,7 +272,6 @@ test('[QUEUEEXPORT-07] only explicit activation touches the clipboard; no execCo
 	expect(await clipboardCalls(page), 'no clipboard write on load').toEqual([]);
 	expect(await execCommandCallCount(page), 'no execCommand on load').toBe(0);
 
-	// Selection, moves, seeks, and timeupdates are not activation.
 	await page.getByTestId('queue-select-second-signal').click();
 	await page.getByTestId('queue-move-up-second-signal').click();
 	await setCurrentTime(page, 33);
@@ -369,7 +318,6 @@ test('[QUEUEEXPORT-09] missing Clipboard API shows a labeled readonly fallback w
 	await expect(instructions, 'fallback must not claim success').not.toContainText(/copied|success/i);
 	await expect(page.getByTestId('queue-export-status')).not.toContainText(/copied|success/i);
 
-	// Focus stays put, but the fallback is focusable and fully selectable.
 	const focused = await page.evaluate(
 		() => (document.activeElement as HTMLElement | null)?.getAttribute('data-testid')
 	);
@@ -464,7 +412,6 @@ test('[QUEUEEXPORT-14] rearranging supersedes a pending copy: late completion st
 	await copy.click();
 	await expect(page.getByTestId('queue-export-status')).not.toContainText(/copied/i);
 
-	// Supersede the pending write, then let it complete late: it must be ignored.
 	await page.getByTestId('queue-move-down-demo-track').click();
 	await resolveDelayedWrite(page);
 	await page.waitForTimeout(200);
@@ -477,7 +424,6 @@ test('[QUEUEEXPORT-14] rearranging supersedes a pending copy: late completion st
 		'no stale fallback from the superseded action'
 	).toBe(0);
 
-	// The next action on the new order still works.
 	await copy.click();
 	await resolveDelayedWrite(page);
 	await expect(page.getByTestId('queue-export-status')).toContainText(/copied/i);
@@ -485,7 +431,6 @@ test('[QUEUEEXPORT-14] rearranging supersedes a pending copy: late completion st
 	expect(calls, 'expected one write per activation').toHaveLength(2);
 	expect(calls[1], 'second copy must export the rearranged order').toBe(MOVED_DOWN_TEXT);
 
-	// A further queue change clears the fresh success.
 	await page.getByTestId('queue-move-up-demo-track').click();
 	await expect(
 		page.getByTestId('queue-export-status'),

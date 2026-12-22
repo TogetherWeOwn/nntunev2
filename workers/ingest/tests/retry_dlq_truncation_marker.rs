@@ -1,21 +1,3 @@
-//! DLQ truncation ellipsis-marker + char-boundary pin.
-//!
-//! Contract under test (`workers/ingest/src/retry.rs:89-99`
-//! `bounded_redacted_detail`):
-//!
-//! - the first [`MAX_DLQ_DETAIL_CHARS`] (512) chars are kept on a char
-//!   boundary, then a single `…` (U+2026) marker is appended, so a
-//!   truncated detail is exactly 513 chars long;
-//! - truncation never splits a rune: an emoji straddling the 512-char
-//!   boundary survives whole (a byte-slice at 512 bytes would cut its
-//!   4-byte sequence);
-//! - a short detail passes through byte-identical with no marker.
-//!
-//! The length cap alone is pinned in `tests/retry_dlq.rs`
-//! (`quarantine_redacts_and_bounds_untrusted_error_details`); this file
-//! pins the marker, the exact 513 length, and rune integrity, each of
-//! which fails under a marker-removal mutant.
-
 use nntune_ingest::dispatch::build_upload_dispatch;
 use nntune_ingest::fixtures::SMALL_NZB;
 use nntune_ingest::jobs::{JobCheckpoint, MAX_ATTEMPTS};
@@ -36,8 +18,6 @@ fn checkpoint_for(msg: &QueueMsg) -> JobCheckpoint {
     cp
 }
 
-/// 600-char detail with a 4-byte emoji as the 512th char (index 511), so a
-/// naive 512-byte cut would split its byte sequence.
 fn straddling_detail() -> String {
     format!("{}😀{}", "a".repeat(511), "b".repeat(88))
 }
@@ -59,7 +39,6 @@ fn truncation_appends_ellipsis_marker_on_a_char_boundary() {
         panic!("permanent failure must quarantine");
     };
 
-    // The checkpoint failure reason is exactly the bounded detail.
     let bounded = checkpoint.failure_reason.as_ref().unwrap();
     assert_eq!(
         bounded.chars().count(),
@@ -71,19 +50,14 @@ fn truncation_appends_ellipsis_marker_on_a_char_boundary() {
         "truncated detail must end in the ellipsis marker"
     );
 
-    // Char-boundary integrity: the first 512 chars survive whole, ending
-    // with the intact emoji — no split rune, no replacement character.
     let kept: String = detail.chars().take(MAX_DLQ_DETAIL_CHARS).collect();
     let expected = format!("{kept}…");
     assert_eq!(*bounded, expected);
     assert!(bounded.contains('😀'));
     assert!(!bounded.contains('\u{FFFD}'));
     assert!(bounded.is_char_boundary(bounded.len() - '…'.len_utf8()));
-    // The emoji is the last kept char (index 511), proving the boundary
-    // kept a full rune instead of cutting its bytes.
     assert_eq!(kept.chars().last(), Some('😀'));
 
-    // The DLQ entry reason carries the same bounded detail after its prefix.
     let suffix = entry
         .reason
         .rsplit_once(": ")

@@ -1,5 +1,3 @@
-"""Recompute the ten Rank 157 projections for the source owners a packet touches."""
-
 from etl import (
     ALLOWLISTED_LINKS, ARTIST_URL_FREE_STREAMING_GID, ARTIST_URL_STREAMING_GID, ARTIST_URL_YOUTUBE_GID,
     ARTIST_URL_YOUTUBE_MUSIC_GID, COPY_ENCODE, MUSIC_VIDEO_LINK_GID, NULL,
@@ -9,8 +7,6 @@ from refresh import RefreshError, TABLES, normalized_row
 
 LINKS = tuple(ALLOWLISTED_LINKS)
 LINK_GIDS = ",".join(f"'{gid}'" for gid in LINKS)
-# The link types the mirror held before link-type backfills existed. A source
-# store without a projection_link table has published exactly these.
 LEGACY_LINKS = (
     ARTIST_URL_FREE_STREAMING_GID, ARTIST_URL_STREAMING_GID, ARTIST_URL_YOUTUBE_GID,
     ARTIST_URL_YOUTUBE_MUSIC_GID, RECORDING_URL_FREE_STREAMING_GID, MUSIC_VIDEO_LINK_GID,
@@ -48,7 +44,7 @@ def scopes(db):
     mediums = (f"(SELECT id FROM {dirty('medium')} UNION "
                f"SELECT id FROM medium WHERE release IN {dirty('release_dependants')})")
     mark("track", f"SELECT id FROM {dirty('track')}",
-         f"SELECT id FROM track WHERE medium IN {mediums} OR recording IN {dirty('recording_dependants')}")
+         f"SELECT id FROM track WHERE medium IN {mediums} OR recording IN {dirty('recording')}")
     mark("recording", f"SELECT id FROM {dirty('recording')}",
          f"SELECT recording AS id FROM track WHERE id IN {scoped('track')}")
     links = (f"(SELECT id FROM {dirty('link')} UNION SELECT id FROM link WHERE link_type IN {dirty('link_type')} "
@@ -100,9 +96,10 @@ def projection_sql(url=scoped("url"), gids=LINK_GIDS):
                 WHERE x.recording=r.id ORDER BY m.release,m.position,x.position,x.id LIMIT 1)
             LEFT JOIN medium m ON m.id=t.medium LEFT JOIN release l ON l.id=m.release
             WHERE r.id IN {scoped('recording')}""",
-        "track": f"""SELECT l.gid,r.gid,m.position,t.position FROM track t JOIN medium m ON m.id=t.medium
-            JOIN recording r ON r.id=t.recording JOIN release l ON l.id=m.release
-            WHERE t.id IN {scoped('track')}""",
+        "track": f"""SELECT l.gid,r.gid,m.position,t.position,
+            CASE WHEN (SELECT state FROM track_title)='published' THEN nullif(t.name,r.name) END
+            FROM track t JOIN medium m ON m.id=t.medium JOIN recording r ON r.id=t.recording
+            JOIN release l ON l.id=m.release WHERE t.id IN {scoped('track')}""",
         "url": f"""SELECT u.gid,u.url FROM url u WHERE u.id IN (
             SELECT entity1 FROM ({artist_edges}) UNION SELECT entity1 FROM ({recording_edges}))""",
         "artist_url": f"""SELECT DISTINCT a.gid,u.gid,e.name FROM ({artist_edges}) e
@@ -153,11 +150,17 @@ def project(db, scope, timestamp):
 
 
 def link_rows(db, gids, timestamp):
-    """Stream each URL table's rows for links of these types, for a link-type backfill."""
     check_lookups(db)
     queries = projection_sql("(SELECT id FROM url)", ",".join(f"'{gid}'" for gid in gids))
     for table in BACKFILL_TABLES:
         yield table, (line for _, line, _ in curated(db, table, queries[table], timestamp))
+
+
+def title_rows(db, timestamp):
+    query = """SELECT l.gid,r.gid,m.position,t.position,t.name FROM track t JOIN medium m ON m.id=t.medium
+        JOIN recording r ON r.id=t.recording JOIN release l ON l.id=m.release WHERE t.name<>r.name
+        ORDER BY l.gid,m.position,t.position"""
+    return (line for _, line, _ in curated(db, "track", query, timestamp))
 
 
 def curated(db, table, query, timestamp):

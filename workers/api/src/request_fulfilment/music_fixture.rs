@@ -1,5 +1,3 @@
-//! Time-limited publication of the two CC0 MUSIC-P1 acceptance tones.
-
 use serde::Deserialize;
 
 const MAX_WINDOW_SECS: u64 = 1800;
@@ -115,7 +113,6 @@ impl Plan {
             .position(|(bytes, sha)| body.len() == *bytes && digest == *sha)
             .ok_or_else(invalid_request)?;
         let track = &self.tracks[index];
-        // The same reviewed recording always resolves to the same fixture ticket.
         let ticket = format!("music-p1-{}", track.recording);
         let sink = ProgrammaticSink::connect(env, &self.owner)
             .await

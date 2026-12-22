@@ -1,17 +1,7 @@
 #!/usr/bin/env python3
-"""Generic `ntk_` key acceptance client for headless playback (N1/N2/N3/N5/N6).
-
-Drives docs/playback-leases.md and the paged GET /v1/tracks contract with one
-`stream:read` + `library:read` key. Without a base URL and key it prints SKIP and
-exits 0. Secrets come from the environment and are never printed. Staging:
-    NNTUNE_ACCEPTANCE_BASE_URL=https://staging.nntune.com NNTUNE_ACCEPTANCE_KEY=ntk_... \\
-    NNTUNE_ACCEPTANCE_TRACK_ID=<own-library recording MBID> CF_ACCESS_CLIENT_ID=... CF_ACCESS_CLIENT_SECRET=... \\
-    python3 -I workers/api/tests/api_acceptance.py --max-streams <plan cap> --require-stream
-"""
+"""Generic `ntk_` key acceptance client for headless playback (N1/N2/N3/N5/N6)."""
 import argparse, contextlib, json, os, sys, urllib.error, urllib.parse, urllib.request, uuid
 
-# Mirrors workers/api/src/handlers.rs STREAM_PUBLIC_ORIGINS: a grant goes
-# only to the stream origin paired with the API origin under test.
 STREAM_ORIGINS = {"https://nntune.com": "https://stream.nntune.com",
                   "https://staging.nntune.com": "https://stream-staging.nntune.com"}
 RANGE = 1024
@@ -39,10 +29,9 @@ class Client:
         check(url.scheme == "https" or url.hostname == "127.0.0.1", "credentials go only to https or 127.0.0.1")
         origins = STREAM_ORIGINS if stream_origins is None else stream_origins
         self.stream_origin = origins.get(self.base)
-        self.opener = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))  # never via a proxy
+        self.opener = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))
 
     def send(self, method, url, token, body=None, headers=None):
-        """Access headers belong to the API origin only; stream requests carry just the grant."""
         data = None if body is None else json.dumps(body).encode()
         access = self.access if url.startswith(self.base + "/") else {}
         # A named client: the edge refuses urllib's default User-Agent (error 1010).
@@ -65,7 +54,6 @@ class Client:
 
 
 def tracks_sweep(c, limit=100, max_pages=20):
-    """N3: keyset sweep, every row once in order. Returns (rows, complete); stops after max_pages (rate budget)."""
     seen, cursor = [], None
     for _ in range(max_pages):
         q = {"limit": str(limit), **({"cursor": cursor} if cursor else {})}
@@ -85,7 +73,6 @@ def tracks_sweep(c, limit=100, max_pages=20):
 
 
 def track_read(c, recording_mbid):
-    """N3: per-track read, uppercase accepted, unknown id 404."""
     status, _, doc = c.api("GET", f"/v1/tracks/{recording_mbid.upper()}")
     check(status == 200 and isinstance(doc, dict), f"GET /v1/tracks/{{mbid}} answered {status}")
     check(str(doc.get("mbid")).lower() == recording_mbid.lower(), "per-track read returned another row")
@@ -122,7 +109,6 @@ def end(c, sid, play):
 
 
 def stream_ranges(c, track_id, play):
-    """N5 + Range: the grant goes only to the paired origin's /play/{track_id}."""
     url = play["stream_url"]
     if url is None:
         return "unavailable"
@@ -146,7 +132,6 @@ def stream_ranges(c, track_id, play):
 
 
 def plays_suite(c, track_id, max_streams, live):
-    """N1 heartbeat, N6 release/handoff, N2 concurrent leases. `live` holds plays for cleanup."""
     a = f"acceptance-{uuid.uuid4()}"
     first = live[a] = started(c, track_id, a)
     stream = stream_ranges(c, track_id, first)
@@ -168,7 +153,7 @@ def plays_suite(c, track_id, max_streams, live):
     over = f"acceptance-{uuid.uuid4()}"
     status, headers, doc = start(c, track_id, over)
     if status == 200 and isinstance(doc, dict) and "play_id" in doc:
-        live[over] = doc  # an unexpected grant still gets ended
+        live[over] = doc
     check(status == 429 and headers.get("retry-after") and headers.get("x-plan-limit") == f"concurrent_streams={max_streams}",
           f"start over the concurrent-stream cap answered {status}, want 429 with x-plan-limit")
     for sid, play in list(live.items()):
@@ -183,16 +168,14 @@ def run(base, key, track_id, max_streams, access=None, stream_origins=None, requ
     check(rows, "the key's library has no tracks to sweep")
     check(not complete or track_id.lower() in {row[3] for row in rows}, "a complete sweep omitted the playback track")
     if page_limit > 1 and len(rows) > 1:
-        # A small fixture can fit on the default page. Force a cursor round trip
-        # and compare both rows to the same catalogue's wider sweep.
         first_two, _ = tracks_sweep(c, limit=1, max_pages=2)
         check(first_two == rows[:2], "track cursor did not return the next row from the catalogue sweep")
-    track_read(c, max(rows, key=lambda row: any(ch.isalpha() for ch in row[3]))[3])  # prefer a lettered MBID
+    track_read(c, max(rows, key=lambda row: any(ch.isalpha() for ch in row[3]))[3])
     live = {}
     try:
         stream = plays_suite(c, track_id, max_streams, live)
     finally:
-        for sid, play in live.items():  # best effort: free leases a failed check left behind
+        for sid, play in live.items():
             with contextlib.suppress(Failure, OSError, ValueError):
                 end(c, sid, play)
     check(stream == "streamed" or not require_stream, "stream_url is null; Range leg required")
@@ -219,7 +202,7 @@ def main(argv=None, env=None):
         out = run(base, key, env["NNTUNE_ACCEPTANCE_TRACK_ID"], args.max_streams, access,
                   require_stream=args.require_stream)
     except (Failure, OSError, KeyError, TypeError, ValueError) as err:
-        detail = f": {err}" if isinstance(err, (Failure, KeyError)) else ""  # others may echo a header value
+        detail = f": {err}" if isinstance(err, (Failure, KeyError)) else ""
         print(f"FAIL: {type(err).__name__}{detail}", file=sys.stderr)
         return 1
     print("api acceptance: PASS " + json.dumps(out, sort_keys=True))

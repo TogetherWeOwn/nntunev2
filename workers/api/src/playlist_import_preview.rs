@@ -1,9 +1,3 @@
-//! In-memory preview of the canonical track ID subset of the NNTune queue M3U export.
-//!
-//! Uses a supplied synthetic set of canonical track IDs. A match describes identity
-//! within that set. Active, owned Library membership for live playlist access and
-//! append remains the separate gate specified in ADRs 0002 and 0006.
-
 use std::collections::BTreeSet;
 
 use crate::{library::MAX_ITEMS, meter_sink::is_uuid_shaped};
@@ -25,14 +19,6 @@ pub enum PreviewRow<'a> {
     Malformed,
 }
 
-/// Accepts a UTF-8 `#EXTM3U` header (optionally preceded by BOM) and the
-/// export's two-line `#EXTINF:-1,<label>` / canonical UUID records. Empty
-/// lines between records are ignored. The output index is the zero-based
-/// position, including repeated, unresolved, and malformed records.
-///
-/// The set contains lowercase canonical `tracks.id` values. UUID casing in
-/// the file does not affect matching. Labels and malformed data are discarded.
-/// File-level errors return no partial preview.
 pub fn preview<'a>(
     input: &[u8],
     synthetic_track_ids: &BTreeSet<&'a str>,
@@ -58,8 +44,6 @@ pub fn preview<'a>(
         if rows.len() == MAX_ITEMS {
             return Err(PreviewError::TooManyRows);
         }
-        // Keep a broken EXTINF header with its ID, even if the colon is missing.
-        // Leave the next directive available when the ID is missing.
         let id = if line.starts_with("#EXTINF") {
             lines.next_if(|next| !next.is_empty() && !next.starts_with('#'))
         } else {

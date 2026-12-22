@@ -8,14 +8,6 @@ import {
 } from './mediaSession.js';
 import type { Track } from './queue.js';
 
-/**
- * Acceptance: malformed artwork metadata must never break Media Session
- * controls. A track whose artworkUrl cannot be parsed as a URL (or whose
- * MediaMetadata construction fails) still gets the current track's
- * next/previous/play/pause handlers, and artwork falls back to the shared
- * placeholder instead of throwing out of metadata construction.
- */
-
 const BASE = 'https://example.test';
 const PLACEHOLDER_ABSOLUTE = `${BASE}${ARTWORK_PLACEHOLDER_SRC}`;
 

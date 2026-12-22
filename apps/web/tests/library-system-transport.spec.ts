@@ -3,6 +3,8 @@ import { expectedSyntheticBody } from '../../../e2e/helpers/demo-audio.js';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { playQueuedTrack, serveRangedAudio, test as signedInTest } from './helpers/private-music-fixture.js';
+import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
+import { openQueue, pageAction, queueSong } from './helpers/library-page.js';
 
 type Probe = {
 	handlers: Record<string, (() => void) | null>;
@@ -15,7 +17,7 @@ declare global {
 
 const coral = {
 	id: 'system-coral', title: 'System Coral', artist: 'Fixture Artist', release: 'Fixture Album',
-	streamUrl: '/api/demo/audio?track=coral'
+	streamUrl: libraryAudioUrl('system-coral')
 };
 
 async function recordSystemControls(page: Page) {
@@ -39,9 +41,10 @@ async function rememberSystemControls(page: Page) {
 }
 
 async function openWithSystemControls(page: Page, items = [coral]) {
+	await mockLibraryAudio(page);
 	await recordSystemControls(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: items }));
-	await page.goto(`/library?track=${coral.id}&t=2`);
+	await page.goto(`/library/tracks?track=${coral.id}&t=2`);
 	await expect(page.getByTestId('audio-player')).toBeVisible();
 	await expect.poll(() => page.evaluate(() => {
 		const metadata = navigator.mediaSession.metadata;
@@ -54,11 +57,11 @@ const systemAction = (page: Page, action: 'play' | 'pause' | 'nexttrack' | 'prev
 	page.evaluate((key) => window.__librarySystemTransport.handlers[key]!(), action);
 
 test('system Previous and Next navigate the persistent queue without autoplay', async ({ page }) => {
-	const second = { ...coral, id: 'system-second', title: 'System Second', streamUrl: '/api/demo/audio?track=second-signal' };
+	const second = { ...coral, id: 'system-second', title: 'System Second', streamUrl: libraryAudioUrl('system-second') };
 	await openWithSystemControls(page, [coral, second]);
-	await page.getByTestId('library-item').and(page.locator(`[data-id="${second.id}"]`)).click();
+	await queueSong(page.getByTestId('library-item').and(page.locator(`[data-id="${second.id}"]`)));
 	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
+	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).click();
 	await expect(page).toHaveURL(/\/home$/);
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
 
@@ -103,14 +106,15 @@ test('system Previous and Next navigate the persistent queue without autoplay', 
 });
 
 test('system Next resolves a bulk-added source and keeps the live decoder for an unavailable slot', async ({ page }) => {
-	const second = { ...coral, id: 'system-second', title: 'System Second', streamUrl: '/api/demo/audio?track=second-signal' };
+	const second = { ...coral, id: 'system-second', title: 'System Second', streamUrl: libraryAudioUrl('system-second') };
 	const unavailable = { ...coral, id: 'system-unavailable', title: 'System Unavailable', streamUrl: '' };
 	await openWithSystemControls(page, [coral, second, unavailable]);
-	await page.getByRole('button', { name: 'Add displayed tracks to queue', exact: true }).click();
+	await pageAction(page, 'Add all to queue');
+	await openQueue(page);
 	await expect.poll(() => page.getByTestId('queue-item').evaluateAll(
 		(rows) => rows.map((row) => row.getAttribute('data-track-id'))
 	)).toEqual([coral.id, second.id, unavailable.id]);
-	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
+	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).click();
 	await expect(page).toHaveURL(/\/home$/);
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
 
@@ -183,8 +187,7 @@ signedInTest('a remounted Library player owns system Play and Pause', async ({ p
 		active: expect.arrayContaining(['play', 'pause', 'seekto'])
 	});
 	const playTrack = async (track: typeof first) => {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${track.id}"]`))
-			.locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${track.id}"]`)));
 		expect((await playQueuedTrack(page, origin, track.title)).status()).toBe(200);
 		await expect(native).toHaveAttribute('src', fixture.mediaPath(track.id));
 		await expect.poll(time).toBeGreaterThan(0.1);
@@ -197,7 +200,6 @@ signedInTest('a remounted Library player owns system Play and Pause', async ({ p
 		el.play = async () => { window.__librarySystemTransport.retiredPlays += 1; };
 	});
 
-	// The public route destroys the app player while keeping the recorded callbacks in this document.
 	await navigateInApp(page, '/');
 	await expect(page).toHaveURL(origin + '/');
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
@@ -214,7 +216,6 @@ signedInTest('a remounted Library player owns system Play and Pause', async ({ p
 		return ['play', 'pause'].every((action) => retired[action] && handlers[action] !== retired[action]);
 	})).toBe(true);
 
-	// Count calls while preserving native behavior so a stale call cannot hide behind a later valid action.
 	const calls = await freshAudio.evaluateHandle((el: HTMLAudioElement) => {
 		const calls = { play: 0, pause: 0 };
 		const { play, pause } = el;

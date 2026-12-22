@@ -1,12 +1,3 @@
-//! Tie-break pins for the segment-0 agreement arm: segment 0 alone cannot
-//! tell a lying provider `size=` (ranges win) from lying ranges (provider
-//! wins), so a disagreeing segment 0 refetches and corroborates with
-//! segment 1. When segment 1 agrees with the provider against lying ranges,
-//! the provider total stands and the full track still serves — wrong ranges
-//! must never make a playable track unplayable. Companion to
-//! `first_segment_refetch.rs`, which pins the ranges-win direction.
-//! Synthetic segments only; no provider network.
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -27,15 +18,11 @@ use nntune_stream::yenc::{self, PartSpec};
 
 const SECRET: &[u8] = b"first-segment-tiebreak-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Play-path grants must sit within the TTL cap (`MAX_GRANT_TTL` = 900 s).
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 const CIPHER_KEY: u8 = 0x5A;
 
 const SEG_LEN: usize = 20_000;
 
-/// Build a fully truthful track: every article declares `len` as the whole
-/// file size, with correct offsets. The caller supplies the ranges hint,
-/// which may lie.
 fn fixture_track(tag: &str, len: usize) -> (Vec<u8>, Vec<String>, Server) {
     let mut plain = Vec::with_capacity(len);
     for i in 0..len {
@@ -68,8 +55,6 @@ fn fixture_track(tag: &str, len: usize) -> (Vec<u8>, Vec<String>, Server) {
     (plain, segments, Server::start(articles))
 }
 
-/// Minimal NNTP server recording the message-ids of `BODY` commands in
-/// fetch order, so tests can observe the refetch and the corroborating read.
 struct Server {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -222,12 +207,6 @@ struct Outcome {
 
 #[test]
 fn lying_ranges_total_with_seek_at_zero_keeps_provider_total_and_serves() {
-    // All three articles truthfully declare 60_000 bytes, but the
-    // valid-shape ranges claim 60_001. Seeking at byte 0 disagrees on the
-    // total; segment 1 corroborates the provider, so the provider total
-    // stands and the whole real track serves and caches — the mirror of the
-    // ranges-win direction. Fetch order shows the discard-and-refetch plus
-    // the single corroborating read, with segment 1 served from that read.
     let (plain, segments, server) = fixture_track("ranges-lie", 60_000);
     let lying = [(0u64, 20_000u64), (20_000, 40_000), (40_000, 60_001)];
     let out = run(&server, &segments, "bytes=0-", Some(&lying));
@@ -249,9 +228,6 @@ fn lying_ranges_total_with_seek_at_zero_keeps_provider_total_and_serves() {
     );
 }
 
-/// Synthetic NNTP server that stalls the BODY for one target article until
-/// test shutdown, so the client's read deadline (not this thread) ends the
-/// fetch as a provider failure. All other articles serve immediately.
 struct StallServer {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -317,8 +293,6 @@ impl StallServer {
                 let full_mid = format!("<{mid}>");
                 fetched.lock().expect("fetched log").push(mid.to_string());
                 if mid == hang_mid {
-                    // Hold the reply until shutdown: the client's short read
-                    // deadline ends this fetch as a provider timeout.
                     while !stop.load(Ordering::SeqCst) {
                         thread::sleep(Duration::from_millis(5));
                     }
@@ -366,8 +340,6 @@ impl Drop for StallServer {
     }
 }
 
-/// Build the same truthful 60_000-byte track as `fixture_track` but return
-/// the raw articles so a stalling server can be started around them.
 fn truthful_articles(tag: &str, len: usize) -> (Vec<u8>, Vec<String>, HashMap<String, Vec<u8>>) {
     let mut plain = Vec::with_capacity(len);
     for i in 0..len {
@@ -402,18 +374,9 @@ fn truthful_articles(tag: &str, len: usize) -> (Vec<u8>, Vec<String>, HashMap<St
 
 #[test]
 fn corroboration_body_stall_settles_and_drops_connection() {
-    // Reliability pin 1: a disagreeing segment 0 triggers the
-    // refetch-then-corroborate path, and the corroborating segment-1 BODY
-    // stalls beyond a short read deadline. The stall is a provider failure:
-    // `play_with_timeouts` must return `Err` via `settle` (breaker
-    // accounting runs) and the desynchronized connection must be dropped,
-    // never parked warm (`pool.idle() == 0`). Without settlement the stalled
-    // corroboration is ignored and the play wrongly succeeds.
     let (_plain, segments, articles) = truthful_articles("corrob-stall", 60_000);
     assert_eq!(segments.len(), 3);
     let server = StallServer::start(articles, segments[1].clone());
-    // Truthful 60_000-byte provider against lying ranges (60_001 total):
-    // segment 0 disagrees, so segment 1 is fetched to corroborate.
     let lying = [(0u64, 20_000u64), (20_000, 40_000), (40_000, 60_001)];
     let mut pool: StreamPool = Pool::new(4);
     let mut cache = ContentCache::new();
@@ -465,9 +428,6 @@ fn corroboration_body_stall_settles_and_drops_connection() {
     );
 }
 
-/// A port that was bound and released: dialing it fails fast with
-/// connection refused, so the failure is a deterministic provider error
-/// with no provider network involved.
 fn closed_address() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind temporary port");
     let addr = listener.local_addr().expect("temporary address");
@@ -475,9 +435,6 @@ fn closed_address() -> SocketAddr {
     addr
 }
 
-/// One deterministic provider error on `pool` via a refused dial. Uses a
-/// fresh track id so the post-`finalize` cache for `track-a` cannot turn
-/// this into a cache hit instead of a dial failure.
 fn record_closed_port_error(
     pool: &mut StreamPool,
     cache: &mut ContentCache,
@@ -510,24 +467,8 @@ fn record_closed_port_error(
 
 #[test]
 fn prefetched_consumption_does_not_restamp_success_epoch() {
-    // Reliability pin 2: a disagreeing-segment-0 play prefetches segment 1.
-    // While that play is live, two provider errors (closed-port dials) land
-    // on the same pool; the play then drains and finalizes (consuming the
-    // prefetched segment), and a third provider error must quarantine the
-    // pool. Prefetched consumption must not restamp the success epoch: the
-    // prefetch happened before the two errors, so `finalize` must preserve
-    // the streak (2) instead of clearing it — otherwise the third error is
-    // only the first of a fresh streak and the breaker stays closed.
-    //
-    // Two segments on purpose: after the interleaved errors the drain
-    // consumes only the prefetched segment, with no fresh wire fetch that
-    // could legitimately restamp the epoch and clear the streak. A
-    // three-segment track would load segment 2 from the wire after the
-    // errors, restamp correctly, and mask the prefetch mutant.
     let (plain, segments, server) = fixture_track("epoch-pin", 40_000);
     assert_eq!(segments.len(), 2);
-    // Truthful provider against lying ranges: segment 1 agrees with the
-    // provider, so the provider total stands and segment 1 is prefetched.
     let lying = [(0u64, 20_000u64), (20_000, 40_001)];
     let mut pool: StreamPool = Pool::new(4);
     let mut cache = ContentCache::new();

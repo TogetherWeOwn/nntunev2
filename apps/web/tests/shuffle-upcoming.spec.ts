@@ -1,40 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Acceptance-owned, test-only handoff: one-shot Shuffle upcoming.
- * Builder owns implementation, GREEN and the combined ready PR. These new paths
- * and all existing tests are protected; return an incorrect assertion to its author.
- *
- * From repo root (offline locked dependencies):
- * pnpm --dir apps/web install --offline --frozen-lockfile --prod=false
- * pnpm --dir apps/web test src/lib/player/queue.shuffle-upcoming.test.ts --reporter=json
- * pnpm --dir apps/web test:e2e tests/shuffle-upcoming.spec.ts --workers=1 --reporter=json
- * pnpm --dir apps/web check
- * Baselines: pnpm --dir apps/web test
- * pnpm --dir apps/web test:e2e tests/player-queue.spec.ts tests/player-lifecycle.spec.ts tests/radio-continue.spec.ts tests/player-comforts.spec.ts --workers=1
- *
- * Playwright builds/owns the local preview through its existing webServer config.
- * Port 4173 must belong to THIS checkout (use CI=1 to refuse silent server reuse).
- * If Chromium needs host libraries, use the installed chrome-deps LD_LIBRARY_PATH;
- * do not install packages or change production configuration for this test.
- *
- * Contract hooks: accessible button name "Shuffle upcoming"; an announced
- * role=status completion mentioning shuffle and upcoming/queue. No wording or
- * implementation-specific button test ID is pinned. Existing queue/player hooks
- * remain unchanged. Namespace-loaded pure companion pins the injectable RNG seam.
- *
- * Media/network are synthetic (held responses and native-boundary spies), not
- * evidence of real decoding, live-library streaming, staging or production.
- * The existing demo has three tracks: enough for two upcoming at current=first;
- * the pure companion uses FIVE synthetic tracks for a nonempty played prefix
- * plus multiple upcoming entries. No catalogue expansion/backend fixture needed.
- *
- * Baseline RED must be the visible-control assertion AFTER queue/audio fixture
- * preconditions, not navigation/build/import failure. Subsequent invariants become
- * reachable when Builder adds that capability. No standalone red-CI PR.
- * No new CLI/API, so dry-run is N/A. JSON reporters carry stable UP-SHUF case IDs.
- */
-
 type Probe = {
 	playCalls: number;
 	pauseCalls: number;
@@ -63,8 +28,6 @@ async function openPlayer(page: Page, pending = false): Promise<void> {
 			pending: holdPlay, resolve: () => {}, audio: null
 		};
 		window.__shuffleProbe = probe;
-		// Only the external media boundary is doubled; real queue, persistence,
-		// playback state machine, DOM and event handlers run unchanged.
 		const times = new WeakMap<HTMLMediaElement, number>();
 		Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
 			configurable: true,
@@ -83,7 +46,6 @@ async function openPlayer(page: Page, pending = false): Promise<void> {
 			Object.defineProperty(this, 'paused', { value: true, configurable: true });
 		};
 		HTMLMediaElement.prototype.load = function () { probe.loadCalls += 1; };
-		// Deterministic injection is transient, never persisted as a mode/seed.
 		Math.random = () => 0;
 	}, pending);
 	await page.goto('/demo/player?radio-seed=7');
@@ -123,7 +85,6 @@ async function prepareAudio(page: Page, intent: 'playing' | 'paused' | 'loading'
 		window.__shuffleProbe.audio = el;
 	}, intent === 'paused');
 	if (intent === 'paused') await expect(page.getByTestId('player-status')).toHaveText('Status: paused');
-	// A stale resume value must not be applied by a queue-only edit.
 	if (staleResume) {
 		await page.evaluate(() => localStorage.setItem('nntune:resume:v1', '{"demo-track":20}'));
 	}
@@ -214,7 +175,6 @@ test('UP-SHUF-B04: keyboard activation has visible focus, announces completion a
 			(css.outlineStyle !== 'none' && Number.parseFloat(css.outlineWidth) > 0) || css.boxShadow !== 'none'
 		);
 	})).toBe(true);
-	// Both native button activation keys must work, without any focus transfer.
 	for (const key of ['Enter', 'Space']) {
 		await page.keyboard.press(key);
 		const completion = page.getByRole('status').filter({ hasText: /shuffl/i });
@@ -279,7 +239,6 @@ test('UP-SHUF-B06: manual moves still work after shuffle and transport remains c
 	await expect(page.getByTestId('now-playing')).toContainText('Demo track');
 	await page.getByTestId('player-next').click();
 	await page.getByTestId('player-next').click();
-	// Terminal Next changes the status label, not the selected queue entry.
 	const atEnd = page.getByTestId(`queue-select-${order[1]}`);
 	await expect(atEnd).toHaveAttribute('aria-current', 'true');
 	await page.getByTestId('player-next').click();

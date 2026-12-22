@@ -1,8 +1,3 @@
-"""Verify bounded extract provenance and file receipts, not row semantics.
-
-Callers must validate row shapes and references before using these bytes.
-"""
-
 import errno
 import hashlib
 import json
@@ -76,11 +71,8 @@ def _sha(value):
 
 
 def verify_receipts(directory):
-    """Return manifest, its digest and raw output bytes after receipt checks only."""
     directory = Path(directory)
     if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
-        # These callers use trusted local paths. Check the opened files against
-        # their entries and refuse if the receipt directory changed during verification.
         expected = directory.lstat()
         if not _plain(expected, stat.S_ISDIR):
             raise ValueError("extract directory required")

@@ -1,5 +1,3 @@
-//! Unmounted composition for an authorized admin FLAC release.
-
 use tokio_postgres::Transaction;
 
 use crate::{
@@ -21,7 +19,6 @@ pub struct ExpectedFile<'a> {
     pub object: &'a ObjectRef,
 }
 
-/// The complete, ordered file manifest and scope from the authorized job.
 pub struct AuthorizedRelease<'a> {
     pub job_id: &'a str,
     pub owner_id: &'a str,
@@ -30,8 +27,6 @@ pub struct AuthorizedRelease<'a> {
     pub files: &'a [ExpectedFile<'a>],
 }
 
-/// Injected by the encrypted completion caller after authoritative commit or
-/// fenced reconciliation. Readback proves the exact bytes are valid FLAC.
 #[derive(Clone, Copy)]
 pub struct CommittedFlac<'a> {
     pub verified: &'a VerifiedCompletedReadback<'a, 'a>,
@@ -60,19 +55,9 @@ impl CommittedFlac<'_> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum StageOutcome {
     NeedsReview(NeedsReview),
-    /// Track IDs in file order. These are usable only after outer commit.
     Staged(Vec<String>),
 }
 
-/// Stage every occurrence in pairing order in a bounded READ COMMITTED
-/// transaction using trusted exact-title CC0 mirror evidence. Replay with the
-/// same job, mapping and committed receipts.
-///
-/// The future encrypted caller must supply the authoritative committed result.
-/// The future app proxy must establish current admin authority and bind the
-/// manifest to the authorized job and revision independently of those results.
-/// The caller owns lifecycle fences, retention, deadlines, review state, audit
-/// and commit. Roll back the outer transaction on cancellation or uncertainty.
 pub async fn stage(
     tx: &mut Transaction<'_>,
     job: &AuthorizedRelease<'_>,

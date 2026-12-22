@@ -3,26 +3,25 @@ import { createServer } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { QueueConfirmBridge } from './fixtures/queue-confirm/mount.js';
 
-/**
- * Acceptance-owned reusable-host coverage. The production library supplies a
- * stable callback; withdrawal is a public component contract, not a claimed
- * existing production navigation path. The host never implements transitions.
- *
- * Breaks caught: withdrawal and direct replacement of a destructive callback
- * must invalidate consent, even with unchanged queue contents and generation.
- * Worker-owned Vite is closed even when a deliberately RED oracle fails.
- */
 const test = base.extend<{ hostPage: Page }, { hostOrigin: string }>({
 	hostOrigin: [async ({}, use) => {
 		const server = await createServer({
 			configFile: false,
 			root: decodeURIComponent(new URL('./fixtures/queue-confirm/', import.meta.url).pathname),
 			publicDir: false,
+			resolve: { alias: {
+				'$app/navigation': decodeURIComponent(new URL('./fixtures/queue-confirm/app/navigation.ts', import.meta.url).pathname),
+				'$app/env/public': decodeURIComponent(new URL('./fixtures/queue-confirm/app/env-public.ts', import.meta.url).pathname)
+			} },
 			plugins: [svelte({ configFile: false, compilerOptions: { runes: true } })],
 			server: { host: '127.0.0.1', port: 0, fs: { allow: [decodeURIComponent(new URL('../', import.meta.url).pathname)] } }
 		});
 		try {
 			await server.listen();
+			// Transform the module graph before any test opens it; a cold on-demand compile in
+			// the first test's browser can outlast the readiness poll on a loaded host.
+			await server.environments.client.warmupRequest('/mount.ts');
+			await server.waitForRequestsIdle();
 			const address = server.httpServer?.address();
 			if (!address || typeof address === 'string') throw new Error('confirmation fixture has no TCP address');
 			await use(`http://127.0.0.1:${address.port}`);

@@ -1,37 +1,3 @@
-//! Geometry-overflow fail-closed pins through the public verify step.
-//!
-//! Contract under test (`workers/ingest/src/verify.rs`):
-//!
-//! - `complete_packet_prefix` / `packets_within_bound` walk whole par2
-//!   packets by declared length with checked arithmetic, stopping at the
-//!   first short, misaligned, unrepresentable, overflowing, or overrunning
-//!   packet. Direct unit pins live in `verify.rs` `mod tests` (which calls
-//!   the private functions themselves): MAX stops at prefix 0, the aligned
-//!   maximum stops at 64 via the checked-add arm.
-//! - `implied_len` derives a file length only from proven part geometry,
-//!   yielding `None` on u64 overflow; the loader maps `None` to the exact
-//!   permanent error `file geometry out of bounds` instead of allocating
-//!   or walking an untrusted length. Direct pins also live in `mod tests`.
-//! - `match_set_file`'s length fallback is checked: overflowing part sizes
-//!   prove no length, so there is no match (fail closed, no panic).
-//!
-//! This file pins the observable behavior through `run_verifying_step`
-//! with inputs where the geometry arithmetic is load-bearing (each geometry
-//! case fails under its wrapping-arithmetic mutant):
-//!
-//! - two segments `[2^63 present, missing]`: the final checked add overflows
-//!   to `None` (error); wrapping would yield total 0 and pass every cap.
-//! - three segments `[2^63 present, missing, 5]`: the checked mul overflows
-//!   to `None` (error); wrapping would yield 5 and pass every cap.
-//! - all-present `[2^63, 2^63, 1]`: the checked sum is `None` (error, no
-//!   panic); wrapping would yield 1 and hide the overflow.
-//!
-//! A par2 stream starting with a whole 64-byte packet followed by an
-//! overflowing header is a no-panic smoke test: it reaches the packet walk
-//! (>= 64 bytes, so `peek_set_id` routes it) and is dropped safely in both
-//! assembled and spooled caps. The exact walk boundary is pinned directly
-//! in `verify.rs` `mod tests`, which kills the walk wrapping mutants.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -73,9 +39,6 @@ fn header_with_len(len: u64) -> Vec<u8> {
     out
 }
 
-/// One whole 64-byte packet with a valid checksum (unknown kind, so the
-/// builder ignores its body but the stream passes `peek_set_id`,
-/// `complete_packet_prefix`, and `packets_within_bound` for the prefix).
 fn valid_64b_packet(set_id: &[u8; 16]) -> Vec<u8> {
     let mut p = Vec::new();
     p.extend_from_slice(b"PAR2\0PKT");
@@ -87,8 +50,6 @@ fn valid_64b_packet(set_id: &[u8; 16]) -> Vec<u8> {
     p[16..32].copy_from_slice(&digest);
     p
 }
-
-// --- public-step doubles ---
 
 #[derive(Default)]
 struct MemoryScratch {
@@ -225,10 +186,6 @@ async fn geometry_err(spool: Vec<StagedSpoolSegment>, total_segments: usize) -> 
 
 #[tokio::test]
 async fn geometry_overflow_present_missing_two_pow_63_fails_closed() {
-    // Part size 2^63 over 2 segments: 2^63 * 1 + 2^63 overflows u64, so the
-    // loader reports no geometry and the step maps it to the exact permanent
-    // error. Wrapping would yield total 0 (passes every cap), so this case
-    // kills the `implied_len` wrapping mutant.
     assert_eq!(TWO_POW_63.wrapping_add(TWO_POW_63), 0);
     let err = geometry_err(vec![srec(TWO_POW_63), smissing()], 2).await;
     match err {
@@ -239,12 +196,6 @@ async fn geometry_overflow_present_missing_two_pow_63_fails_closed() {
 
 #[tokio::test]
 async fn crafted_par2_with_valid_prefix_is_dropped_without_panic_or_alloc() {
-    // A whole 64-byte packet followed by a header declaring ALIGNED_MAX
-    // (the largest multiple of 4): the stream is >= 64 bytes, so it passes
-    // `peek_set_id` and reaches the packet walk, which stops at prefix 64
-    // via the checked-add arm (pinned directly in `verify.rs` mod tests).
-    // The trailing overflow is never fed; the stream validates to no set
-    // (unknown kind, no Main packet) and healthy data still completes.
     assert_eq!(ALIGNED_MAX % 4, 0);
     let mut crafted = valid_64b_packet(&[0x42; 16]);
     crafted.extend_from_slice(&header_with_len(ALIGNED_MAX));

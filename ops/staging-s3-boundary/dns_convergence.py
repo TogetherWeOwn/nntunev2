@@ -1,5 +1,3 @@
-"""Read-only policy for the protected executor's disposable DNS record."""
-
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -25,7 +23,6 @@ class Verdict(Enum):
 
 @dataclass(frozen=True)
 class Readback:
-    """The executor's two REST checks for one exact change and their original time."""
 
     change: Change
     record_id: str
@@ -49,7 +46,6 @@ class Observation:
 
 @dataclass(frozen=True)
 class Result:
-    """An unresolved delete requires retaining the writer for reconciliation."""
 
     verdict: Verdict
     reason: str
@@ -68,12 +64,6 @@ def check_convergence(
     sleep: Callable[[float], None],
     record: Callable[[Observation, float], None],
 ) -> Result:
-    """Evaluate readback and DNS under the executor's writer lock.
-
-    The adapter validates each packet against its query and pinned server,
-    counts exact-owner IN A answers, and returns an observation per server
-    within the round timeout. The caller persists receipts in private.
-    """
     if not isinstance(change, Change):
         return Result(Verdict.STOPPED, "unknown DNS change", True)
     deleting = change is Change.DELETE
@@ -139,5 +129,4 @@ def check_convergence(
 
         return finish(Verdict.EXPIRED, "containment deadline missed" if deleting else "qualification deadline missed")
     except Exception:
-        # Adapter and receipt failures cannot qualify or release an unresolved writer.
         return finish(Verdict.STOPPED, "could not complete DNS checks or receipt")

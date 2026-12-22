@@ -1,5 +1,3 @@
-//! Protected transport for a selected synthetic fixture.
-
 pub const PATH: &str = "/v1/admin/private-trial/upload";
 pub const FIXTURE_BYTES: usize = 177_175;
 pub(crate) const STAGING_ORIGIN: &str = "https://staging.nntune.com";

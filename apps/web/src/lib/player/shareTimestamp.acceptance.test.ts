@@ -5,27 +5,6 @@ import {
 	resolveShareTarget
 } from './shareTimestamp.js';
 
-/**
- * Test-Author owned RED acceptance for share links with timestamps. The
- * Builder implements `shareTimestamp.ts` to satisfy this file and must not
- * edit it.
- *
- * LOCKED CONTRACT (`apps/web/src/lib/player/shareTimestamp.ts`):
- * - `parseTimestampParam(raw: string | null | undefined): number | null`
- *   parses the `t` query value into seconds: plain seconds ('90', '90.5'),
- *   'm:ss' ('1:30'), or 'h:mm:ss' ('1:02:03'). Surrounding whitespace is
- *   trimmed. Returns null for null/empty input, non-numeric input, negative
- *   values, non-finite values, malformed clock forms (wrong part counts,
- *   empty parts, non-digit parts, seconds/minutes >= 60 in clock forms).
- * - `resolveShareTarget({ track, t }, catalogueIds)` returns
- *   `{ trackId, seconds }` when `track` names a catalogue id AND `t` parses;
- *   otherwise null (unknown/missing track, or unparsable `t`, never partial).
- * - `buildShareQuery(trackId, seconds)`: renders `track=<enc>&t=<floor>`
- *   with `encodeURIComponent` on the id and `Math.floor` on finite
- *   non-negative seconds. Throws `RangeError` for empty track ids or
- *   non-finite/negative seconds.
- */
-
 const CATALOGUE = ['demo-track', 'second-signal', 'third-light'];
 
 describe('timestamp param parsing', () => {

@@ -17,15 +17,12 @@ from pathlib import Path
 
 from etl import COPY_ENCODE, MAX_COPY_ROW, NULL, decode_copy_text, validate_timestamp
 
-# Parent-first for upserts, reverse for deletes. These are the ten projections
-# consumed by import.sh. Audit columns are deliberately excluded from the keys
-# and row comparisons.
 TABLES = {
     "artist": ("mbid name sort_name \"type\" country", (0,), (3, 4)),
     "release_group": ("mbid name artist_mbid \"type\"", (0,), (2, 3)),
     "release": ("mbid artist_mbid title release_type year caa_url release_group_mbid", (0,), (1, 3, 4, 5, 6)),
     "recording": ("mbid release_mbid title track_no duration_ms", (0,), (1, 3, 4)),
-    "track": ("release_mbid recording_mbid medium_no track_no", (0, 2, 3), ()),
+    "track": ("release_mbid recording_mbid medium_no track_no title", (0, 2, 3), (4,)),
     "url": ("mbid url", (0,), ()),
     "artist_url": ("artist_mbid url_mbid link_name", (0, 1, 2), ()),
     "recording_url": ("recording_mbid url_mbid link_name is_video", (0, 1, 2), ()),
@@ -35,6 +32,9 @@ TABLES = {
 SCHEMA_SEQUENCE = 31
 LAG_LIMIT_SECONDS = 96 * 60 * 60
 STATE = "public.mb_cc0_refresh_state"
+SEARCH_VIEWS_INTERVAL = 24 * 60 * 60
+SEARCH_VIEWS = ["public.mb_search_artist", "public.mb_search_album", "public.mb_search_track"]
+SEARCH_VIEWS_TIMEOUT = 3300000
 
 
 class RefreshError(Exception):
@@ -137,8 +137,8 @@ def keyed_rows(source, keys):
         yield key, row
 
 
-def write_delta(table, before, after, sql, target_prefix="public.mb_"):
-    column_string, keys, _ = TABLES[table]
+def write_delta(table, before, after, sql, target_prefix="public.mb_", tables=TABLES):
+    column_string, keys, _ = tables[table]
     column_names = column_string.split()
     columns = ",".join(column_names)
     key = ",".join(column_names[i] for i in keys)
@@ -203,13 +203,13 @@ def write_changes(sql, timestamp):
              f"ROW({','.join(f'old.{column}' for column in key_columns)}));")
 
 
-def psql(*, statement=None, script=None):
+def psql(*, statement=None, script=None, statement_timeout=300000):
     try:
         command = ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=sqlstate"]
         if statement is not None:
             command.extend(["-c", statement])
         env = {**os.environ, "LC_ALL": "C", "PGCONNECT_TIMEOUT": "15", "PGGSSENCMODE": "disable",
-               "PGOPTIONS": "-c lock_timeout=15000 -c statement_timeout=300000"}
+               "PGOPTIONS": f"-c lock_timeout=15000 -c statement_timeout={statement_timeout}"}
         result = subprocess.run(command, stdin=script, capture_output=True, env=env,
                                 check=True, text=True, timeout=3600)
     except subprocess.CalledProcessError as error:
@@ -222,6 +222,23 @@ def psql(*, statement=None, script=None):
     except subprocess.SubprocessError as error:
         raise RefreshError("mirror transaction or connection failed") from error
     return result.stdout.strip()
+
+
+def refresh_search_views(work):
+    stamp = work / "search-views.refreshed"
+    if stamp.exists() and time.time() - stamp.stat().st_mtime < SEARCH_VIEWS_INTERVAL:
+        return False
+    psql(statement="SELECT public.mb_refresh_search()", statement_timeout=SEARCH_VIEWS_TIMEOUT)
+    stamp.touch()
+    # A rebuilt view has no visibility map until it is vacuumed, so the
+    # index-only prefix scans read the heap. VACUUM cannot run inside the
+    # function, and the job's role holds MAINTAIN on the views (0100). Without
+    # it VACUUM only warns and exits 0, so check the grant first. The stamp is
+    # already touched: a failure here must not rebuild the views hourly.
+    if psql(statement=f"SELECT bool_and(has_table_privilege(v, 'MAINTAIN')) FROM unnest(ARRAY{SEARCH_VIEWS}) v") != "t":
+        raise RefreshError("search_views_vacuum_not_granted")
+    psql(statement=f"VACUUM {', '.join(SEARCH_VIEWS)}")
+    return True
 
 
 def apply(before, after, work):
@@ -292,6 +309,7 @@ def main(argv=None):
                 return 0
             with tempfile.TemporaryDirectory(dir=args.work) as work:
                 current = cycle(args.spool, Path(work))
+            refresh_search_views(args.work)
             lag = max(0, int((datetime.now(timezone.utc) - current.timestamp).total_seconds()))
             report.update(sequence=current.sequence, lag_seconds=lag)
             if lag > LAG_LIMIT_SECONDS:

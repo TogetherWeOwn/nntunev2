@@ -1,6 +1,3 @@
-//! Offline redaction and bounded-field tests for off-route admin matcher
-//! counters, structured diagnostics, and metering error projections.
-
 use std::collections::BTreeSet;
 
 use nntune_ingest::{
@@ -224,7 +221,6 @@ fn matched_ambiguous_and_refused_matcher_outcomes_emit_only_bounded_redacted_tel
         RecordingEvidence,
         "recording_evidence",
     );
-    // `stage()`/`stage_completed_release()` need a live Postgres tx (covered by `auto_publish.rs`).
     assert_bounded(&Err(PublicationError::Refused), "refused", None, "warn");
     assert_bounded(
         &Err(PublicationError::Indeterminate),

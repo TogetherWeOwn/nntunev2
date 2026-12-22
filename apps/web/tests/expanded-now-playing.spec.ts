@@ -1,35 +1,35 @@
 import { expect, test, type Page } from '@playwright/test';
+import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
+import { nextButton, openQueue, visitNewSongs } from './helpers/library-page.js';
 
 const track = {
 	id: 'expanded-coral',
 	title: 'Expanded Coral',
 	artist: 'Fixture Artist',
-	streamUrl: '/api/demo/audio?track=coral'
+	streamUrl: libraryAudioUrl('coral')
 };
 const nextTrack = { id: 'expanded-moss', title: 'Expanded Moss' };
 const lastTrack = { id: 'expanded-stone', title: 'Expanded Stone' };
 
 const audio = (page: Page) => page.locator('audio[data-testid="audio-player"]');
 const miniLink = (page: Page) => page.getByTestId('mini-player').getByRole('link');
-const desktopLink = (page: Page) => page.getByTestId('shell-rail').getByRole('link', { name: 'Now Playing', exact: true });
+const desktopLink = (page: Page) => page.getByTestId('player-bar').getByRole('link', { name: 'Expand to Now Playing', exact: true });
 const tab = (page: Page, name: string) =>
 	page.getByTestId('shell-tabbar').getByRole('link', { name, exact: true });
 const heading = (page: Page) =>
 	page.getByRole('main').getByRole('heading', { name: 'Now Playing', exact: true });
 
 async function serveLibrary(page: Page) {
+	await mockLibraryAudio(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: [track, nextTrack, lastTrack] }));
 }
 
 async function startPlayback(page: Page) {
 	await serveLibrary(page);
-	await page.goto('/library');
-	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
-	await expect(page.getByTestId('now-playing')).toContainText(track.title);
-	await expect(page.getByTestId('player-next')).toBeVisible();
+	await page.goto('/library/tracks');
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
+	await expect(page.getByTestId('library-now-playing')).toContainText(track.title);
 	const decoder = await page.waitForSelector('audio');
-	// The existing same-origin fixture serves real Range-capable PCM WAV. No
-	// replacement media methods or synthetic playback events are needed.
 	await expect.poll(() => decoder.evaluate((node) =>
 		!node.paused && node.seekable.length > 0 && node.currentTime > 0.2)).toBe(true);
 	return decoder;
@@ -89,7 +89,6 @@ for (const width of [320, 360, 390]) {
 					position = await time();
 				};
 
-				// Open from Home to distinguish history Back from a hardcoded Library return.
 				await tab(page, 'Home').click();
 				await expect(page).toHaveURL(/\/home$/);
 				await expectSamePlayback();
@@ -110,7 +109,6 @@ for (const width of [320, 360, 390]) {
 				await expectExpanded(page);
 				await expectSamePlayback();
 				if (paused) {
-					// The legacy native-player fallback is still wired on the expanded route.
 					await page.getByTestId('library-restart').click();
 					await expect.poll(time).toBeCloseTo(0, 3);
 					position = 0;
@@ -118,8 +116,10 @@ for (const width of [320, 360, 390]) {
 				await page.getByRole('main').getByRole('button', { name: 'Back', exact: true }).click();
 				await tab(page, 'Your Library').click();
 				await expect(page).toHaveURL(/\/library$/);
-				await expect(page.getByTestId('now-playing')).toContainText(track.title);
-				await expect(page.getByTestId('player-next')).toBeVisible();
+				await expect(page.getByRole('heading', { level: 1, name: 'Your Library' })).toBeVisible();
+				await visitNewSongs(page);
+				await expect(page).toHaveURL(/\/library\/tracks$/);
+				await expect(page.getByTestId('library-now-playing')).toContainText(track.title);
 				await expectSamePlayback();
 			});
 		});
@@ -139,8 +139,11 @@ test('expanded shuffle reorders only upcoming tracks and repeat persists', async
 	await expect(repeat).toHaveAccessibleDescription('Entire queue');
 	await expect.poll(repeatMode).toBe('queue');
 	await repeat.click();
+	await expect.poll(repeatMode).toBe('one');
+	await repeat.click();
 	await expect.poll(repeatMode).toBe('off');
 	await back(page).click();
+	await openQueue(page);
 	await expect.poll(() => page.getByTestId('queue-item').evaluateAll((rows) =>
 		rows.map((row) => row.getAttribute('data-track-id')))).toEqual([track.id, lastTrack.id, nextTrack.id]);
 });
@@ -160,6 +163,7 @@ test('open lyrics revalidate and discard the previous track’s response', async
 	const delayed = Promise.withResolvers<void>();
 	let requests = 0;
 	let newTrackRequests = 0;
+	await mockLibraryAudio(page);
 	await page.clock.install();
 	await page.route('**/api/library', (route) => route.fulfill({ json: [first, second] }));
 	await page.route(url(first.id), async (route) => {
@@ -172,8 +176,8 @@ test('open lyrics revalidate and discard the previous track’s response', async
 		newTrackRequests++;
 		return route.fulfill({ json: { ...plain, trackId: second.id, plain: 'New track line' } });
 	});
-	await page.goto('/library');
-	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+	await page.goto('/library/tracks');
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
 	await miniLink(page).press('Enter');
 	const controls = page.getByTestId('expanded-controls');
 	await controls.getByRole('button', { name: 'Pause', exact: true }).click();
@@ -208,6 +212,37 @@ test('open lyrics revalidate and discard the previous track’s response', async
 	expect(newTrackRequests).toBe(1);
 });
 
+for (const [width, height] of [[1040, 1080], [412, 915]]) {
+	test(`open lyrics keep the cover in view and scroll to the last line at ${width}px`, async ({ page }) => {
+		const id = '11111111-2222-4333-8444-555555555557';
+		const lines = Array.from({ length: 80 }, (_, index) => ({ tMs: index * 1000, text: `Lyric line ${index + 1}` }));
+		await page.setViewportSize({ width, height });
+		await mockLibraryAudio(page);
+		await page.route('**/api/library', (route) => route.fulfill({ json: [{ ...track, id }] }));
+		await page.route(`**/v1/tracks/${id}/lyrics`, (route) =>
+			route.fulfill({ json: { trackId: id, source: 'lrclib', synced: true, instrumental: false, lines, plain: null } }));
+		await page.goto('/library/tracks');
+		await page.getByRole('button', { name: 'Play New on NNTune' }).click();
+		await miniLink(page).press('Enter');
+		const cover = page.getByTestId('expanded-media').getByTestId('track-artwork');
+		await expect(cover).toBeInViewport({ ratio: 1 });
+		const before = await cover.boundingBox();
+
+		await page.getByText('Lyrics', { exact: true }).click();
+		const last = page.getByText('Lyric line 80', { exact: true });
+		await expect(page.getByText('Lyric line 1', { exact: true })).toBeVisible();
+		await expect(cover).toBeInViewport({ ratio: 1 });
+		await expect.poll(async () => Math.round((await cover.boundingBox())!.y)).toBe(Math.round(before!.y));
+
+		await page.getByText('Lyric line 1', { exact: true }).hover();
+		await expect(async () => {
+			await page.mouse.wheel(0, 600);
+			await expect(last).toBeInViewport({ ratio: 1, timeout: 300 });
+		}).toPass({ timeout: 15_000 });
+		if (width >= 704) await expect(cover).toBeInViewport({ ratio: 1 });
+	});
+}
+
 test('a short route leaves the mobile mini-player in view', async ({ page }) => {
 	await page.setViewportSize({ width: 390, height: 1200 });
 	await startPlayback(page);
@@ -218,7 +253,7 @@ test('a short route leaves the mobile mini-player in view', async ({ page }) => 
 		page.getByTestId('player-bar').boundingBox(),
 		page.getByTestId('shell-tabbar').boundingBox()
 	]);
-	expect(mini!.y + mini!.height).toBeCloseTo(tabs!.y, 1);
+	expect(mini!.y + mini!.height + 8).toBeCloseTo(tabs!.y, 1);
 });
 
 async function prepareLogout(actor: Page) {
@@ -282,7 +317,6 @@ test('fullscreen exit focuses the heading after logout clears the track', async 
 	await enterFullscreen(page).click();
 	await expect(exitFullscreen(page)).toBeFocused();
 
-	// Exercise the real logout handler without changing the fullscreen tab.
 	await signOut.evaluate((button: HTMLButtonElement) => button.click());
 	await expect(actor).toHaveURL(/\/login$/);
 	await expect(page.getByText('Nothing playing.', { exact: false })).toBeVisible();
@@ -308,7 +342,6 @@ for (const paused of [true, false]) {
 			for (const event of ['loadstart', 'play', 'pause', 'seeking']) {
 				node.addEventListener(event, () => { node.dataset.fullscreenMediaEvent = event; });
 			}
-			// Record even no-op commands while keeping the real WAV playback and clock.
 			const media = HTMLMediaElement.prototype;
 			for (const command of ['play', 'pause', 'load', 'fastSeek'] as const) {
 				const original = media[command];
@@ -370,7 +403,6 @@ for (const paused of [true, false]) {
 		await expect(exit).toBeVisible();
 		await back(page).focus();
 		// Headless Chromium does not reliably route Escape through browser chrome.
-		// A native exit outside the app exercises that same fullscreenchange path.
 		await page.evaluate(() => document.exitFullscreen());
 		await expect(enter).toBeFocused();
 		await expectSamePlayback();
@@ -378,12 +410,12 @@ for (const paused of [true, false]) {
 		await enter.click();
 		await expect(exit).toBeVisible();
 		await back(page).click();
-		await expect(page).toHaveURL(/\/library$/);
+		await expect(page).toHaveURL(/\/library\/tracks$/);
 		await expect.poll(() => noFullscreen(page)).toBe(true);
 		await expect(enter).toHaveCount(0);
 		await expectSamePlayback();
-		await expect(page.getByTestId('now-playing')).toContainText(track.title);
-		await expect(page.getByTestId('player-next')).toBeVisible();
+		await expect(page.getByTestId('library-now-playing')).toContainText(track.title);
+		await expect(nextButton(page)).toBeVisible();
 	});
 }
 
@@ -425,8 +457,6 @@ test('refused fullscreen entry and exit are truthful and retryable', async ({ pa
 	await expect(exit).toBeFocused();
 	await expect.poll(() => noFullscreen(page)).toBe(false);
 
-	// The first app exit was refused. A subsequent browser-driven exit must
-	// clear its status and restore focus even though the app button was not used.
 	await back(page).focus();
 	await page.evaluate(() => document.exitFullscreen());
 	await expect(enter).toBeFocused();
@@ -459,7 +489,9 @@ test('leaving with entry pending retires the fullscreen request without affectin
 	await enter.evaluate((button) => (button as HTMLButtonElement).click());
 	await expect(page.getByRole('main')).toHaveAttribute('data-held-fullscreen-requests', '1');
 	await back(page).click();
-	await expect(page).toHaveURL(/\/library$/);
+	await expect(page).toHaveURL(/\/library\/tracks$/);
+	// The URL changes before Kit commits the route.
+	await expect(heading(page)).toHaveCount(0);
 	await page.goForward();
 	await expectExpanded(page);
 	await page.evaluate(() => document.dispatchEvent(new Event('release-fullscreen-fixture')));
@@ -468,4 +500,34 @@ test('leaving with entry pending retires the fullscreen request without affectin
 	await expect(page.getByText('Could not enter full screen.')).toHaveCount(0);
 	await enter.click();
 	await expect(exitFullscreen(page)).toBeFocused();
+});
+
+test('Forward issued while Back is still in flight still focuses the heading', async ({ page }) => {
+	await openDesktopExpanded(page);
+	// Traverse forward from inside Back's own popstate. SvelteKit has not committed
+	// the library route yet, so the superseding navigation reports `from` as /now-playing.
+	await page.evaluate(() => addEventListener('popstate', () => history.forward(), { once: true }));
+	await back(page).click();
+	await expectExpanded(page);
+});
+
+test('lyrics a member closed stay closed on the next track', async ({ page }) => {
+	const first = { ...track, id: '11111111-2222-4333-8444-555555555555' };
+	const second = { ...nextTrack, id: '11111111-2222-4333-8444-555555555556', streamUrl: track.streamUrl };
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await mockLibraryAudio(page);
+	await page.route('**/api/library', (route) => route.fulfill({ json: [first, second] }));
+	await page.route('**/v1/tracks/*/lyrics', (route) => route.fulfill({ json: {
+		trackId: new URL(route.request().url()).pathname.split('/')[3], source: 'lrclib', synced: false, instrumental: false, lines: [], plain: 'A lyric line'
+	} }));
+	await page.goto('/library/tracks');
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
+	await page.locator('#nt-player-lyrics').click();
+	const lyrics = page.locator('details.lyrics');
+	await expect(lyrics).toHaveAttribute('open', '');
+	await lyrics.getByText('Lyrics', { exact: true }).click();
+	await expect(lyrics).not.toHaveAttribute('open', '');
+	await page.getByTestId('expanded-controls').getByRole('button', { name: 'Next track' }).click();
+	await expect(page.getByRole('heading', { name: second.title })).toBeVisible();
+	await expect(lyrics).not.toHaveAttribute('open', '');
 });

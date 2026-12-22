@@ -1,15 +1,9 @@
-//! Super-admin review of a job whose match was unsure.
-
 use super::matching::fetch_state;
 use super::{Chosen, FulfilmentDeps, FulfilmentStore, State, StoreError, TargetKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReviewDecision {
-    /// Accept one listed candidate as the requested target.
-    Approve {
-        source_id: String,
-    },
-    /// Search and match again from scratch.
+    Approve { source_id: String },
     Requeue,
     Reject,
 }
@@ -21,7 +15,6 @@ pub enum ReviewOutcome {
     NotFound,
 }
 
-/// A super admin's decision on a job waiting in review.
 pub async fn review<D: FulfilmentDeps>(
     deps: &D,
     request_id: &str,
@@ -32,7 +25,6 @@ pub async fn review<D: FulfilmentDeps>(
     let Some(mut job) = deps.store().get(request_id).await? else {
         return Ok(ReviewOutcome::NotFound);
     };
-    // Decide only on the version the admin saw; the save re-checks it.
     let State::NeedsReview { candidates, .. } = &job.state else {
         return Ok(ReviewOutcome::Conflict);
     };
@@ -41,7 +33,6 @@ pub async fn review<D: FulfilmentDeps>(
     }
     job.state = match decision {
         ReviewDecision::Approve { source_id } => {
-            // A source id listed twice is ambiguous, so it is refused.
             let mut listed = candidates.iter().filter(|c| c.source_id == source_id);
             let (Some(candidate), None) = (listed.next(), listed.next()) else {
                 return Ok(ReviewOutcome::Conflict);

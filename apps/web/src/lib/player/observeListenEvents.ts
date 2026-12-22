@@ -8,24 +8,18 @@ export type ListenAudioLike = Pick<HTMLMediaElement,
 	'paused' | 'seeking' | 'ended' | 'error' | 'addEventListener' | 'removeEventListener'>;
 
 export interface ListenObserverOptions {
-	/** Track attached to this keyed media element. */
 	trackId: string;
 	sender: { send(event: ListenEvent): void };
-	/** Play ID from the current grant for this exact source, never the track metadata. */
 	grantPlayId: () => string | undefined;
-	/** Shared by every attachment in the same player lifetime. */
 	startedPlaybacks: Set<string>;
 	canStart?: () => boolean;
 }
 
 export interface ListenObserver {
-	/** End the current listen without releasing the audio element. */
 	finish(): void;
-	/** Release listeners and end the current listen. */
 	dispose(): void;
 }
 
-/** Reformat the canonical unpadded base64url grant ID without changing its bits. */
 export function playbackIdFromGrant(id: string | undefined): string | undefined {
 	if (id === undefined || !/^[A-Za-z0-9_-]{21}[AQgw]$/.test(id)) return;
 	const bytes = atob(id.replace(/-/g, '+').replace(/_/g, '/'));
@@ -33,7 +27,6 @@ export function playbackIdFromGrant(id: string | undefined): string | undefined 
 	return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-/** Start once per grant on `playing`; resume keeps the active listen. */
 export function observeListenEvents(
 	element: ListenAudioLike,
 	{ trackId, sender, grantPlayId, startedPlaybacks, canStart }: ListenObserverOptions
@@ -50,16 +43,15 @@ export function observeListenEvents(
 
 	function finishAbandoned(): void {
 		let ended = endedSeen;
-		try { ended = !element.seeking && (ended || element.ended === true); } catch { /* Keep the sampled value. */ }
+		try { ended = !element.seeking && (ended || element.ended === true); } catch {}
 		finish(ended ? 'complete' : 'skip');
 	}
 
 	const safe = (fn: () => void) => () => {
-		try { fn(); } catch { /* Never interrupt playback. */ }
+		try { fn(); } catch {}
 	};
 
 	const onPlaying = safe(() => {
-		// A queued event can arrive after a pause, seek, or decoder failure.
 		if (element.paused !== false || element.seeking !== false || element.ended !== false || element.error !== null) return;
 		endedSeen = false;
 		if (active || canStart?.() === false) return;

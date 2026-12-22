@@ -42,10 +42,11 @@ export function emptyCwvSample() {
     LCP: null as number | null,
     INP: null as number | null,
     CLS: null as number | null,
+    byType: undefined as Record<string, number> | undefined,
   };
 }
 
-type CwvSample = ReturnType<typeof emptyCwvSample>;
+type CwvSample = Omit<ReturnType<typeof emptyCwvSample>, 'byType'> & { byType?: Record<string, number> };
 type ProxyResponses = WeakMap<Request, Pick<APIResponse, 'body' | 'status'>>;
 
 export function cwvSampleResult(sample: CwvSample) {
@@ -71,6 +72,7 @@ async function gzipWeight(requests: readonly Request[], pageUrl: URL, proxyRespo
   let pageGzip = 0;
   let jsGzip = 0;
   let decodedBytes = 0;
+  const byType: Record<string, number> = {};
   for (const request of requests) {
     const response = await request.response();
     if (!response) return null;
@@ -79,23 +81,18 @@ async function gzipWeight(requests: readonly Request[], pageUrl: URL, proxyRespo
     const failure = request.failure();
     if (failure) {
       // Chromium can cancel the Range after reading the preloaded metadata,
-      // leaving no body in CDP. The Access proxy has the complete 206 body.
+      // leaving no body in CDP.
       const fetched = proxyResponses?.get(request);
       if (failure.errorText !== 'net::ERR_ABORTED' || status !== 206 || fetched?.status() !== status ||
           !isDemoAudioPreload(request, pageUrl)) return null;
       bodySource = fetched;
     }
     if (request.redirectedTo() || [204, 205].includes(status)) continue;
-    // Pricing renders a static mirror for signed-out visitors after this 401.
     const anonymousPlans = pathname === '/pricing' && status === 401 &&
       request.method() === 'GET' && request.url() === `${origin}/v1/plans`;
-    // The demo intentionally loads broken artwork to exercise its fallbacks.
-    // Count those response bodies in the cold load.
     const demoArtwork = pathname === '/demo/player' && status === 404 &&
       request.method() === 'GET' && request.resourceType() === 'image' &&
       [`${origin}/api/demo/missing-artwork.jpg`, `${origin}/api/demo/fallback-artwork.jpg`].includes(request.url());
-    // A media Range is a normal startup payload. Other unexpected failures
-    // or cache validations cannot prove the normal cold-load weight.
     if (![200, 206].includes(status) && !anonymousPlans && !demoArtwork) return null;
     if ((await request.sizes()).responseBodySize > maxBodyBytes) return null;
     const body = await bodySource.body();
@@ -104,9 +101,10 @@ async function gzipWeight(requests: readonly Request[], pageUrl: URL, proxyRespo
     if (!body.byteLength) continue;
     const bytes = gzipSync(body, { level: 9 }).byteLength;
     pageGzip += bytes;
+    byType[request.resourceType()] = (byType[request.resourceType()] ?? 0) + bytes;
     if (request.resourceType() === 'script') jsGzip += bytes;
   }
-  return pageGzip > 0 && jsGzip > 0 ? { pageGzip, jsGzip } : null;
+  return pageGzip > 0 && jsGzip > 0 ? { pageGzip, jsGzip, byType } : null;
 }
 
 export async function measureColdPage(
@@ -135,7 +133,6 @@ export async function measureColdPage(
   };
 
   try {
-    // Inject the test-only browser build without making another page request.
     const iife = new URL('./web-vitals.iife.js', import.meta.resolve('web-vitals'));
     await page.addInitScript({ content: `${readFileSync(iife, 'utf8')}\n(${installVitals.toString()})(webVitals);` });
     page.on('request', track);
@@ -151,7 +148,6 @@ export async function measureColdPage(
     sample.stage = 'interaction';
     try {
       await interact();
-      // Use a fixed post-input observation window for layout shifts.
       await page.waitForTimeout(1_000);
       if (page.url() !== url) return sample;
       sample.stage = 'vitals';
@@ -168,7 +164,6 @@ export async function measureColdPage(
     }
     if (sample.stage === 'vitals' && sample.INP === null) {
       // Event Timing reports after paint and web-vitals processes it when idle.
-      // Give INP extra time without extending the layout-shift window.
       const reported = await page.waitForFunction(() => {
         const inp = window.nntuneLabVitals?.INP;
         return typeof inp === 'number' && Number.isFinite(inp) && inp >= 0 ? { inp } : null;
@@ -177,8 +172,6 @@ export async function measureColdPage(
       await reported?.dispose();
       if (sample.INP === null) sample.stage = 'INP not recorded';
     }
-    // Read bodies and compress after observing timings. Require every startup
-    // request to have settled and a complete body for every counted response.
     if (sample.stage === 'vitals' && sample.LCP !== null && sample.CLS !== null) sample.stage = 'weight';
     if (idle && !overflow && requests.size === settled.size) {
       const weight = await gzipWeight([...settled], new URL(url), proxyResponses);
@@ -188,8 +181,7 @@ export async function measureColdPage(
       }
     }
   } catch {
-    // Playwright errors can include URLs or page contents. The report carries
-    // only the fixed stage and numeric values already captured.
+    // Playwright errors can include URLs or page contents.
   } finally {
     stop();
   }

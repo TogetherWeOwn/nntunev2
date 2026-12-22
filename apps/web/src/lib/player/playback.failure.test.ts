@@ -1,29 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createPlayback, type AudioLike } from './playback.js';
 
-/**
- * Acceptance contract: a failed `play()` must become visible to the caller
- * instead of being silently swallowed, so the demo player can show a
- * recoverable error state. The contract these tests define for the
- * implementation:
- *
- * - `createPlayback` accepts an optional `onPlaybackFailure` callback.
- * - It fires exactly once when the *current* (latest-intent) play attempt
- *   fails: the element's `play()` rejects or throws synchronously.
- * - It never fires for a superseded attempt: a play that was overtaken by a
- *   newer play, a pause, or an unload before its failure landed must not
- *   flag an error over the newer state.
- * - `playback.play()` itself still resolves (never rejects) so queue
- *   navigation cannot break, and each `playback.play()` call reaches the
- *   element at most once — no automatic retry loop.
- * - After a failure, a fresh explicit `play()` (the retry action) reaches
- *   the element again and can succeed without re-firing the callback.
- *
- * Determinism: `flush()` is immediate unless a test gates it, and the
- * element's `play()` promises are settled by the test in the exact order
- * under test. No timers, no real media, no DOM.
- */
-
 interface Deferred<T> {
 	promise: Promise<T>;
 	resolve: (value: T | PromiseLike<T>) => void;
@@ -71,7 +48,6 @@ describe('playback failure visibility', () => {
 		await expect(playback.play()).resolves.toBeUndefined();
 
 		expect(onPlaybackFailure).toHaveBeenCalledTimes(1);
-		// No automatic retry: one playback.play() reached the element once.
 		expect(audio.play).toHaveBeenCalledTimes(1);
 	});
 
@@ -87,7 +63,6 @@ describe('playback failure visibility', () => {
 		await playback.play();
 		expect(onPlaybackFailure).toHaveBeenCalledTimes(1);
 
-		// The retry action: a fresh, explicit play() must reach the element.
 		shouldReject = false;
 		await playback.play();
 
@@ -109,14 +84,12 @@ describe('stale failures cannot overwrite newer intent', () => {
 		const { playback, onPlaybackFailure } = setup(audio);
 
 		const stalePlay = playback.play();
-		// Let the first attempt reach the element before superseding it.
 		await vi.waitFor(() => expect(audio.play).toHaveBeenCalledTimes(1));
 
 		const currentPlay = playback.play();
 		await currentPlay;
 		expect(audio.play).toHaveBeenCalledTimes(2);
 
-		// The old attempt fails only now; the new track is already playing.
 		first.reject(new Error('AbortError'));
 		await expect(stalePlay).resolves.toBeUndefined();
 

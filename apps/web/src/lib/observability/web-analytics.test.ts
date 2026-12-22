@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import {  webAnalyticsBeacon, withWebAnalytics } from './web-analytics.js';
 
-// Low-entropy synthetic site token: 32 lowercase hex characters.
 const TOKEN = 'ab'.repeat(16);
 const PAGE = '<html><head><title>x</title></head><body></body></html>';
 

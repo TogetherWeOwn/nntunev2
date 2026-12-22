@@ -11,20 +11,6 @@ import {
 } from './billingClient';
 import { onPaywall, type PaywallModel } from './planLimit';
 
-/**
- * Protected acceptance spec: every billing helper owns one cancellable lifetime,
- * from dispatch through JSON consumption, including error bodies. A deadline is
- * retryable, never an auth/paywall outcome, and does not resubmit a POST.
- *
- * The duration is the Builder's choice, not an exact constant pinned by this
- * suite. Ten fake minutes is only an observation ceiling (as in ApiClient's
- * timeout acceptance tests). The shared-lifetime tests measure the observable
- * header deadline, then deliver headers halfway through that same budget.
- *
- * All transport is injected. Real Response/ReadableStream bodies model pending
- * reads and cancellation; late-header peers deliberately ignore abort. No hung
- * promise is awaited unguarded and no timer advances in real time.
- */
 const OBSERVATION_CAP_MS = 600_000;
 const CHECKOUT_URL = 'https://checkout.stripe.com/c/pay_deadline_fixture';
 const PORTAL_URL = 'https://billing.stripe.com/p/deadline_fixture';
@@ -222,8 +208,6 @@ function expectDeadline(state: ReturnType<typeof track>) {
 	expect(signupUrlForCheckoutFailure('plus', failure)).toBeNull();
 }
 
-// Observe listener retention without replacing AbortSignal behavior. Once-only
-// listeners are released by dispatch; otherwise completion must detach them.
 function auditCompletion() {
 	const added = vi.spyOn(AbortSignal.prototype, 'addEventListener');
 	const removed = vi.spyOn(AbortSignal.prototype, 'removeEventListener');
@@ -345,7 +329,6 @@ describe.each(OPERATIONS)('billing request lifetime: $name', (operation) => {
 		let signal: AbortSignal | undefined;
 		const fetchFn = vi.fn((_input: unknown, init?: RequestInit) => {
 			signal = init?.signal ?? undefined;
-			// This peer deliberately ignores abort and may return after expiry.
 			return headers.promise;
 		});
 		const state = track(operation.call(fetchFn as typeof fetch));

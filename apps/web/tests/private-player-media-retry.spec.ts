@@ -3,6 +3,8 @@ import { errors, expect, test as base, type Page, type Route } from '@playwright
 import { preview } from 'vite';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
+import { queueSong } from './helpers/library-page.js';
+import { openPlaybackOptions } from './helpers/playback-options.js';
 
 const selected = { id: '00000000-0000-4000-8000-000000001101', title: 'Relay retry tone', duration_ms: 14_000 };
 const companion = { id: '00000000-0000-4000-8000-000000001102', title: 'Queue companion', duration_ms: 14_000 };
@@ -29,7 +31,6 @@ function serveFlac(route: Route, body: Buffer) {
 
 const test = base.extend<{ origin: string }>({
 	origin: async ({}, use) => {
-		// Arm private playback only in this loopback preview of the browser-fixtures build.
 		const previous = process.env['PUBLIC_BROWSER_PLAYBACK'];
 		process.env['PUBLIC_BROWSER_PLAYBACK'] = '1';
 		const server = await preview({
@@ -140,7 +141,7 @@ async function checkRelayRetry(page: Page, origin: string, {
 
 	await page.goto(origin + library.path);
 	for (const { id } of [selected, companion]) {
-		await page.getByTestId(library.item).and(page.locator(`[data-id="${id}"]`)).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[data-id="${id}"]`)));
 	}
 	await assertSelection();
 	await expect(audio).toHaveCount(0);
@@ -194,6 +195,7 @@ async function checkRelayRetry(page: Page, origin: string, {
 	else expect(failedMediaRequests).toEqual([mediaUrl]);
 	expect(new Set(failedMediaRequests)).toEqual(new Set([mediaUrl]));
 	await expect(audio).toHaveAttribute('src', mediaPath);
+	await openPlaybackOptions(page);
 	await speed.selectOption(initialSpeed);
 	await expect(speed).toHaveValue(initialSpeed);
 	await expect(audio).toHaveJSProperty('playbackRate', Number(initialSpeed));
@@ -226,6 +228,7 @@ async function checkRelayRetry(page: Page, origin: string, {
 
 		await retry.press('Enter');
 		await expect.poll(() => plays).toEqual(expectedPlays);
+		await openPlaybackOptions(page);
 		if (resumedSpeed !== initialSpeed) await speed.selectOption(resumedSpeed);
 		await expect(speed).toHaveValue(resumedSpeed);
 		await expect(audio).toHaveJSProperty('playbackRate', Number(resumedSpeed));
@@ -244,12 +247,10 @@ async function checkRelayRetry(page: Page, origin: string, {
 				Array.from(region.childNodes).find((node) => node.textContent === message), refusal);
 			expect(await backAnnouncement.evaluate((node) => node?.isConnected)).toBe(true);
 			await attemptJump('Forward 10 seconds');
-			// Identical refusals replace the live-region child for each activation.
 			await expect.poll(() => backAnnouncement.evaluate((node) => node?.isConnected)).toBe(false);
 			await expect(feedback).toHaveText(refusal);
 			await backAnnouncement.dispose();
 		}
-		// Hold the receipt response and check that Retry has not reloaded the decoder.
 		await expectNoPlaybackRequest();
 		expect(continuationConfirmed).toBe(false);
 		expect(mediaRequests).toEqual(failedMediaRequests);
@@ -275,6 +276,7 @@ async function checkRelayRetry(page: Page, origin: string, {
 	await expect.poll(() => firstPlaying.jsonValue()).toEqual({ rate: Number(resumedSpeed) });
 	await firstPlaying.dispose();
 	await expect(audio).toHaveJSProperty('playbackRate', Number(resumedSpeed));
+	await openPlaybackOptions(page);
 	await expect(speed).toHaveValue(resumedSpeed);
 	await expect(retry).toHaveCount(0);
 	await expect(audio).toHaveAttribute('src', mediaPath);

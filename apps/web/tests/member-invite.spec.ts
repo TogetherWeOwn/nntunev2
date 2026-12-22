@@ -62,7 +62,6 @@ test('creates one invite on demand and hands the copied link to signup', async (
 		return mockInvite(route);
 	});
 	await page.route('**/v1/auth/passkey/register/start', async (route) => {
-		// Registration start validates the linked invite without spending it.
 		expect(route.request().postDataJSON()).toEqual({ email: 'friend@example.test', invite_code: code });
 		await route.fulfill({ json: { challenge: 'Zmlyc3Q=', user_id: 'dXNlcg', rp_id: 'localhost' } });
 	});
@@ -162,7 +161,6 @@ async function holdResponse(page: Page, method: 'GET' | 'POST', result: unknown)
 	await page.evaluate(({ method, result }) => {
 		const fetch = window.fetch;
 		let held = false;
-		// Deliberately ignore abort and deliver the response after invalidation.
 		window.fetch = (input, init) => {
 			if (held || !String(input).endsWith('/v1/me/invites') || init?.method !== method) return fetch(input, init);
 			held = true;
@@ -317,7 +315,6 @@ test('shows server status and effective expiry, with keyboard paging and append 
 		await expect(rows.nth(index).getByText(label, { exact: true })).toBeVisible();
 	}
 	const times = rows.last().locator('time');
-	// The early-closed row is expired on the server even though its shortened expiry is in the browser's future.
 	await expect(times.first()).toHaveAttribute('datetime', new Date(invites[3]!.created_at * 1000).toISOString());
 	await expect(times.last()).toHaveAttribute('datetime', new Date(invites[3]!.expires_at * 1000).toISOString());
 	const markup = await region.innerHTML();
@@ -395,7 +392,6 @@ for (const boundary of ['session change', 'restore', 'issuance']) test(`discards
 			if (!String(input).includes('/v1/me/invites/history?')) return fetch(input, init);
 			fixture.historyFixture = 'pending';
 			init?.signal?.addEventListener('abort', () => { fixture.historyFixture = 'aborted'; }, { once: true });
-			// Simulate a transport resolving after abort.
 			return new Promise((resolve) => window.addEventListener('release-history', () => resolve(new Response(JSON.stringify(stale))), { once: true }));
 		};
 	}, { invites: [historyRow(2, 'revoked')], next_cursor: null });

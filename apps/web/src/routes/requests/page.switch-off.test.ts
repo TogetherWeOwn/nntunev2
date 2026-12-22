@@ -8,8 +8,6 @@ import { nextUtcMonthStart } from '#lib/billing/planLimit.js';
 import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 import * as presentation from '#lib/trackRequests.js';
 
-// Run the real page script with a stubbed API and auth fence; rendering follows
-// `error`/`summary`, so a cleared summary means the controls are gone.
 const sources = import.meta.glob('./+page.svelte', {
 	query: '?raw', import: 'default', eager: true
 }) as Record<string, string>;
@@ -24,9 +22,7 @@ type Page = {
 	openRelease(hit: { mbid: string }): Promise<void>;
 	ask(kind: 'release' | 'recording', mbid: string, title: string, state: object): Promise<void>;
 	backToResults(): Promise<void>;
-	/** Type into the search field through its markup: the bound value, then its input handler. */
 	type(text: string): void;
-	/** Dispatch a `<svelte:window>` event through its markup handler. */
 	window(name: string, event?: object): void;
 	read(): State;
 };
@@ -44,10 +40,8 @@ const RELEASE = {
 const off = () => Promise.reject(new ApiError(404, 'not_found', 'Not found'));
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-/** The search field's opening tag in the page markup. */
 const queryField = (source: string) => source.slice(source.indexOf('<input id="release-query"'), source.indexOf('/>', source.indexOf('<input id="release-query"')));
 
-/** The `<svelte:window>` handler source for `on<name>`. */
 function windowHandler(source: string, name: string) {
 	const node = parse(source, { modern: true }).fragment.nodes.find((child) => child.type === 'SvelteWindow');
 	const attribute = node?.attributes.find((item) => item.type === 'Attribute' && item.name === `on${name}`);
@@ -55,7 +49,6 @@ function windowHandler(source: string, name: string) {
 	return value ? source.slice((value as unknown as { start: number }).start, (value as unknown as { end: number }).end) : '() => {}';
 }
 
-/** `extra` replaces page globals such as `setTimeout`, `Date` or `document`. */
 async function mount(api: Record<string, Call>, extra: Record<string, unknown> = {}) {
 	api = { readSessionBinding: () => Promise.resolve(BINDING), ...api };
 	const source = sources['./+page.svelte'];
@@ -169,8 +162,31 @@ describe('member track-request page', () => {
 		expect(release?.release).toMatchObject({ supporting: true, request_status: 'open', open_request: true, request_id: 'r1' });
 		expect(presentation.trackRequestAction(release!.release)).toBe('requested');
 		expect(actionError).toBe('Requested. Couldn’t refresh the release; try again shortly.');
-		expect(notice).toBe('Added your vote for “Low Tide”.');
+		expect(notice).toBe('Requested “Low Tide”. This used 1 of your requests this month.');
 		expect(calls.filter((name) => name === 'createTrackRequest')).toHaveLength(1);
+	});
+
+	it('offers Play, not Request, on a library track and has no vote or duplicate-skip copy', async () => {
+		const { source } = await mount({ readTrackRequests: () => Promise.resolve(SUMMARY) });
+		expect(source).toContain('{#if next === \'available\'}\n\t\t<a class={tone} href="/library"');
+		expect(source).not.toMatch(/vote|already in the queue/i);
+	});
+
+	it('spends a request on a song others already asked for and never promises a free vote', async () => {
+		const crowd = { ...RELEASE.tracks[0], open_request: true, requesters: 2 };
+		const { page, calls } = await mount({
+			readTrackRequests: () => Promise.resolve(SUMMARY),
+			readTrackRequestRelease: () => calls.includes('createTrackRequest')
+				? Promise.reject(new ApiError(503, 'unavailable', 'Down')) : Promise.resolve({ ...RELEASE, tracks: [crowd] }),
+			createTrackRequest: () => Promise.resolve({ id: 'mine', outcome: 'joined', kind: 'recording', mbid: TRACK_MBID, title: 'Coral', artist_name: null })
+		});
+		await page.openRelease({ mbid: RELEASE_MBID });
+		expect(presentation.trackRequestAction(crowd)).toBe('request');
+		await page.ask('recording', TRACK_MBID, 'Coral', crowd);
+		const { notice, release } = page.read();
+		expect(release?.tracks[0]).toMatchObject({ supporting: true, requesters: 3 });
+		expect(notice).toBe('Requested “Coral”. This used 1 of your requests this month.');
+		expect(notice).not.toMatch(/vote|free/i);
 	});
 
 	it('counts the search limit in code points, sends 100 of them and shows the rule without sending', async () => {
@@ -210,7 +226,7 @@ describe('member track-request page', () => {
 		refresh(RELEASE);
 		await asked;
 		expect(sent).toContainEqual(['createTrackRequest', BINDING, 'recording', TRACK_MBID]);
-		expect(page.read()).toMatchObject({ release: null, notice: 'Requested “Coral”.', actionError: '' });
+		expect(page.read()).toMatchObject({ release: null, notice: 'Requested “Coral”. This used 1 of your requests this month.', actionError: '' });
 	});
 
 	it('restarts from a fresh binding read when the request answers a replaced session, sending it once', async () => {
@@ -255,7 +271,6 @@ describe('member track-request page', () => {
 
 		await page.search({ preventDefault() {} });
 		await flush();
-		// The fresh binding read still disagrees with the summary, so the restart ends the page.
 		expect(page.read()).toMatchObject({
 			summary: null, results: null, release: null, notice: '', actionError: '',
 			error: 'Your session changed. Reload this page to continue.'
@@ -350,7 +365,6 @@ describe('member track-request page', () => {
 		stop();
 		expect(listeners.size).toBe(0);
 
-		// Hidden at the reset: no timer runs, and becoming visible again refreshes.
 		const away = { ...document, visibilityState: 'hidden' };
 		const hidden = await mount({ readTrackRequests: () => Promise.resolve(spentSummary) }, {
 			document: away, Date: { now: () => clock },
@@ -368,7 +382,6 @@ describe('member track-request page', () => {
 		expect(hidden.calls).toEqual(['readSessionBinding', 'readTrackRequests', 'readTrackRequests']);
 	});
 
-	/** Timers and a clock for the reset effect, starting `offset` ms from the spent quota's reset. */
 	function resetClock(offset: number) {
 		const timers: { work: () => void; delay: number }[] = [];
 		const clock = { now: SPENT.quota.resets_at * 1000 + offset };
@@ -379,7 +392,6 @@ describe('member track-request page', () => {
 	}
 
 	it('withdraws a 402 refusal and its paywall when a same-session refresh after the reset shows allowance', async () => {
-		// Another tab spent the last request: the server refuses this one and the follow-up read shows it.
 		let reads = 0, reset = false;
 		const fresh = { ...SUMMARY, quota: { limit: 5, used: 0, remaining: 5, resets_at: 1_798_761_600 } };
 		const { timers, clock, extra } = resetClock(-5_000);
@@ -443,8 +455,6 @@ describe('member track-request page', () => {
 		expect(calls.slice(-2)).toEqual(['createTrackRequest', 'readTrackRequests']);
 		expect(page.read()).toMatchObject({ summary: null, results: null, release: null, error: expect.stringMatching(/Reload/) });
 
-		// A cross-origin preflight refused by a switched-off flag looks the same after a search.
-		// The flag is on at mount, so the search is what meets the switch-off.
 		enabled = true;
 		const again = await mount({ readTrackRequests: () => enabled ? Promise.resolve(SUMMARY) : blocked(), searchTrackRequestReleases: blocked });
 		expect(again.page.read().summary).toEqual(SUMMARY);

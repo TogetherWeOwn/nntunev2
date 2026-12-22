@@ -1,16 +1,4 @@
 #!/usr/bin/env python3
-"""Byte-path regression tests for check_archive_bindings.py.
-
-Run: python3 -B .github/scripts/test_archive_manifest_byte_paths.py
-
-Proves a Wrangler TOML manifest staged under a directory containing
-non-UTF8 filesystem bytes is still discovered by the archive guard:
-a clean effective manifest yields no hits, and an archive-targeting
-binding in the same byte path yields the expected hit and guard
-failure -- never a silent omission. Manifest identity is asserted with
-an os.fsencode/filesystem-byte round-trip, not lossy text replacement.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -41,17 +29,10 @@ binding = "DUMP"
 bucket_name = "nntunev2-archive-staging"
 """
 
-# Non-UTF8 directory fragment: 0xFF is never valid in UTF-8, so the
-# on-disk name cannot survive a lossy text decode.
 BYTE_DIRNAME = b"\xff-byte-dir"
 
 
 def _repo_with_byte_manifest(body: str) -> tuple[Path, Path, bytes]:
-    """Create a temp git repo with wrangler.toml under a non-UTF8 directory.
-
-    Returns (repo, manifest, rel_bytes) where rel_bytes is the raw
-    git-tracked relative path (e.g. b"workers/\\xff-byte-dir/wrangler.toml").
-    """
     tmp = Path(tempfile.mkdtemp())
     subprocess.run(["git", "init", "--quiet", str(tmp)], check=True)
     for root in ("workers", "apps"):
@@ -78,14 +59,10 @@ def _tracked_entry(repo: Path, rel_bytes: bytes) -> bytes:
 
 
 def _assert_byte_identity(repo: Path, manifest: Path, rel_bytes: bytes) -> None:
-    """Assert the manifest path round-trips through filesystem bytes."""
     _tracked_entry(repo, rel_bytes)
     assert manifest.is_file(), f"byte manifest must exist: {manifest!r}"
     assert manifest.name == "wrangler.toml"
-    # Identity through the same os.fsdecode seam the checker uses.
     assert manifest == repo / Path(os.fsdecode(rel_bytes))
-    # Filesystem-byte round-trip: the non-UTF8 byte survives, nothing
-    # was replaced with "?" or U+FFFD by a lossy text decode.
     encoded = os.fsencode(str(manifest))
     assert encoded == os.fsencode(str(repo)) + b"/" + rel_bytes
     assert b"\xff" in encoded, f"non-UTF8 byte lost: {encoded!r}"

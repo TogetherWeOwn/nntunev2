@@ -1,11 +1,3 @@
-//! Acceptance tests: a `Repaired` result must carry exactly one
-//! output for every Data file in the manifest — unique file names,
-//! unique canonical object keys, no extra or parity outputs — and
-//! the whole set is validated before the runtime copies any output
-//! or writes the durable result marker. Anything else is the
-//! retryable 502 `container_unavailable` fault, never a recorded
-//! success. Synthetic manifests/results only; no R2 or Container.
-
 use nntune_core::par2::scratch::object_key_for_file_name;
 use nntune_repair::contract::{
     validate_repaired_output_set, FileRole, OutputFile, RepairResult, RepairStatus, ScratchFile,
@@ -21,8 +13,6 @@ fn data_file(file_name: &str, size: u64) -> ScratchFile {
     }
 }
 
-/// Two Data files plus the parity set, as `validate_manifest`
-/// requires at least one Par2 file.
 fn two_data_manifest() -> ScratchManifest {
     ScratchManifest {
         staging_id: "staging-0000000000000001".to_string(),
@@ -70,7 +60,6 @@ fn assert_rejected_502(manifest: &ScratchManifest, result: &RepairResult, contex
 #[test]
 fn complete_result_covering_every_data_file_is_accepted() {
     let manifest = two_data_manifest();
-    // Order does not matter; the set must match.
     let result = repaired(vec![output("track02.flac", 9), output("track01.flac", 7)]);
     validate_repaired_output_set(&manifest, &result).unwrap();
 }
@@ -84,8 +73,6 @@ fn result_missing_one_data_file_is_rejected() {
 
 #[test]
 fn repeated_single_file_does_not_stand_in_for_the_missing_one() {
-    // Two outputs for two Data files, but both name the same file:
-    // a bare length check would wrongly accept this.
     let manifest = two_data_manifest();
     let result = repaired(vec![output("track01.flac", 7), output("track01.flac", 7)]);
     assert_rejected_502(&manifest, &result, "duplicate track01.flac");
@@ -107,8 +94,6 @@ fn output_with_noncanonical_key_is_rejected() {
     let manifest = two_data_manifest();
     let forged = OutputFile {
         file_name: "track02.flac".to_string(),
-        // Key belonging to the other Data file: not the canonical
-        // key for this file name, and not unique across the set.
         key: object_key_for_file_name("track01.flac"),
         size: 9,
     };
@@ -118,8 +103,6 @@ fn output_with_noncanonical_key_is_rejected() {
 
 #[test]
 fn zero_length_data_file_is_still_a_required_output() {
-    // A size-0 Data entry is a missing target the Container
-    // recreates; a `Repaired` result omitting it is incomplete.
     let manifest = ScratchManifest {
         files: vec![
             data_file("track01.flac", 0),
@@ -139,9 +122,6 @@ fn zero_length_data_file_is_still_a_required_output() {
 
 #[test]
 fn recreated_zero_length_data_file_completes_the_set() {
-    // The recreated output carries its repaired on-disk size, which
-    // need not equal the manifest's 0; only membership in the set
-    // is required.
     let manifest = ScratchManifest {
         files: vec![
             data_file("track01.flac", 0),
@@ -161,8 +141,6 @@ fn recreated_zero_length_data_file_completes_the_set() {
 
 #[test]
 fn unrepairable_result_keeps_its_unchanged_semantics() {
-    // Unrepairable carries no outputs and must flow through to the
-    // stored verdict exactly as before.
     let manifest = two_data_manifest();
     let result = RepairResult {
         status: RepairStatus::Unrepairable,

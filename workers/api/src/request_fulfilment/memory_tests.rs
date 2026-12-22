@@ -13,7 +13,6 @@ fn now<F: Future>(future: F) -> F::Output {
     future.now_or_never().expect("fakes never pend")
 }
 
-/// A queued job whose target MBID is its own id, so targets never collide.
 fn job(id: &str, origin: &str) -> FulfilmentJob {
     let json = format!(
         r#"{{"request_id":"{id}","target":{{"kind":"recording","mbid":"{id}"}},
@@ -50,6 +49,7 @@ fn fakes_replay_idempotently_and_refuse_what_their_contracts_refuse() {
         source_id: id(track),
         client_ref: id("r1"),
         callback_url: None,
+        live: false,
     };
     let first = now(source.start_fetch(&start(FetchKind::Track, "t1"))).unwrap();
     let (f1, f2) = (FileId::parse("f1").unwrap(), FileId::parse("f2").unwrap());

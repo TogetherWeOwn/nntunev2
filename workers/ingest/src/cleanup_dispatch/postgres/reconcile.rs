@@ -50,9 +50,6 @@ pub(super) async fn dispatch_multipart_claims<
     .await
 }
 
-/// Reuse the delivery lease to bound the provider attempt. A discovered ID is
-/// committed before abort, so replay never has to infer success from an empty
-/// listing. Only tombstones can acquire an ID here.
 pub(super) async fn reconcile(
     db: &mut Client,
     scope: CleanupScope<'_>,

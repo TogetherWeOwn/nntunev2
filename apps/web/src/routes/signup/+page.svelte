@@ -1,20 +1,16 @@
 <script lang="ts">
+	import '#lib/design/page.css';
 	import { onDestroy, tick } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { invalidateLibraryCache } from '#lib/library/cache.js';
 	import type { RegisterStartResponse } from '#lib/api/client.js';
-	import { ApiError } from '#lib/api/errors.js';
+	import type { ApiError } from '#lib/api/errors.js';
 	import { isMemberInviteCode } from '#lib/api/invites.js';
 	import { stashSignedInEmail } from '#lib/signed-in-email.js';
-	import {
-		serializePublicKeyCredential,
-		toCreationOptions,
-		toRegistrationOptions
-	} from '#lib/webauthn.js';
 
-	// Teardown is permanent even when a transport or authenticator ignores abort.
+	const isApiError = (error: unknown): error is ApiError => error instanceof Error && error.name === 'ApiError';
+
 	const attempt = new AbortController();
 	onDestroy(() => attempt.abort());
 	let emailInput = $state<HTMLInputElement>();
@@ -57,7 +53,6 @@
 		} catch {
 			return;
 		}
-		// Sending an email code may validate the invite. Only enrollment spends it.
 		if (!attempt.signal.aborted && window.location.href === url.href &&
 			!finishLocked && codes.length === 1 && isMemberInviteCode(codes[0])) {
 			inviteCode = codes[0];
@@ -76,7 +71,15 @@
 	}
 
 	function inviteRejection(error: unknown): string {
-		return error instanceof ApiError && error.code === 'invalid_invite' ? error.message : '';
+		return isApiError(error) && error.code === 'invalid_invite' ? error.message : '';
+	}
+
+	let webauthn: Promise<typeof import('#lib/webauthn.js')> | undefined;
+	function webauthnModule() {
+		return (webauthn ??= import('#lib/webauthn.js').catch((error) => {
+			webauthn = undefined;
+			throw error;
+		}));
 	}
 
 	async function startAccount(event: SubmitEvent) {
@@ -96,10 +99,7 @@
 		const attemptedEmail = email.trim();
 		const attemptedInvite = inviteCode.trim() || undefined;
 		try {
-			// The API answers the same shape for every email (never an
-			// existence oracle) and mails an inbox-proof code when the
-			// address can still enroll.
-			const { ApiClient } = await import('#lib/api/client.js');
+			const [{ ApiClient }] = await Promise.all([import('#lib/api/client.js'), webauthnModule().catch(() => {})]);
 			if (attempt.signal.aborted) return;
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 			const options = await client.registerStart(attemptedEmail, attempt.signal, attemptedInvite);
@@ -111,7 +111,7 @@
 			codeInput?.focus();
 		} catch (error) {
 			if (attempt.signal.aborted) return;
-			if (error instanceof ApiError && error.paywall) {
+			if (isApiError(error) && error.paywall) {
 				status = 'idle';
 				return;
 			}
@@ -134,9 +134,6 @@
 
 	async function startOver() {
 		if (attempt.signal.aborted || status === 'working' || status === 'finishing') return;
-		// Back to the email step with a clean slate: the recovery path
-		// when a failure after the single-use claims (expired challenge,
-		// duplicate credential) means this attempt can never succeed.
 		pending = null;
 		magicCode = '';
 		inviteCode = '';
@@ -159,9 +156,8 @@
 		status = 'finishing';
 		inviteError = '';
 		try {
-			// The server returns only {challenge, user_id, rp_id}; the full
-			// creation options are assembled client-side (see
-			// toRegistrationOptions).
+			// Already loaded by startAccount; awaiting a settled promise keeps the click's gesture.
+			const { serializePublicKeyCredential, toCreationOptions, toRegistrationOptions } = await webauthnModule();
 			const credential = await navigator.credentials.create({
 				signal: attempt.signal,
 				publicKey: toCreationOptions(
@@ -184,9 +180,10 @@
 			) {
 				throw new Error('credential missing attestation fields');
 			}
-			// Exact finish shape (the API rejects unknown fields): the
-			// emailed code proves inbox control before the key enrolls.
-			const { ApiClient } = await import('#lib/api/client.js');
+			const [{ ApiClient }, { invalidateLibraryCache }] = await Promise.all([
+				import('#lib/api/client.js'),
+				import('#lib/library/cache.js')
+			]);
 			if (attempt.signal.aborted) return;
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 			const result = await client.registerFinish(
@@ -212,18 +209,14 @@
 			}
 		} catch (error) {
 			if (attempt.signal.aborted) return;
-			if (error instanceof ApiError && error.paywall) {
-				// Keep the retryable code form and single-use challenge available.
+			if (isApiError(error) && error.paywall) {
 				status = 'code-sent';
 				return;
 			}
 			if (isPasskeyDismissal(error)) {
-				// Interrupted before any finish call: keep the typed code
-				// and the pending challenge so the user retries in place.
 				status = 'dismissed';
 				return;
 			}
-			// Keep non-invite errors generic and stay on the code step.
 			inviteError = inviteRejection(error);
 			status = 'code-error';
 		}
@@ -237,13 +230,13 @@
 	<meta name="description" content="Create your NNTune account with an invite code and a passkey. If you need a subscription, choose an account plan after signup." />
 </svelte:head>
 
-<main class="nt-public-container nt-public-page nt-public-page--narrow nt-public-card nt-public-stack">
+<main class="nt-auth" id="main-content">
 	<h1>Get started</h1>
-	<p>
+	<p class="nt-auth-note">
 		Create your account with an invite code and a passkey. Enter your invite code before requesting an email code.
 	</p>
 	{#if status === 'code-sent' || status === 'finishing' || status === 'code-error' || status === 'dismissed' || status === 'created'}
-		<form class="nt-public-form" method="post" onsubmit={finishAccount}>
+		<form method="post" onsubmit={finishAccount}>
 			<p id="signup-code-guidance" role="status">
 				We emailed a sign-in link and a code to {email.trim()} — enter the code here to
 				prove the address is yours, then touch your security key when asked. (Don't use
@@ -266,7 +259,7 @@
 					Start over
 				</button>
 			{/if}
-			<label>
+			<label class="nt-field">
 				Email code
 				<input
 					type="text"
@@ -280,7 +273,7 @@
 					disabled={finishLocked}
 				/>
 			</label>
-			<label>
+			<label class="nt-field">
 				Invite code
 				<input
 					type="text"
@@ -300,8 +293,8 @@
 		</form>
 	{:else}
 		{#if inviteFromLink}<p role="status">Invite link added. Enter your email to get started.</p>{/if}
-		<form class="nt-public-form" method="post" onsubmit={startAccount}>
-			<label for="signup-email">
+		<form method="post" onsubmit={startAccount}>
+			<label class="nt-field" for="signup-email">
 				Email
 				<input
 					id="signup-email"
@@ -317,7 +310,7 @@
 					disabled={status === 'working'}
 				/>
 			</label>
-			<label for="signup-invite">
+			<label class="nt-field" for="signup-invite">
 				Invite code
 				<input id="signup-invite" type="text" name="invite_code" autocomplete="off" aria-required="true" bind:value={inviteCode}
 					aria-invalid={Boolean(inviteError)} aria-describedby={inviteError ? 'signup-email-error' : undefined}
@@ -348,5 +341,5 @@
 	{:else if status === 'created'}
 		<p role="status">{privateListening ? 'Account created. Opening Library…' : 'Account created — taking you to choose your plan…'}</p>
 	{/if}
-	<p>Already have an account? <a href="/login">Sign in</a>.</p>
+	<p class="nt-auth-note">Already have an account? <a href="/login">Sign in</a>.</p>
 </main>

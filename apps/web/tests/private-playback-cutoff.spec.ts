@@ -5,6 +5,7 @@ import {
 	expectPlaybackRefusal, fixtureCookie, hasFixtureSession, observeMediaSources, playQueuedTrack,
 	privateListeningRefusal, serveFlac, test
 } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 test('an open private player refuses to switch tracks at cohort cutoff', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -53,7 +54,6 @@ test('an open private player refuses to switch tracks at cohort cutoff', async (
 	});
 	await page.route(`${mediaPrefix}**`, async (route) => {
 		const body = grantedMedia.get(route.request().url());
-		// Keep media already granted independent of the new-grant cutoff in this fixture.
 		if (!body || !await bound(route.request())) return route.fulfill({ status: 404 });
 		return serveFlac(route, body);
 	});
@@ -64,7 +64,7 @@ test('an open private player refuses to switch tracks at cohort cutoff', async (
 	const current = page.locator(player.currentQueueItem);
 	await page.goto(origin + library.path);
 	for (const track of catalogue) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${track.id}"]`)).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${track.id}"]`)));
 	}
 	await expect(queue).toHaveCount(2);
 	await expect(current).toHaveAttribute(player.queueId, first.id);
@@ -91,8 +91,6 @@ test('an open private player refuses to switch tracks at cohort cutoff', async (
 	await expect(current).toHaveAttribute(player.queueId, first.id);
 	await expect(audio).toHaveAttribute('src', originalSource);
 
-	// Observe a quiet interval after the failure is announced, then count all attempts
-	// since navigation to catch retries dispatched before the feedback was rendered.
 	await expect(page.waitForRequest((request) => request.url() === playsUrl, { timeout: 750 })).rejects.toThrow(errors.TimeoutError);
 	expect(grants.map((request) => request.postDataJSON()), 'One accepted start and one denied switch, with no automatic retry').toEqual([
 		{ track_id: first.id, session_id: sessionId }, { track_id: second.id, session_id: sessionId }

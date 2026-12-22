@@ -1,79 +1,3 @@
-//! `tracks` + `track_sources` writers: pure statements (migrations
-//! 0022/0027 — 0027 globalises `track_sources` to one slot per track).
-//!
-//! Pipeline position: the `Writing` step runs after `Matching` (and after
-//! `Transcoding` in the B6 pipeline — `track_media` rows key on `track_id`,
-//! which only exists once the match assigns track identity). This module is
-//! pure and order-agnostic: it pins the derivation, the statements, the
-//! parameter orders, and the zero-row classification the wire-up uses. Zero
-//! execution here — the writers-wiring follow-up owns the `LIBRARY_DB`
-//! calls, sequencing the writes behind the `tracks` rows they FK to.
-//!
-//! Derivation ([`derive_track_rows`]) pairs content-role NZB files with the
-//! matched release's recordings, positionally: content files (the #658
-//! `File::role` contract — only `role == "content"` files are audio) in
-//! document order against recordings in album order (the wire-up passes
-//! [`crate::matching::parse_mb_recordings_detailed`] output, which yields
-//! that order). A row exists only for a backed pair — an extra recording
-//! has no bytes and an extra file has no match position, so neither
-//! writes. Every column traces to match metadata: `release_id` is the
-//! matched release MBID as UUID text, `title`/`medium_no`/`track_no`/`mbid`
-//! come from the recording. The title is NEVER a filename fallback: `tracks`
-//! rows are cross-user shared, so a per-job filename title would churn (or
-//! poison, under first-wins) every user's catalog row. An empty recording
-//! title means a stale MB cache and fails that position closed with reason;
-//! the library upsert converges, so a replay with fresh match data lands
-//! the row. The file side contributes pairing + routing (the row carries
-//! the backing file's ordinal for the `nzb_ref` seal), not columns.
-//!
-//! Unmatched jobs (`release_mbid` is `None`) derive zero rows
-//! ([`TrackDerivation::matched`] is false): `release_id` is NOT NULL, so
-//! there is no row to write, and therefore zero `track_sources` rows
-//! either (they FK to the track). The job itself still lands its
-//! `ingest_jobs`/library rows — skipping tracks is a legitimate outcome,
-//! never a NULL smuggle and never a job failure.
-//!
-//! `releases`/`indexers` FK deferral is FINAL for this slice (no new
-//! migration): the 0022 header shapes `tracks.release_id` /
-//! `track_sources.indexer_id` final but FK-deferred, and the tables
-//! themselves are a local-catalog concern (ADR 0002 `artists`/`releases`
-//! rows with `local_key`). This slice stores MB-derived UUIDs in those
-//! columns; the tables' migrations add the constraints with no backfill.
-//! `indexer_id` binds `None` until then (the pipeline's `indexer_ref` is
-//! an opaque vault handle, not a UUID — there is no id to store).
-//!
-//! Envelope boundary (spec §7: KEK never in ingest): this module pins the
-//! `nzb_ref_*` companion contract — v2 as a SQL literal, lengths, versions —
-//! and validates bound values, but it never mints. OriginalSourceV1 is
-//! prepared by [`original_source_for_track`] after the natural-key winner
-//! is selected. API `original_source::seal_original_source` owns the v2
-//! shared-source envelope, not the legacy user-bound `encrypt_vault` helper.
-//! The wire-up binds [`TrackSourceParams`] from that mint output; no keys
-//! enter ingest. Publication still belongs to the existing fenced transaction.
-//!
-//! Both statements select through the publishing-job `writer_fence` (the
-//! `ingest_jobs` row `FOR SHARE`, ADR 0002 rule 3), so no track row appears
-//! for a job that was never persisted or has since been removed. Neither
-//! table carries user identity, so the fence job (`$6` for tracks, `$2` for
-//! sources) is bound but — for tracks — not inserted: it gates the write
-//! without becoming a column. (Sources insert their fence job as
-//! `source_job_id`; the fence additionally proves the referenced row
-//! exists.) The wire-up must bind a `validate_job_id`-checked job id and
-//! must have persisted the `ingest_jobs` row first — an unpersisted job id
-//! fences the write to zero rows. `tracks.id` is likewise not bound: the
-//! surrogate is DB-owned (`gen_random_uuid()`), the writer declares the
-//! natural key `(release_id, medium_no, track_no)`, and the wire-up
-//! re-selects the id ([`select_track_id_by_position_sql`]).
-//! `duration_ms` stays NULL — no probe stage measures audio length yet.
-//!
-//! Both conflict targets are `DO NOTHING` (first writer wins): the rows are
-//! cross-user shared (`tracks`) or a single global slot per track
-//! (`track_sources` PK `(track_id)`), MB-derived values are stable so
-//! honest replays are identical either way, and a divergent later write is
-//! a pipeline bug that must not flap a shared row. A zero-row write is
-//! either a benign replay or a fenced job; the consumer separates them with
-//! the PK selects plus [`classify_track_zero_rows`], never by assuming.
-
 use nntune_core::{
     nzb::File,
     original_source::{OriginalSource, RangeHint, SourceError},
@@ -83,47 +7,27 @@ use crate::jobs::validate_job_id;
 use crate::matching::MbRecording;
 use crate::queue::validate_mbid;
 
-/// GCM nonce length (bytes) for both envelope nonces. Mirrors the
-/// migration `CHECK`s (`octet_length(...) = 12`).
 pub const ENVELOPE_NONCE_BYTES: usize = 12;
 
-/// Wrapped-DEK length (bytes): the fresh 32-byte DEK plus the 16-byte GCM
-/// tag `encrypt_vault` seals it with. Mirrors the migration `CHECK`s
-/// (`octet_length(...) = 48`).
 pub const ENVELOPE_WRAPPED_DEK_BYTES: usize = 48;
 
-/// One derived `tracks` row: inserted columns plus the backing file's
-/// ordinal. The ordinal is routing — it tells the wire-up which file's
-/// segment manifest to seal into `nzb_ref` — not an inserted column:
-/// `tracks` has no file identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackRow<'a> {
-    /// Matched release MBID as UUID text (canonical 8-4-4-4-12 hex); SQL
-    /// casts the text binding to Postgres `uuid`.
     pub release_id: &'a str,
-    /// Recording title from the match (trimmed), never a filename.
     pub title: &'a str,
     /// Positions bind as Postgres `INTEGER`, not the match parser's `i16`.
     pub medium_no: i32,
     pub track_no: i32,
-    /// Recording MBID as UUID text. NULL-able in the schema, always bound
-    /// here: a row derives only from a validated recording.
     pub mbid: &'a str,
-    /// Ordinal of the backing content file in the NZB document.
     pub file_ordinal: usize,
 }
 
-/// What one [`TrackSkip`] refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackSkipKind {
-    /// A recording (index into the caller's slice, album order).
     Recording,
-    /// A content file (NZB document ordinal).
     File,
 }
 
-/// One position that produced no row. Stable reasons for the wire-up's
-/// accounting, pinned below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrackSkip {
     pub index: usize,
@@ -131,32 +35,13 @@ pub struct TrackSkip {
     pub reason: &'static str,
 }
 
-/// The tracks derivation for one job's match outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackDerivation<'a> {
-    /// False only when `release_mbid` was `None`: unmatched jobs write
-    /// zero `tracks` rows (and therefore zero `track_sources` rows).
-    /// `rows` and `skips` are then both empty.
     pub matched: bool,
     pub rows: Vec<TrackRow<'a>>,
     pub skips: Vec<TrackSkip>,
 }
 
-/// Derive `tracks` rows for one job: content-role files in document order
-/// paired positionally with recordings in album order. `recordings` must
-/// already be in album order (see
-/// [`crate::matching::parse_mb_recordings_detailed`]); files are sorted by
-/// ordinal here so pairing stays deterministic even if a caller passes
-/// them out of order. Non-content files (`par2`, `nfo`, `archive`,
-/// `unknown` roles) are silently excluded — they are not audio, so their
-/// absence from the derivation is not a skip. Only the first valid row
-/// for a `(medium_no, track_no)` position wins (matching the SQL conflict
-/// target); later duplicates skip their paired file without shifting any
-/// subsequent pair.
-///
-/// `Ok` with `matched: false` is the unmatched outcome (zero rows, zero
-/// skips). A matched input must carry a valid release MBID, bounded slices
-/// and unique file ordinals so each row routes to exactly one backing file.
 pub fn derive_track_rows<'a>(
     release_mbid: Option<&'a str>,
     files: &'a [File],
@@ -208,8 +93,6 @@ pub fn derive_track_rows<'a>(
             }),
         }
     }
-    // Unpaired tail: extra recordings have no backing bytes, extra files
-    // have no match position — neither writes a row.
     for index in paired..recordings.len() {
         skips.push(TrackSkip {
             index,
@@ -231,7 +114,6 @@ pub fn derive_track_rows<'a>(
     })
 }
 
-/// Derive one row for an already paired file and recording.
 pub(crate) fn track_row_for<'a>(
     release_mbid: &'a str,
     recording: &'a MbRecording,
@@ -252,10 +134,6 @@ pub(crate) fn track_row_for<'a>(
     Ok(row)
 }
 
-/// Check a [`TrackRow`] before it touches the database. [`derive_track_rows`]
-/// output always passes (pinned below); the wire-up re-checks rows it did
-/// not derive itself. Bounds mirror migration 0022 (`medium_no`/`track_no`
-/// `>= 1`, UUID text shape); `title` is unbounded like the schema.
 pub fn validate_track_row(row: &TrackRow) -> Result<(), &'static str> {
     if !validate_mbid(row.release_id) {
         return Err("release mbid must be canonical 8-4-4-4-12 hex");
@@ -275,8 +153,6 @@ pub fn validate_track_row(row: &TrackRow) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// `$n` parameter order for [`upsert_track_sql`]. `source_job_id` ($6) is
-/// the publishing job the fence holds — bound, never inserted.
 pub const TRACK_INSERT_PARAM_ORDER: [&str; 6] = [
     "mbid",
     "release_id",
@@ -286,29 +162,14 @@ pub const TRACK_INSERT_PARAM_ORDER: [&str; 6] = [
     "source_job_id",
 ];
 
-/// Idempotent `tracks` write for one backed pair. `id` is DB-owned (the
-/// `gen_random_uuid()` default) and `duration_ms` stays NULL, so neither
-/// is bound. `ON CONFLICT (release_id, medium_no, track_no) DO NOTHING`:
-/// the natural key is the convergence point, first writer wins, and every
-/// replay converges. A zero-row write is a benign replay or a fenced job;
-/// the consumer separates them with
-/// [`select_track_id_by_position_sql`] plus [`classify_track_zero_rows`].
-/// UUID parameters cast through text so `tokio_postgres` accepts Rust
-/// strings; positions bind as `i32` to match the `INTEGER` columns.
 pub fn upsert_track_sql() -> &'static str {
     "INSERT INTO tracks (mbid, release_id, title, medium_no, track_no) SELECT $1::text::uuid, $2::text::uuid, $3, $4, $5 FROM (SELECT id FROM ingest_jobs WHERE id = $6 FOR SHARE) AS writer_fence ON CONFLICT (release_id, medium_no, track_no) DO NOTHING"
 }
 
-/// Fetch the track id after an [`upsert_track_sql`] write, by the natural
-/// key the writer declares. Parameters: `release_id` ($1), `medium_no`
-/// ($2), `track_no` ($3). Serves both zero-row classification and the
-/// downstream FKs (`track_sources`, `track_media`).
 pub fn select_track_id_by_position_sql() -> &'static str {
     "SELECT id FROM tracks WHERE release_id = $1::text::uuid AND medium_no = $2 AND track_no = $3"
 }
 
-/// Winning DB-selected track, never a proposed id from before an upsert.
-/// The transaction adapter supplies this projection after the job fence.
 pub struct SourceTrack<'a> {
     pub id: &'a str,
     pub release_id: &'a str,
@@ -321,9 +182,6 @@ pub fn select_track_for_source_sql() -> &'static str {
     "SELECT id::text, release_id::text, medium_no, track_no, mbid::text FROM tracks WHERE release_id = $1::text::uuid AND medium_no = $2 AND track_no = $3"
 }
 
-/// Derive the file selection again from trusted job/match data, then compare
-/// every natural identity component with the winning persisted track. No
-/// caller-controlled ordinal or article list is accepted as a shortcut.
 #[allow(clippy::too_many_arguments)]
 pub fn original_source_for_track(
     persisted_job_id: &str,
@@ -364,13 +222,6 @@ pub fn original_source_for_track(
     )
 }
 
-/// One `track_sources` row's bound values, in
-/// [`TRACK_SOURCE_PARAM_ORDER`] (`$1`..=`$9`) order. The edge executor
-/// binds exactly these values in field order; keeping the projection here
-/// lets the order be unit-tested without a database. `indexer_id` is `None`
-/// until the `indexers` table lands (see the module docs); the envelope
-/// companions come from the providers-minting sibling's `encrypt_vault`
-/// reuse, never from a local mint (spec §7: KEK never in ingest).
 #[derive(Clone, PartialEq, Eq)]
 pub struct TrackSourceParams<'a> {
     pub track_id: &'a str,
@@ -384,10 +235,6 @@ pub struct TrackSourceParams<'a> {
     pub nzb_ref_payload_format: i16,
 }
 
-// Manual Debug: envelope bytes are sealed material and must never appear
-// in `{:#?}` output, `dbg!`, tracing fields, or assert messages (threat
-// model §3: CI logs are attacker-readable). Lengths only — the vault.rs
-// `ProviderConfig` redaction precedent.
 impl std::fmt::Debug for TrackSourceParams<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TrackSourceParams")
@@ -410,11 +257,6 @@ impl std::fmt::Debug for TrackSourceParams<'_> {
     }
 }
 
-/// Check [`TrackSourceParams`] before they touch the database. Bounds mirror
-/// migration 0022 (UUID text shapes, the 12/48-byte envelope `CHECK`s);
-/// `nzb_ref_payload_format` accepts any `i16` — the minting sibling assigns
-/// the format number alongside the sealed payload shape, and an invented
-/// allowlist here would break that contract.
 pub fn validate_track_source_params(params: &TrackSourceParams) -> Result<(), &'static str> {
     if !validate_mbid(params.track_id) {
         return Err("track id must be canonical 8-4-4-4-12 hex");
@@ -445,8 +287,6 @@ pub fn validate_track_source_params(params: &TrackSourceParams) -> Result<(), &'
     Ok(())
 }
 
-/// `$n` parameter order for [`upsert_track_source_sql`]. The envelope
-/// version is a SQL literal (`2`), not a parameter.
 pub const TRACK_SOURCE_PARAM_ORDER: [&str; 9] = [
     "track_id",
     "source_job_id",
@@ -459,42 +299,21 @@ pub const TRACK_SOURCE_PARAM_ORDER: [&str; 9] = [
     "nzb_ref_payload_format",
 ];
 
-/// Idempotent `track_sources` write: one global provenance slot per
-/// `track_id`, published by the fence job. The envelope version is the `2`
-/// literal: only v2 mint output is bindable, never a caller-supplied
-/// version. `ON CONFLICT (track_id) DO NOTHING` — first provenance wins,
-/// every replay converges. A zero-row write is a benign replay or a fenced
-/// job; the consumer separates them with
-/// [`select_track_source_by_pk_sql`] plus [`classify_track_zero_rows`].
-/// UUID parameters cast through text for string bindings; the cast keeps
-/// a nullable `indexer_id` as NULL.
 pub fn upsert_track_source_sql() -> &'static str {
     "INSERT INTO track_sources (track_id, source_job_id, indexer_id, nzb_ref_encrypted, nzb_ref_envelope_version, nzb_ref_kek_version, nzb_ref_dek_wrapped_nonce, nzb_ref_dek_wrapped, nzb_ref_payload_nonce, nzb_ref_payload_format) SELECT $1::text::uuid, $2, $3::text::uuid, $4, 2, $5, $6, $7, $8, $9 FROM (SELECT id FROM ingest_jobs WHERE id = $2 FOR SHARE) AS writer_fence ON CONFLICT (track_id) DO NOTHING"
 }
 
-/// Fetch the source row after a zero-row [`upsert_track_source_sql`]
-/// write so the consumer can separate a benign replay from a fenced job.
-/// Parameter: `track_id` ($1).
 pub fn select_track_source_by_pk_sql() -> &'static str {
     "SELECT track_id FROM track_sources WHERE track_id = $1::text::uuid"
 }
 
-/// Outcome of one fenced idempotent track write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackWriteOutcome {
-    /// The row landed (inserted while the owner's fence was open).
     Written,
-    /// Zero rows but the row exists: a redelivery converged on the
-    /// already-written row.
     Duplicate,
-    /// Zero rows and no row exists: the fence refused the write (the
-    /// publishing job is gone — never persisted, or removed). Permanent.
     FenceRefused,
 }
 
-/// Classify a zero-row fenced track write by whether the PK select found
-/// the row. Pure; the consumer owns the select. Serves both statements in
-/// this module.
 pub const fn classify_track_zero_rows(row_exists: bool) -> TrackWriteOutcome {
     if row_exists {
         TrackWriteOutcome::Duplicate
@@ -553,10 +372,6 @@ mod tests {
             ]
         );
         let sql = upsert_track_sql();
-        // The fence binds the publishing job ($6) even though tracks
-        // carries no job column: the job gates the write without becoming
-        // one. Dropping the lock or the in-statement join fails here
-        // (ADR 0002 rule 3).
         assert!(
             sql.contains(
                 "SELECT $1::text::uuid, $2::text::uuid, $3, $4, $5 FROM (SELECT id FROM ingest_jobs WHERE id = $6 FOR SHARE) AS writer_fence"
@@ -566,16 +381,11 @@ mod tests {
         assert!(!sql.contains("FOR UPDATE"), "{sql}");
         assert!(!sql.contains("NOWAIT"), "{sql}");
         assert!(!sql.contains("SKIP LOCKED"), "{sql}");
-        // The surrogate id is DB-owned and duration unmeasured: neither is
-        // bound, so neither appears in the column list.
         assert!(
             sql.contains("INSERT INTO tracks (mbid, release_id, title, medium_no, track_no)"),
             "{sql}"
         );
         assert!(!sql.contains("duration_ms"), "{sql}");
-        // The conflict target is the natural key, not the surrogate id: a
-        // replay presents a fresh default id, so only the natural key
-        // converges it.
         assert!(
             sql.contains("ON CONFLICT (release_id, medium_no, track_no) DO NOTHING"),
             "{sql}"
@@ -616,12 +426,8 @@ mod tests {
         assert!(!sql.contains("FOR UPDATE"), "{sql}");
         assert!(!sql.contains("NOWAIT"), "{sql}");
         assert!(!sql.contains("SKIP LOCKED"), "{sql}");
-        // The envelope version is a literal, never a caller value: only v2
-        // mint output is bindable.
         assert!(sql.contains("nzb_ref_envelope_version"), "{sql}");
         assert!(sql.contains(", $4, 2, $5,"), "{sql}");
-        // One global provenance slot per track: first job wins, replays
-        // converge.
         assert!(sql.contains("ON CONFLICT (track_id) DO NOTHING"), "{sql}");
     }
 
@@ -677,7 +483,6 @@ mod tests {
                 },
             ]
         );
-        // Derivation output always validates: the wire-up can bind it.
         for row in &derived.rows {
             assert!(validate_track_row(row).is_ok());
         }
@@ -691,8 +496,6 @@ mod tests {
         let recordings = [recording(REC1, "First", Some(1), Some(i16::MAX))];
         let derived = derive_track_rows(Some(RELEASE), &files, &recordings).unwrap();
         let row = &derived.rows[0];
-        // INTEGER columns infer INT4 parameters; binding an i16 must not
-        // defer a WrongType failure to the future execution wiring.
         for (position, expected) in [
             (&row.medium_no as &(dyn ToSql + Sync), 1_i32),
             (&row.track_no as &(dyn ToSql + Sync), 32767_i32),
@@ -705,8 +508,6 @@ mod tests {
 
     #[test]
     fn derivation_skips_non_content_files_silently() {
-        // par2/nfo/archive/unknown files are not audio: excluded without a
-        // skip entry, so every NZB's support files do not spam accounting.
         let files = vec![
             file(0, "par2"),
             file(1, "content"),
@@ -797,7 +598,6 @@ mod tests {
 
     #[test]
     fn derivation_reports_unpaired_tails_with_reason() {
-        // More recordings than files: the extra recording has no bytes.
         let files = vec![file(0, "content")];
         let recordings = vec![
             recording(REC1, "First", Some(1), Some(1)),
@@ -813,7 +613,6 @@ mod tests {
                 reason: "no content file backs this recording",
             }]
         );
-        // More files than recordings: the extra file has no position.
         let files = vec![file(0, "content"), file(7, "content")];
         let recordings = vec![recording(REC1, "First", Some(1), Some(1))];
         let derived = derive_track_rows(Some(RELEASE), &files, &recordings).unwrap();
@@ -852,9 +651,6 @@ mod tests {
                 recording(REC1, "First", Some(1), Some(0)),
                 "recording medium/track position must be >= 1",
             ),
-            // An empty title is a stale MB cache, never a filename fill:
-            // storing the NZB filename in the shared row would poison
-            // every user's catalog copy. Skip; replay converges.
             (
                 recording(REC1, "", Some(1), Some(1)),
                 "recording title missing from match",
@@ -894,10 +690,6 @@ mod tests {
         assert!(derived.skips.is_empty());
     }
 
-    // No constructor helper: nine fields would trip clippy's
-    // too_many_arguments, so tests build one `base` literal and mutate it
-    // per case with struct-update syntax.
-
     #[test]
     fn track_source_params_follow_the_declared_order() {
         let encrypted = [3u8, 4];
@@ -915,7 +707,6 @@ mod tests {
             nzb_ref_payload_nonce: &payload_nonce,
             nzb_ref_payload_format: 1,
         };
-        // Field order is the `$n` binding order in TRACK_SOURCE_PARAM_ORDER.
         assert_eq!(params.track_id, REC1);
         assert_eq!(params.source_job_id, "job_0123456789abcdef");
         assert_eq!(params.indexer_id, None);
@@ -927,8 +718,6 @@ mod tests {
         assert_eq!(params.nzb_ref_payload_format, 1);
         assert_eq!(TRACK_SOURCE_PARAM_ORDER.len(), 9);
         assert!(validate_track_source_params(&params).is_ok());
-        // A UUID indexer binds once the indexers table lands; today the
-        // wire-up passes None.
         let indexed = TrackSourceParams {
             indexer_id: Some(REC2),
             ..params.clone()
@@ -955,7 +744,6 @@ mod tests {
             nzb_ref_payload_format: 1,
         };
         assert!(validate_track_source_params(&base).is_ok());
-        // Each case mutates one field; the message names the bad field.
         for (params, reason) in [
             (
                 TrackSourceParams {
@@ -1032,7 +820,6 @@ mod tests {
                 "wrapped dek len {len}"
             );
         }
-        // The payload format is the minting sibling's number: any i16 binds.
         for format in [i16::MIN, 0, 1, i16::MAX] {
             let params = TrackSourceParams {
                 nzb_ref_payload_format: format,
@@ -1047,8 +834,6 @@ mod tests {
 
     #[test]
     fn debug_redacts_envelope_bytes() {
-        // Threat-model §3: sealed bytes must never appear in debug output
-        // (CI logs are attacker-readable). Ids print; bytes show lengths.
         let encrypted = [0xABu8; 4];
         let wrap_nonce = [0xABu8; ENVELOPE_NONCE_BYTES];
         let wrapped = [0xABu8; ENVELOPE_WRAPPED_DEK_BYTES];

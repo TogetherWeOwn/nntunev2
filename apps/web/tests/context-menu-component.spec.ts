@@ -3,8 +3,6 @@ import { build } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { fileURLToPath } from 'node:url';
 
-// Bundle the real component into a test-only page. No fixture route or bundle
-// is included in the product build, and no DOM emulator replaces popover/focus.
 let script: string;
 test.beforeAll(async () => {
 	const result = await build({
@@ -110,7 +108,6 @@ async function touch(session: CDPSession, type: 'touchStart' | 'touchMove' | 'to
 }
 
 async function panVisualViewport(page: Page, session: CDPSession) {
-	// Start above these menus so the gesture pans the page, not a menu scrollport.
 	await touch(session, 'touchStart', 172, 38);
 	for (let step = 1; step <= 7; step++) {
 		await touch(session, 'touchMove', 172 - step * 5, 38 - step * 5);
@@ -144,7 +141,6 @@ for (const scale of [1, 2]) {
 		await play.click({ button: 'right' });
 		await expectInVisualViewport(root);
 		if (scale === 2) {
-			// Shrink the visual viewport alone so End has to scroll the root.
 			await session.send('Emulation.setPageScaleFactor', { pageScaleFactor: 3 });
 			await expect.poll(() => viewportGeometry(page)).toMatchObject({ scale: 3, height: 140 });
 			await expectInVisualViewport(root);
@@ -177,7 +173,6 @@ for (const scale of [1, 2]) {
 			await expectInVisualViewport(child);
 			await root.evaluate((node) => {
 				node.scrollTop = 0;
-				// Deliver a viewport update ahead of the queued menu scroll event.
 				window.visualViewport!.dispatchEvent(new Event('scroll'));
 			});
 			await expect(child).toHaveCount(0);

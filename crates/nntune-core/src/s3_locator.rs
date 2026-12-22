@@ -1,5 +1,3 @@
-//! Private metadata for encrypted S3 media. No provider or serving path.
-
 use std::fmt::{self, Write as _};
 
 use serde::{Deserialize, Serialize};
@@ -193,7 +191,6 @@ fn context_media_key(identities: &[[u8; 16]; 5]) -> Option<String> {
 #[derive(Clone, PartialEq, Eq)]
 pub struct S3MediaMetadata {
     locator: S3Locator,
-    // Environment, library, object, sealing generation, provider configuration.
     identities: [[u8; 16]; 5],
     plaintext_len: u64,
     ciphertext_len: u64,

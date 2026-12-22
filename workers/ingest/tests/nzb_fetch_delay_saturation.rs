@@ -1,16 +1,3 @@
-//! Hostile NZB-fetch chunk-delay saturation pin (tests-only).
-//!
-//! Refill-19 slice of the NNTune next-ready-work roadmap: pins the current
-//! `fetch_nzb` reported-delay accounting against hostile `delay_ms` values
-//! without touching the implementation. The fetcher accumulates per-chunk
-//! `delay_ms` with
-//! `saturating_add` and rejects at or beyond `config.timeout_ms`; this suite
-//! pins that a saturating sum — never a wrap — drives the timeout.
-//!
-//! ```sh
-//! cargo test --locked -p nntune-ingest --test nzb_fetch_delay_saturation
-//! ```
-
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -75,17 +62,12 @@ fn ok_response(chunks: Vec<BodyChunk>) -> RawResponse {
     }
 }
 
-/// Accumulation at the `u64` boundary must saturate, not wrap: with a
-/// `u64::MAX` budget, delays summing past `u64::MAX` time out. A
-/// `wrapping_add` mutant would wrap to a small elapsed value and wrongly
-/// succeed — this test fails under that mutation.
 #[test]
 fn saturating_accumulation_at_u64_boundary_times_out() {
     let dns = FakeDns::public(ALLOWED_HOST);
     let cfg = config_with_timeout(u64::MAX);
     let mut transport = ScriptedTransport {
         responses: vec![ok_response(vec![
-            // Individually under the budget; together past `u64::MAX`.
             chunk(u64::MAX - 100, b"<?xml"),
             chunk(200, b" version?>"),
         ])],

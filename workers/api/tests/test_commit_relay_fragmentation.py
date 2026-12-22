@@ -1,5 +1,3 @@
-"""Fragmented protocol control for the disposable COMMIT relay."""
-
 import importlib.util
 import socket
 import struct
@@ -55,7 +53,7 @@ class CommitRelayFragmentation(unittest.TestCase):
                 return [listener], [], []
             ready = select(readers, *args)
             if ready[0] == [server]:
-                frontend.sendall(b"Q")  # Arrives after the server-only snapshot.
+                frontend.sendall(b"Q")
             return ready
 
         with client, frontend, server, backend:

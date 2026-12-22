@@ -19,11 +19,6 @@ function watchPageErrors(page: Page): Error[] {
 test('a seeded duplicate snapshot is still not rendered before the session is verified (control)', async ({
 	page
 }) => {
-	// Duplicate normalization must not change auth/storage isolation: a
-	// pre-seeded snapshot (duplicates included) stays hidden while the
-	// first fetch cannot verify the session. Snapshot-row uniqueness
-	// itself is pinned in cache.duplicate-ids.test.ts, because after a
-	// verified load this page serves its in-memory snapshot first.
 	const pageErrors = watchPageErrors(page);
 	await page.addInitScript(
 		({ key, contextKey, snapshot }) => {
@@ -39,7 +34,7 @@ test('a seeded duplicate snapshot is still not rendered before the session is ve
 	);
 	await page.route('**/api/library', (route) => route.abort('failed'));
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 
 	await expect(page.getByRole('alert')).toContainText(/not reachable/i);
 	await expect(page.getByTestId('library-list')).toHaveCount(0);

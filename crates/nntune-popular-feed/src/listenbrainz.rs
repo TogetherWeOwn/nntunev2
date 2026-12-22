@@ -1,8 +1,3 @@
-//! ListenBrainz top recordings of one library artist (CC0 statistics),
-//! parsed into [`Entry`] lists in rank order. Entries carry exact
-//! MusicBrainz IDs; one without a recording MBID is skipped. The sitewide
-//! chart is not used (owner decision, 2026-12-03).
-//!
 //! Recording tags are MusicBrainz supplementary data (CC BY-NC-SA). They
 //! are read only to apply the genre blocklist while parsing and never
 //! reach an [`Entry`], so nothing downstream can cache or store them.
@@ -33,9 +28,6 @@ fn mbid(raw: Option<&str>) -> Option<String> {
     raw.map(str::to_ascii_lowercase).filter(|m| is_mbid(m))
 }
 
-/// The artist's top recordings with a valid recording MBID and no blocked
-/// genre, at most [`PER_ARTIST`]. The position is the row's rank in the
-/// response.
 pub fn parse_artist_top(body: &[u8], blocked_genres: &[String]) -> Result<Vec<Entry>, FeedError> {
     let wire: Vec<WireRecording> =
         serde_json::from_slice(body).map_err(|_| FeedError::Malformed)?;

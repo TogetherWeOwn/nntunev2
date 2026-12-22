@@ -1,9 +1,3 @@
-//! Bounded content verification against an existing sealer-origin manifest.
-//!
-//! The frame verifier accepts externally framed bytes. The pinned adapter
-//! additionally checks full responses and EOF against an existing inventory.
-//! The enrolled path also validates FLAC. Callers establish custody and eligibility.
-
 use crate::digest_enrollment::{valid_version_id, OriginManifest};
 use crate::digest_range::{DigestRange, RangeError};
 pub use crate::flac_prepare::FlacSeekIndex;
@@ -27,8 +21,6 @@ pub enum ReadbackError {
     MediaValidation,
 }
 
-// Private to this module: a decoder may inspect authenticated frames, but
-// must not expose plaintext or commit any result while verification is pending.
 trait MediaValidation {
     type Output;
 
@@ -60,9 +52,6 @@ impl MediaValidation for FlacStream {
     }
 }
 
-/// Authenticates each frame before hashing plaintext and releases no plaintext.
-/// Retains no chunk buffers between calls; the incremental hasher may retain
-/// a partial plaintext block and does not guarantee erasure. Do not log state.
 pub struct DigestReadback<'a> {
     range: DigestRange<'a>,
     expected: &'a [u8; 32],
@@ -80,8 +69,6 @@ impl<'a> DigestReadback<'a> {
         })
     }
 
-    /// Verify one complete sealed chunk against its enrolled page. Supply the
-    /// exact wire header only for index zero. Any refusal poisons the readback.
     pub fn push(
         &mut self,
         index: u32,
@@ -117,8 +104,6 @@ impl<'a> DigestReadback<'a> {
         Ok(())
     }
 
-    /// Require every expected frame and the original whole-plaintext digest.
-    /// This does not prove EOF; the transport must also reject surplus data.
     pub fn finish(self) -> Result<(), ReadbackError> {
         let hash = self.hash.ok_or(ReadbackError::Failed)?;
         if self.range.next_indices().is_some() {
@@ -214,12 +199,6 @@ async fn open_pinned<'a, B>(
     Ok(response.body)
 }
 
-/// Check a complete ordered locator inventory against the origin manifest,
-/// then verify full responses without releasing plaintext. The caller must
-/// supply the full inventory from one authorized immutable snapshot, with
-/// canonical keys and a qualified provider profile. The opener must use the
-/// requested pin with deadlines, no redirects or decoding, and reject
-/// ambiguous metadata. This does not list storage or issue a receipt.
 pub async fn verify_pinned_readback<'a, B: ReadbackBody>(
     manifest: &OriginManifest,
     key: &FileKey,
@@ -232,7 +211,6 @@ pub async fn verify_pinned_readback<'a, B: ReadbackBody>(
     verify_readback(manifest, key, identities, media, pages, open, ()).await
 }
 
-/// Independently authorized scheme-2 inputs and the retained record to check.
 pub struct EnrolledEnvelope<'a> {
     pub authorized_root: &'a [u8; 32],
     pub context: &'a EnvelopeContext,
@@ -437,7 +415,6 @@ mod tests {
             if self.0.is_empty() && self.1 {
                 return Err(std::io::ErrorKind::UnexpectedEof.into());
             }
-            // Deliberately split header, ciphertext, and page across reads.
             let n = dst.len().min(self.0.len()).min(11);
             dst[..n].copy_from_slice(&self.0[..n]);
             self.0 = &self.0[n..];
@@ -520,8 +497,6 @@ mod tests {
     }
 
     fn split_flac() -> Vec<u8> {
-        // Mono, 8-bit, 19 constant samples at 44.1 kHz. Padding positions
-        // the first frame header across the authenticated chunk boundary.
         let mut bytes = b"fLaC\0\0\0\x22\0\x10\0\x10\0\0\0\0\0\0".to_vec();
         bytes.extend_from_slice(&((44_100_u64 << 44) | (7 << 36) | 19).to_be_bytes());
         bytes.extend_from_slice(&0x46d2be275ed2dd86ab2b5388f7346d15_u128.to_be_bytes());
@@ -767,7 +742,6 @@ mod tests {
 
     #[tokio::test]
     async fn enrolled_readback_refuses_swapped_page_versions_before_io() {
-        // One full digest page (256 chunks), then one byte on page 1.
         let (f, context, record) = enrolled_origin(&vec![42; 256 * 65_536 + 1]);
         assert_eq!(f.pages.len(), 2);
         let second_page = PAGE.replacen("/00000000", "/00000001", 1);
@@ -776,7 +750,6 @@ mod tests {
             page_versions: &versions,
             ..completed_inventory(&context)
         };
-        // The ordered control reaches the mock opener; no body is needed.
         for (pin_versions, error, expected_opens) in [
             (versions, BodyReadbackError::Transport, 1),
             ([versions[1], versions[0]], BodyReadbackError::Inventory, 0),

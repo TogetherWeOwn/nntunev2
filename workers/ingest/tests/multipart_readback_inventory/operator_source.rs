@@ -69,7 +69,6 @@ async fn read_then<'a>(
         async |tx, requested_actor, requested| {
             assert!(*requested == target);
             assert_eq!(requested_actor, actor);
-            // Deliberately return the persisted row for foreign owners too.
             let Some(row) = tx
                 .query_opt(
                     "SELECT r.view::text, j.user_id FROM public.test_operator_review r
@@ -189,7 +188,6 @@ pub(super) async fn refresh_during_replacement(
     let target = selection(fixture, track_id);
     let replacement = RefCell::new(Some(replacement));
     let inflight = read_then(refresh, fixture, target, OWNED_READ, async || {
-        // Commit on the writer after the review read and before the source read.
         let replacement = replacement.borrow_mut().take().unwrap();
         replacement.commit().await.unwrap();
     })

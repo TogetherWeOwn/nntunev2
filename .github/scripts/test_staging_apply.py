@@ -1,4 +1,3 @@
-"""Executed tests for the staging-apply driver (finding 5 coverage)."""
 import hashlib
 import json
 import os
@@ -69,7 +68,6 @@ class StagingApplyTests(unittest.TestCase):
     def test_census_binding_and_receipt_fail_closed(self):
         from unittest.mock import patch
 
-        # Use the reviewed candidate as input, not the driver's own pin.
         filename = "0051_purge_legacy_provider_credentials.sql"
         head = "10c9e67b73c59efed95c2c693fd2fd1971dbf2e6"
         sha = "ccd14876ce8ed7379c0a03ad1fb4404f12b32f0d31cb470b6b9f1817c8b0e0ca"
@@ -79,6 +77,12 @@ class StagingApplyTests(unittest.TestCase):
                "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_JOB": "readback",
                "GITHUB_STEP_SUMMARY": str(root / "summary"), staging_apply.SECRET_ENV: URL_REQUIRE}
         with patch.object(staging_apply.subprocess, "run") as query:
+            with self.assertRaisesRegex(staging_apply.StagingApplyError, "no approved"):
+                staging_apply.run_census(filename, sha, DB, env)
+            query.assert_not_called()
+        migrator = (staging_apply.SECRET_ENV, "ep.example.com", 5432, "migrator")
+        with patch.object(staging_apply, "CENSUS_BINDING", migrator), \
+             patch.object(staging_apply.subprocess, "run") as query:
             with self.assertRaisesRegex(staging_apply.StagingApplyError, "no approved"):
                 staging_apply.run_census(filename, sha, DB, env)
             query.assert_not_called()
@@ -245,7 +249,6 @@ class StagingApplyTests(unittest.TestCase):
                     staging_apply.run_readback(str(data), file, digest, db, env)
             runner.assert_not_called()
 
-    # Finding 2: single mode refuses a mirror file before connecting.
     def test_single_mode_refuses_mirror_before_connecting(self):
         def fail_runner(*args, **kwargs):
             raise AssertionError("subprocess must not run for a mirror file")
@@ -281,11 +284,9 @@ class StagingApplyTests(unittest.TestCase):
         self.assertEqual(env["PGSSLMODE"], "verify-full")
         apply_url = staging_apply.normalize_url(URL_REQUIRE, DB)
         self.assertIn("verify-full", apply_url)
-        # Both phases accept the same secret: no sslmode rejection.
         full_env = staging_apply.evidence_child_env(URL_FULL, DB)
         self.assertEqual(full_env["PGSSLMODE"], "verify-full")
 
-    # Finding 4: evidence finds a renamed (alias-recorded) row.
     def test_evidence_accepts_renamed_alias_row(self):
         data, _, root = self._roots(renamed_manifest_text())
         summary = root / "summary.md"
@@ -295,7 +296,6 @@ class StagingApplyTests(unittest.TestCase):
                "PATH": os.environ["PATH"], "HOME": "/tmp"}
 
         def fake_psql(argv, **kwargs):
-            # Row exists only under the pre-rename name.
             return SimpleNamespace(
                 returncode=0,
                 stdout=f"0054_original.sql\t{APP_SHA}\t2026-11-11\tci\n".encode())
@@ -322,7 +322,6 @@ class StagingApplyTests(unittest.TestCase):
                 with self.assertRaises(staging_apply.StagingApplyError):
                     staging_apply.run_evidence(data, "0054_renamed.sql", "0054_renamed.sql", "success", DB, env)
 
-    # First-failure stop with applied-prefix evidence.
     def test_first_failure_stops_and_reports_applied_prefix(self):
         data, trusted, root = self._roots(manifest_text())
         output = root / "outputs.txt"
@@ -334,7 +333,6 @@ class StagingApplyTests(unittest.TestCase):
 
         def fake_runner(argv, **kwargs):
             calls.append(argv)
-            # First file succeeds, second fails.
             code = 0 if len(calls) == 1 else 1
             return SimpleNamespace(returncode=code, stdout="", stderr="boom")
 
@@ -351,15 +349,11 @@ class StagingApplyTests(unittest.TestCase):
         self.assertEqual(output.read_text().strip(),
                          "applied_files=0054_first.sql")
 
-    # Finding 1: only trusted code executes; data code never runs, and
-    # the child environment is allowlisted.
     def test_only_trusted_migrator_executes_with_allowlisted_env(self):
         data, trusted, root = self._roots(manifest_text())
-        # Malicious scripts in the data checkout: must never execute.
         (data / ".github/scripts").mkdir(parents=True, exist_ok=True)
         (data / ".github/scripts/apply_migration.py").write_text(
             "import pathlib; pathlib.Path('pwned.txt').write_text('x')\n")
-        # Trusted stub: records that it ran and dumps its env keys.
         stub = trusted / ".github/scripts/apply_migration.py"
         stub.write_text(
             "import os, pathlib\n"
@@ -383,9 +377,6 @@ class StagingApplyTests(unittest.TestCase):
         self.assertNotIn("GITHUB_TOKEN", env_keys)
         self.assertNotIn("PLANETSCALE_MIGRATOR_URL_STAGING", env_keys)
 
-    # Return-#2 finding 4: executed regression in the workflow's exact
-    # invocation shape (subprocess, relative roots, sibling import),
-    # which the in-process tests above cannot see.
     def test_driver_subprocess_reaches_child_with_relative_roots(self):
         scripts_dir = pathlib.Path(__file__).resolve().parent
         tmp = tempfile.TemporaryDirectory()
@@ -395,13 +386,10 @@ class StagingApplyTests(unittest.TestCase):
         data_migrations = workspace / "data/migrations"
         trusted_scripts.mkdir(parents=True)
         data_migrations.mkdir(parents=True)
-        # Real driver + real sibling module so the import chain executes.
         (trusted_scripts / "staging_apply.py").write_bytes(
             (scripts_dir / "staging_apply.py").read_bytes())
         (trusted_scripts / "migration_history.py").write_bytes(
             (scripts_dir / "migration_history.py").read_bytes())
-        # Trusted migrator stub: imports the sibling module and refuses
-        # unless --file/--manifest resolve to existing files.
         (trusted_scripts / "apply_migration.py").write_text(
             "import migration_history, pathlib, sys\n"
             "argv = sys.argv\n"

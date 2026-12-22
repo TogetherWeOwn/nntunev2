@@ -23,7 +23,9 @@ END
 $$;
 
 -- Preserve the packed base between rebuilds. Only rows changed since the
--- checkpoint occupy the overlay. A tombstone masks a base row by its source key.
+-- checkpoint occupy the overlay, plus the URL of every newly visible link,
+-- because the base omits URLs that had none. A tombstone masks a base row by its
+-- source key.
 CREATE TABLE mb_pruned.delta_artist AS SELECT *, false AS deleted FROM mb_pruned.mb_artist WITH NO DATA;
 ALTER TABLE mb_pruned.delta_artist ADD PRIMARY KEY (mbid);
 CREATE INDEX ON mb_pruned.delta_artist USING gin (name public.gin_trgm_ops) WHERE NOT deleted;

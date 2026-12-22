@@ -1,5 +1,3 @@
-"""Offline contract tests for the span observation evaluator."""
-
 import copy
 import unittest
 

@@ -1,5 +1,3 @@
-//! Assembles a one-part encrypted staging fixture with the signed S3 adapters.
-
 use crate::{
     handlers::StoreError,
     ingest_session_caller::{
@@ -117,8 +115,6 @@ impl SealedFixture {
         &self.origin
     }
 
-    /// Run only after the exact candidate and reservation are durable, and
-    /// after the owner, redeemed invite and current upload grant pass preflight.
     pub(crate) async fn send<T>(
         &self,
         writer: &mut Client,

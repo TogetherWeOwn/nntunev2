@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Synthetic-only tests for the inert refresh SQL renderer."""
 
 import json
 import sys

@@ -2,15 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ApiClient, ApiError } from './client.js';
 
-// Protected acceptance spec: a 2xx response whose body cannot be decoded as
-// JSON must surface as the typed `ApiError` — never a bare `SyntaxError`
-// escaping `response.json()` on the success path. The typed error keeps the
-// real HTTP status, uses the generic documented fallback code
-// (`request_failed`, as for undecodable error bodies), is not retryable and
-// carries no paywall. Its message must not leak the raw body or the decode
-// failure. Valid-JSON success and the existing error path are unchanged.
-// Shape validation of well-formed JSON is out of scope.
-
 const HTML_SENTINEL = '<html><body>gateway sentinel SUCCESS-SHAPE-4b8d</body></html>';
 
 function responseWith(body: string | null, status: number, contentType?: string): Response {

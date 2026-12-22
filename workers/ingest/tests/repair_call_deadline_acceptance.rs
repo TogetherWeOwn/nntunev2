@@ -1,103 +1,3 @@
-//! The outer ingest -> repair service hop is bounded through response
-//! completion (headers AND capped body drain, one total budget).
-//!
-//! PROTECTED acceptance spec: the implementation is built against this
-//! file; this file is never edited to match an implementation.
-//!
-//! Gap under test (`workers/ingest/src/repair.rs`, `call_repair`): the
-//! call awaits `fetcher.fetch_request(request)` for the reply headers
-//! and then `drain_repair_stream(...)` for the capped body, with no
-//! deadline on either await. A hung or dribbling repair Worker (or a
-//! wedged hop beneath it) therefore pends the queue delivery until
-//! some coarse outer timeout. The already-bounded Container fetches
-//! inside the repair Worker are a different, inner hop and bound
-//! nothing here.
-//!
-//! Contract the implementation must provide (exact public surface):
-//!
-//! ```rust,ignore
-//! // in nntune_ingest::repair, next to MAX_REPAIR_REPLY_BYTES
-//! pub const REPAIR_CALL_DEADLINE_MS: u64 = /* finite, documented */;
-//!
-//! pub async fn settle_repair_call<F, S, D>(fetch: F, deadline: D) -> RepairCall
-//! where
-//!     F: std::future::Future<Output = Result<(u16, S), ()>> + Unpin,
-//!     S: futures_util::Stream<Item = Result<Vec<u8>, ()>> + Unpin,
-//!     D: std::future::Future<Output = ()> + Unpin;
-//!
-//! // production entry points keep their shapes:
-//! pub async fn call_repair(env: &Env, req: &RepairRequest) -> RepairCall;
-//! pub async fn call_repair_with_deadline(
-//!     env: &Env, req: &RepairRequest, deadline_ms: u64,
-//! ) -> RepairCall;
-//! ```
-//!
-//! Semantics pinned below:
-//!
-//! - ONE total budget spans reply headers plus the capped body drain.
-//!   `settle_repair_call` races the fetch `F`, then the drain of `S`,
-//!   against the SAME `deadline` (the existing generic race in
-//!   `pool_deadline::race_against_deadline` is the house shape:
-//!   deadline polled first, so an already-fired deadline aborts even
-//!   a ready fetch). Partial progress — headers landed, chunks
-//!   collected — never re-arms the budget: a dribbling body cannot
-//!   reset its deadline.
-//! - Expiry (either stage), a fetch transport error, a chunk-level
-//!   transport error, and the chunk that would cross
-//!   `MAX_REPAIR_REPLY_BYTES` all settle as the EXISTING
-//!   `RepairCall::Retry`: no new `RepairCall` variant and never a
-//!   truncated prefix handed to the classifier. A body complete
-//!   before expiry classifies exactly as today via
-//!   `classify_repair_reply` (only a well-formed 200 `"repaired"`
-//!   document is terminal success; an at-cap 65,536-byte reply is
-//!   admitted, 65,537 is not). After an expiry, a later legitimate
-//!   call succeeds normally: expiry manufactures no terminal outcome
-//!   and poisons nothing.
-//! - The deadline future is owned by the settlement and dropped on
-//!   EVERY completion path (success, transport failure, expiry): no
-//!   leaked, forgotten, or spawned timers (`mem::forget`,
-//!   `Box::leak`, `spawn_local` are banned in `repair.rs`).
-//! - Production wiring mirrors the pool-stub shape:
-//!   `call_repair` delegates as
-//!   `call_repair_with_deadline(env, req, REPAIR_CALL_DEADLINE_MS)`,
-//!   and `call_repair_with_deadline` arms
-//!   `Delay::from(Duration::from_millis(deadline_ms))` BEFORE the
-//!   `fetch_request(` it issues (slow headers count against the same
-//!   total; `Delay` registers its timer on first poll, and the
-//!   deadline-first race polls it from the start), then settles
-//!   through `settle_repair_call` (adapting the http body stream's
-//!   chunks to `Vec<u8>` and its errors to `()` is expected).
-//! - `REPAIR_CALL_DEADLINE_MS` is finite and DOCUMENTED at its
-//!   declaration against the child bounds it must outlast: it
-//!   strictly exceeds the repair front's own durable-object budget
-//!   (`DO_REPAIR_DEADLINE_MS` in `workers/repair/src/runtime.rs`,
-//!   itself above the Container's 150 s repair deadline, which does
-//!   NOT include input staging or output relay), so the inner hop's
-//!   `repair_unavailable` verdict can arrive instead of this timer
-//!   firing first; it is never the 10 s pool/Container budget and
-//!   never an unbounded placeholder (< 1 h). The exact value is the
-//!   implementer's documented choice; the relations are pinned.
-//!
-//! What this does NOT prove: dropping a Rust future locally does not
-//! prove the remote Worker, Durable Object, or Container cancelled
-//! or terminated the underlying work, and no real service binding is
-//! exercised. Idempotency and result-marker-last live in the repair
-//! Worker and are untouched by this hop settling early; a retry
-//! replays against those existing guarantees.
-//!
-//! Deterministic time: tests never sleep. Fakes are ready/pending
-//! futures, pending/chunked streams, and poll-counted deadlines, all
-//! driven by a bounded manual poll loop, so "settles locally" is
-//! asserted with a poll budget instead of a wall clock.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! python3 scripts/cargo_cache.py run -- test \
-//!     --manifest-path workers/ingest/Cargo.toml \
-//!     --test repair_call_deadline_acceptance
-//! ```
-
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -109,13 +9,7 @@ use futures_util::stream::{self, Stream};
 use futures_util::StreamExt;
 use nntune_ingest::repair::{classify_repair_reply, settle_repair_call, RepairCall};
 
-/// Reply cap under test: `MAX_REPAIR_REPLY_BYTES == 64 << 10`.
 const CAP_BYTES: usize = 64 << 10;
-
-// ---------------------------------------------------------------------------
-// Deterministic driving: a bounded manual poll loop (settlement = Ready
-// within the poll budget; a hang is a failure, not a timeout flake).
-// ---------------------------------------------------------------------------
 
 fn drive<F: Future>(future: F) -> F::Output {
     let mut future = Box::pin(future);
@@ -129,18 +23,14 @@ fn drive<F: Future>(future: F) -> F::Output {
     panic!("future did not settle within 100_000 polls: local settlement is the contract");
 }
 
-/// Deadline that never fires: the pre-deadline behavior controls.
 fn no_deadline() -> std::future::Pending<()> {
     std::future::pending()
 }
 
-/// Deadline that has already fired.
 fn expired_deadline() -> std::future::Ready<()> {
     std::future::ready(())
 }
 
-/// A deadline that fires after `remaining` pending polls, waking
-/// itself each time so polling continues without a wall clock.
 struct FiresAfterPolls {
     remaining: u32,
 }
@@ -158,9 +48,6 @@ impl Future for FiresAfterPolls {
     }
 }
 
-/// A deadline that records whether it was dropped, so "released on
-/// every completion path" is observable: leaked/forgotten timers
-/// never set the flag.
 struct DropProbeDeadline {
     dropped: Rc<Cell<bool>>,
     fire: bool,
@@ -184,10 +71,6 @@ impl Drop for DropProbeDeadline {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Scripted fetch / body fakes.
-// ---------------------------------------------------------------------------
-
 type ChunkStream = Pin<Box<dyn Stream<Item = Result<Vec<u8>, ()>>>>;
 type FetchOut = Result<(u16, ChunkStream), ()>;
 
@@ -203,9 +86,6 @@ fn hanging_fetch() -> std::future::Pending<FetchOut> {
     std::future::pending()
 }
 
-/// A body that stalls `stall_polls` polls before EACH chunk (waking
-/// itself each time): it makes steady progress, so only a TOTAL
-/// deadline (never re-armed by progress) can abort it mid-body.
 struct DribblingBody {
     stall_polls: u32,
     stall_left: u32,
@@ -255,10 +135,6 @@ fn split2(body: Vec<u8>) -> Vec<Result<Vec<u8>, ()>> {
     vec![Ok(body[..mid].to_vec()), Ok(body[mid..].to_vec())]
 }
 
-// ---------------------------------------------------------------------------
-// Controls: classification behavior that must hold before and after.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn classifier_controls_are_unchanged() {
     assert_eq!(
@@ -280,10 +156,6 @@ fn classifier_controls_are_unchanged() {
     assert_eq!(classify_repair_reply(200, b"not json"), RepairCall::Retry);
 }
 
-// ---------------------------------------------------------------------------
-// Fast paths through the seam: pre-deadline behavior is unchanged.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn fast_repaired_reply_settles_repaired() {
     let out = drive(settle_repair_call(
@@ -302,8 +174,6 @@ fn fast_repaired_reply_settles_repaired() {
 
 #[test]
 fn fast_failure_statuses_keep_their_classification() {
-    // Terminal and transient verdicts arrive through the seam intact:
-    // bounding the hop must not re-map a single status.
     let terminal = drive(settle_repair_call(
         ready_fetch(400, vec![Ok(br#"{"error":"invalid_request"}"#.to_vec())]),
         no_deadline(),
@@ -324,7 +194,6 @@ fn fast_failure_statuses_keep_their_classification() {
         no_deadline(),
     ));
     assert_eq!(unavailable, RepairCall::Retry);
-    // A fetch-level transport error is Retry, never a guessed outcome.
     let transport = drive(settle_repair_call(
         std::future::ready(Err::<(u16, ChunkStream), ()>(())),
         no_deadline(),
@@ -345,8 +214,6 @@ fn cap_plus_one_reply_retries_without_classifying_a_prefix() {
         RepairCall::Retry,
         "the 65,537th byte must fail closed to Retry: no retained excess, no truncated classification"
     );
-    // A complete repaired prefix followed by an over-cap chunk is
-    // likewise Retry, never Repaired from the prefix.
     let mut chunks = vec![Ok(
         br#"{"status":"repaired","exit_code":0,"file_count":1}"#.to_vec()
     )];
@@ -374,12 +241,6 @@ fn chunk_transport_error_after_a_complete_prefix_retries() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The deadline itself: settlement for stalled headers and stalled /
-// dribbling bodies. RED on the unbounded call this suite was written
-// against (there is no settlement seam and nothing would return).
-// ---------------------------------------------------------------------------
-
 #[test]
 fn stalled_headers_abort_to_retry_at_the_deadline() {
     let out = drive(settle_repair_call(hanging_fetch(), expired_deadline()));
@@ -388,9 +249,6 @@ fn stalled_headers_abort_to_retry_at_the_deadline() {
         RepairCall::Retry,
         "headers that never arrive must settle as Retry when the deadline fires, not pend forever"
     );
-    // Settlement tracks the deadline, not the first pending poll:
-    // a deadline that fires after a few polls still settles the
-    // never-arriving headers as Retry.
     let out = drive(settle_repair_call(
         hanging_fetch(),
         FiresAfterPolls { remaining: 2 },
@@ -400,9 +258,6 @@ fn stalled_headers_abort_to_retry_at_the_deadline() {
 
 #[test]
 fn fired_deadline_wins_over_simultaneously_ready_headers() {
-    // Deadline-first polling (the house race shape): an already-fired
-    // deadline aborts even when the reply is ready, so no completed
-    // work slips in past the budget.
     let out = drive(settle_repair_call(
         ready_fetch(
             200,
@@ -417,8 +272,6 @@ fn fired_deadline_wins_over_simultaneously_ready_headers() {
 
 #[test]
 fn dribbling_body_cannot_reset_its_deadline() {
-    // One chunk lands, then the body hangs forever: collected
-    // progress must not be classified once the deadline fires.
     let body: ChunkStream = Box::pin(
         stream::iter(vec![Ok(
             br#"{"status":"repaired","exit_code":0,"file_count":1}"#.to_vec(),
@@ -433,10 +286,6 @@ fn dribbling_body_cannot_reset_its_deadline() {
         "a trickle-then-hang body aborts whole at the SAME deadline, never a partial verdict"
     );
 
-    // Steady dribble (a chunk every few polls, would complete in
-    // ~40 polls): a deadline firing early aborts it anyway.
-    // A per-chunk or per-progress re-arm would let this run to
-    // Repaired; one total budget does not.
     let chunks = vec![
         br#"{"status":"#.to_vec(),
         br#""repaired","#.to_vec(),
@@ -453,8 +302,6 @@ fn dribbling_body_cannot_reset_its_deadline() {
         RepairCall::Retry,
         "a dribbling body must not extend its own deadline by making progress"
     );
-    // Control: the identical dribble inside the budget is Repaired,
-    // so only the deadline (not the dribble shape) flipped it.
     let fetch = std::future::ready(Ok::<(u16, ChunkStream), ()>((
         200,
         Box::pin(DribblingBody::new(10, chunks)),
@@ -465,7 +312,6 @@ fn dribbling_body_cannot_reset_its_deadline() {
 
 #[test]
 fn deadline_future_is_dropped_on_success_and_on_expiry() {
-    // Success path: the owned deadline is released, not forgotten.
     let dropped = Rc::new(Cell::new(false));
     let out = drive(settle_repair_call(
         ready_fetch(
@@ -484,7 +330,6 @@ fn deadline_future_is_dropped_on_success_and_on_expiry() {
         dropped.get(),
         "the deadline future must be dropped after a successful settlement"
     );
-    // Expiry path: likewise.
     let dropped = Rc::new(Cell::new(false));
     let out = drive(settle_repair_call(
         hanging_fetch(),

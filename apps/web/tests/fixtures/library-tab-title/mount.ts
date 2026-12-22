@@ -1,5 +1,5 @@
 import { mount, tick, unmount } from 'svelte';
-import Library from '../../../src/routes/library/+page.svelte';
+import Library from '../../../src/routes/library/tracks/+page.svelte';
 import type { QueueState } from '../../../src/lib/player/queue.js';
 import '../../../src/app.css';
 

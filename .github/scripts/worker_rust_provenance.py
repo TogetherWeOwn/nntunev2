@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Verify the pinned Worker Rust tuple; not wired into release builds.
-
-Adapted from the Worker provenance draft; verified source identities are not
-an allocation certificate or a binding between a build and an uploaded artifact.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -19,7 +14,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from worker_tools import ROOT, LOCKED_WORKERS, download, load_pins, require_actions, verified
 
-# Environment that could silently change the compiler, std or codegen of a build.
 RUST_ENV_EXACT = {"RUSTFLAGS", "RUSTDOCFLAGS", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
                   "RUSTC_BOOTSTRAP", "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS",
                   "CARGO_BUILD_TARGET", "CARGO_BUILD_RUSTFLAGS", "CARGO_BUILD_RUSTC",
@@ -27,17 +21,12 @@ RUST_ENV_EXACT = {"RUSTFLAGS", "RUSTDOCFLAGS", "RUSTC", "RUSTC_WRAPPER", "RUSTC_
                   "CARGO_BUILD_RUSTDOCFLAGS", "CARGO_BUILD_TARGET_DIR", "CARGO_TARGET_DIR",
                   "CARGO_UNSTABLE_BUILD_STD", "CARGO", "RUSTUP_HOME_OVERRIDE",
                   "RUSTUP_DIST_SERVER", "RUSTUP_UPDATE_ROOT"}
-# Loader overrides can replace code even when the compiler files match the pins.
 RUST_ENV_PREFIXES = ("CARGO_TARGET_", "CARGO_PROFILE_", "CARGO_UNSTABLE_", "CARGO_BUILD_",
                      "LD_", "DYLD_")
 RUST_ENV_ALLOWED = {"CARGO_BUILD_JOBS"}
 
 
 def wasm_sections(module: bytes) -> list[tuple[int, bytes]]:
-    """Frame bounded core-WASM sections for inspection, not module validation.
-
-    This does not identify linker globals, authenticate bytes, or admit a build.
-    """
     if not isinstance(module, bytes) or len(module) > 64 * 1024 * 1024:
         raise ValueError("invalid or oversized WASM module")
     if module[:8] != b"\0asm\x01\0\0\0":
@@ -70,12 +59,6 @@ def wasm_sections(module: bytes) -> list[tuple[int, bytes]]:
 
 
 def inspect_i32_globals(payload: bytes) -> list[tuple[bool, int]]:
-    """Inspect a restricted global section; this is not module validation.
-
-    Only direct i32.const initializers are supported. Indices are local to this
-    section, not module global indices: imports and exports are not resolved.
-    Nothing here authenticates a candidate or proves a linker's symbol meaning.
-    """
     def leb(offset: int, signed: bool) -> tuple[int, int]:
         value = 0
         for index in range(5):
@@ -114,11 +97,6 @@ def inspect_i32_globals(payload: bytes) -> list[tuple[bool, int]]:
 
 
 def inspect_function_only_imports(payload: bytes) -> int:
-    """Count imports only when all are functions; not module validation.
-
-    This restricted inspection rejects global, memory, table and tag imports.
-    It does not establish that the inspected bytes belong to a candidate build.
-    """
     def u32(offset: int) -> tuple[int, int]:
         value = 0
         for index in range(5):
@@ -155,10 +133,6 @@ def inspect_function_only_imports(payload: bytes) -> int:
 
 
 def inspect_exports(payload: bytes) -> dict[str, tuple[int, int]]:
-    """Decode bounded export descriptors without validating or authenticating a module.
-
-    Indices remain module indices; resolving globals requires accounting for imports.
-    """
     def u32(offset: int) -> tuple[int, int]:
         value = 0
         for index in range(5):
@@ -197,10 +171,6 @@ def inspect_exports(payload: bytes) -> dict[str, tuple[int, int]]:
 
 
 def inspect_memory_section(payload: bytes) -> tuple[int, int | None]:
-    """Inspect one defined, unshared wasm32 memory; not module validation.
-
-    Does not exclude imported memories or authenticate the section's candidate.
-    """
     def u32(offset: int) -> tuple[int, int]:
         value = 0
         for index in range(5):
@@ -232,14 +202,8 @@ def inspect_memory_section(payload: bytes) -> tuple[int, int | None]:
 
 
 def inspect_exported_heap_values(module: bytes, base_name: str, end_name: str) -> tuple[int, int, int]:
-    """Resolve two immutable i32 exports and memory limits from the same bytes.
-
-    This restricted inspection is not WASM validation, proof of linker symbol
-    meaning, artifact authentication, or admission. Unsupported modules fail.
-    """
     if not base_name or not end_name or base_name == end_name:
         raise ValueError("distinct export names are required")
-    # Data-count precedes code despite its numerical section id.
     order = {section: rank for rank, section in enumerate((1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 10, 11))}
     sections = {}
     previous = -1
@@ -272,11 +236,6 @@ def inspect_exported_heap_values(module: bytes, base_name: str, end_name: str) -
 
 
 def check_heap_range(base: int, end: int, initial_pages: int) -> None:
-    """Check necessary donation conditions, not artifact provenance or admission.
-
-    Inputs must eventually come from an authenticated, immutable same-link record.
-    This arithmetic check alone cannot establish what a candidate actually linked.
-    """
     if any(type(value) is not int for value in (base, end, initial_pages)):
         raise ValueError("heap bounds and page count must be integers")
     if not (0 < base < end <= 0xffff_ffff):
@@ -288,14 +247,6 @@ def check_heap_range(base: int, end: int, initial_pages: int) -> None:
 
 
 def linker_donation_fits(base: int, end: int, initial_pages: int, requested: int) -> bool:
-    """Model the size predicate for a possible first linker donation, not admission.
-
-    `requested` is the system allocation size, not the user allocation size:
-    dlmalloc rounds and adds its own overhead before calling the system allocator.
-    The values and request are not authenticated here. A true result does not
-    prove the one-shot donation was available or taken, allocator invariants,
-    or candidate provenance.
-    """
     check_heap_range(base, end, initial_pages)
     if type(requested) is not int or not 0 < requested <= 0xffff_ffff:
         raise ValueError("invalid wasm32 system allocation request")
@@ -312,7 +263,6 @@ def check_lock_identity(pins: dict, root: Path = ROOT) -> None:
 
 
 def rust_env_refusals(env, version: str) -> None:
-    """Refuse ambient settings that can alter the compiler, std or target."""
     for key in env:
         name = key.upper()
         if name in RUST_ENV_ALLOWED or (name == "CARGO_INCREMENTAL" and env[key] == "0"):
@@ -365,7 +315,6 @@ def parse_vv(text: str) -> dict:
 
 
 def tar_files(archive: bytes, prefix: str, limit: int) -> dict:
-    """sha256 of each regular file below prefix in an xz tarball; nothing is extracted."""
     found = {}
     total = 0
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:xz") as bundle:
@@ -387,11 +336,6 @@ def tar_files(archive: bytes, prefix: str, limit: int) -> dict:
 
 
 def host_component_files(pins: dict, manifest_bytes: bytes, archives: dict) -> dict:
-    """Derive host component digests only from the pinned channel and archives.
-
-    This is not yet a build certificate: callers must also bind these files to
-    the executables actually used and to the resulting artifact.
-    """
     rust = pins["rust"]
     manifest = tomllib.loads(verified(manifest_bytes, rust["channel-manifest"]["sha256"]).decode())
     if set(archives) != {"rustc", "cargo", "rust-std"}:
@@ -409,7 +353,6 @@ def host_component_files(pins: dict, manifest_bytes: bytes, archives: dict) -> d
         component = f"rust-std-{rust['host']}" if name == "rust-std" else name
         prefix = f"{name}-{rust['version']}-{rust['host']}/{component}/"
         entries = tar_files(data, prefix, 1_000_000_000)
-        # Component-local rust-installer metadata, not a sysroot file.
         entries.pop("manifest.in", None)
         if files.keys() & entries.keys():
             raise ValueError("host component archives contain overlapping paths")
@@ -422,7 +365,6 @@ def host_component_files(pins: dict, manifest_bytes: bytes, archives: dict) -> d
 
 
 def download_host_component_files(pins: dict, dl=download) -> dict:
-    """Fetch host components using only the authenticated channel manifest."""
     rust = pins["rust"]
     channel = rust["channel-manifest"]
     manifest_bytes = verified(dl(channel["url"], 5_000_000), channel["sha256"])
@@ -438,11 +380,6 @@ def download_host_component_files(pins: dict, dl=download) -> dict:
 
 
 def verify_host_component_files(sysroot: Path, expected: dict) -> None:
-    """Compare installed host files to archive digests, without following links.
-
-    This checks archive members only: extra files, executable selection and build
-    inputs still need separate checks before this can certify a build.
-    """
     if not expected or not sysroot.is_absolute() or not sysroot.is_dir():
         raise ValueError("missing host component files or invalid sysroot")
     if any(path.is_symlink() for path in (sysroot, *sysroot.parents)):
@@ -461,13 +398,6 @@ def verify_host_component_files(sysroot: Path, expected: dict) -> None:
 
 
 def verified_host_executables(sysroot: Path, expected: dict) -> tuple[Path, Path]:
-    """Return explicit compiler paths only after checking their host components.
-
-    Expected digests must come from host_component_files, not a caller assertion.
-    This does not authenticate extra loader inputs, prevent check-to-use changes,
-    or bind a subsequent build. A caller must invoke these paths directly in a
-    separately guarded build.
-    """
     if not {"bin/rustc", "bin/cargo"}.issubset(expected):
         raise ValueError("host components lack compiler or cargo")
     verify_host_component_files(sysroot, expected)
@@ -478,11 +408,6 @@ def verified_host_executables(sysroot: Path, expected: dict) -> tuple[Path, Path
 
 
 def verified_host_linker(sysroot: Path, expected: dict, host: str) -> Path:
-    """Check the archive-derived linker file, not its selection by a build.
-
-    This does not bind an invocation, prevent later replacement, or establish
-    linker semantics. Expected digests must come from host_component_files.
-    """
     if not isinstance(host, str) or not host or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in host):
         raise ValueError("invalid host triple")
     name = f"lib/rustlib/{host}/bin/rust-lld"
@@ -496,9 +421,6 @@ def verified_host_linker(sysroot: Path, expected: dict, host: str) -> Path:
 
 
 def verify_rust_source(pins: dict, dl=download) -> bytes:
-    """Check the official channel manifest, rust-src and wasm std against the pins.
-
-    Returns the verified wasm std archive for comparison with the installed sysroot."""
     rust = pins["rust"]
     text = verified(dl(rust["channel-manifest"]["url"], 5_000_000), rust["channel-manifest"]["sha256"])
     manifest = tomllib.loads(text.decode())
@@ -529,9 +451,6 @@ def verify_rust_source(pins: dict, dl=download) -> bytes:
 
 def verify_rust_toolchain(pins: dict, env=os.environ, run=subprocess.run, std_files: dict | None = None,
                          root: Path = ROOT, executables: tuple[Path, Path] | None = None) -> None:
-    """Fail closed unless the active toolchain is exactly the pinned tuple.
-
-    Installed wasm std is compared to the pinned archive (or injected test digests)."""
     rust = pins["rust"]
     rust_env_refusals(env, rust["version"])
     cargo_config_refusals(env, root)
@@ -607,18 +526,12 @@ def verify_rust_boundary(env=os.environ, dl=download, run=subprocess.run) -> tup
 
 
 def build_ledger(env=os.environ, dl=download, run=subprocess.run) -> None:
-    """Build the synthetic ledger with the just-verified compiler paths.
-
-    This is not a build certificate: loader inputs and check-to-use races remain.
-    """
     require_actions(env)
     temp = Path(env["RUNNER_TEMP"])
     if not temp.is_absolute():
         raise ValueError("RUNNER_TEMP must be absolute")
     if os.path.lexists(temp / "ledger-target"):
         raise ValueError("ledger target directory must not already exist")
-    # Reject known overrides before constructing a minimal child environment.
-    # Host executables and loader inputs are still trusted, not authenticated.
     rust_env_refusals(env, load_pins()["rust"]["version"])
     cargo_config_refusals(env)
     child = {key: env[key] for key in ("HOME", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN",

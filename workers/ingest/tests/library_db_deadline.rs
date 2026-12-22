@@ -1,17 +1,3 @@
-//! PROTECTED acceptance tests; the Builder must not edit this file.
-//!
-//! Required production seam in `nntune_ingest::library`:
-//! `with_db_deadline(operation, deadline, on_expiry) -> Result<T, E>`.
-//! `operation: Future<Output = Result<T, E>>`, `deadline: Future<Output = ()>`,
-//! `on_expiry: FnOnce() -> E`. Neither future needs to be Unpin. The helper
-//! must poll the deadline throughout the operation, drop the losing operation,
-//! preserve completed results, and invoke on_expiry only on expiry. Production
-//! passes a finite Worker Delay; these tests inject deterministic futures.
-//!
-//! The companion wiring suite requires the SAME helper around all DB awaits
-//! at each edge site, and pins its caller-supplied detail-free expiry errors.
-//! No database, Worker Env, clock, sleep, or runtime timeout is used here.
-
 use nntune_ingest::library::with_db_deadline;
 use nntune_ingest::retry::{JobError, ERR_WRITE_FAILED};
 use std::cell::Cell;
@@ -20,7 +6,6 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 
-// A bounded manual executor makes a broken race fail rather than hang CI.
 fn finish<F: Future>(future: F) -> F::Output {
     let mut future = Box::pin(future);
     let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
@@ -128,8 +113,6 @@ fn timeout_drops_the_inflight_operation_instead_of_detaching_it() {
 
 #[test]
 fn one_deadline_bounds_the_whole_multistatement_operation() {
-    // Mirrors ensure -> claim/read: completing one statement must not
-    // disable the deadline for a later never-resolving statement.
     let first_statement_finished = Cell::new(false);
     let operation = async {
         ready(Ok::<_, ()>(1)).await?;

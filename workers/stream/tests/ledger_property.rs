@@ -1,12 +1,3 @@
-//! Ledger property tests for the stream metering half.
-//!
-//! These tests exercise only the public [`nntune_stream::meter`] surface the
-//! way the ledger builder consumes it: each play carries its OWN byte total
-//! (`CompletePlay.bytes`, folded from that play's chunks alone — never a
-//! cross-play `(user, track)` sum), and `stream_seconds_for_bytes` must agree
-//! with every emitted event's `seconds`. Deterministic xorshift streams stand
-//! in for a property-test RNG so this crate stays dependency-free.
-
 use nntune_stream::meter::{
     analytics_point, stream_seconds_for_bytes, CompletePlay, MeterEvent, MeterKind, UsageLedger,
 };
@@ -32,9 +23,6 @@ fn served_event(user: &str, track: &str, bytes: u64) -> MeterEvent {
 
 #[test]
 fn per_play_totals_are_independent_on_one_track() {
-    // Two listens of one (user, track) bill as two independent rows: the
-    // second play's bytes never leak into the first play's row, no matter the
-    // interleaving of their chunk events.
     let mut state = 31u64;
     for i in 0..300 {
         let mut chunks_7 = Vec::new();
@@ -51,7 +39,6 @@ fn per_play_totals_are_independent_on_one_track() {
                 expected_8 = expected_8.saturating_add(bytes);
             }
         }
-        // Reverse each play's chunk order: a play's fold is order-independent.
         chunks_7.reverse();
         chunks_8.reverse();
         let fold = |chunks: &[MeterEvent]| {
@@ -84,9 +71,6 @@ fn per_play_totals_are_independent_on_one_track() {
 
 #[test]
 fn analytics_batch_reconciles_with_folded_totals() {
-    // Summing the Analytics Engine doubles over a batch reproduces the folded
-    // byte total exactly, and the summed seconds stay within the split bound
-    // (+1 per extra event) of the whole-play ceiling.
     let mut state = 0xB0Bu64;
     for _ in 0..300 {
         let chunks = 1 + rng_next(&mut state) % 6;

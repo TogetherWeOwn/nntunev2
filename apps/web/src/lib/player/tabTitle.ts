@@ -12,7 +12,6 @@ export interface DemoTabTitle {
 
 export const TAB_TITLE_PAUSED_SUFFIX = ' (paused)';
 
-/** Blank metadata uses display fallbacks; non-blank text stays verbatim. */
 export function formatNowPlayingTitle(track: TabTitleTrack, playing: boolean): string {
 	const title = (track.title ?? '').trim() === '' ? track.id : track.title;
 	const artist = (track.artist ?? '').trim() === '' ? '' : ` — ${track.artist}`;
@@ -27,7 +26,6 @@ export function resolveDemoTabTitle(
 	return track === null ? originalTitle : formatNowPlayingTitle(track, playing);
 }
 
-/** DOM-free controller: the browser caller supplies its document at mount. */
 export function createDemoTabTitle(target: { title: string }): DemoTabTitle {
 	const originalTitle = target.title;
 	let restored = false;

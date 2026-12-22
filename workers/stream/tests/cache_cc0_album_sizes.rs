@@ -1,32 +1,8 @@
-//! Real CC0 album track sizes against the `ContentCache` byte cap
-//! (tests-only, in-memory).
-//!
-//! The Holizna "Busted Guitar (JAZZ)" fixture manifest carries the true
-//! FLAC byte sizes. Contract pinned here (`workers/stream/src/cache.rs`,
-//! `put_track_at` + `evict_over_cap`): eviction runs on insert while
-//! `total_bytes() > MAX_CONTENT_CACHE_BYTES`, oldest write first, and the
-//! just-written entry is exempt. With the real sizes:
-//!
-//! - the whole album (133_098_109 bytes) exceeds the cap;
-//! - tracks 1+2 coexist; adding track 3 evicts only track 1;
-//! - writing the album in position order leaves only track 4.
-//!
-//! Blobs are synthetic (distinct fill byte per track, since identical
-//! content dedupes to one blob) at the manifest's exact lengths.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --locked --manifest-path workers/stream/Cargo.toml \
-//!     --test cache_cc0_album_sizes
-//! ```
-
 use nntune_stream::cache::{ContentCache, MAX_CONTENT_CACHE_BYTES};
 
 const MANIFEST: &str =
     include_str!("../../../fixtures/cc0/holiznacc0-busted-guitar-jazz-66ef0593/manifest.json");
 
-/// Track byte sizes in position order, read from the manifest.
 fn sizes() -> Vec<usize> {
     let m: serde_json::Value = serde_json::from_str(MANIFEST).expect("manifest parses");
     let mut t: Vec<(u64, usize)> = m["tracks"]
@@ -48,7 +24,6 @@ fn id(i: usize) -> String {
     format!("cc0-track-{}", i + 1)
 }
 
-/// Put track `i` (0-based) at time `100 + i` with a per-track fill byte.
 fn put(cache: &mut ContentCache, sizes: &[usize], i: usize) {
     cache.put_track_at(&id(i), vec![i as u8 + 1; sizes[i]], 100 + i as u64);
 }

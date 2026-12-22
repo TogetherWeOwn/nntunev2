@@ -1,13 +1,5 @@
-//! Regression pin: secret-value normalization shapes for `nntune-logging`.
-//!
-//! `looks_like_secret_value` normalizes with `trim_start().to_ascii_lowercase()`
-//! before marker match (`src/lib.rs:350-358`), so padded (`"  Bearer abc"`)
-//! and case-variant (`"PASSWORD=hunter2"`) shapes must reject. Fixture strings
-//! only; no real credentials.
-
 use nntune_logging::{fields_from_json, looks_like_secret_value};
 
-/// Values that must reject: leading padding and case variants still match.
 const REJECT: &[&str] = &[
     "  Bearer abc123",
     "\tToken x",

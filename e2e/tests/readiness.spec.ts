@@ -1,35 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { assertPromotionReady } from '../helpers/readiness.js';
 
-// Acceptance (offline, no staging, no credentials): a promotion-readiness
-// check must reject false-green /api/ready responses. The readiness block in
-// tests/health.spec.ts calls this same helper, so these controlled fixtures
-// exercise the checker the live smoke uses — not a copy of it.
-//
-// Contract the builder implements in e2e/helpers/readiness.ts:
-//   export function assertPromotionReady(
-//     probe: { status: number; headers: Record<string, string>; bodyText: string; url: string },
-//     context: string,
-//   ): void
-// (the probe shape matches WallProbe in helpers/access.ts, so callers can
-// pass the object they already build for assertNoAccessWall).
-//
-// Pass (return without throwing) ONLY when all of these hold:
-//   - status is exactly 200, and
-//   - bodyText parses as JSON, and
-//   - the parsed value is an object whose `ok` is strictly boolean true.
-// Every other response throws an Error whose message:
-//   - contains `[${context}]` and the phrase `promotion-readiness`, and
-//   - for a non-200 response, contains the HTTP status code.
-// In particular: 404 is a failure (never "not yet implemented"), and 503 is
-// a failure even when a Retry-After header is present — promotion is about
-// being ready now, not about a well-formed not-ready answer. The helper is
-// pure: no network, no environment reads, and it never skips.
-//
-// This file intentionally has NO STAGING_BASE_URL skip guard: these cases
-// must run (and be able to fail) pre-deploy. A skipped live smoke is not a
-// pass, and a skipped unit acceptance would prove nothing either.
-
 const READY_URL = 'https://staging.example/api/ready';
 
 function probe(overrides: {

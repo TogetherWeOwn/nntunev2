@@ -1,9 +1,4 @@
 #![allow(dead_code)]
-//! Shared live-server harness for the container integration tests.
-//!
-//! Each integration target compiles this module separately and uses a
-//! different subset, so unused helpers are allowed here instead of
-//! per-target.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -18,10 +13,6 @@ use nntune_transcode_server::{serve, ServerConfig};
 pub const HEX_A: &str = "9d70f11bc759d734ebb343f5932f005cebb343f5932f005c9d70f11bc759d734";
 pub const HEX_B: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-/// One real encoder-made Ogg page (Vorbis BOS, serial `0x47b3c05d`,
-/// stored CRC `0x271310d6`), copied from the core normaliser tests:
-/// the stub's canned encode output. The server must rewrite its
-/// serial to 1 and recompute the CRC.
 pub const CANNED_PAGE: &[u8; 58] = &[
     0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5d, 0xc0,
     0xb3, 0x47, 0x00, 0x00, 0x00, 0x00, 0xd6, 0x10, 0x13, 0x27, 0x01, 0x1e, 0x01, 0x76, 0x6f, 0x72,
@@ -29,14 +20,6 @@ pub const CANNED_PAGE: &[u8; 58] = &[
     0x03, 0x71, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb8, 0x01,
 ];
 
-/// Stub encoder: copies the canned output to its last argv (the
-/// output path) unless the mode file says otherwise. Modes: `ok`
-/// (copy, exit 0), `fail` (exit 1), `junk` (write non-Ogg, exit 0),
-/// `big` (write 33 MiB of zeros, exit 0), `slow` (sleep 30 — the
-/// request timeout kills it first). Every invocation appends one
-/// line to the count file. Paths are baked into the script text (not
-/// environment variables) so parallel tests never share one stub's
-/// control files.
 pub fn stub_script(output_src: &str, mode_file: &str, count_file: &str) -> String {
     format!(
         r#"#!/bin/sh
@@ -122,7 +105,6 @@ impl Harness {
             .count()
     }
 
-    /// Inspect every scratch file, including temporary inputs and outputs.
     pub fn scratch_files(&self) -> Vec<PathBuf> {
         fn visit(dir: &std::path::Path, files: &mut Vec<PathBuf>) {
             for entry in fs::read_dir(dir).unwrap() {
@@ -140,8 +122,6 @@ impl Harness {
         files
     }
 
-    /// A bounded connection for tests that deliberately leave the write
-    /// side open or half-close it to signal a truncated request.
     pub fn connect(&self) -> TcpStream {
         let stream = TcpStream::connect(&self.addr).unwrap();
         let timeout = Some(std::time::Duration::from_secs(2));

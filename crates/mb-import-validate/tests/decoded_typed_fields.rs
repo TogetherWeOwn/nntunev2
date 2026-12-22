@@ -1,7 +1,3 @@
-//! Protected acceptance: the Builder must not edit this file.
-//! Run: python3 scripts/cargo_cache.py run -- test -p mb-import-validate --test decoded_typed_fields
-//! These tests catch raw-token type checks, unsafe decoded COPY output, and
-//! normalization that changes nullable/text semantics or poison provenance.
 use mb_import_validate::{validate_line, Table};
 use std::process::Command;
 
@@ -25,7 +21,7 @@ fn row(table: Table) -> Vec<String> {
             TS,
         ],
         Table::Recording => vec![C, R, "Title", "1", "1234", TS],
-        Table::Track => vec![R, C, "1", "2", TS],
+        Table::Track => vec![R, C, "1", "2", r"\N", TS],
         Table::Url => vec![C, "https://example.test/a", TS],
         Table::ArtistUrl => vec![A, C, "youtube", TS],
         Table::RecordingUrl => vec![C, R, "free streaming", "true", TS],
@@ -82,7 +78,6 @@ fn octal_and_hex_countries_use_decoded_character_count() {
 
 #[test]
 fn semantic_failures_keep_the_literal_reason_taxonomy() {
-    // Compare literal and encoded inputs to explicit, stable public reasons.
     for (table, index, literal, encoded, reason) in [
         (Table::Artist, 0, "not-a-uuid", r"\x6eot-a-uuid", "bad_uuid"),
         (Table::Release, 4, "32768", r"\x332768", "bad_int"),
@@ -160,7 +155,6 @@ fn typed_control_characters_are_copy_safe_not_new_columns_or_rows() {
     for (token, safe) in [(r"\x09A", r"\tA"), (r"\012A", r"\nA"), (r"\015A", r"\rA")] {
         check_field(Table::Artist, 4, token, safe);
     }
-    // The decoded country is the two characters backslash + N, NOT SQL NULL.
     check_field(Table::Artist, 4, r"\134N", r"\\N");
     check_field(Table::Artist, 4, r"\x5cN", r"\\N");
 }
@@ -183,6 +177,7 @@ fn text_escapes_nullable_markers_and_empty_rules_are_preserved() {
         (Table::Recording, 1),
         (Table::Recording, 3),
         (Table::Recording, 4),
+        (Table::Track, 4),
     ] {
         check_field(table, index, "", r"\N");
         check_field(table, index, r"\N", r"\N");

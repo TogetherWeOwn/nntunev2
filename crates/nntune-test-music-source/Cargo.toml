@@ -11,7 +11,6 @@ publish = false
 name = "nntune_test_music_source"
 path = "src/lib.rs"
 
-# Only crates already in the audited lockfile; no HTTP server stack.
 [dependencies]
 serde_json = "1"
 hmac = "0.13"

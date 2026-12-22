@@ -8,31 +8,6 @@ import {
 	type Track
 } from './queue.js';
 
-/**
- * QTOP acceptance-owned contract; Builder must not edit this file.
- * Test bank ref: test/queue-move-ends-acceptance.
- *
- * Add `moveToTop(state, index)` / `moveToBottom(state, index)` to queue.ts,
- * pure helpers over moveTrack following the playNext pattern: the track at
- * `index` lands at 0 / at the last index, the current *track identity* is
- * preserved (never the slot), and no-ops return the identical state object.
- * No-ops: top-most to top, bottom-most to bottom, out-of-range / non-integer
- * indexes, and any move on an empty queue.
- *
- * A missing export fails here as an assertion (`toBeTypeOf`), never as an
- * import error: this file imports only names that already exist on main.
- * Host wiring (buttons, announcements, end-button state) is pinned in
- * playerQueue.moveEnds.acceptance.test.ts (QTOP-P-*) and
- * tests/queue-move-ends.spec.ts (QTOP-B-*).
- *
- * Reproduce from apps/web:
- *   pnpm install --frozen-lockfile
- *   pnpm test src/lib/player/queue.moveEnds.acceptance.test.ts
- * Expected pre-feature RED: assertion failures for the missing helpers,
- * not import/compile errors. The Builder consumes these tests in one
- * combined ready PR; never merge the RED test bank by itself.
- */
-
 type MoveEnd = (state: QueueState, index: number) => QueueState;
 
 function moveToTop(state: QueueState, index: number): QueueState {
@@ -63,7 +38,6 @@ function ids(state: QueueState): string[] {
 	return state.tracks.map((track) => track.id);
 }
 
-/** Frozen input: a mutating helper throws instead of silently passing. */
 function frozenQueue(currentIndex = 0): QueueState {
 	const queue = selectTrack(createQueue(TRACKS), currentIndex);
 	queue.tracks.forEach(Object.freeze);

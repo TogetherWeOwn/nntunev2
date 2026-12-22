@@ -18,8 +18,6 @@ fn clock() -> u64 {
     CLOCK.with(Cell::get)
 }
 
-/// Serves `bodies` last first, then `abc`; each transfer takes 65 s, longer
-/// than the 60 s test grant.
 #[derive(Default)]
 struct FakeDownload {
     opened: RefCell<Vec<HttpRequest>>,
@@ -36,7 +34,6 @@ impl Download for FakeDownload {
     }
 }
 
-/// Grants `/f/2` for 60 s from `now`, or `stale` already expired.
 #[derive(Default)]
 struct FakeRegrant {
     asked: RefCell<Vec<String>>,
@@ -57,10 +54,10 @@ impl Regrant for FakeRegrant {
     }
 }
 
-/// Aborts on a body error, as the contract requires.
 #[derive(Default)]
 struct FakeSink {
     accepted: RefCell<Vec<(String, VerifiedFile, Vec<u8>)>>,
+    playing: RefCell<Option<String>>,
 }
 
 impl IngestSink for FakeSink {
@@ -87,6 +84,27 @@ impl IngestSink for FakeSink {
     async fn status(&self, ticket: &str) -> Result<Option<IngestStatus>, HandoffError> {
         let known = self.accepted.borrow().iter().any(|(t, ..)| t == ticket);
         Ok(known.then_some(IngestStatus::Pending))
+    }
+    async fn serving(&self, _file: SinkFile<'_>) -> Result<Option<String>, HandoffError> {
+        Ok(self.playing.borrow().clone())
+    }
+    async fn adopt_twin(
+        &self,
+        ticket: &str,
+        _file: SinkFile<'_>,
+        verified: &VerifiedFile,
+    ) -> Result<Option<String>, HandoffError> {
+        let twin = self
+            .accepted
+            .borrow()
+            .iter()
+            .find(|(_, v, _)| v == verified)
+            .cloned();
+        let adopted = twin.map(|(_, v, bytes)| (ticket.to_owned(), v, bytes));
+        Ok(adopted.map(|entry| {
+            self.accepted.borrow_mut().push(entry);
+            ticket.to_owned()
+        }))
     }
 }
 
@@ -160,6 +178,28 @@ fn submit_verifies_then_streams_into_the_sink_once_per_request_file() {
     assert_eq!(opened(), 2, "a known ticket pulls nothing");
     assert_eq!(block_on(h.poll(&ticket)), Ok(IngestStatus::Pending));
     assert_eq!(code(block_on(h.poll("rf-x"))), ("unknown_ticket", false));
+    let sibling = pulled("r-2", "f-1", Some(3), Some(ABC));
+    let adopted = block_on(h.submit(&sibling)).unwrap();
+    assert_eq!(
+        (
+            adopted == ticket_for(&sibling),
+            opened(),
+            h.sink.accepted.borrow().len()
+        ),
+        (true, 3, 2),
+        "the same bytes publish under the sibling's own ticket after one verify pass"
+    );
+    h.sink.playing.replace(Some("rf-serving".into()));
+    let other_master = pulled("r-3", "f-9", Some(3), None);
+    assert_eq!(
+        block_on(h.submit(&other_master)).as_deref(),
+        Ok("rf-serving")
+    );
+    assert_eq!(
+        opened(),
+        3,
+        "a track that already plays is never downloaded"
+    );
 
     let tickets = [("r-1", "f-2"), ("r-2", "f-1"), ("r-1f", "-1")].map(|(r, f)| {
         let t = ticket_for(&pulled(r, f, None, None));

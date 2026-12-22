@@ -1,25 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * SYSTEM-SEEK browser acceptance; protected Test Author handoff.
- * Execution/seam/Builder ownership: see the header in
- * src/lib/player/mediaSession.system-seek.acceptance.test.ts (canonical note).
- *
- * Real demo HTMLAudioElement/currentTime and local deterministic PCM fixture;
- * the OS Media Session boundary is recorded. By default play() is deferred for
- * deterministic intent/seek checks; explicit nativePlayback cases call through
- * to real playback, including a timeline test with no currentTime assignment.
- * No currentTime mock, hardware, provider, or physical lock-screen acceptance.
- * Invalid duration branches use an explicit duration-only override; normal
- * seek/rate/metadata cases use decoded native duration and native currentTime.
- *
- * Expected missing-behavior RED: absent seek callbacks or missing position
- * publication/clear, NOT missing imports, page hooks, selectors or compilation.
- * Mutations caught: seek the wrong element; trust nonnumeric/nonfinite details;
- * use a 0/default offset for invalid input; play/advance on seek; publish stale
- * state; leak events/callbacks across track swap/unmount; poll instead of events.
- */
-
 type Position = { duration: number; position: number; playbackRate: number };
 type Details = { action: string; seekTime?: unknown; seekOffset?: unknown; fastSeek?: boolean };
 type Callback = (details: Details) => void;
@@ -45,7 +25,6 @@ const ACTIONS = ['nexttrack', 'previoustrack', 'play', 'pause', ...SEEK_ACTIONS]
 async function openPlayer(page: Page, mode: Mode = {}, loadMedia = true) {
 	const errors: string[] = [];
 	page.on('pageerror', (error) => errors.push(error.message));
-	// Holding the response is used only for unknown-duration/event-loop cases.
 	if (!loadMedia) await page.route('**/api/demo/audio**', () => {});
 	await page.addInitScript((config: Mode) => {
 		sessionStorage.removeItem('nntune:demo-queue:v1');
@@ -65,7 +44,6 @@ async function openPlayer(page: Page, mode: Mode = {}, loadMedia = true) {
 			});
 		};
 		if (config.noSession) {
-			// Truly absent, not an own property returning undefined.
 			let owner: object | null = navigator;
 			while (owner && !Object.prototype.hasOwnProperty.call(owner, 'mediaSession')) {
 				owner = Object.getPrototypeOf(owner);
@@ -160,7 +138,6 @@ test('MS-B01 seekto uses native currentTime, clamps upper bound, and preserves p
 test('MS-B06 losing known duration clears stale position, then metadata repopulates it', async ({ page }) => {
 	await openPlayer(page);
 	await setTime(page, 3);
-	// Prepopulate independently so a missing publisher cannot vacuously pass.
 	await page.evaluate(() => window.__systemMediaAcceptance.positions.push({ duration: 120, position: 42, playbackRate: 1 }));
 	await page.getByTestId('demo-audio').evaluate((el) => {
 		Object.defineProperty(el, 'duration', { configurable: true, value: NaN });
@@ -189,7 +166,6 @@ test('MS-B07 track swap clears stale state before metadata, ignores old callback
 	await page.getByTestId('player-next').click();
 	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
 	await expect.poll(() => lastPosition(page)).toBeNull();
-	// Unknown native duration cannot inherit the previous track's timeline.
 	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => {
 		Object.defineProperty(el, 'duration', { configurable: true, value: 90 });
 		el.currentTime = 5;
@@ -211,7 +187,6 @@ test('MS-B07 track swap clears stale state before metadata, ignores old callback
 	expect(await page.evaluate(() => window.__systemMediaAcceptance.playCalls)).toBe(before);
 	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
 	await expect(page.getByTestId('radio-badge')).toHaveCount(0);
-	// Fresh actions target ONLY the incoming element and retain speed.
 	await dispatch(page, { action: 'seekto', seekTime: 12 });
 	await expect.poll(() => time(page)).toBe(12);
 	await expectPosition(page, 12, 1.5);
@@ -232,7 +207,6 @@ test('MS-B09 client unmount clears global handlers/state and fences stored callb
 	});
 	await page.getByTestId('system-media-leave').click();
 	await expect(page.getByTestId('app-root')).toBeVisible();
-	// Verify a client transition kept the same probe, not a fresh document.
 	expect(await page.evaluate(() => window.__systemMediaAcceptance.retired.length)).toBe(3);
 	await expect.poll(() => lastPosition(page)).toBeNull();
 	for (const action of ACTIONS) {
@@ -253,8 +227,6 @@ test('MS-B09 client unmount clears global handlers/state and fences stored callb
 		writes: window.__systemMediaAcceptance.positions.length,
 		time: window.__systemMediaAcceptance.oldAudio?.currentTime
 	}))).toEqual(before);
-	// Re-enter a new host in the SAME document. An old callback that consults
-	// a mutable/global audio getter must not start driving this new host.
 	await page.evaluate(() => {
 		const link = document.createElement('a');
 		link.href = '/demo/player'; link.textContent = 'Return to player';
@@ -286,8 +258,6 @@ test('MS-B11 whole Media Session absent does not break page, speed, or keyboard 
 	await expect.poll(() => time(page)).toBeCloseTo(3, 3);
 	await page.getByTestId('playback-speed').selectOption('1.5');
 	expect(await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => el.playbackRate)).toBe(1.5);
-	// Passing base control for the client-unmount/re-entry fixture, independent
-	// of new seek registrations: verify the probe survives both transitions.
 	await page.evaluate(() => {
 		window.__systemMediaAcceptance.oldAudio = document.querySelector('[data-testid="demo-audio"]');
 		const link = document.createElement('a');

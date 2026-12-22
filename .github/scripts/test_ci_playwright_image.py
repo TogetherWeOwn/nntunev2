@@ -1,10 +1,3 @@
-"""Pin the e2e-lint browser image and execute its preflight with offline doubles.
-
-The image replaces per-job apt/browser installation, not browser tests. A
-missing executable, missing shared library, or failed close must stop the job
-before helper execution. The real preflight and helper suite still run in CI.
-"""
-
 import json
 import os
 from pathlib import Path
@@ -39,8 +32,6 @@ class TestPlaywrightImage(unittest.TestCase):
         self.job = split_jobs(self.workflow)["e2e-lint"]
 
     def run_preflight(self, source=None):
-        # Execute the exact workflow shell/Node command, replacing only the
-        # installed package. No apt, browser download, network or privilege.
         with tempfile.TemporaryDirectory(dir=os.environ.get("PAPERCLIP_RUN_SCRATCH_DIR")) as tmp:
             root = Path(tmp)
             if source is not None:
@@ -86,9 +77,6 @@ export const chromium = { async launch() {
             runtime = root / "python"
             binary = runtime / "bin/python3"
             binary.parent.mkdir(parents=True)
-            # Model a setup-python interpreter whose shared library is only
-            # discoverable through its exported LD_LIBRARY_PATH. The existing
-            # helper deliberately forwards PATH alone to subprocesses.
             binary.write_text("#!/bin/bash\n" +
                               'test "${LD_LIBRARY_PATH-}" = ' +
                               "\"$(dirname \"$0\")/../lib\" || exit 127\n" +

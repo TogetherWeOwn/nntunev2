@@ -1,6 +1,3 @@
-//! Production metadata adapter against independently migrated app and mirror
-//! stores. CI prepares disposable databases with each real migration history;
-//! the separation test guards against cross-store relations.
 use nntune_api::handlers::{Store, StoreError};
 use nntune_api::worker_entry::catalogue_store_for_postgres_test;
 use std::cell::Cell;
@@ -57,9 +54,6 @@ async fn has_relation(client: &Client, name: &str) -> bool {
     row.get(0)
 }
 
-/// The stores are independently migrated: neither side names the other's
-/// relations, so the split query boundary is a schema fact, not a fixture
-/// claim.
 #[tokio::test]
 async fn migrated_stores_have_no_cross_side_relations() {
     let app = app().await;

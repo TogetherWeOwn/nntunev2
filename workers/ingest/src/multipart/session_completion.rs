@@ -1,5 +1,3 @@
-//! Checkpoint-bound S3 multipart completion and its receipt validation.
-
 use std::fmt::Write as _;
 
 #[cfg(any(target_arch = "wasm32", feature = "upload-caller", test))]
@@ -38,23 +36,19 @@ pub enum PrepareError {
     Parts(MultipartError),
 }
 
-/// Exact body for a signed CompleteMultipartUpload POST to this target.
 pub struct CompletionRequest<'a> {
     pub configuration: [u8; 16],
     pub target: UploadTarget<'a>,
     pub body: Vec<u8>,
 }
 
-/// Attributes from the transport and the same bounded response to the POST.
 pub struct CompletionResponse {
     pub configuration: [u8; 16],
     pub status: u16,
     pub body: Vec<u8>,
-    /// Pass the response's version header, including any comma-joined repeats.
     pub version: Option<String>,
 }
 
-/// A checksum-enabled HEAD for the object of the recorded upload.
 #[cfg(any(target_arch = "wasm32", feature = "upload-caller", test))]
 pub struct CompletionReadRequest<'a> {
     pub configuration: [u8; 16],
@@ -74,7 +68,6 @@ pub struct CompletionReadResponse {
 #[derive(Debug, PartialEq, Eq)]
 pub enum DispatchError {
     InvalidRequest,
-    /// The caller must reconcile the locked session before further S3 actions.
     Unconfirmed(Option<MultipartError>),
 }
 
@@ -99,11 +92,6 @@ impl<'a> SessionCompletion<'a> {
         })
     }
 
-    /// Use the binding from the authorized session, its trusted checkpoint and
-    /// locally verified parts. The caller enforces reservation ownership,
-    /// request fingerprint, lease and expiry before any provider operation.
-    /// Environment, library, object and generation use compact lowercase UUIDs.
-    /// The session ID is the exact identity from the trusted reservation.
     pub fn prepare(
         expected: ResumeBinding<'a>,
         context: &'a EnvelopeContext,
@@ -140,9 +128,6 @@ impl<'a> SessionCompletion<'a> {
         Ok(&self.completion.checksum)
     }
 
-    /// Dispatch the authorized checkpoint once. The transport must sign the
-    /// exact body for its independently configured bucket and upload ID, cap
-    /// its response read at MAX_COMPLETION_BODY, and disable retries and redirects.
     pub async fn dispatch(
         self,
         send: impl AsyncFnOnce(CompletionRequest<'a>) -> Result<CompletionResponse, ()>,
@@ -182,9 +167,6 @@ impl<'a> SessionCompletion<'a> {
             .map_err(|error| DispatchError::Unconfirmed(Some(error)))
     }
 
-    /// Under the original durable upload lease, retry an ambiguous transport
-    /// result with a read only. A different lease or an older upload without
-    /// the initiation marker cannot establish which version was committed.
     #[cfg(any(target_arch = "wasm32", feature = "upload-caller", test))]
     pub async fn dispatch_durable(
         self,
@@ -250,11 +232,6 @@ impl<'a> SessionCompletion<'a> {
             .map_err(|error| DispatchError::Unconfirmed(Some(error)))
     }
 
-    /// Capture the media version from the same completion response as the
-    /// checksum, using the trusted session's context. Use this exact pin for
-    /// subsequent HEAD and authenticated readback. The receipt conveys no
-    /// publication authority. An ambiguous post-dispatch outcome requires
-    /// fenced reconciliation before further upload actions.
     pub fn verify_completion(
         &self,
         reply: VersionedCompletionReply<'_>,

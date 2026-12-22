@@ -1,9 +1,10 @@
+import type { PlaybackElement } from './playbackElement.js';
 import { isShareTimestamp } from './shareTimestamp.js';
 
 export type ShareSeekTarget = { trackId: string; streamUrl: string; seconds: number };
 type Pending = ShareSeekTarget & {
 	appliedSeconds: number | null;
-	capture: (element: HTMLAudioElement) => Receipt;
+	capture: (element: PlaybackElement) => Receipt;
 };
 type Receipt = { isCurrent: () => boolean; cancelResume?: () => void };
 
@@ -23,7 +24,7 @@ export function createPendingShareSeek() {
 		supersede(trackId: string, source: string) {
 			if (pending?.trackId === trackId && pending.streamUrl === source) clear();
 		},
-		apply(element: HTMLAudioElement | undefined | null, expectedRevision = revision, hasRetry?: () => boolean) {
+		apply(element: PlaybackElement | undefined | null, expectedRevision = revision, hasRetry?: () => boolean) {
 			const target = pending;
 			if (!target || !element || expectedRevision !== revision) return;
 			try {
@@ -41,11 +42,9 @@ export function createPendingShareSeek() {
 				writing = true;
 				try { element.currentTime = seconds; } finally { writing = false; }
 				if (known && current() && !hasRetry?.()) clear();
-			} catch {
-				// Native getters and setters may refuse until metadata is available.
-			}
+			} catch {}
 		},
-		observeSeeking(element: HTMLAudioElement) {
+		observeSeeking(element: PlaybackElement) {
 			const target = pending, expectedRevision = revision;
 			if (writing || !target || target.appliedSeconds == null) return;
 			try {
@@ -55,7 +54,7 @@ export function createPendingShareSeek() {
 				if (!current()) return;
 				const position = element.currentTime;
 				if (current() && position !== target.appliedSeconds) clear();
-			} catch { /* retry later */ }
+			} catch {}
 		}
 	};
 }

@@ -27,7 +27,6 @@ async function prototypeIntact(page: Page): Promise<boolean> {
 	});
 }
 
-/** Valid history array over the serialized cap, demo ids first. */
 function oversizedRecentRaw(): string {
 	const entries = [
 		{ trackId: 'demo-track', playedAt: 3000 },
@@ -99,10 +98,8 @@ test('LSB-B-04 hostile resume keys leave ordinary resume, speed and prototypes i
 	await page.goto('/demo/player');
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
 
-	// Ordinary per-track resume restores alongside the hostile siblings.
 	await expect.poll(() => currentTime(page)).toBe(22);
 
-	// Speed comforts keep working and prototypes are untouched.
 	await page.getByTestId('playback-speed').selectOption('1.5');
 	await expect(page.getByTestId('playback-speed')).toHaveValue('1.5');
 	expect(await prototypeIntact(page)).toBe(true);

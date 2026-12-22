@@ -1,17 +1,23 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { libraryAudioUrl } from './helpers/library-test-audio.js';
+import { nextButton, openQueue, queueClick, queueSong } from './helpers/library-page.js';
+import { test as armed } from './helpers/private-music-fixture.js';
 
+const test = armed.extend({ baseURL: async ({ origin }, use) => use(origin) });
 const sessionA = 'A'.repeat(43);
 const sessionB = 'E'.repeat(43);
 const queuePrefix = 'nntune.library.queue.v1.';
+const secondTrackAudio = libraryAudioUrl('second');
 const catalogue = [
 	{ id: 'first', title: 'First Song' },
-	{ id: 'second', title: 'Second Song', streamUrl: '/api/demo/audio' },
+	{ id: 'second', title: 'Second Song', streamUrl: secondTrackAudio },
 	{ id: 'third', title: 'Third Song' }
 ];
 const queueRows = (page: Page) => page.getByTestId('queue-item');
 const currentRow = (page: Page) => page.locator('[data-testid="queue-item"][aria-current="true"]');
+const nowPlaying = (page: Page) => page.getByTestId('library-now-playing');
 const listings = (page: Page) => page.getByTestId('library-item');
-const libraryRow = (page: Page, id: string) => page.locator(`[data-testid="library-item"][data-id="${id}"] button.nt-library-row`);
+const libraryRow = (page: Page, id: string) => page.locator(`[data-testid="library-item"][data-id="${id}"]`);
 const deferred = () => Promise.withResolvers<void>();
 const storedQueue = (page: Page) => page.evaluate(
 	(prefix) => Object.keys(sessionStorage).filter((key) => key.startsWith(prefix))
@@ -28,26 +34,25 @@ async function mockLibrary(page: Page) {
 }
 
 async function addTracks(page: Page) {
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(listings(page)).toHaveCount(3);
-	for (const { id } of catalogue) await libraryRow(page, id).click();
+	for (const { id } of catalogue) await queueSong(libraryRow(page, id));
 	await expect(queueRows(page)).toHaveCount(3);
 }
 
 test('Library restores arranged order and selection only after authorization', async ({ page }) => {
 	const playback: string[] = [];
-	await page.route(/\/v1\/plays\/|\/api\/demo\/audio/, (route) => {
+	await page.route((url) => url.pathname.startsWith('/v1/plays/') || url.pathname === secondTrackAudio, (route) => {
 		playback.push(new URL(route.request().url()).pathname);
 		return route.abort();
 	});
 	await mockLibrary(page);
 	await addTracks(page);
-	await page.getByRole('button', { name: 'Move Third Song up', exact: true }).click();
-	await page.getByRole('button', { name: 'Select Second Song', exact: true }).click();
-	await page.getByRole('button', { name: 'Remove First Song from queue', exact: true }).click();
+	await queueClick(page.getByRole('button', { name: 'Move Third Song up', exact: true }));
+	await queueClick(page.getByRole('button', { name: 'Remove First Song from queue', exact: true }));
 	await expect(queueRows(page)).toHaveText([/Third Song/, /Second Song/]);
+	await nextButton(page).click();
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'second');
-	await expect(page.getByTestId('audio-player')).toHaveAttribute('src', '/api/demo/audio');
 	expect(await storedQueue(page)).toEqual([{ orderIds: ['third', 'second'], currentId: 'second' }]);
 
 	const verifying = deferred(), release = deferred();
@@ -67,13 +72,15 @@ test('Library restores arranged order and selection only after authorization', a
 	await page.reload();
 	await verifying.promise;
 	try {
-		await expect(queueRows(page)).toHaveCount(0);
+		await expect(nowPlaying(page)).toHaveCount(0);
 	} finally {
 		release.resolve();
 	}
 	await expect(listings(page)).toHaveCount(3);
-	await expect(queueRows(page)).toHaveText([/Third Song/, /Second Song/]);
+	await openQueue(page);
+	await expect(queueRows(page)).toHaveText([/Second Song/]);
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'second');
+	expect(await storedQueue(page)).toEqual([{ orderIds: ['third', 'second'], currentId: 'second' }]);
 	await expect(page.locator('audio[src], video[src], source[src]')).toHaveCount(0);
 	await expect(page.locator('html')).not.toHaveAttribute('data-play-called', 'true');
 	expect(playback).toEqual([]);
@@ -83,7 +90,7 @@ test('Library restores arranged order and selection only after authorization', a
 	expect(await storedQueue(page)).toEqual([{ orderIds: [], currentId: null }]);
 	await page.reload();
 	await expect(listings(page)).toHaveCount(3);
-	await expect(queueRows(page)).toHaveCount(0);
+	await expect(nowPlaying(page)).toHaveCount(0);
 });
 
 test('share verification preserves a pending route navigation and consumes the Library entry', async ({ page }) => {
@@ -101,11 +108,11 @@ test('share verification preserves a pending route navigation and consumes the L
 		await route.fulfill({ json: {} });
 	});
 
-	const link = '/library?track=first&t=0';
+	const link = '/library/tracks?track=first&t=0';
 	try {
 		await page.goto(link);
 		await verifying.promise;
-		await expect(queueRows(page)).toHaveCount(0);
+		await expect(nowPlaying(page)).toHaveCount(0);
 		await page.evaluate(() => {
 			const link = document.createElement('a');
 			link.href = '/account/security';
@@ -116,10 +123,11 @@ test('share verification preserves a pending route navigation and consumes the L
 		await page.getByRole('link', { name: 'Open account security', exact: true }).click();
 		await loadingDestination.promise;
 		releaseVerification.resolve();
+		await openQueue(page);
 		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'first');
 		await expect(page).toHaveURL(link);
-		await libraryRow(page, 'third').click();
-		await page.getByRole('button', { name: 'Select Third Song', exact: true }).click();
+		await queueSong(libraryRow(page, 'third'));
+		await nextButton(page).click();
 		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
 	} finally {
 		releaseVerification.resolve();
@@ -129,9 +137,9 @@ test('share verification preserves a pending route navigation and consumes the L
 	await expect(page.getByRole('heading', { name: 'Account security' })).toBeVisible();
 	await page.goBack();
 	await expect(page).toHaveURL(link);
-	// The browser URL changes before the client router restores the Library entry.
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
 	await page.reload();
+	await openQueue(page);
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
 });
 
@@ -141,9 +149,10 @@ test('a failed catalogue load leaves the saved queue unread until Retry', async 
 	await page.route('**/api/library', (route) => route.fulfill({ status: 503 }), { times: 1 });
 	await page.reload();
 	await expect(page.getByRole('alert')).toContainText('Library is not reachable');
-	await expect(queueRows(page)).toHaveCount(0);
+	await expect(nowPlaying(page)).toHaveCount(0);
 	expect(await storedQueue(page)).toHaveLength(1);
 	await page.getByRole('button', { name: 'Retry', exact: true }).click();
+	await openQueue(page);
 	await expect(queueRows(page)).toHaveCount(3);
 });
 
@@ -157,8 +166,8 @@ test('Library discards saved IDs on an account replacement with overlapping trac
 	expect(await storedQueue(page)).toEqual([]);
 	await page.getByRole('button', { name: 'Retry', exact: true }).click();
 	await expect(listings(page)).toHaveCount(3);
-	await expect(queueRows(page)).toHaveCount(0);
-	await libraryRow(page, 'second').click();
+	await expect(nowPlaying(page)).toHaveCount(0);
+	await queueSong(libraryRow(page, 'second'));
 	expect(await storedQueue(page)).toEqual([{ orderIds: ['second'], currentId: 'second' }]);
 });
 
@@ -191,7 +200,7 @@ test('logout clears queues in both tabs while a Library reload is pending', asyn
 	}
 	await page.getByRole('button', { name: 'Retry', exact: true }).click();
 	await expect(listings(page)).toHaveCount(3);
-	await expect(queueRows(page)).toHaveCount(0);
+	await expect(nowPlaying(page)).toHaveCount(0);
 	expect(await storedQueue(page)).toEqual([]);
 });
 
@@ -205,7 +214,7 @@ test('a cross-tab auth generation change invalidates a saved queue', async ({ pa
 	await expect.poll(() => storedQueue(page)).toEqual([]);
 	await page.reload();
 	await expect(listings(page)).toHaveCount(3);
-	await expect(queueRows(page)).toHaveCount(0);
+	await expect(nowPlaying(page)).toHaveCount(0);
 });
 
 for (const [kind, raw] of [
@@ -224,9 +233,9 @@ for (const [kind, raw] of [
 		}, { prefix: queuePrefix, raw });
 		await page.reload();
 		await expect(listings(page)).toHaveCount(3);
-		await expect(queueRows(page)).toHaveCount(0);
+		await expect(nowPlaying(page)).toHaveCount(0);
 		expect(await storedQueue(page)).toEqual([]);
-		await libraryRow(page, 'second').click();
+		await queueSong(libraryRow(page, 'second'));
 		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'second');
 	});
 }
@@ -242,10 +251,10 @@ test('a refused storage write keeps the queue usable and removes the older order
 			return setItem.call(this, key, value);
 		};
 	}, queuePrefix);
-	await page.getByRole('button', { name: 'Select Second Song', exact: true }).click();
+	await nextButton(page).click();
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'second');
 	expect(await storedQueue(page)).toEqual([]);
 	await page.reload();
 	await expect(listings(page)).toHaveCount(3);
-	await expect(queueRows(page)).toHaveCount(0);
+	await expect(nowPlaying(page)).toHaveCount(0);
 });

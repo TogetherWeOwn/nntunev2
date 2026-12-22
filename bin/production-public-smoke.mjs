@@ -14,10 +14,13 @@ async function probe(url, request, init = {}) {
 }
 
 export async function verifyPublicHomes(request = fetch) {
-  for (const origin of [APEX, 'https://www.nntune.com']) {
-    const url = origin + '/';
-    const response = await probe(url, request, { method: 'HEAD' });
-    if (response.status !== 200) throw new Error(`${url}: expected 200, got ${response.status}`);
+  const apex = await probe(APEX + '/', request, { method: 'HEAD' });
+  if (apex.status !== 200) throw new Error(`${APEX}/: expected 200, got ${apex.status}`);
+  const www = 'https://www.nntune.com/';
+  const response = await probe(www + '?smoke=1', request, { method: 'HEAD' });
+  if (response.status !== 301) throw new Error(`${www}: expected 301, got ${response.status}`);
+  if (response.headers.get('location') !== APEX + '/?smoke=1') {
+    throw new Error(`${www}: expected a redirect to the apex home, got a different location`);
   }
 }
 
@@ -30,7 +33,7 @@ export async function verifyMemberBoundary({ request = fetch, headers = {} } = {
       throw new Error(`${path}: expected an app sign-in redirect, got ${response.status}`);
     }
   };
-  for (const path of ['/library', '/now-playing', '/settings', '/admin', '/admin/invites', '/account/security']) {
+  for (const path of ['/library', '/now-playing', '/settings', '/admin', '/admin/invites', '/account/security', '/pricing', '/demo/player']) {
     await checkLogin(path);
   }
   await checkLogin('/library', { cookie: '__Host-nntune-session=access-off-invalid' });

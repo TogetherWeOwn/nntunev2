@@ -6,73 +6,6 @@ import {
 	RECENTLY_PLAYED_STORAGE_KEY
 } from './recentlyPlayed.js';
 
-/**
- * RED acceptance: bound local player-state decoding and preserve opaque resume IDs.
- *
- * OWNERSHIP: Test-Author owned. The paired build implements `resume.ts` and
- * `recentlyPlayed.ts` to satisfy this file and must not edit it; a wrong test
- * comes back to the acceptance card for this file instead of being fixed in
- * the build. Sibling protected suites (`resume.acceptance.test.ts`,
- * `recentlyPlayed.acceptance.test.ts`) keep passing unchanged.
- *
- * RED MECHANISM: static imports of the existing modules (no dynamic import,
- * so a failure here can never be an import/collection failure). Every new
- * behavior below fails today as an assertion against current production
- * source: the decoders parse before checking size, cap nothing before the
- * history limit, and read resume state through a normal object. Controls
- * (ordinary payloads, corrupt fallback, throwing storage) already pass and
- * prove the harness is sound.
- *
- * LOCKED CONTRACT (numeric bounds; the builder records the final chosen
- * limits in exactly ONE canonical source module and these tests pin the
- * numbers, never the module path, so no gratuitous path pin is created):
- * - `MAX_SERIALIZED_CHARS = 65_536` (64 KiB). Both demo payloads (resume
- *   positions, recently-played) are measured as the raw stored string,
- *   exactly as returned by storage, BEFORE `JSON.parse`. Lengths
- *   `<= 65_536` decode normally; lengths `> 65_536` are refused WITHOUT
- *   calling `JSON.parse` and fall back fail-closed (resume: every lookup
- *   null; recent: empty list). The limit is inclusive and untrimmed.
- * - `MAX_RESUME_ENTRIES = 256`. A parsed resume object with more than 256
- *   own enumerable string keys — valid or not — is refused wholesale
- *   (fail-closed empty), not truncated. 256 keys decode normally.
- * - `MAX_OPAQUE_ID_CHARS = 256` code units (`String.length` semantics).
- *   Resume saves and recent records with longer ids are ignored (no write,
- *   no throw); seeded entries with longer ids are treated as absent while
- *   valid siblings still decode.
- * - `MAX_RECENTLY_PLAYED` stays 10 with the existing retention policy
- *   (most-recent-first, replay-to-front dedupe, load cap keeps the front).
- * - Writer refusal is deterministic and state-preserving: a resume save that
- *   would exceed the entry budget, the id cap, or the serialized cap is
- *   ignored with the prior stored state byte-identical; overwriting an
- *   existing id at capacity still works. Nothing is evicted implicitly and
- *   no partial write is left behind.
- * - Fail-closed reads never throw, never call `console.*` with raw values
- *   (or at all), and never touch unrelated storage keys. Versioned keys and
- *   the JSON shapes (`{id: seconds}`, `[{trackId, playedAt}]`) are unchanged.
- * - Resume ids are opaque OWN keys: `__proto__`, `constructor`, `toString`
- *   and friends round-trip as data, inherited members never read as saved
- *   time, and no read/write/clear mutates any prototype.
- *
- * Reconciliation: every ordinary fixture in the sibling protected suites is
- * orders of magnitude under these bounds (demo ids are <= 13 chars, payloads
- * < 1 KiB), so valid behavior is preserved bit-for-bit; LSB-U-16 replays
- * those shapes. Favorites decoding, queue/speed/volume stores, auth scopes,
- * telemetry and any new data store are explicitly outside this slice.
- *
- * CASE INDEX (stable IDs; LSB-B-* live in tests/player-local-state-bounds.spec.ts):
- * LSB-U-01 resume raw at/over the serialized cap, LSB-U-02 recent raw
- * at/over the cap, LSB-U-03 resume over-cap side-effect silence, LSB-U-04
- * recent over-cap side-effect silence, LSB-U-05 resume entry budget,
- * LSB-U-06 resume writer refusal at capacity, LSB-U-07 resume id lengths,
- * LSB-U-08 recent id lengths, LSB-U-09 inherited names read as null,
- * LSB-U-10 `__proto__` save/read round-trip, LSB-U-11 seeded hostile-key
- * map, LSB-U-12 clear of an inherited-only name writes nothing, LSB-U-13
- * malformed shapes fail closed, LSB-U-14 hostile numerics skipped,
- * LSB-U-15 writer output stays readable under the caps, LSB-U-16
- * reconciliation with protected fixtures, LSB-U-17 duplicate-heavy recent
- * payload, LSB-U-18 throwing/blocked storage retained.
- */
-
 const MAX_SERIALIZED_CHARS = 65_536;
 const MAX_RESUME_ENTRIES = 256;
 const MAX_OPAQUE_ID_CHARS = 256;
@@ -117,7 +50,6 @@ function throwingStorage(): TestStorage {
 	};
 }
 
-/** Storage whose `getItem` accessor itself throws (blocked-getter shape). */
 function getterThrowingStorage(backing: FakeStore): TestStorage {
 	return {
 		get getItem(): TestStorage['getItem'] {
@@ -128,12 +60,6 @@ function getterThrowingStorage(backing: FakeStore): TestStorage {
 	};
 }
 
-/**
- * Valid resume JSON of EXACTLY `totalChars` chars: the given numeric entries
- * plus one inert `pad` key (a string value, skipped as an invalid position)
- * sized to fill. `JSON.stringify` is deterministic here (`x` needs no
- * escaping), so the length is exact by construction.
- */
 function sizedResumeRaw(totalChars: number, entries: Record<string, number>): string {
 	const probe = JSON.stringify({ ...entries, pad: '' });
 	const fillerLength = totalChars - probe.length;
@@ -141,10 +67,6 @@ function sizedResumeRaw(totalChars: number, entries: Record<string, number>): st
 	return JSON.stringify({ ...entries, pad: 'x'.repeat(fillerLength) });
 }
 
-/**
- * Valid recent JSON of EXACTLY `totalChars` chars: the entry array plus
- * trailing JSON whitespace (valid input, still length-counted raw storage).
- */
 function sizedRecentRaw(
 	totalChars: number,
 	entries: { trackId: string; playedAt: number }[]

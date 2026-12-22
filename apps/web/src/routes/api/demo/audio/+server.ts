@@ -2,11 +2,6 @@ import type { RequestHandler } from './$types';
 import { audioCacheHeaders } from '#lib/player/cacheHeaders.js';
 import { syntheticBody } from '#lib/player/demoMedia.js';
 
-/**
- * Deterministic WAV media for player smoke tests. No provider, no R2, no auth.
- * `?track=<id>` selects distinct samples; byte ranges preserve WAV playback.
- */
-
 type ParsedRange = { start: number; end: number } | { unsatisfiable: true };
 
 function parseRange(header: string | null, len: number): ParsedRange | null {

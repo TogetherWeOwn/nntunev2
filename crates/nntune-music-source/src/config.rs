@@ -1,20 +1,13 @@
-//! Music-source settings: base URL + API key, plus client limits.
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::MusicSourceError;
 
-/// Per-request timeout default (the transport enforces it).
 pub const DEFAULT_TIMEOUT_MS: u32 = 15_000;
-/// Attempts per idempotent call, first try included.
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
-/// Simultaneous source jobs per key. The owner default is one.
 pub const DEFAULT_MAX_CONCURRENT_JOBS: u32 = 1;
 /// Job quality code for lossless 16-bit FLAC.
 pub const DEFAULT_QUALITY: u8 = 6;
 
-/// The source API key. It is never printed: `Debug` is redacted, there is
-/// no `Display` or `Serialize`, and the only accessor builds the header.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApiKey(String);
 
@@ -34,12 +27,10 @@ impl ApiKey {
         Ok(Self(key))
     }
 
-    /// `Authorization` header value.
     pub fn bearer_header(&self) -> String {
         format!("Bearer {}", self.0)
     }
 
-    /// Raw key bytes, for callback HMAC verification only.
     pub fn hmac_key(&self) -> &[u8] {
         self.0.as_bytes()
     }
@@ -51,7 +42,6 @@ impl std::fmt::Debug for ApiKey {
     }
 }
 
-/// Validated client settings. `Debug` hides the base URL and the key.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MusicSourceConfig {
     base_url: String,
@@ -75,7 +65,6 @@ impl std::fmt::Debug for MusicSourceConfig {
 }
 
 impl MusicSourceConfig {
-    /// Build from the two operator settings with default limits.
     pub fn from_settings(base_url: &str, api_key: &str) -> Result<Self, MusicSourceError> {
         Ok(Self {
             base_url: validate_base_url(base_url)?,
@@ -87,8 +76,6 @@ impl MusicSourceConfig {
         })
     }
 
-    /// Override limits. Out-of-range values are clamped, not rejected
-    /// (1..=120 s, 1..=5 attempts, 1..=16 jobs), so a typo cannot hammer the source.
     pub fn with_limits(
         mut self,
         timeout_ms: u32,
@@ -101,14 +88,11 @@ impl MusicSourceConfig {
         self
     }
 
-    /// Override the source's quality code sent with each job start.
     pub fn with_quality(mut self, quality: u8) -> Self {
         self.quality = quality;
         self
     }
 
-    /// Quality code sent with each job start (default
-    /// [`DEFAULT_QUALITY`], lossless 16-bit FLAC).
     pub fn quality(&self) -> u8 {
         self.quality
     }
@@ -122,24 +106,19 @@ impl MusicSourceConfig {
         &self.api_key
     }
 
-    /// Per-request timeout the transport must enforce (1..=120 s).
     pub fn timeout_ms(&self) -> u32 {
         self.timeout_ms
     }
 
-    /// Attempts per retryable call, first try included (1..=5).
     pub fn max_attempts(&self) -> u32 {
         self.max_attempts
     }
 
-    /// Simultaneous source jobs per key the caller's queue allows (1..=16).
     pub fn max_concurrent_jobs(&self) -> u32 {
         self.max_concurrent_jobs
     }
 }
 
-/// Accept only `https://host[:port][/path]`: no userinfo, query, fragment,
-/// whitespace or a non-public IP literal host.
 fn validate_base_url(raw: &str) -> Result<String, MusicSourceError> {
     let bad = |why| Err(MusicSourceError::InvalidConfig(why));
     let Some(rest) = raw.strip_prefix("https://") else {
@@ -156,8 +135,6 @@ fn validate_base_url(raw: &str) -> Result<String, MusicSourceError> {
     Ok(raw.trim_end_matches('/').to_owned())
 }
 
-/// A source-issued signed file URL: https, printable ASCII, no userinfo or
-/// fragment, public host. The query (the signature) is allowed.
 pub(crate) fn signed_url_is_safe(raw: &str) -> bool {
     let Some(rest) = raw.strip_prefix("https://") else {
         return false;
@@ -170,9 +147,6 @@ pub(crate) fn signed_url_is_safe(raw: &str) -> bool {
         && check_authority(authority).is_ok()
 }
 
-/// Whether two `https://` URLs share an origin: host compared without case,
-/// port defaulting to 443. Anything without a plain `https://host[:port]`
-/// authority (userinfo, other schemes) never matches.
 pub(crate) fn same_https_origin(a: &str, b: &str) -> bool {
     fn origin(raw: &str) -> Option<(String, u16)> {
         let rest = raw.strip_prefix("https://")?;
@@ -194,7 +168,6 @@ pub(crate) fn same_https_origin(a: &str, b: &str) -> bool {
     origin(a).is_some_and(|o| origin(b) == Some(o))
 }
 
-/// `host[:port]` must name a public DNS host or a public IP literal.
 /// DNS names are strict LDH labels whose last label starts with a letter,
 /// so nothing a WHATWG URL parser would read as an IPv4 address (`127.1`,
 /// `0x7f.1`, trailing dots, percent-escapes) gets through as a name.
@@ -269,6 +242,25 @@ mod tests {
     }
 
     #[test]
+    fn the_key_and_keyed_requests_cannot_be_printed() {
+        // Ambiguous, so a compile error, once a type gains a second impl.
+        trait Printable<Via> {
+            fn probe() {}
+        }
+        impl<T: ?Sized> Printable<()> for T {}
+        impl<T: ?Sized + std::fmt::Debug> Printable<u8> for T {}
+        trait Exported<Via> {
+            fn probe() {}
+        }
+        impl<T: ?Sized> Exported<()> for T {}
+        impl<T: ?Sized + std::fmt::Display> Exported<u8> for T {}
+        impl<T: ?Sized + serde::Serialize> Exported<u16> for T {}
+        let _ = <crate::transport::HttpRequest as Printable<_>>::probe;
+        let _ = <crate::transport::HttpRequest as Exported<_>>::probe;
+        let _ = <ApiKey as Exported<_>>::probe;
+    }
+
+    #[test]
     fn rejects_unsafe_base_urls() {
         for url in [
             "http://music.example.com",
@@ -282,7 +274,6 @@ mod tests {
             "https://intranet",
             "https://",
             "https://music.example.com/a b",
-            // Shapes a WHATWG parser reads as IPv4, or that hide a host.
             "https://127.1",
             "https://0x7f.0x0.0x0.0x1",
             "https://100.64.0.1.",

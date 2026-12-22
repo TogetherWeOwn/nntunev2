@@ -4,7 +4,7 @@ Shared structured worker log emitter and trace-ID propagation helper.
 Compiles for native targets **and** `wasm32-unknown-unknown` (Cloudflare
 Workers): it takes no Worker runtime imports — callers pass a unix-millis
 timestamp in and emit the rendered line through `console_log!` themselves.
-(Sources: crate docs `src/lib.rs:1-11`.)
+(Sources: crate docs `Cargo.toml:5-14`.)
 
 The normative contract lives in `../../docs/logging-standard.md`; this file
 pins what the emitter guarantees and cites the code. Adoption — which
@@ -25,71 +25,71 @@ six shared fields — no more, no fewer:
 | `event` | string | Worker-namespaced event name (legacy `stream` vocabulary excepted). |
 | `fields` | object | Flat map of string, number, boolean, or `null`; no nesting. |
 
-(Sources: record struct `src/lib.rs:467-474`, six-key render
-`src/lib.rs:507-530`, levels `src/lib.rs:65-93`, worker names
-`src/lib.rs:30-61`.)
+(Sources: record struct `src/lib.rs:421-428`, six-key render
+`src/lib.rs:461-484`, levels `src/lib.rs:49-77`, worker names
+`src/lib.rs:17-46`.)
 
 - `level` parses only the four lowercase names; anything else is `None`,
-  never coerced (`src/lib.rs:84-92`).
+  never coerced (`src/lib.rs:68-76`).
 - `worker` wire names are fixed (`api`, `ingest`, `mb`, `stream`); `parse`
   is for config/CLI surfaces, never for trusting a caller-supplied label
-  inside a record (`src/lib.rs:49-60`).
+  inside a record (`src/lib.rs:36-45`).
 - `event` must be non-empty, at most 96 chars, lowercase `[a-z0-9_.]`
   with no leading/trailing `.`/`_`. `api`, `ingest`, and `mb` events
   additionally require their `<worker>.` namespace prefix; `stream`
   keeps its legacy vocabulary with no dot required during migration
-  (`src/lib.rs:255-284`).
+  (`src/lib.rs:220-247`).
 - `fields` must be a JSON object whose values are flat primitives only;
-  nested objects and arrays are rejected (`src/lib.rs:423-447,452-461`).
+  nested objects and arrays are rejected (`src/lib.rs:377-401,406-415`).
 
 ## Trace-ID propagation
 
-- The header name is `x-trace-id` (`TRACE_HEADER`, `src/lib.rs:21`). The
+- The header name is `x-trace-id` (`TRACE_HEADER`, `src/lib.rs:9`). The
   same ID travels unchanged in downstream HTTP requests, queued messages,
-  and consumers (`src/lib.rs:19-20`).
+  and consumers (`src/lib.rs:7-8`).
 - A trace ID is exactly 32 lowercase hexadecimal characters (128 bits).
   Absent, short, long, uppercase, or non-hex values are invalid and must
-  never be trusted or logged (`src/lib.rs:138-147`).
+  never be trusted or logged (`src/lib.rs:121-130`).
 - At an inbound boundary, `resolve_trace_id` accepts the header value only
   when valid and otherwise generates a fresh ID; an invalid value is
-  dropped, never trusted or logged (`src/lib.rs:164-173`).
+  dropped, never trusted or logged (`src/lib.rs:144-153`).
 - Fresh IDs come from `getrandom` (Web Crypto via the `js` feature on
   wasm targets, OS RNG natively) and encode as 32 lowercase hex chars
-  (`src/lib.rs:149-162`).
+  (`src/lib.rs:132-142`).
 - If entropy is unavailable, a last-resort `f`-prefixed ID keeps the
   handler total instead of panicking the isolate; the fixed prefix marks
   the weakness so a flood of them points at the RNG, and a process-local
-  counter keeps IDs distinct on every target (`src/lib.rs:175-188`).
+  counter keeps IDs distinct on every target (`src/lib.rs:155-159`).
 - A built record exposes its trace via `trace_id()` (and its event via
-  `event()`) for downstream propagation (`src/lib.rs:532-542`).
+  `event()`) for downstream propagation (`src/lib.rs:486-494`).
 
 ## Privacy validation at construction
 
 Validation runs at construction: `LogRecord::new` checks the trace ID,
 the worker-namespaced event, and every field, so anything invalid is an
-`Err`, never a log line (`src/lib.rs:463-502`).
+`Err`, never a log line (`src/lib.rs:417-456`).
 
 - A `fields` key is banned when it names personal data or credentials:
   an `ip` path component (without flagging `ship_id`), a name component
   (`name`, `*_name`, known full-name variants), or any credential
-  fragment from the banned list (`src/lib.rs:286-358`). The list
+  fragment from the banned list (`src/lib.rs:249-318`). The list
   deliberately has no bare `payment` entry so `payment_id` stays loggable
-  (`src/lib.rs:311`).
+  (`src/lib.rs:273`).
 - A string value is rejected when it opens with a known credential prefix
   or embeds a `key=value` credential marker; benign labels such as
-  `task-queued` pass (`src/lib.rs:374-386`).
+  `task-queued` pass (`src/lib.rs:334-346`).
 - Email-shaped values (`addr@domain.tld`) are rejected as personal data
-  (`src/lib.rs:396-409`); dotted-quads of valid octets are rejected as
-  IPv4 (`src/lib.rs:388-394`); hex-colon literals are rejected as IPv6
+  (`src/lib.rs:356-366`); dotted-quads of valid octets are rejected as
+  IPv4 (`src/lib.rs:348-354`); hex-colon literals are rejected as IPv6
   while colon-joined operational refs (`nzb:sha256:…`, `12:00:00`) still
-  pass (`src/lib.rs:411-421`).
+  pass (`src/lib.rs:368-376`).
 - Failure variants name the offending key or event only — values are
   never echoed, so an error path cannot leak what it rejected
-  (`src/lib.rs:95-134`).
+  (`src/lib.rs:79-117`).
 - If a value must be represented for diagnosis but may hold secret or
   personal data, the caller substitutes the fixed `[REDACTED]` marker
   before logging; the emitter never invents redaction at the sink
-  (`REDACTED`, `src/lib.rs:26`).
+  (`REDACTED`, `src/lib.rs:14`).
 
 ## Caller-supplied timestamp boundary
 
@@ -98,10 +98,10 @@ takes `ts_millis` (unix millis — production workers pass their runtime
 clock, tests pass fixed values) and renders an RFC 3339 UTC timestamp
 ending in `Z` with millisecond precision (`2026-10-15T20:00:00.123Z`)
 via pure civil-date math with no date library, so native and wasm
-targets behave identically (`src/lib.rs:218-253,477-502`).
+targets behave identically (`src/lib.rs:189-218,431-456`).
 
 `to_json_line` returns one line with no trailing newline; the caller
-joins lines (`src/lib.rs:504-507`).
+joins lines (`src/lib.rs:458-461`).
 
 ## Checks
 

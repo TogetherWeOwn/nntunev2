@@ -189,8 +189,7 @@ base hits. Monitor overlay bytes along with WAL and provider usage.
    `USAGE` on `mb_pruned` and `SELECT` on their catalogue tables and
    track view using the live catalogue allowlist. Verify access through
    the view and role permissions on the backing table and checkpoint
-   separately. Set `MB_BACKEND=compact` on both test-site Workers.
-   Include the recording-only request
+   separately. Include the recording-only request
    fulfilment plans that resolve the release through the recording row.
    Run `ANALYZE` and check plans and p95 on representative and large
    releases using the usual Worker deadline.
@@ -205,60 +204,54 @@ base hits. Monitor overlay bytes along with WAL and provider usage.
 
 ## Live apply and rollback
 
-Use the [production release procedure](../../CONTRIBUTING.md#production-releases)
-and the [protected mirror workflow](../../.github/workflows/mb-replay-staging.yml).
-Use the reviewed SHA for staging and verify every bound reader build can use
-both layouts. The marker switches the reader query set in the same transaction
-as catalogue grants. Each replay outbox is bound to the schema it writes.
+The compact layout is off, and no workflow offers it:
+[`mb-mirror-release.yml`](../../.github/workflows/mb-mirror-release.yml) has no
+`compact-*` mode. The host's forced command holds those steps.
+Compact replay leaves those tables at the checkpoint of the switch, so the
+[search views](../../containers/mb-import/README.md#search-views-0077) would
+keep suggesting artists, albums and tracks from that day, and refreshing them
+would not help. It also refuses published edition titles, which the packed
+tracks cannot hold.
 
-1. Announce the UTC mirror window to the release coordinator and record
-   the enabled timer.
-   Install the exact reviewed forced command through the existing
-   [mirror host procedure](../../containers/mb-import/README.md#protected-staging-dispatch).
-   Dispatch `compact-pause`. If an hourly run is still in progress, let
-   it exit and dispatch again. Keep the export refresh applier inactive.
-   In the agreed window, before compact grants, record the bound reader
-   roles and their current grants in the private release receipt. Check
-   Hyperdrive binding identities and read the row catalogue's table and
-   schema ACLs and role memberships in a read-only session. Record each
-   bound role's effective access. Include `nntune_mb_production_reader`
-   in the compact grants and rollback proof if provisioning has completed.
-   If that role is absent, coordinate with rank 164 to hold the row-only
-   provisioner until the compact-layout grant path passes review and rehearsal.
-2. Take a fresh PlanetScale backup. Capture the matching replay store
-   and checkpoint while both appliers are quiet. On the temporary
-   provider restore, confirm the checkpoint and run affected lookups
-   through the actual reader roles. Rehearse switching back to the row
-   layout and reconciling its checkpoint with the saved replay store.
-   Record the written undo and the independent release review before
-   continuing. Check that the existing volume can hold the old and compact
-   catalogues, build scratch and WAL during the overlap.
-3. Use `compact-build` to build the sealed candidate and its replay
-   overlay. Check `compact-status` for matching checkpoints and
-   projected space. Confirm the reader inventory is current and pass the
-   digest to `compact-activate`. If a phase
-   loses the response, get a fresh status before retrying. Activation
-   keeps the timer paused. Try the reader probes using their serving
-   bindings and confirm their effective grants match the recorded scope.
-   Use a fresh digest with `compact-resume` and confirm
-   an hourly packet advances the compact checkpoint.
-4. Pause replay again and reconcile the advanced checkpoint. Record both
-   old and compact checkpoints. Use the fresh status digest with
-   `compact-retire` to reclaim disk from the former row tables. Resume
-   replay with a fresh digest. Verify both WAL settings and provider
-   usage before requesting the manual PlanetScale shrink. Perform the
-   provider restart in the announced window and verify replay after it.
-5. Watch lookup errors, latency, replay and provider disk usage for
-   30 minutes. Before retirement, rollback uses `compact-pause`, the
-   paired original replay store if the compact writer advanced,
-   `compact-undo` and `compact-resume`. After retirement, restore the
-   provider backup and the paired replay store together before resuming
-   the row layout. Restore the prior reader bindings if they changed,
-   verify grants against the pre-apply inventory, rerun the reader lookups
-   and confirm the next packet publishes.
-6. Record the protected workflow receipts, merge SHA, primary provisioned
-   and used bytes, and the displayed billable disk in the release record
-   and queue row after the watch.
+Before a workflow offers these modes, move the search views and every other
+reader of the row tables to the packed layout, give the packed tracks their
+edition titles, and decide how a new reader role gets its compact grants.
+Activation only copies them from roles that can already read every row table.
+
+**Save the replay store before `compact-activate`.** Until the first compact
+packet, `compact-undo` works with the store in place. After it, undo needs the
+store the row tables match, and no step keeps a copy. To go back before
+retirement, run `compact-pause`, put the saved store back, then run
+`compact-undo` and `compact-resume`; the row layout replays the packets since.
+After `compact-retire` the only way back is the provider backup restored with
+the store saved beside it.
+
+1. Record the production release evidence: exact checked and reviewed
+   code, green CI and the [production deploy](../ops.md#production-deploys)
+   it rode in on. Coordinate handback
+   with the hourly replay operator after their release watch. Record the enabled
+   timer, stop it during the approved write window, wait for the service
+   to exit and reconcile local and remote checkpoint digests. Keep the
+   refresh applier inactive.
+2. Back up the branch and pair the verified, restored copy with the
+   matching replay state. Rehearse the protected cutover and undo with
+   real reader permissions on the restored copy. Protect the previous
+   reader binding and checkpoint until the observation window closes.
+3. Run the approved protected cutover. Verify the new readers and their
+   query probes, then resume only the intended publisher and confirm a
+   packet advances the new checkpoint. If the chosen cutover shrinks the
+   existing volume, queue and apply PlanetScale's manual shrink during
+   the announced restart window. Its completion and the primary capacity
+   and usage metrics are separate from the SQL migration receipt.
+4. Watch health and errors for 30 minutes. On regression, pause the
+   publisher and restore the previous reader binding and writer
+   version together. Pair any database restore with its captured replay
+   state and replay forward from the matched checkpoint. Verify readers,
+   effective grants, capacity and resumed replay before closing rollback.
+5. Record the protected run, merge SHA, provider allocation in bytes and
+   the displayed billable quantity in the release evidence. The goal is met
+   when the primary is at the included 10 GB tier after the successful
+   apply and watch.
 
 [metrics]: https://planetscale.com/docs/api/reference/get_instant_branch_metrics
 [shrink]: https://planetscale.com/docs/postgres/cluster-configuration/disk-autoscaling#manually-shrinking

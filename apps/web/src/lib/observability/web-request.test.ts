@@ -1,6 +1,6 @@
 import { text } from '@sveltejs/kit';
 import { afterEach, expect, it, vi } from 'vitest';
-import { finishUnreferencedWebError } from './web-request.js';
+import { finishUnreferencedWebError, finishWebRequest, startWebRequest } from './web-request.js';
 
 const requestId = 'abcdef0123456789';
 const buildSha = 'a'.repeat(40);
@@ -50,4 +50,19 @@ it('passes successful asset responses and errors already handled by the hook thr
 		expect(await finishUnreferencedWebError(response, request, Date.now(), buildSha)).toBe(response);
 	}
 	expect(log).not.toHaveBeenCalled();
+});
+
+it('overrides weaker security headers a route set', () => {
+	vi.spyOn(console, 'log').mockImplementation(() => {});
+	const routeHeaders = {
+		'referrer-policy': 'unsafe-url', 'x-frame-options': 'SAMEORIGIN', 'strict-transport-security': 'max-age=0',
+		'permissions-policy': 'publickey-credentials-get=()'
+	};
+	const { headers } = finishWebRequest(new Response('page', { headers: routeHeaders }), startWebRequest(request), '/', buildSha);
+
+	expect(headers.get('referrer-policy')).toBe('no-referrer');
+	expect(headers.get('x-frame-options')).toBe('DENY');
+	expect(headers.get('strict-transport-security')).toMatch(/^max-age=31536000;/);
+	expect(headers.get('strict-transport-security')).not.toMatch(/preload/);
+	expect(headers.get('permissions-policy')).not.toMatch(/publickey-credentials/);
 });

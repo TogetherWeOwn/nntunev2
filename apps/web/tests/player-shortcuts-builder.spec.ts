@@ -58,8 +58,6 @@ test('mute persists across track changes', async ({ page }) => {
 	await page.keyboard.press('m');
 	await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.muted)).toBe(true);
 
-	// The track change recreates the keyed audio element; the now-playing
-	// assertion proves the new track rendered before mute is re-checked.
 	await page.keyboard.press('n');
 	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
 	await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.muted)).toBe(true);
@@ -75,9 +73,6 @@ test('mute shortcut follows native control changes', async ({ page }) => {
 	});
 	const audio = page.getByTestId('demo-audio');
 
-	// Muting through native controls fires volumechange, which the
-	// shortcut state must absorb so the next `m` unmutes instead of
-	// re-applying stale state.
 	await audio.evaluate((el: HTMLAudioElement) => {
 		el.muted = true;
 	});

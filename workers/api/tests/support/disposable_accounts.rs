@@ -1,4 +1,3 @@
-//! Committed account fixtures for tests that need multiple database sessions.
 use tokio_postgres::{Client, Config, NoTls};
 
 pub async fn connect_guarded() -> Result<Client, tokio_postgres::Error> {

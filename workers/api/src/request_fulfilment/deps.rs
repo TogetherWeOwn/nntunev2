@@ -1,11 +1,32 @@
-//! The dependency set the entry points and the worker run against.
-
 use nntune_music_source::MusicSource;
 
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
 use super::memory::{FakeIngest, MemoryMirror, MemorySource, MemoryStore};
 use super::{FulfilmentSettings, FulfilmentStore, IngestHandoff, Mirror};
 
+pub trait MatchDeps {
+    type Source: MusicSource;
+    type Mirror: Mirror;
+    fn settings(&self) -> &FulfilmentSettings;
+    fn source(&self) -> &Self::Source;
+    fn mirror(&self) -> &Self::Mirror;
+}
+
+impl<D: FulfilmentDeps> MatchDeps for D {
+    type Source = D::Source;
+    type Mirror = D::Mirror;
+    fn settings(&self) -> &FulfilmentSettings {
+        FulfilmentDeps::settings(self)
+    }
+    fn source(&self) -> &Self::Source {
+        FulfilmentDeps::source(self)
+    }
+    fn mirror(&self) -> &Self::Mirror {
+        FulfilmentDeps::mirror(self)
+    }
+}
+
+#[allow(async_fn_in_trait)]
 pub trait FulfilmentDeps {
     type Source: MusicSource;
     type Store: FulfilmentStore;
@@ -16,18 +37,15 @@ pub trait FulfilmentDeps {
     fn store(&self) -> &Self::Store;
     fn mirror(&self) -> &Self::Mirror;
     fn ingest(&self) -> &Self::Ingest;
-    /// The completion callback URL sent with each fetch, if mounted.
     fn callback_url(&self) -> Option<String> {
         None
     }
-    /// Trusted wall-clock seconds, read for each signed link as it arrives;
-    /// `None` uses the tick's start.
     fn now_unix(&self) -> Option<u64> {
         None
     }
+    async fn delay(&self, secs: u64);
 }
 
-/// Every fake wired together, with settings the test controls.
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
 #[derive(Default)]
 pub struct MemoryDeps {
@@ -36,8 +54,8 @@ pub struct MemoryDeps {
     pub store: MemoryStore,
     pub mirror: MemoryMirror,
     pub ingest: FakeIngest,
-    /// Trusted clock reads, last first; the final one repeats.
     pub clock: std::cell::RefCell<Vec<u64>>,
+    pub cut_off: std::cell::RefCell<Vec<u64>>,
 }
 
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
@@ -65,5 +83,8 @@ impl FulfilmentDeps for MemoryDeps {
         let mut clock = self.clock.borrow_mut();
         let last = clock.last().copied();
         (clock.len() > 1).then(|| clock.pop()).flatten().or(last)
+    }
+    async fn delay(&self, secs: u64) {
+        self.cut_off.borrow_mut().push(secs);
     }
 }

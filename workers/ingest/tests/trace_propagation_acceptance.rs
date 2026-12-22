@@ -1,16 +1,3 @@
-//! Acceptance tests: ingest trace-ID propagation through queued work.
-//!
-//! Pins the runtime contract from `docs/logging-standard.md`: the validated
-//! inbound `x-trace-id` rides in the queue message, survives serialization,
-//! and a consumer receiving a valid ID MUST NOT replace it; messages enqueued
-//! before tracing existed still decode (as untraced) so the consumer can mint
-//! a root trace instead of failing. The ingest emitter renders the
-//! `ingest.*`-namespaced six-key envelope.
-//!
-//! These tests touch `QueueMsg::trace_id` and the shared emitter, so they fail
-//! without the worker-logging runtime and pass with it. No live Queue, no
-//! network: messages are serialized in memory.
-
 use nntune_ingest::queue::QueueMsg;
 use nntune_logging::{fields_from_json, Level, LogRecord, Worker};
 

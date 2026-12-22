@@ -1,38 +1,6 @@
-//! WebAuthn attestation/assertion signature verification.
-//!
-//! Scope (fail-closed): COSE ES256 (-7, P-256) and EdDSA (-8) credential
-//! public keys; attestation formats `none` and `packed` *self-attestation*
-//! only. `x5c` certificate chains are rejected — no attestation-CA trust
-//! store ships in this slice, so accepting one would be unverifiable.
-//! Everything else (unknown fmt/alg/kty, malformed CBOR, extensions
-//! tricks) maps to the single generic [`WebAuthnError::Invalid`].
-//!
-//! Enforced on every ceremony:
-//! - `clientDataJSON.type` is exactly `webauthn.create`/`webauthn.get`,
-//!   `challenge` constant-time-equals the server-issued challenge,
-//!   `origin` constant-time-equals the configured canonical origin, and
-//!   `crossOrigin` is absent or false.
-//! - `authenticatorData.rpIdHash == SHA-256(rp_id)` and both the
-//!   user-present (UP) and user-verified (UV) flags are set. RP policy:
-//!   user verification is **required**. A passkey is the
-//!   only primary factor and login is usernameless, so a presence-only tap
-//!   would make a found or stolen roaming key a complete login. The web
-//!   client requests `userVerification: "required"` to match; authenticators
-//!   that cannot verify the user (no PIN/biometric) are refused. The BE/BS
-//!   (backup eligible/state) bits are deliberately not recorded: nothing in
-//!   the product branches on synced-vs-device-bound credentials yet.
-//! - Sign-count clone detection: when either counter is nonzero, the
-//!   presented counter must be strictly greater than the stored counter.
-//!
-//! Stored credential public keys are the raw COSE_Key CBOR bytes exactly
-//! as they appeared in the attested credential data (never re-encoded).
-//! This module is pure: challenge single-use claims and sign-count row
-//! updates belong to the caller (`auth`/`handlers`).
-
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-/// Max attestation/authenticator payload accepted (bounds CBOR work).
 const MAX_INPUT_BYTES: usize = 16 * 1024;
 /// authenticatorData flag bits (WebAuthn §6.1).
 const FLAG_USER_PRESENT: u8 = 0x01;
@@ -41,34 +9,25 @@ const FLAG_BACKUP_ELIGIBLE: u8 = 0x08;
 const FLAG_BACKUP_STATE: u8 = 0x10;
 const FLAG_ATTESTED_CREDENTIAL_DATA: u8 = 0x40;
 const FLAG_EXTENSION_DATA: u8 = 0x80;
-/// Max CBOR nesting depth accepted.
 const MAX_CBOR_DEPTH: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebAuthnError {
-    /// The one generic failure: never distinguish forgery from malformed
-    /// input (no ceremony oracle).
     Invalid,
 }
 
-/// Server-side ceremony expectations, pinned from Worker config.
 pub struct Expect<'a> {
     pub rp_id: &'a str,
     pub origin: &'a str,
-    /// The base64url challenge string issued for this ceremony.
     pub challenge: &'a str,
 }
 
-/// A credential extracted from a verified attestation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegisteredCredential {
     pub cred_id: Vec<u8>,
-    /// Raw COSE_Key CBOR bytes; store verbatim in `webauthn_credentials`.
     pub public_key_cose: Vec<u8>,
     pub sign_count: u32,
 }
-
-// --- Minimal bounded CBOR -----------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
 enum Cbor {
@@ -126,7 +85,6 @@ fn cbor_read_arg(bytes: &[u8], pos: &mut usize, info: u8) -> Result<u64, WebAuth
         25 => take(bytes, pos, 2),
         26 => take(bytes, pos, 4),
         27 => take(bytes, pos, 8),
-        // Indefinite lengths and reserved values: reject.
         _ => Err(WebAuthnError::Invalid),
     }
 }
@@ -189,7 +147,6 @@ fn cbor_parse_at(bytes: &[u8], pos: &mut usize, depth: usize) -> Result<Cbor, We
             let mut entries = Vec::with_capacity(count);
             for _ in 0..count {
                 let k = cbor_parse_at(bytes, pos, depth + 1)?;
-                // Duplicate keys make map semantics ambiguous: reject.
                 if entries.iter().any(|(existing, _)| *existing == k) {
                     return Err(WebAuthnError::Invalid);
                 }
@@ -213,7 +170,6 @@ fn cbor_parse_at(bytes: &[u8], pos: &mut usize, depth: usize) -> Result<Cbor, We
     }
 }
 
-/// Parse a complete CBOR document; trailing bytes are an error.
 fn cbor_parse(bytes: &[u8]) -> Result<Cbor, WebAuthnError> {
     let mut pos = 0usize;
     let value = cbor_parse_at(bytes, &mut pos, 0)?;
@@ -234,8 +190,6 @@ fn map_get_int(map: &[(Cbor, Cbor)], key: i64) -> Option<&Cbor> {
         .find(|(k, _)| k.as_int() == Some(key))
         .map(|(_, v)| v)
 }
-
-// --- COSE keys ----------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CoseKey {
@@ -274,7 +228,6 @@ fn parse_cose_key(bytes: &[u8]) -> Result<CoseKey, WebAuthnError> {
                 .ok_or(WebAuthnError::Invalid)?;
             let x: [u8; 32] = x.try_into().map_err(|_| WebAuthnError::Invalid)?;
             let y: [u8; 32] = y.try_into().map_err(|_| WebAuthnError::Invalid)?;
-            // Reject points not on P-256 (also rejects the identity).
             let point = p256::Sec1Point::from_affine_coordinates(
                 &p256::FieldBytes::from(x),
                 &p256::FieldBytes::from(y),
@@ -327,8 +280,6 @@ fn verify_signature(key: &CoseKey, message: &[u8], signature: &[u8]) -> Result<(
     }
 }
 
-// --- clientDataJSON / authenticatorData ---------------------------------------
-
 fn ct_eq_str(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).unwrap_u8() == 1
 }
@@ -369,7 +320,6 @@ fn parse_auth_data(
     expect: &Expect<'_>,
     attested: bool,
 ) -> Result<AuthData, WebAuthnError> {
-    // rpIdHash(32) || flags(1) || signCount(4 BE) || [attested credential data]
     if bytes.len() < 37 {
         return Err(WebAuthnError::Invalid);
     }
@@ -412,10 +362,8 @@ fn parse_auth_data(
     let mut pos = cred_id_end;
     let cose = cbor_parse_at(bytes, &mut pos, 0)?;
     verify_extension_data(flags, &bytes[pos..])?;
-    // The stored bytes are the exact CBOR slice (never re-encoded).
     let public_key_cose = bytes[cred_id_end..pos].to_vec();
     drop(cose);
-    // Reject keys we cannot verify with, right at registration.
     parse_cose_key(&public_key_cose)?;
     Ok(AuthData {
         sign_count,
@@ -435,12 +383,6 @@ fn signed_message(auth_data: &[u8], client_data_json: &[u8]) -> Vec<u8> {
     msg
 }
 
-// --- Ceremonies -----------------------------------------------------------------
-
-/// Verify a registration attestation (`fmt=none` or packed self-attestation)
-/// and extract the credential to store. The caller must still claim the
-/// challenge via `auth::consume_challenge_atomically` — this function proves
-/// the authenticator's statements, not single-use.
 pub fn verify_attestation(
     attestation_object: &[u8],
     client_data_json: &[u8],
@@ -461,8 +403,6 @@ pub fn verify_attestation(
     let att_stmt = map_get_text(map, "attStmt")
         .and_then(Cbor::as_map)
         .ok_or(WebAuthnError::Invalid)?;
-    // `authData` is borrowed from the parsed CBOR; copy so the owned
-    // credential does not depend on the parse tree.
     let auth_data_bytes = auth_data_bytes.to_vec();
     let parsed = parse_auth_data(&auth_data_bytes, expect, true)?;
     let credential = parsed.attested.ok_or(WebAuthnError::Invalid)?;
@@ -473,7 +413,6 @@ pub fn verify_attestation(
             }
         }
         "packed" => {
-            // Self-attestation only: an x5c chain cannot be validated here.
             if map_get_text(att_stmt, "x5c").is_some() {
                 return Err(WebAuthnError::Invalid);
             }
@@ -498,10 +437,6 @@ pub fn verify_attestation(
     Ok(credential)
 }
 
-/// Verify an authentication assertion against the stored COSE public key.
-/// Returns the presented sign count (the caller persists it with a
-/// conditional row update). Clone detection: when either counter is
-/// nonzero the presented counter must strictly increase.
 pub fn verify_assertion(
     public_key_cose: &[u8],
     stored_sign_count: u32,
@@ -521,8 +456,7 @@ pub fn verify_assertion(
         &signed_message(authenticator_data, client_data_json),
         signature,
     )?;
-    // Counterless authenticators always present 0; only a replayed/cloned
-    // counter is evidence of cloning.
+    // Authenticators without a counter always report 0 (WebAuthn §6.1.1).
     if (parsed.sign_count != 0 || stored_sign_count != 0) && parsed.sign_count <= stored_sign_count
     {
         return Err(WebAuthnError::Invalid);
@@ -530,7 +464,6 @@ pub fn verify_assertion(
     Ok(parsed.sign_count)
 }
 
-// Typed decoding rejects duplicate security fields and accepts unknown fields.
 #[derive(serde::Deserialize)]
 struct ClientData {
     #[serde(rename = "type")]
@@ -543,7 +476,6 @@ struct ClientData {
 
 fn verify_extension_data(flags: u8, bytes: &[u8]) -> Result<(), WebAuthnError> {
     if flags & FLAG_EXTENSION_DATA == 0 {
-        // Assertions retain their signed opaque suffix when no extensions are declared.
         return if flags & FLAG_ATTESTED_CREDENTIAL_DATA != 0 && !bytes.is_empty() {
             Err(WebAuthnError::Invalid)
         } else {
@@ -573,7 +505,6 @@ mod tests {
         }
     }
 
-    // --- tiny CBOR encoder (fixtures only) ---
     fn enc_head(major: u8, v: u64, out: &mut Vec<u8>) {
         let m = major << 5;
         if v < 24 {
@@ -643,7 +574,7 @@ mod tests {
         out.push(flags);
         out.extend_from_slice(&sign_count.to_be_bytes());
         if let Some((cred_id, cose)) = attested {
-            out.extend_from_slice(&[0u8; 16]); // AAGUID
+            out.extend_from_slice(&[0u8; 16]);
             out.extend_from_slice(&(cred_id.len() as u16).to_be_bytes());
             out.extend_from_slice(cred_id);
             out.extend_from_slice(cose);
@@ -754,7 +685,7 @@ mod tests {
     #[test]
     fn attestation_rejects_weak_ed25519_keys() {
         let mut weak_key = [0; 32];
-        weak_key[0] = 1; // Compressed Edwards identity point.
+        weak_key[0] = 1;
         let mut cose = vec![0xa4, 1, 1, 3, 0x27, 0x20, 6, 0x21];
         enc_bytes(&weak_key, &mut cose);
         let auth = auth_data(0x45, 0, Some((b"cred-weak", &cose)));
@@ -784,14 +715,11 @@ mod tests {
         let cd = client_data("webauthn.get", CHALLENGE, ORIGIN);
         let sig: EsSignature = sk.sign(&signed_message(&auth, &cd));
         let der = sig.to_der();
-        // Stored counter already at the presented value: clone/replay.
         assert!(verify_assertion(&cose, 41, &auth, &cd, der.as_bytes(), &expect()).is_err());
-        // Tampered signature.
         let mut bad = der.as_bytes().to_vec();
         let last = bad.len() - 1;
         bad[last] ^= 0x01;
         assert!(verify_assertion(&cose, 40, &auth, &cd, &bad, &expect()).is_err());
-        // Counterless authenticator (0/0) is allowed.
         let auth0 = auth_data(0x05, 0, None);
         let sig0: EsSignature = sk.sign(&signed_message(&auth0, &cd));
         assert_eq!(
@@ -804,19 +732,16 @@ mod tests {
     fn assertion_rejects_wrong_rp_and_missing_user_presence() {
         let (sk, cose) = es256_keypair();
         let cd = client_data("webauthn.get", CHALLENGE, ORIGIN);
-        // UP flag cleared.
         let auth = auth_data(0x00, 5, None);
         let sig: EsSignature = sk.sign(&signed_message(&auth, &cd));
         assert!(
             verify_assertion(&cose, 0, &auth, &cd, sig.to_der().as_bytes(), &expect()).is_err()
         );
-        // UV without UP is still not a presence-checked ceremony.
         let auth = auth_data(0x04, 5, None);
         let sig: EsSignature = sk.sign(&signed_message(&auth, &cd));
         assert!(
             verify_assertion(&cose, 0, &auth, &cd, sig.to_der().as_bytes(), &expect()).is_err()
         );
-        // Signed for a different RP.
         let mut auth = Vec::new();
         auth.extend_from_slice(&Sha256::digest(b"other.example.com"));
         auth.push(0x05);
@@ -827,22 +752,16 @@ mod tests {
         );
     }
 
-    /// RP policy: user verification is required. The
-    /// passkey is the only primary factor and login is usernameless, so a
-    /// presence-only tap (UP=1, UV=0) must never authenticate: a found or
-    /// stolen roaming key would otherwise be a complete login.
     #[test]
     fn assertion_requires_user_verification() {
         let (sk, cose) = es256_keypair();
         let cd = client_data("webauthn.get", CHALLENGE, ORIGIN);
-        // Presence-only (UP) with a valid signature and counter: rejected.
         let up_only = auth_data(0x01, 41, None);
         let sig: EsSignature = sk.sign(&signed_message(&up_only, &cd));
         assert_eq!(
             verify_assertion(&cose, 40, &up_only, &cd, sig.to_der().as_bytes(), &expect()),
             Err(WebAuthnError::Invalid)
         );
-        // The identical ceremony with UP|UV verifies (the only delta is UV).
         let up_uv = auth_data(0x05, 41, None);
         let sig: EsSignature = sk.sign(&signed_message(&up_uv, &cd));
         assert_eq!(
@@ -855,8 +774,6 @@ mod tests {
     fn attestation_requires_user_verification() {
         let (_sk, cose) = es256_keypair();
         let cd = client_data("webauthn.create", CHALLENGE, ORIGIN);
-        // AT|UP without UV: a credential created by a presence-only tap
-        // is refused at enrollment, so it can never exist to be asserted.
         let up_only = auth_data(0x41, 0, Some((b"cred-uv-0", &cose)));
         let obj = attestation("none", &up_only, empty_map());
         assert_eq!(
@@ -907,7 +824,6 @@ mod tests {
 
     #[test]
     fn cbor_rejects_duplicate_keys_trailing_bytes_and_floats() {
-        // Controls: the same shapes without the defect parse.
         assert!(cbor_parse(&[0xa2, 0x01, 0x01, 0x02, 0x02]).is_ok());
         assert_eq!(cbor_parse(&[0x01]), Ok(Cbor::Int(1)));
         assert_eq!(cbor_parse(&[0xf5]), Ok(Cbor::Simple(21)));
@@ -918,7 +834,6 @@ mod tests {
                 &[0xa2, 0x61, 0x61, 0x01, 0x61, 0x61, 0x02],
             ),
             ("trailing byte", &[0x01, 0x00]),
-            // +0.0: would otherwise fit the simple-value branch.
             ("half float", &[0xf9, 0x00, 0x00]),
             ("single float", &[0xfa, 0x3f, 0x80, 0x00, 0x00]),
             ("double float", &[0xfb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0]),
@@ -936,13 +851,11 @@ mod tests {
             verify_attestation(&attestation("none", auth, empty_map()), &cd, &expect())
                 .map(|c| c.cred_id)
         };
-        // Largest permitted id registers.
         let max_id = vec![0x11u8; 1024];
         assert_eq!(
             register(&auth_data(0x45, 0, Some((&max_id, &cose)))),
             Ok(max_id)
         );
-        // Zero-length and over-cap ids.
         for id in [Vec::new(), vec![0x11u8; 1025]] {
             assert_eq!(
                 register(&auth_data(0x45, 0, Some((&id, &cose)))),
@@ -951,17 +864,14 @@ mod tests {
                 id.len()
             );
         }
-        // Id runs to the end of authData: no room for the COSE key.
         assert_eq!(
             register(&auth_data(0x45, 0, Some((b"cred-x", &[])))),
             Err(WebAuthnError::Invalid)
         );
-        // Registration without the attested-credential (AT) flag.
         assert_eq!(
             register(&auth_data(0x05, 0, None)),
             Err(WebAuthnError::Invalid)
         );
-        // Assertion carrying the AT flag, otherwise validly signed.
         let (sk, cose) = es256_keypair();
         let cd = client_data("webauthn.get", CHALLENGE, ORIGIN);
         let auth = auth_data(0x45, 41, None);

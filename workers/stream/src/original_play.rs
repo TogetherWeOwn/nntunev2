@@ -1,11 +1,3 @@
-//! Off-route original-media response driver. This does not install a source
-//! service, account supplier or public miss path. Authorize before resolving
-//! the private source; the API remains its sole envelope/key/DB owner.
-//!
-//! Pulling verified media is not delivery. The response adapter acknowledges
-//! only bytes accepted by its writer, then finishes or drops this response.
-//! Drop settles a partial interval once, with no cache fill or further I/O.
-
 use std::{
     future::{poll_fn, Future},
     pin::pin,
@@ -31,9 +23,6 @@ use crate::{
     response_delivery::OrderedDelivery,
 };
 
-/// A verified v2 authority, obtained before any private source lookup. The
-/// source resolver and account supplier must recheck it after their awaits.
-/// No public source wire protocol is defined by this in-process seam.
 pub struct OriginalAuthorization {
     grant: Grant,
 }
@@ -57,23 +46,10 @@ pub fn authorize_original(
     Ok(OriginalAuthorization { grant })
 }
 
-/// Request clock and wakeable cancellation/deadline authority. `poll_cancel`
-/// must wake at the grant expiry as well as abort/operation deadlines. The
-/// eventual account supplier still enforces its own <=20 s operation timer.
 pub trait OriginalControl: AsyncReadControl {
     fn now_unix(&self) -> u64;
 }
 
-/// Ordered response output, not an account receipt or a readable-stream pull.
-/// `poll_write` acknowledges a positive prefix only after the sink accepts it;
-/// pending or failed writes acknowledge nothing and must never be retried with
-/// another chunk. Each pending method registers the waker. `poll_cancel` must
-/// observe a disconnected reader even while no write is in flight or close is
-/// pending, but must not treat our successful close as disconnect. `abort` is
-/// synchronous, idempotent and never drains, retries or releases account capacity.
-///
-/// A successful write is sink acceptance, not proof of remote TCP receipt.
-/// Concrete runtime behavior still needs actual Worker/abort qualification.
 pub trait OriginalWriter {
     fn poll_cancel(&mut self, cx: &mut Context<'_>) -> Poll<SourceError>;
     fn poll_write(
@@ -143,10 +119,6 @@ impl OriginalAuthorization {
         Ok(())
     }
 
-    /// Prepare HTTP metadata from an already authenticated, track-bound
-    /// source. Call `check` after source resolution and before preparing it.
-    /// An unavailable source is not proof of an unknown catalogue track; this
-    /// seam never derives a 404 from an article or source error.
     pub fn prepare<'a, C: OriginalControl>(
         self,
         source: &'a OriginalSource,
@@ -157,12 +129,6 @@ impl OriginalAuthorization {
         self.plan(source, range_header, control)?.bind(source, sink)
     }
 
-    /// Prepare a response whose source can move into a request-lifetime task.
-    /// No article is opened until its pump is polled. Metadata and range checks
-    /// are shared with the borrowed response, not repeated after scheduling.
-    /// Accept a source value or the supplier's existing request-local `Rc`:
-    /// sharing preserves the validated allocation without a deep clone/relookup.
-    /// Transport and control dependencies must still be owned by the task.
     pub fn prepare_owned<C: OriginalControl>(
         self,
         source: impl Into<Rc<OriginalSource>>,
@@ -258,9 +224,6 @@ impl OriginalPlan {
     }
 }
 
-/// Retained immutable source and checked response plan; no self-referential
-/// reader or second source lookup. Move this into a task after returning its
-/// channel. Dropping an unstarted plan performs no I/O and reports no delivery.
 pub struct OwnedOriginalPlay {
     source: Rc<OriginalSource>,
     plan: OriginalPlan,
@@ -279,9 +242,6 @@ impl OwnedOriginalPlay {
         self.plan.selected.len()
     }
 
-    /// Own the response and writer even before the first poll; borrow only the
-    /// enclosing task's transport/control/sink. Drop/error settles the same
-    /// acknowledged-prefix interval as the borrowed pump, with no drain.
     pub fn pump<'p, T, C, W>(
         self,
         transport: &'p mut T,
@@ -305,9 +265,6 @@ impl OwnedOriginalPlay {
         )
     }
 
-    /// Retain every request input before scheduling, including an abort guard
-    /// for an unpolled task. Shared source ownership alone is not sufficient:
-    /// callers must supply owned transport/control dependencies for a static task.
     pub fn pump_owned<T, C, W, S>(
         self,
         mut transport: T,
@@ -371,8 +328,6 @@ impl<C: OriginalControl> AsyncReadControl for AuthorizedControl<'_, C> {
     }
 }
 
-/// HTTP metadata plus a lazy verified body. No runtime is installed yet:
-/// actual Worker enqueue/abort behavior must be separately qualified.
 pub struct OriginalPlay<'a> {
     pub status: u16,
     pub headers: Vec<(String, String)>,
@@ -387,10 +342,6 @@ pub struct OriginalPlay<'a> {
 }
 
 impl<'a> OriginalPlay<'a> {
-    /// Own the writer until a successful close. Only one bounded slice and one
-    /// write may be in flight; no next article is fetched under backpressure.
-    /// Cancellation wins ready races, and dropping even an unpolled pump aborts
-    /// its writer. Failed/uncertain writes are never retried or acknowledged.
     pub fn pump<'p, T, C, W>(
         self,
         transport: &'p mut T,
@@ -479,9 +430,6 @@ impl<'a> OriginalPlay<'a> {
         self.finish()
     }
 
-    /// Fetch at most the next output article slice. Before another pull, the
-    /// writer must acknowledge the entire previous slice, or drop/abort the
-    /// response after a partial write. Never count the fetched bytes here.
     pub async fn next<T: AsyncArticleSource, C: OriginalControl>(
         &mut self,
         transport: &mut T,
@@ -502,9 +450,6 @@ impl<'a> OriginalPlay<'a> {
         Ok(bytes)
     }
 
-    /// Acknowledge only the ordered prefix actually accepted by the response
-    /// writer. On writer failure, acknowledge its accepted prefix, then drop.
-    /// This API cannot infer delivery from an account receipt or a pull.
     pub fn written(&mut self, bytes: usize) -> Result<(), SourceError> {
         if self.stopped || self.delivery.acknowledge(bytes).is_err() {
             self.stopped = true;
@@ -517,8 +462,6 @@ impl<'a> OriginalPlay<'a> {
         self.delivery.accepted()
     }
 
-    /// No drain, cache publication or account release. Drop reports exactly
-    /// the acknowledged bytes even when completion is refused.
     pub fn finish(self) -> Result<(), SourceError> {
         if self.stopped || !self.delivery.complete() {
             return Err(SourceError::Transport);

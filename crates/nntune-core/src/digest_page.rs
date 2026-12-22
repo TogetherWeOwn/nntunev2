@@ -1,15 +1,6 @@
-//! Canonical page encoding only: neither these bytes nor their hash confer
-//! origin enrollment, publication eligibility, or authority to serve media.
-//!
-//! The eventual origin builder must derive entries exclusively from its owned
-//! sealer. A verifier must compare a page against an independently trusted row
-//! before parsing it; hashing provider bytes here cannot create that row.
-
 use crate::{digest_context::is_uuid_v4, digest_geometry::DigestGeometry};
 use sha2::{Digest, Sha256};
 
-/// Encode the unique page partition for trusted geometry. Inputs to this
-/// utility are not authenticated, and its output is not an enrolled manifest.
 pub fn encode_page(
     geometry: DigestGeometry,
     map_id: &[u8; 16],

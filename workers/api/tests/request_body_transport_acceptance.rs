@@ -1,111 +1,3 @@
-//! Acceptance tests: a request-body *transport* failure must be rejected
-//! before handler dispatch — never converted into an empty or truncated
-//! body that the handlers then act on.
-//!
-//! Defect being pinned (in the Worker entry's body read): a body-stream
-//! setup error currently falls through as an empty body and a chunk error
-//! breaks the read loop, dispatching whatever partial bytes arrived. An
-//! empty body is *meaningful* downstream (bodyless session routes act on
-//! the cookie alone), so a swallowed transport failure can invoke the
-//! handler, store writes, the mailer, or the dialer on input the client
-//! never successfully sent.
-//! No production failure or exploit is claimed; the static control flow is
-//! the defect.
-//!
-//! This suite pins the landed seam: `BodyReadError`, `BodyChunkStream`,
-//! `BodySource`, `collect_body`, and `dispatch_collected` in `worker_entry`,
-//! imported below. Do not weaken these pins to make a change pass.
-//!
-//! Run only this file:
-//!   `cargo test --locked --manifest-path workers/api/Cargo.toml \
-//!     --test request_body_transport_acceptance`
-//!
-//! ## Pinned seam surface
-//!
-//! In `nntune_api::worker_entry`:
-//!
-//! ```ignore
-//! /// Opaque chunk-read failure. Carries no message by construction, so no
-//! /// internal/runtime error detail can ever reach a response body.
-//! #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-//! pub struct BodyReadError;
-//!
-//! /// One pollable source of body chunks (std-only so fake streams are
-//! /// native-testable; the Worker adapter wraps the runtime byte stream
-//! /// and maps every runtime chunk error to `BodyReadError`).
-//! pub trait BodyChunkStream {
-//!     fn poll_next_chunk(
-//!         &mut self,
-//!         cx: &mut std::task::Context<'_>,
-//!     ) -> std::task::Poll<Option<Result<Vec<u8>, BodyReadError>>>;
-//! }
-//!
-//! /// Where the body comes from, classified by the Worker entry using the
-//! /// actual workers-rs contract:
-//! /// - `Bodyless`: the edge request has no body at all
-//! ///   (`req.inner().body().is_none()`) — a legitimate bodyless request
-//! ///   (e.g. GET/DELETE, or a POST sent without a body).
-//! /// - `SetupFailed`: a body IS present but obtaining its stream failed
-//! ///   (`req.stream()` returned `Err`).
-//! /// - `Stream(s)`: a body is present and its stream was obtained.
-//! pub enum BodySource<S> {
-//!     Bodyless,
-//!     SetupFailed,
-//!     Stream(S),
-//! }
-//!
-//! /// The collection decision. Only `Complete` may reach the handlers.
-//! #[derive(Debug, PartialEq, Eq)]
-//! pub enum CollectedBody {
-//!     Complete(Vec<u8>),
-//!     Oversized,
-//!     TransportFailure,
-//! }
-//!
-//! /// Collect one request body with the existing hard cap
-//! /// (`handlers::MAX_BODY_BYTES`, the single source of truth — no second
-//! /// size constant). Rules:
-//! /// - `declared_len` is the parsed `Content-Length` (`None` when absent
-//! ///   or unparsable). `Some(len) if len > MAX` is `Oversized` and the
-//! ///   stream must not be polled at all.
-//! /// - `Bodyless` is `Complete(vec![])`; an empty stream is too (an
-//! ///   explicitly sent empty body stays valid input).
-//! /// - `SetupFailed` is `TransportFailure`.
-//! /// - Any chunk `Err` is `TransportFailure`, however many valid bytes
-//! ///   (even a complete valid JSON document) arrived before it. Partial
-//! ///   bytes are dropped, never returned.
-//! /// - Buffering is bounded: once the cap is exceeded the result is
-//! ///   `Oversized` and collection stops pulling chunks.
-//! /// - `Poll::Pending` is awaited, never treated as end-of-body.
-//! pub async fn collect_body<S: BodyChunkStream>(
-//!     declared_len: Option<usize>,
-//!     source: BodySource<S>,
-//! ) -> CollectedBody;
-//!
-//! /// The dispatch gate. `Complete(bytes)` replaces `request.body` with
-//! /// exactly `bytes` and invokes `handler` once. `Oversized` and
-//! /// `TransportFailure` invoke NOTHING and answer the handlers' existing
-//! /// uniform pre-routing rejection: status 400, body
-//! /// `{"code":"invalid_request","message":"invalid request","retryable":false}`,
-//! /// no `set_cookie`. The Worker entry
-//! /// passes a handler that calls `handlers::handle`, so a rejected body
-//! /// can cause no store, mailer, DNS, or dialer side effect.
-//! pub async fn dispatch_collected<F, Fut>(
-//!     collected: CollectedBody,
-//!     request: handlers::Request,
-//!     handler: F,
-//! ) -> handlers::Response
-//! where
-//!     F: FnOnce(handlers::Request) -> Fut,
-//!     Fut: std::future::Future<Output = handlers::Response>;
-//! ```
-//!
-//! Wiring requirement: `worker_entry::dispatch` must reach the handlers
-//! ONLY through `collect_body` + `dispatch_collected` (pinned below), so
-//! the decision exercised here is the one the Worker actually uses.
-//!
-//! Fixtures are synthetic only; no DB, provider, or network is touched.
-
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -118,8 +10,6 @@ use nntune_api::worker_entry::{
     collect_body, dispatch_collected, BodyChunkStream, BodyReadError, BodySource, CollectedBody,
 };
 use nntune_api::{auth, handlers, session, vault};
-
-// --- Constants -------------------------------------------------------------
 
 const NOW: u64 = 1_700_000_000;
 const RP: &str = "passkey.example.com";
@@ -135,8 +25,6 @@ const REJECT_BODY: &str =
     r#"{"code":"invalid_request","message":"invalid request","retryable":false}"#;
 const TEMPLATE_BODY: &[u8] = b"TEMPLATE-BODY-MUST-BE-REPLACED";
 
-// --- async helper ------------------------------------------------------------
-
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = std::task::Waker::noop();
     let mut context = TaskContext::from_waker(waker);
@@ -149,21 +37,15 @@ fn block_on<F: Future>(future: F) -> F::Output {
     panic!("deterministic fake unexpectedly awaited external work");
 }
 
-// --- Fake chunk stream ---------------------------------------------------------
-
 enum Step {
     Chunk(Vec<u8>),
     Fail,
     Pending,
 }
 
-/// Deterministic offline body stream. `polls` counts every poll so tests can
-/// prove oversized collection stops pulling and a declared-oversized body is
-/// never read at all.
 struct FakeStream {
     steps: VecDeque<Step>,
-    /// When set, yields this many same-sized chunks after `steps` run out.
-    repeat: Option<(usize, usize)>, // (chunk_len, remaining)
+    repeat: Option<(usize, usize)>,
     polls: Rc<Cell<usize>>,
 }
 
@@ -271,9 +153,6 @@ fn pending_chunks_are_awaited_not_treated_as_end_of_body() {
 
 #[test]
 fn chunked_oversized_rejects_and_stops_buffering() {
-    // 1024 chunks of 8 KiB are on offer; a bounded collector must stop
-    // pulling soon after the cap (MAX needs 4 full chunks, the 5th crosses
-    // it) instead of draining the stream into memory.
     let (stream, polls) = FakeStream::repeating(8192, 1024);
     assert_eq!(
         collect(None, BodySource::Stream(stream)),
@@ -286,12 +165,10 @@ fn chunked_oversized_rejects_and_stops_buffering() {
     );
 }
 
-// --- Counting handler fakes (real handlers::handle end-to-end) -------------------
-
 #[derive(Default)]
 struct CountingStore {
     calls: Cell<usize>,
-    users: RefCell<HashMap<String, handlers::UserRecord>>, // by email
+    users: RefCell<HashMap<String, handlers::UserRecord>>,
     sessions: RefCell<HashMap<String, session::SessionRecord>>,
     magic_inserts: Cell<usize>,
     audits: RefCell<Vec<String>>,
@@ -548,8 +425,6 @@ impl Harness {
         }
     }
 
-    /// Full Worker-path shape: collect, then the gate around the REAL
-    /// `handlers::handle`. Side-effect counters prove what dispatched.
     fn dispatch(
         &self,
         method: &str,
@@ -602,8 +477,6 @@ impl Harness {
     }
 }
 
-// --- End-to-end: failures dispatch nothing ----------------------------------------
-
 #[test]
 fn e2e_chunk_error_after_valid_json_prefix_dispatches_nothing() {
     let harness = harness();
@@ -635,8 +508,6 @@ fn e2e_chunk_error_after_valid_json_prefix_dispatches_nothing() {
 
 #[test]
 fn e2e_setup_failure_on_revoke_all_dispatches_nothing() {
-    // A dead stream on an authenticated, state-changing route must stop at
-    // the gate: no session lookup, no sweep, no audit row.
     let harness = harness();
     let cookie = harness.seed_session("session-user");
     harness.store.reset_calls();
@@ -653,8 +524,6 @@ fn e2e_setup_failure_on_revoke_all_dispatches_nothing() {
     harness.assert_no_side_effects("setup failure on revoke-all");
     assert_eq!(harness.store.audits_with("session.revoke_all"), 0);
 }
-
-// --- End-to-end: legitimate traffic still dispatches -------------------------------
 
 #[test]
 fn e2e_valid_complete_body_dispatches_and_mails() {
@@ -690,8 +559,6 @@ fn e2e_valid_complete_body_dispatches_and_mails() {
 
 #[test]
 fn e2e_bodyless_authenticated_post_still_dispatches() {
-    // A POST sent with no body at all (no stream on the edge request) is
-    // legitimate input for cookie-only session routes.
     let harness = harness();
     let cookie = harness.seed_session("session-user");
     harness.store.reset_calls();
@@ -708,18 +575,14 @@ fn e2e_bodyless_authenticated_post_still_dispatches() {
     assert_eq!(harness.store.audits_with("session.revoke_all"), 1);
 }
 
-// --- Wiring pin ----------------------------------------------------------------------
-
 #[test]
 fn worker_entry_dispatch_uses_the_tested_collection_and_gate() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/worker_entry.rs");
     let source = std::fs::read_to_string(&path).expect("read worker entry source");
-    // Production code only: drop everything from the first unit-test module.
     let production = match source.split("#[cfg(test)]").next() {
         Some(head) => head,
         None => &source,
     };
-    // Strip `//` line comments so prose cannot satisfy the pin.
     let code: String = production
         .lines()
         .map(|line| match line.find("//") {

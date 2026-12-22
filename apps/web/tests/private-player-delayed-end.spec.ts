@@ -2,7 +2,8 @@ import { expect } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
-import { playQueuedTrack, test } from './helpers/private-music-fixture.js';
+import { pinEndOfTrackAdvance, playQueuedTrack, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 type DelayedEndAudio = HTMLAudioElement & {
 	releaseDelayedEnd?: () => Promise<{ retired: boolean; aborted: boolean; delivered: number }>;
@@ -46,7 +47,6 @@ test('a delayed private track end leaves the selected replacement playing until 
 						const retired = !this.isConnected;
 						const aborted = callbacks.every(({ signal }) => signal.aborted);
 						let settlement: Promise<unknown[]> | undefined;
-						// Redispatch on the retired element so each callback sees its original currentTarget.
 						add.call(this, 'ended', (event) => {
 							settlement = Promise.all(callbacks.map(({ listener }) => listener.call(this, event)));
 						}, { once: true });
@@ -78,17 +78,16 @@ test('a delayed private track end leaves the selected replacement playing until 
 			node.addEventListener('ended', (event) => resolve({
 				trusted: event.isTrusted, source: node.currentSrc, at: event.timeStamp
 			}), { once: true });
-			// Leave two seconds for the decoder to play through to its native end.
 			node.currentTime = node.duration - 2;
 		}));
 	};
 
 	await fixture.signIn();
+	await pinEndOfTrackAdvance(page);
 	await page.goto(origin + library.path);
 	for (const track of tracks) {
-		await page.getByTestId(library.item).filter({ hasText: track.title }).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).filter({ hasText: track.title }));
 	}
-	// The fixture learns the media path's session ID when it issues the first grant.
 	const [firstGrant] = await Promise.all([
 		page.waitForResponse((response) => response.url() === grantUrl && response.request().method() === 'POST' &&
 			response.request().postDataJSON()?.track_id === first.id),
@@ -128,7 +127,7 @@ test('a delayed private track end leaves the selected replacement playing until 
 	const completed = await finish();
 	expect(completed).toMatchObject({ trusted: true, source: origin + fixture.mediaPath(selected.id) });
 	await expectPlaying(successor);
-	expect(grants).toEqual([freshGrant(first), freshGrant(selected), freshGrant(successor)]);
+	expect(grants).toEqual([freshGrant(first), freshGrant(selected), { ...freshGrant(successor), auto_advance: true }]);
 	const starts = await page.evaluate((url) =>
 		performance.getEntriesByName(url, 'resource').map((entry) => entry.startTime), grantUrl);
 	expect(starts).toHaveLength(3);

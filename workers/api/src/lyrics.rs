@@ -1,10 +1,9 @@
-//! LRCLIB track matching and the native lyrics response.
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub(crate) const NOT_FOUND: &str = r#"{"error":"lyrics_not_found"}"#;
 pub(crate) const REMOVED: &str = r#"{"error":"lyrics_removed"}"#;
+pub(crate) const DISABLED: &str = r#"{"error":"lyrics_disabled"}"#;
 
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) const USER_AGENT: &str = "NNTune (https://nntune.com)";
@@ -26,6 +25,7 @@ pub enum Lookup {
     Found(Lyrics),
     Missing,
     Removed,
+    Disabled,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -58,6 +58,28 @@ impl Takedown {
 }
 
 impl Lyrics {
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn index_body(&self) -> Option<String> {
+        if self.instrumental {
+            return None;
+        }
+        let plain = self
+            .plain
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        if let Some(plain) = plain {
+            return Some(plain.to_owned());
+        }
+        let lines: Vec<&str> = self
+            .lines
+            .iter()
+            .map(|line| line.text.trim())
+            .filter(|text| !text.is_empty())
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
     pub(crate) fn response(&self, id: &str) -> serde_json::Value {
         serde_json::json!({
             "trackId": id, "source": "lrclib", "instrumental": self.instrumental,
@@ -79,6 +101,44 @@ pub(crate) fn matches_etag(tags: &str, etag: &str) -> bool {
             .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == etag)
 }
 
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    fn lyrics(json: serde_json::Value) -> Lyrics {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn the_index_holds_plain_text_else_synced_lines() {
+        let line = |t_ms, text| serde_json::json!({"tMs": t_ms, "text": text});
+        let body = |instrumental, lines: Vec<_>, plain: Option<&str>| {
+            lyrics(serde_json::json!({"lrclib_id": 1, "instrumental": instrumental, "lines": lines, "plain": plain}))
+                .index_body()
+        };
+        assert_eq!(
+            body(false, vec![], Some("  one\ntwo \n")).as_deref(),
+            Some("one\ntwo")
+        );
+        let synced = vec![line(0, "one"), line(1, " "), line(2, " two ")];
+        assert_eq!(
+            body(false, synced.clone(), None).as_deref(),
+            Some("one\ntwo")
+        );
+        assert_eq!(
+            body(false, synced.clone(), Some("plain wins")).as_deref(),
+            Some("plain wins")
+        );
+        assert_eq!(
+            body(false, synced.clone(), Some("  ")).as_deref(),
+            Some("one\ntwo")
+        );
+        assert_eq!(body(true, synced, Some("never")), None);
+        assert_eq!(body(false, vec![line(0, "")], None), None);
+        assert_eq!(body(false, vec![], None), None);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Line {
     #[serde(rename = "tMs")]
@@ -92,34 +152,59 @@ pub(crate) use provider::Signature;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod provider {
     use super::*;
+    use crate::catalogue::{TrackDbRow, VARIOUS_ARTISTS_MBID};
     use nntune_music_source::transport::{HttpRequest, Method};
     use url::Url;
 
     const MAX_TEXT: usize = 64 * 1024;
     const MAX_LINES: usize = 1024;
 
-    #[derive(Serialize)]
+    #[derive(Clone, Copy, Serialize)]
     pub(crate) struct Signature<'a> {
         title: &'a str,
         artist: &'a str,
         album: &'a str,
         duration_ms: i32,
+        #[serde(skip)]
+        compilation: bool,
     }
 
     impl<'a> Signature<'a> {
-        #[cfg(target_arch = "wasm32")]
         pub(crate) fn new(row: &'a crate::catalogue::TrackDbRow) -> Option<Self> {
             let signature = Self {
                 title: row.title.trim(),
                 artist: row.artist_name.as_deref()?.trim(),
                 album: row.release_title.trim(),
                 duration_ms: row.duration_ms?,
+                compilation: row.artist_mbid.as_deref() == Some(VARIOUS_ARTISTS_MBID),
             };
-            ([signature.title, signature.artist, signature.album]
+            ([signature.title, signature.artist]
                 .iter()
-                .all(|name| !name.is_empty() && name.len() <= 1024 && !name.contains('\0'))
+                .all(|name| !name.is_empty())
+                && (signature.compilation || !signature.album.is_empty())
+                && [signature.title, signature.artist, signature.album]
+                    .iter()
+                    .all(|name| name.len() <= 1024 && !name.contains('\0'))
                 && (1000..=3_600_000).contains(&signature.duration_ms))
             .then_some(signature)
+        }
+
+        pub(crate) fn for_recording_credit(
+            mut row: TrackDbRow,
+            credited: Option<String>,
+        ) -> TrackDbRow {
+            let own = row.artist_name.clone();
+            if let Some(artist) = credited
+                .filter(|name| !name.trim().is_empty() && own.as_deref() != Some(name.as_str()))
+            {
+                row.artist_name = Some(artist);
+                row.release_title.clear();
+            }
+            row
+        }
+
+        pub(crate) fn without_album(&self) -> Option<Self> {
+            (!self.album.is_empty() && !self.compilation).then_some(Self { album: "", ..*self })
         }
 
         pub(crate) fn key(&self) -> String {
@@ -133,8 +218,10 @@ mod provider {
             url.set_path(path);
             url.query_pairs_mut()
                 .append_pair("track_name", self.title)
-                .append_pair("artist_name", self.artist)
-                .append_pair("album_name", self.album);
+                .append_pair("artist_name", self.artist);
+            if !self.album.is_empty() {
+                url.query_pairs_mut().append_pair("album_name", self.album);
+            }
             if !search {
                 url.query_pairs_mut().append_pair(
                     "duration",
@@ -153,11 +240,10 @@ mod provider {
             let names = [
                 (self.title, &record.track_name),
                 (self.artist, &record.artist_name),
-                (self.album, &record.album_name),
             ];
             names
                 .into_iter()
-                .all(|(expected, actual)| expected.to_lowercase() == actual.trim().to_lowercase())
+                .all(|(expected, actual)| expected.is_empty() || same_name(expected, actual))
                 && (1.0..=3600.0).contains(&record.duration)
                 && (f64::from(self.duration_ms) - record.duration * 1000.0).abs() <= 2000.0
         }
@@ -176,13 +262,27 @@ mod provider {
         }
     }
 
+    // MusicBrainz writes `’` and keeps a trailing `?` where LRCLIB often has `'` or nothing,
+    // so names compare by their letters and digits when they have any.
+    fn same_name(expected: &str, actual: &str) -> bool {
+        let fold = |name: &str| -> String {
+            name.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect()
+        };
+        match fold(expected) {
+            folded if folded.is_empty() => expected.to_lowercase() == actual.trim().to_lowercase(),
+            folded => folded == fold(actual),
+        }
+    }
+
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Record {
         id: i64,
         track_name: String,
         artist_name: String,
-        album_name: String,
         duration: f64,
         instrumental: bool,
         #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -306,6 +406,7 @@ mod provider {
             artist: "North",
             album: "Example Album",
             duration_ms: 61_250,
+            compilation: false,
         };
 
         fn record() -> serde_json::Value {
@@ -356,7 +457,64 @@ mod provider {
             assert!(search(vec![wrong.clone()]).is_none());
             assert!(search(vec![wrong, record()]).is_some());
             assert!(search(vec![record(), record()]).is_none());
+            let mut spelled = record();
+            spelled["trackName"] = serde_json::json!("A and B");
+            assert!(search(vec![spelled.clone()]).is_none());
+            spelled["trackName"] = serde_json::json!("A B");
+            spelled["albumName"] = serde_json::json!("Greatest Hits");
+            assert!(search(vec![spelled]).is_some());
             assert_eq!(TRACK.key().len(), 64);
+        }
+
+        #[test]
+        fn compilation_rows_look_up_the_credited_artist_in_any_album() {
+            let row = TrackDbRow {
+                release_mbid: "r".into(),
+                recording_mbid: "m".into(),
+                title: "A & B".into(),
+                duration_ms: Some(61_250),
+                medium_no: None,
+                track_no: None,
+                release_title: "Hits 2012".into(),
+                artist_mbid: Some(crate::catalogue::VARIOUS_ARTISTS_MBID.into()),
+                artist_name: Some("Various Artists".into()),
+            };
+            let credited = Signature::for_recording_credit(row.clone(), Some("North".into()));
+            let signature = Signature::new(&credited).unwrap();
+            let url = Url::parse(&signature.request(false).url).unwrap();
+            assert_eq!(
+                url.query_pairs()
+                    .map(|(key, _)| key.into_owned())
+                    .collect::<Vec<_>>(),
+                ["track_name", "artist_name", "duration"]
+            );
+            let mut other_album = record();
+            other_album["albumName"] = serde_json::json!("Some Other Album");
+            let decode = |signature: &Signature, record: &serde_json::Value| {
+                signature
+                    .decode(false, &serde_json::to_vec(record).unwrap())
+                    .unwrap()
+            };
+            assert!(decode(&signature, &other_album).is_some());
+            assert!(signature.without_album().is_none());
+            let wide = TRACK.without_album().unwrap();
+            assert!(!wide.request(false).url.contains("album_name"));
+            let mut wrong_artist = other_album.clone();
+            wrong_artist["artistName"] = serde_json::json!("South");
+            assert!(decode(&signature, &wrong_artist).is_none());
+            for credit in [None, Some("Various Artists".to_owned())] {
+                let unresolved = Signature::for_recording_credit(row.clone(), credit);
+                assert_eq!(unresolved.artist_name.as_deref(), Some("Various Artists"));
+                assert_eq!(unresolved.release_title, "Hits 2012");
+                assert!(Signature::new(&unresolved)
+                    .unwrap()
+                    .without_album()
+                    .is_none());
+            }
+            let mut blank = row;
+            blank.artist_mbid = Some("a".into());
+            blank.release_title = " ".into();
+            assert!(Signature::new(&blank).is_none());
         }
 
         #[test]

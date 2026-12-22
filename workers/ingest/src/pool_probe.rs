@@ -1,54 +1,26 @@
-//! Pool probe call: one [`ProbeRequest`] to the user's `NntpPool` Durable
-//! Object (stream Worker), answered with a [`ProbeOutcome`].
-//!
-//! The object is reached through the cross-script Durable Object binding
-//! [`POOL_BINDING`] and addressed by `id_from_name(user_id)`, so there is no
-//! public route and no shared secret: only Workers holding the binding can
-//! call it, and the pool refuses envelopes naming another user. The answer
-//! is checked against the request ([`check_outcome`]) before the tally may
-//! fold it.
-
 use futures_util::StreamExt;
 use worker::{wasm_bindgen::JsValue, Env, Headers, Method, Request, RequestInit};
 
 use crate::probe::{ProbeOutcome, ProbeRequest};
 
-/// Durable Object binding to the stream Worker's `NntpPool` class.
 pub const POOL_BINDING: &str = "NNTP_POOL";
 
-/// Probe route on the Durable Object. The host is a placeholder: a stub
-/// fetch is delivered to the object and never leaves the runtime.
+/// The host is a placeholder: a stub fetch is delivered to the object and
+/// never leaves the runtime.
 pub const POOL_PROBE_URL: &str = "https://nntp-pool/probe";
 
-/// Redelivery delay when the pool gives no `Retry-After`.
 pub const DEFAULT_RETRY_SECS: u32 = 5;
 
-/// Longest `Retry-After` honored; the queue's own backoff caps the rest.
 pub const MAX_RETRY_SECS: u32 = 300;
 
-/// Largest pool probe reply accepted: a `ProbeOutcome` is two id lists plus
-/// the batch index, so anything larger is a contract bug, not bytes to
-/// retain. An oversize body is `Rejected` because more bytes existed, never
-/// parsed from a truncated prefix.
 pub const MAX_PROBE_REPLY_BYTES: usize = 1024 * 1024;
 
-/// Why a probe call produced no usable outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolProbeError {
-    /// Pool busy or quarantined, provider down or not loaded, or the call
-    /// itself failed: redeliver after `after_secs`.
     Retry { after_secs: u32 },
-    /// The pool refused the envelope (`400`/`413`), refused this caller
-    /// (`401`/`403`), or answered something that does not match it. A
-    /// contract bug or an auth refusal: retrying cannot help.
     Rejected,
 }
 
-/// Check a pool answer against its request: the batch index echoes, and
-/// `present` + `missing` are exactly the requested ids (same multiset), so a
-/// short, padded or foreign answer can never move the tally.
-///
-/// Check the batch and count before allocating the lists used for sorting.
 pub fn check_outcome(req: &ProbeRequest, outcome: &ProbeOutcome) -> Result<(), PoolProbeError> {
     check_request(req)?;
     let answered = outcome.present.iter().chain(&outcome.missing);
@@ -66,7 +38,6 @@ pub fn check_outcome(req: &ProbeRequest, outcome: &ProbeOutcome) -> Result<(), P
     Ok(())
 }
 
-/// Map one pool HTTP answer to an outcome or a retry decision.
 pub fn classify_reply(
     req: &ProbeRequest,
     status: u16,
@@ -86,11 +57,6 @@ pub fn classify_reply(
             Ok(outcome)
         }
         400 | 413 => Err(PoolProbeError::Rejected),
-        // The pool wire never emits 401/403 today (auth collapses to 502
-        // `provider_error`), but a refusal of this caller can never be
-        // fixed by redelivery: fail closed so a future auth refusal does
-        // not burn all 5 job attempts plus DLQ. Any `Retry-After` is
-        // deliberately unread here.
         401 | 403 => Err(PoolProbeError::Rejected),
         _ => Err(PoolProbeError::Retry {
             after_secs: pool_retry_after(retry_after, DEFAULT_RETRY_SECS, MAX_RETRY_SECS),
@@ -112,42 +78,12 @@ fn check_request(req: &ProbeRequest) -> Result<(), PoolProbeError> {
     Ok(())
 }
 
-/// Longest one pool probe stub call may take, headers plus body sharing one
-/// cancellable deadline. Overridable in tests via
-/// [`call_pool_probe_with_deadline`]; production callers use
-/// [`call_pool_probe`].
-///
-/// Sized from the batch arithmetic in `queue_consumer`: one probe batch is
-/// up to [`crate::probe::MAX_PROBE_SEGMENTS`] (500) sequential `STAT`
-/// round-trips on the pool side, nominally 15 ms each (7.5 s per batch).
-/// The per-STAT allowance below (50 ms, over 3x nominal) covers a
-/// slow-but-healthy provider at 25 ms per `STAT` (12.5 s per batch) with 2x
-/// headroom, plus one nominal 5 s dial allowance. The pool path dials via
-/// `nntune_core` `WorkerTransport` (per-operation `config.timeout`, default
-/// 20 s in velmora `crates/velmora/src/nntp.rs`) with the greeting + `MODE
-/// READER` + `AUTHINFO` handshake in `NntpClient::connect`; the 5 s is a
-/// nominal allowance for that handshake, not the transport timeout. A
-/// warm-stale redial fails fast on the first `Io` (closed-while-idle)
-/// before the fresh dial, so a single batch allowance plus one dial covers
-/// the rerun path too. The total (30 s) equals [`crate::queue_consumer`]
-/// `PROBE_DELIVERY_BUDGET_MS`, so one hung batch holds at most one
-/// delivery budget — the same overshoot the driver already allows for one
-/// in-flight batch.
 pub const POOL_PROBE_DEADLINE_MS: u64 = 30_000;
 
-/// Per-`STAT` allowance inside [`POOL_PROBE_DEADLINE_MS`]: 50 ms covers the
-/// 15 ms nominal round-trip with over 3x headroom (25 ms slow-healthy with
-/// 2x).
 const PROBE_PER_STAT_ALLOWANCE_MS: u64 = 50;
 
-/// One nominal dial allowance inside [`POOL_PROBE_DEADLINE_MS`]: 5 s for the
-/// pool handshake (`NntpClient::connect` over `WorkerTransport`; the
-/// transport's per-operation `config.timeout` defaults to 20 s).
 const PROBE_DIAL_ALLOWANCE_MS: u64 = 5_000;
 
-// Compile-time: the deadline is exactly one full 500-`STAT` batch at the
-// per-`STAT` allowance plus one dial, and stays above a slow-healthy batch
-// (500 `STAT`s at 25 ms plus one dial = 17.5 s).
 const _: () = assert!(
     POOL_PROBE_DEADLINE_MS
         == crate::probe::MAX_PROBE_SEGMENTS as u64 * PROBE_PER_STAT_ALLOWANCE_MS
@@ -155,7 +91,6 @@ const _: () = assert!(
 );
 const _: () = assert!(POOL_PROBE_DEADLINE_MS >= 500 * 25 + 5_000);
 
-/// Send one probe batch to the user's pool and check the answer.
 pub async fn call_pool_probe(
     env: &Env,
     req: &ProbeRequest,
@@ -163,8 +98,6 @@ pub async fn call_pool_probe(
     call_pool_probe_with_deadline(env, req, POOL_PROBE_DEADLINE_MS).await
 }
 
-/// Probe-call worker behind [`call_pool_probe`] with an explicit per-call
-/// deadline, so tests can shrink the bound without waiting the default.
 pub async fn call_pool_probe_with_deadline(
     env: &Env,
     req: &ProbeRequest,
@@ -195,13 +128,8 @@ pub async fn call_pool_probe_with_deadline(
         .with_headers(headers)
         .with_body(Some(JsValue::from_str(&body)));
     let request = Request::new_with_init(POOL_PROBE_URL, &init).map_err(|_| unavailable)?;
-    // One cancellable deadline spans headers plus the body drain, armed
-    // before the stub fetch so slow headers count against the same budget
-    // as a stalled body (same shape as the MusicBrainz body path).
     // `worker::Delay` only registers its timer on first poll, so racing
-    // both futures here polls (arms) the deadline from the start. Dropping
-    // the pinned `Delay` releases its timer, and every return below drops
-    // it: expiry, transport failure, and success all release the timer.
+    // both futures here polls (arms) the deadline from the start.
     let mut deadline = Box::pin(worker::Delay::from(std::time::Duration::from_millis(
         deadline_ms,
     )));
@@ -213,12 +141,6 @@ pub async fn call_pool_probe_with_deadline(
     };
     let status = response.status_code();
     let retry_after = response.headers().get("retry-after").ok().flatten();
-    // Ceiling for the 200 reply read, bound before any classification so the
-    // source pin (cap precedes classify) keeps holding. A non-200 verdict
-    // never reads the body: the classifier ignores the body for non-200, so
-    // an oversized, non-UTF-8, or unreadable body keeps exactly its
-    // status-based verdict (400/401/403/413 stay Rejected; a 503 keeps
-    // Retry-After).
     let reply_cap = MAX_PROBE_REPLY_BYTES;
     if status != 200 {
         return classify_reply(req, status, retry_after.as_deref(), "");
@@ -229,12 +151,6 @@ pub async fn call_pool_probe_with_deadline(
         .map_err(|_| PoolProbeError::Rejected)?;
     let declared = declared_reply_length(declared.as_deref(), reply_cap)
         .map_err(|_| PoolProbeError::Rejected)?;
-    // Bounded 200 read under the same deadline: stream the body and fail
-    // closed on the chunk that would cross the cap, so no more than the cap
-    // is ever retained. Check an already-buffered body before copying it.
-    // The drain races the shared
-    // deadline (partial progress never re-arms it), so headers plus body
-    // share one total budget and a stalled body expires instead of hanging.
     let body_read = async {
         match response.body() {
             worker::ResponseBody::Stream(_) => {
@@ -259,8 +175,6 @@ pub async fn call_pool_probe_with_deadline(
     let bytes = crate::pool_deadline::race_against_deadline(body_read, &mut deadline).await;
     let bytes = match bytes {
         Some(Ok(bytes)) => bytes,
-        // An over-cap 200 reply fails closed as Rejected (more bytes
-        // existed); transport failure and expiry share the expired Retry.
         Some(Err(PoolProbeError::Rejected)) => return Err(PoolProbeError::Rejected),
         Some(Err(_)) | None => return Err(expired),
     };
@@ -277,7 +191,6 @@ mod tests {
     use crate::fixtures::{SMALL_NZB, SMALL_NZB_SEGMENTS};
     use crate::probe::build_probe_request;
 
-    /// A two-segment probe request for the small fixture NZB.
     fn request() -> ProbeRequest {
         let msg = build_upload_dispatch("user_01", SMALL_NZB).unwrap();
         build_probe_request(&msg, 1, &SMALL_NZB_SEGMENTS).unwrap()
@@ -310,7 +223,6 @@ mod tests {
         };
         assert!(check_outcome(&req, &answer(1, vec![a.clone()], vec![b.clone()])).is_ok());
         assert!(check_outcome(&req, &answer(1, vec![b.clone(), a.clone()], vec![])).is_ok());
-        // Wrong batch, short, padded, duplicated or foreign answers.
         let rejected = [
             answer(0, vec![a.clone()], vec![b.clone()]),
             answer(1, vec![a.clone()], vec![]),

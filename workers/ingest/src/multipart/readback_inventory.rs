@@ -1,5 +1,3 @@
-//! Assemble and verify exact completion pins at an unmounted readback boundary.
-
 use super::{
     session_outcome::{uuid_text, CommittedOutcome},
     sidecar::CompletedSidecar,
@@ -25,8 +23,6 @@ pub enum InventoryError {
     Sidecars,
 }
 
-/// Scoped, ordered pins and exact lengths for readback. The completion
-/// receipts supply canonical logical keys relative to the configuration and bucket.
 pub struct CompletedReadbackInventory<'a> {
     bucket: &'a str,
     identities: [[u8; 16]; 5],
@@ -38,7 +34,6 @@ pub struct CompletedReadbackInventory<'a> {
     pages: Vec<(u32, ReadbackPin<'a>)>,
 }
 
-/// Custody of the configured reader, established independently of the receipts.
 #[derive(Clone, Copy)]
 pub struct ReadbackScope<'a> {
     pub bucket: &'a str,
@@ -46,13 +41,10 @@ pub struct ReadbackScope<'a> {
 }
 
 pub struct BucketReadbackResponse<B> {
-    /// Bucket actually used for the request, established by the opener.
     pub bucket: String,
     pub response: ReadbackResponse<B>,
 }
 
-/// In-memory evidence for the authenticated envelope and exact inventory read to EOF.
-/// Publication and reuse require separate authorization and lifecycle fencing.
 pub struct VerifiedCompletedReadback<'inventory, 'receipts> {
     inventory: &'inventory CompletedReadbackInventory<'receipts>,
     root_version: [u8; 16],
@@ -77,8 +69,6 @@ impl<'inventory, 'receipts> VerifiedCompletedReadback<'inventory, 'receipts> {
         self.flac_seek.as_ref()?.duration_ms()
     }
 
-    /// Compare all immutable pins from an independently obtained scoped result.
-    /// The caller establishes durability, session scope and authorization.
     pub fn matches_committed_outcome(&self, outcome: &CommittedOutcome) -> bool {
         let [_, _, object, generation, configuration] = self.inventory.identities;
         let ids = [
@@ -115,9 +105,6 @@ impl<'inventory, 'receipts> VerifiedCompletedReadback<'inventory, 'receipts> {
         media == self.inventory.metadata && plaintext_sha256 == self.origin().plaintext_sha256()
     }
 
-    /// Get whole-frame plaintext offsets for the consumer's independently
-    /// trusted media metadata and digest. Authorization and authenticated
-    /// range reads remain the consumer's responsibility.
     pub fn flac_plaintext_range(
         &self,
         media: &S3MediaMetadata,
@@ -136,9 +123,6 @@ impl<'inventory, 'receipts> VerifiedCompletedReadback<'inventory, 'receipts> {
 }
 
 impl<'a> CompletedReadbackInventory<'a> {
-    /// Use the bucket, configuration, map ID and context from trusted upload
-    /// intent. The inventory binds upload receipts to the sealer manifest;
-    /// readback still has to authenticate the stored bytes and validate media.
     pub fn assemble(
         bucket: &'a str,
         configuration: [u8; 16],
@@ -180,7 +164,6 @@ impl<'a> CompletedReadbackInventory<'a> {
         let mut pages = Vec::with_capacity(sidecars.len());
         for sidecar in sidecars {
             let (target, version) = sidecar.pin();
-            // The enrolled context is stable across authorized root rewraps.
             let [_, target_identities @ ..] = target.context.identities;
             let page = geometry
                 .page(target.index)
@@ -223,10 +206,6 @@ impl<'a> CompletedReadbackInventory<'a> {
         })
     }
 
-    /// Read the receipt versions through an independently configured opener.
-    /// The opener must authenticate the request, use the exact bucket and pin,
-    /// apply deadlines, reject ambiguous metadata, and avoid redirects or decoding.
-    /// Report the actual request target and observed response metadata.
     pub async fn verify<'inventory, B: ReadbackBody>(
         &'inventory self,
         scope: ReadbackScope<'_>,
@@ -236,8 +215,6 @@ impl<'a> CompletedReadbackInventory<'a> {
         self.verify_inner(scope, envelope, open, false).await
     }
 
-    /// Opt in to recording seek anchors during the same verified readback.
-    /// The opener follows the same contract as `verify`.
     pub async fn verify_with_flac_seek<'inventory, B: ReadbackBody>(
         &'inventory self,
         scope: ReadbackScope<'_>,

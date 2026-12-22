@@ -6,7 +6,6 @@ import type { ListenEvent } from './observeListenEvents.js';
 
 const binding = 'A'.repeat(43);
 const context = 'B'.repeat(42) + 'E';
-// The same 16 synthetic bytes in lease-ID and listen-history wire encodings.
 const playId = 'QMMlwCzuSJ2otvvpdBVWAQ';
 const start: ListenEvent = { playback_id: '40c325c0-2cee-489d-a8b6-fbe974155601', track_id: 'catalogue-42', event: 'start' };
 const complete: ListenEvent = { ...start, event: 'complete' };
@@ -233,7 +232,6 @@ it('cancels a pending start on close and drops its queued terminal after a late 
 	await vi.advanceTimersByTimeAsync(0);
 	expect(closed).toHaveBeenCalledOnce();
 	expect(signal?.aborted).toBe(true);
-	// A response delivered after cancellation cannot release the queued terminal.
 	pendingStart.resolve(ack());
 	await closing;
 	await vi.advanceTimersByTimeAsync(2_500);

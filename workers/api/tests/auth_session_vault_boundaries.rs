@@ -119,7 +119,6 @@ fn assertion(
     extensions: &[u8],
 ) -> Result<u32, webauthn::WebAuthnError> {
     let key = SigningKey::from_bytes(&[41; 32]);
-    // COSE OKP, EdDSA, Ed25519, public x coordinate.
     let mut cose = vec![0xa4, 1, 1, 3, 0x27, 0x20, 6, 0x21, 0x58, 32];
     cose.extend_from_slice(key.verifying_key().as_bytes());
     let client_data = format!(

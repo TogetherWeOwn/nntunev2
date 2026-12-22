@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
+import { queueSong } from './helpers/library-page.js';
+import { closePlaybackOptions, openPlaybackOptions } from './helpers/playback-options.js';
 
 const tracks = [
 	{ id: 'lib-coral', title: 'Coral Night', artist: 'Mira', streamUrl: '/test-audio/lib-coral' },
@@ -12,22 +14,24 @@ const stored = (page: Page) => page.evaluate((key) => localStorage.getItem(key),
 async function openLibrary(page: Page) {
 	await page.route('**/api/library', (route) => route.fulfill({ json: tracks }));
 	await page.route('**/test-audio/**', () => {});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(2);
 }
 
 async function enqueue(page: Page, index: number) {
 	const track = tracks[index]!;
-	await page.locator(`[data-testid="library-item"][data-id="${track.id}"]`)
-		.getByRole('button', { name: new RegExp(`^${track.title}( — |$)`) }).click();
+	await closePlaybackOptions(page);
+	await queueSong(page.locator(`[data-testid="library-item"][data-id="${track.id}"]`));
 }
 
 test('speed follows the current decoder and restores across source change and reload', async ({ page }) => {
 	await openLibrary(page);
 	await expect(speed(page)).toHaveCount(0);
 	await enqueue(page, 0);
+	await openPlaybackOptions(page);
 	await expect(speed(page)).toHaveValue('1');
 	await expect(speed(page).locator('option')).toHaveText(['0.5x', '0.75x', '1x', '1.25x', '1.5x', '1.75x', '2x']);
+	await openPlaybackOptions(page);
 	await speed(page).selectOption('1.5');
 	await expect(audio(page)).toHaveJSProperty('playbackRate', 1.5);
 	await expect.poll(() => stored(page)).toBe('1.5');
@@ -36,9 +40,10 @@ test('speed follows the current decoder and restores across source change and re
 	await expect(speed(page)).toHaveValue('1.3');
 	await expect.poll(() => stored(page)).toBe('1.3');
 	await enqueue(page, 1);
+	await openPlaybackOptions(page);
 	await old.evaluate((element) => {
 		(element as HTMLAudioElement).playbackRate = 0.25;
-		document.querySelector<HTMLButtonElement>('[data-testid="player-next"]')!.click(); // Before the queued ratechange.
+		document.querySelector<HTMLButtonElement>('button[aria-label="Next track"]')!.click(); // Before the queued ratechange.
 	});
 	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
 	await expect(audio(page)).toHaveAttribute('src', tracks[1]!.streamUrl);
@@ -53,6 +58,7 @@ test('speed follows the current decoder and restores across source change and re
 	expect(await stored(page)).toBe('0.5');
 	await page.reload();
 	await enqueue(page, 0);
+	await openPlaybackOptions(page);
 	await expect(speed(page)).toHaveValue('0.5');
 	await expect(audio(page)).toHaveJSProperty('playbackRate', 0.5);
 });
@@ -65,14 +71,14 @@ test('Library and Demo speed labels each target their own select in a shared doc
 
 	await openLibrary(page);
 	await enqueue(page, 0);
+	await openPlaybackOptions(page);
 	const library = page.getByTestId('library-playback-speed');
 	const libraryField = field('library-playback-speed');
-	// The public Demo unmounts the Library player. Insert the actual rendered
-	// Demo field before the live Library control to test native label association.
 	await libraryField.evaluate((node, markup) => node.insertAdjacentHTML('beforebegin', markup), demoMarkup);
 
 	await expect(demo).toHaveAccessibleName('Playback speed');
 	await expect(library).toHaveAccessibleName('Playback speed');
+	await openPlaybackOptions(page);
 	await field('playback-speed').locator('label').click();
 	await expect(demo).toBeFocused();
 	await libraryField.locator('label').click();

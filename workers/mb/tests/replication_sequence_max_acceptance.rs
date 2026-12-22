@@ -1,30 +1,3 @@
-//! Pin replication-sequence MAX termination without wrap.
-//!
-//! Card title says `u64::MAX`; the store (`migration 0017`
-//! `mb_replication_packet.sequence BIGINT`) and the probe
-//! ([`ReplicationSloProbe::evaluate`]) are `i64`, so `u64::MAX` is
-//! unrepresentable here and `i64::MAX` is the effective maximum.
-//!
-//! What is pinned:
-//! - Evaluating through `i64::MAX` terminates: no wrap to 0/MIN, no panic,
-//!   no hang. A wrap would surface as a breach at 0/MIN or as an unbounded
-//!   scan; a hang would time the target out.
-//! - `i64::MAX - 1` still advances to `MAX`: the one-slot gap reports the
-//!   single next sequence.
-//! - Truncated/pending counts stay consistent: `breach_count` always equals
-//!   the full breach list, the structured log's `missing_count` /
-//!   `pending_count` / `truncated` agree with the report, and an in-budget
-//!   pending packet at `MAX` counts as pending instead of breaching.
-//!
-//! An applied `MAX` ends the scan without reporting a gap at that slot.
-//!
-//! Sensitivity: mutate either `checked_add` arm in `workers/mb/src/replication.rs`
-//! (`report_gap`'s pending-cursor advance or `enumerate_unknown`'s step) to a
-//! wrapping/saturating step and this target goes red — e.g. a wrapping step
-//! turns the single-`MAX` cases into a capped 10_001-breach scan, and a
-//! saturating cursor turns the in-budget pending case into a spurious breach.
-//! Verified 2026-10-18 by local mutation (wrapping step) before restoring.
-
 use nntune_mb::replication::{
     PacketLedger, ReplicationSloProbe, MAX_MISSING_SEQUENCE_BREACHES, MAX_STRUCTURED_LOG_BREACHES,
     REPLICATION_LAG_SLO_SECS,
@@ -50,7 +23,6 @@ fn assert_no_wrap(report: &nntune_mb::replication::ReplicationSloReport) {
     );
 }
 
-/// A ledger holding the maximum sequence evaluates cleanly at `latest == MAX`.
 #[test]
 fn max_present_terminates_without_wrap() {
     let mut ledger = PacketLedger::default();
@@ -58,7 +30,6 @@ fn max_present_terminates_without_wrap() {
 
     let report = ReplicationSloProbe::default().evaluate(&ledger, MAX, 0);
 
-    // Terminates with a bounded report (a wrap/scan would explode to the cap).
     assert_eq!(report.breach_count, report.breaches.len());
     assert_eq!(report.pending_count, 0);
     assert_no_wrap(&report);
@@ -73,7 +44,6 @@ fn max_present_terminates_without_wrap() {
     assert_eq!(event["logged_breach_count"], 0);
 }
 
-/// `MAX - 1` advances to `MAX`: the one-slot gap reports exactly the next sequence.
 #[test]
 fn max_minus_one_gap_reports_max() {
     let mut ledger = PacketLedger::default();
@@ -89,7 +59,6 @@ fn max_minus_one_gap_reports_max() {
     assert_no_wrap(&report);
 }
 
-/// A full-range span to `MAX` truncates instead of scanning ~9e18 sequences.
 #[test]
 fn full_span_to_max_truncates_with_consistent_counts() {
     let mut ledger = PacketLedger::default();
@@ -97,8 +66,6 @@ fn full_span_to_max_truncates_with_consistent_counts() {
 
     let report = ReplicationSloProbe::default().evaluate(&ledger, MAX, 0);
 
-    // Bounded by the enumeration cap plus its marker — completion itself
-    // proves no hang, the bound proves no full-span scan.
     assert_eq!(report.breach_count, MAX_MISSING_SEQUENCE_BREACHES + 1);
     assert_eq!(report.breach_count, report.breaches.len());
     assert_eq!(report.pending_count, 0);
@@ -123,7 +90,6 @@ fn full_span_to_max_truncates_with_consistent_counts() {
     assert!(report.structured_log.len() < 256 * 1024);
 }
 
-/// A pending packet at `MAX` inside its budget counts as pending, not a breach.
 #[test]
 fn pending_at_max_inside_budget_is_pending_not_breach() {
     let mut ledger = PacketLedger::default();
@@ -132,8 +98,6 @@ fn pending_at_max_inside_budget_is_pending_not_breach() {
 
     let report = ReplicationSloProbe::default().evaluate(&ledger, MAX, 1_060);
 
-    // Exercises the `checked_add` None arm: the cursor past MAX returns
-    // instead of wrapping, so the covered slot is not re-enumerated.
     assert_eq!(report.breach_count, 0);
     assert!(report.breaches.is_empty());
     assert_eq!(report.pending_count, 1);
@@ -146,7 +110,6 @@ fn pending_at_max_inside_budget_is_pending_not_breach() {
     assert_eq!(event["truncated"], false);
 }
 
-/// The same pending packet breaches with its age once past the lag budget.
 #[test]
 fn overdue_pending_at_max_breaches_with_age() {
     let mut ledger = PacketLedger::default();

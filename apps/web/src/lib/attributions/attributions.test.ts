@@ -8,8 +8,6 @@ import {
 
 const clone = () => JSON.parse(JSON.stringify(attributionInventory));
 
-// All direct declarations must be classified even though this package currently
-// lists its runtime frameworks in devDependencies. Transitives are out of scope.
 function declarations(manifest: Record<string, unknown>): Record<string, string> {
 	return Object.assign({}, ...['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
 		.map((key) => manifest[key] ?? {}));
@@ -21,8 +19,6 @@ function inventoryDrift(manifest: Record<string, unknown>, lock: string): string
 	const classified = [...WEB_TOOL_PACKAGES, ...packages.map((pkg) => pkg.name)].sort();
 	const errors: string[] = [];
 	if (JSON.stringify(Object.keys(declared).sort()) !== JSON.stringify(classified)) errors.push('classification drift');
-	// Parse only the pinned pnpm v9 root importer layout, never the transitive
-	// packages section. An unsupported layout fails closed (missing records).
 	const importer = lock.split('\npackages:')[0];
 	const locked = new Map([...importer.matchAll(/^      '?([^'\n]+?)'?:\n        specifier: ([^\n]+)\n        version: ([^\n(]+)/gm)]
 		.map((match) => [match[1], { specifier: match[2], version: match[3] }]));

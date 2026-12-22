@@ -29,10 +29,8 @@ done
 diff -u "$expected/mbdump-work_alias.tsv" "$temp_dir/mbdump/curated/mbdump-work_alias.tsv"
 diff -u "$expected/mbdump-label_alias.tsv" "$temp_dir/mbdump/curated/mbdump-label_alias.tsv"
 
-# Both directed core-dump cover rows share endpoints with the legacy video pair.
 diff -u "$expected/mbdump-recording_recording.tsv" "$temp_dir/mbdump/curated/mbdump-recording_recording.tsv"
 
-# Every relationship must have the upstream COPY row width.
 cp -R "$fixtures/mbdump" "$temp_dir/malformed-cover"
 printf '325\t214\t50\n' >> "$temp_dir/malformed-cover/l_recording_recording"
 if DUMP_TS=2025-02-03T04:05:06Z "$container_dir/etl.sh" "$temp_dir/malformed-cover" 2>"$temp_dir/malformed-cover.err"; then
@@ -40,10 +38,6 @@ if DUMP_TS=2025-02-03T04:05:06Z "$container_dir/etl.sh" "$temp_dir/malformed-cov
   exit 1
 fi
 grep -q 'row 6: expected 9 fields, got 3' "$temp_dir/malformed-cover.err"
-# The fixture recording appears on both releases and on a second medium
-# of the first: the membership file must keep every appearance in
-# (release, medium, track) order, not just the canonical one the
-# recording file carries.
 diff -u "$expected/mbdump-track.tsv" "$temp_dir/mbdump/curated/mbdump-track.tsv"
 
 first_snapshot="$(readlink "$temp_dir/mbdump/curated")"
@@ -81,10 +75,6 @@ if DUMP_TS=2025-02-03T04:05:06Z "$container_dir/etl.sh" "$temp_dir/bad" 2>"$temp
 fi
 grep -q 'expected 19 fields, got 1' "$temp_dir/bad.err"
 
-# A kept relationship edge whose URL row is absent from the dump fails
-# closed: the projection joins would otherwise drop the edge silently
-# while the nonempty-output guard still passes. URL id 91 backs the
-# artist-url edge to "free streaming" in the fixture.
 cp -R "$fixtures/mbdump" "$temp_dir/dangling-url"
 grep -v '^91	' "$temp_dir/dangling-url/url" > "$temp_dir/dangling-url/url.tmp"
 mv "$temp_dir/dangling-url/url.tmp" "$temp_dir/dangling-url/url"
@@ -94,7 +84,6 @@ if DUMP_TS=2025-02-03T04:05:06Z "$container_dir/etl.sh" "$temp_dir/dangling-url"
 fi
 grep -q 'artist-url link references missing url' "$temp_dir/dangling-url.err"
 
-# A redirect to an entity absent from the dump fails closed too.
 cp -R "$fixtures/mbdump" "$temp_dir/dangling-redirect"
 printf '9b9b9b9b-9b9b-4b9b-8b9b-9b9b9b9b9b9b\t999\t2025-01-01 00:00:00+00\n' >> "$temp_dir/dangling-redirect/artist_gid_redirect"
 if DUMP_TS=2025-02-03T04:05:06Z "$container_dir/etl.sh" "$temp_dir/dangling-redirect" 2>"$temp_dir/dangling-redirect.err"; then
@@ -103,7 +92,6 @@ if DUMP_TS=2025-02-03T04:05:06Z "$container_dir/etl.sh" "$temp_dir/dangling-redi
 fi
 grep -q 'artist_gid_redirect references missing artist 999' "$temp_dir/dangling-redirect.err"
 
-# A recording credit position past the mirror's SMALLINT refuses publication.
 cp -R "$fixtures/mbdump" "$temp_dir/wide-credit"
 printf '300\t32768\t20\tSecond Artist\t\n' >> "$temp_dir/wide-credit/artist_credit_name"
 if DUMP_TS=2025-02-03T04:05:06Z "$container_dir/etl.sh" "$temp_dir/wide-credit" 2>"$temp_dir/wide-credit.err"; then
@@ -126,20 +114,15 @@ if DUMP_TS=2025-02-03T04:05:06Z "$container_dir/etl.sh" "$temp_dir/unknown-count
 fi
 grep -q 'missing input file: .*release_unknown_country' "$temp_dir/unknown-country-missing.err"
 
-# The disk-bounded path publishes the same credit bytes under the packed name.
 cp -R "$fixtures/mbdump" "$temp_dir/packed"
 MB_ETL_GZIP_OUTPUT=1 DUMP_TS=2025-02-03T04:05:06Z "$container_dir/etl.sh" "$temp_dir/packed"
 gzip -dc "$temp_dir/packed/curated/mbdump-release_credit.tsv.gz" > "$temp_dir/packed-credit.tsv"
 diff -u "$expected/mbdump-release_credit.tsv" "$temp_dir/packed-credit.tsv"
 
-# Publication survival: identical same-DUMP_TS reruns reuse the published
-# snapshot byte-for-byte; changed or failed reruns must leave the published
-# snapshot, its symlink target and all TSV hashes untouched.
 published_target="$(readlink "$temp_dir/mbdump/curated")"
 published_hashes="$temp_dir/published.sha256"
 ( cd "$temp_dir/mbdump/curated" && sha256sum mbdump-*.tsv > "$published_hashes" )
 
-# Credit text can change without affecting the first-artist release projection.
 credit_names="$temp_dir/mbdump/artist_credit_name"
 cp "$credit_names" "$temp_dir/credits.bak"
 sed -i 's/Second Artist/Guest Artist/' "$credit_names"
@@ -151,7 +134,6 @@ grep -q 'already has different curated output' "$temp_dir/changed-credit.err"
 [[ "$(readlink "$temp_dir/mbdump/curated")" == "$published_target" ]]
 ( cd "$temp_dir/mbdump/curated" && sha256sum -c "$published_hashes" )
 
-# The same position for two artists is ambiguous even when it is not first.
 cp "$temp_dir/credits.bak" "$credit_names"
 printf '300\t1\t10\tGuest Artist\t\n' >> "$credit_names"
 if DUMP_TS=2025-02-03T04:05:08Z "$container_dir/etl.sh" "$temp_dir/mbdump" 2>"$temp_dir/duplicate-credit.err"; then
@@ -163,12 +145,10 @@ grep -q 'UNIQUE constraint failed: artist_credit_name.credit, artist_credit_name
 ( cd "$temp_dir/mbdump/curated" && sha256sum -c "$published_hashes" )
 cp "$temp_dir/credits.bak" "$credit_names"
 
-# Identical input at the same DUMP_TS reuses the existing snapshot.
 DUMP_TS=2025-02-03T04:05:07Z "$container_dir/etl.sh" "$temp_dir/mbdump"
 [[ "$(readlink "$temp_dir/mbdump/curated")" == "$published_target" ]]
 ( cd "$temp_dir/mbdump/curated" && sha256sum -c "$published_hashes" )
 
-# Changed output at the same DUMP_TS is refused, not published.
 cp "$temp_dir/mbdump/artist" "$temp_dir/artist.bak"
 sed -i 's/First Artist/First Artist Renamed/' "$temp_dir/mbdump/artist"
 if DUMP_TS=2025-02-03T04:05:07Z "$container_dir/etl.sh" "$temp_dir/mbdump" 2>"$temp_dir/changed.err"; then
@@ -180,7 +160,6 @@ grep -q 'already has different curated output' "$temp_dir/changed.err"
 ( cd "$temp_dir/mbdump/curated" && sha256sum -c "$published_hashes" )
 cp "$temp_dir/artist.bak" "$temp_dir/mbdump/artist"
 
-# A malformed/failed rerun preserves the symlink target and all TSV hashes.
 printf 'broken\n' > "$temp_dir/mbdump/artist"
 if DUMP_TS=2025-02-03T04:05:07Z "$container_dir/etl.sh" "$temp_dir/mbdump" 2>"$temp_dir/preserved.err"; then
   echo 'expected malformed rerun failure' >&2
@@ -191,7 +170,6 @@ grep -q 'expected 19 fields, got 1' "$temp_dir/preserved.err"
 ( cd "$temp_dir/mbdump/curated" && sha256sum -c "$published_hashes" )
 cp "$temp_dir/artist.bak" "$temp_dir/mbdump/artist"
 
-# A subsequent valid newer timestamp publishes successfully.
 DUMP_TS=2025-02-03T04:05:08Z "$container_dir/etl.sh" "$temp_dir/mbdump"
 new_target="$(readlink "$temp_dir/mbdump/curated")"
 [[ "$new_target" != "$published_target" ]]

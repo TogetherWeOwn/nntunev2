@@ -1,5 +1,3 @@
-//! Execute the production CAS statement, not a reimplementation of its
-//! predicate. PostgreSQL migration replay is also covered by the SQL runner.
 use nntune_api::session::{SessionClaims, REFRESH_RETRY_SECS, ROTATE_SESSION_WITH_RETRY_SQL};
 use rusqlite::{named_params, params, Connection, OptionalExtension};
 
@@ -39,6 +37,7 @@ fn fixture() -> (Connection, SessionClaims) {
             issued_at: NOW,
             expires_at: NOW + 3600,
             rotation_counter: 0,
+            dbsc: false,
         },
     )
 }
@@ -69,6 +68,7 @@ fn rotate(db: &Connection, old: &SessionClaims, hash: &str, now: u64) -> Option<
                 expires_at: r.get::<_, i64>(3)? as u64,
                 rotation_counter: r.get(4)?,
                 issued_at: r.get::<_, i64>(5)? as u64,
+                dbsc: false,
             })
         },
     )

@@ -1,8 +1,3 @@
-//! Unmounted all-local occurrence preparation (ADR 0002 §6).
-//!
-//! Local identity agreement is only a same-job dedup hint. It never verifies a
-//! mirror occurrence, promotes a claimed MBID or grants catalogue membership.
-
 use std::{collections::BTreeMap, fmt};
 
 use crate::{
@@ -10,7 +5,6 @@ use crate::{
     audio_manifest::{AcceptedAudioManifest, AudioHints},
 };
 
-/// Bound adversarial same-pair identity comparisons across the entire job.
 pub const MAX_IDENTITY_COMPARISONS: usize = 100_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,12 +21,9 @@ pub struct LocalOccurrence {
     pub release_group_ref: u32,
     pub medium_no: i32,
     pub track_no: i32,
-    /// A direct reference to a surviving, lower ordinal, never another loser.
     pub duplicate_of: Option<u32>,
 }
 
-/// Preparation result only, not a durable classification checkpoint. Production
-/// must freeze classifications and trusted mirror snapshots before Writing.
 #[derive(Clone, PartialEq, Eq)]
 pub struct LocalOccurrencePlan(Vec<LocalOccurrence>);
 
@@ -43,8 +34,6 @@ impl fmt::Debug for LocalOccurrencePlan {
 }
 
 impl LocalOccurrencePlan {
-    /// Includes every selected file. Losers retain the winner's local position
-    /// for diagnostics, but must write no track, source, membership or media row.
     pub fn entries(&self) -> &[LocalOccurrence] {
         &self.0
     }
@@ -75,12 +64,6 @@ fn same_identity(
     recording || fingerprint || title_duration
 }
 
-/// Prepare positions only for a job whose entries will ALL remain local. Do not
-/// combine this result with verified matches: mirror occurrence dedup, resolved
-/// artist/release coalescing and classification checkpointing are separate gates.
-/// Uses only the accepted manifest, never fresh tags. Legacy unfrozen discs and
-/// non-ASCII titles refuse rather than guess normalization or upgrade the winner.
-/// No production caller or SQL writer is enabled by this seam.
 pub fn prepare_all_local_occurrences(
     manifest: &AcceptedAudioManifest,
 ) -> Result<LocalOccurrencePlan, PositionError> {
@@ -132,9 +115,6 @@ pub fn prepare_all_local_occurrences(
             if let Some(winner) = duplicate {
                 winners[i] = winner;
             } else {
-                // Duration tolerance is not transitive. Only compare against
-                // surviving lower ordinals; a discarded copy cannot bridge two
-                // otherwise distinct identities into one duplicate set.
                 fallback |= !survivors.is_empty();
                 survivors.push(i);
             }
@@ -144,7 +124,6 @@ pub fn prepare_all_local_occurrences(
                 positions[i] = if fallback {
                     (1, entries[i].audio_ordinal as i32)
                 } else {
-                    // Every entry has a complete pair when fallback is false.
                     (discs[i].unwrap(), entries[i].hints.track_no.unwrap())
                 };
             }

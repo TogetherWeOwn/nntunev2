@@ -1,6 +1,3 @@
-//! Bounded new-upload sealer. Digests are trusted only when retained from this
-//! origin; this module does not publish, persist, or authenticate a digest map.
-
 use crate::media::{self, FileKey, Header, Profile, Sealer, NONCE_SIZE, PLAIN_CHUNK_SIZE};
 use crate::rng::{FillRandom, SystemRng};
 use sha2::{Digest, Sha256};
@@ -37,8 +34,6 @@ impl OriginSealer {
         Ok(Self::with_sealer(plaintext_len, key, sealer))
     }
 
-    /// Start client sealing with a FileKey and header from the same fresh
-    /// session. Invoke once per issuance. On a retry use retained ciphertext.
     pub fn from_session(plaintext_len: u64, key: FileKey, header: Header) -> crate::Result<Self> {
         validate_length(plaintext_len)?;
         let sealer = Sealer::random(&Profile::nntune(), &key, &mut SessionNonce(header.nonce))?;

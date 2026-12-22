@@ -10,14 +10,6 @@ import {
 	type StorageLike
 } from './replayGain.js';
 
-/**
- * Builder-owned edge pins for the leveling core. The paired acceptance suite
- * (`replay-gain-acceptance.test.ts`, never edited here) owns the contract;
- * these pin the corners it leaves open: numeric-string tags, preamp
- * semantics, peak-string handling, the exact full-scale boundary, and
- * throwing storage.
- */
-
 function fakeStorage(initial: Record<string, string> = {}): StorageLike {
 	const map = new Map<string, string>(Object.entries(initial));
 	return {

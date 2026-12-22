@@ -3,37 +3,6 @@ import { render } from 'svelte/server';
 import PlayerQueue from './PlayerQueue.svelte';
 import { createQueue, type QueueState, type Track } from './queue.js';
 
-/**
- * QUEUE-ORIENTATION acceptance handoff (test-owned; do not weaken in the build).
- * Test bank ref: test/queue-orientation-acceptance.
- * RED base: 9b034604bad8c489ee71effa7544132fe5017dfe (2026-10-23).
- * Observed: 17 assertion failures here, 18 existing queue regressions pass;
- * full web unit suite: 17 RED / 1655 pass. Web check: zero errors/warnings.
- *
- * Public contract: keep PlayerQueue's existing inputs and queue/transport hooks.
- * Add `queue-position` for visible, read-only "Queue selection" text containing
- * "Track X of N" and "Y upcoming". Empty: "Queue is empty". A nonempty queue
- * with an invalid index: "No track selected" and "N tracks", not a fake X.
- * Add a native button named "Show current track"; disabled without a current
- * row. No new store API or component input is required. The separate mocked
- * library browser spec exercises reactivity, explicit reveal and non-mutation.
- *
- * Reproduce from apps/web:
- *   pnpm install --frozen-lockfile
- *   pnpm test src/lib/player/playerQueue.orientation.test.ts
- * Regression: pnpm test src/lib/player/playerQueue.test.ts \
- *   src/lib/player/playerQueue.a11y.test.ts src/lib/player/playerQueueContracts.test.ts
- * Also run pnpm check and tests/library-queue-orientation.spec.ts (header).
- * Expected on the pre-feature base: assertion RED for missing queue-position /
- * Show current track, not an import/compile error. The Builder consumes these
- * tests in one combined ready PR; never merge the RED test bank by itself.
- *
- * Breaks caught: off-by-one/upcoming math; stale derived state after parent
- * snapshots; clamped/NaN indices posing as a selection; summary leaking into
- * the established now-playing announcement; added row tab stops or transport
- * state mutation. All expectations below are literal, hand-checked fixtures.
- */
-
 function track(id: string, title: string): Track {
 	return { id, title, artist: 'Orientation Band', streamUrl: `/test-audio/${id}`, artworkUrl: null };
 }
@@ -52,7 +21,6 @@ function renderQueue(value: QueueState): string {
 	return render(PlayerQueue, { props: { state: value } }).body;
 }
 
-/** Extract a hook's complete element, allowing nested elements of the same tag. */
 function hook(body: string, testId: string): string | null {
 	const opening = new RegExp(`<([a-zA-Z][\\w-]*)\\b[^>]*data-testid="${testId}"[^>]*>`).exec(body);
 	if (!opening) return null;
