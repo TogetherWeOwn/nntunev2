@@ -1886,7 +1886,7 @@ test.each(['push', 'pull'])('remote Pause and Play resume the transferred grant 
 	expect(seen.from.get(b.id)).toBeCloseTo(at, 2);
 });
 
-for (const reverse of [false, true]) for (const during of ['lost reply', 'pending resume', 'expiry', 'expired']) {
+for (const reverse of [false, true]) for (const during of ['lost reply', 'pending resume', 'expiry', 'expired', 'lost return', 'missed acceptance']) {
 	test(`Play returns the confirmed paused edition during ${during} (reverse ${reverse})`, async () => {
 		const rig = owned();
 		const { computer, phone, server, step, until, peer, seen } = rig;
@@ -1895,31 +1895,41 @@ for (const reverse of [false, true]) for (const during of ['lost reply', 'pendin
 		await playing(a, 0, 10, tracks);
 		await until(() => !!peer(a, b));
 		void a.connect.transferTo(peer(a, b));
-		await until(() => b.playing() && !a.connect.moving && b.ids().length === tracks.length);
+		const missed = during === 'missed acceptance';
+		await until(() => b.playing() && (missed || !a.connect.moving) && b.ids().length === tracks.length);
+		if (missed) server.offline.add(a.id);
 		b.player.moveQueuedTrack(b.ids().indexOf('ed05b'), 1);
 		b.player.moveQueuedTrack(28, 21);
 		b.media.nextFromQueue();
 		await until(() => b.playing() && b.ids()[0] === 'ed05b');
 		b.media.audio!.currentTime = 27;
 		b.media.pauseCurrent();
-		await until(() => !!peer(a, b)?.state?.paused && peer(a, b)?.state?.position_ms === 27_000);
+		if (missed) await until(() => server.handoff?.waits.length === 0);
+		else await until(() => !!peer(a, b)?.state?.paused && peer(a, b)?.state?.position_ms === 27_000);
 		const order = b.ids();
 		expect([order.length, order[0], order.at(-1)]).toEqual([29, 'ed05b', 'ed05b']);
-		if (during === 'lost reply') {
+		if (during === 'lost reply' || during === 'lost return' || missed) {
+			const target = during === 'lost return' ? a : b;
 			const send = server.handle.bind(server);
 			let dropped = false;
 			server.handle = (device, path, ...args) => {
 				const pending = server.handoff?.delivered === false;
 				const reply = send(device, path, ...args);
-				if (device === b.id && pending && server.handoff?.delivered) {
+				if (device === target.id && pending && server.handoff?.delivered) {
 					dropped = true;
-					throw new TypeError('Lost the sync carrying the local start');
+					throw new TypeError('Lost the sync carrying the start');
 				}
 				return reply;
 			};
-			void b.media.playCurrent();
-			await until(() => dropped && !b.connect.moving);
+			void target.media.playCurrent();
+			await until(() => dropped && !target.connect.moving);
 			server.handle = send;
+			if (missed) {
+				server.offline.delete(a.id);
+				a.connect.refresh();
+				await until(() => !a.connect.moving && peer(a, b)?.state?.position_ms === 27_000);
+			}
+			expect([a.playing(), b.playing(), a.requests().length]).toEqual([false, false, 1]);
 		} else if (during === 'pending resume') {
 			void b.media.playCurrent();
 			await until(() => server.handoff?.seq === 2);
@@ -1944,3 +1954,36 @@ for (const reverse of [false, true]) for (const during of ['lost reply', 'pendin
 		expect(seen.from.get(a.id)).toBeCloseTo(27, 2);
 	});
 }
+
+test('two undelivered starts do not replace the original play with an older paused queue', async () => {
+	const rig = owned();
+	const { computer, phone, server, until, peer, seen } = rig;
+	await playing(phone, 3, 7);
+	phone.media.pauseCurrent();
+	await playing(computer, 4, 27);
+	computer.media.pauseCurrent();
+	const order = computer.ids();
+	await until(() => !!peer(computer, phone) && !!peer(phone, computer));
+	const send = server.handle.bind(server);
+	let lost = 0;
+	server.handle = (device, path, ...args) => {
+		const delivered = server.handoff?.delivered;
+		const reply = send(device, path, ...args);
+		if (device === phone.id && !delivered && server.handoff?.delivered) {
+			lost++;
+			throw new TypeError('Lost start');
+		}
+		return reply;
+	};
+	void computer.connect.transferTo(peer(computer, phone));
+	await until(() => lost === 1 && !computer.connect.moving);
+	void phone.media.playCurrent();
+	await until(() => lost === 2 && !phone.connect.moving);
+	server.handle = send;
+	expect(rig.sounding()).toEqual([false, false]);
+	rig.watch();
+	void computer.media.playCurrent();
+	await until(computer.playing);
+	expect([phone.playing(), seen.both, seen.unleased, computer.ids()]).toEqual([false, 0, 0, order]);
+	expect([seen.from.get(computer.id), computer.requests().at(-1)?.play_id]).toEqual([27, 'lease-2']);
+});

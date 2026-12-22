@@ -232,7 +232,11 @@ account's devices. There is no push channel: each player polls.
   The handoff names the device that supplied the queue even when the
   receiver initiated the move. On ordinary Play that source names the
   receiver in `follow`. Once the receiver accepts, the source remembers
-  it across local resume attempts there. Returning Play asks it directly
+  it across local resume attempts there and return attempts that never
+  start. The receiver includes the transfer sequence in its queue revision
+  only after playback starts. That lets the source recognize the edited
+  queue if a resume replaced the handoff before the source saw acceptance.
+  Returning Play asks the receiver directly
   for a fresh pause with its edited queue and position, waiting for it to
   report again if it went quiet. A different move supersedes that choice.
   A receiver can go offline between starting and acknowledging. While its
