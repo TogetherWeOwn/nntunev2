@@ -407,7 +407,8 @@ SET jit = off
 SET enable_seqscan = off -- the index gives the page order, so the loop can stop early
 AS $$
 DECLARE
-    hits uuid[] := mb_pruned.mb_few_matching_releases(pattern, 1024);
+    -- Each match costs random page reads, which a cold server answers slowly.
+    hits uuid[] := mb_pruned.mb_few_matching_releases(pattern, 256);
     folded text := lower(pattern);
     ids integer[] := '{}';
     ranked record;
