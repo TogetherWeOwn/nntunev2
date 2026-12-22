@@ -85,12 +85,17 @@ export const TRACK_REQUEST_FULFILMENT_LABELS: Record<RequestFulfilment['state'],
 export const placeLabel = (place: WantedChoice['place']) =>
 	place ? `disc ${place.medium_no} track ${place.track_no}` : 'any position (none recorded)';
 
+/** The owner's one way on once a download was sent for and never confirmed. */
+export const uploadInstead = (what: string) => `its download couldn’t be confirmed and won’t be tried again, so upload ${what}`;
+
 /** A choice as the owner reads it: which edition, where on it, and whether anything is left to upload. */
-export function wantedLabel({ release_mbid, place, published, edition }: WantedChoice): string {
+export function wantedLabel({ release_mbid, place, published, start_unconfirmed, edition }: WantedChoice): string {
 	const parts = !release_mbid ? ['Any edition (none chosen)']
 		: [edition ? [editionTitle(edition.title, edition.disambiguation), edition.year].filter(Boolean).join(', ')
 			: `Edition ${release_mbid} (name unavailable)`, placeLabel(place)];
-	return [...parts, ...(published ? ['already published'] : [])].join(' · ');
+	const next = published ? ['already published']
+		: start_unconfirmed ? [uploadInstead(release_mbid ? 'this edition' : 'any album with this song')] : [];
+	return [...parts, ...next].join(' · ');
 }
 
 export type RequestTone = 'queued' | 'progress' | 'available' | 'declined' | 'failed';

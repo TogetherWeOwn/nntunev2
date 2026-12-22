@@ -121,11 +121,15 @@ describe('wantedLabel', () => {
 	const RELEASE = '0f2b8e5c-1c2d-4e3f-9a8b-7c6d5e4f3a21', place = { medium_no: 2, track_no: 1 };
 	const edition = { title: 'Night Edition', disambiguation: 'deluxe', year: 2024 };
 	it.each([
-		[{ release_mbid: RELEASE, place, published: false, edition }, 'Night Edition (deluxe), 2024 · disc 2 track 1'],
-		[{ release_mbid: RELEASE, place, published: true, edition: { title: 'Night Edition', disambiguation: null, year: null } },
+		[{ release_mbid: RELEASE, place, published: false, start_unconfirmed: false, edition }, 'Night Edition (deluxe), 2024 · disc 2 track 1'],
+		[{ release_mbid: RELEASE, place, published: false, start_unconfirmed: true, edition },
+			'Night Edition (deluxe), 2024 · disc 2 track 1 · its download couldn’t be confirmed and won’t be tried again, so upload this edition'],
+		[{ release_mbid: null, place: null, published: false, start_unconfirmed: true, edition: null },
+			'Any edition (none chosen) · its download couldn’t be confirmed and won’t be tried again, so upload any album with this song'],
+		[{ release_mbid: RELEASE, place, published: true, start_unconfirmed: true, edition: { title: 'Night Edition', disambiguation: null, year: null } },
 			'Night Edition · disc 2 track 1 · already published'],
-		[{ release_mbid: RELEASE, place: null, published: false, edition: null }, `Edition ${RELEASE} (name unavailable) · any position (none recorded)`],
-		[{ release_mbid: null, place: null, published: false, edition: null }, 'Any edition (none chosen)']
+		[{ release_mbid: RELEASE, place: null, published: false, start_unconfirmed: false, edition: null }, `Edition ${RELEASE} (name unavailable) · any position (none recorded)`],
+		[{ release_mbid: null, place: null, published: false, start_unconfirmed: false, edition: null }, 'Any edition (none chosen)']
 	])('names what is known of a choice and nothing it can’t', (choice, label) => {
 		expect(wantedLabel(choice)).toBe(label);
 	});
