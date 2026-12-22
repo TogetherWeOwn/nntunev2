@@ -12,8 +12,8 @@ description: Model-check that moving playback between a member's devices never s
 Your change matters here if it touches a row of the [coverage table](#coverage). You need Python 3 and Java 11 or newer. The first run downloads the pinned TLC release and checks its hash.
 
 ```sh
-python3 .agents/skills/verify-playback-handoff/check.py              # about 3 minutes on 8 cores
-python3 .agents/skills/verify-playback-handoff/check.py --self-test  # also removes each guard in turn, about 7 minutes
+python3 .agents/skills/verify-playback-handoff/check.py              # about 2 minutes on 8 cores
+python3 .agents/skills/verify-playback-handoff/check.py --self-test  # also removes each guard in turn, about 4 minutes
 ```
 
 `check.py` looks for each guard clause in the real source. A clause that is gone is switched off in the model, so TLC shows what can go wrong without it.
@@ -24,7 +24,7 @@ python3 .agents/skills/verify-playback-handoff/check.py --self-test  # also remo
 | `BROKEN` | Read the steps under it with the pstack `/statechart` skill, then replay them in a test, see below. |
 | `GONE` | A guard clause was removed or rewritten. If you only rewrote it, put the new text in `GUARDS` in `check.py`. |
 | `MOVED` | Covered code changed. Compare it with its model step, see [update the model](#update-the-model). |
-| `STALE` | A run that must break the model did not. The model lost a behavior, or your change fixed a known gap. |
+| `STALE` | A run that must break the model did not. The model lost a behavior, or your change made that guard unnecessary. |
 | `ERROR` | TLC did not finish. Its last output follows. |
 
 The exit code is 0 when the promise holds, 1 when it breaks, and 2 when the check needs work.
@@ -33,7 +33,7 @@ The exit code is 0 when the promise holds, 1 when it breaks, and 2 when the chec
 
 ## Coverage
 
-Sync commit: `c05fa6d501fa32190ca94cb423f5f7967fcefd3d`.
+Sync commit: `3b093804f549e3b7cbce772f11638006674e767b`.
 
 | File | Code | Model step | Digest |
 | --- | --- | --- | --- |
@@ -43,31 +43,32 @@ Sync commit: `c05fa6d501fa32190ca94cb423f5f7967fcefd3d`.
 | `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave | `4edba4d04d62` |
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `bb6548c2a4dd` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `59f10c27e0b5` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `d0bc8f7a3b90` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `a39b3731f0a8` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `57ee4ae4e062` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `966eeb055037` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `28092eab7411` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `c0454647a150` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `55a6841ae158` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `be98bdf29915` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `e11172d991f6` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `cbfcf1a00f37` |
 
 Each Rust constant is one SQL statement, so each is one step in the model. A player step is code that runs without an `await`.
 
-**Bounds.** Two devices with three moves, two devices with two moves and one departure, two devices with two moves and play pressed at any time, and two devices with one move, play pressed at any time and one late sync. `--self-test` adds the last one with two moves. The run with a departure is repeated for players that send no `heard`. A device can lose any request or reply.
+**Bounds.** Two devices with three moves, two devices with two moves and one departure, the same with play pressed at any time, two devices with two moves and play pressed at any time, and two devices with one move, play pressed at any time and one late sync. `--self-test` adds the last one with two moves. Three devices with one move, once with a late sync and once with a departure and play pressed at any time. The first run with a departure is repeated for players from before `heard`. A device can lose any request or reply.
 
 **Assumptions**
 
-- A device that sounds syncs at least every 45 seconds, unless the handoff still waits for it.
+- A device that sounds syncs at least every 45 seconds, unless the handoff still waits for it. When the API drops a device after 45 silent seconds, none of its syncs is on its way.
+- A paused device knows that another one is live. One that still believes it is alone learns it within 15 seconds. Until then it resumes without asking, and the lease refuses it once the other one has started.
+- Every start goes through a handoff. A player starts by itself only when nobody can answer: the device it waits for has been out of reach for 18 seconds, or the API has not answered for 8. Then both can sound until that device is back.
 - Every player sends `heard`, the newest handoff its last reply settled, unless the run says otherwise. A player from before that field can overlap for up to 2 seconds when playback leaves it, if play is pressed during the move or a sync is late.
 - In the runs without "play pressed at any time", a paused device plays again only while no move is under way, and the next move either starts from that device or comes after its next sync.
 - In the runs without "a late sync", requests from one device reach the database in the order the device sent them.
 
 **Not covered:** which track, position and queue move, plain Play and Pause sent to another device, the stream lease's own refusals, account changes, and how long a step takes.
 
-## Known gaps
+## Players from before the last two guards
 
-`check.py` keeps these broken on purpose, so that you notice when one is fixed. In each, a move does not wait for a device that plays, and both sound until that device's next sync.
-
-- **A third device plays again.** A move from one device to another does not wait for a third one whose row says paused, even if its member pressed play a moment ago.
-- **A late sync hides a third device.** A sync the player gave up on puts an old "paused" over that device's newer report. The next move between the other two does not wait for it.
-- **A page that left comes back.** A page signs off as it goes. If the browser restores it and play is pressed before its first sync, the move no longer waits for it.
+A player without `AsksAfterPause` and `AsksAfterLeaving` resumes without asking after the API stopped waiting for it. Beside one, a move can start a second device while a third one plays again, or while a page that the browser brought back plays on. Both sound until that player's next sync.
 
 ## Update the model
 

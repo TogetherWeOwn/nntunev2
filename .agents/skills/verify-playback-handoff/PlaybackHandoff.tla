@@ -16,7 +16,8 @@ CONSTANTS
     HeardFirst, FreshReport, ReportedPaused, KeepsReceiver,             \* STEP_SQL
     TakesOnlyAnswers, AnswersThisMove, StartWentOut,                    \* STEP_SQL, on what the report had heard
     WaitsForSounding, WaitsForSource, CarriesWaits, KeepsOwnStart,      \* HANDOFF_SQL
-    StartCountsAsSound                                                  \* localState
+    StartCountsAsSound,                                                 \* localState
+    AsksAfterPause, AsksAfterLeaving                                    \* sync, start
 
 VARIABLES
     h,        \* member_handoffs: the member's newest handoff
@@ -32,7 +33,8 @@ VARIABLES
     accepted, \* the newest handoff whose start sounded here
     sync,     \* the one sync in flight per player
     late,     \* a sync the player gave up on that the API still runs
-    lates, gone
+    lates,
+    gone      \* how many departures there were, and which pages signed off
 
 vars == <<h, row, mail, lease, sounding, starting, mine, unsaid, seen, told, accepted, sync, late, lates, gone>>
 api == <<h, row, mail, lease>>
@@ -52,7 +54,7 @@ Init ==
     /\ starting = [d \in Device |-> "no"] /\ mine = [d \in Device |-> d = First] /\ unsaid = {}
     /\ seen = [d \in Device |-> 0] /\ told = [d \in Device |-> 0] /\ accepted = [d \in Device |-> 0]
     /\ sync = [d \in Device |-> Idle] /\ late = [d \in Device |-> Idle]
-    /\ lates = 0 /\ gone = 0
+    /\ lates = 0 /\ gone = [count |-> 0, left |-> {}]
 
 ------------------------------------------------------------------------------
 \* HANDOFF_SQL: play on `dst` what `src` has. `after` is handOff's fallback: back to
@@ -86,14 +88,14 @@ Lapse ==
     /\ UNCHANGED <<h, row, mail, player, sync, late, lates, gone>>
 
 ------------------------------------------------------------------------------
-\* sync: localState is read when the request leaves. The receiver of the newest start yields its grant
-\* with a paused report. Every other device keeps its grant.
+\* sync: localState is read when the request leaves. A paused report yields the grant, because the API stops
+\* waiting for a device that says it is paused.
 Send(d) ==
     /\ sync[d].at = "idle"
     /\ sync' = [sync EXCEPT ![d] = [at |-> "sent",
            paused |-> ~sounding[d] /\ (StartCountsAsSound => starting[d] = "no"),
            accepted |-> accepted[d], heard |-> told[d]]]
-    /\ mine' = [mine EXCEPT ![d] = @ /\ (sounding[d] \/ starting[d] # "no" \/ accepted[d] = 0 \/ accepted[d] # seen[d])]
+    /\ mine' = [mine EXCEPT ![d] = @ /\ (sounding[d] \/ starting[d] # "no" \/ (~AsksAfterPause /\ (accepted[d] = 0 \/ accepted[d] # seen[d])))]
     /\ UNCHANGED <<api, sounding, starting, unsaid, seen, told, accepted, late, lates, gone>>
 
 \* UPSERT_SQL: state_at is the database clock, however old the report is.
@@ -199,32 +201,36 @@ StartComing(d) == sync[d].at = "replied" /\ sync[d].start
 
 Settled == (h.delivered \/ ~h.open) /\ \A d \in Device : ~StartComing(d) /\ starting[d] = "no"
 
-\* The member resumes a paused track on the device that still holds the stream. reclaim asks for no handoff then.
+\* The member resumes a paused track on the device that still holds the stream and has not yielded its grant. reclaim
+\* asks for no handoff then. The API dropped the row of a page that signed off, but the browser can bring that page back.
 \* Unless ResumeAnytime, no move is under way then, and the next move is from this device or comes after its next report.
 Resume(d) ==
-    /\ ~sounding[d] /\ starting[d] = "no" /\ mine[d] /\ d \in lease /\ row[d].live
+    /\ ~sounding[d] /\ starting[d] = "no" /\ mine[d] /\ d \in lease /\ (row[d].live \/ d \in gone.left)
     /\ ResumeAnytime \/ (seen[d] = h.seq /\ Settled)
     /\ sounding' = [sounding EXCEPT ![d] = TRUE] /\ unsaid' = unsaid \cup {d}
     /\ UNCHANGED <<api, starting, mine, seen, told, accepted, sync, late, lates, gone>>
 
-\* UPSERT_SQL, evicted: no sync for 45 seconds. Only a receiver the handoff still waits for may be sounding then.
+\* UPSERT_SQL, evicted: no sync for 45 seconds, and none on its way. Only a receiver the handoff still waits for may be
+\* sounding then.
 Evict(d) ==
-    /\ gone < Departures /\ gone' = gone + 1
+    /\ gone.count < Departures /\ gone' = [gone EXCEPT !.count = @ + 1]
     /\ row[d].live
+    /\ sync[d].at # "sent"
     /\ (~sounding[d] /\ starting[d] = "no" /\ ~StartComing(d)) \/ (h.delivered /\ d \in h.waits)
     /\ row' = [row EXCEPT ![d] = NoRow]
     /\ UNCHANGED <<h, mail, lease, player, sync, late, lates>>
 
 \* leave and REMOVE_SQL: the page is going away, so it is silent.
 Leave(d) ==
-    /\ gone < Departures /\ gone' = gone + 1
+    /\ gone.count < Departures /\ gone' = [count |-> gone.count + 1, left |-> gone.left \cup {d}]
     /\ row[d].live
     /\ row' = [row EXCEPT ![d] = NoRow]
     /\ h' = [h EXCEPT !.waits = @ \ {d}]
     /\ sounding' = [sounding EXCEPT ![d] = FALSE]
     /\ starting' = [starting EXCEPT ![d] = "no"]
     /\ sync' = [sync EXCEPT ![d] = Idle] /\ unsaid' = unsaid \ {d}
-    /\ UNCHANGED <<mail, lease, mine, seen, told, accepted, late, lates>>
+    /\ mine' = [mine EXCEPT ![d] = @ /\ ~AsksAfterLeaving]
+    /\ UNCHANGED <<mail, lease, seen, told, accepted, late, lates>>
 
 Next ==
     \/ \E dst, src \in Device, after \in BOOLEAN : Request(dst, src, after)

@@ -34,8 +34,11 @@ COVERED = {
     (PLAYER, "localState"): "Send",
     (PLAYER, "receive"): "Receive, Finish",
     (PLAYER, "sync"): "Send, Lose",
+    (PLAYER, "start"): "Leave",
     (PLAYER, "handOff"): "Request",
     (PLAYER, "reclaim"): "Request, Resume",
+    (PLAYER, "take"): "Request",
+    (PLAYER, "arrange"): "Request",
 }
 # The clause each guard stands for, and how many moves it takes to miss it.
 GUARDS = {
@@ -43,7 +46,7 @@ GUARDS = {
     "FreshReport": (SQL, "STEP_SQL", "d.state_at IS NULL OR d.state_at <= d.taken_at OR", 2),
     "ReportedPaused": (SQL, "STEP_SQL", "OR NOT d.paused)", 2),
     "KeepsReceiver": (SQL, "STEP_SQL", "SET delivered = TRUE, waits = ARRAY[m.destination]", 2),
-    "TakesOnlyAnswers": (SQL, "STEP_SQL", "THEN $4 IS NULL OR $4 >= h.seq ELSE", 1),
+    "TakesOnlyAnswers": (SQL, "STEP_SQL", "THEN $4 IS NULL OR $4 >= h.seq ELSE", 2),
     "AnswersThisMove": (SQL, "STEP_SQL", "CASE WHEN d.paused AND $4 IS NOT NULL THEN $4 >= m.seq ELSE", 2),
     "StartWentOut": (SQL, "STEP_SQL", "OR h.delivered OR delivered.seq IS NOT NULL THEN h.seq ELSE h.seq - 1 END AS heard", 2),
     "WaitsForSounding": (SQL, "HANDOFF_SQL", "SELECT device_id FROM sounding UNION SELECT origin.id", 2),
@@ -51,23 +54,21 @@ GUARDS = {
     "CarriesWaits": (SQL, "HANDOFF_SQL", "UNION SELECT w.device_id FROM unnest(m.waits) AS w(device_id)", 2),
     "KeepsOwnStart": (SQL, "HANDOFF_SQL", "WHERE CASE WHEN m.delivered THEN w.device_id = m.destination", 3),
     "StartCountsAsSound": (PLAYER, "localState", "&& !starting,", 2),
+    "AsksAfterPause": (PLAYER, "sync", "(delivered?.seq === seen || beside || releases)", 1),
+    "AsksAfterLeaving": (PLAYER, "start", "yielded = { grant: player.selection.streamUrl, to: session.id, until: 0 };", 1),
 }
 # What else must happen to miss a guard, where one departure is not enough.
 NEEDS = {
-    "TakesOnlyAnswers": dict(anytime=True),
+    "TakesOnlyAnswers": dict(anytime=True, late=1),
     "AnswersThisMove": dict(anytime=True, late=1),
     "StartWentOut": dict(late=1),
     "KeepsOwnStart": {},
+    "AsksAfterPause": dict(devices="abc", anytime=True),
+    "AsksAfterLeaving": dict(departures=1, anytime=True),
 }
-# A player that sends no `heard` skips these two clauses, and only such a player still needs ONLY_OLDER.
-OLDER = {"TakesOnlyAnswers": False, "AnswersThisMove": False}
-ONLY_OLDER = {"FreshReport", "ReportedPaused"}
-# Broken today and reported. A run that no longer breaks one means the code or the model moved on.
-KNOWN = {
-    "a page that left comes back and plays before its first sync": dict(anytime=True, departures=1),
-    "a third device plays while a move between the other two is under way": dict(devices="abc", anytime=True),
-    "a late sync hides that a third device plays": dict(devices="abc", late=1),
-}
+# A player from before `heard` skips these clauses, and only such a player still needs ONLY_OLDER.
+OLDER = {"TakesOnlyAnswers": False, "AnswersThisMove": False, "AsksAfterPause": False, "AsksAfterLeaving": False}
+ONLY_OLDER = {"FreshReport", "ReportedPaused", "WaitsForSource"}
 
 
 def squash(text):
@@ -167,8 +168,10 @@ def main(argv):
         "2 devices, 2 moves, play pressed at any time": (True, dict(workers=2, guards=guards, moves=2, anytime=True)),
         "2 devices, 1 move, play pressed at any time, a late sync": (True, dict(workers=2, guards=guards, moves=1, anytime=True, late=1)),
         "2 devices, 2 moves, 1 departure, players without `heard`": (True, dict(workers=2, guards={**guards, **OLDER}, moves=2, departures=1)),
+        "2 devices, 2 moves, 1 departure, play pressed at any time": (True, dict(workers=2, guards=guards, moves=2, departures=1, anytime=True)),
+        "3 devices, 1 move, 1 departure, play pressed at any time": (True, dict(workers=2, guards=guards, moves=1, departures=1, anytime=True, devices="abc")),
+        "3 devices, 1 move, a late sync": (True, dict(workers=3, guards=guards, moves=1, late=1, devices="abc")),
         "playback can move": (False, dict(workers=1, guards=guards, moves=1, invariant="NeverMoves")),
-        **{f"known: {gap}": (False, dict(workers=2, guards=guards, moves=1, **options)) for gap, options in KNOWN.items()},
     }
     if argv:
         runs["2 devices, 2 moves, play pressed at any time, a late sync"] = (True, dict(workers=4, guards=guards, moves=2, anytime=True, late=1))
