@@ -121,6 +121,12 @@ fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() 
         assert_eq!(reads(50_000, query, cards), [true]);
     }
     assert_eq!(reads(49_999, "", &["missing", "held"]), [false]);
+    // More copies than one read returns, so the artist's releases are asked for as well, then
+    // the page's own songs.
+    let elsewhere = |n| (recording(1), crate::catalogue::Audio { release: Some(format!("elsewhere {n}")), track_id: Some(format!("copy-{n}")) });
+    h.store.browser_playable.borrow_mut().extend((0..40_000).map(elsewhere));
+    assert_eq!(reads(49_999, "", &["missing", "held"]), [false, false, false]);
+    h.store.browser_playable.borrow_mut().truncate(1);
     h.store.whole_library_fails.set(true);
     assert_eq!(reads(50_000, "", &["missing", "held"]), [true, false]);
     // Nor can a library too large to read. Then the copy is found by its release, or as
