@@ -38,15 +38,29 @@ SELECT DISTINCT ON (rec.mbid) rec.mbid::text AS mbid, rec.title, rec.duration_ms
     r.mbid::text AS release_mbid, r.title AS release, r.year, \
     r.artist_mbid::text AS artist_mbid, a.name AS artist, a.country::text AS country, \
     t.medium_no, t.track_no \
-FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::smallint[], $4::smallint[]) \
-    AS w(k, edition, disc, slot) \
+FROM unnest($1::text[]::uuid[]) AS w(k) \
 JOIN mb_recording rec ON rec.mbid = w.k \
 JOIN mb_track t ON t.recording_mbid = rec.mbid \
 JOIN mb_release r ON r.mbid = t.release_mbid \
 LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-WHERE w.edition IS NULL OR (r.mbid, t.medium_no, t.track_no) = (w.edition, w.disc, w.slot) \
 ORDER BY rec.mbid, (r.release_type = 'Album') DESC NULLS LAST, r.year ASC NULLS LAST, \
     r.mbid ASC, t.medium_no ASC, t.track_no ASC";
+
+// A release the catalogue has no row for still answers, with nothing but the song. A release
+// that does not list the song at that place answers no row.
+const EDITIONS_SQL: &str = "\
+SELECT rec.mbid::text AS mbid, rec.title, rec.duration_ms, \
+    r.mbid::text AS release_mbid, r.title AS release, r.year, \
+    r.artist_mbid::text AS artist_mbid, a.name AS artist, a.country::text AS country, \
+    t.medium_no, t.track_no \
+FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::smallint[], $4::smallint[]) \
+    AS w(k, edition, disc, slot) \
+JOIN mb_recording rec ON rec.mbid = w.k \
+LEFT JOIN mb_release r ON r.mbid = w.edition \
+LEFT JOIN mb_track t ON (t.release_mbid, t.medium_no, t.track_no, t.recording_mbid) = \
+    (r.mbid, w.disc, w.slot, rec.mbid) \
+LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
+WHERE r.mbid IS NULL OR t.release_mbid IS NOT NULL";
 
 // Probe each artist through the release table's artist index (the LATERAL join):
 // `artist_mbid = ANY(..)` over the whole table makes Postgres scan millions of rows.
@@ -147,8 +161,10 @@ pub async fn songs(
     db: &impl PgQuery,
     recordings: &[String],
 ) -> Result<HashMap<String, Song>, Error> {
-    // Multi-array unnest pads the absent edition columns with NULL for the initial lookup.
-    occurrences(db, recordings, &[], &[], &[]).await
+    let rows = db
+        .query_typed(SONGS_SQL, &[(&recordings, Type::TEXT_ARRAY)])
+        .await?;
+    by_recording(&rows)
 }
 
 pub async fn editions(
@@ -159,19 +175,9 @@ pub async fn editions(
     let releases: Vec<_> = wanted.iter().map(|e| e.release).collect();
     let discs: Vec<_> = wanted.iter().map(|e| e.disc).collect();
     let slots: Vec<_> = wanted.iter().map(|e| e.slot).collect();
-    occurrences(db, &recordings, &releases, &discs, &slots).await
-}
-
-async fn occurrences(
-    db: &impl PgQuery,
-    recordings: &[impl tokio_postgres::types::ToSql + Sync],
-    releases: &[&str],
-    discs: &[i16],
-    slots: &[i16],
-) -> Result<HashMap<String, Song>, Error> {
     let rows = db
         .query_typed(
-            SONGS_SQL,
+            EDITIONS_SQL,
             &[
                 (&recordings, Type::TEXT_ARRAY),
                 (&releases, Type::TEXT_ARRAY),
@@ -180,6 +186,10 @@ async fn occurrences(
             ],
         )
         .await?;
+    by_recording(&rows)
+}
+
+fn by_recording(rows: &[Row]) -> Result<HashMap<String, Song>, Error> {
     rows.iter()
         .map(|row| song(row).map(|s| (s.mbid.clone(), s)))
         .collect()

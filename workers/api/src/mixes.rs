@@ -64,6 +64,16 @@ impl Song {
             && audio.position.is_some()
             && self.medium_no.zip(self.track_no) == audio.position
     }
+
+    /// Takes the artist of another edition when this one names none, as a compilation does.
+    fn credit_from(&mut self, edition: &Song) {
+        let named = |artist: &str| !PLACEHOLDER_ARTISTS.contains(&artist);
+        if edition.artist_mbid.is_some() && !self.artist_mbid.as_deref().is_some_and(named) {
+            self.artist_mbid.clone_from(&edition.artist_mbid);
+            self.artist.clone_from(&edition.artist);
+            self.country.clone_from(&edition.country);
+        }
+    }
 }
 
 pub struct Edition<'a> {
@@ -73,7 +83,15 @@ pub struct Edition<'a> {
     pub slot: i16,
 }
 
-pub type Playable = HashMap<String, String>;
+/// The copy of a song that plays, with the song as that copy's release lists it. A release the
+/// catalogue has no row for leaves the release and place empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Playing {
+    pub track_id: String,
+    pub edition: Song,
+}
+
+pub type Playable = HashMap<String, Playing>;
 
 #[derive(Debug, Clone, Default)]
 pub struct Candidates {
@@ -157,18 +175,21 @@ impl Candidates {
             let Some(audio) = found.audio(&song.mbid, None) else {
                 return true; // Genuine missing music still belongs in the request list.
             };
-            if let Some(edition) = editions.remove(&song.mbid) {
-                *song = edition;
-            }
-            // A stale or incomplete mirror is not evidence that the song is missing.
-            let Some(id) = audio
-                .track_id
-                .as_ref()
-                .filter(|_| song.matches_placement(audio))
-            else {
+            let Some(track_id) = audio.track_id.clone() else {
                 return false;
             };
-            playable.insert(song.mbid.clone(), id.clone());
+            let edition = if song.matches_placement(audio) {
+                song.clone()
+            } else {
+                // A known release that does not list the song there is a stale mirror, not a
+                // missing song, and a like of that place would not open again.
+                let Some(edition) = editions.remove(&song.mbid) else {
+                    return false;
+                };
+                song.credit_from(&edition);
+                edition
+            };
+            playable.insert(song.mbid.clone(), Playing { track_id, edition });
             true
         });
         playable
@@ -228,24 +249,25 @@ pub struct Track {
 }
 
 impl Track {
-    fn new(song: &Song, track_id: Option<&String>) -> Self {
+    fn new(song: &Song, playing: Option<&Playing>) -> Self {
+        let shown = playing.map_or(song, |p| &p.edition);
         Self {
             mbid: song.mbid.clone(),
             title: song.title.clone(),
             artist: song.artist.clone(),
             artist_mbid: song.artist_mbid.clone(),
-            release_mbid: song.release_mbid.clone(),
-            release: song.release.clone(),
+            release_mbid: shown.release_mbid.clone(),
+            release: shown.release.clone(),
             year: song.year,
             duration_ms: song.duration_ms,
-            medium_no: song.medium_no,
-            track_no: song.track_no,
-            art_url: song
+            medium_no: shown.medium_no,
+            track_no: shown.track_no,
+            art_url: shown
                 .release_mbid
                 .as_deref()
                 .and_then(crate::catalogue::release_art_path),
-            available: track_id.is_some(),
-            track_id: track_id.cloned(),
+            available: playing.is_some(),
+            track_id: playing.map(|p| p.track_id.clone()),
         }
     }
 }
@@ -357,7 +379,8 @@ impl<'a> View<'a> {
         }
         let mut songs: Vec<&Song> = candidates.songs.iter().collect();
         songs.sort_by(|a, b| a.mbid.cmp(&b.mbid));
-        let is_blocked = |s: &Song| is_blocked(&blocked, &blocked_releases, &blocked_artists, s);
+        let is_blocked =
+            |s: &Song| is_blocked(&blocked, &blocked_releases, &blocked_artists, s, playable);
         let catalog = songs
             .iter()
             .copied()
@@ -392,10 +415,7 @@ impl<'a> View<'a> {
             if is_blocked(song) || PLACEHOLDER_ARTISTS.contains(&artist) {
                 continue;
             }
-            let on_loved_release = song
-                .release_mbid
-                .as_deref()
-                .is_some_and(|r| loved_releases.contains(r));
+            let on_loved_release = releases_of(song, playable).any(|r| loved_releases.contains(r));
             if loved.contains(song.mbid.as_str()) || on_loved_release {
                 loved_artists.insert(artist);
             }
@@ -471,6 +491,7 @@ impl<'a> View<'a> {
             &self.blocked_releases,
             &self.blocked_artists,
             song,
+            self.playable,
         )
     }
 
@@ -844,16 +865,23 @@ fn is_blocked(
     releases: &HashSet<&str>,
     artists: &HashSet<&str>,
     song: &Song,
+    playable: &Playable,
 ) -> bool {
     blocked.contains(song.mbid.as_str())
         || song
             .artist_mbid
             .as_deref()
             .is_some_and(|a| artists.contains(a))
-        || song
-            .release_mbid
-            .as_deref()
-            .is_some_and(|r| releases.contains(r))
+        || releases_of(song, playable).any(|r| releases.contains(r))
+}
+
+/// The release a song was found on and the one it plays from. A member may have marked either.
+fn releases_of<'s>(song: &'s Song, playable: &'s Playable) -> impl Iterator<Item = &'s str> {
+    let playing = playable.get(&song.mbid).map(|p| &p.edition);
+    [Some(song), playing]
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.release_mbid.as_deref())
 }
 
 fn decade(song: &Song) -> i32 {
@@ -1025,25 +1053,24 @@ mod tests {
         assert_eq!(Some(wanted[0].release), later.release_mbid.as_deref());
 
         let mut stale = candidates.clone();
-        let first = Song {
-            track_no: Some(1),
-            ..later.clone()
-        };
-        assert!(stale
-            .resolve(&found, HashMap::from([(id.clone(), first)]))
-            .is_empty());
+        assert!(stale.resolve(&found, HashMap::new()).is_empty());
         assert!(stale.recordings().is_empty());
 
         let mut resolved = candidates.clone();
         let chosen = resolved.resolve(&found, HashMap::from([(id.clone(), later.clone())]));
-        assert_eq!(chosen[&id], "later");
-        assert_eq!(resolved.songs, std::slice::from_ref(&later));
+        assert_eq!(chosen[&id].track_id, "later");
+        assert_eq!(chosen[&id].edition, later);
+        assert_eq!(resolved.songs, std::slice::from_ref(&original));
 
         let mut both = crate::catalogue::Playable::default();
         both.add(id.clone(), audio(&original, "original"));
         both.add(id.clone(), audio(&later, "later"));
         assert!(candidates.editions(&both).is_empty());
-        assert_eq!(candidates.resolve(&both, HashMap::new())[&id], "original");
+        let chosen = candidates.resolve(&both, HashMap::new());
+        assert_eq!(
+            (chosen[&id].track_id.as_str(), &chosen[&id].edition),
+            ("original", &original)
+        );
         assert_eq!(candidates.songs, [original]);
     }
 
@@ -1159,6 +1186,13 @@ mod tests {
         }
     }
 
+    fn playing(song: &Song, track_id: &str) -> Playing {
+        Playing {
+            track_id: track_id.into(),
+            edition: song.clone(),
+        }
+    }
+
     #[derive(Default)]
     struct Case {
         candidates: Candidates,
@@ -1168,7 +1202,7 @@ mod tests {
     impl Case {
         fn add(&mut self, s: Song) {
             self.playable
-                .insert(s.mbid.clone(), format!("t-{}", s.mbid));
+                .insert(s.mbid.clone(), playing(&s, &format!("t-{}", s.mbid)));
             self.add_unplayable(s);
         }
 
@@ -1281,7 +1315,7 @@ mod tests {
             starters.add_songs((500..590).map(|n| song(n, n, "US", 2026)));
             starters.add_songs(case.candidates.songs.first().cloned());
             for s in &starters.songs[..80] {
-                case.playable.insert(s.mbid.clone(), "start".into());
+                case.playable.insert(s.mbid.clone(), playing(s, "start"));
             }
             case.candidates.add_starters(starters);
         };
