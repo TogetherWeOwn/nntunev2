@@ -82,6 +82,9 @@ docker_clean exec --user root "$id" bash -ec 'apt-get update -qq; cd /tmp
 psql_run -d nntune_ci -c 'CREATE DATABASE "ts-nntunev2-parity-db" TEMPLATE nntune_mirror_ci'
 cat "$fixtures/compact_mirror_parity.sql" "$root/containers/mb-import/prune-mirror.sql" \
   | psql_run -d ts-nntunev2-parity-db
+psql_run -d nntune_ci -c 'CREATE DATABASE "ts-nntunev2-fulfil-db" TEMPLATE nntune_mirror_ci'
+cat "$fixtures/compact_fulfilment_parity.sql" "$root/containers/mb-import/prune-mirror.sql" \
+  | psql_run -d ts-nntunev2-fulfil-db
 
 port="$(docker_clean port "$id" 5432/tcp)"
 [[ "$port" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
@@ -100,6 +103,10 @@ NNTUNE_TEST_APP_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port
 NNTUNE_TEST_COMPACT_MIRROR_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/ts-nntunev2-parity-db" \
   cargo test "${playlist_test[@]}" "$test_name" -- --exact | tee "$tmp/compact.log"
 grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$tmp/compact.log"
+test_name='request_fulfilment::mirror_compact_postgres_tests::requests_fulfil_alike_in_both_layouts_and_after_the_marker_is_dropped'
+NNTUNE_TEST_COMPACT_FULFILMENT_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/ts-nntunev2-fulfil-db" \
+  cargo test "${playlist_test[@]}" "$test_name" -- --exact | tee "$tmp/fulfilment.log"
+grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$tmp/fulfilment.log"
 NNTUNE_TEST_APP_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/nntune_app_ci" \
 NNTUNE_TEST_MIRROR_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/nntune_mirror_ci" \
   cargo test --locked --manifest-path "$root/workers/api/Cargo.toml" --features postgres-tests --test meter_meta_store_postgres

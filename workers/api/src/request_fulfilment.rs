@@ -26,6 +26,8 @@ pub mod memory;
 mod memory_tests;
 mod mirror;
 #[cfg(all(test, feature = "postgres-tests"))]
+mod mirror_compact_postgres_tests;
+#[cfg(all(test, feature = "postgres-tests"))]
 mod mirror_postgres_tests;
 #[cfg(test)]
 mod mirror_tests;
