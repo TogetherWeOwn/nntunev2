@@ -395,13 +395,13 @@ export type CreatedTrackRequest = {
 };
 /**
  * One edition and position a song request still waits for. A null `release_mbid` means no edition was chosen, and a null
- * `place` that none was stored. `published` says its music is already here. `start_unconfirmed` says its one download was
- * never confirmed and is not asked for again, so only an upload brings it. `edition` is null when it can't be named.
+ * `place` that none was stored. `published` says its music is already here. `edition` is null when it can't be named.
  */
 export type WantedChoice = {
 	release_mbid: string | null;
 	place: { medium_no: number; track_no: number } | null;
 	published: boolean;
+	/** Its one download was never confirmed and is not asked for again, so only an upload brings it. */
 	start_unconfirmed: boolean;
 	edition: { title: string; disambiguation: string | null; year: number | null } | null;
 };
