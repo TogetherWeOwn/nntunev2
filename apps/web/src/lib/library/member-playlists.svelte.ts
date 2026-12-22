@@ -6,6 +6,7 @@ import {
 import { observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
 import { pushToast } from '../shell/toasts.js';
+import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
 
 export const MAX_PLAYLIST_NAME = 100;
@@ -38,6 +39,7 @@ function createMemberPlaylists() {
 		loading = refreshing = edits = undefined;
 		lanes.clear();
 		tracks = new Map();
+		playlistDialogs.close();
 	});
 
 	/** False once the account that started the work has gone. */
@@ -66,10 +68,14 @@ function createMemberPlaylists() {
 	}
 
 	/** A reply that overlaps an edit can predate it, so read once the last edit has settled. */
-	async function settled<T>(last: () => Promise<void> | undefined, read: () => Promise<T>): Promise<T> {
+	async function settled<T>(last: () => Promise<void> | undefined, read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+		const cancelled = signal && new Promise<never>((_, reject) => {
+			signal.throwIfAborted();
+			signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+		});
 		for (;;) {
 			const edit = last();
-			await edit;
+			await (cancelled ? Promise.race([edit, cancelled]) : edit);
 			const found = await read();
 			if (last() === edit) return found;
 		}
@@ -164,7 +170,18 @@ function createMemberPlaylists() {
 		await refresh();
 	}
 
-	async function change(message: string, show: () => void, send: (api: PlaylistClient) => Promise<unknown>, id?: string, after?: () => unknown): Promise<boolean> {
+	/** True for an edit to a row this library does not have: the account before had it, or another device deleted it. */
+	function gone(id: string, message: string) {
+		if ([...playlists, ...folders].some((row) => row.id === id)) return false;
+		if (status === 'ready') {
+			dropTracks(id);
+			pushToast(message);
+		}
+		return true;
+	}
+
+	async function change(message: string, show: () => void, send: (api: PlaylistClient) => Promise<unknown>, id: string, after?: () => unknown): Promise<boolean> {
+		if (gone(id, message)) return false;
 		const at = epoch;
 		show();
 		try {
@@ -208,7 +225,7 @@ function createMemberPlaylists() {
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
 			const api = await client(), at = epoch;
 			try {
-				const playlist = await settled(() => lanes.get(id), () => api.readPlaylist(id, signal));
+				const playlist = await settled(() => lanes.get(id), () => api.readPlaylist(id, signal), signal);
 				if (at !== epoch) throw new Error('No account session');
 				setTracks(id, playlist.track_mbids);
 				if (!playlists.some((row) => row.id === id)) playlists = [playlist, ...playlists];
@@ -225,11 +242,12 @@ function createMemberPlaylists() {
 		},
 
 		async recommendations(id: string, signal?: AbortSignal): Promise<CatalogueTrack[]> {
-			const body = await (await client()).playlistRecommendations(id, 20, signal) as { tracks?: unknown } | null;
+			const body = await (await client(epoch)).playlistRecommendations(id, 20, signal) as { tracks?: unknown } | null;
 			return parseTracks(body?.tracks);
 		},
 
 		async create(options: { name?: string; tracks?: readonly string[]; folder?: string } = {}): Promise<PlaylistSummary | undefined> {
+			if (options.folder && gone(options.folder, 'We couldn’t make that playlist.')) return;
 			const at = epoch;
 			try {
 				const track_mbids = [...new Set(options.tracks?.filter(isMbid))];
@@ -261,6 +279,7 @@ function createMemberPlaylists() {
 		},
 
 		async duplicate(id: string): Promise<PlaylistSummary | undefined> {
+			if (gone(id, 'We couldn’t duplicate that playlist.')) return;
 			const at = epoch;
 			try {
 				const row = await write((api) => api.duplicatePlaylist(id), id);
@@ -329,14 +348,14 @@ function createMemberPlaylists() {
 			const clean = cleanName(name);
 			if (!clean) return Promise.resolve(false);
 			return change('We couldn’t rename that folder.', () => (folders = folders.map((row) => (row.id === id ? { ...row, name: clean } : row))),
-				(api) => api.renamePlaylistFolder(id, clean));
+				(api) => api.renamePlaylistFolder(id, clean), id);
 		},
 
 		deleteFolder(id: string) {
 			return change('We couldn’t delete that folder.', () => {
 				folders = folders.filter((row) => row.id !== id);
 				playlists = playlists.map((row) => (row.folder_id === id ? { ...row, folder_id: null } : row));
-			}, (api) => api.deletePlaylistFolder(id), undefined, refresh);
+			}, (api) => api.deletePlaylistFolder(id), id, refresh);
 		}
 	};
 }

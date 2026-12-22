@@ -1,6 +1,7 @@
 import { tasteExclusionActions } from './taste-exclusion-menu.js';
 import { goto } from '$app/navigation';
 import type { PlaylistSummary } from '../api/playlist-client.js';
+import { heldAccountSession } from '../auth-fence.js';
 import type { MenuAction } from '../interactions/context-menu.js';
 import { pushToast } from '../shell/toasts.js';
 import { memberPlaylists } from './member-playlists.svelte.js';
@@ -16,7 +17,9 @@ export async function createPlaylistAndOpen(folder?: string) {
 }
 
 export async function playlistFromLiked(ids: readonly string[]) {
-	await memberPlaylists.load();
+	const session = heldAccountSession();
+	if (session?.isCurrent()) await memberPlaylists.load();
+	if (!session?.isCurrent()) return;
 	const row = await memberPlaylists.create({ name: memberPlaylists.freeName('Liked Songs'), tracks: ids });
 	if (row) await goto(playlistHref(row.id));
 }
