@@ -31,7 +31,9 @@ const isAmount = (value: unknown): value is number => typeof value === 'number' 
 
 function parseDeviceState(value: unknown): MemberDevice['state'] {
 	if (!isRecord(value)) return null;
-	const { track_id, position_ms, paused, volume, state_ago_ms } = value;
+	const { track_id, paused, volume, state_ago_ms } = value;
+	// A device without a song has no position either. It can still say that it is about to play.
+	const position_ms = track_id === null ? 0 : value.position_ms;
 	if ((track_id !== null && typeof track_id !== 'string') || !isAmount(position_ms) || typeof paused !== 'boolean' ||
 		!isAmount(volume) || !isAmount(state_ago_ms)) return null;
 	return { track_id, position_ms, paused, volume: Math.min(100, volume), state_ago_ms };

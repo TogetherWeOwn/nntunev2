@@ -94,7 +94,7 @@ function store(queues = true) {
 				inbox.delete(self);
 				const devices = [...rows].filter(([device_id]) => live(device_id)).map(([device_id, row]) => ({ device_id, label: row.label, kind: row.kind,
 					is_self: device_id === body!.device_id, seen_ago_ms: Date.now() - row.seenAt,
-					state: row.state ? { ...row.state, state_ago_ms: Date.now() - row.stateAt } : null,
+					state: row.state ? { ...row.state, position_ms: row.state.track_id && row.state.position_ms, state_ago_ms: Date.now() - row.stateAt } : null,
 					...(queues && { queue_rev: row.queue?.rev ?? null }) }));
 				return Response.json({ devices, commands, poll_hint_ms: 2_000, handoff: now ? { seq: now.seq, destination: now.destination, source: now.source,
 					...(this.hears && { heard: now.destination !== self || now.delivered ? now.seq : now.seq - 1 }),
@@ -106,7 +106,7 @@ function store(queues = true) {
 				// HANDOFF_SQL: the next seq under the row lock, waiting on whatever may be sounding or about to start.
 				const [to, from, after] = [moved[1]!, body!.from as string, body!.after as number | undefined];
 				if (typeof body!.local !== 'boolean') return new Response(null, { status: 400 });
-				if (body!.displaced && (!this.holder || this.holder === to || !live(this.holder))) return new Response(null, { status: 404 });
+				if (body!.displaced && (!this.holder || this.holder === to || !live(this.holder) || !rows.get(this.holder)?.state?.track_id)) return new Response(null, { status: 404 });
 				if (!live(to) || !live(from) || !rows.get(from)?.state?.track_id) return Response.json({ code: 'not_found', message: 'Not found', retryable: false }, { status: 404 });
 				if (after !== undefined && (handoff?.seq !== after || handoff.delivered)) return Response.json({ code: 'conflict', message: 'replaced', retryable: false }, { status: 409 });
 				const prev = handoff;
@@ -1793,6 +1793,33 @@ for (const reverse of [false, true]) test(`a page that the browser brings back a
 	void a.media.playCurrent();
 	for (let at = 0; at < 10_000; at += 50) await step();
 	expect([seen.both, rig.sounding().filter(Boolean).length]).toEqual([0, 1]);
+});
+
+for (const first of ['loading', 'about to start']) test(`Play on a page that is back takes its turn from a device that still loads its song (first seen ${first})`, async () => {
+	const { server, computer, phone, until, step, watch, seen, sounding } = owned();
+	await playing(computer, 0, 10);
+	await until(() => !!computer.connect.others.length && phone.connect.remote?.device_id === computer.id);
+	const grant = phone.fetchFn.getMockImplementation()!;
+	phone.fetchFn.mockImplementation(async (...ask) => {
+		const reply = await grant(...ask);
+		await new Promise((done) => setTimeout(done, 1_500));
+		return reply;
+	});
+	computer.window.dispatchEvent(new Event('pagehide'));
+	watch();
+	pick(phone, 4);
+	await until(() => first === 'loading' ? server.holder === phone.id : server.handoff?.destination === phone.id);
+	// The checks of the page that is back are slow, on the way in or on the way out.
+	const handle = server.handle.bind(server);
+	server.handle = (device, path, ...rest) => {
+		if (device !== computer.id || path !== '/v1/me/devices/sync') return handle(device, path, ...rest);
+		const early = first === 'loading' ? undefined : handle(device, path, ...rest);
+		return new Promise((done) => setTimeout(() => done(early ?? handle(device, path, ...rest)), 500)) as never;
+	};
+	computer.window.dispatchEvent(new Event('pageshow'));
+	void computer.media.playCurrent();
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([seen.both, sounding(), computer.connect.moving, seen.from.get(computer.id)]).toEqual([0, [true, false], false, expect.closeTo(10, 0)]);
 });
 
 for (const frozen of [false, true]) test(`a page that left while its last check was on the way plays on when it is back (${frozen ? 'no check of it ends' : 'its answer lands'})`, async () => {

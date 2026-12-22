@@ -816,9 +816,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				...(displaced ? { displaced: true } : self && follow ? { follow } : {}) });
 		} catch (error) {
 			if (over()) return undefined;
-			// A device that is still starting has nothing to hand over yet.
-			if (!again && from !== target && error instanceof ApiError && error.status === 404 && await observe(from, (row) =>
-				row && (seen === previous || currentMove?.destination === from) ? !!row.state?.track_id || undefined : false, UNHEARD_MS))
+			// A device that still loads its song can neither hand it over nor be known to have taken this one's play.
+			const loaded = displaced ? taker : from !== target && ((row: MemberDevice | null) =>
+				row && (seen === previous || currentMove?.destination === from) ? !!row.state?.track_id || undefined : false);
+			if (!again && loaded && error instanceof ApiError && error.status === 404 && await observe(from, loaded, UNHEARD_MS))
 				return over() ? undefined : handOff(target, source, displaced, true);
 			// A missing response cannot tell us whether the server committed. The mailbox still can.
 			if (error instanceof ApiError && error.status < 500) return false;
@@ -870,7 +871,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (Date.now() < yielded.until && holder?.device_id !== yielded.to) return Promise.resolve();
 		}
 		if (reason !== 'missing' && (taken ? taken === seen : reason === 'start' && !holder && !seen)) return take();
-		if (reason === 'missing' && !others.some((device) => device.state?.track_id)) return;
+		if (reason === 'missing' && taker() === false) return;
 		moving = true;
 		return bringBack(reason === 'missing').then(async (moved) => {
 			if (moved === undefined) return;
@@ -884,11 +885,14 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		});
 	}
 
+	/** Whether another device can have taken this one's play. Undefined while the only one that can still loads its song. */
+	const taker = () => others.some(({ state }) => state?.track_id) || (others.some(({ state }) => state && !state.paused) ? undefined : false);
+
 	/** Asks with the play this device holds, and once another one has replaced that, for a new one. */
 	async function bringBack(missing: boolean) {
 		const target = mine!.id, moved = missing ? 'missing' : await handOff(target, undefined);
 		if (moved !== 'missing') return moved;
-		if (!others.some((device) => device.state?.track_id)) return 'no';
+		if (!(taker() ?? await observe(target, taker, UNHEARD_MS))) return 'no';
 		missingGrant = player.selection.streamUrl;
 		return handOff(target, undefined, true);
 	}
