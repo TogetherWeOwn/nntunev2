@@ -700,5 +700,18 @@ mod search_playable {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+        // 21 songs, each on the same 2,001 releases, are more copies than one read returns too.
+        const BOX_SETS: u32 = 2_001;
+        let first = 150_000 * 21;
+        let mut c = Catalogue(vec!["SET session_replication_role = replica".into()]);
+        c.copies(first, first + BOX_SETS * 21 - 1, &uid_sql(RECORDING, "2000000 + n % 21"), &uid_sql(RELEASE, "2000000 + n / 21"));
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+        let songs = (0..21).map(|n| uid(RECORDING, 2_000_000 + n)).collect::<Vec<_>>();
+        let songs = songs.iter().map(String::as_str).collect::<Vec<_>>();
+        let policy = h.config.private_listening.as_ref().unwrap();
+        let found = store.browser_playable_tracks(MEMBER, policy, Some(&songs), &[]).await.unwrap();
+        assert_eq!(found.len(), 40_001);
+        assert_eq!(songs.iter().find(|song| !found.contains(song)), None);
     }
 }

@@ -7916,7 +7916,7 @@ impl Store for PgStore {
                 })
                 .await
             },
-            budget,
+            TOTAL_TIMEOUT_MS,
         )
         .await?;
         Ok(found.unwrap_or_default())
