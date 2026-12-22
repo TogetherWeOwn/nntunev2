@@ -123,19 +123,28 @@ for (const [label, inside] of [['Go to song radio'], ['Add to playlist', 'New pl
 	});
 }
 
-for (const action of ['Save as playlist', 'Add to new playlist'] as const) {
-	test(`a sign-in in another tab waits for ${action} to be answered`, async ({ page, origin }) => {
-		await open(page, origin);
+for (const action of ['Save as playlist', 'Add to new playlist', 'Mix'] as const) {
+	test(`a sign-in in another tab waits for ${action === 'Mix' ? 'Add to playlist' : action} to be answered`, async ({ page, origin }) => {
+		const api = await open(page, origin);
+		if (action === 'Mix') api.playlists.set('mix', { id: 'mix', name: 'Mix', description: '', is_public: false, folder_id: null, track_mbids: [], cover: false, version: 0, updated_at: 1 });
 		let answer!: () => void;
 		const held = new Promise<void>((resolve) => (answer = resolve));
-		await page.route('**/v1/me/playlists', async (route) => {
+		await page.route('**/v1/me/playlists{,/*/tracks}', async (route) => {
 			if (route.request().method() === 'POST') await held;
 			await route.fallback();
 		});
-		const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/v1/me/playlists'));
+		const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().includes('/v1/me/playlists'));
 		if (action === 'Save as playlist') await page.getByRole('button', { name: action }).click();
 		else {
-			await page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem').first().click({ button: 'right' });
+			const song = page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem').first();
+			await song.click({ button: 'right' });
+			if (action === 'Mix') {
+				// The first menu asks for the playlists that the second one lists.
+				await expect.poll(() => api.calls).toContain('GET /v1/me/playlists');
+				await page.keyboard.press('Escape');
+				await song.click({ button: 'right' });
+				await page.getByRole('menuitem', { name: 'Add to playlist' }).click();
+			}
 			await page.getByRole('menuitem', { name: action }).click();
 		}
 		await sent;
