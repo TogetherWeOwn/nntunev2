@@ -179,7 +179,8 @@ pub struct TrackHit {
     pub track_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explicit: Option<bool>,
-    /// Disc and track on `release_mbid` of a row found by that edition's own title.
+    /// Disc and track on `release_mbid`: of the copy that plays, or of a row found by that
+    /// edition's own title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<(i16, i16)>,
 }
@@ -208,13 +209,21 @@ impl TrackHit {
     }
 
     /// [`Self::set_playable`], and shows the release, cover and place of the copy that plays.
+    /// A release other than the row's has no title until [`Self::set_title`].
     pub(crate) fn show_playing(&mut self, playable: &crate::catalogue::Playable) {
+        let edition = self.position.is_some();
         self.set_playable(playable);
+        if edition {
+            return;
+        }
         let playing = playable.audio(&self.mbid, self.release_mbid.as_deref());
         if let Some(release) = playing.and_then(|a| a.release.clone()) {
             self.position = playing.and_then(|a| a.position);
-            self.art_url = release_art_path(&release);
-            self.release_mbid = Some(release);
+            if self.release_mbid.as_ref() != Some(&release) {
+                (self.release, self.year) = (None, None);
+                self.art_url = release_art_path(&release);
+                self.release_mbid = Some(release);
+            }
         }
     }
 

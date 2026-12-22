@@ -135,6 +135,9 @@ mod song_likes {
         DELETE FROM mb_release_group WHERE mbid::text LIKE '5ee1%';
         DELETE FROM stream_play_ledger WHERE idempotency_key LIKE 'zl-%';
         DELETE FROM mb_artist WHERE mbid::text LIKE '5ee1%';
+        DELETE FROM track_lyrics_index WHERE track_id::text LIKE '5ee1%';
+        DELETE FROM radio_track_features WHERE recording_mbid::text LIKE '5ee1%';
+        DELETE FROM mb_cc0_refresh_state;
         DELETE FROM invite_codes WHERE id IN (9201, 9202);
         DELETE FROM users WHERE id LIKE 'zl-%';
         SET session_replication_role = origin;";
@@ -454,6 +457,46 @@ mod song_likes {
         db.batch_execute(&all.join(";\n")).await.unwrap();
     }
 
+    /// Puts the songs of `seed_unknown_release` where search, lyrics search and the charts find them.
+    /// The explicit edition prints its own title for CLEANED, and has no copy of it.
+    async fn seed_found(db: &Client) {
+        let mut all = vec!["SET session_replication_role = replica".to_owned()];
+        // Search reads the songs of an album with five releases or more.
+        for (group, pressings) in [(LIVE, 60..64), (EXPLICIT, 70..74)] {
+            for n in pressings {
+                all.push(format!(
+                    "INSERT INTO mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+                     VALUES ('{}', '{}', 'Zl Pressing', 2006, '{}')",
+                    uid(RELEASE, n),
+                    uid(1, 1),
+                    uid(2, group)
+                ));
+            }
+        }
+        for song in [LOST, LOST_HELD, LOST_PRIVATE, CLEANED] {
+            all.push(format!(
+                "INSERT INTO track_lyrics_index (track_id, lrclib_id, body) VALUES ('{}', {song}, 'Zl words here')",
+                uid(RECORDING, song)
+            ));
+        }
+        all.push(format!(
+            "INSERT INTO stream_play_ledger (idempotency_key, user_id, track_id, period_month, stream_seconds, bytes_served, recorded_at)
+             SELECT 'zl-found-' || u || l.track_id, u, l.track_id, l.period_month, 60, 2880000, l.recorded_at
+             FROM stream_play_ledger l, unnest(ARRAY['{OWNER}', '{OTHER}']) u
+             WHERE l.user_id = '{MEMBER}' AND l.track_id IN ('{}', '{}', '{}');
+             UPDATE mb_track SET title = 'Zl Nightfall' WHERE release_mbid = '{}' AND recording_mbid = '{}';
+             INSERT INTO mb_cc0_refresh_state (singleton, sequence, schema_sequence, published_at, snapshot_sha256, titles_sequence)
+             VALUES (true, 1, 1, now(), repeat('0', 64), 1)",
+            uid(TRACK, LOST_HELD),
+            uid(TRACK, LOST_PRIVATE),
+            uid(TRACK, CLEANED),
+            uid(RELEASE, EXPLICIT),
+            uid(RECORDING, CLEANED)
+        ));
+        all.push("SET session_replication_role = origin; SELECT public.mb_refresh_search()".into());
+        db.batch_execute(&all.join(";\n")).await.unwrap();
+    }
+
     #[tokio::test]
     async fn a_song_playing_from_a_release_the_catalogue_does_not_know_shows_saves_and_reopens() {
         let db = connect().await.unwrap();
@@ -534,6 +577,8 @@ mod song_likes {
             }
         }
 
+        let clean = uid(RELEASE, CLEAN);
+        let cleaned = json!(["Zl Song 23", true, uid(TRACK, CLEANED), "Zl Loud (Clean)", clean, format!("/v1/releases/{clean}/art")]);
         // A Daylist and a playlist's recommended songs describe the copy that plays too.
         let seeded = json!({ "tracks": [{ "track_mbid": uid(RECORDING, SIBLING) }] });
         let (_, made) = send("POST", "/v1/me/playlists", None, seeded).await;
@@ -548,12 +593,48 @@ mod song_likes {
             assert_eq!(playing(&song(LOST)), lost, "{list}");
             let places = ["position", "medium_no", "track_no"].map(|key| song(LOST)[key].clone());
             assert_eq!(places, [Value::Null, Value::Null, Value::Null], "{list}");
-            let clean = uid(RELEASE, CLEAN);
-            let cleaned = json!(["Zl Song 23", true, uid(TRACK, CLEANED), "Zl Loud (Clean)", clean, format!("/v1/releases/{clean}/art")]);
             assert_eq!(playing(&song(CLEANED)), cleaned, "{list}");
             for n in [LOST_HELD, LOST_PRIVATE] {
                 assert_ne!(song(n)["available"], true, "{list}: song {n}");
             }
+        }
+
+        // So do search, lyrics search, the charts and song radio.
+        seed_found(&db).await;
+        let radio = format!("/v1/radio?seed=artist:{}", uid(1, 1));
+        for (list, rows) in [
+            ("/v1/search?q=zl+song&type=track&limit=25", "tracks"),
+            ("/v1/search?q=zl+song&type=track&limit=25&playable=1", "tracks"),
+            ("/v1/search/lyrics?q=zl+words+here", "items"),
+            ("/v1/charts/tracks/week", "items"),
+            (&radio, "items"),
+        ] {
+            let (status, body) = get(list.into()).await;
+            assert_eq!(status, 200, "{list}: {body}");
+            let song = |n: u32| {
+                let mut songs = body[rows].as_array().unwrap().iter().map(|row| row.get("track").unwrap_or(row));
+                songs.find(|t| t["mbid"] == uid(RECORDING, n)).cloned().unwrap_or_default()
+            };
+            assert_eq!(playing(&song(LOST)), lost, "{list}");
+            assert_eq!(playing(&song(CLEANED)), cleaned, "{list}");
+            for n in [LOST_HELD, LOST_PRIVATE] {
+                assert_ne!(song(n)["available"], true, "{list}: song {n}");
+            }
+        }
+
+        // A search for a release shows that release, and a song with no copy to play keeps the one to request.
+        let live = uid(RELEASE, LIVE);
+        let explicit = uid(RELEASE, EXPLICIT);
+        for (query, n, copy, title, release) in [
+            ("album%3A%22zl+live%22+zl+song", LOST, json!(uid(TRACK, LOST)), "Zl Live", &live),
+            ("zl+song", LOST_HELD, Value::Null, "Zl Live", &live),
+            ("zl+song", LOST_PRIVATE, Value::Null, "Zl Live", &live),
+            ("zl+nightfall", CLEANED, Value::Null, "Zl Loud", &explicit),
+        ] {
+            let (_, body) = get(format!("/v1/search?q={query}&type=track&limit=25")).await;
+            let songs = body["tracks"].as_array().unwrap();
+            let song = songs.iter().find(|t| t["mbid"] == uid(RECORDING, n)).unwrap();
+            assert_eq!((&song["track_id"], &song["release"], &song["release_mbid"]), (&copy, &json!(title), &json!(release)), "{query}: song {n}");
         }
 
         // Saved as the page plays it or by its recording alone, it reopens as the same copy.

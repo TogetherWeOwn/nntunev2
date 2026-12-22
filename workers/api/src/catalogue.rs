@@ -283,6 +283,33 @@ impl TrackResponse {
         (self.artists, self.artist_credit) = (credit.artists, credit.artist_credit);
         self
     }
+
+    /// Plays `copy` and shows its release, cover and place. A release other than the row's has
+    /// no title until [`Self::set_title`].
+    pub(crate) fn show_playing(&mut self, copy: &Audio) {
+        self.track_id.clone_from(&copy.track_id);
+        if let Some(release) = &copy.release {
+            if self.release_mbid.as_ref() != Some(release) {
+                self.release_mbid = Some(release.clone());
+                self.release = None;
+                self.art_url = release_art_path(release);
+            }
+            // The mirror's row may describe another occurrence than the copy.
+            (self.medium_no, self.track_no) = copy.position.unzip();
+        }
+    }
+
+    /// A release the catalogue does not know gives the song no album, cover or place.
+    pub(crate) fn set_title(&mut self, titles: &crate::catalogue_detail::Titles) {
+        if let Some((title, _, release)) = titles.get(&self.mbid) {
+            self.title.clone_from(title);
+            self.release.clone_from(release);
+            if release.is_none() {
+                (self.release_mbid, self.art_url) = (None, None);
+                (self.medium_no, self.track_no) = (None, None);
+            }
+        }
+    }
 }
 
 pub fn track_response(row: &TrackDbRow, available: bool) -> TrackResponse {
