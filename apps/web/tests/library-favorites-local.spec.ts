@@ -145,8 +145,12 @@ test.describe('saves and playlists made before the library listing loads', () =>
 			await held;
 			await route.continue();
 		});
-		const asked = page.waitForRequest(`**${path}/__data.json*`), arrived = page.waitForResponse(`**${path}/__data.json*`);
-		return { asked, release: () => (release(), arrived) };
+		const asked = page.waitForRequest(`**${path}/__data.json*`);
+		return { asked, release: () => {
+			const arrived = page.waitForResponse(`**${path}/__data.json*`);
+			release();
+			return arrived;
+		} };
 	};
 	const deleteFrom = async (page: Page, where: 'page' | 'rail') => {
 		await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'p0', name: 'Late night drive' }] }));
@@ -171,18 +175,23 @@ test.describe('saves and playlists made before the library listing loads', () =>
 		await expect(page).toHaveURL(/\/library$/);
 	});
 
-	test('Delete does not take over a link the member has already chosen', async ({ page }) => {
-		const confirm = await deleteFrom(page, 'page'), search = await holdPage(page, '/search');
+	test('Delete does not take over the link the member chose last', async ({ page }) => {
+		const confirm = await deleteFrom(page, 'page'), search = await holdPage(page, '/search'), liked = await holdPage(page, '/library/liked');
+		const opened: string[] = [];
+		page.on('request', (request) => opened.push(new URL(request.url()).pathname));
 		await page.locator('a[href="/search"]').first().click();
 		await search.asked;
 		const deleted = page.waitForResponse((response) => response.request().method() === 'DELETE');
 		confirm();
 		await deleted;
 		await expect(page.locator('a.row[href="/playlist/p0"]')).toContainText('Deleting…');
-		await search.release();
-		await expect(page).toHaveURL(/\/search$/);
+		await page.locator('a[href="/library/liked"]').first().click();
+		await liked.asked;
+		await liked.release();
+		await expect(page).toHaveURL(/\/library\/liked$/);
 		await expect(page.locator('a.row[href="/playlist/p0"]')).toHaveCount(0);
-		await expect(page).toHaveURL(/\/search$/);
+		await expect(page).toHaveURL(/\/library\/liked$/);
+		expect(opened).not.toContain('/library/__data.json');
 	});
 
 	test('Delete does not move the next account to the library', async ({ page, context }) => {
