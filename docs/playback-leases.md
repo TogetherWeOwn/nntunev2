@@ -268,10 +268,11 @@ account's devices. There is no push channel: each player polls.
   Neither a lease takeover nor a device dropping
   off the list shows it is silent: audio it has buffered goes on, and a phone
   out of signal keeps playing. A device's own sign-off (`DELETE`) or its
-  subsequent paused report clears its wait before eviction. After reporting
-  a pause, the destination registers a resume through another handoff before
-  it can sound again. The sender cannot resume on an old grant while the
-  destination is loading, even if the transfer reply went missing.
+  subsequent paused report clears its wait before eviction. After either of
+  them no move waits for that player, so beside other devices it registers a
+  resume through another handoff before it can sound again. That holds for a
+  page the browser brings back too. The sender cannot resume on an old grant
+  while the destination is loading, even if the transfer reply went missing.
 - A track or queue entry the member picks takes the same path as Play here.
   The player selects it at once and starts it when the API delivers the start.
   Play here gives up on a device that never answers, but a pick may not: the

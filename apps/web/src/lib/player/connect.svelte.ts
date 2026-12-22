@@ -197,7 +197,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let picked: { seq: number } | undefined;
 	// The handoff whose turn this device took itself, because the device that held it up could not be reached.
 	let taken = 0;
-	// The API lists this page with its track.
+	// The API lists this page with its track. A page that signed off can come back with everything else it knew.
 	let listed = false;
 	// A wait on one other device: each sync it spans runs quickly and hands over that device's row as the API sent it,
 	// null once it is no longer live.
@@ -367,7 +367,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			// A paused report releases the destination even if its reply is lost. Before resuming, put it
 			// back under the handoff lock so an immediate disconnect cannot hide buffered playback.
 			const releases = currentMove?.pending && currentMove.destination !== session.id && yielded?.grant !== grant;
-			if (state.paused && grant && (delivered?.seq === seen || releases)) yielded = { grant, to: session.id, until: 0 };
+			// Beside other devices the API then stops counting on this one, so it has to ask before it plays on.
+			const beside = others.length > 0 && yielded?.grant !== grant;
+			if (state.paused && grant && (delivered?.seq === seen || beside || releases)) yielded = { grant, to: session.id, until: 0 };
 			reply = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, state, queue_version: DEVICE_QUEUE_VERSION, accepted, heard,
 				...(own && { queue: own }) }, lifetime.signal);
 		} catch (error) {
@@ -401,7 +403,13 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		lifetime = new AbortController();
 		const client = api;
 		const wake = () => { if (document.visibilityState === 'visible') kick(0); };
-		const leave = () => { void client.forgetDevice(session.id).catch(() => undefined); };
+		const leave = () => {
+			// This tells the API that the page is silent. If the browser brings it back, it has to ask before it sounds again.
+			media.pauseCurrent();
+			if (player.selection.streamUrl) yielded = { grant: player.selection.streamUrl, to: session.id, until: 0 };
+			listed = false;
+			void client.forgetDevice(session.id).catch(() => undefined);
+		};
 		const back = () => kick(0);
 		document.addEventListener('visibilitychange', wake);
 		window.addEventListener('pagehide', leave);
@@ -569,7 +577,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	/** Whether an answer from this device can still come. */
 	const reachable = (device: MemberDevice) => device.seen_ago_ms < (isPlaying(device) ? LOST_MS : QUIET_MS);
 
-	/** The API hands playback only to a page it lists with a track, so a page that just opened reports one first. */
+	/** The API hands playback only to a page it lists with a track, so a page that just opened or came back reports one first. */
 	const announceSelf = (id: string, within: number) => observe(id, () => listed || undefined, within);
 
 	async function playPicked(): Promise<void> {
@@ -662,9 +670,15 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	 * On refusal or timeout, try to return playback to the source only while this move still owns it.
 	 */
 	async function handOff(target: string, source: MemberDevice | undefined, displaced = false):
-		Promise<'started' | 'observed' | 'delivered' | 'replaced' | 'unconfirmed' | false | undefined> {
+		Promise<'started' | 'observed' | 'delivered' | 'replaced' | 'unconfirmed' | 'unheard' | false | undefined> {
 		const client = api, session = mine;
 		if (!client || !session) return undefined;
+		// Nobody took this device's grant, so it can play on when the API cannot be asked. The start checks its lease again.
+		const unheard = () => !displaced && yielded?.to === target && 'unheard' as const;
+		if (!source && target === session.id && !listed) {
+			const up = await announceSelf(session.id, UNHEARD_MS);
+			if (up !== true) return up === false ? unheard() : undefined;
+		}
 		const over = () => client !== api || mine !== session || !!picked;
 		const wasPlaying = source ? isPlaying(source) : playing;
 		const since = Date.now();
@@ -706,6 +720,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			// A missing response cannot tell us whether the server committed. The mailbox still can.
 			if (error instanceof ApiError && error.status < 500) return false;
 			if (target === session.id && delivered?.seq === seen && seen > previous) return 'delivered';
+			if (from === target && unheard() && await observe(target, () => true, UNHEARD_MS) === false) return 'unheard';
+			if (over()) return undefined;
 			return observe(target, (row) => {
 				if (seen <= previous) return;
 				if (target === session.id && delivered?.seq === seen) return 'delivered' as const;
@@ -741,8 +757,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	 * A missing play alone does not establish a takeover. Play waits for a move under way, and a pick replaces it.
 	 */
 	function reclaim(reason: 'start' | 'resume' | 'missing' | 'pick', next?: QueueState): Promise<void> | undefined {
-		const holder = active;
-		if (!mine) return;
+		const holder = active, session = mine;
+		if (!session) return;
 		if (reason === 'pick') return take(next);
 		if (moving) return Promise.resolve();
 		if (reason === 'resume') {
@@ -754,9 +770,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (reason === 'missing' && !others.some((device) => device.state?.track_id)) return;
 		moving = true;
 		if (reason === 'missing') missingGrant = player.selection.streamUrl;
-		return handOff(mine.id, undefined, reason === 'missing').then((moved) => {
+		return handOff(session.id, undefined, reason === 'missing').then(async (moved) => {
 			if (moved === undefined) return;
 			missingGrant = undefined;
+			if (moved === 'unheard') await startAlone();
+			if (mine !== session) return;
 			moving = false;
 			if (moved === false) player.announceQueue(holder ? `Could not reach ${holder.label}.` : 'Could not start playback.', true);
 			kick(0);

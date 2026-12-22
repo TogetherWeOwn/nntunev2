@@ -147,6 +147,9 @@ function devices(queues = true) {
 	const server = store(queues);
 	const join = () => {
 		const fixture = setup(60);
+		// Each page gets a window of its own.
+		const window = new EventTarget();
+		vi.stubGlobal('window', window);
 		const attach = fixture.media.attach;
 		fixture.media.attach = (audio) => {
 			const play = audio.play.bind(audio);
@@ -175,7 +178,7 @@ function devices(queues = true) {
 		onTestFinished(connect.start(fixture.player.device!));
 		const playing = () => fixture.media.audio?.paused === false;
 		const ids = () => fixture.queue.snapshot.tracks.slice(fixture.queue.snapshot.currentIndex).map(({ id }) => id);
-		return { ...fixture, connect, playing, ids, id: fixture.player.device!.id };
+		return { ...fixture, connect, playing, ids, window, id: fixture.player.device!.id };
 	};
 	const computer = join(), phone = join();
 	const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -1217,6 +1220,23 @@ test('a row still plays when the other player is gone for good, and stops that p
 	expect([seen.both, phone.playing(), computer.playing(), approvals(computer)]).toEqual([0, false, true, 1]);
 });
 
+test('the first Play on a page that only holds a queue asks as well', async () => {
+	const { computer, phone, step, until, watch, seen } = owned();
+	await playing(computer, 0, 10);
+	phone.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
+	phone.player.replaceQueue({ tracks: [...QUEUE], currentIndex: 3 });
+	await until(() => phone.connect.others.length > 0 && computer.connect.others.length > 0);
+	computer.media.pauseCurrent();
+	await step(3_000);
+	watch();
+	void computer.media.playCurrent();
+	await until(computer.playing);
+	// The phone has not heard yet that the computer plays again.
+	void phone.media.playCurrent();
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([seen.both, phone.playing(), computer.playing()]).toEqual([0, true, false]);
+});
+
 test('the first Play of a queue sounds although the devices service answers with errors', async () => {
 	const { server, computer, step } = owned();
 	const handle = server.handle.bind(server);
@@ -1258,6 +1278,90 @@ test('a row plays although the reply that carried its start was lost', async () 
 	pick(computer, 4);
 	for (let at = 0; at < 10_000; at += 50) await step();
 	expect([lost, seen.both, computer.playing(), approvals(computer), computer.connect.moving]).toEqual([true, 0, true, 1, false]);
+});
+
+test('Play and a row still sound here while the devices service answers with errors', async () => {
+	const { server, computer, phone, step, until } = owned();
+	await playing(phone, 3, 5);
+	await playing(computer, 0, 10);
+	computer.media.pauseCurrent();
+	await until(() => !!computer.connect.others.length && !computer.playing());
+	await step(3_000);
+	const handle = server.handle.bind(server);
+	server.handle = (device, path, ...rest) => path.startsWith('/v1/me/devices') ? new Response(null, { status: 503 }) : handle(device, path, ...rest);
+	const before = approvals(computer);
+	void computer.media.playCurrent();
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([computer.playing(), computer.connect.moving, approvals(computer) - before]).toEqual([true, false, 0]);
+	// The same on a page that the browser brings back.
+	computer.window.dispatchEvent(new Event('pagehide'));
+	computer.window.dispatchEvent(new Event('pageshow'));
+	void computer.media.playCurrent();
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([computer.playing(), computer.connect.moving, approvals(computer) - before]).toEqual([true, false, 0]);
+	computer.media.pauseCurrent();
+	pick(computer, 4);
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([computer.playing(), computer.connect.moving, approvals(computer) - before, computer.ids()[0]]).toEqual([true, false, 1, edition(5)]);
+});
+
+for (const reverse of [false, true]) test(`a page that the browser brings back asks before it plays on (reverse ${reverse})`, async () => {
+	const rig = owned();
+	const { server, step, until, watch, seen } = rig;
+	const [a, b] = reverse ? [rig.phone, rig.computer] : [rig.computer, rig.phone];
+	await playing(b, 3, 5);
+	await playing(a, 0, 10);
+	b.media.pauseCurrent();
+	await until(() => !!b.connect.remote && !!a.connect.others.length);
+	watch();
+	void b.media.playCurrent();
+	await step(100);
+	a.window.dispatchEvent(new Event('pagehide'));
+	expect(a.playing()).toBe(false);
+	// Only its goodbye gets out. It is back before anything else has run there, and its connection takes a while longer.
+	const handle = server.handle.bind(server), back = Date.now() + 2_000;
+	server.handle = (device, path, body, method) => { if (device === a.id && method !== 'DELETE' && Date.now() < back) throw new TypeError('Failed to fetch'); return handle(device, path, body, method); };
+	a.window.dispatchEvent(new Event('pageshow'));
+	void a.media.playCurrent();
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([seen.both, rig.sounding().filter(Boolean).length]).toEqual([0, 1]);
+});
+
+for (const late of [false, true]) test(`a move between two players waits for a third one that plays again (${late ? 'its old pause lands late' : 'its next check is slow'})`, async () => {
+	const { server, computer, phone, tick, join, peer } = devices();
+	const tablet = join();
+	await playing(tablet, 2, 5);
+	computer.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
+	computer.player.replaceQueue({ tracks: QUEUE, currentIndex: 0 });
+	await tick(6_000);
+	const handle = server.handle.bind(server);
+	let old: (() => void) | undefined, away = false, move = () => {};
+	server.handle = (device, path, body, ...rest) => {
+		if (device !== tablet.id || path !== '/v1/me/devices/sync') return handle(device, path, body, ...rest);
+		if (away || (late && !old && body!.state.paused)) {
+			old ??= () => handle(device, path, body, ...rest);
+			throw new TypeError('Failed to fetch');
+		}
+		const reply = handle(device, path, body, ...rest);
+		if (late && !body!.state.paused) { old!(); move(); }
+		return reply;
+	};
+	tablet.media.pauseCurrent();
+	await tick(4_000);
+	// The member moves the computer's own song to the phone while the API still has the tablet as paused. The tablet is then silent for a while.
+	let moved = false;
+	move = () => {
+		if (moved) return;
+		moved = away = true;
+		setTimeout(() => { away = false; }, 5_000);
+		void computer.connect.transferTo(peer(computer, phone));
+	};
+	void tablet.media.playCurrent();
+	for (let i = 0; i < 400 && !tablet.playing(); i++) await tick(10);
+	if (!late) move();
+	let both = 0;
+	for (let at = 0; at < 15_000; at += 50) { await tick(50); if (tablet.playing() && phone.playing()) both++; }
+	expect([moved, both, phone.playing(), tablet.playing()]).toEqual([true, 0, true, false]);
 });
 
 for (const how of ['sent', 'taken'] as const) test(`Play works again soon after the other player was paused as it started (${how})`, async () => {
@@ -1587,6 +1691,7 @@ test.each(['503', 'trackId', 'playbackSessionId', 'playId', 'sessionBinding'])(
 		expect(computer.connect.remote?.device_id).toBe(phone.id);
 		const grant = computer.delayGrant(), src = computer.src();
 		const play = computer.media.playCurrent();
+		await tick(3_000);
 		await grant.started;
 		const confirm = { session_id: computer.id, track_id: edition(1), play_id: 'play-1' };
 		expect(computer.requests().at(-1)).toEqual(confirm);
@@ -1594,13 +1699,12 @@ test.each(['503', 'trackId', 'playbackSessionId', 'playId', 'sessionBinding'])(
 			Response.json({ ...receipt(computer.id, edition(1), 'play-1'), [failure]: 'B'.repeat(43) }));
 		await tick(7_000);
 		await play;
-		expect(server.handoff?.destination).not.toBe(computer.id);
-		expect(phone.playing()).toBe(true);
-		phone.media.pauseCurrent();
-		await tick(2_500);
+		expect(phone.playing()).toBe(false);
 		expect(computer.player.queueAnnouncement.text).toBe('Could not start playback.');
 		expect([computer.playing(), computer.src(), computer.media.audio?.currentTime]).toEqual([false, src, 27]);
-		await computer.media.playCurrent();
+		const retry = computer.media.playCurrent();
+		await tick(3_000);
+		await retry;
 		expect([computer.playing(), computer.src(), computer.media.audio?.currentTime]).toEqual([true, src, 27]);
 		expect(computer.starts).toEqual([true]);
 		expect(computer.requests().filter((body) => body.track_id)).toEqual([
@@ -1929,6 +2033,7 @@ test.each([true, false])('an unrelated peer cannot turn a missing private play i
 	server.holder = computer.id;
 	const src = computer.src(), grant = computer.delayGrant();
 	const play = computer.media.playCurrent();
+	await tick(3_000);
 	await grant.started;
 	grant.reply(Response.json({ code: 'not_found', message: 'Not found', retryable: false }, { status: 404 }));
 	await tick(7_000);
