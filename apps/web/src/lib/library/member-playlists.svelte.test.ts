@@ -181,11 +181,14 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 
 const lost = async () => { throw new TypeError('Failed to fetch'); };
 const hanging = () => new Promise<Response>(() => {});
+const CODE = '0123456789abcdef';
+const answers = (status: number) => async () => Response.json({ code: 'unavailable', message: 'no' }, { status, headers: { 'x-request-id': CODE } });
 it.each<[string, (() => Promise<Response>)[], (store: typeof memberPlaylists) => Promise<unknown>]>([
 	['a new playlist', [hanging], (store) => store.create()],
 	['a new folder', [hanging], (store) => store.createFolder('Folder')],
 	['a copy queued behind another edit', [hanging], (store) => Promise.all([store.update('a', { name: 'Mix 2' }), store.duplicate('a')])],
-	['a lost edit that waits for another one to finish', [lost, hanging], (store) => Promise.all([store.create(), store.update('a', { name: 'Mix 2' })])]
+	['a lost edit that waits for another one to finish', [lost, hanging], (store) => Promise.all([store.create(), store.update('a', { name: 'Mix 2' })])],
+	['a Delete it is still checking', [answers(503), hanging], (store) => store.remove('a')]
 ])('stops recovering %s when another account signs in', async (_, replies, edit) => {
 	const store = await loaded([row('a', 'Mix')]);
 	for (const reply of replies) fetchMock.mockImplementationOnce(reply);
@@ -468,4 +471,68 @@ it.each<[string, object[]]>([
 	expect(store.get('a')?.is_public).toBe(true);
 	expect(await store.update('a', { is_public: false })).toBe(true);
 	expect(bodyOf(2)).toEqual({ is_public: false });
+});
+
+const ENDS: [string, (store: typeof memberPlaylists) => Promise<boolean>, string, string][] = [
+	['Delete', (store) => store.remove('a'), 'We couldn’t delete that playlist.', 'We couldn’t check whether that playlist was deleted.'],
+	['Make private', (store) => store.update('a', { is_public: false }), 'We couldn’t save that change.', 'We couldn’t check whether that change was saved.']
+];
+const REPLIES: [string, () => Promise<Response>, string, (failed: string, unsure: string) => string[]][] = [
+	['is lost', lost, 'saved', () => []],
+	['is a 503', answers(503), 'saved', () => []],
+	['is a 404', answers(404), 'saved', () => []],
+	['is lost', lost, 'not saved', (failed) => [failed]],
+	['is a 503', answers(503), 'not saved', (failed) => [CODE, failed]],
+	['is lost', lost, 'unreadable', (_, unsure) => [unsure]],
+	['is a refusal', answers(403), 'unreadable', (failed) => [failed]]
+];
+it.each(ENDS.flatMap(([name, end, failed, unsure]) => REPLIES.map(([reply, send, state, said]) => ({ name, end, reply, send, state, said: said(failed, unsure) }))))(
+	'says only what is known of $name when its reply $reply and the change is $state', async ({ name, end, send, state, said }) => {
+		const store = await loaded([row('a', 'Mix', { is_public: true })]);
+		const before = row('a', 'Mix', { is_public: true });
+		fetchMock.mockImplementationOnce(send).mockImplementation(async (url: string) => {
+			if (state === 'unreadable') return lost();
+			if (!url.endsWith('/a')) return Response.json({ folders: [], playlists: [before] });
+			if (state === 'saved' && name === 'Delete') return answers(404)();
+			return Response.json({ ...before, is_public: state !== 'saved', track_mbids: [] });
+		});
+		expect(await end(store)).toBe(state === 'saved');
+		expect((await toasts()).map(({ message, requestId }) => message || requestId)).toEqual(said);
+		expect(store.get('a')).toEqual(state !== 'saved' ? before : name === 'Delete' ? undefined : expect.objectContaining({ is_public: false }));
+	});
+
+it('keeps saying “Deleting…”, and deletes once, when the playlist is made private meanwhile', async () => {
+	const store = await loaded([row('a', 'Mix', { is_public: true })]);
+	let deleted = () => {};
+	fetchMock.mockImplementationOnce(() => new Promise((resolve) => (deleted = () => resolve(new Response(null, { status: 204 })))))
+		.mockImplementation(async () => Response.json(row('a', 'Mix')));
+	const removed = store.remove('a');
+	await turn();
+	expect(await store.update('a', { is_public: false })).toBe(true);
+	expect(store.get('a')).toMatchObject({ is_public: false, leaving: 'Deleting…' });
+	expect(await store.remove('a')).toBe(false);
+	deleted();
+	expect(await removed).toBe(true);
+	expect(calls().filter((call) => call.startsWith('DELETE'))).toHaveLength(1);
+});
+
+it.each(['before', 'after'])('keeps a newer list when the reply to an older read of the playlist arrives %s it', async (arrives) => {
+	const store = await loaded([row('a', 'Mix')]);
+	const replies: ((reply: Response) => void)[] = [];
+	fetchMock.mockImplementation(async (_, { method }: RequestInit) => method === 'GET' ? new Promise((resolve) => replies.push(resolve)) : lost());
+	const read = store.read('a');
+	await turn();
+	const failed = store.createFolder('Folder');
+	await turn();
+	const answer = [
+		() => replies[0]!(Response.json({ ...row('a', 'Mix'), track_mbids: [] })),
+		() => replies[1]!(Response.json({ folders: [], playlists: [row('a', 'Mix', { is_public: true })] }))
+	];
+	if (arrives === 'after') answer.reverse();
+	for (const next of answer) {
+		next();
+		await turn();
+	}
+	await Promise.all([read, failed]);
+	expect(store.get('a')?.is_public).toBe(true);
 });

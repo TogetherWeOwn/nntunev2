@@ -17,7 +17,7 @@ const test = base.extend<object, { origin: string }>({
 			mode: 'browser-fixtures',
 			root: `${webRoot}tests/fixtures/playlist/`,
 			publicDir: `${webRoot}static`,
-			resolve: { alias: { '#lib': `${webRoot}src/lib`, '$app/env/public': `${webRoot}tests/fixtures/library-public-env.ts`, '$app/navigation': `${webRoot}tests/fixtures/playlist/navigation.ts` } },
+			resolve: { alias: { '#lib': `${webRoot}src/lib`, '$app/env/public': `${webRoot}tests/fixtures/library-public-env.ts`, '$app/navigation': `${webRoot}tests/fixtures/playlist/navigation.ts`, '$app/state': `${webRoot}tests/fixtures/playlist/navigation.ts` } },
 			plugins: [svelte({ configFile: false, compilerOptions: { runes: true } })],
 			server: { host: '127.0.0.1', port: 0, fs: { allow: [webRoot] } }
 		}, use);
@@ -38,7 +38,7 @@ const seed = () => new PlaylistApi({
 async function open(page: Page, origin: string, id: string, api = seed()) {
 	await installCatalogueMocks(page);
 	await installPlaylistMocks(page, api);
-	await page.goto(`${origin}?id=${id}`);
+	await page.goto(`${origin}/playlist/${id}`);
 	return api;
 }
 const went = (page: Page) => page.evaluate(() => (window as unknown as { __went?: string }).__went);

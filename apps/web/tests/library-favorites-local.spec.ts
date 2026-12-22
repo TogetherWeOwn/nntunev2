@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { AUTH_GENERATION_KEY } from '../src/lib/auth-fence.js';
 import { albums, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js';
@@ -134,6 +134,67 @@ test.describe('saves and playlists made before the library listing loads', () =>
 		await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
 		await expect(main.getByText('Deleting…')).toBeVisible();
 		await confirm();
+		await expect(page).toHaveURL(/\/library$/);
+	});
+
+	/** The data of a page the app opens, held back as on a slow connection. */
+	const holdPage = async (page: Page, path: string) => {
+		let release = () => {};
+		const held = new Promise<void>((resolve) => (release = resolve));
+		await page.route(`**${path}/__data.json*`, async (route) => {
+			await held;
+			await route.continue();
+		});
+		const asked = page.waitForRequest(`**${path}/__data.json*`), arrived = page.waitForResponse(`**${path}/__data.json*`);
+		return { asked, release: () => (release(), arrived) };
+	};
+	const deleteFrom = async (page: Page, where: 'page' | 'rail') => {
+		await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'p0', name: 'Late night drive' }] }));
+		let confirm = () => {};
+		const confirmed = new Promise<void>((resolve) => (confirm = resolve));
+		await page.route('**/v1/me/playlists/p0', async (route) => {
+			if (route.request().method() === 'DELETE') await confirmed;
+			await route.fallback();
+		});
+		await page.goto('/playlist/p0');
+		await expect(page.getByRole('heading', { level: 1, name: 'Late night drive' })).toBeVisible();
+		if (where === 'rail') await page.locator('a.row[href="/playlist/p0"]').click({ button: 'right' });
+		else await page.getByRole('main').getByRole('button', { name: 'More options', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Delete' }).click();
+		await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+		await expect(page.getByRole('main').getByText('Deleting…')).toBeVisible();
+		return confirm;
+	};
+
+	test('Delete from the rail leaves the page of that playlist for the library', async ({ page }) => {
+		(await deleteFrom(page, 'rail'))();
+		await expect(page).toHaveURL(/\/library$/);
+	});
+
+	test('Delete does not take over a link the member has already chosen', async ({ page }) => {
+		const confirm = await deleteFrom(page, 'page'), search = await holdPage(page, '/search');
+		await page.locator('a[href="/search"]').first().click();
+		await search.asked;
+		const deleted = page.waitForResponse((response) => response.request().method() === 'DELETE');
+		confirm();
+		await deleted;
+		await expect(page.locator('a.row[href="/playlist/p0"]')).toContainText('Deleting…');
+		await search.release();
+		await expect(page).toHaveURL(/\/search$/);
+		await expect(page.locator('a.row[href="/playlist/p0"]')).toHaveCount(0);
+		await expect(page).toHaveURL(/\/search$/);
+	});
+
+	test('Delete does not move the next account to the library', async ({ page, context }) => {
+		const confirm = await deleteFrom(page, 'page'), library = await holdPage(page, '/library');
+		confirm();
+		await library.asked;
+		await signInElsewhere(context);
+		await expect(page.getByText('Sign in to see this playlist.')).toBeVisible();
+		await library.release();
+		await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 250)));
+		await expect(page).toHaveURL(/\/playlist\/p0$/);
+		await page.getByRole('link', { name: 'Your Library' }).first().click();
 		await expect(page).toHaveURL(/\/library$/);
 	});
 
