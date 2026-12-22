@@ -1,7 +1,7 @@
+import { asOwner } from '../api/client.js';
 import type { AccountSession } from '../auth-fence.js';
 import type { Suggestion } from '../player/queue.js';
 import { memberPlaylists } from '../library/member-playlists.svelte.js';
-import { asOwner } from '../settings/hidden.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';

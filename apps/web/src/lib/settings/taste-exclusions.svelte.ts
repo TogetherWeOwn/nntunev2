@@ -1,8 +1,7 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError, type TasteKind } from '../api/client.js';
+import { ApiClient, ApiError, asOwner, type TasteKind } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { pushToast } from '../shell/toasts.js';
-import { asOwner } from './hidden.svelte.js';
 
 const keyOf = (kind: TasteKind, id: string) => `${kind}:${id}`;
 

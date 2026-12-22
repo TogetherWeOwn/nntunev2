@@ -1,5 +1,5 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError, type HiddenArtist, type HiddenTrack } from '../api/client.js';
+import { ApiClient, ApiError, asOwner, type HiddenArtist, type HiddenTrack } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import type { Track } from '../player/queue.js';
 
@@ -7,14 +7,6 @@ export type HideTarget = { recordingMbid?: string | null; artistMbid?: string | 
 
 type Kind = 'track' | 'artist';
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Sends one request as `owner`. The lock keeps another account from signing in until it has left.
- *  Kept in this file because one of its own adds a chunk to every page's list, and /login is at its limit. */
-export async function asOwner<T>(owner: AccountSession, send: (api: ApiClient) => Promise<T>): Promise<T> {
-	const sent = await owner.run(() => ({ reply: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } })) }));
-	if (!sent) throw new Error('Account changed');
-	return sent.reply;
-}
 
 function createHidden() {
 	let tracks = $state.raw<ReadonlyMap<string, HiddenTrack>>(new Map());

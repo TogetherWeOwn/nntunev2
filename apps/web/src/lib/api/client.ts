@@ -1,3 +1,4 @@
+import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import {
 	captureAuthFence, runAuthMutation, SESSION_BINDING_HEADER, validSessionBinding, type AccountSession
 } from '../auth-fence.js';
@@ -1376,4 +1377,12 @@ export class ApiClient {
 			true
 		);
 	}
+}
+
+/** Sends one request as `owner`. The lock keeps another account from signing in until it has left.
+ *  Kept here because a file of its own adds a chunk to every page's list, and /login is at its size limit. */
+export async function asOwner<T>(owner: AccountSession, send: (api: ApiClient) => Promise<T>): Promise<T> {
+	const sent = await owner.run(() => ({ reply: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } })) }));
+	if (!sent) throw new Error('Account changed');
+	return sent.reply;
 }
