@@ -298,8 +298,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (receiver && handoff?.destination === receiver.id) {
 			receiver.confirmed ||= !!handoff.accepted || (handoff.seq > receiver.seq && reply.devices.some((device) =>
 				device.device_id === receiver.id && device.queue_rev?.startsWith(transferPrefix(receiver.seq))));
-			if (receiver.confirmed && !handoff.pending && yielded?.to === receiver.id) yielded.until = 0;
 		}
+		// Its receiver has answered, so nothing is loading there that Play here has to wait for.
+		if (yielded && handoff && !handoff.pending && handoff.destination === yielded.to) yielded.until = 0;
 		for (const command of reply.commands) {
 			if (command.handoff !== undefined && command.handoff < seen) continue;
 			// A remote Play on a yielded grant asks for a handoff. Only its eventual mailbox start
@@ -597,6 +598,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			return currentMove?.accepted && currentMove.seq === seq && currentMove.destination === target && state && state.track_id === trackId &&
 				!state.paused && state.state_ago_ms < Date.now() - since;
 		};
+		// The start went out, or lapsed, and the receiver has since reported silence: it can no longer play from this move.
+		const failed = (seq: number) => currentMove?.seq === seq && !currentMove.pending && !currentMove.accepted;
 		let seq: number;
 		try {
 			seq = await client.requestHandoff(target, { from, local: !source && !self,
@@ -610,6 +613,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				if (seen <= previous) return;
 				if (target === session.id && delivered?.seq === seen) return 'delivered' as const;
 				if (hasStarted(row, seen)) return 'observed' as const;
+				if (failed(seen)) return false;
 			});
 		}
 		if (client !== api || mine !== session) return undefined;
@@ -618,8 +622,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (self && delivered?.seq === seq) return 'delivered';
 		const outcome = await observe(target, (row) => {
 			if (seen > seq) return 'replaced' as const;
-			if (target === session.id) return delivered?.seq === seq ? 'delivered' as const : undefined;
+			if (target === session.id && delivered?.seq === seq) return 'delivered' as const;
 			if (hasStarted(row, seq)) return 'started' as const;
+			if (failed(seq)) return false;
 		});
 		if (outcome === 'delivered' && source) {
 			await delivered?.done;
@@ -634,6 +639,12 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (from === session.id) fallback = back;
 		} catch { /* The destination may already have taken it. */ }
 		return 'unconfirmed';
+	}
+
+	/** Another device paused for a move that failed, so its Play stays on offer here. */
+	function moveFailed(source: MemberDevice | undefined, notice: string): void {
+		if (source) resumableId = source.device_id;
+		player.announceQueue(notice, true);
 	}
 
 	/**
@@ -736,9 +747,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				// Without our POST's sequence, keep the paused grant behind the handoff.
 				if (moved === 'started') player.stopPlayback();
 			}
-			if (moved === false) player.announceQueue('Could not move playback.', true);
+			if (moved === false) moveFailed(from, 'Could not move playback.');
 			// It took the move and has not been heard from since; it may be playing out of reach, so this one stays quiet.
-			if (moved === 'unconfirmed') player.announceQueue(`Could not confirm playback on ${device.label}.`, true);
+			if (moved === 'unconfirmed') moveFailed(from, `Could not confirm playback on ${device.label}.`);
 			kick(0);
 		},
 
@@ -748,7 +759,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			moving = true;
 			const moved = await handOff(mine.id, device);
 			moving = false;
-			if (moved === false || moved === 'unconfirmed') player.announceQueue(`Could not reach ${device.label}.`, true);
+			if (moved === false || moved === 'unconfirmed') moveFailed(device, `Could not reach ${device.label}.`);
 			kick(0);
 		},
 

@@ -188,7 +188,7 @@ test('only a fresh playing report for the selected edition confirms a move', asy
 	const done = connect.transferTo(connect.others[0]!);
 	const exact = playing(`${M1}_${P2}`);
 	reply.devices = [exact];
-	reply.handoff = { seq: 1, destination: 'phone-1', accepted: false };
+	reply.handoff = { seq: 1, destination: 'phone-1', pending: true, accepted: false };
 	await tick(1_000);
 	expect(stop).not.toHaveBeenCalled();
 	reply.handoff.accepted = true;

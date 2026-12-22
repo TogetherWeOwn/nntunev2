@@ -273,9 +273,11 @@ account's devices. There is no push channel: each player polls.
 - Once every wait has answered, the destination's next sync carries the
   start: a `transfer` with the source's stored position and queue, or `play`
   when it is its own source. It is delivered once, within 30 s of the
-  request. A player gives up after that plus 2 s and asks for playback back
-  where it was with `after`, which the API accepts only while that handoff is
-  still the newest and started nothing. The player confirms a local return
+  request. A player gives up after that plus 2 s, or as soon as the handoff is
+  neither `pending` nor `accepted`, because its receiver then reported silence
+  without starting. It asks for playback back where it was with `after`, which
+  the API accepts only while that handoff is still the newest and started
+  nothing. The player confirms a local return
   only after audio starts. Otherwise it reports an unconfirmed move.
   Connect notices are
   spoken from a status region outside the queue panel, so a screen reader

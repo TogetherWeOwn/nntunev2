@@ -1955,9 +1955,55 @@ for (const reverse of [false, true]) for (const during of ['lost reply', 'pendin
 	});
 }
 
+for (const ask of ['push', 'pull']) for (const lost of ['start', 'read']) for (const press of ['Play', 'move']) {
+	test(`a ${ask} whose receiver never starts frees both players for the next ${press} (lost ${lost})`, async () => {
+		const { server, computer, phone, tick, peer } = devices();
+		await playing(computer, 4, 40);
+		await tick(2_500);
+		let lose = true;
+		const handle = server.handle.bind(server);
+		server.handle = (device, path, ...args) => {
+			const reply = handle(device, path, ...args);
+			const hit = lost === 'start' ? path === '/v1/me/devices/sync' && server.handoff?.delivered : path.startsWith('/v1/tracks/');
+			if (lose && device === phone.id && hit) { lose = false; throw new TypeError('Failed to fetch'); }
+			return reply;
+		};
+		const move = () => void (ask === 'push' ? computer.connect.transferTo(peer(computer, phone)) : phone.connect.playHereFromRemote());
+		move();
+		await tick(6_000);
+		expect([lose, computer.playing(), phone.playing()]).toEqual([false, false, false]);
+		expect([computer.connect.moving, phone.connect.moving]).toEqual([false, false]);
+		if (press === 'Play') void computer.media.playCurrent(); else move();
+		const [to, other] = press === 'Play' ? [computer, phone] : [phone, computer];
+		for (let ms = 0; ms < 35_000; ms += 100) {
+			await tick(100);
+			expect(other.playing()).toBe(false);
+			if (ms >= 5_000) expect(to.playing()).toBe(true);
+		}
+		expect(to.ids()).toEqual(QUEUE.slice(4).map(({ id }) => id));
+		expect(to.media.audio!.currentTime).toBe(40);
+	});
+}
+
+test('a tablet that sends the computer\'s music to a phone can play it on the computer again when the phone never starts', async () => {
+	const { server, computer, phone, tick, peer, join } = devices();
+	const tablet = join();
+	await playing(computer, 4, 40);
+	await tick(4_500);
+	server.beforeRead = async () => { throw new TypeError('Failed to fetch'); };
+	void tablet.connect.transferTo(peer(tablet, phone));
+	await tick(6_000);
+	expect([computer.playing(), phone.playing(), tablet.connect.moving]).toEqual([false, false, false]);
+	expect(tablet.connect.remote?.device_id).toBe(computer.id);
+	await tablet.connect.control('play');
+	await tick(6_000);
+	expect([computer.playing(), phone.playing(), computer.media.audio!.currentTime]).toEqual([true, false, 40]);
+	expect(computer.ids()).toEqual(QUEUE.slice(4).map(({ id }) => id));
+});
+
 test('two undelivered starts do not replace the original play with an older paused queue', async () => {
 	const rig = owned();
-	const { computer, phone, server, until, peer, seen } = rig;
+	const { computer, phone, server, step, until, peer, seen } = rig;
 	await playing(phone, 3, 7);
 	phone.media.pauseCurrent();
 	await playing(computer, 4, 27);
@@ -1979,6 +2025,8 @@ test('two undelivered starts do not replace the original play with an older paus
 	await until(() => lost === 1 && !computer.connect.moving);
 	void phone.media.playCurrent();
 	await until(() => lost === 2 && !phone.connect.moving);
+	// The computer hears on its next check that the phone never started.
+	await step(2_500);
 	server.handle = send;
 	expect(rig.sounding()).toEqual([false, false]);
 	rig.watch();
