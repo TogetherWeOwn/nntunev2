@@ -972,6 +972,9 @@ jobs:
           set -euo pipefail
           psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
             -c 'CREATE DATABASE nntune_song_likes_ci TEMPLATE nntune_ci'
+          test_name='handlers::tests::song_likes::a_song_playing_from_a_release_the_catalogue_does_not_know_shows_saves_and_reopens'
+          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name" -- --exact | tee "$RUNNER_TEMP/unknown-release-test.log"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/unknown-release-test.log"
           test_name='handlers::tests::song_likes::a_member_saves_one_published_song_without_its_album_or_anything_private'
           args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name")
           inventory="$(cargo test "${args[@]}" -- --list --exact)"

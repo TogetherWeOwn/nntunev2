@@ -14,6 +14,11 @@ impl Filters {
         *self == Self::default()
     }
 
+    /// Whether the listener asked for songs of a release, by its name, label or year.
+    pub(crate) fn names_release(&self) -> bool {
+        self.album.is_some() || self.label.is_some() || self.years.is_some() || self.new
+    }
+
     pub(super) fn fits_artists(&self) -> bool {
         self.album.is_none()
             && self.track.is_none()
