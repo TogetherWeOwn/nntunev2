@@ -30,16 +30,16 @@ const LIBRARY_SQL: &str = playable_sql!(
      CROSS JOIN LATERAL (SELECT * FROM public.tracks WHERE id = s.track_id OFFSET 0) t)",
     "SELECT * FROM found"
 );
-// Past the limit the releases asked for keep their first songs. Then every song
-// keeps a copy elsewhere, which can be its only one, and a copy on one of them. One
-// song can be elsewhere more often than a read returns, so the rest of those go last.
+// Past the limit the releases asked for keep their first songs, then every song keeps
+// a copy, starting with those elsewhere, which can be a song's only one. One song can
+// be elsewhere more often than a read returns, so the rest of those go last.
 const ASKED_SQL: &str = playable_sql!(
     "(SELECT t.*, s.object_id, s.accepted_seq, t.release_id = ANY($12::text[]::uuid[]) AS asked FROM public.tracks t \
      CROSS JOIN LATERAL (SELECT * FROM public.catalogue_s3_sources WHERE track_id = t.id OFFSET 0) s \
      WHERE t.mbid = ANY($5::text[]::uuid[]) OR t.release_id = ANY($12::text[]::uuid[]))",
     "SELECT * FROM (SELECT *, \
        row_number() OVER (PARTITION BY release_id ORDER BY medium_no, track_no, accepted_seq) AS place, \
-       row_number() OVER (PARTITION BY mbid, asked ORDER BY accepted_seq, id) AS copy FROM found) f \
+       row_number() OVER (PARTITION BY mbid ORDER BY accepted_seq, id) AS copy FROM found) f \
      ORDER BY NOT (asked AND place = 1), copy > 1, asked = (copy = 1), place"
 );
 

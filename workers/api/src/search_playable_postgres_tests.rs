@@ -714,8 +714,9 @@ mod search_playable {
     const COPIES: u32 = 150_000 * 21;
 
     /// More copies of a page's own songs than one read returns: `SETS` has the same 21 songs on 2,001 releases, the
-    /// lowest identifier last on each. `HIT_ARTIST` has a single and an album whose first song is on 40,001 releases
-    /// by nobody the mirror knows. `BUSY` has both, and a demo past its song list held on such a release only.
+    /// lowest identifier last on each. `HIT_ARTIST` has a single, an album and its deluxe, and the hit is the first
+    /// song of up to 80,001 releases by nobody the mirror knows. `BUSY` has the hit too, and songs past its song list
+    /// held on such a release only.
     #[tokio::test]
     async fn an_artist_page_keeps_its_songs_and_releases_when_their_copies_pass_one_read() {
         const SET_COUNT: u32 = 2_001;
@@ -742,6 +743,7 @@ mod search_playable {
         const B_SIDE: u32 = 720_001;
         const SINGLE: u32 = 720_000;
         const ALBUM: u32 = 720_001;
+        const DELUXE: u32 = 720_002;
         c.artist(HIT_ARTIST, "Hit Artist");
         for (n, songs) in [(SINGLE, &[HIT][..]), (ALBUM, &[HIT, B_SIDE])] {
             c.group(n, &format!("Release {n}"), HIT_ARTIST);
@@ -752,6 +754,9 @@ mod search_playable {
         }
         c.recording(HIT, "Hit", SINGLE);
         c.recording(B_SIDE, "B-side", ALBUM);
+        c.release(DELUXE, HIT_ARTIST, Some(ALBUM), 2003);
+        c.on(DELUXE, B_SIDE, 1);
+        c.0.push(format!("UPDATE mb_release SET title = 'Deluxe Edition' WHERE mbid = '{}'", uid(RELEASE, DELUXE)));
         // The studio album opens with the hit too.
         c.on(STUDIO, HIT, 2);
         c.on(STUDIO, B_SIDE, 3);
@@ -853,17 +858,22 @@ mod search_playable {
         let policy = h.config.private_listening.as_ref().unwrap();
         let found = store.browser_playable_tracks(MEMBER, policy, Some(&songs), &[]).await.unwrap();
         assert_eq!(found.len(), 40_001);
+        // An artist with too many songs to list is asked for by release.
+        let found = store.browser_playable_tracks(MEMBER, policy, Some(&[]), &[&sets[0]]).await.unwrap();
+        assert_eq!(found.len(), 21);
 
-        // The hit is the first song of 40,001 releases, so their first songs alone fill one read.
+        // The hit is the first song of so many other releases that those alone fill one read.
         const STRANGER: u32 = 4_000_000;
         const OWN: u32 = 5_000_000;
+        // They sort before the artists' own releases.
+        let strange_release = uid_sql(RELEASE, "n - 3900000");
         let mut c = Catalogue(vec![
             "SET session_replication_role = replica".into(),
             "UPDATE catalogue_s3_sources SET accepted_seq = 0".into(),
         ]);
-        c.copies(STRANGER, STRANGER + 39_998, &format!("'{}'", uid(RECORDING, HIT)), &uid_sql(RELEASE, "n"));
+        c.copies(STRANGER, STRANGER + 39_998, &format!("'{}'", uid(RECORDING, HIT)), &strange_release);
         let held = [STUDIO, DEMOS[0], DEMOS[1], DEMOS[3]];
-        for (n, (song, release)) in (OWN..).zip([(HIT, SINGLE), (HIT, ALBUM), (B_SIDE, ALBUM), (HIT, STUDIO), (B_SIDE, STUDIO)].into_iter().chain(held.map(|n| (n, n)))) {
+        for (n, (song, release)) in (OWN..).zip([(HIT, SINGLE), (HIT, ALBUM), (B_SIDE, ALBUM), (HIT, STUDIO), (B_SIDE, STUDIO), (B_SIDE, DELUXE)].into_iter().chain(held.map(|n| (n, n)))) {
             c.published(n, song, release);
         }
         // Someone else's copy, and one that isn't published.
@@ -881,22 +891,27 @@ mod search_playable {
         db.batch_execute("ANALYZE").await.unwrap();
         let mut kept: Vec<_> = held.map(|n| uid(RELEASE, n)).into();
         let mut kept_songs: Vec<_> = held.into_iter().chain([HIT, B_SIDE]).map(|n| uid(RECORDING, n)).collect();
-        for (at, strangers) in [39_999, 40_000, 40_001, 40_002].into_iter().enumerate() {
+        let mut strangers = 39_999;
+        for (at, more) in [0, 1, 1, 40_000].into_iter().enumerate() {
             let mut c = Catalogue(vec!["SET session_replication_role = replica".into()]);
             if at == 3 {
-                // The last demo's only copy is on a release the mirror doesn't know.
-                c.published(LOST + 2, DEMOS[4], 9_999_999);
-                kept.push(uid(RELEASE, DEMOS[4]));
-                kept_songs.push(uid(RECORDING, DEMOS[4]));
+                // Two songs past the list, one on each page of the artist's songs, have their only copy on a release
+                // the mirror doesn't know.
+                for (n, song, release) in [(2, DEMOS[4], DEMOS[4]), (3, 151_099, 10_510)] {
+                    c.published(LOST + n, song, 9_999_997 + n);
+                    kept.push(uid(RELEASE, release));
+                    kept_songs.push(uid(RECORDING, song));
+                }
             }
-            if at > 0 {
-                c.copies(STRANGER + strangers, STRANGER + strangers, &format!("'{}'", uid(RECORDING, HIT)), &uid_sql(RELEASE, "n"));
+            if more > 0 {
+                c.copies(STRANGER + strangers, STRANGER + strangers + more - 1, &format!("'{}'", uid(RECORDING, HIT)), &strange_release);
+                strangers += more;
             }
             db.batch_execute(&c.0.join(";\n")).await.unwrap();
             for query in ["?playable=1", ""] {
                 let body = get(&artist(HIT_ARTIST, query)).await;
                 let both = [(uid(RECORDING, HIT), uid(TRACK, OWN)), (uid(RECORDING, B_SIDE), uid(TRACK, OWN + 2))];
-                if cards(&body) != [uid(RELEASE, SINGLE), uid(RELEASE, ALBUM)] || playing(&body["top_tracks"]) != both {
+                if cards(&body) != [SINGLE, ALBUM, DELUXE].map(|n| uid(RELEASE, n)) || playing(&body["top_tracks"]) != both {
                     wrong.push(format!("hit on {strangers} others{query}: {:?}, {:?}", cards(&body), playing(&body["top_tracks"])));
                 }
                 let body = get(&artist(BUSY, query)).await;
