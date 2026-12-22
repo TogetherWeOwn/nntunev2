@@ -229,7 +229,7 @@ test('hiding music we don’t have hides it from Liked Songs and showing it puts
 	await expectRows(['First Light', 'Last Ferry']);
 	await page.getByRole('button', { name: 'Play Liked Songs' }).click();
 	await expect(rows.nth(0)).toHaveAttribute('aria-current', 'true');
-	await page.getByRole('button', { name: 'Next track' }).click();
+	await rows.nth(1).dblclick();
 	await expect(rows.nth(1)).toHaveAttribute('aria-current', 'true');
 
 	await choose(true);
