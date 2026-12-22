@@ -8494,6 +8494,11 @@ where
     {
         return not_found();
     }
+    if input.check {
+        // It names no play, because none was kept. A pass that this request earned still counts.
+        let pass = challenge.filter(|reply| reply.get("pass").is_some());
+        return json_response(200, serde_json::json!({ "turnstile": pass }));
+    }
     let server_pub = match input.client_pub.as_deref() {
         Some(client_pub) => match ctx
             .store

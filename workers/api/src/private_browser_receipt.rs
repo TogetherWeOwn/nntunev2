@@ -38,6 +38,9 @@ pub struct BrowserStart {
     #[serde(default)]
     pub challenge: Option<crate::handlers::PlayChallenge>,
     pub client_pub: Option<String>,
+    /// Ask whether a new play may start, and start none.
+    #[serde(default)]
+    pub check: bool,
 }
 
 fn present_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {
@@ -787,7 +790,7 @@ impl PrivatePlayback<'_> {
                     .request_id
                     .as_deref()
                     .is_some_and(|id| !crate::meter_sink::is_uuid_shaped(id))
-                || (input.play_id.is_some() && input.request_id.is_some())
+                || (input.play_id.is_some() && (input.request_id.is_some() || input.check))
             {
                 return Ok(None);
             }
@@ -972,8 +975,11 @@ impl PrivatePlayback<'_> {
             else {
                 return Ok(None);
             };
-            tx.commit().await.map_err(|_| StoreError)?;
-            mark(steps, "commit_ms");
+            // A check drops the transaction instead, and the playing device keeps its lease.
+            if !input.check {
+                tx.commit().await.map_err(|_| StoreError)?;
+                mark(steps, "commit_ms");
+            }
             Ok((now() < receipt.music.grant_deadline).then_some(receipt))
         };
         with_deadline(operation, LOOKUP_TIMEOUT_MS, StoreError).await

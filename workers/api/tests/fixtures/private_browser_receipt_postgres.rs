@@ -57,6 +57,7 @@ pub(super) async fn receipt_retries(
         auto_advance: false,
         challenge: None,
         client_pub: None,
+        check: false,
     };
     let set_private = async |tab: &str| {
         writer.execute(
@@ -452,11 +453,28 @@ async fn newest_play_wins(
         auto_advance: false,
         challenge: None,
         client_pub: None,
+        check: false,
     };
-    // Takeover never skips the access checks.
+    // Takeover never skips the access checks, and a check answers like the start it stands for and takes nothing over.
+    let check = BrowserStart {
+        track_id: new_page.track_id.clone(),
+        session_id: new_page.session_id.clone(),
+        play_id: None,
+        request_id: None,
+        auto_advance: false,
+        challenge: None,
+        client_pub: None,
+        check: true,
+    };
     set_state("invite").await;
     assert!(open(reader, &new_page).await.is_none());
+    assert!(open(reader, &check).await.is_none());
     set_state("valid").await;
+    assert!(open(reader, &check).await.is_some());
+    assert_eq!(
+        query_playback_lease_row(writer, MEMBER).await.unwrap(),
+        Some(old.lease.clone())
+    );
     assert!(streams(reader).await);
     let taken = open(reader, &new_page)
         .await
@@ -484,6 +502,7 @@ async fn newest_play_wins(
             auto_advance,
             challenge: None,
             client_pub: None,
+            check: false,
         };
         assert!(open(reader, &again).await.is_none());
     }
