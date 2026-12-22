@@ -902,7 +902,7 @@ function audible(d: ReturnType<ReturnType<typeof devices>['join']>, delay: { gra
 	};
 	const grant = d.fetchFn.getMockImplementation()!;
 	d.fetchFn.mockImplementation(async (path, init) => {
-		if (String(path) === '/v1/plays' && delay.grantMs) await new Promise((done) => setTimeout(done, delay.grantMs));
+		if (String(path) === '/v1/plays' && delay.grantMs && !JSON.parse(String(init?.body)).check) await new Promise((done) => setTimeout(done, delay.grantMs));
 		return grant(path, init);
 	});
 	return {
@@ -1126,7 +1126,8 @@ function owned() {
 		const grant = d.fetchFn.getMockImplementation()!;
 		d.fetchFn.mockImplementation(async (path, init) => {
 			if (String(path) !== '/v1/plays') return grant(path, init);
-			const { session_id, track_id, play_id, auto_advance } = JSON.parse(String(init?.body));
+			const { session_id, track_id, play_id, auto_advance, check } = JSON.parse(String(init?.body));
+			if (check) return Response.json({});
 			if (play_id ? lease?.id !== d.id || lease.play !== play_id || lease.track !== track_id : auto_advance && lease && lease.id !== d.id) {
 				return Response.json({ code: 'not_found', message: 'Not found', retryable: false }, { status: 404 });
 			}
@@ -1227,6 +1228,20 @@ test('a row still plays when the other player is gone for good, and stops that p
 	expect([seen.both, phone.playing(), computer.playing(), approvals(computer)]).toEqual([0, false, true, 1]);
 });
 
+test('a player that gets its network back stops at once when another one started meanwhile', async () => {
+	const { server, computer, phone, step, until } = owned();
+	await playing(phone, 0, 10);
+	await until(() => computer.connect.remote?.device_id === phone.id);
+	server.offline.add(phone.id);
+	pick(computer, 4);
+	await until(computer.playing);
+	expect(phone.playing()).toBe(true);
+	server.offline.delete(phone.id);
+	phone.window.dispatchEvent(new Event('online'));
+	await step(300);
+	expect([phone.playing(), computer.playing()]).toEqual([false, true]);
+});
+
 test('the first Play on a page that only holds a queue asks as well', async () => {
 	const { computer, phone, step, until, watch, seen } = owned();
 	await playing(computer, 0, 10);
@@ -1273,6 +1288,123 @@ test('with one device, a pick that may not start leaves the paused song and its 
 	pick(computer, 4);
 	for (let at = 0; at < 1_000; at += 50) await step();
 	expect([computer.playing(), computer.ids()[0]]).toEqual([true, edition(5)]);
+});
+
+const refusals = [403, 503, 'no answer'] as const;
+for (const press of ['a row', 'Play', 'Play here', 'Play after sending it away'] as const) for (const refusal of refusals) test(`${press}, refused by the API, leaves the other device playing (${refusal})`, async () => {
+	const { computer, phone, step, until, watch, seen, peer } = owned();
+	await playing(computer, 0, 10);
+	if (press === 'Play after sending it away') {
+		await until(() => !!peer(computer, phone));
+		void computer.connect.transferTo(peer(computer, phone));
+		await until(() => phone.playing() && !computer.connect.moving);
+	} else {
+		computer.media.pauseCurrent();
+		await playing(phone, 3, 5);
+	}
+	await until(() => computer.connect.remote?.device_id === phone.id);
+	const own = computer.fetchFn.getMockImplementation()!, stops = vi.spyOn(phone.media.audio!, 'pause'), place = phone.media.audio!.currentTime;
+	computer.fetchFn.mockImplementation(async (path, init) => {
+		// The computer's own play is over, so every one of these presses needs a new one.
+		if (String(path) !== '/v1/plays' || JSON.parse(String(init?.body)).play_id) return own(path, init);
+		if (refusal === 'no answer') throw new TypeError('Failed to fetch');
+		return Response.json({ code: 'refused', message: 'Refused', retryable: refusal === 503 }, { status: refusal });
+	});
+	const act = () => press === 'a row' ? pick(computer, 4) : void (press === 'Play here' ? computer.connect.playHereFromRemote() : computer.media.playCurrent());
+	act();
+	for (let at = 0; at < 8_000; at += 50) await step();
+	expect([phone.playing(), stops.mock.calls.length, computer.playing(), computer.connect.moving]).toEqual([true, 0, false, false]);
+	expect(phone.media.audio!.currentTime).toBeGreaterThan(place + 7);
+	expect([computer.player.queueAnnouncement.text, computer.ids()[0]]).toEqual(['Could not start playback.', edition(1)]);
+	computer.fetchFn.mockImplementation(own);
+	watch();
+	act();
+	for (let at = 0; at < 8_000; at += 50) await step();
+	expect([seen.both, phone.playing(), computer.playing()]).toEqual([0, false, true]);
+	expect(computer.ids()[0]).toBe(press === 'a row' ? edition(5) : press === 'Play here' ? edition(4) : edition(1));
+});
+
+test('a page that comes back leaves a player that it cannot see playing, since its own play is over', async () => {
+	const { server, computer, phone, step, until } = owned();
+	await playing(computer, 0, 10);
+	await until(() => computer.connect.others.length > 0);
+	// The API leaves out a page of another release, even as the holder, and still tells it to stop.
+	const handle = server.handle.bind(server);
+	server.handle = (device, path, body, ...rest) => {
+		server.holder = undefined;
+		const reply = handle(device, path, body, ...rest);
+		if (device !== computer.id || path !== '/v1/me/devices/sync' || !reply.ok) return reply;
+		return new Response(new ReadableStream({ start: async (out) => {
+			const said = await reply.json();
+			out.enqueue(new TextEncoder().encode(JSON.stringify({ ...said, devices: said.devices.filter((row: MemberDevice) => row.is_self) })));
+			out.close();
+		} }), { headers: { 'content-type': 'application/json' } });
+	};
+	computer.window.dispatchEvent(new Event('pagehide'));
+	await playing(phone, 3, 5);
+	await step(3_000);
+	computer.window.dispatchEvent(new Event('pageshow'));
+	await step(1_000);
+	void computer.media.playCurrent();
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([phone.playing(), computer.playing(), computer.connect.moving]).toEqual([true, false, false]);
+	expect(computer.player.queueAnnouncement.text).toBe('Could not start playback.');
+});
+
+test('one Play is enough on a device that had the turn after an older page played without asking', async () => {
+	const { computer, phone, step, until, watch, seen } = owned();
+	await playing(phone, 3, 5);
+	await until(() => computer.connect.remote?.device_id === phone.id);
+	pick(computer, 4);
+	await until(computer.playing);
+	await step(3_000);
+	computer.media.pauseCurrent();
+	await step(3_000);
+	phone.player.reclaimWith(() => undefined);
+	pick(phone, 9);
+	await until(() => computer.connect.remote?.device_id === phone.id);
+	watch();
+	void computer.media.playCurrent();
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([seen.both, phone.playing(), computer.playing(), computer.ids()[0]]).toEqual([0, false, true, edition(5)]);
+});
+
+test('a row pressed around Play counts while the API is still being asked', async () => {
+	const { computer, phone, step, until, watch, seen } = owned();
+	await playing(computer, 0, 10);
+	computer.media.pauseCurrent();
+	await playing(phone, 3, 5);
+	await until(() => computer.connect.remote?.device_id === phone.id);
+	const own = computer.fetchFn.getMockImplementation()!;
+	computer.fetchFn.mockImplementation(async (path, init) => {
+		if (String(path) === '/v1/plays') await new Promise((done) => setTimeout(done, 500));
+		return String(init?.body).includes(edition(10)) ? Response.json({ code: 'not_found', message: 'Not found', retryable: false }, { status: 404 }) : own(path, init);
+	});
+	const stops = vi.spyOn(phone.media.audio!, 'pause');
+	void computer.media.playCurrent();
+	await step(100);
+	pick(computer, 9);
+	for (let at = 0; at < 6_000; at += 50) await step();
+	expect([phone.playing(), stops.mock.calls.length, computer.playing(), computer.ids()[0]]).toEqual([true, 0, false, edition(1)]);
+	watch();
+	pick(computer, 4);
+	await step(100);
+	void computer.media.playCurrent();
+	for (let at = 0; at < 8_000; at += 50) await step();
+	expect([seen.both, phone.playing(), computer.playing(), computer.ids()[0]]).toEqual([0, false, true, edition(5)]);
+});
+
+test('a row still plays on an API that cannot be asked beforehand', async () => {
+	const { computer, phone, step, until, watch, seen } = owned();
+	await playing(phone, 0, 10);
+	await until(() => computer.connect.remote?.device_id === phone.id);
+	const grant = computer.fetchFn.getMockImplementation()!;
+	computer.fetchFn.mockImplementation(async (path, init) => String(init?.body).includes('"check"')
+		? Response.json({ code: 'invalid_request', message: 'Invalid request', retryable: false }, { status: 400 }) : grant(path, init));
+	watch();
+	pick(computer, 4);
+	for (let at = 0; at < 8_000; at += 50) await step();
+	expect([seen.both, phone.playing(), computer.playing(), approvals(computer)]).toEqual([0, false, true, 1]);
 });
 
 test('a row pressed while Play here is under way is what plays', async () => {
@@ -1721,20 +1853,22 @@ test.each(['503', 'trackId', 'playbackSessionId', 'playId', 'sessionBinding'])(
 		await grant.started;
 		const confirm = { session_id: computer.id, track_id: edition(1), play_id: 'play-1' };
 		expect(computer.requests().at(-1)).toEqual(confirm);
+		expect(phone.playing()).toBe(true);
 		grant.reply(failure === '503' ? new Response(null, { status: 503 }) :
 			Response.json({ ...receipt(computer.id, edition(1), 'play-1'), [failure]: 'B'.repeat(43) }));
 		await tick(7_000);
 		await play;
-		expect(phone.playing()).toBe(false);
+		// Nobody was asked to stop for a play that cannot go on.
+		expect(phone.playing()).toBe(true);
 		expect(computer.player.queueAnnouncement.text).toBe('Could not start playback.');
 		expect([computer.playing(), computer.src(), computer.media.audio?.currentTime]).toEqual([false, src, 27]);
 		const retry = computer.media.playCurrent();
 		await tick(3_000);
 		await retry;
-		expect([computer.playing(), computer.src(), computer.media.audio?.currentTime]).toEqual([true, src, 27]);
+		expect([computer.playing(), phone.playing(), computer.src(), computer.media.audio?.currentTime]).toEqual([true, false, src, 27]);
 		expect(computer.starts).toEqual([true]);
 		expect(computer.requests().filter((body) => body.track_id)).toEqual([
-			{ session_id: computer.id, track_id: edition(1) }, confirm, confirm
+			{ session_id: computer.id, track_id: edition(1) }, confirm, confirm, confirm
 		]);
 	}
 );
@@ -2188,7 +2322,7 @@ for (const displaced of [false, true]) for (const lost of [false, true]) {
 		expect(notice).not.toHaveBeenCalled();
 		expect([seen.both, seen.unleased, rig.sounding(), target.connect.moving]).toEqual([0, 0, [displaced, !displaced], false]);
 		expect(seen.from.get(target.id)).toBeCloseTo(displaced ? 10 : 27, 2);
-		expect(target.requests().map((r) => r.play_id)).toEqual(displaced ? [undefined, 'lease-1', undefined] : [undefined, 'lease-2']);
+		expect(target.requests().map((r) => r.play_id)).toEqual(displaced ? [undefined, 'lease-1', undefined] : [undefined, 'lease-2', 'lease-2']);
 	});
 }
 
@@ -2268,7 +2402,7 @@ test.each(['push', 'pull'])('remote Pause and Play resume the transferred grant 
 	await a.connect.control('play');
 	await until(() => b.playing() && !b.connect.moving);
 	expect([a.playing(), seen.both, seen.unleased, say.mock.calls]).toEqual([false, 0, 0, []]);
-	expect(b.requests().map((r) => r.play_id)).toEqual([undefined, 'lease-2']);
+	expect(b.requests().map((r) => r.play_id)).toEqual([undefined, 'lease-2', 'lease-2']);
 	expect(seen.from.get(b.id)).toBeCloseTo(at, 2);
 });
 
@@ -2307,9 +2441,11 @@ for (const reverse of [false, true]) for (const during of ['lost reply', 'pendin
 			await until(() => dropped && !b.connect.moving);
 			server.handle = send;
 		} else if (during === 'pending resume') {
+			server.latencyMs = 60;
 			void b.media.playCurrent();
 			await until(() => server.handoff?.seq === 2);
 			expect(server.handoff?.delivered).toBe(false);
+			server.latencyMs = 0;
 		} else {
 			server.offline.add(b.id);
 			const duration = during === 'expired' ? 52_500 : 43_750;

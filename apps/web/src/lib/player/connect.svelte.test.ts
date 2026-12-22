@@ -261,7 +261,7 @@ test('a hidden player with a track keeps listening for commands, slowly', async 
 });
 
 test('Play here asks the API for the other player\'s playback and starts it here, from where it stopped, once handed over', async () => {
-	const { connect, player, sent, fetchFn, queue, media, reply, tick } = connected();
+	const { connect, player, sent, fetchFn, requests, queue, media, reply, tick } = connected();
 	reply.devices = [playing('second', 30_000)];
 	await tick(1);
 	expect(connect.remote?.device_id).toBe('phone-1');
@@ -270,7 +270,7 @@ test('Play here asks the API for the other player\'s playback and starts it here
 	expect(sent).toEqual([{ device: player.device!.id, body: { kind: 'handoff', from: 'phone-1', local: false } }]);
 	expect(connect.moving).toBe(true);
 	await tick(1_000);
-	expect(fetchFn.mock.calls.some(([path]) => String(path).endsWith('/plays'))).toBe(false);
+	expect(requests().some(({ session_id, track_id }) => session_id && track_id)).toBe(false);
 	reply.handoff = { seq: 1, destination: player.device!.id };
 	reply.commands = [{ id: -1, handoff: 1, kind: 'transfer', args: { track_id: 'second', position_ms: 31_500, paused: false, queue: ['second'] } }];
 	await tick(500);

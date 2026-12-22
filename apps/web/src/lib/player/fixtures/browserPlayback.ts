@@ -23,7 +23,7 @@ export function setup(privateTtlSeconds = 60, bound = true) {
 	let marked = false;
 	const starts: boolean[] = [];
 	const respond: typeof fetch = async (path, init) => {
-		const { session_id, enabled, track_id, play_id } = JSON.parse(String(init?.body));
+		const { session_id, enabled, track_id, play_id, check } = JSON.parse(String(init?.body));
 		expect(new Headers(init?.headers).get(SESSION_BINDING_HEADER)).toBe(binding);
 		expect(init).toMatchObject({ credentials: 'include', cache: 'no-store', redirect: 'error' });
 		if (path === '/v1/me/private-session') {
@@ -33,6 +33,7 @@ export function setup(privateTtlSeconds = 60, bound = true) {
 		}
 		expect([path, init?.method]).toEqual(['/v1/plays', 'POST']);
 		expect(new Headers(init?.headers).get('x-nntune-browser-playback')).toBe('1');
+		if (check) return Response.json({});
 		if (play_id) return Response.json(receipt(session_id, track_id, play_id));
 		starts.push(marked);
 		return Response.json(receipt(session_id, track_id, `play-${starts.length}`));
@@ -84,7 +85,8 @@ export function setup(privateTtlSeconds = 60, bound = true) {
 		delayed.reply(undefined);
 		await Promise.all([playing, enabling]);
 	}
-	const requests = () => fetchFn.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+	/** What was asked to play or to go on. A question that starts nothing is not one of them. */
+	const requests = () => fetchFn.mock.calls.map(([, init]) => JSON.parse(String(init?.body))).filter(({ check }) => !check);
 	return { player, media, queue, fetchFn, starts, lifetime, account, refresh, src, play, attach, delayGrant, toggleDuringFirstPlay, requests };
 }
 
