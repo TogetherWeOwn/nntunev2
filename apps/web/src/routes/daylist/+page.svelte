@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient, ApiError } from '#lib/api/client.js';
+	import { ApiClient, ApiError, holdOwner } from '#lib/api/client.js';
 	import { AUTH_LOCK, captureAuthFence, subscribeAuthFenceInvalidation, type AccountSession } from '#lib/auth-fence.js';
 	import { readDaylist, type Daylist } from '#lib/catalogue/daylist.js';
 	import { enqueueNext, enqueueTracks, isHiddenTrack, playId, playTracks, shuffled } from '#lib/catalogue/play.js';
@@ -87,9 +87,10 @@
 		const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 		const playlist = { name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid) };
 		// `create` sends after it has read the account, so the lock makes a sign-in in another tab wait for the answer.
-		const sent = await session.run(async () => ({ row: await memberPlaylists.create(playlist) }));
+		const sent = await holdOwner(session, () => memberPlaylists.create(playlist));
 		if (!sent) return void attempt++;
-		if (sent.row) savedAs = { session, slot: list.slot, id: sent.row.id };
+		const row = await sent.reply;
+		if (row) savedAs = { session, slot: list.slot, id: row.id };
 	}
 </script>
 

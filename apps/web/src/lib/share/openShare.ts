@@ -20,7 +20,7 @@ export async function openShare(target: ShareTarget, { currentSeconds = 0, asker
 		showing = false;
 		void unmount(dialog);
 	};
-	const dialog = mount(ShareDialog, { target: document.body, props: { target, origin: window.location.origin, currentSeconds, onclose } });
+	const dialog = mount(ShareDialog, { target: document.body, props: { target, origin: window.location.origin, currentSeconds, onclose, asker } });
 	if (!asker) return;
 	asker.signal.addEventListener('abort', onclose, { signal: open.signal });
 	document.addEventListener('click', (event) => {

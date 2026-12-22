@@ -155,6 +155,15 @@ for (const action of ['Save as playlist', 'Add to new playlist', 'Mix'] as const
 	});
 }
 
+test('a save that gets no answer does not keep a sign-in or sign-out waiting', async ({ page, origin }) => {
+	await open(page, origin);
+	await page.route('**/v1/me/playlists', (route) => (route.request().method() === 'POST' ? undefined : route.fallback()));
+	const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/v1/me/playlists'));
+	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	await sent;
+	await expect.poll(() => page.evaluate((lock) => navigator.locks.request(lock, { ifAvailable: true }, (got) => !!got), AUTH_LOCK)).toBe(true);
+});
+
 test('Copy link in a Share window left open since before a sign-in in another tab copies nothing', async ({ page, origin }) => {
 	await page.addInitScript(() => {
 		addEventListener('storage', (event) => event.stopImmediatePropagation(), true);

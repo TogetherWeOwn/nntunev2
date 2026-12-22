@@ -1386,3 +1386,10 @@ export async function asOwner<T>(owner: AccountSession, send: (api: ApiClient) =
 	if (!sent) throw new Error('Account changed');
 	return sent.reply;
 }
+
+/** Runs `write` with `owner`'s account kept from changing until it settles, or 2 s at most: a hung write must not block a sign-out. */
+export const holdOwner = <T>(owner: AccountSession, write: () => T | Promise<T>) => owner.run(async () => {
+	const reply = Promise.resolve(write());
+	await Promise.race([reply, new Promise((resolve) => setTimeout(resolve, 2000))]);
+	return { reply };
+});

@@ -14,6 +14,7 @@
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { formatTrackDuration } from '../trackRequests.js';
 	import type { TrackRow } from './track-table.js';
+	import { holdOwner } from '../api/client.js';
 	import type { AccountSession } from '../auth-fence.js';
 
 	type RowLike = { liked: boolean; pending: boolean; toggle: () => void | Promise<void> };
@@ -63,10 +64,10 @@
 
 	const addedOn = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
-	/** The lock keeps the account from changing until an action has captured it or, if it returns a promise, finished. */
+	/** The lock keeps the account from changing until an action has captured it or, if it returns a promise, been answered. */
 	const ownedBy = (owner: AccountSession, actions: MenuAction[]): MenuAction[] => actions.map((action) => action.children
 		? { ...action, children: ownedBy(owner, action.children) }
-		: { ...action, run: () => void owner.run(async () => { await action.run(); return true; }).then((ran) => { if (!ran) onstale?.(); }) });
+		: { ...action, run: () => void holdOwner(owner, action.run).then((ran) => { if (!ran) onstale?.(); }) });
 
 	function actionsFor(row: TrackRow, owner?: AccountSession): MenuAction[] {
 		const heart = likes?.(row);
