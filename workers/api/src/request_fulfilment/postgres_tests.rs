@@ -1088,7 +1088,7 @@ async fn catalogue_answers_each_walk(observer: &Client, rec: &dyn Fn(u32) -> Str
     let release = |n: u32| format!("5e770000-0000-4000-8000-0000000002{n:02}");
     // Release, position, recording, owner, library, accepted: A, B and C are
     // the owner's; D waits unreleased, E is in another library, F is
-    // another account's.
+    // another account's. G to J are the owner's but no longer whole objects.
     let (x, y) = (rec(1), rec(2));
     let other = "5e770000-0000-4000-8000-0000000000e3";
     let rows = [
@@ -1099,6 +1099,10 @@ async fn catalogue_answers_each_walk(observer: &Client, rec: &dyn Fn(u32) -> Str
         (4, 1, &x, "st-owner", library, -5),
         (5, 1, &x, "st-owner", other, 6),
         (6, 1, &x, "st-a", library, 7),
+        (7, 1, &x, "st-owner", library, 8),
+        (8, 1, &x, "st-owner", library, 9),
+        (9, 1, &x, "st-owner", library, 10),
+        (10, 1, &x, "st-owner", library, 11),
     ];
     let mut seed = "SET session_replication_role = replica;
         CREATE TABLE IF NOT EXISTS public.catalogue_s3_sources (track_id UUID PRIMARY KEY,
@@ -1124,7 +1128,21 @@ async fn catalogue_answers_each_walk(observer: &Client, rec: &dyn Fn(u32) -> Str
             release(at)
         );
     }
-    seed += "SET session_replication_role = origin;";
+    // B was uploaded two days ago. Its window lets storage delete it only while nothing plays it.
+    let object = |n: u32| format!("object_id = '5e770000-0000-4000-8000-0000000004{n:02}'");
+    seed += &format!(
+        "UPDATE storage_validated_digest_winners SET retain_until = now() - interval '1 day' WHERE {};
+         UPDATE storage_validated_digest_winners SET quarantined = true WHERE {};
+         UPDATE storage_validated_digest_winners SET deleting_at = now() WHERE {};
+         UPDATE storage_validated_digest_winners SET delete_until = now() + interval '1 hour' WHERE {};
+         DELETE FROM storage_validated_digest_references WHERE {};
+         SET session_replication_role = origin;",
+        object(2),
+        object(8),
+        object(9),
+        object(10),
+        object(11),
+    );
     observer.batch_execute(&seed).await.unwrap();
 
     let target = |kind, mbid: &str| Target {
@@ -1270,6 +1288,13 @@ async fn creek_releases(db: &str, automatic: bool) {
             job("album", "release", release, Origin::Human).target,
             job("song", "recording", CREEK, Origin::Human).target,
         ];
+        if automatic {
+            let mut j = store.get(key).await.unwrap().unwrap();
+            j.state = State::Failed {
+                reason: "source_start_unconfirmed".into(),
+            };
+            assert!(store.save(&j, 0).await.unwrap());
+        }
         let publish = "UPDATE catalogue_s3_sources src SET accepted_seq = 1 FROM tracks t
                        WHERE t.id = src.track_id AND t.release_id = $1::text::uuid";
         assert_eq!(pg.execute(publish, &[&release]).await.unwrap(), 1);
@@ -1279,16 +1304,20 @@ async fn creek_releases(db: &str, automatic: bool) {
             "published, not yet told"
         );
         if automatic {
-            let mut j = store.get(key).await.unwrap().unwrap();
+            // The upload published this edition but was cut off before it settled the job.
+            let mut held = store.held(100).await.unwrap();
+            held.retain(|j| j.request_id.starts_with("creek"));
+            let mut j = held.pop().expect("the cron still finds the edition's job");
+            assert_eq!((j.request_id.as_str(), held.len()), (key, 0));
             j.state = State::Playable;
             j.updated_at = at;
             let race = PgFulfilmentStore::new(connect_to(db).await);
-            let (a, b) = tokio::join!(store.save(&j, 0), race.save(&j, 0));
+            let (a, b) = tokio::join!(store.save(&j, 1), race.save(&j, 1));
             assert_ne!(a.unwrap(), b.unwrap());
             j.state = State::Failed {
                 reason: "source_job_failed".into(),
             };
-            assert!(!store.save(&j, 0).await.unwrap());
+            assert!(!store.save(&j, 1).await.unwrap());
         } else {
             super::manual_album::settle(&store, &album, at)
                 .await
