@@ -20,7 +20,7 @@
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { artistImagePath, readAlbum, readArtist, type AlbumDetail, type AlbumVersion, type CatalogueAlbum } from './client.js';
-	import { cardId } from './artist-view.svelte.js';
+	import { cardId, saveId } from './artist-view.svelte.js';
 	import MediaCard from './MediaCard.svelte';
 	import { radioAction } from './radio-actions.js';
 	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks, shuffled } from './play.js';
@@ -31,7 +31,8 @@
 	let { mbid }: { mbid: string } = $props();
 	type View = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; data: AlbumDetail } | { kind: 'error'; reference?: string };
 	let view = $state.raw<View>({ kind: 'loading' });
-	let more = $state.raw<CatalogueAlbum[]>([]);
+	let cards = $state.raw<CatalogueAlbum[]>([]);
+	let cardsRead: Promise<CatalogueAlbum[]> | undefined;
 	let attempt = $state(0);
 	let abort: AbortController | undefined;
 	const account = observeAccountSession(() => { abort?.abort(); view = { kind: 'signin' }; });
@@ -56,6 +57,25 @@
 	const startAt = (track = order[firstPlayIndex(order)]) => track && playTracks(player, order, order.indexOf(track));
 	const songs = (n: number) => `${n} ${n === 1 ? 'song' : 'songs'}`;
 	const pageId = (album: AlbumDetail['album']) => (mbid.toLowerCase() === album.mbid ? album.mbid : (album.release_mbid ?? album.mbid));
+	const cardFor = (id: string, from: readonly CatalogueAlbum[]) => from.find((other) => cardId(other) === id);
+	// The artist page's card for this link and this page are one library entry.
+	const savedId = (id: string, from: readonly CatalogueAlbum[]) => {
+		const card = cardFor(id, from);
+		return card ? saveId(card) : id;
+	};
+	const more = $derived.by(() => {
+		const seen = new Set([data?.album.mbid]);
+		return cards.filter((other) => !seen.has(other.mbid) && seen.add(other.mbid)).slice(0, 12);
+	});
+	async function save(album: AlbumDetail['album']) {
+		const link = pageId(album);
+		const keep = !saved.has('album', savedId(link, cards));
+		const from = (link !== album.mbid && (await cardsRead)) || cards;
+		const id = savedId(link, from);
+		if (view.kind === 'signin' || saved.has('album', id) === keep) return;
+		const { title, art_url } = cardFor(link, from) ?? album;
+		saved.toggle({ kind: 'album', id, title, subtitle: album.artist ?? '', artPath: art_url });
+	}
 	const versionLines = (v: AlbumVersion) => [[v.year, songs(v.track_count)].filter(Boolean).join(' · '), v.countries.join(', ')].filter(Boolean);
 
 	$effect(() => {
@@ -69,7 +89,8 @@
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
 		view = { kind: 'loading' };
-		more = [];
+		cards = [];
+		cardsRead = undefined;
 		query = '';
 		sort = 'custom';
 		try {
@@ -83,10 +104,9 @@
 			view = { kind: 'ready', data: detail };
 			const { album } = detail;
 			if (album.artist_mbid) {
-				void readArtist(client, album.artist_mbid, signal, playableOnly).then(
-					(artist) => { if (!signal.aborted) more = artist.albums.filter((other, i, all) => other.mbid !== album.mbid && all.findIndex((o) => o.mbid === other.mbid) === i).slice(0, 12); },
-					() => undefined
-				);
+				// A save waits for this, even one made just before leaving the page.
+				cardsRead = readArtist(client, album.artist_mbid, AbortSignal.timeout(30_000), playableOnly).then((artist) => artist.albums, () => []);
+				void cardsRead.then((found) => { if (!signal.aborted) cards = found; });
 			}
 		} catch (cause) {
 			if (signal.aborted) return;
@@ -125,8 +145,7 @@
 			lead={!open.length && album.release_mbid && catalogueVisibility.showUnavailable ? requestAlbum : undefined}
 			onplay={() => (inAlbum ? void player.media.playCurrent() : void startAt())} onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => { const mixed = shuffled(open); void playTracks(player, mixed, firstPlayIndex(mixed)); }}
-			saved={saved.has('album', pageId(album))} saveLabel="Save to Your Library"
-			onsave={() => saved.toggle({ kind: 'album', id: pageId(album), title: album.title, subtitle: album.artist ?? '', artPath: album.art_url })}
+			saved={saved.has('album', savedId(pageId(album), cards))} saveLabel="Save to Your Library" onsave={() => void save(album)}
 			menu={[
 				...(open.length ? [{ label: 'Add to queue', run: () => enqueueTracks(player, open) }] : []),
 				...(album.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${album.artist_mbid}`) }] : []),

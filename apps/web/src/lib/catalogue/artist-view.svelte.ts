@@ -2,6 +2,7 @@ import { onMount } from 'svelte';
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient, ApiError } from '../api/client.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
+import { saved } from '../library/saved.svelte.js';
 import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 import { isMbid, readArtist, type ArtistDetail, type CatalogueAlbum } from './client.js';
 
@@ -22,7 +23,11 @@ export const releaseFilters = [
 export const cardId = (album: CatalogueAlbum) => album.original && !album.hasSeparateEdition ? album.mbid : album.release_mbid ?? album.mbid;
 
 // The original represents the group's library entry even when its link pins a pressing.
-export const saveId = (album: CatalogueAlbum) => (album.original ? album.mbid : cardId(album));
+// One saved as that pressing keeps that entry.
+export const saveId = (album: CatalogueAlbum) => {
+	const id = cardId(album);
+	return album.original && (saved.has('album', album.mbid) || !saved.has('album', id)) ? album.mbid : id;
+};
 
 export function cardLines(albums: readonly CatalogueAlbum[]) {
 	const key = (album: CatalogueAlbum) => `${album.title}\n${album.year}`;
