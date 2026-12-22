@@ -1,12 +1,3 @@
-//! Segment probe: availability checks through the user's pool DO.
-//!
-//! The stream Worker's `NntpPool` Durable Object serves the probe
-//! (`workers/stream/src/probe.rs`: `STAT` on the pool's ingest lane);
-//! [`crate::pool_probe`] makes the call. This module owns the ingest side:
-//! the probe envelope and how its outcome moves the checkpoint. Live calls
-//! stay behind the checkpoint resume: a crash mid-`Probing` redelivers the
-//! same envelope, and the mapping below converges on one `Verifying` entry.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -14,17 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::jobs::JobState;
 use crate::queue::QueueMsg;
 
-/// Upper bound on message-ids per probe call: keeps one pool round-trip
-/// small and the checkpoint resume cheap.
 pub const MAX_PROBE_SEGMENTS: usize = 500;
-/// Maximum declared encoded size accepted for one NZB segment.
 pub const MAX_SEGMENT_BYTES: u64 = (1 << 31) - 1;
 
-/// Availability check for one batch of segments.
-///
-/// `batch_index` is the batch's position in [`probe_batches`](crate::parse::probe_batches)
-/// order (`0..total`). The pool echoes it on the outcome so the tally keys
-/// redelivered answers instead of counting them twice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeRequest {
     pub job_id: String,
@@ -32,15 +15,9 @@ pub struct ProbeRequest {
     pub idempotency_key: String,
     pub batch_index: usize,
     pub segment_ids: Vec<String>,
-    /// Per-segment byte ranges parallel to `segment_ids`: `Some(n)` is a
-    /// known range from NZB `bytes=` metadata, `None` is explicit-unknown.
     pub segment_bytes: Vec<Option<u64>>,
 }
 
-/// Pool answer: which segments answered ARTICLE, which answered 430.
-///
-/// `batch_index` must echo the request's index; an answer for an unknown or
-/// already-reported index is ignored by the tally (at-least-once delivery).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeOutcome {
     pub batch_index: usize,
@@ -59,30 +36,10 @@ impl ProbeOutcome {
     }
 }
 
-/// Validate one NZB message-id before it may leave this crate.
-///
-/// The pool DO interpolates ids into NNTP `STAT`/`ARTICLE <id>` lines on the
-/// user's authenticated provider connection, so anything but a strict
-/// message-id is command injection: CR/LF smuggles extra commands (`AUTHINFO`,
-/// premature `QUIT`) and desyncs replies. Ids arrive from the NZB body (the
-/// uploader or a BYO indexer controls them; XML character references decode
-/// to real CR/LF in a conforming parser), hence the check runs both at the
-/// parse cross-check and here at the envelope.
-///
-/// This is the shared segment-identity rule
-/// ([`nntune_core::segment_identity::valid_segment_id`], documented once
-/// there): the 250-byte wire ceiling, bare printable shape, no
-/// normalization. One rule, so an id refused at the wire is refused here
-/// before any pool lease.
 pub fn validate_message_id(id: &str) -> bool {
     nntune_core::segment_identity::valid_segment_id(id)
 }
 
-/// Build one probe envelope from the job and its parsed segment list.
-///
-/// `batch_index` is the batch's position in `probe_batches` order; the pool
-/// echoes it on the outcome so redeliveries converge instead of advancing
-/// the tally twice.
 pub fn build_probe_request(
     msg: &QueueMsg,
     batch_index: usize,
@@ -100,16 +57,10 @@ pub fn build_probe_request(
         idempotency_key: msg.idempotency_key.clone(),
         batch_index,
         segment_ids: segment_ids.iter().map(|s| s.to_string()).collect(),
-        // Pre-range envelopes carry no ranges: explicit-unknown per slot.
         segment_bytes: vec![None; segment_ids.len()],
     })
 }
 
-/// Build one probe envelope carrying per-segment byte ranges.
-///
-/// Validates message-ids exactly like [`build_probe_request`]; `segments`
-/// carries `(message-id, bytes)` pairs and the bytes ride through parallel
-/// to the ids (`None` in, `None` out for unknown ranges).
 pub fn build_probe_request_with_ranges(
     msg: &QueueMsg,
     batch_index: usize,
@@ -137,19 +88,6 @@ pub fn build_probe_request_with_ranges(
     })
 }
 
-/// Running tally across the probe batches of one job.
-///
-/// `probe_batches` splits large parses into 500-id envelopes; the checkpoint
-/// must not advance until every batch has reported, or gaps found in one
-/// batch are silently dropped when another batch lands clean. The tally lives
-/// in the checkpoint while `Probing` and is folded by [`apply_probe_batch`].
-///
-/// Results are keyed by batch index: Queue/Workflow delivery is at-least-once
-/// and a crash mid-`Probing` redelivers the same envelope, so [`record`](ProbeTally::record)
-/// ignores an index it has already seen (and any index `>= total_batches`)
-/// instead of completing early with half the NZB unprobed. A zero-batch job
-/// never reaches the tally: intake rejects NZBs with no files or segments
-/// (see [`build_upload_dispatch`](crate::dispatch::build_upload_dispatch)).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeTally {
     pub total_batches: usize,
@@ -164,8 +102,6 @@ impl ProbeTally {
         }
     }
 
-    /// Fold a bounded count for an unseen batch index. State transitions
-    /// validate segment evidence before calling this count-only fold.
     pub fn record(&mut self, outcome: &ProbeOutcome) -> bool {
         if outcome.batch_index >= self.total_batches
             || self.missing_by_batch.contains_key(&outcome.batch_index)
@@ -178,7 +114,6 @@ impl ProbeTally {
         true
     }
 
-    /// Total missing segments reported so far (one entry per batch at most).
     pub fn missing_segments(&self) -> u32 {
         self.missing_by_batch
             .values()
@@ -186,7 +121,6 @@ impl ProbeTally {
             .fold(0, u32::saturating_add)
     }
 
-    /// Complete only when every index in `0..total_batches` has reported.
     pub fn is_complete(&self) -> bool {
         self.total_batches != 0
             && self.missing_by_batch.len() == self.total_batches
@@ -196,17 +130,6 @@ impl ProbeTally {
     }
 }
 
-/// Move the checkpoint on a probe answer. Only `Probing` advances; every
-/// other state passes through so replayed outcomes cannot drag a job
-/// backwards.
-///
-/// This is the single-batch (or fully merged) mapping: the outcome covers
-/// the whole parse, so valid evidence moves `Probing` to `Verifying`,
-/// carrying the total missing-*segment* count. Use [`apply_probe_batch`]
-/// while batches are still in flight.
-///
-/// The count is missing *articles*, not par2 blocks: `Verifying` translates
-/// it through the par2 metadata before [`decide_repair`](crate::repair::decide_repair).
 pub fn apply_probe(state: JobState, outcome: &ProbeOutcome) -> (JobState, u32) {
     if state != JobState::Probing || !outcome.has_segment_evidence() {
         return (state, 0);
@@ -217,11 +140,6 @@ pub fn apply_probe(state: JobState, outcome: &ProbeOutcome) -> (JobState, u32) {
     )
 }
 
-/// Fold one batch outcome into the tally. Until every batch has reported the
-/// job holds `Probing` (with the missing count so far); once complete this is
-/// [`apply_probe`] on the merged result, so a gap in *any* batch — first,
-/// middle, or last — survives to `Verifying`. A redelivered or out-of-range
-/// outcome is ignored by the tally, so the job still holds `Probing`.
 pub fn apply_probe_batch(
     state: JobState,
     tally: &mut ProbeTally,
@@ -251,7 +169,6 @@ mod tests {
         let req = build_probe_request(&msg, 0, &SMALL_NZB_SEGMENTS).unwrap();
         assert_eq!(req.idempotency_key, msg.idempotency_key);
         assert_eq!(req.segment_ids.len(), 2);
-        // Redelivery converges: same inputs, same envelope.
         assert_eq!(
             req,
             build_probe_request(&msg, 0, &SMALL_NZB_SEGMENTS).unwrap()
@@ -273,8 +190,6 @@ mod tests {
         assert!(validate_message_id("seg-one@synthetic.invalid"));
         assert!(!validate_message_id(""));
         assert!(!validate_message_id(&"a".repeat(513)));
-        // The shared wire ceiling, pinned with well-shaped ids: 250 passes,
-        // 251 fails (a wire-refused id must fail here, before any lease).
         assert!(validate_message_id(&format!("{}@b", "a".repeat(248))));
         assert!(!validate_message_id(&format!("{}@b", "a".repeat(249))));
         assert!(!validate_message_id("has space@synthetic.invalid"));
@@ -301,9 +216,6 @@ mod tests {
 
     #[test]
     fn replayed_batch_outcome_neither_completes_nor_double_counts() {
-        // Queue/Workflow delivery is at-least-once: folding batch 0's
-        // outcome twice must hold Probing and count its gap once, or a
-        // redelivered batch completes probing with half the NZB unprobed.
         let mut tally = ProbeTally::new(2);
         let mut state = JobState::Probing;
         let outcome = outcome_with_index(0, &["gap-missing@synthetic.invalid"]);
@@ -313,9 +225,18 @@ mod tests {
         assert_eq!(replayed, JobState::Probing);
         assert_eq!(missing, 1);
         assert!(!tally.is_complete());
-        // The genuinely missing batch still completes the job afterwards.
         let (done, missing) = apply_probe_batch(replayed, &mut tally, &outcome_with_index(1, &[]));
         assert_eq!((done, missing), (JobState::Verifying, 1));
+    }
+
+    #[test]
+    fn outcomes_outside_probing_never_move_the_job_or_the_tally() {
+        let mut tally = ProbeTally::new(2);
+        let outcome = outcome_with_index(0, &["gap-missing@synthetic.invalid"]);
+        for state in [JobState::Verifying, JobState::Failed] {
+            assert_eq!(apply_probe_batch(state, &mut tally, &outcome), (state, 0));
+        }
+        assert_eq!(tally.missing_segments(), 0);
     }
 
     #[test]
@@ -329,8 +250,6 @@ mod tests {
 
     #[test]
     fn batched_probe_keeps_gaps_from_any_position() {
-        // Three batches; the gap sits in the first, middle, then last batch.
-        // In every order the merged result reaches Verifying with the gap.
         for gap_at in 0..3 {
             let mut tally = ProbeTally::new(3);
             let mut state = JobState::Probing;

@@ -1,5 +1,3 @@
-"""Check protected trial role preflight and target admission."""
-
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -162,7 +160,6 @@ class TrialRolePreflightTests(unittest.TestCase):
             "BEGIN READ ONLY;", "BEGIN READ ONLY;", "BEGIN READ ONLY;",
         ])
 
-        # Keep the scope, fixture pin, endpoints and all four logins fixed.
         code, stages, error, psql = dispatch(target | {"database_oid": 46006})
         self.assertEqual((code, stages, error), (1, [], "Trial role lifecycle refused"))
         psql.assert_not_called()
@@ -368,7 +365,6 @@ class TrialConnectionReadbackTests(unittest.TestCase):
                     for binding, role in BINDING_ROLES.items()
                 })
                 self.assertEqual((stdout.getvalue(), stderr.getvalue()), ("", ""))
-                # The connection check expects the underlying identity verdict vocabulary.
                 identities = {binding: "matched" if result["verdict"] == "pass" else "pending"
                               for binding, result in evidence.items()}
                 self.assertEqual(preflight.binding_connection_verdict(identities, complete_tls), overall)
@@ -376,7 +372,6 @@ class TrialConnectionReadbackTests(unittest.TestCase):
     def test_matching_identity_requires_origin_tls_for_every_binding(self):
         bindings = ("PRIVATE_TRIAL_UPLOAD_DB", "PRIVATE_TRIAL_AUTH_DB",
                     "PRIVATE_TRIAL_PUBLISH_DB", "PRIVATE_TRIAL_ENROLL_DB")
-        # The synthetic database, login and effective role all match on each binding.
         identity_verdicts = dict.fromkeys(bindings, "matched")
         complete_tls = dict.fromkeys(bindings, True)
 

@@ -1,7 +1,7 @@
 import { browserStorage, clearLibraryQueue, libraryContextKey, LIBRARY_QUEUE_KEY, type SnapshotStorage } from '../library/cache.js';
 import { decodeQueue, serializeQueue, type QueueState, type Track } from './queue.js';
 
-const MAX_QUEUE_LENGTH = 65_536; // UTF-16 code units, as reported by Web Storage strings.
+const MAX_QUEUE_LENGTH = 65_536;
 
 export function createLibraryQueuePersistence() {
 	let scope: { storage: SnapshotStorage; key: string; saved: string | null } | undefined;
@@ -40,9 +40,8 @@ export function createLibraryQueuePersistence() {
 			else storage.setItem(key, raw);
 			scope.saved = raw.length > MAX_QUEUE_LENGTH ? null : raw;
 		} catch {
-			// Avoid restoring an older order after a storage or quota failure.
 			scope.saved = null;
-			try { storage.removeItem(key); } catch { /* Best effort. */ }
+			try { storage.removeItem(key); } catch {}
 		}
 	}
 

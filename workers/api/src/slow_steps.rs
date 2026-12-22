@@ -1,11 +1,9 @@
-//! Where a slow play start waited. Traces carry no statement spans, so a start
-//! past `SLOW_MS` logs when each reply arrived, even if its deadline drops it.
 use futures_util::FutureExt;
 use std::{cell::RefCell, future::Future};
 
 const SLOW_MS: u64 = 300;
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     #[cfg(target_arch = "wasm32")]
     return worker::Date::now().as_millis();
     #[cfg(not(target_arch = "wasm32"))]
@@ -30,7 +28,6 @@ impl<'a> Steps<'a> {
     }
 }
 
-/// Records `name` as the milliseconds since the start. `None` records nothing.
 pub(crate) fn mark(steps: Option<&Steps<'_>>, name: &'static str) {
     if let Some(steps) = steps {
         let at = now_ms().saturating_sub(steps.started);
@@ -38,7 +35,6 @@ pub(crate) fn mark(steps: Option<&Steps<'_>>, name: &'static str) {
     }
 }
 
-/// [`mark`] when `step` resolves. A combinator, so the step is stored once.
 pub(crate) fn timed<'a, F: Future>(
     steps: Option<&'a Steps<'a>>,
     name: &'static str,

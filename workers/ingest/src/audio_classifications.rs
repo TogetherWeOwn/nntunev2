@@ -1,13 +1,3 @@
-//! Durable classification checkpoint preparation (ADR 0002 §6).
-//!
-//! Unmounted: no caller, SQL writer or KV publication is enabled here.
-//! A checkpoint classifies every accepted entry exactly once, either as a
-//! verified mirror occurrence (bound to the mirror snapshot digest that
-//! produced the evidence) or as all-local (positions from the local planner).
-//! Verified and all-local entries never share one release group: mixing is
-//! refused whole rather than guessed. Consumers must still refuse legacy
-//! unfrozen manifests; this seam never upgrades a durable winner in place.
-
 use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -19,7 +9,6 @@ use crate::{
 };
 
 const CHECKPOINT_VERSION: u8 = 1;
-// Fits MAX_AUDIO_ENTRIES even with maximal position values and JSONB spacing.
 const MAX_CHECKPOINT_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,8 +23,6 @@ pub enum ClassError {
 pub struct MirrorEvidence {
     pub recording_mbid: String,
     pub release_mbid: String,
-    /// Hex SHA-256 of the exact mirror snapshot (release-recordings
-    /// projection) the verified occurrence was derived from.
     pub snapshot_sha256: String,
     pub medium_no: i32,
     pub track_no: i32,
@@ -56,7 +43,6 @@ pub struct ClassifiedEntry {
     pub kind: ClassKind,
     pub medium_no: i32,
     pub track_no: i32,
-    /// A direct reference to a surviving, lower ordinal, never another loser.
     pub duplicate_of: Option<u32>,
 }
 
@@ -107,7 +93,6 @@ impl fmt::Debug for ClassificationCheckpoint {
 }
 
 impl ClassificationCheckpoint {
-    /// Private storage seam. Never accept this JSON from a client.
     pub fn parse(raw: &str) -> Result<Self, ClassError> {
         if raw.len() > MAX_CHECKPOINT_BYTES {
             return Err(ClassError::Evidence);
@@ -152,11 +137,6 @@ fn valid_evidence(evidence: &MirrorEvidence, entry_hint_release: Option<&str>) -
         && entry_hint_release.is_none_or(|hint| hint.eq_ignore_ascii_case(&evidence.release_mbid))
 }
 
-/// Classify every accepted entry once. `evidence` is indexed by
-/// audio_ordinal - 1; `None` means no verified mirror occurrence was
-/// produced for that entry. A verified entry's positions come only from
-/// its evidence; an all-local entry's positions come only from the local
-/// planner for its release group. Any refusal returns no partial checkpoint.
 pub fn classify_entries(
     manifest: &AcceptedAudioManifest,
     evidence: &[Option<MirrorEvidence>],
@@ -181,7 +161,6 @@ pub fn classify_entries(
         groups.entry(entry.release_group_ref).or_default().push(i);
     }
     for indexes in groups.values() {
-        // One frozen release group must resolve from one mirror snapshot.
         let first = evidence[indexes[0]].as_ref();
         for &i in &indexes[1..] {
             match (first, evidence[i].as_ref()) {

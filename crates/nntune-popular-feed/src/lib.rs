@@ -1,13 +1,3 @@
-//! Popular-tracks auto-feed (queue row 161p): a deterministic scheduled
-//! job that reads public popularity charts, finds tracks the catalogue
-//! lacks and adds them to the missing-track request queue as
-//! `auto-popular`, below human requests.
-//!
-//! Each source parser yields [`Entry`] values in chart order. Entries with
-//! an ISRC or MusicBrainz ID match exactly; artist-and-title entries go
-//! through the request matcher, and anything short of near-exact waits for
-//! admin review. Nothing calls this crate yet; the feed stays dormant.
-
 pub mod chart_api;
 pub mod fetch;
 pub mod html_chart;
@@ -23,10 +13,8 @@ use serde::de::{value::MapAccessDeserializer, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::{fmt, marker::PhantomData};
 
-/// Most entries any one chart contributes.
 pub const MAX_CHART: usize = 200;
 
-/// Largest body (and so parser memory) a text chart may have.
 pub const MAX_BODY: usize = 1 << 20;
 
 /// Lowercase hyphenated UUID, the only MBID form the feed accepts.
@@ -50,7 +38,6 @@ pub fn is_isrc(s: &str) -> bool {
         && b[5..].iter().all(u8::is_ascii_digit)
 }
 
-/// One chart row. Only the fields a source provides are set.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     /// 1-based chart position.
@@ -74,8 +61,6 @@ pub enum FeedError {
     Store,
 }
 
-/// Trims and collapses whitespace; `None` when nothing is left or a
-/// control character (NUL, escape and so on) remains.
 fn clean(s: &str) -> Option<String> {
     let out = s.split_whitespace().collect::<Vec<_>>().join(" ");
     (!out.is_empty() && !out.chars().any(char::is_control)).then_some(out)

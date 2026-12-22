@@ -1,22 +1,3 @@
-"""Pin the CC0 fixture R2 secret wiring and the retired staging NZB leg.
-
-The CC0 fixture tests fetch real audio from R2 through the read-only
-``NNTUNE_FIXTURE_R2_*`` secrets through ``ci-fixtures`` (docs/fixture-audio-licences.md).
-Only the job whose tests actually fetch may receive them:
-``rust-ingest``, where workers/ingest/tests/cc0_fixture_album.rs reads
-track 1 through crates/nntune-test-fixtures.
-
-Jobs that never fetch must not receive the secrets (least exposure):
-``e2e-lint`` runs the cc0 helper's offline unit spec with the config
-env cleared, ``web-checks`` and ``web-e2e`` have no fixture consumer, and the workspace
-crate self-tests clear the config too. Fork PRs receive no secrets at
-all, so every consumer still skips through the fetcher's exit-77 path.
-
-The secret-held real-NZB staging leg is retired under the same CC0-only
-rule: no workflow may reference the retired ``NNTUNE_TEST_NZB_XZ_B64_*``
-secrets, so deleting them cannot fail a check.
-"""
-
 import os
 import re
 import unittest
@@ -61,15 +42,12 @@ def check_fixture_step_bindings(job_id, job):
 
 
 class TestFixtureSecretWiring(unittest.TestCase):
-    """The fetching jobs get the read-only secrets; no other job does."""
 
     def setUp(self):
-        """Load the real workflows for every test."""
         self.ci = _read(CI_PATH)
         self.jobs = split_jobs(self.ci)
 
     def test_fetching_jobs_receive_every_fixture_secret(self):
-        """Only eligible fixture steps receive values, under their own names."""
         for job_id in ("rust-ingest",):
             job = self.jobs[job_id]
             self.assertIn("    environment:\n      name: ci-fixtures\n      deployment: false\n", job)
@@ -80,7 +58,6 @@ class TestFixtureSecretWiring(unittest.TestCase):
                 self.assertNotIn(name + ": ${{ secrets." + name + " }}", job, job_id)
 
     def test_secret_trust_guard_evaluates_real_workflow_expression(self):
-        """Fork/Dependabot denial never skips the noncredentialed test jobs."""
         cases = [
             ("pull_request", "contributor", "own/repo", "refs/pull/1/merge", True),
             ("pull_request", "contributor", "fork/repo", "refs/pull/1/merge", False),
@@ -97,7 +74,6 @@ class TestFixtureSecretWiring(unittest.TestCase):
         ]
         for job_id in ("rust-ingest",):
             job = self.jobs[job_id]
-            # No job-level condition: the Check aggregator requires the job on every run.
             self.assertNotRegex(job, r"(?m)^    if:")
             guard = re.search(r"^      FIXTURE_SECRETS_ALLOWED: \$\{\{ (.+) \}\}$", job, re.M)
             self.assertIsNotNone(guard, job_id)
@@ -118,12 +94,6 @@ class TestFixtureSecretWiring(unittest.TestCase):
                     self.assertEqual(eval(expression, {"__builtins__": {}}), expected)
 
     def test_non_fetching_jobs_receive_no_fixture_secrets(self):
-        """Offline-only jobs stay secret-free.
-
-        e2e-lint's cc0 spec clears the config env itself, web-checks and
-        web-e2e have no fixture consumer, and rust-test's crate self-tests clear the
-        config for the child process — none of them needs R2 access.
-        """
         for job_id in ("e2e-lint", "web-checks", "web-e2e", "rust-test", "public-text"):
             self.assertNotIn("secrets.NNTUNE_FIXTURE_R2_", self.jobs[job_id], job_id)
 

@@ -1,60 +1,24 @@
-//! Play grants for the `stream` Worker: this Worker mints them at the
-//! grant-issuance gate, the stream Worker verifies one per play before
-//! serving bytes.
-//!
-//! Token shape (byte-exact mirror of `workers/stream/src/grant.rs`,
-//! which is the format definition): `v2.<base64url(payload)>.
-//! <base64url(hmac-sha256)>` where the HMAC covers the base64url payload
-//! segment exactly as spelled, and the payload is
-//! `user_id|track_id|play_id|lease_epoch|exp_unix`. Keyed with the
-//! [`PLAY_GRANT_SECRET_VAR`] Worker secret, provisioned with the same
-//! value on both Workers. The stream side reads that secret as a string
-//! and keys the HMAC with its raw bytes, so this side must too — the
-//! value is never base64-decoded here. Lifetimes clamp to
-//! [`MAX_GRANT_TTL`], mirroring the verifier's cap. Both crates pin the
-//! shared vectors in `fixtures/play-grant/vectors.json` (generated with
-//! Python's hmac, independent of either implementation).
-//!
-//! Minting requires a configured secret, meterable identities, a persisted
-//! lease epoch and an expiry strictly after issuance. The mint uses
-//! [`crate::ledger::derive_play_idempotency_key`] to apply the same
-//! field rule (`[A-Za-z0-9_-]`, user ≤ 128 bytes, track/play ≤ 512
-//! bytes) the verifier enforces — so a grant minted here can always be
-//! metered by construction, with no second copy of the rule to drift.
-
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Worker secret shared with the `stream` Worker
-/// (`wrangler secret put PLAY_GRANT_SECRET` on both; never a `[vars]`
-/// entry). Used as raw string bytes on both sides.
 pub const PLAY_GRANT_SECRET_VAR: &str = "PLAY_GRANT_SECRET";
 
-/// Minimum secret length in bytes; below it no grant is minted.
 pub const MIN_SECRET_BYTES: usize = 32;
 
-/// Maximum grant lifetime: 15 minutes, matching the stream verifier's
-/// cap (`grant::MAX_GRANT_TTL`); longer requests clamp to it.
 pub const MAX_GRANT_TTL: u64 = 900;
 
-/// Lease epochs start at 1 and are stored as PostgreSQL BIGINT.
 pub(crate) fn valid_lease_epoch(epoch: u64) -> bool {
     (1..=i64::MAX as u64).contains(&epoch)
 }
 
-/// Why no grant was minted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MintError {
-    /// The secret is absent or shorter than [`MIN_SECRET_BYTES`].
     NotConfigured,
-    /// The identity fields, lease epoch or expiry do not describe a valid play.
     InvalidIdentity,
 }
 
-/// A minted grant: the token plus its expiry (the handler reports both;
-/// the client refreshes ahead of `exp_unix` for a continuing play).
 #[derive(Clone, PartialEq, Eq)]
 pub struct IssuedGrant {
     pub token: String,
@@ -69,11 +33,6 @@ impl std::fmt::Debug for IssuedGrant {
     }
 }
 
-/// Mint a `v2` play grant for (`user_id`, `track_id`, `play_id`) at
-/// `lease_epoch`, valid for up to `min(ttl_secs, MAX_GRANT_TTL)` seconds from
-/// `now_unix` (saturating). Byte-exact with the stream Worker's
-/// `issue_v2_at`; pinned by `fixtures/play-grant/vectors.json` on both
-/// sides.
 pub fn issue_v2_at(
     user_id: &str,
     track_id: &str,
@@ -105,8 +64,6 @@ pub fn issue_v2_at(
     })
 }
 
-/// What a live grant (`v5`) binds: the account, the recording, the play and
-/// the source job whose bytes it may read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveGrant {
     pub user_id: String,
@@ -132,10 +89,6 @@ fn live_job_id(job: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// Mint a live grant: `v5.<payload>.<hmac>` over
-/// `user|track|play|epoch|exp|source_job`, the MAC covering `v5.` and the
-/// payload as for the private grants. Mirrors the stream Worker's
-/// `issue_live`; lifetimes clamp to [`MAX_GRANT_TTL`].
 pub fn issue_live_at(
     grant: &LiveGrant,
     now_unix: u64,
@@ -171,8 +124,6 @@ pub fn issue_live_at(
     })
 }
 
-/// Verify a live grant for the relay route: signature, expiry and the same
-/// remaining-lifetime cap the stream Worker applies. `None` for anything else.
 pub fn verify_live(token: &str, secret: &[u8], now_unix: u64) -> Option<LiveGrant> {
     let rest = token.strip_prefix("v5.")?;
     let (payload_b64, sig_b64) = rest.split_once('.')?;
@@ -214,7 +165,6 @@ pub fn verify_live(token: &str, secret: &[u8], now_unix: u64) -> Option<LiveGran
     })
 }
 
-/// The `Authorization` header value for a play fetch.
 pub fn bearer(grant: &str) -> String {
     format!("Bearer {grant}")
 }
@@ -228,8 +178,6 @@ mod tests {
 
     #[test]
     fn shared_vectors_mint_byte_exactly() {
-        // The same file pins the stream side (issue + verify), so a
-        // format drift in either crate fails one of the two suites.
         let doc: serde_json::Value =
             serde_json::from_str(include_str!("../../../fixtures/play-grant/vectors.json"))
                 .expect("vectors parse");
@@ -313,7 +261,6 @@ mod tests {
                 Err(MintError::NotConfigured),
             );
         }
-        // Exactly at the minimum mints.
         assert!(issue_v2_at(
             "user_01",
             "track-9",
@@ -328,8 +275,6 @@ mod tests {
 
     #[test]
     fn unmeterable_identities_are_refused() {
-        // Each of these would make the stream verifier reject the token
-        // as malformed (field rule / byte caps), so minting refuses too.
         for (user, track, play) in [
             ("", "track-9", "play-7"),
             ("user|01", "track-9", "play-7"),

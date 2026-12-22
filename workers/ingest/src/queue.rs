@@ -1,18 +1,8 @@
-//! Queue / Workflow payload shapes for the ingest pipeline.
-//!
-//! Every message carries the job's idempotency key so redelivered Queue
-//! messages and replayed Workflow steps converge on one library row.
-//! Repair runs in a Container batch job (native par2 repair); everything
-//! interactive stays serverless. MB lookups call the `workers/mb` read API
-//! (`GET /v1/mb/release/:mbid`, `GET /v1/mb/recording/:mbid`,
-//! `GET /v1/mb/search?type=…`).
-
 use serde::{Deserialize, Serialize};
 
 use crate::dispatch::{content_sha256_hex, PAYLOAD_KEY_PREFIX};
 use crate::jobs::{JobSource, JobState};
 
-/// Ordered Workflow steps; `repair` runs only when verify asks for it.
 pub const WORKFLOW_STEPS: [&str; 8] = [
     "search",
     "parse",
@@ -24,15 +14,6 @@ pub const WORKFLOW_STEPS: [&str; 8] = [
     "write",
 ];
 
-/// One unit of ingest work on the Queue.
-///
-/// The message carries everything the consumer needs to run the job: search
-/// jobs embed their parameters, upload jobs carry a content-addressed handle
-/// for the NZB bytes. The bytes themselves (up to 2 MiB) far exceed the
-/// 128 KB Queue message limit, so they never ride inline — the route writes
-/// them to the payload KV under [`payload_ref`](QueueMsg::payload_ref) before
-/// enqueueing. Fields added after slice 2 are `#[serde(default)]` so
-/// messages enqueued before them still deserialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueMsg {
     pub job_id: String,
@@ -41,66 +22,33 @@ pub struct QueueMsg {
     pub source: JobSource,
     pub state: JobState,
     pub attempt: u32,
-    /// Repair rounds started (see `jobs::MAX_REPAIR_ROUNDS`).
     #[serde(default)]
     pub repair_rounds: u32,
-    /// Search input for `IndexerSearch` jobs (the trimmed query).
     #[serde(default)]
     pub query: Option<String>,
-    /// Vault handle of the BYO indexer for `IndexerSearch` jobs.
     #[serde(default)]
     pub indexer_ref: Option<String>,
-    /// Requested Newznab categories (capped, sorted so the same set is one job).
     #[serde(default)]
     pub categories: Vec<u32>,
-    /// Requested page size / page for `IndexerSearch` jobs.
     #[serde(default)]
     pub limit: Option<u32>,
     #[serde(default)]
     pub page: Option<u32>,
-    /// Request trace for structured logging (`docs/logging-standard.md`):
-    /// the validated inbound `x-trace-id` (32 lowercase hex), carried from
-    /// the HTTP route through the consumer and any downstream worker call. A
-    /// consumer receiving a valid ID MUST NOT replace it. `#[serde(default)]`
-    /// so messages enqueued before this field existed still decode (as
-    /// untraced); the consumer then generates one and treats it as the root.
     #[serde(default)]
     pub trace_id: Option<String>,
-    /// Content-addressed handle (`nzb:sha256:<hex>`) for the uploaded NZB
-    /// bytes of `NzbUpload` jobs, as stored in the payload KV under a
-    /// [`PAYLOAD_TTL_SECS`](crate::dispatch::PAYLOAD_TTL_SECS) expiry. The
-    /// consumer fetches with [`payload_retry_delay_ms`](crate::dispatch::payload_retry_delay_ms)
-    /// backoff (5/15/30/60 s, 110 s cumulative over
-    /// [`PAYLOAD_RETRY_ATTEMPTS`](crate::dispatch::PAYLOAD_RETRY_ATTEMPTS)
-    /// retries): a first-read miss is expected (KV cross-location lag plus
-    /// edge-cached negative lookups), never a failed job. The consumer reads
-    /// with the minimum `cacheTtl` (30 s) so the cached miss expires before
-    /// the later retries.
     #[serde(default)]
     pub payload_ref: Option<String>,
-    /// Optional pool-fetch attribution (UUID text), not a cache grant.
-    /// Ingest admission does not mint it. `#[serde(default)]` so older
-    /// messages still decode.
-    /// The checkpoint is the live copy after admission: Queue bodies are
-    /// immutable on redelivery, so a redelivered `None` must never
-    /// clobber a checkpoint that already carries an id.
     #[serde(default)]
     pub provider_id: Option<String>,
 }
 
 impl QueueMsg {
-    /// Check bytes read from the content-addressed upload store.
     pub(crate) fn matches_upload_payload(&self, payload: &[u8]) -> bool {
         let digest = content_sha256_hex(payload);
         self.payload_ref.as_deref() == Some(&format!("{PAYLOAD_KEY_PREFIX}{digest}"))
     }
 }
 
-/// Native par2 repair dispatched to the Container batch job via the
-/// no-route repair Worker. `scratch_prefix` must be exactly
-/// `ingest-scratch/{job_id}/r{round}/` (see
-/// `nntune_core::par2::scratch`); the repair Worker rebuilds it from
-/// `(job_id, round)` and rejects anything else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepairRequest {
     pub job_id: String,
@@ -108,15 +56,12 @@ pub struct RepairRequest {
     pub idempotency_key: String,
     pub par2_set_id: String,
     pub missing_blocks: u32,
-    /// 1-based repair round, bounded by `jobs::MAX_REPAIR_ROUNDS`.
     #[serde(default)]
     pub round: u32,
-    /// Canonical scratch prefix the staged inputs live under.
     #[serde(default)]
     pub scratch_prefix: String,
 }
 
-/// Final library write after tag/fingerprint + MusicBrainz match.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryWrite {
     pub job_id: String,
@@ -126,11 +71,6 @@ pub struct LibraryWrite {
     pub recording_mbids: Vec<String>,
 }
 
-/// Search request body for `POST /v1/ingest/search`.
-///
-/// `indexer_ref` is an opaque BYOP vault handle, never a raw key. The job's
-/// user is the authenticated caller (`crate::caller_auth`); the optional
-/// body `user_id` is never trusted and is refused when it disagrees.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchRequest {
     #[serde(default)]
@@ -142,8 +82,6 @@ pub struct SearchRequest {
     pub page: u32,
 }
 
-/// NZB upload body for `POST /v1/ingest/nzb` (JSON; caps in `nzb_intake`).
-/// The optional body `user_id` is checked, never trusted, as in [`SearchRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NzbUploadRequest {
     #[serde(default)]
@@ -152,7 +90,6 @@ pub struct NzbUploadRequest {
     pub nzb_xml: String,
 }
 
-/// MBID shape: `8-4-4-4-12` lowercase hex (releases/recordings from `mb`).
 pub fn validate_mbid(raw: &str) -> bool {
     const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
     let parts: Vec<&str> = raw.split('-').collect();
@@ -165,7 +102,6 @@ pub fn validate_mbid(raw: &str) -> bool {
         .all(|(p, len)| p.len() == len && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// A vault handle is opaque but must stay URL/path-safe.
 pub fn validate_indexer_ref(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= 128
@@ -174,11 +110,6 @@ pub fn validate_indexer_ref(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Provider identity shape: `8-4-4-4-12` hex, the text form of the
-/// `providers.id` UUID the grant publication binds to. Case-insensitive
-/// like [`validate_mbid`] (the `::uuid` cast normalizes anyway) with no
-/// version/variant pin: the pool's future attribution format is not
-/// ours to constrain beyond the UUID shape.
 pub fn validate_provider_id(raw: &str) -> bool {
     const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
     let parts: Vec<&str> = raw.split('-').collect();
@@ -216,8 +147,6 @@ mod tests {
 
     #[test]
     fn queue_msg_reads_pre_input_messages() {
-        // Messages enqueued before the input fields existed still decode,
-        // with job input empty: the consumer treats them as legacy.
         let legacy = serde_json::json!({
             "job_id": "job_1",
             "user_id": "u1",

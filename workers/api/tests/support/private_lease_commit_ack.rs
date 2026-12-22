@@ -1,4 +1,3 @@
-//! Drive COMMIT faults through the production Store acquisition.
 use super::commit_ack_fault::{CommitAckFault, CommitOutcome};
 use super::disposable_accounts::{self, Accounts};
 use nntune_api::playback::LeaseAcquire::Acquired;
@@ -56,8 +55,6 @@ async fn unacknowledged_acquisition_returns_error_but_commits_private_replacemen
         if result.is_ok() || receipt != CommitOutcome::Withheld {
             return Err(format!("expected Store error and withheld ACK, got {result:?}, {receipt:?}").into());
         }
-        // One snapshot from a different connection. query_one also rejects
-        // extra marks; the exact epoch catches an extra lease replacement.
         let row = db
             .query_one(
                 "SELECT session_id,track_id,play_id,epoch,expires_at,play_key,marked_at \

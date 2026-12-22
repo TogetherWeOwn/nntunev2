@@ -69,7 +69,6 @@ def check_identity(metadata, expected):
 
 
 def check_base(root, base, head, effective, budget, *, integration_base=None):
-    # Use immutable objects in the full checkout for both ancestry checks.
     history = GitHistory(root, effective, head, budget=budget)
     if history.git("merge-base", "--all", base, effective).decode().splitlines() != [base]:
         raise HistoryError("effective base is not a descendant of event base/previous observation")
@@ -81,8 +80,6 @@ def check_base(root, base, head, effective, budget, *, integration_base=None):
     if common != [effective]:
         raise HistoryError("API base diverges from tested first parent")
 
-    # A lagging API base is equivalent only when H excludes the same common
-    # ancestry and the tested parent's migration prefix is identical.
     tested_bases = history.git("merge-base", "--all", integration_base, head).decode().splitlines()
     if len(tested_bases) != 1:
         raise HistoryError("missing or ambiguous Git merge base for tested first parent")
@@ -95,7 +92,6 @@ def check_base(root, base, head, effective, budget, *, integration_base=None):
 
 
 def request(path, budget):
-    """Read each raw response with duplicate-key, byte and wall-time bounds."""
     deadline = time.monotonic() + budget.remaining(REQUEST_TIMEOUT)
     child = subprocess.Popen(["gh", "api", path], stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL)
@@ -175,8 +171,6 @@ def collect_attempts(root, expected, budget, collection_deadline, integration_ba
         check_base(root, observed_base, expected["head"]["sha"], after["base"]["sha"], budget,
                    integration_base=integration_base)
         observed_base = after["base"]["sha"]
-        # Structural defects are hard failures even during a moving bracket.
-        # A changed count may match either bracket, but never accept that attempt.
         coverage_metadata = before
         count = sum(map(len, pages))
         if (before != after and count != before["changed_files"]

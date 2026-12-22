@@ -5,11 +5,6 @@
 		state: QueueState;
 		onshuffle?: () => void;
 		radioActive?: boolean;
-		/**
-		 * Whether the completion note is exposed as a live status.
-		 * Suspended together with the panel's other statuses while the
-		 * host page loads; content is untouched. Defaults to exposed.
-		 */
 		liveRegions?: boolean;
 	}
 

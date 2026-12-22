@@ -1,35 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createSleepTimer, type SleepTimerMode } from './sleepTimer.js';
 
-/**
- * Test-Author owned RED acceptance for the player sleep timer. The Builder
- * implements `sleepTimer.ts` to satisfy this file and must not edit it.
- *
- * LOCKED CONTRACT (`apps/web/src/lib/player/sleepTimer.ts`):
- * - `SleepTimerMode = { kind: 'duration'; ms: number }`
- *   `| { kind: 'end-of-track' } | { kind: 'stop-after-tracks'; count: number }`
- * - `createSleepTimer({ now, onFire }): SleepTimer` where `now: () => number`
- *   is an injectable wall clock (ms) and `onFire` pauses playback.
- * - `timer.mode: SleepTimerMode | null` — the armed mode, null when disarmed.
- * - `timer.tracksElapsed: number` — track ends observed since arming.
- * - `timer.start(mode)` arms (replaces any armed timer, resetting progress).
- *   Throws `RangeError` for non-positive/non-finite duration `ms` or for
- *   `count` that is not an integer >= 1; a rejected start leaves the previous
- *   arming (if any) untouched.
- * - `timer.cancel()` disarms; later ticks/ends are inert.
- * - `timer.tick(nowMs?): boolean` advances wall-clock state (`now()` when the
- *   argument is omitted). A duration timer fires when now >= armedAt + ms.
- *   `end-of-track` / `stop-after-tracks` timers never fire from `tick`.
- * - `timer.trackEnded(): boolean` observes one track end. `end-of-track`
- *   fires on the first call; `stop-after-tracks` fires when `tracksElapsed`
- *   reaches `count`; duration timers ignore it (`tracksElapsed` stays 0).
- * - Firing calls `onFire` exactly once, disarms (`mode` becomes null), and
- *   returns true from the call that fired; every later `tick`/`trackEnded`
- *   returns false without calling `onFire` again.
- * - Queue preservation is asserted at the page level (the paired Playwright
- *   spec): firing pauses; it never clears or reorders the queue.
- */
-
 function harness() {
 	const state = { now: 1_000_000 };
 	const onFire = vi.fn();

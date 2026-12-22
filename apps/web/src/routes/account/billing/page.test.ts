@@ -57,7 +57,6 @@ async function renderPage(data: Awaited<ReturnType<typeof loadPage>>): Promise<s
 	return render(BillingPage, { props: { data: data as PageData } }).body;
 }
 
-/** The loader never returns void; assert it so svelte-check narrows the type. */
 async function loadPage(fetchFn: typeof fetch) {
 	const data = await load({ fetch: fetchFn } as never);
 	expect(data).toBeDefined();
@@ -107,8 +106,6 @@ describe('billing loader with an unconfirmed plan', () => {
 		expect(data.planId).toBe('pro');
 		expect(data.manageBillingOnly).toBe(true);
 		expect(data.usageStatus).not.toBeNull();
-		// Portal-only: usage stays scored, but no checkout target may leak
-		// through, and the failed payment gets an explicit notice.
 		expect(data.usageStatus?.upgradeTo).toBeNull();
 		expect(data.loadError).toMatch(/payment failed/i);
 	});

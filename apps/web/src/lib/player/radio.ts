@@ -1,15 +1,5 @@
-/**
- * Auto-continue radio: a client-side seeded shuffle over the loaded
- * library. Pure helpers only; the demo player owns transport state, so the
- * ordering rules stay unit-testable (vitest runs on every host, the
- * Playwright specs cannot).
- */
-
 import type { Track } from './queue.js';
 
-/** Seed used when `?radio-seed=` is absent or unparseable. Fixed, so the
- * default mix is stable across reloads and neighbouring specs stay
- * deterministic. */
 export const DEFAULT_RADIO_SEED = 1;
 
 export function parseRadioSeed(raw: string | null): number {
@@ -19,7 +9,6 @@ export function parseRadioSeed(raw: string | null): number {
 	return Number.isSafeInteger(parsed) ? parsed : DEFAULT_RADIO_SEED;
 }
 
-/** mulberry32: small, fast, deterministic across engines for a given seed. */
 function seededRandom(seed: number): () => number {
 	let state = seed >>> 0;
 	return () => {
@@ -31,12 +20,6 @@ function seededRandom(seed: number): () => number {
 	};
 }
 
-/**
- * Seeded shuffle of the loaded library: every track exactly once (a
- * permutation), the same seed giving the same order. Never mutates its
- * input. An empty library yields an empty order (the player then ends
- * instead of starting radio).
- */
 export function createRadioOrder(tracks: readonly Track[], seed: number): Track[] {
 	const order = [...tracks];
 	const random = seededRandom(seed);

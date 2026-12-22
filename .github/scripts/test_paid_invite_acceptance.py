@@ -1,5 +1,3 @@
-"""Exercise the runner entry point with disposable HTTP and Stripe fixtures."""
-
 import contextlib
 import http.client
 import io
@@ -159,9 +157,6 @@ class AcceptanceTest(unittest.TestCase):
         }
         earlier_subscription = {**self.routes[SUBSCRIPTION_PATH], "id": "sub_earlierPlayback"}
 
-        # Both runs attest the same build for playback_and_meter. The receipt
-        # cannot date that observation. The verifier can bind the Stripe
-        # readback to the Checkout Session selected for this run.
         with patch.dict(self.routes, {
             session_path: earlier_session,
             "/v1/subscriptions/sub_earlierPlayback": earlier_subscription,
@@ -190,19 +185,15 @@ class AcceptanceTest(unittest.TestCase):
         self.assertEqual(self.connected, [])
 
     def test_finish_requires_invoice_history_even_with_paid_checkout(self):
-        # An incomplete invoice comparison leaves this attestation absent.
         self.evidence["checks"].pop("invoice_history", None)
         self.run_case("missing_evidence")
         self.assertEqual(self.connected, [])
 
-        # A complete comparison attests the same build for the same paid fixture.
         self.evidence["checks"]["invoice_history"] = SHA
         self.run_case("accepted")
         self.assertIn(f"/v1/checkout/sessions/{SESSION}", [path for path, _ in self.requests])
 
     def test_finish_requires_meter_evidence_even_with_paid_playback(self):
-        # Model successful synthetic playback on the same paid test session.
-        # The operator can attest playback_and_meter only after observing usage.
         checks = self.evidence["checks"]
         del checks["playback_and_meter"]
         self.run_case("missing_evidence")
@@ -278,8 +269,6 @@ class AcceptanceTest(unittest.TestCase):
 
     def test_finish_requires_playback_receipt_for_the_selected_enrollment(self):
         receipt = self.evidence["playback_receipt"]
-        # An otherwise complete observation can be filed with the wrong invite.
-        # Preserve the paid Checkout, playback and meter times in both cases.
         with patch.dict(receipt, enrollment_id=OTHER_ENROLLMENT):
             self.run_case("playback_enrollment_mismatch")
             self.assertEqual(self.connected, [])

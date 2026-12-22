@@ -16,8 +16,7 @@ privacy safeguards and release review.
 
 Find accepted decisions and amendments in the [architecture decision records](docs/adr/README.md).
 The [M1 matrix](docs/m1-exit-traceability.md) defines the staging exit and maps
-its checks. The [handoff](docs/handoff.md) records source and staging evidence as
-of a named revision. See [GitHub releases](https://github.com/TogetherWeOwn/nntunev2/releases)
+its checks. See [GitHub releases](https://github.com/TogetherWeOwn/nntunev2/releases)
 for published releases.
 
 ## Product boundaries
@@ -59,9 +58,7 @@ the stream Worker decrypts authenticated chunks for ranged playback and keeps
 metering. This is not end-user end-to-end encryption: authorized Workers can
 decrypt. Upload checksums cover ciphertext; plaintext and keys stay out of logs.
 
-Implementation has landed in bounded increments. See the
-[storage handoff](docs/handoff.md#storage-and-catalogue) for what is present
-in source and what remains before activation. ADR 0015 retains the exact-design
+Implementation has landed in bounded increments. ADR 0015 retains the exact-design
 Security, Applied Cryptography and QA gates and requires verified producer
 outputs before downstream reactivation. No plaintext fallback or hidden
 valid-playback/library cap is allowed.
@@ -104,9 +101,7 @@ Use [ADR 0007's amendment](docs/adr/0007-mb-mirror.md#2026-11-07-amendment-retir
 for the weekly core-CC0 mirror refresh plan. Genre browsing needs
 [measured coverage of at least 80% of playable artists](docs/genre-root-coverage.md#later-real-data-measurement-and-guardrails).
 
-Lyrics depend on suitable sources and usage rights. The
-[handoff](docs/handoff.md#player) records the existing panel and the activation
-work that remains. See the [attribution inventory](docs/attributions.md#scope-and-provenance).
+Lyrics depend on suitable sources and usage rights. See the [attribution inventory](docs/attributions.md#scope-and-provenance).
 
 ### Later, conditional possibilities
 

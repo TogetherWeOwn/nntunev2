@@ -1,16 +1,3 @@
-/**
- * Per-track resume positions. Serialized as a JSON object mapping track id to
- * seconds (`{"demo-track":42.5}`); all storage access is fail-soft.
- *
- * Decoding is bounded (see `./localStateBounds.js`): raw payloads over
- * `MAX_SERIALIZED_CHARS` are refused without calling `JSON.parse`, parsed
- * objects over `MAX_RESUME_ENTRIES` own keys are refused wholesale, and ids
- * over `MAX_OPAQUE_ID_CHARS` code units are treated as absent. Ids are opaque
- * own keys stored in a null-prototype map, so `__proto__`, `constructor` and
- * friends round-trip as data without reading inherited members or mutating
- * prototypes.
- */
-
 import {
 	MAX_OPAQUE_ID_CHARS,
 	MAX_RESUME_ENTRIES,
@@ -25,11 +12,8 @@ export interface ResumeStoreDeps {
 }
 
 export interface ResumeStore {
-	/** Persist `seconds` for `trackId` (verbatim, no rounding). Ignores bad input. */
 	save(trackId: string, seconds: number): void;
-	/** Saved seconds, or null when absent, corrupt, or invalid. */
 	positionFor(trackId: string): number | null;
-	/** Drop the entry (no-op when absent). Called when a track ends. */
 	clear(trackId: string): void;
 }
 
@@ -77,18 +61,12 @@ export function createResumeStore({
 		try {
 			serialized = JSON.stringify(positions);
 		} catch {
-			// Fail-soft: playback continues from the start.
 			return;
 		}
-		// State-preserving refusal: reserialization can expand values (e.g.
-		// `1e20` -> `100000000000000000000`), so a near-cap payload could
-		// rewrite over the bound and become unreadable. Keep prior bytes.
 		if (serialized.length > MAX_SERIALIZED_CHARS) return;
 		try {
 			storage.setItem(storageKey, serialized);
-		} catch {
-			// Fail-soft: playback continues from the start.
-		}
+		} catch {}
 	}
 
 	return {

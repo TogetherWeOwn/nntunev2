@@ -1,27 +1,10 @@
-//! Parse glue: project bounded `nntune-core` parser output into the shape
-//! the checkpoint stores.
-//!
-//! Full NZB parsing is delegated to `nntune-core` ([`parse_upload`]); this
-//! module owns the ingest side: the [`ParsedNzb`] projection, the
-//! cross-check that keeps a parse disagreeing with the intake guard from
-//! spending provider connections, and the batching into probe-sized
-//! envelopes.
-
 use serde::{Deserialize, Serialize};
 
 use crate::nzb_intake::{IntakeEstimate, DEFAULT_LIMITS};
 use crate::probe::{validate_message_id, MAX_PROBE_SEGMENTS, MAX_SEGMENT_BYTES};
 
-/// Match the parser's compiled-in cap for total declared NZB bytes.
 const MAX_ENCODED_BYTES: u64 = 64 << 30;
 
-/// What the `Parsing` step stores in the checkpoint: the segment map the
-/// pool probe walks, projected from `nntune-core` output by [`parse_upload`].
-///
-/// `segment_bytes` runs flat in document order, parallel to `message_ids`;
-/// `file_segment_bytes` runs per-file in NZB order. Values are the NZB's
-/// declared encoded wire sizes, not decoded file offsets; `None` is
-/// explicit-unknown (the NZB carried no usable `bytes=` for that segment).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParsedNzb {
     pub file_count: usize,
@@ -31,19 +14,12 @@ pub struct ParsedNzb {
     pub file_segment_bytes: Vec<Vec<Option<u64>>>,
 }
 
-/// Why an uploaded NZB failed the shared-parser validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParseRejection {
     Invalid(&'static str),
     TooLarge,
 }
 
-/// Parse uploaded NZB bytes with the shared bounded `nntune-core` parser,
-/// project the document into [`ParsedNzb`], then verify it against the
-/// intake guard's estimate ([`check_parsed`]). Segment byte ranges come
-/// from the parser's validated `bytes=` values (`>= 1` and within the
-/// per-segment cap by construction), so they are always `Some` here; the
-/// `None` explicit-unknown case only arises for fixture-built values.
 pub fn parse_upload(xml: &[u8], estimate: &IntakeEstimate) -> Result<ParsedNzb, ParseRejection> {
     let document = parse_upload_document(xml, estimate)?;
     let file_count = document.files.len();
@@ -73,30 +49,14 @@ pub fn parse_upload(xml: &[u8], estimate: &IntakeEstimate) -> Result<ParsedNzb, 
     Ok(parsed)
 }
 
-/// One NZB file as Verifying walks it: the name par2 matching keys on, the
-/// par2 role, and exactly this file's segments (ids + declared encoded
-/// ranges) in NZB order. [`ParsedNzb`] deliberately stays flat for the
-/// probe; this projection carries what fetching and verifying need.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParsedFile {
-    /// The core parser's extracted filename (the quoted span of the
-    /// subject), or the whole subject when it extracts none. Display/match
-    /// only — never a storage key (scratch keys hash it).
     pub name: String,
-    /// True when the core parser classified the file as a par2 object.
     pub is_par2: bool,
     pub segment_ids: Vec<String>,
-    /// Declared encoded `bytes=` per segment, parallel to `segment_ids`;
-    /// `None` is explicit-unknown (same rule as [`ParsedNzb`]).
     pub segment_bytes: Vec<Option<u64>>,
 }
 
-/// Project the shared-parser document per file (see [`ParsedFile`]).
-///
-/// Runs the same bounded parser and estimate cross-check as
-/// [`parse_upload`]: the file/segment counts and declared byte total must
-/// agree with the intake guard, and every message-id must pass the strict
-/// rule before any of them may reach a provider connection.
 pub fn parse_upload_files(
     xml: &[u8],
     estimate: &IntakeEstimate,
@@ -156,8 +116,6 @@ fn parse_upload_document(
     Ok(document)
 }
 
-/// Cross-check projected counts, range geometry and message IDs. The shared
-/// upload parser reconciles the XML's declared byte total before projection.
 pub fn check_parsed(estimate: &IntakeEstimate, parsed: &ParsedNzb) -> Result<(), &'static str> {
     if parsed.file_count != estimate.file_count || parsed.segment_count != estimate.segment_count {
         return Err("parse disagrees with the intake guard");
@@ -175,9 +133,6 @@ pub fn check_parsed(estimate: &IntakeEstimate, parsed: &ParsedNzb) -> Result<(),
     if ranged != parsed.segment_count {
         return Err("per-file byte-range count must match the segment count");
     }
-    // The flat and per-file lists are two views of the same ranges: they
-    // must agree slot for slot in NZB order, not just in total count, or
-    // the stream path would range-seek the wrong segments.
     if !parsed
         .file_segment_bytes
         .iter()
@@ -186,8 +141,6 @@ pub fn check_parsed(estimate: &IntakeEstimate, parsed: &ParsedNzb) -> Result<(),
     {
         return Err("per-file byte ranges must match the flat segment byte ranges in order");
     }
-    // Missing metadata is explicit-unknown (None). Keep known ranges within
-    // the core parser's per-segment and document-wide encoded-byte limits.
     let total_bytes = parsed
         .segment_bytes
         .iter()
@@ -202,16 +155,12 @@ pub fn check_parsed(estimate: &IntakeEstimate, parsed: &ParsedNzb) -> Result<(),
     if total_bytes > MAX_ENCODED_BYTES {
         return Err("total segment byte ranges exceed the document limit");
     }
-    // Ids flow into NNTP STAT/ARTICLE lines on the user's provider
-    // connection: only strict message-ids pass, so a hostile NZB (or BYO
-    // indexer) cannot inject CR/LF commands. Same bar as the probe envelope.
     if parsed.message_ids.iter().any(|id| !validate_message_id(id)) {
         return Err("message-ids must be valid msg-ids (printable ASCII, one @)");
     }
     Ok(())
 }
 
-/// Chunk message-ids into probe-sized batches, in NZB order.
 pub fn probe_batches(parsed: &ParsedNzb) -> Vec<Vec<String>> {
     parsed
         .message_ids
@@ -220,9 +169,6 @@ pub fn probe_batches(parsed: &ParsedNzb) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Chunk `(message-id, byte-range)` pairs into probe-sized batches, in NZB
-/// order. Same order and cap as [`probe_batches`]; ranges ride parallel so
-/// the stream path can range-seek without re-reading the NZB.
 pub fn probe_batches_with_ranges(parsed: &ParsedNzb) -> Vec<Vec<(String, Option<u64>)>> {
     assert_eq!(
         parsed.message_ids.len(),
@@ -246,21 +192,14 @@ pub fn probe_batches_with_ranges(parsed: &ParsedNzb) -> Vec<Vec<(String, Option<
         .collect()
 }
 
-/// True for bytes that continue an XML element name (mirrors the intake
-/// guard's scan so `<segments>` never counts as `<segment>`).
 fn is_tag_name_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':')
 }
 
-/// Read one `bytes=` value out of a `<segment …>` opening tag. Missing,
-/// non-numeric, zero, or negative yields `None` (explicit-unknown), never
-/// `Some(0)`. Handles single/double quotes and whitespace around `=`.
 fn bytes_attr(open_tag: &str) -> Option<u64> {
     let bytes = open_tag.as_bytes();
     let mut i = 0;
     while i + 5 <= bytes.len() {
-        // A `bytes` lookalike inside another attribute's quoted value is
-        // not an attribute name: skip quoted spans while scanning.
         if bytes[i] == b'"' || bytes[i] == b'\'' {
             let quote = bytes[i];
             i += 1;
@@ -329,8 +268,6 @@ fn opening_tag_end(tag: &str) -> Option<usize> {
     None
 }
 
-/// Index of the `>` ending a markup declaration, allowing a DOCTYPE internal
-/// subset and quoted `>` characters.
 fn markup_declaration_end(declaration: &str) -> Option<usize> {
     let bytes = declaration.as_bytes();
     let mut quote: Option<u8> = None;
@@ -363,8 +300,6 @@ fn markup_declaration_end(declaration: &str) -> Option<usize> {
     None
 }
 
-/// Scan a document (or file-block) slice for unprefixed or namespaced
-/// `<segment>` opens, ignoring comments and other markup.
 fn segment_bytes_in(slice: &str) -> Vec<Option<u64>> {
     let mut out = Vec::new();
     let mut root_name = None;
@@ -440,7 +375,6 @@ fn segment_bytes_in(slice: &str) -> Vec<Option<u64>> {
     out
 }
 
-/// Split actual `<file>…</file>` elements into NZB-order blocks.
 fn file_blocks(doc: &str) -> Vec<&str> {
     let mut blocks = Vec::new();
     let mut rest = doc;
@@ -534,19 +468,11 @@ fn file_blocks(doc: &str) -> Vec<&str> {
         rest = &rest[next..];
     }
     if let Some(start) = file_start {
-        // An unclosed trailing file: preserve the remaining block for the
-        // later parser to reject or cross-check.
         blocks.push(&doc[start..]);
     }
     blocks
 }
 
-/// Per-segment encoded wire sizes sourced from NZB `bytes=` metadata.
-///
-/// These are size hints, not decoded file offsets. Returns
-/// `(flat_in_document_order, per_file_in_nzb_order)`. Every slot is `Some(n)`
-/// for a usable positive size, `None` for explicit-unknown (missing,
-/// non-numeric, zero, negative, or out-of-bounds `bytes=`).
 pub fn parse_segment_byte_ranges(nzb_xml: &str) -> (Vec<Option<u64>>, Vec<Vec<Option<u64>>>) {
     let flat = segment_bytes_in(nzb_xml);
     let per_file: Vec<Vec<Option<u64>>> = file_blocks(nzb_xml)
@@ -574,9 +500,6 @@ mod tests {
 
     #[test]
     fn shared_parser_bounds_are_reported_as_too_large() {
-        // One segment declaring more than the core parser's per-segment cap:
-        // intake (which bounds counts/document size) accepts the shape, the
-        // shared parser's Bounds error must surface as TooLarge, not Invalid.
         let xml = SMALL_NZB.replace(
             "bytes=\"100\" number=\"1\"",
             "bytes=\"3000000000\" number=\"1\"",
@@ -590,9 +513,6 @@ mod tests {
 
     #[test]
     fn upload_files_projection_carries_names_roles_and_per_file_segments() {
-        // Verifying needs what the flat projection drops: each file's name
-        // (to match par2 FileDesc entries), its par2 role, and exactly its
-        // own segments in order.
         let xml = r#"<?xml version="1.0"?>
 <nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
 <file poster="a@b" date="1" subject="rel [01/03] - &quot;track01.flac&quot; yEnc (1/2)">
@@ -619,7 +539,6 @@ mod tests {
         assert_eq!(files[1].name, "track01.par2");
         assert!(files[1].is_par2);
         assert_eq!(files[1].segment_ids, ["par2-one@synthetic.invalid"]);
-        // The two projections must describe the same document.
         let flat = parse_upload(xml.as_bytes(), &est).unwrap();
         let joined: Vec<String> = files.iter().flat_map(|f| f.segment_ids.clone()).collect();
         assert_eq!(joined, flat.message_ids);
@@ -642,15 +561,10 @@ mod tests {
     #[test]
     fn parse_rejects_range_representations_that_disagree() {
         let est = estimate_nzb(SMALL_NZB).unwrap();
-        // Same counts, but the per-file ranges assign different sizes to
-        // the segments than the flat list: the two representations must
-        // agree in order, not just in total length.
         let mut reversed = parsed_small();
         reversed.segment_bytes = vec![Some(100), Some(200)];
         reversed.file_segment_bytes = vec![vec![Some(200), Some(100)]];
         assert!(check_parsed(&est, &reversed).is_err());
-        // Flattened values agree, but the number of per-file groups must
-        // match the file count.
         let mut wrong_groups = parsed_small();
         wrong_groups.segment_bytes = vec![Some(100), Some(200)];
         wrong_groups.file_segment_bytes = vec![vec![Some(100)], vec![Some(200)]];
@@ -684,9 +598,6 @@ mod tests {
 
     #[test]
     fn segment_ranges_parse_past_angle_brackets_in_quoted_attributes() {
-        // A `>` inside a quoted attribute value does not end the opening
-        // tag, and a `bytes=` lookalike inside a quoted value is not the
-        // segment's range.
         let doc = r#"<nzb><file><segments>
 <segment note="a>b" bytes="100" number="1">seg-a1@synthetic.invalid</segment>
 <segment note='x>y' bytes='200' number="2">seg-a2@synthetic.invalid</segment>

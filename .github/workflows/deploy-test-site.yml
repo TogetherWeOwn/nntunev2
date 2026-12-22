@@ -1,10 +1,5 @@
 name: deploy-test-site
 
-# Labeling a same-repository PR `preview:site` deploys its head to a disposable workers.dev
-# site, `ts-nntunev2-pr<n>`, and redeploys it on every push. There is no staging: this
-# is where a change runs before merge. Same-repository PRs only (the label needs write
-# access), and the `staging` Environment holds only these preview credentials, never
-# production ones. Teardown is test-site-sweep.yml and never runs PR code.
 on:
   pull_request:
     types: [labeled, synchronize, reopened]
@@ -61,8 +56,10 @@ jobs:
     name: Deploy and smoke the test site
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     environment: {name: staging, deployment: false}
+    # Previews share a small database cluster with production, so one of them is deployed and walked at a time.
+    concurrency: {group: test-site-database, cancel-in-progress: false, queue: max}
     env:
       SITE_KEY: pr${{ github.event.pull_request.number }}
       SOURCE: ${{ github.event.pull_request.head.sha }}
@@ -97,4 +94,54 @@ jobs:
         run: |
           set -euo pipefail
           python3 .github/scripts/deploy_test_site.py "$SITE_KEY" "$SOURCE" "$WORKERS_DEV_SUBDOMAIN" \
-            "$RUNNER_TEMP/site-artifact" baseline | tee -a "$GITHUB_STEP_SUMMARY"
+            "$RUNNER_TEMP/site-artifact" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The browser proof runs a walk the PR provides at a fixed path. Its step gets only this site's derived key
+      # (masked), never the seed. That limits accidents, not a hostile PR: approving this job trusts all PR code.
+      - name: Derive the preview browser key
+        id: key
+        if: hashFiles('e2e/preview/walk.mjs') != ''
+        env:
+          TEST_SITE_KEY_SEED: ${{ secrets.TEST_SITE_KEY_SEED }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          key=$(node e2e/scripts/preview-signed-in-shots.mjs derive-key "$PR_NUMBER" "$SOURCE")
+          echo "::add-mask::$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Install the browser proof tools
+        if: hashFiles('e2e/preview/walk.mjs') != ''
+        run: |
+          set -euo pipefail
+          npm ci --prefix e2e --ignore-scripts
+          npm exec --prefix e2e -- playwright install --with-deps chromium
+      - name: Browser proof as a signed-in member
+        id: proof
+        if: hashFiles('e2e/preview/walk.mjs') != ''
+        timeout-minutes: 10
+        env:
+          PREVIEW_SITE_KEY: ${{ steps.key.outputs.key }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          WORKERS_DEV_SUBDOMAIN: ${{ vars.WORKERS_DEV_SUBDOMAIN }}
+        run: |
+          node e2e/scripts/preview-signed-in-shots.mjs prove --pr "$PR_NUMBER" \
+            --subdomain "$WORKERS_DEV_SUBDOMAIN" --out "$RUNNER_TEMP/preview-proof"
+      # The helper creates this directory only from verified PNGs and results.txt, so it is absent on any refusal.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && steps.proof.outcome != 'skipped' }}
+        with:
+          name: preview-proof
+          path: ${{ runner.temp }}/preview-proof
+          if-no-files-found: ignore
+          retention-days: 7
+      # This site's Hyperdrive would hold its sessions for 10 more minutes; the next preview needs the room.
+      # A head without the script still deploys: the workflow comes from the merge commit, the code from the head.
+      - name: Close the preview's idle database sessions
+        if: always()
+        continue-on-error: true
+        env:
+          TEST_SITE_DATABASE_ADMIN_URL: ${{ secrets.TEST_SITE_DATABASE_ADMIN_URL }}
+          TEST_SITE_DATABASE_HOST: ${{ vars.TEST_SITE_DATABASE_HOST }}
+        run: |
+          if [ -f .github/scripts/preview_sessions.py ]; then
+            python3 .github/scripts/preview_sessions.py "ts-nntunev2-$SITE_KEY"
+          fi

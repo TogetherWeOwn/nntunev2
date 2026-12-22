@@ -7,7 +7,6 @@
 		compact?: boolean;
 		part?: 'controls' | 'status' | 'both';
 		ready: boolean;
-		/** Takes a 0–1 volume and returns the volume the owner observed. */
 		onvolumeinput: (volume: number) => number;
 		ontogglemute: () => void;
 	}
@@ -18,7 +17,6 @@
 	function handleInput(event: Event & { currentTarget: HTMLInputElement }): void {
 		const input = event.currentTarget;
 		const observed = onvolumeinput(Number(input.value) / 100);
-		// Rejected writes can leave the prop unchanged but the native thumb moved.
 		input.value = String(observed * 100);
 	}
 </script>

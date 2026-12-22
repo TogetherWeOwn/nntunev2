@@ -1,52 +1,3 @@
-//! Acceptance tests: a size-refused article is not a missing article.
-//!
-//! Contract under test (paired build card owns the implementation):
-//!
-//! - `ArticleFetch::TooLarge` (pool `413` / client read limit) surfaces
-//!   distinctly from `ArticleFetch::Missing` in the job outcome. Today
-//!   `spool_one` collapses both into the same missing spool record
-//!   (`workers/ingest/src/verify.rs`, the `TooLarge => return
-//!   Ok(missing_rec)` arm), so a size-refused segment is
-//!   indistinguishable from a `430` all the way to repair dispatch.
-//! - Repair dispatch is skipped for unrepairable-by-size blocks: a
-//!   refetch would be refused identically, so spending a repair round
-//!   on them only delays the terminal verdict. In the existing outcome
-//!   surface that means size-refused damage concludes
-//!   `VerifyOutcome::Unrecoverable` (which the queue consumer maps to a
-//!   permanent failure with no `decide_repair` dispatch), never
-//!   `RepairNeeded` — even when the par2 recovery slices would cover
-//!   the same block count for genuinely missing segments.
-//! - The in-Worker article cap (`VerifyCaps::max_article_bytes`, checked
-//!   in `spool_one` right after the fetch) is the same refusal class:
-//!   a present-but-over-cap article is size-refused, not missing.
-//! - Each refusal emits an `article_size_refused` log event carrying
-//!   job/segment facts, so triage can tell "provider lost it" from
-//!   "article over cap" on repair-exhausted jobs. There is no native
-//!   log-capture seam for the worker target, so this one pin is a
-//!   source-presence check over the two modules that can emit it
-//!   (`verify.rs` at the refusal site, or `queue_consumer.rs` at the
-//!   outcome mapping); all other pins are behavioral.
-//!
-//! Control that must stay green before and after: a genuinely missing
-//! segment covered by recovery slices still concludes `RepairNeeded`.
-//!
-//! Sensitivity: collapsing `TooLarge` back into the missing record (the
-//! current code) fails every `size_refused_*` / mixed / over-cap pin
-//! with `RepairNeeded` where `Unrecoverable` is required; treating
-//! plain missing segments as size-refused fails the control.
-//!
-//! Note for the paired build: `tests/verifying_e2e.rs`
-//! (`too_large_article_counts_only_its_own_segment`) pins the OLD
-//! collapse (`RepairNeeded` for a refused segment) and must be flipped
-//! to the new contract by whoever changes the behavior; this file does
-//! not edit it.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cd workers/ingest && cargo test --locked --test size_refused_outcome
-//! ```
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -62,8 +13,6 @@ const BLOCK: u64 = 256;
 const DATA_NAME: &str = "track01.flac";
 const PAR2_NAME: &str = "track01.par2";
 
-// --- deterministic payload ---------------------------------------------------
-
 fn payload(seed: u64, len: usize) -> Vec<u8> {
     let mut x = seed;
     (0..len)
@@ -75,8 +24,6 @@ fn payload(seed: u64, len: usize) -> Vec<u8> {
         })
         .collect()
 }
-
-// --- par2 set builder (same wire rules as the verifying_e2e builder) ---------
 
 fn packet(set_id: &[u8; 16], kind: &[u8; 16], body: &[u8]) -> Vec<u8> {
     let mut aligned = body.to_vec();
@@ -102,8 +49,6 @@ fn ptype(suffix: &[u8]) -> [u8; 16] {
     t
 }
 
-/// A recovery set over `data` named `name`, with `recovery_blocks`
-/// distinct recovery-slice packets. Returns (set bytes, set-id hex).
 fn par2_set(name: &str, data: &[u8], recovery_blocks: u32) -> (Vec<u8>, String) {
     let whole_md5 = md5::compute(data).0;
     let first16k = md5::compute(&data[..data.len().min(16 * 1024)]).0;
@@ -151,8 +96,6 @@ fn par2_set(name: &str, data: &[u8], recovery_blocks: u32) -> (Vec<u8>, String) 
     (set, hex::encode(set_id))
 }
 
-// --- driver doubles ------------------------------------------------------------
-
 #[derive(Default)]
 struct MemoryScratch {
     objects: RefCell<HashMap<String, (Vec<u8>, StagedFile)>>,
@@ -185,7 +128,6 @@ impl ScratchStore for MemoryScratch {
     }
 }
 
-/// Canned per-segment fetch results; an unmapped segment is `Missing`.
 #[derive(Default)]
 struct StubSource {
     by_segment: HashMap<String, ArticleFetch>,
@@ -207,11 +149,6 @@ fn encoded(params: &SegmentParams, data: &[u8]) -> Vec<u8> {
     body
 }
 
-/// `parts`-part data file (256 B parts = one par2 block each) plus its
-/// par2 file. Returns the parsed files, the present-article map (every
-/// data segment and the par2 segment, all healthy), and the set-id hex.
-/// Each test then overrides individual data segments to `Missing` /
-/// `TooLarge` / over-cap `Present` in the map copy it drives.
 fn case(
     parts: usize,
     recovery_blocks: u32,
@@ -283,13 +220,8 @@ async fn run(
     .expect("verify step must conclude, not error")
 }
 
-// --- acceptance cases ----------------------------------------------------------
-
 #[tokio::test]
 async fn missing_segment_still_dispatches_repair_when_covered() {
-    // Control (green before and after the paired fix): the second of two
-    // parts is genuinely missing and the set's recovery slices cover its
-    // one block, so the job dispatches repair.
     let (files, mut present, set_hex) = case(2, 2);
     present.insert("d2@synthetic.invalid".to_string(), ArticleFetch::Missing);
     let outcome = run(&files, present, &VerifyCaps::default()).await;
@@ -311,10 +243,6 @@ async fn missing_segment_still_dispatches_repair_when_covered() {
 
 #[tokio::test]
 async fn size_refused_segment_skips_repair_dispatch() {
-    // Identical geometry to the control, but the second part is refused
-    // for size instead of missing. A refetch would be refused
-    // identically, so no repair round may be spent on it: the job
-    // outcome is terminally Unrecoverable, never RepairNeeded.
     let (files, mut present, set_hex) = case(2, 2);
     present.insert("d2@synthetic.invalid".to_string(), ArticleFetch::TooLarge);
     let outcome = run(&files, present, &VerifyCaps::default()).await;
@@ -340,11 +268,6 @@ async fn size_refused_segment_skips_repair_dispatch() {
 
 #[tokio::test]
 async fn article_over_the_in_worker_cap_is_size_refused_not_missing() {
-    // The in-Worker cap is the same refusal class as the pool's 413: a
-    // present article whose body exceeds `max_article_bytes` is refused
-    // before decode. With the cap set above every legitimate article in
-    // the case but below the refused segment's body, the outcome must
-    // match the TooLarge arm — Unrecoverable, no repair dispatch.
     const CAP: usize = 4096;
     let (files, mut present, set_hex) = case(2, 2);
     for (id, fetch) in &present {

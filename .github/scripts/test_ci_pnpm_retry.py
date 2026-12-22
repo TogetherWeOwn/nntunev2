@@ -1,10 +1,3 @@
-"""Shared indentation-aware reader for .github/workflows/ci.yml.
-
-The sibling structural suites import these helpers to locate jobs, steps
-and fields without PyYAML (no committed check under .github/scripts
-depends on it). This module no longer carries tests of its own.
-"""
-
 import re
 
 _JOB_HEADER = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
@@ -14,7 +7,6 @@ _STEP_START = re.compile(r"^      -(?:\s|$)")
 
 
 def split_jobs(text):
-    """Map job id -> job chunk for the workflow's jobs block."""
     jobs = {}
     current = None
     in_jobs = False
@@ -36,7 +28,6 @@ def split_jobs(text):
 
 
 def split_steps(job_chunk):
-    """Split a job chunk's steps block into per-step chunks."""
     steps = []
     current = None
     in_steps = False
@@ -58,7 +49,6 @@ def split_steps(job_chunk):
 
 
 def step_field(step_chunk, field):
-    """First `field: value` scalar in a step chunk, comment-stripped."""
     pattern = re.compile(rf"^\s*(?:-\s+)?{re.escape(field)}:\s*(.*?)\s*$")
     for line in step_chunk.splitlines():
         match = pattern.match(line)
@@ -68,25 +58,11 @@ def step_field(step_chunk, field):
 
 
 def _key_token(field):
-    """`field` as a YAML mapping key in any equivalent spelling.
-
-    The same key can be written plain (``if:``), single- or
-    double-quoted (``"if":``), with whitespace before the colon
-    (``if :``), or with an explicit-key marker (``? if``, value on
-    the following ``: value`` line). Absence checks fail open on any
-    spelling they do not recognize, so every spelling counts.
-    """
     plain = re.escape(field)
     return rf"(?:{plain}|\"{plain}\"|'{plain}')"
 
 
 def _field_value(match):
-    """Comment-stripped value for a key-token match.
-
-    The bare explicit-key form (``? key`` with no colon) carries its
-    value on the next line, so it reads as present-but-unknown: the
-    empty string trips absence checks while failing positive reads.
-    """
     value = match.group(1)
     if value is None:
         return ""
@@ -94,16 +70,6 @@ def _field_value(match):
 
 
 def job_level_field(job_chunk, field):
-    """First `field: value` scalar at job-key indent (four spaces).
-
-    ``step_field`` matches a field at any depth, so a key nested under
-    a job mapping such as ``strategy.matrix`` or ``defaults`` can pose
-    as the job's own field. Job keys sit at exactly four spaces (job
-    ids at two); anything deeper belongs to a nested mapping. Quoted,
-    space-before-colon, and explicit-key spellings of the same key
-    count too: GitHub resolves them identically, so treating them as
-    absent would let a masking key hide from the wiring checks.
-    """
     key = _key_token(field)
     explicit = re.compile(rf"^    \?\s+{key}(?:\s*:\s*(.*?)\s*)?$")
     plain = re.compile(rf"^    {key}\s*:\s*(.*?)\s*$")
@@ -115,21 +81,6 @@ def job_level_field(job_chunk, field):
 
 
 def step_level_field(step_chunk, field):
-    """First `field: value` scalar at step-key indent, comment-stripped.
-
-    The guarded layout requires one ASCII space after the step dash,
-    so step keys sit on that line or at exactly eight spaces. Other
-    layouts are rejected by ``non_plain_key_lines``. Keys nested under
-    a step mapping such as
-    ``env:`` or ``with:`` sit deeper, so an ``env.run`` value cannot
-    pose as the step's executed ``run`` command. Quoted,
-    space-before-colon, and explicit-key spellings count too, for the
-    same reason as in ``job_level_field``. A deeper non-comment line
-    before the next key is scalar continuation content. Retain a newline
-    and that content so it cannot equal a required single-line command;
-    this reader deliberately rejects multiline commands instead of
-    approximating YAML folding.
-    """
     key = _key_token(field)
     prefix = r"(?:      - |        )"
     explicit = re.compile(rf"^{prefix}\?\s+{key}(?:\s*:\s*(.*?)\s*)?$")
@@ -150,16 +101,6 @@ def step_level_field(step_chunk, field):
 
 
 def job_needs(job_chunk):
-    """Exact job ids from a job's `needs` (flow list, scalar, or block list).
-
-    Substring membership on the raw scalar is not a gate check: a job id
-    such as ``web-e2e-shadow`` contains ``web-e2e`` but does not make the
-    dependent job wait for the browser suite.
-
-    Only the job-level field counts (four-space indent): a ``needs``
-    nested deeper, for instance a ``strategy.matrix.needs`` axis that
-    happens to precede the real field, is matrix data, not a dependency.
-    """
     lines = job_chunk.splitlines()
     for index, line in enumerate(lines):
         match = re.match(r"^(    )needs:\s*(.*?)\s*$", line)
@@ -195,19 +136,6 @@ _STEP_KEY_LINE = re.compile(r"^        (?!\s)(.*)$")
 
 
 def non_plain_key_lines(job_chunk):
-    """Job- and step-key lines not written as a plain `key:` mapping key.
-
-    ``job_level_field``/``step_level_field`` can only recognize the
-    spellings they enumerate, and YAML has more than anyone lists:
-    escaped double-quoted keys, anchored or tagged keys, block-scalar
-    explicit keys, flow-mapping steps, merge keys. A guard that fails
-    open on an unknown spelling lets a masking ``if`` or
-    ``continue-on-error`` hide. So the required job and its steps may
-    use only plain ``key:`` at job- and step-key indent, with exactly
-    one ASCII space after a step dash. Consuming arbitrary whitespace
-    there would shift subsequent keys beyond the eight-space reader.
-    Anything else is reported and fails closed instead of being parsed.
-    """
     bad = []
     for line in job_chunk.splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
@@ -229,22 +157,11 @@ def non_plain_key_lines(job_chunk):
 
 
 def check_required_step(job_id, job_chunk, command):
-    """Error strings unless `command` runs as a required step of the job.
-
-    Required means: a step whose `run` is exactly `command` (a trailing
-    ``|| true`` or a shell wrapper would mask its failure), with no `if`
-    gate and no `continue-on-error`, in a job that is itself neither
-    gated nor continue-on-error. Anything weaker lets the guarded suite
-    be silently dropped or neutralized without CI turning red.
-    """
     errors = [
         f"{job_id}: key line must be a plain `key:` with exactly one ASCII "
         f"space after a step dash (other layouts can hide masking keys): {line.strip()!r}"
         for line in non_plain_key_lines(job_chunk)
     ]
-    # Job keys are unordered YAML, so `if` and `continue-on-error` count
-    # on either side of `steps:`. The four-space pattern cannot match
-    # inside the steps list, whose keys sit at six spaces or deeper.
     if job_level_field(job_chunk, "if") is not None:
         errors.append(f"{job_id}: job must be unconditional (no job-level if)")
     if job_level_field(job_chunk, "continue-on-error") is not None:

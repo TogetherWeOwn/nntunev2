@@ -2,18 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { MAX_RESUME_ENTRIES, MAX_SERIALIZED_CHARS } from './localStateBounds.js';
 import { createResumeStore, RESUME_STORAGE_KEY } from './resume.js';
 
-/**
- * Builder-owned regression for the `clear()` writer path: reserialization can
- * expand values (`1e20` parses to a number that stringifies as
- * `100000000000000000000`), so a near-cap payload could rewrite over the
- * pre-parse bound and make every remaining resume unreadable. `clear()` must
- * refuse state-preservingly instead. Ordinary clears still persist.
- *
- * This file is Builder-owned review follow-up; the Test Author acceptance
- * bank (`resume.acceptance.test.ts`, `localStateBounds.acceptance.test.ts`)
- * is untouched.
- */
-
 function fakeStorage(initial: Record<string, string> = {}) {
 	const map = new Map(Object.entries(initial));
 	return {
@@ -23,7 +11,6 @@ function fakeStorage(initial: Record<string, string> = {}) {
 	};
 }
 
-/** 256-entry payload valid under the cap only via exponent-notation values. */
 function nearCapRaw(): { raw: string; firstId: string } {
 	const ids: string[] = [];
 	for (let i = 0; i < MAX_RESUME_ENTRIES; i += 1) {
@@ -44,7 +31,6 @@ describe('resume clear() writer refusal', () => {
 
 		resume.clear(firstId);
 
-		// Refusal: stored bytes untouched, remaining resumes still readable.
 		expect(storage.getItem(RESUME_STORAGE_KEY)).toBe(raw);
 		expect(resume.positionFor('001' + 'x'.repeat(242))).toBe(1e20);
 	});

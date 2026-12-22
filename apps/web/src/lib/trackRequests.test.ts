@@ -6,7 +6,7 @@ const state = (over: Partial<Parameters<typeof trackRequestAction>[0]> = {}) => 
 });
 const mine = (status: 'open' | 'declined' | 'fulfilled') =>
 	({ request_id: 'r1', request_status: status, supporting: status === 'open' });
-const DEC_1 = 1_796_083_200; // 2026-12-01T00:00:00Z
+const DEC_1 = 1_796_083_200;
 
 describe('trackRequestAction', () => {
 	it('maps availability and request state to one action and hint', () => {
@@ -103,6 +103,8 @@ describe('requestChip', () => {
 	const row = { status: 'open', title: 'Low Tide', kind: 'release' } as const;
 	it('prefers the fulfilment state, then progress, then status', () => {
 		expect(requestChip({ ...row, fulfilment: { state: 'pulling', reason: null, retry_version: null }, progress: 'queued' })).toEqual({ label: 'Downloading', tone: 'progress' });
+		expect(requestChip({ ...row, fulfilment: { state: 'failed', reason: 'not_on_source', retry_version: 3 } })).toEqual({ label: 'Not available yet', tone: 'queued' });
+		expect(requestChip({ ...row, fulfilment: { state: 'failed', reason: 'source_start_failed', retry_version: null } })).toEqual({ label: 'Failed', tone: 'failed' });
 		expect(requestChip({ ...row, progress: 'not_found' })).toEqual({ label: 'Couldn’t find this one', tone: 'failed' });
 		expect(requestChip(row)).toEqual({ label: 'Open', tone: 'queued' });
 		expect(requestChip({ status: 'declined' })).toEqual({ label: 'Declined', tone: 'declined' });

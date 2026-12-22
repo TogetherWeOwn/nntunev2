@@ -10,8 +10,6 @@ import {
   waitForHydration,
 } from '../helpers/accounts.js';
 
-// Enable only after the admin consumer has published a curated matched release
-// to staging. A named parked leg below keeps missing publication fail-closed.
 const sharedPublished = process.env.SHARED_CATALOGUE_PUBLISHED === 'true';
 const bindingHeader = 'x-nntune-session-binding';
 test.skip(
@@ -38,7 +36,6 @@ async function readCatalogueJson(response: APIResponse | Response): Promise<unkn
 }
 
 async function readCollection(page: Page, baseURL: string, path: string): Promise<unknown> {
-  // The context's session cookie authenticates these direct reads too.
   const response = await apiGet(page.request, `${baseURL}${path}`, accessHeaders(), 'catalogue');
   return readCatalogueJson(response);
 }
@@ -54,8 +51,6 @@ async function expectOwnBinding(page: Page, baseURL: string, response: APIRespon
 test('catalogue aliases return the same library for each fresh account', async ({ browser, request }) => {
   const baseURL = stagingBaseUrl('skip', 'catalogue');
   if (!baseURL) return;
-  // Separate contexts keep both cookie jars independent. The seam mints a
-  // different account on each call; no ambient QA identity is a library reader.
   const emails: string[] = [];
   const bindings: string[] = [];
   for (let user = 0; user < 2; user += 1) {
@@ -90,7 +85,6 @@ test('catalogue collections expose member-scoped array contracts for a fresh acc
     expect(Array.isArray(rows), 'catalogue collection must be an array').toBe(true);
     if (!sharedPublished) expect(Array.isArray(rows) && rows.length === 0, 'fresh catalogue must be empty').toBe(true);
   }
-  // A valid MBID the mirror lacks is not an empty successful release detail.
   const url = `${baseURL}/v1/releases/11111111-1111-4111-8111-111111111111`;
   const response = await apiGet(page.request, url, accessHeaders(), 'catalogue');
   await readApiBody(response, url, 'catalogue');
@@ -114,14 +108,15 @@ test('Library renders the real API state for a fresh account', async ({ page }) 
   expect(isDeepStrictEqual(rows, expected), 'browser Library must receive the same account rows as the versioned API').toBe(true);
   await expectOwnBinding(page, baseURL, response);
   await waitForHydration(page, 'catalogue');
-  await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { level: 1, name: 'New on NNTune', exact: true })).toBeVisible();
   if (sharedPublished) {
-    const first = page.getByTestId('library-item').first();
-    await expect(first).toBeVisible();
-    const id = await first.getAttribute('data-id');
-    expect(rows.some((row) => row.id === id), 'rendered track must be present in the live Library response').toBe(true);
+    const items = main.getByTestId('library-item');
+    await expect(items.first()).toBeVisible();
+    const ids = await items.evaluateAll((elements) => elements.map((item) => item.getAttribute('data-id')));
+    expect(isDeepStrictEqual(ids, rows.map((row) => row.id)), 'rendered tracks must match the account Library').toBe(true);
   } else {
-    await expect(page.getByRole('status').filter({ hasText: /^Your library is empty\.$/ })).toBeVisible();
+    await expect(main.getByRole('heading', { level: 2, name: 'Nothing new yet', exact: true })).toBeVisible();
     await expect(page.getByTestId('library-item')).toHaveCount(0);
   }
   await expect(page.getByTestId('library-stale-badge')).toHaveCount(0);
@@ -147,4 +142,23 @@ test('admin-published rich catalogue is shared by two fresh accounts', async ({ 
   expect(identities[0] !== identities[1], 'readers must be distinct fresh accounts').toBe(true);
   expect(isDeepStrictEqual(libraries[0], libraries[1]),
     'both fresh accounts must see the same shared rows').toBe(true);
+});
+
+test('the show-unavailable setting starts on and the member can turn it off', async ({ page }) => {
+  const baseURL = stagingBaseUrl('skip', 'catalogue');
+  if (!baseURL) return;
+  await mintFreshAccount(page, baseURL);
+  expect(await readCollection(page, baseURL, '/v1/me/settings'), 'every member starts with songs we lack shown')
+    .toMatchObject({ show_unavailable: true, autoplay: true });
+  await page.goto(`${baseURL}/settings`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  await waitForHydration(page, 'catalogue');
+  const toggle = page.getByRole('switch', { name: 'Show songs we don’t have yet' });
+  await expect(toggle).toBeChecked();
+  await Promise.all([
+    page.waitForResponse((response) => response.url() === `${baseURL}/v1/me/settings` && response.request().method() === 'PUT'),
+    toggle.click(),
+  ]);
+  await expect(toggle).not.toBeChecked();
+  expect(await readCollection(page, baseURL, '/v1/me/settings'), 'the choice is saved on the account')
+    .toMatchObject({ show_unavailable: false, autoplay: true });
 });

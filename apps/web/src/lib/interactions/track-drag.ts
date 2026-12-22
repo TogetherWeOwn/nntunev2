@@ -12,7 +12,6 @@ export function createTrackGhost(count: number): HTMLElement {
 
 interface TrackDrag {
 	ids: string[];
-	/** Element identity fences a reorder to the queue that started it. */
 	queue: HTMLElement | null;
 	token: string;
 }
@@ -26,7 +25,6 @@ export function endTrackDrag(): void {
 	cleanup = null;
 }
 
-/** Carry only an opaque token outside the page; never trust external track payloads. */
 export function startTrackDrag(event: DragEvent, ids: readonly string[], queue: HTMLElement | null = null): void {
 	endTrackDrag();
 	if (!event.dataTransfer || ids.length === 0) { event.preventDefault(); return; }

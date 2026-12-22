@@ -16,10 +16,8 @@ const VALID_SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
 const VERSION_UUID = '12345678-1234-1234-1234-123456789abc';
 
-// Async child runner for cases where the child talks to an in-test HTTP
-// stub: spawnSync would block the worker event loop, so the stub could never
-// accept the child's connections. Async spawn keeps the loop (and the stub)
-// alive while the child runs.
+// spawnSync would block the worker event loop, so the stub could never
+// accept the child's connections.
 function runChild(
   cmd: string,
   args: string[],
@@ -113,15 +111,11 @@ test.describe('smoke checker (fixture server, CLI contract)', () => {
     totalHits = 0;
   });
 
-  // Async spawn: the fixture server lives on this worker's event loop (see
-  // runChild above).
   function runCli(...args: string[]) {
     return runChild(process.execPath, [smokeCli, ...args], {}, 60_000);
   }
 
   test('healthy fixture passes with the version-override header on every probe', async () => {
-    // The fixture 500s any probe without the override header, so exit 0
-    // proves the header rode on all 6 probes (3 JSON + 3 HTML).
     requireOverride = true;
     const result = await runCli(
       base,

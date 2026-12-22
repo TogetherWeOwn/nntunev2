@@ -1,7 +1,9 @@
 
 #[test]
 fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
-    use crate::catalogue_detail::{AlbumInfo, AlbumPage, AlbumTrack, ArtistPage, Page};
+    use crate::catalogue_detail::{
+        AlbumInfo, AlbumPage, AlbumTrack, ArtistAlbum, ArtistPage, Edition, Page,
+    };
     use crate::catalogue_search::AlbumHit;
     let mbid = |n: u32| format!("bbbbbbbb-0000-4000-8000-{n:012}");
     let (mut h, cookie, secret) = play_bearer_harness("library:read", false);
@@ -26,6 +28,8 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         title: format!("Song {n}"),
         artist_mbid: Some(artist.mbid.clone()),
         artist: Some(artist.name.clone()),
+        artists: vec![],
+        artist_credit: None,
         release_mbid: Some(mbid(200)),
         release: None,
         year: None,
@@ -33,52 +37,62 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         art_url: None,
         available: false,
         track_id: None,
+        explicit: None,
     };
     let artist_page = Page::Artist(ArtistPage {
-        albums: vec![album_hit(300)],
+        albums: vec![ArtistAlbum {
+            hit: album_hit(300),
+            release_mbid: mbid(500),
+            track_count: 3,
+            reissue: false,
+            original: true,
+        }],
         candidates: (1..=12).map(hit).collect(),
+        pool: Vec::new(),
         artist,
     });
-    let track = |release: u32, no: i16| AlbumTrack {
-        mbid: mbid(400 + u32::try_from(no).unwrap_or(0) + release),
-        title: "Song".into(),
+    let track = |release: u32, n: u32| AlbumTrack {
+        mbid: mbid(1000 + n),
+        title: format!("Song {n}"),
         medium_no: 1,
-        track_no: no,
+        track_no: i16::try_from(n).unwrap_or(1),
         duration_ms: None,
         artist: None,
         artist_mbid: None,
         release_mbid: mbid(release),
         available: false,
         track_id: None,
-        other_edition: false,
+        other_version: false,
+        explicit: None,
     };
-    let titled = |release: u32, no: i16, title: &str| AlbumTrack {
+    // The original (500, and its reprint 501) and a remaster (600) with a bonus
+    // track share recordings 1001-1003, as MusicBrainz files them.
+    let edition = |releases: &[u32], title: &str, year: i16, n: u32| Edition {
+        releases: releases.iter().map(|&r| mbid(r)).collect(),
         title: title.into(),
-        ..track(release, no)
+        year: Some(year),
+        countries: Vec::new(),
+        tracks: (1..=n).map(|n| track(releases[0], n)).collect(),
     };
-    // All three releases play two songs; 600 misses the fewest and wins.
-    let album_page = Page::Album(AlbumPage {
+    let group_page = || AlbumPage {
         album: AlbumInfo {
             hit: album_hit(300),
             release_mbid: None,
         },
-        tracks: vec![
-            titled(500, 1, "One"),
-            titled(500, 2, "Bonus"),
-            titled(500, 3, " three "),
-            titled(500, 4, "Lost"),
-            titled(550, 1, "one"),
-            titled(550, 2, "bonus"),
-            titled(550, 3, "two"),
-            titled(550, 4, "Lost"),
-            titled(600, 1, "One"),
-            titled(600, 2, "Two"),
-            titled(600, 3, "Three"),
+        requested: None,
+        editions: vec![
+            edition(&[500, 501], "Album", 1999, 3),
+            edition(&[600], "Album (Remaster)", 2020, 4),
         ],
-    });
-    for playable in [112, 901, 903, 952, 953, 1001, 1002] {
-        h.store.track_shared_audio.borrow_mut().insert(mbid(playable));
-    }
+        group: vec![mbid(700)],
+    };
+    let album_page = |requested: Option<u32>| {
+        Page::Album(AlbumPage {
+            requested: requested.map(mbid),
+            ..group_page()
+        })
+    };
+    h.store.track_shared_audio.borrow_mut().insert(mbid(112));
     let get = |h: &Harness, path: &str| {
         let req = Request {
             method: "GET".into(),
@@ -100,35 +114,14 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
     assert_eq!(top.len(), 10);
     assert_eq!((top[0]["mbid"].clone(), top[0]["available"].clone()), (mbid(112).into(), true.into()));
     assert!(top[1..].iter().all(|t| t["available"] == false));
+    assert!(top.iter().all(|t| t.get("explicit").is_none()), "nothing is marked until the flags are known");
+    h.store.explicit.replace(HashMap::from([(mbid(112), Some(true)), (mbid(101), Some(false))]));
+    let (_, marked) = get(&h, &format!("/v1/artists/{}", mbid(1)));
+    let marks = |tracks: &serde_json::Value| tracks.as_array().unwrap().iter().map(|t| t.get("explicit").cloned()).collect::<Vec<_>>();
+    assert_eq!(marks(&marked["top_tracks"])[..3], [Some(true.into()), Some(false.into()), None], "{marked}");
+    h.store.explicit.replace(HashMap::new());
     assert_eq!(page["albums"][0]["art_url"], format!("/v1/release-groups/{}/art", mbid(300)));
-    h.store.detail_page.replace(Some(album_page.clone()));
-    let (status, page) = get(&h, &format!("/v1/release-groups/{}", mbid(300)));
-    assert_eq!(status, 200, "{page}");
-    assert_eq!(page["album"]["release_mbid"], mbid(600));
-    let rows: Vec<_> = page["tracks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| {
-            let text = |key| t[key].as_str().unwrap().to_owned();
-            (text("mbid"), text("title"), t["other_edition"] == true)
-        })
-        .collect();
-    // "Three" plays 500's recording in place; 550's "bonus" follows once.
-    let want = [
-        (1001, "One", false),
-        (1002, "Two", false),
-        (903, "Three", false),
-        (952, "bonus", true),
-    ]
-    .map(|(n, title, other)| (mbid(n), title.to_owned(), other));
-    assert_eq!(rows, want, "{page}");
-    // Nothing playable: the earliest release, not the shortest.
-    let shared = h.store.track_shared_audio.take();
-    h.store.detail_page.replace(Some(album_page.clone()));
-    let (_, page) = get(&h, &format!("/v1/release-groups/{}", mbid(300)));
-    assert_eq!(page["album"]["release_mbid"], mbid(500), "{page}");
-    h.store.track_shared_audio.replace(shared);
+    assert_eq!((page["albums"][0]["release_mbid"].clone(), page["albums"][0]["track_count"].clone()), (mbid(500).into(), 3.into()));
     h.store.detail_page.replace(None);
     for path in [
         format!("/v1/artists/{}", mbid(2)),
@@ -137,19 +130,97 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
     ] {
         assert_eq!(get(&h, &path).0, 404, "{path}");
     }
-    h.store.detail_page.replace(Some(album_page));
     h.config.private_listening = crate::private_listening::PrivateListening::parse(
         &serde_json::json!({"owner_user_id": "user-plays-1", "invite_ids": [1], "expires_at": NOW + 3600}).to_string(),
     );
-    // Browser play on: the page lists what browser play would open, by track id.
     h.store.browser_playback_armed.set(true);
-    h.store.browser_playable.borrow_mut().insert(mbid(1001), "track-1001".into());
-    let (status, page) = get(&h, &format!("/v1/release-groups/{}", mbid(300)));
-    assert_eq!(status, 200, "{page}");
-    let tracks = page["tracks"].as_array().unwrap();
-    assert_eq!(tracks.iter().filter(|t| t["available"] == true).count(), 1);
-    assert!(tracks.iter().any(|t| t["mbid"] == mbid(1001) && t["track_id"] == "track-1001"));
-    assert!(tracks.iter().all(|t| t["available"] == true || t.get("track_id").is_none()));
+    let open = |h: &Harness, requested: Option<u32>| {
+        h.store.detail_page.replace(Some(album_page(requested)));
+        let id = mbid(requested.unwrap_or(300));
+        let (status, page) = get(h, &format!("/v1/release-groups/{id}"));
+        assert_eq!(status, 200, "{page}");
+        page
+    };
+    let rows = |page: &serde_json::Value| -> Vec<(String, Option<String>, bool)> {
+        let rows = page["tracks"].as_array().unwrap().iter();
+        rows.map(|t| (t["mbid"].as_str().unwrap().to_owned(), t["track_id"].as_str().map(str::to_owned), t["other_version"] == true))
+            .collect()
+    };
+    // The search and suggest cards of the album show the cover of the edition the page opens on.
+    let cards = |h: &Harness| {
+        use crate::catalogue_suggest::{Kind, Suggestion};
+        let group_art = format!("/v1/release-groups/{}/art", mbid(300));
+        h.store.search_results.replace(crate::catalogue_search::SearchResults {
+            albums: vec![album_hit(300)],
+            ..Default::default()
+        });
+        h.store.suggestions.replace(vec![Suggestion {
+            kind: Kind::Album,
+            mbid: mbid(300),
+            title: "Album".into(),
+            subtitle: String::new(),
+            art_url: Some(group_art),
+            album_mbid: None,
+            available: None,
+            explicit: None,
+            artists: Vec::new(),
+            artist_credit: None,
+        }]);
+        let search = get(h, "/v1/search?q=album").1;
+        let suggest = get(h, "/v1/search/suggest?q=album").1;
+        (search["albums"][0]["art_url"].clone(), suggest["items"][0]["art_url"].clone())
+    };
+    let agree = |h: &Harness, release: u32| {
+        let page = open(h, None);
+        assert_eq!(page["album"]["release_mbid"], mbid(release), "{page}");
+        let art = serde_json::Value::from(format!("/v1/releases/{}/art", mbid(release)));
+        assert_eq!(cards(h), (art.clone(), art));
+    };
+    h.store.group_pages.replace(vec![group_page()]);
+    // Nothing playable: the earliest edition.
+    agree(&h, 500);
+    let copy = |recording: u32, release: u32, track: &str| {
+        (mbid(recording), crate::catalogue::Audio { release: Some(mbid(release)), track_id: Some(track.into()) })
+    };
+    // Song 1 is on the reprint and the remaster, song 2 on the remaster and an
+    // edition past the cut (700), song 3 on a compilation outside the album.
+    h.store.browser_playable.borrow_mut().extend([
+        copy(1001, 501, "orig-1"),
+        copy(1001, 600, "remaster-1"),
+        copy(1002, 600, "remaster-2"),
+        copy(1002, 700, "cut-2"),
+        copy(1003, 999, "comp-3"),
+    ]);
+    // The album opens on the edition that plays the most.
+    agree(&h, 600);
+    // Without editions from the mirror the cards keep the group's cover.
+    h.store.group_pages.replace(Vec::new());
+    let group_art = serde_json::Value::from(format!("/v1/release-groups/{}/art", mbid(300)));
+    assert_eq!(cards(&h), (group_art.clone(), group_art));
+    let page = open(&h, Some(500));
+    assert_eq!((&page["album"]["release_mbid"], &page["album"]["title"]), (&mbid(500).into(), &"Album".into()), "{page}");
+    let want = [(1001, Some("orig-1"), false), (1002, None, true), (1003, Some("comp-3"), false)];
+    assert_eq!(rows(&page), want.map(|(n, t, o)| (mbid(n), t.map(str::to_owned), o)), "{page}");
+    let versions = page["versions"].as_array().unwrap();
+    let version = |v: &serde_json::Value| (v["release_mbid"].clone(), v["track_count"].clone(), v["playable_count"].clone());
+    assert_eq!(versions.iter().map(version).collect::<Vec<_>>(), [
+        (mbid(500).into(), 3.into(), 2.into()),
+        (mbid(600).into(), 4.into(), 3.into()),
+    ]);
+    // The remaster opens by its release and plays its own copies, never the original's.
+    h.store.explicit.replace(HashMap::from([(mbid(1002), Some(true)), (mbid(1001), Some(false))]));
+    assert_eq!(marks(&open(&h, Some(600))["tracks"])[..3], [Some(false.into()), Some(true.into()), None]);
+    h.store.explicit.replace(HashMap::new());
+    let page = open(&h, Some(600));
+    assert_eq!((&page["album"]["release_mbid"], &page["album"]["title"], &page["album"]["year"]),
+        (&mbid(600).into(), &"Album (Remaster)".into(), &2020.into()), "{page}");
+    let want = [(1001, Some("remaster-1"), false), (1002, Some("remaster-2"), false), (1003, Some("comp-3"), false), (1004, None, false)];
+    assert_eq!(rows(&page), want.map(|(n, t, o)| (mbid(n), t.map(str::to_owned), o)), "{page}");
+    // A reprint opens its edition and keeps its own id.
+    let page = open(&h, Some(501));
+    assert_eq!(page["album"]["release_mbid"], mbid(501), "{page}");
+    assert_eq!(page["versions"][0]["release_mbid"], mbid(501), "{page}");
+    assert!(page["tracks"].as_array().unwrap().iter().all(|t| t["release_mbid"] == mbid(501)));
     h.store.browser_playback_armed.set(false);
     h.config.private_listening = None;
     let bearer = Request {
@@ -162,4 +233,76 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         body: Vec::new(),
     };
     assert_eq!(block_on(handle(&h.ctx(), &bearer)).status, 200);
+}
+
+#[test]
+fn artist_pick_serves_only_a_cookie_caller_with_browser_play_on() {
+    use crate::catalogue_artist_extras::{About, PickCandidates, Recording};
+    let mbid = |n: u32| format!("bbbbbbbb-0000-4000-8000-{n:012}");
+    let (mut h, cookie, secret) = play_bearer_harness("library:read", false);
+    h.config = h.config.with_headless_playback(true);
+    let artist = crate::catalogue_search::ArtistHit {
+        mbid: mbid(1),
+        name: "Artist".into(),
+        r#type: Some("Group".into()),
+        country: None,
+    };
+    h.store.artist_extras_page.replace(Some(About {
+        r#type: artist.r#type.clone(),
+        country: None,
+        links: Vec::new(),
+    }));
+    h.store.artist_pick_page.replace(Some(PickCandidates {
+        artist,
+        recordings: vec![Recording { mbid: mbid(2), release_mbid: mbid(3), year: Some(1999) }],
+    }));
+    h.store.artist_pick_id.replace(Some("track-2".into()));
+    let get = |h: &Harness, path: String, cookie: Option<String>, authorization: Option<String>| {
+        let req = Request {
+            method: "GET".into(),
+            path,
+            cookie,
+            origin: Some(ORIGIN.into()),
+            authorization,
+            stripe_signature: None,
+            body: Vec::new(),
+        };
+        let response = block_on(handle(&h.ctx(), &req));
+        let body = serde_json::from_str::<serde_json::Value>(&response.body).unwrap_or_default();
+        (response.status, body)
+    };
+    let extras = format!("/v1/artists/{}/extras", mbid(1));
+    let path = format!("/v1/artists/{}/pick", mbid(1));
+    let (status, body) = get(&h, extras, Some(cookie.clone()), None);
+    assert_eq!((status, &body["about"]["type"], body.get("pick")), (200, &"Group".into(), None), "{body}");
+    let cookie_get = |h: &Harness| get(h, path.clone(), Some(cookie.clone()), None);
+    let (status, body) = cookie_get(&h);
+    assert_eq!((status, &body["pick"]), (200, &serde_json::Value::Null), "{body}");
+    h.config.private_listening = crate::private_listening::PrivateListening::parse(
+        &serde_json::json!({"owner_user_id": "user-plays-1", "invite_ids": [1], "expires_at": NOW + 3600}).to_string(),
+    );
+    h.store.browser_playback_armed.set(true);
+    h.store.browser_playable.borrow_mut().push((mbid(2), crate::catalogue::Audio { release: None, track_id: Some("track-2".into()) }));
+    let (status, body) = cookie_get(&h);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!((body["pick"]["mbid"].clone(), body["pick"]["track_id"].clone()), (mbid(2).into(), "track-2".into()));
+    assert_eq!((body["pick"]["title"].clone(), body["pick"]["available"].clone()), ("Picked".into(), true.into()));
+    h.store.artist_pick_id.replace(None);
+    assert_eq!(cookie_get(&h).1["pick"], serde_json::Value::Null);
+    h.config.private_listening = None;
+    let bearer = Some(format!("Bearer {secret}"));
+    let (status, body) = get(&h, path, None, bearer.clone());
+    assert_eq!((status, &body["pick"]), (200, &serde_json::Value::Null), "{body}");
+    for bad in [
+        "/v1/artists/not-an-mbid/extras".to_owned(),
+        "/v1/artists/not-an-mbid/pick".to_owned(),
+        format!("/v1/artists/{}/sections/popular", mbid(1)),
+    ] {
+        assert_eq!(get(&h, bad.clone(), Some(cookie.clone()), None).0, 404, "{bad}");
+    }
+    h.store.artist_extras_page.replace(None);
+    h.store.artist_pick_page.replace(None);
+    for unknown in ["extras", "pick"] {
+        assert_eq!(get(&h, format!("/v1/artists/{}/{unknown}", mbid(9)), Some(cookie.clone()), None).0, 404, "{unknown}");
+    }
 }

@@ -1,15 +1,8 @@
-//! A track published for a request is admitted to the service accounts that
-//! asked for it, the way the owner's invite admits a member's library.
-
 use tokio_postgres::{types::Type, Client, Transaction};
 
 use super::{Admission, StoreError};
 use crate::private_listening::PrivateListening;
 
-/// Admits `track` (published by `ticket`) to each service-account supporter
-/// of an open request for its recording, under the cohort's invite that
-/// account redeemed. Best effort inside a savepoint: a refusal or a missing
-/// grant leaves the ingest itself untouched and the track unadmitted.
 pub(super) async fn admit_requesters(
     tx: &mut Transaction<'_>,
     policy: Option<&PrivateListening>,
@@ -39,8 +32,6 @@ pub(super) async fn admit_requesters(
     }
 }
 
-/// Admits every published track of `mbid` to `account` under the cohort's
-/// invite the account redeemed. An account already holding it is `Admitted`.
 pub(crate) async fn admit_recording(
     writer: &Client,
     policy: Option<&PrivateListening>,

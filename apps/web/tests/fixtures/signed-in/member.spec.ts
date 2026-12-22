@@ -77,8 +77,8 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await expect(main.getByText('Harbor Lights')).toBeVisible();
 		await expectVisual(page, main, `search-results-${name}`);
 
-		await main.getByRole('combobox', { name: 'Search songs, artists and albums' }).fill('Nothing here');
-		await main.getByRole('combobox', { name: 'Search songs, artists and albums' }).press('Enter');
+		await page.getByTestId('shell-topbar').getByRole('searchbox', { name: 'Search', exact: true }).fill('Nothing here');
+		await page.getByTestId('shell-topbar').getByRole('searchbox', { name: 'Search', exact: true }).press('Enter');
 		await expect(main.getByText('No results for “Nothing here”')).toBeVisible();
 		await expectVisual(page, main, `search-empty-${name}`);
 
@@ -89,23 +89,22 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 
 		await page.goto('/account/billing');
 		await expect(main.getByRole('progressbar')).toBeVisible();
-		await expectVisual(page, page.locator('.nt-signed-page'), `billing-${name}`);
+		await expectVisual(page, main, `billing-${name}`);
 
 		await page.goto('/account/security');
 		await expect(main.getByRole('button', { name: 'Sign out everywhere' })).toBeVisible();
-		await expectVisual(page, page.locator('.nt-signed-page'), `account-security-${name}`);
+		await expectVisual(page, main, `account-security-${name}`);
 
 		await page.goto('/account/invites');
 		await expect(main.getByText('No invites issued yet.')).toBeVisible();
 		await expectVisual(page, main, `member-invites-${name}`);
 
 		await page.goto('/library/liked');
-		const likes = main.getByRole('region', { name: 'Liked Songs' });
-		await expect(likes.getByRole('button', { name: 'Import device favorites' })).toBeVisible();
+		await expect(main.getByRole('heading', { level: 1, name: 'Liked Songs' })).toBeVisible();
 		await expectVisual(page, main, `favorites-import-${name}`);
 
 		await page.goto('/library/recent');
-		await expect(main.getByText('No recent plays yet.')).toBeVisible();
+		await expect(main.getByText('Songs you play will appear here')).toBeVisible();
 		await expectVisual(page, main, `recent-${name}`);
 
 		await page.goto('/requests');

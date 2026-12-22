@@ -1,5 +1,3 @@
-"""Install and verify the separate stock PostgreSQL trial caller ACLs."""
-
 import hashlib
 import os
 from pathlib import Path
@@ -18,7 +16,6 @@ from staging_trial_schema import LOCATOR_CHECK, SCHEMAS, TABLES, read_source
 from staging_trial_selfhost import session_guard, tls_connection
 
 
-# Use the callers' column and lock grants for installation and the exact ACL audit.
 ACCESS = {
     "auth": [
         ("native_rest_credentials", "SELECT", "id user_id key_prefix key_hmac pepper_version scopes created_at expires_at revoked_at"),

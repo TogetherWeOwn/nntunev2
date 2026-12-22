@@ -140,7 +140,7 @@ module.exports = (dispatch) => {
     assert.match(databaseOid, /^[1-9][0-9]*$/);
     let beforePartLock;
     const env = {
-      SUBSONIC_MEASUREMENT_STAGE: 'staging', INGEST_STAGING_ENABLED: 'true',
+      NNTUNE_STAGE: 'staging', INGEST_STAGING_ENABLED: 'true',
       NATIVE_REST_PEPPER_BASE64: pepper.toString('base64url'), NATIVE_REST_PEPPER_VERSION: '1',
       PROGRAMMATIC_INGEST_POLICY: JSON.stringify({ environment, library,
         configuration: '76d9de7a-ae9e-4583-8880-7e7b12fe74eb',
@@ -326,8 +326,8 @@ module.exports = (dispatch) => {
     }
     // A present staging arm or stage marker of any type beside the production arm opens nothing.
     for (const extra of [{ INGEST_STAGING_ENABLED: 'true' }, { INGEST_STAGING_ENABLED: 'false' },
-      { INGEST_STAGING_ENABLED: false }, { SUBSONIC_MEASUREMENT_STAGE: true },
-      { SUBSONIC_MEASUREMENT_STAGE: null }, { SUBSONIC_MEASUREMENT_STAGE: '' }]) {
+      { INGEST_STAGING_ENABLED: false }, { NNTUNE_STAGE: true },
+      { NNTUNE_STAGE: null }, { NNTUNE_STAGE: '' }]) {
       const auth = new Hyperdrive(production.reader, t, undefined, production.database);
       const writer = new Hyperdrive(production.writer, t, undefined, production.database);
       const { req, response } = await create({ ...extra, PROGRAMMATIC_INGEST_AUTH_DB: auth,

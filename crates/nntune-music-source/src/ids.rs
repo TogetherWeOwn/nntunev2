@@ -1,5 +1,3 @@
-//! Validated identifiers: ISRC, UPC/EAN barcode and source job/file ids.
-
 use serde::{Deserialize, Serialize};
 
 use crate::MusicSourceError;
@@ -58,7 +56,6 @@ impl Upc {
         &self.0
     }
 
-    /// Zero-padded GTIN-14 form.
     pub fn gtin14(&self) -> String {
         format!("{:0>14}", self.0)
     }
@@ -100,18 +97,9 @@ macro_rules! opaque_id {
     };
 }
 
-opaque_id!(
-    /// A source-assigned fetch job id.
-    JobId
-);
-opaque_id!(
-    /// A source-assigned file id within a finished job.
-    FileId
-);
-opaque_id!(
-    /// A source catalogue id for a track or album.
-    SourceId
-);
+opaque_id!(JobId);
+opaque_id!(FileId);
+opaque_id!(SourceId);
 
 macro_rules! string_conversions {
     ($($name:ident),*) => {$(

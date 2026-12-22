@@ -24,7 +24,6 @@ test('a revoked invitee cannot reopen Library directly while a valid invitee can
 		const context = tab.context();
 		await tab.addInitScript(({ item, marker }) => {
 			const selector = `[data-testid="${item}"]`;
-			// Keep evidence of a row that appears and disappears between assertions.
 			const observer = new MutationObserver((entries) => {
 				for (const { addedNodes, removedNodes } of entries) {
 					if ([...addedNodes, ...removedNodes].some((node) =>
@@ -49,7 +48,6 @@ test('a revoked invitee cannot reopen Library directly while a valid invitee can
 				if (!hasFixtureSession(await request.headerValue('cookie'), invitee.cookie)) {
 					return route.fulfill({ status: 401 });
 				}
-				// Account authentication is separate from private listening admission.
 				if (verifiesSession) return route.fulfill({ json: { session_binding: invitee.binding } });
 				if (invitee === first && revoked) {
 					await denial.promise;
@@ -77,7 +75,7 @@ test('a revoked invitee cannot reopen Library directly while a valid invitee can
 		const rows = tab.getByTestId(library.item);
 		await expect(rows).toHaveCount(1);
 		await expect(rows).toHaveAttribute(library.id, invitee.track.id);
-		await expect(rows.getByRole('button', { name: invitee.track.title, exact: true })).toBeVisible();
+		await expect(rows.getByText(invitee.track.title, { exact: true })).toBeVisible();
 		await expect(tab.locator('html')).toHaveAttribute(observedRow, 'true');
 		await expect(tab).toHaveURL(libraryUrl);
 	}
@@ -91,7 +89,6 @@ test('a revoked invitee cannot reopen Library directly while a valid invitee can
 	const snapshot = await readSnapshot();
 	expect(snapshot).toContain(first.track.id);
 
-	// Keep the cookie and same-tab storage, then start from a blank document.
 	await page.goto('about:blank');
 	revoked = true;
 	const listingRequested = page.waitForRequest(listingUrl);
@@ -99,7 +96,7 @@ test('a revoked invitee cannot reopen Library directly while a valid invitee can
 	try {
 		await openLibrary(page);
 		await listingRequested;
-		await expect(page.getByRole('status').filter({ hasText: 'Loading your library…' })).toBeVisible();
+		await expect(page.getByRole('status').filter({ hasText: 'Loading new songs…' })).toBeVisible();
 		expect(await readSnapshot()).toBe(snapshot);
 		await expect(page.getByTestId(library.item)).toHaveCount(0);
 	} finally {

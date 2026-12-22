@@ -64,7 +64,6 @@ function assertStatus(reply, session, state) {
     Number.isSafeInteger(reply.expires_at), `${state} status shape`);
 }
 
-// Kofra buckets append the content-derived media address after the generation.
 function partTarget(url, { origin, bucket, session }) {
   const keyPrefix = `/${bucket}/media/${session.replaceAll('-', '')}/`;
   const objectTail = KOFRA_BUCKETS.includes(bucket) ? /^[0-9a-f]{32}\/[0-9a-f]{64}$/ : /^[0-9a-f]{32}$/;
@@ -156,13 +155,11 @@ async function exercise({ sendApi, sendS3, base, origin, bucket, bearer, library
   }
 }
 
-// Each armed environment has one API origin and its admitted storage buckets.
 const TARGETS = {
   staging: { base: 'https://staging.nntune.com', buckets: ['nntunev2-programmatic-ingest-staging', 'nntune-staging'] },
   production: { base: 'https://nntune.com', buckets: ['nntune-prod'] },
 };
 
-// Default to staging only when the target is unset; an empty or unknown value never falls back.
 function selectTarget(env) {
   const name = env.RANK158_TARGET ?? 'staging';
   requireThat(Object.hasOwn(TARGETS, name), 'known target');
@@ -197,7 +194,6 @@ async function main() {
     return;
   }
   const { RANK158_BEARER: bearer, RANK158_LIBRARY: library, RANK158_S3_ORIGIN: origin } = process.env;
-  // Like the target, an empty bucket override is refused rather than defaulted.
   const bucket = process.env.RANK158_S3_BUCKET ?? target.buckets[0];
   requireThat(target.buckets.includes(bucket), 'admitted bucket');
   requireThat(process.argv[2] === 'verify' && uuid.test(library ?? '') &&

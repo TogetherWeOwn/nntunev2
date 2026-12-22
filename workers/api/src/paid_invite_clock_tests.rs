@@ -175,7 +175,6 @@ fn clock_checkout_reconciles_the_selected_monthly_subscription() {
         BILLING_NOW,
         json!({"id": session_id, "customer": CUSTOMER, "subscription": SUBSCRIPTION}),
     );
-    // The fixture invokes the signed handler directly with paid dispatch off.
     webhook_ok(&h.call_webhook(&completed, Some(sign(&completed, BILLING_NOW))));
     assert_eq!(
         live_for(&h, "u1").unwrap().paid_through_unix,

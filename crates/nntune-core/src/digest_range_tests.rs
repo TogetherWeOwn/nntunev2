@@ -122,7 +122,6 @@ fn selects_initial_indices_and_empty_ranges() {
         None
     );
 
-    // Only planning is exercised: the synthetic manifest has no page data.
     let boundary = 256 * 65_536;
     let mut manifest = OriginManifest::synthetic_test_manifest(
         DigestGeometry::new(boundary + 1).unwrap(),

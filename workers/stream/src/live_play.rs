@@ -1,18 +1,8 @@
-//! Live plays: `GET /play/{track_id}` with a `v5` grant streams the music
-//! source's bytes for a track it is still downloading. This Worker verifies
-//! the grant, then relays through the API service binding, which holds the
-//! source key and checks the grant again. Ranges pass through untouched, so
-//! the source's stable `Content-Range` total reaches the player as sent.
-//! Service accounts are not metered by hours, so nothing is reported.
-
 use crate::api_error::ApiError;
 use crate::grant::{self, LiveGrant};
 
-/// The API's relay route behind the service binding.
 pub const RELAY_PATH: &str = "/internal/v1/live-play";
 
-/// The grant for this exact track, or the refusal: `401` for a grant that
-/// does not verify, `403` for a valid one naming another track.
 pub fn authorize(
     token: &str,
     track_id: &str,
@@ -27,12 +17,9 @@ pub fn authorize(
     Ok(grant)
 }
 
-/// What the relay's status means for the player.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Relayed {
-    /// `200` or `206`: pass the body and its headers through.
     Body,
-    /// A refusal in the shared envelope, with the one header it carries.
     Refuse(ApiError, Option<(&'static str, String)>),
 }
 
@@ -52,7 +39,6 @@ pub fn relayed(status: u16, content_range: Option<&str>, retry_after: Option<&st
     }
 }
 
-/// The source's audio type, else FLAC: nothing but `audio/*` reaches the player.
 pub fn content_type(upstream: Option<&str>) -> &str {
     upstream
         .filter(|value| value.len() <= 64 && value.starts_with("audio/") && value.is_ascii())
@@ -71,7 +57,6 @@ mod worker_adapter {
     use super::*;
     use crate::runtime::{api_error_response, api_service};
 
-    /// Authorize, then relay the range read and stream the answer back.
     pub(crate) async fn serve(
         req: &Request,
         env: &Env,
@@ -188,7 +173,6 @@ mod tests {
 
     #[test]
     fn the_api_workers_pinned_grant_verifies_here() {
-        // Minted by the api Worker's `issue_live_at` and pinned there with Python's hmac.
         let token = "v5.c3ZjXzAxfDBhMWIyYzNkLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMXxwcml2YXRlX2Jyb3dzZXJfQUFBQUFBQUFBQUFBQUFBQUFBQUFBQXwzfDE4MDAwMDA2MDB8am9iXzkueA.nfORE1skOmHe8GjTzhPeCtfrRqXZ_fhMyumkZeznsmg";
         let secret = b"play-grant-test-secret-0123456789ab";
         assert_eq!(

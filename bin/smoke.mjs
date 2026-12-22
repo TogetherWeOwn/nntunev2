@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Production smoke checker for the web frontend (caller-owned contract).
-//
 // Single attempt, fail closed. The shared gradual-promote action retries
 // this checker (several attempts, short sleeps); this file never retries
 // internally, so one invocation proves one point in time.
@@ -12,13 +10,6 @@
 //                          pins every probe to the new Worker version
 //                          through the version-override header, so a canary
 //                          is tested directly instead of sampled traffic.
-// Optional:
-//   --expected-sha <40hex>  proves the serving build is the promoted one:
-//                          GET /api/build must return exactly this SHA.
-//                          An "unknown" build identity never satisfies it.
-//
-// Probes are GET-only. The protected production workflow may supply
-// Cloudflare Access service credentials for the invite-only apex.
 
 const VERSION_OVERRIDE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}="[0-9a-f-]{36}"$/;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
@@ -55,7 +46,6 @@ export async function verifyProductionAccessDenial(baseUrl, path = "/api/build")
           location.pathname.startsWith("/cdn-cgi/access/login/")) return;
     }
   } catch {
-    // Keep redirect locations, request details and provider errors out of logs.
   }
   throw new Error("Anonymous access to the production apex was not denied");
 }
@@ -84,7 +74,6 @@ const JSON_ROUTES = [
   { path: "/api/build", keys: ["sha"] },
 ];
 
-// Each path must be a page in apps/web/src/routes (bin/test-smoke-acceptance.mjs).
 export const HTML_ROUTES = [
   { path: "/", marker: /NNTune/ },
   { path: "/signup", marker: /Get started|sign up/i },
@@ -161,7 +150,6 @@ function cancelBody(body) {
   try {
     void body?.cancel().catch(() => {});
   } catch {
-    // Cleanup must not replace the fixed probe diagnostic.
   }
 }
 
@@ -180,7 +168,6 @@ async function getText(url, headers, timeoutMs, byteLimit) {
   });
   const consume = async () => {
     const response = await fetch(url, { redirect: "manual", signal: controller.signal, headers });
-    // Also clean up a fetch implementation that resolves after abort.
     if (expired()) {
       cancelBody(response.body);
       throw new ProbeError("deadline");
@@ -212,7 +199,6 @@ async function getText(url, headers, timeoutMs, byteLimit) {
     return new TextDecoder().decode(bytes.subarray(0, length));
   };
   try {
-    // One race for the whole request, not one retained deadline handler per chunk.
     return await Promise.race([consume(), deadline]);
   } finally {
     clearTimeout(timer);
@@ -234,7 +220,6 @@ async function getJson(url, headers, timeoutMs) {
 }
 
 function probeDiagnostic(error) {
-  // Never inspect arbitrary exception messages, causes, names or response data.
   return error instanceof ProbeError ? error.message : "request failed";
 }
 

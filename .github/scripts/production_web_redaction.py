@@ -1,5 +1,3 @@
-"""Apply and require the protected production web Worker's non-versioned observability settings."""
-
 from decimal import Decimal
 import http.client
 import json
@@ -27,11 +25,10 @@ def reviewed_observability(path=WRANGLER):
 
 
 class OutcomeUnknown(Unavailable):
-    """The write may have committed: only the transport failed."""
+    pass
 
 
 def provider_patch(path, token, body):
-    # Fixed TLS origin, one JSON PATCH, no redirects, proxy, retries or response logs.
     conn, stage = http.client.HTTPSConnection(HOST, timeout=10), "connect"
     try:
         conn.connect()
@@ -45,10 +42,10 @@ def provider_patch(path, token, body):
             raw = read_response(stream, "settings")
     except (http.client.HTTPException, OSError, ValueError, Unavailable) as error:
         if isinstance(error, Unavailable) and str(error) != "provider-transport":
-            raise  # Denied or a non-200 status: the write was refused.
-        if stage == "connect":  # A refused connection or failed handshake sent nothing.
+            raise
+        if stage == "connect":
             raise Unavailable("provider-transport") from None
-        lost = stage == "read" and isinstance(error, (http.client.HTTPException, OSError))  # Reply timeout/reset.
+        lost = stage == "read" and isinstance(error, (http.client.HTTPException, OSError))
         raise OutcomeUnknown("provider-transport" if lost else "settings-unverified") from None
     finally:
         conn.close()
@@ -60,7 +57,6 @@ def provider_patch(path, token, body):
 
 
 def pinned(env, read):
-    """Return the account Workers path and token once the immutable Worker ID names nntune-web."""
     account, worker, token = (env.get(key) for key in (
         "CLOUDFLARE_ACCOUNT_ID", "WORKER_ID", "CLOUDFLARE_API_TOKEN",
     ))
@@ -80,7 +76,6 @@ def includes(actual, expected):
     if isinstance(actual, bool) or isinstance(expected, bool):
         return actual is expected
     if isinstance(actual, (int, float, Decimal)) and isinstance(expected, (int, float, Decimal)):
-        # The response decoder yields Decimal; TOML yields float. Compare decimal text.
         return Decimal(str(actual)) == Decimal(str(expected))
     return actual == expected
 
@@ -106,7 +101,6 @@ def apply(env, read=provider_result, patch=provider_patch, settings=None):
     except OutcomeUnknown as error:
         if str(error) != "provider-transport":
             raise
-        # A sent write whose response was lost may have committed: decide from a fresh read.
         try:
             result = read(path, token)
         except Unavailable:

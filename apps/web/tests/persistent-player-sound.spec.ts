@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
+import { queueSong, visitNewSongs } from './helpers/library-page.js';
 
 const key = 'nntune:sound-preference:v1';
 const tracks = [
@@ -11,7 +12,7 @@ async function openLibrary(page: Page) {
 	await mockLibraryAudio(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: tracks }));
 	await page.goto('/library/tracks');
-	await page.getByTestId('library-item').filter({ hasText: 'Sound A' }).click();
+	await queueSong(page.getByTestId('library-item').filter({ hasText: 'Sound A' }));
 	const player = page.getByRole('region', { name: 'Player', exact: true });
 	const audio = player.getByTestId('audio-player');
 	await expect(audio).toHaveAttribute('controls', '');
@@ -55,23 +56,23 @@ test('keyboard and native sound stay in sync across routes, replacement and relo
 	await expect(page.getByTestId('audio-player')).toHaveCount(1);
 	await page.getByTestId('shell-rail').getByRole('link', { name: 'Your Library overview', exact: true }).click();
 	await expect(page).toHaveURL(/\/library$/);
-	await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
+	await visitNewSongs(page);
 	await expect(page).toHaveURL(/\/library\/tracks$/);
 	expect(await old.evaluate((node) => node === document.querySelector('[data-testid="audio-player"]'))).toBe(true);
 
-	await page.getByTestId('library-item').filter({ hasText: 'Sound B' }).click();
+	await queueSong(page.getByTestId('library-item').filter({ hasText: 'Sound B' }));
 	await audio.evaluate((node: HTMLAudioElement) => {
 		node.volume = 0.37;
 		node.muted = false;
 		// Retire this element before its queued volumechange event can run.
-		document.querySelector<HTMLButtonElement>('[data-testid="player-next"]')!.click();
+		document.querySelector<HTMLButtonElement>('button[aria-label="Next track"]')!.click();
 	});
 	await expect(page.getByTestId('now-playing')).toContainText('Sound B');
 	await expect(audio).toHaveJSProperty('volume', 0.37);
 	await expect(audio).toHaveJSProperty('muted', false);
 	expect(await old.evaluate((node) => node.isConnected)).toBe(false);
 	await page.reload();
-	await page.getByTestId('library-item').filter({ hasText: 'Sound A' }).click();
+	await queueSong(page.getByTestId('library-item').filter({ hasText: 'Sound A' }));
 	await expect(volume).toHaveValue('37');
 	await expect(mute).toHaveAttribute('aria-pressed', 'false');
 });
@@ -92,7 +93,7 @@ test('restricted volume falls back to system controls and auth purge fences the 
 	expect(await stored(page)).toBeNull();
 	await mute.press('Space');
 	await expect(audio).toHaveJSProperty('muted', true);
-	await page.getByTestId('library-item').filter({ hasText: 'Sound B' }).click();
+	await queueSong(page.getByTestId('library-item').filter({ hasText: 'Sound B' }));
 	await player.getByRole('button', { name: 'Play', exact: true }).click();
 	await expect(player.getByRole('status').filter({ hasText: /^Playing$/ })).toBeVisible();
 	await audio.evaluate((node: HTMLAudioElement) => { node.currentTime = node.duration - 0.2; });

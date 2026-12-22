@@ -1,19 +1,8 @@
-# guards: required:migrations-staging
 name: migrations-staging
-
-# Whether production actually has a migration is verified against the
-# database itself: the production deploy's schema gate compares the
-# `schema_migrations` rows with migrations/manifest.toml (docs/ops.md,
-# "Migrations"). This secretless per-PR check covers the one
-# thing the database cannot know: pinned source lineage. Source history
-# never supplies applied proof; byte-identical applied aliases remain
-# separate, and differing historical rows must still fail the schema gate.
-# Required check; keep the JOB name `migrations-staging`.
 
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-    # A PR against a stack branch must not get a verdict reusable on main.
     branches: [main]
   # Required checks must report on merge_group; the queue run has no PR
   # file list, so it passes vacuously (renames were checked on the PR).
@@ -21,14 +10,14 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read # Read the PR file list to validate migration rename history.
+  pull-requests: read
 
 concurrency:
-  # The PR trigger excludes edited, so Dependabot metadata churn cannot cancel opened.
   group: migrations-staging-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.run_id) }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Required check: branch protection matches this job name.
   migrations-staging:
     name: migrations-staging
     outputs:
@@ -43,8 +32,6 @@ jobs:
       && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404'
       && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
     timeout-minutes: 5
-    # The data checkout has action-created Git config. Keep hooks and
-    # filesystem monitors disabled when inspecting or switching its commits.
     env:
       GIT_CONFIG_NOSYSTEM: '1'
       GIT_CONFIG_COUNT: '2'
@@ -73,8 +60,6 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          # Bootstrap from the runner-pinned merge's first parent. The
-          # resolver validates the checkout and both parents before output.
           git --no-replace-objects -C "$GITHUB_WORKSPACE/pr-data" cat-file blob \
             "$GITHUB_SHA^1:.github/scripts/migrations_base.py" |
             python3 -I - --root "$GITHUB_WORKSPACE/pr-data" >> "$GITHUB_OUTPUT"
@@ -85,7 +70,6 @@ jobs:
         env:
           GIT_CONFIG_GLOBAL: /dev/null
           BASE_SHA: ${{ steps.commits.outputs.base_sha }}
-        # Select the scanner on a diff error as well as a matching path.
         run: |
           if git --no-replace-objects -C "$GITHUB_WORKSPACE/pr-data" diff --quiet --no-ext-diff \
             "$BASE_SHA" "$GITHUB_SHA" -- \
@@ -108,8 +92,6 @@ jobs:
         env:
           GIT_CONFIG_GLOBAL: /dev/null
           HEAD_SHA: ${{ steps.commits.outputs.head_sha }}
-        # Data only. Keep the merge's full ancestry and leave the source
-        # head's manifest in place for the history checker.
         run: git --no-replace-objects -C "$GITHUB_WORKSPACE/pr-data" checkout --detach "$HEAD_SHA"
       - name: Collect pinned PR API evidence
         if: github.event_name == 'pull_request'
@@ -121,8 +103,6 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          # Each bracket retains the event identities. Git checks ancestry
-          # and migration equivalence when the API trails the tested parent.
           python3 -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from migration_snapshot import main; sys.exit(main())' \
             "$GITHUB_WORKSPACE/trusted-checker/.github/scripts" \
             --root "$GITHUB_WORKSPACE/pr-data" \
@@ -137,9 +117,6 @@ jobs:
           HEAD_SHA: ${{ steps.commits.outputs.head_sha }}
         run: |
           set -euo pipefail
-          # -I drops cwd, PYTHONPATH and user-site imports. Add only the
-          # first parent's module directory (checker + stdlib-only history).
-          # Missing trusted code or evidence fails; never fall back to PR code.
           python3 -I - "$GITHUB_WORKSPACE/trusted-checker/.github/scripts" \
             --root "$GITHUB_WORKSPACE/pr-data" \
             --integration-base --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" \
@@ -164,7 +141,6 @@ jobs:
             ${{ runner.temp }}/pr-files.json
             ${{ runner.temp }}/pr-validation.json
 
-  # Shadow scanner. Keep its verdict independent of the required lineage job.
   review-rules:
     needs: migrations-staging
     if: >-

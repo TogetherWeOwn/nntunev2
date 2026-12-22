@@ -50,7 +50,7 @@ test('the invited Library reload preserves the published title and duration', as
 
 	const libraryUrl = `${origin}${PRIVATE_MUSIC.library.path}`;
 	const row = page.getByTestId(PRIVATE_MUSIC.library.item).and(page.locator(`[data-id="${publication.trackId}"]`));
-	const title = row.getByRole('button', { name: publishedRow.title, exact: true });
+	const title = row.getByText(publishedRow.title, { exact: true });
 	const readSnapshot = () => page.evaluate(({ contextKey, snapshotKey }) => {
 		const context = sessionStorage.getItem(contextKey);
 		const snapshot = context && sessionStorage.getItem(`${snapshotKey}.${context}`);
@@ -63,7 +63,6 @@ test('the invited Library reload preserves the published title and duration', as
 	await expect(title).toBeVisible();
 	await expect.poll(readSnapshot).toMatchObject({ savedAt: firstLoadAt.toISOString(), items: [publishedRow] });
 
-	// A new snapshot timestamp proves the reload accepted a fresh listing with the same metadata.
 	const reloadAt = new Date('2026-01-01T12:01:00Z');
 	await page.clock.setFixedTime(reloadAt);
 	const [listing, navigation] = await Promise.all([

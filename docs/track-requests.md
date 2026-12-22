@@ -107,14 +107,17 @@ Request outcomes:
 - `409 account_deleting` on any member POST while the account is in
   deletion grace, even once ineligible. No rate slot is claimed.
 
-Admin routes keep the non-enumerable admin posture:
+Admin routes keep the non-enumerable admin posture. Each read below also
+answers the plain 404 while the owner's own account is being deleted, or when
+the API cannot check that:
 
 | Route | Purpose |
 |---|---|
 | `GET /v1/admin/track-requests` | Queue: open first, most supported first (200 rows), each with its `revision`, and `session_binding` |
 | `PUT /v1/admin/track-requests/{id}` `{status, expected_status, expected_revision}` | `open`, `fulfilled` or `declined`; audited as `track_request.status_changed`. Session-bound. `409 conflict` with nothing written when the current status is not `expected_status` or the revision is not `expected_revision` |
 | `GET /v1/admin/plan-features` | Every plan's `track_requests` switch, quota and `revision`, with `session_binding` |
-| `PUT /v1/admin/plan-features/{plan}/track_requests` `{enabled, monthly_quota, expected_revision}` | Edit one paid plan; quota 0–10000; audited as `plan_feature.changed`. Session-bound. `409 conflict` with nothing written when the revision is not `expected_revision` |
+| `PUT /v1/admin/plan-features/{plan}/track_requests` `{enabled, monthly_quota, expected_revision}` | Edit one paid plan; quota 0–10000 per billing period, or `-1` for unlimited; audited as `plan_feature.changed`. Session-bound. `409 conflict` with nothing written when the revision is not `expected_revision` |
+| `GET /v1/admin/track-request-usage/{user_id}` | One member's requests used, allowance and quota period `[period_start, period_end)`. Session-bound. `422` for an unknown member, since admin pages read 404 as a lost session. `limit` is `null` for every admin, a member on a `-1` plan, and a service account while `SERVICE_ACCOUNT_MONTHLY_REQUESTS` is `-1`; other service accounts show that variable's value. An admin who is not the owner also reads `null`, although the owner gate refuses them the member routes |
 
 Admin writes carry the revision the page last saw. Every status change,
 including the automatic fulfilment sweep, and every plan write bumps the
@@ -136,7 +139,7 @@ stage.
 Eligibility is the cookie rule, with one addition. A service account (a
 `service_accounts` row) may file whatever the owner gate or paid mode. It
 spends one unit per request like a member, against the API Worker var
-`SERVICE_ACCOUNT_MONTHLY_REQUESTS` (default 5000, `-1` unlimited; a value
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS` (Worker default 5000, `-1` unlimited, which the production deploy sets; a value
 that is not a whole number from -1 to 1000000 reads as the default) in the
 same quota window, with declined requests refunded. Calls stay limited to
 20 creates a minute, and the fulfilment queue's source budget bounds the
@@ -167,10 +170,7 @@ secret), `POST /v1/internal/service-credentials` (`{"user_id", "label"}`
 issues a 365-day key with exactly `library:read`, `stream:read` and
 `requests:write`; the secret is in that 201 body only) and
 `POST /v1/internal/service-credentials/revoke` (`{"user_id", "id"}`). Issue and
-revoke are audited under the owner. `POST /v1/internal/subsonic-credentials` (`{"label"}`) and
-`.../subsonic-credentials/revoke` (`{"id"}`) do the same for an apiKey of the configured owner, who passes the
-private-listening gate by role, so the operator can check `/rest` without a browser. The owner never plays through
-Subsonic, so add `"user_id"` of a service account to issue or revoke a key that can `stream`. `scripts/service_key.py` drives them: it
+revoke are audited under the owner. `scripts/service_key.py` drives them: it
 writes the secret to a 0600 file and can pipe it to `wrangler secret put`,
 and never prints it. Issue the new key, prove it, then revoke the old one.
 The `live-play-probe` workflow (manual, `main` only, `production` Environment)
@@ -215,18 +215,21 @@ succeeds and the track is simply not admitted.
 
 ### Ready requests play in full
 
-A member sees the album page, never the exact edition a request names, and
-fulfilment accepts any edition of the release group. So a release request is
-complete when each of its tracks has a playable match on that album page (same
-recording, or same title ignoring case), and a recording request when the
-recording is playable.
+Each edition of an album is its own page and plays only its own copies or
+copies from outside the album, never another edition's. So a release request is
+complete when each of its tracks has a playable match on the page of the edition
+it names (same recording, or same title ignoring case), and a recording request
+when the recording is playable anywhere.
 
 The cron checks every ready request on its first run of each hour
 (`request_fulfilment/ready_check.rs`). A release track that is not in the
 library is queued as a `follow-up.recording.<mbid>` job: no request is mapped
 to it, so nothing is charged, it yields the source slot to requested work, and
 it shares the hourly job budget. A follow-up that cannot be fetched stays
-`failed` with its reason and is not tried again.
+`failed` with its reason and is not tried again. A job whose target the source
+does not carry (reason `not_on_source`, shown to the owner as "Not available
+yet") is matched again after a week; `needs_review` is kept for a real doubt
+between candidates.
 
 Results are in the API Worker's logs, under one `trace_id` per run:
 

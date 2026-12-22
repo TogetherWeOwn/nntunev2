@@ -1,29 +1,9 @@
-# pg-env.sh -- translate DATABASE_URL into libpq PG* environment variables.
-#
 # DATABASE_URL arrives only via env/secret store and must never reach a
 # child process in argv (argv is world-readable, e.g. via `ps`). libpq
 # does not read DATABASE_URL, so callers source this file, run
 # configure_pg_env_from_database_url once, and then invoke plain `psql`
 # with no connection argument: host, port, user, database, password and
 # the TLS/timeout options below travel in the PG* environment instead.
-# The parser reads the URL from its own environment (never argv) and
-# prints only shell-quoted PG* assignments; error messages never echo
-# input-derived text (a refused parameter is named only when it is a
-# known libpq keyword with no PG* equivalent, fixed below).
-#
-# Precedence otherwise matches the old `psql "$DATABASE_URL"` form,
-# where a URI parameter overrides the corresponding PG* variable and an
-# unspecified parameter falls back to the environment: only parameters
-# the URI actually specifies are (re)set here. Service files are the
-# exception: libpq ranks explicit parameters above a service file and
-# a service file above PG* variables, so after translation a service
-# could silently replace the URL's host, database or TLS settings. A
-# `service` parameter, or an inherited PGSERVICE, is therefore refused
-# rather than silently redirected. A URI query parameter with no PG*
-# equivalent (and multi-host URIs) is likewise refused rather than
-# silently dropped. This restores the "never in argv" contract only; a
-# process environment is not a security boundary against same-UID
-# processes. Requires python3 on PATH.
 
 configure_pg_env_from_database_url() {
   local pg_assignments
@@ -103,12 +83,6 @@ ENV_FOR_PARAM = {
     "max_protocol_version": "PGMAXPROTOCOLVERSION",
 }
 
-# libpq keywords with no PG* environment equivalent. Only these fixed
-# names may appear in a refusal message: any other input-derived "key"
-# can be misparsed credential text (an unrecognised URI scheme reaches
-# the keyword parser with userinfo still attached; a raw '?' in a
-# password turns its tail into a query string), so its name is withheld
-# rather than printed to the job log.
 KNOWN_UNMAPPABLE = frozenset(
     [
         "fallback_application_name",
@@ -268,9 +242,6 @@ if url.startswith(("postgres://", "postgresql://")):
             fail(unmappable_message("query parameter", key))
         params[key] = dec(value)
 elif re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", url):
-    # A URI-shaped input with any other scheme (a driver-specific
-    # scheme, a typo) must not fall through to the keyword parser,
-    # where the text up to the first '=' still contains userinfo.
     fail(
         "DATABASE_URL URI scheme is not supported; "
         "use postgres:// or postgresql://"
@@ -291,7 +262,5 @@ PYEOF
     return 1
   fi
   eval "$pg_assignments"
-  # Nothing after this point needs the URL; drop it so a later edit
-  # cannot pass it to a child by accident.
   unset DATABASE_URL
 }

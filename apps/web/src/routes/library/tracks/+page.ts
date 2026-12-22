@@ -1,9 +1,8 @@
-/**
- * Library page loader. Client-rendered on purpose (`ssr = false`): the page
- * is session-gated, and the stale-snapshot fallback lives in tab-scoped
- * `sessionStorage`, which only exists in the browser. The component fetches `/api/library`
- * itself so an API outage can fall back to the cached snapshot instead of
- * rendering a blank list.
- */
+import { redirect } from '@sveltejs/kit';
+import type { PageLoad } from './$types';
 
 export const ssr = false;
+
+export const load: PageLoad = ({ url }) => {
+	if (url.searchParams.has('album') || url.searchParams.get('view') === 'albums') redirect(307, '/library');
+};

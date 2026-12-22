@@ -13,7 +13,6 @@ export type Collection = {
 	releaseGroupMbid?: string;
 };
 
-// The member catalogue returns at most 50 rows per endpoint, with no cursor.
 export const COLLECTION_LIMIT = 50;
 const MBID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 

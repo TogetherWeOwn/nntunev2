@@ -1,76 +1,3 @@
-//! Acceptance tests: privilege-change re-authentication with a fresh
-//! session id.
-//!
-//! TDD RED: these tests FAIL (compile error) until the build implements
-//! the contract below in `workers/api/src/session.rs`. The builder must
-//! NEVER edit this file.
-//!
-//! Failing command (this card):
-//!   `cargo test --manifest-path workers/api/Cargo.toml --test privilege_reauth_acceptance`
-//!
-//! Contract under test (implement exactly these items in `session.rs`;
-//! pure Rust, native + wasm32, no Worker runtime imports — same
-//! constraint as the rest of the crate):
-//!
-//! - `pub const PRIVILEGE_REAUTH_WINDOW_SECS: u64 = 600;` — privilege-gated
-//!   operations require authentication no older than 10 minutes. The age
-//!   is measured from `SessionClaims::created_at` (the immutable
-//!   authentication time), NEVER from `issued_at`: a refresh rotation
-//!   must not restore freshness.
-//! - `pub const REAUTH_REQUIRED_CODE: &str = "reauth_required";` — the
-//!   stable, user-facing error code the HTTP layer returns (in the
-//!   structured error envelope) when a privilege-gated op needs fresh
-//!   authentication. Reuse this code; do not invent a second one.
-//! - `SessionError::ReauthRequired` — new variant, distinct from
-//!   `SessionError::Invalid`, so the client can prompt for re-auth
-//!   instead of treating the session as dead. Plus:
-//!   `SessionError::code(&self) -> &'static str` (ReauthRequired maps to
-//!   `REAUTH_REQUIRED_CODE`; Invalid maps to any single stable code that
-//!   is NOT the re-auth code) and `SessionError::http_status(&self) ->
-//!   u16` (401 for both — mirror `LibraryError::http_status`).
-//!   `Display` stays generic: never leak why verification failed.
-//! - `pub fn require_fresh_session(keys: &SessionKeys<'_>, token: &str,
-//!   now: u64, record: &SessionRecord) -> Result<SessionClaims,
-//!   SessionError>` — the privilege gate. It MUST first run the full
-//!   `verify_stored_session` check (signature, row, counter, revocation,
-//!   expiry) and propagate any failure as `Invalid` — an unauthenticated
-//!   or revoked caller never receives the re-auth code (no oracle). Only
-//!   a session that is otherwise valid but whose authentication age
-//!   `now.saturating_sub(created_at)` exceeds
-//!   `PRIVILEGE_REAUTH_WINDOW_SECS` returns `ReauthRequired`. The
-//!   boundary is inclusive: age exactly equal to the window passes.
-//!   Privilege-gated handlers call this instead of
-//!   `verify_stored_session`; ordinary handlers are unchanged.
-//! - `pub struct ReauthenticatedSession { pub token: String,
-//!   pub new_record: SessionRecord, pub revoked_session_id: String,
-//!   pub revoked_user_id: String, pub revoked_rotation_counter: u64 }`
-//!   (`Debug + Clone`) with `revocation_claim()` returning the
-//!   conditional revocation claim, and
-//!   `pub fn reauthenticate_session(keys: &SessionKeys<'_>,
-//!   old_token: &str, now: u64, old_record: &SessionRecord,
-//!   proven_user_id: &str, ttl_secs: u64) ->
-//!   Result<ReauthenticatedSession, SessionError>`.
-//!   Call ONLY after the caller has completed a fresh authentication
-//!   proof (passkey/magic-link ceremony is out of scope here); the caller
-//!   MUST pass the user identity returned by the verified fresh proof.
-//!   It MUST `verify_stored_session` the old token first (any failure is
-//!   `Invalid`, nothing is minted), then reject an empty or mismatched
-//!   proof identity as `Invalid` (nothing is minted), then mint a NEW
-//!   session id under `keys.primary` only (never the rotation-window
-//!   previous secret), with `created_at == issued_at == now`,
-//!   `rotation_counter == 0` and the expiry rules of `issue_session`.
-//!   This is a pure prepare step, like `rotate_session`: the caller MUST,
-//!   in the SAME transaction, execute the conditional revocation claim
-//!   (`UPDATE sessions SET revoked = TRUE WHERE id = $1 AND user_id = $2
-//!   AND rotation_counter = $3 AND revoked = FALSE`), require exactly one
-//!   affected row, then INSERT `new_record`, commit, and only then send
-//!   the new cookie. Single-session revoke — never a logout-everywhere.
-//! - `workers/api/README.md` (Sessions bullet of the security contract)
-//!   documents the freshness window value (600 seconds / 10 minutes)
-//!   and the `reauth_required` code.
-//!
-//! Fixtures are synthetic only. No network, database, or secrets.
-
 use nntune_api::session::{
     self, SessionError, SessionKeys, SessionRecord, PRIVILEGE_REAUTH_WINDOW_SECS,
     REAUTH_REQUIRED_CODE,
@@ -95,7 +22,6 @@ fn record_for(claims: &session::SessionClaims) -> SessionRecord {
     }
 }
 
-/// A valid session issued at `NOW` with a one-hour TTL, plus its row.
 fn active_session() -> (String, SessionRecord) {
     let token = session::issue_session(SECRET, USER, NOW, 3600).expect("issue");
     let claims = session::verify_session(SECRET, &token, NOW).expect("verify");
@@ -122,13 +48,10 @@ fn freshness_window_and_reauth_code_are_the_documented_constants() {
 fn stale_session_rejected_with_reauth_code_while_ordinary_auth_still_passes() {
     let (token, row) = active_session();
     let stale_at = NOW + PRIVILEGE_REAUTH_WINDOW_SECS + 1;
-    // The session itself is still valid for ordinary operations ...
     assert!(
         session::verify_stored_session(&keys(), &token, stale_at, &row).is_ok(),
         "freshness is a privilege gate, not a second session expiry"
     );
-    // ... but a privilege-gated op demands re-authentication, with the
-    // documented code — not the generic invalid-session failure.
     let err = session::require_fresh_session(&keys(), &token, stale_at, &row)
         .expect_err("stale authentication must not authorize a privilege change");
     assert_eq!(err, SessionError::ReauthRequired);
@@ -138,9 +61,6 @@ fn stale_session_rejected_with_reauth_code_while_ordinary_auth_still_passes() {
 
 #[test]
 fn refresh_rotation_does_not_restore_freshness() {
-    // Freshness is measured from the immutable authentication time
-    // (`created_at`), preserved across rotations — refreshing a stale
-    // session must never launder it back into a fresh one.
     let (token, _row) = active_session();
     let rotated_at = NOW + PRIVILEGE_REAUTH_WINDOW_SECS + 300;
     let rotated =
@@ -160,14 +80,12 @@ fn refresh_rotation_does_not_restore_freshness() {
 fn invalid_sessions_never_receive_the_reauth_code() {
     let (token, row) = active_session();
     let stale_at = NOW + PRIVILEGE_REAUTH_WINDOW_SECS + 1;
-    // Tampered token.
     let mut tampered = token.clone();
     tampered.push('A');
     assert_eq!(
         session::require_fresh_session(&keys(), &tampered, stale_at, &row),
         Err(SessionError::Invalid)
     );
-    // Revoked row.
     let revoked = SessionRecord {
         revoked: true,
         ..row.clone()
@@ -176,7 +94,6 @@ fn invalid_sessions_never_receive_the_reauth_code() {
         session::require_fresh_session(&keys(), &token, stale_at, &revoked),
         Err(SessionError::Invalid)
     );
-    // Row for a different session.
     let foreign = SessionRecord {
         id: "other-session".into(),
         ..row.clone()
@@ -185,12 +102,10 @@ fn invalid_sessions_never_receive_the_reauth_code() {
         session::require_fresh_session(&keys(), &token, stale_at, &foreign),
         Err(SessionError::Invalid)
     );
-    // Expired session (past its own TTL): dead, not stale.
     assert_eq!(
         session::require_fresh_session(&keys(), &token, NOW + 3600, &row),
         Err(SessionError::Invalid)
     );
-    // Short/weak secret fails closed as Invalid, like every other entry.
     assert_eq!(
         session::require_fresh_session(&SessionKeys::single(b"short"), &token, NOW, &row),
         Err(SessionError::Invalid)
@@ -200,7 +115,7 @@ fn invalid_sessions_never_receive_the_reauth_code() {
 #[test]
 fn reauth_mints_new_session_id_and_resets_freshness() {
     let (old_token, old_row) = active_session();
-    let reauth_at = NOW + 1200; // stale for privilege ops, session still valid
+    let reauth_at = NOW + 1200;
     assert_eq!(
         session::require_fresh_session(&keys(), &old_token, reauth_at, &old_row),
         Err(SessionError::ReauthRequired),
@@ -210,7 +125,6 @@ fn reauth_mints_new_session_id_and_resets_freshness() {
         session::reauthenticate_session(&keys(), &old_token, reauth_at, &old_row, USER, 3600)
             .expect("re-authentication of a valid session mints a replacement");
 
-    // Exactly the old session — and only it — is slated for revocation.
     assert_eq!(reauthed.revoked_session_id, old_row.id);
     assert_eq!(reauthed.revoked_user_id, USER);
     assert_eq!(
@@ -227,7 +141,6 @@ fn reauth_mints_new_session_id_and_resets_freshness() {
     assert_eq!(claims.rotation_counter, 0);
     assert_eq!(claims.expires_at, reauth_at + 3600);
 
-    // The row to insert matches the new token exactly and starts live.
     assert_eq!(reauthed.new_record.id, claims.session_id);
     assert_eq!(reauthed.new_record.user_id, USER);
     assert_eq!(reauthed.new_record.created_at, reauth_at);
@@ -235,8 +148,6 @@ fn reauth_mints_new_session_id_and_resets_freshness() {
     assert_eq!(reauthed.new_record.rotation_counter, 0);
     assert!(!reauthed.new_record.revoked);
 
-    // The replacement passes the privilege gate now and at the boundary,
-    // and goes stale on the same schedule as any other session.
     assert!(session::require_fresh_session(
         &keys(),
         &reauthed.token,
@@ -265,7 +176,6 @@ fn reauth_mints_new_session_id_and_resets_freshness() {
 #[test]
 fn reauth_revokes_only_the_old_session_not_the_users_others() {
     let (old_token, old_row) = active_session();
-    // A second, independent session for the same user (another device).
     let (sibling_token, sibling_row) = active_session();
     assert_ne!(sibling_row.id, old_row.id);
 
@@ -279,7 +189,6 @@ fn reauth_revokes_only_the_old_session_not_the_users_others() {
     );
     assert_eq!(reauthed.revoked_user_id, USER);
 
-    // Caller applies the contract: revoke the old row, insert the new.
     let revoked_old = SessionRecord {
         revoked: true,
         ..old_row.clone()
@@ -294,12 +203,10 @@ fn reauth_revokes_only_the_old_session_not_the_users_others() {
         Err(SessionError::Invalid),
         "a revoked old id is Invalid at the gate, not re-auth-able"
     );
-    // The sibling session is untouched (not a logout-everywhere).
     assert!(
         session::verify_stored_session(&keys(), &sibling_token, reauth_at, &sibling_row).is_ok(),
         "the user's other session must survive a privilege re-auth"
     );
-    // And the replacement session is live.
     assert!(session::verify_stored_session(
         &keys(),
         &reauthed.token,
@@ -312,7 +219,6 @@ fn reauth_revokes_only_the_old_session_not_the_users_others() {
 #[test]
 fn reauth_rejects_invalid_revoked_or_expired_old_sessions() {
     let (token, row) = active_session();
-    // Revoked old row: nothing may be minted from a dead session.
     let revoked = SessionRecord {
         revoked: true,
         ..row.clone()
@@ -322,7 +228,6 @@ fn reauth_rejects_invalid_revoked_or_expired_old_sessions() {
             .unwrap_err(),
         SessionError::Invalid
     );
-    // Tampered old token.
     let mut tampered = token.clone();
     tampered.push('A');
     assert_eq!(
@@ -330,7 +235,6 @@ fn reauth_rejects_invalid_revoked_or_expired_old_sessions() {
             .unwrap_err(),
         SessionError::Invalid
     );
-    // Row belonging to another user (fixation / row-swap attempt).
     let foreign = SessionRecord {
         user_id: "other-user".into(),
         ..row.clone()
@@ -340,12 +244,10 @@ fn reauth_rejects_invalid_revoked_or_expired_old_sessions() {
             .unwrap_err(),
         SessionError::Invalid
     );
-    // Expired old session: the user must log in again, not re-auth in place.
     assert_eq!(
         session::reauthenticate_session(&keys(), &token, NOW + 3600, &row, USER, 3600).unwrap_err(),
         SessionError::Invalid
     );
-    // Short/weak secret fails closed.
     assert_eq!(
         session::reauthenticate_session(
             &SessionKeys::single(b"short"),
@@ -367,17 +269,12 @@ fn reauth_revocation_claim_is_conditional_update_requiring_one_row_before_insert
     let reauthed =
         session::reauthenticate_session(&keys(), &old_token, reauth_at, &old_row, USER, 3600)
             .expect("re-auth");
-    // The prepared claim binds the verified old row identity ...
     assert_eq!(reauthed.revoked_session_id, old_row.id);
     assert_eq!(reauthed.revoked_user_id, old_row.user_id);
     assert_eq!(
         reauthed.revoked_rotation_counter,
         u64::from(old_row.rotation_counter)
     );
-    // ... and the statement is a conditional UPDATE on id, user_id,
-    // rotation_counter with a revoked = FALSE guard. The caller MUST
-    // execute it in the SAME transaction as the INSERT of `new_record`,
-    // require exactly one affected row, and roll back otherwise.
     let claim = reauthed.revocation_claim();
     assert!(
         claim
@@ -403,9 +300,6 @@ fn reauth_revocation_claim_is_conditional_update_requiring_one_row_before_insert
 
 #[test]
 fn reauth_mints_under_primary_secret_in_rotation_window() {
-    // Mirror the refresh rule: a pre-cutover token may re-authenticate
-    // during a secret-rotation window, but the replacement is always
-    // signed with the primary secret.
     let primary: &[u8] = b"primary-secret-00000000000000000000";
     let previous: &[u8] = b"previous-secret-0000000000000000000";
     let window = SessionKeys::rotation(primary, previous);

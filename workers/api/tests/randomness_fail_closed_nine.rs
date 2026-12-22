@@ -1,76 +1,5 @@
-//! Randomness must fail closed at the nine named `getrandom` call sites
-//! (tests-only).
-//!
-//! Contract under test: none of the nine `getrandom` paths below may turn a
-//! randomness failure into a panic via `.expect(..)`. Each path must instead
-//! propagate the error to its caller (e.g. `?` / `.map_err(..)?`), so the
-//! request fails closed rather than the worker panicking (or, worse,
-//! continuing with unfilled buffers). Sites as of source SHA `b8e8f744`:
-//!
-//! - `workers/api/src/auth.rs:43`, `workers/api/src/auth.rs:291`
-//! - `workers/api/src/library.rs:127`
-//! - `workers/api/src/handlers.rs:929`
-//! - `workers/api/src/session.rs:83`
-//! - `workers/api/src/vault.rs:490`, `workers/api/src/vault.rs:514`
-//! - `workers/api/src/native_rest.rs:225`,
-//!   `workers/api/src/native_rest.rs:231`
-//!
-//! All nine currently read
-//! `getrandom::fill(..).expect("secure randomness unavailable")`, so this
-//! suite is RED on the unfixed tree (assertion failure listing the nine
-//! sites, not a compile error) and GREEN once the paired build propagates
-//! the error. Line numbers above are the pre-fix locations for orientation
-//! only; the assertions locate sites dynamically and never pin a line
-//! number, an error type, or a replacement spelling, so any honest
-//! error-propagating fix passes.
-//!
-//! Sensitivity (what each pin kills; implementation stays untouched):
-//!
-//! - keeping `.expect(..)` on any of the nine statements fails
-//!   `nine_named_files_no_expect_on_getrandom`, which lists every
-//!   offending `file:line` it finds;
-//! - moving the nine fills behind a shared helper that still panics fails
-//!   `crate_wide_no_expect_on_getrandom_including_ledger`: the scan covers
-//!   every `.rs` file under `src/`, not just the six named files, so
-//!   relocating the panic does not evade it;
-//! - swapping `.expect(..)` for `.unwrap()` / `.unwrap_or(..)` /
-//!   `.unwrap_or_else(..)` / `.unwrap_or_default()` (same panic, or a
-//!   silent fallback buffer) fails
-//!   `nine_named_files_no_unwrap_on_getrandom`;
-//! - deleting the randomness calls outright instead of propagating their
-//!   errors fails `crate_still_uses_getrandom`.
-//!
-//! The `scanner_*` self-tests pin the scan itself against synthetic
-//! sources: it flags same-line and multi-line `.expect(..)`, accepts `?`
-//! and `.map_err(..)?`, ignores `//` comment lines, and stops each
-//! statement window at its `;` so a later statement's `.expect(..)` is
-//! never charged to a `getrandom` call. The scan is spelling-insensitive:
-//! it strips comments/strings and anchors on the bare `getrandom` word
-//! token plus aliases bound to it, so a crate alias, an imported `fill`
-//! or a comment/whitespace-separated path is flagged exactly like a raw
-//! `getrandom::fill`, and a `;` inside a string cannot end a statement
-//! window early.
-//!
-//! Boundary: a tenth site in `workers/api/src/ledger.rs` (the
-//! idempotency-key mint) was once excluded from the crate-wide scan by
-//! name; that exclusion is lifted — the scan now covers `ledger.rs`
-//! like every other file, and `ledger_mint_shared_randomness` pins the
-//! mint's routing through the shared helper. Behavioral error-path
-//! tests (forcing an OS RNG failure) are out of scope: `getrandom`
-//! failure cannot be induced portably in a unit test, which is why the
-//! card specifies a source assertion. Tests only; no production code
-//! is touched.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --manifest-path workers/api/Cargo.toml --test randomness_fail_closed_nine
-//! ```
-
 use std::path::PathBuf;
 
-/// The six files holding the nine named call sites, relative to
-/// `workers/api/src/`.
 const NAMED_FILES: &[&str] = &[
     "auth.rs",
     "library.rs",
@@ -97,7 +26,6 @@ fn read_src(rel: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
 }
 
-/// Every `.rs` path under `dir`, recursively, sorted for stable messages.
 fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
     let entries =
         std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot list {}: {e}", dir.display()));
@@ -113,43 +41,14 @@ fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
     out.sort();
 }
 
-// --- Spelling-insensitive scan helpers ---------------------------------------
-//
-// The scanners below never match raw source text. They first blank comments
-// and string/char/raw-string contents with `strip_code_for_scan` (mirrored
-// from `strip_code_for_propagation_pin` in `src/random.rs`; tests cannot
-// reach that `#[cfg(test)]` helper, so keep the copies in sync), then anchor
-// on the bare `getrandom` word token. That makes the scans insensitive to
-// fmt-clean rewrites a raw `getrandom::` needle misses: a crate alias
-// (`use getrandom as gr; gr::fill(..)`), whitespace or a block comment
-// around the path separator (`getrandom /* entropy */ ::fill(..)`), and a
-// leading `::`. Statement windows are located on the stripped text, so a
-// `;` inside a string no longer terminates a statement early. Prose on
-// comment lines and inside strings stays invisible, as before.
-
-/// Identifier-continue for literal suffixes and raw identifiers
-/// (conservative XID-Continue: non-ASCII in code outside strings and
-/// comments only occurs in identifiers, and `is_alphanumeric` misses
-/// XID-Continue chars like U+203F and U+0301 that rustc eats as suffix).
 fn ident_continue(c: char) -> bool {
     c == '_' || c.is_alphanumeric() || !c.is_ascii()
 }
 
-/// Identifier-start for raw identifiers (`r#ident`, possibly multi-`#`).
 fn ident_start(c: char) -> bool {
     c == '_' || c.is_alphabetic() || !c.is_ascii()
 }
 
-/// True when the `r` at `chars[i]` starts a raw-string prefix at a token
-/// boundary (mirrors `rustc_lexer`): the maximal identifier-char run
-/// ending at this `r` must be exactly `r`, `br` or `cr` — a digit-led run
-/// like `1r` is excluded by the exact-run rule — and the char before that
-/// run must not be a quote, so a literal suffix (`"a"r`, `'a'r`) never
-/// counts as a raw prefix. The run walk uses [`ident_continue`] so
-/// XID-Continue suffixes (`"a"e<U+203F>r`) are read as one suffix, not
-/// as a bare `r`. Hash-closed raw suffixes (`r#"a"#r`) and raw
-/// identifiers (`r#r`) are handled by forward token consumption in the
-/// stripper, not by this backward check.
 fn is_raw_prefix_at(chars: &[char], i: usize) -> bool {
     let mut run_start = i;
     while run_start > 0 {
@@ -180,9 +79,6 @@ fn strip_code_for_scan(source: &str) -> String {
     while i < chars.len() {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
-        // Raw string `r#"..."#` / `r"..."` (and `br`/`cr` forms): `r` +
-        // hashes + `"` only at a token boundary, so a literal suffix `r`
-        // never blanks a following plain string with raw rules.
         if c == 'r' && (next == Some('"') || next == Some('#')) && is_raw_prefix_at(&chars, i) {
             let mut j = i + 1;
             let mut hashes = 0usize;
@@ -195,7 +91,6 @@ fn strip_code_for_scan(source: &str) -> String {
                     out.push(*ch);
                 }
                 i = j + 1;
-                // Blank the raw-string body; preserve newlines.
                 loop {
                     if i >= chars.len() {
                         break;
@@ -217,20 +112,12 @@ fn strip_code_for_scan(source: &str) -> String {
                     }
                     i += 1;
                 }
-                // Consume a following literal suffix (`r#"a"#r`) as part of
-                // this literal, so its trailing `r` never re-enters the
-                // raw branch with `#` before it.
                 while i < chars.len() && ident_continue(chars[i]) {
                     out.push(chars[i]);
                     i += 1;
                 }
                 continue;
             }
-            // Raw identifier `r#ident` (possibly multi-`#`): consume `r` +
-            // hashes + identifier as one token, so the identifier's
-            // trailing `r` (as in `r#r`) never re-enters the raw branch.
-            // Only bare `r` starts a raw identifier; `br`/`cr` + `#` is an
-            // identifier plus `#` and correctly falls through.
             if hashes >= 1 && chars.get(j).is_some_and(|&d| ident_start(d)) {
                 let mut run_start = i;
                 while run_start > 0 && ident_continue(chars[run_start - 1]) {
@@ -314,9 +201,6 @@ fn strip_code_for_scan(source: &str) -> String {
                 }
                 i += 1;
             }
-            // Consume a following literal suffix (`"a"e<U+203F>r`) as part
-            // of this literal, so its trailing `r` never re-enters the raw
-            // branch.
             while i < chars.len() && ident_continue(chars[i]) {
                 out.push(chars[i]);
                 i += 1;
@@ -324,14 +208,6 @@ fn strip_code_for_scan(source: &str) -> String {
             continue;
         }
         if c == '\'' {
-            // Char literal on one line: blank its body so a `?` inside
-            // cannot satisfy the scan. Non-escape bodies are exactly one
-            // character (quotes exactly 2 apart); a 2-3 char body is
-            // never a valid char, only a lifetime/label quote reaching
-            // a later quote (e.g. `break 'a "'...'"` spans exactly 4).
-            // Escape-led bodies (`'\..'`) are accepted at any width
-            // because lifetimes never contain a backslash. Lifetimes
-            // and labels fall through as plain code.
             let mut j = i + 1;
             let mut closed = false;
             while j < chars.len() && chars[j] != '\n' {
@@ -347,10 +223,6 @@ fn strip_code_for_scan(source: &str) -> String {
             }
             let escape_led = chars.get(i + 1).copied() == Some('\\');
             if closed && (j.saturating_sub(i) == 2 || escape_led) {
-                // Blank via the escape-aware lookahead endpoint `j`:
-                // rescanning for the first `'` would stop at an escaped
-                // quote (`'\''`) and reinterpret the real closer as a new
-                // char start, leaking a following string as code.
                 out.push('\'');
                 i += 1;
                 while i < j {
@@ -363,8 +235,6 @@ fn strip_code_for_scan(source: &str) -> String {
                 }
                 out.push('\'');
                 i += 1;
-                // Consume a following literal suffix as part of this char
-                // literal, mirroring the string branches.
                 while i < chars.len() && ident_continue(chars[i]) {
                     out.push(chars[i]);
                     i += 1;
@@ -381,10 +251,6 @@ fn strip_code_for_scan(source: &str) -> String {
     out
 }
 
-/// Byte offsets of every whole-word occurrence of `word` in `haystack`:
-/// the neighbouring characters (if any) must not continue an identifier,
-/// so `my_getrandom_x` never matches but `::getrandom`, `r#getrandom` and
-/// a bare `getrandom` in a `use` all do.
 fn word_indices(haystack: &str, word: &str) -> Vec<usize> {
     let chars: Vec<(usize, char)> = haystack.char_indices().collect();
     let want: Vec<char> = word.chars().collect();
@@ -405,21 +271,13 @@ fn word_indices(haystack: &str, word: &str) -> Vec<usize> {
     out
 }
 
-/// Whole-word `getrandom` tokens in the stripped code of `source`.
 fn getrandom_word_count(source: &str) -> usize {
     word_indices(&strip_code_for_scan(source), "getrandom").len()
 }
 
-/// Statement anchors for the offender scan: `getrandom` itself plus every
-/// alias a `use`/`extern crate` binds to it in this source (`use getrandom
-/// as gr;`, `use getrandom::fill as f;`, a bare `use getrandom::fill;`).
 fn getrandom_anchors(stripped: &str) -> Vec<String> {
-    let mut anchors = vec!["getrandom".to_string()];
+    let mut anchors = vec!["getrandom".to_string(), "secure_random_bytes".to_string()];
     for idx in word_indices(stripped, "getrandom") {
-        // Only an import binds an alias: the statement prefix before this
-        // occurrence (back to the previous `;`, `{` or `}`) must carry
-        // `use` or `extern`, so an unrelated `as` cast in a call statement
-        // never mints an anchor.
         let stmt_start = stripped[..idx].rfind([';', '{', '}']).map_or(0, |p| p + 1);
         let prefix = &stripped[stmt_start..idx];
         if word_indices(prefix, "use").is_empty() && word_indices(prefix, "extern").is_empty() {
@@ -438,7 +296,6 @@ fn getrandom_anchors(stripped: &str) -> Vec<String> {
                 anchors.push(alias);
             }
         } else {
-            // `use getrandom::fill;` imports the function under its own name.
             let flat: String = seg.chars().filter(|c| !c.is_whitespace()).collect();
             if flat == "::fill" && !anchors.iter().any(|a| a == "fill") {
                 anchors.push("fill".to_string());
@@ -448,15 +305,6 @@ fn getrandom_anchors(stripped: &str) -> Vec<String> {
     anchors
 }
 
-/// Scan `source` for `getrandom` statements whose text (from the anchor
-/// word up to the terminating `;`) contains any of `banned`. Anchors are
-/// the bare `getrandom` word plus any alias bound to it, located on the
-/// stripped text (comments and string contents blanked), so a crate
-/// alias or a comment/whitespace-separated path cannot evade the scan
-/// and a `;` inside a string cannot end the window early. Returns one
-/// `label:line: <statement>` string per offending statement, in source
-/// order, deduplicated by statement terminator. Prose about the old
-/// code cannot false-positive.
 fn getrandom_offenders(label: &str, source: &str, banned: &[&str]) -> Vec<String> {
     let stripped = strip_code_for_scan(source);
     let mut found: Vec<(usize, usize, String)> = Vec::new();
@@ -502,9 +350,6 @@ fn nine_named_files_no_unwrap_on_getrandom() {
 
 #[test]
 fn crate_wide_no_expect_on_getrandom_including_ledger() {
-    // Catches the nine fills being moved behind a shared helper that
-    // still panics: the whole crate is scanned, ledger.rs included —
-    // no file is excluded by name.
     let mut files = Vec::new();
     collect_rs_files(&src_dir(), &mut files);
     assert!(
@@ -535,8 +380,6 @@ fn crate_wide_no_expect_on_getrandom_including_ledger() {
 
 #[test]
 fn crate_still_uses_getrandom() {
-    // Anti-vacuity: removing the randomness calls instead of propagating
-    // their errors must not pass.
     let mut files = Vec::new();
     collect_rs_files(&src_dir(), &mut files);
     let uses = files.iter().any(|path| {
@@ -547,19 +390,12 @@ fn crate_still_uses_getrandom() {
     assert!(uses, "crate must still draw randomness via getrandom");
 }
 
-// --- Scanner self-tests: pin the scan against synthetic sources so the
-// --- suite's GREEN shape is proven without touching production code. ---
-
 #[test]
 fn scanner_flags_same_line_expect() {
     let src = r#"getrandom::fill(&mut b).expect("secure randomness unavailable");"#;
     let offenders = getrandom_offenders("x.rs", src, EXPECT_BAN);
     assert_eq!(offenders.len(), 1);
     assert!(offenders[0].starts_with("x.rs:1:"), "{offenders:?}");
-    // Spelling-insensitive families a raw `getrandom::` needle misses:
-    // a crate alias, an imported fill, a block comment or whitespace
-    // around the path separator, and a `;` inside a string before the
-    // banned combinator.
     for src in [
         "use getrandom as gr;\ngr::fill(&mut b).expect(\"probe\");",
         "use getrandom::fill as f;\nf(&mut b).expect(\"probe\");",

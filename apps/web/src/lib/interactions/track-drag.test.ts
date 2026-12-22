@@ -93,7 +93,6 @@ describe('track drag', () => {
 		expect(mod.droppedTrackDrag(externalEvent({ [TYPE]: 'forged' }))).toBeNull();
 		expect(mod.droppedTrackDrag(externalEvent({ [TYPE]: '' }))).toBeNull();
 		expect(mod.droppedTrackDrag({ dataTransfer: null } as unknown as DragEvent)).toBeNull();
-		// Type is visible during dragover (active) even though the token is unverified.
 		expect(mod.activeTrackDrag(externalEvent({ [TYPE]: 'forged' }))).not.toBeNull();
 	});
 

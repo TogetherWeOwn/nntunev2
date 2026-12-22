@@ -1,52 +1,18 @@
-//! Newznab search for the admin-ingest indexer.
-//!
-//! ADMIN-INGEST-ONLY BOUNDARY. The base URL is operator configuration for
-//! the admin-ingest path, never a user-supplied value. Raw indexer keys
-//! are service-held admin-ingest secrets: they live in the admin-ingest
-//! secret path, never in repo, logs, or API bodies, and never in a user
-//! vault.
-//!
-//! - [`build_search_url`] builds the query URL **without** the key.
-//! - [`inject_api_key`] adds `&apikey=` server-side from the service-held
-//!   admin-ingest key, at request time only.
-//! - [`redact_api_key`] scrubs the key for logs. Log the redacted URL only.
-//! - `http://` indexer URLs are refused: the key would travel in cleartext.
-
-/// Documented worker/API error code for a stale *indexer* API key (S7).
-/// Deliberately distinct from the NNTP provider's `provider_auth_expired`
-/// (`nntune-core`, `workers/api`, `workers/stream`): the two secrets are
-/// rotated through different operator paths, and provider rotation
-/// preserves the indexer key verbatim. Remediation is operator rotation
-/// through the admin-ingest secret path, never a user prompt: there is no
-/// user re-entry flow. Safe to log and to return in error bodies.
 pub const INDEXER_AUTH_EXPIRED_CODE: &str = "indexer_auth_expired";
 
-/// True when an indexer HTTP status means the stored API key was rejected
-/// (S7). Only 401 maps here: 403 from an indexer is routinely a rate
-/// limit, WAF, or blocked account rather than a bad key, so it must not
-/// be read as a stale key. Every other status stays a generic failure.
-/// The caller returns [`INDEXER_AUTH_EXPIRED_CODE`] and MUST NOT include
-/// the key, the URL, or the upstream body.
+/// Only 401 maps here: 403 from an indexer is routinely a rate limit, WAF,
+/// or blocked account rather than a bad key, so it must not be read as a
+/// stale key.
 pub fn is_indexer_auth_failure(http_status: u16) -> bool {
     http_status == 401
 }
 
-/// Newznab search caps for one request.
 pub const MAX_LIMIT: u32 = 100;
-/// Music-only search (`t=music`); the pipeline ingests audio releases.
 pub const SEARCH_TYPE: &str = "music";
-/// Upper bound on requested categories per search: the requested list is sent
-/// as one comma-delimited `&cat=` value (Newznab MUSIC-SEARCH union) on the
-/// outbound URL, so an unbounded list is an unbounded URL. Routes reject
-/// larger lists with 400 before anything is built or enqueued.
 pub const MAX_CATEGORIES: usize = 16;
-/// Upper bound on the requested page (0-based). With [`MAX_LIMIT`] this caps
-/// the offset at 10_000 rows; routes reject larger pages with 400.
 pub const MAX_PAGE: u32 = 100;
-/// Largest offset [`build_search_url`] accepts (`MAX_PAGE * MAX_LIMIT`).
 pub const MAX_OFFSET: u32 = MAX_PAGE * MAX_LIMIT;
 
-/// Query parameters for one Newznab search.
 pub struct SearchParams<'a> {
     pub base_url: &'a str,
     pub query: &'a str,
@@ -55,7 +21,6 @@ pub struct SearchParams<'a> {
     pub offset: u32,
 }
 
-/// Percent-encode a query value (RFC 3986 unreserved set stays bare).
 pub fn percent_encode(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for b in raw.bytes() {
@@ -68,10 +33,6 @@ pub fn percent_encode(raw: &str) -> String {
     out
 }
 
-/// Validate an HTTPS origin and optional path for Newznab requests.
-///
-/// Credentials, queries and fragments are refused so the endpoint can be
-/// composed before the service key is appended.
 fn check_base_url(base_url: &str) -> Result<&str, &'static str> {
     if !base_url.starts_with("https://") {
         return Err("indexer base url must be https");
@@ -96,17 +57,6 @@ fn check_base_url(base_url: &str) -> Result<&str, &'static str> {
     Ok(base_url.trim_end_matches('/'))
 }
 
-/// Endpoint for a validated base URL: a base whose final path segment is
-/// exactly `api` (lowercase) already ends at the Newznab endpoint and is
-/// preserved verbatim, so a saved `https://host/api` never becomes
-/// `/api/api`. Every other base gains exactly one `/api` segment, which
-/// composes deployment prefixes (`/newznab` -> `/newznab/api`) while leaving
-/// deeper paths otherwise untouched.
-///
-/// Only an exact, lowercase, final `api` segment counts: `capi`, `apiary`,
-/// `apis`, `API`, a non-final `/api/…`, and an `api` host label all still
-/// gain `/api`. The input must already be trimmed of trailing slashes (see
-/// [`check_base_url`]).
 fn endpoint_for_base(base: &str) -> String {
     let after_scheme = &base["https://".len()..];
     match after_scheme.find('/') {
@@ -122,14 +72,6 @@ fn endpoint_for_base(base: &str) -> String {
     }
 }
 
-/// Build the `https://{indexer}/api?...` query URL **without** the key.
-///
-/// `params.base_url` is operator configuration for the admin-ingest path,
-/// never a user-supplied value: a user-supplied base URL must never be
-/// fetched server-side. A configured base URL that already ends at the API
-/// endpoint is preserved (see [`endpoint_for_base`]); otherwise one `/api`
-/// segment is appended. Returns an error for empty queries, out-of-range
-/// limits, http URLs, and credential-embedding hosts.
 pub fn build_search_url(params: &SearchParams<'_>) -> Result<String, &'static str> {
     let base = check_base_url(params.base_url)?;
     let q = params.query.trim();
@@ -167,11 +109,6 @@ pub fn build_search_url(params: &SearchParams<'_>) -> Result<String, &'static st
     Ok(url)
 }
 
-/// Append the service-held admin-ingest key to a keyless HTTPS search URL.
-///
-/// The key must be 1 to 1024 UTF-8 bytes and come from the admin-ingest
-/// secret path, never from user input or a user vault. Never log the
-/// resulting URL.
 pub fn inject_api_key(url_without_key: &str, api_key: &str) -> Result<String, &'static str> {
     if api_key.is_empty() || api_key.len() > 1024 {
         return Err("api key must be 1..=1024 bytes");
@@ -183,14 +120,7 @@ pub fn inject_api_key(url_without_key: &str, api_key: &str) -> Result<String, &'
     ))
 }
 
-/// Scrub every `apikey=` value for logs and error messages.
-///
-/// Case-insensitive (`apikey=`, `APIKEY=`, …) and global: a composed URL can
-/// hold more than one key parameter, and leaving any of them scrubs nothing.
-/// The parameter names keep their original case; only the values become `***`.
 pub fn redact_api_key(url_with_key: &str) -> String {
-    // `apikey=` is ASCII, so byte offsets in the lowercased copy line up with
-    // the original.
     let lower = url_with_key.to_ascii_lowercase();
     if !lower.contains("apikey=") {
         return url_with_key.to_string();
@@ -235,7 +165,6 @@ fn check_keyless_search_url(raw: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Offset for `page` (0-based) with a row `limit`, saturating on overflow.
 pub fn page_offset(page: u32, limit: u32) -> u32 {
     page.saturating_mul(limit)
 }
@@ -256,10 +185,6 @@ mod tests {
 
     #[test]
     fn search_url_counts_query_scalars_not_utf8_bytes_and_percent_encodes() {
-        // The contract is `1..=200 chars`: U+00E9 is one Unicode scalar
-        // but two UTF-8 bytes, so 200 of them (400 bytes) must build a
-        // URL and 201 must fail. A byte-length check rejects the 200 case.
-        // `build_search_url` is pure, so this makes no network request.
         let exact = "\u{e9}".repeat(200);
         let over = "\u{e9}".repeat(201);
         assert_eq!(exact.chars().count(), 200);
@@ -267,8 +192,6 @@ mod tests {
         assert_eq!(over.chars().count(), 201);
         let url = build_search_url(&params("https://indexer.example", &exact))
             .expect("200 scalars must be accepted");
-        // The accepted query is percent-encoded as its UTF-8 bytes
-        // (U+00E9 is 0xC3 0xA9); no raw query text reaches the URL.
         assert!(
             url.contains(&format!("q={}&limit=25&offset=0", "%C3%A9".repeat(200))),
             "unexpected url: {url}"
@@ -278,7 +201,6 @@ mod tests {
             build_search_url(&params("https://indexer.example", &over)).err(),
             Some("query must be 1..=200 chars")
         );
-        // The ASCII boundary is unchanged (scalars == bytes).
         let ascii = build_search_url(&params("https://indexer.example", &"x".repeat(200)))
             .expect("200 ASCII chars must be accepted");
         assert!(ascii.contains(&format!("q={}&limit=25", "x".repeat(200))));
@@ -286,8 +208,6 @@ mod tests {
             build_search_url(&params("https://indexer.example", &"x".repeat(201))).err(),
             Some("query must be 1..=200 chars")
         );
-        // Trimming happens before counting and encoding: a padded query
-        // builds the same URL as the bare one; padded over-limit fails.
         let padded = build_search_url(&params("https://indexer.example", &format!("  {exact}  ")))
             .expect("padding must not count toward the limit");
         assert_eq!(padded, url);
@@ -299,8 +219,6 @@ mod tests {
 
     #[test]
     fn base_url_rejects_query_fragment_and_whitespace() {
-        // A pasted URL carrying its own query would smuggle a key past the
-        // vault flow and malform /api; a fragment would swallow the query.
         assert!(build_search_url(&params("https://indexer.example?apikey=x", "x")).is_err());
         assert!(build_search_url(&params("https://indexer.example/api?t=music", "x")).is_err());
         assert!(build_search_url(&params("https://indexer.example#frag", "x")).is_err());

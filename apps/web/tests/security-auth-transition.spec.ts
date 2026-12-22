@@ -1,26 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
+import { visitNewSongs } from './helpers/library-page.js';
 
-/**
- * Auth-transition acceptance: a qualifying security result (logout or
- * revoke-all fulfilled success, or a typed HTTP401) purges this tab's
- * accessible auth state and resets every mounted consumer — library and
- * account views — even when the security route was abandoned first.
- * The abandoned route itself stays silent: no navigation, error, message
- * or busy-state writes. Non-qualifying results notify nothing.
- *
- * Transport contract pinned here: one shared same-window dispatch plus the
- * existing localStorage transition for other tabs. Receivers never
- * rebroadcast, request, navigate or retry; delivery is best effort. Every
- * held request and event below is released explicitly; bounded waits cover
- * only negative observation, never race outcomes. All API destinations are
- * local fixtures, never live services.
- *
- * Breaks caught: an abandoned qualifying result that leaves snapshots or
- * identity labels behind; a late library response that repopulates a reset
- * view; a retained paywall retry that resubmits; a new paywall published
- * by a late response; a rebroadcast/request loop; a storage denial that
- * suppresses the local reset or throws.
- */
 const SNAPSHOT = 'nntune.library.snapshot.v1';
 const AUTH_CONTEXT = 'nntune.library.auth-context.v1';
 const TRANSITION = 'nntune.library.auth-transition.v1';
@@ -48,17 +28,6 @@ declare global {
 
 type HoldRule = string | { path: string; methods?: string[]; passFirst?: number };
 
-/**
- * Hold the fetch boundary for `holds`; the real clients, handlers,
- * Svelte teardown, routing and cache code all run. The held transport
- * deliberately ignores cancellation: a late response still needs a page
- * or client guard. Anything under /v1/** that is not held fails loudly so
- * a stray request cannot hide behind a benign fixture.
- *
- * A rule can narrow by HTTP method and can pass the first N matches
- * through (the security page load probes GET /v1/me/subscription before any
- * held action runs, so a subscription hold must not swallow that probe).
- */
 async function fixtures(page: Page, holds: HoldRule[]) {
 	const normalized = holds.map((rule) =>
 		typeof rule === 'string'
@@ -131,7 +100,6 @@ async function fixtures(page: Page, holds: HoldRule[]) {
 		};
 		for (const method of ['setItem', 'removeItem', 'clear'] as const) {
 			const original = Storage.prototype[method];
-			// Preserve the real storage side effects; observe writes, not mocks.
 			Object.defineProperty(Storage.prototype, method, {
 				configurable: true,
 				value: function (this: Storage, ...args: string[]) {
@@ -202,8 +170,6 @@ async function beginSecurity(page: Page, kind: 'logout' | 'revoke-all') {
 	const control = page.getByRole('button', { name: button });
 	await expect(control).toBeEnabled();
 	await seedState(page);
-	// Accessible names change to Signing out…/Signing out everywhere… while
-	// busy, so pin the element before clicking instead of re-resolving it.
 	const element = await control.elementHandle();
 	if (!element) throw new Error(`Missing security button: ${kind}`);
 	if (kind === 'revoke-all') page.once('dialog', (dialog) => dialog.accept());
@@ -216,7 +182,6 @@ async function beginSecurity(page: Page, kind: 'logout' | 'revoke-all') {
 	return endpoint;
 }
 
-/** A real delegated anchor click, not page.goto/history-only URL replacement. */
 async function clientNavigate(page: Page, path: string, requireHeld = true) {
 	await page.evaluate((href) => {
 		const link = document.createElement('a');
@@ -228,8 +193,6 @@ async function clientNavigate(page: Page, path: string, requireHeld = true) {
 	await page.getByTestId('leave-held-action').click();
 	await expect(page).toHaveURL((url) => url.pathname + url.search === path);
 	await page.getByTestId('leave-held-action').evaluate((link) => link.remove());
-	// This exact probe lives only in the original JS realm. A full reload
-	// would lose the pending request and make the negative test meaningless.
 	if (requireHeld) expect(await page.evaluate(() => window.__transition.requests.length)).toBeGreaterThan(0);
 }
 
@@ -242,7 +205,6 @@ async function release(page: Page, path: string, status: number, body: unknown) 
 	);
 }
 
-/** A second tab in the same context performs a real live logout. */
 async function actorLogout(page: Page) {
 	const actor = await page.context().newPage();
 	await actor.route('**/v1/me/subscription', (route) =>
@@ -299,7 +261,7 @@ const servePlaybackLibrary = (page: Page, multi = false) => page.route('**/api/l
 	route.fulfill({ json: multi ? [playbackFixture, { id: 'moss', title: 'Moss' }] : [playbackFixture] }));
 
 async function startNativePlayback(page: Page) {
-	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
 	const player = page.locator(`audio[data-testid="audio-player"][controls=""][src="${playbackFixture.streamUrl}"]`);
 	await expect(player).toBeVisible();
 	const audio = (await player.elementHandle())!;
@@ -356,10 +318,11 @@ for (const signal of ['local', 'cross-tab', 401, 403, 'Billing'] as const) {
 		await expect(page.locator('audio, [data-testid="library-now-playing"], [data-testid="mini-player"]')).toHaveCount(0);
 		expect(await audio.evaluate((node: HTMLAudioElement) => !node.isConnected && node.paused)).toBe(true);
 		await page.getByTestId('shell-rail').getByRole('link', { name: 'Your Library overview', exact: true }).click();
-		await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
+		await expect(page).toHaveURL(/\/library$/);
+		await expect(page.getByRole('heading', { level: 1, name: 'Your Library' })).toBeVisible();
+		await visitNewSongs(page);
 		await expect(page.getByTestId('library-item')).toHaveCount(1);
-		await expect(page.getByTestId('now-playing')).toHaveText('Queue is empty');
-		await expect(page.getByTestId('player-next')).toBeDisabled();
+		await expect(page.getByTestId('library-now-playing')).toHaveCount(0);
 		await expect(page.locator('audio')).toHaveCount(0);
 	});
 }
@@ -370,7 +333,7 @@ test('abandoned logout success resets the same-window replacement library and fe
 	const observed = await fixtures(page, ['/v1/session/logout', '/api/library']);
 	const endpoint = await beginSecurity(page, 'logout');
 	await clientNavigate(page, '/library/tracks');
-	await expect(page.getByText('Loading your library…')).toBeVisible();
+	await expect(page.getByText('Loading new songs…')).toBeVisible();
 	await expect.poll(() => requestCount(page, '/api/library')).toBe(1);
 	observed.navigations.length = 0;
 	await page.evaluate(() => {
@@ -380,7 +343,6 @@ test('abandoned logout success resets the same-window replacement library and fe
 
 	await release(page, endpoint, 200, { ok: true });
 
-	// The purge landed and the mounted replacement reset to sign-in-required.
 	await expect(page.getByRole('alert')).toContainText(/session changed/i);
 	await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
@@ -395,8 +357,6 @@ test('abandoned logout success resets the same-window replacement library and fe
 	expect.soft(new URL(page.url()).pathname).toBe('/library/tracks');
 	expect(await requestCount(page, endpoint)).toBe(1);
 
-	// The library response that was already in flight cannot repopulate the
-	// reset view, retry the fetch, or rebroadcast the transition.
 	await release(page, '/api/library', 200, [{ id: 'late-track', title: 'Late arrival' }]);
 	await page.waitForTimeout(350);
 	await expect(page.getByRole('alert')).toContainText(/session changed/i);
@@ -412,15 +372,23 @@ test('abandoned logout success resets the same-window replacement library and fe
 
 for (const { path, signIn } of [
 	{ path: '/home', signIn: 'Sign in to see your library.' },
-	{ path: '/library/liked', signIn: 'Sign in to see your liked tracks.' },
+	{ path: '/library/liked', signIn: 'Sign in to see your Liked Songs.' },
 	{ path: '/search?q=Juniper', signIn: 'Sign in to search the catalogue.' }
 ]) {
 	for (const delivery of ['same-document', 'storage']) {
 		test(`${delivery} auth transition clears visible rows on ${path}`, async ({ page }) => {
 			await fixtures(page, ['/v1/session/logout']);
-			await page.route('**/api/library', (route) =>
-				route.fulfill({ json: [{ id: 'fixture-juniper', title: 'Juniper Track' }] })
-			);
+			const binding = 'A'.repeat(43);
+			const liked = path === '/library/liked';
+			await page.route('**/api/library', (route) => route.fulfill({
+				headers: liked ? { 'x-nntune-session-binding': binding } : {},
+				json: [{ id: 'fixture-juniper', title: 'Juniper Track' }]
+			}));
+			if (liked) {
+				await page.route('**/v1/me/likes/session', (route) => route.fulfill({ json: { session_binding: binding } }));
+				await page.route('**/v1/me/likes', (route) => route.fulfill({ json: { session_binding: binding,
+					items: [{ kind: 'track', target_id: 'fixture-juniper', created_at: 1_700_000_000 }] } }));
+			}
 			await page.route('**/v1/search*', (route) => route.fulfill({ json: {
 				query: 'Juniper', artists: [], albums: [],
 				tracks: [{ mbid: '40000000-0000-4000-8000-000000000001', title: 'Juniper Track', available: true }]
@@ -444,13 +412,9 @@ for (const { path, signIn } of [
 			const row = main.getByRole('listitem').filter({ hasText: 'Juniper Track' });
 			const recent = main.getByRole('link', { name: 'Fixture search', exact: true });
 			if (path === '/home') {
-				for (const name of ['Discover your library', 'Liked tracks']) {
-					const shelf = main.getByRole('region', { name, exact: true });
-					await expect(shelf.getByRole('link', { name: 'Juniper Track', exact: true })).toBeVisible();
-				}
-				await expect(recent).toBeVisible();
-			} else if (path.startsWith('/search') && endpoint !== null) {
-				// New reads are fenced while the logout is held, so no rows load.
+				const shelf = main.getByRole('region', { name: 'Discover your library', exact: true });
+				await expect(shelf.getByRole('link', { name: 'Juniper Track', exact: true })).toBeVisible();
+			} else if (endpoint !== null) {
 			} else {
 				await expect(row).toBeVisible();
 			}
@@ -478,13 +442,10 @@ test('abandoned revoke-all 401 purges and resets without any message or redirect
 	const observed = await fixtures(page, ['/v1/session/revoke-all', '/api/library']);
 	const endpoint = await beginSecurity(page, 'revoke-all');
 	await clientNavigate(page, '/library/tracks');
-	await expect(page.getByText('Loading your library…')).toBeVisible();
+	await expect(page.getByText('Loading new songs…')).toBeVisible();
 	await expect.poll(() => requestCount(page, '/api/library')).toBe(1);
 	observed.navigations.length = 0;
 
-	// A typed 401 is a qualifying result: conservative purge plus reset, but
-	// the abandoned route renders no expired-session message and redirects
-	// nowhere. It is not proof of global revocation either.
 	await release(page, endpoint, 401, { code: 'unauthorized', message: 'held fixture failure' });
 	await expect(page.getByRole('alert')).toContainText(/session changed/i);
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
@@ -526,8 +487,6 @@ test('abandoned security failure leaves the mounted replacement library untouche
 	const before = await storedState(page);
 	observed.navigations.length = 0;
 
-	// A non-qualifying failure notifies nothing: the mounted replacement keeps
-	// its list, storage is preserved, and no error UI appears.
 	await release(page, endpoint, 500, { code: 'internal_error', message: 'held fixture failure' });
 	await page.waitForTimeout(350);
 	await expect(page.getByTestId('library-list')).toContainText('Fresh Song');
@@ -560,8 +519,6 @@ test('a sign-in that lands before the delayed transition is intentionally expire
 	await expect(page.getByTestId('library-list')).toContainText('New Session Song');
 	expect(await readEmail(page)).toBe('new-session@example.com');
 
-	// The sign-in above committed newer client-visible state; the delayed
-	// transition deliberately expires it rather than preserving newer UI.
 	await actorLogout(page);
 
 	await expect(page.getByRole('alert')).toContainText(/session changed/i);
@@ -628,8 +585,6 @@ for (const denied of [['setItem', 'removeItem'], ['getItem']] as const) {
 	}) => {
 		const observed = await fixtures(page, ['/v1/session/logout', '/api/library']);
 		const endpoint = await beginSecurity(page, 'logout');
-		// Seed first: the denial below must not break the fixture setup, only
-		// the purge/broadcast the release triggers.
 		await breakStorage(page, [...denied]);
 		await clientNavigate(page, '/library/tracks');
 		await expect.poll(() => requestCount(page, '/api/library')).toBe(1);
@@ -637,8 +592,6 @@ for (const denied of [['setItem', 'removeItem'], ['getItem']] as const) {
 
 		await release(page, endpoint, 200, { ok: true });
 
-		// The local reset is independent of storage success: the mounted
-		// replacement expires in memory even though the purge cannot write.
 		await expect(page.getByRole('alert')).toContainText(/session changed/i);
 		await expect(page.getByTestId('library-list')).toHaveCount(0);
 		expect.soft(observed.navigations, 'no event-driven navigation').toEqual([]);

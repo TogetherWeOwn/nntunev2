@@ -90,13 +90,7 @@ export async function installApprovedDesignFixture(page: Page): Promise<void> {
 
 export async function prepareApprovedDesignPlayback(page: Page): Promise<void> {
 	const main = page.getByRole('main');
-	await main.getByRole('button', { name: 'Play Northern Drift', exact: true }).click();
-	await main.getByRole('button', { name: 'Select', exact: true }).click();
-	for (const title of ['Glass Harbor', 'Night Train to Bergen', 'Velvet Static', 'Low Tide']) {
-		await main.getByRole('checkbox', { name: `Select ${title}`, exact: true }).check();
-	}
-	await main.getByRole('button', { name: 'Add to queue', exact: true }).click();
-	await main.getByRole('button', { name: 'Done', exact: true }).click();
+	await main.getByRole('button', { name: 'Play New on NNTune', exact: true }).click();
 	await page.waitForFunction(() => {
 		const audio = document.querySelector('audio');
 		return audio && audio.readyState >= HTMLMediaElement.HAVE_METADATA && audio.duration === 272;

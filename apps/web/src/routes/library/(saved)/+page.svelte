@@ -1,44 +1,71 @@
 <script lang="ts">
 	import '#lib/design/signed-in.css';
+	import { SvelteSet } from 'svelte/reactivity';
+	import Icon from '#lib/design/Icon.svelte';
+	import ContextMenu from '#lib/interactions/ContextMenu.svelte';
+	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '#lib/interactions/context-menu.js';
 	import Artwork from '#lib/player/Artwork.svelte';
+	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
-	import { saved, type SavedItem, type SavedKind } from '#lib/library/saved.svelte.js';
+	import { likedCount } from '#lib/library/liked-count.svelte.js';
+	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
+	import { createFolder, createPlaylistAndOpen, folderActions, playlistActions } from '#lib/library/playlist-menu.js';
+	import { saved } from '#lib/library/saved.svelte.js';
+	import { FILTER_LABELS, groupLibrary, playlistItem, type LibraryItem, type LibraryKind } from '#lib/shell/library-sidebar.js';
+	import { onMount } from 'svelte';
 
-	const filters: { id: SavedKind | 'all'; label: string }[] = [
-		{ id: 'all', label: 'All' },
-		{ id: 'playlist', label: 'Playlists' },
-		{ id: 'album', label: 'Albums' },
-		{ id: 'artist', label: 'Artists' }
-	];
-	const hrefs: Record<SavedKind, string> = { album: '/album/', artist: '/artist/', playlist: '/playlist/' };
-	const kindLabel: Record<SavedKind, string> = { album: 'Album', artist: 'Artist', playlist: 'Playlist' };
-	const sorts = {
-		recent: { label: 'Recently saved', compare: (a: SavedItem, b: SavedItem) => b.savedAt - a.savedAt },
-		title: { label: 'Title A to Z', compare: (a: SavedItem, b: SavedItem) => a.title.localeCompare(b.title) }
-	};
+	const filters: { id: LibraryKind | 'all'; label: string }[] = [{ id: 'all', label: 'All' }, ...Object.entries(FILTER_LABELS).map(([id, label]) => ({ id: id as LibraryKind, label }))];
+	const hrefs: Record<LibraryKind, string> = { album: '/album/', artist: '/artist/', playlist: '/playlist/' };
+	const kindLabel: Record<LibraryKind, string> = { album: 'Album', artist: 'Artist', playlist: 'Playlist' };
+	const sorts = { recent: { label: 'Recently saved', by: 'added' }, title: { label: 'Title A to Z', by: 'alphabetical' } } as const;
 
-	let filter = $state<SavedKind | 'all'>('all');
+	let filter = $state<LibraryKind | 'all'>('all');
 	let sort = $state<keyof typeof sorts>('recent');
 	let layout = $state<'grid' | 'list'>('grid');
+	let menu = $state.raw<MenuRequest | null>(null);
+	const openFolders = new SvelteSet<string>();
 
-	const likedSongs = { key: 'liked', title: 'Liked Songs', lines: ['Playlist · Your favorites'], art: null, href: '/library/liked', round: false };
-	const entries = $derived([
-		...(filter === 'all' || filter === 'playlist' ? [likedSongs] : []),
-		...saved.list(filter === 'all' ? undefined : filter).sort(sorts[sort].compare).map((item) => ({
-			key: `${item.kind}:${item.id}`,
-			title: item.title,
-			lines: [item.kind === 'album' ? `Album · ${item.subtitle}` : kindLabel[item.kind]],
-			art: item.artPath,
-			href: hrefs[item.kind] + item.id,
-			round: item.kind === 'artist'
-		}))
-	]);
+	onMount(() => {
+		saved.acquire();
+		void likedCount.refresh();
+		void memberPlaylists.load();
+	});
+
+	const likedSongs = $derived({ key: 'liked', kind: null, id: '', pin: undefined, pinned: false, title: 'Liked Songs', lines: [likedCount.count === undefined ? 'Playlist' : `Playlist · ${likedCount.count} ${likedCount.count === 1 ? 'song' : 'songs'}`], art: null, href: '/library/liked', round: false });
+	const entry = (item: LibraryItem) => ({
+		key: `${item.kind}:${item.id}`,
+		kind: item.kind,
+		id: item.id,
+		pin: item.kind === 'playlist' ? undefined : { kind: item.kind, id: item.id },
+		pinned: !!item.pinnedAt,
+		title: item.title,
+		lines: [item.kind === 'album' ? `Album · ${item.subtitle}` : item.kind === 'playlist' ? `Playlist · ${item.subtitle}` : kindLabel[item.kind]],
+		art: item.artPath,
+		href: hrefs[item.kind] + encodeURIComponent(item.id),
+		round: item.kind === 'artist'
+	});
+	const library = $derived<LibraryItem[]>([...saved.items, ...memberPlaylists.playlists.map(playlistItem)]);
+	const groups = $derived(groupLibrary(memberPlaylists.folders, library, filter === 'all' ? null : filter, sorts[sort].by));
+	const showLiked = $derived(filter === 'all' || filter === 'playlist');
+	const rootEntries = $derived([...(showLiked ? [likedSongs] : []), ...groups.items.map(entry)]);
+
+	const show = (invoker: HTMLElement, label: string, actions: MenuAction[], point?: { x: number; y: number }) => (menu = { ...menuAt(invoker, label, actions), ...point });
+	const actionsOf = (kind: LibraryKind | null, id: string) => {
+		const playlist = kind === 'playlist' ? memberPlaylists.get(id) : undefined;
+		return playlist && playlistActions(playlist);
+	};
 </script>
 
 <svelte:head><title>Your Library — NNTune</title></svelte:head>
 
 <main class="nt-workbench-page nt-signed-page library" id="main-content">
-	<h1 class="nt-workbench-title">Your Library</h1>
+	<div class="top">
+		<h1 class="nt-workbench-title">Your Library</h1>
+		<button type="button" class="create" aria-haspopup="menu" onclick={(event) => show(event.currentTarget, 'Create', [
+			{ label: 'Create a new playlist', run: () => void createPlaylistAndOpen() },
+			{ label: 'Create a playlist folder', run: createFolder }
+		])}><Icon name="plus" size={18} /> Create</button>
+	</div>
 
 	<div class="controls">
 		<div class="chips" role="group" aria-label="Show">
@@ -58,34 +85,74 @@
 		</div>
 	</div>
 
-	<ul class={layout}>
-		{#each entries as entry (entry.key)}
-			<li>
+	{#snippet entryRow(entry: (typeof rootEntries)[number])}
+		{@const actions = actionsOf(entry.kind, entry.id)}
+		{@const pin = entry.pin}
+		<li use:contextMenu={actions && ((invoker, point) => show(invoker, `Actions for ${entry.title}`, actions, point))}>
+			{#if entry.key === 'liked'}
 				{#if layout === 'grid'}
-					<MediaCard title={entry.title} lines={entry.lines} art={entry.art} href={entry.href} round={entry.round} />
+					<div class="liked-card">
+						<span class="heart-tile"><Icon name="heart-filled" size={48} /></span>
+						<a href={entry.href}>{entry.title}</a><span class="line">{entry.lines[0]}</span>
+					</div>
 				{:else}
-					<Artwork src={entry.art} alt="" class={entry.round ? 'thumb round' : 'thumb'} />
+					<span class="thumb heart-tile"><Icon name="heart-filled" size={24} /></span>
 					<a href={entry.href}>{entry.title}</a>
 					<span>{entry.lines[0]}</span>
 				{/if}
-			</li>
-		{/each}
+			{:else if layout === 'grid'}
+				<MediaCard title={entry.title} lines={entry.lines} art={entry.art} href={entry.href} round={entry.round}
+					pin={entry.pin} />
+			{:else}
+				<Artwork src={entry.art} alt="" class={entry.round ? 'thumb round' : 'thumb'} />
+				<a href={entry.href}>{entry.title}</a>
+				<span>{entry.lines[0]}</span>
+				{#if pin}
+					<button type="button" class="pin" class:on={entry.pinned} aria-pressed={entry.pinned} aria-label={`${entry.pinned ? 'Unpin' : 'Pin'} ${entry.title}${entry.pinned ? '' : ' to top'}`}
+						onclick={() => saved.pin(pin.kind, pin.id, !entry.pinned)}><Icon name="pin" size={16} /></button>
+				{/if}
+			{/if}
+		</li>
+	{/snippet}
+
+	{#each groups.folders as { folder, items: inside } (folder.id)}
+		<section class="folder" aria-label={folder.name}>
+			<header>
+				<button type="button" class="toggle" aria-expanded={openFolders.has(folder.id)}
+					onclick={() => (openFolders.has(folder.id) ? openFolders.delete(folder.id) : openFolders.add(folder.id))}>
+					<Icon name={openFolders.has(folder.id) ? 'chevron-down' : 'chevron-right'} size={18} />
+					<Icon name="folder" size={22} /><strong>{folder.name}</strong>
+					<span>{inside.length} {inside.length === 1 ? 'playlist' : 'playlists'}</span>
+				</button>
+				<button type="button" class="more" aria-haspopup="menu" aria-label={`More options for ${folder.name}`}
+					onclick={(event) => show(event.currentTarget, `Actions for ${folder.name}`, folderActions(folder))}><Icon name="more-horizontal" size={20} /></button>
+			</header>
+			{#if openFolders.has(folder.id)}
+				<ul class={layout}>{#each inside.map(entry) as row (row.key)}{@render entryRow(row)}{/each}</ul>
+			{/if}
+		</section>
+	{/each}
+
+	<ul class={layout}>
+		{#each rootEntries as row (row.key)}{@render entryRow(row)}{/each}
 	</ul>
 
-	{#if saved.list(filter === 'all' ? undefined : filter).length === 0}
-		<p class="empty">Nothing saved here yet. <a href="/search">Search the catalogue</a> to find something to keep.</p>
+	{#if !groups.items.length && !groups.folders.length}
+		<EmptyState icon="library" title="Save something to start your library" hint="Albums, artists and playlists you save show up here." action={{ label: 'Find music', href: '/search' }} />
 	{/if}
-
-	<nav class="tools" aria-label="Track tools">
-		<h2>Track tools</h2>
-		<p>Your tracks, favorites, queue and exports.</p>
-		<div><a href="/library/tracks">All tracks</a><a href="/library/recent">Recent listens</a></div>
-	</nav>
 </main>
+{#if menu}<ContextMenu request={menu} onclose={() => (menu = null)} />{/if}
 
 <style>
 	.library { display: grid; gap: var(--nt-space-px-24); align-content: start; }
 	.library > :global(*) { margin-block: 0; }
+	.top { display: flex; align-items: center; justify-content: space-between; gap: var(--nt-space-px-16); }
+	.create { display: flex; align-items: center; gap: var(--nt-space-px-8); min-block-size: var(--nt-control-sm); padding-inline: var(--nt-space-px-16); border: 0; border-radius: var(--nt-radius-pill); background: var(--nt-fg); color: var(--nt-bg); font: inherit; font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); cursor: pointer; }
+	.folder header { display: flex; align-items: center; gap: var(--nt-space-px-8); }
+	.folder .toggle { display: flex; flex: 1; align-items: center; justify-content: flex-start; gap: var(--nt-space-px-12); min-block-size: var(--nt-control); padding: 0 var(--nt-space-px-8); border: 0; border-radius: var(--nt-radius-pane); background: none; color: var(--nt-fg); font: inherit; text-align: start; cursor: pointer; }
+	.folder .toggle:hover, .folder .more:hover { background: var(--nt-surface-hover); }
+	.folder .toggle span { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+	.folder .more { display: grid; place-items: center; inline-size: var(--nt-control-sm); block-size: var(--nt-control-sm); padding: 0; border: 0; border-radius: 50%; background: none; color: var(--nt-fg-muted); cursor: pointer; }
 	.controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nt-space-px-16); }
 	.controls label { display: flex; align-items: center; gap: var(--nt-space-px-8); margin-inline-start: auto; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	.chips { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
@@ -94,7 +161,8 @@
 	.chips button[aria-pressed='true'] { background: var(--nt-fg); color: var(--nt-bg); }
 	ul { margin: 0; padding: 0; list-style: none; }
 	.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: var(--nt-space-px-8); margin-inline: calc(-1 * var(--nt-space-px-12)); }
-	.grid :global(.card) { inline-size: auto; }
+	.grid :global(.card) { grid-template-columns: minmax(0, 1fr); inline-size: auto; }
+	.grid :global(.card .image) { display: block; }
 	.grid :global(.line) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.list li { position: relative; display: grid; grid-template-columns: 3rem 1fr; column-gap: var(--nt-space-px-12); align-items: center; padding: var(--nt-space-px-8); border-radius: var(--nt-radius-pane); }
 	.list li:hover, .list li:focus-within { background: var(--nt-surface-hover); }
@@ -103,11 +171,15 @@
 	.list a { overflow: hidden; color: var(--nt-fg); font-weight: var(--nt-weight-strong); text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
 	.list a::after { content: ''; position: absolute; inset: 0; }
 	.list span { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
-	.empty { padding-block: var(--nt-space-px-16); color: var(--nt-fg-muted); text-align: center; }
-	.tools { display: grid; gap: var(--nt-space-px-4); padding-block-start: var(--nt-space-px-24); border-block-start: 1px solid var(--nt-border); }
-	.tools h2 { margin: 0; font-size: var(--nt-text-base); }
-	.tools p { margin: 0; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
-	.tools div { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); margin-block-start: var(--nt-space-px-8); }
-	.tools a { display: inline-grid; align-items: center; min-block-size: var(--nt-control-sm); padding-inline: var(--nt-space-px-16); border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint); color: var(--nt-fg); font-size: var(--nt-text-sm); text-decoration: none; }
-	.tools a:hover { background: var(--nt-surface-tint-hover); }
+	.list .pin { position: absolute; z-index: 1; inset-block-start: 50%; inset-inline-end: var(--nt-space-px-8); display: grid; place-items: center; inline-size: var(--nt-control-sm); block-size: var(--nt-control-sm); padding: 0; border: 0; border-radius: 50%; background: none; color: var(--nt-fg-muted); cursor: pointer; opacity: 0; transform: translateY(-50%); }
+	.list .pin.on { color: var(--nt-accent); opacity: 1; }
+	.list li:hover .pin, .list li:focus-within .pin { opacity: 1; }
+	@media (hover: none) { .list .pin { opacity: 1; } }
+	.heart-tile { display: grid; place-items: center; background: linear-gradient(135deg, #5b3df5, var(--nt-accent)); color: #fff; }
+	.liked-card { position: relative; display: grid; align-content: start; gap: var(--nt-space-px-4); padding: var(--nt-space-px-12); border-radius: var(--nt-radius-pane); }
+	.liked-card:hover, .liked-card:focus-within { background: var(--nt-surface-hover); }
+	.liked-card a { color: var(--nt-fg); font-weight: var(--nt-weight-strong); text-decoration: none; }
+	.liked-card a::after { content: ''; position: absolute; inset: 0; }
+	.liked-card .heart-tile { margin-block-end: var(--nt-space-px-8); aspect-ratio: 1; border-radius: var(--nt-radius-pane); box-shadow: 0 8px 24px rgb(0 0 0 / 0.35); }
+	.liked-card .line { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 </style>

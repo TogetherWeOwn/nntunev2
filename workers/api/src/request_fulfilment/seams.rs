@@ -1,10 +1,7 @@
-//! The seams the worker drives: mirror reads and the ingest handoff.
-
-use nntune_music_source::{JobFile, MatchOutcome, SignedLink, SourceTrack};
+use nntune_music_source::{JobFile, MatchOutcome, MbTracklist, SignedLink, SourceTrack};
 
 use super::{FileProgress, StoreError, Target};
 
-/// What the mirror knows about a requested target, for source searches.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TargetHints {
     pub isrcs: Vec<String>,
@@ -13,18 +10,15 @@ pub struct TargetHints {
     pub title: String,
 }
 
-/// The release a fetched album matches, and the file positions it covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AlbumMatch {
     pub release_mbid: String,
-    /// `(disc, track)` of every file that is a track of `release_mbid`.
     pub positions: Vec<(u32, u32)>,
+    pub same_edition: bool,
 }
 
-/// MusicBrainz mirror reads plus the pure matcher over them.
-#[allow(async_fn_in_trait)] // Isolate-local I/O.
+#[allow(async_fn_in_trait)]
 pub trait Mirror {
-    /// `None` when the mirror has no such entity.
     async fn target_hints(&self, target: &Target) -> Result<Option<TargetHints>, StoreError>;
     async fn match_track(&self, track: &SourceTrack) -> Result<MatchOutcome, StoreError>;
     async fn album_at(
@@ -34,16 +28,22 @@ pub trait Mirror {
     ) -> Result<Option<MatchOutcome>, StoreError> {
         Ok(None)
     }
-    /// Whether the requested recording itself carries the track's ISRC with a
-    /// length within the ISRC tolerance, so a shared ISRC cannot mean another
-    /// recording was asked for. Unknown lengths never confirm.
+    async fn barcode_at(
+        &self,
+        _: &Target,
+        _: &SourceTrack,
+    ) -> Result<Option<MatchOutcome>, StoreError> {
+        Ok(None)
+    }
+    async fn other_edition(&self, _: &Target, _: &SourceTrack) -> Result<bool, StoreError> {
+        Ok(false)
+    }
     async fn target_carries(&self, _: &Target, _: &SourceTrack) -> Result<bool, StoreError> {
         Ok(false)
     }
-    /// The requested release, or another release of its group, whose whole
-    /// tracklist the files carry (position and ISRC), preferring the
-    /// requested one. Only the requested release may match a fetch with
-    /// extra files, and `None` means no release does.
+    async fn tracklist_without_isrcs(&self, _: &Target) -> Result<Option<MbTracklist>, StoreError> {
+        Ok(None)
+    }
     async fn album_files_match(
         &self,
         release: &str,
@@ -51,11 +51,9 @@ pub trait Mirror {
     ) -> Result<Option<AlbumMatch>, StoreError>;
 }
 
-/// One finished source file handed to the existing ingest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PulledFile {
     pub request_id: String,
-    /// The source job that listed the file, for a fresh grant.
     pub source_job_id: String,
     pub link: SignedLink,
     pub file: FileProgress,
@@ -66,10 +64,7 @@ pub struct PulledFile {
 pub enum IngestStatus {
     Pending,
     Playable,
-    /// A fixed code, never upstream text that could carry the link.
-    Failed {
-        reason: &'static str,
-    },
+    Failed { reason: &'static str },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,13 +73,7 @@ pub struct HandoffError {
     pub code: &'static str,
 }
 
-/// The existing ingest path, idempotent per (request, file). `submit`
-/// fetches only from the configured source download origin over HTTPS,
-/// refuses redirects, streams under a byte cap, refuses a file without
-/// `bytes`, verifies the size and any `sha256` the source declared (it
-/// hashes while streaming) before encrypted publication, and never logs
-/// or returns the link URL.
-#[allow(async_fn_in_trait)] // Isolate-local I/O.
+#[allow(async_fn_in_trait)]
 pub trait IngestHandoff {
     async fn submit(&self, file: &PulledFile) -> Result<String, HandoffError>;
     async fn poll(&self, ticket: &str) -> Result<IngestStatus, HandoffError>;

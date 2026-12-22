@@ -18,6 +18,15 @@ A release whose own edition has no Cover Art Archive front image shows its relea
 group's front image instead, found through the mirror's release-to-group link; only a
 group without one shows the placeholder.
 
+An album page shows the cover of the edition it displays, which is the edition it
+plays. A card that lists albums (search, suggest, new releases, album charts, an
+artist's "Appears on") and a saved album show that same cover, so the card and the page
+it opens agree. The API picks the edition once per list with the page's own rule, from
+what the caller can play, and sends its `/v1/releases/{release}/art` path; a saved album
+keeps its stored `art_path` and is rewritten when the list is read. If that read fails,
+the card keeps the group's front image. A library collection card shows the library
+release's own cover.
+
 ## Switch
 
 `ART_PRODUCTION_ENABLED` and `PRODUCTION_ART_PUBLIC_ORIGIN` are literals in the deploy

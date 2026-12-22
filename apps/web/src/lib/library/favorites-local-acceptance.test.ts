@@ -6,34 +6,6 @@ import {
 	type SnapshotStorage
 } from './cache.js';
 
-/**
- * Acceptance: local-only library favorites honor the library auth boundary.
- *
- * OWNERSHIP: this file is acceptance-owned. The paired build lands the
- * favorites implementation on top of this branch and must make these tests
- * pass WITHOUT editing this file; a wrong test comes back to the
- * acceptance lane instead of being fixed beside the implementation.
- *
- * Storage contract the build implements (mirrored by the offline
- * `library-favorites-local` browser spec, which pins the same keys):
- * - Favorites persist device-locally in `localStorage` under
- *   `nntune.library.favorites.v1.<auth-context>`, where `<auth-context>` is
- *   the same session `nntune.library.auth-context.v1` value the snapshot
- *   keys in `cache.ts` scope by. Same discipline: reload-safe, and a
- *   rotated/removed context makes the previous account's favorites
- *   unreachable.
- * - The value is a JSON array of non-empty track-id strings.
- * - Crossing the auth boundary (`invalidateLibraryCache`, the entry point
- *   the sign-out/revoke flows already call) clears the scoped favorites key
- *   for the current context plus the legacy unscoped base key, exactly like
- *   it clears the snapshots. A corrupt value is cleared, never thrown on.
- *
- * These tests drive only the existing public entry point
- * (`invalidateLibraryCache` with `vi.stubGlobal('window', …)`, the same
- * harness `cache.test.ts` uses), so RED here means the implementation is
- * missing — never a missing import.
- */
-
 const FAVORITES_KEY_BASE = 'nntune.library.favorites.v1';
 
 function scopedFavoritesKey(context: string): string {

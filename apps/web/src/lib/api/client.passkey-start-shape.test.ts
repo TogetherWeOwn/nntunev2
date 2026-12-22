@@ -2,29 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiClient, ApiError } from './client.js';
 
-// Protected acceptance spec: `registerStart` / `loginStart` must validate the
-// passkey-start challenge shape before any ceremony can begin.
-//
-// Pinned rules (the builder implements exactly these):
-// 1. The register-start success body must be a plain object whose
-//    `challenge`, `user_id` and `rp_id` are each a non-empty string. The
-//    login-start success body must be a plain object whose `challenge` and
-//    `rp_id` are each a non-empty string. A missing, empty-string or
-//    non-string value for any of those fields — or a non-object body — is
-//    NOT a successful start: it surfaces as a typed `ApiError` with code
-//    `request_failed`, the real HTTP status, not retryable, no paywall, and
-//    a message that does not leak the raw body. In particular an empty or
-//    numeric `challenge` must never reach a caller, where it would explode
-//    inside base64url decoding mid-ceremony as a generic ceremony error.
-// 2. The rejection happens inside the start call itself: while a malformed
-//    start body is being rejected, `navigator.credentials.create` /
-//    `navigator.credentials.get` are never called. The ceremony only ever
-//    runs on a shape-valid start result.
-// 3. Valid start bodies flow unchanged: a register triple, a login pair
-//    (with its `allow_credentials` list), and a session reauthentication
-//    start all resolve exactly as received, and non-2xx responses keep
-//    their existing typed-error semantics.
-
 const BODY_SENTINEL = 'PASSKEY-START-SHAPE-5d2b';
 
 const VALID_REGISTER = {

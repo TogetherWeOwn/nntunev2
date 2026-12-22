@@ -1,5 +1,3 @@
-"""Single-connection COMMIT fault for disposable hosted PostgreSQL fixtures."""
-
 import importlib.util
 import os
 import re
@@ -112,8 +110,6 @@ class CommitExchange:
                 forward.append(frame)
             elif (self.native and self.gate.state == "waiting"
                   and (kind == b"E" or (kind == b"C" and body == b"ROLLBACK\0"))):
-                # Preserve PostgreSQL's definitive failure instead of replacing
-                # it with EOF. Only successful COMMIT may arm the fault.
                 self.rejected = True
                 forward.append(frame)
             else:
@@ -151,21 +147,19 @@ def run(listener, stop, exchange=None):
 
     readable(listener)
     client, _ = listener.accept()
-    listener.close()  # no second connection
+    listener.close()
     with client, socket.create_connection(("127.0.0.1", 5432), timeout=1) as server:
         client.settimeout(1)
         exchange = exchange if exchange is not None else CommitExchange()
         while not (exchange.withheld or exchange.rejection_drained):
             ready = readable(client, server)
-            # Check client first when both sides are ready, so pipelined input
-            # cannot be mistaken for a successful isolated COMMIT.
             for source, dest, decode in ((client, server, exchange.frontend),
                                          (server, client, exchange.backend)):
                 if source in ready:
                     data = source.recv(65536)
                     if not data:
                         if exchange.native:
-                            return b"U"  # EOF without proof, even if COMMIT was sent.
+                            return b"U"
                         raise ProtocolError("peer closed before a successful COMMIT response")
                     for frame in decode(data):
                         if stop.is_set() or time.monotonic() >= deadline:
@@ -173,10 +167,8 @@ def run(listener, stop, exchange=None):
                         dest.sendall(frame)
         if exchange.rejection_drained:
             return b"R"
-        # The server's readiness snapshot may predate queued frontend input.
         if select.select((client,), [], [], 0)[0]:
             raise ProtocolError("frontend data after COMMIT")
-    # Both connections have closed without releasing the barrier.
     return b"W"
 
 
@@ -204,8 +196,6 @@ def native_main():
             or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.environ.get("NNTUNE_TEST_DATABASE_URL") != NATIVE_CI_URL):
         raise SystemExit("native COMMIT relay requires the disposable hosted Actions fixture")
-    # Private control pipe: two port bytes, then one outcome byte only after
-    # both sockets close. The supplied URL is an admission check, not a target.
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)

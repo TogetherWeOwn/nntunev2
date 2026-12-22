@@ -1,15 +1,3 @@
-//! Exit-code regression matrix for `mb-validate`.
-//!
-//! The library tests pin validation and the `binary_byte_decoding` suite
-//! pins exit-0 decoding; this suite pins the exit-2 side: every usage or
-//! I/O failure class must exit 2 via the real binary. Poison rows stay
-//! exit 0 (see `binary_byte_decoding.rs`) and are not re-pinned here.
-//!
-//! Classes (see `src/main.rs`): no-args usage, missing/invalid numbers,
-//! `--size 0`, missing/unreadable input, and row/flush write failures
-//! where simulable (`/dev/full`, missing parents, directory outputs).
-//! Only the exit code is asserted, never message wording.
-
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,8 +40,6 @@ fn assert_exit_2(output: &Output, case: &str) {
     );
 }
 
-/// Full validate argv for one scratch dir; caller chooses the input bytes
-/// and whether outputs live in the scratch dir or on a failing path.
 fn validate_args(
     table: &str,
     input: &std::path::Path,
@@ -84,14 +70,11 @@ fn run_validate_argv(argv: Vec<String>) -> Output {
 
 #[test]
 fn plan_missing_or_invalid_number_exits_2() {
-    // Each case is missing one number or carries a value `u64` cannot parse.
     let cases: &[&[&str]] = &[
-        // Missing numbers.
         &["--plan"],
         &["--plan", "--completed", "10", "--total", "100"],
         &["--plan", "--completed", "10", "--size", "10"],
         &["--plan", "--total", "100", "--size", "10"],
-        // Invalid numbers.
         &[
             "--plan",
             "--completed",
@@ -223,8 +206,6 @@ fn validate_row_or_flush_write_failure_exits_2() {
         return;
     }
     let dir = scratch_dir("devfull");
-    // Small valid input (< BufWriter capacity): the buffered write succeeds
-    // and the explicit flush reports ENOSPC.
     let input_path = dir.join("in.tsv");
     std::fs::write(&input_path, format!("{VALID_ARTIST}\n")).expect("write input");
     let argv = validate_args(
@@ -235,8 +216,6 @@ fn validate_row_or_flush_write_failure_exits_2() {
         "0",
     );
     assert_exit_2(&run_validate_argv(argv), "valid flush to /dev/full");
-    // Large valid input (> BufWriter capacity): an interior row write
-    // flushes the buffer and reports ENOSPC on the row path.
     let mut big = Vec::new();
     for _ in 0..500 {
         big.extend_from_slice(VALID_ARTIST.as_bytes());
@@ -252,8 +231,6 @@ fn validate_row_or_flush_write_failure_exits_2() {
         "0",
     );
     assert_exit_2(&run_validate_argv(argv), "valid row write to /dev/full");
-    // Poison path: bad-uuid rows fail writing to a full poison file, both
-    // for a single buffered row (flush) and a large multi-row input (row).
     let poison_in = dir.join("poison-in.tsv");
     std::fs::write(&poison_in, format!("{BAD_UUID_ARTIST}\n")).expect("write poison input");
     let argv = validate_args(

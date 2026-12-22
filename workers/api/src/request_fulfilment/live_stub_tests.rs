@@ -1,5 +1,3 @@
-//! Regrant against the stub's v2 job and file-listing routes.
-
 use std::{cell::Cell, rc::Rc};
 
 use nntune_music_source::transport::{HttpRequest, HttpResponse, Method, TransportError};
@@ -18,7 +16,6 @@ pub(super) const T0: u64 = 1_800_000_000;
 pub(super) struct Wire {
     pub stub: Rc<MusicSourceStub>,
     pub now: Rc<Cell<u64>>,
-    /// Seconds each call takes.
     pub lag: Rc<Cell<u64>>,
 }
 

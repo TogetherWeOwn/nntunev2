@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Secretless negative tests for the actual-staging schema deployment gate."""
 import contextlib
 import copy
 import io
@@ -11,7 +10,6 @@ from unittest.mock import patch
 import staging_api_schema_gate as gate
 
 A_SHA, B_SHA = "a" * 64, "b" * 64
-# Renames are byte-identical, so the alias carries the entry's own sha.
 EXPECTED = [
     ("0002_alpha.sql", A_SHA, ()),
     ("0003_beta.sql", B_SHA, (("0001_beta_old.sql", B_SHA),)),
@@ -73,22 +71,14 @@ class SchemaGateTests(unittest.TestCase):
         self.assertTrue(options["input"].startswith("BEGIN READ ONLY;"))
         self.assertEqual(options["input"], gate.GUARD_SQL)
         self.assertIn("schema_migrations", options["input"])
-        # No other schema may shadow the checked public tracking table.
         self.assertIn("n.nspname NOT IN ('public','pg_catalog','information_schema')",
                       options["input"])
-        # The second (last) query reads the tracking rows for comparison
-        # against the manifest, again in a read-only transaction.
         rows_options = self.calls[-1][1]
         self.assertEqual(rows_options["input"], gate.ROWS_SQL)
-        # The guard fails closed while a non-owner role holds a write
-        # grant on the tracking table (its rows are deploy proof) —
-        # table-level (relacl) or column-level (attacl).
         self.assertIn("aclexplode(c.relacl)", options["input"])
         self.assertIn("aclexplode(t.attacl)", options["input"])
         self.assertIn("a.grantee <> c.relowner", options["input"])
         for options in (options, rows_options):
-            # Strip string literals first: the guard names privilege
-            # types ('INSERT', ...) as data, which is not a mutation.
             import re
             statements = re.sub(r"'[^']*'", "''", options["input"])
             for mutation in ("ALTER", "INSERT", "UPDATE", "DELETE", "DROP"):
@@ -170,9 +160,9 @@ class SchemaGateTests(unittest.TestCase):
                     run=lambda args, **kw: subprocess.CompletedProcess(args, code, output, "private"))
 
     def test_rows_behind_manifest_fail_as_schema(self):
-        for rows in (rows_json(("0002_alpha.sql", A_SHA)),  # 0003 never applied
+        for rows in (rows_json(("0002_alpha.sql", A_SHA)),
                      rows_json(("0002_alpha.sql", A_SHA), ("0003_beta.sql", B_SHA),
-                               ("0004_extra.sql", "d" * 64)),  # unlisted row
+                               ("0004_extra.sql", "d" * 64)),
                      rows_json(("0002_alpha.sql", "e" * 64), ("0003_beta.sql", B_SHA)),
                      "not-a-row\n"):
             with self.subTest(rows=rows):
@@ -199,8 +189,6 @@ class CompareTests(unittest.TestCase):
         self.assertFalse(gate.compare(EXPECTED, rows))
 
     def test_overlapping_manifest_pairs_fail(self):
-        # The same name+sha claimed by two entries (here as the second
-        # entry's rename history) can never be satisfied unambiguously.
         overlapping = [("0002_alpha.sql", A_SHA, ()),
                        ("0003_beta.sql", B_SHA, (("0002_alpha.sql", A_SHA),))]
         self.assertFalse(gate.compare(
@@ -236,8 +224,6 @@ renamed_from = [{{ file = "0001_beta_old.sql", sha256 = "{B_SHA}" }}]
         for text in ("", "[[migration]]\n",
                      self.MANIFEST.replace(B_SHA, "xyz"),
                      self.MANIFEST.replace('"app"', '"sideways"'),
-                     # A rename alias whose sha differs from the entry's
-                     # would certify bytes that were never applied.
                      self.MANIFEST.replace(
                          f'file = "0001_beta_old.sql", sha256 = "{B_SHA}"',
                          f'file = "0001_beta_old.sql", sha256 = "{"c" * 64}"')):
@@ -249,13 +235,11 @@ renamed_from = [{{ file = "0001_beta_old.sql", sha256 = "{B_SHA}" }}]
 class ParseRowsTests(unittest.TestCase):
     def test_rejects_malformed_and_oversized_output(self):
         for output in ("not json\n",
-                       f"0002_alpha.sql\t{A_SHA}\n",  # old delimiter framing
+                       f"0002_alpha.sql\t{A_SHA}\n",
                        '{"0002_alpha.sql": "' + A_SHA + '"}\n',
                        '[["0002_alpha.sql"]]\n',
                        '[["0002_alpha.sql", "' + A_SHA + '", "extra"]]\n',
                        '[["../../etc/passwd", "' + A_SHA + '"]]\n',
-                       # A tab/newline inside a stored value cannot
-                       # frame-shift rows: it fails the filename shape.
                        '[["0002_alpha.sql\\t0003_beta.sql", "' + A_SHA + '"]]\n',
                        rows_json(("0002_alpha.sql\n", A_SHA)),
                        rows_json(("0002_alpha.sql", A_SHA + "\n")),

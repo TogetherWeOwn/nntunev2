@@ -1,42 +1,19 @@
-//! Innertube client profiles and `/player` request construction.
-//!
 //! Day-1 extraction uses the `VISIONOS` client: per host research
 //! (2026-10-21, live tests) it returns plain non-SABR stream URLs with no
 //! PO token and no `n` parameter. Profile values are pinned to the
 //! `youtubei.js` `Constants.CLIENTS.VISIONOS` table (verified 2026-10-21
 //! against upstream `main`).
-//!
-//! Profiles carry no key material: the Innertube API key (`?key=`) is
-//! runtime config supplied by the Worker (KV config, extracted from
-//! YouTube's public homepage JS at deploy time), passed to [`player_url`]
-//! by the caller. Key-shaped literals must never be committed here; the
-//! gitleaks gate fails the build on them.
-//!
-//! Client-table maintenance is expected monthly (see the spike spec in
-//! `docs/youtube-backend-spike.md`): [`CLIENT_ORDER`] is the compiled-in
-//! default; reading an ordered client list from KV config arrives with the
-//! extraction wiring.
 
-/// An Innertube client identity for `/player` requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientProfile {
-    /// `context.client.clientName`, e.g. `"VISIONOS"`.
     pub name: &'static str,
-    /// `context.client.clientVersion`, e.g. `"1.02"`.
     pub version: &'static str,
-    /// `User-Agent` header for player requests.
     pub user_agent: &'static str,
-    /// `X-YouTube-Client-Name` header value (`"101"` for VISIONOS).
     pub client_name_id: &'static str,
-    /// `context.client.platform` (`"MOBILE"` for VISIONOS).
     pub platform: &'static str,
-    /// `context.client.deviceMake`.
     pub device_make: Option<&'static str>,
-    /// `context.client.deviceModel`.
     pub device_model: Option<&'static str>,
-    /// `context.client.osName`.
     pub os_name: Option<&'static str>,
-    /// `context.client.osVersion`.
     pub os_version: Option<&'static str>,
 }
 
@@ -53,13 +30,10 @@ pub const VISIONOS: ClientProfile = ClientProfile {
     os_version: Some("26.5.23O471"),
 };
 
-/// Compiled-in client try-order; the Worker overrides it from KV config.
 pub const CLIENT_ORDER: &[ClientProfile] = &[VISIONOS];
 
-/// Default Innertube host for `/player` requests.
 pub const INNERTUBE_HOST: &str = "www.youtube.com";
 
-/// `/player` endpoint URL for the pinned host and a valid runtime key.
 pub fn player_url(host: &str, api_key: &str) -> Option<String> {
     if !host.eq_ignore_ascii_case(INNERTUBE_HOST) || !is_url_token(api_key) {
         return None;
@@ -78,10 +52,6 @@ pub(crate) fn is_video_id(value: &str) -> bool {
     value.len() == 11 && is_url_token(value)
 }
 
-/// `/player` POST body for `profile` and `video_id`.
-///
-/// Optional device fields the profile does not set are omitted (never
-/// sent as explicit nulls).
 pub fn player_body(profile: &ClientProfile, video_id: &str) -> Option<serde_json::Value> {
     if !is_video_id(video_id) {
         return None;

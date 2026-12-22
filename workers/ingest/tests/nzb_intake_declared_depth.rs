@@ -1,29 +1,3 @@
-//! NZB intake declared-bytes cap + well-formedness depth-bound pins
-//! (`workers/ingest/src/nzb_intake.rs`).
-//!
-//! Contract under test:
-//!
-//! - [`DEFAULT_LIMITS`] is the route policy: `max_declared_bytes == 64 GiB`
-//!   (`68_719_476_736`, [`MAX_DECLARED_BYTES`]).
-//! - Two segments declaring 40 GiB each under [`DEFAULT_LIMITS`] are rejected
-//!   with [`IntakeRejection::DeclaredBytesOverCap`] carrying
-//!   `declared == 85_899_345_920`, code `NZB_DECLARED_BYTES_OVER_CAP` and
-//!   HTTP 413. The payload is a few hundred bytes of XML with two segments,
-//!   so neither the size cap nor the count caps fire first.
-//! - An unparseable `bytes=` (non-numeric, empty) is [`IntakeRejection::Malformed`]
-//!   (400), never a wrap/panic: the summing scan fails closed.
-//! - Nesting with 1_022 `<a>` elements between `<nzb>` and `<segment>` passes
-//!   (1_024 open elements total: the bound counts `<nzb>` and the leaf
-//!   `<segment>`); 1_023 `<a>` elements is [`IntakeRejection::Malformed`].
-//!   The everyday ~4-deep shape (`nzb > file > segments > segment`) passes.
-//!
-//! File/segment count caps are pinned separately in
-//! `tests/nzb_intake_default_count_caps.rs`; route envelope wiring for the
-//! same over-bytes shape lives in `src/lib.rs`
-//! (`intake_corpus_maps_to_registered_envelopes_with_reason_fields`). In-file
-//! unit tests only exercise custom limits; this integration file is the
-//! default-cap + depth-bound pin.
-
 use nntune_ingest::nzb_intake::{
     estimate_nzb, estimate_nzb_with_limits, IntakeRejection, DEFAULT_LIMITS, MAX_NZB_BYTES,
 };
@@ -73,7 +47,6 @@ fn two_40gib_segments_rejected_with_exact_declared() {
             max: 68_719_476_736,
         }
     );
-    // Same verdict through the explicit route policy object.
     assert_eq!(
         estimate_nzb_with_limits(&doc, &DEFAULT_LIMITS).unwrap_err(),
         rejected
@@ -98,17 +71,12 @@ fn unparseable_bytes_is_malformed_without_wrap_or_panic() {
 
 #[test]
 fn nesting_1025_deep_is_malformed_while_4_deep_passes() {
-    // Everyday NZB shape nests ~4 deep (nzb > file > segments > segment).
     let shallow =
         "<?xml?><nzb><file><segments><segment bytes=\"100\">x@y</segment></segments></file></nzb>";
     let est = estimate_nzb(shallow).unwrap();
     assert_eq!(est.segment_count, 1);
     assert_eq!(est.declared_bytes, 100);
 
-    // The 1_024 well-formedness bound counts <nzb> and the leaf <segment>,
-    // so 1_022 intermediate elements are the last accepted shape and 1_023
-    // is the first rejected shape; each payload is a few KB, so the depth
-    // gate (not any size/count cap) is what fires.
     for (depth, ok) in [(1_022, true), (1_023, false)] {
         let doc = nesting_doc(depth);
         assert!(doc.len() < MAX_NZB_BYTES);

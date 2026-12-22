@@ -1,10 +1,4 @@
-//! Acceptance tests: admission commit and sibling upsert failures emit SQLSTATE only.
-//!
-//! These Hyperdrive paths cannot execute on the host. Source predicates inspect
-//! the actual execute-error closures (not unrelated events elsewhere), plus
-//! one-level SQLSTATE helpers. Synthetic mutants exercise the same predicates:
-//! dropping the log/category or its trace/build context must fail the guard.
-//! The paired logging-standard acceptance file remains independently protected.
+//! These Hyperdrive paths cannot execute on the host.
 
 fn production(source: &str) -> &str {
     source
@@ -13,7 +7,6 @@ fn production(source: &str) -> &str {
         .0
 }
 
-/// Match a call/body delimiter without counting comments or string contents.
 fn balanced_end(source: &str, open: usize, left: u8, right: u8) -> Option<usize> {
     let bytes = source.as_bytes();
     let mut depth = 0usize;
@@ -101,7 +94,6 @@ fn compact(source: &str) -> String {
     source.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-/// Pin all four emit arguments together; another log cannot supply missing fields.
 fn assert_failure_event(handler: &str, event: &str, trace: &str, build: &str, category: &str) {
     let calls: Vec<&str> = handler
         .match_indices("emit(")

@@ -57,8 +57,6 @@ from urllib.parse import unquote
 
 MARKDOWN_SUFFIXES = (".md", ".markdown", ".mdown")
 
-# Lint test data holding intentionally broken links: never scanned, in any
-# mode (changed-file or full), so the lint's own fixtures cannot red it.
 FIXTURE_PREFIX = Path(".github/scripts/fixtures")
 
 _LINK = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
@@ -83,7 +81,7 @@ _ID_ATTR = re.compile(
 
 
 class LintError(Exception):
-    """A usage or repository error (exit 2, fail closed)."""
+    pass
 
 
 def _clean_git_env():
@@ -102,7 +100,6 @@ def _clean_git_env():
 
 
 def _escape_annotation_property(value):
-    """Render a filename safely for a workflow-command property value."""
     safe = value.encode("utf-8", "backslashreplace").decode("utf-8")
     escaped = []
     for char in safe:
@@ -120,22 +117,10 @@ def _escape_annotation_property(value):
 
 
 def _indent_width(indent):
-    """Width of a leading-whitespace run (a tab advances to a multiple of 4)."""
     return len(indent.expandtabs(4))
 
 
 def _has_matching_closer(lines, start, marker, opener_indent):
-    """True when the opener's own closer appears before any other fence.
-
-    The first later fence-marker line decides: when it sits at a similar
-    indent (opener_indent - 3 <= width < opener_indent + 4) and is a valid
-    bare closer (same character, at least as long), the opener is a real
-    fence. Any other fence first — a column-0 block's opener/closer, an
-    info-string opener of another block — means the indented line is an
-    indented code block, not a fence. Lines at a similar indent that cannot
-    close (info strings, other characters, shorter markers) are block
-    content and are skipped.
-    """
     for future in lines[start:]:
         opened = _FENCE_OPEN.match(future)
         if not opened:
@@ -201,28 +186,19 @@ def lines_outside_fences(text):
 
 
 def strip_fences(text):
-    """Remove fenced code blocks, keeping inline code spans intact."""
     return "\n".join(line for _, line in lines_outside_fences(text))
 
 
 def code_free_lines(text):
-    """Yield (lineno, line) for lines outside fenced code blocks.
-
-    Inline code spans are removed per line. Line numbers always refer to
-    the original file, so error annotations point at the real line even
-    when a fenced block precedes the violation.
-    """
     for lineno, line in lines_outside_fences(text):
         yield lineno, _INLINE_CODE.sub("", line)
 
 
 def strip_code(text):
-    """Remove fenced code blocks and inline code spans from markdown."""
     return _INLINE_CODE.sub("", strip_fences(text))
 
 
 def extract_link_targets(text):
-    """Yield raw link targets from inline markdown links in code-free text."""
     for match in _LINK.finditer(text):
         raw = match.group(1).strip()
         if raw.startswith("<"):
@@ -237,12 +213,10 @@ def extract_link_targets(text):
 
 
 def is_external(target):
-    """True when a link target is outside the repo (out of scope)."""
     return bool(_SCHEME.match(target)) or target.startswith("//")
 
 
 def split_target(target):
-    """Split a link target into (path_part, anchor_or_None)."""
     if "#" in target:
         path_part, anchor = target.split("#", 1)
     else:
@@ -276,7 +250,6 @@ def github_slug(heading):
 
 
 def anchors_in_markdown(text):
-    """Return the set of linkable anchors (slugs + ids) in a markdown file."""
     anchors = set()
     counts = {}
     # Fences only: a heading's inline code still contributes its text to
@@ -300,11 +273,6 @@ def is_markdown_path(path):
 
 
 def resolve_target(source_rel, path_part, root):
-    """Resolve a link path against its source file.
-
-    Returns the repo-relative target path, or None when the link escapes
-    the repository root (a GitHub-routed path, out of scope).
-    """
     if not path_part:
         return source_rel
     if path_part.startswith("/"):
@@ -342,7 +310,6 @@ def markdown_source(root, source_rel):
 
 
 def check_source(source_rel, root, anchor_cache):
-    """Return [(lineno, target, reason)] violations for one markdown file."""
     try:
         text = markdown_source(root, source_rel).read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
@@ -402,14 +369,6 @@ def explicit_markdown_files(root, names):
 
 
 def _tracked_markdown_files(root):
-    """Tracked markdown files under root, or None when root is outside git.
-
-    Returns paths relative to root. Fixture roots (which hold intentionally
-    broken links) are real subdirectories of the repo, so callers still
-    apply the fixture filter; here we only scope the walk to versioned
-    files so untracked/ignored trees (node_modules, build output) can never
-    red a local full scan or the whole-tree self-test.
-    """
     env = dict(_clean_git_env(), LC_ALL="C")
     try:
         toplevel = subprocess.run(
@@ -469,12 +428,6 @@ def _tracked_markdown_files(root):
 
 
 def markdown_files(root):
-    """Every tracked markdown file under root except lint-test fixtures.
-
-    Outside a git repo (throwaway test roots, fixture dirs in isolation)
-    falls back to a directory walk that still skips .git, node_modules
-    and target trees.
-    """
     tracked = _tracked_markdown_files(root)
     if tracked is not None:
         return tracked
@@ -496,7 +449,6 @@ def markdown_files(root):
 
 
 def changed_markdown_files(root, base_ref):
-    """Markdown files changed between the base commit and the working tree."""
     try:
         base_commit = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "--verify", f"{base_ref}^{{commit}}"],

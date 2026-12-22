@@ -41,9 +41,8 @@ with their own lockfiles: build and test them with
 
 ## Verification: GitHub Actions first
 
-Push commits to the PR branch and open a draft PR while the work is incomplete.
-[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs the Rust
-workspace and standalone Worker suites, frontend checks and builds, the
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on pull
+requests: the Rust workspace and standalone Worker suites, frontend checks and builds, the
 migration gates and the offline E2E harness validation. Its aggregate gate is
 the `Check` job. Do not reproduce this workflow as a local full suite.
 

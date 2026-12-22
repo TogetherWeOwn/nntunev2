@@ -1,5 +1,3 @@
-"""Prepare and restore database ACLs before isolated trial logins exist."""
-
 import hashlib
 import http.client
 import json
@@ -177,8 +175,6 @@ def compose(action, original, consumers, database_oid, login, *, fixture=False, 
 
 
 def compose_selfhost(action, raw, digest, pins):
-    # A distinct, independently pinned instance replaces the provider branch
-    # check only for the dormant stock PostgreSQL path.
     from staging_trial_selfhost import session_guard
 
     if action not in OPERATIONS or len(raw) > 32000 or hashlib.sha256(raw.encode()).hexdigest() != digest:

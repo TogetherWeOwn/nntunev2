@@ -14,7 +14,6 @@ function rangeResponse(header = 'bytes=0-99'): Response {
 	});
 }
 
-/** A fetch that hangs until its signal aborts, then rejects like fetch does. */
 function hangingFetch(): SeekFetch {
 	return (_url, { signal }) =>
 		new Promise<Response>((_resolve, reject) => {

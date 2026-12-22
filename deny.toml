@@ -1,24 +1,4 @@
-# cargo-deny policy for the NNTune v2 Rust workspace.
-#
-# Reviewed dependency/security gate: `cargo deny check` must pass for every
-# committed lockfile (repo root workspace, workers/api, workers/ingest,
-# workers/mb, workers/repair) and is the `cargo-deny` CI job, a
-# need of the required `Check`.
-# Findings are resolved by updating or replacing the dependency, never by
-# weakening this policy to get green.
-#
-# License inventory (verified 2026-10-17 across all five locks): every crate
-# is under a permissive license. The only copyleft text in the graph is an
-# OR-option next to MIT (`r-efi`: MIT OR Apache-2.0 OR LGPL-2.1-or-later,
-# used under MIT), which the allow list below satisfies without LGPL.
-# Notable single-license crates: `ring` (Apache-2.0 AND ISC),
-# `webpki-roots` (CDLA-Permissive-2.0, Mozilla's permissive cert-data
-# license). The only non-crates.io source is the reviewed velmora git
-# repo (see [sources]).
-
 [graph]
-# The two targets CI ever builds: native tests/lints and the Worker
-# deploy target. Deps exclusive to any other target are out of scope.
 targets = [
   "x86_64-unknown-linux-gnu",
   "wasm32-unknown-unknown",
@@ -27,20 +7,12 @@ targets = [
 [advisories]
 db-urls = ["https://github.com/rustsec/advisory-db"]
 ignore = [
-  # chrono is unmaintained (informational, no known vulnerability); required by
-  # the workers-rs worker crate. Org-wide owner exception 2026-11-17; review by 2027-02-17.
   { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained (informational, no known vulnerability); required by workers-rs worker crate; org-wide owner exception 2026-11-17; review by 2027-02-17" },
 ]
-# A yanked dependency (e.g. inout 0.2.3, fixed by updating) must fail the
-# gate: silently building on yanked code is not acceptable.
 yanked = "deny"
 
 [licenses]
-# Dev-dependencies ship in no artifact but still enter the tree; check them
-# against the same allow list so a disallowed dev-only license fails loudly.
 include-dev = true
-# Fail-closed allow list: any license not named here rejects the build.
-# Copyleft licenses (GPL/AGPL/LGPL-any, SSPL, ...) are deliberately absent.
 allow = [
   "MIT",
   "MIT-0",
@@ -60,20 +32,10 @@ allow = [
 ]
 
 [bans]
-# Duplicate versions are common in the workers-rs graph and upgrading them
-# in lockstep is follow-up work, so duplicates warn rather than fail.
-# New crates with wildcard requirements fail: every version bound must be
-# an explicit range.
 multiple-versions = "warn"
 wildcards = "deny"
 
 [sources]
-# Every dependency must come from crates.io, except the one reviewed git
-# source below. A new git or registry source fails the gate until it is
-# reviewed and added here deliberately.
 unknown-registry = "deny"
 unknown-git = "deny"
-# velmora: the shared Usenet engine behind nntune-core and nntune-test-nntp
-# (MIT, TogetherWeOwn-owned, public). Consumers pin it by immutable git
-# `rev` only; the Cargo.lock entries record that exact commit.
 allow-git = ["https://github.com/TogetherWeOwn/velmora"]

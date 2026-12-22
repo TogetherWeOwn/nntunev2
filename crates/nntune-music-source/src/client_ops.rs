@@ -1,5 +1,3 @@
-//! [`MusicSource`] operations for [`HttpMusicSource`] (wire contract v2).
-
 use crate::client::encode;
 use crate::link::WireFileList;
 use crate::wire::{WireJob, WireMatch};
@@ -8,14 +6,11 @@ use crate::{
     MusicSource, MusicSourceError, SearchQuery, SignedLink, SourceTrack,
 };
 
-/// At most this many search hits are kept (also the `limit` sent).
 pub const MAX_SEARCH_RESULTS: usize = 50;
-/// A cached listing serves another file only with this long left on its grants.
 const LISTING_REUSE_S: u64 = 120;
 
 impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SourceTrack>, MusicSourceError> {
-        // The variant is public, so re-validate directly built text.
         let query = match query {
             SearchQuery::ArtistTitle { artist, title } => SearchQuery::artist_title(artist, title)?,
             other => other.clone(),
@@ -28,11 +23,8 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
         qs.push(format!("limit={MAX_SEARCH_RESULTS}"));
         let request = self.request(Method::Get, &format!("/v1/match?{}", qs.join("&")));
         let found: WireMatch = self.call(request).await?;
-        // The 1 MiB response cap bounds this list; the hit limit counts
-        // only hits kept after filtering.
         let hits = found.items.into_iter().map(SourceTrack::try_from);
         let hits: Vec<SourceTrack> = hits.collect::<Result<_, _>>()?;
-        // Drop hits whose own identifier contradicts the one searched for.
         let agrees = |t: &SourceTrack| match &query {
             SearchQuery::Isrc(want) => t.isrc.as_ref().is_none_or(|i| i == want),
             SearchQuery::Upc(want) => t.upc.as_ref().is_none_or(|u| want.same_product(u.as_str())),
@@ -60,8 +52,6 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
             .headers
             .push(("Content-Type".into(), "application/json".into()));
         request.body = Some(body);
-        // No idempotency key in the contract: a resent start could open a
-        // second job, so never resend it.
         let job = FetchJob::try_from(self.call_once::<WireJob>(request).await?)?;
         if job.kind != fetch.kind || job.source_id != fetch.source_id {
             return Err(MusicSourceError::BadResponse(
@@ -109,7 +99,6 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
         if kind.len() < 6 || !kind[..6].eq_ignore_ascii_case(b"audio/") {
             return Err(MusicSourceError::BadResponse("listed file is not audio"));
         }
-        // The download carries the key, so it must stay on the source's origin.
         let base = self.config().base_url();
         if !config::signed_url_is_safe(&found.url) || !config::same_https_origin(base, &found.url) {
             return Err(MusicSourceError::BadResponse(
@@ -317,7 +306,6 @@ mod tests {
         assert!(link(&s, "01-03.flac", 0).is_err());
         let s = script(vec![reply(200, &listing("j1", 900, ok, "Audio/FLAC"))]);
         assert!(link(&s, "01-03.flac", 0).is_ok(), "media types ignore case");
-        // Same origin spelled differently is still the source's origin.
         let same = "https://Music.Example.COM:443/v1/files/01-03.flac";
         let s = script(vec![reply(200, &listing("j1", 900, same, "audio/flac"))]);
         assert_eq!(link(&s, "01-03.flac", 0).unwrap().url, same);

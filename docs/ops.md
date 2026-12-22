@@ -89,8 +89,8 @@ bucket:
 
 | Bucket | Reported R2 lifecycle rules |
 |---|---|
-| `nntunev2-audio-staging` | none reported — no object-expiry or multipart-abort rule recorded for this bucket in `docs/ops.md` or `docs/cache-policy.md`; `workers/stream/wrangler.toml:47-49` declares only the staging `AUDIO_CACHE` binding |
-| `nntunev2-audio-prod` | none reported — same evidence as staging; `workers/stream/wrangler.toml:34-36,59-61` declare only the prod `AUDIO_CACHE` bindings |
+| `nntunev2-audio-staging` | none reported — no object-expiry or multipart-abort rule recorded for this bucket in `docs/ops.md` or `docs/cache-policy.md`; `workers/stream/wrangler.toml:21-23` declares only the staging `AUDIO_CACHE` binding |
+| `nntunev2-audio-prod` | none reported — same evidence as staging; `workers/stream/wrangler.toml:9-11,33-35` declare only the prod `AUDIO_CACHE` bindings |
 
 No `lifecycle` field appears in the checked-in Worker/app Wrangler manifests
 (`workers/stream/wrangler.toml`, `workers/mb/wrangler.toml`,
@@ -100,9 +100,9 @@ No `lifecycle` field appears in the checked-in Worker/app Wrangler manifests
 Cloudflare-side, not a Wrangler field, per the audio bucket sources in
 `docs/cache-policy.md` — and the only `lifecycle` string in those manifests is
 the scratch-prefix cleanup comment at
-`workers/ingest/wrangler.toml:117-123`. "None reported" records the
+`workers/ingest/wrangler.toml:47-49`. "None reported" records the
 verified absence of any reported rule for these two audio buckets
-(`workers/stream/wrangler.toml:47-49,59-61`); it does not assert the live
+(`workers/stream/wrangler.toml:21-23,33-35`); it does not assert the live
 Cloudflare-side state, which remains unverified for the audio buckets.
 Physical-bucket and binding alignment stays with the owning lanes per the
 reconciliation table in `docs/ops.md` (R2 section above); this subsection
@@ -111,17 +111,17 @@ behavior.
 
 Timed `track/<id>` pointer freshness is application behavior, distinct from R2
 lifecycle per the TTL section of `docs/cache-policy.md`: entries serve fresh
-for `CACHE_FRESH_TTL_SECS = 300` (`workers/stream/src/cache.rs:33`), then
-stale for `CACHE_SWR_WINDOW_SECS = 3_600` (`workers/stream/src/cache.rs:38`)
+for `CACHE_FRESH_TTL_SECS = 300` (`workers/stream/src/cache.rs:6`), then
+stale for `CACHE_SWR_WINDOW_SECS = 3_600` (`workers/stream/src/cache.rs:8`)
 while owing background revalidation, then hard-miss past 3,900 s of age
 (`get_track_at` returns `None` past fresh + SWR at
-`workers/stream/src/cache.rs:312-316`, within
-`workers/stream/src/cache.rs:287-319`; `workers/stream/src/play.rs:528`
+`workers/stream/src/cache.rs:205-209`, within
+`workers/stream/src/cache.rs:186-212`; `workers/stream/src/play.rs:325`
 falls through to the miss path and re-fetches upstream;
 `workers/stream/README.md:157-168` documents HIT, STALE, and MISS). Untimed
-`put_track` entries never go stale (`workers/stream/src/cache.rs:175-199`
+`put_track` entries never go stale (`workers/stream/src/cache.rs:105-121`
 writes `stored_at_secs: None`, served fresh at
-`workers/stream/src/cache.rs:305`).
+`workers/stream/src/cache.rs:204`).
 
 ### Queues (metadata GET-verified 2026-10-17)
 
@@ -191,7 +191,7 @@ consumer removal and data-retention checks.
   (`A 135.148.42.223`, `AAAA`) were deleted and v2 replaces v1 on this
   hostname now. The v1 service is not in use; there is nothing to
   preserve.
-- After the public edge cutover, both production hosts serve the homepage. Sign-in and other `www` page requests use the apex. Confirm owner enrollment and `401 invalid_invite` before dispatching `open_public_edge=true`. The apex policy disables Access enforcement and preserves the original policies. Then set the repo variable `PRODUCTION_PUBLIC_EDGE_OPEN=true` to start the scheduled public smoke. Use `recover-public-edge` with the accepted SHA, after clearing that variable, to restore Access and remove the cutover's `www` records before withdrawing the first-launch apex.
+- After the public edge cutover, the apex serves the homepage and sign-in. `www` permanently redirects to the apex. Confirm owner enrollment and `401 invalid_invite` before dispatching `open_public_edge=true`. The apex policy disables Access enforcement and preserves the original policies. Then set the repo variable `PRODUCTION_PUBLIC_EDGE_OPEN=true` to start the scheduled public smoke. Use `recover-public-edge` with the accepted SHA, after clearing that variable, to restore Access and remove the cutover's `www` records before withdrawing the first-launch apex.
 
 UNDO: API `DELETE /zones/<zone>/dns_records/<record_id>` for the
 superseded `v2-staging` placeholder only, after cutover verification;
@@ -355,6 +355,11 @@ apply, no board-approval dispatch and no pre-merge apply step: the
 production deploy job runs `.github/scripts/production_migrate.py` against
 `nntunev2_production`, with `PRODUCTION_MIGRATOR_URL` (the `production`
 environment secret) read only inside that job and never reaching an agent.
+
+The cluster is [shared with previews](#database-sessions). While it has no free
+session, the runtime login check and the migrator's reads before applying retry
+for about five minutes and log each attempt. No other failure is retried, and
+nothing is retried once a migration has started.
 
 When `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is `true`, the same job ends by applying
 `scripts/request_fulfilment_grants.sql` through
@@ -853,7 +858,7 @@ Binding names are chosen in Worker configs; resource names must match this table
 | Repair service (ingest `REPAIR_CONTAINER` target) | `nntune-repair-staging` | `nntune-repair` |
 | Transcode service (ingest `TRANSCODE_CONTAINER` target) | `nntune-transcode-staging` | `nntune-transcode` |
 | MB service (ingest `MB_API` target; per-env `name` committed in `workers/mb/wrangler.toml:24,:61,:80`) | `nntune-mb-staging` | `nntune-mb-production` |
-| Hostname | `staging.nntune.com` (+ Access; web catch-all + api `/v1/*`, `/healthz`, `/api/library` and `/api/test-codes` routes) | `nntune.com` and `www.nntune.com` serve the public home after the public edge cutover. Other `www` page requests use the apex. |
+| Hostname | `staging.nntune.com` (+ Access; web catch-all + api `/v1/*`, `/healthz`, `/api/library` and `/api/test-codes` routes) | `nntune.com` serves the public home after the public edge cutover. `www.nntune.com` has no Worker route: a zone redirect rule sends every request to the apex with a permanent 301, keeping path and query. |
 | App Hyperdrive variable | `HYPERDRIVE_ID_STAGING` | `HYPERDRIVE_ID_PROD` |
 | App PlanetScale branch / PostgreSQL database | `nntunev2` / `main` / `nntunev2_staging` | same `main` cluster / currently `postgres`; clean launch DB deferred |
 | MB Hyperdrive variable | `HYPERDRIVE_ID_MB` unset; MB unavailable | MB lane not enabled; shared mirror is intended topology only |
@@ -898,7 +903,7 @@ config sources in the Non-storage bindings inventory below.
 | `api` (`workers/api/wrangler.toml.example`) | `MB_DB` | Hyperdrive | Phase A mirror, off by default | retired | staging `f446a99b2ae147549049d6d02298eb48` / `HYPERDRIVE_ID_MB`; historical prod `1c6460d5112448888031973c87f671bc` **deleted, never reuse** |
 | `ingest` (`workers/ingest/wrangler.toml`) | `LIBRARY_DB` | Hyperdrive | intended app `nntunev2-staging` | reserved: do not enable; clean launch DB deferred | same IDs / variables as `api`; prod must remain disabled until the clean launch DB is ready |
 | `ingest` | `INGEST_QUEUE` (producer) | Queue | `nntunev2-ingest-staging` | `nntunev2-ingest-prod` | staging `c9e6afdea0ca487c8d20f799a052b045`; prod `2bf7e1a0edd347c9aada2afbc0c24ae5` |
-| `mb` / `ingest` (shared reserved namespace) | `MB_CACHE` / `INGEST_STATE` / `INGEST_PAYLOADS` | KV | reserved `nntunev2-config-staging` | reserved `nntunev2-config-prod` | staging `1d4f21508a214ebfa8ff7b594989d6f6`; prod `9664ceed71464521bb6baae2d9374006`; all three bindings share the single reserved namespace per env (dedicated namespaces not provisioned). Keys disjoint by prefix: `ingest:checkpoint:`/`ingest:verify:` (`workers/ingest/src/checkpoint.rs`), `nzb:sha256:` (`workers/ingest/src/dispatch.rs:31`), `mb:lookup:`/`mb:release-recordings:` (`workers/mb/src/lib.rs`). Sharing couples quota/blast radius; accepted for staging; split later without code change |
+| `mb` / `ingest` (shared reserved namespace) | `MB_CACHE` / `INGEST_STATE` / `INGEST_PAYLOADS` | KV | reserved `nntunev2-config-staging` | reserved `nntunev2-config-prod` | staging `1d4f21508a214ebfa8ff7b594989d6f6`; prod `9664ceed71464521bb6baae2d9374006`; all three bindings share the single reserved namespace per env (dedicated namespaces not provisioned). Keys disjoint by prefix: `ingest:checkpoint:`/`ingest:verify:` (`workers/ingest/src/checkpoint.rs`), `nzb:sha256:` (`workers/ingest/src/dispatch.rs:11`), `mb:lookup:`/`mb:release-recordings:` (`workers/mb/src/lib.rs`). Sharing couples quota/blast radius; accepted for staging; split later without code change |
 
 Known config drift (tracked in the R2 reconciliation table, fixed by the
 owning lanes, not here): the ingest queue names are aligned — the real
@@ -920,31 +925,31 @@ worker and the exact config source for each row.
 
 | Binding | Type | Owning worker | staging | prod | Committed config source |
 |---|---|---|---|---|---|
-| `NNTP_POOL` (class declaration) | Durable Object | `stream` | class `NntpPool` | class `NntpPool` | `workers/stream/wrangler.toml:22-24` (top-level), `:44-46` (staging), `:56-58` (production); migration tag `v1` `:26-28`; code `workers/stream/src/runtime.rs:44`, `workers/stream/src/routes.rs:14` |
-| `NNTP_POOL` (cross-script use) | Durable Object | `ingest` → `stream` | script `nntune-stream-staging` | script `nntune-stream` | staging omits it (`workers/ingest/wrangler.toml:195-202`: target `nntune-stream-staging` does not exist); prod `workers/ingest/wrangler.toml:259-262` (per-env resolution follows the stream worker names in `workers/stream/wrangler.toml:43,55`) |
-| `METER` | Analytics Engine | `stream` | dataset `nntune_meter` | dataset `nntune_meter` | `workers/stream/wrangler.toml:38-40` (top-level), `:50-52` (staging), `:62-64` (production); code `workers/stream/src/observability.rs:23` |
-| `INGEST_METER` | Analytics Engine | `ingest` | dataset `nntune_ingest_meter` | dataset `nntune_ingest_meter` | `workers/ingest/wrangler.toml:136-139` (top-level), `:212-214` (staging), `:272-274` (production); code `workers/ingest/src/metering.rs:16-18` |
-| `REPAIR_CONTAINER` | service | `ingest` → `repair` | service `nntune-repair-staging` | service `nntune-repair` | staging omits it (`workers/ingest/wrangler.toml:195-202`: target does not exist); top-level `:141-145`, production `:276-278`; target names `workers/repair/wrangler.toml:15` (prod default), `:50` (staging), `:69` (prod); contract note `:3-6`; code `workers/ingest/src/repair.rs:24` |
-| `TRANSCODE_CONTAINER` | service | `ingest` → `transcode` | service `nntune-transcode-staging` | service `nntune-transcode` | staging omits it (`workers/ingest/wrangler.toml:195-202`: target does not exist); top-level `:147-152`, production `:280-282`; target names `workers/transcode/wrangler.toml:15` (prod default), `:51` (staging), `:71` (prod); contract note `:3-9`; code `workers/ingest/src/transcode.rs:85` |
-| `MB_API` | service | `ingest` → `mb` | service `nntune-mb-staging` | service `nntune-mb-production` | `workers/ingest/wrangler.toml:154-158` (top-level), `:216-221` (staging), `:284-286` (production); per-env names committed in `workers/mb/wrangler.toml:24` (top-level), `:61` (staging), `:80` (production); code `workers/ingest/src/matching.rs:30` |
-| `REPAIR_JOBS` | Durable Object | `repair` | class `RepairContainer` | class `RepairContainer` | `workers/repair/wrangler.toml:33-35` (top-level), `:61-63` (staging), `:80-82` (production); migration tag `v1` `:37-39`; Container class/image/sizing `:23-31`, `:52-60`, `:71-79`; code `workers/repair/src/runtime.rs:33` |
-| `TRANSCODE_JOBS` | Durable Object | `transcode` | class `TranscodeContainer` | class `TranscodeContainer` | `workers/transcode/wrangler.toml:34-36` (top-level), `:63-65` (staging), `:83-85` (production); migration tag `v1` `:38-40`; Container class/image/sizing `:23-32`, `:53-62`, `:73-82`; code `workers/transcode/src/runtime.rs:34` |
+| `NNTP_POOL` (class declaration) | Durable Object | `stream` | class `NntpPool` | class `NntpPool` | `workers/stream/wrangler.toml:16-18` (top-level), `:18-20` (staging), `:30-32` (production); migration tag `v1` `:1-3`; code `workers/stream/src/runtime.rs:9`, `workers/stream/src/routes.rs:3` |
+| `NNTP_POOL` (cross-script use) | Durable Object | `ingest` → `stream` | script `nntune-stream-staging` | script `nntune-stream` | staging omits it (`workers/ingest/wrangler.toml:97-103`: target `nntune-stream-staging` does not exist); prod `workers/ingest/wrangler.toml:148-151` (per-env resolution follows the stream worker names in `workers/stream/wrangler.toml:17,29`) |
+| `METER` | Analytics Engine | `stream` | dataset `nntune_meter` | dataset `nntune_meter` | `workers/stream/wrangler.toml:13-14` (top-level), `:24-26` (staging), `:36-38` (production); code `workers/stream/src/meter.rs:5` |
+| `INGEST_METER` | Analytics Engine | `ingest` | dataset `nntune_ingest_meter` | dataset `nntune_ingest_meter` | `workers/ingest/wrangler.toml:66-68` (top-level), `:113-115` (staging), `:161-163` (production); code `workers/ingest/src/metering.rs:7` |
+| `REPAIR_CONTAINER` | service | `ingest` → `repair` | service `nntune-repair-staging` | service `nntune-repair` | staging omits it (`workers/ingest/wrangler.toml:97-103`: target does not exist); top-level `:70-72`, production `:165-167`; target names `workers/repair/wrangler.toml:1` (prod default), `:31` (staging), `:46` (prod); code `workers/ingest/src/repair.rs:13` |
+| `TRANSCODE_CONTAINER` | service | `ingest` → `transcode` | service `nntune-transcode-staging` | service `nntune-transcode` | staging omits it (`workers/ingest/wrangler.toml:97-103`: target does not exist); top-level `:58-63`, production `:169-171`; target names `workers/transcode/wrangler.toml:1` (prod default), `:31` (staging), `:46` (prod); code `workers/ingest/src/transcode.rs:17` |
+| `MB_API` | service | `ingest` → `mb` | service `nntune-mb-staging` | service `nntune-mb-production` | `workers/ingest/wrangler.toml:65-68` (top-level), `:130-132` (staging), `:173-175` (production); per-env names committed in `workers/mb/wrangler.toml:5` (top-level), `:25` (staging), `:41` (production); code `workers/ingest/src/matching.rs:7` |
+| `REPAIR_JOBS` | Durable Object | `repair` | class `RepairContainer` | class `RepairContainer` | `workers/repair/wrangler.toml:18` (top-level), `:42-44` (staging), `:57-59` (production); migration tag `v1` `:19-20`; Container class/image/sizing `:9-16`, `:33-41`, `:48-56`; code `workers/repair/src/runtime.rs:19` |
+| `TRANSCODE_JOBS` | Durable Object | `transcode` | class `TranscodeContainer` | class `TranscodeContainer` | `workers/transcode/wrangler.toml:23-25` (top-level), `:43-44` (staging), `:58-60` (production); migration tag `v1` `:19-20`; Container class/image/sizing `:9-17`, `:33-42`, `:48-57`; code `workers/transcode/src/runtime.rs:20` |
 
 Notes, all referencing (not changing) owning-lane state:
 
 - The real ingest config carries per-environment values for its
   cross-script and service targets: staging binds only `MB_API` to
-  `nntune-mb-staging` (`workers/ingest/wrangler.toml:216-221`) and omits
-  `NNTP_POOL`, `REPAIR_CONTAINER` and `TRANSCODE_CONTAINER` (`:195-202`),
+  `nntune-mb-staging` (`workers/ingest/wrangler.toml:130-132`) and omits
+  `NNTP_POOL`, `REPAIR_CONTAINER` and `TRANSCODE_CONTAINER` (`:97-103`),
   while the top-level and production sections restate the full prod shape
-  (`:108-115`, `:141-158`, `:259-286`). Stream, repair and transcode have
+  (`:40-45`, `:58-68`, `:148-175`). Stream, repair and transcode have
   explicit per-env `name` overrides committed in their configs, so their
   per-environment resolution follows the target workers' committed names
-  above; mb likewise commits per-env names (`workers/mb/wrangler.toml:24`,
-  `:61`, `:80`), which ingest's per-env `MB_API` targets name directly.
+  above; mb likewise commits per-env names (`workers/mb/wrangler.toml:5`,
+  `:25`, `:41`), which ingest's per-env `MB_API` targets name directly.
 - The repair and transcode Workers are not yet deployed: their config
-  headers (`workers/repair/wrangler.toml:11-13`,
-  `workers/transcode/wrangler.toml:11-13`) require Cloudflare Containers on
+  headers (`workers/repair/wrangler.toml:16`,
+  `workers/transcode/wrangler.toml:16`) require Cloudflare Containers on
   the existing plan (no new spend) with deploy as a later operator action.
   Until then the `REPAIR_CONTAINER` and `TRANSCODE_CONTAINER` target names
   are reserved, not live — which is why the ingest staging section omits
@@ -953,9 +958,9 @@ Notes, all referencing (not changing) owning-lane state:
 - Deploy order is stream, mb, repair and transcode (once Containers are
   enabled) before ingest. Ingest reaches the per-user `NntpPool` object
   through the cross-script `NNTP_POOL` binding
-  (`workers/stream/wrangler.toml:4-8`); its staging section declares only
+  (`workers/ingest/wrangler.toml:53-56`); its staging section declares only
   the `MB_API` service binding to `nntune-mb-staging`
-  (`workers/ingest/wrangler.toml:216-221`, mb-first), re-adding
+  (`workers/ingest/wrangler.toml:130-132`, mb-first), re-adding
   `NNTP_POOL`, `REPAIR_CONTAINER` and `TRANSCODE_CONTAINER` per environment
   once each target Worker deploys (see the operator runbook below).
 
@@ -1006,20 +1011,20 @@ configs. It builds and dry-runs Stream, Repair and Transcode through their
 committed configs without deployment credentials or container rollouts, as a
 PR-time check independent of the production deploy job above.
 Its negative tests cover changed archives, missing overrides,
-fallbacks, cache contents and workflow/config agreement. After building,
-`check_worker_upload.py` runs the actual config generators and pinned
-Wrangler upload argv with `--dry-run`, including both API mirror states.
-Poisoned build tools refuse any second build; a restored custom-build
-negative control must invoke that refusal. No live deployment is performed.
-The CLI reuses the web lockfile, with lifecycle scripts disabled and a
-three-day resolution age policy; existing lock entries are not a
-retrospective publication audit. No lifecycle-script exemption is granted.
-Retain the exact-head Actions job link and build-log artifact with review
-evidence; a skipped step is not deployment evidence.
+fallbacks, cache contents
+and workflow/config agreement.
+No live deployment is performed.
+Wrangler reuses the web lockfile,
+with lifecycle scripts disabled and a three-day resolution age policy;
+existing lock entries are not a retrospective publication audit.
+No lifecycle-script exemption is granted.
+Retain the exact-head Actions job link and build-log artifact
+with review evidence;
+a skipped step is not deployment evidence.
 
-The API's observability block (`redact_query_string = true`) is checked by
-this same CI job against an offline synthetic invocation record, and
-separately by `deploy-production.yml`'s own redaction step
+The API's observability block
+(`redact_query_string = true`) is checked by
+`deploy-production.yml`'s own redaction step
 (`.github/scripts/production_web_redaction.py`), which applies the
 reviewed block with the
 [script settings API][worker-settings] (Wrangler `versions upload` omits
@@ -1028,14 +1033,13 @@ version goes live. A version rollback keeps it.
 
 [worker-settings]: https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/settings/methods/edit/
 
-Before any real Subsonic credentials are provisioned, the operator must
-read back query-string redaction in the deployed production API Worker's
-observability settings and verify it in that Worker's invocation log:
+The operator reads back query-string redaction in the deployed production API
+Worker's observability settings and verifies it in that Worker's invocation log:
 
 1. Send a read-only
    `GET /v1/plans?redaction_probe=synthetic-only` through the production
-   Access policy. Include no application session, authorization header or
-   Subsonic credentials. An application `401` is expected without a
+   Access policy. Include no application session or
+   authorization header. An application `401` is expected without a
    session; an Access denial is not a probe.
 2. Match the request by time, method and path in the **production API
    Worker** invocation logs. Do not use a web Worker event or treat a
@@ -1043,7 +1047,7 @@ observability settings and verify it in that Worker's invocation log:
    string. The API's `/v1/*` route still matches with a query; its exact
    `/healthz` route does not.
 
-Repeat both checks after relevant uploads or mount/configuration changes,
+Repeat both checks after relevant uploads or configuration changes,
 which can change the effective setting. Record the deployed SHA and outcome,
 not the raw URL or log event. Keep raw request URLs and query strings out
 of application log fields independently, per the
@@ -1094,9 +1098,11 @@ There is no staging environment. Label a same-repository PR `preview:site`
 and deploy its head to a disposable workers.dev site,
 `ts-nntunev2-pr<N>` — the `staging` Environment now exists only to hold the
 preview Cloudflare token and PlanetScale admin URL, approved once per run.
-Every push to the PR while the label is on redeploys the same site. Each
-site gets its own disposable PlanetScale database and runtime login,
-Hyperdrive, R2 bucket, queue, KV namespace and Worker-local secrets.
+Every push to the PR while the label is on redeploys the same site, except that
+a site whose first deploy failed before its app Worker was uploaded is removed
+and built again. Each site gets its own disposable PlanetScale database and
+runtime login, Hyperdrive, R2 bucket, queue, KV namespace and Worker-local
+secrets.
 
 Removing the label, or closing or merging the PR, tears the site down
 immediately
@@ -1104,6 +1110,81 @@ immediately
 hourly sweep also retires any site left over from a closed, merged, idle or
 expired PR. A flow that needs a live API or real data is verified this way
 before merge, in place of the old staging deploy.
+
+### Database sessions
+
+Previews and production share one PS-5 cluster. Each preview's Hyperdrive keeps
+up to 5 sessions, the lowest it can be set to, until they have been idle for
+10 minutes. Preview deploys therefore run one at a time, and
+[`preview_sessions.py`](../.github/scripts/preview_sessions.py) closes idle
+preview sessions before and after each one. Its two `Database sessions` log
+lines show what held the cluster. A site nobody is deploying still takes up to
+5 sessions while someone is using it.
+
+### Signed-in checks on a preview
+
+Every preview arms the mint seam from
+[threat-model §14](security/threat-model.md#14-staging-only-emailed-code-retrieval-seam-post-apitest-codes),
+so an agent can act as a member with no passkey or mailbox. The site's
+`QA_AUTH_TOKEN` is generated at each deploy, lives only as a Worker secret and
+dies with the site; the preview Worker adds it to `POST /api/test-accounts`, so
+nobody holds it, and production never sets the seam flag; on `nntune.com` the
+path answers like any unknown `/api/` path, a generic 401 without a session.
+Every request still needs the gateway header `X-NNTune-Test-Site-Key` (the
+first 43 hex characters of HMAC-SHA256 of `ts-nntunev2-pr<N>:<head sha>` under
+`TEST_SITE_KEY_SEED`, which changes on every push); without it the site
+answers 404.
+
+**Browser proof in CI.** A same-repository PR that adds `e2e/preview/walk.mjs`
+gets a signed-in browser proof after `SMOKE PASS`, in the same `staging`
+Environment job. The module's default export receives
+`{ page, origin, shot, check }`: `shot('name')` saves a full-page PNG,
+`check('name', ok)` records a pass or fail, and names are lowercase letters,
+digits and hyphens. A walk that records nothing fails.
+`e2e/scripts/preview-signed-in-shots.mjs` mints an `example.test` member, sets
+the session as the `__Host-nntune-session` cookie, and adds the gateway header
+by a request route only when the request origin is this PR's `-web` or `-app`
+origin, so no third-party request carries it. A separate step derives the
+per-site key and masks it; the walk's step gets only that key, never the seed.
+That stops accidents, not a hostile PR: the PR also supplies the workflow and
+the helper, so approving the `staging` run trusts all of its code with the
+seed and the preview credentials. Treat `walk.mjs` as part of that review.
+
+The walk writes into a private directory. After it and the browser are gone, the
+helper reads each file once and creates `preview-proof` only from PNG
+screenshots and `results.txt` (`PASS name` or `FAIL name` lines), each under
+20 MiB and free of the key and session. Any other file, a bad name, an
+unreadable file or a hit leaves no directory, and the job fails. No HAR,
+trace, storage state, cookies or headers are written. Output is redacted for the
+key and session, which are also masked in the log. A failed check fails the job,
+and the screenshots still upload. This catches mistakes, not a walk that wants
+to leak: it does not scan pixels or encoded text, so a walk must not screenshot a
+page that shows the session.
+
+For a one-off run by someone who holds the seed, the same script takes it from
+the environment (never an argument) and screenshots pages:
+
+```sh
+TEST_SITE_KEY_SEED=... node e2e/scripts/preview-signed-in-shots.mjs --pr <N> \
+  --sha <preview head sha> --subdomain <subdomain> --out <dir> [--path /artist/<mbid>]...
+```
+
+Never put the key, seed or session in chat, logs, step summaries or arguments,
+and never send the key to another origin. A used mailbox answers 422 on mint,
+so each run mints a fresh one.
+
+Member pages such as `/library` and `/artist/<id>` open on the site's own origin
+only: the preview sets `TEST_SITE_ORIGIN` to it, and the web Worker still
+verifies the cookie through the site's own API. Production and staging never set
+it, and any other value keeps member pages refused with a 404.
+
+Previews also carry a small invented catalogue (not MusicBrainz data): artists
+`e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with
+regional pressings and a deluxe edition, another album, a single and an EP) and
+`e565a316-6b55-5ae2-be3e-c92638159115` (Sample Duo: an album and its remaster,
+and an EP), at `/artist/<mbid>`. Its tracks are never playable, because that
+needs private-playback storage and cohort access a minted member lacks, so
+playable-only filtering cannot be checked on a preview.
 
 ## Production deploys
 
@@ -1118,7 +1199,7 @@ current `main`, for example after a variable change with no code change.
 There is no rollback automation: fix forward, or revert the offending commit
 on `main`, which deploys the previous code again through the same job.
 
-The deploy ships code only, with one exception ([Subsonic](#subsonic-on-production)).
+The deploy ships code only.
 Runtime secrets (playback keys, database and ingest
 logins, the native REST pepper, Sonari and Kofra keys) live on the deployed
 Workers and are never uploaded here, so `wrangler deploy` keeps them. Change one with
@@ -1148,11 +1229,12 @@ protection is a main-only branch policy. By purpose — read
 
 | Purpose | Names |
 |---|---|
-| Cloudflare | secrets `PRODUCTION_CLOUDFLARE_ACCOUNT_ID` and `PRODUCTION_CLOUDFLARE_API_TOKEN` (Workers Scripts Read and Write on the account, no expiry; it deploys the API, Stream and web Workers) |
+| Cloudflare | secrets `PRODUCTION_CLOUDFLARE_ACCOUNT_ID` and `PRODUCTION_CLOUDFLARE_API_TOKEN` (Workers Scripts Read and Write on the account, no expiry; it deploys the API, Stream and web Workers, and the mail relay through `deploy-production-mail.yml`, which also reads secret `PRODUCTION_MAIL_RELAY_BEARER` for its probes) |
 | App Postgres | secrets `PRODUCTION_DB_HOST`, `PRODUCTION_DB_RUNTIME_LOGIN`/`_PASSWORD`, `PRODUCTION_MIGRATOR_URL` (the `nntune_launch_migrator` login); vars `PRODUCTION_DATABASE_OID` and the Hyperdrive ids |
 | Playback and Kofra | vars `PRIVATE_PLAYBACK_PRODUCTION_*` (including `_CUSTODY_FINGERPRINT`, copied from the live Workers' plain vars) and `KOFRA_S3_*`; the Kofra key secrets stay in the Environment but the deploy no longer reads them. `PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE` defaults to `true` when unset; to roll back, set it to `false` and redeploy (the deploy then omits the Worker var, which the live-var guard allows). Reverting the default in code is equally safe |
 | Web | secret `PRODUCTION_CF_WEB_ANALYTICS_TOKEN`; var `PRODUCTION_WORKER_ID` |
-| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, Subsonic, the music-P1 fixture); the web upload always passes the runtime var `PUBLIC_BROWSER_PLAYBACK=1` (`--var` in the deploy job; `wrangler.toml` may hold no production vars); artwork is not a var, it is `ART_PRODUCTION_ENABLED` in the deploy job's `env` ([artwork](artwork.md)); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed); secret `PRODUCTION_SUBSONIC_INDEX_PEPPER` while Subsonic is on |
+| MusicBrainz mirror | secrets `MB_MIRROR_SSH_KEY` and `MB_MIRROR_SSH_KNOWN_HOSTS`, var `MB_MIRROR_SSH_HOST`, read only by `mb-mirror-release.yml` ([mirror releases](#musicbrainz-mirror-releases)) |
+| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, the music-P1 fixture); the web upload always passes the runtime var `PUBLIC_BROWSER_PLAYBACK=1` (`--var` in the deploy job; `wrangler.toml` may hold no production vars); artwork is not a var, it is `ART_PRODUCTION_ENABLED` in the deploy job's `env` ([artwork](artwork.md)); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed; the deploy defaults it to `-1`, unlimited, because every live play spends one) |
 
 Changing a var is a reviewed PR to `deploy-production.yml` or a variable edit plus a
 `workflow_dispatch`; never the Cloudflare dashboard, which the next deploy overwrites.
@@ -1164,33 +1246,359 @@ and refuses to publish a release for a SHA that is not the live one.
 Production 5xx errors are watched through the manually dispatched
 [`production-worker-5xx-alert.yml`](../.github/workflows/production-worker-5xx-alert.yml)
 (`.github/scripts/worker_5xx_alerts.py`), armed and disarmed as its own
-phase, not by the production deploy itself. `workers/observability`'s Tail
-alert runtime is a separate, older mechanism whose only deploy lane and
-producer were both staging-only and are now retired; see
-`workers/observability/README.md` before relying on it.
+phase, not by the production deploy itself.
 
-### Subsonic on production
+## MusicBrainz mirror releases
 
-The Subsonic API is served at `https://nntune.com/rest` (clients take `https://nntune.com` as the
-server address). It is off until the `production` Environment variable
-`PRODUCTION_SUBSONIC_ENABLED` is `true` and the secret `PRODUCTION_SUBSONIC_INDEX_PEPPER` holds the
-keyring JSON described in `workers/api/src/subsonic_config.rs`. Then each deploy:
+`deploy-production.yml` never writes the MusicBrainz mirror. Mirror migrations
+(manifest `target = "mirror"`) and the replay job code ship only through
+[`mb-mirror-release.yml`](../.github/workflows/mb-mirror-release.yml), dispatched
+on protected `main` with `ref` set to its current head (any SHA for `rollback`). Each dispatch runs once
+in the `production` Environment and sends `<mode> <ref> [plan]` over SSH to the
+replay host, where the key is forced to `/usr/local/libexec/nntunev2-mb-staging`
+([host setup](../containers/mb-import/README.md#protected-mirror-dispatch)).
+That command fetches `main` itself and refuses a `ref` that is not its head;
+`rollback` ignores `ref`. Every mode except `rollback` also refuses while the installed command differs
+from `main`'s `containers/mb-import/staging_replay_deploy.py`.
 
-- renders `SUBSONIC_REST_ENABLED=1` (it renders `0` when off, so the flag can be switched back);
-- uploads the keyring as the API's `SUBSONIC_INDEX_PEPPER` secret through `wrangler deploy
-  --secrets-file`, which adds to the secrets the API already holds;
-- adds the `nntune.com/rest/*` Workers route for `nntune-api` last, with
-  `ci/production_subsonic_route.py`, then requires `/rest/ping` to answer with a Subsonic envelope.
+| Mode | Effect |
+|---|---|
+| `rollback` | Stops and disables the replay timer, withdraws every plan and keeps both checkpoints, without waiting for a running dispatch to finish |
+| `mirror-plan` | Read only: prints a single-use plan, the receipts to record, the migrations to apply and, on a new database, the checkpoint seed |
+| `mirror-record`, `mirror-apply` | Runs one step of that plan once `main` holds an approval for that mode and plan |
+| `titles-clear` | Backs up and clears every mirror track title and returns a titled store to format 2, under an approved `mirror-plan` |
+| `plan` | Read only on the mirror: prints the job install plan, which replaces any earlier one, and any track titles the store has not published, and notes when the mirror's writes had ended |
+| `apply` | Installs the job code from `main`, gives every role that reads `mb_track` `SELECT` on the checkpoint row, runs one cycle, then re-enables the timer |
 
-The route is added by a separate call because a `routes` key in the API's Wrangler config would
-replace every route the API holds. The token `PRODUCTION_CLOUDFLARE_API_TOKEN` needs Workers Routes
-edit on the `nntune.com` zone for that step. The nntune.com apex has no Access policy, so no bypass
-is needed. A member still needs the private-listening cohort and an `apiKey` minted with
-`POST /v1/subsonic-credentials`: [Subsonic client smoke procedure](subsonic-client-smoke.md).
+Every mode but `rollback` needs the timer stopped and no replay or refresh job
+holding its lock. A `rollback` never waits for a running dispatch to finish,
+only for the stop lock a dispatch holds while it issues a plan or starts a
+write. That takes moments, except in `apply`: installing the job code (file
+writes, `systemctl daemon-reload`, queueing the first cycle) and enabling the
+timer (`systemctl clean`, `enable --now`) run whole under the lock, and each
+`systemctl` call there can take up to 30 seconds. A `rollback` withdraws every plan,
+including one still being made, so every mode after a stop needs a plan made
+after it: an older plan refuses with `stale_plan`, and a plan still running
+refuses with `stopped_during_plan`. A running dispatch then starts no further
+change to the mirror, the store or the installed job and refuses with
+`stopped_during_apply` or `stopped_during_mirror_step`. A write it had already
+started runs to its end, and the dispatch's output shows it: the mirror's
+grants, a migration, the store's downgrade or the title clear. Plan again before
+a retry. `apply` starts the first cycle under the stop's lock, so no cycle of
+its own starts after a stop. A queued cycle is cancelled; a running one is
+stopped and loses its grant. If it had already sent its titles' commit, they can
+still land, and replay then stops with `track_titles_unchecked` as **Track
+titles** describes.
+`plan` and `apply` refuse while the mirror lacks a migration on `main`
+(`mirror_migration_pending`), so a migration always lands before the code that
+needs it. Approvals live in
+[`mirror-approvals.json`](../containers/mb-import/mirror-approvals.json); only the
+Release Reviewer merges them, one per mode, and a refused write consumes its plan.
 
-To switch it off, set the variable to `false` and redeploy: the mount stops serving. Delete
-the `nntune.com/rest/*` route in the dashboard too if it should not reach the Worker at all.
-Rotating the keyring means a new secret value with `previous_version` kept until old keys retire.
+After a merge that changes the command, a mirror migration or the job code:
+
+1. As root on the replay host, install `main`'s
+   `containers/mb-import/staging_replay_deploy.py` as root-owned 0755
+   `/usr/local/libexec/nntunev2-mb-staging` under the dispatch lock. From a checkout of `main`:
+   `flock -n /var/lib/nntunev2-mb-staging/deploy.lock install -m 0755 containers/mb-import/staging_replay_deploy.py /usr/local/libexec/nntunev2-mb-staging`.
+   It exits 1 without output while a dispatch runs, because an older command's dispatch
+   keeps running after its file is replaced and does not honour the new `rollback`.
+   The installed `sha256sum` must equal
+   `git show origin/main:containers/mb-import/staging_replay_deploy.py | sha256sum`.
+2. Dispatch `rollback`.
+3. For a mirror migration, dispatch `mirror-plan`, have its approval merged,
+   then dispatch `mirror-apply` (or `mirror-record`) on the new head with the
+   same plan. Follow the migration's own notes on backups and read windows, as
+   in [mirror slimming](../containers/mb-import/README.md#mirror-slimming-0065).
+4. Dispatch `plan`, then `apply` with its digest. A refused `apply` leaves the
+   timer off and both checkpoints in place: fix the cause and plan again.
+
+**Track titles.** Of replay's runs, only the first cycle of a protected `apply`
+can publish track titles. For exactly that cycle, `apply` leaves a grant beside
+the job code that names the digest of the approved rows, the mirror and an
+expiry. Under its own replay lock the job publishes only when the rows it is
+about to write hash to that digest; every other run, including a timer or
+service started by hand, holds the titles back and replays as usual. The granted
+cycle writes only those titles: the link backfill, packets and the search views wait
+for the timer's next run. `apply` clears the timer's record of its last run, so that run comes at
+the next quarter past the hour rather than at once. Before it
+sends the titles the job marks them unchecked, and the next run checks the
+mirror. If the publish never committed, it finds no titles and replays as usual.
+If it committed, replay stops with `track_titles_unchecked` until an `apply`
+retries it, which changes no rows, or `titles-clear` backs it out. While a
+session of the replay role is still open on the mirror, that run refuses with
+`replay_still_writing` instead. `rollback` and every `apply` remove the grant.
+The import and the export refresh load titles from a dump without this gate, so
+neither runs against a mirror that replay keeps: over such a mirror `import.sh`
+exits 0 but keeps every row replay made newer, and the old checkpoint. To
+recover a mirror, restore a backup with a copy of the store at the same
+checkpoint, keeping the current pair to undo it. A release, `titles-clear` and
+the link backfill never move the checkpoint, so before `plan` read the current
+store, the restored store and the restored mirror, and compare the restored
+pair's links, as [replay](../containers/mb-import/README.md#live-data-feed-replay)
+shows. Stop where it finds the pair from opposite sides; otherwise run `titles` or
+`titles-clear` as it says, so the restored mirror serves the titles the current
+one did, then restart through `plan` and `apply`. Without such a pair, re-import
+into a new database that the mirror steps build and seed before the import, and
+keep the old pair for rollback
+([track titles](../containers/mb-import/README.md#track-titles-0105)).
+
+**Readers of the checkpoint.** A reader that prints a release's own track titles
+trusts them only while its mirror login can read `mb_cc0_refresh_state` and that
+row confirms the titles at its checkpoint; otherwise it shows each recording's
+title. Every `apply` grants `SELECT` on the row to each role with a table-level
+`SELECT` on `mb_track`, other than its owner and `PUBLIC`, and a backout keeps the
+grant. A role with only column grants on `mb_track`, or none, gets nothing. Before
+an `apply`, list the roles it will grant, from any mirror login:
+
+```sql
+SELECT DISTINCT x.grantee::regrole FROM pg_class c, aclexplode(c.relacl) x
+WHERE c.oid = 'public.mb_track'::regclass AND x.privilege_type = 'SELECT'
+  AND x.grantee NOT IN (0, c.relowner);
+```
+
+The replay role is on the list too; `apply` grants it the row separately. After the
+`apply`, check each Worker's mirror login (the API's and, once provisioned, the
+MB Worker's):
+
+```sql
+SELECT has_table_privilege('<login>', 'public.mb_track', 'SELECT') AS tracks,
+       has_table_privilege('<login>', 'public.mb_cc0_refresh_state', 'SELECT') AS checkpoint;
+```
+
+Both must be `t`. With `tracks` false the login cannot read titles at all, and a
+reader that selects whole `mb_track` rows fails, so fix its `mb_track` grant
+before relying on titles.
+
+**Pinning the volume.** A capacity report names the volume it measured by
+`volume.identity`, the sha256 of
+`organizations/<org>/databases/<database>/branches/<branch>`, with the database
+and branch that `VOLUME` pins in `staging_replay_deploy.py` (`nntunev2-mb` and
+`main` today; a new mirror database needs its own). A database and branch of
+that name in another PlanetScale organization would otherwise read alike.
+`apply` accepts a report only when that digest equals `volume_identity` in the
+host's root-only `/etc/nntunev2/mb-replay-deploy.json`. Without it, or with
+anything but 64 lowercase hex characters, every title release refuses
+(`volume_unpinned`); `rollback`, `titles-clear`, mirror
+steps and releases without titles never read it. The host holds only this
+digest, never a PlanetScale token. Before provisioning it:
+
+1. Set `ORG` to the PlanetScale organization that issued the host's
+   `migrator` and `replay` credentials, not to a preflight's `PLANETSCALE_ORG`.
+2. Set `DATABASE` and `BRANCH` to the values `VOLUME` pins. On a machine other
+   than the host, URL-quote the organization as the preflight does and compute
+   the digest:
+
+   ```sh
+   ORG_PATH=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$ORG")
+   printf 'organizations/%s/databases/%s/branches/%s' "$ORG_PATH" "$DATABASE" "$BRANCH" | sha256sum
+   ```
+
+   A second maintainer computes it again from the organization's name in
+   PlanetScale; both digests must agree.
+3. Run the preflight with a token of that organization. Its report's
+   `volume.identity` must equal the digest.
+4. As root, add `"volume_identity": "<digest>"` to the config, keeping it root-owned 0600. The
+   digest is the 64 characters `sha256sum` prints before ` -`.
+
+With the volume pinned, release titles:
+
+1. Dispatch `rollback`, then run `titles` as the job code's notes describe.
+2. Dispatch `plan`. It prints `{"ref", "job_code", "checkpoint", "titles",
+   "title_bytes", "title_digest"}`: the planned commit, a digest of the job code,
+   and the exact rows and COPY bytes that cycle will publish at that checkpoint.
+   It refuses past the 2 GiB backfill cap, when the host has less than twice
+   those bytes free, or while the store holds a packet the mirror lacks
+   (`checkpoints_differ`): start the service once to publish it, wait until it is
+   inactive, then plan again.
+3. Save that line as `titles.json` and run
+   `python3 -B containers/mb-import/title_preflight.py titles.json > title-capacity.json`
+   with the mirror observer's `PGHOST`, `PGUSER` and `PGPASSWORD` (it connects to
+   `postgres` with `sslmode=verify-full` against `/etc/ssl/certs/ca-certificates.crt`
+   and ignores every other libpq variable) and `PLANETSCALE_ORG`,
+   `PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` for a token
+   that can read the pinned organization's `nntunev2-mb` `main` branch's metrics. Both reads are
+   aggregates. It exits 1 unless the volume's free bytes cover three times
+   `mb_track`'s total size plus four times the title bytes, WAL archiving is
+   healthy and no inactive replication slot holds WAL. That bound covers the peak
+   measured for publishing and then clearing titles with archiving stalled and no
+   checkpoint during the publish (up to 2.48 times `mb_track` on PostgreSQL
+   18.7), plus margin. It holds only while archiving keeps up: with archiving
+   stalled and `max_wal_size` at live's ratio to `mb_track`, checkpoints during
+   the publish drove WAL to 13.2 times `mb_track`. `apply` refuses while the
+   archiver is failing, but a stall that starts mid-publish can still fill the
+   volume. In the rehearsals the server then stopped with a PANIC and crash
+   recovery undid the publish. Watch archiver lag during the publish.
+4. The Release Reviewer merges, in one commit, a `titles` approval for that
+   digest whose `ref` is the planned commit and the passing report as
+   `containers/mb-import/title-capacity.json`. Dispatch `plan` again on the new
+   head, then `apply`.
+
+`apply` refuses while the host has no volume pin (`volume_unpinned`), without
+that approval (`titles_not_approved_on_main`) or report
+(`capacity_proof_missing`), with a report that is malformed, not a pass or from
+a preflight that did not name its volume (`capacity_proof_malformed`), older than 12 hours or with its two reads more
+than 10 minutes apart (`stale_evidence`, `unpaired_evidence`), from another host
+or volume, including the same database in another organization
+(`unexpected_mirror_endpoint`, `unexpected_volume`), or for other rows,
+checkpoint, job code or planned commit (`capacity_proof_mismatch`). It reads the
+mirror again and counts its growth since the report as used
+(`insufficient_mirror_headroom`).
+
+A report counts only if both its reads came at least five minutes after the mirror
+was last written; five minutes is an estimate of how far the volume metric can trail.
+`plan` and `apply` find that moment. They refuse while a session of the replay role
+is open on the mirror (`replay_still_writing`), because a job stopped mid-statement
+keeps writing until that statement ends, at most 55 minutes later (the search
+refresh's timeout); wait and plan again. They note the mirror's clock the first
+time they find none, with the mirror's count of row writes (`write_counts_untracked`
+if it keeps none). An `apply` or mirror step that writes, or any change in that
+count, starts that over. That count includes
+writes that were rolled back and writes from a replay or refresh run started by
+hand. So if the first cycle does not publish,
+`apply` stops the timer (`titles_not_published`, `first_cycle_failed`, or
+`first_cycle_did_not_run` when the service ran no cycle; its journal says why); after
+`first_cycle_still_running`, wait until the service is inactive. Then dispatch
+`plan`, take a new report at least five minutes later, have it merged, and plan and
+apply again. An older report is refused (`stale_evidence`). A retry after a lost
+commit changes no rows.
+
+At the 190836 seed the granted cycle publishes the titles but has no packet to
+replay, so `apply` still stops the timer with `first_cycle_not_committed`.
+Dispatch `plan` again. If it lists no titles, they were published: `apply` that
+plan once the feed has a newer packet, and its ordinary cycle replays past the
+seed and enables the timer. If it lists them again, retry as above.
+
+**Backing titles out.** Never clear titles as the mirror owner by hand.
+
+1. Dispatch `rollback`. `titles-clear` refuses while the store holds a packet the
+   mirror lacks (`checkpoints_differ`), because older job code would publish it,
+   titles included. Then start `nntunev2-mb-replay.service` once, wait until it
+   is inactive, and dispatch `rollback` again. That run publishes the packet even
+   when the titles exceed the 2 GiB cap, because only a granted run builds the
+   title backfill. With equal checkpoints no run is needed. If that run and a
+   second one both stop with `mirror_replay_failed` (SQLSTATE `P0001`), the
+   mirror's titles and the store's have diverged, and `titles-clear` cannot run
+   with the store ahead. Restore a matching pair instead
+   ([replay](../containers/mb-import/README.md#live-data-feed-replay)).
+2. Dispatch `mirror-plan`, have a `titles-clear` approval for it merged, then
+   dispatch `titles-clear` on the new head with that plan. Because it rewrites
+   every titled row, it refuses while WAL archiving fails or an inactive slot
+   holds WAL (`wal_archiving_failing`, `replication_slot_retains_wal`). It also
+   refuses a store format it does not know (`unknown_store_format`) and a host without room
+   for its export, backup and downgrade (`insufficient_host_headroom`). It saves the mirror's
+   titles and a copy of the store under
+   `/var/lib/nntunev2-mb-staging/titles-clear-<sequence>-<titles digest>-<store digest>/`, returns a
+   titled store to format 2, then clears every title, and any `titles_sequence` that tells
+   readers to trust them, in one transaction guarded by the checkpoint. After a refusal
+   or a lost connection, plan and dispatch it again: a retry keeps the first backup and
+   finishes the step. Until it does, replay
+   stops with `track_titles_unnamed` rather than replay titles. A backup
+   directory without `manifest.json` is a copy an attempt did not finish, and
+   that attempt changed neither the store nor the mirror. A retry copies it
+   again; if that refuses `insufficient_host_headroom`, remove the unfinished
+   directory as root while no dispatch runs, then retry.
+3. To retire the job code as well, revert only the job code on `main`, keep the
+   mirror migration and its `MIRROR_SCHEMA` and `MIRROR_OBJECTS` pins, then
+   `plan` and `apply`. Kept job code names tracks again from a later export, as
+   its notes describe.
+
+## Turnstile
+
+Cloudflare Turnstile (free) can challenge sign-in starts (`register/start`, `login/start`,
+`magic/start`) and new play starts from a member session. Service-account bearer keys never see it.
+It is built, and off:
+
+- The API Worker takes the widget's secret key as the secret `TURNSTILE_SECRET_KEY` and its public site
+  key as the var `TURNSTILE_SITE_KEY`, both or neither. With neither, the two switches below cannot be
+  turned on and nothing changes. A secret Cloudflare rejects lets requests through unchallenged rather than lock
+  everyone out, so check a new key by reading a sign-in start with a bad token. Previews carry Cloudflare's published test pair, which always passes.
+- The production deploy does not upload these yet. Wire the secret and the var into
+  `deploy-production.yml` in the change that hands over the real widget keys (create the widget for
+  `nntune.com` in managed mode); never `wrangler secret put` from a laptop.
+- Two admin settings, both `0` until switched, each a reauthenticated
+  `PUT /v1/admin/settings/{key}` with `{"value":1}` (`0` turns it off at once, no deploy):
+  `turnstile_signin_enabled` and `turnstile_play_enabled`. A write of `1` is refused while the keys are absent.
+- A play challenge is not asked on every track. A solved token earns a pass that keeps new plays starting for
+  20 minutes; a hidden page (locked phone, background tab) may keep going on an older pass for up to 3 hours and
+  the player solves the next challenge when the page is visible again. Failed challenges are not a ripping signal.
+
+## Device-bound sessions (Chrome)
+
+Apply migration `0102`, then deploy. The feature is off: with no `dbsc_enabled` row the API reads it as off,
+and sign-in is exactly as before. To turn it on, a reauthenticated administrator sends
+`PUT /v1/admin/settings/dbsc_enabled` with `{"value":1}`; `{"value":0}` turns it off.
+
+On, a sign-in response offers Chrome a registration. Chrome (Windows with a TPM, from Chrome 145) proves a device
+key, and that session's cookie becomes a 10-minute cookie that only the key can renew, so a copied cookie
+stops working within about 11 minutes. Firefox, Safari and Chrome without secure key storage ignore the offer and keep the
+24-hour cookie. Sessions that were signed in before the switch stay as they are; only new sign-ins are offered.
+Turning it off needs no clean-up: a bound session's next renewal swaps in an ordinary cookie and tells Chrome to stop.
+
+The cookie rule lives in this build. Before reverting to a build without the feature after the setting has been on,
+revoke every session that has a device key (`UPDATE sessions SET revoked = TRUE WHERE dbsc_public_key IS NOT NULL`,
+through the normal operations lane): an older build does not know the rule and would accept a copied bound cookie
+until its session ends. Turning the setting off alone is safe. Separately, the 10-minute freshness window for
+credential minting runs from sign-in, so a cookie copied in the first 10 minutes after sign-in can still mint an
+API key; binding does not change that.
+
+Two limits of the first release. The registration challenge travels in a sign-in response header that page JavaScript can
+read, so script running on the site during sign-in could bind its own key (script on the site can already act as the member;
+binding does not defend against it). And the sign-in cookie dies when Chrome's registration lands, so a request still carrying
+it at that moment gets a 401; a lost registration response leaves the member to sign in again.
+
+A bound session depends on Chrome renewing the cookie. If Chrome cannot (key store busy, refresh endpoint failing), the
+member is signed out until they sign in again. Watch sign-in errors after turning it on.
+
+The test method without Windows hardware: `handlers::tests::dbsc_*` signs the same proofs Chrome does, from the spec. A real-browser pass needs
+Chrome on Windows: sign in on a `preview:site` build with the setting on, confirm the `__Host-nntune-session` cookie in DevTools
+(Application, Cookies) is renewed every 10 minutes without a sign-in prompt, then copy the cookie value into `curl` and confirm a
+call to `/v1/plans` answers 401 after 11 minutes.
+
+## API-key playback approval
+
+Migration `0101` adds `api_playback_approvals`. Approval is off until a
+reauthenticated administrator sends `PUT /v1/admin/settings/api_playback_approval_required`
+with `{"value":1}`; `{"value":0}` switches it off again and every key plays as
+before. Read `GET /v1/admin/api-playback` first: `would_lose_total` is how many
+members with an active key a switch-on would refuse. The admin page is
+the API playback section of `/admin/invite-policy`. Service accounts never need approval. See
+[playback leases](playback-leases.md#authentication).
+
+### Protected player on production
+
+The protected piece player ([playback leases](playback-leases.md#protected-pieces)) is off until
+the `production` Environment variable `PROTECTED_PLAYER_PRODUCTION` is `admin` or `on`, and it needs
+the playback arm. Each deploy then renders the API var `PROTECTED_PLAYER`:
+
+- `admin` admits accounts with the admin role and the user ids in the Environment variable
+  `PROTECTED_PLAYER_PRODUCTION_ALLOW`, a comma list of up to 20 ids, rendered as
+  `PROTECTED_PLAYER_ALLOW` (test accounts);
+- `on` admits every account the private-listening cohort admits.
+
+The web upload passes the same value as the web Worker var `PROTECTED_PLAYER` (`--var`, `off` when
+unset; `wrangler.toml` holds no production vars). `admin` and `on` add `'wasm-unsafe-eval'` to
+the pages' `script-src` so the player can run WebAssembly; the session reply names the capability
+only to accounts the API admits.
+
+To turn it off at once, unset the variable or set it to `false` or `off` and redeploy: the API var
+is not rendered, the Worker defaults to off, and the piece route and `client_pub` starts answer as
+unknown routes, and the pages lose the WebAssembly token. Plays already started finish on their own
+grants; the `/v1/plays/media` player is never affected.
+
+## Ripping detector (log-only)
+
+Migration `0103` adds `play_signals`. Recording is off until a reauthenticated administrator sends
+`PUT /v1/admin/settings/ripping_detector` with `{"value":1}`; `{"value":0}` stops it at once. On, each range request
+on the browser media relay upserts one row per play (start time, requests, seeks, pauses, network number) beside the
+Stream fetch, bounded at 500 ms. Each isolate reads the setting once a minute, so switching on takes up to a minute and
+switching off stops writes at once; while off the relay adds no query per request. That once-a-minute read also deletes
+rows older than 30 days, up to 100 at a time, so retention needs no timer. TWO Music's service
+lane never uses the relay and service accounts are skipped by the write.
+
+`GET /v1/admin/ripping-suspects` reads the last seven days, adds the audio each play delivered from the ledger, and
+lists members with the pattern each shows. It changes nothing on any account. Rules, thresholds and the rules that are
+recorded but not built: [ripping detector](security/ripping-detector.md).
 
 ## LRCLIB lyrics takedown
 
@@ -1199,8 +1607,8 @@ Apply migration `0074` and deploy the API through the normal production
 deploy. Lyrics are on for every member from then on: with no `lyrics_enabled`
 row the API reads it as on. To switch them off, a reauthenticated administrator sends
 `PUT /v1/admin/settings/lyrics_enabled` with `{"value":0}`. Every read then answers
-`404 lyrics_disabled`, which is distinct from `404 lyrics_not_found` (no lyric for that track).
-`{"value":1}` switches them back on.
+`404 lyrics_disabled`, which is distinct from `404 lyrics_not_found` (no lyric for that track),
+and `GET /v1/search/lyrics` finds nothing. `{"value":1}` switches them back on.
 
 On a removal request, block the track first. Reauthenticate as an administrator
 and send a `PUT` to
@@ -1210,7 +1618,8 @@ recording MBID does not block a private publication.
 Send `{"requesting_org":"Example Rights Holder","requested_at_ms":1796426880000}`
 with the request date in Unix milliseconds. Include `lrclib_id` as a positive
 integer when known. Record only the organisation name. The API records when
-it acted, blocks any matching cached provider IDs and purges their lyrics.
+it acted, blocks any matching cached provider IDs and purges their lyrics,
+including their rows in `track_lyrics_index` (migration `0090`), the table behind lyrics search.
 Keep the track ID and request reference, then verify `404 lyrics_removed`
 as a member while lyrics are enabled.
 

@@ -1,4 +1,7 @@
+import { openPlaybackOptions } from './helpers/playback-options.js';
 import { expect, test, type Page } from '@playwright/test';
+import { nextButton, openQueue, queueSong } from './helpers/library-page.js';
+import { queuedPlayName } from './helpers/private-music-fixture.js';
 
 const coral = { id: 'retry-coral', title: 'Coral', streamUrl: '/api/demo/audio?track=coral' };
 const moss = { id: 'retry-moss', title: 'Moss', streamUrl: '/api/demo/audio?track=moss' };
@@ -10,6 +13,7 @@ async function openPlayer(page: Page) {
 	const player = page.getByRole('region', { name: 'Player', exact: true });
 	const audio = player.getByTestId('audio-player');
 	await expect(audio).toBeVisible();
+	await openQueue(page);
 	return {
 		audio, status: player.getByRole('status'),
 		retry: player.getByRole('button', { name: 'Retry playback', exact: true }),
@@ -35,6 +39,7 @@ test('keyboard Retry resumes real audio on the same decoder without automatic or
 	const { audio, status, retry, pause } = await openPlayer(page);
 	try {
 		await expect(retry).toBeEnabled();
+		await openPlaybackOptions(page);
 		const speed = page.getByRole('combobox', { name: 'Playback speed', exact: true });
 		await speed.selectOption('0.5');
 		const node = (await audio.elementHandle())!;
@@ -46,7 +51,7 @@ test('keyboard Retry resumes real audio on the same decoder without automatic or
 			element.load = () => {
 				element.dataset.loads = String(Number(element.dataset.loads ?? '0') + 1);
 				load();
-				element.playbackRate = 1; // Make the reload reset explicit in the fixture.
+				element.playbackRate = 1;
 			};
 		});
 		await expect(speed).toHaveValue('0.25');
@@ -62,7 +67,7 @@ test('keyboard Retry resumes real audio on the same decoder without automatic or
 		await page.keyboard.press('Shift+Slash');
 		await expect(page.getByTestId('shortcuts-close')).toBeFocused();
 		await page.keyboard.press('Escape');
-		await expect(page.getByTestId('shortcuts-button')).toBeFocused();
+		await expect(page.locator('#nt-player-options')).toBeFocused();
 		await retry.focus();
 		release.resolve();
 		await expect(status).toHaveText('Playing');
@@ -77,7 +82,7 @@ test('keyboard Retry resumes real audio on the same decoder without automatic or
 		await expect(audio).toHaveAttribute('data-loads', '1');
 		await expect(page.locator('audio')).toHaveCount(1);
 		await expect(page.getByTestId('now-playing')).toContainText('Coral');
-		await expect(page.getByTestId('player-next')).toBeVisible();
+		await expect(nextButton(page)).toBeVisible();
 	} finally {
 		release.resolve();
 	}
@@ -115,7 +120,6 @@ for (const boundary of ['new selection', 'auth transition'] as const) {
 		await page.route(coralMedia, async (route) => {
 			requested.resolve();
 			await release.promise;
-			// The old decoder is removed before the blocked response is released.
 			await route.fulfill({ status: 200, contentType: 'audio/wav', body: 'stale response' }).catch(() => {});
 			responded.resolve();
 		}, { times: 1 });
@@ -123,6 +127,7 @@ for (const boundary of ['new selection', 'auth transition'] as const) {
 		const { audio, status, retry } = await openPlayer(page);
 		try {
 			await expect(retry).toBeEnabled();
+			await queueSong(page.getByTestId('library-item').filter({ hasText: 'Moss' }));
 			const old = (await audio.elementHandle())!;
 			await old.evaluate((el: HTMLAudioElement) => {
 				const play = el.play.bind(el);
@@ -132,11 +137,9 @@ for (const boundary of ['new selection', 'auth transition'] as const) {
 			await requested.promise;
 			await expect(status).toHaveText('Retrying playback…');
 			if (boundary === 'new selection') {
-				await page.getByRole('button', { name: 'More actions for Moss', exact: true }).click();
-				await page.getByRole('menuitem', { name: 'Play now', exact: true }).click();
+				await page.getByTestId('queue-item').getByRole('button', { name: queuedPlayName('Moss') }).click();
 				await expect(audio).toHaveAttribute('src', moss.streamUrl);
 			} else {
-				// Deliver the same browser signal another tab publishes on sign-out.
 				await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', {
 					key: 'nntune.library.auth-transition.v1'
 				})));
@@ -154,7 +157,7 @@ for (const boundary of ['new selection', 'auth transition'] as const) {
 			} else {
 				await expect(page.getByRole('alert')).toContainText(/session changed/i);
 				await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toHaveAttribute('href', '/login');
-				await expect(page.getByTestId('now-playing')).toHaveCount(0);
+				await expect(page.getByTestId('queue-item')).toHaveCount(0);
 				await expect(page.locator('audio')).toHaveCount(0);
 			}
 		} finally {

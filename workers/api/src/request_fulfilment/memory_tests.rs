@@ -13,7 +13,6 @@ fn now<F: Future>(future: F) -> F::Output {
     future.now_or_never().expect("fakes never pend")
 }
 
-/// A queued job whose target MBID is its own id, so targets never collide.
 fn job(id: &str, origin: &str) -> FulfilmentJob {
     let json = format!(
         r#"{{"request_id":"{id}","target":{{"kind":"recording","mbid":"{id}"}},

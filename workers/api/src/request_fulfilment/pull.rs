@@ -1,13 +1,3 @@
-//! The ingest handoff's source side: build the checked GET for one finished
-//! file's signed link, hash it while streaming, and hold a second stream to
-//! the verified bytes. The link URL never leaves this module: it is not
-//! logged, stored or returned, and errors carry fixed codes only.
-//!
-//! The sink needs the digest before it seals (the programmatic ingest
-//! session declares plaintext length and SHA-256 at create), so the file is
-//! pulled twice inside the link's lifetime: once here to verify, once
-//! streamed into the sink, which must refuse bytes that differ.
-
 use futures_util::{Stream, StreamExt};
 use nntune_music_source::transport::{HttpRequest, Method};
 use nntune_music_source::{MusicSourceConfig, SignedLink};
@@ -15,10 +5,7 @@ use sha2::{Digest, Sha256};
 
 use super::HandoffError;
 
-/// Largest file accepted, in bytes (lossless album tracks stay far below).
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-/// Another upload holds these bytes' digest lease (up to an hour, even after
-/// it failed), so an upload now could never publish. The pull waits it out.
 pub const DIGEST_RESERVED: &str = "fulfilment_digest_reserved";
 
 pub(super) fn hex(bytes: &[u8]) -> String {
@@ -39,8 +26,6 @@ pub(super) fn retry(code: &'static str) -> HandoffError {
     }
 }
 
-/// The GET for `link`: HTTPS on the configured source origin only, while
-/// the link is usable, carrying the key the download is bound to.
 pub fn download_request(
     config: &MusicSourceConfig,
     link: &SignedLink,
@@ -51,7 +36,6 @@ pub fn download_request(
     }
     let url = &link.url;
     let plain = url.len() <= 4096 && url.bytes().all(|b| b.is_ascii_graphic());
-    // Parsed origins, so an explicit default port still matches.
     let same_origin = match (url::Url::parse(config.base_url()), url::Url::parse(url)) {
         (Ok(base), Ok(u)) => {
             u.scheme() == "https"
@@ -72,15 +56,12 @@ pub fn download_request(
     })
 }
 
-/// A file whose length and digest were measured from the source bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedFile {
     pub bytes: u64,
-    /// Lowercase hex.
     pub sha256: String,
 }
 
-/// Counts and hashes bytes, refusing any past `want`.
 pub(super) struct Meter {
     want: u64,
     seen: u64,
@@ -96,7 +77,6 @@ impl Meter {
             hasher,
         }
     }
-    /// False, without hashing it, for a chunk that would overrun `want`.
     pub(super) fn take(&mut self, chunk: &[u8]) -> bool {
         let seen = self.seen.saturating_add(chunk.len() as u64);
         if seen > self.want {
@@ -106,7 +86,6 @@ impl Meter {
         self.hasher.update(chunk);
         true
     }
-    /// The hex digest, when exactly `want` bytes arrived.
     pub(super) fn finish(self) -> Option<String> {
         (self.seen == self.want).then(|| hex(&self.hasher.finalize()))
     }
@@ -144,8 +123,6 @@ where
     Ok(VerifiedFile { bytes, sha256 })
 }
 
-/// Pass two, held to the verified bytes: an overrun, a short body or another
-/// digest ends the stream with an error before the sink can see its end.
 pub fn held_to<B>(body: B, verified: &VerifiedFile) -> impl Stream<Item = Result<Vec<u8>, ()>>
 where
     B: Stream<Item = Result<Vec<u8>, ()>>,

@@ -24,13 +24,11 @@ use fixture::{Fault, FrameGate, Source, Writer, FLAC};
 
 const TOKEN: &str = include_str!("../../../../fixtures/play-grant/private-enrolled.token");
 const TRACK_REFERENCE: &str = "00000000-0000-4000-8000-000000000009";
-// Pre-signed synthetic v4 grant for Fixture::new(), expiring at Unix 12.
 const BROWSER_TOKEN: &str = concat!(
     "v4.bWVtYmVyfHRyYWNrfHByaXZhdGVfYnJvd3Nlcl9BQUFBQUFBQUFBQUFBQUFBQUFBQUFBfDQyfDEyf",
     "GNmMjQ0ZjZkYzYxYWI3ZTU3MTI4MzYwODM2NGZmZGViZTAzZjBiNGZmMGE2MDcyNDE5MDFmOTUzZWE5MDY2ZGE.",
     "5OZv4_yGbRpUk6HYDXTckBYY046ImHeyN71sQOoZ0MA",
 );
-// Synthetic v4 grant for Source::other_track(), also expiring at Unix 12.
 const OTHER_TRACK_TOKEN: &str = concat!(
     "v4.bWVtYmVyfG90aGVyLXRyYWNrfHByaXZhdGVfYnJvd3Nlcl9CQkJCQkJCQkJCQkJCQkJCQkJCQkJCfDQzfDEy",
     "fDU3ODZjZjBjNjhlNTBiZjg1MjU3NTk2NTU3ZTJhZjZkN2Q2YWNkZWFiZDRlYTJiYjNlMDkzNjQxNzRjMmIwZTc.",
@@ -104,7 +102,6 @@ async fn interrupting_one_track_preserves_the_other_tracks_cursor_and_receipt() 
     assert!(interrupted_gate.waiting.get());
     assert_eq!(*interrupted_output.borrow(), b"AY");
 
-    // The next track replaces the lease while the old read is still pending.
     current_epoch.set(43);
     let mut complete = Box::pin(start_read(
         &complete_request,
@@ -169,9 +166,6 @@ async fn private_route_authenticates_flac_and_accounts_for_writer_prefixes() {
     {
         let source = Source::new(case.fault);
         source.pipelined.set(pipelined);
-        // `Displaced` answers live once, then denies. Serial mode asks again
-        // after the first part's read and refuses it. Pipelined mode's one
-        // check was sent after resolve and answered live, so that part goes out.
         let late = pipelined && case.fault == Fault::Displaced;
         let track = if case.fault == Fault::WrongTrack {
             "other"
@@ -239,14 +233,10 @@ async fn private_route_authenticates_flac_and_accounts_for_writer_prefixes() {
     }
 }
 
-/// Records when each round trip starts and ends; every call yields once so
-/// overlapping calls are observable on a single-threaded executor.
 struct TracedSource {
     inner: Source,
     events: RefCell<Vec<String>>,
-    /// Fail the media GET while the sidecar page never completes.
     media_fails: bool,
-    /// The post-failure lease recheck cannot reach the custody API.
     recheck_unavailable: bool,
 }
 
@@ -475,7 +465,6 @@ async fn pending_writes_credit_only_acknowledged_bytes_on_expiry_or_drop() {
         range: Some("bytes=-2".into()),
         trace_id: None,
     };
-    // The fixture grant expires at Unix 12. Exercise the earlier cutoff in both orders.
     for (snapshot_secs, cutoff_secs, expire) in [(1, 1, true), (3, 2, true), (3, 2, false)] {
         let source = DeadlineSource {
             inner: Source::new(Fault::None),
@@ -501,7 +490,6 @@ async fn pending_writes_credit_only_acknowledged_bytes_on_expiry_or_drop() {
         assert_eq!(*sink.output.borrow(), FLAC[FLAC.len() - 2..FLAC.len() - 1]);
         assert!(reports.borrow().is_empty());
 
-        // Make the second write ready. At the exact cutoff it must remain unacknowledged.
         sink.writable.set(true);
         if expire {
             clock.set(source.expected_cutoff);
@@ -652,7 +640,6 @@ async fn empty_media_read_does_not_credit_or_advance_seek() {
     let error = result.unwrap_err();
     assert_eq!(error.status, 502);
     assert_eq!(error.code, "upstream_unavailable");
-    // The pinned digest page is fetched only after the storage metadata is accepted.
     assert_eq!(source.page_reads.get(), 1);
     assert!(!started);
     assert!(output.is_empty());
@@ -814,7 +801,7 @@ async fn final_frame_verification_failure_preserves_acknowledged_delivery() {
     assert_eq!(meter.plays[play_id].flushed_bytes, 2);
     let prefix = meter.pending_windows();
     assert_eq!(prefix.len(), 1);
-    assert_eq!(prefix[0].union_bytes, 3); // One byte overlaps the earlier range.
+    assert_eq!(prefix[0].union_bytes, 3);
     meter.mark_flushed(&prefix, &terminal);
     assert_eq!(meter.plays[play_id].flushed_bytes, 3);
     assert!(!meter.has_pending());
@@ -861,8 +848,6 @@ async fn browser_stream_aborts_at_the_next_chunk_after_lease_revocation() {
                     head.content_range.as_deref(),
                     Some("bytes 65535-65536/65537")
                 );
-                // The sink accepts the final byte of the first chunk, then
-                // the lease is lost before the second chunk can be delivered.
                 Ok(Some(Writer {
                     output: &output,
                     fault: Fault::None,
@@ -893,8 +878,6 @@ async fn browser_stream_aborts_at_the_next_chunk_after_lease_revocation() {
     }
 }
 
-/// The first `immediate` lease checks answer live at once; later ones wait
-/// for `answer`.
 struct HeldLease {
     inner: Source,
     immediate: usize,
@@ -979,7 +962,6 @@ async fn pipelined_response_waits_for_the_lease_check_to_answer_live() {
             |_| {},
         ));
         assert!(futures_util::poll!(&mut play).is_pending());
-        // Storage was read while the check was unanswered; nothing went out.
         assert_eq!(source.inner.page_reads.get(), usize::from(range.is_none()));
         assert_eq!(status.get(), None);
 
@@ -1023,8 +1005,6 @@ async fn a_pending_lease_check_does_not_hold_delivery_and_its_denial_stops_a_blo
             |_| Ok(Some(&sink)),
             |_| {},
         ));
-        // Accept the first chunk's two bytes, leaving the second chunk's
-        // write blocked while its lease check is unanswered.
         for _ in 0..2 {
             sink.writable.set(true);
             assert!(futures_util::poll!(&mut play).is_pending());
@@ -1055,7 +1035,6 @@ async fn successful_seek_reports_all_written_bytes_and_meters_only_new_bytes() {
 
     let play_id = "private_1234567890abcdefghijkl";
     let file_bytes = Some(FLAC.len() as u64);
-    // Both seeks write eight bytes. Only the first seek repeats four bytes.
     for (seek, total) in [(4..12, 12), (8..16, 16)] {
         let source = Source::new(Fault::None);
         let mut meter = MeterBook::new("member");
@@ -1335,6 +1314,5 @@ async fn pipelined_media_failure_keeps_502_when_the_lease_recheck_is_unavailable
     )
     .await
     .expect("a failed media GET does not wait for its pending sidecar");
-    // Only an authoritative denial turns a retryable failure into a 404.
     assert_eq!(outcome.map_err(|error| error.status), Err(502));
 }

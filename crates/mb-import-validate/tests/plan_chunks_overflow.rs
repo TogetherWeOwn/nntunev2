@@ -1,5 +1,3 @@
-//! Boundary regressions with at most two output ranges per call.
-
 use mb_import_validate::plan_chunks;
 
 #[test]

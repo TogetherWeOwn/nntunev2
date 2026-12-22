@@ -1,4 +1,3 @@
-//! Exact-target folds through the owned Worker store on disposable PostgreSQL.
 use super::{
     billing_budget, MirrorBinding, PgStore, ReconcileProbe, Store, StoreError, CONNECTION,
 };
@@ -193,7 +192,6 @@ pub(super) async fn check() -> Result<(), &'static str> {
     }
 
     let holder = state(HOLDER, None).await?;
-    // A genuine new terminal target is not an existing-target suppression.
     let terminal_listing = remote(TERMINAL, "si_worker_terminal", "canceled", &[]);
     let mut terminal = fold(TERMINAL, holder.row.clone(), &terminal_listing)?;
     let terminal_absent = state(TERMINAL, None).await?;
@@ -208,8 +206,6 @@ pub(super) async fn check() -> Result<(), &'static str> {
     {
         return Err("new terminal fold did not start without target proof");
     }
-    // The terminal fold emits no history itself. Supply independently folded,
-    // attributed paid evidence to exercise the store's atomic history contract.
     let confirmed = remote(
         TERMINAL,
         "si_worker_terminal",
@@ -336,8 +332,6 @@ pub(super) async fn check() -> Result<(), &'static str> {
         );
     }
 
-    // This pass read absence before the slot release. Another commit has now
-    // created the target; a delayed pass without proof must retry, not append.
     let mut delayed = outcome.clone();
     delayed.history[0].stripe_invoice_id = "in_worker_provenance".into();
     delayed.row.cancel_at_period_end = true;
@@ -453,8 +447,6 @@ async fn check_terminal_provenance(store: &PgStore) -> Result<(), &'static str> 
         if delayed.explicit_stale || delayed.fail_closed.is_some() || !delayed.history.is_empty() {
             return Err("terminal fold was not fresh for its original read");
         }
-        // Terminal folds emit no history. Inject independently confirmed, new
-        // history to prove that a refused transaction does not append it.
         delayed.history = fold(
             TERMINAL,
             None,
@@ -479,7 +471,6 @@ async fn check_terminal_provenance(store: &PgStore) -> Result<(), &'static str> 
                 .unwrap()
                 .paid_at = Some(NOW);
         } else {
-            // Same shared anchor and paid end, with a qualifying line for the new price.
             let item = &mut listing.subscription.items.as_mut().unwrap().data[0];
             item.id = NEW_ITEM.into();
             item.price = Some(NEW_PRICE.into());
@@ -637,7 +628,6 @@ async fn check_archive_evidence(store: &PgStore) -> Result<(), &'static str> {
         return Err("conflicting evidence hydrated legacy coverage");
     }
     let mut hydrated = replay;
-    // Adjacent components are the same multirange as the original interval.
     hydrated.history[0].covered_periods = vec![(NOW - 1, NOW + 1), (NOW + 1, END)];
     for _ in 0..2 {
         store
@@ -651,8 +641,6 @@ async fn check_archive_evidence(store: &PgStore) -> Result<(), &'static str> {
         }
     }
 
-    // Release the slot so the next fold reaches the subscription write as
-    // well as the history write. Keep the entire replacement as a witness.
     let released = state(TARGET, Some("canceled")).await?;
     let mut advancing = remote(
         HOLDER,
@@ -667,8 +655,6 @@ async fn check_archive_evidence(store: &PgStore) -> Result<(), &'static str> {
         .end = Some(END + 10);
     listing.invoices.insert(0, advancing.invoices.remove(0));
     let fresh = fold(HOLDER, archive.row.clone(), &listing)?;
-    // The fresh invoice precedes the conflict, so both its insert and the
-    // subscription recovery must disappear on refusal.
     if fresh.explicit_stale
         || fresh.fail_closed.is_some()
         || fresh.row.paid_through_unix != Some(END + 10)

@@ -1,28 +1,11 @@
 #!/usr/bin/env python3
-"""Render the one-off ``schema_migrations`` backfill SQL.
-
-Staging had no migration tracking before 2026-11-03; the operator
-verified its contents object-by-object that day. The verified state
-is FROZEN below as constants (the manifest as of 2026-11-03, plus the
-pre-merge migrations already applied from open PR branches), so
-re-rendering later can never quietly rewrite what the dated files
-claim to record. The rendered files are committed under ``docs/ops/``
-and pinned by a test, so generator and output cannot drift apart.
-
-The app/mirror files record only merged-manifest migrations, so the
-schema gate is green immediately after the backfill. The pre-merge
-rows live in separate per-PR files: apply a PR's file when that PR
-merges (its migration is already on staging), or record equivalently
-with ``apply_migration.py --record-only``.
-"""
+"""Render the one-off ``schema_migrations`` backfill SQL."""
 import argparse
 import pathlib
 import sys
 
 import apply_migration
 
-# The dated artifacts freeze their DDL too. Do not import the live
-# runner's DDL: later runner hardening must not rewrite historical SQL.
 FROZEN_DDL = """CREATE TABLE IF NOT EXISTS public.schema_migrations (
     file       TEXT PRIMARY KEY,
     sha256     TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
@@ -88,9 +71,6 @@ $privileges$;"""
 BACKFILL_AT = "2026-11-03T00:00:00Z"
 BACKFILL_BY = "backfill-2026-11-03 (operator-verified)"
 
-# migrations/manifest.toml as verified on 2026-11-03 (freeze; do not
-# regenerate from the live manifest — later migrations record
-# themselves through apply_migration.py).
 FROZEN = {
     "app": [
         ("0002_auth_vault.sql",
@@ -156,18 +136,9 @@ FROZEN = {
     ],
 }
 
-# Applied to nntunev2_staging on 2026-11-03 from open PR branches, before
-# either PR merged. Whichever merges second renumbers byte-identically
-# and records these original name+sha pairs as `renamed_from`, so the
-# rows keep satisfying the renamed entries. sha256 values are the
-# PR-head file bytes verified on 2026-11-03. NOT part of the app
-# backfill: recording them before their PR merges would (correctly)
-# fail the schema gate as unlisted rows.
 APPLIED_BEFORE_MERGE = [
-    # TogetherWeOwn/nntunev2#922 (feat/admin-invites @ 074dff75)
     ("0030_invite_codes.sql",
      "12c4331ee4a69688d12352699db634d46a11a4f68814b31a6db572ecdcf01cda", "922"),
-    # TogetherWeOwn/nntunev2#917 (feat/meter-derivation-leases @ a18d3d78)
     ("0030_meter_derivation_and_leases.sql",
      "04aba1facde443795a15f86aae18791b030ef0ecbb2b61e14e797317dbc09808", "917"),
     ("0031_ledger_seconds_floor.sql",
@@ -213,8 +184,6 @@ def render(target):
         "",
     ]
     for filename, sha256 in rows_for(target):
-        # Freeze the historical insert as well as DDL: changes to the live
-        # runner's type qualification must not rewrite dated artifacts.
         lines.append(
             "INSERT INTO public.schema_migrations (file, sha256, applied_at, applied_by)\n"
             "VALUES (\n"

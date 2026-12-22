@@ -1,5 +1,3 @@
-"""Hosted check of the release-target API and the lint's negative control."""
-
 import json
 from pathlib import Path
 import subprocess

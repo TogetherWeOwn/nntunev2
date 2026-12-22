@@ -4,9 +4,9 @@ import { privateStagingAudio, PRIVATE_TRIAL_UPLOAD } from '../../../e2e/helpers/
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_SNAPSHOT_KEY } from '../src/lib/library/cache.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { fixtureCookie, hasFixtureSession, test } from './helpers/private-music-fixture.js';
+import { pageAction, queueSong } from './helpers/library-page.js';
 
 test('retrying a failed second publication preserves the first track selected for playback', async ({ browser, page, origin }) => {
-	// The protected trial upload accepts tone-a only. Seed the earlier publication separately.
 	const tones = privateStagingAudio();
 	const upload = tones.find(({ file }) => file === 'tone-a.flac')!;
 	const second = {
@@ -45,14 +45,14 @@ test('retrying a failed second publication preserves the first track selected fo
 	await page.goto(`${origin}${library.path}`);
 	await expect(publishedRow).toBeVisible();
 	await expect.poll(readSnapshot).toEqual({ savedAt: before.toISOString(), items: [published] });
-	await publishedRow.locator(library.select).click();
+	await queueSong(publishedRow);
 	await expect(active).toHaveAttribute(player.queueId, published.id);
 	const refreshAt = async (time: string, items: (typeof published)[]) => {
 		const date = new Date(time);
 		await page.clock.setFixedTime(date);
 		const [listing] = await Promise.all([
 			page.waitForResponse(`${origin}${library.api}`),
-			page.getByRole('button', { name: library.refresh, exact: true }).click()
+			pageAction(page, 'Refresh')
 		]);
 		expect(listing.status()).toBe(200);
 		await expect.poll(readSnapshot).toEqual({ savedAt: date.toISOString(), items });
@@ -96,7 +96,6 @@ test('retrying a failed second publication preserves the first track selected fo
 		await owner.close();
 	}
 
-	// Put the retried track first in the listing to distinguish identity from position.
 	await refreshAt('2026-01-01T12:02:00Z', [second, published]);
 	await expect(rows).toHaveCount(2);
 	await expect(rows.first()).toHaveAttribute(library.id, second.id);
@@ -107,7 +106,6 @@ test('retrying a failed second publication preserves the first track selected fo
 	expect(requestedTracks).toEqual([]);
 	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
 	await expect.poll(() => requestedTracks).toEqual([published.id]);
-	// The mock records the session when it grants playback, after the request event.
 	await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => !element.paused && element.currentTime > 0.2)).toBe(true);
 	await expect(audio).toHaveAttribute('src', listener.mediaPath(published.id));
 	expect(requestedTracks).toEqual([published.id]);

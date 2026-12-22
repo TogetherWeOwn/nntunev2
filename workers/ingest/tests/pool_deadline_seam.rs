@@ -1,37 +1,4 @@
-//! Pool deadline seam: executed race pins plus exact literal/wiring pins.
-//!
-//! Supplement to the paired `pool_stub_deadline` suite (owned by its card
-//! and never edited here): that suite proves a `Delay` bounds each stub
-//! call, while this file proves the bound is correctly sized, correctly
-//! wired at BOTH stages, and actually executed.
-//!
-//! - `race_against_deadline` (in `workers/ingest/src/pool_deadline.rs`) is
-//!   driven with ready/pending fakes: fast op wins, fired deadline aborts,
-//!   deadline wins ties, and one deadline spans two sequential races.
-//! - Exact literals: probe `30_000` (500 `STAT`s at 50 ms + 5 s dial, at the
-//!   delivery budget) and body `25_000` (5 s dial + 10 s article + 5 s
-//!   redial dial + 5 s headroom), each with its derivation assert.
-//! - Wiring: both `call_pool_probe_with_deadline` and
-//!   `call_pool_body_with_deadline` race headers AND the body drain through
-//!   the helper and map BOTH expiries to the existing `Retry` with
-//!   `DEFAULT_RETRY_SECS` (no new variant).
-//!
-//! Sensitivity: remapping expiry `Retry -> Rejected`, changing the expiry
-//! `after_secs`, dropping the body-stage race, raising either constant, or
-//! awaiting the fetch directly (Delay never polled) fails at least one
-//! test below.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --locked -p nntune-ingest --test pool_deadline_seam
-//! ```
-
 use nntune_ingest::pool_deadline::race_against_deadline;
-
-// ---------------------------------------------------------------------------
-// Production source helpers (pre-test source only).
-// ---------------------------------------------------------------------------
 
 fn production_part(source: &str) -> &str {
     source
@@ -47,10 +14,6 @@ fn probe_source() -> &'static str {
 fn body_source() -> &'static str {
     include_str!("../src/pool_body.rs")
 }
-
-// ---------------------------------------------------------------------------
-// Executed seam: the generic race, driven with fakes (no clock, no stub).
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn fast_operation_wins_before_the_deadline() {
@@ -83,8 +46,6 @@ impl std::future::Future for AlwaysFired {
 
 #[tokio::test]
 async fn fired_deadline_stays_fired_for_the_second_stage() {
-    // An expired deadline aborts BOTH stages when reused: the body drain
-    // cannot slip through after headers expired.
     let mut deadline = AlwaysFired;
     assert_eq!(
         race_against_deadline(std::future::ready(1u32), &mut deadline).await,
@@ -95,10 +56,6 @@ async fn fired_deadline_stays_fired_for_the_second_stage() {
         None
     );
 }
-
-// ---------------------------------------------------------------------------
-// Wiring pins: both stages race through the helper, both expiries Retry.
-// ---------------------------------------------------------------------------
 
 #[test]
 fn probe_races_both_stages_and_expires_to_retry() {
@@ -150,14 +107,6 @@ fn body_races_both_stages_and_expires_to_retry() {
         ),
         "body expiry must reuse the existing Retry variant with DEFAULT_RETRY_SECS"
     );
-    // The drain is streamed under the reply cap (no whole-body buffer), so
-    // each chunk read races the shared deadline in a loop: a fired deadline
-    // mid-stream maps to the same expired `Retry` as stalled headers, and a
-    // chunk transport failure maps to `Retry` without growing the budget.
-    // Indented arm: the headers stage shares the `None => return Err(expired)`
-    // text on one line, so the pin names the loop-indented arm (rustfmt keeps
-    // that indentation stable) plus the stream-end arm beside it. Swapping the
-    // body expiry for `break` fails here.
     assert!(
         prod.contains("\n                    None => return Err(expired),\n"),
         "body drain must map a fired mid-stream deadline to expired Retry"

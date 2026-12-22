@@ -171,7 +171,10 @@ Implemented edge headers (verified in code):
 - API mirror reads (`workers/api/src/catalogue_cache.rs`): search results for
   5 min, and recording and release names for 24 h, in the edge Cache API only.
   Entries are keyed by query or MBID and release build, never by member.
-  Availability and library membership are read fresh on every request.
+  Availability and library membership are read fresh on every request. The
+  member charts (`/v1/charts/...`) cache their ranked rows for 15 min the
+  same way; they hold counts of plays that at least 3 members made, never a
+  member.
 
 Sources: `workers/mb/src/lib.rs` (`LOOKUP_CACHE_TTL_S`, `SEARCH_CACHE_TTL_S`,
 `lookup_cache_key`, `search_paged_cache_key`, `cache_control`, `json_headers`,

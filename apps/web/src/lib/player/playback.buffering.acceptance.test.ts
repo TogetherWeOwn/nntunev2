@@ -1,14 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPlayback, type AudioLike } from './playback.js';
 
-/**
- * Independent buffering contract on the existing createPlayback boundary.
- * Optional dependency: onBufferingChange(buffering: boolean), emitted ONLY
- * on transitions. Event-capable audio uses native EventTarget subscriptions;
- * minimal AudioLike callers must remain supported. No new required exports.
- * The deps variable deliberately permits the optional callback before the
- * builder adds its type: baseline RED is an assertion, not a compile error.
- */
 class Media extends EventTarget implements AudioLike {
 	paused = true;
 	ended = false;
@@ -75,7 +67,7 @@ describe('buffering lifecycle acceptance', () => {
 		await playback.play();
 		expect(transitions(onBufferingChange)).toEqual([true, false]);
 		old.fire('waiting');
-		next.fire('waiting'); // New source has not entered playing yet.
+		next.fire('waiting');
 		expect(transitions(onBufferingChange)).toEqual([true, false]);
 		next.fire('playing');
 		next.fire('waiting');

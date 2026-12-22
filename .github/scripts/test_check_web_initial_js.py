@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Unit tests for check_web_initial_js.py. Run: python3 <this file> (needs node and apps/web deps)."""
-
 from __future__ import annotations
 
 import contextlib
@@ -73,15 +71,13 @@ def _fails(out: Path, needle: str) -> None:
 
 def test_measures_startup_nodes_page_blocking_and_load_time_imports() -> None:
     rows = {row["route"]: row for row in mod.measure_routes(_fixture())}
-    assert set(rows) == {"/", "/home"}, rows  # endpoint-only route skipped
+    assert set(rows) == {"/", "/home"}, rows
     shared = ("start.js", "rt.js", "n0.js", "err.js", "appearance-init.js")
     assert rows["/"]["kind"] == "public" and rows["/"]["raw"] == 100 + 1_000 + 200 + 40 + 30 + 10, rows
     assert rows["/"]["gzip"] == _gz(*shared, "n2.js") and rows["/"]["specific"] == _gz("n2.js"), rows
-    # App routes pay for the load-time player and its static imports, shared across app routes.
     assert rows["/home"]["raw"] == 1_370 + 300 + 5_000 + 50 and rows["/home"]["specific"] == _gz("n3.js"), rows
     code, text = _run(_fixture())
     assert code == 0 and "initial JS: PASS: 2 routes; heaviest /home" in text, text
-    # A static import the page's preload list misses is still counted.
     files = {**FILES, "n3.js": (300, ["rt.js", "dep.js"]), "dep.js": (70, [])}
     rows = {row["route"]: row for row in mod.measure_routes(_fixture(files=files))}
     assert rows["/home"]["raw"] == 1_370 + 300 + 70 + 5_000 + 50, rows
@@ -106,7 +102,7 @@ def test_other_route_overage_only_warns() -> None:
 
 def test_missing_or_malformed_manifest_fails_closed() -> None:
     _fails(Path(tempfile.mkdtemp()) / "nope", "build output dir is missing")
-    _fails(_fixture(nodes={k: v for k, v in NODES.items() if k != 1}), "cannot read")  # root error node
+    _fails(_fixture(nodes={k: v for k, v in NODES.items() if k != 1}), "cannot read")
     out = _fixture()
     (out / "server" / "manifest.js").write_text("export const manifest = {client: {}};", encoding="utf-8")
     _fails(out, "node could not read the build output")
@@ -114,7 +110,7 @@ def test_missing_or_malformed_manifest_fails_closed() -> None:
     _fails(_fixture(entry=("rt.js",)), "boot entries")
     _fails(_fixture(routes={"/api": None}), "no page routes")
     _fails(_fixture(routes={"/": [[], 2]}), "invalid nodes")
-    out = _fixture()  # a repeated route id must not collapse into one row
+    out = _fixture()
     path = out / "server" / "manifest.js"
     path.write_text(path.read_text(encoding="utf-8").replace('"routes": [', '"routes": [{"id": "/home", "page": null}, '), encoding="utf-8")
     _fails(out, "duplicate route id")
@@ -126,7 +122,7 @@ def test_missing_nodes_or_chunks_fail_closed() -> None:
     _fails(out, "empty or invalid imports list")
     _fails(_fixture(files={k: v for k, v in FILES.items() if k != "n3.js"}), "cannot read")
     _fails(_fixture(files={**FILES, "n3.js": (300, ["gone.js"])}), "no such file")
-    _fails(_fixture(nodes={**NODES, 3: ["rt.js"]}), "node 3's own chunk")  # list keeps a dep, drops the node
+    _fails(_fixture(nodes={**NODES, 3: ["rt.js"]}), "node 3's own chunk")
     _fails(_fixture(vite={**VITE, "k/nodes/0.js": {"file": "n0.js", "dynamicImports": []}}), "not exactly one")
     _fails(_fixture(vite={k: v for k, v in VITE.items() if k != "k/nodes/0.js"}), "node 0's own chunk")
 
@@ -137,7 +133,7 @@ def test_unsafe_unparsable_or_empty_chunks_fail_closed() -> None:
     (out / "client" / "n3.js").unlink()
     (out / "client" / "n3.js").symlink_to(out / "client" / "n2.js")
     _fails(out, "not a regular file")
-    out = _fixture(files={**FILES, "n3.js": (300, ["dep.js"])})  # a symlink found only through an import
+    out = _fixture(files={**FILES, "n3.js": (300, ["dep.js"])})
     (out / "client" / "dep.js").symlink_to(out / "server" / "manifest.js")
     _fails(out, "unsafe chunk dep.js")
     _fails(_fixture(files={**FILES, "err.js": (0, [])}), "initial file is empty: 'err.js'")

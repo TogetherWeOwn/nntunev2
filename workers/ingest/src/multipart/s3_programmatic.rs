@@ -1,12 +1,7 @@
-//! Read-only recovery of the original programmatic completion.
-
 use super::*;
 use crate::multipart::completed_media;
 
 impl S3CompletionSender {
-    /// Recover the version only from a marker and composite checksum matching
-    /// the original committed lease and part commitments. A missing match
-    /// confers no authority to submit a second completion.
     pub async fn recover_programmatic_completion(
         &self,
         upload: &DurableUpload<'_>,

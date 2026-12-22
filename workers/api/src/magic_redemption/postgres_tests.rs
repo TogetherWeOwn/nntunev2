@@ -1,7 +1,3 @@
-//! Native-only tests of the production Transaction implementation. CI runs
-//! these explicitly against its disposable PostgreSQL service; ordinary unit
-//! tests do not require a database or silently substitute SQLite.
-
 use super::*;
 use crate::postgres::PgConnect;
 use futures_util::future::{select, Either};
@@ -23,8 +19,6 @@ fn disposable_config(database_url: &str) -> Result<Config, &'static str> {
     let config: Config = database_url
         .parse()
         .map_err(|_| "invalid test database URL")?;
-    // Validate the driver's effective settings, including URL query overrides,
-    // and connect with this same configuration before issuing any fixture DDL.
     if !matches!(config.get_dbname(), Some("nntune_ci" | "agent-testdb")) {
         return Err("test database must be disposable");
     }
@@ -64,8 +58,6 @@ async fn open_postgres(config: Config) -> Result<(Client, JoinHandle<()>), &'sta
     let driver = tokio::spawn(async move {
         connection.await.expect("PostgreSQL connection driver");
     });
-    // Ensure the transaction implementation, not a connection default,
-    // supplies the bound tested below.
     client
         .batch_execute("SET statement_timeout = 0")
         .await
@@ -98,7 +90,6 @@ fn fixture_connection_rejects_unsafe_config_before_connector_or_ddl() {
             .await;
             assert_eq!(result.err(), Some(expected), "require the guard's failure");
             assert_eq!(connector_calls.get(), 0);
-            // No connection or Client exists: Fixture::new cannot issue DDL.
         }
 
         let connector_calls = std::cell::Cell::new(0);
@@ -148,6 +139,9 @@ impl Fixture {
                     revoked BOOLEAN);
                  CREATE TABLE audit_log (
                     user_id TEXT, action TEXT, ok BOOLEAN, source_ip TEXT, at BIGINT);
+                 CREATE TABLE auth_rate_limit_slots (
+                    scope_key TEXT, action TEXT, slot INTEGER, expires_at BIGINT,
+                    PRIMARY KEY (scope_key, action, slot));
                  INSERT INTO users VALUES ('u1');"
             ))
             .await
@@ -243,8 +237,6 @@ fn postgres_claim_rejects_link_expiring_after_transaction_start() {
             .unwrap()
             .get(0);
         fixture.magic.expires_at = u64::try_from(expires_at).unwrap();
-        // Cross the expiry using database time while keeping this transaction
-        // open. A frozen transaction_timestamp() claim would now accept it.
         tokio::time::timeout(
             Duration::from_secs(5),
             transaction.query_typed_one("SELECT pg_sleep(2)", &[]),
@@ -330,8 +322,6 @@ fn postgres_claim_locks_user_before_token() {
                     claim
                 }
             };
-            // The claim is waiting on the user. It must NOT already own the
-            // token: the reaper needs precisely this user-then-token order.
             blocker
                 .query_one(
                     "SELECT token_hash FROM magic_link_tokens WHERE token_hash = 'hash' FOR UPDATE NOWAIT",
@@ -424,6 +414,67 @@ fn postgres_local_timeout_aborts_audit_and_rolls_back_both_writes() {
             Ok(false)
         ));
         assert_eq!(fixture.persisted().await, (true, 1, 1));
+        fixture.close().await;
+    });
+}
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL service; enforced explicitly in CI"]
+fn postgres_release_frees_only_the_slots_of_redeemed_links() {
+    runtime().block_on(async {
+        let fixture = Fixture::new().await;
+        let now = 500_i64;
+        fixture
+            .client
+            .batch_execute(
+                "DELETE FROM magic_link_tokens;
+                 INSERT INTO auth_rate_limit_slots VALUES
+                    ('k','auth.magic_link',0,1000),('k','auth.magic_link',1,1000),
+                    ('k','auth.magic_link',2,1000),('k','auth.magic_link',3,2000),
+                    ('other','auth.magic_link',0,1000);
+                 INSERT INTO magic_link_tokens VALUES
+                    ('a','u1','a@example.com',0,1000,TRUE),('b','u1','a@example.com',0,1000,TRUE),
+                    ('c','u1','a@example.com',0,1000,FALSE),('d','u1','a@example.com',0,2000,FALSE);",
+            )
+            .await
+            .unwrap();
+        let release = || async {
+            fixture
+                .client
+                .query_typed(
+                    crate::handlers::RELEASE_SPENT_MAGIC_SLOTS_SQL,
+                    &[
+                        (&"k", Type::TEXT),
+                        (&"u1", Type::TEXT),
+                        (&now, Type::INT8),
+                    ],
+                )
+                .await
+                .unwrap()
+                .len()
+        };
+        assert_eq!(release().await, 2);
+        assert_eq!(release().await, 0, "a repeat call frees nothing more");
+        let live: i64 = fixture
+            .client
+            .query_one(
+                "SELECT COUNT(*) FROM auth_rate_limit_slots WHERE scope_key = 'k' AND expires_at > 500",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(live, 2, "the open links keep their slots");
+        let other: i64 = fixture
+            .client
+            .query_one(
+                "SELECT COUNT(*) FROM auth_rate_limit_slots WHERE scope_key = 'other' AND expires_at > 500",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(other, 1, "another address is untouched");
         fixture.close().await;
     });
 }

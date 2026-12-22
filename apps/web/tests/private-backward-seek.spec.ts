@@ -4,13 +4,12 @@ import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixtur
 import { resumeFloorAfterSeek, seekViaPlayerUi } from '../../../e2e/helpers/player-ui.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 test('invited playback continues after a backward seek across the first chunk boundary', async ({ page, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
 	const track = { id: '00000000-0000-4000-8000-000000000001', title: 'Private seek tone', duration_ms: 14_000 };
 	const tone = privateStagingAudio().find(({ file }) => file === 'tone-a.flac')!;
-	// In the manifest-verified FLAC, byte 65,536 falls inside the frame at byte 65,080
-	// (ffprobe: 1,261 bytes, 4.702041s to 4.806531s). Observe outside that frame on each side.
 	expect(tone.sha256, 'The chunk boundary timing is pinned to this FLAC digest')
 		.toBe('c935d3368a1f2f22ca87b8ccfa6b9facae070e6e07be1e16abff513835a5f259');
 	const boundaryFrame = { start: 4.702041, end: 4.806531 };
@@ -26,7 +25,7 @@ test('invited playback continues after a backward seek across the first chunk bo
 	const audio = transport.getByTestId(player.audio);
 	await fixture.signIn();
 	await page.goto(origin + library.path);
-	await page.getByTestId(library.item).filter({ hasText: track.title }).locator(library.select).click();
+	await queueSong(page.getByTestId(library.item).filter({ hasText: track.title }));
 	await transport.getByRole('button', { name: 'Play', exact: true }).click();
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement, end) =>
 		!node.paused && !node.seeking && node.currentTime > end, boundaryFrame.end), {

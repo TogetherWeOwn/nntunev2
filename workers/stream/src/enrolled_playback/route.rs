@@ -1,5 +1,3 @@
-//! Private playback for the stream route, with an injected committed source.
-
 use std::{
     future::{poll_fn, Future},
     io,
@@ -30,38 +28,24 @@ use crate::{
 pub(crate) mod worker;
 
 pub struct CatalogueMedia<'a> {
-    /// The reference from the member's catalogue, independent of the snapshot.
     pub reference: [u8; 16],
     pub pins: DigestReadSnapshot<'a>,
     pub media: EnrolledMedia<'a>,
 }
 
-/// Resolve the exact signed member, track, play and epoch. Confirm the
-/// protected read commit and independently resolve the manifest, envelope
-/// and configured bucket. GET operations use read-only credentials and the
-/// exact version, with strict HTTP framing, no redirects or decoding, and
-/// cancellation on drop or at the supplied deadline.
-#[allow(async_fn_in_trait)] // Isolate-local I/O.
+#[allow(async_fn_in_trait)]
 pub trait PrivateSource {
     type Body: ReadbackBody;
 
     async fn resolve(&self, grant: &Grant) -> Option<CatalogueMedia<'_>>;
     async fn lease_live(&self, grant: &Grant) -> bool;
-    /// `Some(false)` only for an authoritative lease denial; `None` when the
-    /// lease could not be checked.
     async fn lease_state(&self, grant: &Grant) -> Option<bool> {
         Some(self.lease_live(grant).await)
     }
-    /// Overlap independent round trips before the first byte: the first
-    /// sidecar page and the first byte's one lease check with the media GET.
-    /// That check is sent after resolve and the response waits for it, so its
-    /// answer can be one storage read old when the first byte goes out.
     fn pipelined(&self) -> bool {
         false
     }
     async fn media(&self, request: S3Get<'_>) -> io::Result<S3GetReply<Self::Body>>;
-    /// Return the observed version and exactly `length` bytes from a 200 with
-    /// unambiguous Content-Length, no Content-Range and no Content-Encoding.
     async fn page(
         &self,
         bucket: &str,
@@ -77,10 +61,6 @@ pub struct ResponseRange {
     pub content_range: Option<String>,
 }
 
-/// Render errors before `start` at the HTTP boundary. For a 416, the start
-/// callback renders the refusal and returns no writer. The caller cancels
-/// this future on expiry or disconnect and its writer aborts on drop.
-/// Only the sink-acknowledged prefix is reported, including on drop.
 pub async fn serve<S: PrivateSource, W: OriginalWriter>(
     request: &PlayRouteRequest,
     secret: &[u8],
@@ -98,16 +78,28 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
         now_unix.as_secs(),
     )
     .map_err(|_| ApiError::unauthorized())?;
-    serve_verified(request, verified, source, now, start, report).await
+    let range = async |_, _| Ok(request.range.clone());
+    serve_verified(request, verified, source, now, range, start, report).await
 }
 
-/// The Worker verifies the bearer before setting up request cancellation.
-/// Check the clock again when the pump starts without redoing the signature.
+pub fn catalogue_track_id(reference: [u8; 16]) -> String {
+    let id = format!("{:032x}", u128::from_be_bytes(reference));
+    format!(
+        "{}-{}-{}-{}-{}",
+        &id[..8],
+        &id[8..12],
+        &id[12..16],
+        &id[16..20],
+        &id[20..]
+    )
+}
+
 async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
     request: &PlayRouteRequest,
     (grant, digest): (Grant, String),
     source: Option<&S>,
     now: impl Fn() -> SystemTime,
+    range: impl AsyncFnOnce(u64, [u8; 16]) -> Result<Option<String>, ApiError>,
     start: impl FnOnce(ResponseRange) -> Result<Option<W>, ApiError>,
     report: impl FnOnce(DeliveredInterval),
 ) -> Result<(), ApiError> {
@@ -147,12 +139,13 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
     {
         return Err(ApiError::not_found());
     }
+    let range = range(len, reference).await?;
     let locator = media.media.locator();
     let page_versions = pins.page_versions;
     let configuration = pins.provider_configuration;
     let map = u128::from_be_bytes(pins.map_id);
-    let (outcome, play) = EnrolledPlayback::start(request.range.as_deref(), pins, media, now())
-        .map_err(|_| unavailable())?;
+    let (outcome, play) =
+        EnrolledPlayback::start(range.as_deref(), pins, media, now()).map_err(|_| unavailable())?;
     let (offset, size, status, content_range) = match outcome {
         RangeOutcome::Full => (0, len, 200, None),
         RangeOutcome::Partial(slice) => (
@@ -162,7 +155,6 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             Some(range::content_range_value(slice, len)),
         ),
         RangeOutcome::Unsatisfiable => {
-            // A 416 discloses the length, so confirm the lease after resolve.
             if pipelined && !source.lease_live(&grant).await {
                 return Err(ApiError::not_found());
             }
@@ -222,9 +214,6 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             None => Ok(None),
         }
     };
-    // Pipelined mode reads storage before any lease answer. Until the response
-    // starts, a failure under an authoritatively denied lease answers 404 as
-    // the serial path would; an unavailable recheck keeps the original error.
     let displaced = async |error: ApiError| {
         if pipelined && error.status != 404 && source.lease_state(&grant).await == Some(false) {
             ApiError::not_found()
@@ -232,7 +221,6 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             error
         }
     };
-    // Serial mode leaves this to the first part, after its read.
     let early_check = async {
         Ok(if pipelined {
             Some(source.lease_live(&grant).await)
@@ -254,27 +242,15 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
     });
     let mut writer: Option<W> = None;
     let mut delivery = Delivery::new(size, |served| {
-        // The signed URL can name a recording MBID. Settlement uses the
-        // verified publication reference, which also keys the privacy mark.
-        let id = format!("{:032x}", u128::from_be_bytes(reference));
         report(DeliveredInterval {
             user_id: grant.user_id.clone(),
             play_id: grant.play_id.clone().expect("v4 has a play id"),
-            track_id: format!(
-                "{}-{}-{}-{}-{}",
-                &id[..8],
-                &id[8..12],
-                &id[12..16],
-                &id[16..20],
-                &id[20..]
-            ),
+            track_id: catalogue_track_id(reference),
             start: offset,
             end: offset + served,
             file_bytes: Some(len),
         })
     });
-    // A check per chunk, awaited, caps throughput at one chunk per round trip.
-    // Once headers are out, one check at a time runs alongside delivery.
     let mut lease = pin!(None);
     let result = async {
         while let Some(index) = play.next_page(now()).map_err(|_| unavailable())? {
@@ -314,8 +290,6 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             let part = {
                 let mut next = pin!(next);
                 poll_fn(|cx| {
-                    // A cancelled response must wake the pump even while a
-                    // read is its only outstanding operation.
                     if writer
                         .as_mut()
                         .is_some_and(|w| w.poll_cancel(cx).is_ready())
@@ -339,8 +313,6 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
                     if now() >= until || writer.poll_cancel(cx).is_ready() {
                         return Poll::Ready(Err(unavailable()));
                     }
-                    // A check left unpolled behind a blocked write would pass
-                    // its request deadline and read as denied.
                     if denied(lease.as_mut(), cx) {
                         return Poll::Ready(Err(ApiError::not_found()));
                     }
@@ -377,7 +349,6 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
     }
 }
 
-/// Poll the in-flight lease check, if any, and clear it once it answers.
 fn denied<F: Future<Output = bool>>(mut check: Pin<&mut Option<F>>, cx: &mut Context<'_>) -> bool {
     let answer = check.as_mut().as_pin_mut().map(|check| check.poll(cx));
     let Some(Poll::Ready(live)) = answer else {
@@ -387,8 +358,6 @@ fn denied<F: Future<Output = bool>>(mut check: Pin<&mut Option<F>>, cx: &mut Con
     !live
 }
 
-/// Poll both futures on the same task. Return the first error at once and
-/// drop the other future, which cancels its pending I/O.
 async fn try_join<T, U, E>(
     a: impl Future<Output = Result<T, E>>,
     b: impl Future<Output = Result<U, E>>,

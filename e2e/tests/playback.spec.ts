@@ -1,17 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { observePlayback, playbackFailure, type PlaybackEvidence } from '../helpers/playback.js';
 
-// Offline acceptance for the browser-playback verdict used by the live
-// "ingested audio actually plays in the browser" spec in
-// ingest-play-meter.spec.ts. No staging, no credentials, no skip guard:
-// these cases pin that an HTTP 206 / loaded / paused element can never be
-// reported as playing, while a genuinely advancing element can.
-//
-// The staged track is a sub-second tone (the in-memory sine corpus — no
-// checked-in NZB fixtures since TWO-1169), so "played through and ended" is
-// a pass: by the time a poll samples the element it may already be ended.
-// Ended only passes together with recorded playing/advancement evidence.
-
 function evidence(overrides: Partial<PlaybackEvidence> = {}): PlaybackEvidence {
   return {
     sawPlaying: false,
@@ -115,8 +104,6 @@ test('staging playback evidence follows the current audio element and source', a
   const newSource = 'https://audio.example.invalid/new.wav';
   const decoded = { readyState: 4, duration: 0.11, paused: true, ended: false, currentTime: 0 };
   type State = Partial<typeof decoded & { src: string; currentSrc: string }>;
-  // Drive media state and events deterministically through the same browser
-  // callback as staging. Overriding getters keeps both URLs offline.
   const setState = (state: State, event?: string) => audio.evaluate((element, { state, event }) => {
     for (const [name, value] of Object.entries(state)) {
       Object.defineProperty(element, name, { value, configurable: true });
@@ -134,8 +121,6 @@ test('staging playback evidence follows the current audio element and source', a
   await completePlayback();
   expect(playbackFailure(await sample(), 0)).toBeNull();
 
-  // Resource selection can finish between polls. The first new-source event
-  // must discard the old playing flag and high-water mark.
   await setState({ ...decoded, src: newSource, currentSrc: newSource, currentTime: 0.01 }, 'timeupdate');
   const switched = await sample();
   expect(switched).toMatchObject({ hasSource: true, sawPlaying: false, maxCurrentTime: 0.01 });
@@ -152,21 +137,18 @@ test('staging playback evidence follows the current audio element and source', a
   await completePlayback();
   expect(playbackFailure(await sample(), 0)).toBeNull();
 
-  // Reset an already-armed element before replaying the same source.
   await setState({ currentTime: 0.02, ended: false });
   const reset = await audio.evaluate(observePlayback, 'reset' as const);
   expect(reset).toMatchObject({ hasSource: true, sawPlaying: false, maxCurrentTime: 0.02 });
   await completePlayback();
   expect(playbackFailure(await sample(), 0.02)).toBeNull();
 
-  // A same-URL reload can empty and decode between polls.
   await setState({ ...decoded, readyState: 0, duration: Number.NaN }, 'emptied');
   await setState(decoded);
   const reloaded = await sample();
   expect(reloaded).toMatchObject({ hasSource: true, sawPlaying: false, maxCurrentTime: 0 });
   expect(playbackFailure(reloaded, 0)).toMatch(/not playing/);
 
-  // A newly assigned src can be visible before currentSrc changes.
   await completePlayback();
   await setState({ src: oldSource });
   const pending = await sample();

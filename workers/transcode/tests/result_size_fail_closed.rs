@@ -1,8 +1,3 @@
-//! Stored result marker failures close server-side: an oversize or
-//! corrupt `out/result.json` is a 500 (never a silent rerun of a
-//! possibly-paid encode), while an exactly-at-cap valid marker
-//! replays.
-
 use nntune_transcode::contract::{parse_request, plan, Plan, MAX_RESULT_BYTES};
 
 const JOB: &str = "job_0123456789abcdef";
@@ -27,8 +22,6 @@ fn request() -> nntune_transcode::contract::TranscodeRequest {
 #[test]
 fn exact_cap_valid_marker_replays() {
     let req = request();
-    // Unknown fields are ignored, which isolates the byte ceiling
-    // from marker validation.
     let mut value = serde_json::json!({
         "status": "transcoded",
         "exit_code": 0,

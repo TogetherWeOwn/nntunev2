@@ -1,33 +1,11 @@
-//! Search-throttle map-cap pin (tests-only).
-//!
-//! - `SEARCH_THROTTLE_MAX_KEYS == 4096` per dimension (`by_ip`, `by_account`)
-//!   in [`SearchThrottleStore`](nntune_ingest::rate_limit::SearchThrottleStore);
-//! - filling the store to exactly 4096 tracked keys keeps every key tracked
-//!   (no early clear: a spent 1-token bucket still denies on re-check);
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cd workers/ingest && cargo test --locked --test search_throttle_evict_acceptance
-//! ```
-//!
-//! Keys are synthetic opaque strings (`st-ip-NNNNN` / `st-user-NNNNN`): no
-//! real IPs, no credential material anywhere in this file.
-
 use nntune_ingest::rate_limit::{
     SearchDecision, SearchRateLimitConfig, SearchThrottleKey, SearchThrottleStore,
 };
 
-/// Cap under test: `SEARCH_THROTTLE_MAX_KEYS == 4096`.
 const CAP: usize = 4096;
 
-/// Fixed clock for the whole pin: 1-token buckets never refill at the same
-/// `now_s`, so Allow/Deny is a pure function of tracked-vs-cleared state.
 const NOW: u64 = 1_700_000_000;
 
-/// One-token budget: the first check for a fresh key Allows, the immediate
-/// re-check at the same timestamp Denies. Any Allow on re-check therefore
-/// indicates the key lost its accounting.
 fn one_shot_cfg() -> SearchRateLimitConfig {
     SearchRateLimitConfig {
         max_attempts: 1,
@@ -76,7 +54,6 @@ fn pruning_reclaims_only_fully_refilled_buckets() {
     }
     let first_refill = NOW + cfg.window_secs - 1;
     assert!(is_allow(&store.check(&key_for(CAP), &cfg, first_refill)));
-    // Reclaiming two slots leaves room to pair either spent key with a fresh one.
     let spent = key_for(2);
     let fresh = key_for(CAP + 1);
     for probe in [

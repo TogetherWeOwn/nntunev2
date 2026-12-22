@@ -1,26 +1,8 @@
-//! Worker sockets cannot be constructed natively. These source pins complement
-//! hyperdrive_deadline.rs, which must exercise the real shared deadline helper.
-//! Comments and the in-module tests cannot satisfy these pins.
-//!
-//! Builder contract: worker_entry::with_deadline(future, timeout_ms, error).
-//! PgStore::connect must await a DIAL_TIMEOUT_MS-bounded socket.opened() inside
-//! ONE TOTAL_TIMEOUT_MS-bounded async block containing socket creation, Postgres
-//! handshake, and the same client's SET statement_timeout. An enclosing timer
-//! gives connect_raw only the remaining budget, never a fresh total after dial.
-//! Export the helper for native tests; do not change these acceptance files.
-//!
-//! Breaks caught: timing only handshake or only dial, resetting total after dial,
-//! setting the timeout on a second client, returning before SET finishes, losing
-//! connection_error/build identity, or formatting connection details on expiry.
-//! These pins are wiring evidence, not a live Hyperdrive/TLS cancellation test.
-
 fn production() -> String {
     let source = include_str!("../src/worker_entry.rs")
         .split_once("#[cfg(test)]")
         .expect("worker_entry test-module boundary")
         .0;
-    // Keep string literals intact while removing comments, then normalize
-    // whitespace. Quotes are still tracked by the delimiter scanner below.
     let bytes = source.as_bytes();
     let mut out = String::new();
     let mut i = 0;
@@ -89,8 +71,6 @@ struct Call<'a> {
     after: &'a str,
 }
 
-// Split Rust call arguments on top-level commas only. Nested async blocks,
-// json!/format! strings, and closures with nested calls remain single arguments.
 fn calls<'a>(source: &'a str, name: &str) -> Vec<Call<'a>> {
     let needle = format!("{name}(");
     source
@@ -258,17 +238,10 @@ fn background_connection_error_keeps_the_existing_redacted_build_identity() {
         connect.contains("Self::connection_diagnostic(connection,&trace_id,&build_sha)"),
         "connect must delegate the driver to connection_diagnostic with the request trace"
     );
-    // The emit site lives in the shared helper, so payload pins slice the
-    // whole PgStore impl block (mirroring the store_body pin), not just
-    // the connect body.
     let pgstore = pgstore_impl(&source);
-    // The driver result is matched, not discarded: only the fixed-shape
-    // SqlState code is threaded into the failure record, never the
-    // message/detail (which can carry host/role strings).
     assert!(pgstore.contains("matchconnection.await"));
     assert!(pgstore.contains("err.sqlstate()"));
     assert!(pgstore.contains("\"api.db.connection_error\""));
-    // The code gate keeps only the 5-char shape before anything reaches logs.
     assert!(pgstore.contains("fnsqlstate_of("));
     assert!(pgstore.contains("(code.len()==5"));
     let fields = calls(pgstore, "json!");
@@ -278,9 +251,6 @@ fn background_connection_error_keeps_the_existing_redacted_build_identity() {
     );
     for call in fields {
         assert_eq!(call.args.len(), 1);
-        // Exact safe payload, any key order: the opaque error class plus
-        // the normalized build identity mirrored into release. Any extra
-        // key, missing release, or release not mirroring build_sha fails.
         assert!(
             matches!(
                 call.args[0],
@@ -312,8 +282,6 @@ fn expiry_never_formats_host_role_or_connection_string() {
             "no formatted driver detail on expiry"
         );
     }
-    // PgStore may format the numeric SET, but nothing else. In particular both
-    // Debug spellings (:? and :#?) and interpolated host/role/DSN are refused.
     for call in calls(connect, "format!") {
         assert!(
             (call.args.len() == 1 && call.args[0] == "\"SETstatement_timeout={TOTAL_TIMEOUT_MS}\"")
@@ -337,8 +305,6 @@ fn expiry_never_formats_host_role_or_connection_string() {
             "connection path must not expose driver details via {forbidden}"
         );
     }
-    // The shared helper itself must return the supplied opaque error rather
-    // than emitting or formatting a future, hostname, role, or driver error.
     let helper = function_body(&source, "pubasyncfnwith_deadline");
     for forbidden in [
         "format!",

@@ -1,7 +1,3 @@
-// Tests for the production Worker secret-shape check.
-// Run with `node --test ci/test-check-production-secrets-shape.mjs` (node
-// builtins only, no install) and run by the
-// `release-checks` CI job, so removing any guard below goes red.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -16,8 +12,6 @@ import {
 
 const checkerCli = fileURLToPath(new URL("./check-production-secrets-shape.mjs", import.meta.url));
 
-// Build a scratch repo-root tree ({ "apps/web/wrangler.toml": ... }) for
-// CLI-level tests, removed afterwards. No network, no credentials.
 function withTempRoot(files, fn) {
   const root = mkdtempSync(
     join(process.env.PAPERCLIP_RUN_SCRATCH_DIR || tmpdir(), "secrets-shape-cli-"),
@@ -102,7 +96,6 @@ describe("assertProductionSecretsShape", () => {
     for (const [spelling, config] of Object.entries(bypasses)) {
       assert.throws(() => assertProductionSecretsShape(config), /review production secret requirements/, spelling);
     }
-    // A decoded escape that is NOT production must not over-refuse.
     assertProductionSecretsShape('["env"."pro\\"duction"]\nname = "x"\n');
   });
 
@@ -111,22 +104,14 @@ describe("assertProductionSecretsShape", () => {
       basicMultiline: 'description = """foo " bar\nbaz"""\n[env.production.vars]\nFOO = "x"\n',
       literalMultiline: "description = '''a # b\nc'''\n[env.production.vars]\nFOO = \"x\"\n",
       bracesInString: 'meta = """{"a": [1, 2]}"""\n[env.production.vars]\nFOO = "x"\n',
-      // One content quote inside the closer (the TOML spec's own form):
-      // consuming exactly 3 quotes leaves a stray quote that swallows the
-      // following header.
       basicClosePlusOne: '[vars]\nDESC = """foo""""\n[env.production.vars]\nFOO = "x"\n',
       literalClosePlusOne: "[vars]\nDESC = '''foo''''\n[env.production.vars]\nFOO = \"x\"\n",
       basicClosePlusOneMultiline:
         '[vars]\nDESC = """start\nmiddle\nend""""\n[env.production.vars]\nFOO = "x"\n',
       literalClosePlusOneMultiline:
         "[vars]\nDESC = '''start\nmiddle\nend''''\n[env.production.vars]\nFOO = \"x\"\n",
-      // An escaped quote must not form a closer: `\"` plus two more quotes
-      // is not a delimiter, so the string continues past this line and the
-      // lone `"""` line closes it; the header after that is a real table.
       basicEscapedQuoteBeforeCloser:
         "[vars]\nDESC = \"\"\"a\\\"\"\"\nmore = 1\n\"\"\"\n[env.production.vars]\nFOO = \"x\"\n",
-      // An unbalanced quote mid-string pins the state.long path: without
-      // cross-line tracking it flips quote state and swallows the header.
       basicUnbalancedQuoteMidString:
         '[vars]\nDESC = """start\nmiddle " unbalanced\nend"""\n[env.production.vars]\nFOO = "x"\n',
       literalUnbalancedQuoteMidString:
@@ -138,8 +123,6 @@ describe("assertProductionSecretsShape", () => {
   });
 
   it("refuses empty production subtables (header alone, no keys)", () => {
-    // Keyless on purpose: with no assignment anywhere, only the
-    // header-refusal branch can refuse, so deleting it goes red here.
     const bypasses = {
       emptyVarsHeader: "[env.production.vars]\n",
       emptyVarsThenKeylessHeader: "[env.production.vars]\n[other]\n",
@@ -149,13 +132,10 @@ describe("assertProductionSecretsShape", () => {
     for (const [spelling, config] of Object.entries(bypasses)) {
       assert.throws(() => assertProductionSecretsShape(config), /review production secret requirements/, spelling);
     }
-    // A keyless non-production header stays accepted.
     assertProductionSecretsShape("[env.staging.vars]\n[other]\n");
   });
 
   it("CLI exits 1 on a temp tree whose toml declares production vars", () => {
-    // Pins the entrypoint's refusal exit code: deleting
-    // `process.exitCode = 1` prints ::error:: but exits 0, going red here.
     withTempRoot({ "apps/web/wrangler.toml": BAD_TOML }, (root) => {
       const result = runChecker(root);
       assert.equal(result.status, 1);
@@ -181,8 +161,6 @@ describe("assertProductionSecretsShape", () => {
         },
       );
     }
-    // A JSON config that is NOT on wrangler's upward search path from
-    // apps/web must not refuse.
     withTempRoot(
       { ...shadowToml, "docs/wrangler.json": "{}\n" },
       (root) => {

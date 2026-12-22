@@ -1,5 +1,3 @@
-"""Exercise the executor policy with a synthetic clock and DNS responses."""
-
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import unittest

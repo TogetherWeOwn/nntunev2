@@ -1,8 +1,5 @@
 import { defineConfig } from '@playwright/test';
 
-// Signed-in journeys against production, run only from the ops host with a
-// short-lived session in NNTUNE_LIVE_STATE. Nothing here may capture the
-// member's session: no trace, screenshot or video, and no session in git.
 export default defineConfig({
   testDir: './live',
   timeout: 120_000,

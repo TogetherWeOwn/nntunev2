@@ -1,5 +1,3 @@
-//! LRCLIB track matching and the native lyrics response.
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -27,7 +25,6 @@ pub enum Lookup {
     Found(Lyrics),
     Missing,
     Removed,
-    /// An admin switched lyrics off, so no lookup ran.
     Disabled,
 }
 
@@ -61,6 +58,28 @@ impl Takedown {
 }
 
 impl Lyrics {
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn index_body(&self) -> Option<String> {
+        if self.instrumental {
+            return None;
+        }
+        let plain = self
+            .plain
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        if let Some(plain) = plain {
+            return Some(plain.to_owned());
+        }
+        let lines: Vec<&str> = self
+            .lines
+            .iter()
+            .map(|line| line.text.trim())
+            .filter(|text| !text.is_empty())
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
     pub(crate) fn response(&self, id: &str) -> serde_json::Value {
         serde_json::json!({
             "trackId": id, "source": "lrclib", "instrumental": self.instrumental,
@@ -80,6 +99,44 @@ pub(crate) fn matches_etag(tags: &str, etag: &str) -> bool {
             .split(',')
             .map(str::trim)
             .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == etag)
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    fn lyrics(json: serde_json::Value) -> Lyrics {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn the_index_holds_plain_text_else_synced_lines() {
+        let line = |t_ms, text| serde_json::json!({"tMs": t_ms, "text": text});
+        let body = |instrumental, lines: Vec<_>, plain: Option<&str>| {
+            lyrics(serde_json::json!({"lrclib_id": 1, "instrumental": instrumental, "lines": lines, "plain": plain}))
+                .index_body()
+        };
+        assert_eq!(
+            body(false, vec![], Some("  one\ntwo \n")).as_deref(),
+            Some("one\ntwo")
+        );
+        let synced = vec![line(0, "one"), line(1, " "), line(2, " two ")];
+        assert_eq!(
+            body(false, synced.clone(), None).as_deref(),
+            Some("one\ntwo")
+        );
+        assert_eq!(
+            body(false, synced.clone(), Some("plain wins")).as_deref(),
+            Some("plain wins")
+        );
+        assert_eq!(
+            body(false, synced.clone(), Some("  ")).as_deref(),
+            Some("one\ntwo")
+        );
+        assert_eq!(body(true, synced, Some("never")), None);
+        assert_eq!(body(false, vec![line(0, "")], None), None);
+        assert_eq!(body(false, vec![], None), None);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -132,13 +189,10 @@ mod provider {
             .then_some(signature)
         }
 
-        /// A compilation's own album says nothing about the song, so its row
-        /// carries the recording's credited artist and no album.
         pub(crate) fn for_recording_credit(
             mut row: TrackDbRow,
             credited: Option<String>,
         ) -> TrackDbRow {
-            // The credit query falls back to the compilation's own artist when it finds no one else.
             let own = row.artist_name.clone();
             if let Some(artist) = credited
                 .filter(|name| !name.trim().is_empty() && own.as_deref() != Some(name.as_str()))
@@ -149,9 +203,6 @@ mod provider {
             row
         }
 
-        /// LRCLIB's get filters by album, so a track whose album has no copy there (a
-        /// compilation's, under its performer) asks once more without it. A row still
-        /// credited to Various Artists does not: that name alone matches unrelated songs.
         pub(crate) fn without_album(&self) -> Option<Self> {
             (!self.album.is_empty() && !self.compilation).then_some(Self { album: "", ..*self })
         }
@@ -185,8 +236,6 @@ mod provider {
             }
         }
 
-        // The album only steers LRCLIB's lookup: a copy on a compilation files under another
-        // album there, and title, artist and length already pin the recording.
         fn matches(&self, record: &Record) -> bool {
             let names = [
                 (self.title, &record.track_name),

@@ -1,7 +1,3 @@
-//! The scheduled tick end to end against the in-process source stub (wire
-//! contract v2): match, job and file-listing routes, both pulls and the
-//! regrant, under the feed's run lease.
-
 use std::cell::RefCell;
 
 use futures_util::stream::{self, LocalBoxStream};
@@ -17,7 +13,6 @@ use crate::popular_feed_run::RunLock;
 
 use super::scheduled::TICK_LEASE_SECS;
 
-/// [`WorkerDownload`]'s contract over the stub: only a `200` opens.
 struct StubDownload(Wire);
 
 impl Download for StubDownload {
@@ -32,7 +27,6 @@ impl Download for StubDownload {
     }
 }
 
-/// Keeps the bytes it was handed; a ticket is playable once ingested.
 #[derive(Default)]
 struct KeepSink {
     kept: RefCell<Vec<(String, Vec<u8>)>>,
@@ -79,7 +73,6 @@ impl IngestSink for KeepSink {
     }
 }
 
-/// One lease with snapshots of the store at acquisition and release.
 struct Lease<'a> {
     held: RefCell<Option<(String, i64)>>,
     log: RefCell<Vec<String>>,
@@ -165,7 +158,6 @@ impl FulfilmentDeps for StubDeps {
     async fn delay(&self, _: u64) {}
 }
 
-/// The stub's `trk-3` (ISRC only) confirmed as the requested recording.
 fn stub_deps() -> StubDeps {
     let wire = Wire::new(900);
     let mut mirror = MemoryMirror::default();
@@ -237,7 +229,6 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
             "acquire t-2 {}..{} after [due], fetching v{fetched_version}",
             second.0, second.1
         ),
-        // A tick that pulled reads the queue once more before it ends.
         format!("release t-2 after [due due due], playable v{playable_version}"),
     ];
     assert_eq!(*lease.log.borrow(), want);
@@ -250,7 +241,6 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
     );
     let seen = d.wire.stub.seen();
     assert!(seen.iter().all(|s| s.authorized && !s.url.contains(KEY)));
-    // Pass two reuses pass one's unexpired grant: one listing, two pulls.
     let listings = seen.iter().filter(|s| s.url.ends_with("/files")).count();
     let pulls = seen.iter().filter(|s| s.url.contains(".flac")).count();
     assert_eq!((listings, pulls), (1, 2), "{seen:?}");
@@ -358,7 +348,6 @@ fn a_stub_link_downloads_its_file_and_a_lapsed_one_is_retried() {
     let want = file.file.bytes.unwrap();
     let verified = block_on(verify_stream(body, want, None)).unwrap();
     assert_eq!(verified.bytes, want);
-    // The source clock has passed the grant although ours had not.
     wire.now.set(file.link.expires_at_unix);
     let err = block_on(download.open(request)).err().unwrap();
     assert_eq!((err.retryable, err.code), (true, "download_forbidden"));

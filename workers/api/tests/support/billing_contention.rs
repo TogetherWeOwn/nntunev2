@@ -1,13 +1,9 @@
-//! Coordination helpers for disposable PostgreSQL contention tests.
-
 use std::time::Duration;
 use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
 use tokio_postgres::Client;
 
 const PHASE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Signals that a client task has reached its next command, not that PostgreSQL
-/// has started or blocked that command. Observe the server wait separately.
 pub fn phase() -> (oneshot::Sender<()>, oneshot::Receiver<()>) {
     oneshot::channel()
 }
@@ -19,9 +15,6 @@ pub async fn reached(receiver: oneshot::Receiver<()>) -> Result<(), String> {
         .map_err(|_| "client exited before phase barrier".to_string())
 }
 
-/// Require both the requested ungranted relation lock and the actual blocker.
-/// The independent observer must not be either participant's connection.
-/// An early completion is an error even when the command itself succeeded.
 pub async fn relation_wait<T: Send + 'static>(
     observer: &Client,
     task: &mut JoinHandle<T>,

@@ -14,7 +14,7 @@ const test = base.extend<object, { origin: string }>({
 			mode: 'browser-fixtures',
 			root: `${webRoot}tests/fixtures/catalogue-primitives/`,
 			publicDir: `${webRoot}static`,
-			resolve: { alias: { '#lib': `${webRoot}src/lib`, '$app/env/public': `${webRoot}tests/fixtures/library-public-env.ts` } },
+			resolve: { alias: { '#lib': `${webRoot}src/lib`, '$app/env/public': `${webRoot}tests/fixtures/library-public-env.ts`, '$app/navigation': `${webRoot}tests/fixtures/playlist/navigation.ts` } },
 			plugins: [svelte({ configFile: false, compilerOptions: { runes: true } })],
 			server: { host: '127.0.0.1', port: 0, fs: { allow: [webRoot] } }
 		}, use);
@@ -47,7 +47,6 @@ test('cards, shelves and track list behave as primitives', async ({ page, origin
 	await expect(list.getByRole('listitem').nth(1)).toHaveAttribute('aria-current', 'true');
 	await list.getByRole('button', { name: '1. Play Northern Drift' }).click();
 	await expect(page.getByTestId('played')).toHaveText('Northern Drift');
-	// The third track is not in the catalogue: a Request button replaces play and no play control exists.
 	await expect(list.getByRole('listitem').nth(2).getByRole('button', { name: 'Request Glass Harbor' })).toBeVisible();
 	await expect(list.getByRole('button', { name: '3. Play Glass Harbor' })).toHaveCount(0);
 	const { violations } = await new AxeBuilder({ page }).analyze();

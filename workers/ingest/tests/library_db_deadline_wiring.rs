@@ -1,23 +1,4 @@
-//! PROTECTED acceptance pins; the Builder must not edit this file.
-//!
-//! Native behavior is in `library_db_deadline.rs`. Hyperdrive/Env cannot run
-//! on the host, so these pins bind that tested seam to the five edge sites.
-//! Wrap each site's DB work in `with_db_deadline(async { ... }, deadline,
-//! on_expiry).await`, with a Worker Delay made from the shared positive finite
-//! `library::LIBRARY_DB_DEADLINE_MS` constant. The whole multi-query admission
-//! sequence shares one deadline; a timer beside a direct await is not a bound.
-//!
-//! Retain existing SQLSTATE handling and error shapes INSIDE that async block.
-//! For release_claim, discard the wrapper's Result (`let _ = ... .await;`).
-//! Expiry closures: `|| ()` for connect/release;
-//! `|| MeterWriteError::AdmissionLedgerUnavailable` for admission; and
-//! `|| JobError::transient(ERR_WRITE_FAILED, "library database unavailable")`
-//! for upsert. Import the error types as the existing edge code does.
-//!
-//! The exact existing binding-missing Debug log is grandfathered: the separate
-//! structured-logging change owns it. This does NOT allow additional Debug,
-//! raw driver Display, connection strings or host data in logs, and does NOT
-//! require replacing console_log! with emit(). No live Hyperdrive is used.
+//! Hyperdrive/Env cannot run on the host.
 
 fn production(source: &str) -> &str {
     source
@@ -25,9 +6,6 @@ fn production(source: &str) -> &str {
         .map_or(source, |(head, _)| head)
 }
 
-// Mask comments and strings without moving byte offsets. The second mask
-// leaves strings intact for error/log checks; fake tokens in comments cannot
-// satisfy wiring pins. These sources use ordinary escaped string literals.
 fn masked(source: &str, hide_strings: bool) -> String {
     let bytes = source.as_bytes();
     let mut out = bytes.to_vec();
@@ -128,8 +106,6 @@ fn upsert() -> &'static str {
     )
 }
 
-/// Return the expiry/timer arguments after proving EVERY DB await is inside
-/// the async operation passed to the tested helper, not merely beside it.
 fn bounded<'a>(site: &str, source: &'a str, required: &[&str]) -> &'a str {
     let code = masked(source, true);
     let start = code

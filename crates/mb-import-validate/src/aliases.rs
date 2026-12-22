@@ -1,10 +1,7 @@
-//! Exact offline reads from curated `mbdump-<entity>_alias.tsv` sidecars.
-
 use std::collections::BTreeSet;
 
 use super::{decode_copy_field, decode_required, is_curated_timestamp, reason, FieldKind};
 
-/// Size limit for an uncompressed fixture slice, not a full dump.
 pub const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,7 +17,6 @@ pub enum EntityKind {
 #[derive(Debug, PartialEq, Eq)]
 pub struct EntityMbid {
     pub kind: EntityKind,
-    /// Validated UUID in lowercase canonical form.
     pub mbid: String,
 }
 
@@ -42,11 +38,6 @@ pub enum ReadError {
     InvalidRow { line: usize, reason: &'static str },
 }
 
-/// Look up literal decoded text, with no case, Unicode, or locale folding.
-/// The caller supplies the kind of the sidecar (its rows do not encode it).
-/// Empty locale fields mean `None`; an empty result means no match in this
-/// artifact. Validate every row before returning results in MBID then locale
-/// order (`None` first). This order is not a relevance ranking.
 pub fn lookup(bytes: &[u8], kind: EntityKind, query: &str) -> Result<Vec<AliasMatch>, ReadError> {
     if query.len() > MAX_ARTIFACT_BYTES || query.contains('\0') {
         return Err(ReadError::InvalidQuery);
@@ -77,7 +68,6 @@ pub fn lookup(bytes: &[u8], kind: EntityKind, query: &str) -> Result<Vec<AliasMa
             .transpose()
             .map_err(invalid)?;
         let sort_name = decode_required(sort_name).map_err(invalid)?;
-        // Report poison escapes before enforcing the producer's literal spellings.
         decode_required(primary).map_err(invalid)?;
         let primary_for_locale = match primary {
             "t" => true,

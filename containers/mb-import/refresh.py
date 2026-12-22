@@ -17,15 +17,12 @@ from pathlib import Path
 
 from etl import COPY_ENCODE, MAX_COPY_ROW, NULL, decode_copy_text, validate_timestamp
 
-# Parent-first for upserts, reverse for deletes. These are the ten projections
-# consumed by import.sh. Audit columns are deliberately excluded from the keys
-# and row comparisons.
 TABLES = {
     "artist": ("mbid name sort_name \"type\" country", (0,), (3, 4)),
     "release_group": ("mbid name artist_mbid \"type\"", (0,), (2, 3)),
     "release": ("mbid artist_mbid title release_type year caa_url release_group_mbid", (0,), (1, 3, 4, 5, 6)),
     "recording": ("mbid release_mbid title track_no duration_ms", (0,), (1, 3, 4)),
-    "track": ("release_mbid recording_mbid medium_no track_no", (0, 2, 3), ()),
+    "track": ("release_mbid recording_mbid medium_no track_no title", (0, 2, 3), (4,)),
     "url": ("mbid url", (0,), ()),
     "artist_url": ("artist_mbid url_mbid link_name", (0, 1, 2), ()),
     "recording_url": ("recording_mbid url_mbid link_name is_video", (0, 1, 2), ()),
@@ -36,7 +33,8 @@ SCHEMA_SEQUENCE = 31
 LAG_LIMIT_SECONDS = 96 * 60 * 60
 STATE = "public.mb_cc0_refresh_state"
 SEARCH_VIEWS_INTERVAL = 24 * 60 * 60
-SEARCH_VIEWS_TIMEOUT = 3300000  # Under psql()'s one hour subprocess limit.
+SEARCH_VIEWS = ["public.mb_search_artist", "public.mb_search_album", "public.mb_search_track"]
+SEARCH_VIEWS_TIMEOUT = 3300000
 
 
 class RefreshError(Exception):
@@ -227,16 +225,19 @@ def psql(*, statement=None, script=None, statement_timeout=300000):
 
 
 def refresh_search_views(work):
-    """Rebuild the mb_search_* views (0077) if the last rebuild is over a day old.
-
-    Popularity moves slowly and a rebuild reads the whole mirror, so each job
-    stamps its own work directory. The first call also populates them.
-    """
     stamp = work / "search-views.refreshed"
     if stamp.exists() and time.time() - stamp.stat().st_mtime < SEARCH_VIEWS_INTERVAL:
         return False
     psql(statement="SELECT public.mb_refresh_search()", statement_timeout=SEARCH_VIEWS_TIMEOUT)
     stamp.touch()
+    # A rebuilt view has no visibility map until it is vacuumed, so the
+    # index-only prefix scans read the heap. VACUUM cannot run inside the
+    # function, and the job's role holds MAINTAIN on the views (0100). Without
+    # it VACUUM only warns and exits 0, so check the grant first. The stamp is
+    # already touched: a failure here must not rebuild the views hourly.
+    if psql(statement=f"SELECT bool_and(has_table_privilege(v, 'MAINTAIN')) FROM unnest(ARRAY{SEARCH_VIEWS}) v") != "t":
+        raise RefreshError("search_views_vacuum_not_granted")
+    psql(statement=f"VACUUM {', '.join(SEARCH_VIEWS)}")
     return True
 
 

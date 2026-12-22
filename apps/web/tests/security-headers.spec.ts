@@ -58,6 +58,9 @@ test('public pages send the expected security headers without CSP violations', a
 		expect(directives.get('connect-src')).toContain('https://cloudflareinsights.com');
 		expect(directives.get('script-src')).not.toContain("'unsafe-inline'");
 		expect(directives.get('script-src')).not.toContain("'unsafe-eval'");
+		const protectedPlayer = ['admin', 'on'].includes(process.env['PROTECTED_PLAYER'] ?? '');
+		const wasm = directives.get('script-src')!.filter((source) => source === "'wasm-unsafe-eval'");
+		expect(wasm, `${route} wasm-unsafe-eval`).toHaveLength(protectedPlayer ? 1 : 0);
 
 		expect(
 			(await page.evaluate(() => (window as Window & { __cspViolations?: string[] }).__cspViolations ?? [])),

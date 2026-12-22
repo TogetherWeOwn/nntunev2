@@ -113,6 +113,26 @@ pub(super) async fn exercise(
     assert!(catalogue(writer, bot, OTHER_KEY, None, None, None)
         .await
         .is_empty());
+    // A member-owned namespace is never served to a service key. Owners are
+    // immutable, so stage one in a rolled-back transaction with triggers off.
+    writer
+        .batch_execute("BEGIN; SET LOCAL session_replication_role = replica")
+        .await
+        .unwrap();
+    let owned = writer
+        .execute(
+            "UPDATE public.storage_library_namespaces n SET owner_id = $2
+             FROM public.catalogue_s3_sources s
+             JOIN public.storage_validated_digest_winners w ON w.object_id = s.object_id
+             WHERE s.track_id = $1::text::uuid AND (n.id, n.environment_id) = (w.library_id, w.environment_id)",
+            &[&track, &other],
+        )
+        .await
+        .unwrap();
+    let served = catalogue(writer, bot, BOT_KEY, None, None, None).await;
+    writer.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(owned, 1);
+    assert!(served.is_empty());
     let unadmitted_recording = "00000000-0000-4000-8000-000000000001";
     let unadmitted: String = writer
         .query_one(
@@ -141,6 +161,15 @@ pub(super) async fn exercise(
             .map(|row| row.get(0))
             .collect()
     };
+    // A live play holds slot 0, so the service key's streams start in the extra slots.
+    writer
+        .execute(
+            "INSERT INTO public.playback_leases (user_id, session_id, track_id, play_id, epoch, expires_at, updated_at)
+             VALUES ($1, 'browser-tab', $2, 'held-play', 1, $3, $4)",
+            &[&bot, &track, &(now + 3600), &now],
+        )
+        .await
+        .unwrap();
     // Lapse slot 0 so a committed seal would show as expiry 0.
     let held: i64 = writer
         .query_one(
@@ -180,7 +209,7 @@ pub(super) async fn exercise(
         )
         .await
         .unwrap();
-    // Slot 0 still holds the live Subsonic play: two more fill the plan's 3.
+    // Slot 0 still holds the live play: two more fill the plan's 3.
     let first = opened(open(writer, bot, BOT_KEY, track, "guild-1", false).await);
     let second = opened(open(writer, bot, BOT_KEY, recording, "guild-2", false).await);
     assert_eq!(second.relay().lease.track_id, track);
@@ -208,12 +237,12 @@ pub(super) async fn exercise(
     );
     let load = async |writer: &Client, grant: &str, headless| {
         service
-            .load_for_stream(writer, grant, scope, SystemTime::now, true, headless)
+            .load_for_stream(writer, grant, scope, SystemTime::now, headless)
             .await
             .unwrap()
     };
     // The production resolver authorizes against the receipt's own extra
-    // slot while slot 0 holds the Subsonic play.
+    // slot while slot 0 holds the browser play.
     let (music, row) = lookup_scoped(&*writer, track, scope.publication, None, None)
         .await
         .unwrap()

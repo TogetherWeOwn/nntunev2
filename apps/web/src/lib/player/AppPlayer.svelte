@@ -1,21 +1,28 @@
 <script module lang="ts">
-	import { onMount, tick, untrack, type Snippet } from 'svelte';
+	import { mount, onMount, tick, unmount, untrack, type Snippet } from 'svelte';
 	import { subscribeLocalAuthTransition } from '../auth-transition.js';
 	import { subscribeAuthFenceInvalidation } from '../auth-fence.js';
 	import { browserStorage, LIBRARY_AUTH_TRANSITION_KEY } from '../library/cache.js';
 	import { LIBRARY_ACCESS_REFUSED_EVENT } from '../library/refresh.js';
 	import { displayArtist, displayTitle } from '../library/order.js';
 	import { clearMiniPlayerHint } from '../shell/mini-player.js';
+	import { monoOutput } from './monoOutput.js';
+	import { memberSettings } from '../settings/member-settings.svelte.js';
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
 	import { readRightPanel, setRightPanel } from '../shell/right-panel.js';
 	import NativeAudio from './NativeAudio.svelte';
+	import MiniPlayer from './MiniPlayer.svelte';
 	import NativePlayer from './NativePlayer.svelte';
 	import type ShortcutHelp from './ShortcutHelp.svelte';
 	import { createCurrentTrackFavorite } from './currentTrackFavorite.svelte.js';
-	import { appShortcutActions, handleAppShortcut } from './appShortcuts.js';
-	import { setAppPlayer } from './appPlayerContext.js';
+	import { appShortcutActions, handleAppShortcut, playbackShortcutActions, type ShortcutHelpHost } from './appShortcuts.js';
+	import { setAppPlayer, type PlayerTools } from './appPlayerContext.js';
+	import { createMiniPlayerHost, miniPlayerSupported } from './pictureInPicture.js';
 	import { createPlayerController } from './controller.svelte.js';
+	import { createDeviceConnect } from './connect.svelte.js';
 	import { createQueue } from './queue.js';
+	import { hidden, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
+	import { autoplaySeeds } from './autoplay.js';
 </script>
 <script lang="ts">
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
@@ -29,19 +36,24 @@
 	const sticky = $derived(mode === 'sticky');
 	const expanded = $derived(mode === 'expanded');
 	let shareOwner: string | undefined;
-	const controller = createPlayerController(createQueue([]), { flush: tick }, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined);
-	const player = setAppPlayer(Object.assign(controller, { currentFavorite: createCurrentTrackFavorite(controller.queue),
+	const controller = createPlayerController(createQueue([]), { flush: tick }, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined, isQueueTrackBlocked);
+	let miniPlayerOpen = $state(false);
+	const tools: PlayerTools = {
+		get miniPlayerOpen() { return miniPlayerOpen; },
+		get miniPlayerSupported() { return miniPlayerSupported(); },
+		toggleMiniPlayer() { if (miniPlayerOpen) miniPlayer.close(); else void miniPlayer.open(); },
+		openShortcuts: (from) => void openShortcutHelp(from)
+	};
+	const player = setAppPlayer(Object.assign(controller, { currentFavorite: createCurrentTrackFavorite(controller.queue), tools, connect: createDeviceConnect(controller),
 		claimShareEntry: (restoredQueue = false) => claimShareEntry?.(shareOwner ??= crypto.randomUUID(), restoredQueue) ?? true }));
 	const { queue, media } = player;
-	const { speed, speed: { state: speedState } } = media;
+	const { speed, speed: { state: speedState }, repeat } = media;
 	const attachNativeAudio = media.attach;
 	const sound = media.sound.state;
-	const { track: currentTrack, streamUrl, canPlay } = $derived(player.selection);
+	const { track: currentTrack, streamUrl, canPlay, protectedPlay } = $derived(player.selection);
 	const sleepTimer = media.sleepTimer;
 	let controls = $state.raw<typeof import('./appPlayerControls.js')>();
 	let controlsUnavailable = $state(false);
-	// Controls can arrive after selection. The native audio attachment stays
-	// synchronous so it is available during the first Play gesture.
 	$effect(() => {
 		if (!canPlay || controls) return;
 		let active = true;
@@ -51,17 +63,39 @@
 		);
 		return () => { active = false; };
 	});
+	let ShortcutHelpView = $state.raw<typeof import('./ShortcutHelp.svelte').default>();
+	$effect(() => {
+		if (signedOut || controller.device) return;
+		const timer = setTimeout(() => void import('./registerIdleDevice.js').then(({ registerIdleDevice }) => registerIdleDevice(controller)), 2_500);
+		return () => clearTimeout(timer);
+	});
 	let shortcutHelp = $state.raw<ReturnType<typeof ShortcutHelp>>();
-	let shortcutScope = $state<HTMLDivElement>();
-	function onShortcutKeydown(event: KeyboardEvent) {
-		const active = document.activeElement;
-		// Require the same player button to own focus and the keydown; native audio keeps its keys.
-		if (!streamUrl || !active?.matches('button') || active.closest('dialog') || !event.composedPath().includes(active)) return;
-		if (!shortcutScope?.contains(active) && !active.closest('[data-player-shortcut-scope]')) return;
-		handleAppShortcut(event, media, shortcutHelp);
+	async function openShortcutHelp(from?: HTMLElement) {
+		const opener = from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : undefined);
+		ShortcutHelpView ??= (await import('./ShortcutHelp.svelte')).default;
+		await tick();
+		await shortcutHelp?.open(opener);
 	}
+	const help: ShortcutHelpHost = { isOpen: () => shortcutHelp?.isOpen() ?? false, open: (from) => void openShortcutHelp(from) };
+	const mini: ShortcutHelpHost = { isOpen: () => false, open() {} };
+	const miniPlayer = createMiniPlayerHost((root, win) => {
+		const view = mount(MiniPlayer, { target: root, props: { player, onback: () => { miniPlayer.close(); window.focus(); } } });
+		const onKeydown = (event: KeyboardEvent) => handleAppShortcut(event, player, mini, win.document, playbackShortcutActions);
+		win.addEventListener('keydown', onKeydown);
+		return () => { win.removeEventListener('keydown', onKeydown); void unmount(view); };
+	}, (open) => { miniPlayerOpen = open; });
 	$effect.pre(() => { if (signedOut) untrack(player.purgeAtAuthBoundary); });
-	// Retire the decoder before the mounted Library handles the same signal.
+	$effect(() => { if (!signedOut) void hidden.load(); });
+	$effect(() => monoOutput.set(memberSettings.value.mono_audio));
+	let autoplayed: string | undefined;
+	$effect(() => {
+		const seeds = !signedOut && memberSettings.loaded && memberSettings.value.autoplay
+			? autoplaySeeds($queue, player.transportStatus, $repeat, isQueueTrackBlocked) : null;
+		if (!seeds) return void (autoplayed = undefined);
+		if (seeds.key === autoplayed) return;
+		autoplayed = seeds.key;
+		void import('../catalogue/radio.js').then(({ continueWithRadio }) => continueWithRadio(player, seeds.mbids, seeds.key));
+	});
 	$effect.pre(() => {
 		const offAuth = subscribeLocalAuthTransition(player.purgeAtAuthBoundary);
 		const listeners = new AbortController();
@@ -76,21 +110,23 @@
 	$effect(() => {
 		if (showQueue && !QueuePanel) void import('./QueuePanel.svelte').then((view) => (QueuePanel = view.default));
 	});
-	// Pre-effect so a route that takes over the queue frees the slot first.
 	$effect.pre(() => {
 		if (!showQueue) return;
 		setRightPanel(queueSlot);
 		return () => { if (readRightPanel() === queueSlot) setRightPanel(null); };
+	});
+	let ListeningBar = $state.raw<typeof import('./ListeningBar.svelte').default>();
+	$effect(() => {
+		if ((player.connect.remote || player.connect.waiting) && !ListeningBar) void import('./ListeningBar.svelte').then((view) => (ListeningBar = view.default));
 	});
 	let NowPlayingPanel = $state.raw<typeof import('./NowPlayingPanel.svelte').default>();
 	const showNowPlaying = $derived(shellQueue.nowPlaying && shellQueue.wide && !expanded && !signedOut && currentTrack !== null);
 	$effect(() => {
 		if (showNowPlaying && !NowPlayingPanel) void import('./NowPlayingPanel.svelte').then((view) => (NowPlayingPanel = view.default));
 	});
-	// Any control that asks for the queue, including a route's own, takes the panel back.
 	$effect.pre(() => { if (shellQueue.open) shellQueue.nowPlaying = false; });
-	// Library's pre-effect disposes route state before player teardown.
 	onMount(() => {
+		void memberSettings.load();
 		const wide = matchMedia('(min-width: 800px)');
 		const follow = () => { shellQueue.wide = wide.matches; };
 		follow();
@@ -98,10 +134,10 @@
 		const storage = browserStorage('local');
 		media.restoreRepeat(storage);
 		media.speed.restore(storage);
-		return () => { wide.removeEventListener('change', follow); shellQueue.open = shellQueue.nowPlaying = false; clearMiniPlayerHint(); player.destroy(); };
+		return () => { wide.removeEventListener('change', follow); shellQueue.open = shellQueue.nowPlaying = false; clearMiniPlayerHint(); miniPlayer.destroy(); player.destroy(); };
 	});
 </script>
-<svelte:window onkeydown={onShortcutKeydown} />
+<svelte:window onkeydown={(event) => handleAppShortcut(event, player, help)} />
 {#snippet queueSlot()}{#if QueuePanel}<QueuePanel />{/if}{/snippet}
 {#snippet nowPlayingSlot()}{#if NowPlayingPanel}<NowPlayingPanel />{/if}{/snippet}
 {#snippet soundControls(part: 'controls' | 'status')}
@@ -109,19 +145,30 @@
 {/snippet}
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') sleepTimer.tick(); }} />
 {@render children(showNowPlaying ? nowPlayingSlot : null)}
+{#if ListeningBar}<ListeningBar />{/if}
+{#snippet connectAction()}
+	{#if controls}<controls.ConnectPicker />{/if}
+{/snippet}
 {#snippet favoriteAction(statusOnly: boolean, compact = false)}
 	{#if controls}<controls.CurrentTrackFavorite currentFavorite={player.currentFavorite} snapshot={$queue} {statusOnly} {compact} />{/if}
 {/snippet}
+{#snippet playbackMenu()}{#if controls}<controls.PlaybackMenuButton />{/if}{/snippet}
+{#if ShortcutHelpView}<ShortcutHelpView bind:this={shortcutHelp} actions={appShortcutActions} app trigger={false}
+		fallback={() => document.getElementById('nt-player-options')} />{/if}
 {#if canPlay}
-	<div class="nt-wrap" bind:this={shortcutScope}>
-		<NativePlayer volumeControls={soundControls} {sticky} {expanded} {openNowPlaying} {favoriteAction}>
+	<div class="nt-wrap">
+		<NativePlayer volumeControls={soundControls} {sticky} {expanded} {openNowPlaying} {favoriteAction} {playbackMenu} {connectAction}>
 			{#snippet decoder()}
-				{#if streamUrl}<NativeAudio mediaRevision={player.mediaRevision} {streamUrl} {attachNativeAudio} />{/if}
+				{#if streamUrl}
+					{#if protectedPlay}
+						<protectedPlay.view mediaRevision={player.mediaRevision} {streamUrl} play={protectedPlay} {attachNativeAudio} notice={(message) => player.announceQueue(message, true)} />
+					{:else}
+						<NativeAudio mediaRevision={player.mediaRevision} {streamUrl} {attachNativeAudio} />
+					{/if}
+				{/if}
 			{/snippet}
 		</NativePlayer>
-		{#if controls}
-			<controls.ShortcutHelp bind:this={shortcutHelp} actions={appShortcutActions} buttonClass="nt-button nt-button--ghost" playerScoped />
-		{:else if controlsUnavailable}
+		{#if !controls && controlsUnavailable}
 			<p role="status">Some playback controls could not load. Reload to try again.</p>
 		{/if}
 	</div>
@@ -134,8 +181,9 @@
 		</a>
 	</div>
 {/if}
+{#if sticky && canPlay && controls}<controls.PlaybackMenu />{/if}
 {#if streamUrl}
-	{#if !expanded && controls}
+	{#if !expanded && !sticky && controls}
 		<div class="nt-wrap">
 			<controls.PlaybackSpeedControl value={$speedState.rate === null ? null : String($speedState.rate)}
 				feedback={$speedState.feedback} onchange={(control) => { control.value = String(speed.set(Number(control.value)) ?? ''); }} />

@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { playQueuedTrack, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 type ProbedAudio = HTMLAudioElement & { replayCapturedErrors?: () => { registered: number; delivered: number } };
 
@@ -41,8 +42,6 @@ test('invited playback ignores a retired audio error and retries a current audio
 				const listeners = captured.get(this) ?? [];
 				listeners.push(listener);
 				captured.set(this, listeners);
-				// The player and Media Session both observe errors. Keep every callback
-				// and replay it with the original currentTarget after normal teardown.
 				this.replayCapturedErrors ??= () => {
 					let delivered = 0;
 					add.call(this, 'error', (event) => {
@@ -74,7 +73,7 @@ test('invited playback ignores a retired audio error and retries a current audio
 	await fixture.signIn();
 	await page.goto(origin + library.path);
 	for (const track of [first, second]) {
-		await page.getByTestId(library.item).filter({ hasText: track.title }).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).filter({ hasText: track.title }));
 	}
 	await transport.getByRole('button', { name: 'Play', exact: true }).click();
 	await advancing(0.2);
@@ -124,7 +123,6 @@ test('invited playback ignores a retired audio error and retries a current audio
 		[first.id, undefined], [second.id, undefined]
 	]);
 
-	// Force an uncached read on the current element and let Chromium report the media failure.
 	failSecond = true;
 	const failedLoad = page.waitForResponse((response) => response.url() === origin + fixture.mediaPath(second.id));
 	await replacement.evaluate((node: HTMLAudioElement) => node.load());

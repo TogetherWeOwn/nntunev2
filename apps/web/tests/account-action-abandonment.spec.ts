@@ -1,27 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Route-lifetime acceptance, intentionally independent of the page handlers.
- * Hold only the HTTP boundary; the real billing/auth clients, event handlers,
- * Svelte teardown, routing and cache invalidation all run. The held transport
- * deliberately ignores cancellation: a late response still needs a page guard.
- * All API and Stripe destinations are local fixtures, never live services.
- *
- * Breaks caught: a removed success/401/error liveness guard, stale auth-cache
- * invalidation, a stale error appearing on a replacement instance, or a guard
- * which also suppresses the live success/error controls. Detached private
- * rune assignments are not directly observable; state assertions below cover
- * storage and the replacement page's visible state, not source-text shapes.
- *
- * Security-result classification: a qualifying security result (logout or
- * revoke-all fulfilled success, or a typed HTTP401) crosses the auth boundary
- * even when the security route has been abandoned — accessible snapshots,
- * context and the per-tab identity label are purged and existing consumers
- * are notified — while the abandoned route itself stays silent (no
- * navigation, error, message or busy-state writes). Non-qualifying results
- * (other HTTP failures, network rejection, malformed bodies) purge nothing.
- * Pricing and billing abandonment keep the full preservation contract.
- */
 const AUTH_SETTLEMENT_WRITES = ['setItem:nntune.auth.generation.v1'];
 const SNAPSHOT = 'nntune.library.snapshot.v1';
 const AUTH_CONTEXT = 'nntune.library.auth-context.v1';
@@ -79,7 +57,6 @@ async function fixtures(page: Page, action: Action, allowExternal = false) {
 			if (allowExternal) {
 				await route.fulfill({ contentType: 'text/html', body: '<h1>Local Stripe destination</h1>' });
 			} else {
-				// Record even a navigation *attempt*, without unloading our probe.
 				await route.abort('aborted');
 			}
 		});
@@ -120,7 +97,6 @@ async function fixtures(page: Page, action: Action, allowExternal = false) {
 		};
 		for (const method of ['setItem', 'removeItem', 'clear'] as const) {
 			const original = Storage.prototype[method];
-			// Preserve the real storage side effects; observe writes, not mocks.
 			Object.defineProperty(Storage.prototype, method, { configurable: true, value: function (this: Storage, ...args: string[]) {
 				probe.writes.push(`${method}:${args[0] ?? ''}`);
 				return Reflect.apply(original, this, args);
@@ -161,7 +137,6 @@ async function begin(page: Page, action: Action) {
 	const button = page.getByRole('button', { name: action.button });
 	await expect(button).toBeEnabled();
 	await seedState(page);
-	// Accessible names change to Starting…/Opening…/Signing out… while busy.
 	const element = await button.elementHandle();
 	if (!element) throw new Error(`Missing action button: ${action.name}`);
 	if (action.confirm) page.once('dialog', (dialog) => dialog.accept());
@@ -173,7 +148,6 @@ async function begin(page: Page, action: Action) {
 	await element.dispose();
 }
 
-/** A real delegated anchor click, not page.goto/history-only URL replacement. */
 async function clientNavigate(page: Page, path: string) {
 	await page.evaluate((href) => {
 		const link = document.createElement('a');
@@ -185,8 +159,6 @@ async function clientNavigate(page: Page, path: string) {
 	await page.getByTestId('leave-held-action').click();
 	await expect(page).toHaveURL((url) => url.pathname + url.search === path);
 	await page.getByTestId('leave-held-action').evaluate((link) => link.remove());
-	// This exact probe lives only in the original JS realm. A full reload
-	// would lose the pending request and make the negative test meaningless.
 	expect(await page.evaluate(() => window.__abandonment.requests.length)).toBe(1);
 }
 
@@ -221,7 +193,6 @@ for (const action of ACTIONS.filter(({ path }) => path === '/account/billing')) 
 		});
 		await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
 		await release(page, action, 200);
-		// Observe navigation attempts after the deliberately deferred response settles.
 		await page.waitForTimeout(350);
 		expect(observed.external).toEqual([]);
 		expect(observed.pageErrors).toEqual([]);
@@ -230,9 +201,6 @@ for (const action of ACTIONS.filter(({ path }) => path === '/account/billing')) 
 }
 
 for (const action of ACTIONS) {
-	// Qualifying security results (200/401) purge even when abandoned, so only
-	// the non-qualifying 500 keeps the preservation contract there. Pricing
-	// keeps its 401 branch (plan carry to signup); billing keeps 200/500.
 	const preservationStatuses = action.path === '/account/security'
 		? [500]
 		: action.name === 'pricing checkout' ? [200, 500, 401] : [200, 500];
@@ -241,8 +209,6 @@ for (const action of ACTIONS) {
 			const observed = await fixtures(page, action);
 			await begin(page, action);
 			await clientNavigate(page, '/');
-			// Remount before release as well: an old continuation must not
-			// poison a fresh instance of the same page with errors/busy state.
 			await clientNavigate(page, action.path);
 			await expect(page.getByRole('button', { name: action.button })).toBeEnabled();
 			const before = await storedState(page);
@@ -252,8 +218,6 @@ for (const action of ACTIONS) {
 				window.__abandonment.broadcasts.length = 0;
 			});
 			await release(page, action, status);
-			// Bounded negative-observation window, not a request-arrival sleep:
-			// arrival and teardown were explicitly awaited before release.
 			await page.waitForTimeout(350);
 			expect.soft(observed.external, 'no external navigation attempt').toEqual([]);
 			expect.soft(observed.navigations, 'no stale client navigation').toEqual([]);
@@ -327,12 +291,9 @@ for (const action of SECURITY_ACTIONS) {
 			const observed = await fixtures(page, action);
 			await begin(page, action);
 			await clientNavigate(page, '/');
-			// Remount before release as well: the purge must happen, but the
-			// fresh instance must show no error, message or busy state.
 			await clientNavigate(page, action.path);
 			await expect(page.getByRole('button', { name: action.button })).toBeEnabled();
 			const seeded = await storedState(page);
-			// The seed survived both navigations: nothing purges on unmount.
 			expect(seeded.email).toBe('fixture@example.com');
 			expect(seeded.areas[0].context).toBe('abandonment-account');
 			observed.navigations.length = 0;
@@ -341,21 +302,15 @@ for (const action of SECURITY_ACTIONS) {
 				window.__abandonment.broadcasts.length = 0;
 			});
 			await release(page, action, status);
-			// Bounded negative-observation window, not a request-arrival sleep:
-			// arrival and teardown were explicitly awaited before release.
 			await page.waitForTimeout(350);
-			// The qualifying result crossed the auth boundary: snapshots,
-			// context and the per-tab identity label are gone in both areas.
 			expect(await storedState(page)).toEqual(PURGED_STATE);
 			const probe = await page.evaluate(() => ({
 				writes: window.__abandonment.writes, broadcasts: window.__abandonment.broadcasts,
 				rejections: window.__abandonment.rejections, requests: window.__abandonment.requests
 			}));
-			// Purge plus the existing cross-tab transition broadcast happened...
 			expect(probe.writes).toContain('removeItem:nntune.library.auth-context.v1');
 			expect(probe.writes).toContain('removeItem:nntune:signed-in-email');
 			expect(probe.writes).toContain('setItem:nntune.library.auth-transition.v1');
-			// ...but the abandoned route wrote no UI, navigation or new transport.
 			expect.soft(probe.broadcasts, 'no BroadcastChannel relay').toEqual([]);
 			expect.soft(observed.external, 'no external navigation attempt').toEqual([]);
 			expect.soft(observed.navigations, 'no stale client navigation').toEqual([]);
@@ -386,8 +341,6 @@ for (const action of SECURITY_ACTIONS) {
 		});
 		await releaseReject(page);
 		await page.waitForTimeout(350);
-		// A transport failure confirms nothing about the session: no purge,
-		// no notification, no navigation, no error UI on the replacement page.
 		expect.soft(await storedState(page), 'snapshots and signed-in identity survive').toEqual(before);
 		const probe = await page.evaluate(() => ({
 			writes: window.__abandonment.writes, broadcasts: window.__abandonment.broadcasts,
@@ -417,8 +370,6 @@ for (const action of SECURITY_ACTIONS) {
 			window.__abandonment.writes.length = 0;
 			window.__abandonment.broadcasts.length = 0;
 		});
-		// A raw 200 whose body rejects under the parsing contract is not a
-		// fulfilled success: it must not purge, notify, navigate or render.
 		await releaseRaw(page, 200, 'not-json{{{');
 		await page.waitForTimeout(350);
 		expect.soft(await storedState(page), 'snapshots and signed-in identity survive').toEqual(before);

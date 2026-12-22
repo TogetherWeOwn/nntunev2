@@ -1,5 +1,3 @@
-//! Entry point of the one-shot Worker built by the protected staging workflow.
-
 use std::time::{Duration, UNIX_EPOCH};
 
 use nntune_core::s3_locator::{S3Binding, S3Locator};
@@ -145,8 +143,6 @@ async fn connect(
         {
             return Err(Refused);
         }
-        // The job-local transport has already established and pinned TLS
-        // on this PostgreSQL session. This socket reaches only that listener.
         let socket = Socket::builder()
             .connect("127.0.0.1", route.loopback_port)
             .map_err(|_| Unconfirmed)?;
@@ -291,8 +287,6 @@ async fn run(env: &Env) -> Result<bool, TrialError> {
         .to_string();
     let stock = (!route.is_empty()).then(|| parse(&route)).transpose()?;
     let mut db = connect(&scope, &secret(env, "CLEANUP_DATABASE_URL", 2_048)?, stock).await?;
-    // These storage identities and pins are append-only. The adapter takes
-    // the retirement locks and checks the mutable admission, reference and lease state.
     db.query_typed_opt(
         include_str!("cleanup_runner.sql"),
         &[

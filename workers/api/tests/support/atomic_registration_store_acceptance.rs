@@ -1,11 +1,3 @@
-//! Executed acceptance tests for the production PostgreSQL enrollment seams
-//! and the admin-foundation write transactions (migration 0028).
-//!
-//! Loaded as a child module of worker_entry so private production functions,
-//! not copied SQL or a second store implementation, are exercised. The ordinary
-//! native suite lists these as ignored; api-migrations explicitly requires and
-//! runs every test below against its migrated, throwaway PostgreSQL service.
-
 use super::{
     admin_ingest_delete_on, admin_ingest_upload_on, admin_issue_invite_on, admin_revoke_invite_on,
     admin_set_app_setting_on, admin_set_user_role_on, complete_registration_on,
@@ -26,8 +18,6 @@ const NOW: u64 = 1_700_000_000;
 const RP: &str = "passkey.example.com";
 const ORIGIN: &str = "https://passkey.example.com";
 const TEST_TIMEOUT: Duration = Duration::from_secs(15);
-// Cleanup is called at REAP_NOW, after the aged fixtures' proofs (expiring at
-// NOW + 10) have expired, while enrollment itself claimed them at NOW.
 const REAP_NOW: u64 = NOW + 20;
 const REAP_TTL: u64 = 3600;
 const CLEANUP_BOUND: Duration = Duration::from_secs(2);
@@ -44,9 +34,7 @@ fn run_test(test: impl Future<Output = ()>) {
         });
 }
 
-// A hostaddr overrides host resolution in tokio-postgres. Reject all such
-// overrides, including loopback ones, before this destructive bank can connect.
-// Configuration-only tests below never open a socket or read credentials.
+// A hostaddr overrides host resolution in tokio-postgres.
 fn validate_disposable_database_config(
     config: &tokio_postgres::Config,
 ) -> Result<(), &'static str> {
@@ -83,8 +71,6 @@ fn disposable_database_config_accepts_standard_loopback_service() {
     }
 }
 
-// Removing the hostaddr guard must fail here without ever attempting a
-// connection, even when the advertised hostname and database are permitted.
 #[test]
 fn disposable_database_config_rejects_hostaddr_overrides() {
     for input in [
@@ -195,9 +181,6 @@ impl Fixture {
             expires_at: NOW + 300,
             used: false,
         };
-        // The record mirrors what `prepare_invite_redemption` hands the
-        // enrollment transaction: spend stamps already written, the
-        // conditional claim binds them.
         let issuer = format!("{prefix}-issuer");
         let issuer_email = format!("{issuer}@example.test");
         let mut invite = InviteRecord::new_issued(
@@ -206,7 +189,7 @@ impl Fixture {
             crate::auth::INVITE_KIND_ADMIN,
             None,
             NOW - 10,
-            i64::MAX as u64, // Keep the invite live against the database clock.
+            i64::MAX as u64,
         );
         invite.used = true;
         invite.redeemed_by = Some(user_id.clone());
@@ -305,7 +288,6 @@ impl Fixture {
     }
 }
 
-// Removing a claim, commit, or insertion must change committed row state.
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_registration_commit_without_invite_is_single_use() {
@@ -395,7 +377,6 @@ fn postgres_registration_commit_consumes_optional_invite() {
         )
         .await
         .expect("the unchanged invite and proofs commit once the issuer is an admin");
-        // In particular, removing the production invite claim fails here.
         fixture.assert_state(&client, (true, true, true, 1)).await;
         fixture.assert_credential(&client).await;
     });
@@ -463,8 +444,6 @@ fn postgres_registration_duplicate_rolls_back_and_same_proofs_retry() {
     });
 }
 
-// Snapshot expiry accepts equality, but the conditional claim requires > NOW.
-// Changing the production affected-row test from != 1 to > 1 commits here.
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_registration_zero_row_magic_claim_rolls_back_earlier_challenge() {
@@ -613,8 +592,6 @@ fn postgres_registration_competing_transactions_enroll_exactly_one_credential() 
     });
 }
 
-// Replacing SKIP LOCKED with a waiting delete hits the 1-second test bound;
-// omitting skipped-row retry leaves the locked expired fixture behind.
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_challenge_cleanup_skips_locked_expired_row_and_retries() {
@@ -698,11 +675,6 @@ fn postgres_challenge_cleanup_skips_locked_expired_row_and_retries() {
     });
 }
 
-// --- Reap-before-prune coordination with an in-flight enrollment ----------
-
-/// Make a fixture reap-eligible but for lock coordination: an old signup
-/// whose challenge and emailed proof are still claimable at NOW yet expired
-/// by REAP_NOW, when the production reaper and pruner run.
 async fn age_signup(client: &Client, fixture: &mut Fixture) {
     fixture.challenge.expires_at = NOW + 10;
     fixture.magic.expires_at = NOW + 10;
@@ -758,7 +730,6 @@ async fn backend_pid(client: &Client) -> i32 {
         .get(0)
 }
 
-/// Synchronize on PostgreSQL's reported blocker, not on elapsed time.
 async fn await_lock_wait(observer: &Client, blocked: i32, blocker: i32) {
     for _ in 0..500 {
         let waiting = observer
@@ -880,7 +851,6 @@ fn postgres_member_expiry_observer_rechecks_window_after_waiting() {
         let binds: [&(dyn tokio_postgres::types::ToSql + Sync); 1] = [&id];
         let (observed, closed_at) = futures_util::future::join(observer.query(OBSERVE_EXPIRY, &binds), async {
             await_lock_wait(&db, observer_pid, closer_pid).await;
-            // Choose a deadline strictly after any pre-wait clock sample.
             let closed_at: i64 = close
                 .query_one(
                     "UPDATE invite_windows SET ends_at = floor(extract(epoch FROM clock_timestamp()))::bigint + 1
@@ -931,8 +901,6 @@ struct BlockedEnrollment {
     enrollment: Option<tokio::task::JoinHandle<(Client, Result<(), ()>)>>,
 }
 
-/// Start the actual production enrollment for an aged fixture and block it
-/// on an invite row locked by an independent connection.
 async fn blocked_enrollment() -> BlockedEnrollment {
     let cleanup = connect().await;
     let mut fixture = Fixture::seed(&cleanup).await;
@@ -954,9 +922,6 @@ async fn blocked_enrollment() -> BlockedEnrollment {
         .expect("hold the invite row on an independent connection");
 
     let mut enrollment_client = connect().await;
-    // Enrollment deliberately waits on the invite while cleanup runs. Keep
-    // that wait bounded, but beyond the cleanup phase; the 15-second test
-    // bound still applies overall.
     enrollment_client
         .batch_execute("SET statement_timeout = '12s'; SET lock_timeout = '10s'")
         .await
@@ -983,7 +948,6 @@ async fn blocked_enrollment() -> BlockedEnrollment {
         .map_err(|_| ());
         (enrollment_client, result)
     });
-    // Reaching the contended invite lock proves the earlier proof claims ran.
     await_lock_wait(&cleanup, enrollment_pid, backend_pid(&locker).await).await;
     BlockedEnrollment {
         fixture,
@@ -994,9 +958,6 @@ async fn blocked_enrollment() -> BlockedEnrollment {
     }
 }
 
-/// Run the production cleanup in register-start order (reap, then prune)
-/// against the blocked enrollment. Both helpers must return promptly,
-/// preserve the in-flight signup, and still reap the unrelated old signup.
 async fn assert_reap_before_prune_defers(blocked: &mut BlockedEnrollment) {
     let fixture_user = blocked.fixture.credential.user_id.clone();
     let unrelated_user = blocked.unrelated.credential.user_id.clone();
@@ -1052,8 +1013,6 @@ async fn finish_enrollment(blocked: &mut BlockedEnrollment) -> Result<(), ()> {
     result
 }
 
-// Removing enrollment's parent lock (FOR KEY SHARE) lets the reaper select
-// this user and stall on the claimed child rows, hitting the cleanup bound.
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_reap_before_prune_preserves_in_flight_enrollment() {
@@ -1077,9 +1036,6 @@ fn postgres_reap_before_prune_preserves_in_flight_enrollment() {
             .await;
         blocked.fixture.assert_credential(&blocked.cleanup).await;
 
-        // Deferred cleanup retries after the protecting transaction ends:
-        // the reaper now spares the credentialed user, and the pruner
-        // removes the expired challenge it previously had to skip.
         let fixture_user = blocked.fixture.credential.user_id.clone();
         reap_unverified_users_on(&mut blocked.cleanup, REAP_NOW, REAP_TTL, None)
             .await
@@ -1132,8 +1088,6 @@ fn postgres_reap_after_enrollment_rollback_cleans_expired_signup() {
             .assert_state(&blocked.cleanup, (false, false, true, 0))
             .await;
 
-        // With the protecting transaction gone and no credential committed,
-        // retried reap-before-prune cleanup now removes the expired signup.
         let fixture_user = blocked.fixture.credential.user_id.clone();
         reap_unverified_users_on(&mut blocked.cleanup, REAP_NOW, REAP_TTL, None)
             .await
@@ -1154,16 +1108,11 @@ fn postgres_reap_after_enrollment_rollback_cleans_expired_signup() {
     });
 }
 
-// Removing the SQL cap (or draining several batches inside one helper call)
-// must leave no overflow row and fail here. A post-buffer truncate can leave
-// the overflow but still fails the independently observed candidate row count.
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_reap_bounded_batch_drains_cap_plus_one() {
     run_test(async {
         let mut cleanup = connect().await;
-        // Other cases deliberately retain rows. Hold their parents on another
-        // connection so only this case's new backlog can consume the batch.
         let mut other_rows = connect().await;
         let isolation = other_rows
             .transaction()
@@ -1176,10 +1125,6 @@ fn postgres_reap_bounded_batch_drains_cap_plus_one() {
 
         let candidate_sql = crate::handlers::lock_unverified_users_sql();
         let words: Vec<_> = candidate_sql.split_whitespace().collect();
-        // The ceiling is independent of the chosen production batch size;
-        // changing a safe cap within 1..=1000 does not require changing this
-        // fixture. With no SQL cap, still run the real helper against 1001
-        // rows so baseline RED reports its unbounded cleanup behavior.
         let cap = words
             .windows(2)
             .rev()
@@ -1259,9 +1204,6 @@ fn postgres_reap_bounded_batch_drains_cap_plus_one() {
     });
 }
 
-// Dropping/corrupting the Some(id) binding must reap this otherwise eligible
-// signup and its expired dependents. The final None call proves that no
-// credential, live proof, age boundary or fixture lock was sparing it.
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_reap_preserves_explicit_protected_user_and_dependents() {
@@ -1356,16 +1298,9 @@ fn postgres_reap_preserves_explicit_protected_user_and_dependents() {
     });
 }
 
-// Drive the two production reaper statements in production sequence so the
-// delete's eligibility recheck can be observed against a candidate list
-// selected before a credential existed. The credential is inserted by the
-// reaper transaction itself: a cross-transaction insert would take the
-// foreign-key parent lock and wait behind the candidate lock, so it cannot
-// be the synchronizing seam here. What this pins is that the second
-// statement reapplies the full eligibility filter to the locked ids rather
-// than deleting by id alone; the statement sequencing and READ COMMITTED
-// fresh snapshot are pinned with it in
-// atomic_registration_reap_wiring_acceptance.rs.
+// The credential is inserted by the reaper transaction itself: a
+// cross-transaction insert would take the foreign-key parent lock and wait
+// behind the candidate lock, so it cannot be the synchronizing seam here.
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_reap_delete_rechecks_locked_candidates_before_deleting() {
@@ -1436,9 +1371,6 @@ fn postgres_reap_delete_rechecks_locked_candidates_before_deleting() {
     });
 }
 
-// Removing SKIP LOCKED from the real PgStore issuance cleanup must hit the
-// named contention assertion, not merely change a SQL-source pin. The old
-// proof expires after enrollment claims it but before replacement issuance.
 #[cfg(feature = "postgres-tests")]
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
@@ -1474,14 +1406,9 @@ fn postgres_magic_issuance_skips_locked_expired_proof_and_retries() {
             valid.token_hash.clone(),
             blocked.unrelated.magic.token_hash.clone(),
         ];
-        // This seam replaces connection acquisition only. SQL, binds,
-        // deadlines and execution are the actual production adapter's.
         let store = super::session_retry_store_for_postgres_test(connect().await);
         let issuance = tokio::time::timeout(CLEANUP_BOUND, store.insert_magic(&replacement)).await;
         let issued_promptly = matches!(issuance, Ok(Ok(())));
-        // Observe committed state while enrollment still owns the old proof
-        // and still waits on the locked invite. Save results, not assertions,
-        // until both enrollment and the invite-locker have settled.
         let before_release = blocked
             .cleanup
             .query(
@@ -1583,9 +1510,6 @@ fn postgres_magic_issuance_skips_locked_expired_proof_and_retries() {
     });
 }
 
-// Committing after selection and using a fresh transaction for deletion
-// preserves the copied-SQL recheck case above, but must fail this real-helper
-// test: its selected parent must remain locked while the reaper is paused.
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_reap_holds_selected_parent_lock_through_delete() {
@@ -1632,9 +1556,6 @@ fn postgres_reap_holds_selected_parent_lock_through_delete() {
                     &[&fixture.credential.user_id],
                 )
                 .await;
-            // NOWAIT errors abort this observer transaction; success means the
-            // mutant acquired a lock. Roll back either way BEFORE the reaper
-            // resumes, then join both futures before asserting the outcome.
             let released = observer.batch_execute("ROLLBACK").await;
             let _ = resume_tx.send(());
             (selected, lock, released)
@@ -1687,14 +1608,6 @@ fn postgres_reap_holds_selected_parent_lock_through_delete() {
     });
 }
 
-// ---------------------------------------------------------------------------
-// Admin foundation (migration 0028): the production role/settings write
-// transactions, including their behaviour behind a contending lock holder.
-// The SQL-level shapes are also pinned by tests/sql/admin_foundation.sql;
-// these tests prove the Rust transaction orchestration (locked read, write
-// and extended audit committing together) and that the recorded old value
-// is the value actually replaced, never a stale snapshot read.
-
 async fn seed_admin_test_users(client: &impl tokio_postgres::GenericClient) -> (String, String) {
     let prefix = format!("admin-foundation-{:016x}", rand::random::<u64>());
     let actor_id = format!("{prefix}-actor");
@@ -1711,10 +1624,6 @@ async fn seed_admin_test_users(client: &impl tokio_postgres::GenericClient) -> (
             "member",
         ),
     ] {
-        // The actor seeds as an admin: the write transactions now
-        // re-read the actor's role under their locks, and these tests
-        // exercise authorized writes except where they demote the
-        // actor deliberately.
         client
             .execute(
                 "INSERT INTO users (id, email, created_at, role) VALUES ($1, $2, $3, $4)",
@@ -1734,8 +1643,6 @@ async fn role_of(client: &Client, user_id: &str) -> String {
         .get(0)
 }
 
-/// (actor, old, new) for every role-change audit row on the subject, in
-/// commit order (`audit_log.id` is a sequence assigned at insert).
 async fn role_audit_chain(client: &Client, subject_id: &str) -> Vec<(String, String, String)> {
     client
         .query(
@@ -1786,7 +1693,6 @@ fn postgres_admin_role_change_audits_each_replaced_value() {
             "audit chain must carry the actor and each replaced value"
         );
 
-        // A missing subject writes and audits nothing, and is not an error.
         let missing = format!("{subject}-missing");
         let previous =
             admin_set_user_role_on(&mut client, &actor, &missing, "admin", "198.51.100.9", NOW)
@@ -1812,11 +1718,6 @@ fn postgres_reap_preserves_admin_stub_accounts() {
             .await
             .expect("protect prior disposable fixtures from this case");
 
-        // Two aged stubs with no credential, session, vault or live
-        // proof: identical but for the role. Only the member is
-        // unverified-signup garbage; the admin (e.g. an operator
-        // bootstrap promotion that never completed enrollment) must
-        // survive the production reaper.
         let prefix = format!("reap-role-{:016x}", rand::random::<u64>());
         let member_id = format!("{prefix}-member");
         let admin_id = format!("{prefix}-admin");
@@ -1912,9 +1813,6 @@ fn postgres_admin_role_change_on_a_deleting_subject_writes_nothing() {
             .await
             .expect("schedule the subject for deletion");
 
-        // ADR 0002 rule 3 fences the write once `deleting_at` is set:
-        // the distinct outcome comes back, the role is untouched and
-        // no audit row claims a change that never happened.
         let outcome =
             admin_set_user_role_on(&mut client, &actor, &subject, "admin", "198.51.100.9", NOW)
                 .await
@@ -1932,9 +1830,6 @@ fn postgres_admin_role_change_rolls_back_when_the_audit_insert_fails() {
         let mut client = connect().await;
         let (actor, subject) = seed_admin_test_users(&client).await;
 
-        // Force every audit insert naming this test's subject to fail.
-        // The names and the WHEN clause are scoped to the test's random
-        // subject id, so a concurrent test's audit rows are untouched.
         let tag = format!("{:016x}", rand::random::<u64>());
         client
             .batch_execute(&format!(
@@ -1948,9 +1843,6 @@ fn postgres_admin_role_change_rolls_back_when_the_audit_insert_fails() {
             .await
             .expect("install the audit-rejecting trigger");
 
-        // The role UPDATE and its audit row commit together or not at
-        // all: the failed insert aborts the transaction, so the write
-        // errors and the stored role is the pre-write value.
         let outcome =
             admin_set_user_role_on(&mut client, &actor, &subject, "admin", "198.51.100.9", NOW)
                 .await;
@@ -1986,14 +1878,6 @@ fn postgres_admin_role_change_waits_on_row_lock_and_audits_committed_value() {
         let holder = connect().await;
         let (actor, subject) = seed_admin_test_users(&holder).await;
 
-        // The write locks in the fixed production order (actor row,
-        // then subject row), so the holder takes the actor row first
-        // and both rows wait behind one uncommitted promotion of the
-        // subject. A snapshot read would keep seeing the subject as
-        // 'member'; the production FOR UPDATE reads must wait for the
-        // commit and then see 'admin' — and had the holder demoted the
-        // actor instead, the re-check would refuse the write (pinned
-        // by the demotion regressions below).
         holder.batch_execute("BEGIN").await.expect("begin holder");
         holder
             .execute("SELECT id FROM users WHERE id = $1 FOR UPDATE", &[&actor])
@@ -2018,9 +1902,6 @@ fn postgres_admin_role_change_waits_on_row_lock_and_audits_committed_value() {
             .await
         });
 
-        // While the holder's transaction is open the contender cannot
-        // finish (its lock wait is bounded at 3s by connect(), and the
-        // holder commits long before that), so this cannot be a flake.
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(
             !contender.is_finished(),
@@ -2053,9 +1934,6 @@ fn postgres_admin_setting_writes_serialize_per_key() {
         let (actor, _) = seed_admin_test_users(&client).await;
         const KEY: &str = "invite_default_expiry_days";
 
-        // The disposable database is migrated fresh for the job, so the
-        // row holds the migration seed. Restore both touched seeds at the
-        // end so a local rerun starts from the same state.
         let seeded: String = client
             .query_one("SELECT value FROM app_settings WHERE key = $1", &[&KEY])
             .await
@@ -2074,9 +1952,6 @@ fn postgres_admin_setting_writes_serialize_per_key() {
                 .expect("second setting write");
         assert_eq!(previous, AdminWriteOutcome::Applied(Some("14".to_string())));
 
-        // Hold the per-key advisory lock behind an uncommitted rewrite to
-        // 9; the contender must wait and then replace 9, not the stale 30
-        // a snapshot read would see.
         let holder = connect().await;
         holder.batch_execute("BEGIN").await.expect("begin holder");
         holder
@@ -2133,8 +2008,6 @@ fn postgres_admin_setting_writes_serialize_per_key() {
             "audit chain must record each value actually replaced"
         );
 
-        // First write of an absent key reports no previous value; the
-        // audit row records JSON null for old.
         client
             .execute(
                 "DELETE FROM app_settings WHERE key = 'invite_member_per_window'",
@@ -2192,10 +2065,6 @@ fn postgres_admin_write_refused_after_actor_demotion() {
         let (actor, subject) = seed_admin_test_users(&client).await;
         const KEY: &str = "invite_member_min_paid_months";
 
-        // The guard authorized this actor when they were an admin, but
-        // by the time the write transaction runs another admin has
-        // demoted them. The in-transaction re-check must refuse BOTH
-        // write kinds: no role change, no setting change, no audit row.
         client
             .execute("UPDATE users SET role = 'member' WHERE id = $1", &[&actor])
             .await
@@ -2234,8 +2103,6 @@ fn postgres_admin_write_refused_after_actor_demotion() {
             .get(0);
         assert_eq!(audits, 0, "a refused settings write audits nothing");
 
-        // A never-admin actor is the same refusal: the re-check does
-        // not trust the caller to have been authorized at all.
         let stranger =
             admin_set_user_role_on(&mut client, &subject, &actor, "member", "198.51.100.9", NOW)
                 .await
@@ -2256,12 +2123,6 @@ fn postgres_admin_simultaneous_opposing_demotions_keep_one_admin() {
             .await
             .expect("promote the second admin");
 
-        // Both admins pass the handler guard concurrently, then each
-        // tries to demote the other. The shared serialization lock
-        // runs the two transactions in some order: the first commits,
-        // the second re-reads its own role as 'member' and applies
-        // nothing — so exactly one admin survives instead of zero,
-        // and the fixed lock order keeps the pair deadlock-free.
         let (a1, b1) = (admin_a.clone(), admin_b.clone());
         let demote_b = tokio::spawn(async move {
             let mut client = connect().await;
@@ -2306,7 +2167,6 @@ fn postgres_admin_simultaneous_opposing_demotions_keep_one_admin() {
             "opposing demotions must never reach zero admins: {roles:?}"
         );
 
-        // Exactly one audit row landed across both subjects.
         let audits = role_audit_chain(&client, &admin_a).await.len()
             + role_audit_chain(&client, &admin_b).await.len();
         assert_eq!(audits, 1, "only the applied demotion audits");
@@ -2323,8 +2183,6 @@ fn postgres_admin_invite_windows_are_bounded_and_audited_atomically() {
     run_test(async {
         let mut client = connect().await;
         let (admin, member) = seed_admin_test_users(&client).await;
-        // The mutation harness reruns this serial suite on the same database.
-        // Start after any committed fixture ranges, which are global, not per actor.
         let start: i64 = client
             .query_one(
                 "SELECT GREATEST(MAX(ends_at), $1) FROM invite_windows",
@@ -2409,7 +2267,6 @@ fn postgres_admin_invite_windows_are_bounded_and_audited_atomically() {
         };
         assert_eq!(ended.ends_at, open.ends_at);
 
-        // A connection-local stand-in forces the audit insert to fail after each mutation.
         client.batch_execute("CREATE TEMP TABLE audit_log (LIKE public.audit_log INCLUDING DEFAULTS, CHECK (false))").await.unwrap();
         let failed_schedule = schedule(start + 20, start + 30);
         for operation in [Close(open.id), Schedule(&failed_schedule)] {
@@ -2439,7 +2296,6 @@ fn postgres_admin_invite_windows_are_bounded_and_audited_atomically() {
         );
 
         for offset in [2, 3, 1] {
-            // Retry both, including a stale request that reached the write lock late.
             for (id, expected_end) in [(open.id, start + 2), (future.id, future.starts_at)] {
                 let Outcome::Window(window) =
                     write(&mut client, &admin, Close(id), ip, now + offset)
@@ -2487,10 +2343,6 @@ fn postgres_admin_invite_windows_are_bounded_and_audited_atomically() {
     });
 }
 
-// The production issue/revoke transactions (migration 0033): each
-// commits with exactly one audit row that references the invite by
-// surrogate row id — never by code plaintext or hash — and a demoted
-// actor's re-check refuses both writes.
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_admin_invite_issue_and_revoke_audit_by_row_id() {
@@ -2507,8 +2359,6 @@ fn postgres_admin_invite_issue_and_revoke_audit_by_row_id() {
             NOW + 604_800,
         );
 
-        // A member actor is refused by the transaction's role re-check
-        // and writes nothing.
         let refused = admin_issue_invite_on(&mut client, &subject, &record, "198.51.100.9", NOW)
             .await
             .expect("member issue attempt is a typed refusal");
@@ -2600,7 +2450,6 @@ fn postgres_admin_invite_batch_commits_together_or_not_at_all() {
         let ip = "198.51.100.9";
         let snapshot = "SELECT (SELECT count(*) FROM invite_codes WHERE issued_by = $1),
                                (SELECT count(*) FROM audit_log WHERE user_id = $1 AND action = 'invite.issued')";
-        // The mutation harness reuses this database, including committed windows.
         let row = client.query_one(
             "WITH clock AS (SELECT GREATEST(MAX(ends_at), $1) AS now FROM invite_windows)
              SELECT now, EXISTS (SELECT 1 FROM invite_windows WHERE starts_at <= now AND ends_at > now)
@@ -2627,7 +2476,6 @@ fn postgres_admin_invite_batch_commits_together_or_not_at_all() {
             ).await.unwrap();
             assert_eq!(row.get::<_, i64>(0), count);
         }
-        // A fresh row preceding an already committed hash must not survive the failed insert.
         let hashes = [format!("{actor}-fresh"), format!("{actor}-1-0")];
         let failed = issue(&mut client, &actor, &hashes, ip, now, expiry).await;
         assert!(failed.is_err());
@@ -2649,6 +2497,103 @@ fn postgres_admin_invite_batch_commits_together_or_not_at_all() {
         }
         let row = client.query_one(snapshot, &[&actor]).await.unwrap();
         assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1)), (51, 51));
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_admin_invite_issue_and_revoke_roll_back_when_the_audit_insert_fails() {
+    run_test(async {
+        let mut client = connect().await;
+        let (actor, _) = seed_admin_test_users(&client).await;
+        let tag = format!("{:016x}", rand::random::<u64>());
+        let reject = |action: &str| {
+            format!(
+                "CREATE FUNCTION reject_invite_audit_{tag}() RETURNS trigger \
+                 LANGUAGE plpgsql AS $$ BEGIN \
+                 RAISE EXCEPTION 'forced audit failure'; END $$; \
+                 CREATE TRIGGER reject_invite_audit_{tag} BEFORE INSERT ON audit_log \
+                 FOR EACH ROW WHEN (NEW.user_id = '{actor}' AND NEW.action = '{action}') \
+                 EXECUTE FUNCTION reject_invite_audit_{tag}()"
+            )
+        };
+        let allow = format!(
+            "DROP TRIGGER reject_invite_audit_{tag} ON audit_log; \
+             DROP FUNCTION reject_invite_audit_{tag}()"
+        );
+        let code_hash = format!("invite-audit-fault-{tag}");
+        let record = InviteRecord::new_issued(
+            code_hash.clone(),
+            Some(actor.clone()),
+            crate::auth::INVITE_KIND_ADMIN,
+            None,
+            NOW,
+            NOW + 604_800,
+        );
+
+        client
+            .batch_execute(&reject("invite.issued"))
+            .await
+            .expect("install the issue-audit fault");
+        let issued = admin_issue_invite_on(&mut client, &actor, &record, "198.51.100.9", NOW).await;
+        client
+            .batch_execute(&allow)
+            .await
+            .expect("remove the issue-audit fault");
+        assert!(
+            issued.is_err(),
+            "a failed issue audit must fail the whole write"
+        );
+        let stored: i64 = client
+            .query_one(
+                "SELECT count(*) FROM invite_codes WHERE code_hash = $1",
+                &[&code_hash],
+            )
+            .await
+            .expect("count invites")
+            .get(0);
+        assert_eq!(stored, 0, "the invite must not outlive its failed audit");
+
+        let invite_id =
+            match admin_issue_invite_on(&mut client, &actor, &record, "198.51.100.9", NOW)
+                .await
+                .expect("the same issue succeeds once the fault is gone")
+            {
+                AdminInviteIssueOutcome::Issued(id) => id,
+                other => panic!("expected Issued, got {other:?}"),
+            };
+        client
+            .batch_execute(&reject("invite.revoked"))
+            .await
+            .expect("install the revoke-audit fault");
+        let revoked =
+            admin_revoke_invite_on(&mut client, &actor, invite_id, "198.51.100.9", NOW).await;
+        client
+            .batch_execute(&allow)
+            .await
+            .expect("remove the revoke-audit fault");
+        assert!(
+            revoked.is_err(),
+            "a failed revoke audit must fail the whole write"
+        );
+        let revoked_at: Option<i64> = client
+            .query_one(
+                "SELECT revoked_at FROM invite_codes WHERE id = $1",
+                &[&invite_id],
+            )
+            .await
+            .expect("read the invite")
+            .get(0);
+        assert_eq!(
+            revoked_at, None,
+            "the revoke must not outlive its failed audit"
+        );
+        assert_eq!(
+            admin_revoke_invite_on(&mut client, &actor, invite_id, "198.51.100.9", NOW)
+                .await
+                .expect("the same revoke succeeds once the fault is gone"),
+            AdminInviteRevokeOutcome::Revoked
+        );
     });
 }
 
@@ -2773,7 +2718,6 @@ fn postgres_member_invite_history_is_scoped_paged_and_read_only() {
             .await
             .unwrap();
         let window: i64 = row.get(0);
-        // The peer is oldest, and an admin invite by the caller is newest.
         let insert = "WITH inserted AS (
                INSERT INTO invite_codes (code_hash, kind, issued_by, window_id, created_at,
                                          expires_at, used, redeemed_at, revoked_at)
@@ -2942,7 +2886,6 @@ fn postgres_admin_invite_ledger_uses_effective_expiry_before_limit() {
                 ("redeemed", vec![legacy, stamped]),
                 ("revoked", vec![revoked]),
             ] {
-                // Leave room for every fixture so the limit cannot hide extra matches.
                 let rows = list(&tx, None, Some(status), now, fixture_ids.len())
                     .await
                     .unwrap();
@@ -3081,7 +3024,6 @@ async fn assert_member_enrollment(client: &Client, fixture: &Fixture, accepted: 
     }
 }
 
-// Leave no globally exclusive fixture range behind for another harness run.
 async fn remove_member_window_fixture(client: &Client, window: i64) {
     client
         .execute("DELETE FROM invite_codes WHERE window_id = $1", &[&window])
@@ -3196,8 +3138,6 @@ fn assert_member_invite_issuance() {
         assert_eq!(issue(&mut db, &issuer, 1).await, QuotaExhausted);
         assert_eq!(db.execute(settings, &[&"3", &"2", &"7"]).await.unwrap(), 3);
         db.execute(status, &[&issuer, &"unpaid"]).await.unwrap();
-        // The mixed invoice covers 30 distinct days. The other verified term
-        // overlaps it by a day and leaves one second missing; legacy, zero-dollar and future-settled terms cannot fill it.
         db.execute("INSERT INTO paid_invoice_history (stripe_invoice_id, user_id, stripe_subscription_id,
             plan_id, amount_cents, currency, paid_at, period_start, period_end, covered_periods)
             SELECT u || lo::text, u, u, 'plus', cents, 'usd',
@@ -3245,7 +3185,6 @@ fn assert_member_invite_issuance() {
         let over_cap = summary(&peer).await.open_window.unwrap();
         assert_eq!((over_cap.used, over_cap.remaining), (1, 0));
         assert_eq!(db.execute(settings, &[&"2", &"1", &"1"]).await.unwrap(), 3);
-        // Stall the quota winner at the audit; the contender must wait on the winner.
         let audit_lock = "BEGIN; LOCK TABLE audit_log IN SHARE MODE";
         locker.batch_execute(audit_lock).await.unwrap();
         let second = async {
@@ -3276,13 +3215,9 @@ fn assert_member_invite_issuance() {
             let sql = format!("UPDATE invite_codes SET {stamp} WHERE id = $1");
             db.execute(&sql, &[&id]).await.unwrap();
             assert_eq!(issue(&mut db, &issuer, 2).await, QuotaExhausted);
-            // In particular, reading the expired invite's spend must succeed
-            // on the read-only connection without observing expiry in the audit.
             let spend = summary(&issuer).await.open_window.unwrap();
             assert_eq!((spend.used, spend.remaining), (1, 0), "{stamp}");
         }
-        // Leave one slot unused so the next window can distinguish a reset
-        // from carrying the unused slot forward.
         assert_eq!(db.execute(settings, &[&"2", &"2", &"1"]).await.unwrap(), 3);
         let before_close = summary(&issuer).await.open_window.unwrap();
         assert_eq!((before_close.used, before_close.remaining), (1, 1));
@@ -3429,7 +3364,6 @@ fn postgres_member_invite_requires_its_own_open_window_and_unexpired_code() {
                 )
                 .await
                 .unwrap();
-            // The future invite must not borrow the independently open window.
             let unrelated = if case == "future" {
                 Some(seed_member_window(&client, 60).await.0)
             } else {
@@ -3528,7 +3462,6 @@ fn postgres_member_enrollment_rechecks_window_after_waiting() {
                 assert!(enrolled.is_err(), "the committed early close must win");
                 assert_expiry_audits(&observer, untouched.invite.id, 0).await;
             } else {
-                // Set the short deadline only after seeding all enrollment rows.
                 let end: i64 = observer.query_one(
                     "UPDATE invite_windows SET ends_at = floor(extract(epoch FROM clock_timestamp()))::bigint + 4
                      WHERE id = $1 RETURNING ends_at", &[&window],
@@ -3579,7 +3512,6 @@ fn postgres_signup_expiry_audit_failure_and_timeout_are_retryable() {
         let hash = &fixture.invite.code_hash;
         let lookup = invite_by_hash_on(&db, hash).await.unwrap();
         assert!(lookup.resolve(&mut db).await.unwrap().is_some());
-        // Keep the prepared snapshot live, but expire the source row before claim.
         let id: i64 = db
             .query_one(
                 "UPDATE invite_codes SET expires_at = $2 WHERE code_hash = $1 RETURNING id",
@@ -3629,9 +3561,6 @@ fn postgres_signup_expiry_audit_failure_and_timeout_are_retryable() {
     });
 }
 
-// Revocation that commits after the signup snapshot was taken wins:
-// the enrollment's conditional claim matches zero rows and the whole
-// transaction rolls back, spending neither earlier proof.
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_invite_revocation_wins_against_stale_redemption_snapshot() {
@@ -3681,7 +3610,6 @@ fn postgres_invite_revocation_wins_against_stale_redemption_snapshot() {
 fn postgres_owner_invite_creates_first_admin_atomically() {
     run_test(async {
         let mut client = connect().await;
-        // Isolate the global no-admin predicate from other fixtures.
         client
             .batch_execute(
                 "
@@ -3749,9 +3677,6 @@ fn postgres_owner_invite_creates_first_admin_atomically() {
     });
 }
 
-// The winning enrollment stamps the spend (redeemed_by/at) and the
-// invite tree (users.invited_by) and writes the `invite.redeemed`
-// audit in the same commit; the audit carries no code material.
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_registration_invite_claim_stamps_spend_and_invited_by() {
@@ -3821,7 +3746,6 @@ fn postgres_registration_invite_claim_stamps_spend_and_invited_by() {
     });
 }
 
-// A stale lookup cannot authorize signup after its issuer is deleted.
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_registration_invite_claim_refuses_deleted_issuer() {
@@ -3838,8 +3762,6 @@ fn postgres_registration_invite_claim_refuses_deleted_issuer() {
             )
             .await
             .expect("attribute the seeded invite to its issuer");
-        // The issuer disappears after the snapshot was taken; the
-        // fixture's invite record still carries the stale id.
         client
             .execute("DELETE FROM users WHERE id = $1", &[&issuer])
             .await
@@ -3853,18 +3775,6 @@ fn postgres_registration_invite_claim_refuses_deleted_issuer() {
     });
 }
 
-// --- Admin ingest execution coverage (migration 0034) -----------------------
-//
-// The route suite and the FakeStore prove behavior; the statement-contract
-// test pins the query shapes. The tests below execute the real
-// `admin_ingest_*` production transactions against migrated disposable
-// PostgreSQL, so a wrong column, bind type, decoder width or transaction
-// step fails here instead of in production.
-
-// Synthetic admin-ingest envelope: obviously synthetic placeholder bytes
-// (never NZB content, file names, subjects or message IDs), sized to
-// satisfy the migration 0034 envelope CHECKs (12-byte nonces, 48-byte
-// wrapped DEK).
 fn synthetic_ingest_envelope() -> IngestOriginalEnvelope {
     IngestOriginalEnvelope {
         dek_wrapped_nonce: [0x9e; crate::admin_ingest::NONCE_LEN],
@@ -3874,10 +3784,6 @@ fn synthetic_ingest_envelope() -> IngestOriginalEnvelope {
     }
 }
 
-// One accepted-upload attempt for `actor`. `tag` namespaces the
-// content-derived ids of a single test (charset-clean, well under the
-// 64-character id bound); the content hash is fresh randomness in the
-// required 64-hex shape.
 fn accepted_ingest_attempt(actor: &str, tag: &str, now: u64) -> AdminIngestAttempt {
     let sha = format!("{:064x}", rand::random::<u128>());
     AdminIngestAttempt {
@@ -3913,8 +3819,6 @@ async fn ingest_row_counts(client: &Client, job_id: &str) -> (i64, i64) {
     (jobs, originals)
 }
 
-// Every upload audit for one job: (actor, outcome, reason) in commit
-// order-independent form, each with a null subject and ok TRUE.
 async fn ingest_audit_chain(
     client: &Client,
     job_id: &str,
@@ -3953,8 +3857,6 @@ fn postgres_admin_ingest_upload_accept_then_duplicate_converges() {
         let attempt = accepted_ingest_attempt(&admin, "accept", NOW);
         let job_id = attempt.job_id.clone();
 
-        // Fresh acceptance executes the whole transaction: job row,
-        // original row and accepted audit, decoded back redacted.
         let outcome = admin_ingest_upload_on(&mut client, &attempt)
             .await
             .expect("accept upload executes");
@@ -3984,8 +3886,6 @@ fn postgres_admin_ingest_upload_accept_then_duplicate_converges() {
             "acceptance audits once with no reason code"
         );
 
-        // Same bytes again: the locked re-select converges — same job,
-        // no new rows, only a duplicate audit.
         let replay = admin_ingest_upload_on(&mut client, &attempt)
             .await
             .expect("duplicate upload executes");
@@ -4006,10 +3906,6 @@ fn postgres_admin_ingest_upload_accept_then_duplicate_converges() {
             "replay converges without new job/original rows"
         );
 
-        // A second admin uploading the same bytes converges on the
-        // same job: job identity is content-derived, never uploader.
-        // The first writer keeps the uploader slot; the replay only
-        // audits its own duplicate.
         let second = AdminIngestAttempt {
             actor_user_id: admin2.clone(),
             job_id: attempt.job_id.clone(),
@@ -4074,9 +3970,6 @@ fn postgres_admin_ingest_rejected_upload_stores_failed_without_original() {
             now: NOW,
         };
 
-        // A rejected upload still executes its transaction: a failed
-        // job row with the fixed-vocabulary reason, no original, and
-        // a rejected audit carrying the reason code.
         let outcome = admin_ingest_upload_on(&mut client, &rejected)
             .await
             .expect("rejected upload executes");
@@ -4098,8 +3991,6 @@ fn postgres_admin_ingest_rejected_upload_stores_failed_without_original() {
             "rejection audits once with its reason code"
         );
 
-        // A non-admin actor is refused before any write: no job row,
-        // no original, no audit.
         let other_sha = format!("{:064x}", rand::random::<u128>());
         let other_id = format!("adm_ai_reject_{:016x}", rand::random::<u64>());
         let stranger = AdminIngestAttempt {
@@ -4128,8 +4019,6 @@ fn postgres_admin_ingest_rejected_upload_stores_failed_without_original() {
             "a refused upload audits nothing"
         );
 
-        // A demoted-mid-request actor is refused the same way: the
-        // write transaction re-reads the role under its locks.
         client
             .execute("UPDATE users SET role = 'member' WHERE id = $1", &[&admin])
             .await
@@ -4180,8 +4069,6 @@ fn postgres_admin_ingest_delete_then_reupload_is_fresh() {
                 .expect("seed upload executes");
         }
 
-        // The delete primitive removes the original and the job in
-        // one transaction; the other job is untouched.
         assert_eq!(
             admin_ingest_delete_on(&mut client, &admin, &first_id)
                 .await
@@ -4195,8 +4082,6 @@ fn postgres_admin_ingest_delete_then_reupload_is_fresh() {
             "deleting one job leaves the other job and original alone"
         );
 
-        // A second delete of the same id reports Missing; deleting
-        // an id that never existed does too.
         assert_eq!(
             admin_ingest_delete_on(&mut client, &admin, &first_id)
                 .await
@@ -4211,7 +4096,6 @@ fn postgres_admin_ingest_delete_then_reupload_is_fresh() {
             AdminIngestDeleteOutcome::Missing
         );
 
-        // A non-admin delete is refused and removes nothing.
         assert_eq!(
             admin_ingest_delete_on(&mut client, &member, &second_id)
                 .await
@@ -4224,8 +4108,6 @@ fn postgres_admin_ingest_delete_then_reupload_is_fresh() {
             "a refused delete removes nothing"
         );
 
-        // Re-uploading the deleted bytes lands a fresh job: the dedupe
-        // entry went away with the delete, so this is a new acceptance.
         let fresh = admin_ingest_upload_on(&mut client, &first)
             .await
             .expect("re-upload executes");
@@ -4267,10 +4149,6 @@ fn postgres_admin_ingest_list_and_get_read_redacted_jobs() {
                 .expect("seed upload executes");
         }
 
-        // The readers run through the real store with an injected
-        // disposable client: no copied SQL, the production decoder.
-        // The injected client is single-use (the seam `take()`s it on
-        // connect), so each store call below gets a fresh connection.
         let page = crate::handlers::Store::admin_ingest_list(
             &super::session_retry_store_for_postgres_test(connect().await),
             None,
@@ -4306,7 +4184,6 @@ fn postgres_admin_ingest_list_and_get_read_redacted_jobs() {
             );
         }
 
-        // The status filter narrows to the failed job only.
         let failed = crate::handlers::Store::admin_ingest_list(
             &super::session_retry_store_for_postgres_test(connect().await),
             Some("failed"),
@@ -4322,9 +4199,6 @@ fn postgres_admin_ingest_list_and_get_read_redacted_jobs() {
             .collect();
         assert_eq!(failed_mine, vec![new.job_id.as_str()]);
 
-        // Single reads are redacted by construction: ids, counts and
-        // the failure reason only — the struct has no field for the
-        // content hash, bytes or segment data.
         let got = crate::handlers::Store::admin_ingest_get(
             &super::session_retry_store_for_postgres_test(connect().await),
             &new.job_id,
@@ -4344,6 +4218,249 @@ fn postgres_admin_ingest_list_and_get_read_redacted_jobs() {
             .await
             .expect("absent get executes"),
             None
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_rate_limit_claim_refuses_when_every_slot_is_taken() {
+    run_test(async {
+        let client = connect().await;
+        let scope = format!("rate-full-{:016x}", rand::random::<u64>());
+        let budget = crate::handlers::RateLimitBudget {
+            scope_key: &scope,
+            action: "fixture.full",
+            limit: 2,
+            window_secs: 60,
+        };
+        client
+            .execute(
+                "INSERT INTO auth_rate_limit_slots (scope_key, action, slot, expires_at) \
+                 VALUES ($1, 'fixture.full', 0, $2), ($1, 'fixture.full', 1, $2)",
+                &[&scope, &((NOW + 60) as i64)],
+            )
+            .await
+            .expect("fill the slot pool");
+        let claimed = super::claim_open_rate_limit_slot(&client, &budget, NOW, NOW as i64)
+            .await
+            .expect("a full pool is not a store error");
+        assert_eq!(claimed, None, "a full pool must refuse the claim");
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_native_credential_with_an_unknown_scope_is_refused() {
+    run_test(async {
+        let client = connect().await;
+        let row_with = async |scopes: &[&str]| {
+            client
+                .query_one(
+                    "SELECT 'cred-1'::text AS id, 'user-1'::text AS user_id, 'label'::text AS label, \
+                     'ntk_prefix'::text AS key_prefix, 'hmac'::text AS key_hmac, 1::int4 AS pepper_version, \
+                     $1::text[] AS scopes, 1::int8 AS created_at, 2::int8 AS expires_at, \
+                     NULL::int8 AS last_used_at, NULL::int8 AS revoked_at, '198.51.100.9'::text AS created_from_ip",
+                    &[&scopes],
+                )
+                .await
+                .expect("literal credential row")
+        };
+        let known = row_with(&["stream:read"]).await;
+        assert!(super::native_credential_from_row(&known).is_ok());
+        let unknown = row_with(&["stream:read", "not-a-scope"]).await;
+        assert!(
+            super::native_credential_from_row(&unknown).is_err(),
+            "an unknown scope must not be narrowed away"
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_registration_with_an_unstamped_invite_is_refused_and_rolls_back() {
+    run_test(async {
+        let mut client = connect().await;
+        let mut fixture = Fixture::seed(&client).await;
+        fixture.invite.redeemed_by = None;
+        fixture.invite.redeemed_at = None;
+        assert!(finish_with_invite(&mut client, &fixture).await.is_err());
+        fixture
+            .assert_state(&client, (false, false, false, 0))
+            .await;
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_member_enrollment_waits_on_the_issuer_billing_row_and_loses_to_a_lapse() {
+    run_test(async {
+        let mut client = connect().await;
+        let observer = connect().await;
+        let holder = connect().await;
+        let (window, end) = seed_member_window(&client, 600).await;
+        let fixture = seed_member_claim(&client, window, end + 600).await;
+        let issuer = fixture.invite.issued_by.clone().unwrap();
+        holder.batch_execute("BEGIN").await.unwrap();
+        holder
+            .execute(
+                "UPDATE subscriptions SET status = 'canceled' WHERE user_id = $1",
+                &[&issuer],
+            )
+            .await
+            .unwrap();
+        let enroll_pid = backend_pid(&client).await;
+        let holder_pid = backend_pid(&holder).await;
+        let enroll = finish_with_invite(&mut client, &fixture);
+        let commit = async {
+            await_lock_wait(&observer, enroll_pid, holder_pid).await;
+            holder.batch_execute("COMMIT").await.unwrap();
+        };
+        let (result, ()) = tokio::join!(enroll, commit);
+        assert!(
+            result.is_err(),
+            "a lapse committed first must refuse the enrollment"
+        );
+        assert_member_enrollment(&client, &fixture, false).await;
+        remove_member_window_fixture(&client, window).await;
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_invite_revoke_waits_for_an_in_flight_redemption() {
+    run_test(async {
+        let mut client = connect().await;
+        let observer = connect().await;
+        let holder = connect().await;
+        let (admin, _) = seed_admin_test_users(&client).await;
+        let fixture = Fixture::seed(&client).await;
+        let invite_id: i64 = client
+            .query_one(
+                "SELECT id FROM invite_codes WHERE code_hash = $1",
+                &[&fixture.invite.code_hash],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        holder.batch_execute("BEGIN").await.unwrap();
+        holder
+            .execute(
+                "UPDATE invite_codes SET used = TRUE, redeemed_by = $2, redeemed_at = $3 WHERE id = $1",
+                &[&invite_id, &fixture.credential.user_id, &(NOW as i64)],
+            )
+            .await
+            .unwrap();
+        let revoke_pid = backend_pid(&client).await;
+        let holder_pid = backend_pid(&holder).await;
+        let revoke = admin_revoke_invite_on(&mut client, &admin, invite_id, "198.51.100.9", NOW);
+        let commit = async {
+            await_lock_wait(&observer, revoke_pid, holder_pid).await;
+            holder.batch_execute("COMMIT").await.unwrap();
+        };
+        let (outcome, ()) = tokio::join!(revoke, commit);
+        assert_eq!(
+            outcome.expect("revoke executes"),
+            AdminInviteRevokeOutcome::AlreadyRedeemed
+        );
+        let revoked_at: Option<i64> = client
+            .query_one(
+                "SELECT revoked_at FROM invite_codes WHERE id = $1",
+                &[&invite_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(revoked_at, None);
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_admin_ingest_delete_leaves_a_pipeline_job_alone() {
+    run_test(async {
+        let mut client = connect().await;
+        let (admin, member) = seed_admin_test_users(&client).await;
+        let job_id = format!("pipe_job_{:016x}", rand::random::<u64>());
+        client
+            .execute(
+                "INSERT INTO ingest_jobs (id, user_id, idempotency_key, status) \
+                 VALUES ($1, $2, $1, 'queued')",
+                &[&job_id, &member],
+            )
+            .await
+            .expect("seed a pipeline job");
+        assert_eq!(
+            admin_ingest_delete_on(&mut client, &admin, &job_id)
+                .await
+                .expect("delete executes"),
+            AdminIngestDeleteOutcome::Missing
+        );
+        assert_eq!(ingest_row_counts(&client, &job_id).await, (1, 0));
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_admin_ingest_upload_by_a_deleting_actor_writes_nothing() {
+    run_test(async {
+        let mut client = connect().await;
+        let (admin, _) = seed_admin_test_users(&client).await;
+        client
+            .execute(
+                "UPDATE users SET deleting_at = now() WHERE id = $1",
+                &[&admin],
+            )
+            .await
+            .expect("schedule the actor for deletion");
+        let attempt = accepted_ingest_attempt(&admin, "deleting", NOW);
+        assert_eq!(
+            admin_ingest_upload_on(&mut client, &attempt)
+                .await
+                .expect("a deleting actor is a typed refusal, not an error"),
+            AdminIngestUploadOutcome::AccountDeleting
+        );
+        assert_eq!(ingest_row_counts(&client, &attempt.job_id).await, (0, 0));
+        assert!(ingest_audit_chain(&client, &attempt.job_id)
+            .await
+            .is_empty());
+    });
+}
+
+#[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_account_admission_counts_a_revoked_session() {
+    run_test(async {
+        let client = connect().await;
+        let user = format!("admission-{:016x}", rand::random::<u64>());
+        client
+            .execute(
+                "INSERT INTO users (id, email, created_at) VALUES ($1, $1 || '@example.test', 1)",
+                &[&user],
+            )
+            .await
+            .expect("seed a bare member");
+        let admitted = async || {
+            crate::handlers::Store::account_admitted(
+                &super::session_retry_store_for_postgres_test(connect().await),
+                &user,
+            )
+            .await
+            .expect("admission executes")
+        };
+        assert!(!admitted().await, "a bare member row is not admitted");
+        client
+            .execute(
+                "INSERT INTO sessions (id, user_id, created_at, expires_at, revoked) \
+                 VALUES ($1, $1, 1, 2, TRUE)",
+                &[&user],
+            )
+            .await
+            .expect("seed a revoked session");
+        assert!(
+            admitted().await,
+            "a session, even revoked, admits the account"
         );
     });
 }

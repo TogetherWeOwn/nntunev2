@@ -47,7 +47,7 @@
 		<button class="nt-player-icon mode" type="button" aria-label={large ? 'Repeat' : 'Repeat playback'} title={$repeat === 'one' ? 'Repeat track' : 'Repeat queue'}
 			aria-pressed={$repeat !== 'off'}
 			aria-describedby={$repeat === 'off' ? undefined : repeatModeId}
-			onclick={() => media.setRepeat($repeat === 'off' ? 'queue' : 'off', browserStorage('local'))}>
+			onclick={() => media.setRepeat($repeat === 'off' ? 'queue' : $repeat === 'queue' ? 'one' : 'off', browserStorage('local'))}>
 			<Icon name={$repeat === 'one' ? 'repeat-1' : 'repeat'} size={18} />
 		</button>
 		<span id={repeatModeId} hidden>{$repeat === 'one' ? 'Current track' : 'Entire queue'}</span>

@@ -1,10 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-
-/**
- * Back/Forward 10 seconds on the native `/library` player. Logic lives in
- * `src/lib/player/relativeJump.ts` (unit-tested); this checks the buttons
- * drive the mounted audio element and announce politely.
- */
+import { queueSong } from './helpers/library-page.js';
 
 test.setTimeout(30_000);
 
@@ -30,10 +25,8 @@ async function openWithTrack(page: Page) {
 		};
 	});
 	await page.goto('/library/tracks');
-	await page
-		.locator('[data-testid="library-item"][data-id="rj-coral"]')
-		.getByRole('button', { name: /^Coral Night( — |$)/ })
-		.click();
+	await queueSong(page
+		.locator('[data-testid="library-item"][data-id="rj-coral"]'));
 	await expect(audio(page)).toHaveCount(1);
 }
 
@@ -83,7 +76,6 @@ for (const paused of [true, false]) {
 		expect(await position(page)).toBe(30);
 		await expect(feedback(page)).toHaveText('Back 10 seconds, now at 0:30.');
 
-		// The gesture never plays or pauses.
 		expect(await page.evaluate(() => ({ ...(window as unknown as { __rjCalls: object }).__rjCalls }))).toEqual(calls);
 	});
 }

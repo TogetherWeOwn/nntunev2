@@ -1,16 +1,8 @@
-//! Structured error mappings for the ingest worker: see `docs/api-errors.md`.
-//! The registry test checks that this worker's declared codes stay in sync.
-//!
-//! Wire shape: `{"code": "...", "message": "...", "retryable": bool}` with
-//! the registry HTTP status. Validation messages are user-facing by
-//! construction; 5xx messages never carry binding or upstream detail.
-
 use serde::{Serialize, Serializer};
 use std::ops::Deref;
 
 use crate::nzb_intake::IntakeRejection;
 
-/// One registry row: the HTTP status and retry policy for a `code`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodeSpec {
     pub code: &'static str,
@@ -18,7 +10,6 @@ pub struct CodeSpec {
     pub retryable: bool,
 }
 
-/// Codes this worker may emit. Must match `docs/api-errors.md`.
 pub const REGISTRY: &[CodeSpec] = &[
     CodeSpec {
         code: "unauthorized",
@@ -72,14 +63,12 @@ pub const REGISTRY: &[CodeSpec] = &[
     },
 ];
 
-/// The documented generic every unknown code falls back to.
 pub const FALLBACK: CodeSpec = CodeSpec {
     code: "internal_error",
     status: 500,
     retryable: true,
 };
 
-/// Look up a code; unregistered codes return [`FALLBACK`].
 pub fn spec(code: &str) -> CodeSpec {
     REGISTRY
         .iter()
@@ -96,8 +85,6 @@ fn message_for_server_error(code: &str) -> &'static str {
     }
 }
 
-/// A user-facing error ready for the HTTP layer: `status` is the response
-/// status, the serialized body is exactly `{code, message, retryable}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiError {
     spec: CodeSpec,
@@ -125,9 +112,6 @@ impl Serialize for ApiError {
 }
 
 impl ApiError {
-    /// Build from a registry code; unknown codes become the generic
-    /// fallback. Registered 5xx codes use fixed public text; other
-    /// registered codes keep the caller's message.
     pub fn by_code(code: &str, message: impl Into<String>) -> Self {
         let spec = spec(code);
         let message = if spec.status >= 500 {
@@ -169,7 +153,6 @@ impl ApiError {
         Self::by_code("service_unavailable", message)
     }
 
-    /// Serialized envelope body. Infallible: the shape is three scalars.
     pub fn body_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| {
             r#"{"code":"internal_error","message":"unexpected error","retryable":true}"#.to_string()
@@ -284,9 +267,6 @@ mod tests {
             let retryable: bool = cells[3].parse().expect("registry retryable parses");
             let owners: Vec<&str> = cells[4].split(',').map(str::trim).collect();
             let mine = REGISTRY.iter().find(|s| s.code == code);
-            // Reverse direction: a row naming this worker must be a code
-            // declared by its mapping module. This does not assert that an
-            // HTTP handler currently emits the mapping.
             assert_eq!(
                 owners.contains(&"ingest"),
                 mine.is_some(),

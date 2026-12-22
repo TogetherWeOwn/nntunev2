@@ -22,7 +22,6 @@ pub fn request_reference(trace_id: &str) -> Option<&str> {
     is_valid_trace_id(trace_id).then(|| &trace_id[..16])
 }
 
-/// Attach the public reference to a locally generated JSON error object.
 pub fn add_error_reference(body: &[u8], trace_id: &str) -> Option<Vec<u8>> {
     let mut body: Value = serde_json::from_slice(body).ok()?;
     body.as_object_mut()?
@@ -123,11 +122,11 @@ mod tests {
         let body: Value = serde_json::from_slice(&body).unwrap();
         let log = RequestLog {
             trace_id: &trace_id,
-            route: "GET /rest/ping",
+            route: "GET /v1/ping",
             build_sha: "unknown",
             start_ms: 100,
         }
-        .finish(Worker::Api, 200, Some("subsonic_error"), 120)
+        .finish(Worker::Api, 200, Some("upstream_error"), 120)
         .unwrap();
         let log: Value = serde_json::from_str(&log).unwrap();
         assert_eq!(body["request_id"], "9abe527c11fdcd10");

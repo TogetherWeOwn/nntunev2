@@ -1,6 +1,5 @@
 <script module lang="ts">
 	import { SvelteSet } from 'svelte/reactivity';
-	// Shared so every button for the same item flips together.
 	const requested = new SvelteSet<string>();
 </script>
 
@@ -14,7 +13,7 @@
 	import { quotaSpent, spentMessage } from '../trackRequests.js';
 	import { nextUtcMonthStart } from '../billing/planLimit.js';
 
-	let { kind, mbid, title, round = false, label = 'Request' }: { kind: TrackRequestKind; mbid: string; title: string; round?: boolean; label?: string } = $props();
+	let { kind, mbid, title, round = false, label = 'Request', compactOnMobile = true }: { kind: TrackRequestKind; mbid: string; title: string; round?: boolean; label?: string; compactOnMobile?: boolean } = $props();
 	const key = $derived(`${kind}:${mbid.toLowerCase()}`);
 	const unavailable = 'Track requests aren’t available right now.';
 	let busy = $state(false);
@@ -55,7 +54,7 @@
 		</span>
 	{:else}
 		<button type="button" class="ask" aria-label={`Request ${title}`} aria-busy={busy} disabled={busy} onclick={ask}>
-			<Icon name="download" size={round ? 20 : 16} />{#if !round}<span class="label">{label}</span>{/if}
+			<Icon name="download" size={round ? 20 : 16} />{#if !round}<span class:compactOnMobile>{label}</span>{/if}
 		</button>
 	{/if}
 	{#if failure}
@@ -67,10 +66,10 @@
 	.request { position: relative; display: inline-flex; align-items: center; gap: var(--nt-space-px-8); }
 	.state { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	.request.round .state { display: grid; place-items: center; inline-size: var(--nt-control); block-size: var(--nt-control); border-radius: 50%; background: var(--nt-surface-raised); }
-	button.ask { gap: var(--nt-space-px-4); min-block-size: 0; padding: var(--nt-space-px-4) var(--nt-space-px-12); border: 1px solid var(--nt-fg-muted); border-radius: var(--nt-radius-pill); background: transparent; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); cursor: pointer; }
+	button.ask { gap: var(--nt-space-px-4); min-block-size: 0; padding: var(--nt-space-px-4) var(--nt-space-px-12); border: 1px solid var(--nt-fg-muted); border-radius: var(--nt-radius-pill); background: transparent; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); white-space: nowrap; cursor: pointer; }
 	button.ask:hover { border-color: var(--nt-fg); }
 	.request.round button.ask { inline-size: var(--nt-control); block-size: var(--nt-control); padding: 0; border-radius: 50%; background: var(--nt-surface-raised); }
 	.failure { font-size: var(--nt-text-xs); }
-	@media (max-width: 30rem) { .label { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); } }
+	@media (max-width: 30rem) { .compactOnMobile { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); } }
 	.request.round .failure { position: absolute; inset-inline-end: 0; inset-block-end: calc(100% + var(--nt-space-px-8)); inline-size: max-content; max-inline-size: 14rem; }
 </style>

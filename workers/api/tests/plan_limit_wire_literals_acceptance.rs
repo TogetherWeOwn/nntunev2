@@ -1,36 +1,3 @@
-//! Plan-limit wire literal pins (tests-only).
-//!
-//! Contract under test (`workers/api/src/plan_limits.rs:44-62`):
-//!
-//! - `UPGRADE_URL == "/pricing"` (the client's pricing route);
-//! - `UPGRADE_KEY == "upgrade_url"` (body key carrying the upgrade pointer);
-//! - `LIMIT_HEADER == "x-plan-limit"` (header naming the exhausted limit);
-//! - `RESET_HEADER == "x-plan-reset"` (header naming the reset/retry hint);
-//! - `RETRY_AFTER_HEADER == "retry-after"` (required on 429);
-//! - `PLAN_LIMIT_MESSAGE == "plan limit reached"` (402 envelope message);
-//! - `RATE_LIMIT_MESSAGE == "too many requests"` (429 envelope message);
-//! - `CONCURRENT_RETRY_AFTER_SECS == 30`, surfaced through the
-//!   concurrent-429 path (`check_concurrent` at cap).
-//!
-//! Sensitivity (what each pin kills; implementation stays untouched):
-//!
-//! - any literal drift (renamed header, reworded message, moved pricing
-//!   route) fails its pin below — the client-visible wire in
-//!   `docs/api-errors.md` ("Limit refusal wire") must change deliberately,
-//!   with the docs and the e2e `assertPlanLimitRefusal` legs updated in the
-//!   same slice;
-//! - lowering `CONCURRENT_RETRY_AFTER_SECS` shortens the 429 retry hint,
-//!   failing `concurrent_429_carries_30s_retry_after`.
-//!
-//! Boundary: enforcement behavior stays covered by the existing enforcement-behavior suite; this suite pins
-//! only the documented wire literals, not the caps matrix.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cd workers/api && cargo test --locked --test plan_limit_wire_literals_acceptance
-//! ```
-
 use nntune_api::plan_limits::PlanId;
 use nntune_api::plan_limits::{
     check_concurrent, CONCURRENT_RETRY_AFTER_SECS, DAILY_INGEST_LIMIT, LIMIT_HEADER,
@@ -67,10 +34,6 @@ fn envelope_messages_are_exact() {
 
 #[test]
 fn concurrent_429_carries_30s_retry_after() {
-    // Through the concurrent-429 path, not just the bare constant: at-cap on
-    // every tier denies 429 with retry_after_secs == 30 and a literal
-    // `retry-after: 30` header alongside the `x-plan-limit` / `x-plan-reset`
-    // pair.
     assert_eq!(
         CONCURRENT_RETRY_AFTER_SECS, 30,
         "concurrent 429 retry hint must stay exactly 30s"
@@ -107,8 +70,6 @@ fn concurrent_429_carries_30s_retry_after() {
 
 #[test]
 fn refusal_body_carries_literal_upgrade_pointer() {
-    // The serialized 402 body embeds the literal key and value (not just the
-    // symbols): any drift in either literal flips this pin.
     let denial = nntune_api::plan_limits::check_ingest_write(DAILY_INGEST_LIMIT)
         .denial()
         .expect("at-cap ingest must deny");

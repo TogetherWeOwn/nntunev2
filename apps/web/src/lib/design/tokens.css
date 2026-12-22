@@ -1,5 +1,3 @@
-/* NNTune design tokens (v1). Single source of truth for color, type, space. */
-
 :root {
 	color-scheme: light dark;
 
@@ -44,13 +42,6 @@
 	}
 }
 
-/* Explicit appearance override (root layout): the same two palettes,
- * forced regardless of the OS setting. The attribute selector outranks
- * the media query above, so Light under a dark OS (and vice versa)
- * resolves every token — not just the page background. Absent the
- * attribute, System keeps following the OS. color-scheme is inherited,
- * so native controls (including the selector itself) match the palette.
- */
 :root[data-appearance='light'] {
 	color-scheme: light;
 
@@ -83,17 +74,6 @@
 	--nt-bad-text: #ff7a7a;
 }
 
-/* NNTune design tokens, second layer: surface scale, type scale, radii,
- * sizes, motion and the self-hosted typeface. The nine color tokens above
- * keep their names and values in every palette; this layer only adds.
- * Usage rules (contrast pairs, semantic text tokens, the focus ring,
- * reduced motion) live beside the components in lib/design/README.
- */
-
-/* Self-hosted Figtree (open font licence), latin subset, weights 400/700/800.
- * Files ship under /fonts so the font-src self policy holds; the --nt-font
- * stack falls back to system-ui when a file is missing, so text never blocks.
- */
 @font-face {
 	font-family: 'Figtree';
 	font-style: normal;
@@ -118,7 +98,6 @@
 	src: url('/fonts/figtree-latin-800-normal.woff2') format('woff2');
 }
 
-/* Theme-independent tokens: type, space aliases, radii, sizes, motion. */
 :root {
 	--nt-font: 'Figtree', system-ui, sans-serif;
 
@@ -152,17 +131,10 @@
 	--nt-eyebrow-size: 0.68rem;
 	--nt-eyebrow-tracking: 0.16em;
 
-	/* Focus ring: the accent color, with fixed geometry so every control
-	 * shares one ring shape. Never reach for --nt-border here — it fails
-	 * 3:1 in the light palette. */
 	--nt-focus-ring: var(--nt-accent);
 	--nt-focus-ring-width: 2px;
 	--nt-focus-ring-offset: 2px;
 
-	/* Pixel-true spacing aliases. The space-1..5 steps above stay canonical;
-	 * space-1 is 4px, space-2 is 8px, space-3 is 16px, space-4 is 24px and
-	 * space-5 is 40px at the default root size.
-	 */
 	--nt-space-px-2: 2px;
 	--nt-space-px-4: 4px;
 	--nt-space-px-6: 6px;
@@ -176,7 +148,6 @@
 	--nt-space-px-48: 48px;
 	--nt-space-px-64: 64px;
 
-	/* The legacy --nt-radius stays for existing surfaces until migrated. */
 	--nt-radius-xs: 0.125rem;
 	--nt-radius-sm: 0.25rem;
 	--nt-radius-md: 0.375rem;
@@ -227,7 +198,6 @@
 	--nt-ease-exit: cubic-bezier(0.8, 0, 1, 1);
 }
 
-/* Surface scale, dark (default; also the explicit dark override below). */
 :root {
 	--nt-surface-pane: #10131b;
 	--nt-shell-page: #000000;

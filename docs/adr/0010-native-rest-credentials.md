@@ -4,16 +4,14 @@
 - **Date:** 2026-10-17
 - **Roadmap:** resolves the ADR 0006 deferral
   ("Native REST bearer keys are deferred to a separate scoped-credential
-  design, not borrowed from Subsonic").
+  design").
 
 ## Context
 
 Native REST (`/v1`) is the canonical API and the only surface `apps/web`
 uses (ADR 0006). At launch it authenticates one way: the session cookie
 (ADR 0008). That leaves no programmatic access path: scripts, CLI tooling,
-and integrations cannot hold a cookie session, and ADR 0006 explicitly
-forbids borrowing Subsonic credentials for native access
-(`scope='subsonic'` reaches only `/rest/*` — never `/v1`). The gap will
+and integrations cannot hold a cookie session. The gap will
 otherwise be filled ad hoc (shared sessions, credential reuse across
 surfaces), which is worse than a designed credential.
 
@@ -21,8 +19,7 @@ surfaces), which is worse than a designed credential.
 
 **Native REST credentials are IN scope for NNTune v2** as a bounded,
 least-privilege bearer credential (`Authorization: Bearer`), reusing the
-storage and lifecycle patterns already accepted for Subsonic `apiKey`
-credentials (ADR 0002 §2, ADR 0006 rules). This ADR defines the design
+versioned-pepper storage and lifecycle pattern (ADR 0002 §2, ADR 0006 rules). This ADR defines the design
 only; it does not authorize issuance code, storage, or any production
 secret — implementation needs its own CISO-gated card (threat-model §8:
 this touches `credential`/`auth`, so the standing vault/auth review gate
@@ -36,11 +33,9 @@ applies to the implementation PR).
 - **One-time display:** plaintext is shown once at creation and never
   stored, never returned again. What persists is an HMAC-SHA256 of the key
   plus a short non-secret prefix (for "which key is this" listing).
-- **Storage/hash model:** versioned HMAC lookup identical in structure to
-  the Subsonic key form — composite `UNIQUE (pepper_version, key_hmac)`,
-  keyed by the exact version in a dedicated `NATIVE_REST_PEPPER`
-  Worker-secret keyring (separate from `SUBSONIC_INDEX_PEPPER` so either
-  surface rotates without forcing the other). Dual-version lookup (at most
+- **Storage/hash model:** versioned HMAC lookup — composite
+  `UNIQUE (pepper_version, key_hmac)`, keyed by the exact version in a
+  dedicated `NATIVE_REST_PEPPER` Worker-secret keyring. Dual-version lookup (at most
   current + previous) during a transition; old-version match is re-HMACed
   to current using the presented key, atomically, without storing
   plaintext. The ADR 0002 retirement precondition applies unchanged: a
@@ -72,7 +67,7 @@ native_rest_credentials  id UUID PK, user_id TEXT NOT NULL FK → users(id),
                          revoked_at timestamptz NULL, created_from_ip TEXT NOT NULL
 ```
 
-New table only. No applied migration is edited; no Subsonic, session, or
+New table only. No applied migration is edited; no session or
 vault row changes. The `user_id` type follows the retained auth schema's
 `users.id TEXT`; new ids are UUID and timestamps are `timestamptz`, per
 ADR 0002 conventions.
@@ -125,7 +120,7 @@ similar operation.
 **Never grantable to a bearer key (session-only, enforced by the auth
 layer, not by scope strings):** account deletion / cancel-deletion,
 email change, passkey add/remove, issuance or revocation of any
-credential (native or Subsonic), provider-vault create/update/delete and
+credential, provider-vault create/update/delete and
 test-connection operations, billing operations, and step-up proof
 begin/complete. Provider-vault mutations keep their 600 s fresh-session
 gate; test-connection requires a session but not that privileged-action
@@ -173,7 +168,7 @@ for clear.
 - Per-credential rate limits apply; requests also use the same plan
   entitlements and usage caps as session calls under ADR 0004, with no
   bearer-key bypass. `last_used_at` anomalies (such as a burst from a new
-  IP/ASN) alert, mirroring the Subsonic rule.
+  IP/ASN) alert.
 
 ### Step-up
 
@@ -195,13 +190,12 @@ Account completion pseudonymizes retained rows under ADR 0002 rule 3.
 ### Client transport requirements
 
 - `Authorization: Bearer` header only. A bearer secret in a query string
-  is rejected (same rationale as the `p=` rejection: query strings land
-  in logs; threat-model §5).
+  is rejected (query strings land in logs; threat-model §5).
 - TLS everywhere (assumption 4 of the threat model). No key material in
   error bodies, access logs, traces, or Analytics Engine events; server
-  logs redact the header the way `/rest/*` logging redacts `u/p/t/s/apiKey`.
-- Keys authenticate `/v1` only. They never authenticate `/rest/*`
-  (Subsonic), provider dials, or ingest fetches directly — those paths
+  logs redact the header.
+- Keys authenticate `/v1` only. They never authenticate provider dials,
+  or ingest fetches directly — those paths
   keep their own credentials (ADR 0006, threat-model §§3, 6).
 
 ## Threat model (delta; threat-model §8 gate still applies)
@@ -225,7 +219,7 @@ New asset: **native REST bearer secrets** (client-held) alongside A3
   (serverless-safe) counters.
 - **Elevation**: scope allowlist + session-only action set; owner checks
   on every path; no existence oracles (non-owner/non-member reads stay
-  404/70-shaped per ADR 0006).
+  404-shaped per ADR 0006).
 
 The implementation PR updates `docs/security/threat-model.md` §§2/4–5,
 adds a row to its §9 findings index, and re-requests CISO review; this ADR
@@ -233,21 +227,17 @@ alone changes no code or model text.
 
 ## Migration compatibility
 
-- Additive table; existing sessions, Subsonic credentials, and vault rows
-  are untouched and keep working. Account erasure deletes native credential
-  rows before deleting the user, alongside Subsonic credentials, in the
-  forward migration's user-FK child order. No backfill or plaintext handling.
-- Cross-surface use is denied in both directions: Subsonic credentials
-  cannot authenticate `/v1` (ADR 0006, unchanged), native keys cannot
-  authenticate `/rest/*` (this ADR). Rotation on either keyring never
-  forces rotation on the other.
+- Additive table; existing sessions and vault rows are untouched and keep
+  working. Account erasure deletes native credential rows before deleting
+  the user, in the forward migration's user-FK child order. No backfill or
+  plaintext handling.
 - Clients that only hold session cookies see no behavior change.
 
 ## Non-goals
 
 No OAuth/OIDC third-party delegation, no per-row ACLs beyond scopes, no
 service-to-service auth change, no token exchange or impersonation, no
-widening of the Subsonic subset, no implementation in this card.
+implementation in this card.
 
 ## Consequences
 

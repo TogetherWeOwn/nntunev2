@@ -1,16 +1,3 @@
-//! Native contract for the deadline used by PgStore::connect. No Worker sockets,
-//! database, or test-side timeout result: the watchdog only fails a stuck test.
-//!
-//! Builder seam: export worker_entry::with_deadline(future, timeout_ms, error),
-//! generic over Result<T, E>, using the platform timer. The source pins in
-//! hyperdrive_store_deadline_wiring.rs require PgStore to use THIS helper.
-//! The absent export is intentional on the test-only baseline; do not introduce
-//! a test fallback or merge this branch without its implementation.
-//!
-//! Breaks caught: awaiting I/O before racing it, returning success on expiry,
-//! discarding the caller's error, returning before the deadline, retaining the
-//! losing future, delaying a ready result, or resetting the overall budget.
-
 use nntune_api::worker_entry::with_deadline;
 use std::cell::Cell;
 use std::future::Future;
@@ -20,8 +7,6 @@ use std::time::{Duration, Instant};
 
 const WATCHDOG: Duration = Duration::from_secs(2);
 
-// Deliberately neither Clone nor Copy: the helper returns the supplied error,
-// rather than requiring a Worker error formatter or reconstructing its value.
 #[derive(Debug, PartialEq, Eq)]
 struct Failure(&'static str);
 
@@ -45,8 +30,6 @@ impl Drop for Never<'_> {
     }
 }
 
-// Retain the caller-owned future through the cancellation assertions below.
-// Test cleanup must not manufacture evidence that the helper dropped its loser.
 fn finish<F: Future>(mut future: Pin<&mut F>) -> F::Output {
     let end = Instant::now() + WATCHDOG;
     let mut cx = Context::from_waker(std::task::Waker::noop());
@@ -74,7 +57,6 @@ fn pending_io_expires_with_the_callers_error_and_drops_before_returning() {
         25,
         Failure("caller timeout"),
     ));
-    // Start the clock before the first poll, not before constructing the future.
     let start = Instant::now();
     assert_eq!(finish(deadline.as_mut()), Err(Failure("caller timeout")));
     assert!(polls.get() > 0, "the pending operation must actually start");

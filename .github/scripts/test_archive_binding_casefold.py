@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Case-fold pins for check_archive_bindings.py. Run: python3 <this file>.
-
-Uppercase ARCHIVE and mixed-case ArChIvE bucket names must be rejected at
-the top level, env override and preview_bucket_name positions; hits retain
-the original bucket spelling. Clean non-archive and uppercase AUDIO names
-must keep passing. Uses local temporary git repos and synthetic buckets
-only; no Cloudflare API, bucket access or network.
-"""
-
 from __future__ import annotations
 
 import contextlib

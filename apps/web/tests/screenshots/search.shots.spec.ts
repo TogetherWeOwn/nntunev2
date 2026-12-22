@@ -10,7 +10,7 @@ const screens = [
 	['results-albums', '/search?q=Aurora&type=albums', {}, 'Northern Drift'],
 	['no-results', '/search?q=zzzz', {}, 'No results for']
 ] as const;
-const sizes = [['desktop', { width: 1440, height: 900 }, false], ['phone', { width: 390, height: 844 }, true]] as const;
+const sizes = [['desktop', { width: 1440, height: 900 }, false], ['foldable', { width: 945, height: 900 }, false], ['phone', { width: 390, height: 844 }, true]] as const;
 
 for (const [size, viewport, touch] of sizes) {
 	for (const [name, url, options, ready] of screens) {

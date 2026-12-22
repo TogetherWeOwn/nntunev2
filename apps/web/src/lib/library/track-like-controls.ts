@@ -5,16 +5,12 @@ import { saveTrackTaste, type TasteSignal, type TrackTaste } from './taste.js';
 
 export interface TrackLikeOwner {
 	client: Parameters<typeof setTrackLike>[0];
-	/** The host supplies the server-verified binding for this authorization epoch. */
 	readonly binding: string;
-	/** Verified Like readiness for this owner. Return the same object until it is retired. */
 	readiness: () => LibraryRefreshUpdate | undefined;
-	/** Undefined until the track and its confirmed Like state are known in this scope. */
 	liked: (id: string) => boolean | undefined;
 	confirm: (requestId: string, confirmedId: string, liked: boolean) => void;
 	failed: (id: string, error: unknown, taste?: boolean) => void;
 	taste?: {
-		/** Preferences can require a newer listing than the Like button. */
 		isCurrent?: () => boolean;
 		read: (id: string) => TrackTaste | null | undefined;
 		confirm: (id: string, value: TrackTaste | null) => void;
@@ -31,13 +27,14 @@ export interface TrackLikeControl {
 
 export type TrackLikeControls = (id: string) => TrackLikeControl | undefined;
 
-/** Share one instance across track and queue rows. An owner is unique to one
- * authorization epoch; currentOwner must stop returning it upon invalidation. */
 export function createTrackLikeControls(
 	currentOwner: () => TrackLikeOwner | undefined,
 	trackWrite?: (binding: string, settled: Promise<void>) => void
 ) {
-	const pendingByOwner = new WeakMap<TrackLikeOwner, Set<string>>();
+	// One set made here, not on first use: a set created inside a Svelte derived is not tracked by it.
+	const inFlight = new SvelteSet<string>();
+	const epochs = new WeakMap<TrackLikeOwner, number>();
+	let epoch = 0;
 
 	return (id: string) => {
 		const owner = currentOwner();
@@ -47,12 +44,8 @@ export function createTrackLikeControls(
 		const binding = owner.binding;
 		const liked = owner.liked(id);
 		if (liked === undefined) return;
-		let pending = pendingByOwner.get(owner);
-		if (!pending) {
-			pending = new SvelteSet();
-			pendingByOwner.set(owner, pending);
-		}
-		const inFlight = pending;
+		if (!epochs.has(owner)) epochs.set(owner, ++epoch);
+		const key = `${epochs.get(owner)}:${id}`;
 		const taste = owner.taste;
 		const saved = taste?.read(id);
 		const visible = saved?.signal === 'love' || (saved?.until != null && saved.until <= Date.now() / 1000) ? null : saved;
@@ -60,15 +53,13 @@ export function createTrackLikeControls(
 			receipt.isCurrent() && owner.liked(id) === liked && taste?.read(id) === saved;
 		const write = async <T,>(start: () => Promise<T>, confirm: (value: T) => void, preference?: typeof taste) => {
 			const canWrite = () => stillCurrent() && (preference?.isCurrent?.() ?? true);
-			if (!canWrite() || inFlight.has(id)) return;
-			inFlight.add(id);
+			if (!canWrite() || inFlight.has(key)) return;
+			inFlight.add(key);
 			let finish!: () => void;
 			const settled = new Promise<void>((resolve) => { finish = resolve; });
 			try {
 				const started = await run(() => {
 					if (!canWrite()) return;
-					// Box network work so it never holds the auth fence. Refresh tracks
-					// the write through confirmation, including any later fence checks.
 					const result = start().then((value) => ({ value }), (error: unknown) => ({ error }));
 					trackWrite?.(binding, settled);
 					return { result };
@@ -89,16 +80,14 @@ export function createTrackLikeControls(
 					} else if (!verified) preference?.invalidate();
 					else confirm(result.value);
 				});
-			} catch {
-				// A lost auth fence is not a reason to replay or report against a new scope.
-			} finally {
-				inFlight.delete(id);
+			} catch {} finally {
+				inFlight.delete(key);
 				finish();
 			}
 		};
 		return {
 			liked,
-			pending: inFlight.has(id),
+			pending: inFlight.has(key),
 			toggle: () => write(() => setTrackLike(owner.client, id, !liked),
 				(confirmedId) => owner.confirm(id, confirmedId, !liked)),
 			taste: taste && saved !== undefined ? {

@@ -10,32 +10,6 @@ import {
   resolveApiIdentity,
 } from '../helpers/build-identity.js';
 
-// Same-build assertion for exact-head staging evidence (row 7 remainder):
-// the deployed build identity (`GET /api/build`, baked at build time from
-// the promotion commit) must equal the promotion SHA the caller expects
-// (`EXPECTED_BUILD_SHA`, set by whoever runs this journey against a
-// deployed target) — never a local source checkout.
-//
-// This file holds the OPENING read plus the offline verdict pins. A single
-// point-in-time read cannot bind a ~30 min journey: a deploy outside the
-// main workflow lock could overwrite staging after this read. The CLOSING read
-// (`e2e/tests/zz-build-identity-final.spec.ts`, `zz-` prefix sorts it last
-// under the serial `workers: 1` config) re-reads `/api/build` after every
-// other spec through the same shared helper below and fails with a
-// "superseded by a newer deploy" message when the serving build changed —
-// so a green run proves the whole journey ran against the promoted SHA.
-// The main deploy lock now covers the whole journey. The closing read
-// still detects an overwrite from outside that lock, such as a pre-lock
-// rollback rerun (see the cutover and rollback procedure in `docs/ops.md`).
-//
-// NO file-level skip by design: the offline describe below pins the verdict
-// contract on every PR (via `npm run test:unit`) with no staging, while the
-// live leg skips green when STAGING_BASE_URL is unset and fails closed once
-// it is configured. A mismatch or an `unknown` identity fails by name, never
-// skip-green. Runs only in the full journey (`npm run e2e:staging`): the
-// synthetic smoke (`npm run e2e:smoke`) runs `health.spec.ts` alone, so
-// scheduled/manual monitoring can never mint same-build evidence.
-
 test.describe('build identity assertion (offline fixtures)', () => {
   const DEPLOYED = 'a'.repeat(40);
   const PROMOTION = 'a'.repeat(40);
@@ -257,9 +231,6 @@ test('deployed build matches the promotion SHA (exact-head staging evidence)', a
     test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.');
     return;
   }
-  // Opening read: proves the deploy delivered the promoted build (web and
-  // API, logged as web=… api=… head=…) before the journey. The closing spec re-reads at the end through the same helper —
-  // a mid-journey deploy reds the run instead of passing green.
   await assertServingBuildMatchesPromotion(request, baseURL, 'build-identity');
 });
 
@@ -279,7 +250,6 @@ test('only the opening and closing build reads emit candidate-identity', async (
         JSON.stringify(url === `${origin}/api/build` ? { sha: head } : { ok: true, build_sha: apiSha }),
     }),
   } as unknown as APIRequestContext;
-  // This offline double also runs in the staging journey; don't log mock SHAs.
   const readIdentity = (phase: string) =>
     assertServingBuildMatchesPromotion(request, origin, phase, () => {});
   try {
@@ -293,7 +263,6 @@ test('only the opening and closing build reads emit candidate-identity', async (
       .map(({ description }) => JSON.parse(description ?? '{}').phase);
     expect(phases).toEqual(['build-identity', 'build-identity-final']);
   } finally {
-    // This offline double also runs in the full journey; never report its fake SHAs.
     testInfo.annotations.splice(initialAnnotationCount);
     for (const [key, value] of saved) {
       if (value === undefined) delete process.env[key];

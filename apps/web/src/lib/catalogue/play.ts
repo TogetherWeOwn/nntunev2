@@ -1,13 +1,12 @@
 import { captureAuthFence } from '../auth-fence.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
-import { insertTracks, type Track } from '../player/queue.js';
+import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
+import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
 
-/** The id the player queues and plays: the Library's track id when the API gave one. */
 export const playId = (track: CatalogueTrack) => track.track_id ?? track.mbid;
 
-/** Only the Library page binds the account for browser play; a catalogue page opened first must do it itself. */
 async function bindBrowserSession(player: ReturnType<typeof getAppPlayer>): Promise<void> {
 	if (!player.needsBrowserSession) return;
 	const owner = await captureAuthFence();
@@ -15,36 +14,86 @@ async function bindBrowserSession(player: ReturnType<typeof getAppPlayer>): Prom
 	if (owner && binding) player.bindBrowserPlayback(owner, binding);
 }
 
+export const isHiddenTrack = (track: CatalogueTrack) => hidden.isBlocked({ recordingMbid: track.mbid, artistMbid: track.artist_mbid });
+
+export function firstPlayIndex(tracks: readonly CatalogueTrack[]): number {
+	const open = tracks.findIndex((track) => track.available && !isHiddenTrack(track));
+	return open >= 0 ? open : tracks.findIndex((track) => track.available);
+}
+
 let latestPlay = 0;
 
-/** Queues the available tracks like a Library "play" does and starts the one at `startIndex`. */
-export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], startIndex: number): Promise<void> {
+export function claimPlay(): () => boolean {
+	const mine = ++latestPlay;
+	return () => mine === latestPlay;
+}
+
+export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], startIndex: number, suggestions?: ReadonlyMap<string, Suggestion>): Promise<void> {
 	const start = tracks[startIndex];
 	if (!start?.available) return;
 	const intent = ++latestPlay;
 	await bindBrowserSession(player);
-	// A later click may have started while this one waited for the session.
 	if (intent !== latestPlay) return;
-	const playable = tracks.filter((track) => track.available);
-	const { queue, media } = player;
-	queue.adoptCatalogueTracks(playable.map(playId));
-	const current = queue.snapshot;
-	const chosen = new Set(playable.map(playId));
-	const boundary = current.tracks.slice(current.currentIndex + 1).find((track) => !chosen.has(track.id));
-	const base = insertTracks(current, playable.map(queuedTrack), boundary?.id ?? null);
-	const evidence = queue.sourceForQueuedPlay(playId(start));
-	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => track.id === playId(start)), evidence);
+	await playQueue(player, tracks.filter((track) => track.available).map((track) => suggested(track, suggestions?.get(track.mbid))), playId(start));
 }
 
-function queuedTrack(track: CatalogueTrack): Track {
-	const art = track.art_url;
+export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], startId: string): Promise<void> {
+	latestPlay++;
+	const { queue, media } = player;
+	queue.adoptCatalogueTracks(playable.map((track) => track.id));
+	const current = queue.snapshot;
+	const chosen = new Set(playable.map((track) => track.id));
+	const boundary = current.tracks.slice(current.currentIndex + 1).find((track) => !chosen.has(track.id));
+	const base = insertTracks(current, playable, boundary?.id ?? null);
+	const evidence = queue.sourceForQueuedPlay(startId);
+	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => track.id === startId), evidence);
+}
+
+export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestion?: Suggestion): Promise<void> {
+	await bindBrowserSession(player);
+	const queued = new Set(player.queue.snapshot.tracks.map((track) => track.id));
+	const added = tracks.filter((track) => track.available && !queued.has(playId(track)));
+	if (!added.length) return suggestion ? undefined : void player.announceQueue('Already in the queue.', true);
+	player.queue.adoptCatalogueTracks(added.map(playId));
+	if (player.replaceQueue(insertTracks(player.queue.snapshot, added.map((track) => suggested(track, suggestion)))) && !suggestion) {
+		player.announceQueue(added.length === 1 ? `Added ${added[0]!.title} to the queue.` : `Added ${added.length} songs to the queue.`, true);
+	}
+}
+
+export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[]): Promise<void> {
+	await bindBrowserSession(player);
+	const available = tracks.filter((track) => track.available);
+	if (!available.length) return;
+	player.queue.adoptCatalogueTracks(available.map(playId));
+	const next = insertTracksNext(player.queue.snapshot, available.map(queuedTrack));
+	if (next === player.queue.snapshot) return void player.announceQueue('Already next in the queue.', true);
+	if (player.replaceQueue(next)) {
+		player.announceQueue(available.length === 1 ? `${available[0]!.title} will play next.` : `${available.length} songs will play next.`, true);
+	}
+}
+
+export function creditFields(track: CatalogueTrack) {
+	const mbid = track.artists?.[0]?.mbid ?? track.artist_mbid;
 	return {
-		id: playId(track), title: track.title, artist: track.artist ?? '', streamUrl: '',
+		artist: track.artist_credit ?? track.artist,
+		...(track.artists && track.artists.length > 1 && { credits: track.artists }),
+		...(mbid && { artistMbid: mbid, artistHref: `/artist/${mbid}` })
+	};
+}
+
+export function queuedTrack(track: CatalogueTrack): Track {
+	const art = track.art_url;
+	const row = creditFields(track);
+	return {
+		id: playId(track), recordingMbid: track.mbid, title: track.title, artist: row.artist ?? '', streamUrl: '',
 		...(track.release ? { album: track.release } : {}), ...(art ? { artworkUrl: art } : {}),
-		...(track.artist_mbid ? { artistMbid: track.artist_mbid } : {}),
+		...(row.artistMbid ? { artistMbid: row.artistMbid } : {}),
+		...(row.credits ? { artistName: row.credits[0]!.name } : {}),
 		...(track.duration_ms ? { durationMs: track.duration_ms } : {})
 	};
 }
+
+const suggested = (track: CatalogueTrack, suggestion?: Suggestion): Track => ({ ...queuedTrack(track), ...(suggestion ? { suggestion } : {}) });
 
 export function span(ms: number) {
 	const minutes = Math.max(1, Math.round(ms / 60000));

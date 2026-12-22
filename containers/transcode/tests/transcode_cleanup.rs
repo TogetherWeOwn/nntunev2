@@ -1,8 +1,3 @@
-//! Staging cleanup: one staging is removed without touching its
-//! siblings, cleanup is repeatable, and an unknown staging cleans
-//! successfully (the Worker cleans before replacing a set it may
-//! never have staged).
-
 mod common;
 
 use common::*;
@@ -36,8 +31,6 @@ fn cleanup_removes_one_staging_and_leaves_siblings() {
 
     let (status, _) = h.get_bytes(&format!("/jobs/job_clean01/t/{HEX_A}/out/artifact.ogg"));
     assert_eq!(status, 404);
-    // The sibling staging is untouched: its artifact still serves and
-    // its result still replays.
     let (status, _) = h.get_bytes(&format!("/jobs/job_clean01/t/{HEX_B}/out/artifact.ogg"));
     assert_eq!(status, 200);
     let (status, reply) = h.post_json(
@@ -63,8 +56,6 @@ fn cleanup_is_repeatable_and_allows_restaging() {
     assert_eq!(status, 200);
     let (status, _) = cleanup(&h, "job_clean02", HEX_A);
     assert_eq!(status, 200);
-    // Fresh staging under the cleaned id encodes again (new
-    // invocation, not a replay of removed state).
     let before = h.invocation_count();
     let source = stage_input(&h, "job_clean02", HEX_A, b"bytes");
     let (status, reply) = h.post_json(

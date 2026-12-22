@@ -26,7 +26,7 @@ secret rotation are in [docs/security](docs/security/).
 ## How to audit and triage
 
 - Name the precondition first: an anonymous visitor, someone holding an invite, a signed-in
-  member (web or Subsonic client), a holder of a signed stream grant, an admin, or the
+  member, a holder of a signed stream grant, an admin, or the
   operator (the Cloudflare account and GitHub environment secrets).
 - Read tests and comments beside the code before calling a behaviour a defect.
   They show author intent and are evidence, not a decision: a test can pin a
@@ -39,8 +39,8 @@ secret rotation are in [docs/security](docs/security/).
 - Score severity with CVSS v3.1 and report it with GitHub's advisory levels: critical (9.0–10.0),
   high (7.0–8.9), moderate (4.0–6.9) or low (0.1–3.9).
 - Check the reported commit against `main`. Reports often trail fixes.
-- Prove a finding with a failing test at the lowest layer that shows it, as
-  [Verifying](AGENTS.md#verifying) describes. Do not run a PoC against
+- Prove a finding with a failing test at the lowest layer that shows it.
+  Do not run a PoC against
   production (`nntune.com`) and the staging PlanetScale branch or any live environment; use a dev server on seeded data.
 - Treat report attachments as untrusted. Extract them into an empty directory
   outside the worktree and read PoCs before running anything.

@@ -1,16 +1,3 @@
-//! Pin the cached-play inverted-range full-body fallback: `Range:
-//! bytes=90-10` (`start > end`) is malformed per the stream worker's range
-//! policy and falls back to `200 OK` with the full body, while the adjacent
-//! single-byte `bytes=10-10` still serves `206`.
-//!
-//! Do not edit these tests to make them pass: they pin production behavior
-//! in `workers/stream/src/range.rs:90-92`. These files are owned by the test
-//! author; test corrections stay with them.
-//!
-//! All fixtures are native and offline: the cached-play cases seed
-//! `ContentCache` directly, so no NNTP upstream, metering store or R2 is
-//! contacted (the server address is a dummy a cache hit never dials).
-
 use std::net::SocketAddr;
 
 use nntune_stream::cache::ContentCache;
@@ -21,11 +8,9 @@ use nntune_stream::pool::Pool;
 
 const SECRET: &[u8] = b"inverted-range-fallback-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Within the grant TTL cap (`MAX_GRANT_TTL` = 900 s).
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 const BODY_LEN: usize = 100;
 
-/// Deterministic 100-byte cached plaintext (`0, 1, 2, ... 99`).
 fn body() -> Vec<u8> {
     (0..BODY_LEN as u8).collect()
 }
@@ -37,8 +22,6 @@ struct Rig {
 }
 
 impl Rig {
-    /// A rig whose cache already holds `plaintext` for `track`: every play
-    /// below is a hit and never dials the dummy server address.
     fn seeded(track: &str, plaintext: Vec<u8>) -> Self {
         let mut cache = ContentCache::new();
         cache.put_track(track, plaintext);

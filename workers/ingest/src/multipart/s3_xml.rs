@@ -2,8 +2,7 @@ use xml::{name::OwnedName, reader::XmlEvent::*, EventReader};
 
 use super::{s3_receipt_reader, S3_XML_NAMESPACE};
 
-// S3 listing metadata can contain nested Owner and Initiator records. Bound
-// depth and read identity fields only as unique, direct, scalar children.
+// S3 listing metadata can contain nested Owner and Initiator records.
 pub(super) struct Element {
     pub(super) name: String,
     value: String,

@@ -1,17 +1,3 @@
-//! End-to-end play path against a synthetic NNTP server (std-only):
-//! grant → pool → fetch → yEnc → decrypt → Range stream → R2 writeback.
-//!
-//! Acceptance probes: a warm pool performs no per-play reconnect, even across
-//! two *uncached* tracks (the server counts connections); the miss path
-//! streams segment by segment; `Range` yields `206` on hits and misses; a
-//! gone article fails one play without quarantining the pool, while a
-//! provider outage does quarantine and recovers; TTFB is measured on both
-//! paths (targets documented in `workers/stream/README.md`).
-//!
-//! S10: a mid-track seek on a cold cache with per-segment byte ranges fetches
-//! only the covering segment (a single BODY); without ranges the prefix walk
-//! is preserved, and both paths serve byte-identical output.
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -31,17 +17,11 @@ use nntune_stream::yenc::{self, PartSpec};
 
 const SECRET: &[u8] = b"stream-integration-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Within the grant TTL cap (`MAX_GRANT_TTL` = 900 s): play-path fixtures must
-// carry grants `verify` accepts at `NOW_UNIX`, so the expiry sits at the cap.
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 const CIPHER_KEY: u8 = 0x5A;
 
 type Fixture = (Vec<u8>, Vec<String>, HashMap<String, Vec<u8>>);
 
-/// Deterministic pseudo-audio covering every byte value (exercises yEnc
-/// escapes), posted the way Usenet does it: one yEnc *multipart* article per
-/// `seg_len` bytes (`=ybegin part= total=`, `=ypart`, `pcrc32=`; the
-/// whole-file `crc32=` only on the last part).
 fn fixture_track(tag: &str, len: usize, seg_len: usize) -> Fixture {
     let mut plain = Vec::with_capacity(len);
     for i in 0..len {
@@ -77,7 +57,6 @@ fn merge(mut a: HashMap<String, Vec<u8>>, b: HashMap<String, Vec<u8>>) -> HashMa
     a
 }
 
-/// Minimal NNTP server: greeting + `BODY <mid>` with dot-stuffing.
 struct FakeNntp {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -91,7 +70,6 @@ impl FakeNntp {
         Self::start_with_options(articles, usize::MAX, None)
     }
 
-    /// Start with one BODY ordinal receiving an NNTP status instead of an article.
     fn start_rejecting_body(
         articles: HashMap<String, Vec<u8>>,
         body_ordinal: usize,
@@ -100,8 +78,6 @@ impl FakeNntp {
         Self::start_with_options(articles, usize::MAX, Some((body_ordinal, reply)))
     }
 
-    /// A hung upstream: greets, reads each BODY command (counted), then never
-    /// replies, so the client's read timeout — not the test — ends the play.
     fn start_hung() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind hung NNTP");
         let addr = listener.local_addr().expect("local addr");
@@ -125,8 +101,6 @@ impl FakeNntp {
                     Err(_) => break,
                 };
                 connects_c.fetch_add(1, Ordering::SeqCst);
-                // One thread per hung connection: holding the reply must not
-                // block the accept loop (or test shutdown).
                 let bodies_cc = Arc::clone(&bodies_c);
                 let stop_cc = Arc::clone(&stop_c);
                 thread::spawn(move || Self::serve_hung(stream, &bodies_cc, &stop_cc));
@@ -141,8 +115,6 @@ impl FakeNntp {
         }
     }
 
-    /// Like `start`, but the server hangs up after `close_after` BODY
-    /// commands on a connection (a provider reaping idle/busy sessions).
     fn start_closing_after(articles: HashMap<String, Vec<u8>>, close_after: usize) -> Self {
         Self::start_with_options(articles, close_after, None)
     }
@@ -231,9 +203,7 @@ impl FakeNntp {
                         let _ =
                             writer.write_all(format!("222 0 {full_mid} follows\r\n").as_bytes());
                         for raw_line in article.split(|&b| b == b'\n') {
-                            // Normalize to CRLF; strip a pre-existing CR first.
                             let text_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-                            // Dot-stuff per RFC 3977 §3.1.
                             if text_line.first() == Some(&b'.') {
                                 let _ = writer.write_all(b".");
                             }
@@ -255,19 +225,12 @@ impl FakeNntp {
         }
     }
 
-    /// Greet, count each command line, and never reply: every client read
-    /// blocks until its own read timeout fires. The hold loop polls `stop`
-    /// so test shutdown never waits out a sleep.
     fn serve_hung(stream: TcpStream, bodies: &AtomicUsize, stop: &AtomicBool) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
         let mut reader = BufReader::new(stream.try_clone().expect("clone conn"));
         let mut writer = stream;
         let _ = writer.write_all(b"200 synthetic NNTP ready\r\n");
         let _ = writer.flush();
-        // Read the first command (counted) and never reply: the client's
-        // read timeout ends the play. Each hung play dials fresh, so one
-        // command per connection is the whole interaction. Hold the
-        // connection open (a truly hung provider) until shutdown.
         let mut line = Vec::new();
         match reader.read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => return,
@@ -284,7 +247,6 @@ impl FakeNntp {
         self.connects.load(Ordering::SeqCst)
     }
 
-    /// BODY commands received so far.
     fn bodies(&self) -> usize {
         self.bodies.load(Ordering::SeqCst)
     }
@@ -293,7 +255,6 @@ impl FakeNntp {
 impl Drop for FakeNntp {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Wake the accept loop promptly.
         let _ = TcpStream::connect(self.addr);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
@@ -452,7 +413,6 @@ fn miss_streams_segment_by_segment_and_hit_needs_no_dial() {
         .expect("finalize");
     println!("miss-path TTFB (dial + first segment + decode): {ttfb_miss:?}");
 
-    // Hit: served from cache, nothing dialed.
     let token2 = grant_for("track-a");
     let inp2 = input(&token2, "track-a", None, &server, &segments, None);
     let t0 = Instant::now();
@@ -570,7 +530,6 @@ fn range_on_a_miss_serves_the_slice_and_still_caches_the_whole_track() {
     let mut cache = ContentCache::new();
     let mut meter = MemoryMeter::default();
 
-    // Seek into the middle segment on a cold cache.
     let token = grant_for("track-a");
     let inp = input(
         &token,
@@ -601,7 +560,6 @@ fn range_on_a_miss_serves_the_slice_and_still_caches_the_whole_track() {
         "the whole track is cached even though the client wanted 100 bytes"
     );
 
-    // Suffix range on a cold cache resolves against the declared file size.
     let token_b = grant_for("track-b");
     let inp_b = input(
         &token_b,
@@ -628,7 +586,6 @@ fn a_segment_id_with_crlf_never_reaches_the_provider() {
     let mut cache = ContentCache::new();
     let mut meter = MemoryMeter::default();
 
-    // NZB-supplied id smuggling a second NNTP command.
     let evil = "x>\r\nBODY <injected@article>".to_string();
     let segs = [evil];
     let token = grant_for("track-evil");
@@ -652,7 +609,6 @@ fn dropping_a_stream_frees_its_slot_and_still_meters_served_bytes() {
     let mut cache = ContentCache::new();
     let mut meter = MemoryMeter::default();
 
-    // Client disconnects mid-track: no finalize, no abort.
     let token = grant_for("track-a");
     let inp = input(&token, "track-a", None, &server, &segs_a, None);
     let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("miss play");
@@ -668,8 +624,6 @@ fn dropping_a_stream_frees_its_slot_and_still_meters_served_bytes() {
         "the half-read connection is dropped, never re-parked"
     );
 
-    // The freed slot serves the next play, which also flushes the orphaned
-    // metering from the dropped stream.
     let token_b = grant_for("track-b");
     let inp_b = input(&token_b, "track-b", None, &server, &segs_b, None);
     let resp_b =
@@ -697,7 +651,6 @@ fn aborted_miss_stream_meters_bytes_already_served() {
     let mut cache = ContentCache::new();
     let mut meter = MemoryMeter::default();
 
-    // Client disconnects mid-track via the documented path: no finalize.
     let token = grant_for("track-a");
     let inp = input(&token, "track-a", None, &server, &segs_a, None);
     let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("miss play");
@@ -709,7 +662,6 @@ fn aborted_miss_stream_meters_bytes_already_served() {
     assert_eq!(pool.in_use(), 0, "abort returns the lease");
     assert_eq!(pool.idle(), 1, "healthy connection is kept warm");
 
-    // The next play flushes the orphaned metering from the aborted stream.
     let token_b = grant_for("track-b");
     let inp_b = input(&token_b, "track-b", None, &server, &segs_b, None);
     let resp_b = play(&mut pool, &mut cache, &mut meter, SECRET, &inp_b).expect("next play");
@@ -736,7 +688,6 @@ fn dropped_and_aborted_hit_streams_meter_served_bytes() {
     let mut cache = ContentCache::new();
     let mut meter = MemoryMeter::default();
 
-    // Seed the cache: a full miss play meters the whole track on finalize.
     let token = grant_for("track-a");
     let inp = input(&token, "track-a", None, &server, &segments, None);
     let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("seed play");
@@ -747,7 +698,6 @@ fn dropped_and_aborted_hit_streams_meter_served_bytes() {
         .expect("finalize");
     let full = plain.len() as u64;
 
-    // Hit stream dropped after one chunk: no lease, no finalize, no abort.
     let token2 = grant_for("track-a");
     let inp2 = input(&token2, "track-a", None, &server, &segments, None);
     let resp2 = play(&mut pool, &mut cache, &mut meter, SECRET, &inp2).expect("hit play");
@@ -756,7 +706,6 @@ fn dropped_and_aborted_hit_streams_meter_served_bytes() {
     let c1 = dropped.next().expect("first hit chunk").len() as u64;
     drop(dropped);
 
-    // Hit stream aborted after one chunk.
     let token3 = grant_for("track-a");
     let inp3 = input(&token3, "track-a", None, &server, &segments, None);
     let resp3 = play(&mut pool, &mut cache, &mut meter, SECRET, &inp3).expect("hit play");
@@ -764,7 +713,6 @@ fn dropped_and_aborted_hit_streams_meter_served_bytes() {
     let c2 = aborted.next().expect("first hit chunk").len() as u64;
     aborted.abort(&mut pool);
 
-    // A final full hit play flushes both orphaned records.
     let token4 = grant_for("track-a");
     let inp4 = input(&token4, "track-a", None, &server, &segments, None);
     let resp4 = play(&mut pool, &mut cache, &mut meter, SECRET, &inp4).expect("hit play");
@@ -791,7 +739,6 @@ fn dropped_and_aborted_hit_streams_meter_served_bytes() {
 fn a_gone_article_fails_that_play_but_never_quarantines_the_pool() {
     let (_, segs_gone, _) = fixture_track("gone", 20_000, 10_000);
     let (plain_ok, segs_ok, arts_ok) = fixture_track("ok", 20_000, 10_000);
-    // "gone" articles are absent from the server: 430.
     let server = FakeNntp::start(arts_ok);
     let mut pool: StreamPool = Pool::new(4);
     let mut cache = ContentCache::new();
@@ -865,8 +812,6 @@ fn hung_upstream_trips_the_breaker_and_serves_503_then_recovers() {
     let mut cache = ContentCache::new();
     let mut meter = MemoryMeter::default();
 
-    // Hung plays fail fast (timeout + margin, never a hang) and count toward
-    // the breaker without opening it before the threshold.
     for i in 1..=CIRCUIT_FAILURE_THRESHOLD {
         let token = grant_for("track-a");
         let inp = input(&token, "track-a", None, &hung, &segments, None);
@@ -893,8 +838,6 @@ fn hung_upstream_trips_the_breaker_and_serves_503_then_recovers() {
     assert!(pool.quarantined(), "threshold hung plays open the breaker");
     assert_eq!(pool.circuit_state(), CircuitState::Open);
 
-    // Open breaker: rejected without touching the hung upstream, mapped to
-    // 503 with a Retry-After for the Worker shim.
     let hung_bodies = hung.bodies();
     let token = grant_for("track-a");
     let inp = input(&token, "track-a", None, &hung, &segments, None);
@@ -922,8 +865,6 @@ fn hung_upstream_trips_the_breaker_and_serves_503_then_recovers() {
         "open breaker must not dial the hung upstream"
     );
 
-    // Open interval elapses: a half-open probe against the recovered upstream
-    // closes the breaker and serves the track.
     pool.advance(CIRCUIT_OPEN_MS);
     let token2 = grant_for("track-a");
     let inp2 = input(&token2, "track-a", None, &healthy, &segments, None);
@@ -938,17 +879,12 @@ fn hung_upstream_trips_the_breaker_and_serves_503_then_recovers() {
 
 #[test]
 fn finalizing_without_serving_any_bytes_emits_no_bytes_served() {
-    // Guards the `if self.served > 0` gate in `PlayStream::finalize`:
-    // removing the guard emits a zero-byte `BytesServed` event, which would
-    // widen the metering stream with billing-neutral noise. Finalizing an
-    // unread stream must still drain and cache the track.
     let (plain, segments, articles) = fixture_track("a", 40_000, 20_000);
     let server = FakeNntp::start(articles);
     let mut pool: StreamPool = Pool::new(4);
     let mut cache = ContentCache::new();
     let mut meter = MemoryMeter::default();
 
-    // Miss path: finalize without pulling a single chunk.
     let token = grant_for("track-a");
     let inp = input(&token, "track-a", None, &server, &segments, None);
     let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("miss play");
@@ -969,7 +905,6 @@ fn finalizing_without_serving_any_bytes_emits_no_bytes_served() {
         "unread finalize still drains and caches the whole track"
     );
 
-    // Hit path: the now-cached track, again finalized unread.
     let token2 = grant_for("track-a");
     let inp2 = input(&token2, "track-a", None, &server, &segments, None);
     let resp2 = play(&mut pool, &mut cache, &mut meter, SECRET, &inp2).expect("hit play");
@@ -1034,7 +969,6 @@ fn corrupt_first_segment_fails_without_quarantine_and_keeps_connection_warm() {
     let mut meter = MemoryMeter::default();
     let dead: SocketAddr = "127.0.0.1:1".parse().unwrap();
 
-    // Two provider failures first: a corrupt segment must not become the third.
     for _ in 0..(CIRCUIT_FAILURE_THRESHOLD - 1) {
         let token = grant_for("track-corrupt-first");
         let mut inp = input(
@@ -1080,7 +1014,6 @@ fn corrupt_first_segment_fails_without_quarantine_and_keeps_connection_warm() {
         "the healthy connection is kept warm after a Decode"
     );
 
-    // The warm connection serves the next healthy track without redial.
     let token_ok = grant_for("track-ok");
     let inp_ok = input(&token_ok, "track-ok", None, &server, &segs_ok, None);
     let resp_ok = play(&mut pool, &mut cache, &mut meter, SECRET, &inp_ok).expect("healthy play");
@@ -1118,8 +1051,6 @@ fn corrupt_first_segment_as_half_open_probe_closes_the_breaker() {
     pool.advance(CIRCUIT_OPEN_MS);
     assert_eq!(pool.circuit_state(), CircuitState::HalfOpen);
 
-    // A provider response — even a corrupt article — proves liveness and must
-    // close a half-open probe instead of re-opening it.
     let token = grant_for("track-probe");
     let inp = input(&token, "track-probe", None, &server, &segments, None);
     assert!(matches!(
@@ -1134,7 +1065,6 @@ fn corrupt_first_segment_as_half_open_probe_closes_the_breaker() {
     assert!(!pool.quarantined());
     assert_eq!(pool.idle(), 1, "probe connection kept warm");
 
-    // Closed again: the next corrupt play is admitted (Decode, not 503).
     let token2 = grant_for("track-probe");
     let inp2 = input(&token2, "track-probe", None, &server, &segments, None);
     assert!(matches!(
@@ -1165,9 +1095,6 @@ fn clean_abort_clears_the_streak_after_first_segment() {
     }
     assert!(!pool.quarantined());
 
-    // The first segment settles only a half-open probe, so it leaves the
-    // closed-state streak alone; the clean abort (no failure recorded) is
-    // what clears the streak.
     let token = grant_for("track-abort");
     let inp = input(&token, "track-abort", None, &server, &segments, None);
     let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("first segment ok");
@@ -1186,7 +1113,6 @@ fn clean_abort_clears_the_streak_after_first_segment() {
         "abort must not cache"
     );
 
-    // One more provider failure is only the first of a fresh streak.
     let token2 = grant_for("track-abort");
     let mut inp2 = input(&token2, "track-abort", None, &server, &segments, None);
     inp2.server_addr = dead;
@@ -1207,7 +1133,6 @@ fn abort_after_a_failed_segment_records_the_provider_failure() {
 
     let (_, segments, articles) = fixture_track("abort-fail", 30_000, 10_000);
     assert_eq!(segments.len(), 3);
-    // The provider serves the first segment, then hangs up mid-track.
     let server = FakeNntp::start_closing_after(articles, 1);
     let mut pool: StreamPool = Pool::new(4);
     let mut cache = ContentCache::new();
@@ -1235,15 +1160,11 @@ fn abort_after_a_failed_segment_records_the_provider_failure() {
         "the dropped connection is a provider failure"
     );
     stream.abort(&mut pool);
-    // The first segment no longer clears the pre-seeded streak, so the
-    // aborted mid-track failure is the third consecutive provider failure
-    // and opens the breaker immediately.
     assert!(
         pool.quarantined(),
         "aborting after a provider failure must count toward the breaker"
     );
     assert_eq!(pool.circuit_state(), CircuitState::Open);
-    // Further plays fail fast without dialing the dead upstream.
     let token = grant_for("track-abort-fail");
     let mut inp = input(&token, "track-abort-fail", None, &server, &segments, None);
     inp.server_addr = dead;

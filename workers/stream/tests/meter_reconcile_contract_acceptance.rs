@@ -1,89 +1,3 @@
-//! Acceptance tests for the public reconciliation contract in
-//! `nntune_stream::meter`.
-//!
-//! This is passing portable-core coverage. It verifies key-field
-//! validation and reconciliation behavior; it does not exercise
-//! production wiring. No production `play()` path, Hyperdrive table,
-//! Analytics Engine emission, or production log sink is currently wired.
-//!
-//! A *complete play* is the per-play usage record produced when a play
-//! finishes serving (the `BytesServed` moment): one record carrying the
-//! total bytes served for that single play. Redelivery means the same
-//! record arriving again (Queue/at-least-once replay, a retried sink
-//! write); it is not a second listen. A genuine second listen is a
-//! different play and must bill separately.
-//!
-//! Implemented portable-core contract (in `meter.rs`; existing `Meter`,
-//! `MeterEvent` and `MemoryMeter` signatures remain unchanged):
-//!
-//! - `pub const RECONCILE_MISMATCH_METRIC: &str =
-//!   "play_reconcile_mismatch";` — the stable metric and structured-log
-//!   event name for a mismatch. Production Analytics Engine emission is
-//!   not wired.
-//! - `MeterKind::ReconcileMismatch` — the `MeterEvent` kind emitted for
-//!   a mismatch, with the play's `user_id` and `track_id` and
-//!   `bytes = 0` (non-serving). The metered and ledger byte counts stay
-//!   on the `ReconcileMismatch` record.
-//! - `pub fn derive_play_idempotency_key(user_id, track_id, play_id)
-//!   -> Result<String, &'static str>` — returns
-//!   `"play:{user_id}:{track_id}:{play_id}"`. Each key field is rejected
-//!   if empty, over 128 bytes for a user ID or 512 bytes for a track or
-//!   play ID, or contains `:`, `=`, whitespace, or a control character.
-//! - `pub struct CompletePlay { idempotency_key, user_id, track_id,
-//!   bytes: u64 }` with `CompletePlay::new(user_id, track_id, play_id,
-//!   bytes) -> Result<CompletePlay, &'static str>` deriving the key.
-//! - `pub struct UsageLedger` (`Default`) — the portable-core model of
-//!   the Hyperdrive usage-ledger table, which in production must key
-//!   `UNIQUE(idempotency_key)` exactly as the ingest library upsert
-//!   converges `ON CONFLICT (idempotency_key)`:
-//!   - `record(&mut self, play: &CompletePlay) -> RecordOutcome`:
-//!     `Recorded` for a new key; `Duplicate` for an exact redelivery
-//!     (same user, track and bytes); `Conflict` for a redelivery whose
-//!     user, track or bytes disagree with the entry, or a play whose key
-//!     does not bind its identity (the key must be exactly
-//!     `play:{user_id}:{track_id}:{play_id}` with valid fields). First
-//!     write wins: a `Conflict` never appends, sums into, or overwrites
-//!     the existing entry (reconcile's job is to flag the disagreement).
-//!   - `entries(&self) -> &[LedgerEntry]` in first-record order,
-//!     `get(&self, idempotency_key) -> Option<&LedgerEntry>`,
-//!     `len()`, `is_empty()`.
-//!   - `total_bytes_for_user(&self, user_id) -> u64` — saturating sum
-//!     of that user's entries (never panics, never wraps).
-//!   - `LedgerEntry { idempotency_key, user_id, track_id, bytes }`
-//!     (field-for-field copy of the recorded play; `Clone`, `Debug`,
-//!     `PartialEq`, `Eq`). `RecordOutcome` is `Debug`, `PartialEq`, `Eq`.
-//! - `pub fn reconcile(plays: &[CompletePlay], ledger: &UsageLedger,
-//!   meter: &mut dyn Meter) -> ReconcileReport` — compares each
-//!   distinct play (by idempotency key, first occurrence authoritative)
-//!   against the ledger:
-//!   - a play whose ledger entry is missing, or whose user, track, or
-//!     byte count differs from the entry, is a mismatch;
-//!   - a later occurrence of an already-seen key whose user, track, or
-//!     bytes disagree with its first occurrence is flagged as its own
-//!     mismatch; agreeing redeliveries are checked once and not counted
-//!     as distinct plays;
-//!   - every mismatch emits exactly one `ReconcileMismatch` meter
-//!     event (`bytes = 0`) and produces one `ReconcileMismatch` record whose
-//!     `log_line()` is a single-line structured log with fields
-//!     `event=play_reconcile_mismatch`, `idempotency_key=…`,
-//!     `user_id=…`, `track_id=…`, `metered_bytes=…` and
-//!     `ledger_bytes=…` (`ledger_bytes=missing` when there is no entry);
-//!   - the pass takes `&UsageLedger` and must never adjust, backfill
-//!     or drop an entry: a mismatch is flagged, never silently fixed;
-//!   - reconciliation is per-play, not per-aggregate: equal totals do
-//!     not excuse swapped per-play byte counts; ledger entries with no
-//!     corresponding play are out of scope (not flagged, not counted);
-//!   - `ReconcileReport { checked, mismatches }` where `checked` is
-//!     the number of distinct play keys examined and mismatches keep
-//!     first-occurrence input order; `is_clean()` iff no mismatches.
-//! - `workers/stream/README.md` documents the reconcile method, the
-//!   `play_reconcile_mismatch` metric name, and the idempotency-key
-//!   dedup rule ("first write wins, mismatch is flagged, never
-//!   silently adjusted").
-//!
-//! These tests cover portable-core behavior only; they make no claim
-//! that production sinks or play-path wiring are active.
-
 use nntune_stream::meter::{
     derive_play_idempotency_key, reconcile, CompletePlay, LedgerEntry, MemoryMeter, MeterKind,
     RecordOutcome, UsageLedger,
@@ -109,18 +23,14 @@ fn mismatch_events(meter: &MemoryMeter) -> usize {
         .count()
 }
 
-// ---------------------------------------------------------------- idempotency key
-
 #[test]
 fn idempotency_key_binds_user_track_and_play() {
     let key = derive_play_idempotency_key("user-1", "track-9", "play-7").expect("key");
     assert_eq!(key, "play:user-1:track-9:play-7");
-    // Deterministic: the same play redelivered derives the same key.
     assert_eq!(
         key,
         derive_play_idempotency_key("user-1", "track-9", "play-7").expect("key")
     );
-    // Every bound field matters: changing any one changes the key.
     assert_ne!(
         key,
         derive_play_idempotency_key("user-2", "track-9", "play-7").expect("key")
@@ -141,8 +51,6 @@ fn idempotency_key_rejects_empty_delimiter_and_nul_fields() {
         ("", "track-9", "play-7"),
         ("user-1", "", "play-7"),
         ("user-1", "track-9", ""),
-        // Delimiter confusion: both sides of this pair must be rejected
-        // outright, never mapped onto the same joined key.
         ("a:b", "c", "d"),
         ("a", "b:c", "d"),
         ("user-1", "track-9", "play:7"),
@@ -161,15 +69,12 @@ fn idempotency_key_rejects_empty_delimiter_and_nul_fields() {
     }
 }
 
-// ---------------------------------------------------------------- ledger dedup
-
 #[test]
 fn redelivered_play_converges_to_one_ledger_entry() {
     let p = play("user-1", "track-9", "play-7", 40_000);
     let mut ledger = UsageLedger::default();
     assert!(ledger.is_empty());
     assert_eq!(ledger.record(&p), RecordOutcome::Recorded);
-    // At-least-once redelivery of the identical record, repeatedly:
     assert_eq!(ledger.record(&p), RecordOutcome::Duplicate);
     assert_eq!(ledger.record(&p), RecordOutcome::Duplicate);
     assert_eq!(ledger.len(), 1, "redeliveries converge to one entry");
@@ -194,7 +99,7 @@ fn ledger_lookup_order_and_totals_are_stable() {
     let plays = [
         play("user-1", "track-9", "play-7", 10),
         play("user-1", "track-1", "play-2", 20),
-        play("user-1", "track-9", "play-7", 10), // duplicate, dropped
+        play("user-1", "track-9", "play-7", 10),
         play("user-1", "track-2", "play-3", 30),
     ];
     let ledger = ledger_with(&plays);
@@ -217,15 +122,12 @@ fn ledger_lookup_order_and_totals_are_stable() {
     assert!(ledger.get("play:user-1:track-1:play-99").is_none());
     assert!(ledger.get("").is_none());
 
-    // Saturating totals: two maximal entries must not panic or wrap.
     let huge = ledger_with(&[
         play("user-9", "track-1", "play-1", u64::MAX),
         play("user-9", "track-1", "play-2", u64::MAX),
     ]);
     assert_eq!(huge.total_bytes_for_user("user-9"), u64::MAX);
 }
-
-// ---------------------------------------------------------------- reconcile: clean
 
 #[test]
 fn reconcile_is_clean_when_every_play_matches_the_ledger() {
@@ -248,12 +150,8 @@ fn reconcile_is_clean_when_every_play_matches_the_ledger() {
     assert!(meter.events.is_empty());
 }
 
-// ---------------------------------------------------------------- reconcile: flagged
-
 #[test]
 fn byte_mismatch_is_flagged_with_metric_and_log_and_never_adjusted() {
-    // Ledger recorded 40_000 for the play; the metered play now says
-    // 39_999. The pass flags it — it must not "fix" either side.
     let metered = [play("user-1", "track-9", "play-7", 39_999)];
     let ledger = ledger_with(&[play("user-1", "track-9", "play-7", 40_000)]);
     let before: Vec<LedgerEntry> = ledger.entries().to_vec();
@@ -271,8 +169,6 @@ fn byte_mismatch_is_flagged_with_metric_and_log_and_never_adjusted() {
     assert_eq!(m.metered_bytes, 39_999);
     assert_eq!(m.ledger_bytes, Some(40_000));
 
-    // Exactly one metric event: non-serving, so bytes = 0; the metered
-    // count stays on the record.
     assert_eq!(mismatch_events(&meter), 1);
     let ev = &meter.events[0];
     assert_eq!(ev.kind, MeterKind::ReconcileMismatch);
@@ -280,7 +176,6 @@ fn byte_mismatch_is_flagged_with_metric_and_log_and_never_adjusted() {
     assert_eq!(ev.track_id, "track-9");
     assert_eq!(ev.bytes, 0);
 
-    // Structured log: one line, named event, both byte counts, the key.
     let line = m.log_line();
     assert!(!line.contains('\n'), "log line must be a single line");
     for needle in [
@@ -294,29 +189,23 @@ fn byte_mismatch_is_flagged_with_metric_and_log_and_never_adjusted() {
         assert!(line.contains(needle), "log line missing {needle}: {line}");
     }
 
-    // No silent adjust: the ledger is byte-for-byte what it was.
     assert_eq!(ledger.entries(), before.as_slice());
     assert_eq!(ledger.total_bytes_for_user("user-1"), 40_000);
 }
 
 #[test]
 fn reconcile_checks_each_redelivery_once_in_input_order() {
-    // The metered input itself can contain redeliveries. Each distinct
-    // play is checked once, in first-occurrence order, and the first
-    // occurrence's bytes are the authoritative metered value. A later
-    // redelivery that disagrees with its first occurrence is flagged as
-    // its own mismatch; it is not a new distinct play.
     let metered = [
-        play("user-1", "track-b", "play-2", 200), // missing from ledger
-        play("user-1", "track-a", "play-1", 100), // matches
-        play("user-1", "track-b", "play-2", 999), // redelivery conflicts: flagged
-        play("user-1", "track-c", "play-3", 300), // byte mismatch
-        play("user-1", "track-a", "play-1", 555), // redelivery conflicts: flagged
+        play("user-1", "track-b", "play-2", 200),
+        play("user-1", "track-a", "play-1", 100),
+        play("user-1", "track-b", "play-2", 999),
+        play("user-1", "track-c", "play-3", 300),
+        play("user-1", "track-a", "play-1", 555),
     ];
     let ledger = ledger_with(&[
         play("user-1", "track-a", "play-1", 100),
         play("user-1", "track-c", "play-3", 301),
-        play("user-1", "track-z", "play-9", 1), // no metered play: out of scope
+        play("user-1", "track-z", "play-9", 1),
     ]);
     let mut meter = MemoryMeter::default();
     let report = reconcile(&metered, &ledger, &mut meter);

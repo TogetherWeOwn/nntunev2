@@ -1,28 +1,18 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
-import { albums, artists, installCatalogueMocks } from './fixtures/catalogue-mocks.js';
+import { albums, artists, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test as invitedLibraryTest } from './helpers/private-music-fixture.js';
+import { nextButton, queueSong } from './helpers/library-page.js';
 
 const PRESENCE_TIMEOUT = 3000;
 const BUILDER = 'Builder: add the compact shell nav landmark to the root layout.';
 const SHELL_BUILDER = 'Builder (app shell): see the v2 contract in this file header.';
 
-/**
- * The shell nav, located by its landmark name. The old locator keyed on
- * owning the retired import link; the landmark is now
- * located the way assistive technology finds it. `getByRole` only matches
- * the accessibility tree, so a CSS-hidden per-breakpoint duplicate does
- * not double-count.
- */
 function shellNav(page: Page): Locator {
 	return page.getByRole('navigation', { name: 'Primary', exact: true });
 }
-
-// ── Legacy (v1) helpers: used ONLY by tests marked SUPERSEDED v1. They are
-// deleted with those tests at activation. Kept tests use the
-// generation-aware helpers further down.
 
 function skipLink(page: Page): Locator {
 	return page.getByRole('link', { name: /skip to (main )?content/i });
@@ -38,7 +28,6 @@ async function mockLibrary(page: Page, status: number, body: unknown): Promise<v
 	);
 }
 
-/** Account pages without backend or paywall interference (no 402/429 here). */
 async function mockAccountApis(page: Page): Promise<void> {
 	await page.route('**/v1/me/*', (route) =>
 		route.fulfill({ status: 503, contentType: 'application/json', body: '{}' })
@@ -67,17 +56,6 @@ async function expectShellPresent(page: Page, where: string): Promise<void> {
 	).toHaveCount(1, { timeout: PRESENCE_TIMEOUT });
 }
 
-// ── Generation-aware helpers (kept cases + all v2 cases) ──────────────
-//
-// "v1" is today's horizontal three-link shell; "v2" is the app-shell
-// redesign. Kept cases assert behaviour that must hold on BOTH, so these
-// helpers branch on the detected generation. The branch is transition
-// scaffolding: when the last SUPERSEDED v1 test is deleted at activation,
-// delete the v1 branches too. Headline shape (exact labels, markers, tab
-// order, route allowlist) is pinned strictly by the v2 cases, never by
-// these tolerant helpers.
-
-/** Some shell chrome (app shell or public header) is present. */
 async function expectShellChrome(page: Page, where: string): Promise<void> {
 	await expect(
 		page.getByTestId('shell-topbar'),
@@ -85,8 +63,6 @@ async function expectShellChrome(page: Page, where: string): Promise<void> {
 	).toHaveCount(1, { timeout: PRESENCE_TIMEOUT });
 }
 
-// Desktop splits the destinations: Home is the Primary nav in the top bar,
-// Browse sits in the search pill and Your Library heads its own pane.
 function libraryDestinationLink(page: Page): Locator {
 	return page.getByTestId('shell-rail').getByRole('link', { name: 'Your Library overview', exact: true });
 }
@@ -103,9 +79,7 @@ function accountMenuButton(page: Page): Locator {
 	return page.getByRole('button', { name: 'Account menu', exact: true });
 }
 
-/** Navigate to the account area through the shell. */
 async function goToAccount(page: Page): Promise<void> {
-	// Account lives in the top-bar account menu.
 	await accountMenuButton(page).click();
 	await page
 		.getByRole('menuitem', { name: 'Account', exact: true })
@@ -116,11 +90,6 @@ async function goToAccount(page: Page): Promise<void> {
 
 type Destination = 'Home' | 'Search' | 'Library' | 'Account' | 'Settings';
 
-/**
- * The current-marker contract, either generation. Exact v2 marker rules
- * are the decision table in the file header; Home/Search/Settings are
- * v2-only destinations (used by v2 cases).
- */
 async function expectCurrentDestination(
 	page: Page,
 	path: string,
@@ -137,8 +106,6 @@ async function expectCurrentDestination(
 		return;
 	}
 	if (expected === 'Account' || expected === 'Settings') {
-		// Not a primary destination: the Primary nav stays unmarked and the
-		// opened account menu's entry carries the marker instead.
 		await expect(
 			currentMarkers(page),
 			`expected no Primary-nav marker on ${path} (${expected} is not a primary destination). ` +
@@ -154,7 +121,6 @@ async function expectCurrentDestination(
 			`expected the account menu's "${expected}" entry marked aria-current="page" on ${path}. ${SHELL_BUILDER}`
 		).toHaveAttribute('aria-current', 'page', { timeout: PRESENCE_TIMEOUT });
 		await page.keyboard.press('Escape');
-		// The account subnav is a separate landmark: the shell must not steal its marker.
 		if (path.startsWith('/account/')) {
 			const subnav = page.getByRole('navigation', { name: 'Account', exact: true });
 			await expect(
@@ -170,6 +136,10 @@ async function expectCurrentDestination(
 			currentMarkers(page),
 			`expected no Primary-nav marker on ${path}: Your Library is its own pane on desktop.`
 		).toHaveCount(0, { timeout: PRESENCE_TIMEOUT });
+		await expect(
+			libraryDestinationLink(page),
+			`expected the Your Library pane title marked aria-current="page" on ${path}.`
+		).toHaveAttribute('aria-current', 'page', { timeout: PRESENCE_TIMEOUT });
 		return;
 	}
 	const link = expected === 'Home' ? homeDestinationLink(page) : searchDestinationLink(page);
@@ -183,7 +153,6 @@ async function expectCurrentDestination(
 	).toHaveCount(expected === 'Home' ? 1 : 0, { timeout: PRESENCE_TIMEOUT });
 }
 
-/** Shell destinations are reachable without typing a URL, either generation. */
 async function expectShellDestinationsDiscoverable(page: Page, where: string): Promise<void> {
 	await expectShellPresent(page, where);
 	await expect(
@@ -199,10 +168,8 @@ async function expectShellDestinationsDiscoverable(page: Page, where: string): P
 }
 
 /**
- * The focused skip link must be visibly revealed, not just focused:
  * `toBeVisible` passes for an off-viewport transform, so assert the rendered
- * box intersects the viewport. Pins the `:focus-visible` reveal in the root
- * layout (deleting it leaves the link translated above the viewport).
+ * box intersects the viewport.
  */
 async function expectSkipLinkRevealed(page: Page, where: string): Promise<void> {
 	const box = await skipLink(page).boundingBox();
@@ -229,9 +196,6 @@ async function expectSkipLinkRevealed(page: Page, where: string): Promise<void> 
 test('[NAV-03] client-side navigation updates the marker without a reload', async ({ page }) => {
 	await mockLibrary(page, 200, []);
 	await mockAccountApis(page);
-	// Starts on an app route (not `/`): in the new shell `/` is the public
-	// landing without the Primary landmark. The journey — library → account, markers
-	// following, no reload — preserves the surviving destinations.
 	await page.goto('/library/tracks');
 	await expectShellPresent(page, '/library');
 	await expectCurrentDestination(page, '/library', 'Library');
@@ -271,7 +235,7 @@ test('[NAV-08c] links stay discoverable with an unavailable library', async ({ p
 	await mockAccountApis(page);
 	await mockLibrary(page, 404, { error: 'not found' });
 	await page.goto('/library/tracks');
-	await expect(page.getByRole('main')).toContainText(/not available yet/i);
+	await expect(page.getByRole('main')).toContainText(/not available right now/i);
 	await expectShellPresent(page, 'unavailable /library');
 	await expectShellDestinationsDiscoverable(page, 'library state under test');
 	await goToAccount(page);
@@ -295,10 +259,6 @@ test('[NAV-09] navigating emits no mutating or off-origin requests', async ({
 		if (new URL(request.url()).origin !== origin) external.push(entry);
 	});
 	try {
-		// App-route start (the new shell's `/` is the public landing).
-		// Typing into the shell search field is deliberately NOT exercised
-		// here: search-as-you-type fetches are search traffic, not
-		// navigation; this case pins link/menu navigation only.
 		await page.goto('/library/tracks');
 		await expectShellPresent(page, '/library');
 		await goToAccount(page);
@@ -381,53 +341,45 @@ test('[NAV-14] paywall upgrade navigation keeps the shell and a sane focus targe
 	await expectCurrentDestination(page, '/pricing after upgrade', null);
 });
 
-// ════════════════════════════════════════════════════════════════════════
-// v2 contract — the app-shell redesign (design spec v1).
-//
-// Every test below is `test.fixme` on purpose: it pins UI that does not
-// exist yet, and the file header's ACTIVATION step removes `.fixme` in
-// the PR that builds that UI. Two gates:
-//   [gate: app shell]  — activates with the three-pane/mobile shell build
-//   [gate: player bar] — activates when the custom player bar replaces
-//                        the native audio controls and graduates the
-//                        demo player logic to the real player
-// ════════════════════════════════════════════════════════════════════════
-
 const PLAYABLE_ITEMS = [1, 2, 3].map((index) => ({
 	id: `nav-play-${index}`,
 	title: `Shell Song ${index}`,
 	artist: 'Shell Band',
-	// Both stream-url spellings: the fixture only needs the field the
-	// graduated player reads; the other is ignored extra JSON.
 	streamUrl: '/api/demo/audio',
 	stream_url: '/api/demo/audio'
 }));
 
-// [gate: app shell]
 test('[NAV-02c v2] entity and look-alike routes mark no primary destination', async ({
 	page
 }) => {
 	await mockLibrary(page, 200, []);
 	await mockAccountApis(page);
-	// Entity routes: shell present, no primary marker (context is shown by
-	// the page itself, not by lighting a destination).
 	for (const path of ['/album/abc', '/artist/abc', '/playlist/abc', '/track/abc']) {
 		await page.goto(path);
 		await expectShellPresent(page, path);
 		await expectCurrentDestination(page, path, null);
 	}
-	// Boundary look-alikes: never a marker, whatever shell the error page uses.
 	for (const path of ['/library2', '/searchfoo', '/home2', '/accountant']) {
 		await page.goto(path);
 		await expectCurrentDestination(page, path, null);
 	}
 });
 
-// [gate: player bar]
+test('Share opens a visible dialog in the phone shell, where the rail is hidden', async ({ page }) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await mockLibrary(page, 200, []);
+	await mockAccountApis(page);
+	await installCatalogueMocks(page);
+	await page.goto(`/artist/${artists[0]!.mbid}`);
+	await page.getByRole('button', { name: 'More options', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
+	await expect(page.getByRole('dialog', { name: /^Share / })).toBeVisible();
+});
+
 test.fixme('[NAV-03b v2] playback state survives client-side navigation', async ({ page }) => {
 	await mockLibrary(page, 200, PLAYABLE_ITEMS);
 	await page.goto('/library/tracks');
-	await page.getByTestId('library-item').first().click();
+	await queueSong(page.getByTestId('library-item').first());
 	const player = page.getByTestId('audio-player');
 	await expect(
 		page.getByTestId('now-playing'),
@@ -478,7 +430,6 @@ test.fixme('[NAV-03b v2] playback state survives client-side navigation', async 
 	await expect(page.getByTestId('now-playing')).toContainText('Shell Song 1');
 });
 
-// [gate: app shell]
 for (const width of [1280, 390]) {
 	test(`[NAV-04 v2 ${width}px] skip link moves keyboard focus to the page main`, async ({
 		page
@@ -530,7 +481,7 @@ invitedLibraryTest('[NAV-15 v2] Library keyboard controls work with the shell pr
 
 	const main = page.getByRole('main');
 	for (const track of tracks) {
-		await main.getByRole('button', { name: track.title, exact: true }).click();
+		await queueSong(main.getByTestId(library.item).filter({ hasText: track.title }));
 	}
 	const current = page.locator(playerHooks.currentQueueItem);
 	await expect(page.getByTestId(playerHooks.queueItem)).toHaveCount(2);
@@ -548,15 +499,18 @@ invitedLibraryTest('[NAV-15 v2] Library keyboard controls work with the shell pr
 	const shortcuts = page.getByRole('dialog', { name: 'Keyboard shortcuts', exact: true });
 	await libraryLink.focus();
 	await expect(libraryLink).toBeFocused();
-	await page.keyboard.press('n');
 	await page.keyboard.press('k');
-	await page.keyboard.press('?');
-	await expect(libraryLink).toBeFocused();
-	await expect(current).toHaveAttribute(playerHooks.queueId, first.id);
+	await expect(player.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+	await page.keyboard.press('k');
 	await expect(pause).toBeVisible();
+	await expect(current).toHaveAttribute(playerHooks.queueId, first.id);
+	await page.keyboard.press('?');
+	await expect(shortcuts).toBeVisible();
+	await page.keyboard.press('Escape');
 	await expect(shortcuts).toBeHidden();
+	await expect(libraryLink).toBeFocused();
 
-	const search = page.getByTestId('shell-topbar').getByRole('combobox', { name: 'Search', exact: true });
+	const search = page.getByTestId('shell-topbar').getByRole('searchbox', { name: 'Search', exact: true });
 	await search.focus();
 	await expect(search).toBeFocused();
 	await page.keyboard.press('n');
@@ -574,7 +528,7 @@ invitedLibraryTest('[NAV-15 v2] Library keyboard controls work with the shell pr
 	await expect(shortcuts).toBeHidden();
 	await expect(pause).toBeFocused();
 
-	const next = page.getByTestId(playerHooks.next);
+	const next = nextButton(page);
 	await next.focus();
 	await expect(next).toBeFocused();
 	await page.keyboard.press('Enter');
@@ -587,16 +541,12 @@ invitedLibraryTest('[NAV-15 v2] Library keyboard controls work with the shell pr
 	)).toBe(true);
 });
 
-// [gate: app shell]
 test('[NAV-17 v2] no identity in always-visible chrome and sign-in recovery keeps', async ({
 	page
 }) => {
 	await mockLibrary(page, 200, []);
 	await page.goto('/library/tracks');
 	await expectShellPresent(page, '/library');
-	// The app shell is the signed-in surface and an account menu is
-	// expected — but no email/identity text, and no sign-out control,
-	// in the always-visible chrome (menu closed).
 	const topbarText = await page.getByTestId('shell-topbar').innerText();
 	expect(
 		topbarText,
@@ -620,10 +570,8 @@ test('[NAV-17 v2] no identity in always-visible chrome and sign-in recovery keep
 	await expectShellPresent(page, 'signed-out /library');
 });
 
-// A member opens these by URL with no earlier page to leave the player context
-// behind. Each must render its own page, not the 500 shell.
 const COLD_MEMBER_ROUTES = [
-	`/album/${albums[0].mbid}`, `/artist/${artists[0].mbid}`, '/playlist/abc', '/queue', '/search', '/now-playing',
+	`/album/${albums[0].mbid}`, `/artist/${artists[0].mbid}`, '/playlist/abc', `/track/${tracks[0].mbid}`, '/queue', '/search', '/now-playing',
 	'/library', '/library/tracks', '/library/liked', '/library/recent', '/home', '/requests', '/settings', '/account/billing'
 ];
 

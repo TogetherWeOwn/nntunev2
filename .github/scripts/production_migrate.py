@@ -1,21 +1,87 @@
-"""Apply pending app migrations to the production database on every deploy."""
-
+from contextlib import contextmanager
+import datetime as dt
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from urllib.parse import quote, urlsplit
 
 from apply_migration import ApplyError, connection_env, psql
+from database_sessions import census
 from staging_api_schema_gate import (
     GUARD_SQL, ROWS_SQL, CategorizedFailure, GateError, compare, load_expected, parse_rows)
 from staging_apply import SECRET_ENV, StagingApplyError, apply_files, load_entries, normalize_url
 
 DATABASE = "nntunev2_production"
+# About five minutes between them. Both waits end before a migration starts.
+RUNTIME_WAIT_SECONDS = 240
+MIGRATOR_WAIT_SECONDS = 60
 
 
-def verify_runtime(env):
+@contextmanager
+def stage(name):
+    try:
+        yield
+    except Exception as error:
+        error.stage = name
+        raise
+
+
+def log(message):
+    print(f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ} {message}", flush=True)
+
+
+def wait_for_slot(query, seconds, what):
+    """Retry a query only while the cluster refuses its connection for want of a free session.
+
+    That refusal means no statement ran. Every query passed here shares one time budget.
+    """
+    deadline = time.monotonic() + seconds
+
+    def run(connection, sql):
+        attempt, delay = 1, 5
+        while True:
+            try:
+                result = query(connection, sql)
+            except ApplyError as error:
+                if error.reason != "connect-too-many-connections":
+                    raise
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    log(f"{what}: attempt {attempt} refused [{error.reason}], giving up after {seconds} s")
+                    raise
+                pause = min(delay, left)
+                log(f"{what}: attempt {attempt} refused [{error.reason}], retrying in {pause:.0f} s")
+                time.sleep(pause)
+                attempt, delay = attempt + 1, min(delay * 2, 60)
+            else:
+                if attempt > 1:
+                    log(f"{what}: attempt {attempt} connected")
+                return result
+
+    return run
+
+
+def census_first(query):
+    """Log who holds the cluster on the first connection that gets in, before running the query."""
+    logged = False
+
+    def run(connection, sql):
+        nonlocal logged
+        if not logged:
+            try:
+                log(f"Database sessions: {census(lambda statement: query(connection, statement))}")
+                logged = True
+            except (ApplyError, KeyError, ValueError) as error:
+                log(f"Database sessions unavailable [{getattr(error, 'reason', None) or type(error).__name__}]")
+        return query(connection, sql)
+
+    return run
+
+
+def verify_runtime(env, *, query=psql):
     host = env["PRODUCTION_DB_HOST"]
     user = env["PRODUCTION_DB_RUNTIME_LOGIN"]
     password = env["PRODUCTION_DB_RUNTIME_PASSWORD"]
@@ -23,7 +89,7 @@ def verify_runtime(env):
         raise ValueError("Invalid production runtime identity")
     connection = connection_env(
         f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:5432/{DATABASE}?sslmode=verify-full")
-    observed = psql(connection, """
+    observed = query(connection, """
         SELECT 'runtime' WHERE current_database() = 'nntunev2_production'
         AND NOT has_database_privilege(current_user, 'nntunev2_staging', 'CONNECT')
         AND NOT has_database_privilege(current_user, current_database(), 'CREATE')
@@ -38,7 +104,6 @@ def verify_runtime(env):
 
 
 def admitted_target(root, env, receipt, branch, query):
-    """Check the approved migrator URL and its live PostgreSQL identity; return (url, connection)."""
     url = normalize_url(env["PRODUCTION_MIGRATOR_URL"], DATABASE)
     origin = urlsplit(url)
     connection = connection_env(url)
@@ -52,7 +117,6 @@ def admitted_target(root, env, receipt, branch, query):
         or not re.fullmatch(r"[1-9][0-9]{0,9}", str(receipt["database_oid"]))
     ):
         raise ValueError("Migrator does not match the approved production database identity")
-    # Check the PostgreSQL identity again through the credential that will apply.
     observed = query(connection, """SELECT d.oid::text || ':' || current_database()
         FROM pg_catalog.pg_database d WHERE d.datname = current_database()
         AND pg_catalog.has_database_privilege(current_user, d.oid, 'CREATE')
@@ -72,9 +136,7 @@ def apply_app(root, env, url, apply):
                  DATABASE, {**env, SECRET_ENV: url})
 
 
-# The launch migration (run 47135569418 at 4cc2d300) recorded every app entry through this file.
 LAUNCH_HEAD = "0067_playback_lease_slots.sql"
-# The staging API gate's ledger guard: a public base table, (file, sha256) text, written only by its owner.
 LEDGER_GUARD = GUARD_SQL.replace("'nntunev2_staging'", f"'{DATABASE}'", 1)
 LEDGER_ROWS = "SET row_security = off;\n" + ROWS_SQL  # a policy-filtered read errors instead of hiding rows
 LAUNCH_ANCHORS = """SELECT count(*) = 2 AND bool_and(c.relkind = 'r' AND c.relowner = l.relowner)
@@ -84,7 +146,6 @@ LAUNCH_ANCHORS = """SELECT count(*) = 2 AND bool_and(c.relkind = 'r' AND c.relow
 
 
 def ledger_prefix(root, connection, query, *, complete):
-    """An owner-written ledger beside the launch tables, recording exactly the first k app entries."""
     if query(connection, LEDGER_GUARD).strip() != "t" or query(connection, LAUNCH_ANCHORS).strip() != "t":
         raise ValueError("Production ledger or launch schema is missing or writable by another role")
     expected = load_expected(root / "migrations/manifest.toml")
@@ -96,7 +157,6 @@ def ledger_prefix(root, connection, query, *, complete):
 
 
 def migrate_pending(env, *, query=psql, apply=apply_files):
-    """Apply every pending app migration to the production database, then check the ledger."""
     root = Path(__file__).resolve().parents[2]
     url = normalize_url(env["PRODUCTION_MIGRATOR_URL"], DATABASE)
     receipt = {
@@ -105,19 +165,25 @@ def migrate_pending(env, *, query=psql, apply=apply_files):
         "migrator_login": connection_env(url)["PGUSER"],
     }
     branch = env["PRODUCTION_DB_RUNTIME_LOGIN"].rpartition(".")[2]
-    _, connection = admitted_target(root, env, receipt, branch, query)
-    # The shared runner writes the ledger as its owner, so a deploy with nothing pending must not call it.
-    if ledger_prefix(root, connection, query, complete=False):
-        print("No pending app migrations; the ledger already matches the manifest.")
-        return
-    apply_app(root, env, url, apply)
-    ledger_prefix(root, connection, query, complete=True)
+    waiting = wait_for_slot(query, MIGRATOR_WAIT_SECONDS, "migrator connection")
+    with stage("migrator target check"):
+        _, connection = admitted_target(root, env, receipt, branch, waiting)
+    with stage("ledger check"):
+        if ledger_prefix(root, connection, waiting, complete=False):
+            print("No pending app migrations; the ledger already matches the manifest.")
+            return
+    with stage("migration apply"):
+        apply_app(root, env, url, apply)
+    with stage("ledger readback"):
+        ledger_prefix(root, connection, query, complete=True)
 
 
 if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["verify-runtime"]:
-            verify_runtime(os.environ)
+            with stage("runtime login check"):
+                verify_runtime(os.environ, query=wait_for_slot(
+                    census_first(psql), RUNTIME_WAIT_SECONDS, "runtime login check"))
             print("Production runtime database and scoped grants verified")
         elif sys.argv[1:] == ["apply"]:
             migrate_pending(os.environ)
@@ -126,8 +192,8 @@ if __name__ == "__main__":
             sys.exit("usage: production_migrate.py verify-runtime|apply")
     except (ApplyError, StagingApplyError, GateError, CategorizedFailure, OSError, TypeError, ValueError, KeyError,
             IndexError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
-        # These messages are fixed text or already redacted (psql output never is);
-        # a wrapped cause shows only its class.
         cause = f" <- {type(error.__cause__).__name__}" if error.__cause__ else ""
-        sys.exit(f"Production migration refused ({type(error).__name__}: {error}{cause}). "
+        where = getattr(error, "stage", "configuration")
+        label = getattr(error, "reason", None) or type(error).__name__
+        sys.exit(f"Production migration refused at {where} [{label}] ({type(error).__name__}: {error}{cause}). "
                  "Reconcile target and migration ledger before retrying.")

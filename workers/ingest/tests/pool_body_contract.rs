@@ -32,8 +32,6 @@ fn body_request_carries_job_identity_and_validates_the_id() {
     assert_eq!(req.user_id, "user-1");
     assert_eq!(req.idempotency_key, "key-1");
     assert_eq!(req.segment_id, "seg-one@synthetic.invalid");
-    // The pool interpolates the id into `BODY <id>`: injection shapes must
-    // never leave this crate.
     assert!(build_body_request(&msg(), "x@y>\r\nQUIT\r\n<z").is_err());
     assert_eq!(POOL_BODY_URL, "https://nntp-pool/body");
 }
@@ -58,9 +56,6 @@ fn missing_article_reply_is_an_outcome_not_an_error() {
 
 #[test]
 fn route_miss_404_is_not_classified_as_missing() {
-    // A stream deployment without the `/body` route answers 404 with the
-    // plain `not found` body: that is version skew, not a provider 430,
-    // and must retry instead of counting the article as gone.
     assert_eq!(
         classify_body_reply(404, None, b"not found"),
         Err(PoolBodyError::Retry {
@@ -91,10 +86,6 @@ fn busy_and_provider_replies_retry_with_the_hint() {
 
 #[test]
 fn unauthorized_and_forbidden_replies_are_rejected_not_retried() {
-    // A 401/403 is the pool refusing this caller, not a transient
-    // provider state: redelivering the same message would only repeat
-    // the refusal, so the outcome is `Rejected` whatever body or
-    // retry hint accompanies the status.
     for (status, retry_after, body) in [
         (401, None, br#"{"error":"unauthorized"}"#.as_slice()),
         (403, None, br#"{"error":"forbidden"}"#.as_slice()),
@@ -117,8 +108,6 @@ fn refused_and_oversize_replies_are_rejected() {
         classify_body_reply(400, None, br#"{"error":"bad_request"}"#),
         Err(PoolBodyError::Rejected)
     );
-    // `413` is per-article data (the segment is judged absent), never
-    // a rejected fetch that would permanently fail the whole job.
     assert_eq!(
         classify_body_reply(413, None, br#"{"error":"too_large"}"#),
         Ok(BodyFetch::TooLarge)

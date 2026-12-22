@@ -1,19 +1,3 @@
-/**
- * Offline-friendly library snapshot cache.
- *
- * The library view renders a last-good `/api/library` payload from
- * tab-scoped `sessionStorage` after authentication succeeds in the current
- * page. A fresh success always replaces the snapshot. The badge text always
- * starts with `stale — updated` so the journey specs can pin it by substring.
- *
- * Bounded growth: the snapshot is capped by item count AND serialized
- * bytes. Eviction keeps the head of the list (the API's order) and drops
- * the tail first — oldest-last display order is preserved, the snapshot
- * never keeps more than `MAX_SNAPSHOT_ITEMS` entries or
- * `MAX_SNAPSHOT_BYTES` bytes, and `evictToCap` is the single place that
- * enforces both limits.
- */
-
 import { clearUsageWarnings } from '../billing/usageWarnings.js';
 import type { AccountSession } from '../auth-fence.js';
 import { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY } from './storage-keys.js';
@@ -28,24 +12,15 @@ export interface LibraryItem {
 }
 
 export interface LibrarySnapshot {
-	/** ISO timestamp of the last successful fetch that produced this snapshot. */
 	savedAt: string;
 	items: LibraryItem[];
 }
 
-/** Base key for snapshots; the tab's authentication context scopes each value. */
 export const LIBRARY_SNAPSHOT_KEY = 'nntune.library.snapshot.v1';
-/** The queue stores only arranged IDs and the current ID under the verified tab context. */
 export const LIBRARY_QUEUE_KEY = 'nntune.library.queue.v1';
 export const LIBRARY_AUTH_CONTEXT_KEY = 'nntune.library.auth-context.v1';
-/** Session-only provenance: JSON [auth-context, verified session binding]. */
 export const LIBRARY_SESSION_BINDING_KEY = 'nntune.library.session-binding.v1';
-/**
- * Base key for device-local recent find queries; same auth-context scoping
- * and legacy-base-key handling as favorites (see `recent-finds.ts`).
- */
 export const LIBRARY_RECENT_FINDS_KEY = 'nntune.library.recent-finds.v1';
-/** Base key for device-local saved albums, artists and playlists (see `saved.svelte.ts`). */
 export const LIBRARY_SAVED_KEY = 'nntune.library.saved.v1';
 
 function libraryContext(session: SnapshotStorage | null): string | null {
@@ -57,7 +32,6 @@ export function libraryContextKey(session: SnapshotStorage | null, base: string)
 	return context ? `${base}.${context}` : null;
 }
 
-/** Pin the existing tab context to the account that verified the listing. */
 export function scopeLibraryStorage(session: SnapshotStorage | null, owner?: AccountSession): SnapshotStorage | null {
 	const context = libraryContext(session);
 	if (!session || !context) return null;
@@ -83,19 +57,16 @@ function provenance(session: SnapshotStorage | null): [string, string] | null {
 
 export const libraryScopeBinding = (session: SnapshotStorage | null) => provenance(session)?.[1] ?? null;
 
-/** A verified account label alone never authorizes import. */
 export function verifiedFavoritesKey(session: SnapshotStorage | null, binding: string): string | null {
 	const proof = provenance(session);
 	return proof && proof[1] === binding ? `${LIBRARY_FAVORITES_KEY}.${proof[0]}` : null;
 }
 
-/** After verification, bind only a newly minted, unused scope. */
 export function establishVerifiedLibraryScope(session: SnapshotStorage | null, binding: string): string | undefined {
 	try {
 		if (!session || session.getItem(LIBRARY_AUTH_CONTEXT_KEY)) return verifiedFavoritesKey(session, binding) ?? undefined;
 		const context = crypto.randomUUID(), key = `${LIBRARY_FAVORITES_KEY}.${context}`;
 		if (browserStorage('local')?.getItem(key) !== null) return;
-		// Publish the context last; a failed write leaves no usable provenance.
 		session.setItem(LIBRARY_SESSION_BINDING_KEY, JSON.stringify([context, binding]));
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, context);
 		return verifiedFavoritesKey(session, binding) ?? undefined;
@@ -117,10 +88,8 @@ function snapshotKey(storage: SnapshotStorage | null, createContext = false): st
 	return context ? `${LIBRARY_SNAPSHOT_KEY}.${context}` : null;
 }
 
-/** Maximum tracks kept in the snapshot (count cap). */
 export const MAX_SNAPSHOT_ITEMS = 200;
 
-/** Maximum serialized snapshot size in bytes (byte cap). */
 export const MAX_SNAPSHOT_BYTES = 200 * 1024;
 
 export interface SnapshotStorage {
@@ -152,14 +121,12 @@ export function isLibraryItem(value: unknown): value is LibraryItem {
 	return typeof id === 'string' && id.length > 0;
 }
 
-/** Occurrence identity is separate from the legacy playback id. */
 export function libraryItemKey(item: LibraryItem): string {
 	return typeof item.occurrence_key === 'string' && item.occurrence_key.length > 0
 		? `occurrence:${item.occurrence_key}`
 		: `id:${item.id}`;
 }
 
-/** Keep the first copy of each occurrence, preserving the API's order. */
 function dedupeByKey(items: LibraryItem[]): LibraryItem[] {
 	const seen = new Set<string>();
 	return items.filter((item) => {
@@ -170,13 +137,6 @@ function dedupeByKey(items: LibraryItem[]): LibraryItem[] {
 	});
 }
 
-/**
- * Normalize an unknown API payload into a list of items. Accepts either a
- * bare array (the documented `/api/library` shape) or `{ items: [...] }`
- * and drops entries without a string `id` so one malformed row can never
- * blank the list. Duplicate occurrence keys (or legacy ids) keep their
- * first row so repeated recordings survive without duplicate render keys.
- */
 export function toLibraryItems(payload: unknown): LibraryItem[] | null {
 	const raw = Array.isArray(payload)
 		? payload
@@ -192,16 +152,10 @@ function utf8Bytes(text: string): number {
 	return new TextEncoder().encode(text).length;
 }
 
-/** Serialized byte size of a snapshot candidate (items + timestamp). */
 export function snapshotByteSize(items: LibraryItem[], savedAt: string): number {
 	return utf8Bytes(JSON.stringify({ savedAt, items }));
 }
 
-/**
- * Enforce both caps. Count first, then bytes: repeatedly drop the tail
- * until the serialized form fits. Keeping the head preserves the API's
- * order; dropping the tail is the documented eviction.
- */
 export function evictToCap(
 	items: LibraryItem[],
 	maxItems: number = MAX_SNAPSHOT_ITEMS,
@@ -211,7 +165,6 @@ export function evictToCap(
 	const probeAt = new Date().toISOString();
 	if (snapshotByteSize(kept, probeAt) <= maxBytes) return kept;
 
-	// Find the largest head prefix that fits without repeatedly serializing each tail drop.
 	let low = 0;
 	let high = kept.length;
 	while (low < high) {
@@ -219,7 +172,6 @@ export function evictToCap(
 		if (snapshotByteSize(kept.slice(0, middle), probeAt) <= maxBytes) low = middle;
 		else high = middle - 1;
 	}
-	// An oversized single item is dropped rather than persisting over the cap.
 	return kept.slice(0, low);
 }
 
@@ -227,7 +179,6 @@ export function encodeSnapshot(items: LibraryItem[], nowMs: number = Date.now())
 	return { savedAt: new Date(nowMs).toISOString(), items: evictToCap(items) };
 }
 
-/** Parse a raw stored value; returns null for missing/corrupt/foreign shapes. */
 export function decodeSnapshot(raw: string | null): LibrarySnapshot | null {
 	if (!raw) return null;
 	try {
@@ -236,10 +187,6 @@ export function decodeSnapshot(raw: string | null): LibrarySnapshot | null {
 			return null;
 		}
 		if (!Array.isArray(parsed.items)) return null;
-		// Deduplicate before capping: a repeated row must not consume count
-		// or byte budget that a unique row behind it would otherwise get,
-		// and restored rows must satisfy the same keyed-list uniqueness
-		// rule as freshly normalized API rows.
 		const items = dedupeByKey(parsed.items.filter(isLibraryItem));
 		if (parsed.items.length > 0 && items.length === 0) return null;
 		return { savedAt: parsed.savedAt, items: evictToCap(items) };
@@ -258,7 +205,6 @@ export function loadSnapshot(storage: SnapshotStorage | null): LibrarySnapshot |
 	}
 }
 
-/** Persist a fresh fetch result, enforcing caps; returns what was stored. */
 export function saveSnapshot(
 	storage: SnapshotStorage | null,
 	items: LibraryItem[],
@@ -269,16 +215,13 @@ export function saveSnapshot(
 	const key = snapshotKey(storage, createContext);
 	try {
 		if (storage && key) storage.setItem(key, JSON.stringify(snapshot));
-	} catch {
-		// Quota or privacy mode: the in-memory snapshot still renders this
-		// visit; the next load simply has no stale fallback.
-	}
+	} catch {}
 	return snapshot;
 }
 
 export function clearLibraryQueue(storage: SnapshotStorage | null): void {
 	const key = libraryContextKey(storage, LIBRARY_QUEUE_KEY);
-	try { if (key) storage?.removeItem(key); } catch { /* Storage may be unavailable. */ }
+	try { if (key) storage?.removeItem(key); } catch {}
 }
 
 export function clearSnapshot(storage: SnapshotStorage | null): void {
@@ -286,47 +229,40 @@ export function clearSnapshot(storage: SnapshotStorage | null): void {
 	clearLibraryQueue(storage);
 	try {
 		const key = snapshotKey(storage);
-		// Revoke access to the snapshot before attempting to remove its bytes.
 		storage.removeItem(LIBRARY_AUTH_CONTEXT_KEY);
 		storage.removeItem(LIBRARY_SESSION_BINDING_KEY);
 		if (key) storage.removeItem(key);
 		storage.removeItem(LIBRARY_SNAPSHOT_KEY);
-	} catch {
-		// Best effort; a stale key is never read without its auth context.
-	}
+	} catch {}
 }
 
-/** Notify other open tabs that the browser is crossing an auth boundary. */
 export function broadcastAuthTransition(storage: SnapshotStorage | null): void {
 	if (!storage) return;
 	try {
 		const transitionId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 		storage.setItem(LIBRARY_AUTH_TRANSITION_KEY, transitionId);
 		storage.removeItem(LIBRARY_AUTH_TRANSITION_KEY);
-	} catch {
-		// Storage may be unavailable in privacy-restricted browser contexts.
-	}
+	} catch {}
 }
 
 export async function withFavoritesLock<T>(key: string, run: () => T | Promise<T>, unavailable?: () => void): Promise<T | null> {
 	try {
 		const locks = globalThis.navigator?.locks;
 		if (locks) return await locks.request(key, { mode: 'exclusive' }, (lock) => lock ? run() : null);
-	} catch { /* A rejected lock must not enable an unlocked edit. */ }
+	} catch {}
 	unavailable?.();
 	return null;
 }
 
-// Session storage carries only purge markers (no favorite IDs) across a redirect.
 export async function purgeFavorites(session: SnapshotStorage | null, local: SnapshotStorage, key: string) {
-	try { session?.setItem(key, ''); } catch { /* Storage may be full or blocked. */ }
+	try { session?.setItem(key, ''); } catch {}
 	const remove = () => {
 		try {
 			local.removeItem(key);
 			session?.removeItem(key);
-		} catch { /* Best effort; keep the marker if removal failed. */ }
+		} catch {}
 	};
-	await withFavoritesLock(key, remove, remove); // Deletion only when locks are unavailable.
+	await withFavoritesLock(key, remove, remove);
 }
 
 export function resumeFavoritesPurges(): void {
@@ -338,10 +274,6 @@ export function resumeFavoritesPurges(): void {
 	}
 }
 
-/**
- * Drop legacy favorites, recent finds and saved items at the auth boundary; values are
- * removed, never parsed, so a corrupt value is cleared without error.
- */
 function clearFavoritesKeys(storage: SnapshotStorage | null, context: string | null): void {
 	if (!storage) return;
 	try {
@@ -352,23 +284,11 @@ function clearFavoritesKeys(storage: SnapshotStorage | null, context: string | n
 		}
 		storage.removeItem(LIBRARY_RECENT_FINDS_KEY);
 		storage.removeItem(LIBRARY_SAVED_KEY);
-	} catch {
-		// Best effort; a key without its auth context is never read.
-	}
+	} catch {}
 }
 
-/**
- * Cross an auth boundary: drop this tab's snapshots (current session-scoped
- * and the legacy shared localStorage copy) and its device-local favorites,
- * clear the billing usage-warning flags (keyed period+threshold with no
- * account identity, so they must not survive into the next account on a
- * shared browser), and tell other tabs to do the same. Never throws, so
- * it is safe to call right after a credential exchange succeeds.
- */
 export async function invalidateLibraryCache(): Promise<void> {
 	const session = browserStorage('session');
-	// Capture the auth context before clearSnapshot revokes it: the scoped
-	// favorites key in localStorage derives from it.
 	let context: string | null = null;
 	try {
 		context = session?.getItem(LIBRARY_AUTH_CONTEXT_KEY) ?? null;
@@ -385,11 +305,6 @@ export async function invalidateLibraryCache(): Promise<void> {
 	if (purge) await Promise.race([purge, new Promise<void>((resolve) => setTimeout(resolve, 500))]);
 }
 
-/**
- * Badge copy for a stale snapshot. Always prefixed with `stale — updated`
- * (em dash) so specs can assert the prefix without depending on locale
- * date formatting.
- */
 export function staleLabel(savedAtIso: string, nowMs: number = Date.now()): string {
 	const saved = new Date(savedAtIso);
 	if (Number.isNaN(saved.getTime())) return 'stale — updated recently';

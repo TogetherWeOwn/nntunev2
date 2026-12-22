@@ -1,20 +1,4 @@
 #!/usr/bin/env python3
-"""Production probe of the music bot's live-play API path.
-
-`start` issues a temporary key on the bot's service account, then for each
-query takes the first catalogue recordings the account can't play yet and
-times the bot's NNTune calls: POST /v1/live-requests, POST /v1/plays, then
-the player's first 4 MiB range read, accepted only on the bot's own rules
-(206, exact range, full body, retries within 15 s). `verify` checks that the
-same recordings now play from the library. `lyrics` follows the bot's /play
-then lyrics: for each query it takes the first track the account can play, or
-else asks for the first hit live (which admits a library track at no charge),
-and reads its lyrics. The key is revoked on every exit;
-a failed revoke fails the run. The timings cover the API path only (no
-search, gateway, decode or voice), so they are named `api_*` and are not the
-bot's own play_to_audio_ms. Nothing secret or member-identifying is printed:
-recording MBIDs, titles, request states and timings only.
-"""
 import http.client
 import json
 import os
@@ -36,7 +20,7 @@ LIVE_TIMEOUT_SECS, CALL_TIMEOUT_SECS = 15, 10  # the bot's own client timeouts
 AGENT = "nntune-live-play-probe"
 LABEL = "live-play-probe-"
 MAX_ITEMS = 8
-BUDGET_SECS = 600  # stop starting work well inside the job's 15-minute limit
+BUDGET_SECS = 600
 MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
@@ -63,7 +47,6 @@ OPENER = urllib.request.build_opener(NoRedirect)
 
 
 def call(bearer, method, url, body=None, headers=None, timeout=CALL_TIMEOUT_SECS):
-    """One request, fully read inside the connection. Network errors are status 0."""
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url if url.startswith("https://") else ORIGIN + url, data=data, method=method)
     req.add_header("user-agent", AGENT)
@@ -112,7 +95,6 @@ def revoke_key(seed, user_id, key_id, label):
 
 
 def sweep(seed):
-    """Revokes every live probe key: one left by a cancelled run or a timed-out issue."""
     listed = call(seed, "GET", "/v1/internal/service-credentials")
     if listed.status != 200:
         sys.exit(f"could not list keys (HTTP {listed.status}); a {LABEL}* key may still be live")
@@ -134,8 +116,6 @@ def flac_info(head):
 
 
 def first_range(grant, url):
-    """The player's first read: retried like the bot, accepted only on its rules.
-    Returns the reply, attempts, when the last attempt began, and any refusal."""
     deadline, attempts = time.monotonic() + RANGE_BUDGET_SECS, 0
     while True:
         attempts += 1
@@ -163,7 +143,6 @@ def first_range(grant, url):
 
 
 def play(bot, mbid, session):
-    """One player start; returns fields plus the time the first range was usable."""
     started = time.monotonic()
     issued = call(bot, "POST", "/v1/plays", {"track_id": mbid, "session_id": session})
     grant = issued.json() or {}
@@ -273,14 +252,13 @@ def main():
     session, rows, report = secrets.token_hex(32), [], {"mode": mode}
     try:
         if mode == "start":
-            # A recording nobody requested and no library holds should be refused (403), not 503.
             report["control"] = play(key, str(uuid.uuid4()), session)[0]
             start(key, items, session, rows, deadline)
         elif mode == "lyrics":
             lyrics(key, items, rows, deadline)
         else:
             report.update(verify(key, items, session, rows, deadline))
-    except Exception as err:  # the type only: exception text could carry a URL or header
+    except Exception as err:
         report["error"] = type(err).__name__
     finally:
         try:

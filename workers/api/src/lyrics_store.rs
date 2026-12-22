@@ -1,5 +1,3 @@
-//! Shared PostgreSQL cache and outbound admission for the API Worker.
-
 use tokio_postgres::types::Type;
 
 #[cfg(target_arch = "wasm32")]
@@ -41,8 +39,6 @@ pub(crate) async fn read(
     }
 }
 
-// A lookup never holds this lock while calling LRCLIB. The short cache write
-// and removal transactions share it so a late fill cannot restore purged text.
 async fn lock_writes(tx: &PgTransaction<'_>) -> Result<(), StoreError> {
     tx.query_typed_one(
         "SELECT singleton FROM public.lrclib_pacing WHERE singleton FOR UPDATE",
@@ -57,6 +53,7 @@ async fn lock_writes(tx: &PgTransaction<'_>) -> Result<(), StoreError> {
 async fn save(
     tx: &PgTransaction<'_>,
     id: &str,
+    recording: &str,
     key: &str,
     lyrics: Option<&Lyrics>,
 ) -> Result<Lookup, StoreError> {
@@ -88,6 +85,27 @@ async fn save(
     )
     .await
     .map_err(|_| StoreError)?;
+    tx.execute_typed(
+        "DELETE FROM public.track_lyrics_index WHERE track_id = $1::text::uuid OR entry_id = $2::text::uuid",
+        &[(&recording, Type::TEXT), (&id, Type::TEXT)],
+    )
+    .await
+    .map_err(|_| StoreError)?;
+    if let Some((record, body)) = lyrics.and_then(|l| Some((l.lrclib_id, l.index_body()?))) {
+        tx.execute_typed(
+            "INSERT INTO public.track_lyrics_index (track_id, entry_id, lrclib_id, body)
+             SELECT $1::text::uuid, $4::text::uuid, $2, $3
+             WHERE NOT EXISTS (SELECT 1 FROM public.lrclib_takedowns WHERE lrclib_id = $2)",
+            &[
+                (&recording, Type::TEXT),
+                (&record, Type::INT8),
+                (&body, Type::TEXT),
+                (&id, Type::TEXT),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    }
     read(tx, id, key).await?.ok_or(StoreError)
 }
 
@@ -120,11 +138,17 @@ pub(crate) async fn remove(
     tx.execute_typed(
         "WITH affected AS (
              SELECT lrclib_id FROM public.track_lyrics WHERE track_id = $1::text::uuid AND lrclib_id IS NOT NULL
+             UNION SELECT lrclib_id FROM public.track_lyrics_index
+             WHERE track_id = $1::text::uuid OR entry_id = $1::text::uuid
              UNION SELECT lrclib_id FROM public.lrclib_takedowns WHERE track_id = $1::text::uuid
              UNION SELECT $2::bigint WHERE $2 IS NOT NULL
          ), recorded AS (
              INSERT INTO public.lrclib_takedowns (lrclib_id, track_id)
              SELECT lrclib_id, $1::text::uuid FROM affected ON CONFLICT (lrclib_id) DO NOTHING
+         ), unindexed AS (
+             DELETE FROM public.track_lyrics_index
+             WHERE track_id = $1::text::uuid OR entry_id = $1::text::uuid
+                OR lrclib_id IN (SELECT lrclib_id FROM affected)
          )
          UPDATE public.track_lyrics SET lyrics = NULL WHERE lyrics IS NOT NULL AND
              (track_id = $1::text::uuid OR lrclib_id IN (SELECT lrclib_id FROM affected))",
@@ -135,7 +159,6 @@ pub(crate) async fn remove(
     Ok(true)
 }
 
-// The lease expires after six seconds if its owner cannot publish a completion.
 async fn reserve(db: &impl PgQuery) -> Result<Option<String>, StoreError> {
     let row = db.query_typed_opt(
         "UPDATE public.lrclib_pacing SET available_at = clock_timestamp() + interval '6 seconds'
@@ -161,6 +184,7 @@ async fn finish(db: &impl PgQuery, lease: &str, delay_ms: i64) -> Result<(), Sto
 pub(crate) async fn fill(
     db: &mut impl PgConnect,
     id: &str,
+    recording: &str,
     key: &str,
     signature: &Signature<'_>,
 ) -> Result<Lookup, StoreError> {
@@ -179,10 +203,9 @@ pub(crate) async fn fill(
             return Err(StoreError);
         }
     };
-    // Release upstream admission after the cache is visible to other callers.
     let saved = async {
         let tx = db.read_committed().await.map_err(|_| StoreError)?;
-        save(&tx, id, key, lyrics.as_ref()).await?;
+        save(&tx, id, recording, key, lyrics.as_ref()).await?;
         tx.commit().await.map_err(|_| StoreError)
     }
     .await;
@@ -283,11 +306,25 @@ mod tests {
         ];
         for (track, key, record) in hits {
             assert_eq!(
-                save(&tx, track, key, Some(record)).await.unwrap(),
+                save(&tx, track, track, key, Some(record)).await.unwrap(),
                 Lookup::Found(record.clone())
             );
         }
-        assert_eq!(save(&tx, id, "b", None).await.unwrap(), Lookup::Missing);
+        let query = crate::lyrics_search::LyricsQuery {
+            words: vec!["synthetic".into(), "lyric".into()],
+            limit: 5,
+            playable: false,
+        };
+        let found = crate::lyrics_search::matches(&tx, &query, None)
+            .await
+            .unwrap();
+        let mut found: Vec<_> = found
+            .iter()
+            .map(|(track, snippet)| (track.as_str(), snippet.as_str()))
+            .collect();
+        found.sort();
+        assert_eq!(found, [(id, "Synthetic lyric"), (alias, "Synthetic lyric")]);
+        assert_eq!(save(&tx, id, id, "b", None).await.unwrap(), Lookup::Missing);
         assert_eq!(read(&tx, id, "b").await.unwrap(), Some(Lookup::Missing));
         tx.commit().await.unwrap();
         client
@@ -318,7 +355,6 @@ mod tests {
             lrclib_id: Some(43),
         };
         assert!(!remove(&tx, id, "unknown", &request).await.unwrap());
-        // Model text retained by an older purge under another track's provider tombstone.
         let prior = include_str!("../tests/fixtures/lyrics_prior_takedown.sql");
         let seeded = tx.execute_typed(prior, &[]).await.unwrap();
         assert_eq!(seeded, 1, "unauthorized removal changed lyrics state");
@@ -327,11 +363,25 @@ mod tests {
             assert_eq!(read(&tx, track, "a").await.unwrap(), Some(Lookup::Removed));
         }
 
+        let indexed: i64 = tx
+            .query_typed_one(
+                "SELECT count(*) FROM public.track_lyrics_index WHERE track_id IN ($1::text::uuid, $2::text::uuid)",
+                &[(&id, Type::TEXT), (&alias, Type::TEXT)],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(indexed, 0);
+        assert!(crate::lyrics_search::matches(&tx, &query, None)
+            .await
+            .unwrap()
+            .is_empty());
+
         let mut late_lyrics = lyrics;
         late_lyrics.lrclib_id = 44;
         let late_fill = tokio::spawn(async move {
             let tx = writer.read_committed().await.unwrap();
-            let result = save(&tx, id, "racing", Some(&late_lyrics)).await;
+            let result = save(&tx, id, id, "racing", Some(&late_lyrics)).await;
             tx.commit().await.unwrap();
             result
         });
@@ -355,6 +405,10 @@ mod tests {
         .expect("cache fill must wait on the takedown");
         tx.commit().await.unwrap();
         assert_eq!(late_fill.await.unwrap().unwrap(), Lookup::Removed);
+        assert!(crate::lyrics_search::matches(&client, &query, None)
+            .await
+            .unwrap()
+            .is_empty());
         let purged: bool = client.query_one(
             "SELECT NOT EXISTS (SELECT FROM public.track_lyrics WHERE track_id IN ($1::text::uuid, $2::text::uuid) AND lyrics IS NOT NULL)",
             &[&id, &alias],

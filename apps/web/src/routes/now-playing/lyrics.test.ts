@@ -13,7 +13,6 @@ vi.mock('$app/navigation', () => ({ afterNavigate: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { state: {} } }));
 vi.mock('#lib/player/appPlayerContext.js', () => ({ getAppPlayer: vi.fn() }));
 
-// These tracks deliberately share display metadata: only the selected ID counts.
 const tracks: Track[] = ['first', 'second'].map((id) => ({
 	id,
 	title: 'Same Title',
@@ -29,7 +28,7 @@ afterEach(() => {
 function draw() {
 	const player = createPlayerController(createQueue(tracks), { flush: async () => {} });
 	vi.mocked(getAppPlayer).mockReturnValue(Object.assign(player, {
-		currentFavorite: createCurrentTrackFavorite(player.queue)
+		currentFavorite: createCurrentTrackFavorite(player.queue), connect: {} as never
 	}));
 	return { player, body: (lyrics?: TrackLyrics) => render(NowPlaying, { props: { lyrics } }).body };
 }

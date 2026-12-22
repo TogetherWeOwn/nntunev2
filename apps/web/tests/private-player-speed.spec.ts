@@ -2,6 +2,8 @@ import { expect, type Request } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
+import { openPlaybackOptions } from './helpers/playback-options.js';
 
 test('natural advance keeps the selected speed when the next private track starts playing', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -59,7 +61,7 @@ test('natural advance keeps the selected speed when the next private track start
 	const speed = page.getByRole('combobox', { name: 'Playback speed', exact: true });
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	await expect(active).toHaveAttribute(player.queueId, first.id);
 	const firstGrant = page.waitForRequest(grantUrl);
@@ -69,10 +71,10 @@ test('natural advance keeps the selected speed when the next private track start
 	const secondSource = mediaUrl(second, session);
 	await expect(audio).toHaveJSProperty('currentSrc', firstSource);
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0.2)).toBe(true);
+	await openPlaybackOptions(page);
 	await speed.selectOption('1.5');
 	await expect(audio).toHaveJSProperty('playbackRate', 1.5);
 
-	// Capture the rate when the destination starts, before a later update can mask a reset.
 	const transition = await page.evaluateHandle(({ audioId, firstSource, secondSource }) => {
 		const playback: { endedAtRate?: number; startedAtRate?: number } = {};
 		const observe = (event: Event) => {
@@ -86,7 +88,6 @@ test('natural advance keeps the selected speed when the next private track start
 		return playback;
 	}, { audioId: player.audio, firstSource, secondSource });
 
-	// Let the first FLAC finish at the selected speed and advance through the normal end handler.
 	await expect(active).toHaveAttribute(player.queueId, second.id, { timeout: 15_000 });
 	await expect(transport.getByTestId('library-now-playing')).toHaveText(second.title);
 	await expect.poll(() => transition.jsonValue(), 'native rates at first completion and second start')

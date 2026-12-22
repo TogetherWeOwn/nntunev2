@@ -50,17 +50,8 @@ from pathlib import Path
 
 TARGET = "wasm32-unknown-unknown"
 
-# Compressed-size ceiling per Worker module, in decimal bytes. This is the
-# release gate: raise it only with a reviewed policy change, never to make
-# a red build green.
 BUDGET_BYTES = 3_000_000
 
-# One entry per Worker. ``kind`` selects how the crate is addressed:
-# standalone crates (own Cargo.toml, own target dir) vs the stream/youtube
-# crates (workspace members, repo-root target dir). Every crate has a committed,
-# cargo-deny-audited Cargo.lock and builds with ``--locked`` so the
-# measured module matches the audited dependency graph -- matching the
-# required CI lanes.
 WORKERS = (
     {
         "worker": "api",
@@ -122,7 +113,6 @@ WORKERS = (
 
 
 def cargo_args(spec: dict) -> list[str]:
-    """Build the ``cargo build`` argv for one worker spec."""
     args = ["cargo", "build", "--release", "--target", TARGET]
     if spec["kind"] == "manifest":
         args += ["--manifest-path", spec["manifest"]]
@@ -134,12 +124,10 @@ def cargo_args(spec: dict) -> list[str]:
 
 
 def wasm_path(root: Path, spec: dict) -> Path:
-    """Expected release ``.wasm`` artifact for one worker spec."""
     return root / spec["target_dir"] / TARGET / "release" / spec["wasm"]
 
 
 def format_bytes(n: int | None) -> str:
-    """Human-readable byte count for the size table (``n/a`` when unknown)."""
     if n is None:
         return "n/a"
     if n < 1024:
@@ -150,12 +138,10 @@ def format_bytes(n: int | None) -> str:
 
 
 def gzip_size(path: Path) -> int:
-    """gzip level-9 compressed size of a file (fixed mtime: deterministic)."""
     return len(gzip.compress(path.read_bytes(), compresslevel=9, mtime=0))
 
 
 def summarize_failure(output: str, returncode: int) -> str:
-    """One-line summary of a failed build for the table status cell."""
     tail = "; ".join(
         seg for seg in (line.strip() for line in output.splitlines()[-5:]) if seg
     )
@@ -164,14 +150,10 @@ def summarize_failure(output: str, returncode: int) -> str:
     return f"exit {returncode}" + (f": {tail}" if tail else "")
 
 
-# Generous per-Worker ceiling: a hung cargo (registry stall, stuck linker)
-# must surface as a fail-closed build failure with the table still printed,
-# never as a job wedged until the GitHub workflow timeout.
 BUILD_TIMEOUT_SECONDS = 1800
 
 
 def build_worker(root: Path, spec: dict) -> tuple[bool, str]:
-    """Run the release wasm build for one worker. Returns (ok, detail)."""
     try:
         proc = subprocess.run(
             cargo_args(spec),
@@ -191,12 +173,10 @@ def build_worker(root: Path, spec: dict) -> tuple[bool, str]:
 
 
 def measure_worker(root: Path, spec: dict) -> tuple[int | None, int | None, str]:
-    """Measure raw + gzip bytes for one worker's ``.wasm`` artifact."""
     return measure_path(root, wasm_path(root, spec))
 
 
 def measure_path(root: Path, path: Path) -> tuple[int | None, int | None, str]:
-    """Measure raw + gzip bytes for one ``.wasm`` file under ``root``."""
     try:
         if not path.resolve().is_relative_to(root.resolve()):
             return None, None, "artifact resolves outside the repository root"
@@ -210,7 +190,6 @@ def measure_path(root: Path, path: Path) -> tuple[int | None, int | None, str]:
 
 
 def collect_rows(root: Path, skip_build: bool) -> list[dict]:
-    """Build (unless skipped) and measure every Worker. Never raises."""
     rows = []
     for spec in WORKERS:
         if not skip_build:
@@ -239,7 +218,6 @@ def collect_rows(root: Path, skip_build: bool) -> list[dict]:
 
 
 def parse_measure(entries: list[str]) -> list[tuple[str, str]]:
-    """Validate ``WORKER=PATH`` entries: known, distinct Workers only."""
     known = {spec["worker"] for spec in WORKERS}
     pairs: list[tuple[str, str]] = []
     for entry in entries:
@@ -255,7 +233,6 @@ def parse_measure(entries: list[str]) -> list[tuple[str, str]]:
 
 
 def measure_rows(root: Path, pairs: list[tuple[str, str]]) -> list[dict]:
-    """Measure prebuilt modules for the named Workers. Never raises."""
     rows = []
     for worker, path in pairs:
         raw, compressed, detail = measure_path(root, root / path)
@@ -265,7 +242,6 @@ def measure_rows(root: Path, pairs: list[tuple[str, str]]) -> list[dict]:
 
 
 def evaluate(rows: list[dict], budget: int) -> list[str]:
-    """Fail-closed verdict over measured rows. Returns failure lines."""
     failures = []
     for row in rows:
         if row["status"] != "ok":
@@ -281,7 +257,6 @@ def evaluate(rows: list[dict], budget: int) -> list[str]:
 
 
 def render_table(rows: list[dict], budget: int, failures: list[str]) -> str:
-    """Render the per-Worker budget rows as a markdown table."""
     verdict = (
         "PASS" if not failures else f"FAIL ({len(failures)} over budget or error)"
     )
@@ -296,11 +271,6 @@ def render_table(rows: list[dict], budget: int, failures: list[str]) -> str:
         "| --- | ---: | ---: | ---: | ---: | --- |",
     ]
     for row in rows:
-        # The status cell must stay on one line and one column or the
-        # markdown table breaks; flatten stray newlines defensively and
-        # escape pipes (rustc gutter lines like ``1 | foo`` would otherwise
-        # open extra cells). Build summaries already arrive single-line
-        # from summarize_failure.
         status = row["status"].replace("\n", " ").replace("|", "\\|")
         lines.append(
             "| `{worker}` | {raw_h} | {gz_h} | {raw} | {gz} | {status} |".format(
@@ -319,7 +289,6 @@ def render_table(rows: list[dict], budget: int, failures: list[str]) -> str:
 
 
 def publish(table: str) -> None:
-    """Print the table; also append it to the CI job summary when set."""
     print(table, end="")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -327,9 +296,6 @@ def publish(table: str) -> None:
             with open(summary, "a", encoding="utf-8") as fh:
                 fh.write(table)
         except OSError as exc:
-            # The table already reached stdout; a summary-append failure
-            # must not mask a budget failure, so report and continue --
-            # the process exit code below still carries the verdict.
             print(f"warning: could not append job summary: {exc}", file=sys.stderr)
 
 
@@ -368,7 +334,6 @@ def main(argv: list[str] | None = None) -> int:
         rows = collect_rows(root, skip_build=args.skip_build)
     failures = evaluate(rows, args.budget)
     publish(render_table(rows, args.budget, failures))
-    # Fail-closed: any missing, failed, or over-budget Worker is exit 1.
     return 1 if failures else 0
 
 

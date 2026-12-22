@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Verify migration rename provenance using pinned Git and complete PR coverage.
-
-Net API mappings are coverage checks, not historical events. Chronological
-per-parent Git edges prove source lineage; only genuine byte-identical
-renamed_from aliases remain positive applied identities. Source history is
-never applied proof. See docs/ops.md, "Migrations".
-"""
+"""Verify migration rename provenance using pinned Git and complete PR coverage."""
 import argparse
 import json
 import pathlib
@@ -15,9 +9,6 @@ from migration_history import HistoryError, UnappliedRename, api_coverage, read_
 from migration_snapshot import event_metadata, resumed_budget, snapshot_coverage
 
 
-# Trusted event-base code owns these ordered pins for unapplied migrations.
-# Key: GitHub repository ID/name, PR number, base ref and head ref. Both
-# sides must be from this repository. No PR or ledger input can add pins.
 REVIEWED_UNAPPLIED = {
     (1417703572, "TogetherWeOwn/nntunev2", 1335, "main", "fix/purge-legacy-provider-credentials"): (
         UnappliedRename(
@@ -56,8 +47,6 @@ def unapplied_policy(expected):
     base, head = expected["base"], expected["head"]
     repo = base["repo"]
     identity = repo["id"], repo["full_name"]
-    # Deny new aliases for known-unapplied identities even when this PR
-    # (or a fork) is not authorized to use their source-only pins.
     aliases = {(pin.old_path.removeprefix("migrations/"), pin.sha256)
                for key, pins in REVIEWED_UNAPPLIED.items() if key[:2] == identity for pin in pins}
     key = (*identity, expected["number"], base["ref"], head["ref"])
@@ -98,7 +87,6 @@ def main(argv=None):
             for name, base in (("event", event_base), ("effective", effective)):
                 outcomes[name].update(base=base, head=args.head_sha)
             policy = unapplied_policy(expected)
-            # Never let B1 absorb an event-range edge or the original baseline.
             active_pass = "event"
             edges = verify(args.root, event_base, args.head_sha, manifest_text,
                            budget=budget, audit=outcomes["event"], **policy)
@@ -119,8 +107,6 @@ def main(argv=None):
         status = 1
     try:
         if args.event_file:
-            # A fixed two-pass summary and capped diagnostic survive even an
-            # exhausted evidence budget; no more Git/API reads occur here.
             report = json.dumps(outcomes, sort_keys=True)
             print("migrations-staging: dual history validation " + report)
             if args.validation_output:
@@ -128,7 +114,6 @@ def main(argv=None):
         if status:
             return status
         if args.output:
-            # Event count and field lengths are bounded by verification.
             pathlib.Path(args.output).write_text(json.dumps(edges, indent=2) + "\n", encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         print(f"migrations-staging: {str(exc)[:1024]}", file=sys.stderr)

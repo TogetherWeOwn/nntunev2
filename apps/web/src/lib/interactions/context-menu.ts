@@ -6,9 +6,10 @@ export type MenuAction = {
 	destructive?: boolean;
 	disabled?: boolean;
 	hint?: string;
+	search?: string;
+	pinned?: boolean;
 } & ({ run: () => void; children?: never } | { children: MenuAction[]; run?: never });
 
-/** One-choice groups add no navigation; keep their sole action inline. */
 export function inlineSingleActions(actions: readonly MenuAction[]): MenuAction[] {
 	return actions.flatMap<MenuAction>((action) => {
 		if (!action.children) return [action];
@@ -22,6 +23,7 @@ export interface MenuRequest {
 	label: string;
 	actions: MenuAction[];
 	initialIndex?: number;
+	search?: string;
 	fallbackFocus?: () => void;
 	invoker: HTMLElement;
 	x: number;
@@ -33,7 +35,6 @@ export function menuAt(invoker: HTMLElement, label: string, actions: MenuAction[
 	return { invoker, label, actions, x: rect.left, y: rect.bottom };
 }
 
-/** Flip above the origin if needed, then clamp both axes inside the viewport. */
 export function menuPosition(x: number, y: number, width: number, height: number, viewportWidth: number, viewportHeight: number) {
 	if (!Number.isFinite(x) || !Number.isFinite(y) ||
 		![width, height, viewportWidth, viewportHeight].every((size) => Number.isFinite(size) && size >= 0)) {
@@ -45,7 +46,6 @@ export function menuPosition(x: number, y: number, width: number, height: number
 	};
 }
 
-/** Right click, Menu/Shift+F10 and cancellable 500 ms long-press share one intent. */
 export function contextMenu(node: HTMLElement, open: ((invoker: HTMLElement, point?: { x: number; y: number }) => void) | undefined) {
 	let callback = open;
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -77,18 +77,13 @@ export function contextMenu(node: HTMLElement, open: ((invoker: HTMLElement, poi
 	}
 	function down(event: PointerEvent) {
 		cancel();
-		// A second contact cancels a pending press but must not release the
-		// compatibility-click guard of a menu that already opened.
+		// A second touch must not release the guard against the compatibility click of a menu that already opened.
 		if (!event.isPrimary) return;
 		pressed = false;
-		// Primary row controls opt in; form controls and secondary actions keep
-		// their own press, selection and scroll behavior.
 		if (!callback || event.pointerType === 'mouse' || event.button !== 0 ||
 			(event.target instanceof Element && event.target.closest('button, input, a, select, textarea') &&
 			 !event.target.closest('[data-context-menu-longpress]'))) return;
 		origin = { x: event.clientX, y: event.clientY };
-		// Listen beyond the row only while a press is pending: an interrupted
-		// gesture must not open a menu later, after its pointer or page left.
 		pendingListeners = [
 			listen(window, 'blur', cancel),
 			listen(document, 'visibilitychange', hidden),

@@ -1,4 +1,3 @@
-"""Issue short-lived, email-bound browser fixtures on protected staging."""
 import errno
 import hashlib
 import json
@@ -12,17 +11,9 @@ from apply_migration import SESSION_OPTIONS, ApplyError, connection_env
 from staging_apply import SECRET_ENV, StagingApplyError, normalize_url
 
 DATABASE = "nntunev2_staging"
-# A dedicated, credential-less staging admin issues the fixtures, so the
-# journey never depends on a human owner enrolling a staging passkey. It has
-# no passkey, and its reserved `.invalid` address cannot receive sign-in
-# mail, so nobody can sign in as it. Never re-promoted once demoted.
 ISSUER_ID = "staging-signup-issuer"
-# Not an address: normalize_email rejects whitespace and a missing "@", so no sign-in
-# request (magic link or otherwise) can ever name this account.
 ISSUER_EMAIL = "staging signup issuer (no sign-in)"
 SEED_MARKER = "staging-signup-issuer-seed"
-# Fixed client-side failure classes. Connection errors carry hosts, addresses
-# and role names, so only these phrases are ever echoed.
 CLIENT_FAILURES = (
     "password authentication failed", "no pg_hba.conf entry", "timeout expired",
     "could not translate host name", "certificate verify failed", "SSL",
@@ -32,11 +23,10 @@ SQL_ERROR = re.compile(r"ERROR:\s+([0-9A-Z]{5}):\s*([^\n]*)")
 
 
 class FixtureError(Exception):
-    """A fixed, value-free description of the failed check."""
+    pass
 
 
 def sql_failure(returncode, stderr):
-    """Return the SQLSTATE and primary message, never DETAIL lines or values."""
     match = SQL_ERROR.search(stderr)
     if match:
         message = "".join(ch for ch in match.group(2) if ch.isprintable())[:200]
@@ -110,10 +100,8 @@ def main():
         raise FixtureError("Expected the staging PlanetScale host")
     fixtures = [
         {"email": f"e2e-signup-{secrets.token_hex(12)}@example.test", "code": secrets.token_urlsafe(16)}
-        # Start and finish fixtures each have an independent Playwright retry.
         for _ in range(4)
     ]
-    # Mask before any database output can be echoed.
     for fixture in fixtures:
         for value in fixture.values():
             print(f"::add-mask::{value}", flush=True)
@@ -136,9 +124,7 @@ def describe(exc):
     if isinstance(exc, KeyError):
         return f"missing environment variable {exc.args[0]}"
     if isinstance(exc, (ApplyError, FixtureError, StagingApplyError)):
-        # Fixed strings or a sanitized SQL failure.
         return str(exc)
-    # Other ValueErrors (URL parsing) can quote the secret.
     return "message withheld"
 
 

@@ -1,5 +1,3 @@
-//! Version-pinned S3 GET over Worker Fetch.
-
 use std::{
     fmt::Write as _,
     io,
@@ -38,8 +36,6 @@ use crate::{
 
 const EMPTY_HASH: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-/// One independently provisioned provider and bucket. Supply a read-only S3
-/// credential with GetObjectVersion authority for the configured bucket.
 pub struct S3Reader {
     configuration: [u8; 16],
     bucket: String,
@@ -52,7 +48,6 @@ pub struct S3Reader {
 }
 
 impl S3Reader {
-    /// Accept a canonical HTTPS origin for path-style S3 addressing.
     pub fn new(
         configuration: [u8; 16],
         bucket: String,
@@ -133,7 +128,6 @@ impl S3Reader {
         })
     }
 
-    /// Read one complete immutable digest page from the configured bucket.
     pub async fn page(
         &self,
         bucket: &str,
@@ -158,7 +152,6 @@ impl S3Reader {
         }
         let version = pin.version.ok_or_else(refused)?;
         let binding = S3Binding::from_pin(bucket, version.into());
-        // The route builds this key from validated object, map and page IDs.
         let (response, abort) = self.fetch(pin.object_key, &binding, None, until).await?;
         let headers = response.headers();
         if response.status() != 200
@@ -218,7 +211,6 @@ impl S3Reader {
         // No `cache` mode: the runtime would add unsigned `cache-control`
         // and `pragma` headers, and Kofra refuses unsigned object metadata.
         init.set_signal(Some(&abort.signal()));
-        // Workers extension. Inspect the wire representation before taking its stream.
         if !Reflect::set(
             init.as_ref(),
             &"encodeResponseBody".into(),
@@ -350,8 +342,6 @@ pub(super) fn now() -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(Date::now().as_millis())
 }
 
-/// Keep one abort signal and timer from dispatch until EOF or drop, including
-/// time spent between reads while playback resolves pages or writes plaintext.
 pub(super) struct Deadline {
     controller: AbortController,
     scope: WorkerGlobalScope,
@@ -422,7 +412,6 @@ struct Body {
 
 impl ReadbackBody for S3Body {
     async fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
-        // Drop aborts a pending read and fences subsequent use after failure.
         let mut body = self.0.take().ok_or_else(refused)?;
         let count = body.read(dst).await?;
         self.0 = Some(body);
@@ -490,7 +479,6 @@ impl Drop for Body {
                 observation.abort_pending_read(read, &self.abort.controller);
             }
         }
-        // Deadline drops next, clearing its timer and aborting if still live.
     }
 }
 

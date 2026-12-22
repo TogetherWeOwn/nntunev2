@@ -1,5 +1,3 @@
-"""Hold the production API's Hyperdrive pool below its runtime login's CONNECTION LIMIT."""
-
 import os
 from pathlib import Path
 import re
@@ -24,7 +22,6 @@ def fits(live):
 
 
 def cap(env, read=provider_result, patch=provider_patch):
-    """True once the pool reads back at POOL; None when the token may not use Hyperdrive."""
     account, hyperdrive, token = (env.get(key) for key in (
         "CLOUDFLARE_ACCOUNT_ID", "PRODUCTION_API_HYPERDRIVE_ID", "CLOUDFLARE_API_TOKEN"))
     if not (valid(HEX_ID, account) and valid(HEX_ID, hyperdrive) and valid(TOKEN, token)):
@@ -39,7 +36,6 @@ def cap(env, read=provider_result, patch=provider_patch):
             except OutcomeUnknown as error:
                 if str(error) != "provider-transport":
                     raise
-                # A sent write whose response was lost may have committed: the read below decides.
             live = field(read(path, token), "origin_connection_limit")
     except Unavailable as error:
         # The production token has no Hyperdrive access; the cap persists in Cloudflare, so an
@@ -53,7 +49,7 @@ def cap(env, read=provider_result, patch=provider_patch):
 if __name__ == "__main__":
     try:
         held, reason = cap(os.environ), ""
-    except Unavailable as error:  # Fixed category text only.
+    except Unavailable as error:
         held, reason = False, f" ({error})"
     except Exception as error:
         held, reason = False, f" ({type(error).__name__})"

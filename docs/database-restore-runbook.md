@@ -92,7 +92,7 @@ forward-only (§4).
 | Bad migration applied (wrong column, bad default), data recoverable in place | Forward fix: new migration correcting it (`migrations/README.md:9`). No restore. |
 | Bad data written by app bug, rows reconstructable from logs/queues/sources | Forward fix: compensating write or re-ingest. No restore. |
 | Data deleted, corrupted, or encrypted-badly with no reconstructable source (failed migration destroyed rows, operator error dropped objects, storage-level corruption) | Restore under this runbook, then forward-converge (§4). |
-| MB mirror (`nntunev2-mb`) damaged or stale | Prefer rebuild from the upstream MusicBrainz source over PITR **[UNVERIFIED — confirm in console: MB dataset size (~100 GB target per `docs/ops.md`) may make branch-restore cheaper than full re-import; Operator confirms per incident]**. PITR only if the source rebuild path is down. |
+| MB mirror (`nntunev2-mb`) damaged or stale | Restore a backup together with a copy of the replay store at the same checkpoint, judge the pair before restarting as [replay](../containers/mb-import/README.md#live-data-feed-replay) describes, and keep the current pair to undo it. Without such a pair, re-import into a new database through the protected mirror steps and keep the old pair ([track titles](../containers/mb-import/README.md#track-titles-0105)). Replay refuses a backup or PITR restored without its store when its checkpoint differs from the current store's (`source_checkpoint_diverged` at `plan`, `checkpoint_diverged` in a run). It accepts and publishes a mirror one packet behind only while the store still holds that packet, and the gap can hide the same mismatches as a matching checkpoint, so the operator check still requires equal checkpoints. A matching checkpoint can hide a pair from opposite sides of a title release, `titles-clear` or link backfill. Replay may stop such a pair at its first cycle, at a later packet after `apply` succeeded, or never, and meanwhile lose titles or links, or keep or bring back backed-out titles, so judge every pair, its links included, as replay describes and stop where it says. |
 | Unsure whether data is reconstructable | Treat as forward-fix lane first; open the restore authorization in parallel but do not execute §3 until reconstruction is ruled out in writing. |
 
 ## 2. Before anything: triage and freeze (no writes)
@@ -174,8 +174,8 @@ forward-only (§4).
    until the per-database runner/record prerequisite (§2 step 3) lands.
 5. **Verify app envelopes before cutover.** Reconcile read-only counts on the isolated target to the expected forward-converged snapshot.
    Record matched zero; never infer zero from an empty export. Use approved verifiers to open each envelope at its stored KEK version and seal-time context:
-   `track_sources` ([offsite drill §4b, step 4](offsite-backup-runbook.md#4b-staging-leg--restore-into-an-isolated-environment)),
-   active Subsonic tokens (`subsonic_auth.rs`), and retained admin originals (`ingest_originals`, `admin_ingest.rs`).
+   `track_sources` ([offsite drill §4b, step 4](offsite-backup-runbook.md#4b-staging-leg--restore-into-an-isolated-environment))
+   and retained admin originals (`ingest_originals`, `admin_ingest.rs`).
    Record counts and outcomes only (§6); hold on query or export errors, mismatches, or missing or failed verification.
    **Separately verify serving-key readiness, before or after purge.** Before repointing, use an approved check on the intended Worker build, environment, and key bindings to prove its runtime selects the expected current write version and that the loaded key matches the approved recovery keyring for that version.
    To prove the match, use the runtime key lookup to open a retained envelope already verified with that recovery key, or, if none uses the current version, a disposable test envelope sealed with that recovery key in isolation. Do not write the test envelope to the restored data or expose key material.

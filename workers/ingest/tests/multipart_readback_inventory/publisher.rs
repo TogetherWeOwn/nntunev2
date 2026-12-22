@@ -117,7 +117,6 @@ async fn publisher_fixture(with_outcome: bool) {
         stage_completed_candidate(tx, &intent, SCOPE, &verified, RETAIN_UNTIL).await
     };
     let mut tx = writer.transaction().await.unwrap();
-    // Append succeeds internally, but winner staging lacks its exact envelope.
     assert_eq!(stage(&mut tx).await, Err(MissingOrFenced));
     assert!(tx.query_opt(INVENTORY, &[&map]).await.unwrap().is_none());
     tx.commit().await.unwrap();
@@ -151,7 +150,6 @@ async fn publisher_fixture(with_outcome: bool) {
     tx.rollback().await.unwrap();
 
     let mut tx = writer.transaction().await.unwrap();
-    // Count an actual winner insert even when the staging savepoint rolls back.
     tx.batch_execute(
         "CREATE TEMP SEQUENCE retention_insert_attempt;
          CREATE FUNCTION pg_temp.wait_for_retention_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -194,7 +192,6 @@ async fn publisher_fixture(with_outcome: bool) {
         .is_none());
     tx.rollback().await.unwrap();
 
-    // The underlying guard must reject mismatched pre-existing pins and preserve them.
     let mut tx = writer.transaction().await.unwrap();
     tx.execute(
         "INSERT INTO public.storage_digest_inventory_intents VALUES ($1::text::uuid, 'other', $2)",
@@ -300,8 +297,6 @@ async fn publisher_fixture(with_outcome: bool) {
     assert!(!admitted);
     catalogue::exercise(&observer, &mut writer, &mut contender, &fixture, &intent).await;
 
-    // A padding block keeps the audio valid and makes the wire image span
-    // three parts. The completed control below publishes this same FLAC.
     let padding = 2 * PART_BYTES - FLAC.len() - 4;
     let mut padded = FLAC[..42].to_vec();
     padded[4] = 0;
@@ -433,7 +428,6 @@ async fn publisher_fixture(with_outcome: bool) {
     });
     auto_publish::exercise(&observer, &mut writer, &mut contender, &objects, committed).await;
 
-    // Read the single-track review publication after its committed retry.
     let readback = observer.transaction().await.unwrap();
     let track: String = readback
         .query_one(
@@ -458,7 +452,6 @@ async fn publisher_fixture(with_outcome: bool) {
         "fixture must attach the published track reference"
     );
 
-    // Let the catalogue choose the current version without an expected pin.
     let row = readback
         .query_typed_one(
             include_str!("../../../api/src/private_catalogue_read.sql"),

@@ -39,11 +39,12 @@ test('search, open a release and request a missing track', async ({ page, origin
 	await expect(page.getByRole('heading', { level: 2, name: 'Glass Harbor' })).toBeFocused();
 	await page.getByRole('button', { name: 'Request: Glass Tide' }).click();
 	await expect(page.getByRole('status').filter({ hasText: 'Requested “Glass Tide”' })).toBeVisible();
-	const list = page.getByRole('list', { name: 'Your track requests' });
-	await expect(list.getByRole('listitem')).toHaveCount(6);
-	await expect(list.getByRole('listitem').filter({ hasText: 'Velvet Static' }).getByRole('link', { name: 'Velvet Static' })).toHaveAttribute('href', '/library?album=Velvet+Static');
-	await expect(list.getByRole('listitem').filter({ hasText: 'Glass Harbor' })).toContainText('Fetching');
-	await expect(list.getByRole('button', { name: 'Retry Night Train to Bergen' })).toBeVisible();
+	const table = page.getByRole('table', { name: 'Your track requests' });
+	const rows = table.locator('tbody').getByRole('row');
+	await expect(rows).toHaveCount(6);
+	await expect(rows.filter({ hasText: 'Velvet Static' }).getByRole('link', { name: 'Velvet Static' })).toHaveAttribute('href', '/library?album=Velvet+Static');
+	await expect(rows.filter({ hasText: 'Glass Harbor' })).toContainText('Fetching');
+	await expect(table.getByRole('button', { name: 'Retry Night Train to Bergen' })).toBeVisible();
 	const { violations } = await new AxeBuilder({ page }).analyze();
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
 });
@@ -80,7 +81,7 @@ for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 },
 		await page.getByRole('button', { name: 'Back to results' }).click();
 		await page.getByRole('searchbox').fill('');
 		await page.reload();
-		await expect(page.getByRole('list', { name: 'Your track requests' })).toBeVisible();
+		await expect(page.getByRole('table', { name: 'Your track requests' })).toBeVisible();
 		await shot('list');
 		await installRequestMocks(page, { requests: myRequests, quota: { limit: 5, used: 5, remaining: 0, resets_at: Date.UTC(2026, 11, 31) / 1000 } });
 		await page.reload();

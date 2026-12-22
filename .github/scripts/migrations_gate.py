@@ -18,15 +18,22 @@ MIGRATIONS = Path("migrations")
 NUMBERED_SQL = re.compile(r"^(\d{4})_.+\.sql$")
 NUMBER_PREFIX = re.compile(r"^(\d{4})_")
 VALID_TARGETS = {"app", "mirror"}
-# Migrations numbered at or below this predate the search_path convention
-# (migrations/README.md) and are manifest-pinned without a header; every
-# new migration above it must open with SEARCH_PATH_HEADER.
 SEARCH_PATH_CUTOFF = 30
 SEARCH_PATH_HEADER = "SET search_path = public, pg_catalog;"
+# Production's runtime login is granted table by table. Tables before 0084 were
+# granted at launch, outside the migrations.
+RUNTIME_GRANT_CUTOFF = 84
+RUNTIME_ROLE = "nntune_launch_runtime"
+SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
+CREATE_TABLE = re.compile(
+    r"\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w.\"]+)", re.I
+)
+DROP_TABLE = re.compile(r"\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([\w.\",\s]+?)\s*(?:CASCADE|RESTRICT)?\s*;", re.I)
+GRANT_ON = re.compile(r"\bGRANT\s[^;]*?\bON\s+(?:TABLE\s+)?([^;]*?)\s+TO\s+([^;]*);", re.I)
 
 
 class GateError(Exception):
-    """A usage, repository, or manifest parsing error."""
+    pass
 
 
 def git(root, *args, text=True):
@@ -84,12 +91,6 @@ def strip_leading_trivia(text):
 
 
 def has_search_path_header(data):
-    """Whether raw migration bytes open with the exact SET header statement.
-
-    Leading comments and blank lines may precede the header; nothing
-    executable may. The match is byte-exact by decision (TWO-1923): the
-    header is one canonical string, not a pattern.
-    """
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -118,10 +119,6 @@ def load_manifest(root):
         filename = entry["file"]
         if Path(filename).name != filename or filename in {".", ".."}:
             raise GateError(f"{MANIFEST} entry {index} file must be a migration filename")
-        # Optional rename history: the production ledger records a migration
-        # under the name it was applied with, so a file renumbered before
-        # merge keeps its original name+sha here for the schema gate to
-        # recognise (docs/ops.md, "Migrations").
         renamed_from = entry.get("renamed_from", [])
         if not isinstance(renamed_from, list) or any(
             not isinstance(item, dict) for item in renamed_from
@@ -213,8 +210,6 @@ def check_manifest(root):
             report("checksum", filename, "sha256 does not match the migration contents")
             violations += 1
 
-    # Rename aliases must be unambiguous: an old name can satisfy exactly
-    # one entry, and can never collide with a current migration name.
     alias_owners = {}
     for entry in entries:
         for alias in entry.get("renamed_from", []):
@@ -226,10 +221,6 @@ def check_manifest(root):
                 report("bad-rename", alias_file, "renamed_from sha256 must be lowercase hex")
                 violations += 1
             elif alias["sha256"] != entry["sha256"]:
-                # Renames must be byte-identical: a different sha would let
-                # the schema gate certify content that was never applied
-                # (the applied row carries the original bytes' sha). Edit
-                # nothing when renumbering — not even the header comment.
                 report("bad-rename", alias_file, "renamed_from sha256 must equal the entry sha256 (byte-identical renames only)")
                 violations += 1
             if alias_file in manifest_files:
@@ -357,9 +348,6 @@ def check_drift(root, base_ref):
             current_entry = current_entries.get(filename)
             manifest_changed = (previous is None) != (current_entry is None)
             if previous is not None and current_entry is not None:
-                # renamed_from is staging-apply history, not migration
-                # content: recording it never counts as editing an
-                # applied migration.
                 manifest_changed = manifest_changed or (
                     previous.get("target") != current_entry.get("target")
                     or (not contents_changed and previous.get("sha256") != current_entry.get("sha256"))
@@ -368,13 +356,6 @@ def check_drift(root, base_ref):
                 report("applied-edited", filename, f"manifest target or checksum differs from base {base_ref}")
                 violations += 1
             if previous is not None and current_entry is not None:
-                # renamed_from is append-only history: additions record
-                # a new pre-merge rename, but removing or altering an
-                # existing (file, sha256) pair would orphan the row a
-                # database already recorded under that original name,
-                # and the schema gate would then fail closed on a
-                # manifest-only edit. Compare as (file, sha256) pairs,
-                # so changing an alias's sha counts as removal too.
                 previous_aliases = {
                     (alias["file"], alias["sha256"])
                     for alias in previous.get("renamed_from", [])
@@ -401,6 +382,51 @@ def check_drift(root, base_ref):
     return violations
 
 
+def table_names(text):
+    names = set()
+    for name in text.split(","):
+        name = name.strip().replace('"', "")
+        names.add(name.removeprefix("public."))
+    return names
+
+
+def check_runtime_grants(root):
+    created = {}
+    granted = set()
+    dropped = set()
+    for entry in load_manifest(root):
+        path = root / MIGRATIONS / entry["file"]
+        if entry["target"] != "app" or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            sql = SQL_COMMENT.sub("", path.read_text(encoding="utf-8", errors="replace"))
+        except OSError as exc:
+            raise GateError(f"cannot read {path}: {exc}") from exc
+        match = NUMBER_PREFIX.match(entry["file"])
+        if match and int(match.group(1)) >= RUNTIME_GRANT_CUTOFF:
+            for table in CREATE_TABLE.finditer(sql):
+                for name in table_names(table.group(1)):
+                    created.setdefault(name, entry["file"])
+        for grant in GRANT_ON.finditer(sql):
+            if RUNTIME_ROLE in grant.group(2):
+                granted |= table_names(grant.group(1))
+        for drop in DROP_TABLE.finditer(sql):
+            dropped |= table_names(drop.group(1))
+
+    violations = 0
+    for name, filename in sorted(created.items()):
+        if name in granted or name in dropped:
+            continue
+        report(
+            "runtime-grant",
+            filename,
+            f"public.{name} has no GRANT to {RUNTIME_ROLE}, so production answers 503; "
+            "copy the DO $grant$ block from 0092_member_hidden.sql",
+        )
+        violations += 1
+    return violations
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
@@ -416,6 +442,7 @@ def main(argv=None):
         if not root.is_dir():
             raise GateError(f"repository root is not a directory: {root}")
         violations = check_manifest(root)
+        violations += check_runtime_grants(root)
         if args.base_ref:
             violations += check_drift(root, args.base_ref)
         return 1 if violations else 0

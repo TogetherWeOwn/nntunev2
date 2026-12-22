@@ -1,24 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-/**
- * DEMOFIND — test-only acceptance handoff, test/demo-queue-filter-acceptance.
- * Protected test bank: this file and tests/demo-queue-filter.acceptance.spec.ts.
- * Builder-owned implementation (NOT protected tests): queueFilter.ts,
- * PlayerQueue.svelte, and ../../routes/demo/player/+page.svelte. Extract one
- * matchesQueueQuery(track, query) export from queueFilter.ts and have BOTH
- * consumers use it. Do not alter PlayerQueue behavior or its existing suites.
- *
- * Offline setup: pnpm --dir apps/web install --offline --frozen-lockfile --prod=false
- * Focused RED/GREEN: pnpm --dir apps/web exec vitest run src/lib/player/demoQueueFilter.acceptance.test.ts
- * Regression: pnpm --dir apps/web exec vitest run src/lib/player/playerQueue.filter.acceptance.test.ts
- * Browser instructions and state-isolation contract: companion spec header.
- * JSON lines: case_id, expected, actual, status, error_code, next_action.
- * A missing export is an ASSERTION failure, not an import/collection error.
- * Each vector names a realistic break: normalization, wrong field, ID leakage,
- * missing fallback, regex interpretation, Unicode handling or input mutation.
- * Builder owns the combined GREEN PR; no intentionally RED-only ready PR.
- */
-
 type MatchTrack = { id: string; title: string; artist?: string };
 type Matcher = (track: MatchTrack, query: string) => boolean;
 const modules = import.meta.glob<{ matchesQueueQuery?: Matcher }>('./queueFilter.ts', { eager: true });

@@ -1,12 +1,4 @@
 <script lang="ts">
-	/**
-	 * An empty list: an icon, a bold one-line title, one muted sentence and one pill button or link.
-	 *
-	 * icon     an `Icon` name
-	 * title    "Songs you like will appear here"
-	 * hint     "Save songs by tapping the heart."
-	 * action   { label, href } renders a link; { label, onclick } renders a button
-	 */
 	import Icon from '../design/Icon.svelte';
 	import type { IconName } from '../design/icons.js';
 

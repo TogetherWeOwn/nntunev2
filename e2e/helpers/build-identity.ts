@@ -1,29 +1,5 @@
-/**
- * Deployed-build identity assertion for exact-head journey evidence.
- *
- * Builds bake their commit SHA into `GET /api/build`
- * (`apps/web/src/lib/build.ts` via `vite.config.ts`, sourced from
- * `BUILD_SHA` / `GITHUB_SHA` at build time). The journey proves the serving
- * build is the expected one by comparing that baked identity with the SHA
- * the caller expects (production's push-triggered deploy, or an operator
- * checking a preview) — never with a local source checkout (`git rev-parse`
- * would prove what is checked out, not what is serving).
- *
- * Pure except for `expectedPromotionSha`, which reads `process.env`.
- * Nothing here skips: callers skip pre-deploy on `STAGING_BASE_URL`, and
- * once a target is configured every gap below throws by name.
- */
-
 const SHA40 = /^[0-9a-f]{40}$/;
 
-/**
- * Read the SHA the caller expects the target to be serving.
- *
- * The value arrives as `EXPECTED_BUILD_SHA`, set by whoever runs this
- * journey against a deployed target. It must be a 40-char lowercase hex
- * SHA. Missing, empty or malformed values throw naming the variable — a
- * configured run without an expected SHA can never pass silently.
- */
 export function expectedPromotionSha(context: string): string {
   const raw = (process.env.EXPECTED_BUILD_SHA || '').trim();
   if (!raw) {
@@ -42,16 +18,6 @@ export function expectedPromotionSha(context: string): string {
   return raw;
 }
 
-/**
- * Pull the deployed build SHA out of a `GET /api/build` body.
- *
- * The surface returns exactly `{ sha }`, where `sha` is a 40-char lowercase
- * hex commit SHA or the explicit string `"unknown"` when the build carried
- * no identity. Extra keys, a missing key, non-JSON or a null/empty sha throw
- * naming the gap — drift fails by name instead of passing silently. The
- * returned value may be `"unknown"`: callers pass it to
- * `assertDeployedBuildMatchesPromotion`, which fails it by name.
- */
 export function extractDeployedSha(bodyText: string, context: string): string {
   let parsed: unknown;
   try {
@@ -86,14 +52,6 @@ export function extractDeployedSha(bodyText: string, context: string): string {
   return sha;
 }
 
-/**
- * Fail unless the deployed build SHA equals the promotion SHA.
- *
- * Passes only when both are 40-char lowercase hex and strictly equal.
- * An `"unknown"` deployed identity, a malformed deployed value, a malformed
- * expected value, or any mismatch throws naming the gap with both SHAs
- * (commit SHAs are public, never secrets) — never skip-green.
- */
 export function assertDeployedBuildMatchesPromotion(
   deployedSha: string,
   expectedSha: string,
@@ -130,32 +88,12 @@ export function assertDeployedBuildMatchesPromotion(
   }
 }
 
-/**
- * Outcome of the same-run `staging-api` job, as `API_DEPLOY_OUTCOME`
- * (set by whoever runs this journey, when the API was not redeployed this
- * run). Empty when the caller does not wire it; the API verdict then stays
- * strict.
- */
 export function apiDeployOutcome(): string {
   return (process.env.API_DEPLOY_OUTCOME || '').trim();
 }
 
-/**
- * `staging-api` outcomes meaning this run did not redeploy the API on
- * purpose: the job was skipped (no api changes / gate) or staging is not
- * wired. The serving API is then an earlier build and may legitimately
- * differ from head; the verdict says so instead of claiming web=API=head.
- */
 const API_NOT_REDEPLOYED: ReadonlySet<string> = new Set(['skipped', 'unconfigured']);
 
-/**
- * Pull the API Worker build SHA out of a `GET /healthz` body.
- *
- * The Worker returns exactly `{ ok: true, build_sha }`, where `build_sha` is
- * a 40-char lowercase hex SHA or `"unknown"`. A body of exactly `{ ok: true }`
- * is an API build that predates identity reporting and returns `null`
- * (the verdict decides whether that is acceptable). Anything else throws.
- */
 export function extractApiBuildSha(bodyText: string, context: string): string | null {
   let parsed: unknown;
   try {
@@ -193,18 +131,6 @@ export function extractApiBuildSha(bodyText: string, context: string): string | 
   return body.build_sha;
 }
 
-/**
- * Verdict for the API Worker identity against the promotion SHA.
- *
- * - `staging-api` deployed this run (or the outcome is not wired): strict.
- *   The API must report exactly the promotion SHA; absent, `"unknown"`,
- *   malformed or different throws by name.
- * - `staging-api` skipped/unconfigured: the API was not redeployed, so a
- *   different SHA is legitimate. Always returns `sameBuild: false` (even on
- *   an equal SHA) with a note the caller logs and annotates — never a
- *   silent pass, never a web=API claim.
- * - Any other outcome (failed, cancelled, unexpected): throws.
- */
 export function assertApiBuildMatchesPromotion(
   apiSha: string | null,
   expectedSha: string,
@@ -213,8 +139,6 @@ export function assertApiBuildMatchesPromotion(
 ): { sameBuild: boolean; note: string } {
   const shown = apiSha ?? '(absent)';
   if (API_NOT_REDEPLOYED.has(outcome)) {
-    // Never same-run evidence, even when an earlier API deploy happens to
-    // report the same SHA (for example a same-SHA rerun).
     return {
       sameBuild: false,
       note:
@@ -264,15 +188,6 @@ export function assertApiBuildMatchesPromotion(
   return { sameBuild: true, note: '' };
 }
 
-/**
- * Turn one `GET /healthz` response into the API identity verdict.
- *
- * When `staging-api` did not redeploy (skipped/unconfigured), a non-200
- * answer (no API Worker route, so the web catch-all answers) records "no
- * API identity" without claiming web=API=head. Every other outcome needs
- * HTTP 200 with the exact `{ ok, build_sha }` shape, judged by
- * `assertApiBuildMatchesPromotion`.
- */
 export function resolveApiIdentity(
   status: number,
   bodyText: string,

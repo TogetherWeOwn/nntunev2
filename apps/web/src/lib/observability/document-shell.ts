@@ -1,3 +1,4 @@
+import { withProtectedPlayerCsp } from '../security/headers.js';
 import { webAnalyticsBeacon, withWebAnalytics } from './web-analytics.js';
 import { finishWebRequest, startWebRequest } from './web-request.js';
 
@@ -7,7 +8,8 @@ export function serveDocumentShell(
 	request: Request,
 	shells: Record<string, DocumentShell>,
 	buildSha: string,
-	analyticsToken: string | undefined
+	analyticsToken: string | undefined,
+	protectedPlayer?: string
 ): Response | undefined {
 	if (request.method !== 'GET' && request.method !== 'HEAD') return;
 	const path = new URL(request.url).pathname;
@@ -19,7 +21,7 @@ export function serveDocumentShell(
 	const response = new Response(body, {
 		headers: {
 			'content-type': 'text/html; charset=utf-8',
-			'content-security-policy': shell.csp,
+			'content-security-policy': withProtectedPlayerCsp(shell.csp, protectedPlayer),
 			'cache-control': 'no-cache'
 		}
 	});

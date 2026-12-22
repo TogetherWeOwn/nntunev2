@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Bounded PR API snapshot collection: strict projection, brackets and budgets."""
 import contextlib
 import copy
 import io
@@ -42,7 +41,6 @@ def files(count, start=0, prefix="docs"):
 
 
 class Script:
-    """Ordered fake for snapshot.request; exceptions in the script are raised."""
 
     def __init__(self, *items):
         self.items, self.paths = list(items), []
@@ -56,10 +54,6 @@ class Script:
 
 
 class GitCase(unittest.TestCase):
-    """Real Git topology: B0 (fixture base) with child B1 on main and H on a side branch.
-
-    Reuses the real fixture's setup/helpers without inheriting its test methods.
-    """
     git = rename_fixture.GitFixture.git
     commit = rename_fixture.GitFixture.commit
     write = rename_fixture.GitFixture.write
@@ -229,7 +223,6 @@ class Collect(GitCase):
         self.assertEqual(script.paths, [
             "repos/o/r/pulls/7", "repos/o/r/pulls/7/files?per_page=100&page=1",
             "repos/o/r/pulls/7/files?per_page=100&page=2", "repos/o/r/pulls/7"])
-        # Non-migration records survive; only the three evidence keys are projected.
         self.assertEqual(pages[0][0], {"filename": "docs/f0.md", "status": "modified"})
         self.assertEqual(sum(len(p) for p in pages), 101)
         self.assertEqual(evidence["attempt"], 1)
@@ -294,7 +287,6 @@ class Collect(GitCase):
                 script = self.fails("not a descendant", opening, files(1), closing,
                                     closing, files(1), closing)
                 self.assertEqual(len(script.paths), 3)
-        # A count mismatch alone can retry, but cannot erase the prior B2 sample.
         changed_count = copy.deepcopy(b2)
         changed_count["changed_files"] = 2
         script = self.fails("not a descendant", b2, files(1), changed_count,
@@ -317,7 +309,6 @@ class Collect(GitCase):
             with self.subTest(kw):
                 bad = meta(base=self.base, head=self.head, **kw)
                 good = meta(base=self.base, head=self.head)
-                # Retargeting in the closing bracket must not be retried away.
                 script = self.fails(pattern, good, [], bad, *[good, [], good] * 2)
                 self.assertEqual(len(script.paths), 3)
 
@@ -390,7 +381,6 @@ class Collect(GitCase):
         forged = [{"filename": "migrations/0002_other.sql", "status": "added"}]
         for records, ok in ((honest, True), (forged, False)):
             with self.subTest(ok=ok):
-                # Both bracketed collections succeed with identical counts; only Git decides.
                 (pages, evidence), _ = self.collect(*self.one_page(records))
                 coverage = history.api_coverage(
                     json.dumps(pages), json.dumps(evidence["before"]), self.base, self.head)
@@ -495,7 +485,6 @@ class SnapshotAndResume(GitCase):
                 snapshot.resumed_budget(text)
 
 class PreparedCLI(unittest.TestCase):
-    """Exercise opt-in support directly; the staging workflow stays on its old caller."""
     setUp = rename_fixture.GitFixture.setUp
     git = rename_fixture.GitFixture.git
     commit = rename_fixture.GitFixture.commit
@@ -605,7 +594,7 @@ class PreparedCLI(unittest.TestCase):
         self.commit("birth")
         self.rename("0001_old.sql", "0002_final.sql", edit=True)
         advanced = self.git("rev-parse", "HEAD")
-        entries = self.entries()  # Deliberately omit the event-range edge.
+        entries = self.entries()
         (self.root / "migrations/manifest.toml").write_text(rename_fixture.manifest(entries))
         head = self.commit("missing source history")
         records = [{"filename": "migrations/manifest.toml", "status": "modified"}]

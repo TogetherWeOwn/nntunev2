@@ -1,12 +1,3 @@
-//! HTTP surface for missing-track requests (`crate::track_requests`).
-//!
-//! Dispatch reaches these handlers only while `Config::track_requests` is
-//! on; off, every path below is the plain unknown-path 404. Member routes
-//! are cookie-session only (a presented bearer is the plain 404, like the
-//! listen-history controls), except create and the member list, which also
-//! take a `requests:write` key. Admin routes reuse `authenticate_admin`, so
-//! the admin namespace stays non-enumerable.
-
 use super::*;
 use crate::track_requests::{
     self as tr, Allowance, CreateOutcome, PlanFeatureOutcome, RequestStatus, StatusOutcome,
@@ -24,13 +15,12 @@ pub(super) const ADMIN_PATH: &str = "/v1/admin/track-requests";
 pub(super) const ADMIN_ITEM_PREFIX: &str = "/v1/admin/track-requests/";
 pub(super) const ADMIN_PLAN_FEATURES_PATH: &str = "/v1/admin/plan-features";
 pub(super) const ADMIN_PLAN_FEATURE_PREFIX: &str = "/v1/admin/plan-features/";
+pub(super) const ADMIN_USAGE_PREFIX: &str = "/v1/admin/track-request-usage/";
 
 const SEARCHES_PER_MINUTE: u64 = 30;
 const CREATES_PER_MINUTE: u64 = 20;
 const SEEDS_PER_MINUTE: u64 = 30;
 const SEED_KEY_MIN_LEN: usize = 32;
-/// Member-read sweeps per member per minute (each scans the shared
-/// ledger for that member's open requests).
 const SWEEPS_PER_MINUTE: u64 = 4;
 
 #[derive(Deserialize)]
@@ -57,7 +47,6 @@ struct CreateBody {
 struct StatusBody {
     status: String,
     expected_status: String,
-    /// The request revision the page last saw.
     expected_revision: u64,
 }
 
@@ -65,9 +54,7 @@ struct StatusBody {
 #[serde(deny_unknown_fields)]
 struct PlanFeatureBody {
     enabled: bool,
-    /// -1 is unlimited; null reads as 0.
     monthly_quota: Option<i32>,
-    /// The plan feature revision the page last saw (0 for no row).
     expected_revision: u64,
 }
 
@@ -89,11 +76,9 @@ fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
 }
 
 fn owner_matches(config: &Config, user_id: &str, admin: bool) -> bool {
-    // Paid mode opens requests to members only; admin routes stay owner-only.
     if config.track_requests_paid && !admin {
         return true;
     }
-    // The native handler harness also exercises the dormant legacy policies.
     #[cfg(test)]
     if config.track_requests_owner.is_none() {
         return true;
@@ -101,12 +86,6 @@ fn owner_matches(config: &Config, user_id: &str, admin: bool) -> bool {
     admin && config.track_requests_owner.as_deref() == Some(user_id)
 }
 
-/// The caller's id, their session (`None` for a key) and their allowance
-/// (`None` = not eligible). `bearer` is the user of a key the scope gate
-/// already admitted. Every route checks the role first, then requires the
-/// page's session binding of a cookie caller. A service account files as
-/// itself under `SERVICE_ACCOUNT_MONTHLY_REQUESTS`: its internal plan has no
-/// plan feature row.
 async fn member<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -149,34 +128,39 @@ where
         let limit = ctx.cfg.service_account_requests;
         return Ok((user_id, claims, Some(Allowance::Service { limit })));
     }
-    let subscription = ctx
-        .store
-        .live_subscription(&user_id)
-        .await
-        .map_err(|_| internal())?;
+    let allowance = paid_allowance(ctx, &user_id).await?;
+    Ok((user_id, claims, allowance))
+}
+
+async fn paid_allowance<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    user_id: &str,
+) -> Result<Option<Allowance>, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let subscription = ctx.store.live_subscription(user_id).await;
+    let subscription = subscription.map_err(|_| internal())?;
     let effective = crate::billing::resolve_effective_plan(
         subscription.as_ref().map(|row| row.as_view()),
         i64::try_from(ctx.now).unwrap_or(i64::MAX),
     );
     if !effective.entitled {
-        return Ok((user_id, claims, None));
+        return Ok(None);
     }
-    let features = ctx
-        .store
-        .track_request_plan_features()
-        .await
-        .map_err(|_| internal())?;
-    let allowance = tr::allowance(false, &effective, &features);
-    Ok((user_id, claims, allowance))
+    let features = ctx.store.track_request_plan_features().await;
+    let features = features.map_err(|_| internal())?;
+    Ok(tr::allowance(false, &effective, &features))
 }
 
-/// Spent units, the spendable limit (`None`: unlimited) and the window
-/// end for a caller with `allowance`.
 async fn spend_state<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     user_id: &str,
     allowance: Allowance,
-) -> Result<(u32, Option<u32>, u64), Response>
+) -> Result<(u32, Option<u32>, (u64, u64)), Response>
 where
     S: Store + SingleUseStore,
     M: Mailer,
@@ -195,11 +179,9 @@ where
         }
         _ => None,
     };
-    Ok((used, limit, window.1))
+    Ok((used, limit, window))
 }
 
-/// Eligible member with a parsed JSON object body and a rate slot claimed
-/// under the deletion fence (a fenced account claims none).
 pub(super) async fn eligible_post<S, M, D, N, T>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -241,9 +223,6 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    // Best effort and throttled per member: a skipped or failed sweep
-    // leaves requests open until a later read or the admin queue sweeps;
-    // it never hides the caller's list.
     if let Ok(Some(true)) = ctx
         .store
         .reserve_member_rate_limit(
@@ -259,7 +238,6 @@ where
     }
 }
 
-/// The user's newest requests with their member-visible stage and fulfilment.
 async fn request_list<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     user_id: &str,
@@ -273,8 +251,6 @@ where
     let Ok(rows) = ctx.store.member_track_requests(user_id).await else {
         return Err(internal());
     };
-    // Members never see `revision`: its count would reveal moderation
-    // history. Only the admin queue carries it.
     let mut requests = serde_json::json!(rows);
     let mut progress = match ctx.store.owner_request_progress(user_id).await {
         Ok(progress) => progress,
@@ -298,9 +274,6 @@ where
     Ok(requests)
 }
 
-/// `GET /v1/me/track-requests` — eligibility, this month's quota, the
-/// caller's requests and the session binding the page's writes must echo.
-/// Ineligible callers still see their past requests.
 pub(super) async fn me<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -321,7 +294,7 @@ where
     let quota = match allowance {
         None => serde_json::Value::Null,
         Some(allowance) => {
-            let (used, limit, resets_at) = match spend_state(ctx, &user_id, allowance).await {
+            let (used, limit, (_, resets_at)) = match spend_state(ctx, &user_id, allowance).await {
                 Ok(state) => state,
                 Err(resp) => return resp,
             };
@@ -346,7 +319,6 @@ where
     )
 }
 
-/// `POST /v1/track-requests/search` — mirror releases by title or artist.
 pub(super) async fn search<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -380,8 +352,6 @@ where
     }
 }
 
-/// `POST /v1/track-requests/release` — one mirror release with each
-/// track's availability and request state for the caller.
 pub(super) async fn release<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -425,22 +395,31 @@ where
         Ok(states) => states,
         Err(_) => return internal(),
     };
-    // Playable, not merely held: the page and this list must agree.
     let recordings: Vec<&str> = targets[1..].iter().map(|(_, mbid)| mbid.as_str()).collect();
     let playable = match available_recordings(ctx.store, ctx.cfg, &user_id, None, &recordings).await
     {
         Ok(playable) => playable,
         Err(_) => return internal(),
     };
+    let kind = crate::catalogue_detail::Kind::ReleaseGroup;
+    let page = ctx.store.catalogue_page(kind, &release.mbid, None).await;
+    let playable: std::collections::HashSet<String> = match page {
+        Ok(Some(crate::catalogue_detail::Page::Album(page))) => page.playable_tracks(&playable),
+        _ => recordings
+            .iter()
+            .filter(|m| playable.contains(m))
+            .map(|m| m.to_string())
+            .collect(),
+    };
     let all_playable =
-        !recordings.is_empty() && recordings.iter().all(|mbid| playable.contains_key(*mbid));
+        !recordings.is_empty() && recordings.iter().all(|mbid| playable.contains(*mbid));
     let state_of = |kind: TargetKind, mbid: &str| {
         states
             .iter()
             .find(|state| state.kind == kind.as_str() && state.mbid == mbid)
             .map(|state| {
                 let available = match kind {
-                    TargetKind::Recording => playable.contains_key(mbid),
+                    TargetKind::Recording => playable.contains(mbid),
                     TargetKind::Release => state.available || all_playable,
                 };
                 serde_json::json!({
@@ -479,10 +458,6 @@ where
     )
 }
 
-/// `POST /v1/track-requests` — request a recording or release, or join
-/// its open request. Quota is enforced in the store transaction. A cookie
-/// caller needs the session binding the summary read returned; a
-/// `requests:write` key needs none.
 pub(super) async fn create<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -516,8 +491,6 @@ where
     queue_request(ctx, &user_id, allowance, &body).await
 }
 
-/// Resolves the target in the mirror and files `user_id`'s request, or
-/// joins the open one. Shared by the member route and the seed route.
 async fn queue_request<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     user_id: &str,
@@ -536,7 +509,6 @@ where
     if !crate::catalogue::is_catalogue_mbid(&body.mbid) {
         return validation_failed("mbid must be a MusicBrainz id");
     }
-    // Lowercase canonical form: the queue dedupes on the exact text.
     let mbid = body.mbid.to_ascii_lowercase();
     let target = match ctx.store.track_request_target(kind, &mbid).await {
         Ok(Some(target)) => target,
@@ -583,8 +555,6 @@ where
     )
 }
 
-/// True when the presented bearer is the seed key. Both sides are hashed
-/// first so neither the compare nor the length leaks through timing.
 pub(crate) fn seed_key_matches(configured: &str, authorization: Option<&str>) -> bool {
     use sha2::{Digest, Sha256};
     use subtle::ConstantTimeEq;
@@ -598,9 +568,6 @@ pub(crate) fn seed_key_matches(configured: &str, authorization: Option<&str>) ->
     configured.len() >= SEED_KEY_MIN_LEN && bool::from(a.ct_eq(&b))
 }
 
-/// The configured owner when the request carries the seed key. Anything
-/// else (no key setting, a wrong bearer, a non-admin or deleting owner) is
-/// the plain unknown-path 404.
 pub(super) async fn seed_owner<'a, S, M, D, N>(
     ctx: &'a Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -631,10 +598,6 @@ where
     }
 }
 
-/// `POST /v1/internal/track-requests` — the seed feeder files a request
-/// as the configured owner, through the same queue the owner's page uses.
-/// Authenticated by the `REQUEST_SEED_KEY` Worker secret alone. Repeats
-/// join the open request, so the call is idempotent.
 pub(super) async fn seed<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -661,8 +624,6 @@ where
     }
 }
 
-/// `GET /v1/internal/track-requests` — the owner's newest requests with
-/// their stage and fulfilment, so the feeder can see which albums failed.
 pub(super) async fn seed_status<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -688,9 +649,6 @@ struct RetryBody {
     expected_version: u64,
 }
 
-/// `POST /v1/internal/track-requests/retry` — the seed key requeues one of
-/// the owner's failed or parked requests, with the `retry_version` the
-/// seed status listed. Same effect as the owner's retry button.
 pub(super) async fn seed_retry<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -740,7 +698,6 @@ pub(super) async fn retry<S: Store + SingleUseStore, M: Mailer, D: Dialer, N: As
         Ok(parts) => parts,
         Err(resp) => return resp,
     };
-    // Paid members pass the owner gate; retry stays the owner's alone.
     if ctx.cfg.track_requests_owner.as_deref() != Some(user_id.as_str()) {
         return not_found();
     }
@@ -758,9 +715,6 @@ pub(super) async fn retry<S: Store + SingleUseStore, M: Mailer, D: Dialer, N: As
     }
 }
 
-/// `GET /v1/admin/track-requests` — the queue, open first, with the
-/// session binding the page's admin writes must echo. The custom binding
-/// header keeps its sweep out of reach of a cross-site navigation.
 pub(super) async fn admin_list<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -780,9 +734,6 @@ where
     if let Err(resp) = require_session_binding(&claims, expected) {
         return resp;
     }
-    // Gated like the admin writes, with the sweep and the queue read in
-    // that one transaction: a deletion-fenced or demoted admin gets the
-    // plain 404 and sweeps nothing, and a failed check fails closed.
     match ctx
         .store
         .admin_track_requests(&claims.user_id, ctx.now)
@@ -804,8 +755,6 @@ fn valid_request_id(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// `PUT /v1/admin/track-requests/{id}` — decline, fulfil or reopen, only
-/// from `expected_status` at `expected_revision` and under the page's session binding.
 pub(super) async fn admin_set_status<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -869,8 +818,6 @@ where
     }
 }
 
-/// `GET /v1/admin/plan-features` — every plan's track-request settings,
-/// with the session binding the page's writes must echo.
 pub(super) async fn admin_plan_features<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -890,7 +837,6 @@ where
     if let Err(resp) = require_session_binding(&claims, expected) {
         return resp;
     }
-    // The role check and the read share one transaction, like the queue.
     match ctx
         .store
         .admin_track_request_plan_features(&claims.user_id)
@@ -922,9 +868,6 @@ where
     }
 }
 
-/// `PUT /v1/admin/plan-features/{plan}/track_requests` — switch the
-/// feature for one paid plan and set its monthly quota, only from
-/// `expected_revision` and under the page's session binding.
 pub(super) async fn admin_set_plan_feature<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -1003,5 +946,69 @@ where
         Ok(PlanFeatureOutcome::PlanMissing | PlanFeatureOutcome::ActorNotAdmin) => not_found(),
         Ok(PlanFeatureOutcome::Stale) => coded("conflict", "this plan's settings changed"),
         Err(_) => internal(),
+    }
+}
+
+pub(super) async fn admin_usage<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let claims = match ctx.authenticate_admin(req, false).await {
+        Ok(claims) if owner_matches(ctx.cfg, &claims.user_id, true) => claims,
+        Ok(_) => return not_found(),
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_session_binding(&claims, expected) {
+        return resp;
+    }
+    if !matches!(ctx.store.account_deleting(&claims.user_id).await, Ok(false)) {
+        return not_found();
+    }
+    let Some(subject) = req
+        .path
+        .strip_prefix(ADMIN_USAGE_PREFIX)
+        .filter(|id| !id.is_empty() && id.len() <= 128 && !id.contains('/'))
+    else {
+        return not_found();
+    };
+    let role = match ctx.store.user_role(subject).await {
+        Ok(Some(role)) => role,
+        Ok(None) => return validation_failed("no member has that id"),
+        Err(_) => return internal(),
+    };
+    let allowance = if crate::admin::is_admin_role(Some(&role)) {
+        Ok(Some(Allowance::Unlimited))
+    } else {
+        match ctx.store.is_service_account(subject).await {
+            Ok(true) => Ok(Some(Allowance::Service {
+                limit: ctx.cfg.service_account_requests,
+            })),
+            Ok(false) => paid_allowance(ctx, subject).await,
+            Err(_) => return internal(),
+        }
+    };
+    let allowance = match allowance {
+        Ok(allowance) => allowance.unwrap_or(Allowance::Monthly {
+            plan_id: "free",
+            limit: 0,
+        }),
+        Err(resp) => return resp,
+    };
+    match spend_state(ctx, subject, allowance).await {
+        Ok((used, limit, (start, end))) => json_response(
+            200,
+            serde_json::json!({
+                "user_id": subject, "used": used, "limit": limit,
+                "period_start": start, "period_end": end,
+            }),
+        ),
+        Err(resp) => resp,
     }
 }

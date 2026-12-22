@@ -1,10 +1,6 @@
-"""Exact direct grants and effective PUBLIC access for the private staging trial."""
-
 from staging_apply import quote_literal as literal
 from staging_trial_schema import TABLES
 
-# Empty column lists mean an object-level grant. All base table grants are
-# column-scoped, including the full reviewed winner projection in 0052.
 COMMON = {
     "users": "id deleting_at role invite_code_hash email",
     "invite_codes": "id kind issued_by code_hash email used redeemed_by redeemed_at expires_at revoked_at",
@@ -40,9 +36,6 @@ ROUTINES = (
     "public.lock_storage_digest_winner(uuid,uuid,bytea,bigint,uuid,uuid,uuid)",
     "public.attach_storage_digest_reference(uuid,uuid,bytea,bigint,uuid,uuid,uuid,uuid,timestamptz)",
 )
-# Existing PUBLIC invoker routines from the app baseline. These are not
-# managed grants. Triggers cannot be called directly and the reservation
-# helpers have no underlying relation privileges for either trial role.
 AMBIENT = (
     "auth_challenges_purpose_immutable()", "guard_ingest_audio_manifest()",
     "guard_ingest_audio_classifications()", "storage_namespace_immutable()",
@@ -121,7 +114,6 @@ def other_database_connections(role, *, include_closed=False):
 
 
 def audit(entries, *, exact, database_preparation=False, include_closed=False, allow_provider_hypopg=False):
-    """Without role inheritance or ownership, direct plus PUBLIC is effective."""
     expected = []
     for _, oid, kind, obj, privilege, columns in entries:
         catalog, cast = KINDS[kind]
@@ -139,8 +131,6 @@ def audit(entries, *, exact, database_preparation=False, include_closed=False, a
     routines = ", ".join(f"{literal(sig)}::regprocedure" for sig in ROUTINES)
     ambient = ",".join(f"to_regprocedure('public.{sig}')" for sig in AMBIENT)
     missing = "AND NOT EXISTS (SELECT * FROM expected EXCEPT SELECT * FROM direct)" if exact else ""
-    # Keep provider extension ACLs outside the application ACL audit. Membership
-    # and ownership must match even when a routine is in the provider namespace.
     provider_routines = f"""
         OR (a.class_id = 'pg_proc'::regclass AND a.priv = 'EXECUTE' AND EXISTS (
             SELECT FROM pg_catalog.pg_depend d

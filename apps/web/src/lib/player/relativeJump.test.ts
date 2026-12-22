@@ -33,7 +33,6 @@ describe('jumpMedia', () => {
 		for (const [position, direction, edge] of [
 			[0, 'back', 'start'],
 			[120, 'forward', 'end'],
-			// Float readback just short of or past the end still counts as the end.
 			[119.9999, 'forward', 'end'],
 			[120.0001, 'forward', 'end']
 		] as const) {
@@ -47,7 +46,6 @@ describe('jumpMedia', () => {
 			expect(jumpMedia(el, direction)).toEqual({ kind: 'boundary', edge });
 			expect(writes).toEqual([]);
 		}
-		// The opposite direction still moves away from an edge.
 		expect(jumpMedia(media(0, 120), 'forward')).toMatchObject({ kind: 'jumped', target: 10 });
 		const past = media(120.0001, 120);
 		expect(jumpMedia(past, 'back')).toMatchObject({ kind: 'jumped' });

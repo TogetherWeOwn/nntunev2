@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Unit tests for check_web_bundle_budget.py. Run: python3 <this file>."""
-
 from __future__ import annotations
 
 import contextlib
@@ -29,7 +27,6 @@ from check_web_bundle_budget import (
 
 
 def main(args: list[str]) -> int:
-    # Ordinary fixtures must not publish synthetic overages to the real job.
     with patch.dict(os.environ):
         os.environ.pop("GITHUB_ACTIONS", None)
         os.environ.pop("GITHUB_STEP_SUMMARY", None)
@@ -94,7 +91,6 @@ def test_exact_budget_passes_and_one_byte_over_fails() -> None:
     total, _ = check(client, 1_000)
     assert total == 1_000, total
     assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
-    # A one-byte increase must report an overage of exactly 1 B (advisory).
     (client / "a.js").write_bytes(b"x" * 601)
     try:
         check(client, 1_000)
@@ -124,7 +120,6 @@ def test_only_js_counts_toward_total() -> None:
 
 
 def test_cli_refuses_to_pass_an_empty_measurement() -> None:
-    """No code path may print a PASS for 0 B or 0 files (the old false pass)."""
     import check_web_bundle_budget as mod
 
     orig_check = mod.check

@@ -3,22 +3,11 @@ import { expect, test, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { installCatalogueMocks } from './fixtures/catalogue-mocks.js';
+import { openPlaybackOptions } from './helpers/playback-options.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test as invitedLibraryTest } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
-/**
- * Axe accessibility gate: each scanned route must report zero serious or
- * critical axe violations. The full default axe ruleset runs; lower-severity
- * (minor/moderate) findings are attached to the test report as warnings but
- * do not fail the gate. Known moderate best-practice findings at introduction:
- * the layout skip link targets `#main-content`, which no page renders yet
- * (`skip-link`), and the skip link plus appearance control sit outside a
- * landmark (`region`). Visual-regression screenshot baselines are deferred
- * until the next shell rebuild lands; this file asserts semantics only.
- *
- * Shell route scans mock API routes to fail closed with 503. Player scans
- * use the invited Library fixture to load synthetic audio through the relay.
- */
 const ROUTES = [
 	'/',
 	'/login',
@@ -43,10 +32,6 @@ async function mockApi(page: Page, route: string) {
 	await page.route('**/v1/**', (r) =>
 		r.fulfill({ status: 503, contentType: 'application/json', body: '{}' })
 	);
-	// The library renders its row controls only with tracks present; scan that
-	// populated state instead of the empty list. Search and Liked render
-	// their result rows and remove controls only from the same rows, so
-	// they scan populated too.
 	const library =
 		route === '/library/tracks' || route === '/search' || route === '/library/liked'
 			? [
@@ -87,19 +72,21 @@ async function expectNoSeriousOrCriticalViolations(page: Page, route: string) {
 
 async function visit(page: Page, route: string) {
 	await mockApi(page, route);
-	// Search renders results only for an applied query; drive the populated
-	// state through the URL the top-bar search and the page share (?q=).
 	const url = route === '/search' ? '/search?q=Fjord' : route;
 	if (route === '/library/liked') {
-		// Liked projects stored favorites onto the library rows; seed a
-		// fixed auth context so the remove controls render populated.
-		await page.addInitScript(() => {
+		const binding = 'A'.repeat(43);
+		await page.addInitScript((binding) => {
 			sessionStorage.setItem('nntune.library.auth-context.v1', 'axe-populated');
-			localStorage.setItem(
-				'nntune.library.favorites.v1.axe-populated',
-				JSON.stringify(['mango', 'apple'])
-			);
-		});
+			sessionStorage.setItem('nntune.library.session-binding.v1', JSON.stringify(['axe-populated', binding]));
+		}, binding);
+		await page.route('**/api/library', (r) => r.fulfill({
+			headers: { 'x-nntune-session-binding': binding },
+			json: ['mango', 'apple'].map((id) => ({ id, like_target_id: id, title: id, artist: 'Acceptance Band' }))
+		}));
+		const items = ['mango', 'apple'].map((target_id) => ({ kind: 'track', target_id, created_at: 1_790_000_000 }));
+		await page.route('**/v1/me/likes', (r) => r.fulfill({ json: { session_binding: binding, items } }));
+		await page.route('**/v1/me/likes/session', (r) => r.fulfill({ json: { session_binding: binding, items: [] } }));
+		await page.route('**/v1/me/taste/session', (r) => r.fulfill({ json: { session_binding: binding, items: [] } }));
 	}
 	await page.goto(url, { waitUntil: 'load' });
 	await expect(page.locator('main')).toBeVisible();
@@ -113,7 +100,7 @@ async function visit(page: Page, route: string) {
 		await expect(page.getByText(/results? for/)).toBeVisible();
 	}
 	if (route === '/library/liked') {
-		await expect(page.getByRole('button', { name: /from Liked/ }).first()).toBeVisible();
+		await expect(page.getByRole('button', { name: /^Like / }).first()).toBeVisible();
 	}
 	await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {});
 }
@@ -150,8 +137,8 @@ invitedLibraryTest.describe('Library player', () => {
 			await fixture.signIn();
 			await page.goto(`${origin}${PRIVATE_MUSIC.library.path}`);
 			const main = page.getByRole('main');
-			await expect(main.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
-			await main.getByRole('button', { name: track.title, exact: true }).click();
+			await expect(main.getByRole('heading', { name: 'New on NNTune', exact: true })).toBeVisible();
+			await queueSong(main.getByTestId(PRIVATE_MUSIC.library.item));
 
 			const player = page.getByRole('region', { name: 'Player', exact: true });
 			const play = player.getByRole('button', { name: 'Play', exact: true });
@@ -165,7 +152,6 @@ invitedLibraryTest.describe('Library player', () => {
 			await expect(audio).toHaveJSProperty('paused', true);
 			await expect(play).toBeVisible();
 			const seek = player.getByRole('slider', { name: 'Seek', exact: true });
-			// The phone mini player shows a progress line; seek and volume live in the full player there.
 			if (viewport.width >= 800) {
 				await expect(seek).toBeVisible();
 				await expect(seek).toBeEnabled();
@@ -177,9 +163,12 @@ invitedLibraryTest.describe('Library player', () => {
 				await expect(player.getByRole('slider', { name: /^Volume \d+%$/ })).toBeVisible();
 				await expect(player.getByRole('button', { name: 'Mute', exact: true })).toBeVisible();
 			}
-			await expect(page.getByRole('combobox', { name: 'Playback speed', exact: true })).toBeVisible();
-			const timer = page.getByRole('region', { name: 'Sleep timer', exact: true });
-			await expect(timer.getByRole('spinbutton', { name: 'Sleep timer (minutes)', exact: true })).toBeVisible();
+			if (viewport.width >= 800) {
+				await openPlaybackOptions(page);
+				await expect(page.getByRole('combobox', { name: 'Playback speed', exact: true })).toBeVisible();
+				const timer = page.getByRole('region', { name: 'Sleep timer', exact: true });
+				await expect(timer.getByRole('spinbutton', { name: 'Sleep timer (minutes)', exact: true })).toBeVisible();
+			}
 			await expectNoSeriousOrCriticalViolations(page, name);
 		});
 	}

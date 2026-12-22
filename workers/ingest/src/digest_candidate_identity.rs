@@ -1,8 +1,5 @@
-//! Non-authorizing identity checks for inactive digest-map candidates.
-
 use nntune_core::digest_enrollment::OriginManifest;
 
-/// Identity order is environment, library, object, sealing generation, provider.
 pub struct CandidateIntent {
     pub identities: [[u8; 16]; 5],
     pub plaintext_len: u64,
@@ -16,18 +13,13 @@ pub enum CandidateError {
     Identity,
     MissingOrFenced,
     Permanent,
-    /// The server may have committed. Neither retry nor publication is safe
-    /// until an authoritative fenced reconciliation protocol is implemented.
     UnknownCommit,
 }
 
-/// Match sealer-origin evidence; this does not authorize persistence or reuse.
 pub fn candidate_hashes<'a>(
     intent: &CandidateIntent,
     manifest: &'a OriginManifest,
 ) -> Result<&'a [[u8; 32]], CandidateError> {
-    // storage_object_intents requires the sealing generation to differ from
-    // the object ID. The origin codec accepts UUIDs with either relationship.
     if intent.reservation_generation <= 0 || intent.identities[2] == intent.identities[3] {
         return Err(CandidateError::Identity);
     }
@@ -41,7 +33,6 @@ pub fn candidate_hashes<'a>(
         .ok_or(CandidateError::Identity)
 }
 
-/// Immutable fields from a joined object intent and candidate manifest.
 #[allow(dead_code)]
 pub struct CandidateRecord {
     pub identities: [[u8; 16]; 5],
@@ -60,7 +51,6 @@ pub struct CandidateRecord {
     pub reservation_generation: i64,
 }
 
-/// Compare selected candidate fields without establishing custody, a fence or authorization.
 #[allow(dead_code)]
 pub fn candidate_record_matches(
     intent: &CandidateIntent,
@@ -96,7 +86,6 @@ pub fn candidate_record_matches(
         && candidate_pages_match(length, hashes, pages)
 }
 
-/// Stored page geometry and hash, read in page-index order.
 #[allow(dead_code)]
 pub struct CandidatePage {
     pub index: i32,
@@ -106,10 +95,6 @@ pub struct CandidatePage {
     pub hash: Vec<u8>,
 }
 
-/// Compare every persisted page and its geometry to sealer-origin hashes.
-///
-/// This comparison alone is not reconciliation: the caller must also establish
-/// immutable identity, a fresh authoritative snapshot and reservation fencing.
 #[allow(dead_code)]
 pub fn candidate_pages_match(
     plaintext_len: u64,

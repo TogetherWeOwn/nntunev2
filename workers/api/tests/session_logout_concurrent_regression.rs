@@ -1,20 +1,3 @@
-//! Regression: concurrent single-session logouts write exactly one audit row.
-//!
-//! The paired acceptance file pins sequential behavior (success audits once,
-//! repeat-after-revoke is 401 with no second row) and must not be edited by
-//! the builder. This file pins the interleaving the sequential suite cannot
-//! express: two `POST /v1/session/logout` requests that both authenticated
-//! against the pre-revoke snapshot. Only the revoke winner audits; the loser
-//! still clears its (now dead) cookie but writes no second `session.logout`
-//! row. It also pins the owner binding of the conditional revoke.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --manifest-path workers/api/Cargo.toml \
-//!     --test session_logout_concurrent_regression
-//! ```
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::Future;
@@ -61,9 +44,6 @@ struct FakeStore {
     sessions: RefCell<HashMap<String, session::SessionRecord>>,
     audits: RefCell<Vec<vault::AuditEvent>>,
     rate_limit_slots: RefCell<HashMap<(String, String, u32), u64>>,
-    /// When true, `session_by_id` serves the pre-revoke snapshot (revoked
-    /// forced to false), modelling two in-flight requests that both
-    /// authenticated before either revocation committed.
     stale_auth: Cell<bool>,
 }
 
@@ -232,8 +212,6 @@ impl handlers::Store for FakeStore {
     ) -> Result<Option<session::SessionRecord>, handlers::StoreError> {
         Ok(self.sessions.borrow().get(id).cloned().map(|mut row| {
             if self.stale_auth.get() {
-                // Serve the pre-revoke snapshot: the row as it looked when
-                // both concurrent requests authenticated.
                 row.revoked = false;
             }
             row
@@ -427,8 +405,6 @@ fn seed_session(harness: &Harness, user_id: &str) -> (String, String) {
 fn concurrent_logouts_sharing_a_pre_revoke_snapshot_write_exactly_one_audit_row() {
     let harness = harness();
     let (cookie, session_id) = seed_session(&harness, USER);
-    // Both in-flight requests authenticated before either revocation
-    // committed: serve the pre-revoke snapshot for both authentications.
     harness.store.stale_auth.set(true);
 
     let first = harness.logout(Some(cookie.clone()));

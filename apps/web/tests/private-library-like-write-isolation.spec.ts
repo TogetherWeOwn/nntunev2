@@ -38,6 +38,7 @@ test('the invited Library preserves a confirmed Like when another track write fa
 			return method === 'GET' ? route.continue() : reject();
 		}
 		if (search || !hasFixtureSession(await request.headerValue('cookie'), listener)) return reject();
+		if (method === 'POST' && pathname === '/v1/me/devices/sync') return route.fulfill({ status: 404 });
 		if (method === 'GET') {
 			if (pathname === library.api) {
 				listingReads++;

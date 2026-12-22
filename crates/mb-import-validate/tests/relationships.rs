@@ -41,7 +41,6 @@ fn reads_directed_song_golden_but_refuses_video_projection() {
 
 #[test]
 fn reads_typed_targets_and_orders_decoded_links() {
-    // These goldens are also checked byte-for-byte by the ETL tests.
     const ARTIST_RECORDING: &[u8] =
         include_bytes!("../../../containers/mb-import/tests/expected/mbdump-artist_recording.tsv");
     const ARTIST_RELEASE: &[u8] =

@@ -1,5 +1,3 @@
-"""Render the internal Stream Worker configuration for staging only."""
-
 import json
 import os
 import re
@@ -31,7 +29,6 @@ S3_CREDENTIALS = {"api": ("PRIVATE_TRIAL", "RW"), "stream": ("PRIVATE_PLAYBACK",
 
 
 def staging_provider(env):
-    """Resolve the selected staging bucket without allowing a production target."""
     if env.get("PRIVATE_PLAYBACK_STAGING_S3_BUCKET") != KOFRA_STAGING_BUCKET:
         return env
     if env.get("KOFRA_S3_BUCKET") != KOFRA_STAGING_BUCKET:

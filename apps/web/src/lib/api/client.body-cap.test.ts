@@ -3,33 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiClient, ApiError } from './client.js';
 import { BillingApiError, fetchPlans, startCheckout } from '../billing/billingClient.js';
 
-// Protected acceptance spec: JSON body reads in BOTH the API client and the
-// billing client are capped at 1 MiB (1_048_576 bytes) for success AND error
-// bodies. Today both call `response.json()` uncapped, so a hostile or broken
-// upstream can make the browser buffer and parse an arbitrarily large body;
-// the per-request deadline bounds time, not bytes.
-//
-// The contract the Builder implements (one shared capped reader):
-// - The cap counts BYTES, not characters, and does not trust Content-Length:
-//   a chunked/streamed body with no (or a small) declared length is still cut.
-// - Reading stops early: an over-cap stream is not consumed to the end and
-//   its reader is cancelled — rejecting only after buffering the whole body
-//   is not a cap.
-// - A body of exactly 1 MiB is at the cap and parses normally; 1 MiB + 1 byte
-//   is over it. Small/fast bodies behave exactly as before.
-// - Over-cap surfaces the existing typed error (`ApiError` /
-//   `BillingApiError`), never a bare `SyntaxError`. It keeps the real HTTP
-//   status, uses the generic `request_failed` code, is NOT retryable (an
-//   over-cap body does not become acceptable on retry — including on 5xx,
-//   where undecodable bodies otherwise fall back to retryable), carries no
-//   paywall and emits no paywall model, and its message never leaks body
-//   bytes. For error responses the over-cap body is not parsed at all: no
-//   server message is extracted from it, the generic status fallback applies.
-
-const CAP = 1024 * 1024; // 1 MiB
+const CAP = 1024 * 1024;
 const MARKER = 'BODY-CAP-7f3a';
 
-/** Valid JSON `{"data":"<marker><x…>"}` of exactly `totalBytes` ASCII bytes. */
 function jsonBodyOfExactBytes(totalBytes: number): string {
 	const prefix = `{"data":"${MARKER}`;
 	const suffix = '"}';
@@ -38,7 +14,6 @@ function jsonBodyOfExactBytes(totalBytes: number): string {
 	return body;
 }
 
-/** Valid error JSON whose server message must never be read over-cap. */
 function errorBodyOfExactBytes(totalBytes: number): string {
 	const prefix = `{"error":"boom","pad":"${MARKER}`;
 	const suffix = '"}';
@@ -123,7 +98,6 @@ describe('ApiClient JSON body cap (1 MiB)', () => {
 			},
 			pull(controller) {
 				pulls += 1;
-				// ~5 MiB total if fully consumed; valid JSON only when whole.
 				if (pulls > 40) {
 					controller.enqueue(encoder.encode('"}'));
 					controller.close();
@@ -144,8 +118,6 @@ describe('ApiClient JSON body cap (1 MiB)', () => {
 		const failure = await client.get('/me').catch((error: unknown) => error);
 
 		expectApiOverCap(failure, 200);
-		// 8 x 128 KiB fills the cap; a capped reader pulls only a little past
-		// that and cancels, never the full 41 pulls an uncapped read takes.
 		expect(pulls).toBeLessThanOrEqual(12);
 		expect(cancelled).toBe(true);
 	});
@@ -169,7 +141,6 @@ describe('ApiClient JSON body cap (1 MiB)', () => {
 		const failure = await client.get('/me').catch((error: unknown) => error);
 
 		const apiError = expectApiOverCap(failure, 500);
-		// The server's own "boom" lives in the unparsed body and must not surface.
 		expect(apiError.message).toBe('request failed with status 500');
 		expect(apiError.message).not.toContain('boom');
 	});

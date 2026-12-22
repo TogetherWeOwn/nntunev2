@@ -1,18 +1,3 @@
-"""Pin binding-parity known_drift allowlist entry guards.
-
-Covers the four ``load_manifest`` known_drift validation guards in
-``binding_parity.py``: a ``[[known_drift]]`` entry naming an unmapped worker, an
-unmapped binding, an id-typed (KV/Hyperdrive) binding, or an ``expected``
-value that disagrees with the binding map must each fail closed with
-``ParityError``. Without these, a rogue allowlist entry could legitimize
-real staging/prod divergence. A consumed-entry control proves a
-well-formed entry still suppresses exactly one mismatch.
-
-Temporary mini-repo configs only; no fixture changes. Manifest and ops
-fixtures carry synthetic resource ids, and the failure output is
-asserted to never repeat them.
-"""
-
 import contextlib
 import io
 import os
@@ -58,8 +43,6 @@ binding = "SESSION_CACHE"
 id = "fx-kv-prod"
 """
 
-# Staging R2 value drifted away from the manifest; the control
-# [[known_drift]] entry below names exactly this mismatch.
 DRIFTED_WRANGLER = WRANGLER_WITH_KV.replace(
     'bucket_name = "fx-audio-staging"', 'bucket_name = "fx-audio-staging-drift"'
 )
@@ -90,7 +73,6 @@ def manifest_with_drift(**overrides):
 
 
 class TestKnownDriftGuards(unittest.TestCase):
-    """Each malformed allowlist entry fails closed; a good one still works."""
 
     def assert_guard_fails_closed(self, manifest, pattern, wrangler=WRANGLER_WITH_KV):
         with tempfile.TemporaryDirectory() as tmp:
@@ -109,8 +91,6 @@ class TestKnownDriftGuards(unittest.TestCase):
             self.assertIn("::error::binding-parity:", stdout.getvalue())
             self.assertRegex(combined, pattern)
             self.assertNotIn("Traceback", combined)
-            # Synthetic resource ids from the manifest/ops fixtures must
-            # never leak into the failure annotation.
             self.assertNotIn("fx-", combined)
 
     def test_unknown_binding_fails_closed(self):

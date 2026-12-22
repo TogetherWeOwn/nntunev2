@@ -1,41 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Test-Author owned RED acceptance for rate truth on `/demo/player`: the
- * actual media rate, the speed control and the persisted preference must
- * agree, including a restored 1.3, a native-control change, and a rejected
- * request. The Builder wires the page to satisfy this file and must not
- * edit it. Stable case IDs: RATETRUTH-B01..B10.
- *
- * LOCKED PAGE CONTRACT (extends the comfort suite's hooks; all on
- * `/demo/player`, existing hooks unchanged):
- * - `playback-speed`: the speed select. It keeps the standard preset options
- *   (at least 0.5, 1, 1.5, 2) and, when the effective rate is a supported
- *   non-preset such as a restored or native 1.3, its value is that exact rate
- *   with a visible label naming it (rather than a blank unmatched select).
- *   The stored `nntune:playback-speed:v1` value is the last verified actual
- *   rate, never an unapplied request.
- * - A `ratechange` event on the current keyed audio element reconciles the
- *   speed state, the displayed selection and best-effort persistence to the
- *   element's verified rate. Events from detached or pre-swap elements are
- *   ignored. Reconciliation never writes back into the element (no
- *   assignment/event feedback loop) and never implies play or seek.
- * - When the media rejects a requested rate (setter no-op, clamp, or throw),
- *   the control keeps the last accepted rate everywhere (audio, selection,
- *   storage), raises no uncaught exception, and the `comforts-panel` names a
- *   concise failure mentioning the request did not apply (it must match
- *   /not applied|not set|couldn|failed|rejected/i; recommended phrasing:
- *   "Speed 1.5x not applied — still 1x"). Non-finite native readings keep
- *   the last accepted rate and never reach storage.
- * - Applying the preference on source swap/mount and operating with blocked
- *   site storage keep working in memory. Rate handling preserves queue,
- *   time, playback intent, Media Session publishing and repeat/radio/sleep
- *   accounting.
- */
-
 const SPEED_KEY = 'nntune:playback-speed:v1';
 
-/** Keep media loading synthetic and pending; only fixture events settle playback. */
 async function openPlayer(
 	page: Page,
 	options: { seedSpeed?: string; blockStorage?: boolean } = {}
@@ -102,7 +68,6 @@ async function currentTime(page: Page) {
 	return page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => el.currentTime);
 }
 
-/** Simulate a native-control rate change on the current element. */
 async function nativeRateChange(page: Page, rate: number) {
 	await page
 		.getByTestId('demo-audio')
@@ -112,7 +77,6 @@ async function nativeRateChange(page: Page, rate: number) {
 		}, rate);
 }
 
-/** Counts subsequent playbackRate assignments on the current element. */
 async function countRateWrites(page: Page) {
 	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => {
 		const holder = el as HTMLAudioElement & { __rateWrites?: number };
@@ -133,7 +97,6 @@ async function countRateWrites(page: Page) {
 			.evaluate((el: HTMLAudioElement & { __rateWrites?: number }) => el.__rateWrites ?? -1);
 }
 
-/** Make the current element silently ignore rate writes (rejection). */
 async function rejectRateWrites(page: Page) {
 	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => {
 		const frozen = el.playbackRate;
@@ -154,11 +117,9 @@ test('[RATETRUTH-B01] restored 1.3 shows a truthful selection and applies to aud
 	const speed = page.getByTestId('playback-speed');
 	await expect(speed).toBeVisible();
 
-	// Presets are retained (control).
 	const options = await speedOptionValues(page);
 	for (const preset of ['0.5', '1', '1.5', '2']) expect(options).toContain(preset);
 
-	// Truth: the effective rate is selected explicitly, never blank or snapped.
 	await expect(speed).toHaveValue('1.3');
 	expect(await selectedSpeedText(page)).toContain('1.3');
 	expect(await selectedSpeedValue(page)).not.toBe('');
@@ -179,7 +140,6 @@ test('[RATETRUTH-B02] native ratechange reconciles control and storage without b
 	const statusBefore = await playerStatus(page);
 	const timeBefore = await currentTime(page);
 
-	// Set the native rate first so the write counter only sees handler writes.
 	await page
 		.getByTestId('demo-audio')
 		.evaluate((el: HTMLAudioElement) => void (el.playbackRate = 1.3));
@@ -188,17 +148,14 @@ test('[RATETRUTH-B02] native ratechange reconciles control and storage without b
 		.getByTestId('demo-audio')
 		.evaluate((el: HTMLAudioElement) => void el.dispatchEvent(new Event('ratechange')));
 
-	// The handler must not write back into the element (no feedback loop).
 	await page.waitForTimeout(300);
 	expect(await readWrites()).toBe(0);
 
-	// Truth: state, display and persistence follow the verified native rate.
 	await expect(page.getByTestId('playback-speed')).toHaveValue('1.3');
 	expect(await selectedSpeedText(page)).toContain('1.3');
 	expect(await storedSpeed(page)).toBe('1.3');
 	await expect.poll(() => playbackRate(page)).toBe(1.3);
 
-	// A rate observation never implies play or seek.
 	expect(await playerStatus(page)).toBe(statusBefore);
 	expect(await currentTime(page)).toBe(timeBefore);
 	expect(await playerStatus(page)).not.toContain('playing');
@@ -217,14 +174,12 @@ test('[RATETRUTH-B04] a media-rejected speed request keeps the last accepted rat
 	await page.getByTestId('playback-speed').selectOption('1.5');
 	await page.waitForTimeout(200);
 
-	// Truth: nothing accepted the request, so nothing claims it.
 	await expect.poll(() => playbackRate(page)).toBe(1);
 	expect(await selectedSpeedValue(page)).toBe('1');
 	expect(await selectedSpeedText(page)).toContain('1x');
 	expect(await storedSpeed(page)).not.toBe('1.5');
 	expect(pageerrors).toHaveLength(0);
 
-	// A failed request never implies play or seek.
 	expect(await playerStatus(page)).toBe(statusBefore);
 	expect(await currentTime(page)).toBe(0);
 });

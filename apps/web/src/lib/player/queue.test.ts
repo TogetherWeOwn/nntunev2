@@ -19,7 +19,6 @@ describe('demo fixture', () => {
 	it('ships exactly three tracks, the first on the plain demo stream', () => {
 		expect(DEMO_TRACKS).toHaveLength(3);
 		expect(new Set(DEMO_TRACKS.map((t) => t.id)).size).toBe(3);
-		// player-seek.spec.ts asserts the demo audio src verbatim.
 		expect(DEMO_TRACKS[0]?.streamUrl).toBe('/api/demo/audio');
 	});
 });
@@ -33,7 +32,6 @@ describe('queue navigation', () => {
 		expect(currentTrack(q)?.id).toBe(DEMO_TRACKS[1]?.id);
 		q = nextTrack(q);
 		expect(currentTrack(q)?.id).toBe(DEMO_TRACKS[2]?.id);
-		// At the end: stays put, playback ends instead of wrapping.
 		expect(nextTrack(q)).toEqual(q);
 
 		q = previousTrack(q);
@@ -63,7 +61,6 @@ describe('queue editing', () => {
 		expect(q.tracks).toHaveLength(1);
 		q = addTrack(q, DEMO_TRACKS[0]!);
 		expect(q.tracks.map((t) => t.id)).toEqual([DEMO_TRACKS[1]?.id, DEMO_TRACKS[0]?.id]);
-		// Adding never steals the current track.
 		expect(currentTrack(q)?.id).toBe(DEMO_TRACKS[1]?.id);
 	});
 
@@ -78,7 +75,6 @@ describe('queue editing', () => {
 		expect(currentTrack(q)?.id).toBe(DEMO_TRACKS[0]?.id);
 		expect(q.currentIndex).toBe(2);
 
-		// Moving another track across the current one keeps the same track current.
 		q = moveTrack(q, 0, 2);
 		expect(currentTrack(q)?.id).toBe(DEMO_TRACKS[0]?.id);
 		expect(q.currentIndex).toBe(1);
@@ -141,8 +137,6 @@ describe('in-session persistence', () => {
 	});
 
 	it('falls back when the stored order repeats a track id', () => {
-		// A duplicate would collide on the keyed panel and confuse moveTrack's
-		// find-by-id, so it is treated like any other unrecognizable payload.
 		const raw = '{"orderIds":["demo-track","demo-track"],"currentId":"demo-track"}';
 		const restored = restoreQueue(raw, DEMO_TRACKS);
 		expect(restored).toEqual(createQueue(DEMO_TRACKS));

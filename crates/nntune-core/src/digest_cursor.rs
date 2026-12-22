@@ -1,8 +1,3 @@
-//! Sequential ordering for a bounded range, not an authentication or serving API.
-//!
-//! The caller must verify and authenticate complete chunks inside `advance`.
-//! A rejected index or operation error permanently fences this cursor.
-
 use crate::digest_geometry::{RangeChunk, RangeGeometry};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -11,7 +6,6 @@ pub enum CursorError<E> {
     Operation(E),
 }
 
-/// Orders range chunks without retaining pages, ciphertext, or plaintext.
 pub struct RangeCursor {
     plan: RangeGeometry,
     next: Option<u32>,
@@ -26,12 +20,10 @@ impl RangeCursor {
         Self { plan, next, last }
     }
 
-    /// The next selection, or `None` after completion or failure.
     pub fn next_chunk(&self) -> Option<RangeChunk> {
         self.plan.chunk(self.next?)
     }
 
-    /// Advance only after the operation succeeds; an error or unwind fences the cursor.
     pub fn advance<T, E>(
         &mut self,
         index: u32,

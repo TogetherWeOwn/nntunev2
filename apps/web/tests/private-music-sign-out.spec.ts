@@ -2,6 +2,7 @@ import { expect } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 test('sign-out stops active private playback and clears the invited queue', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -32,7 +33,6 @@ test('sign-out stops active private playback and clears the invited queue', asyn
 	await page.route(origin + library.api, async (route) => {
 		const binding = bindingFor(await route.request().headerValue('cookie'));
 		if (!binding) return route.fulfill({ status: 401 });
-		// The second invite also sees the played track, so a leaked key would still resolve.
 		return route.fulfill({
 			headers: { 'x-nntune-session-binding': binding },
 			json: binding === firstBinding ? [track, companion] : [track]
@@ -92,7 +92,7 @@ test('sign-out stops active private playback and clears the invited queue', asyn
 
 	await seedSession(firstAccount);
 	await page.goto(origin + library.path);
-	for (const item of [track, companion]) await rows.filter({ hasText: item.title }).locator(library.select).click();
+	for (const item of [track, companion]) await queueSong(rows.filter({ hasText: item.title }));
 	await expect(queue).toHaveText([new RegExp(track.title), new RegExp(companion.title)]);
 	await expect(current).toHaveAttribute(player.queueId, track.id);
 	await expect(audio).toHaveCount(0);
@@ -104,7 +104,6 @@ test('sign-out stops active private playback and clears the invited queue', asyn
 	await expect(nowPlaying).toHaveText(track.title);
 	expect(await storedQueue()).toEqual([{ orderIds: [track.id, companion.id], currentId: track.id }]);
 
-	// A 204 lets the sign-out redirect finish without unloading the original decoder.
 	const loginUrl = `${origin}/login`;
 	await page.route(loginUrl, (route) => route.request().isNavigationRequest()
 		? route.fulfill({ status: 204 }) : route.fallback(), { times: 1 });
@@ -126,7 +125,6 @@ test('sign-out stops active private playback and clears the invited queue', asyn
 	expect((await context.cookies(origin)).find(({ name }) => name === fixtureCookie)).toBeUndefined();
 
 	const requestsAtSignOut = playRequests.slice();
-	// Try the old track's share entry under the signed-out browser session.
 	const refused = page.waitForResponse(origin + library.api);
 	await page.goto(`${origin}${library.path}?track=${track.id}&t=1`);
 	expect((await refused).status()).toBe(401);
@@ -142,7 +140,7 @@ test('sign-out stops active private playback and clears the invited queue', asyn
 	await page.goto(origin + library.path);
 	await expect(rows).toHaveCount(1);
 	await expect(rows.first()).toHaveAttribute(library.id, track.id);
-	await expect(page.getByTestId('queue-empty-focus')).toHaveText('Queue is empty');
+	await expect(queue).toHaveCount(0);
 	await assertEmptyPlayer();
 	expect(playRequests).toEqual(requestsAtSignOut);
 });

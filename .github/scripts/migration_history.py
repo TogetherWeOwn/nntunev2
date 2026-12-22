@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Bounded Git provenance for source renames, never applied-row identities."""
 from dataclasses import dataclass
 import hashlib
 import json
@@ -37,12 +36,6 @@ def edge_key(edge):
 
 
 def validate_history(entries):
-    """Validate source metadata separately from positive applied identities.
-
-    A ledger has no commit column. Reused historical names owned by different
-    entries (or targets) cannot safely be disambiguated there, so refuse them.
-    Same-name occurrences within one lineage retain their full Git identities.
-    """
     if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
         raise HistoryError("migration entries must be tables")
     if len(entries) > MAX_FILES:
@@ -133,7 +126,6 @@ def validate_entries(entries):
 
 
 def bounded_metadata_json(value):
-    """Bound canonical JSON before serializing any complete metadata object."""
     size = 0
     active = set()
 
@@ -147,8 +139,6 @@ def bounded_metadata_json(value):
         if depth > 100:
             raise HistoryError("import metadata nesting bound exceeded")
         if isinstance(item, str):
-            # A JSON string needs at least one byte per character. Encode only
-            # small chunks so an oversized value cannot cause a large copy.
             add(len(item) + 2)
             for start in range(0, len(item), 4096):
                 chunk = item[start:start + 4096]
@@ -162,7 +152,7 @@ def bounded_metadata_json(value):
             active.add(identity)
             add(2 + max(0, len(item) - 1))
             if isinstance(item, dict):
-                add(len(item))  # colons
+                add(len(item))
                 for key, child in item.items():
                     if not isinstance(key, str):
                         raise HistoryError("import metadata keys must be strings")
@@ -189,11 +179,6 @@ def bounded_metadata_json(value):
 
 
 def validate_fresh_import(source, candidate, baseline, sql_bytes):
-    """Compare one candidate with a separately verified source entry.
-
-    This dormant helper does not establish source authority or verify Git history;
-    callers must do both independently before treating a match as evidence.
-    """
     source_json = bounded_metadata_json(source)
     candidate_json = bounded_metadata_json(candidate)
     validate_entries([source])
@@ -201,8 +186,6 @@ def validate_fresh_import(source, candidate, baseline, sql_bytes):
         raise HistoryError("baseline must be a list of entries")
     if len(baseline) >= MAX_FILES:
         raise HistoryError("migration entry bound exceeded")
-    # Bound aggregate baseline data, including aliases, before copying or
-    # handing it to the shared validators which traverse those lists.
     bounded_metadata_json(baseline)
     validate_entries(baseline + [candidate])
     if source_json != candidate_json:
@@ -250,7 +233,6 @@ def decode_json(text):
 
 
 def api_coverage(files_text, metadata_text, base, head):
-    """Require complete paginated input pinned to the event's base and head."""
     if max(len(files_text.encode()), len(metadata_text.encode())) > MAX_INPUT:
         raise HistoryError("API input byte bound exceeded")
     pages = decode_json(files_text)
@@ -301,7 +283,6 @@ def validate_sql_path(path):
 
 
 class EvidenceBudget:
-    """One deadline/output allowance for acquisition, retries and both Git passes."""
     def __init__(self, *, deadline=None, total_output=0):
         self.deadline = time.monotonic() + 180 if deadline is None else deadline
         self.total_output = total_output
@@ -342,7 +323,6 @@ class GitHistory:
         self.events, self.states = set(), {}
 
     def git(self, *args, limit=MAX_OUTPUT):
-        """Bound stdout while reading, not after an unbounded capture_output."""
         deadline = time.monotonic() + self.budget.remaining(GIT_TIMEOUT)
         child = subprocess.Popen(["git", "--no-replace-objects", "-C", str(self.root),
                                   "-c", f"diff.renameLimit={MAX_FILES}", *args],
@@ -444,12 +424,6 @@ class GitHistory:
         return {path: (frozenset({("base", path)}), frozenset()) for path in self.tree(commit)}
 
     def collect(self):
-        """Propagate commit/path identities, including ordinary edits and merges.
-
-        At a merge, addition relative to one parent is not a second birth when
-        another parent carries the lineage. Two independent births never unify.
-        Every observed edge must ultimately belong to exactly one final entry.
-        """
         state_count = reference_count = 0
         for commit, parents in self.commits:
             mappings = []
@@ -495,7 +469,6 @@ class GitHistory:
 
 @dataclass(frozen=True)
 class UnappliedRename:
-    """Source-only evidence selected by the trusted PR caller, never the manifest."""
     reviewed_head: str
     accepted_base: str
     old_path: str
@@ -534,13 +507,10 @@ def verify_unapplied_chain(history, entries, entry, pins, events):
         raise HistoryError("unapplied rename lacks the exact reviewed edge chain")
     prior = None
     for pin, event in zip(pins, events):
-        # Only the legacy first edge may use an ancestry-only pin.
         if prior is not None and pin.reviewed_merge is None:
             raise HistoryError("unapplied rename after the first edge requires an exact reviewed merge pin")
         pin.verify(history, entry, event)
         parent, _, old, _, _, _ = event
-        # A merge between renames is fine only if it carries the earlier edge
-        # on the very path that is about to be renamed again.
         if prior is not None:
             _, inherited = history.states.get(parent, {}).get(old, ((), ()))
             if prior[3] != old or prior not in inherited:
@@ -563,13 +533,6 @@ def verify_unapplied_chain(history, entries, entry, pins, events):
 
 def verify(root, base, head, manifest_text, coverage=None, *, budget=None, audit=None,
            unapplied=(), unapplied_aliases=()):
-    """Return Git-derived edges by final entry; validate all claimed provenance.
-
-    Common-baseline metadata was verified when introduced and is immutable.
-    Target-only additions are not PR deletions. Original PR commits need not
-    remain ancestors after a squash merge. Only additions are proved again;
-    no historical applied aliases may be reclassified or removed.
-    """
     entries = parse_manifest(manifest_text)
     history = GitHistory(root, base, head, budget=budget)
     base_text = history.git("show", f"{history.merge_base}:migrations/manifest.toml",
@@ -622,7 +585,6 @@ def verify(root, base, head, manifest_text, coverage=None, *, budget=None, audit
         result[name] = [dict(zip(EDGE_KEYS, event)) for event in ordered]
     if set(owners) != history.events:
         raise HistoryError("rename has an unresolved terminal or missing tail to a final entry")
-    # Retiring a base entry must not retire its source or applied history either.
     if set(previous) - {e["file"] for e in entries}:
         raise HistoryError("base migration entry removed")
     if coverage is not None:
@@ -636,7 +598,6 @@ def verify(root, base, head, manifest_text, coverage=None, *, budget=None, audit
             if PATH_RE.fullmatch(old) or PATH_RE.fullmatch(new):
                 if not PATH_RE.fullmatch(old) or not PATH_RE.fullmatch(new) or new not in states:
                     raise HistoryError("net rename crosses boundary or has no final entry")
-                # Net mappings are coverage, not fabricated chronological edges.
                 if not any(e[2] == old for e in states[new][1]):
                     raise HistoryError("net rename has no verified source continuity")
     if audit is not None:
@@ -646,14 +607,6 @@ def verify(root, base, head, manifest_text, coverage=None, *, budget=None, audit
 
 
 def verify_preserved_source(root, base, head, manifest_sha256, *, budget):
-    """Verify caller-supplied local Git history; this does not authorize imports.
-
-    This is not repository-origin authorization, bounded acquisition, or an
-    offline sandbox. Git inherits the caller's environment and configuration.
-    The caller must establish identity and authorization independently and share
-    one budget across acquisition and all verification passes. Baseline rename
-    claims cannot be established by this verifier and are rejected.
-    """
     if not isinstance(budget, EvidenceBudget):
         raise HistoryError("shared evidence budget required")
     if not isinstance(manifest_sha256, str) or not SHA_RE.fullmatch(manifest_sha256):

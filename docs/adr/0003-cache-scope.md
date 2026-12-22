@@ -247,7 +247,7 @@ attempt; a later authorized request may retry only once eligible.
   a fixed `retry_after` plus `transient_failures`: unavailable/CAA 404/no valid embedded art waits one hour
   (resets the counter); transient fetch/timeout failure waits one minute and
   increments the counter, escalating to `unavailable`/one hour when it reaches 3.
-  Until that deadline, member requests return the stored 404/70 or retryable error without upstream work;
+  Until that deadline, member requests return the stored 404 or retryable error without upstream work;
   requests never slide the deadline. Both Workflow and serve refills obey it.
   Successful publication clears all three fields. Local source/membership changes that clear
   the cache pointer clear all three with it, so a new valid source need not wait (and never inherits old failures). A failed stale
@@ -257,7 +257,7 @@ attempt; a later authorized request may retry only once eligible.
   audio budgets. GC clears stale `content_hash` pointers (and their timestamp)
   under the same release lock, but retains `source_kind`/release descriptors.
   A missing pointer **or missing R2 object** triggers the refill above after the
-  membership check. CAA 404/no embedded image yields 404 / Subsonic 70; transport
+  membership check. CAA 404/no embedded image yields 404; transport
   failures yield retryable errors. Never fall back to another user's local art.
 
 Publication, reference clearing and sweep also share the per-hash serialization
@@ -398,7 +398,7 @@ and indexed `(user_id, played_at)` / `(track_id)` access paths.
 ## Consequences and implementation alignment
 
 **Superseded (2026-11-03, ADR 0013):** the original requirement here —
-stream and Subsonic cache readers replace global `track/<track_id>` or
+stream cache readers replace global `track/<track_id>` or
 bare hash lookups with per-user mapping and grant checks — retired with
 the per-user grant layer. The current acceptance requirements are
 ADR 0013's: readers verify the track-bound signed grant before touching

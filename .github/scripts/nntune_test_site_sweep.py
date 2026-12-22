@@ -7,9 +7,11 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
-from apply_migration import ApplyError, connection_env, psql
+from apply_migration import ApplyError, connection_env
+from apply_migration import psql as apply_psql
 
 sys.path.insert(0, str(Path(__file__).with_name("vendor") / "test_site_sweep"))
 import test_site_sweep as sweep
@@ -19,7 +21,38 @@ PROJECT = "nntunev2"
 DATABASE = re.compile(r"ts-nntunev2-[a-z0-9]{1,32}-db", re.ASCII)
 MARKER = "nntune-test-site:"
 FIXTURE_NAMES = ("tone-a.flac", "tone-b.flac")
-SUBSONIC_FIXTURE_NAMES = ("subsonic-media", "subsonic-page", "subsonic-cover")
+
+
+# A refusal window on the shared cluster is usually short, so wait it out for under a minute.
+RETRY_DELAYS = (2, 4, 8, 16)
+RETRYABLE = {"connect-too-many-connections", "connect-refused", "connect-timeout", "connect-unavailable", "connect-other"}
+
+
+def psql(child, sql, single_transaction=False, *, sleep=time.sleep):
+    """apply_migration.psql, retrying a failed first connection. That ran no statement, so a retry is safe."""
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            return apply_psql(child, sql, single_transaction)
+        except ApplyError as exc:
+            if delay is None or exc.reason not in RETRYABLE:
+                raise
+            sleep(delay)
+
+
+class MissingCredential(Exception):
+    """A required secret reached the job blank; carries only its name."""
+
+
+def credential(name):
+    value = os.environ.get(name, "")
+    if not value.strip():
+        raise MissingCredential(name)
+    return value
+
+
+def missing_credential_exit(exc):
+    return (f"{exc} is empty; set it as a staging environment secret. "
+            "No test-site resources were touched.")
 
 
 class NNTuneCloudflare(sweep.Cloudflare):
@@ -29,7 +62,7 @@ class NNTuneCloudflare(sweep.Cloudflare):
 
     def delete(self, path):
         if re.fullmatch(r"r2/buckets/ts-nntunev2-[a-z0-9]{1,32}-audio", path):
-            for name in FIXTURE_NAMES + SUBSONIC_FIXTURE_NAMES:
+            for name in FIXTURE_NAMES:
                 result = super().delete(f"{path}/objects/{name}")
                 if not result[0]:
                     return result
@@ -55,7 +88,6 @@ class Databases:
             if not DATABASE.fullmatch(name) or (oid is not None and (type(oid) is not int or oid <= 0)):
                 continue
             if comment is None:
-                # Recover databases created just before a deployment stopped.
                 comment = MARKER + now.isoformat()
                 ddl = self.database_ddl(oid, name, f"""COMMENT ON DATABASE "{name}" IS '{comment}'""",
                                         "AND shobj_description(oid, 'pg_database') IS NULL")
@@ -93,7 +125,6 @@ class Databases:
             database_drop = ""
             if oid is not None:
                 database_drop = self.database_ddl(oid, name, f'DROP DATABASE "{name}" WITH (FORCE)')
-            # Keep both drops and the final readback in one locked psql session.
             absent = self.locked(name, f"""{database_drop}
                 SELECT 'DROP ROLE "{runtime}"' FROM pg_roles
                 WHERE rolname = '{runtime}' AND shobj_description(oid, 'pg_authid') LIKE '{MARKER}%'
@@ -156,8 +187,8 @@ def main(argv):
         sweep_args.extend(("--only", args.only))
     if args.expire_now:
         sweep_args.extend(("--max-hours", "-1"))
+    cloud = NNTuneCloudflare(credential("CLOUDFLARE_API_TOKEN"), credential("CLOUDFLARE_ACCOUNT_ID"))
     databases = connect()
-    cloud = NNTuneCloudflare(os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"])
     if args.verify_absent:
         assert_absent(args.only, cloud, databases)
         print(json.dumps({"cleanup": "absent", "site": args.only}))
@@ -169,5 +200,9 @@ def main(argv):
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
-    except (ApplyError, KeyError, ValueError, RuntimeError):
+    except MissingCredential as exc:
+        sys.exit(missing_credential_exit(exc))
+    except ApplyError as exc:
+        sys.exit(f"NNTune test-site sweep failed ({exc.reason or 'ApplyError'}); provider details redacted")
+    except (KeyError, ValueError, RuntimeError):
         sys.exit("NNTune test-site sweep failed; provider details redacted")

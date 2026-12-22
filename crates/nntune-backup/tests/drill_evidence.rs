@@ -1,7 +1,3 @@
-//! Evidence-contract tests: the drill output that lands on the card
-//! carries timestamps, object counts and the hash match — and nothing
-//! else. A new secret-adjacent field fails here before it can leak.
-
 use nntune_backup::drill;
 
 #[test]

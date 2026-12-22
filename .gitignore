@@ -1,18 +1,10 @@
-# Rust
 /target/
 **/target/
-# Standalone worker crates build outside the parent workspace.
 /workers/api/target/
 /workers/ingest/target/
 **/*.rs.bk
 Cargo.lock
-# The API Worker deploys auth/vault crypto: its lockfile is committed so CI
-# and deploys resolve the exact audited dependency set (built with --locked).
 !/workers/api/Cargo.lock
-# The dependency/security gate audits exact resolved sets, so the workspace
-# root and the remaining standalone Worker lockfiles are committed too.
-# Every lock below is verified fresh in CI (`cargo metadata --locked`) and
-# audited by the cargo-deny job; update them with cargo, never by hand.
 !/Cargo.lock
 !/workers/ingest/Cargo.lock
 !/workers/mb/Cargo.lock
@@ -20,12 +12,10 @@ Cargo.lock
 !/workers/transcode/Cargo.lock
 .cargo/
 
-# Rust wasm / workers
 /pkg/
 /wasm-pack.log
 /workers/*/*.wasm
 
-# Node / SvelteKit
 node_modules/
 .svelte-kit/
 # Rooted: a bare `build/` would also swallow source dirs named `build`
@@ -40,28 +30,25 @@ dist/
 package-lock.json
 yarn.lock
 pnpm-lock.yaml
-# Web app ships its lockfile for reproducible installs until the monorepo
-# scaffold card moves to a single root lockfile.
 !apps/web/pnpm-lock.yaml
 .output/
 .vercel/
 .netlify/
 
-# Wrangler / Cloudflare
 .wrangler/
 .dev.vars
 wrangler.toml.bak
+/workers/api/wrangler.toml
+/workers/youtube/wrangler.toml
 
-# Env / secrets — never commit
 .env
 .env.*
 !.env.example
 
-# PlanetScale / DB
 *.sql.gz
 /dump/
+/.apply-progress
 
-# OS / editors
 .DS_Store
 Thumbs.db
 .idea/
@@ -70,18 +57,14 @@ Thumbs.db
 *.swp
 *.swo
 
-# Test / coverage
 /coverage/
 lcov.info
 tarpaulin-report.html
 
-# Python bytecode: embeds absolute build paths, must never be tracked
-# (public repo). The public-text lint rejects these paths if committed.
 __pycache__/
 *.pyc
 *.pyo
 
-# Playwright (nntunev2 e2e harness)
 /e2e/playwright-report/
 /e2e/test-results/
 /e2e/live-report.json
@@ -89,15 +72,10 @@ __pycache__/
 playwright-report/
 test-results/
 
-# The e2e harness pins its own lockfile for reproducible CI installs.
 !e2e/package-lock.json
 
-# CC0 fixture audio fetched from R2 by fixtures/cc0/fetch_fixture.py
-# (manifests are committed; audio bytes never are — see
-# docs/fixture-audio-licences.md).
 /.fixture-cache/
 
-# Repo blueprint: logs, agent plans and local tool state
 *.log
 .env*
 !.env.example

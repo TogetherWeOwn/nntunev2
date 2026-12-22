@@ -40,7 +40,6 @@ export async function loadTrackTaste(client: Pick<ApiClient, 'get'>, binding: st
 	return { tracks, complete: result.items.length < MAX_TASTE_ROWS };
 }
 
-/** Only exact, session-bound receipts can update the Library's confirmed state. */
 export async function saveTrackTaste(client: Pick<ApiClient, 'put' | 'delete'>, binding: string, id: string, signal: TasteSignal | null) {
 	const target = { kind: 'track', target_id: id };
 	const result = record(signal === null

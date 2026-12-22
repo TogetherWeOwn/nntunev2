@@ -1,30 +1,6 @@
-/**
- * Promotion-readiness gate for the staging smoke.
- *
- * The readiness route may legitimately answer 503 `{ok:false}` with
- * `Retry-After` when a downstream check is not ready — that is a well-formed
- * not-ready answer, and this helper does not change it. Promotion is
- * stricter: a build is only promotion-ready when readiness answers
- * HTTP 200 with JSON `{ok:true}` right now. Everything else (404 from a
- * build predating the route, 503, an HTML 200 app shell, malformed JSON,
- * `{ok:false}`, a non-boolean `ok`) must fail the smoke, never green it.
- *
- * Pure: no network, no environment reads, and it never skips. Callers probe
- * for the Cloudflare Access wall first (`assertNoAccessWall`) so a wall
- * response is reported as a wall, not as a readiness failure.
- */
-
 import type { WallProbe } from './access.js';
 
-/**
- * Throw unless `probe` is a promotion-ready readiness response:
- * status exactly 200, body parses as JSON, and the parsed value is an
- * object whose `ok` is strictly boolean `true`.
- */
 export function assertPromotionReady(probe: WallProbe, context: string): void {
-  // Never interpolate probe.url: the message lands in uploaded test
-  // artifacts, so it carries only fixed context, status and reason —
-  // never the staging origin or path.
   const fail = (reason: string): Error =>
     new Error(
       `[${context}] promotion-readiness failed ` +

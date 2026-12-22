@@ -12,14 +12,6 @@ import {
   type TimedPlayer,
 } from '../helpers/player-ui.js';
 
-// Offline acceptance for the player-UI seek verdict used by the live
-// "player UI seek moves the active audio position" spec in
-// ingest-play-meter.spec.ts. No staging, no credentials, no skip guard:
-// these cases pin that the migration from the native <audio controls>
-// timeline to the custom player bar can never turn a failed, absent or
-// restarted seek into a passing proof, whichever surface drove it.
-
-/** 60s track, paused at 32s after a 55%-of-width seek — a good seek. */
 function goodState(overrides: Partial<TimedPlayer> = {}): TimedPlayer {
   return { currentTime: 32, duration: 60, paused: true, ...overrides };
 }
@@ -115,7 +107,6 @@ test.describe('click points (pointer geometry for both surfaces)', () => {
   });
 });
 
-/** A few seconds of silent PCM WAV as a data URI (no fixture file needed). */
 function silentWavDataUri(seconds = 30): string {
   const sampleRate = 8000;
   const samples = sampleRate * seconds;
@@ -136,16 +127,6 @@ function silentWavDataUri(seconds = 30): string {
 }
 
 test.describe('DOM driver (off-viewport player still receives the clicks)', () => {
-  // The library page renders the audio element below the track list, so on
-  // a 720px-tall viewport it starts off-screen. `page.mouse.click` on raw
-  // boundingBox() coordinates never scrolls (the old locator.click did),
-  // so the driver must scroll the control into view first — otherwise the
-  // live play/seek legs click empty space and time out. These cases pin
-  // the driver itself, not just the pure verdict above. Clicks on native
-  // media controls are not observable as DOM click events (internal
-  // shadow tree), so the proof is the media state itself: the toggle must
-  // start/stop playback and the seek must fire `seeked` and move the
-  // position — none of which happens when the click misses.
   test('toggle and seek clicks land on a player rendered below the viewport', async ({
     page,
   }) => {
@@ -172,7 +153,6 @@ test.describe('DOM driver (off-viewport player still receives the clicks)', () =
       })
       .toBeGreaterThanOrEqual(1);
 
-    // Non-vacuity: the player really does start outside the viewport.
     const box = await player.boundingBox();
     expect(box).not.toBeNull();
     expect(box!.y).toBeGreaterThan(page.viewportSize()!.height);
@@ -199,7 +179,6 @@ test.describe('DOM driver (off-viewport player still receives the clicks)', () =
         a.__sawSeeked = true;
       });
     });
-    // The disabled custom slider must not replace the working native fallback.
     await expect(page.getByTestId('player-seek')).toBeVisible();
     await expect(page.getByTestId('player-seek')).toBeDisabled();
     const target = await seekViaPlayerUi(page, player, 0.55);

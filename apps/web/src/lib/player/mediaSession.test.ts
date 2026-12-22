@@ -27,8 +27,6 @@ function fakeSession() {
 describe('buildMediaMetadataInit', () => {
 
 	it('reuses the artwork fallback (placeholder) when a track has no art', () => {
-		// DEMO_TRACKS[0] deliberately has no artwork: resolveArtwork must
-		// supply the placeholder instead of an empty MediaSession image.
 		const init = buildMediaMetadataInit(DEMO_TRACKS[0]!, 'https://example.test');
 		expect(init.artwork?.[0]?.src).toBe(`https://example.test${ARTWORK_PLACEHOLDER_SRC}`);
 	});

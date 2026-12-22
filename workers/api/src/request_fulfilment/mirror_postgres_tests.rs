@@ -1,6 +1,3 @@
-//! The mirror lookup against real mirror tables, on the fulfilment CI
-//! step's template copy of the migrated `nntune_ci`.
-
 use nntune_music_source::{Isrc, JobFile, MatchBasis, MatchOutcome, ReviewReason};
 
 use super::fixtures::track;
@@ -110,8 +107,12 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
     second.isrc = Some(Isrc::parse("USAAA8700002").unwrap());
     let album = matches(&[first.clone(), second.clone()]).await.unwrap();
     assert_eq!(
-        (album.release_mbid.as_str(), album.positions),
-        (RELEASE, vec![(1, 1), (1, 2)])
+        (
+            album.release_mbid.as_str(),
+            album.positions,
+            album.same_edition
+        ),
+        (RELEASE, vec![(1, 1), (1, 2)], true)
     );
     let mut extra = file("f3", 3);
     extra.isrc = Some(Isrc::parse("USAAA8700003").unwrap());
@@ -127,9 +128,6 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
     assert_eq!(matches(&[first, second]).await, None);
 }
 
-/// A request for one edition is met by a sibling edition of its release
-/// group that the source's album equals, and a title differing only in
-/// punctuation still names the album.
 #[tokio::test]
 async fn an_album_matches_a_sibling_edition_of_the_release_group() {
     const GROUP: &str = "f6f6f6f6-0000-4000-8000-000000000001";
@@ -173,8 +171,13 @@ async fn an_album_matches_a_sibling_edition_of_the_release_group() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        (album.release_mbid.as_str(), album.positions),
-        (DIGITAL, vec![(1, 1)])
+        (
+            album.release_mbid.as_str(),
+            album.positions,
+            album.same_edition
+        ),
+        (DIGITAL, vec![(1, 1)], false),
+        "other recordings make another edition"
     );
 }
 
@@ -188,8 +191,6 @@ const TWIN: [&str; 5] = [
 const VARIOUS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 const SHARED_ISRC: &str = "USBBB8700001";
 
-/// The shared Various Artists row, which tests running at once both need:
-/// a serializable conflict on it is retried.
 async fn various(client: &tokio_postgres::Client) {
     let sql = format!(
         "INSERT INTO mb_artist (mbid, name) VALUES ('{VARIOUS}', 'Various Artists') \
@@ -206,9 +207,6 @@ async fn various(client: &tokio_postgres::Client) {
     panic!("the Various Artists row stayed contended");
 }
 
-/// Ambiguity the bounds and filters must not hide: a second recording whose
-/// title has a leading tab, an ISRC that sorts after 20 others on one of two
-/// recordings, and a Various Artists compilation that is never evidence.
 #[tokio::test]
 async fn mirror_evidence_keeps_ambiguity_visible() {
     let client = super::postgres_tests::connect().await;
@@ -267,12 +265,6 @@ async fn mirror_evidence_keeps_ambiguity_visible() {
 
 const C: &str = "c3c3c3c3-0000-4000-8000-0000000000";
 
-/// Text evidence never confirms past what it saw: an alternate take whose
-/// twin's home is a compilation, a title twin spelled with the letter-class
-/// apostrophe, a recording homed on another artist's release (also one only
-/// a wildcard matched), a no-break-space credit twin, and an artist
-/// whose releases overrun the bound. The source may spell a credit with the
-/// letter-class apostrophe and still match.
 #[tokio::test]
 async fn mirror_text_evidence_never_confirms_past_what_it_saw() {
     let client = super::postgres_tests::connect().await;
@@ -373,4 +365,326 @@ async fn mirror_text_evidence_never_confirms_past_what_it_saw() {
         outcome("Fixture N\u{2bc} Credit", "Lone Song", 150_000).await,
         lone
     );
+}
+
+#[tokio::test]
+async fn an_edition_label_in_the_source_album_title_does_not_block_the_match() {
+    const ARTIST: &str = "e7e7e7e7-0000-4000-8000-000000000001";
+    const GROUP: &str = "e7e7e7e7-0000-4000-8000-000000000002";
+    const RELEASE: &str = "e7e7e7e7-0000-4000-8000-000000000003";
+    const SONG: &str = "e7e7e7e7-0000-4000-8000-000000000004";
+    const ISRC: &str = "USDDD8700001";
+    let client = super::postgres_tests::connect().await;
+    client
+        .batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{ARTIST}', 'Fixture Pop');
+             INSERT INTO mb_release_group (mbid, name) VALUES ('{GROUP}', 'Eternal Fixture');
+             INSERT INTO mb_release (mbid, artist_mbid, title, release_group_mbid) VALUES \
+               ('{RELEASE}', '{ARTIST}', 'Eternal Fixture: LUV vs. the World 2', '{GROUP}');
+             INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
+               ('{SONG}', '{RELEASE}', 'Song', 224955);
+             INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
+               ('{RELEASE}', '{SONG}', 1, 1);
+             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{SONG}', '{ISRC}');"
+        ))
+        .await
+        .unwrap();
+    let mirror = PgMirror::new(client);
+    let release = target(TargetKind::Release, RELEASE);
+    let at = |album: &str, ms: u32| {
+        let mut source = track("s-10", 1);
+        source.isrc = Some(Isrc::parse(ISRC).unwrap());
+        (source.album, source.duration_ms) = (Some(album.into()), Some(ms));
+        let (mirror, release) = (&mirror, &release);
+        async move { mirror.album_at(release, &source).await.unwrap() }
+    };
+    let edition = "Eternal Fixture (Deluxe) - LUV vs. The World 2";
+    assert!(matches!(at(edition, 224_000).await,
+        Some(MatchOutcome::Match { release_mbid, .. }) if release_mbid == RELEASE));
+    assert!(at(edition, 240_000).await.is_none());
+    assert!(at("Eternal Fixture (Deluxe)", 224_000).await.is_none());
+    assert!(at("Another Album", 224_000).await.is_none());
+}
+
+#[tokio::test]
+async fn a_release_without_isrcs_offers_its_tracklist_and_confirms_files_by_position() {
+    const ARTIST: &str = "d8d8d8d8-0000-4000-8000-000000000001";
+    const BARE: &str = "d8d8d8d8-0000-4000-8000-000000000002";
+    const FIRST: &str = "d8d8d8d8-0000-4000-8000-000000000003";
+    const SECOND: &str = "d8d8d8d8-0000-4000-8000-000000000004";
+    const MIXED: &str = "d8d8d8d8-0000-4000-8000-000000000005";
+    const CODED: &str = "d8d8d8d8-0000-4000-8000-000000000006";
+    let client = super::postgres_tests::connect().await;
+    client
+        .batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{ARTIST}', 'Fixture Antwoord');
+             INSERT INTO mb_release (mbid, artist_mbid, title) VALUES \
+               ('{BARE}', '{ARTIST}', 'Fixture Bare'), ('{MIXED}', '{ARTIST}', 'Fixture Mixed');
+             INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
+               ('{FIRST}', '{BARE}', 'STIEK UIT', 204000), ('{SECOND}', '{BARE}', 'UGLY BOY', 190000), \
+               ('{CODED}', '{MIXED}', 'Coded', 100000);
+             INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
+               ('{BARE}', '{FIRST}', 1, 1), ('{BARE}', '{SECOND}', 1, 2), ('{MIXED}', '{CODED}', 1, 1), \
+               ('{MIXED}', '{FIRST}', 1, 2);
+             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{CODED}', 'USEEE8700001');"
+        ))
+        .await
+        .unwrap();
+    let mirror = PgMirror::new(client);
+    let list = |kind, mbid| {
+        let (mirror, target) = (&mirror, target(kind, mbid));
+        async move { mirror.tracklist_without_isrcs(&target).await.unwrap() }
+    };
+    let by_release = list(TargetKind::Release, BARE).await.unwrap();
+    assert_eq!(
+        (by_release.release_mbid.as_str(), by_release.artist.as_str()),
+        (BARE, "Fixture Antwoord")
+    );
+    let titles: Vec<_> = by_release
+        .tracks
+        .iter()
+        .map(|t| (t.track_no, t.title.as_str(), t.length_ms))
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            (1, "STIEK UIT", Some(204_000)),
+            (2, "UGLY BOY", Some(190_000))
+        ]
+    );
+    assert_eq!(list(TargetKind::Recording, SECOND).await, Some(by_release));
+    assert_eq!(list(TargetKind::Release, MIXED).await, None);
+    assert_eq!(list(TargetKind::Release, FIRST).await, None);
+
+    use super::worker_tests::file;
+    let at = |no: u32| {
+        let mut f = file(&format!("f{no}"), no);
+        (f.disc_number, f.track_number, f.isrc) = (Some(1), Some(no), None);
+        f
+    };
+    let whole = mirror
+        .album_files_match(BARE, &[at(2), at(1)])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (whole.release_mbid.as_str(), whole.positions),
+        (BARE, vec![(1, 1), (1, 2)])
+    );
+    assert!(mirror
+        .album_files_match(BARE, &[at(1)])
+        .await
+        .unwrap()
+        .is_none());
+    assert!(mirror
+        .album_files_match(BARE, &[at(1), at(2), at(3)])
+        .await
+        .unwrap()
+        .is_none());
+    assert!(mirror
+        .album_files_match(BARE, &[at(1), at(1)])
+        .await
+        .unwrap()
+        .is_none());
+    assert!(mirror
+        .album_files_match(MIXED, &[at(1), at(2)])
+        .await
+        .unwrap()
+        .is_none());
+}
+
+fn at_barcode(
+    upc: &str,
+    disc: u32,
+    no: u32,
+    ms: u32,
+    isrc: Option<&str>,
+) -> nntune_music_source::SourceTrack {
+    let mut source = track("s-bc", no);
+    source.upc = Some(nntune_music_source::Upc::parse(upc).unwrap());
+    source.isrc = isrc.map(|i| Isrc::parse(i).unwrap());
+    (source.disc_number, source.track_number) = (Some(disc), Some(no));
+    source.duration_ms = Some(ms);
+    source
+}
+
+#[tokio::test]
+async fn a_barcode_confirms_the_album_the_source_carries() {
+    const ARTIST: &str = "ba0b0b0b-0000-4000-8000-000000000001";
+    const ZAMA: &str = "ba0b0b0b-0000-4000-8000-000000000010";
+    const STIEK: &str = "ba0b0b0b-0000-4000-8000-000000000011";
+    const UGLY: &str = "ba0b0b0b-0000-4000-8000-000000000012";
+    const ZERO: &str = "ba0b0b0b-0000-4000-8000-000000000050";
+    const ZERO_REC: &str = "ba0b0b0b-0000-4000-8000-000000000051";
+    const ATAKE: &str = "ba0b0b0b-0000-4000-8000-000000000020";
+    const MYRON: &str = "ba0b0b0b-0000-4000-8000-000000000021";
+    const GROUP: &str = "ba0b0b0b-0000-4000-8000-000000000030";
+    const NEXT: [&str; 3] = [
+        "ba0b0b0b-0000-4000-8000-000000000031",
+        "ba0b0b0b-0000-4000-8000-000000000032",
+        "ba0b0b0b-0000-4000-8000-000000000033",
+    ];
+    const IMAGINE: &str = "ba0b0b0b-0000-4000-8000-000000000041";
+    const REMASTER: &str = "ba0b0b0b-0000-4000-8000-000000000034";
+    let client = super::postgres_tests::connect().await;
+    client
+        .batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{ARTIST}', 'Fixture Barcode');
+             INSERT INTO mb_release_group (mbid, name) VALUES ('{GROUP}', 'thank u, next');
+             INSERT INTO mb_release (mbid, artist_mbid, title, release_group_mbid, year) VALUES \
+               ('{ZAMA}', '{ARTIST}', 'ZAMA ZAMA', NULL, NULL), \
+               ('{ZERO}', '{ARTIST}', 'No ISRCs', NULL, NULL), \
+               ('{ATAKE}', '{ARTIST}', 'Eternal Atake: LUV vs. the World 2', NULL, 2020), \
+               ('{n0}', '{ARTIST}', 'thank u, next', '{GROUP}', 2019), \
+               ('{n1}', '{ARTIST}', 'thank u, next', '{GROUP}', 2019), \
+               ('{n2}', '{ARTIST}', 'thank u, next', '{GROUP}', 2019), \
+               ('{REMASTER}', '{ARTIST}', 'thank u, next', '{GROUP}', 2020);
+             INSERT INTO mb_release_barcode (release_mbid, barcode) VALUES \
+               ('{ZAMA}', '00193436474290'), ('{ATAKE}', '00075679820310'), ('{ZERO}', '00111111111118'), \
+               ('{n0}', '00602577497452'), ('{n1}', '00602577464997'), ('{n2}', '00602577497421'), \
+               ('{REMASTER}', '00602577400000');
+             INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
+               ('{STIEK}', '{ZAMA}', 'STIEK UIT', 204000), ('{UGLY}', '{ZAMA}', 'UGLY BOY', 190000), \
+               ('{MYRON}', '{ATAKE}', 'Myron', 224955), ('{ZERO_REC}', '{ZERO}', 'Zero', 100000), \
+               ('{IMAGINE}', '{n0}', 'imagine', 212000);
+             INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
+               ('{ZAMA}', '{STIEK}', 1, 1), ('{ZAMA}', '{UGLY}', 1, 2), ('{ATAKE}', '{MYRON}', 1, 1), ('{ZERO}', '{ZERO_REC}', 1, 1), \
+               ('{n0}', '{IMAGINE}', 1, 1), ('{n1}', '{IMAGINE}', 1, 1), ('{n2}', '{IMAGINE}', 1, 1), \
+               ('{REMASTER}', '{IMAGINE}', 1, 1);
+             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES \
+               ('{UGLY}', 'USXXX2000002'), ('{MYRON}', 'USAT22001372'), ('{IMAGINE}', 'USUM71822237');",
+            n0 = NEXT[0], n1 = NEXT[1], n2 = NEXT[2],
+        ))
+        .await
+        .unwrap();
+    let mirror = PgMirror::new(client);
+    let verdict = |kind, mbid: &'static str, source: nntune_music_source::SourceTrack| {
+        let (mirror, target) = (&mirror, target(kind, mbid));
+        async move {
+            match mirror.barcode_at(&target, &source).await.unwrap() {
+                Some(MatchOutcome::Match {
+                    release_mbid,
+                    recording_mbid,
+                    ..
+                }) => Some((release_mbid, recording_mbid)),
+                other => {
+                    assert!(other.is_none(), "{other:?}");
+                    None
+                }
+            }
+        }
+    };
+    let (r, s) = (TargetKind::Release, TargetKind::Recording);
+
+    let zero = |isrc| at_barcode("0111111111118", 1, 1, 100_000, isrc);
+    assert_eq!(verdict(r, ZERO, zero(None)).await, None);
+    assert_eq!(verdict(s, ZERO_REC, zero(None)).await, None);
+    let zama = |disc, no, ms, isrc| at_barcode("0193436474290", disc, no, ms, isrc);
+    assert_eq!(
+        verdict(r, ZAMA, zama(1, 1, 204_000, None)).await,
+        Some((ZAMA.into(), STIEK.into()))
+    );
+    assert_eq!(
+        verdict(r, ZAMA, zama(1, 2, 190_900, Some("USXXX2000002"))).await,
+        Some((ZAMA.into(), UGLY.into()))
+    );
+    assert_eq!(
+        verdict(s, UGLY, zama(1, 2, 190_900, None)).await,
+        Some((ZAMA.into(), UGLY.into()))
+    );
+    assert_eq!(verdict(s, STIEK, zama(1, 2, 190_000, None)).await, None);
+    assert_eq!(verdict(r, ZAMA, zama(1, 1, 207_000, None)).await, None);
+    assert_eq!(verdict(r, ZAMA, zama(1, 3, 204_000, None)).await, None);
+    assert_eq!(verdict(r, ZAMA, zama(2, 1, 204_000, None)).await, None);
+    assert_eq!(
+        verdict(r, ZAMA, at_barcode("0193436474291", 1, 1, 204_000, None)).await,
+        None
+    );
+    let mut unknown = zama(1, 1, 204_000, None);
+    unknown.duration_ms = None;
+    assert_eq!(
+        mirror.barcode_at(&target(r, ZAMA), &unknown).await.unwrap(),
+        None
+    );
+
+    let atake = |ms, isrc| at_barcode("0075679820310", 1, 1, ms, Some(isrc));
+    assert_eq!(
+        verdict(r, ATAKE, atake(224_000, "USAT22001372")).await,
+        Some((ATAKE.into(), MYRON.into()))
+    );
+    assert_eq!(
+        verdict(s, MYRON, atake(224_000, "USAT22001372")).await,
+        Some((ATAKE.into(), MYRON.into()))
+    );
+    assert_eq!(
+        verdict(r, ATAKE, atake(224_000, "USAT22009999")).await,
+        None
+    );
+
+    for upc in ["0602577497452", "0602577464997", "0602577497421"] {
+        let got = verdict(
+            r,
+            NEXT[0],
+            at_barcode(upc, 1, 1, 212_000, Some("USUM71822237")),
+        )
+        .await;
+        assert!(
+            matches!(&got, Some((release, _)) if release == NEXT[0]),
+            "{upc} {got:?}"
+        );
+    }
+    assert_eq!(
+        verdict(
+            r,
+            NEXT[0],
+            at_barcode("0602577497421", 1, 1, 218_000, Some("USUM71822237"))
+        )
+        .await,
+        None
+    );
+    assert_eq!(
+        verdict(r, ZAMA, at_barcode("0602577497421", 1, 1, 212_000, None)).await,
+        None
+    );
+    let imagine = |upc| at_barcode(upc, 1, 1, 212_000, Some("USUM71822237"));
+    assert_eq!(verdict(r, NEXT[0], imagine("0602577400000")).await, None);
+    assert_eq!(verdict(r, REMASTER, imagine("0602577497452")).await, None);
+    assert_eq!(
+        verdict(r, REMASTER, imagine("0602577400000")).await,
+        Some((REMASTER.into(), IMAGINE.into()))
+    );
+
+    let elsewhere = |kind, mbid: &'static str, upc| {
+        let (mirror, target, source) = (&mirror, target(kind, mbid), imagine(upc));
+        async move { mirror.other_edition(&target, &source).await.unwrap() }
+    };
+    assert!(elsewhere(r, NEXT[0], "0602577400000").await);
+    assert!(elsewhere(r, REMASTER, "0602577497452").await);
+    assert!(!elsewhere(r, NEXT[0], "0602577999999").await);
+    assert!(!elsewhere(r, NEXT[0], "0602577497452").await);
+    assert!(!elsewhere(r, ZAMA, "0602577497452").await);
+    assert!(!elsewhere(s, IMAGINE, "0602577400000").await);
+
+    let hints = |kind, mbid: &'static str| {
+        let (mirror, target) = (&mirror, target(kind, mbid));
+        async move {
+            mirror
+                .target_hints(&target)
+                .await
+                .unwrap()
+                .unwrap()
+                .barcodes
+        }
+    };
+    assert_eq!(
+        hints(r, NEXT[1]).await,
+        [
+            "0602577464997",
+            "0602577400000",
+            "0602577497421",
+            "0602577497452"
+        ]
+    );
+    assert_eq!(hints(r, ZAMA).await, ["0193436474290"]);
+    assert_eq!(hints(s, UGLY).await, ["0193436474290"]);
 }

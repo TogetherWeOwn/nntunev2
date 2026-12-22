@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise the sealed input helper with a real ledger WASM consumer.
-
-This compatibility probe does not authenticate the build or establish provenance.
-Run it in CI after building the pinned ledger fixture and preparing Worker tools.
-"""
 import os
 import shutil
 import subprocess

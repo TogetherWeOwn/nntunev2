@@ -1,4 +1,3 @@
-//! Disposable-PostgreSQL account isolation and deletion race control.
 use super::{blocker_observer::observe_blocked, disposable_accounts};
 use nntune_api::playback::LeaseAcquire::Acquired;
 use nntune_api::worker_entry::private_aware_lease_for_postgres_test as acquire;
@@ -75,8 +74,6 @@ async fn acquisition_is_account_scoped_and_loses_to_deletion() {
             .map_err(|e| e.to_string())?;
         let waiter = connection().await?;
         let (holder_pid, waiter_pid) = (pid(&holder).await?, pid(&waiter).await?);
-        // Start before the future is polled, so both its overall deadline and
-        // the later PostgreSQL statement deadline must still be unexpired.
         let started = std::time::Instant::now();
         let pending = acquire(
             waiter,

@@ -1,20 +1,26 @@
-//! Source search and MusicBrainz confirmation for one queued job.
-
 use futures_util::stream::{self, StreamExt};
-use nntune_music_source::{Isrc, MatchOutcome, MusicSource, ReviewReason, SearchQuery, Upc};
+use nntune_music_source::{
+    track_of_recording, tracklist_confirms, without_edition, Isrc, MatchOutcome, MbTracklist,
+    MusicSource, MusicSourceError, ReviewReason, SearchQuery, SourceTrack, Upc,
+};
 
 use super::deps::MatchDeps;
-use super::transitions::{fail, source_failure, transition};
+use super::transitions::{fail, not_on_source, source_failure, transition};
 use super::{
     Candidate, Chosen, FetchScope, FulfilmentJob as Job, FulfilmentSettings, Mirror, Origin, State,
     StoreError, Target, TargetHints, TargetKind,
 };
 
 const MAX_REVIEW_CANDIDATES: usize = 20;
-/// Mirror verdicts asked ahead of the walk over the one connection.
+const MAX_TRACKLIST_ALBUMS: usize = 6;
+const NOT_ON_SOURCE_REASONS: [&str; 4] = [
+    "no_source_candidates",
+    "matched_other_mbid",
+    "no_source_album",
+    "no_candidate",
+];
 const MIRROR_AHEAD: usize = 8;
 
-/// Barcodes first, as only a barcode hit can confirm a release.
 fn queries(hints: &TargetHints) -> Vec<SearchQuery> {
     let upcs = hints.barcodes.iter().filter_map(|v| Upc::parse(v).ok());
     let isrcs = hints.isrcs.iter().filter_map(|v| Isrc::parse(v).ok());
@@ -25,15 +31,142 @@ fn queries(hints: &TargetHints) -> Vec<SearchQuery> {
     out
 }
 
-/// Searches the source (barcode, ISRC, then text) and accepts a
-/// candidate only when the matcher confirms the requested MBID. Returns
-/// the job's next state without saving it; the caller saves by version.
+fn key(text: &str) -> String {
+    let letters = text.chars().filter(|c| c.is_alphanumeric());
+    letters.flat_map(char::to_lowercase).collect()
+}
+
+fn likeness(hints: &TargetHints, release: bool, track: &SourceTrack) -> (bool, bool) {
+    let same_artist = hints
+        .artist
+        .as_deref()
+        .is_some_and(|a| key(a) == key(&track.artist));
+    let bare = |title: &str| key(&without_edition(title));
+    let same_title = match release {
+        true => track.album.as_deref().map(bare) == Some(bare(&hints.title)),
+        false => key(&track.title) == key(&hints.title),
+    };
+    match release {
+        true => (!same_artist, !same_title),
+        false => (!same_title, !same_artist),
+    }
+}
+
+fn unrelated(hints: &TargetHints, release: bool, track: &SourceTrack) -> bool {
+    let by_isrc = track.isrc.as_ref().is_some_and(|i| {
+        hints
+            .isrcs
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(i.as_str()))
+    });
+    let by_barcode = track
+        .upc
+        .as_ref()
+        .is_some_and(|u| hints.barcodes.iter().any(|b| u.same_product(b)));
+    if by_isrc || by_barcode {
+        return false;
+    }
+    let (want, got) = (hints.artist.as_deref().map(key), key(&track.artist));
+    let generic = |k: &str| k.is_empty() || k == "variousartists" || k == "soundtrack";
+    let other_artist = want
+        .as_deref()
+        .is_some_and(|w| !generic(w) && !got.is_empty() && !w.contains(&got) && !got.contains(w));
+    let named = match release {
+        true => track.album.as_deref(),
+        false => Some(track.title.as_str()),
+    };
+    let (w, t) = (
+        key(&without_edition(&hints.title)),
+        named.map(|n| key(&without_edition(n))),
+    );
+    let other_name =
+        t.is_some_and(|t| !w.is_empty() && !t.is_empty() && !w.contains(&t) && !t.contains(&w));
+    other_artist || other_name
+}
+
+enum TracklistError {
+    Source(MusicSourceError),
+    Store(StoreError),
+}
+
+impl From<MusicSourceError> for TracklistError {
+    fn from(e: MusicSourceError) -> Self {
+        Self::Source(e)
+    }
+}
+
+impl From<StoreError> for TracklistError {
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
+    }
+}
+
+enum Tracklist {
+    Confirmed(Box<Chosen>),
+    NoAlbum,
+}
+
+async fn by_tracklist<D: MatchDeps>(
+    d: &D,
+    target: &Target,
+    release: &MbTracklist,
+    walked: &[SourceTrack],
+) -> Result<Tracklist, TracklistError> {
+    let mut upcs: Vec<&Upc> = Vec::new();
+    for upc in walked.iter().filter_map(|t| t.upc.as_ref()) {
+        if !upcs.iter().any(|seen| seen.same_product(upc.as_str())) {
+            upcs.push(upc);
+        }
+    }
+    let recording = target.kind == TargetKind::Recording;
+    for upc in upcs.into_iter().take(MAX_TRACKLIST_ALBUMS) {
+        let found = d.source().search(&SearchQuery::Upc(upc.clone())).await?;
+        let on_album =
+            |t: &SourceTrack| t.upc.as_ref().is_some_and(|u| upc.same_product(u.as_str()));
+        let mut album: Vec<_> = found.into_iter().filter(on_album).collect();
+        if !tracklist_confirms(&album, release) {
+            let walked_album: Vec<_> = walked.iter().filter(|t| on_album(t)).cloned().collect();
+            if album
+                .iter()
+                .all(|t| walked_album.iter().any(|w| w.source_id == t.source_id))
+            {
+                album = walked_album;
+            }
+        }
+        let Some(first) = album.first() else {
+            continue;
+        };
+        if !tracklist_confirms(&album, release) || d.mirror().other_edition(target, first).await? {
+            continue;
+        }
+        let track = match recording {
+            true => track_of_recording(&album, release, &target.mbid),
+            false => album.iter().find(|t| t.album_source_id.is_some()),
+        };
+        if let Some(track) = track {
+            return Ok(Tracklist::Confirmed(Box::new(Chosen {
+                candidate: Candidate::from(track),
+                release_mbid: Some(release.release_mbid.clone()),
+                recording_mbid: recording.then(|| target.mbid.clone()),
+            })));
+        }
+    }
+    Ok(Tracklist::NoAlbum)
+}
+
 pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job, StoreError> {
     let settings = d.settings();
     let Some(hints) = d.mirror().target_hints(&job.target).await? else {
         return Ok(fail(job, "target_not_in_mirror", now));
     };
     let (mut candidates, mut reasons): (Vec<Candidate>, Vec<String>) = (vec![], vec![]);
+    let release_target = job.target.kind == TargetKind::Release;
+    let tracklist = match hints.isrcs.is_empty() {
+        true => d.mirror().tracklist_without_isrcs(&job.target).await?,
+        false => None,
+    };
+    let by_tracks = tracklist.is_some();
+    let mut walked: Vec<SourceTrack> = Vec::new();
     'search: for query in queries(&hints) {
         let found = match d.source().search(&query).await {
             Ok(found) => found,
@@ -41,8 +174,9 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
         };
         let album_requested = job.target.kind == TargetKind::Release
             || (settings.fetch_full_album && job.origin == Origin::Human);
-        // Only hits the walk can reach: candidates not seen yet, up to the review cap.
         let mut seen = candidates.clone();
+        let mut found = found;
+        found.sort_by_key(|track| likeness(&hints, release_target, track));
         let reachable: Vec<_> = found
             .into_iter()
             .filter(|track| {
@@ -55,17 +189,21 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
             })
             .take(MAX_REVIEW_CANDIDATES - candidates.len())
             .collect();
-        // Verdicts stand alone, so a few are asked ahead; the walk still decides in search
-        // order, and a confirmed hit stops further asks. Every mirror query runs inside
-        // these asks: the connection stops reading while an unpolled ask's rows wait.
         let target = job.target.clone();
         let target = &target;
         let mut outcomes = stream::iter(&reachable)
             .map(|track| async move {
-                let album = if album_requested && track.album_source_id.is_some() {
-                    d.mirror().album_at(target, track).await?
-                } else {
-                    None
+                let by_barcode = match track.upc.is_some() && !by_tracks {
+                    true => d.mirror().barcode_at(target, track).await?,
+                    false => None,
+                };
+                let album = match by_barcode {
+                    Some(album) => Some(album),
+                    None if by_tracks || !album_requested || track.album_source_id.is_none() => {
+                        None
+                    }
+                    None if d.mirror().other_edition(target, track).await? => None,
+                    None => d.mirror().album_at(target, track).await?,
                 };
                 let outcome = match album {
                     Some(outcome) => outcome,
@@ -96,16 +234,32 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
                 return Ok(transition(job, state, now, now));
             }
             match outcome {
-                MatchOutcome::NeedsReview { reasons: r } => {
+                MatchOutcome::NeedsReview { reasons: r }
+                    if !unrelated(&hints, release_target, track) =>
+                {
                     reasons.extend(r.iter().map(|r| r.as_str().to_owned()))
                 }
                 _ if albumless => reasons.push("no_source_album".into()),
                 _ => reasons.push("matched_other_mbid".into()),
             }
             candidates.push(candidate);
+            walked.push(track.clone());
             if candidates.len() >= MAX_REVIEW_CANDIDATES {
                 break 'search;
             }
+        }
+    }
+    if let Some(release) = &tracklist {
+        match by_tracklist(d, &job.target, release, &walked).await {
+            Err(TracklistError::Source(e)) => return Ok(source_failure(settings, job, e, now)),
+            Err(TracklistError::Store(e)) => return Err(e),
+            Ok(Tracklist::Confirmed(chosen)) => {
+                if let Some(state) = fetch_state(settings, &job, *chosen) {
+                    return Ok(transition(job, state, now, now));
+                }
+                reasons.push("no_source_album".into());
+            }
+            Ok(Tracklist::NoAlbum) => {}
         }
     }
     if candidates.is_empty() {
@@ -113,6 +267,12 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
     }
     reasons.sort();
     reasons.dedup();
+    if reasons
+        .iter()
+        .all(|r| NOT_ON_SOURCE_REASONS.contains(&r.as_str()))
+    {
+        return Ok(not_on_source(job, now));
+    }
     let review = State::NeedsReview {
         reasons,
         candidates,
@@ -120,12 +280,10 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
     Ok(transition(job, review, now, now))
 }
 
-/// Several recordings share the track's ISRC and nothing else is wrong.
 fn shared_isrc(outcome: &MatchOutcome) -> bool {
     matches!(outcome, MatchOutcome::NeedsReview { reasons } if reasons.as_slice() == [ReviewReason::IsrcAmbiguous])
 }
 
-/// A recording target accepts either match kind; a release only a release.
 fn confirmed(target: &Target, candidate: &Candidate, outcome: &MatchOutcome) -> Option<Chosen> {
     let is_target = |mbid: &str| mbid.eq_ignore_ascii_case(&target.mbid);
     let (release, recording) = match outcome {
@@ -149,10 +307,6 @@ fn confirmed(target: &Target, candidate: &Candidate, outcome: &MatchOutcome) -> 
     })
 }
 
-/// A release target fetches its album, so a candidate without a source album
-/// cannot serve it (`None`). The full-album option widens only human
-/// recording requests whose barcode match confirmed the release; auto-popular
-/// scope follows the target kind.
 pub(super) fn fetch_state(s: &FulfilmentSettings, job: &Job, chosen: Chosen) -> Option<State> {
     let has_album = chosen.candidate.album_source_id.is_some();
     let release = job.target.kind == TargetKind::Release;

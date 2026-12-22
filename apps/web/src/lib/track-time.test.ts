@@ -1,38 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as format from './format';
 
-/**
- * TRACK-TIME independent acceptance handoff (test-only; do not merge RED alone).
- * Protected paths: src/lib/track-time.test.ts and tests/track-time.spec.ts in apps/web.
- * Builder contract: export deriveTrackTime(currentTime: number, duration: number)
- * from src/lib/format.ts, returning the display strings below. Reuse formatDuration
- * after finite-number guards. Unknown duration => duration/remaining null, not zero.
- * Fractions are floored AFTER clamping/subtraction (e.g. 60.9 - 0.1 => 1:00).
- * Unknown elapsed is normalized to zero; finite elapsed clamps to [0, duration]
- * when duration is known. Negative duration is invalid, finite zero is known.
- * No playback rate input: these are media seconds, not wall-clock seconds.
- *
- * Run from repo root:
- *   pnpm --dir apps/web exec vitest run src/lib/track-time.test.ts
- *   CI=1 pnpm --dir apps/web exec playwright test tests/track-time.spec.ts --workers=1
- *   pnpm --dir apps/web check
- * Existing player regression commands are recorded in track-time.spec.ts.
- * The optional namespace lookup deliberately makes a missing new export an
- * assertion mismatch (undefined vs literal display), not an import/type error.
- * Builder implements production only; return incorrect protected tests to author.
- * Verified baseline 9b034604bad8c489ee71effa7544132fe5017dfe:
- * unit exit 1, 18 assertion-RED / 1 formatter control PASS. TT-U01 expected
- * {elapsed:'1:01', remaining:'2:58', duration:'4:00'}, received undefined.
- * Full web units with --maxWorkers=2: 18 intentional RED / 1656 PASS.
- * Default workers also hit 5s billing/page.test.ts and billing/page.trial-deadline.test.ts
- * timeouts; bounded workers did not. These are reported, not waived or modified.
- * Browser: 21 feature assertion-RED / 1 real-player fixture control PASS;
- * 63 existing mocked browser/shortcut regressions PASS. Feature RED is the
- * missing visible summary/choice, not fixture setup, decoder or import failure.
- * Web check and standalone browser-spec strict typecheck: PASS.
- * Branch handoff: test/track-time-acceptance; Builder must make one combined
- * green PR, not merge the RED tests alone. No production stubs were added.
- */
 type TrackTime = { elapsed: string; remaining: string | null; duration: string | null };
 const deriveTrackTime = (format as unknown as {
 	deriveTrackTime?: (currentTime: number, duration: number) => TrackTime;

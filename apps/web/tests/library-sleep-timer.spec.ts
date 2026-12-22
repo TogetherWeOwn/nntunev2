@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
+import { openPlaybackOptions } from './helpers/playback-options.js';
 
 test('a duration armed in Library pauses the same player on return to a visible Home tab', async ({ page }) => {
 	await page.clock.install({ time: '2026-01-01T00:00:00Z' });
@@ -13,7 +14,7 @@ test('a duration armed in Library pauses the same player on return to a visible 
 	const timer = page.getByRole('region', { name: 'Sleep timer' });
 	const audio = (await player.locator('audio[controls][data-testid="audio-player"]').elementHandle())!;
 	await audio.evaluate((node: HTMLAudioElement) => {
-		node.loop = true; // Keep the short fixture from ending on slow runners.
+		node.loop = true;
 		const pause = node.pause.bind(node);
 		node.pause = () => { node.dataset.pauses = String(Number(node.dataset.pauses ?? 0) + 1); pause(); };
 	});
@@ -24,6 +25,7 @@ test('a duration armed in Library pauses the same player on return to a visible 
 	const minutes = timer.getByRole('spinbutton', { name: 'Sleep timer (minutes)' });
 	const arm = timer.getByRole('button', { name: 'Sleep after duration' });
 	const timerStatus = timer.getByTestId('sleep-timer-status');
+	await openPlaybackOptions(page);
 	await minutes.fill('1');
 	await arm.press('Enter');
 	await page.clock.runFor(30_000);
@@ -34,11 +36,11 @@ test('a duration armed in Library pauses the same player on return to a visible 
 	await expect(timer.getByRole('alert')).toBeVisible();
 	await expect(timerStatus).toHaveText('Sleep in 1 minute');
 	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).press('Enter');
-	await page.clock.runFor(29_500); // Also releases the router's deferred link navigation.
+	await page.clock.runFor(29_500);
 	await expect(page).toHaveURL(/\/home$/);
 	await expect(timer.getByTestId('sleep-timer-remaining')).toHaveText('0:01');
 	await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }));
-	await page.clock.setSystemTime(new Date('2026-01-01T00:02:01Z')); // No interval callbacks.
+	await page.clock.setSystemTime(new Date('2026-01-01T00:02:01Z'));
 	expect(await audio.evaluate((node: HTMLAudioElement) => [node.paused, node.dataset.pauses ?? '0'])).toEqual([false, '0']);
 	await page.evaluate(() => {
 		Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });

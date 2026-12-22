@@ -1,25 +1,19 @@
-//! Which recordings a caller can play in the browser, and the published
-//! track id that play opens.
-
-use std::collections::HashMap;
-
 use tokio_postgres::types::Type;
 
 use crate::{
-    handlers::StoreError, postgres::PgQuery, private_listening::PrivateListening,
+    catalogue::Audio, handlers::StoreError, postgres::PgQuery, private_listening::PrivateListening,
     private_playback::browser::BrowserScope, storage_digest_read::uuid_text,
 };
 
-/// Recording MBID to the newest published track id, for the recordings this
-/// caller's browser play would open. Empty for a caller outside the
-/// private-listening cohort.
+pub(crate) const CATALOGUE_MAX: usize = 40_000;
+
 pub(crate) async fn playable_tracks(
     db: &impl PgQuery,
     user: &str,
     policy: &PrivateListening,
     scope: BrowserScope<'_>,
-    recordings: &[&str],
-) -> Result<HashMap<String, String>, StoreError> {
+    recordings: Option<&[&str]>,
+) -> Result<Vec<(String, Audio)>, StoreError> {
     let publication = scope.publication;
     let rows = db
         .query_typed(
@@ -43,16 +37,22 @@ pub(crate) async fn playable_tracks(
                 (&uuid_text(scope.root_version), Type::TEXT),
                 (&uuid_text(publication.provider_configuration), Type::TEXT),
                 (&publication.bucket, Type::TEXT),
+                (
+                    &i64::try_from(CATALOGUE_MAX + 1).map_err(|_| StoreError)?,
+                    Type::INT8,
+                ),
             ],
         )
         .await
         .map_err(|_| StoreError)?;
     rows.iter()
         .map(|row| {
-            Ok((
-                row.try_get("mbid").map_err(|_| StoreError)?,
-                row.try_get("track_id").map_err(|_| StoreError)?,
-            ))
+            let get = |column| row.try_get(column).map_err(|_| StoreError);
+            let audio = Audio {
+                release: get("release_mbid")?,
+                track_id: get("track_id")?,
+            };
+            Ok((get("mbid")?.unwrap_or_default(), audio))
         })
         .collect()
 }
