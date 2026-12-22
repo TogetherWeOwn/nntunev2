@@ -203,8 +203,9 @@ pub struct ReleaseResponse {
 pub struct TrackResponse {
     pub mbid: String,
     pub title: String,
-    pub release_mbid: String,
-    pub release: String,
+    /// `None` when the copy that plays is on a release the catalogue has no row for.
+    pub release_mbid: Option<String>,
+    pub release: Option<String>,
     pub artist_mbid: Option<String>,
     pub artist: Option<String>,
     pub artists: Vec<crate::catalogue_credit::CreditedArtist>,
@@ -288,8 +289,8 @@ pub fn track_response(row: &TrackDbRow, available: bool) -> TrackResponse {
     TrackResponse {
         mbid: row.recording_mbid.clone(),
         title: row.title.clone(),
-        release_mbid: row.release_mbid.clone(),
-        release: row.release_title.clone(),
+        release_mbid: Some(row.release_mbid.clone()),
+        release: Some(row.release_title.clone()),
         artist_mbid: row.artist_mbid.clone(),
         artist: row.artist_name.clone(),
         artists: Vec::new(),
@@ -445,8 +446,8 @@ pub fn assemble_release_detail(
             .map(|track| TrackResponse {
                 mbid: track.recording_mbid.clone(),
                 title: track.title.clone(),
-                release_mbid: release.mbid.clone(),
-                release: release.title.clone(),
+                release_mbid: Some(release.mbid.clone()),
+                release: Some(release.title.clone()),
                 artist_mbid: track
                     .artist_mbid
                     .clone()
@@ -1512,8 +1513,8 @@ mod tests {
         assert_eq!(detail.tracks.len(), 1);
         let track = &detail.tracks[0];
         assert_eq!(track.mbid, GOOD_MBID);
-        assert_eq!(track.release_mbid, GOOD_RELEASE);
-        assert_eq!(track.release, "Power, Corruption & Lies");
+        assert_eq!(track.release_mbid.as_deref(), Some(GOOD_RELEASE));
+        assert_eq!(track.release.as_deref(), Some("Power, Corruption & Lies"));
         assert_eq!(track.artist.as_deref(), Some("New Order"));
         assert_eq!(track.art_url, detail.release.art_url);
         assert!(track.available);

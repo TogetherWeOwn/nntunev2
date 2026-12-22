@@ -5585,7 +5585,8 @@ where
         )
         .await;
         let tracks = tracks?;
-        Ok::<_, StoreError>(release?.and_then(|r| edition.track(&r, &tracks, ids)))
+        // `None` is a release the catalogue does not know, `Some(None)` one without the song.
+        Ok::<_, StoreError>(release?.map(|r| edition.track(&r, &tracks, ids)))
     };
     match playable {
         Ok(Some(found)) => {
@@ -5600,7 +5601,7 @@ where
                     place: copy.position,
                 };
                 let at = track.medium_no.zip(track.track_no);
-                (edition.release != track.release_mbid
+                (Some(&edition.release) != track.release_mbid.as_ref()
                     || edition.place.is_some_and(|p| Some(p) != at))
                 .then_some(edition)
             });
@@ -5609,20 +5610,27 @@ where
                 let Ok(on) = on_edition(edition).await else {
                     return unavailable();
                 };
-                if let Some(on) = on {
-                    track = on;
-                    if saved_on.is_some() {
-                        let (release, place) = (&edition.release, edition.place);
-                        copy = match place {
-                            Some(at) => ids.iter().flat_map(|id| found.copies(id)).find(|a| {
-                                a.release.as_ref() == Some(release) && a.position == Some(at)
-                            }),
-                            None => (found.exact(&saved, release, None))
-                                .or_else(|| found.exact(&lower, release, None)),
-                        };
+                if saved_on.is_some() && !matches!(on, Some(None)) {
+                    let (release, place) = (&edition.release, edition.place);
+                    copy = match place {
+                        Some(at) => ids.iter().flat_map(|id| found.copies(id)).find(|a| {
+                            a.release.as_ref() == Some(release) && a.position == Some(at)
+                        }),
+                        None => (found.exact(&saved, release, None))
+                            .or_else(|| found.exact(&lower, release, None)),
+                    };
+                }
+                match on {
+                    Some(Some(on)) => track = on,
+                    // The copy still plays, so the song shows without an album, cover or place.
+                    None if copy.is_some() => {
+                        (track.release_mbid, track.release, track.art_url) = (None, None, None);
+                        (track.medium_no, track.track_no) = (None, None);
                     }
-                } else if saved_on.as_ref().is_some_and(|e| e.place.is_some()) {
-                    return not_found();
+                    _ if saved_on.as_ref().is_some_and(|e| e.place.is_some()) => {
+                        return not_found();
+                    }
+                    _ => {}
                 }
             }
             track.track_id = copy.and_then(|a| a.track_id.clone());
@@ -5633,12 +5641,12 @@ where
             // another edition. Resolve a placed link even on a catalogue-only site.
             if let Some(edition) = saved_on.filter(|e| e.place.is_some()) {
                 let mut on = match on_edition(&edition).await {
-                    Ok(Some(on)) => on,
-                    Ok(None) => return not_found(),
+                    Ok(Some(Some(on))) => on,
+                    Ok(_) => return not_found(),
                     Err(_) => return unavailable(),
                 };
                 on.available = track.available
-                    && track.release_mbid == edition.release
+                    && track.release_mbid.as_ref() == Some(&edition.release)
                     && track.medium_no.zip(track.track_no) == edition.place;
                 track = on;
             }
@@ -13889,7 +13897,7 @@ pub(crate) mod tests {
                 .filter_map(|w| {
                     Some((
                         w.split(' ').next()?.to_owned(),
-                        ("Picked".into(), Some(1000), "Album".into()),
+                        ("Picked".into(), Some(1000), Some("Album".into())),
                     ))
                 })
                 .collect())

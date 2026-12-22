@@ -45,6 +45,19 @@ mod song_likes {
     const LATER: u32 = 0;
     const LATER_FIRST: u32 = 11;
     const LATER_AGAIN: u32 = 13;
+    // Songs of other known releases. LOST plays only from UNKNOWN, a release the catalogue has no
+    // row for, where one more is held and one is a member's own. CLEANED is on two editions and
+    // plays from the clean one.
+    const LOST: u32 = 20;
+    const LOST_HELD: u32 = 21;
+    const LOST_PRIVATE: u32 = 22;
+    const CLEANED: u32 = 23;
+    const LIVE: u32 = 20;
+    const EXPLICIT: u32 = 31;
+    const CLEAN: u32 = 32;
+    const UNKNOWN: u32 = 99;
+    // Songs by three other artists, since a Daylist needs eight songs and takes two an artist.
+    const OTHERS: std::ops::Range<u32> = 40..46;
 
     fn scope(n: u32) -> [u8; 16] {
         crate::worker_entry::private_browser_worker::hex(&uid(SCOPE, n).replace('-', "")).unwrap()
@@ -119,6 +132,8 @@ mod song_likes {
         DELETE FROM mb_track WHERE release_mbid::text LIKE '5ee1%';
         DELETE FROM mb_recording WHERE mbid::text LIKE '5ee1%';
         DELETE FROM mb_release WHERE mbid::text LIKE '5ee1%';
+        DELETE FROM mb_release_group WHERE mbid::text LIKE '5ee1%';
+        DELETE FROM stream_play_ledger WHERE idempotency_key LIKE 'zl-%';
         DELETE FROM mb_artist WHERE mbid::text LIKE '5ee1%';
         DELETE FROM invite_codes WHERE id IN (9201, 9202);
         DELETE FROM users WHERE id LIKE 'zl-%';
@@ -134,6 +149,8 @@ mod song_likes {
             track_id UUID PRIMARY KEY, source_job_id TEXT, accepted_seq BIGINT NOT NULL, object_id UUID NOT NULL);";
 
     async fn seed(db: &Client) {
+        // Every test here seeds the same rows, so one holds them until its connection closes.
+        db.batch_execute("SELECT pg_advisory_lock(3248)").await.unwrap();
         db.batch_execute(PUBLICATION).await.unwrap();
         db.batch_execute(CLEAR).await.unwrap();
         let (artist, release) = (uid(1, 1), uid(RELEASE, 1));
@@ -375,5 +392,210 @@ mod song_likes {
         ]);
         let other_read = call(&other, "GET", &format!("/v1/me/playlists/{id}"), None).await;
         assert_eq!(other_read.status, 404);
+    }
+
+    async fn seed_unknown_release(db: &Client) {
+        let artist = uid(1, 1);
+        let mut all = vec!["SET session_replication_role = replica".to_owned()];
+        for (release, title) in [(LIVE, "Zl Live"), (EXPLICIT, "Zl Loud"), (CLEAN, "Zl Loud (Clean)")] {
+            all.push(format!(
+                "INSERT INTO mb_release_group (mbid, name, artist_mbid, type) VALUES ('{0}', '{title}', '{artist}', 'Album');
+                 INSERT INTO mb_release (mbid, artist_mbid, title, release_type, year, release_group_mbid)
+                   VALUES ('{1}', '{artist}', '{title}', 'Album', 2005, '{0}')",
+                uid(2, release),
+                uid(RELEASE, release)
+            ));
+        }
+        for (song, releases) in [
+            (LOST, &[LIVE][..]),
+            (LOST_HELD, &[LIVE]),
+            (LOST_PRIVATE, &[LIVE]),
+            (CLEANED, &[EXPLICIT, CLEAN]),
+        ] {
+            all.push(format!(
+                "INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES ('{}', '{}', 'Zl Song {song}', 180000)",
+                uid(RECORDING, song),
+                uid(RELEASE, releases[0])
+            ));
+            for release in releases {
+                all.push(format!(
+                    "INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES ('{}', '{}', 1, {song})",
+                    uid(RELEASE, *release),
+                    uid(RECORDING, song)
+                ));
+            }
+        }
+        all.extend(copy(LOST, LOST, UNKNOWN, 7, 2, 20));
+        all.extend(copy(LOST_HELD, LOST_HELD, UNKNOWN, 8, 2, -21));
+        all.extend(copy(LOST_PRIVATE, LOST_PRIVATE, UNKNOWN, 9, 5, 22));
+        all.extend(copy(CLEANED, CLEANED, CLEAN, CLEANED, 2, 23));
+        for n in OTHERS {
+            all.push(format!(
+                "INSERT INTO mb_artist (mbid, name) VALUES ('{0}', 'Zl Act') ON CONFLICT DO NOTHING;
+                 INSERT INTO mb_release (mbid, artist_mbid, title, release_type, year) VALUES ('{1}', '{0}', 'Zl Other', 'Album', 2005);
+                 INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES ('{2}', '{1}', 'Zl Song {n}', 180000);
+                 INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES ('{1}', '{2}', 1, 1)",
+                uid(1, 2 + n % 3),
+                uid(RELEASE, n),
+                uid(RECORDING, n)
+            ));
+            all.extend(copy(n, n, n, 1, 2, n.into()));
+        }
+        let heard = [CLEANED, LOST_HELD, LOST_PRIVATE].into_iter().chain(OTHERS);
+        let plays = [OWNER, MEMBER, OTHER].map(|user| (user, LOST)).into_iter();
+        for (user, song) in plays.chain(heard.map(|song| (MEMBER, song))) {
+            all.push(format!(
+                "INSERT INTO stream_play_ledger (idempotency_key, user_id, track_id, period_month, stream_seconds, bytes_served, recorded_at)
+                 VALUES ('{user}-{song}', '{user}', '{}', to_char(now(), 'YYYY-MM'), 60, 2880000, extract(epoch FROM now())::bigint - 172800)",
+                uid(TRACK, song)
+            ));
+        }
+        all.push("SET session_replication_role = origin".into());
+        db.batch_execute(&all.join(";\n")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_song_playing_from_a_release_the_catalogue_does_not_know_shows_saves_and_reopens() {
+        let db = connect().await.unwrap();
+        seed(&db).await;
+        seed_unknown_release(&db).await;
+
+        let mut h = harness();
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"{OWNER}","invite_ids":{INVITES:?},"expires_at":4000000000}}"#
+        ));
+        let store = crate::worker_entry::search_store_for_postgres_test(
+            connect,
+            (scope(1), scope(2), scope(3), BUCKET, scope(4)),
+        );
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let ctx = Ctx {
+            cfg: &h.config,
+            store: &store,
+            mailer: &h.mailer,
+            dialer: &h.dialer,
+            dns: &h.dns,
+            stripe: &h.stripe,
+            now,
+            source_ip: h.ctx().source_ip,
+        };
+        let member = cookie_of(&ctx.start_session(MEMBER).await.unwrap());
+        let send = async |method: &str, target: &str, binding: Option<&str>, body: Value| -> (u16, Value) {
+            let mut path = target.to_owned();
+            if method == "GET" {
+                let url = format!("https://example.test{target}");
+                let bare = target.split('?').next().unwrap().to_owned();
+                path = crate::worker_entry::route_path(worker::Method::Get, bare, || url::Url::parse(&url).ok());
+            }
+            let request = Request {
+                method: method.into(),
+                path,
+                cookie: Some(member.clone()),
+                origin: Some(ORIGIN.into()),
+                authorization: None,
+                stripe_signature: None,
+                body: if body.is_null() { Vec::new() } else { body.to_string().into_bytes() },
+            };
+            let response = handle_with_session_binding(&ctx, &request, binding).await;
+            (response.status, serde_json::from_str(&response.body).unwrap_or_default())
+        };
+        let get = async |target: String| send("GET", &target, None, Value::Null).await;
+        let read = async |n: u32, on: Option<(u32, u32)>| {
+            let on = on.map(|(release, at)| format!("?release={}&disc=1&track={at}", uid(RELEASE, release)));
+            get(format!("/v1/tracks/{}{}", uid(RECORDING, n), on.unwrap_or_default())).await
+        };
+        let playing = |song: &Value| {
+            let shown = ["title", "available", "track_id", "release", "release_mbid", "art_url"];
+            json!(shown.map(|key| song[key].clone()))
+        };
+        // The song plays under its own title and claims no album, cover or place on one.
+        let lost = json!(["Zl Song 20", true, uid(TRACK, LOST), null, null, null]);
+
+        for (query, cards) in [("", vec!["Zl Live", "Zl Loud", "Zl Loud (Clean)"]), ("?playable=1", vec!["Zl Loud (Clean)"])] {
+            let (status, page) = get(format!("/v1/artists/{}{query}", uid(1, 1))).await;
+            assert_eq!(status, 200, "{page}");
+            let top = |n: u32| {
+                let songs = page["top_tracks"].as_array().unwrap();
+                songs.iter().find(|t| t["mbid"] == uid(RECORDING, n)).cloned().unwrap_or_default()
+            };
+            assert_eq!(playing(&top(LOST)), lost, "{query}: {page}");
+            assert_eq!((&top(LOST)["position"], &top(LOST)["plays"]), (&Value::Null, &json!(5)));
+            assert_eq!(page["artist"]["monthly_listeners"], 5);
+            let titles: Vec<_> = page["albums"].as_array().unwrap().iter().map(|a| a["title"].clone()).collect();
+            assert_eq!(titles, cards, "{query}");
+            // A known release still names the edition and place that play.
+            for (n, release, at) in [(SONG, 1, SONG), (CLEANED, CLEAN, CLEANED)] {
+                let song = top(n);
+                assert_eq!((&song["release_mbid"], &song["position"]), (&json!(uid(RELEASE, release)), &json!([1, at])));
+            }
+            for n in [LOST_HELD, LOST_PRIVATE] {
+                assert_ne!(top(n)["available"], true, "{query}: song {n}");
+                assert_eq!(top(n)["track_id"], Value::Null);
+            }
+        }
+
+        // A Daylist and a playlist's recommended songs describe the copy that plays too.
+        let seeded = json!({ "tracks": [{ "track_mbid": uid(RECORDING, SIBLING) }] });
+        let (_, made) = send("POST", "/v1/me/playlists", None, seeded).await;
+        let recommended = format!("/v1/me/playlists/{}/recommendations", made["id"].as_str().unwrap());
+        for list in ["/v1/me/daylist?utc_offset=0", &recommended] {
+            let (status, body) = get(list.into()).await;
+            assert_eq!(status, 200, "{list}: {body}");
+            let song = |n: u32| {
+                let songs = body["tracks"].as_array().unwrap();
+                songs.iter().find(|t| t["mbid"] == uid(RECORDING, n)).cloned().unwrap_or_default()
+            };
+            assert_eq!(playing(&song(LOST)), lost, "{list}");
+            let places = ["position", "medium_no", "track_no"].map(|key| song(LOST)[key].clone());
+            assert_eq!(places, [Value::Null, Value::Null, Value::Null], "{list}");
+            let clean = uid(RELEASE, CLEAN);
+            let cleaned = json!(["Zl Song 23", true, uid(TRACK, CLEANED), "Zl Loud (Clean)", clean, format!("/v1/releases/{clean}/art")]);
+            assert_eq!(playing(&song(CLEANED)), cleaned, "{list}");
+            for n in [LOST_HELD, LOST_PRIVATE] {
+                assert_ne!(song(n)["available"], true, "{list}: song {n}");
+            }
+        }
+
+        // Saved as the page plays it or by its recording alone, it reopens as the same copy.
+        let recording = uid(RECORDING, LOST);
+        let like = format!("/v1/me/likes/track/{recording}");
+        for (copy, on) in [(json!({ "track_id": uid(TRACK, LOST) }), Some((UNKNOWN, 7))), (json!({}), None)] {
+            let release = on.map(|(release, _)| uid(RELEASE, release));
+            let place = on.map(|(_, at)| json!({ "medium_no": 1, "track_no": at }));
+            let mut song = copy.clone();
+            song["track_mbid"] = json!(recording);
+            let (status, made) = send("POST", "/v1/me/playlists", None, json!({ "tracks": [song] })).await;
+            assert_eq!(status, 201, "{made}");
+            let (_, opened) = get(format!("/v1/me/playlists/{}", made["id"].as_str().unwrap())).await;
+            let entry = &opened["entries"][0];
+            assert_eq!((&entry["release_mbid"], &entry["place"]), (&json!(release), &json!(place)));
+
+            let (_, likes) = get("/v1/me/likes".into()).await;
+            let binding = likes["session_binding"].as_str();
+            send("DELETE", &like, binding, Value::Null).await;
+            assert_eq!(send("PUT", &like, binding, copy).await.0, 200);
+            let (_, likes) = get("/v1/me/likes".into()).await;
+            let saved = &likes["items"][0];
+            assert_eq!((&saved["release_mbid"], &saved["place"]), (&json!(release), &json!(place)));
+
+            let (status, song) = read(LOST, on).await;
+            assert_eq!((status, playing(&song)), (200, lost.clone()), "{on:?}");
+            assert_eq!((&song["medium_no"], &song["track_no"]), (&Value::Null, &Value::Null));
+        }
+
+        // Only the copy itself answers there: not another place, a known release that does not
+        // list the song, a held copy or another member's.
+        for (n, on) in [(LOST, (UNKNOWN, 8)), (LOST, (1, 7)), (LOST_HELD, (UNKNOWN, 8)), (LOST_PRIVATE, (UNKNOWN, 9))] {
+            assert_eq!(read(n, Some(on)).await.0, 404, "song {n} on {on:?}");
+        }
+        for n in [LOST_HELD, LOST_PRIVATE] {
+            let (status, song) = read(n, None).await;
+            assert_eq!((status, &song["available"], &song["track_id"]), (200, &json!(false), &Value::Null));
+        }
+        // The clean edition plays its own copy, and the explicit one does not borrow it.
+        for (release, title, copy) in [(CLEAN, "Zl Loud (Clean)", json!(uid(TRACK, CLEANED))), (EXPLICIT, "Zl Loud", Value::Null)] {
+            let (status, song) = read(CLEANED, Some((release, CLEANED))).await;
+            assert_eq!((status, &song["release"], &song["track_id"]), (200, &json!(title), &copy));
+        }
     }
 }
