@@ -1245,8 +1245,28 @@ test('the first Play of a queue sounds although the devices service answers with
 	computer.player.replaceQueue({ tracks: [...QUEUE], currentIndex: 3 });
 	await step(1_000);
 	void computer.media.playCurrent();
-	for (let at = 0; at < 10_000; at += 50) await step();
+	// It knows of no other device, so two refusals are enough.
+	for (let at = 0; at < 2_000; at += 50) await step();
 	expect([computer.playing(), computer.connect.moving, approvals(computer)]).toEqual([true, false, 1]);
+});
+
+test('with one device, a pick that may not start leaves the paused song and its place alone', async () => {
+	const { server, computer, phone, step } = owned();
+	server.offline.add(phone.id);
+	await playing(computer, 0, 10);
+	await step(3_000);
+	computer.media.pauseCurrent();
+	await step(3_000);
+	const grant = computer.fetchFn.getMockImplementation()!, place = computer.media.audio!.currentTime;
+	computer.fetchFn.mockImplementation(async (path, init) => String(path) === '/v1/plays'
+		? Response.json({ code: 'forbidden', message: 'Forbidden', retryable: false }, { status: 403 }) : grant(path, init));
+	pick(computer, 4);
+	for (let at = 0; at < 3_000; at += 50) await step();
+	expect([computer.playing(), computer.connect.moving, computer.ids()[0], computer.media.audio!.currentTime]).toEqual([false, false, edition(1), place]);
+	computer.fetchFn.mockImplementation(grant);
+	pick(computer, 4);
+	for (let at = 0; at < 1_000; at += 50) await step();
+	expect([computer.playing(), computer.ids()[0]]).toEqual([true, edition(5)]);
 });
 
 test('a row pressed while Play here is under way is what plays', async () => {

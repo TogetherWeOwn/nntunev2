@@ -181,7 +181,7 @@ async function device(browser: Browser, origin: string, store: ReturnType<typeof
 	const page = await context.newPage();
 	await page.goto(origin + library.path);
 	await expect(page.getByTestId(library.item)).toHaveCount(TRACKS.length);
-	return { context, page, grants, link, ...probes(page) };
+	return { context, page, phone, grants, link, ...probes(page) };
 }
 
 function probes(page: Page) {
@@ -366,7 +366,9 @@ test('Play here takes the order the playing phone has, on a computer that held a
 	}
 });
 
-const press = (on: Device, place: number) => on.page.getByRole('button', { name: `${place}. Play ${TRACKS[place - 1]!.title}`, exact: true }).click();
+// A phone plays a song from its row; a computer shows a play button on it.
+const press = (on: Device, place: number) => on.phone ? on.page.getByTestId(library.item).nth(place - 1).tap()
+	: on.page.getByRole('button', { name: `${place}. Play ${TRACKS[place - 1]!.title}`, exact: true }).click();
 
 test('a row pressed on the silent device plays there once the other one has stopped, both ways', async ({ browser, origin }) => {
 	test.setTimeout(120_000);

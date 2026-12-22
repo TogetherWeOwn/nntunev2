@@ -274,13 +274,16 @@ account's devices. There is no push channel: each player polls.
   page the browser brings back too. The sender cannot resume on an old grant
   while the destination is loading, even if the transfer reply went missing.
 - A track or queue entry the member picks takes the same path as Play here.
-  The player selects it at once and starts it when the API delivers the start.
+  Beside other devices the player selects it at once and starts it when the
+  API delivers the start. With no other device it only checks that first, and
+  what was selected stays until the new track may play.
   Play here gives up on a device that never answers, but a pick may not: the
   member would press the row and hear nothing. So a pick stops waiting for a
   device that has gone quiet for longer than its slowest poll. If that device
   still sounds out of reach, both do until it is back, and then it is stopped.
   While these routes answer with errors nothing can be asked, so after 8 s the
-  player starts by itself under the lease alone.
+  player starts by itself under the lease alone. A player that knows of no
+  other device does so after two failed syncs.
 - Once every wait has answered, the destination's next sync carries the
   start: a `transfer` with the source's stored position and queue, or `play`
   when it is its own source. It is delivered once, within 30 s of the
