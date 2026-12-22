@@ -67,7 +67,11 @@
 			}
 			if (!signal.aborted && owner.isCurrent()) requested = target;
 		} catch (cause) {
-			if (!signal.aborted) failure = { target, message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };
+			if (signal.aborted) return;
+			// The API keeps the member's earlier choice of edition and position until that request closes.
+			if (cause instanceof ApiError && cause.status === 409 && cause.code === 'conflict' && cause.message === 'an earlier shared request is still open')
+				return void (failure = { target, message: 'An earlier shared request is still open.' });
+			failure = { target, message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };
 		} finally {
 			busy = false;
 		}
