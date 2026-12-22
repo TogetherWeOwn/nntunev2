@@ -65,15 +65,16 @@ pub(super) async fn exercise(
         };
         (intent, locator)
     });
-    let [new, foreign, private, two_pages] = injected
-        .each_ref()
-        .map(|(intent, locator)| PublishedObject {
-            intent,
-            locator,
-            plaintext_sha256: &[0xfd; 32],
-            page_versions: &["new-page-pin"],
-            ..old
-        });
+    let [new, foreign, private, paged] =
+        injected
+            .each_ref()
+            .map(|(intent, locator)| PublishedObject {
+                intent,
+                locator,
+                plaintext_sha256: &[0xfd; 32],
+                page_versions: &["new-page-pin"],
+                ..old
+            });
 
     let occurrence = |job_id, object_id, track_no| VerifiedOccurrence {
         job_id,
@@ -129,25 +130,23 @@ pub(super) async fn exercise(
     let stored_order = PublishedObject {
         intent: &CandidateIntent {
             plaintext_len: 256 * 65536 + 1,
-            ..*two_pages.intent
+            ..*paged.intent
         },
         page_versions: &["page-zero-pin", "page-one-pin"],
-        ..two_pages
+        ..paged
     };
     let reversed_order = PublishedObject {
         page_versions: &["page-one-pin", "page-zero-pin"],
         ..stored_order
     };
-    let two_page_match = occurrence("catalogue-new", two_pages.intent.identities[2], 1);
+    let paged_match = occurrence("catalogue-new", paged.intent.identities[2], 1);
     let mut tx = writer.transaction().await.unwrap();
     tx.batch_execute(include_str!("../fixtures/catalogue_two_pages.sql"))
         .await
         .unwrap();
-    refuse(&mut tx, &two_page_match, &reversed_order).await;
+    refuse(&mut tx, &paged_match, &reversed_order).await;
     assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
-    stage(&mut tx, &two_page_match, &stored_order)
-        .await
-        .unwrap();
+    stage(&mut tx, &paged_match, &stored_order).await.unwrap();
     let staged = tx.query_one(ROWS, &[&RELEASE]).await.unwrap();
     assert_eq!(staged.get::<_, &str>(1), "catalogue-new");
     tx.rollback().await.unwrap();
