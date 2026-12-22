@@ -28,6 +28,7 @@ WRITER_ONLY = {
     "function attach_storage_digest_reference",
     "function store_storage_digest_candidate",
     "table catalogue_s3_sources",
+    "table nntune_publication_receipts_v1",
     "table private_library_admissions",
     "table storage_s3_locator_intents",
 }
