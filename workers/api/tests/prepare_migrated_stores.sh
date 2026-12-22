@@ -85,6 +85,9 @@ cat "$fixtures/compact_mirror_parity.sql" "$root/containers/mb-import/prune-mirr
 psql_run -d nntune_ci -c 'CREATE DATABASE "ts-nntunev2-fulfil-db" TEMPLATE nntune_mirror_ci'
 cat "$fixtures/compact_fulfilment_parity.sql" "$root/containers/mb-import/prune-mirror.sql" \
   | psql_run -d ts-nntunev2-fulfil-db
+psql_run -d nntune_ci -c 'CREATE DATABASE "ts-nntunev2-worker-db" TEMPLATE nntune_mirror_ci'
+cat "$root/workers/mb/tests/fixtures/compact_worker_parity.sql" "$root/containers/mb-import/prune-mirror.sql" \
+  | psql_run -d ts-nntunev2-worker-db
 
 port="$(docker_clean port "$id" 5432/tcp)"
 [[ "$port" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
@@ -107,6 +110,10 @@ test_name='request_fulfilment::mirror_compact_postgres_tests::requests_fulfil_al
 NNTUNE_TEST_COMPACT_FULFILMENT_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/ts-nntunev2-fulfil-db" \
   cargo test "${playlist_test[@]}" "$test_name" -- --exact | tee "$tmp/fulfilment.log"
 grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$tmp/fulfilment.log"
+test_name='compact_postgres_tests::layouts_answer_alike_and_dropping_the_marker_rolls_back'
+NNTUNE_TEST_COMPACT_WORKER_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/ts-nntunev2-worker-db" \
+  cargo test --locked --manifest-path "$root/workers/mb/Cargo.toml" --lib "$test_name" -- --exact --ignored | tee "$tmp/worker.log"
+grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$tmp/worker.log"
 NNTUNE_TEST_APP_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/nntune_app_ci" \
 NNTUNE_TEST_MIRROR_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/nntune_mirror_ci" \
   cargo test --locked --manifest-path "$root/workers/api/Cargo.toml" --features postgres-tests --test meter_meta_store_postgres

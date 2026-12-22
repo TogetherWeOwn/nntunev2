@@ -2539,6 +2539,8 @@ async fn dispatch(
         .await
 }
 #[cfg(test)]
+mod compact_postgres_tests;
+#[cfg(test)]
 mod search_pagination_acceptance;
 #[cfg(test)]
 mod tests {
