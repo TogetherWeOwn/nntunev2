@@ -5,7 +5,7 @@ import {
 } from '../api/playlist-client.js';
 import { observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
-import { pushToast } from '../shell/toasts.js';
+import { clearToasts, pushToast } from '../shell/toasts.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
 
@@ -40,6 +40,7 @@ function createMemberPlaylists() {
 		lanes.clear();
 		tracks = new Map();
 		playlistDialogs.close();
+		clearToasts();
 	});
 
 	/** False once the account that started the work has gone. */
@@ -246,7 +247,8 @@ function createMemberPlaylists() {
 			return parseTracks(body?.tracks);
 		},
 
-		async create(options: { name?: string; tracks?: readonly string[]; folder?: string } = {}): Promise<PlaylistSummary | undefined> {
+		/** `done` runs only while the account that asked is still signed in. */
+		async create(options: { name?: string; tracks?: readonly string[]; folder?: string } = {}, done?: (row: PlaylistSummary) => void): Promise<PlaylistSummary | undefined> {
 			if (options.folder && gone(options.folder, 'We couldn’t make that playlist.')) return;
 			const at = epoch;
 			try {
@@ -255,9 +257,10 @@ function createMemberPlaylists() {
 				const row = await write((api) => api.createPlaylist({
 					name, ...(track_mbids.length && { track_mbids }), ...(options.folder && { folder_id: options.folder })
 				}));
-				if (at !== epoch) return;
+				if (!current(at)) return;
 				playlists = [row, ...playlists];
 				setTracks(row.id, track_mbids);
+				done?.(row);
 				return row;
 			} catch (cause) {
 				await recover(at, cause, 'We couldn’t make that playlist.');
@@ -278,13 +281,14 @@ function createMemberPlaylists() {
 			}, (api) => api.deletePlaylist(id), id);
 		},
 
-		async duplicate(id: string): Promise<PlaylistSummary | undefined> {
+		async duplicate(id: string, done?: (row: PlaylistSummary) => void): Promise<PlaylistSummary | undefined> {
 			if (gone(id, 'We couldn’t duplicate that playlist.')) return;
 			const at = epoch;
 			try {
 				const row = await write((api) => api.duplicatePlaylist(id), id);
-				if (at !== epoch) return;
+				if (!current(at)) return;
 				playlists = [row, ...playlists];
+				done?.(row);
 				return row;
 			} catch (cause) {
 				await recover(at, cause, 'We couldn’t duplicate that playlist.');

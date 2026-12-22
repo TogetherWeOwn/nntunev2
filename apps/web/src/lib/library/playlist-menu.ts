@@ -11,17 +11,21 @@ const SEARCHABLE_FROM = 8;
 
 export const playlistHref = (id: string) => `/playlist/${encodeURIComponent(id)}`;
 
-export async function createPlaylistAndOpen(folder?: string) {
-	const row = await memberPlaylists.create({ folder });
-	if (row) await goto(playlistHref(row.id));
+const open = ({ id }: PlaylistSummary) => void goto(playlistHref(id));
+
+/** A stale View must not take the next account to this playlist. */
+function view(row: PlaylistSummary) {
+	const session = heldAccountSession();
+	return { action: { label: 'View', run: () => { if (session?.isCurrent()) open(row); } } };
 }
+
+export const createPlaylistAndOpen = (folder?: string) => memberPlaylists.create({ folder }, open);
 
 export async function playlistFromLiked(ids: readonly string[]) {
 	const session = heldAccountSession();
 	if (session?.isCurrent()) await memberPlaylists.load();
 	if (!session?.isCurrent()) return;
-	const row = await memberPlaylists.create({ name: memberPlaylists.freeName('Liked Songs'), tracks: ids });
-	if (row) await goto(playlistHref(row.id));
+	await memberPlaylists.create({ name: memberPlaylists.freeName('Liked Songs'), tracks: ids }, open);
 }
 
 export const createFolder = () =>
@@ -29,10 +33,7 @@ export const createFolder = () =>
 
 export function addToPlaylistAction(ids: readonly string[]): MenuAction {
 	void memberPlaylists.load();
-	const create = async () => {
-		const row = await memberPlaylists.create({ tracks: ids });
-		if (row) pushToast(`Added to ${row.name}`, { action: { label: 'View', run: () => void goto(playlistHref(row.id)) } });
-	};
+	const create = () => memberPlaylists.create({ tracks: ids }, (row) => pushToast(`Added to ${row.name}`, view(row)));
 	const { playlists } = memberPlaylists;
 	if (!playlists.length) return { label: 'Add to new playlist', run: () => void create() };
 	return {
@@ -74,8 +75,7 @@ export function playlistActions(playlist: PlaylistSummary, leave?: () => void): 
 	const { id, is_public } = playlist;
 	return [
 		{ label: 'Edit details', run: () => playlistDialogs.edit(id) },
-		{ label: 'Duplicate', run: () => void memberPlaylists.duplicate(id).then((copy) => copy &&
-			pushToast(`Made ${copy.name}`, { action: { label: 'View', run: () => void goto(playlistHref(copy.id)) } })) },
+		{ label: 'Duplicate', run: () => void memberPlaylists.duplicate(id, (copy) => pushToast(`Made ${copy.name}`, view(copy))) },
 		is_public
 			? { label: 'Make private', hint: 'Public now. Any NNTune member with the link can open it.', run: () => void memberPlaylists.update(id, { is_public: false }) }
 			: { label: 'Make public', hint: 'Private now. Only you can open it.', run: () => void memberPlaylists.update(id, { is_public: true }) },
