@@ -628,7 +628,12 @@ fn admin_reads_refuse_a_demoted_or_fenced_admin_and_sweep_nothing() {
     h.store.track_shared_audio.borrow_mut().insert(SONG_A.to_string());
     let unknown = h.call_full("GET", "/v1/no-such-route", None, None, None);
     let refused = |step: &str| {
-        for path in ["/v1/admin/track-requests", "/v1/admin/plan-features"] {
+        for path in [
+            "/v1/admin/track-requests",
+            "/v1/admin/plan-features",
+            "/v1/admin/track-request-usage/admin1",
+            "/v1/admin/track-request-usage/nobody",
+        ] {
             let resp = call(&h, "GET", path, None, &admin, Some(&binding));
             assert_eq!((resp.status, &resp.body), (404, &unknown.body), "{step} {path}");
         }
@@ -639,6 +644,13 @@ fn admin_reads_refuse_a_demoted_or_fenced_admin_and_sweep_nothing() {
     h.store.deleting_users.borrow_mut().insert("admin1".into());
     refused("fenced");
     assert_eq!(h.store.track_requests.borrow()[0].status, "open");
+    h.store.deleting_users.borrow_mut().clear();
+    let usage = || call(&h, "GET", "/v1/admin/track-request-usage/admin1", None, &admin, Some(&binding));
+    *h.store.fail_deleting_probe.borrow_mut() = true;
+    let unproven = usage();
+    assert_eq!((unproven.status, &unproven.body), (404, &unknown.body));
+    *h.store.fail_deleting_probe.borrow_mut() = false;
+    assert_eq!(usage().status, 200);
 }
 
 #[test]
