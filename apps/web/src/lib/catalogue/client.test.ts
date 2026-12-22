@@ -67,6 +67,12 @@ describe('catalogue parsing', () => {
 		expect(links([deluxe])).toEqual([C]);
 	});
 
+	it('keeps an old playable card that follows a full page of newer ones', () => {
+		const newer = Array.from({ length: 500 }, () => ({ mbid: B, release_mbid: C, title: 'Newer', year: 2020 }));
+		const { albums } = parseArtist({ artist: { mbid: A, name: 'Aurora' }, albums: [...newer, { mbid: A, title: 'Demo', year: 1990, original: true }] });
+		expect(albums.at(-1)?.title).toBe('Demo');
+	});
+
 	it('treats a non-object body as empty and requires the artist and album head rows', () => {
 		expect(parseSearch('x')).toEqual({ query: '', artists: [], albums: [], tracks: [] });
 		expect(() => parseArtist({ artist: { mbid: 'x', name: 'A' } })).toThrow('Invalid artist');

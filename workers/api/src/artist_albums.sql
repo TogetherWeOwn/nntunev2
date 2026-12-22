@@ -60,7 +60,7 @@ cards AS (
 ),
 kept AS (
     SELECT * FROM cards
-    ORDER BY (type = 'Album' AND NOT live AND NOT compilation AND variant IS NULL) DESC,
+    ORDER BY (type IS NOT DISTINCT FROM 'Album' AND NOT live AND NOT compilation AND variant IS NULL) DESC,
              year DESC NULLS LAST, issued DESC NULLS LAST, name, mbid
     LIMIT 500
 )

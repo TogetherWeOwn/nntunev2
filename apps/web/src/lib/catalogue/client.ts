@@ -113,7 +113,8 @@ export function parseArtist(value: unknown): ArtistDetail {
 	const body = obj(value) ?? {};
 	const head = artist(obj(body.artist) ?? {});
 	if (!head) throw new Error('Invalid artist');
-	const albums = rows(body.albums, album);
+	// The API lists up to a full page of cards and then adds the ones this member can play.
+	const albums = rows(body.albums, album, 2 * ROW_LIMIT);
 	// A group link can open the most playable edition, even when it already has its own card.
 	const editions = new Set(albums.filter(a => !a.original && a.release_mbid).map(a => a.mbid));
 	for (const a of albums) if (a.original && editions.has(a.mbid)) a.hasSeparateEdition = true;
