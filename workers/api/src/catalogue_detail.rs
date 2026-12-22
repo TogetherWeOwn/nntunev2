@@ -39,7 +39,45 @@ pub(crate) const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, relea
 const ARTIST_RECORDINGS_SQL: &str = "SELECT t.recording_mbid::text AS mbid \
      FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
      WHERE r.artist_mbid = $1::text::uuid LIMIT $2";
-/// A song list this long is cut short: the artist has more.
+const ARTIST_RELEASES_SQL: &str = "SELECT mbid::text AS mbid FROM mb_release \
+     WHERE artist_mbid = $1::text::uuid LIMIT $2";
+const ARTIST_SHARED_RECORDINGS_SQL: &str = "SELECT DISTINCT t.recording_mbid::text AS mbid \
+     FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
+     WHERE r.artist_mbid = $1::text::uuid AND EXISTS ( \
+       SELECT FROM mb_track o JOIN mb_release s ON s.mbid = o.release_mbid \
+       WHERE o.recording_mbid = t.recording_mbid AND s.artist_mbid IS DISTINCT FROM r.artist_mbid) \
+     LIMIT $2";
+
+/// A list of what an artist has out, for finding what a member holds of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArtistList {
+    /// The songs on their releases.
+    Songs,
+    Releases,
+    /// Their songs that are also on another artist's release. A copy of any other
+    /// song can only be on one of their own releases.
+    SharedSongs,
+}
+
+impl ArtistList {
+    pub(crate) fn slug(self) -> &'static str {
+        match self {
+            Self::Songs => "artist-recordings",
+            Self::Releases => "artist-releases",
+            Self::SharedSongs => "artist-shared-recordings",
+        }
+    }
+
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Songs => ARTIST_RECORDINGS_SQL,
+            Self::Releases => ARTIST_RELEASES_SQL,
+            Self::SharedSongs => ARTIST_SHARED_RECORDINGS_SQL,
+        }
+    }
+}
+
+/// A list this long is cut short: the artist has more.
 pub(crate) const ARTIST_RECORDINGS_MAX: usize = 50_000;
 const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
        (SELECT DISTINCT ON (t.recording_mbid) t.recording_mbid::text AS mbid, \
@@ -487,7 +525,10 @@ impl Page {
 
     pub fn recordings(&self) -> Vec<&str> {
         let mut mbids: Vec<&str> = match self {
-            Self::Artist(page) => page.candidates.iter().map(|t| t.mbid.as_str()).collect(),
+            Self::Artist(page) => {
+                let candidates = page.candidates.iter().map(|t| &t.mbid);
+                candidates.chain(&page.pool).map(String::as_str).collect()
+            }
             Self::Album(page) => page.track_mbids().collect(),
         };
         mbids.sort_unstable();
@@ -609,10 +650,14 @@ pub(crate) async fn read(
     })
 }
 
-pub(crate) async fn artist_recordings(db: &impl PgQuery, mbid: &str) -> Result<Vec<String>, Error> {
+pub(crate) async fn artist_list(
+    db: &impl PgQuery,
+    list: ArtistList,
+    mbid: &str,
+) -> Result<Vec<String>, Error> {
     let most = ARTIST_RECORDINGS_MAX as i64;
     let rows = db
-        .query_typed(ARTIST_RECORDINGS_SQL, &[param(&mbid), (&most, Type::INT8)])
+        .query_typed(list.sql(), &[param(&mbid), (&most, Type::INT8)])
         .await?;
     rows.iter().map(|row| row.try_get("mbid")).collect()
 }

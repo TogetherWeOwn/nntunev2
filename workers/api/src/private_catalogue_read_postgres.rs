@@ -351,7 +351,12 @@ async fn resolves_only_the_committed_scoped_publication() {
             root_version: root.version,
         };
         let found: crate::catalogue::Playable = crate::private_catalogue_playable::playable_tracks(
-            &reader, user, policy, scope, recordings,
+            &reader,
+            user,
+            policy,
+            scope,
+            recordings,
+            &[],
         )
         .await
         .unwrap()

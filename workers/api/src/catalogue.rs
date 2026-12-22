@@ -348,6 +348,11 @@ impl Playable {
         self.0.is_empty()
     }
 
+    /// How many copies there are, over all recordings.
+    pub fn len(&self) -> usize {
+        self.0.values().map(Vec::len).sum()
+    }
+
     pub fn recordings(&self) -> impl Iterator<Item = &String> {
         self.0.keys()
     }

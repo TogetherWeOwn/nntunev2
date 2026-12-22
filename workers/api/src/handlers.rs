@@ -13,6 +13,7 @@ use crate::auth::{
     self, InviteRecord, MagicLinkRecord, PasskeyChallenge, PasskeyCredential, SingleUseStore,
 };
 use crate::b64::{decode as b64url_decode, encode as b64url_encode};
+use crate::catalogue_detail::ArtistList;
 use crate::session::{self, SessionClaims, SessionRecord};
 use crate::vault::{self, AuditEvent, ValidatedTarget};
 use crate::webauthn;
@@ -622,6 +623,7 @@ pub trait Store {
         _user_id: &str,
         _policy: &crate::private_listening::PrivateListening,
         _recordings: Option<&[&str]>,
+        _releases: &[&str],
     ) -> impl Future<Output = Result<crate::catalogue::Playable, StoreError>> {
         async { Ok(Default::default()) }
     }
@@ -2069,8 +2071,9 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<crate::catalogue_detail::Page>, StoreError>> {
         async { Ok(None) }
     }
-    fn artist_recordings(
+    fn artist_list(
         &self,
+        _list: crate::catalogue_detail::ArtistList,
         _mbid: &str,
     ) -> impl Future<Output = Result<Vec<String>, StoreError>> {
         async { Ok(Vec::new()) }
@@ -5983,10 +5986,10 @@ where
         && browser_playback_policy(ctx.store, ctx.cfg).is_some();
     let mut playable = None;
     if browser_artist && wanted {
-        let Ok(listed) = ctx.store.artist_recordings(mbid).await else {
+        let Ok(listed) = ctx.store.artist_list(ArtistList::Songs, mbid).await else {
             return unavailable();
         };
-        playable = match artist_playable(ctx.store, ctx.cfg, &user_id, &listed, &[]).await {
+        playable = match artist_playable(ctx.store, ctx.cfg, &user_id, mbid, &listed, &[]).await {
             Ok(playable) => playable,
             Err(_) => return unavailable(),
         };
@@ -6003,12 +6006,17 @@ where
     if browser_artist && !wanted {
         // The artist's list is cached apart from the page, so it can lack a song
         // the page shows.
-        let listed = ctx.store.artist_recordings(mbid).await.unwrap_or_default();
+        let listed = ctx
+            .store
+            .artist_list(ArtistList::Songs, mbid)
+            .await
+            .unwrap_or_default();
         let on_page = page.recordings();
-        playable = match artist_playable(ctx.store, ctx.cfg, &user_id, &listed, &on_page).await {
-            Ok(playable) => playable,
-            Err(_) => return unavailable(),
-        };
+        playable =
+            match artist_playable(ctx.store, ctx.cfg, &user_id, mbid, &listed, &on_page).await {
+                Ok(playable) => playable,
+                Err(_) => return unavailable(),
+            };
         let held = playable.as_ref().filter(|held| !held.is_empty());
         if let (Page::Artist(shown), Some(held)) = (&mut page, held) {
             // Without its own cards the shared page still stands.
@@ -6028,8 +6036,11 @@ where
     }
     let playable_only = wanted && playable.is_some();
     let available = match playable {
-        Some(available) => available,
-        None => {
+        // A member can hold more by one artist than one read returns.
+        Some(available) if available.len() <= crate::private_catalogue_playable::CATALOGUE_MAX => {
+            available
+        }
+        _ => {
             let recordings = page.recordings();
             match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &recordings).await {
                 Ok(available) => available,
@@ -6406,8 +6417,11 @@ async fn held_artists(
     held: &mut std::collections::HashSet<String>,
 ) {
     for round in artists.chunks(artists.len().div_ceil(ARTIST_ROUNDS).max(1)) {
-        let lists =
-            futures_util::future::join_all(round.iter().map(|a| store.artist_recordings(a)));
+        let lists = futures_util::future::join_all(
+            round
+                .iter()
+                .map(|a| store.artist_list(ArtistList::Songs, a)),
+        );
         let lists = lists.await;
         let failed = lists.iter().any(Result::is_err);
         let lists: Vec<(&str, Vec<String>)> = (round.iter().zip(lists))
@@ -6457,6 +6471,16 @@ async fn browser_playable(
     user_id: &str,
     mbids: Option<&[&str]>,
 ) -> Result<Option<crate::catalogue::Playable>, StoreError> {
+    browser_playable_on(store, cfg, user_id, mbids, &[]).await
+}
+
+async fn browser_playable_on(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    mbids: Option<&[&str]>,
+    releases: &[&str],
+) -> Result<Option<crate::catalogue::Playable>, StoreError> {
     let Some(policy) = browser_playback_policy(store, cfg) else {
         return Ok(None);
     };
@@ -6468,29 +6492,40 @@ async fn browser_playable(
             .collect()
     });
     let found = store
-        .browser_playable_tracks(user_id, policy, valid.as_deref())
+        .browser_playable_tracks(user_id, policy, valid.as_deref(), releases)
         .await?;
     Ok(Some(found))
 }
 
 /// What the member can play by an artist, given the artist's song list and any
 /// other songs to check. A list cut short can't say what it lacks, so then this
-/// reads the member's whole library, which has its own smaller limit.
+/// reads the member's whole library. A library too large to read is asked for the
+/// artist's releases instead, and for the songs that can be on anyone else's.
 async fn artist_playable(
     store: &impl Store,
     cfg: &Config,
     user_id: &str,
+    artist: &str,
     listed: &[String],
     also: &[&str],
 ) -> Result<Option<crate::catalogue::Playable>, StoreError> {
+    let (mut releases, mut shared) = (Vec::new(), Vec::new());
     if listed.len() >= crate::catalogue_detail::ARTIST_RECORDINGS_MAX {
         if let Ok(library) = browser_playable(store, cfg, user_id, None).await {
             return Ok(library);
         }
+        let lists = futures_util::future::join(
+            store.artist_list(ArtistList::Releases, artist),
+            store.artist_list(ArtistList::SharedSongs, artist),
+        );
+        let (found_releases, found_shared) = lists.await;
+        releases = found_releases.unwrap_or_default();
+        shared = found_shared.unwrap_or_default();
     }
-    let listed = listed.iter().map(String::as_str);
-    let asked: Vec<&str> = listed.chain(also.iter().copied()).collect();
-    browser_playable(store, cfg, user_id, Some(&asked)).await
+    let songs = listed.iter().chain(&shared).map(String::as_str);
+    let songs: Vec<&str> = songs.chain(also.iter().copied()).collect();
+    let releases: Vec<&str> = releases.iter().map(String::as_str).collect();
+    browser_playable_on(store, cfg, user_id, Some(&songs), &releases).await
 }
 
 async fn catalogue_service_query(
@@ -11060,6 +11095,7 @@ pub(crate) mod tests {
         playable_page: RefCell<Option<crate::catalogue_detail::Page>>,
         playable_page_fails: Cell<bool>,
         whole_library_fails: Cell<bool>,
+        artist_lists: RefCell<HashMap<ArtistList, Vec<String>>>,
         group_pages: RefCell<Vec<crate::catalogue_detail::AlbumPage>>,
         artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::About>>,
         artist_pick_page: RefCell<Option<crate::catalogue_artist_extras::PickCandidates>>,
@@ -11705,6 +11741,7 @@ pub(crate) mod tests {
             _: &str,
             _: &crate::private_listening::PrivateListening,
             recordings: Option<&[&str]>,
+            releases: &[&str],
         ) -> Result<crate::catalogue::Playable, StoreError> {
             let slow = self.slow_playable.borrow().clone();
             if recordings.is_some_and(|r| r.iter().any(|mbid| slow.contains(*mbid))) {
@@ -11723,7 +11760,13 @@ pub(crate) mod tests {
             let wanted = |mbid: &str| recordings.is_none_or(|r| r.contains(&mbid));
             Ok(playable
                 .iter()
-                .filter(|(mbid, _)| wanted(mbid))
+                .filter(|(mbid, copy)| {
+                    wanted(mbid)
+                        || copy
+                            .release
+                            .as_deref()
+                            .is_some_and(|r| releases.contains(&r))
+                })
                 .cloned()
                 .collect())
         }
@@ -13655,7 +13698,19 @@ pub(crate) mod tests {
             self.pause("suggest").await;
             Ok(self.suggestions.borrow().clone())
         }
-        async fn artist_recordings(&self, mbid: &str) -> Result<Vec<String>, StoreError> {
+        async fn artist_list(
+            &self,
+            list: ArtistList,
+            mbid: &str,
+        ) -> Result<Vec<String>, StoreError> {
+            if list != ArtistList::Songs {
+                return self
+                    .artist_lists
+                    .borrow()
+                    .get(&list)
+                    .cloned()
+                    .ok_or(StoreError);
+            }
             self.artist_reads.borrow_mut().push(mbid.to_owned());
             if self.artist_failures.borrow().contains(mbid) {
                 return Err(StoreError);

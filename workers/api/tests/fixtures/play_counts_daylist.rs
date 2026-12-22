@@ -78,7 +78,7 @@ fn pages_show_counts_that_cleared_the_threshold_and_survive_a_store_failure() {
 fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() {
     const ARTIST: &str = "bbbbbbbb-0000-4000-8000-000000000001";
     let (h, cookie, _) = counts_harness();
-    h.store.browser_playable.borrow_mut().push((recording(1), crate::catalogue::Audio { release: None, track_id: Some("track-1".into()) }));
+    h.store.browser_playable.borrow_mut().push((recording(1), crate::catalogue::Audio { release: Some("held".into()), track_id: Some("track-1".into()) }));
     h.store.play_counts.replace(Some(crate::play_counts::Plays {
         tracks: [("track-1".to_owned(), 7)].into(),
         monthly_listeners: Some(5),
@@ -123,6 +123,12 @@ fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() 
     assert_eq!(reads(49_999, "", &["missing", "held"]), [false]);
     h.store.whole_library_fails.set(true);
     assert_eq!(reads(50_000, "", &["missing", "held"]), [true, false]);
+    // Nor can a library too large to read. Then the copy is found by its release, or as
+    // a song that another artist's release has too.
+    for (list, found) in [(ArtistList::Releases, "held".to_owned()), (ArtistList::SharedSongs, recording(1))] {
+        h.store.artist_lists.replace([(list, vec![found])].into());
+        assert_eq!(reads(50_000, "?playable=1", &["held"]), [true, false], "{list:?}");
+    }
     // The list is cached apart from the page.
     list(vec![recording(9)]);
     check("the list lacks the song", "", &["missing", "held"]);

@@ -494,7 +494,7 @@ mod search_playable {
 
         // Two demos lie past the song list's limit and off the page's own songs, and two inside it.
         let busy = uid(ARTIST, BUSY);
-        let listed = crate::catalogue_detail::artist_recordings(&db, &busy).await.unwrap();
+        let listed = crate::catalogue_detail::artist_list(&db, crate::catalogue_detail::ArtistList::Songs, &busy).await.unwrap();
         assert_eq!(listed.len(), 50_000);
         assert_eq!(held.map(|n| listed.contains(&uid(RECORDING, n))), [true, true, true, false, false]);
         let page = crate::catalogue_detail::read(&db, crate::catalogue_detail::Kind::Artist, &busy, None);

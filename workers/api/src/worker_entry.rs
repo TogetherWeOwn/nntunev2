@@ -4822,6 +4822,7 @@ impl Store for PgStore {
         user_id: &str,
         policy: &crate::private_listening::PrivateListening,
         recordings: Option<&[&str]>,
+        releases: &[&str],
     ) -> Result<crate::catalogue::Playable, StoreError> {
         use private_browser_worker::Settings;
         Self::bounded(
@@ -4838,13 +4839,15 @@ impl Store for PgStore {
                     return Ok(Default::default());
                 };
                 let mut db = self.connect().await?;
-                if recordings.is_some() {
+                // PostgreSQL has no reason to compile a read this short.
+                if releases.is_empty() && recordings.is_some_and(|r| r.len() <= 500) {
                     let found = crate::private_catalogue_playable::playable_tracks(
                         &db,
                         user_id,
                         policy,
                         settings.scope(),
                         recordings,
+                        releases,
                     )
                     .await?;
                     return Ok(found.into_iter().collect());
@@ -4853,16 +4856,20 @@ impl Store for PgStore {
                 tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
                     .await
                     .map_err(|_| StoreError)?;
+                tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
                 let all = crate::private_catalogue_playable::playable_tracks(
                     &tx,
                     user_id,
                     policy,
                     settings.scope(),
-                    None,
+                    recordings,
+                    releases,
                 )
                 .await?;
                 tx.commit().await.map_err(|_| StoreError)?;
-                if all.len() > crate::private_catalogue_playable::CATALOGUE_MAX {
+                if recordings.is_none()
+                    && all.len() > crate::private_catalogue_playable::CATALOGUE_MAX
+                {
                     let _ = emit_record(
                         crate::logging::Level::Error,
                         "api.catalogue.playable_too_large",
@@ -7863,6 +7870,7 @@ impl Store for PgStore {
                     tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
                         .await
                         .map_err(|_| StoreError)?;
+                    tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
                     crate::catalogue_detail::read(&tx, kind, mbid, only)
                         .await
                         .map_err(|_| {
@@ -7877,18 +7885,28 @@ impl Store for PgStore {
         .await
     }
 
-    async fn artist_recordings(&self, mbid: &str) -> Result<Vec<String>, StoreError> {
-        let key = mirror_page_key(self.env.as_ref(), "artist-recordings", mbid);
+    async fn artist_list(
+        &self,
+        list: crate::catalogue_detail::ArtistList,
+        mbid: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        // The one list that visits every song's other releases, and the page can do
+        // without it.
+        let budget = match list {
+            crate::catalogue_detail::ArtistList::SharedSongs => COVER_READ_MS,
+            _ => TOTAL_TIMEOUT_MS,
+        };
+        let key = mirror_page_key(self.env.as_ref(), list.slug(), mbid);
         let found = Self::bounded(
             async {
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
                     let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    tx.set_local_statement_timeout(budget)
                         .await
                         .map_err(|_| StoreError)?;
-                    crate::catalogue_detail::artist_recordings(&tx, mbid)
+                    crate::catalogue_detail::artist_list(&tx, list, mbid)
                         .await
                         .map(Some)
                         .map_err(|_| {
@@ -7898,7 +7916,7 @@ impl Store for PgStore {
                 })
                 .await
             },
-            TOTAL_TIMEOUT_MS,
+            budget,
         )
         .await?;
         Ok(found.unwrap_or_default())
@@ -11236,6 +11254,7 @@ pub(crate) async fn owner_playable(
         &policy,
         settings.scope(),
         Some(recordings),
+        &[],
     )
     .await?;
     Ok(found.into_iter().collect())
