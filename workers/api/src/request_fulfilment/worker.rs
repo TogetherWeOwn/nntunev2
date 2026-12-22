@@ -328,7 +328,9 @@ async fn step<D: FulfilmentDeps>(
                         transition(job, state, now, now)
                     }
                 },
-                Err(e) => held_failure(settings, job, e, now),
+                // No refusal proves the accepted job ended: a 404 also covers
+                // a running job that this key cannot see.
+                Err(_) => unconfirmed(settings, job, now),
             }
         }
         // Paused: nothing is pulled, so no import starts. Tracks the job
