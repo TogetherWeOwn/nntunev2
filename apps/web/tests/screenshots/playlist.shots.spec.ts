@@ -111,7 +111,7 @@ test('Request on a playlist song sends the release and position it was saved on'
 	const sent: unknown[] = [];
 	await installCatalogueMocks(page);
 	await installPlaylistMocks(page, api);
-	await page.route('**/v1/me/playlists/mix', (route) => route.fulfill({ json: { ...api.detail(api.playlists.get('mix')!),
+	await page.route(/\/v1\/me\/playlists\/mix(\?positions=0)?$/, (route) => route.fulfill({ json: { ...api.detail(api.playlists.get('mix')!),
 		entries: mixed.map((id) => ({ id, track_mbid: id, release_mbid: null, place: null, ...(id === missing.mbid && saved) })) } }));
 	await page.route(`**/v1/tracks/${missing.mbid}?release=${missing.release_mbid}&disc=2&track=3`, (route) => route.fulfill({ json: { ...missing, ...place, available: false } }));
 	await page.route('**/v1/track-requests', (route) => {
