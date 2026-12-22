@@ -549,6 +549,7 @@ pub struct MemorySource {
     pub jobs: RefCell<BTreeMap<String, FetchJob>>,
     pub errors: RefCell<Vec<MusicSourceError>>,
     pub start_errors: RefCell<Vec<MusicSourceError>>,
+    pub status_errors: RefCell<Vec<MusicSourceError>>,
     pub crash_after_start: std::cell::Cell<bool>,
     pub link_errors: RefCell<BTreeMap<String, MusicSourceError>>,
     pub links: RefCell<Vec<(String, u64)>>,
@@ -593,6 +594,9 @@ impl MusicSource for MemorySource {
     }
 
     async fn job_status(&self, job: &JobId) -> Result<FetchJob, MusicSourceError> {
+        if let Some(e) = self.status_errors.borrow_mut().pop() {
+            return Err(e);
+        }
         let jobs = self.jobs.borrow();
         jobs.get(job.as_str())
             .cloned()

@@ -515,6 +515,33 @@ fn a_pull_error_keeps_issued_tickets_and_an_expired_link_retries() {
 }
 
 #[test]
+fn a_malformed_or_disallowed_link_ends_the_job_and_publishes_none_of_the_release() {
+    // Refused while the files are checked, and once one of them is stored.
+    for (passes, stored) in [(0, 0), (1, 1)] {
+        let d = album_deps();
+        enqueue(&d, "r1", recording());
+        block_on(run_tick(&d, 0)).unwrap();
+        complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
+        for _ in 0..passes {
+            block_on(run_tick(&d, POLL_SECS)).unwrap();
+        }
+        let unsafe_url = MusicSourceError::BadResponse("signed url is not on the source origin");
+        (d.source.link_errors.borrow_mut()).insert("f2".into(), unsafe_url);
+        for tick in 1..=60 {
+            block_on(run_tick(&d, tick * POLL_SECS)).unwrap();
+        }
+        let reason = "link_unusable".to_string();
+        assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
+        let links = d.source.links.borrow();
+        let asked = links.iter().filter(|(id, _)| id == "f2").count();
+        assert_eq!(asked, passes + 1, "the refused link is not asked for again");
+        assert_eq!(d.ingest.submitted.borrow().len(), stored);
+        assert!(d.ingest.released.borrow().is_empty() && d.store.notices().is_empty());
+        assert_eq!(d.source.started.borrow().len(), 1);
+    }
+}
+
+#[test]
 fn an_expired_link_while_checking_keeps_the_files_already_checked() {
     let d = album_deps();
     let expired = MusicSourceError::BadResponse("signed link expired");
@@ -803,6 +830,67 @@ fn only_a_matching_cancellation_frees_the_slot_for_another_request() {
     assert_eq!(block_on(on_source_callback(&d, "sj-r1", due)), Ok(false));
     assert_eq!(block_on(d.store.source_slots_held()), Ok(1));
     assert!(d.ingest.submitted.borrow().is_empty() && d.store.notices().is_empty());
+}
+
+#[test]
+fn a_refused_status_read_keeps_the_slot_until_the_source_reports_the_end() {
+    use nntune_music_source::JobState;
+    const DAY: i64 = 86_400;
+    let ends = [
+        (
+            JobState::Completed {
+                files: vec![file("f1", 1)],
+            },
+            State::Playable,
+        ),
+        (
+            JobState::Failed {
+                reason: String::new(),
+            },
+            State::Failed {
+                reason: "source_job_failed".into(),
+            },
+        ),
+        (
+            JobState::Cancelled,
+            State::Failed {
+                reason: "source_job_failed".into(),
+            },
+        ),
+    ];
+    for refused in [
+        MusicSourceError::Unauthorized,
+        MusicSourceError::BadRequest,
+        MusicSourceError::NotFound,
+    ] {
+        for (end, want) in &ends {
+            let mut d = deps(confirmed_match());
+            let other = with_recording(&mut d, REC2, 2);
+            enqueue(&d, "r1", recording());
+            block_on(run_tick(&d, 0)).unwrap();
+            enqueue(&d, "r2", other);
+            *d.source.status_errors.borrow_mut() = vec![refused.clone(); 100];
+            for tick in 1..=DAY / POLL_SECS {
+                block_on(run_tick(&d, tick * POLL_SECS)).unwrap();
+                let held = block_on(d.store.source_slots_held());
+                assert_eq!(held, Ok(1), "{refused:?}");
+            }
+            assert_eq!(d.source.started.borrow().len(), 1, "{refused:?}");
+            let reads = 100 - d.source.status_errors.borrow().len();
+            assert!((24..=30).contains(&reads), "backs off to hourly: {reads}");
+
+            d.source.status_errors.borrow_mut().clear();
+            d.source.jobs.borrow_mut().get_mut("sj-r1").unwrap().state = end.clone();
+            for tick in 0..=60 {
+                block_on(run_tick(&d, DAY + tick * POLL_SECS)).unwrap();
+            }
+            assert_eq!(d.store.job("r1").unwrap().state, *want, "{refused:?}");
+            let started = d.source.started.borrow();
+            let started: Vec<_> = started.iter().map(|r| r.client_ref.as_str()).collect();
+            assert_eq!(started, ["r1", "r2"], "{refused:?}");
+            assert_eq!(block_on(d.store.source_slots_held()), Ok(1));
+        }
+    }
 }
 
 #[test]

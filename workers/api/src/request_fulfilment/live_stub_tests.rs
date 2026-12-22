@@ -92,6 +92,12 @@ fn a_regrant_is_a_fresh_link_from_the_listing_or_a_fixed_refusal() {
     let fresh = block_on(regrant.regrant(&file, &clock)).unwrap();
     assert!(fresh.is_usable(clock()) && fresh.url.starts_with(BASE));
     assert!(fresh.expires_at_unix > file.link.expires_at_unix);
+    let lapsed = || clock() + 45;
+    let err = block_on(regrant.regrant(&file, &lapsed)).unwrap_err();
+    assert_eq!((err.retryable, err.code), (true, "link_expired"));
+    let overlong = || clock() - 1_000;
+    let err = block_on(regrant.regrant(&file, &overlong)).unwrap_err();
+    assert_eq!((err.retryable, err.code), (false, "link_unusable"));
     let revoked = SourceRegrant(wire.source("revoked-key"));
     let err = block_on(revoked.regrant(&file, &clock)).unwrap_err();
     assert_eq!((err.retryable, err.code), (false, "source_unauthorized"));
