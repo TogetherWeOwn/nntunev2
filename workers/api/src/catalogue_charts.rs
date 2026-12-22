@@ -124,6 +124,7 @@ fn response(chart: Chart, generated_at: u64, items: Vec<Value>) -> Value {
     json!({"period": chart.period(), "generated_at": generated_at, "items": items})
 }
 
+/// The songs of `found` the caller can play, which `show_copies` has set to the copy that plays.
 pub(crate) fn tracks_response(
     chart: Chart,
     found: Candidates<TrackHit>,
@@ -136,7 +137,6 @@ pub(crate) fn tracks_response(
         .take(MAX_ITEMS)
         .enumerate()
         .map(|(index, mut entry)| {
-            entry.hit.set_playable(available);
             entry.hit.explicit = crate::explicit_flag::mark(flags, &entry.hit.mbid);
             json!({"rank": index + 1, "plays": entry.plays, "track": entry.hit})
         })
@@ -347,7 +347,10 @@ mod tests {
             entries: vec![entry("a", 9), entry("b", 5), entry("c", 3)],
         };
         let available: Playable = [("a".into(), None), ("c".into(), Some("t-c".into()))].into();
-        let body = tracks_response(Chart::TracksWeek, found.clone(), &available, &Flags::new());
+        let mut shown = found.clone();
+        let songs = shown.entries.iter_mut();
+        songs.for_each(|entry| entry.hit.show_playing(&available));
+        let body = tracks_response(Chart::TracksWeek, shown, &available, &Flags::new());
         assert_eq!(body["period"], "week");
         assert_eq!(body["generated_at"], 7);
         let items = body["items"].as_array().unwrap();
