@@ -15,6 +15,7 @@
 	import { radioAction } from '#lib/catalogue/radio-actions.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import { formatCount } from '#lib/format.js';
+	import { rowSelection } from '#lib/library/playlist-rows.js';
 	import { saved } from '#lib/library/saved.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
@@ -76,7 +77,8 @@
 
 {#snippet request(row: TrackRow)}
 	{@const track = trackOf(row)}
-	{#if track}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
+	{@const song = track && rowSelection(track)}
+	{#if song}<RequestButton kind="recording" mbid={song.mbid} release={song.releaseMbid} place={song.place} title={row.title} />{/if}
 {/snippet}
 
 <main class="nt-workbench-page artist" id="main-content" aria-busy={artist.view.kind === 'loading'}>
