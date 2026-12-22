@@ -28,6 +28,7 @@ export const saveId = (album: CatalogueAlbum) => {
 	const id = cardId(album);
 	return album.original && (saved.has('album', album.mbid) || !saved.has('album', id)) ? album.mbid : id;
 };
+export const saveIds = (album: CatalogueAlbum) => ({ id: saveId(album), ...(album.original && { alias: cardId(album) }) });
 
 export function cardLines(albums: readonly CatalogueAlbum[]) {
 	const key = (album: CatalogueAlbum) => `${album.title}\n${album.year}`;

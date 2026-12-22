@@ -11,6 +11,7 @@ const saveOf = (id: string) => ({ kind: 'album', id, title: original.title, subt
 /** An album whose deluxe has its own card, so the original's card opens a release. Returns the saves and requests sent. */
 async function open(page: Page, { show = true, library = [] as object[] } = {}) {
 	const sent: string[] = [];
+	const names: Record<string, string> = {};
 	let hold: Promise<void> | undefined;
 	await installSearchMocks(page);
 	await installAccountLibrary(page, library);
@@ -29,10 +30,14 @@ async function open(page: Page, { show = true, library = [] as object[] } = {}) 
 	});
 	page.on('request', (request) => {
 		const { pathname } = new URL(request.url());
-		if (pathname.startsWith('/v1/me/library/album/')) sent.push(`${request.method()} ${pathname.split('/')[5]}`);
+		if (pathname.startsWith('/v1/me/library/album/')) {
+			const id = pathname.split('/')[5]!;
+			sent.push(`${request.method()} ${id}`);
+			if (request.method() === 'PUT') names[id] = (request.postDataJSON() as { title: string }).title;
+		}
 		if (pathname.endsWith('/track-requests') && request.method() === 'POST') sent.push(`request ${(request.postDataJSON() as { mbid: string }).mbid}`);
 	});
-	return { sent, holdArtist: () => { let release = () => {}; hold = new Promise((done) => (release = done)); return () => release(); } };
+	return { sent, names, holdArtist: () => { let release = () => {}; hold = new Promise((done) => (release = done)); return () => release(); } };
 }
 
 const card = (page: Page, title: string) => page.getByRole('region', { name: 'Discography' }).getByRole('button', { name: `Save ${title}`, exact: true });
@@ -64,7 +69,7 @@ for (const show of [true, false]) {
 	});
 
 	test(`an album saved on its page is saved on its card, apart from the deluxe, ${mode}`, async ({ page }) => {
-		const { sent } = await open(page, { show });
+		const { sent, names } = await open(page, { show });
 		await page.goto(`/album/${original.release_mbid}`);
 		await expect(page.getByRole('heading', { level: 1 })).toHaveText(original.title);
 		await heart(page).click();
@@ -73,6 +78,7 @@ for (const show of [true, false]) {
 		await expect(card(page, original.title)).toHaveAttribute(...pressed(true));
 		await expect(card(page, deluxe.title)).toHaveAttribute(...pressed(false));
 		await follow(page, deluxe);
+		await expect(page.getByRole('heading', { level: 1 })).toHaveText(deluxe.title);
 		await expect(heart(page)).toHaveAttribute(...pressed(false));
 		await heart(page).click();
 		await page.goBack();
@@ -81,6 +87,7 @@ for (const show of [true, false]) {
 		await expect(card(page, deluxe.title)).toHaveAttribute(...pressed(true));
 		await expect.poll(() => sent.at(-1)).toBe(`DELETE ${original.mbid}`);
 		expect(new Set(sent.map((write) => write.split(' ')[1]))).toEqual(new Set([original.mbid, deluxe.release_mbid]));
+		expect(names).toEqual({ [original.mbid]: original.title, [deluxe.release_mbid]: deluxe.title });
 	});
 
 	test(`a saved album still shares and requests the release its page shows, ${mode}`, async ({ page }) => {
@@ -127,6 +134,36 @@ for (const before of ['unsaved', 'saved'] as const) for (const leave of [false, 
 		expect(sent).toEqual(before === 'saved' ? [] : [`PUT ${original.mbid}`]);
 	});
 }
+
+for (const surface of ['card', 'page'] as const) {
+	test(`an album saved twice before is unsaved at once on its ${surface}`, async ({ page }) => {
+		const { sent } = await open(page, { library: [original.mbid, original.release_mbid, deluxe.release_mbid].map(saveOf) });
+		await page.goto(`/artist/${artist.mbid}`);
+		await expect(card(page, original.title)).toHaveAttribute(...pressed(true));
+		if (surface === 'page') await follow(page, original);
+		const control = surface === 'card' ? card(page, original.title) : heart(page);
+		await expect(control).toHaveAttribute(...pressed(true));
+		await control.click();
+		await expect(control).toHaveAttribute(...pressed(false));
+		await expect.poll(() => [...sent].sort()).toEqual([original.mbid, original.release_mbid].map((id) => `DELETE ${id}`).sort());
+		await page.goto(`/artist/${artist.mbid}`);
+		await expect(card(page, original.title)).toHaveAttribute(...pressed(false));
+		await expect(card(page, deluxe.title)).toHaveAttribute(...pressed(true));
+	});
+}
+
+test('a waiting Save is dropped when another account signs in', async ({ page }) => {
+	const { sent, holdArtist } = await open(page);
+	const release = holdArtist();
+	await page.goto(`/album/${original.release_mbid}`);
+	await heart(page).click();
+	await page.getByRole('main').getByRole('link', { name: artist.name, exact: true }).first().click();
+	await page.evaluate(() => localStorage.setItem('nntune.auth.generation.v1', crypto.randomUUID()));
+	release();
+	await expect(card(page, original.title)).toHaveAttribute(...pressed(false));
+	await page.waitForTimeout(500);
+	expect(sent).toEqual([]);
+});
 
 test('an album page still saves when its artist cannot be read', async ({ page }) => {
 	const { sent } = await open(page);

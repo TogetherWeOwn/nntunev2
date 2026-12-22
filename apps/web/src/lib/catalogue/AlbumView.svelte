@@ -4,7 +4,7 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { goto } from '$app/navigation';
 	import { ApiClient, ApiError } from '../api/client.js';
-	import { observeAccountSession } from '../auth-fence.js';
+	import { heldAccountSession, observeAccountSession } from '../auth-fence.js';
 	import { artAt, artUrl } from '../library/art.js';
 	import { saved } from '../library/saved.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
@@ -20,7 +20,7 @@
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { artistImagePath, readAlbum, readArtist, type AlbumDetail, type AlbumVersion, type CatalogueAlbum } from './client.js';
-	import { cardId, saveId } from './artist-view.svelte.js';
+	import { cardId, saveIds } from './artist-view.svelte.js';
 	import MediaCard from './MediaCard.svelte';
 	import { radioAction } from './radio-actions.js';
 	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks, shuffled } from './play.js';
@@ -59,22 +59,25 @@
 	const pageId = (album: AlbumDetail['album']) => (mbid.toLowerCase() === album.mbid ? album.mbid : (album.release_mbid ?? album.mbid));
 	const cardFor = (id: string, from: readonly CatalogueAlbum[]) => from.find((other) => cardId(other) === id);
 	// The artist page's card for this link and this page are one library entry.
-	const savedId = (id: string, from: readonly CatalogueAlbum[]) => {
+	const savedIds = (id: string, from: readonly CatalogueAlbum[]) => {
 		const card = cardFor(id, from);
-		return card ? saveId(card) : id;
+		return card ? saveIds(card) : { id };
 	};
+	const savedId = (id: string, from: readonly CatalogueAlbum[]) => savedIds(id, from).id;
 	const more = $derived.by(() => {
 		const seen = new Set([data?.album.mbid]);
 		return cards.filter((other) => !seen.has(other.mbid) && seen.add(other.mbid)).slice(0, 12);
 	});
 	async function save(album: AlbumDetail['album']) {
 		const link = pageId(album);
+		const session = heldAccountSession();
 		const keep = !saved.has('album', savedId(link, cards));
 		const from = (link !== album.mbid && (await cardsRead)) || cards;
-		const id = savedId(link, from);
-		if (view.kind === 'signin' || saved.has('album', id) === keep) return;
+		const ids = savedIds(link, from);
+		// Another account may have signed in while this waited.
+		if (!session?.isCurrent() || saved.has('album', ids.id) === keep) return;
 		const { title, art_url } = cardFor(link, from) ?? album;
-		saved.toggle({ kind: 'album', id, title, subtitle: album.artist ?? '', artPath: art_url });
+		saved.toggle({ kind: 'album', ...ids, title, subtitle: album.artist ?? '', artPath: art_url });
 	}
 	const versionLines = (v: AlbumVersion) => [[v.year, songs(v.track_count)].filter(Boolean).join(' · '), v.countries.join(', ')].filter(Boolean);
 
