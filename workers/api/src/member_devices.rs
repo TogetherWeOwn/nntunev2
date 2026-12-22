@@ -425,6 +425,7 @@ FROM public.member_devices WHERE user_id = $1
 /// Return the newest handoff and its pause commands together. For the destination, taken_seq
 /// records an acknowledged start only. After a lost reply, a later pause clears the wait
 /// without making the receiver's previous queue authoritative.
+/// An earlier start may still be on its way to the destination, so `waits` can hold it. Only a later move waits for it.
 pub const STEP_SQL: &str = r#"
 WITH h AS (SELECT seq, destination, source, waits, delivered, created_at FROM public.member_handoffs WHERE user_id = $1),
 taken AS (
@@ -475,8 +476,6 @@ FROM (SELECT 1) AS one LEFT JOIN h ON TRUE LEFT JOIN delivered ON TRUE
 /// predate that selection, so wait for the source to report again. STEP_SQL retains the delivered destination
 /// as a possible player across eviction until a fresh report or explicit sign-off. A sender can
 /// follow the queue it saw accepted even when a local resume on that player replaced the move.
-/// The new destination can stay in `waits` too: an earlier start may still be on its way to it. It does not hold up
-/// its own start, only a later move to another device.
 pub const HANDOFF_SQL: &str = r#"
 WITH account AS MATERIALIZED (
     SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE
