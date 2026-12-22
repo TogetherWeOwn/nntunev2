@@ -765,7 +765,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	 * The API waits for fresh pause confirmations before starting the target. A newer handoff supersedes this one.
 	 * On refusal or timeout, try to return playback to the source only while this move still owns it.
 	 */
-	async function handOff(target: string, source: MemberDevice | undefined, displaced = false):
+	async function handOff(target: string, source: MemberDevice | undefined, displaced = false, again = false):
 		Promise<'started' | 'observed' | 'delivered' | 'replaced' | 'unconfirmed' | 'unheard' | 'missing' | 'no' | false | undefined> {
 		const client = api, session = mine;
 		if (!client || !session) return undefined;
@@ -816,6 +816,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				...(displaced ? { displaced: true } : self && follow ? { follow } : {}) });
 		} catch (error) {
 			if (over()) return undefined;
+			// A device that is still starting has nothing to hand over yet.
+			if (!again && from !== target && error instanceof ApiError && error.status === 404 && await observe(from, (row) =>
+				row && (seen === previous || currentMove?.destination === from) ? !!row.state?.track_id || undefined : false, UNHEARD_MS))
+				return over() ? undefined : handOff(target, source, displaced, true);
 			// A missing response cannot tell us whether the server committed. The mailbox still can.
 			if (error instanceof ApiError && error.status < 500) return false;
 			if (target === session.id && delivered?.seq === seen && seen > previous) return 'delivered';

@@ -1242,6 +1242,33 @@ test('the player that had the music goes on after several presses elsewhere that
 	expect([seen.both, approvals(computer), phone.playing(), lost]).toEqual([0, 1, false, 2]);
 });
 
+test('Play here pressed again while the music is coming back moves it once the other player has loaded', async () => {
+	const { server, computer, phone, until, watch, seen } = owned();
+	await playing(computer, 4, 40);
+	await until(() => phone.connect.remote?.device_id === computer.id);
+	const [mine, theirs] = [phone, computer].map((device) => device.fetchFn.getMockImplementation()!);
+	phone.fetchFn.mockImplementation(async (_, init) => JSON.parse(String(init?.body)).check ? Response.json({})
+		: Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }));
+	computer.fetchFn.mockImplementation(async (...ask) => { await new Promise((done) => setTimeout(done, 1_500)); return theirs!(...ask); });
+	const handle = server.handle.bind(server);
+	let pressed = false;
+	server.handle = (device, path, body, ...rest) => {
+		const reply = handle(device, path, body, ...rest);
+		// The computer loads its song again, and the phone has not heard of that yet.
+		if (!pressed && device === computer.id && path === '/v1/me/devices/sync' && !body!.state.paused && !body!.state.track_id) {
+			pressed = true;
+			phone.fetchFn.mockImplementation(mine!);
+			void phone.connect.playHereFromRemote();
+		}
+		return reply;
+	};
+	watch();
+	void phone.connect.playHereFromRemote();
+	await until(() => pressed);
+	await until(phone.playing);
+	expect([seen.both, computer.playing(), phone.ids()[0]]).toEqual([0, false, edition(5)]);
+});
+
 test('a player whose browser asks for a tap before it plays keeps the turn', async () => {
 	const { computer, phone, peer, step, until } = owned();
 	const attach = phone.media.attach;
