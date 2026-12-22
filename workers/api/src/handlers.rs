@@ -5978,11 +5978,11 @@ where
         _ => return validation_failed("invalid query"),
     };
     let wanted = wanted && bearer.is_none();
-    let mut playable = None;
-    if kind == Kind::Artist
+    let browser_artist = kind == Kind::Artist
         && bearer.is_none()
-        && browser_playback_policy(ctx.store, ctx.cfg).is_some()
-    {
+        && browser_playback_policy(ctx.store, ctx.cfg).is_some();
+    let mut playable = None;
+    if browser_artist && wanted {
         let Ok(recordings) = ctx.store.artist_recordings(mbid).await else {
             return unavailable();
         };
@@ -5992,18 +5992,33 @@ where
             Err(_) => return unavailable(),
         };
     }
-    let only = playable.as_ref().filter(|_| wanted);
-    let mut page = match ctx.store.catalogue_page(kind, mbid, only).await {
+    let mut page = match ctx
+        .store
+        .catalogue_page(kind, mbid, playable.as_ref())
+        .await
+    {
         Ok(Some(page)) => page,
         Ok(None) => return not_found(),
         Err(_) => return unavailable(),
     };
-    let held = playable.as_ref().filter(|held| !wanted && !held.is_empty());
-    if let (Page::Artist(shown), Some(held)) = (&mut page, held) {
-        match ctx.store.catalogue_page(kind, mbid, Some(held)).await {
-            Ok(Some(Page::Artist(own))) => shown.keep_playable(own.albums),
-            Ok(_) => {}
+    if browser_artist && !wanted {
+        // The artist's list is capped and cached apart from the page, so it can
+        // lack a song the page shows.
+        let listed = ctx.store.artist_recordings(mbid).await.unwrap_or_default();
+        let mut asked = page.recordings();
+        asked.extend(listed.iter().map(String::as_str));
+        playable = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&asked)).await {
+            Ok(playable) => playable,
             Err(_) => return unavailable(),
+        };
+        let held = playable.as_ref().filter(|held| !held.is_empty());
+        if let (Page::Artist(shown), Some(held)) = (&mut page, held) {
+            // Without its own cards the shared page still stands.
+            if let Ok(Some(Page::Artist(own))) =
+                ctx.store.catalogue_page(kind, mbid, Some(held)).await
+            {
+                shown.keep_playable(own.albums);
+            }
         }
     }
     if wanted && kind == Kind::ReleaseGroup {
