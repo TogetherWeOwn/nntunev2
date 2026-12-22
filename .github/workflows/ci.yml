@@ -923,12 +923,16 @@ jobs:
           set -euo pipefail
           psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
             -c 'CREATE DATABASE nntune_search_ci TEMPLATE nntune_ci'
-          test_name='handlers::tests::search_playable::playable_search_and_typeahead_use_real_sql_for_an_eligible_member'
-          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name")
-          inventory="$(cargo test "${args[@]}" -- --list --exact)"
-          printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
-          cargo test "${args[@]}" -- --exact | tee "$RUNNER_TEMP/search-playable-test.log"
-          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/search-playable-test.log"
+          for test_name in \
+            playable_search_and_typeahead_use_real_sql_for_an_eligible_member \
+            an_artist_page_keeps_every_release_a_member_can_play_past_the_song_list_limit; do
+            test_name="handlers::tests::search_playable::$test_name"
+            args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name")
+            inventory="$(cargo test "${args[@]}" -- --list --exact)"
+            printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
+            cargo test "${args[@]}" -- --exact | tee "$RUNNER_TEMP/search-playable-test.log"
+            grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/search-playable-test.log"
+          done
       - name: Rehearse scoped publication locks on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:

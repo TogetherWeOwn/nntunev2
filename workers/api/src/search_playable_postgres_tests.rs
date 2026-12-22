@@ -220,6 +220,9 @@ mod search_playable {
         DELETE FROM storage_library_namespaces WHERE id::text LIKE '5eed%';
         DELETE FROM tracks WHERE id::text LIKE '5eed%';
         DELETE FROM mb_track WHERE release_mbid::text LIKE '5eed%';
+        DELETE FROM mb_release_barcode WHERE release_mbid::text LIKE '5eed%';
+        DELETE FROM mb_release_info WHERE release_mbid::text LIKE '5eed%';
+        DELETE FROM mb_release_group_info WHERE release_group_mbid::text LIKE '5eed%';
         DELETE FROM mb_recording WHERE mbid::text LIKE '5eed%';
         DELETE FROM mb_release WHERE mbid::text LIKE '5eed%';
         DELETE FROM mb_release_group WHERE mbid::text LIKE '5eed%';
@@ -384,4 +387,214 @@ mod search_playable {
         }
     }
 
+    /// `uid` for a number PostgreSQL works out.
+    fn uid_sql(kind: u32, n: &str) -> String {
+        format!("('{:08x}-0000-4000-8000-' || lpad(to_hex({n}), 12, '0'))::uuid", 0x5eed_0000 + kind)
+    }
+
+    const NINE: u32 = 400;
+    const BUSY: u32 = 500;
+    const STUDIO: u32 = 500;
+    const DEMOS: [u32; 5] = [501, 502, 503, 504, 505];
+    /// Never published, so no page may offer it as playable.
+    const UNHELD: u32 = DEMOS[2];
+
+    /// `NINE` has one release of each kind the archive screen drops or splits. `BUSY` has 51,000
+    /// rows of worldwide concerts, a studio album from 1991, and demos added before and after them.
+    fn artists() -> Catalogue {
+        const DEMO: u32 = 512;
+        const LIVE: u32 = 32;
+        let mut c = Catalogue(Vec::new());
+        let mut release = |c: &mut Catalogue, artist, group, n, title: &str, year, worldwide: bool, songs: &[u32]| {
+            c.release(n, artist, Some(group), year);
+            c.0.push(format!("UPDATE mb_release SET title = '{title}' WHERE mbid = '{}'", uid(RELEASE, n)));
+            if worldwide {
+                c.0.push(format!("INSERT INTO mb_release_barcode VALUES ('{}', '00000000000000')", uid(RELEASE, n)));
+                c.0.push(format!("INSERT INTO mb_release_info (release_mbid, country) VALUES ('{}', 'XW')", uid(RELEASE, n)));
+            }
+            for (at, song) in (1..).zip(songs) {
+                c.on(n, *song, at);
+            }
+        };
+        let group = |c: &mut Catalogue, artist, n, name: &str, kind: &str, secondary| {
+            c.group(n, name, artist);
+            c.0.push(format!("UPDATE mb_release_group SET type = '{kind}' WHERE mbid = '{}'", uid(GROUP, n)));
+            c.0.push(format!("INSERT INTO mb_release_group_info VALUES ('{}', NULL, NULL, {secondary})", uid(GROUP, n)));
+        };
+        c.artist(NINE, "Nine Cases");
+        for (n, name, kind, secondary) in [
+            (401, "Studio", "Album", 0), (402, "Demo Tape", "Album", DEMO), (403, "Live Night", "Album", LIVE),
+            (404, "Odd Release", "Other", 0), (405, "Worldwide", "Single", 0), (406, "Self Released", "Album", 0),
+        ] {
+            group(&mut c, NINE, n, name, kind, secondary);
+        }
+        for song in [401, 402, 403, 404, 421, 431, 441, 451, 461] {
+            c.recording(song, &format!("Song {song}"), 411);
+        }
+        for (g, n, title, year, worldwide, songs) in [
+            (401, 411, "Studio", 1991, true, &[401, 402][..]), (401, 412, "Studio", 1991, true, &[401, 402]),
+            (401, 413, "Studio", 2009, true, &[401, 402]), (401, 414, "Studio (Deluxe Edition)", 2011, true, &[401, 402, 403]),
+            (401, 415, "Studio (Tour Edition)", 2012, false, &[401, 402, 404]), (402, 421, "Demo Tape", 1990, false, &[421]),
+            (403, 431, "Live Night", 2001, false, &[431]), (404, 441, "Odd Release", 2005, true, &[441]),
+            (405, 451, "Worldwide", 2015, true, &[451]), (406, 461, "Self Released", 2003, false, &[461]),
+        ] {
+            release(&mut c, NINE, g, n, title, year, worldwide, songs);
+        }
+        c.artist(BUSY, "Busy Artist");
+        let demo = |c: &mut Catalogue, n: u32| {
+            let title = format!("Demo {n}");
+            group(c, BUSY, n, &title, "Album", DEMO);
+            c.recording(n, &title, n);
+            c.release(n, BUSY, Some(n), 2024);
+            c.on(n, n, 1);
+        };
+        demo(&mut c, DEMOS[0]);
+        demo(&mut c, DEMOS[1]);
+        group(&mut c, BUSY, STUDIO, "Studio 1991", "Album", 0);
+        c.recording(STUDIO, "Studio Song", STUDIO);
+        release(&mut c, BUSY, STUDIO, STUDIO, "Studio 1991", 1991, true, &[STUDIO]);
+        let (artist, g, r) = (uid(ARTIST, BUSY), uid_sql(GROUP, "10000 + n"), uid_sql(RELEASE, "10000 + n"));
+        let song = uid_sql(RECORDING, "100000 + n * 100 + t");
+        let concerts = "FROM generate_series(1, 510) n";
+        c.0.extend([
+            format!("INSERT INTO mb_release_group (mbid, name, artist_mbid, type) SELECT {g}, 'Concert ' || n, '{artist}', 'Album' {concerts}"),
+            format!("INSERT INTO mb_release_group_info SELECT {g}, NULL, NULL, {LIVE} {concerts}"),
+            format!("INSERT INTO mb_release (mbid, artist_mbid, title, release_type, year, release_group_mbid)
+                     SELECT {r}, '{artist}', 'Concert ' || n, 'Album', 2021, {g} {concerts}"),
+            format!("INSERT INTO mb_release_info (release_mbid, country) SELECT {r}, 'XW' {concerts}"),
+            format!("INSERT INTO mb_release_barcode SELECT {r}, '00000000000000' {concerts}"),
+            format!("INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) SELECT {song}, {r}, 'Live', 1 {concerts}, generate_series(0, 99) t"),
+            format!("INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) SELECT {r}, {song}, 1, t + 1 {concerts}, generate_series(0, 99) t"),
+        ]);
+        for n in &DEMOS[2..] {
+            demo(&mut c, *n);
+        }
+        c
+    }
+
+    #[tokio::test]
+    async fn an_artist_page_keeps_every_release_a_member_can_play_past_the_song_list_limit() {
+        // Song, the release it was published under.
+        const CASES: [(&str, u32, u32); 9] = [
+            ("only on the deluxe", 403, 414), ("shared, held on the deluxe", 401, 414), ("shared, held on the original", 401, 411),
+            ("shared, held on the remaster", 401, 413), ("unlabelled tour edition", 404, 415), ("demo", 421, 421),
+            ("live without a barcode", 431, 431), ("type Other", 441, 441), ("no barcode or country", 461, 461),
+        ];
+        let db = connect_search().await.unwrap();
+        seed(&db).await;
+        let mut c = artists();
+        c.0.insert(0, "SET session_replication_role = replica".into());
+        for (n, (_, song, release)) in (1000..).zip(CASES) {
+            c.published(n, song, release);
+        }
+        let held = [STUDIO, DEMOS[0], DEMOS[1], DEMOS[3], DEMOS[4]];
+        for n in held {
+            c.published(n, n, n);
+        }
+        c.0.push("SET session_replication_role = origin".into());
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+        db.batch_execute("ANALYZE").await.unwrap();
+
+        // Two demos lie past the song list's limit and off the page's own songs, and two inside it.
+        let busy = uid(ARTIST, BUSY);
+        let listed = crate::catalogue_detail::artist_recordings(&db, &busy).await.unwrap();
+        assert_eq!(listed.len(), 50_000);
+        assert_eq!(held.map(|n| listed.contains(&uid(RECORDING, n))), [true, true, true, false, false]);
+        let page = crate::catalogue_detail::read(&db, crate::catalogue_detail::Kind::Artist, &busy, None);
+        let page = page.await.unwrap().unwrap();
+        assert!(DEMOS.iter().all(|n| !page.recordings().contains(&uid(RECORDING, *n).as_str())));
+
+        let mut h = harness();
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"{OWNER}","invite_ids":[{INVITE}],"expires_at":4000000000}}"#
+        ));
+        let store = crate::worker_entry::search_store_for_postgres_test(
+            connect_search,
+            (scope(1), scope(2), scope(3), BUCKET, scope(4)),
+        );
+        let ctx = Ctx {
+            cfg: &h.config,
+            store: &store,
+            mailer: &h.mailer,
+            dialer: &h.dialer,
+            dns: &h.dns,
+            stripe: &h.stripe,
+            now: 1000,
+            source_ip: h.ctx().source_ip,
+        };
+        let member = cookie_of(&ctx.start_session(MEMBER).await.unwrap());
+        let get = async |path: &str| -> Value {
+            let request = Request {
+                method: "GET".into(),
+                path: path.into(),
+                cookie: Some(member.clone()),
+                origin: Some(ORIGIN.into()),
+                authorization: None,
+                stripe_signature: None,
+                body: Vec::new(),
+            };
+            let started = Instant::now();
+            let response = handle(&ctx, &request).await;
+            eprintln!("{:>6.1} ms  {path}", started.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(response.status, 200, "{path}: {}", response.body);
+            serde_json::from_str(&response.body).unwrap()
+        };
+        let cards = async |artist: u32, query: &str| -> Vec<String> {
+            let body = get(&format!("/v1/artists/{}{query}", uid(ARTIST, artist))).await;
+            let cards = body["albums"].as_array().unwrap().iter();
+            cards.map(|card| card["release_mbid"].as_str().unwrap().to_owned()).collect()
+        };
+        let mut wrong = Vec::new();
+
+        let kept = sorted(held.map(|n| uid(RELEASE, n)).into());
+        let hidden = sorted(cards(BUSY, "?playable=1").await);
+        if hidden != kept {
+            wrong.push(format!("busy, hidden: {hidden:?}"));
+        }
+        let shown = cards(BUSY, "").await;
+        let lost: Vec<_> = kept.iter().filter(|release| !shown.contains(release)).collect();
+        if !lost.is_empty() || shown.contains(&uid(RELEASE, UNHELD)) || shown.len() != 504 {
+            wrong.push(format!("busy, shown: {} cards, lost {lost:?}", shown.len()));
+        }
+        let top = get(&format!("/v1/artists/{busy}?playable=1")).await;
+        let songs = top["top_tracks"].as_array().unwrap().iter();
+        let songs = songs.filter(|t| t["track_id"].is_string()).map(|t| t["mbid"].as_str().unwrap().to_owned());
+        let songs = sorted(songs.collect());
+        if songs != sorted(held.map(|n| uid(RECORDING, n)).into()) {
+            wrong.push(format!("busy, top songs: {songs:?}"));
+        }
+
+        let publish = async |only: Option<u32>| {
+            let only = only.map_or("NULL".into(), |n| format!("'{}'", uid(TRACK, n)));
+            db.batch_execute(&format!(
+                "UPDATE catalogue_s3_sources SET accepted_seq = CASE WHEN track_id = {only}::uuid THEN 1 ELSE 0 END"
+            ))
+            .await
+            .unwrap();
+        };
+        publish(None).await;
+        assert_eq!(cards(NINE, "?playable=1").await, Vec::<String>::new());
+        let screened = cards(NINE, "").await;
+        for (n, (case, _, release)) in (1000..).zip(CASES) {
+            publish(Some(n)).await;
+            let release = uid(RELEASE, release);
+            let hidden = cards(NINE, "?playable=1").await;
+            if hidden != [release.clone()] {
+                wrong.push(format!("{case}, hidden: {hidden:?}"));
+            }
+            let shown = cards(NINE, "").await;
+            let added: Vec<_> = shown.iter().filter(|card| !screened.contains(card) && **card != release).collect();
+            if !shown.contains(&release) || !added.is_empty() {
+                wrong.push(format!("{case}, shown: {shown:?}"));
+            }
+            for query in ["?playable=1", ""] {
+                let album = get(&format!("/v1/release-groups/{release}{query}")).await;
+                let plays = album["tracks"].as_array().unwrap().iter().filter(|t| t["track_id"] == uid(TRACK, n)).count();
+                if album["album"]["release_mbid"] != release || plays != 1 {
+                    wrong.push(format!("{case}, opened{query}: {album}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 }
