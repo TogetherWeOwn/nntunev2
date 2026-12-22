@@ -21,7 +21,7 @@ export type LibraryItem = SavedItem | (Omit<SavedItem, 'kind'> & { kind: 'playli
 const songs = (count: number) => `${count} ${count === 1 ? 'song' : 'songs'}`;
 
 export const playlistItem = (playlist: PlaylistSummary): LibraryItem => ({
-	kind: 'playlist', id: playlist.id, title: playlist.name, subtitle: songs(playlist.track_count), artPath: playlist.cover_url,
+	kind: 'playlist', id: playlist.id, title: playlist.name, subtitle: playlist.leaving ?? songs(playlist.track_count), artPath: playlist.cover_url,
 	savedAt: playlist.updated_at * 1000, folderId: playlist.folder_id
 });
 

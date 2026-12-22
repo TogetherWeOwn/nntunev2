@@ -1,7 +1,7 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiError } from '../api/client.js';
 import {
-	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistLibrary, type PlaylistPatch, type PlaylistSummary
+	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
 import { observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
@@ -27,9 +27,11 @@ function createMemberPlaylists() {
 	let epoch = 0;
 	let loading: Promise<void> | undefined;
 	let refreshing: Promise<void> | undefined;
-	let importing = false;
 	const lanes = new Map<string, Promise<void>>();
 	let edits: Promise<void> | undefined;
+	let reads = 0;
+	/** Own playlists read one by one, and when: a list asked for before that must not undo it. */
+	const details = new Map<string, { at: number; playlist: PlaylistSummary }>();
 
 	const account = observeAccountSession(() => {
 		epoch++;
@@ -38,6 +40,7 @@ function createMemberPlaylists() {
 		status = 'idle';
 		loading = refreshing = edits = undefined;
 		lanes.clear();
+		details.clear();
 		tracks = new Map();
 		playlistDialogs.close();
 		clearToasts();
@@ -63,9 +66,11 @@ function createMemberPlaylists() {
 		pushToast(message, { requestId });
 	}
 
-	function apply({ playlists: rows, folders: groups }: PlaylistLibrary) {
-		playlists = rows;
-		folders = groups;
+	/** Keeps the folder of a row the list has: a reply can still name one that is being deleted. */
+	function put(playlist: PlaylistSummary) {
+		const row = playlists.find(({ id }) => id === playlist.id);
+		if (row) patchRow(row.id, { ...playlist, folder_id: row.folder_id });
+		else playlists = [playlist, ...playlists];
 	}
 
 	/** A reply that overlaps an edit can predate it, so read once the last edit has settled. */
@@ -82,17 +87,23 @@ function createMemberPlaylists() {
 		}
 	}
 
-	async function readLibrary() {
+	async function readLibrary(at: number) {
 		const api = await client();
-		return settled(() => edits, () => api.listPlaylists());
+		let asked = 0;
+		const library = await settled(() => edits, () => {
+			asked = ++reads;
+			return api.listPlaylists();
+		});
+		if (at !== epoch) return;
+		({ playlists, folders } = library);
+		for (const detail of details.values()) if (detail.at > asked) put(detail.playlist);
 	}
 
 	function refresh(): Promise<void> {
 		const at = epoch;
 		return (refreshing ??= (async () => {
 			try {
-				const library = await readLibrary();
-				if (at === epoch) apply(library);
+				await readLibrary(at);
 			} catch {} finally {
 				if (at === epoch) refreshing = undefined;
 			}
@@ -106,9 +117,8 @@ function createMemberPlaylists() {
 		await (loading ??= (async () => {
 			status = 'loading';
 			try {
-				const library = await readLibrary();
+				await readLibrary(at);
 				if (at !== epoch) return;
-				apply(library);
 				status = 'ready';
 				void importLegacy();
 			} catch {
@@ -120,8 +130,7 @@ function createMemberPlaylists() {
 	}
 
 	async function importLegacy() {
-		if (importing || status !== 'ready') return;
-		importing = true;
+		if (status !== 'ready') return;
 		const at = epoch;
 		try {
 			saved.sync();
@@ -145,17 +154,16 @@ function createMemberPlaylists() {
 				saved.dropLegacy(part.map(({ local_id }) => local_id));
 			}
 			if (parts.length) await refresh();
-		} catch {} finally {
-			importing = false;
-		}
+		} catch {}
 	}
 
-	/** Sends an edit after the earlier ones to the same playlist, as the account that made it. */
-	function write<T>(send: (api: PlaylistClient) => Promise<T>, id?: string): Promise<T> {
-		const api = client(epoch), others = edits;
-		const run = Promise.allSettled([api, id && lanes.get(id)]).then(async () => send(await api));
+	/** Sends an edit as the account that made it, after the earlier ones to the same playlist, or only after those in `lane`. */
+	function write<T>(send: (api: PlaylistClient) => Promise<T>, id?: string, lane = id): Promise<T> {
+		const api = client(epoch), others = edits, earlier = id && lanes.get(id);
+		const run = Promise.allSettled([api, lane && lanes.get(lane)]).then(async () => send(await api));
 		const done = run.then(() => {}, () => {});
-		if (id) lanes.set(id, done);
+		if (id) lanes.set(id, Promise.all([done, earlier]).then(() => {}));
+		if (lane && lane !== id) lanes.set(lane, done);
 		edits = done.then(() => others);
 		return run;
 	}
@@ -181,16 +189,27 @@ function createMemberPlaylists() {
 		return true;
 	}
 
-	async function change(message: string, show: () => void, send: (api: PlaylistClient) => Promise<unknown>, id: string, after?: () => unknown): Promise<boolean> {
+	/** Shows the edit at once. One with `leaving` takes access away, so it shows only that until the server confirms it. */
+	async function change(
+		message: string, show: () => unknown, send: (api: PlaylistClient) => Promise<unknown>, id: string, after?: () => unknown,
+		{ lane, leaving }: { lane?: string; leaving?: PlaylistSummary['leaving'] } = {}
+	): Promise<boolean> {
 		if (gone(id, message)) return false;
 		const at = epoch;
-		show();
+		const settle = () => leaving && playlists.find((row) => row.id === id)?.leaving === leaving && patchRow(id, { leaving: undefined });
+		if (leaving) patchRow(id, { leaving });
+		else show();
 		try {
-			await write(send, id);
+			await write(send, id, lane);
 			if (!current(at)) return false;
+			if (leaving) {
+				await show();
+				settle();
+			}
 			await after?.();
 			return true;
 		} catch (cause) {
+			if (current(at)) settle();
 			await recover(at, cause, message, id);
 			return false;
 		}
@@ -229,7 +248,8 @@ function createMemberPlaylists() {
 				const playlist = await settled(() => lanes.get(id), () => api.readPlaylist(id, signal), signal);
 				if (at !== epoch) throw new Error('No account session');
 				setTracks(id, playlist.track_mbids);
-				if (!playlists.some((row) => row.id === id)) playlists = [playlist, ...playlists];
+				details.set(id, { at: ++reads, playlist });
+				put(playlist);
 				return { own: true, playlist };
 			} catch (cause) {
 				if (!(cause instanceof ApiError && cause.status === 404)) throw cause;
@@ -271,21 +291,27 @@ function createMemberPlaylists() {
 			const name = patch.name === undefined ? undefined : cleanName(patch.name);
 			if (name === '') return Promise.resolve(false);
 			const next = { ...patch, ...(name !== undefined && { name }) };
-			return change('We couldn’t save that change.', () => patchRow(id, { ...next, updated_at: now() }), (api) => api.patchPlaylist(id, next), id);
+			// Who can open it does not depend on the other edits, so it does not wait for them.
+			const access = patch.is_public === undefined ? {} : { lane: `access ${id}`, leaving: patch.is_public ? undefined : 'Making private…' as const };
+			return change('We couldn’t save that change.', () => patchRow(id, { ...next, updated_at: now() }), (api) => api.patchPlaylist(id, next), id, undefined, access);
 		},
 
-		remove(id: string) {
-			return change('We couldn’t delete that playlist.', () => {
+		async remove(id: string, done?: () => unknown): Promise<boolean> {
+			if (playlists.find((row) => row.id === id)?.leaving === 'Deleting…') return false;
+			return change('We couldn’t delete that playlist.', async () => {
+				await done?.();
 				playlists = playlists.filter((row) => row.id !== id);
 				dropTracks(id);
-			}, (api) => api.deletePlaylist(id), id);
+			}, (api) => api.deletePlaylist(id), id, undefined, { lane: `copy ${id}`, leaving: 'Deleting…' });
 		},
 
 		async duplicate(id: string, done?: (row: PlaylistSummary) => void): Promise<PlaylistSummary | undefined> {
 			if (gone(id, 'We couldn’t duplicate that playlist.')) return;
 			const at = epoch;
 			try {
-				const row = await write((api) => api.duplicatePlaylist(id), id);
+				const made = write((api) => api.duplicatePlaylist(id), id);
+				lanes.set(`copy ${id}`, lanes.get(id)!);
+				const row = await made;
 				if (!current(at)) return;
 				playlists = [row, ...playlists];
 				done?.(row);

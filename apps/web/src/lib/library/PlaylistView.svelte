@@ -154,15 +154,17 @@
 		}
 	}
 
+	const leave = (from: string) => () => location.pathname === playlistHref(from) ? goto('/library') : undefined;
+
 	const out = $derived(own && tasteExclusions.has('playlist', id));
 	const radio = $derived<MenuAction[]>(playlist && playable.length
 		? [smartShuffleAction(player, playable), playlistRadioAction(player, playable.map((track) => track.mbid), playlist.name)] : []);
 	const menu = $derived<MenuAction[]>(playlist && own
-		? [...radio, ...playlistActions(playlist, () => void goto('/library'))]
+		? [...radio, ...playlistActions(playlist, leave(playlist.id))]
 		: [...radio, ...(playlist?.is_public !== false ? [{ label: 'Copy link', run: () => void copyLink() }] : [])]);
 
 	const summary = $derived(rowsSummary(rows));
-	const visibility = $derived(own ? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
+	const visibility = $derived(own ? playlist?.leaving ?? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
 </script>
 
 <svelte:head><title>{playlist ? `${playlist.name} — NNTune` : 'Playlist — NNTune'}</title></svelte:head>

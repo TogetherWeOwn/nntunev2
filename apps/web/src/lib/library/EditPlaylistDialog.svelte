@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { heldAccountSession } from '../auth-fence.js';
 	import Icon from '../design/Icon.svelte';
 	import Artwork from '../player/Artwork.svelte';
 	import CoverCropper from './CoverCropper.svelte';
@@ -42,13 +41,10 @@
 	function save(event: SubmitEvent) {
 		event.preventDefault();
 		dialog?.close();
-		const target = id, upload = cover;
 		const changes = { ...(name.trim() !== playlist?.name && { name }), ...(description.trim() !== playlist?.description && { description: description.trim() }) };
-		const session = heldAccountSession();
-		void (async () => {
-			if (Object.keys(changes).length) await memberPlaylists.update(target, changes);
-			if (upload && session?.isCurrent()) await memberPlaylists.setCover(target, upload === 'remove' ? null : upload.blob);
-		})();
+		// Both take their turn now, so a cover chosen later cannot be overtaken by this one.
+		if (Object.keys(changes).length) void memberPlaylists.update(id, changes);
+		if (cover) void memberPlaylists.setCover(id, cover === 'remove' ? null : cover.blob);
 	}
 </script>
 
