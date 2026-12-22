@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError } from '#lib/api/client.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
+	import { AUTH_LOCK, captureAuthFence, subscribeAuthFenceInvalidation, type AccountSession } from '#lib/auth-fence.js';
 	import { readDaylist, type Daylist } from '#lib/catalogue/daylist.js';
 	import { enqueueNext, enqueueTracks, isHiddenTrack, playId, playTracks, shuffled } from '#lib/catalogue/play.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
@@ -20,7 +20,7 @@
 	type View =
 		| { kind: 'loading' }
 		| { kind: 'signed-out' }
-		| { kind: 'ready'; daylist: Daylist }
+		| { kind: 'ready'; daylist: Daylist; session: AccountSession }
 		| { kind: 'error'; reference?: string };
 	const STALE_MS = 10 * 60_000;
 
@@ -29,52 +29,67 @@
 	let attempt = $state(0);
 	let loadedAt = 0;
 	let abort: AbortController | undefined;
-	let savedAs = $state.raw<{ slot: string; id: string } | null>(null);
+	let savedAs = $state.raw<{ session: AccountSession; slot: string; id: string } | null>(null);
 
 	const daylist = $derived(view.kind === 'ready' ? view.daylist : undefined);
-	const playlistId = $derived(daylist && savedAs?.slot === daylist.slot ? savedAs.id : null);
+	const playlistId = $derived(view.kind === 'ready' && savedAs?.session === view.session && savedAs.slot === view.daylist.slot ? savedAs.id : null);
 	const tracks = $derived((daylist?.tracks ?? []).filter((track) => !isHiddenTrack(track)));
 	const rows = $derived(tracks.map((track, index) => catalogueRow(track, index)));
 	const inList = $derived(!!tracks.some((track) => playId(track) === player.selection.track?.id));
 	const playing = $derived(inList && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
 
-	function load(quiet: boolean) {
+	async function load(quiet: boolean) {
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
 		if (!quiet) view = { kind: 'loading' };
-		readDaylist(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), -new Date().getTimezoneOffset(), signal).then(
-			(loaded) => {
-				loadedAt = Date.now();
-				view = { kind: 'ready', daylist: loaded };
-			},
-			(cause) => {
-				if (signal.aborted) return;
-				const status = cause instanceof ApiError ? cause.status : 0;
-				if (status === 401) view = { kind: 'signed-out' };
-				else if (!quiet) view = { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
-			}
-		);
+		try {
+			// A sign-in or sign-out in any tab holds this lock, so this waits for the account it leaves.
+			await navigator.locks?.request(AUTH_LOCK, { mode: 'shared', signal }, () => {});
+			const session = await captureAuthFence();
+			if (!session) throw new Error('No account session');
+			void hidden.load();
+			const loaded = await readDaylist(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: session } }), -new Date().getTimezoneOffset(), signal);
+			if (signal.aborted) return;
+			loadedAt = Date.now();
+			view = { kind: 'ready', daylist: loaded, session };
+		} catch (cause) {
+			if (signal.aborted) return;
+			const status = cause instanceof ApiError ? cause.status : 0;
+			if (status === 401) view = { kind: 'signed-out' };
+			else if (!quiet) view = { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
+		}
 	}
 
 	$effect(() => {
 		void attempt;
-		load(false);
+		void load(false);
 		return () => abort?.abort();
 	});
 
 	onMount(() => {
-		void hidden.load();
-		return subscribeLocalAuthTransition(() => attempt++);
+		const lifetime = new AbortController();
+		subscribeAuthFenceInvalidation(() => attempt++, lifetime.signal);
+		return () => lifetime.abort();
 	});
 
 	function refreshIfStale() {
-		if (view.kind === 'ready' && document.visibilityState === 'visible' && Date.now() - loadedAt > STALE_MS) load(true);
+		if (view.kind === 'ready' && document.visibilityState === 'visible' && Date.now() - loadedAt > STALE_MS) void load(true);
 	}
 
-	async function saveAsPlaylist(list: Daylist) {
+	/** Another tab can change the account before this one hears of it. */
+	function act(run: (session: AccountSession) => unknown) {
+		if (view.kind === 'ready' && view.session.isCurrent()) void run(view.session);
+		else attempt++;
+	}
+
+	async function saveAsPlaylist(list: Daylist, session: AccountSession) {
 		const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-		const row = await memberPlaylists.create({ name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid) });
-		if (row) savedAs = { slot: list.slot, id: row.id };
+		const playlist = { name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid) };
+		// The lock keeps the account from changing until `create` has captured it; the request itself does not hold it.
+		const sent = await session.run(() => ({ row: memberPlaylists.create(playlist) }));
+		if (!sent) return void attempt++;
+		const row = await sent.row;
+		if (row) savedAs = { session, slot: list.slot, id: row.id };
 	}
 </script>
 
@@ -97,16 +112,16 @@
 		</CollectionHeader>
 		<ActionRow
 			{playing} playLabel={`Play ${daylist.title}`}
-			onplay={() => (inList ? void player.media.playCurrent() : void playTracks(player, tracks, 0))} onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => void playTracks(player, shuffled(tracks), 0)}
-			saved={playlistId !== null} saveLabel={playlistId ? 'Saved as a playlist' : 'Save as playlist'} onsave={() => !playlistId && saveAsPlaylist(daylist)}
-			menu={[{ label: 'Add to queue', run: () => enqueueTracks(player, tracks) }]}
+			onplay={() => act(() => (inList ? player.media.playCurrent() : playTracks(player, tracks, 0)))} onpause={() => player.media.pauseCurrent()}
+			onshuffle={() => act(() => playTracks(player, shuffled(tracks), 0))}
+			saved={playlistId !== null} saveLabel={playlistId ? 'Saved as a playlist' : 'Save as playlist'} onsave={() => act((session) => !playlistId && saveAsPlaylist(daylist, session))}
+			menu={[{ label: 'Add to queue', run: () => act(() => enqueueTracks(player, tracks)) }]}
 		/>
 		{#if playlistId}<p class="saved" role="status"><Icon name="check" size={16} />Saved <a href={`/playlist/${playlistId}`}>View playlist</a></p>{/if}
 		<TrackTable onradio={songRadio(player)} rows={rows} label={`${daylist.title} songs`} playingId={player.selection.track?.id ?? null} {playing}
-			onplay={(row) => playTracks(player, tracks, rows.indexOf(row))}
-			onplaynext={(row) => enqueueNext(player, [tracks[rows.indexOf(row)]!])}
-			onqueue={(row) => enqueueTracks(player, [tracks[rows.indexOf(row)]!])}
+			onplay={(row) => act(() => playTracks(player, tracks, rows.indexOf(row)))}
+			onplaynext={(row) => act(() => enqueueNext(player, [tracks[rows.indexOf(row)]!]))}
+			onqueue={(row) => act(() => enqueueTracks(player, [tracks[rows.indexOf(row)]!]))}
 			onshare={(row) => shareTrack(tracks[rows.indexOf(row)])} />
 	{:else if daylist}
 		<h1 class="nt-visually-hidden">Daylist</h1>
