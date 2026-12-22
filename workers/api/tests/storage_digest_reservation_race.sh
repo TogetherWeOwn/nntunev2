@@ -217,6 +217,23 @@ advance="PREPARE advance_checkpoint(uuid, uuid, text, uuid, bytea, uuid, bigint,
 scope="'01000000-0000-4000-8000-000000000001', '11000000-0000-4000-8000-000000000001', 'digest-test-owner'"
 fp="decode(repeat('de', 32), 'hex')"
 gen="'41000000-0000-4000-8000-000000000001'"
+
+wait_for_marker() {
+  for _ in {1..100}; do
+    if [[ -e "$1" ]]; then return 0; fi
+    sleep 0.1
+  done
+  printf 'race did not reach %s\n' "${1#"$dir"/}" >&2
+  return 1
+}
+
+coproc RACE_MONITOR { PGAPPNAME=ingest_session_monitor psql_run -At; }
+monitor_pid=$RACE_MONITOR_PID
+monitor() {
+  printf '%s;\n' "$1" >&"${RACE_MONITOR[1]}"
+  read -r -t 10 -u "${RACE_MONITOR[0]}" answer || { printf 'race monitor did not answer: %s\n' "$1" >&2; exit 1; }
+}
+waiting_sql="SELECT count(*) FROM pg_stat_activity c JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(c.pid)) WHERE c.application_name='ingest_session_contender' AND h.application_name='ingest_session_holder' AND c.wait_event='transactionid'"
 for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal ROLLBACK aborted 1 1 100 active' \
                 'abort checkpoint COMMIT 1 aborted 1 100 aborted' 'abort checkpoint ROLLBACK 1 aborted 0 0 aborted' \
                 'expire checkpoint ROLLBACK 1 expired 0 0 expired' 'advance checkpoint ROLLBACK 1 - 0 0 active' \
@@ -227,9 +244,6 @@ for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal RO
                 'checkpoint_lost checkpoint ROLLBACK 1 aborted 0 0 aborted'; do
   read -r action first finish holder_expected contender_expected rev offset terminal <<<"$scenario"
   initial_idle="absolute_deadline - interval '23 hours 55 minutes'"
-  if [[ "$action" == expire || "$action" == advance ]]; then
-    initial_idle="absolute_deadline - interval '23 hours 59 minutes 52 seconds'"
-  fi
   sid="$(psql_run -Atc 'SELECT gen_random_uuid()')"
   [[ "$sid" =~ ^[0-9a-f-]{36}$ ]]
   [[ "$(psql_run -Atc "$reserve" -c "EXECUTE reserve_session($scope, 'race-$action-$first-$finish', $fp, '$sid')")" == "$sid" ]]
@@ -266,30 +280,44 @@ for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal RO
 
   race="$dir/session-$action-$first-$finish"
   mkdir -- "$race"
-  mkfifo "$race/input"; exec 3<>"$race/input"
-  PGAPPNAME=ingest_session_holder psql_run -At <"$race/input" >"$race/holder" & holder=$!
-  printf "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL idle_in_transaction_session_timeout = '30s';\n%s\n%s\n\\! touch '%s/ready'\n" \
-    "$holder_prepare" "$holder_query" "$race" >&3
-  for _ in {1..100}; do [[ -e "$race/ready" ]] && break; sleep 0.1; done
-  [[ -e "$race/ready" ]] || { printf 'ingest session holder did not start: %s\n' "$scenario" >&2; exit 1; }
-  PGAPPNAME=ingest_session_contender psql_run -Atc "$contender_prepare" \
-    -c 'BEGIN ISOLATION LEVEL READ COMMITTED;' -c "$contender_query" -c 'COMMIT;' \
-    3>&- >"$race/contender" & contender=$!
+  mkfifo "$race/holder-input" "$race/contender-input"
+  exec 3<>"$race/holder-input" 4<>"$race/contender-input"
+  PGAPPNAME=ingest_session_holder psql_run -At <"$race/holder-input" 3>&- 4>&- >"$race/holder" & holder=$!
+  PGAPPNAME=ingest_session_contender psql_run -At <"$race/contender-input" 3>&- 4>&- >"$race/contender" & contender=$!
+  printf "%s\n\\! touch '%s/holder-prepared'\n" "$holder_prepare" "$race" >&3
+  printf "%s\n\\! touch '%s/contender-prepared'\n" "$contender_prepare" "$race" >&4
+  wait_for_marker "$race/holder-prepared"
+  wait_for_marker "$race/contender-prepared"
+  if [[ "$action" == expire || "$action" == advance ]]; then
+    # Start the short deadline only once every connection it times is open.
+    monitor "UPDATE public.ingest_session_reservations SET idle_deadline=clock_timestamp() + interval '8 seconds'
+      WHERE id='$sid' RETURNING idle_deadline"
+    initial_idle="'$answer'::timestamptz"
+  fi
+  printf "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL idle_in_transaction_session_timeout = '30s';\n%s\n\\! touch '%s/holder-ready'\n" \
+    "$holder_query" "$race" >&3
+  wait_for_marker "$race/holder-ready"
+  printf 'BEGIN ISOLATION LEVEL READ COMMITTED;\n%s\nCOMMIT;\n\\q\n' "$contender_query" >&4; exec 4>&-
   blocked=0
   for _ in {1..100}; do
-    if [[ "$(psql_run -Atc "SELECT count(*) FROM pg_stat_activity c JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(c.pid)) WHERE c.application_name='ingest_session_contender' AND h.application_name='ingest_session_holder' AND c.wait_event='transactionid'")" == 1 ]]; then blocked=1; break; fi
+    monitor "$waiting_sql"
+    if [[ "$answer" == 1 ]]; then blocked=1; break; fi
     sleep 0.1
   done
   [[ "$blocked" == 1 ]] || { printf 'ingest session contender did not wait on holder: %s\n' "$scenario" >&2; exit 1; }
   if [[ "$action" == expire || "$action" == advance ]]; then
     expired_sql="SELECT clock_timestamp() >= idle_deadline FROM public.ingest_session_reservations WHERE id='$sid'"
-    [[ "$(psql_run -Atc "$expired_sql")" == f ]] || { printf 'contender arrived after the idle cutoff: %s\n' "$scenario" >&2; exit 1; }
+    monitor "$expired_sql"
+    [[ "$answer" == f ]] || { printf 'contender arrived after the idle cutoff: %s\n' "$scenario" >&2; exit 1; }
     expired=0
     for _ in {1..100}; do
-      if [[ "$(psql_run -Atc "$expired_sql")" == t ]]; then expired=1; break; fi
+      monitor "$expired_sql"
+      if [[ "$answer" == t ]]; then expired=1; break; fi
       sleep 0.1
     done
     [[ "$expired" == 1 ]] || { printf 'idle cutoff did not pass while the contender waited\n' >&2; exit 1; }
+    monitor "$waiting_sql"
+    [[ "$answer" == 1 ]] || { printf 'contender stopped waiting before the holder released the row: %s\n' "$scenario" >&2; exit 1; }
   fi
   [[ "$(psql_run -Atc "SELECT checkpoint_revision=0 AND checkpoint_offset=0
        AND checkpoint_generation IS NULL AND terminal_reason IS NULL AND terminal_at IS NULL
@@ -322,6 +350,8 @@ for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal RO
   printf 'ingest session row fence and cleanup intents passed: %s, %s first, %s; checkpoint revision=%s, state=%s\n' \
     "$action" "$first" "$finish" "$rev" "$terminal"
 done
+printf '\\q\n' >&"${RACE_MONITOR[1]}"
+wait "$monitor_pid"
 
 claim_cleanup="PREPARE claim_cleanup(uuid, uuid, text, uuid) AS $(<"$tests_dir/../src/ingest_session_claim_cleanup.sql")"
 ack_cleanup="PREPARE ack_cleanup(uuid, uuid, text, uuid, text, uuid) AS $(<"$tests_dir/../src/ingest_session_ack_cleanup_enqueue.sql")"
@@ -332,26 +362,17 @@ claim_query="EXECUTE claim_cleanup($scope, '$sid');"
 intent_predicate="session_id='$sid' AND kind='absolute_expiry'"
 lock_intent="SELECT 1 FROM public.ingest_session_cleanup_intents WHERE $intent_predicate FOR UPDATE;"
 
-wait_for_cleanup_marker() {
-  for _ in {1..100}; do
-    if [[ -e "$1" ]]; then return 0; fi
-    sleep 0.1
-  done
-  printf 'cleanup race did not reach %s\n' "${1##*/}" >&2
-  return 1
-}
-
 race="$dir/cleanup-delivery"
 mkdir -- "$race"
 mkfifo "$race/holder-input" "$race/ack-input"
 exec 3<>"$race/holder-input"
 PGAPPNAME=cleanup_intent_holder psql_run -At <"$race/holder-input" 3>&- >"$race/holder" & holder=$!
 printf "BEGIN; SET LOCAL idle_in_transaction_session_timeout = '30s';\n%s\n\\! touch '%s/claim-locked'\n" "$lock_intent" "$race" >&3
-wait_for_cleanup_marker "$race/claim-locked"
+wait_for_marker "$race/claim-locked"
 result="$(psql_run -Atc "$claim_cleanup" -c "SET lock_timeout = '2s'" -c "$claim_query")"
 [[ -z "$result" ]] || { printf 'competing claim did not skip the locked intent\n' >&2; exit 1; }
 printf "ROLLBACK;\n\\! touch '%s/claim-unlocked'\n" "$race" >&3
-wait_for_cleanup_marker "$race/claim-unlocked"
+wait_for_marker "$race/claim-unlocked"
 result="$(psql_run -Atc "$claim_cleanup" -c "$claim_query")"
 IFS='|' read -r claimed_session kind claim_id delay <<<"$result"
 [[ "$result" != *$'\n'* && "$claimed_session" == "$sid" && "$kind" == absolute_expiry &&
@@ -363,13 +384,13 @@ printf 'cleanup claim skipped the locked intent and succeeded after release\n'
 exec 4<>"$race/ack-input"
 PGAPPNAME=cleanup_intent_ack psql_run -At <"$race/ack-input" 3>&- 4>&- >"$race/ack" & contender=$!
 printf "%s\n\\! touch '%s/ack-prepared'\n" "$ack_cleanup" "$race" >&4
-wait_for_cleanup_marker "$race/ack-prepared"
+wait_for_marker "$race/ack-prepared"
 intent_snapshot="$(psql_run -Atc "UPDATE public.ingest_session_cleanup_intents AS intent
   SET claimed_until=clock_timestamp() + interval '8 seconds'
   WHERE $intent_predicate AND delivery_claim_id='$claim_id' RETURNING to_jsonb(intent)")"
 [[ -n "$intent_snapshot" ]]
 printf "BEGIN; SET LOCAL idle_in_transaction_session_timeout = '30s';\n%s\n\\! touch '%s/ack-locked'\n" "$lock_intent" "$race" >&3
-wait_for_cleanup_marker "$race/ack-locked"
+wait_for_marker "$race/ack-locked"
 printf "BEGIN ISOLATION LEVEL READ COMMITTED;\nEXECUTE ack_cleanup(%s, '%s', 'absolute_expiry', '%s');\nCOMMIT;\n\\q\n" \
   "$scope" "$sid" "$claim_id" >&4
 exec 4>&-
