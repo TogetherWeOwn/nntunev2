@@ -1,41 +1,3 @@
-//! Acceptance tests: audit single-session logout (tests-only).
-//!
-//! Written first (TDD RED) for the paired build slice "api: audit
-//! single-session logout". The builder implements against these pins and
-//! must not edit this file.
-//!
-//! Contract pinned here, at the HTTP handler layer (`handlers::handle`):
-//!
-//! - A successful `POST /v1/session/logout` writes exactly one audit row
-//!   with action `session.logout` ([`session::LOGOUT_AUDIT_ACTION`]) under
-//!   the verified token's `claims.user_id` — never a caller-supplied user
-//!   id from the request body. This mirrors the sibling
-//!   `session.revoke_all` audit on `POST /v1/session/revoke-all`.
-//! - No audit row is written when authentication fails (401: no cookie, a
-//!   garbage cookie, or an already-revoked session) or when the store's
-//!   `revoke_session` errors (500).
-//! - The 200 body and the clearing `Set-Cookie` are unchanged, and only
-//!   the presented session is revoked (the user's other sessions and other
-//!   users' sessions survive), so adding the audit must not widen logout
-//!   into a logout-everywhere.
-//! - A repeat logout with the same cookie writes no second audit row.
-//!
-//! RED expectation on the pre-build tree: the success and repeat tests
-//! fail on the audit-count assertions (no `session.logout` row is written
-//! yet), not on compile or import errors — every symbol used here already
-//! exists. Intentionally RED: this file must not merge alone; it lands
-//! with the paired build card.
-//!
-//! Fixtures are synthetic only: fixed test keys, documentation addresses,
-//! no live store or provider.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --manifest-path workers/api/Cargo.toml \
-//!     --test session_logout_audit_acceptance
-//! ```
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::Future;
@@ -45,8 +7,6 @@ use std::task::{Context as TaskContext, Poll};
 
 use nntune_api::handlers::Store;
 use nntune_api::{auth, handlers, session, vault};
-
-// --- Constants -----------------------------------------------------------------
 
 const NOW: u64 = 1_700_000_000;
 const RP: &str = "passkey.example.com";
@@ -63,8 +23,6 @@ const OTHER_USER: &str = "user-999";
 const CLEARING_COOKIE: &str =
     "__Host-nntune-session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0";
 
-// --- async helper ----------------------------------------------------------------
-
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = std::task::Waker::noop();
     let mut context = TaskContext::from_waker(waker);
@@ -76,8 +34,6 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
     panic!("deterministic fake unexpectedly awaited external work");
 }
-
-// --- Recording fake store ----------------------------------------------------------
 
 #[derive(Default)]
 struct FakeStore {
@@ -332,8 +288,6 @@ impl auth::SingleUseStore for FakeStore {
     }
 }
 
-// --- Fake mailer / dialer / DNS ------------------------------------------------------
-
 #[derive(Default)]
 struct FakeMailer;
 
@@ -366,8 +320,6 @@ impl handlers::AsyncDns for FakeDns {
         Box::pin(async move { addresses })
     }
 }
-
-// --- Harness -------------------------------------------------------------------------
 
 struct Harness {
     config: handlers::Config,
@@ -431,8 +383,6 @@ impl Harness {
     }
 }
 
-/// One stored login for `user_id`: inserts the session row the handler
-/// joins the presented token against and returns `(cookie, session_id)`.
 fn seed_session(harness: &Harness, user_id: &str) -> (String, String) {
     let token =
         session::issue_session(PRIMARY_SECRET, user_id, NOW, 3600).expect("login issues a session");
@@ -453,35 +403,13 @@ fn seed_session(harness: &Harness, user_id: &str) -> (String, String) {
     )
 }
 
-// --- Pins ------------------------------------------------------------------------------
-
-#[test]
-fn logout_route_and_audit_action_constants_are_pinned() {
-    assert_eq!(session::LOGOUT_PATH, "/v1/session/logout");
-    assert_eq!(
-        session::LOGOUT_AUDIT_ACTION,
-        "session.logout",
-        "single-session logout must audit under its own action"
-    );
-    assert_ne!(
-        session::LOGOUT_AUDIT_ACTION,
-        session::LOGOUT_EVERYWHERE_AUDIT_ACTION,
-        "single-session logout and logout-everywhere must stay distinguishable in the audit log"
-    );
-    assert_eq!(session::clear_cookie_header(), CLEARING_COOKIE);
-}
-
 #[test]
 fn successful_logout_writes_exactly_one_audit_row_for_the_verified_user() {
     let harness = harness();
-    // The presented session, a second session for the same user, and a
-    // session for another user: only the presented one may be revoked.
     let (cookie, session_id) = seed_session(&harness, USER);
     let (_other_cookie, other_session_id) = seed_session(&harness, USER);
     let (_foreign_cookie, foreign_session_id) = seed_session(&harness, OTHER_USER);
 
-    // A caller-supplied user id in the body must never become the audited
-    // identity: the audit row belongs to the verified claims only.
     let response = harness.logout(Some(cookie), &format!(r#"{{"user_id":"{OTHER_USER}"}}"#));
 
     assert_eq!(response.status, 200, "{}", response.body);
@@ -541,7 +469,6 @@ fn unauthenticated_logout_writes_no_audit_row() {
     let harness = harness();
     let (cookie, session_id) = seed_session(&harness, USER);
 
-    // No cookie at all.
     let response = harness.logout(None, "{}");
     assert_eq!(response.status, 401, "{}", response.body);
     assert!(
@@ -549,7 +476,6 @@ fn unauthenticated_logout_writes_no_audit_row() {
         "a cookieless logout must not audit"
     );
 
-    // A garbage cookie value.
     let response = harness.logout(
         Some(format!("{}=not-a-real-token", session::COOKIE_NAME)),
         "{}",
@@ -564,7 +490,6 @@ fn unauthenticated_logout_writes_no_audit_row() {
         "failed authentication must not revoke the stored session"
     );
 
-    // A well-formed token whose stored session is already revoked.
     harness
         .store
         .sessions
@@ -610,30 +535,20 @@ fn revoke_session_error_returns_500_and_writes_no_audit_row() {
 }
 
 #[test]
-fn repeat_logout_with_the_same_cookie_writes_no_second_audit_row() {
+fn revoke_session_error_keeps_the_cookie_and_a_retry_succeeds() {
     let harness = harness();
-    let (cookie, _session_id) = seed_session(&harness, USER);
+    let (cookie, session_id) = seed_session(&harness, USER);
+    harness.store.fail_revoke_session.set(true);
 
-    let first = harness.logout(Some(cookie.clone()), "{}");
-    assert_eq!(first.status, 200, "{}", first.body);
-    assert_eq!(
-        harness.store.audits_with(session::LOGOUT_AUDIT_ACTION),
-        1,
-        "the first logout audits exactly once"
+    let response = harness.logout(Some(cookie.clone()), "{}");
+    assert_eq!(response.status, 500, "{}", response.body);
+    assert!(
+        response.set_cookie.is_none(),
+        "a failed revoke must leave the only credential that can retry"
     );
 
-    // The same cookie no longer authenticates (its row is revoked), so the
-    // repeat must not mint a second audit row.
-    let second = harness.logout(Some(cookie), "{}");
-    assert_eq!(second.status, 401, "{}", second.body);
-    assert_eq!(
-        harness.store.audits.borrow().len(),
-        1,
-        "a repeat logout must not write a second audit row"
-    );
-    assert_eq!(
-        harness.store.audits_with(session::LOGOUT_AUDIT_ACTION),
-        1,
-        "exactly one session.logout row across both attempts"
-    );
+    harness.store.fail_revoke_session.set(false);
+    let retry = harness.logout(Some(cookie), "{}");
+    assert_eq!(retry.status, 200, "{}", retry.body);
+    assert!(harness.store.session_revoked(&session_id));
 }

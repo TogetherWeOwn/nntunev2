@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Experimental pinned ledger build to sealed bindgen input, not provenance.
-
-Run only in Actions after preparing Worker tools. The build, copy, verifier,
-consumer and environment are not authenticated by this compatibility probe.
-"""
 import os
 import shutil
 import subprocess
@@ -25,8 +20,6 @@ def experiment(output_dir, *, env, build=rust.build_ledger, run=subprocess.run):
         raise ValueError("wasm-bindgen and node must be available on PATH")
 
     def build_output(output):
-        # build_ledger refuses an existing ledger-target and uses the pinned
-        # compiler paths. Copying the result is not a proof of build provenance.
         build(env={**env, "RUNNER_TEMP": str(output.parent)})
         artifact = output.parent / "ledger-target/wasm32-unknown-unknown/release/nntune_api.wasm"
         output.write_bytes(sealed.snapshot_build_output(artifact))

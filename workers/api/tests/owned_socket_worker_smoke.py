@@ -1,4 +1,3 @@
-"""Run the separately built owned-transport WASM Worker on hosted Actions only."""
 import hashlib
 import hmac
 import importlib.util
@@ -33,7 +32,6 @@ def parse_pids(status, body, marker, count):
 
 
 def wait_for_sessions(settings, pids, *, clock=time.monotonic, sleep=time.sleep, observer=routing.psql):
-    # Like the native contention checks, this observer is not a participant.
     ids = ",".join(str(int(pid)) for pid in pids)
     deadline = clock() + 10
     while True:
@@ -503,9 +501,6 @@ def main():
                     print("PASS: synthetic socket ownership and close, empty guard drop, deadline precedence, co-poll/drop, Worker timer", flush=True)
                     print(f"startup and execution elapsed: {time.monotonic() - start:.3f}s", flush=True)
                     break
-                status, _, body = routing.http("POST", f"http://127.0.0.1:{port}/subsonic-connect-deadline-proof")
-                routing.check(status == 200 and body == "subsonic-connect-deadline-ok", body)
-                print("PASS: stalled Subsonic open and handshake share a single connect deadline", flush=True)
                 with billing_database(settings) as observe:
                     check_write_deadline(f"http://127.0.0.1:{port}", settings, observe)
                     check_billing_ack(f"http://127.0.0.1:{port}", settings, observe)

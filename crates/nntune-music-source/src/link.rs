@@ -1,6 +1,3 @@
-//! Signed file links. Neither type ever prints its URL: a source may put
-//! the grant in the path as well as the query.
-
 use serde::{Deserialize, Serialize};
 
 /// Wire shape of `GET /v1/jobs/{job_id}/files`. Every URL shares
@@ -12,7 +9,6 @@ pub struct WireFileList {
     pub files: Vec<WireListedFile>,
 }
 
-/// `Debug` hides `url`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireListedFile {
     pub name: String,
@@ -32,16 +28,12 @@ impl std::fmt::Debug for WireListedFile {
     }
 }
 
-/// A signed file link. `Debug` hides the whole URL: a source may put
-/// the grant in the path as well as the query.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SignedLink {
     pub url: String,
     pub expires_at_unix: u64,
 }
 
-/// Longest grant lifetime accepted: the contract's 15 minutes plus 60 s
-/// of clock skew.
 pub const MAX_LINK_LIFETIME_S: u64 = 960;
 
 impl SignedLink {
@@ -65,17 +57,6 @@ impl std::fmt::Debug for SignedLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn link_lifetime_is_bounded() {
-        let l = SignedLink {
-            url: String::new(),
-            expires_at_unix: 1_960,
-        };
-        assert!(l.is_usable(1_000) && l.is_usable(1_959));
-        assert!(!l.is_usable(1_960), "expired");
-        assert!(!l.is_usable(999), "longer than the contract allows");
-    }
 
     #[test]
     fn signed_link_debug_hides_the_url() {

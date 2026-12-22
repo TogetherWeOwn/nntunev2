@@ -45,7 +45,6 @@ class Sample:
 
 
 def fetch(path):
-    # Each invocation uses a fresh connection, without curlrc, proxies or redirects.
     result = subprocess.run(
         ["curl", "--disable", "--noproxy", "*", "--proto", "=https", "--http2",
          "--connect-timeout", "4", "--max-time", "8", "--silent",

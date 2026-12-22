@@ -22,8 +22,6 @@ type QueueRequest = { status?: ReviewStatus; limit: number; offset: number };
 type ReviewResponse = { status: number; body?: unknown };
 type UploadOutcome = 'accepted' | 'denied' | 'invalid';
 
-// The app proxy must authorize each operation. Upload outcomes describe UI
-// states only. The adapter owns transport, authentication and step-up.
 export type IngestRequests = {
 	upload(file: File, signal: AbortSignal): Promise<UploadOutcome>;
 	queue(query: QueueRequest, signal: AbortSignal): Promise<ReviewResponse>;

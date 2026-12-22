@@ -1,5 +1,3 @@
-//! Test-only SQLite fixture for the pre-purge vault claim/CAS SQL in the KEK runbook §6.
-
 pub const CLAIM_BATCH_SQL: &str = "SELECT user_id, kek_version, dek_wrapped, dek_wrapped_nonce
   FROM provider_vaults
  WHERE kek_version < $1 AND user_id > $2

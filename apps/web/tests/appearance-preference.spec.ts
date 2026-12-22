@@ -1,24 +1,12 @@
 import { expect, test } from '@playwright/test';
 import {
 	APPEARANCE_KEY, assertClean, assertNativeScheme, assertPalette, captureEvidence, choose,
-	openAppearance, selected, stored, type Appearance, type Palette
+	openAppearance, selected, stored, type Appearance
 } from './appearance.helpers';
 
 test.afterEach(async ({ page }, testInfo) => captureEvidence(page, testInfo));
 
-// Protected preference acceptance. All cases exercise real application startup
-// and DOM effects, not a replacement preference implementation in the tests.
 for (const os of ['light', 'dark'] as const) {
-	for (const preference of ['system', 'light', 'dark'] as const) {
-		test(`APP-PREF-01-${os}-${preference}: restores a validated enum under ${os} OS`, async ({ page }) => {
-			const errors = await openAppearance(page, os, preference);
-			const palette = preference === 'system' ? os : preference;
-			await assertPalette(page, palette);
-			await selected(page, preference);
-			await assertNativeScheme(page, palette);
-			await assertClean(page, errors);
-		});
-	}
 
 	const invalid = [
 		['missing', undefined], ['empty', ''], ['unknown', 'sepia'], ['case', 'Dark'],
@@ -26,22 +14,21 @@ for (const os of ['light', 'dark'] as const) {
 		['null-text', 'null'], ['boolean', 'true'], ['prototype-name', '__proto__'], ['markup', '<script>dark</script>']
 	] as const;
 	for (const [id, raw] of invalid) {
-		test(`APP-PREF-02-${os}-${id}: malformed or missing storage falls back to System`, async ({ page }) => {
+		test(`APP-PREF-02-${os}-${id}: malformed or missing storage falls back to Dark`, async ({ page }) => {
 			const errors = await openAppearance(page, os, raw);
-			await selected(page, 'system');
-			await assertPalette(page, os);
-			await assertNativeScheme(page, os);
-			const other: Palette = os === 'light' ? 'dark' : 'light';
-			await page.emulateMedia({ colorScheme: other });
-			await assertPalette(page, other);
-			await assertNativeScheme(page, other);
+			await selected(page, 'dark');
+			await assertPalette(page, 'dark');
+			await assertNativeScheme(page, 'dark');
+			await page.emulateMedia({ colorScheme: os === 'light' ? 'dark' : 'light' });
+			await assertPalette(page, 'dark');
+			await assertNativeScheme(page, 'dark');
 			await assertClean(page, errors);
 		});
 	}
 }
 
 for (const refusal of ['getter', 'read', 'write'] as const) {
-	test(`APP-PREF-03-${refusal}: storage refusal does not prevent System or in-memory choices`, async ({ page }) => {
+	test(`APP-PREF-03-${refusal}: storage refusal does not prevent Dark or in-memory choices`, async ({ page }) => {
 		await page.addInitScript((mode) => {
 			if (mode === 'getter') {
 				Object.defineProperty(window, 'localStorage', {
@@ -55,13 +42,12 @@ for (const refusal of ['getter', 'read', 'write'] as const) {
 			}
 		}, refusal);
 		const errors = await openAppearance(page, 'light');
-		await selected(page, 'system');
-		await assertPalette(page, 'light');
-		await page.emulateMedia({ colorScheme: 'dark' });
+		await selected(page, 'dark');
 		await assertPalette(page, 'dark');
 		await choose(page, 'light');
 		await assertPalette(page, 'light');
 		await assertNativeScheme(page, 'light');
+		await page.emulateMedia({ colorScheme: 'dark' });
 		await choose(page, 'system');
 		await assertPalette(page, 'dark');
 		await page.getByRole('link', { name: 'Create an account', exact: true }).click();
@@ -71,7 +57,7 @@ for (const refusal of ['getter', 'read', 'write'] as const) {
 		await page.goBack();
 		await expect(page).toHaveURL(/\/login$/);
 		await page.reload();
-		await selected(page, 'system');
+		await selected(page, 'dark');
 		await assertPalette(page, 'dark');
 		await expect(page.getByRole('main')).toBeVisible();
 		await assertClean(page, errors);

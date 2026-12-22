@@ -1,10 +1,3 @@
-"""Offline publisher-admission fixture for the dormant Phase 2 slice.
-
-This test models only the immutable inventory and manifest boundary from the
-signed proposal. It never contacts a provider, writes a pointer, or invokes a
-generator. The real publication path remains absent and default-off.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -100,7 +93,7 @@ class Phase2PublisherContract(unittest.TestCase):
     def test_inventory_is_deterministic_and_excludes_retired_outputs(self) -> None:
         objects = inventory()
         raw, digest = canonical_manifest(objects)
-        self.assertEqual(digest, "58440d8676623f4831639f2af61cc860a6bf41bce664b1fa2e807dfd7d3fe5ab")
+        self.assertEqual(digest, "0a6079dddd997fdd6055ca383ce2573ba1492eabded476681c3bb13a98afecaf")
         admit_bundle(objects, raw, digest)
         reversed_objects = dict(reversed(list(objects.items())))
         self.assertEqual(canonical_manifest(reversed_objects), (raw, digest))

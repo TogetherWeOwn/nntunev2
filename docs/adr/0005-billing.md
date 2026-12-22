@@ -88,6 +88,12 @@ plan in effect. The UI completes the invoice PaymentIntent action flow before
 claiming success. Never create a second subscription (Checkout or otherwise)
 beside a live one.
 
+The request builder and response classifier for this call live in
+`workers/api/src/stripe/plan_upgrade.rs`. They are not wired to a route or the
+store yet, so no upgrade can be started. Stripe records a pending update only
+when the change creates an invoice. Test mode must show these parameters do
+that before upgrades are enabled; an `Applied` result is never proof of payment.
+
 Persist the pending invoice id and Stripe's `pending_update.expires_at` on the
 same `billing_operations` row; keep it unresolved until confirmed paid/applied
 or voided/expired. Stripe sets that deadline to the earlier item period end
@@ -120,8 +126,11 @@ retaining the last paid plan until settlement.
 `plan_prices` (ADR 0002) maps exact Stripe price ids to `plans.id` in each
 environment's application DB. Seed three selectable mappings: the
 $8/$15/$25 USD monthly prices → `plus`/`pro`/`max`. The reserved `free` row
-has no price mapping and is never selectable. The reviewed environment-specific seed verifies the
-configured Stripe account, `livemode`, currency, amount, interval and usage type;
+has no price mapping and is never selectable. The reviewed environment-specific seed
+(`.github/scripts/plan_prices_seed.py`, offline, off unless
+`NNTUNE_PLAN_PRICES_SEED=1`, staging/test mode only for now) verifies
+operator-captured evidence for the operator-asserted Stripe account, `livemode`,
+currency, amount, interval and usage type;
 it does not invent ids or copy test ids into live. A missing mapping disables
 that purchase option. KV, a client parameter and Stripe metadata are not mapping
 authority. Keep historical mappings immutable and nonselectable after a price

@@ -17,20 +17,6 @@ import {
   type Check,
 } from '../helpers/bot-contract.js';
 
-// Bot-contract conformance vectors + checker (spec section 5), feeding the
-// B8 staging harness. The JSON corpus lives in
-// `e2e/fixtures/bot-contract/` (grants, signed URLs, verdict matrix); the
-// checker is `e2e/helpers/bot-contract.ts`.
-//
-// Offline-only by design: every test below runs on each PR via
-// `npm run test:unit` with no staging, no credentials, and no network. B8
-// adds the live legs that feed these vectors to staging and compare wire
-// verdicts against the matrix.
-//
-// Names-only rule for this file: tokens, secrets, and full URLs are
-// compared in memory only. Failure messages name vector ids, mutation
-// names, and checker reasons — never interpolate a token, secret, or URL.
-
 function loadCorpus(name: string): unknown[] {
   const raw = JSON.parse(
     readFileSync(new URL(`../fixtures/bot-contract/${name}`, import.meta.url), 'utf8'),
@@ -71,7 +57,6 @@ function rowById(id: string): Record<string, unknown> {
   return JSON.parse(JSON.stringify(found)) as Record<string, unknown>;
 }
 
-/** Flip one alphabet character, keeping base64url shape valid. */
 function flipChar(s: string, index: number): string {
   const current = s[index] as string;
   const next = current === 'A' ? 'B' : 'A';
@@ -100,13 +85,10 @@ test.describe('grant envelope corpus (offline, no staging)', () => {
   });
 
   test('crypto primitives reproduce the published test vectors', () => {
-    // Same vectors `workers/stream/src/grant.rs` pins: independent
-    // implementations agreeing on published values is the cross-language
-    // proof, not self-consistency.
     expect(sha256Hex('abc')).toBe(
       'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
     );
-    const rfcKey = '\u000b'.repeat(20); // 20 x 0x0b (RFC 4231 case 1 key)
+    const rfcKey = '\u000b'.repeat(20); // RFC 4231 case 1 key
     expect(hmacSha256Base64Url(rfcKey, 'Hi There')).toBe(
       Buffer.from(
         'b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7',
@@ -118,7 +100,6 @@ test.describe('grant envelope corpus (offline, no staging)', () => {
   test('strict base64url rejects padding, short quanta and nonzero pad bits', () => {
     expect(strictBase64UrlDecode('YQ')?.toString('hex')).toBe('61');
     expect(strictBase64UrlDecode('AQ')?.toString('hex')).toBe('01');
-    // Padding, length-1-mod-4, non-alphabet, and nonzero pad bits all fail.
     expect(strictBase64UrlDecode('YQ==')).toBeNull();
     expect(strictBase64UrlDecode('A')).toBeNull();
     expect(strictBase64UrlDecode('YQ!')).toBeNull();
@@ -305,7 +286,6 @@ test.describe('verdict matrix corpus (offline, no staging)', () => {
       vec.request as Record<string, unknown>;
     const expectOf = (vec: Record<string, unknown>): Record<string, unknown> =>
       vec.expect as Record<string, unknown>;
-    // Source happy row: every fault injection must move the verdict.
     checkMutant('source happy + opus-64 profile, no artifact', 'botmx-001', (vec) => {
       requestOf(vec).profile_param = 'opus-64';
     });
@@ -331,7 +311,6 @@ test.describe('verdict matrix corpus (offline, no staging)', () => {
     checkMutant('source happy + wrong-scope bearer', 'botmx-001', (vec) => {
       requestOf(vec).scopes = ['library:read'];
     });
-    // Opus-64 happy row: artifact descriptor and key mutations must fail.
     checkMutant('opus-64 happy + bitrate 128', 'botmx-003', (vec) => {
       ((requestOf(vec).artifact as Record<string, unknown>)).bitrate_kbps = 128;
     });
@@ -362,7 +341,6 @@ test.describe('verdict matrix corpus (offline, no staging)', () => {
     checkMutant('opus-64 happy + profile flac', 'botmx-003', (vec) => {
       requestOf(vec).profile_param = 'flac';
     });
-    // Negative rows: clearing the fault must move the verdict off expect.
     checkMutant('expired-grant row + grant ok', 'botmx-014', (vec) => {
       requestOf(vec).grant = 'ok';
     });
@@ -391,7 +369,6 @@ test.describe('verdict matrix corpus (offline, no staging)', () => {
       expectOf(vec).status = 403;
       expectOf(vec).code = 'forbidden';
     });
-    // Structural breaks must fail, not pass silently.
     checkMutant('source happy + unknown bearer state', 'botmx-001', (vec) => {
       requestOf(vec).bearer = 'sleepy';
     });
@@ -425,13 +402,10 @@ test.describe('verdict matrix corpus (offline, no staging)', () => {
   });
 
   test('range resolution mirrors the T2 seek vectors', () => {
-    // The 1724-byte staging WAV with seeks at bytes 0-8 and 9-17.
     expect(resolveRange('bytes=0-8', 1724)).toEqual({ kind: 'partial', start: 0n, end: 8n });
     expect(resolveRange('bytes=9-17', 1724)).toEqual({ kind: 'partial', start: 9n, end: 17n });
     expect(resolveRange('bytes=1724-', 1724)).toEqual({ kind: 'unsatisfiable' });
     expect(contentRangeValue(0n, 8n, 1724)).toBe('bytes 0-8/1724');
-    // u64-shaped numerals past u64::MAX fall back to a full body like
-    // `range.rs` (parse failure), never to a partial or a throw.
     expect(resolveRange('bytes=99999999999999999999999-', 1724)).toEqual({ kind: 'full' });
   });
 
@@ -523,8 +497,6 @@ test.describe('corpus loader (offline, no staging)', () => {
       ],
     });
     expect(failures).toEqual([]);
-    // An unknown secret name passes the loader (the shape is fine) but must
-    // fail the checker: secret names never resolve silently.
     const vec = grantById('botgrant-001');
     vec.secret = 'prod';
     expect(checkGrantVector(vec).ok).toBe(false);
@@ -533,12 +505,6 @@ test.describe('corpus loader (offline, no staging)', () => {
 
 test.describe('checker fidelity pins (offline, no staging)', () => {
   test('non-ascii envelope verifies its signature over utf8 bytes, then rejects as malformed', () => {
-    // `grant.rs` HMACs the raw segment bytes: a token whose payload
-    // segment sits outside base64url but whose signature matches those
-    // bytes fails at payload decode (`malformed`), not at the signature
-    // gate. Hashing the segment as ascii instead would flip this reason
-    // to `bad-signature`. The signature stays in two fragments so no
-    // single literal trips the secret scan (see the corpus README).
     const sigHead = 'RrPL_y21iqvX1Pa0SU8d';
     const sigTail = 'qgx-v4MhNRyX7uuZSSwK5sk';
     const result = verifyGrant(`v1.éa.${sigHead}${sigTail}`, 'corpus', 1699999999);

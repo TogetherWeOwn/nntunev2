@@ -1,15 +1,14 @@
-//! Explicit release admission for a selected private-listening invite.
-//! The protected caller supplies the authorized issuer and publisher result.
-
 use serde::Deserialize;
 use tokio_postgres::{types::Type, Transaction};
 
 use crate::{
-    catalogue::{LibraryEntry, CATALOGUE_MAX_PAGE_SIZE},
+    catalogue::{LibraryEntry, TrackCursor, TrackDbRow, CATALOGUE_MAX_PAGE_SIZE},
     handlers::StoreError,
     meter_sink::is_uuid_shaped,
     postgres::PgQuery,
     private_listening::PrivateListening,
+    private_playback::browser::BrowserScope,
+    storage_digest_read::uuid_text,
 };
 
 #[derive(Deserialize)]
@@ -46,9 +45,6 @@ pub struct Admission<'a> {
     pub plaintext_sha256: &'a [u8; 32],
 }
 
-/// Call from the protected issuer flow with the exact publisher result.
-/// The caller owns step-up, transaction deadlines and commit. A successful
-/// result is usable only after commit. A refusal leaves admission unchanged.
 pub async fn stage_admission(
     tx: &Transaction<'_>,
     policy: Option<&PrivateListening>,
@@ -90,54 +86,6 @@ pub async fn stage_admission(
     .map_err(|_| StoreError)
 }
 
-pub(crate) async fn subsonic_access(
-    db: &impl PgQuery,
-    user: &str,
-    credential: &str,
-    track: &str,
-    policy: &PrivateListening,
-) -> Result<bool, StoreError> {
-    let Some(scope) = policy.library_scope.as_ref() else {
-        return Ok(false);
-    };
-    if !canonical_uuid(credential) || !canonical_uuid(track) {
-        return Ok(false);
-    }
-    db.query_typed_one(
-        concat!(
-            "WITH access(allowed) AS (",
-            include_str!("private_listening_access.sql"),
-            ") ",
-            "SELECT EXISTS (SELECT FROM public.subsonic_credentials c ",
-            "WHERE c.id = $8::text::uuid AND c.user_id = $1 AND c.scope = 'subsonic' ",
-            "AND c.revoked_at IS NULL) AND EXISTS (SELECT 1 ",
-            include_str!("private_library_page.sql"),
-            ")"
-        ),
-        &[
-            (&user, Type::TEXT),
-            (&policy.owner_user_id, Type::TEXT),
-            (&policy.invite_ids, Type::INT8_ARRAY),
-            (&scope.environment_id, Type::TEXT),
-            (&scope.library_id, Type::TEXT),
-            (
-                &i64::try_from(policy.expires_at).map_err(|_| StoreError)?,
-                Type::INT8,
-            ),
-            (&Some(track), Type::TEXT),
-            (&credential, Type::TEXT),
-        ],
-    )
-    .await
-    .map_err(|_| StoreError)?
-    .try_get(0)
-    .map_err(|_| StoreError)
-}
-
-/// A service account's live `stream:read` native key may play only the
-/// tracks the owner admitted to that account, under the same invitation,
-/// publication and retention rules as [`subsonic_access`]. Member upload
-/// namespaces never match (`owner_id IS NULL`).
 pub(crate) async fn service_key_access(
     db: &impl PgQuery,
     user: &str,
@@ -156,13 +104,9 @@ pub(crate) async fn service_key_access(
             "WITH access(allowed) AS (",
             include_str!("private_listening_access.sql"),
             ") ",
-            "SELECT EXISTS (SELECT FROM public.native_rest_credentials c ",
-            "WHERE c.id = $8 AND c.user_id = $1 AND c.revoked_at IS NULL ",
-            "AND c.created_at <= extract(epoch FROM statement_timestamp()) ",
-            "AND c.expires_at >= extract(epoch FROM statement_timestamp()) ",
-            "AND $9 = ANY (c.scopes)) ",
-            "AND EXISTS (SELECT FROM public.service_accounts s WHERE s.user_id = $1) ",
-            "AND EXISTS (SELECT 1 ",
+            "SELECT (",
+            include_str!("private_library_service_key.sql"),
+            ") AND EXISTS (SELECT 1 ",
             include_str!("private_library_page.sql"),
             ")"
         ),
@@ -185,6 +129,85 @@ pub(crate) async fn service_key_access(
     .map_err(|_| StoreError)?
     .try_get(0)
     .map_err(|_| StoreError)
+}
+
+pub struct ServiceTrackQuery<'a> {
+    pub recordings: Option<&'a [&'a str]>,
+    pub cursor: Option<&'a TrackCursor>,
+    pub limit: Option<usize>,
+}
+
+pub(crate) async fn service_tracks(
+    db: &impl PgQuery,
+    user: &str,
+    credential: &str,
+    policy: &PrivateListening,
+    scope: BrowserScope<'_>,
+    query: ServiceTrackQuery<'_>,
+) -> Result<Vec<(String, TrackDbRow)>, StoreError> {
+    let Some(library) = &policy.library_scope else {
+        return Ok(Vec::new());
+    };
+    let publication = scope.publication;
+    let limit = query.limit.map(i64::try_from).transpose();
+    let rows = db
+        .query_typed(
+            concat!(
+                "WITH access(allowed) AS (",
+                include_str!("private_listening_access.sql"),
+                ") SELECT t.id::text, t.mbid::text, t.release_id::text, t.title, t.duration_ms, ",
+                "t.medium_no::int2, t.track_no::int2 ",
+                include_str!("private_library_page.sql"),
+                " AND (",
+                include_str!("private_library_service_key.sql"),
+                ") ",
+                include_str!("private_library_service_tracks.sql"),
+            ),
+            &[
+                (&user, Type::TEXT),
+                (&policy.owner_user_id, Type::TEXT),
+                (&policy.invite_ids, Type::INT8_ARRAY),
+                (&library.environment_id, Type::TEXT),
+                (&library.library_id, Type::TEXT),
+                (
+                    &i64::try_from(policy.expires_at).map_err(|_| StoreError)?,
+                    Type::INT8,
+                ),
+                (&None::<&str>, Type::TEXT),
+                (&credential, Type::TEXT),
+                (&crate::native_rest::SCOPE_STREAM_READ, Type::TEXT),
+                (&query.recordings, Type::TEXT_ARRAY),
+                (&query.cursor.map(|c| c.release_mbid.as_str()), Type::TEXT),
+                (&query.cursor.map(|c| c.medium_no), Type::INT2),
+                (&query.cursor.map(|c| c.track_no), Type::INT2),
+                (&limit.map_err(|_| StoreError)?, Type::INT8),
+                (&uuid_text(publication.provider_configuration), Type::TEXT),
+                (&publication.bucket, Type::TEXT),
+                (&uuid_text(scope.root_version), Type::TEXT),
+                (&uuid_text(publication.environment), Type::TEXT),
+                (&uuid_text(publication.library), Type::TEXT),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get(0).map_err(|_| StoreError)?,
+                TrackDbRow {
+                    recording_mbid: row.try_get(1).map_err(|_| StoreError)?,
+                    release_mbid: row.try_get(2).map_err(|_| StoreError)?,
+                    title: row.try_get(3).map_err(|_| StoreError)?,
+                    duration_ms: row.try_get(4).map_err(|_| StoreError)?,
+                    medium_no: row.try_get(5).map_err(|_| StoreError)?,
+                    track_no: row.try_get(6).map_err(|_| StoreError)?,
+                    release_title: String::new(),
+                    artist_mbid: None,
+                    artist_name: None,
+                },
+            ))
+        })
+        .collect()
 }
 
 pub(crate) async fn art_releases(
@@ -222,18 +245,41 @@ pub(crate) async fn art_releases(
     .collect()
 }
 
+#[cfg(any(
+    target_arch = "wasm32",
+    all(test, feature = "postgres-tests", feature = "encrypted-upload-caller")
+))]
+pub(crate) async fn shared_entry(
+    db: &impl PgQuery,
+    user: &str,
+    policy: &PrivateListening,
+    scope: crate::private_catalogue_read::PublicationScope<'_>,
+    id: &str,
+) -> Result<Option<LibraryEntry>, StoreError> {
+    let library = (uuid_text(scope.environment), uuid_text(scope.library));
+    let statement = concat!(
+        "WITH access(allowed) AS (",
+        include_str!("private_listening_access.sql"),
+        "), page AS (",
+        include_str!("private_library_projection.sql"),
+        ", s.accepted_seq, s.track_id ",
+        include_str!("private_library_shared_entry.sql")
+    );
+    let library = (library.0.as_str(), library.1.as_str());
+    Ok(
+        read_page(db, statement, user, policy, library, None, Some(id))
+            .await?
+            .and_then(|entries| entries.into_iter().next()),
+    )
+}
+
 pub(crate) async fn page(
     db: &impl PgQuery,
     user: &str,
     policy: &PrivateListening,
     max_title_bytes: Option<i32>,
+    track_id: Option<&str>,
 ) -> Result<Option<Vec<LibraryEntry>>, StoreError> {
-    let Some(scope) = &policy.library_scope else {
-        return Ok(Some(Vec::new()));
-    };
-    let limit = i64::try_from(CATALOGUE_MAX_PAGE_SIZE).map_err(|_| StoreError)?;
-    // The owner reads their own verified publications. Invitees still need
-    // a separate admission for the exact publication they were granted.
     let statement = if user == policy.owner_user_id {
         concat!(
             "WITH access(allowed) AS (",
@@ -249,14 +295,38 @@ pub(crate) async fn page(
             "WITH access(allowed) AS (",
             include_str!("private_listening_access.sql"),
             "), page AS (",
-            // The source title is NOT NULL. A NULL projection rejects the
-            // page without transferring an oversized title to the Worker.
             include_str!("private_library_projection.sql"),
             ", a.accepted_seq, a.track_id ",
             include_str!("private_library_page.sql"),
             include_str!("private_library_page_end.sql")
         )
     };
+    let Some(scope) = &policy.library_scope else {
+        return Ok(Some(Vec::new()));
+    };
+    let library = (scope.environment_id.as_str(), scope.library_id.as_str());
+    read_page(
+        db,
+        statement,
+        user,
+        policy,
+        library,
+        max_title_bytes,
+        track_id,
+    )
+    .await
+}
+
+async fn read_page(
+    db: &impl PgQuery,
+    statement: &str,
+    user: &str,
+    policy: &PrivateListening,
+    (environment, library): (&str, &str),
+    max_title_bytes: Option<i32>,
+    track_id: Option<&str>,
+) -> Result<Option<Vec<LibraryEntry>>, StoreError> {
+    let limit = i64::try_from(CATALOGUE_MAX_PAGE_SIZE).map_err(|_| StoreError)?;
     let rows = db
         .query_typed(
             statement,
@@ -264,19 +334,23 @@ pub(crate) async fn page(
                 (&user, Type::TEXT),
                 (&policy.owner_user_id, Type::TEXT),
                 (&policy.invite_ids, Type::INT8_ARRAY),
-                (&scope.environment_id, Type::TEXT),
-                (&scope.library_id, Type::TEXT),
+                (&environment, Type::TEXT),
+                (&library, Type::TEXT),
                 (
                     &i64::try_from(policy.expires_at).map_err(|_| StoreError)?,
                     Type::INT8,
                 ),
-                (&None::<&str>, Type::TEXT),
+                (&track_id, Type::TEXT),
                 (&limit, Type::INT8),
                 (&max_title_bytes, Type::INT4),
             ],
         )
         .await
         .map_err(|_| StoreError)?;
+    entries(&rows)
+}
+
+fn entries(rows: &[tokio_postgres::Row]) -> Result<Option<Vec<LibraryEntry>>, StoreError> {
     let first = rows.first().ok_or(StoreError)?;
     if !first
         .try_get::<_, bool>("allowed")
@@ -284,8 +358,6 @@ pub(crate) async fn page(
     {
         return Ok(None);
     }
-    // The left join supplies one row with a null track ID for an authorized
-    // account with no visible publications.
     if first
         .try_get::<_, Option<&str>>(0)
         .map_err(|_| StoreError)?
@@ -315,6 +387,8 @@ pub(crate) async fn page(
                 medium_no: position(6usize)?,
                 artist: None,
                 artist_mbid: None,
+                album_artist: None,
+                album_artist_mbid: None,
                 release: None,
                 art_url: None,
             })

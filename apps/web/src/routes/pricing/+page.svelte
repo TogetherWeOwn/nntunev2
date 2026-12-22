@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/page.css';
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import {
@@ -15,12 +16,7 @@
 		signupUrlForCheckoutFailure
 	} from '#lib/billing/billingClient.js';
 
-	// Static fallback mirror first (signed-out visitors have no session for
-	// GET /v1/plans); signed-in visitors hydrate from plan data on mount so
-	// prices/caps render from the plans table, never a second copy here.
 	let plans = $state<Plan[]>(listSelectablePlans());
-	// The server-rendered buttons cannot start checkout until this component
-	// mounts, so keep them disabled instead of silently dropping an early click.
 	let mounted = $state(false);
 	let checkoutError: string | null = $state(null);
 	let pendingPlan: string | null = $state(null);
@@ -37,17 +33,12 @@
 				.map((dto) => planFromDTO(dto))
 				.filter((plan): plan is Plan => plan !== undefined && plan.id !== 'free');
 			plans = hydrated.length ? hydrated : plans.map((plan) => ({ ...plan, selectable: false }));
-		} catch {
-			/* Signed-out visitors and failed reads keep the static pricing mirror. */
-		} finally {
+		} catch {} finally {
 			if (alive) mounted = true;
 		}
 	});
 
 	async function choose(planId: string) {
-		// Serialize plan selections: ignore any activation while a checkout
-		// request is already in flight (defense in depth alongside the
-		// disabled buttons below).
 		if (!alive || !mounted || pendingPlan !== null) return;
 		checkoutError = null;
 		pendingPlan = planId;
@@ -55,16 +46,9 @@
 			const url = await startCheckout(planId);
 			if (!alive) return;
 			window.location.href = url;
-			// Keep pendingPlan set on success: assigning location.href only
-			// starts the cross-origin navigation, and the page stays
-			// interactive until the checkout host responds. Clearing the
-			// lock here would let a second activation issue another
-			// checkout whose navigation replaces this one.
 		} catch (err) {
 			if (!alive) return;
 			try {
-				// Signed-out visitors have no session cookie: send them to signup
-				// with the plan carried along instead of a raw 401 alert.
 				const signup = signupUrlForCheckoutFailure(planId, err);
 				if (signup) await goto(signup);
 				else if (!(err instanceof BillingApiError && err.paywall))
@@ -86,9 +70,9 @@
 	/>
 </svelte:head>
 
-<main class="nt-public-container nt-public-page pricing-page">
-	<h1>Plans and pricing</h1>
-	<p>
+<main class="nt-page nt-page--wide pricing-page" id="main-content">
+	<h1 class="nt-workbench-title">Plans and pricing</h1>
+	<p class="nt-page-lead">
 		NNTune is an invite-only, curated listening service. Every plan includes the full
 		catalogue and lossless audio — plans differ only in how many hours a month you can
 		listen. Browsing, search and your library are always available; a plan is what turns
@@ -96,55 +80,37 @@
 	</p>
 
 	{#if checkoutError}
-		<div class="nt-public-stack"><p role="alert">{checkoutError}</p></div>
+		<p role="alert">{checkoutError}</p>
 	{/if}
 
-	<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the comparison.) -->
-	<div class="plan-table-scroll" role="region" aria-labelledby="plan-table-caption" tabindex="0">
-		<table>
-			<caption id="plan-table-caption">Monthly plans. Every plan includes the full catalogue; plans differ in listening hours.</caption>
-			<thead>
-				<tr>
-					<th scope="col">Plan</th>
-					<th scope="col">Price</th>
-					<th scope="col">Stream hrs/mo</th>
-					<th scope="col">Concurrent</th>
-					<th scope="col"><span class="nt-visually-hidden">Action</span></th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each plans as plan (plan.id)}
-					<tr>
-						<th scope="row">{plan.name}<br /><small>{plan.blurb}</small></th>
-						<!-- Trailing {' '} keeps cell values separated in textContent (Svelte
-							strips inter-element whitespace, so without it text extraction
-							jams cells and word-boundary matching on the values fails).
-							Rendered output is unchanged: HTML collapses the spaces. -->
-						<td><strong>{formatPricePerMonth(plan)}</strong>{' '}</td>
-						<td>{plan.streamHoursMonth}{' '}</td>
-						<td>{plan.maxConcurrentStreams}{' '}</td>
-						<td>
-							{#if plan.selectable}
-								<button
-									class="nt-button"
-									aria-label={planButtonName(plan, pendingPlan)}
-									disabled={!mounted || pendingPlan !== null}
-									onclick={() => choose(plan.id)}
-								>
-									{pendingPlan === plan.id ? 'Starting…' : 'Choose'}
-								</button>
-							{:else}
-								<span>Unavailable</span>
-							{/if}
-						</td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
-	</div>
+	<ul class="plan-grid" role="list">
+		{#each plans as plan (plan.id)}
+			<li class="nt-panel plan-card">
+				<h2 class="nt-workbench-heading">{plan.name}</h2>
+				<p class="plan-price"><strong>{formatPricePerMonth(plan)}</strong></p>
+				<p class="nt-muted">{plan.blurb}</p>
+				<ul class="plan-facts" role="list">
+					<li>{plan.streamHoursMonth} stream hours a month</li>
+					<li>{plan.maxConcurrentStreams} concurrent {plan.maxConcurrentStreams === 1 ? 'stream' : 'streams'}</li>
+				</ul>
+				{#if plan.selectable}
+					<button
+						class="nt-button"
+						aria-label={planButtonName(plan, pendingPlan)}
+						disabled={!mounted || pendingPlan !== null}
+						onclick={() => choose(plan.id)}
+					>
+						{pendingPlan === plan.id ? 'Starting…' : 'Choose'}
+					</button>
+				{:else}
+					<span class="nt-muted">Unavailable</span>
+				{/if}
+			</li>
+		{/each}
+	</ul>
 
-	<section class="nt-public-card nt-public-stack" aria-labelledby="cap">
-		<h2 id="cap">What happens at the cap</h2>
+	<section aria-labelledby="cap">
+		<h2 class="nt-workbench-heading" id="cap">What happens at the cap</h2>
 		<p>
 			No overage bills, ever. When you reach your monthly hours, new playback pauses
 			until your hours reset (the 1st, 00:00 UTC) or you upgrade — a track already
@@ -157,54 +123,55 @@
 
 <style>
 	.pricing-page {
-		display: grid;
-		gap: clamp(1.25rem, 3vw, 2rem);
+		box-sizing: border-box;
+		max-inline-size: 68rem;
+		margin-inline: auto;
 	}
-	.pricing-page > p,
-	section p {
+	.pricing-page :is(.nt-page-lead, section p) {
 		max-inline-size: 68ch;
 	}
-	.pricing-page > p {
+	.plan-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+		gap: var(--nt-space-px-16);
 		margin: 0;
-		color: var(--nt-fg-muted);
+		padding: 0;
+		list-style: none;
 	}
-	.plan-table-scroll {
-		container-type: inline-size;
-		position: relative;
-		overflow-x: auto;
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-		background: var(--nt-bg-raised);
+	.plan-card {
+		display: flex;
+		flex-direction: column;
+		gap: var(--nt-space-px-12);
+		padding: var(--nt-space-px-24);
+		transition:
+			translate var(--nt-dur-fast) var(--nt-ease-productive),
+			box-shadow var(--nt-dur-fast) var(--nt-ease-productive);
 	}
-	table {
-		inline-size: 100%;
-		min-inline-size: 33rem;
-		border-collapse: collapse;
-		overflow-wrap: normal;
+	.plan-card:is(:hover, :focus-within) {
+		translate: 0 calc(-1 * var(--nt-space-px-4));
+		box-shadow: var(--nt-shadow-overlay);
 	}
-	caption {
-		inline-size: min(100%, 100cqi);
-		padding: var(--nt-space-3);
-		color: var(--nt-fg-muted);
-		text-align: start;
+	.plan-price strong {
+		font-size: var(--nt-text-3xl);
+		font-weight: var(--nt-weight-display);
+		letter-spacing: -0.04em;
 	}
-	thead {
-		background: var(--nt-surface-pane);
-		color: var(--nt-fg-muted);
-		font-size: var(--nt-text-sm);
-		white-space: nowrap;
+	.plan-facts {
+		display: grid;
+		gap: var(--nt-space-px-4);
+		margin: 0 0 var(--nt-space-px-12);
+		padding: 0;
+		list-style: none;
 	}
-	th,
-	td {
-		border-block-start: 1px solid var(--nt-border);
-		padding: .75rem 1rem;
-		text-align: start;
+	.plan-card :is(.nt-button, span) {
+		margin-block-start: auto;
 	}
-	th[scope='row'] {
-		min-inline-size: 10rem;
-	}
-	small {
-		font-weight: var(--nt-weight-body);
-		color: var(--nt-fg-muted);
+	@media (prefers-reduced-motion: reduce) {
+		.plan-card {
+			transition: none;
+		}
+		.plan-card:is(:hover, :focus-within) {
+			translate: none;
+		}
 	}
 </style>

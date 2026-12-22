@@ -11,7 +11,6 @@ vi.mock('#lib/attributions/index.js', () => ({
 	plannedAttributions: [],
 	fixtureAudioLicenceRecord: 'docs/fixture-audio-licences.md',
 	validateAttributionInventory: (value: unknown) => {
-		// Same shape as the real validator: empty entries are invalid.
 		const entries = (value as { entries?: unknown[] })?.entries;
 		return Array.isArray(entries) && entries.length > 0
 			? []
@@ -28,7 +27,6 @@ describe('settings About error state (invalid inventory)', () => {
 		expect(about).toContain('role="alert"');
 		expect(about).toContain('Attribution data is unavailable.');
 		expect(about).not.toContain('data-attribution-id=');
-		// Provenance ships only alongside a valid render.
 		expect(rendered.head).not.toContain('nntune-attribution-inventory');
 		expect(rendered.body).not.toContain('nntune-attribution-inventory');
 	});

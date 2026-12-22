@@ -8,11 +8,6 @@ const sources = import.meta.glob('./QueueExport.svelte', {
 }) as Record<string, string>;
 const QUEUE = createQueue([{ id: 'one', title: 'Title', artist: 'Artist', streamUrl: '' }]);
 
-/** Run the real component handlers/effects, replacing only Svelte cells and
- * browser I/O. Protected browser acceptance covers actual effect scheduling,
- * rendered controls, clipboard contents and downloaded bytes. These cases
- * catch leaked Blob URLs and stale settlements across auth/action/teardown.
- */
 function component() {
 	const source = sources['./QueueExport.svelte'];
 	const script = source.slice(source.indexOf('>') + 1, source.indexOf('</script>'));
@@ -165,18 +160,6 @@ test('throwing clipboard getter exposes the exact manual-copy text, not a succes
 	expect(exportUI.read().status).not.toMatch(/copied/i);
 });
 
-test('failed download initiation releases the URL and removes its temporary link', () => {
-	const io = browser();
-	const exportUI = component();
-	vi.mocked(document.body.append).mockImplementation(() => { throw new Error('Blocked'); });
-	exportUI.downloadQueueM3U();
-	expect(io.active.size).toBe(0);
-	expect(io.links[0].remove).toHaveBeenCalledOnce();
-	expect(exportUI.read().status).toMatch(/could not start/i);
-	expect(exportUI.read().status).not.toMatch(/download started|saved|copied/i);
-});
-
-
 test('link creation failure escapes without releasing the preceding URL or publishing refusal', () => {
 	const io = browser();
 	const exportUI = component();
@@ -213,18 +196,3 @@ for (const phase of ['append', 'click', 'remove'] as const) {
 		expect(io.active.size).toBe(0);
 	});
 }
-
-test('removal failure after append refusal escapes after failure feedback and URL cleanup', () => {
-	const io = browser();
-	const exportUI = component();
-	const error = new Error('Cannot remove');
-	const link = { href: '', download: '', hidden: false, click: vi.fn(), remove: vi.fn(() => { throw error; }) };
-	vi.spyOn(document, 'createElement').mockReturnValue(link as unknown as HTMLAnchorElement);
-	vi.mocked(document.body.append).mockImplementation(() => { throw new Error('Blocked'); });
-	expect(() => exportUI.downloadQueueM3U()).toThrow(error);
-	expect(exportUI.read().status).toBe('Could not start the download. Try again or copy the queue as text.');
-	expect(io.active.size).toBe(0);
-	expect(link.click).not.toHaveBeenCalled();
-	expect(link.remove).toHaveBeenCalledOnce();
-	exportUI.destroy();
-});

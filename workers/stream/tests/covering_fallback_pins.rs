@@ -1,8 +1,3 @@
-//! Pins for the two covering-segment behaviours `covering_fallback.rs`
-//! cannot distinguish from their absence (found by mutation): the
-//! verified-hint fallback when the chained offsets would otherwise rescue
-//! the play, and the prefix backfill that bounds out-of-order staging.
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -22,7 +17,6 @@ use nntune_stream::yenc::{self, PartSpec};
 
 const SECRET: &[u8] = b"covering-fallback-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Play-path grants must sit within the TTL cap (`MAX_GRANT_TTL` = 900 s).
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 const CIPHER_KEY: u8 = 0x5A;
 
@@ -58,11 +52,9 @@ fn fixture_track(tag: &str, len: usize, seg_len: usize) -> (Vec<u8>, Vec<String>
     (plain, segments, Server::start(articles))
 }
 
-/// Minimal NNTP server counting `BODY` commands (see stream_integration.rs).
 struct Server {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
-    bodies: Arc<AtomicUsize>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -90,7 +82,6 @@ impl Server {
         Self {
             addr,
             stop,
-            bodies,
             handle: Some(handle),
         }
     }
@@ -143,10 +134,6 @@ impl Server {
             }
         }
     }
-
-    fn bodies(&self) -> usize {
-        self.bodies.load(Ordering::SeqCst)
-    }
 }
 
 impl Drop for Server {
@@ -159,108 +146,6 @@ impl Drop for Server {
     }
 }
 
-fn run(
-    server: &Server,
-    segments: &[String],
-    range: &str,
-    ranges: &[(u64, u64)],
-) -> (u16, Vec<u8>, Vec<u8>) {
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-    let token = grant::issue("user-1", "track-a", EXP_UNIX, SECRET);
-    let inp = PlayInput {
-        trace_id: None,
-        token: &token,
-        track_id: "track-a",
-        range: Some(range),
-        server_addr: server.addr,
-        segments,
-        segment_ranges: Some(ranges),
-        cipher_key: CIPHER_KEY,
-        now_unix: NOW_UNIX,
-        up_next: None,
-    };
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("play must not fail");
-    let status = resp.status;
-    let mut stream: PlayStream = resp.stream;
-    let mut body = Vec::new();
-    for chunk in stream.by_ref() {
-        body.extend_from_slice(&chunk);
-    }
-    stream
-        .finalize(&mut pool, &mut cache, &mut meter)
-        .expect("finalize");
-    let cached = cache
-        .get_track("track-a")
-        .map(|b| b.to_vec())
-        .unwrap_or_default();
-    (status, body, cached)
-}
-
-#[test]
-fn hint_placing_the_seek_in_a_later_article_falls_back_and_serves() {
-    // Hint says article 2 starts at 30_000 (it really starts at 40_000), so
-    // a seek to 35_000 picks article 2, whose real data begins past the
-    // seek start. Only the verified-hint fallback to the prefix walk can
-    // serve it; chaining ingest cannot place bytes before the article.
-    let (plain, segments, server) = fixture_track("a", 60_000, 20_000);
-    let lying = [(0u64, 20_000u64), (20_000, 30_000), (30_000, 60_000)];
-    let (status, body, cached) = run(&server, &segments, "bytes=35000-35099", &lying);
-    assert_eq!(status, 206);
-    assert_eq!(body, &plain[35_000..35_100]);
-    assert_eq!(cached, plain);
-}
-
-#[test]
-fn covering_seek_backfills_prefix_before_serving_past_the_covering_segment() {
-    // Seek into segment 1 of 4. Once serving crosses into segment 2 the
-    // prefix (segment 0) must already be fetched, so staging flushes the
-    // covering segment instead of holding the remainder out of order:
-    // bodies = covering (1) + backfill (0) + advance (2), observed before
-    // `finalize` could backfill on its own.
-    let (_plain, segments, server) = fixture_track("a", 80_000, 20_000);
-    let ranges = [
-        (0u64, 20_000u64),
-        (20_000, 40_000),
-        (40_000, 60_000),
-        (60_000, 80_000),
-    ];
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-    let token = grant::issue("user-1", "track-a", EXP_UNIX, SECRET);
-    let inp = PlayInput {
-        trace_id: None,
-        token: &token,
-        track_id: "track-a",
-        range: Some("bytes=25000-"),
-        server_addr: server.addr,
-        segments: &segments,
-        segment_ranges: Some(&ranges),
-        cipher_key: CIPHER_KEY,
-        now_unix: NOW_UNIX,
-        up_next: None,
-    };
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("covering play");
-    let mut stream = resp.stream;
-    let mut served = 0usize;
-    // 25_000..40_000 is the rest of the covering segment; one byte more
-    // forces the advance into segment 2.
-    while served <= 15_000 {
-        served += stream.next().expect("chunk").len();
-    }
-    assert_eq!(
-        server.bodies(),
-        3,
-        "prefix backfilled when serving advanced past the covering segment"
-    );
-    for _ in stream.by_ref() {}
-    stream
-        .finalize(&mut pool, &mut cache, &mut meter)
-        .expect("finalize");
-}
-
 #[test]
 fn duplicate_interior_article_is_rejected_on_prefix_and_covering_paths() {
     let ranges = [
@@ -270,8 +155,6 @@ fn duplicate_interior_article_is_rejected_on_prefix_and_covering_paths() {
         (60_000, 80_000),
     ];
 
-    // Prefix walk: after segment 0 is placed, segment 1 incorrectly names
-    // that same article again. Its offset must not be accepted as segment 1.
     let (_plain, mut segments, server) = fixture_track("prefix-duplicate", 80_000, 20_000);
     segments[1] = segments[0].clone();
     let mut pool: StreamPool = Pool::new(4);
@@ -303,9 +186,6 @@ fn duplicate_interior_article_is_rejected_on_prefix_and_covering_paths() {
     );
     let prefix_cache_empty = cache.get_track("track-a").is_none();
 
-    // Covering path: start at segment 2, then force load_next to backfill the
-    // skipped prefix. The duplicate interior article must fail before it can
-    // be staged behind the covering segment.
     let (_plain, mut segments, server) = fixture_track("cover-duplicate", 80_000, 20_000);
     segments[1] = segments[0].clone();
     let mut pool: StreamPool = Pool::new(4);

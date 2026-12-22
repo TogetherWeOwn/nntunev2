@@ -1,10 +1,3 @@
-"""Resolve reached genre anchors to the most-specific active roots.
-
-The caller supplies a validated taxonomy and a bounded Graph. This module is
-purely offline and does not load or persist catalogue data.
-"""
-
-
 class Roots:
     def __init__(self, config, graph, present=None):
         self.graph = graph
@@ -25,8 +18,6 @@ class Roots:
             }
             reaches[rid].update(anchor_reaches[anchor])
 
-        # Compute cycles over the full projected relation, including mutual
-        # edges. Multiple anchors can join otherwise separate paths into a cycle.
         closure = {}
         for rid in reaches:
             seen, pending = set(), list(reaches[rid])
@@ -36,8 +27,6 @@ class Roots:
                     seen.add(other)
                     pending.extend(reaches[other])
             closure[rid] = seen
-        # A capped anchor can hide an edge anywhere in a projected cycle.
-        # Preserve candidates rather than treating missing edges as proof.
         self.narrower = {
             anchor: {other for other in broader
                      if not self.anchors_capped and other != self.anchor_root[anchor]
@@ -46,7 +35,6 @@ class Roots:
         }
 
     def resolve(self, genre_qid):
-        """Return sorted roots, any anchor/query cap, and query cycle status."""
         visited, capped, cycle = self.graph.reach(genre_qid)
         candidates = {self.anchor_root[node] for node in visited if node in self.anchor_root}
         reduced = {

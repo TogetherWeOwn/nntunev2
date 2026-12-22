@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-# Image self-test: the shipped transcode image encodes deterministically
-# and emits valid `opus-64` artifacts. Run in CI (transcode-container job)
-# against a freshly built image; also runnable locally with docker.
-#
-# Usage: bash determinism_self_test.sh [image[:tag]] [port]
-# Defaults: nntune-transcode:ci, 18081.
-#
-# Asserts:
-# 1. the image ffmpeg carries libopus (the pinned profile's encoder);
-# 2. one fixture encoded under two staging ids yields byte-identical
-#    artifacts with identical SHA-256 (spec acceptance: same bytes/hash
-#    whichever path produced them);
-# 3. the artifact is ffprobe-valid Ogg Opus 64k: codec opus, 48 kHz,
-#    stereo, bitrate within the 64k envelope;
-# 4. the fetched artifact fully decodes to non-silent five-second PCM.
-#
-# The fixture is synthesised with python3 (no host ffmpeg needed): a
-# 5 s 44.1 kHz stereo 16-bit WAV sine mix, so the encode also covers
-# the resample + remix path. The only host tools are docker, curl,
-# python3 and sha256sum.
 set -uo pipefail
 
 IMAGE="${1:-nntune-transcode:ci}"
@@ -35,7 +15,6 @@ command -v python3 >/dev/null 2>&1 || { echo "self-test FAIL: python3 is require
 tmp="$(mktemp -d)" || { echo "self-test FAIL: mktemp failed" >&2; exit 1; }
 trap 'rm -rf -- "$tmp"; docker rm -f "$NAME" >/dev/null 2>&1' EXIT
 
-# 1. Encoder capability is part of the shipped contract.
 docker run -d --name "$NAME" -p "127.0.0.1:${PORT}:8080" "$IMAGE" >/dev/null \
   || fail "docker run $IMAGE"
 for _ in $(seq 1 30); do
@@ -45,14 +24,12 @@ done
 curl -fsS "http://127.0.0.1:${PORT}/health" | grep -q '"ok":true' || fail "/health never ready"
 # Capture to EOF before matching: grep -q on a pipe can close early and
 # make a healthy docker/ffmpeg producer fail under pipefail. Keep the
-# command's exit status distinct from the capability check.
 docker exec "$NAME" ffmpeg -hide_banner -encoders > "$tmp/encoders.txt" 2> "$tmp/encoders.err" \
   || fail "image ffmpeg encoder listing failed"
 grep -Eq '^[[:space:]]*A[^[:space:]]{5}[[:space:]]+libopus[[:space:]]' "$tmp/encoders.txt" \
   || fail "image ffmpeg has no libopus encoder"
 pass "image ffmpeg carries libopus"
 
-# 2. Synthesise the fixture (deterministic bytes, resample path covered).
 python3 - "$tmp/fixture.wav" <<'PYEOF'
 import math, struct, sys
 path, rate, seconds, channels = sys.argv[1], 44100, 5, 2
@@ -74,7 +51,7 @@ input_key="0000-$(python3 -c "import hashlib; print(hashlib.sha256(b'selftest-fi
 staging_a="$(python3 -c 'print("a" * 64)')"
 staging_b="$(python3 -c 'print("b" * 64)')"
 
-encode_once() { # $1=staging $2=out_file $3=reply_file
+encode_once() {
   local staging="$1" out="$2" reply="$3"
   curl -fsS -X PUT --data-binary "@$tmp/fixture.wav" \
     "http://127.0.0.1:${PORT}/jobs/selftest01/t/${staging}/in/${input_key}" \
@@ -100,7 +77,6 @@ reply_sha_b="$(python3 -c "import json; print(json.load(open('$tmp/reply-b.json'
 [ "$reply_sha_b" = "$sha_b" ] || fail "reply hash $reply_sha_b != fetched bytes $sha_b"
 pass "two stagings, identical bytes+hash ($sha_a)"
 
-# 3. ffprobe validity: keyed fields, not CSV field-order assumptions.
 # Ogg Opus commonly has no stream bit_rate. Measure encoded packet bytes
 # over packet duration instead (excludes container overhead); also verify
 # both timelines cover our known five-second fixture, not a truncated file.
@@ -142,8 +118,6 @@ print(f'Opus, 48000 Hz, stereo, Ogg, {duration:.4f}s, packet bitrate {bitrate:.0
 PYEOF
 pass "ffprobe-valid opus-64"
 
-# 4. Decode the fetched bytes, not just the container's copy. Limit both
-# execution time and file output, and require a successful decoder exit.
 (
   ulimit -f 1024 || exit 1
   timeout 30s docker exec -i "$NAME" ffmpeg -v error -xerror -i pipe:0 \

@@ -1,5 +1,3 @@
-"""Verify and decode MusicBrainz Live Data Feed packets for the mirror."""
-
 import bz2
 import hashlib
 import http.client
@@ -20,7 +18,7 @@ from stream_extract import members, read_exact
 
 HOST = "metabrainz.org"
 ARCHIVE_LIMIT = 32 << 20
-PACKET_TABLES = frozenset(FIELD_COUNTS) - {"recording_gid_redirect", "artist_gid_redirect"}  # ADR 0016
+PACKET_TABLES = frozenset(FIELD_COUNTS) - {"recording_gid_redirect", "artist_gid_redirect"}
 MEMBER_LIMIT = 48 << 20
 METADATA = {"TIMESTAMP", "SCHEMA_SEQUENCE", "REPLICATION_SEQUENCE"}
 PENDING = {"dbmirror_pending", "dbmirror_pendingdata"}

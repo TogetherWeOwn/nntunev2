@@ -1,21 +1,18 @@
-//! PostgreSQL credential/session writes, shared by Hyperdrive and native tests.
-
 use crate::account_deletion::WRITER_FENCE_USER_SQL;
 use crate::handlers::{NativeCredentialRow, StoreError};
-use crate::postgres::{PgConnect, PgQuery};
+use crate::postgres::{PgConnect, PgQuery, PgTransaction};
 use tokio_postgres::types::Type;
 
 const ISSUING_SESSION_SQL: &str =
     "SELECT id FROM sessions WHERE id = $1 AND user_id = $2 AND revoked = FALSE \
      AND created_at <= $3 AND expires_at > $3 FOR SHARE";
+const SERVICE_ACCOUNT_FENCED_SQL: &str = "SELECT u.id FROM users u \
+     JOIN service_accounts s ON s.user_id = u.id \
+     WHERE u.id = $1 AND u.deleting_at IS NULL FOR SHARE OF u";
 const REVOKE_SESSIONS_SQL: &str = "UPDATE sessions SET revoked = TRUE WHERE user_id = $1";
 const REVOKE_NATIVE_CREDENTIALS_SQL: &str = "UPDATE native_rest_credentials SET revoked_at = $2 \
      WHERE user_id = $1 AND revoked_at IS NULL RETURNING id";
 
-/// Retain the account-deletion fence before locking the issuing session. Both
-/// locks live through commit. A session check without a conflicting row lock
-/// would only validate a snapshot, not serialize the write with revocation.
-/// The locked session must be live at the server's credential issuance time.
 pub async fn insert_native_credential(
     client: &mut impl PgConnect,
     row: &NativeCredentialRow,
@@ -47,6 +44,15 @@ pub async fn insert_native_credential(
     if session.len() != 1 {
         return Err(StoreError);
     }
+    insert_credential_row(&transaction, row, issued_at).await?;
+    transaction.commit().await.map_err(|_| StoreError)
+}
+
+async fn insert_credential_row(
+    transaction: &PgTransaction<'_>,
+    row: &NativeCredentialRow,
+    issued_at: i64,
+) -> Result<(), StoreError> {
     let scopes: Vec<String> = row
         .record
         .scopes
@@ -82,13 +88,33 @@ pub async fn insert_native_credential(
     if inserted.len() != 1 {
         return Err(StoreError);
     }
+    Ok(())
+}
+
+pub async fn insert_service_credential(
+    client: &mut impl PgConnect,
+    row: &NativeCredentialRow,
+) -> Result<(), StoreError> {
+    let issued_at = i64::try_from(row.record.created_at).map_err(|_| StoreError)?;
+    let transaction = client.read_committed().await.map_err(|_| StoreError)?;
+    let service = transaction
+        .query_typed(
+            SERVICE_ACCOUNT_FENCED_SQL,
+            &[(&row.record.user_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    if service.len() != 1 {
+        return Err(StoreError);
+    }
+    insert_credential_row(&transaction, row, issued_at).await?;
     transaction.commit().await.map_err(|_| StoreError)
 }
 
-/// Revoke sessions before native and compatibility credentials in one
-/// transaction. Return only the newly revoked native count. The session UPDATE
-/// conflicts with issuance's FOR SHARE lock. Under READ COMMITTED the following
-/// credential UPDATE sees any issuance that committed before that lock released.
+/// Revoke sessions before native credentials in one transaction. Return only the
+/// newly revoked native count. The session UPDATE conflicts with issuance's FOR SHARE
+/// lock. Under READ COMMITTED the following credential UPDATE sees any issuance that
+/// committed before that lock released.
 /// Revocation never acquires a user lock after the session lock, preserving the
 /// user -> session -> credential lock order of issuance and account deletion.
 pub async fn revoke_sessions_and_native_credentials(
@@ -101,21 +127,6 @@ pub async fn revoke_sessions_and_native_credentials(
     }
     let now = i64::try_from(now).map_err(|_| StoreError)?;
     let transaction = client.read_committed().await.map_err(|_| StoreError)?;
-    // Migration 0037 may still be pending in production. The compat table
-    // must not turn this existing native path into a 500 before it lands:
-    // probe first, and only touch the table when it exists. A probe failure
-    // stays loud so a real database error never skips revocation silently.
-    // Unqualified like the UPDATE below: the probe must resolve the same
-    // table the compat update reaches on the same transaction backend.
-    let compat_table: bool = transaction
-        .query_typed_one(
-            "SELECT to_regclass('subsonic_credentials') IS NOT NULL",
-            &[],
-        )
-        .await
-        .map_err(|_| StoreError)?
-        .try_get(0)
-        .map_err(|_| StoreError)?;
     transaction
         .query_typed(REVOKE_SESSIONS_SQL, &[(&user_id, Type::TEXT)])
         .await
@@ -127,16 +138,6 @@ pub async fn revoke_sessions_and_native_credentials(
         )
         .await
         .map_err(|_| StoreError)?;
-    if compat_table {
-        transaction
-            .query_typed(
-                "UPDATE subsonic_credentials SET revoked_at = to_timestamp($2::bigint::double precision) \
-                 WHERE user_id = $1 AND revoked_at IS NULL",
-                &[(&user_id, Type::TEXT), (&now, Type::INT8)],
-            )
-            .await
-            .map_err(|_| StoreError)?;
-    }
     transaction.commit().await.map_err(|_| StoreError)?;
     Ok(revoked.len() as u64)
 }
@@ -145,6 +146,37 @@ pub async fn revoke_sessions_and_native_credentials(
 mod tests {
     use super::*;
     use rusqlite::{named_params, Connection};
+
+    #[test]
+    fn service_credential_fence_needs_a_live_service_account() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE users (id TEXT PRIMARY KEY, deleting_at INTEGER);
+             CREATE TABLE service_accounts (user_id TEXT PRIMARY KEY);
+             INSERT INTO users VALUES ('bot', NULL), ('deleting-bot', 5), ('member', NULL);
+             INSERT INTO service_accounts VALUES ('bot'), ('deleting-bot');",
+        )
+        .unwrap();
+        let mut lookup = db
+            .prepare(
+                SERVICE_ACCOUNT_FENCED_SQL
+                    .strip_suffix(" FOR SHARE OF u")
+                    .unwrap(),
+            )
+            .unwrap();
+        for (id, expected) in [
+            ("bot", true),
+            ("deleting-bot", false),
+            ("member", false),
+            ("missing", false),
+        ] {
+            assert_eq!(
+                lookup.exists(named_params! { "$1": id }).unwrap(),
+                expected,
+                "{id}"
+            );
+        }
+    }
 
     #[test]
     fn issuing_session_lookup_requires_owner_lifetime_and_no_revocation() {

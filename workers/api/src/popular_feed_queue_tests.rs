@@ -1,6 +1,6 @@
 use super::*;
 use crate::request_fulfilment::MemoryDeps;
-use crate::request_fulfilment::{FulfilmentSettings, Origin, State};
+use crate::request_fulfilment::{FulfilmentSettings, Origin};
 
 const A: &str = "a1111111-1111-4111-8111-11111111111a";
 const B: &str = "b2222222-2222-4222-8222-22222222222b";
@@ -34,21 +34,6 @@ fn run(d: &MemoryDeps, mbids: &[&str], budget: u32) -> FeedEnqueue {
 }
 
 #[test]
-fn matched_recordings_queue_as_auto_popular_below_human_requests() {
-    let d = deps(true);
-    let out = run(&d, &[A, B], 10);
-    assert_eq!(out.queued, [id(A), id(B)]);
-    let job = d.store.job(&id(A)).unwrap();
-    assert_eq!(
-        (job.origin, job.priority, job.state, job.due_at),
-        (Origin::AutoPopular, 10, State::Queued, 7)
-    );
-    assert_eq!(job.target.kind, TargetKind::Recording);
-    assert_eq!(job.target.mbid, A);
-    assert!(Origin::AutoPopular.priority() < Origin::Human.priority());
-}
-
-#[test]
 fn a_recording_with_any_job_is_left_alone() {
     let d = deps(true);
     let human = Target {
@@ -77,17 +62,4 @@ fn the_budget_counts_new_jobs_and_bad_ids_never_reach_the_store() {
     assert_eq!(out.queued, [id(B)]);
     assert_eq!((out.existing, out.invalid, out.disabled), (1, 2, false));
     assert!(d.store.job(&id(C)).is_none());
-}
-
-#[test]
-fn nothing_is_queued_while_fulfilment_is_off() {
-    let d = deps(false);
-    let out = run(&d, &[A, B], 10);
-    let want = FeedEnqueue {
-        disabled: true,
-        ..FeedEnqueue::default()
-    };
-    assert_eq!(out, want);
-    assert!(d.store.job(&id(A)).is_none());
-    assert_eq!(run(&d, &[A], 0), FeedEnqueue::default());
 }

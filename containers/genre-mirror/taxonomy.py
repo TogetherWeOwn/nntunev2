@@ -1,5 +1,3 @@
-"""Pure offline genre taxonomy configuration validation (stdlib only)."""
-
 import re
 
 QID_RE = re.compile(r"Q[1-9][0-9]{0,19}")
@@ -64,7 +62,6 @@ def _present_set(genres):
 
 
 def validate_config(config, genres):
-    """Strictly validate config against genres; return the config or ValueError."""
     present = _present_set(genres)
     if type(config) is not dict or set(config) != TOP_KEYS:
         _bad("shape")

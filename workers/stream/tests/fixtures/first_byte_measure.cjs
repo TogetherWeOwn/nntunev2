@@ -135,9 +135,14 @@ async function main() {
     for (let i = 0; i < PLAYS; i += 1) {
       for (const mode of i % 2 ? ['on', 'off'] : ['off', 'on']) samples[mode].push(await play(mode === 'on'));
     }
-    // Every measured play in both settings must make the same reads, or the percentiles compare different work.
-    const shapes = new Set([...samples.off, ...samples.on].map(s => `${s.s3}/${s.api}`));
-    if (shapes.size !== 1) throw new Error(`reads differ across plays: ${[...shapes]}`);
+    // Both settings read the same storage, and plays within one make the same
+    // custody calls, or the percentiles compare different work.
+    const s3 = new Set([...samples.off, ...samples.on].map(s => s.s3));
+    if (s3.size !== 1) throw new Error(`storage reads differ across plays: ${[...s3]}`);
+    for (const mode of ['off', 'on']) {
+      const api = new Set(samples[mode].map(s => s.api));
+      if (api.size !== 1) throw new Error(`custody calls differ across ${mode} plays: ${[...api]}`);
+    }
     for (const mode of ['off', 'on']) {
       const ttfb = samples[mode].map(s => s.ttfb).sort((a, b) => a - b);
       rows.push({ api_ms: apiMs, s3_ms: s3Ms, pipelined: mode, plays: ttfb.length,

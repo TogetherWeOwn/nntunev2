@@ -1,11 +1,3 @@
-//! Classification primitives for the future coupled reconciliation transaction.
-//!
-//! These functions do not acquire locks, decode database rows, or perform writes.
-//! Callers must supply a fresh global-key observation made after acquiring the
-//! subscription table exclusion on the same transaction backend. The stale
-//! predicate must be evaluated by PostgreSQL using the production input casts.
-//! Used by the dormant owned Worker store; not a live reconciliation boundary.
-
 use crate::billing_reconcile::ReconcileOutcome;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -43,12 +35,9 @@ pub enum Accepted {
     LiveSlotSuppressedOwned,
 }
 
-/// A refusal is intentionally opaque to the caller. Database decoding errors
-/// must also become store failures before invoking these classifiers.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Refused;
 
-/// Only the exact subscription named by the fold can authorize history.
 pub fn validate_history_target(outcome: &ReconcileOutcome) -> Result<(), Refused> {
     if outcome
         .history
@@ -60,8 +49,6 @@ pub fn validate_history_target(outcome: &ReconcileOutcome) -> Result<(), Refused
     Ok(())
 }
 
-/// Classify a fresh, global-key observation before any subscription or history
-/// write. A foreign, mismatched, or multiple-row result is never absence.
 pub fn classify_target(
     requested: &Identity<'_>,
     rows: &[ObservedTarget<'_>],
@@ -78,7 +65,6 @@ pub fn classify_target(
     }
 }
 
-/// Explicit-stale operations must skip subscription DML entirely.
 pub fn classify_explicit_stale(target: &Target, history_empty: bool) -> Result<Accepted, Refused> {
     match (target, history_empty) {
         (Target::Owned { .. }, _) => Ok(Accepted::StaleOwned),
@@ -87,8 +73,6 @@ pub fn classify_explicit_stale(target: &Target, history_empty: bool) -> Result<A
     }
 }
 
-/// A non-stale absence fold cannot write an owned row that appeared before
-/// the lock, even when the paid-end predicate would suppress the update.
 pub fn validate_read_provenance(
     outcome: &ReconcileOutcome,
     owned_target_exists: bool,
@@ -99,8 +83,6 @@ pub fn validate_read_provenance(
     Ok(())
 }
 
-/// When equal-end proof changed, the caller must refold before releasing an
-/// owned slot or accepting a conflicting cancellation flag on the current proof.
 pub fn validate_equal_end_provenance(
     outcome: &ReconcileOutcome,
     target: &Target,
@@ -120,10 +102,7 @@ pub fn validate_equal_end_provenance(
     }
 }
 
-/// Only a slot-reserving fold with exact-target read provenance can commit
-/// history for a write suppressed by a different subscription's live slot.
 pub fn has_slot_suppression_proof(outcome: &ReconcileOutcome) -> bool {
-    // Match uq_subscriptions_live_slot and the conflict UPDATE guard.
     outcome.read_plan.is_some()
         && matches!(
             outcome.row.status.as_str(),
@@ -131,8 +110,6 @@ pub fn has_slot_suppression_proof(outcome: &ReconcileOutcome) -> bool {
         )
 }
 
-/// Classify checked RETURNING rows for a non-explicit write, before history.
-/// SQL and constraint errors must not be converted into an empty result.
 pub fn classify_write(
     requested: &Identity<'_>,
     target: &Target,

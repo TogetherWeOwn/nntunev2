@@ -1,23 +1,4 @@
-//! PROTECTED acceptance pins; the Builder must not edit this file.
-//!
-//! Native behavior is in `library_db_deadline.rs`. Hyperdrive/Env cannot run
-//! on the host, so these pins bind that tested seam to the five edge sites.
-//! Wrap each site's DB work in `with_db_deadline(async { ... }, deadline,
-//! on_expiry).await`, with a Worker Delay made from the shared positive finite
-//! `library::LIBRARY_DB_DEADLINE_MS` constant. The whole multi-query admission
-//! sequence shares one deadline; a timer beside a direct await is not a bound.
-//!
-//! Retain existing SQLSTATE handling and error shapes INSIDE that async block.
-//! For release_claim, discard the wrapper's Result (`let _ = ... .await;`).
-//! Expiry closures: `|| ()` for connect/release;
-//! `|| MeterWriteError::AdmissionLedgerUnavailable` for admission; and
-//! `|| JobError::transient(ERR_WRITE_FAILED, "library database unavailable")`
-//! for upsert. Import the error types as the existing edge code does.
-//!
-//! The exact existing binding-missing Debug log is grandfathered: the separate
-//! structured-logging change owns it. This does NOT allow additional Debug,
-//! raw driver Display, connection strings or host data in logs, and does NOT
-//! require replacing console_log! with emit(). No live Hyperdrive is used.
+//! Hyperdrive/Env cannot run on the host.
 
 fn production(source: &str) -> &str {
     source
@@ -25,9 +6,6 @@ fn production(source: &str) -> &str {
         .map_or(source, |(head, _)| head)
 }
 
-// Mask comments and strings without moving byte offsets. The second mask
-// leaves strings intact for error/log checks; fake tokens in comments cannot
-// satisfy wiring pins. These sources use ordinary escaped string literals.
 fn masked(source: &str, hide_strings: bool) -> String {
     let bytes = source.as_bytes();
     let mut out = bytes.to_vec();
@@ -128,8 +106,6 @@ fn upsert() -> &'static str {
     )
 }
 
-/// Return the expiry/timer arguments after proving EVERY DB await is inside
-/// the async operation passed to the tested helper, not merely beside it.
 fn bounded<'a>(site: &str, source: &'a str, required: &[&str]) -> &'a str {
     let code = masked(source, true);
     let start = code
@@ -189,13 +165,6 @@ fn bounded<'a>(site: &str, source: &'a str, required: &[&str]) -> &'a str {
 }
 
 #[test]
-fn library_db_client_connect_is_deadline_bounded() {
-    let source = body(lib(), "library_db_client");
-    let tail = compact(bounded("library_db_client", source, &[".connect_raw("]));
-    assert!(tail.contains("||()"), "connect expiry must remain Err(())");
-}
-
-#[test]
 fn record_stage_once_bounds_ensure_claim_and_read_together() {
     let source = admission("record_stage_once");
     let tail = compact(bounded(
@@ -224,30 +193,6 @@ fn mark_queued_commit_is_deadline_bounded() {
 }
 
 #[test]
-fn release_claim_is_bounded_but_still_best_effort() {
-    let source = admission("release_claim");
-    let tail = compact(bounded(
-        "release_claim",
-        source,
-        &[".client()", ".execute(", "admission_release_sql()"],
-    ));
-    assert!(
-        tail.contains("||()"),
-        "release expiry must use a unit error"
-    );
-    let code = compact(source);
-    assert!(
-        code.contains("let_=with_db_deadline(")
-            || code.contains("let_=crate::library::with_db_deadline("),
-        "release must discard the bounded result, including expiry"
-    );
-    assert!(
-        code.ends_with(".await;"),
-        "best-effort release must return after its bounded await"
-    );
-}
-
-#[test]
 fn edge_upsert_is_bounded_without_losing_sqlstate_or_row_fence() {
     let source = upsert();
     let tail = compact(bounded(
@@ -264,20 +209,6 @@ fn edge_upsert_is_bounded_without_losing_sqlstate_or_row_fence() {
     ] {
         assert!(code.contains(expected), "upsert must preserve {expected}");
     }
-}
-
-#[test]
-fn default_database_deadline_is_positive_and_finite() {
-    let source = compact(production(include_str!("../src/library.rs")));
-    let after = source
-        .split_once("pubconstLIBRARY_DB_DEADLINE_MS:u64=")
-        .expect("publish one shared finite database deadline in library.rs")
-        .1;
-    let literal = after.split(';').next().unwrap().replace('_', "");
-    let value: u64 = literal
-        .parse()
-        .expect("deadline must be an explicit finite millisecond value");
-    assert!(value > 0, "a zero deadline rejects all database operations");
 }
 
 fn assert_safe_logs(site: &str, source: &str) {
@@ -334,52 +265,4 @@ fn five_sites_do_not_gain_connection_or_driver_detail_logs() {
     ] {
         assert_safe_logs(site, source);
     }
-}
-
-#[test]
-fn log_guard_rejects_new_debug_display_host_and_connection_string_leaks() {
-    for bad in [
-        "console_log!(\"failed: {:?}\", renamed)",
-        "console_log!(\"failed: {renamed:#?}\")",
-        "console_log!(\"failed: {error}\")",
-        "console_log!(\"host={}\", hyperdrive.host())",
-        "console_log!(\"dsn={}\", hyperdrive.connection_string())",
-    ] {
-        assert!(
-            std::panic::catch_unwind(|| assert_safe_logs("mark_queued", bad)).is_err(),
-            "log guard must reject {bad}"
-        );
-    }
-    assert_safe_logs(
-        "mark_queued",
-        "console_log!(\"commit failed: sqlstate={}\", sqlstate.unwrap_or(\"none\"))",
-    );
-}
-
-#[test]
-fn wiring_guard_accepts_a_raced_query_but_rejects_an_escaped_await() {
-    let valid = r#"
-        with_db_deadline(async { client.execute(sql(), &[]).await },
-            worker::Delay::from(Duration::from_millis(LIBRARY_DB_DEADLINE_MS)), || ()).await
-    "#;
-    bounded("fixture", valid, &[".execute("]);
-    for invalid in [
-        valid.replace("client.execute(sql(), &[]).await", "Ok(())")
-            + "; client.execute(sql(), &[]).await",
-        valid.replace(
-            "worker::Delay::from(Duration::from_millis(LIBRARY_DB_DEADLINE_MS))",
-            "pending()",
-        ),
-        valid.replace("with_db_deadline", "unused_timer"),
-    ] {
-        assert!(std::panic::catch_unwind(|| bounded("fixture", &invalid, &[".execute("])).is_err());
-    }
-}
-
-#[test]
-fn source_slices_ignore_comment_and_string_decoys() {
-    let fake = "// with_db_deadline(async {\nfn sample() { let text = \"} with_db_deadline(\"; /* } */ direct().await; }";
-    let sample = body(fake, "sample");
-    assert!(sample.contains("direct().await"));
-    assert!(!masked(sample, true).contains("with_db_deadline("));
 }

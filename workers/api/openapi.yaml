@@ -1,0 +1,81 @@
+openapi: 3.1.0
+info:
+  title: NNTune track lyrics API
+  version: '1'
+paths:
+  /v1/tracks/{track_id}/lyrics:
+    get:
+      operationId: getTrackLyrics
+      description: Requires library:read for native REST credentials and an eligible track in the caller's library.
+      security: [{ nativeBearer: [] }, { sessionCookie: [] }]
+      parameters:
+        - in: path
+          name: track_id
+          description: Publication UUID for a private library entry or recording MBID for a catalogue entry.
+          required: true
+          schema: { type: string, format: uuid }
+        - in: header
+          name: If-None-Match
+          schema: { type: string }
+      responses:
+        '200':
+          description: Lyrics for listener display.
+          headers: &cacheHeaders
+            Cache-Control:
+              schema: { const: 'private, no-cache, no-transform' }
+            ETag:
+              description: Strong validator for the response body.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [trackId, source, synced, instrumental, lines, plain]
+                properties:
+                  trackId: { type: string, format: uuid }
+                  source: { const: lrclib }
+                  synced: { type: boolean }
+                  instrumental: { type: boolean }
+                  lines:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [tMs, text]
+                      properties:
+                        tMs: { type: integer, minimum: 0 }
+                        text: { type: string }
+                  plain: { type: [string, 'null'] }
+        '304':
+          description: The authorized, available lyrics match If-None-Match.
+          headers: *cacheHeaders
+        '401': { description: A browser session is required for a session-authenticated request. }
+        '403': { description: The caller or bearer scope cannot access this route. }
+        '404':
+          description: Lyrics are unavailable or have been removed. Native bearer authentication can also return the standard API not-found error.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [error]
+                    properties:
+                      error: { enum: [lyrics_not_found, lyrics_removed] }
+                  - type: object
+                    required: [code, message, retryable]
+                    properties:
+                      code: { const: not_found }
+                      message: { type: string }
+                      retryable: { const: false }
+        '429':
+          description: Temporarily throttled.
+          headers:
+            Retry-After:
+              schema: { type: integer, minimum: 1 }
+        '5XX': { description: Temporarily unavailable. }
+components:
+  securitySchemes:
+    nativeBearer: { type: http, scheme: bearer }
+    sessionCookie: { type: apiKey, in: cookie, name: __Host-nntune-session }

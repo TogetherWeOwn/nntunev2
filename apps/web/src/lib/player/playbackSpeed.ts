@@ -1,8 +1,3 @@
-/**
- * Persisted playback speed (0.5–2x). The store is fail-soft: storage errors
- * degrade to the default and never throw, so private-mode playback still works.
- */
-
 export const MIN_PLAYBACK_SPEED = 0.5;
 export const MAX_PLAYBACK_SPEED = 2;
 export const DEFAULT_PLAYBACK_SPEED = 1;
@@ -24,25 +19,15 @@ type RateTarget = { playbackRate: number };
 
 export interface PlaybackSpeedDeps {
 	storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-	/** Current audio element; null/undefined when none is mounted. */
 	audio: () => RateTarget | null | undefined;
 	storageKey?: string;
 }
 
 export interface PlaybackSpeed {
-	/** The bounded preference for a future decoder. */
 	current(): number;
-	/** Clamp, apply to the current element, persist; returns the live rate. */
 	set(rate: number): number;
-	/** Restore the cached preference without overwriting a newer one; returns the live rate. */
 	apply(): number;
-	/** Accept a new raw rate from the current decoder, or return undefined for feedback. */
 	observeNativeRate(element: RateTarget): number | undefined;
-	/**
-	 * Adopt a verified native rate without touching media (for `ratechange`
-	 * reconciliation); persists best-effort and returns the bounded preference.
-	 * Non-finite input keeps the previous rate and leaves storage untouched.
-	 */
 	adoptNativeRate(rate: number): number;
 }
 
@@ -57,23 +42,17 @@ export function createPlaybackSpeed({
 	try {
 		lastSaved = storage.getItem(storageKey);
 		liveRate = parsePlaybackSpeed(lastSaved);
-	} catch {
-		// No known storage baseline; keep the default in memory.
-	}
+	} catch {}
 
 	function persist(rate: number, restoring = false): void {
 		try {
-			// Best-effort compare, not an atomic cross-tab write. A restore may
-			// reconcile storage only if the value we based it on is still visible.
 			if (restoring && (lastSaved === undefined || storage.getItem(storageKey) !== lastSaved)) {
 				return;
 			}
 			const saved = String(clampPlaybackSpeed(rate));
 			storage.setItem(storageKey, saved);
 			lastSaved = saved;
-		} catch {
-			// Storage is optional; the live rate still works.
-		}
+		} catch {}
 	}
 
 	function readCurrentRate(element: RateTarget): number | undefined {
@@ -82,7 +61,6 @@ export function createPlaybackSpeed({
 		if (Number.isFinite(rate) && audio() === element) return rate;
 	}
 
-	/** Keep the raw readback for display, but persist only a bounded rate. */
 	function writeAndVerify(request: number, restoring = false): number {
 		try {
 			const element = audio();
@@ -101,9 +79,7 @@ export function createPlaybackSpeed({
 				liveRate = rate;
 				persist(rate, restoring);
 			}
-		} catch {
-			// An unverifiable write leaves the last rate and storage untouched.
-		}
+		} catch {}
 		return liveRate;
 	}
 
@@ -129,15 +105,11 @@ export function createPlaybackSpeed({
 			try {
 				const rate = readCurrentRate(element);
 				if (rate === undefined) return;
-				// A queued event from a verified write reports the same raw rate.
-				// Compare raw values so 0.5 -> 0.25 is not lost to clamping.
 				if (lastVerified?.element === element && lastVerified.rate === rate) return;
 				lastVerified = { element, rate };
 				adoptNativeRate(rate);
 				return rate;
-			} catch {
-				// The current native rate could not be verified.
-			}
+			} catch {}
 		},
 		adoptNativeRate
 	};

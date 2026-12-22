@@ -139,8 +139,6 @@ fn enrolled_key_envelope_and_range_compose() {
         Err(EnrolledEnvelopeError::Mismatch)
     );
 
-    // A separately wrapped key authenticates as an envelope but does not
-    // match the sealer's header commitment. Use a distinct test root/version.
     let wrong_key_context = EnvelopeContext {
         identities: [id(10), id(2), id(3), id(4), id(5), id(6)],
         plaintext_len: plaintext.len() as u64,

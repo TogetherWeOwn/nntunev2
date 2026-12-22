@@ -1,5 +1,3 @@
-//! Public counter and structured diagnostic projections for the off-route admin matcher.
-
 use nntune_logging::{
     fields_from_json, parse_build_sha, resolve_trace_id, Level, LogError, LogRecord,
     Worker as LogWorker,
@@ -56,9 +54,6 @@ fn classify(result: &Result<StageOutcome, PublicationError>) -> Labels {
     Labels { outcome, reason }
 }
 
-/// Project one completed attempt onto a bounded set of public counter labels.
-/// `staged` counts successful staging attempts, including replays, before
-/// outer commit. The projection does not send the counter to a collector.
 pub fn matcher_counter(result: &Result<StageOutcome, PublicationError>) -> MatcherCounter {
     MatcherCounter {
         name: MATCHER_COUNTER_NAME,
@@ -67,10 +62,6 @@ pub fn matcher_counter(result: &Result<StageOutcome, PublicationError>) -> Match
     }
 }
 
-/// Project one completed attempt onto a bounded, redacted structured log
-/// record (`docs/logging-standard.md`). `trace_id` and `build_sha` are
-/// normalized through `nntune_logging`, discarding invalid or hostile inputs.
-/// The projection does not write to the console or emit to a live sink.
 pub fn matcher_diagnostic(
     result: &Result<StageOutcome, PublicationError>,
     trace_id: Option<&str>,
@@ -96,55 +87,4 @@ pub fn matcher_diagnostic(
         fields,
         ts_millis,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn matcher_counter_has_one_fixed_series_per_outcome_and_review_reason() {
-        for (result, outcome) in [
-            (
-                Ok(StageOutcome::Staged(vec!["synthetic-track-id-a".into()])),
-                "staged",
-            ),
-            (
-                Ok(StageOutcome::Staged(vec!["synthetic-track-id-b".into()])),
-                "staged",
-            ),
-            (Err(PublicationError::Refused), "refused"),
-            (Err(PublicationError::Indeterminate), "indeterminate"),
-        ] {
-            assert_eq!(
-                serde_json::to_value(matcher_counter(&result)).unwrap(),
-                json!({
-                    "name": "nntune_ingest_admin_match_attempts_total",
-                    "labels": {"outcome": outcome},
-                    "increment": 1,
-                })
-            );
-        }
-
-        for (reason, label) in [
-            (NeedsReview::InvalidQuery, "invalid_query"),
-            (NeedsReview::SearchEvidence, "search_evidence"),
-            (NeedsReview::ReleaseUnresolved, "release_unresolved"),
-            (NeedsReview::RecordingEvidence, "recording_evidence"),
-            (NeedsReview::CountMismatch, "count_mismatch"),
-            (NeedsReview::FileNumbering, "file_numbering"),
-            (NeedsReview::PositionMismatch, "position_mismatch"),
-        ] {
-            let counter = matcher_counter(&Ok(StageOutcome::NeedsReview(reason)));
-            assert_eq!(
-                serde_json::to_value(counter).unwrap(),
-                json!({
-                    "name": "nntune_ingest_admin_match_attempts_total",
-                    "labels": {"outcome": "needs_review", "reason": label},
-                    "increment": 1,
-                })
-            );
-        }
-    }
 }

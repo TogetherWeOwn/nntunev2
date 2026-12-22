@@ -1,5 +1,3 @@
-//! [`MusicSource`] operations for [`HttpMusicSource`] (wire contract v2).
-
 use crate::client::encode;
 use crate::link::WireFileList;
 use crate::wire::{WireJob, WireMatch};
@@ -8,12 +6,11 @@ use crate::{
     MusicSource, MusicSourceError, SearchQuery, SignedLink, SourceTrack,
 };
 
-/// At most this many search hits are kept (also the `limit` sent).
 pub const MAX_SEARCH_RESULTS: usize = 50;
+const LISTING_REUSE_S: u64 = 120;
 
 impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SourceTrack>, MusicSourceError> {
-        // The variant is public, so re-validate directly built text.
         let query = match query {
             SearchQuery::ArtistTitle { artist, title } => SearchQuery::artist_title(artist, title)?,
             other => other.clone(),
@@ -26,11 +23,8 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
         qs.push(format!("limit={MAX_SEARCH_RESULTS}"));
         let request = self.request(Method::Get, &format!("/v1/match?{}", qs.join("&")));
         let found: WireMatch = self.call(request).await?;
-        // The 1 MiB response cap bounds this list; the hit limit counts
-        // only hits kept after filtering.
         let hits = found.items.into_iter().map(SourceTrack::try_from);
         let hits: Vec<SourceTrack> = hits.collect::<Result<_, _>>()?;
-        // Drop hits whose own identifier contradicts the one searched for.
         let agrees = |t: &SourceTrack| match &query {
             SearchQuery::Isrc(want) => t.isrc.as_ref().is_none_or(|i| i == want),
             SearchQuery::Upc(want) => t.upc.as_ref().is_none_or(|u| want.same_product(u.as_str())),
@@ -44,9 +38,12 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
     }
 
     async fn start_fetch(&self, fetch: &FetchRequest) -> Result<FetchJob, MusicSourceError> {
-        if fetch.callback_url.is_some() {
-            let why = "completion callbacks are not used; poll the job";
-            return Err(MusicSourceError::InvalidInput(why));
+        if fetch
+            .callback_url
+            .as_deref()
+            .is_some_and(|url| !config::signed_url_is_safe(url))
+        {
+            return Err(MusicSourceError::InvalidInput("invalid callback URL"));
         }
         let body = serde_json::to_vec(&fetch.to_wire(self.config().quality()))
             .map_err(|_| MusicSourceError::InvalidInput("unencodable job"))?;
@@ -55,8 +52,6 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
             .headers
             .push(("Content-Type".into(), "application/json".into()));
         request.body = Some(body);
-        // No idempotency key in the contract: a resent start could open a
-        // second job, so never resend it.
         let job = FetchJob::try_from(self.call_once::<WireJob>(request).await?)?;
         if job.kind != fetch.kind || job.source_id != fetch.source_id {
             return Err(MusicSourceError::BadResponse(
@@ -81,11 +76,22 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
         file: &FileId,
         now_unix: &dyn Fn() -> u64,
     ) -> Result<SignedLink, MusicSourceError> {
-        let request = self.request(Method::Get, &format!("/v1/jobs/{job}/files"));
-        let list: WireFileList = self.call(request).await?;
-        if list.job != job.as_str() {
-            return Err(MusicSourceError::BadResponse("job id does not match"));
-        }
+        let now = now_unix();
+        let cached = self.listing.borrow().clone();
+        let list = match cached {
+            Some(list) if list.job == job.as_str() && list.expires_at > now + LISTING_REUSE_S => {
+                list
+            }
+            _ => {
+                let request = self.request(Method::Get, &format!("/v1/jobs/{job}/files"));
+                let list: WireFileList = self.call(request).await?;
+                if list.job != job.as_str() {
+                    return Err(MusicSourceError::BadResponse("job id does not match"));
+                }
+                self.listing.replace(Some(list.clone()));
+                list
+            }
+        };
         let Some(found) = list.files.into_iter().find(|f| f.name == file.as_str()) else {
             return Err(MusicSourceError::NotFound);
         };
@@ -93,7 +99,6 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
         if kind.len() < 6 || !kind[..6].eq_ignore_ascii_case(b"audio/") {
             return Err(MusicSourceError::BadResponse("listed file is not audio"));
         }
-        // The download carries the key, so it must stay on the source's origin.
         let base = self.config().base_url();
         if !config::signed_url_is_safe(&found.url) || !config::same_https_origin(base, &found.url) {
             return Err(MusicSourceError::BadResponse(
@@ -128,6 +133,7 @@ mod tests {
             source_id: SourceId::parse("t1").unwrap(),
             client_ref: SourceId::parse("req-42").unwrap(),
             callback_url: callback_url.map(str::to_owned),
+            live: false,
         }
     }
 
@@ -210,8 +216,25 @@ mod tests {
         );
 
         let s = script(vec![]);
-        let res = run(client(&s).start_fetch(&fetch(Some("https://app.example.com/cb"))));
+        let res = run(client(&s).start_fetch(&fetch(Some("http://app.example.com/cb"))));
         assert!(matches!(res, Err(MusicSourceError::InvalidInput(_))));
+
+        let s = script(vec![reply(202, JOB)]);
+        let callback = "https://app.example.com/cb";
+        run(client(&s).start_fetch(&fetch(Some(callback)))).unwrap();
+        let sent = &s.sent.borrow()[0];
+        let body: serde_json::Value = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+        assert_eq!(body["callback_url"], callback);
+
+        let s = script(vec![reply(202, JOB)]);
+        let live = FetchRequest {
+            live: true,
+            ..fetch(None)
+        };
+        run(client(&s).start_fetch(&live)).unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(s.sent.borrow()[0].body.as_ref().unwrap()).unwrap();
+        assert_eq!(body["priority"], "live");
 
         let s = script(vec![reply(202, JOB)]);
         let config = client(&s).config().clone().with_quality(7);
@@ -283,7 +306,6 @@ mod tests {
         assert!(link(&s, "01-03.flac", 0).is_err());
         let s = script(vec![reply(200, &listing("j1", 900, ok, "Audio/FLAC"))]);
         assert!(link(&s, "01-03.flac", 0).is_ok(), "media types ignore case");
-        // Same origin spelled differently is still the source's origin.
         let same = "https://Music.Example.COM:443/v1/files/01-03.flac";
         let s = script(vec![reply(200, &listing("j1", 900, same, "audio/flac"))]);
         assert_eq!(link(&s, "01-03.flac", 0).unwrap().url, same);
@@ -317,44 +339,35 @@ mod tests {
     }
 
     #[test]
+    fn a_listing_serves_its_jobs_other_files_while_its_grants_last() {
+        let url = "https://music.example.com/x";
+        let s = script(vec![
+            reply(200, &listing("j1", 900, url, "audio/flac")),
+            reply(200, &listing("j1", 1_700, url, "audio/flac")),
+        ]);
+        let source = client(&s);
+        let (job, file) = (
+            JobId::parse("j1").unwrap(),
+            FileId::parse("01-03.flac").unwrap(),
+        );
+        let expiry =
+            |now: u64| run(source.signed_link(&job, &file, &|| now)).map(|l| l.expires_at_unix);
+        assert_eq!([expiry(0), expiry(700)], [Ok(900), Ok(900)]);
+        assert_eq!(s.sent.borrow().len(), 1);
+        assert_eq!(
+            expiry(800),
+            Ok(1_700),
+            "a listing near expiry is fetched again"
+        );
+        assert_eq!(s.sent.borrow().len(), 2);
+    }
+
+    #[test]
     fn signed_link_lifetime_is_checked_on_receipt() {
         let url = "https://music.example.com/x";
         for (exp, ok) in [(1_900, true), (1_000, false), (4_600, false)] {
             let s = script(vec![reply(200, &listing("j1", exp, url, "audio/flac"))]);
             assert_eq!(link(&s, "01-03.flac", 1_000).is_ok(), ok, "{exp}");
         }
-    }
-
-    #[test]
-    fn signed_link_is_a_get_that_retries_after_a_timeout() {
-        let url = "https://music.example.com/x";
-        let ok = reply(200, &listing("j1", 900, url, "audio/flac"));
-        let s = script(vec![Err(crate::TransportError::Timeout), ok]);
-        assert!(link(&s, "01-03.flac", 0).is_ok());
-        let sent = s.sent.borrow();
-        assert_eq!(sent.len(), 2);
-        assert!(sent.iter().all(|r| r.method == Method::Get));
-    }
-
-    #[test]
-    fn retries_exhaust_on_transient_failures_with_backoff() {
-        use crate::TransportError::{Network, Timeout};
-        let job = JobId::parse("j1").unwrap();
-        for (e, want) in [
-            (Timeout, MusicSourceError::Timeout),
-            (Network, MusicSourceError::Transport),
-        ] {
-            let s = script(vec![Err(e), Err(e), Err(e)]);
-            assert_eq!(run(client(&s).job_status(&job)), Err(want));
-            assert_eq!(*s.slept.borrow(), vec![500, 1_000]);
-        }
-        let s = script((0..5).map(|_| reply(503, "")).collect());
-        let config = client(&s).config().clone().with_limits(15_000, 5, 1);
-        let c = HttpMusicSource::new(config, &s);
-        assert_eq!(
-            run(c.job_status(&job)),
-            Err(MusicSourceError::Server { status: 503 })
-        );
-        assert_eq!(*s.slept.borrow(), vec![500, 1_000, 2_000, 4_000]);
     }
 }

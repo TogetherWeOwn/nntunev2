@@ -1,11 +1,3 @@
-/**
- * WebAuthn wire-format helpers shared by the signup and login pages.
- *
- * The API speaks base64url (no padding); the `navigator.credentials` API
- * wants raw bytes (`BufferSource`). Centralized here so both pages decode
- * identically and send portable JSON in browsers with or without `toJSON()`.
- */
-
 export interface CredentialDescriptorJSON {
 	id: string;
 	type?: PublicKeyCredentialType;
@@ -33,7 +25,6 @@ export interface AuthenticationOptionsJSON {
 	extensions?: AuthenticationExtensionsClientInputs;
 }
 
-/** Decode canonical, unpadded base64url to raw bytes. */
 export function decodeBase64Url(value: string): Uint8Array<ArrayBuffer> {
 	if (typeof value !== 'string' || /[^A-Za-z0-9_-]/.test(value)) throw new TypeError('Invalid base64url');
 	const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
@@ -43,7 +34,6 @@ export function decodeBase64Url(value: string): Uint8Array<ArrayBuffer> {
 	return bytes;
 }
 
-/** Encode an ArrayBuffer or view as unpadded base64url. */
 export function encodeBase64Url(value: ArrayBuffer | ArrayBufferView): string {
 	const bytes =
 		value instanceof ArrayBuffer
@@ -54,16 +44,6 @@ export function encodeBase64Url(value: ArrayBuffer | ArrayBufferView): string {
 	return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-/**
- * Build API JSON creation options from the Worker's `register/start`
- * response (`{challenge, user_id, rp_id}`). The server deliberately returns
- * only these three fields; the client assembles the full WebAuthn options
- * (algorithms the server verifies: ES256 and EdDSA; `none` attestation,
- * which the server accepts). Shape pinned by
- * `workers/api/tests/fixtures/api-web-contract.json`.
- * The public user_id is not an authenticator handle. Generate a fresh handle
- * for every creation attempt, including retries with the same challenge.
- */
 export function toRegistrationOptions(
 	challenge: string,
 	rpId: string,
@@ -88,12 +68,6 @@ export function toRegistrationOptions(
 	};
 }
 
-/**
- * Convert API JSON creation options into browser options, requiring
- * discoverable credentials and user verification (PIN/biometric). The Worker
- * rejects any ceremony whose authenticatorData lacks the UV flag, so the
- * browser is asked for it up front instead of failing after the tap.
- */
 export function toCreationOptions(
 	options: RegistrationOptionsJSON
 ): PublicKeyCredentialCreationOptions {
@@ -112,11 +86,6 @@ export function toCreationOptions(
 	};
 }
 
-/**
- * Convert API JSON request options; omitted allowCredentials enables
- * usernameless login. User verification is always required (see
- * `toCreationOptions`); a caller-supplied weaker value is overridden.
- */
 export function toRequestOptions(
 	options: AuthenticationOptionsJSON
 ): PublicKeyCredentialRequestOptions {
@@ -198,7 +167,6 @@ function decodeField(value: string, maxBytes: number): Uint8Array<ArrayBuffer> {
 }
 
 function decodeChallenge(value: string): Uint8Array<ArrayBuffer> {
-	// Accept correctly padded challenges at this boundary for existing callers.
 	if (typeof value === 'string' && value.length <= 44 && value.length % 4 === 0) {
 		value = value.replace(/={1,2}$/, '');
 	}

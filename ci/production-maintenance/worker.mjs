@@ -1,4 +1,3 @@
-// Rollback target for the first web promotion. Serve no app content or assets.
 export default {
   fetch: () => new Response('NNTune is temporarily unavailable.\n', {
     status: 503,

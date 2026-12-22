@@ -1,5 +1,3 @@
-"""Synthetic token contract checks with a fake HTTPS transport."""
-
 import contextlib
 import io
 import os

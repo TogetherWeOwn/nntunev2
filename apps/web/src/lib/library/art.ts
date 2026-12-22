@@ -1,18 +1,40 @@
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const COLOR = /^#[0-9a-f]{6}$/;
 
-export function catalogueArt(kind: 'release' | 'artist', id: unknown, value: unknown): string | null {
-	if (typeof id !== 'string' || !MBID.test(id)) return null;
-	const path = kind === 'release' ? `/v1/releases/${id}/art` : `/v1/artists/${id}/image`;
-	if (path === value) return path;
-	if (typeof value !== 'string' || !URL.canParse(value)) return null;
+export const ART_SIZES = [250, 500, 1200] as const;
+export type ArtSize = (typeof ART_SIZES)[number];
+export type ArtKind = 'release' | 'release-group' | 'artist';
+
+export function artUrl(kind: ArtKind, id: unknown, size: ArtSize = 500): string | null {
+	return typeof id === 'string' && MBID.test(id) ? `/v1/art/${kind}/${id.toLowerCase()}/${size}` : null;
+}
+
+export const artAt = (path: string | null, size: ArtSize) => path && path.replace(/\/\d+$/, `/${size}`);
+
+export const artSrcset = (src: string) => /^\/v1\/art\/[a-z-]+\/[a-f0-9-]{36}\/\d+$/.test(src)
+	? ART_SIZES.map((size) => `${artAt(src, size)} ${size}w`).join(', ') : undefined;
+
+export function catalogueArt(kind: ArtKind, id: unknown, value: unknown): string | null {
+	const path = artUrl(kind, id);
+	if (!path || typeof value !== 'string') return null;
+	const lowered = String(id).toLowerCase();
+	if (value.toLowerCase() === (kind === 'artist' ? `/v1/artists/${lowered}/image` : `/v1/${kind === 'release' ? 'releases' : 'release-groups'}/${lowered}/art`)) return path;
+	if (!URL.canParse(value)) return null;
 	const url = new URL(value);
-	const trusted = ['https://art.nntune.com', 'https://stream-staging.nntune.com'].includes(url.origin);
-	return trusted && !url.username && !url.password && !url.search && !url.hash &&
-		url.pathname === `/v1/art/${kind}/${id.toLowerCase()}/500` ? path : null;
+	const trusted = ['https://art.nntune.com', 'https://stream.nntune.com', 'https://stream-staging.nntune.com']
+		.includes(url.origin);
+	return trusted && !url.username && !url.password && !url.search && !url.hash && url.pathname === path ? path : null;
 }
 
-export function libraryArt(item: Record<string, unknown>, size: 250 | 500 | 1200): string | null {
-	if (typeof item.art_url !== 'string' || item.art_url.startsWith('/')) return null;
-	const path = catalogueArt('release', item.release_mbid, item.art_url);
-	return path && `${path}?size=${size}`;
+const RELEASE_ART = /^\/v1\/releases\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/art$/i;
+
+export function albumArt(group: unknown, release: unknown, value: unknown): string | null {
+	const shown = typeof value === 'string' ? RELEASE_ART.exec(value)?.[1] : undefined;
+	return catalogueArt('release-group', group, value) ?? catalogueArt('release', shown ?? release, value);
 }
+
+export function libraryArt(item: Record<string, unknown>, size: ArtSize): string | null {
+	return artAt(catalogueArt('release', item.release_mbid, item.art_url), size);
+}
+
+export const artColor = (value: unknown) => (typeof value === 'string' && COLOR.test(value) ? value : null);

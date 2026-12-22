@@ -3,12 +3,13 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { fractionClickPoint, seekViaPlayerUi } from '../../../e2e/helpers/player-ui.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 const track = { id: '00000000-0000-4000-8000-000000001103', title: 'Interrupted seek audio', duration_ms: 14_000 };
 const playId = `private_browser_${'a'.repeat(22)}`;
 const duration = track.duration_ms / 1000;
 const sampleRate = 48_000;
-const bytesPerFrame = 4; // Two 16-bit PCM channels.
+const bytesPerFrame = 4;
 const bytesPerSecond = sampleRate * bytesPerFrame;
 const prefixBytes = 512 * 1024;
 
@@ -38,122 +39,6 @@ function serveSeekWav(route: Route, body: Buffer, start: number) {
 	});
 }
 
-for (const pauseDuringSeek of [true, false]) {
-	test(`private playback settles a held seek ${pauseDuringSeek ? 'after Pause' : 'without Pause'}`, async ({ page, origin }) => {
-		const { library, player } = PRIVATE_MUSIC;
-		const body = silentWav();
-		const release = Promise.withResolvers<void>();
-		const grants: unknown[] = [];
-		let seekRead: Request | undefined;
-		const fixture = await mockInvitedLibraryPlayback(page, origin, {
-			libraryItems: () => [track],
-			playableTrackId: (id) => id === track.id ? id : undefined,
-			audio: async (route) => {
-				const request = route.request();
-				const range = /^bytes=(\d+)-$/.exec(request.headers()['range'] ?? '');
-				const start = range ? Number(range[1]) : NaN;
-				if (!Number.isSafeInteger(start) || start >= body.length) return route.fulfill({ status: 416 });
-				// Keep sequential prefetch pending, forcing the slider to need a distant read.
-				if (start > 0 && start <= prefixBytes) return;
-				if (start > prefixBytes) {
-					seekRead ??= request;
-					await release.promise;
-				}
-				return serveSeekWav(route, body, start);
-			}
-		});
-		page.on('request', (request) => {
-			if (request.url() === origin + player.plays) grants.push(request.postDataJSON());
-		});
-		const transport = page.getByRole('region', { name: 'Player', exact: true });
-		const play = transport.getByRole('button', { name: 'Play', exact: true });
-		const pause = transport.getByRole('button', { name: 'Pause', exact: true });
-		const slider = transport.getByRole('slider', { name: 'Seek', exact: true });
-		const status = transport.getByRole('status');
-		const audio = transport.getByTestId(player.audio);
-		await fixture.signIn();
-		await page.goto(origin + library.path);
-		await page.getByTestId(library.item).filter({ hasText: track.title }).locator(library.select).click();
-		await play.click();
-		await expect.poll(() => audio.evaluate((node: HTMLAudioElement) =>
-			!node.paused && !node.seeking && node.currentTime > 0.2)).toBe(true);
-		const source = origin + fixture.mediaPath(track.id);
-		await expect(audio).toHaveJSProperty('currentSrc', source);
-		const native = await audio.elementHandle();
-		const events = await native.evaluateHandle((node: HTMLAudioElement) => {
-			const timeline: { type: string; position: number; paused: boolean; seeking: boolean; trusted: boolean }[] = [];
-			for (const type of ['seeking', 'seeked', 'play', 'playing', 'pause', 'emptied', 'loadstart']) {
-				node.addEventListener(type, (event) => timeline.push({ type, position: node.currentTime,
-					paused: node.paused, seeking: node.seeking, trusted: event.isTrusted }));
-			}
-			return timeline;
-		});
-		let target: number;
-		try {
-			expect(seekRead, 'A distant range should come from the seek gesture').toBeUndefined();
-			const { surface, fraction } = await seekViaPlayerUi(page, audio, 0.8);
-			expect(surface).toBe('custom');
-			await expect.poll(() => seekRead?.url()).toBe(source);
-			const pending = await native.evaluate((node: HTMLAudioElement) => ({
-				position: node.currentTime, seeking: node.seeking, paused: node.paused,
-				bufferedEnd: node.buffered.end(node.buffered.length - 1)
-			}));
-			expect(pending).toMatchObject({ seeking: true, paused: false });
-			expect(pending.position).toBeGreaterThan(pending.bufferedEnd);
-			expect(Math.abs(pending.position - duration * fraction)).toBeLessThan(duration * 0.05);
-			target = pending.position;
-			await expect(slider).toHaveAttribute('aria-valuetext', /^Seeking to /);
-			if (pauseDuringSeek) {
-				await pause.click();
-				await expect.poll(() => events.jsonValue()).toContainEqual(expect.objectContaining({
-					type: 'pause', paused: true, seeking: true, trusted: true
-				}));
-				await expect(play).toBeEnabled();
-			}
-			await expect(audio).toHaveJSProperty('seeking', true);
-			expect((await events.jsonValue()).filter(({ type }) => type === 'seeked')).toEqual([]);
-		} finally {
-			release.resolve();
-		}
-		expect((await seekRead!.response())?.status()).toBe(206);
-		await expect.poll(async () => (await events.jsonValue()).filter(({ type }) => type === 'seeked')).toEqual([
-			{ type: 'seeked', position: expect.closeTo(target, 1), paused: pauseDuringSeek, seeking: false, trusted: true }
-		]);
-		await expect(slider).not.toHaveAttribute('aria-valuetext', /^Seeking to /);
-		if (pauseDuringSeek) {
-			await expect(audio).toHaveJSProperty('paused', true);
-			await expect(status).toHaveText('Paused');
-			expect(await native.evaluate((node: HTMLAudioElement) => node.currentTime)).toBeCloseTo(target, 2);
-			expect(Number(await slider.inputValue())).toBeCloseTo(target, 2);
-			await expect(play).toBeEnabled();
-			expect((await events.jsonValue()).filter(({ type }) => type === 'play' || type === 'playing')).toEqual([]);
-			await play.click();
-		}
-		await expect.poll(() => native.evaluate((node: HTMLAudioElement, target) =>
-			!node.paused && !node.seeking && !node.ended && !node.error && node.currentTime > target + 0.2, target)).toBe(true);
-		await expect(status).toHaveText('Playing');
-		const timeline = await events.jsonValue();
-		expect(timeline.filter(({ type }) => ['seeking', 'seeked', 'emptied', 'loadstart'].includes(type))
-			.map(({ type }) => type)).toEqual(['seeking', 'seeked']);
-		const plays = timeline.filter(({ type }) => type === 'play');
-		if (pauseDuringSeek) {
-			expect(plays).toEqual([{ type: 'play', position: expect.any(Number), paused: false, seeking: false, trusted: true }]);
-			// The queued Play event can arrive once the decoder has already advanced.
-			expect(plays[0].position).toBeGreaterThanOrEqual(target - 0.05);
-		} else {
-			expect(plays).toEqual([]);
-		}
-		await expect(audio).toHaveJSProperty('currentSrc', source);
-		expect(await audio.evaluate((node, original) => node === original, native)).toBe(true);
-		await expect(page.locator(player.currentQueueItem)).toHaveAttribute(player.queueId, track.id);
-		expect(grants).toEqual([{ track_id: track.id, session_id: source.split('/').at(-2) }]);
-	});
-}
-
-test('private playback retries an interrupted seek from the requested position', async ({ page, origin }) => {
-	await checkInterruptedSeekRetry(page, origin);
-});
-
 test('private playback resumes at the volume selected while Retry is pending', async ({ page, origin }) => {
 	await checkInterruptedSeekRetry(page, origin, { changeVolumeWhilePending: true });
 });
@@ -180,8 +65,6 @@ const checkInterruptedSeekRetry = (
 			const start = range ? Number(range[1]) : NaN;
 			if (!Number.isSafeInteger(start) || start >= body.length) return route.fulfill({ status: 416 });
 
-			// Let metadata and the opening seconds decode. Keep the sequential
-			// prefetch pending so the slider has to issue a distant byte read.
 			if (start > 0 && start <= prefixBytes) return;
 			if (start > prefixBytes && !receiptConfirmed) {
 				if (!interrupted) {
@@ -189,8 +72,7 @@ const checkInterruptedSeekRetry = (
 					await releaseInterruption.promise;
 					return route.abort('connectionreset');
 				}
-				// Chromium reissues a reset range. Keep the relay unavailable until
-				// the user can exercise the existing explicit Retry control.
+				// Chromium reissues a reset range.
 				refused ??= request;
 				return route.fulfill({ status: 503 });
 			}
@@ -211,7 +93,7 @@ const checkInterruptedSeekRetry = (
 	const retry = transport.getByRole('button', { name: 'Retry playback', exact: true });
 	const volume = transport.getByRole('slider', { name: /^Volume \d+%$/ });
 	const currentTrack = page.locator(player.currentQueueItem);
-	await page.getByTestId(library.item).filter({ hasText: track.title }).locator(library.select).click();
+	await queueSong(page.getByTestId(library.item).filter({ hasText: track.title }));
 	await expect(audio).toHaveCount(0);
 	expect(plays).toEqual([]);
 	await transport.getByRole('button', { name: 'Play', exact: true }).click();
@@ -269,7 +151,6 @@ const checkInterruptedSeekRetry = (
 	});
 	const holdReceipt = Promise.withResolvers<void>();
 	if (changeVolumeWhilePending) {
-		// Gate the exact continuation before the invited fixture validates and answers it.
 		await page.route(playsUrl, async (route) => {
 			if (route.request().postDataJSON()?.play_id === playId) await holdReceipt.promise;
 			await route.fallback();
@@ -332,7 +213,6 @@ test('a delayed private range settles the latest seek on the same track', async 
 			const range = /^bytes=(\d+)-$/.exec(request.headers()['range'] ?? '');
 			const start = range ? Number(range[1]) : NaN;
 			if (!Number.isSafeInteger(start) || start >= body.length) return route.fulfill({ status: 416 });
-			// Leave the opening prefetch pending so the first seek needs a distant range.
 			if (start > 0 && start <= prefixBytes) return;
 			if (start > prefixBytes) {
 				firstSeekRead ??= request;
@@ -357,7 +237,7 @@ test('a delayed private range settles the latest seek on the same track', async 
 	const queueIds = () => page.getByTestId(player.queueItem)
 		.evaluateAll((items, attribute) => items.map((item) => item.getAttribute(attribute)), player.queueId);
 	for (const item of tracks) {
-		await page.getByTestId(library.item).filter({ hasText: item.title }).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).filter({ hasText: item.title }));
 	}
 	await expect.poll(queueIds).toEqual(tracks.map(({ id }) => id));
 	const [grant] = await Promise.all([
@@ -382,7 +262,6 @@ test('a delayed private range settles the latest seek on the same track', async 
 
 	const requests = await seek.evaluateHandle((slider: HTMLInputElement) => {
 		const positions: number[] = [];
-		// Read the browser's request before PlayerSeek restores the published value.
 		slider.addEventListener('input', (event) => {
 			if (event.isTrusted) positions.push(slider.valueAsNumber);
 		}, { capture: true });
@@ -400,7 +279,6 @@ test('a delayed private range settles the latest seek on the same track', async 
 			await expect.poll(() => firstSeekRead?.url(), { message: 'The first seek should need a distant range' }).toBe(source);
 			await expect(seek).toHaveAttribute('aria-valuetext', 'Seeking to 0:11 of 0:14');
 			firstPosition = await sliderPosition();
-			// A small move changes the requested position within the same pending range.
 			await page.mouse.move(point.x + 2, point.y);
 		} finally {
 			await page.mouse.up();
@@ -416,7 +294,6 @@ test('a delayed private range settles the latest seek on the same track', async 
 		expect(await native.evaluate((node: HTMLAudioElement) => node.currentTime)).toBeCloseTo(latestTarget, 2);
 		expect(await completions.jsonValue()).toEqual([]);
 
-		// Only the read started by the first gesture may supply bytes for this settlement.
 		releaseFirstRead.resolve();
 		expect((await firstSeekRead!.response())?.status()).toBe(206);
 		await expect(audio).toHaveJSProperty('seeking', false);

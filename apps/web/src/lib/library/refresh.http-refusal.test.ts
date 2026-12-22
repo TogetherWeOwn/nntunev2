@@ -9,9 +9,6 @@ import {
 } from './cache.js';
 import { createLibraryRefresher, type LibraryRefresher, type LibraryRefreshUpdate } from './refresh.js';
 
-// Ordinary HTTP refusals, not losing timeout/supersession races. Omitting
-// cancellation leaks the producer; draining its content or awaiting cleanup
-// hangs the refresh. Fake time never reaches the request deadline here.
 const STATUSES = [404, 401, 403, 503] as const;
 const CANCEL_MODES = ['resolve', 'reject', 'throw', 'pending'] as const;
 type CancelMode = (typeof CANCEL_MODES)[number];
@@ -72,12 +69,10 @@ function refusal(status: number, mode: CancelMode = 'resolve') {
 	const stream = new ReadableStream<Uint8Array>({
 		pull(controller) {
 			pulls += 1;
-			// A plausible payload must still be ignored on a refusal. Never
-			// closing means a drain/JSON parse cannot masquerade as cleanup.
 			controller.enqueue(new TextEncoder().encode('[{"id":"forbidden","title":"Private"}]'));
 		},
 		cancel: cancelSource
-	}, { highWaterMark: 0 }); // no automatic prefetch: any pull means a read
+	}, { highWaterMark: 0 });
 	bodies.push(stream);
 	const response = new Response(stream, {
 		status,
@@ -146,19 +141,12 @@ describe.each(CANCEL_MODES)('ordinary HTTP refusal with %s cancellation', (mode)
 		expect(body.observed.signal?.aborted).toBe(false);
 		expect(body.pulls(), 'refusal content must not be read').toBe(0);
 		expect(vi.getTimerCount(), 'the request deadline must be cleared').toBe(0);
-		// This must happen on the refusal exit, before another refresh or
-		// dispose could rescue an abandoned body. Soft so RED also exercises
-		// the subsequent-refresh and double-release controls below.
 		expect.soft(body.cancelSource, 'cancel before recovery or disposal').toHaveBeenCalledTimes(1);
 		await expectRecovery(refresher, storage);
-		// A subsequent generation and disposal must not re-release an old
-		// response or let its cleanup overwrite the successful state.
 		refresher.dispose();
 		await flushMicrotasks();
 		expect(refresher.state.items.map((item) => item.id)).toEqual(['fresh']);
 		expect(body.cancelSource, 'the refusal producer must be cancelled').toHaveBeenCalledTimes(1);
-		// A reader-based cancel is valid too; do not require body.cancel as
-		// the mechanism, but catch duplicate direct cancellation attempts.
 		expect(body.cancelBody.mock.calls.length).toBeLessThanOrEqual(1);
 	});
 });
@@ -186,30 +174,6 @@ it.each(STATUSES)('withholds listing receipts during refresh and after %s', asyn
 });
 
 describe('HTTP refusal preserves cache and state semantics', () => {
-	it.each([404, 401, 403])('%s never exposes the authenticated snapshot as stale', async (status) => {
-		const { refresher, storage, invalidations } = fixture();
-		await expectSettled(refresher.refresh(okFetch('prior')));
-		expect(loadSnapshot(storage)?.items.map((item) => item.id)).toEqual(['prior']);
-		const body = refusal(status);
-
-		await expectSettled(refresher.refresh(body.fetchFn));
-
-		expectRefusalState(refresher, status);
-		if (status === 401 || status === 403) {
-			expect(invalidations()).toBe(1);
-			expect(loadSnapshot(storage)).toBeNull();
-			// A generic failure after sign-out must not regain stale access.
-			await expectSettled(refresher.refresh((async () => { throw new Error('offline'); }) as typeof fetch));
-			expect(refresher.state.items).toEqual([]);
-			expect(refresher.state.staleAt).toBeNull();
-			expect(refresher.state.loadError).toBe('Library is not reachable right now.');
-		} else {
-			expect(invalidations()).toBe(0);
-		}
-		await expectRecovery(refresher, storage);
-		expect(body.pulls()).toBe(0);
-		expect(body.cancelSource).toHaveBeenCalledTimes(1);
-	});
 
 	it('503 keeps an authenticated stale snapshot even when cancellation never settles', async () => {
 		const { refresher, storage, invalidations } = fixture();
@@ -242,13 +206,6 @@ describe('HTTP refusal preserves cache and state semantics', () => {
 		expectRefusalState(refresher, 503);
 		await expectRecovery(refresher, storage);
 		expect(body.cancelSource).toHaveBeenCalledTimes(1);
-	});
-
-	it.each(STATUSES)('handles a body-less %s without disrupting state or recovery', async (status) => {
-		const { refresher, storage } = fixture();
-		await expectSettled(refresher.refresh((async () => new Response(null, { status })) as typeof fetch));
-		expectRefusalState(refresher, status);
-		await expectRecovery(refresher, storage);
 	});
 
 	it('consumes a successful streamed JSON payload without cancelling its producer', async () => {

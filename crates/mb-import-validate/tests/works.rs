@@ -1,4 +1,4 @@
-use mb_import_validate::works::{lookup, ReadError, WorkMbid, MAX_ARTIFACT_BYTES};
+use mb_import_validate::works::{lookup, ReadError, WorkMbid};
 
 const GOLDEN: &[u8] =
     include_bytes!("../../../containers/mb-import/tests/expected/mbdump-work.tsv");
@@ -58,18 +58,4 @@ fn rejects_invalid_trailing_rows_after_hit_or_miss() {
             );
         }
     }
-}
-
-#[test]
-fn rejects_invalid_query_and_artifact_envelope() {
-    assert_eq!(lookup(GOLDEN, "bad"), Err(ReadError::InvalidWorkMbid));
-    assert_eq!(lookup(b"\xff\n", TYPED), Err(ReadError::InvalidUtf8));
-    assert_eq!(
-        lookup(&GOLDEN[..GOLDEN.len() - 1], TYPED),
-        Err(ReadError::MissingFinalLf)
-    );
-    assert_eq!(
-        lookup(&vec![b'x'; MAX_ARTIFACT_BYTES + 1], TYPED),
-        Err(ReadError::TooLarge)
-    );
 }

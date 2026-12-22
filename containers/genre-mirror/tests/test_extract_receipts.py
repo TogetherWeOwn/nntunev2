@@ -1,15 +1,16 @@
-"""Synthetic tests for offline extract provenance receipts."""
-
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 MIRROR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(MIRROR))
+import extract_receipts
 from extract_receipts import FILES, MAX_ROWS, verify_receipts
 from synthetic_resolver import resolve_fixture_extract
 
@@ -108,7 +109,6 @@ class ReceiptTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_fixture_extract(b"{}", self.directory, config)
 
-        # A matching self-declared receipt is not proof of fixture provenance.
         name = "artist_genres.jsonl"
         path = self.directory / name
         raw = path.read_bytes().replace(b"Q101", b"Q103")
@@ -128,6 +128,30 @@ class ReceiptTests(unittest.TestCase):
         path.symlink_to(self.directory / FILES[1])
         with self.assertRaises(ValueError):
             verify_receipts(self.directory)
+
+    def test_fallback_without_dir_fd_refuses_swapped_files_and_directory(self):
+        real_open, real_verify, target = os.open, extract_receipts._verify_receipts, self.directory / FILES[0]
+
+        def swap_then_open(path, *args, **kwargs):
+            if path == target:
+                swap = target.with_name("swap")
+                swap.write_bytes(target.read_bytes())
+                swap.replace(target)
+            return real_open(path, *args, **kwargs)
+
+        def verify_then_swap(directory):
+            result = real_verify(directory)
+            self.directory.rename(self.directory.with_name("moved"))
+            self.directory.mkdir()
+            return result
+
+        with patch.object(os, "supports_dir_fd", set()):
+            verify_receipts(self.directory)
+            with patch.object(os, "open", swap_then_open), self.assertRaisesRegex(ValueError, "regular file"):
+                verify_receipts(self.directory)
+            with patch.object(extract_receipts, "_verify_receipts", verify_then_swap), \
+                    self.assertRaisesRegex(ValueError, "directory changed"):
+                verify_receipts(self.directory)
 
 
 if __name__ == "__main__":

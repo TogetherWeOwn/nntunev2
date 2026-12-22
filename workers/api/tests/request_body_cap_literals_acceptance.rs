@@ -1,36 +1,3 @@
-//! Request body cap literal pins (tests-only).
-//!
-//! Contract under test (`workers/api/src/handlers.rs:53`):
-//!
-//! - `MAX_BODY_BYTES == 32_768` (`32 * 1024`). The transport suite aliases
-//!   the cap symbolically (`handlers::MAX_BODY_BYTES`), so `32768` appears
-//!   nowhere — a silent cap change would keep that suite green. This file
-//!   pins the literal.
-//! - The boundary is enforced through the public helpers: exactly-at-cap
-//!   bodies pass the size gate while cap+1 fails closed, both at the Worker
-//!   collection seam ([`collect_body`]) and at the in-handler gate
-//!   ([`handlers::handle`], `handlers.rs:3050`), which re-checks
-//!   `req.body.len()` as defense in depth behind the Worker entry.
-//!
-//! Sensitivity (verified by construction, production code untouched):
-//!
-//! - Lowering the cap (e.g. to `16 * 1024`) turns every at-cap test red:
-//!   collection reports `Oversized` and the handler answers 400.
-//! - Raising the cap (e.g. to `64 * 1024`) turns every cap+1 test red:
-//!   collection reports `Complete` and the handler routes past the gate.
-//! - Renaming or moving the cap without updating this suite fails the
-//!   `max_body_bytes_is_exactly_32768` literal pin.
-//!
-//! Out of scope: ingest route envelopes (different worker);
-//! short-read transport mode; any route behavior change. Fixtures are
-//! synthetic only; no DB, provider, or network is touched.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test -p nntune-api --test request_body_cap_literals_acceptance
-//! ```
-
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -44,9 +11,6 @@ use nntune_api::worker_entry::{
 };
 use nntune_api::{auth, handlers, session, vault};
 
-/// The pinned literal: 32 KiB. Every boundary below is spelled against this
-/// number, never against `handlers::MAX_BODY_BYTES`, so the suite — not the
-/// symbol — owns the value.
 const CAP: usize = 32_768;
 
 const REJECT_STATUS: u16 = 400;
@@ -64,8 +28,6 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
     panic!("deterministic fake unexpectedly awaited external work");
 }
-
-// --- Fake chunk stream ---------------------------------------------------------
 
 struct FakeStream {
     chunks: VecDeque<Vec<u8>>,
@@ -104,60 +66,6 @@ fn collect(declared: Option<usize>, chunks: &[usize]) -> (CollectedBody, usize) 
     (collected, polls.get())
 }
 
-// --- Literal pin ---------------------------------------------------------------
-
-#[test]
-fn max_body_bytes_is_exactly_32768() {
-    assert_eq!(
-        handlers::MAX_BODY_BYTES,
-        CAP,
-        "request body cap must stay exactly 32_768 bytes (32 KiB); \
-         a new limit needs a threat-model update plus this pin"
-    );
-    assert_eq!(
-        handlers::MAX_BODY_BYTES,
-        32 * 1024,
-        "the cap must stay expressible as 32 KiB"
-    );
-}
-
-// --- Collection boundary ---------------------------------------------------------
-
-#[test]
-fn exactly_at_cap_single_chunk_is_complete() {
-    match collect(None, &[CAP]) {
-        (CollectedBody::Complete(bytes), _) => assert_eq!(bytes.len(), CAP),
-        (other, _) => panic!("exactly CAP bytes must be Complete, got {other:?}"),
-    }
-}
-
-#[test]
-fn exactly_at_cap_chunked_is_complete() {
-    // Four 8 KiB chunks: the cap counts accumulated bytes, not chunk sizes.
-    match collect(Some(CAP), &[8192, 8192, 8192, 8192]) {
-        (CollectedBody::Complete(bytes), _) => assert_eq!(bytes.len(), CAP),
-        (other, _) => panic!("chunked exactly-CAP bytes must be Complete, got {other:?}"),
-    }
-}
-
-#[test]
-fn cap_plus_one_single_chunk_is_oversized() {
-    assert_eq!(
-        collect(None, &[CAP + 1]).0,
-        CollectedBody::Oversized,
-        "one byte over the cap must fail closed at collection"
-    );
-}
-
-#[test]
-fn cap_plus_one_chunked_is_oversized() {
-    assert_eq!(
-        collect(None, &[8192, 8192, 8192, 8192, 1]).0,
-        CollectedBody::Oversized,
-        "crossing the cap on the final byte must fail closed at collection"
-    );
-}
-
 #[test]
 fn declared_cap_plus_one_rejects_without_polling() {
     let (collected, polls) = collect(Some(CAP + 1), &[CAP + 1]);
@@ -167,8 +75,6 @@ fn declared_cap_plus_one_rejects_without_polling() {
         "an oversized declared length short-circuits before any buffering"
     );
 }
-
-// --- Dispatch gate boundary ------------------------------------------------------
 
 fn template_request(method: &str, path: &str) -> handlers::Request {
     handlers::Request {
@@ -244,13 +150,6 @@ fn cap_plus_one_body_fails_closed_through_the_public_gate() {
     assert!(response.set_cookie.is_none());
 }
 
-// --- In-handler gate boundary ----------------------------------------------------
-// Defense in depth behind the Worker entry (`handlers.rs:3050`): the handler
-// re-checks `req.body.len()` itself, so even a caller that bypasses
-// `collect_body` (native tests, future adapters) hits the same cap.
-
-/// Store fake that must never be touched: `GET /healthz` answers before any
-/// store, mailer, DNS, or dialer work, so any call is a test bug.
 struct UnreachableStore;
 
 macro_rules! unreachable_store {

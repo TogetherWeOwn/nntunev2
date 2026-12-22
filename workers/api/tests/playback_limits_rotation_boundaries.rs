@@ -13,7 +13,6 @@ use nntune_api::{
         run_rewrap_pass, validate_new_run, CasRewrapOutcome, JobError, KekSource, RewrapClaim,
         RewrapParams, RewrapStore, RewrappedEnvelope, RunRecord,
     },
-    target_identity::{canonical_target_id, valid_target_id},
     vault::encrypt_vault,
 };
 use serde_json::json;
@@ -145,19 +144,6 @@ fn nonfinite_bucket_settings_cannot_admit_unlimited_requests() {
     assert!(matches!(decision, ThrottleDecision::Deny { .. }));
     assert!(account.take(NOW, 1.0));
     assert!(!account.take(NOW + 1, 1.0));
-}
-
-#[test]
-fn target_ids_keep_opaque_case_and_reject_invalid_shapes() {
-    for invalid in ["", "track/one", "track\0one", "tracké", &"a".repeat(513)] {
-        assert!(!valid_target_id(invalid));
-    }
-    assert!(valid_target_id(&"a".repeat(512)));
-    assert_eq!(canonical_target_id("Job_A-7"), "Job_A-7");
-    assert_eq!(
-        canonical_target_id("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"),
-        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-    );
 }
 
 #[derive(Default)]

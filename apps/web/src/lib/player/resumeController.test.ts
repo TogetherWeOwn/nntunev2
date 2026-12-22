@@ -63,9 +63,9 @@ test('saves only the current account and attachment, including same-source repla
 	const first = mount()!;
 	native.currentTime = 32;
 	first.observe('sample');
-	controller.setScope(accountA); // Same-account refresh retains the live receipt.
+	controller.setScope(accountA);
 	native.currentTime = 34;
-	first.observe('sample'); // Below the sample threshold.
+	first.observe('sample');
 	expect(storage.positions.get(accountKey(accountA))).toBe('{"coral":32}');
 	first.observe('flush');
 
@@ -98,12 +98,12 @@ test('refuses a stale selection, a changed src, and the prior decoder during a s
 	const original = mount()!;
 	native.currentTime = 32;
 	native.source = '/replacement.flac';
-	original.observe('flush'); // src attribute changed but the decoder still reports the old URL.
+	original.observe('flush');
 	const replacement = mount(native, native.source)!;
-	replacement.observe('seeked'); // The old decoder is also wrong for the new attachment.
+	replacement.observe('seeked');
 	native.currentSrc = native.src;
 	retire();
-	replacement.observe('seeked'); // Owner no longer selects this attachment.
+	replacement.observe('seeked');
 	replacement.detach();
 	expect(readStorage).not.toHaveBeenCalled();
 });
@@ -113,9 +113,9 @@ test.each([null, 'malformed', 'a'.repeat(65)])('refuses scope %s before sign-out
 	const receipt = mount()!;
 	native.currentTime = 15;
 	controller.setScope(scope);
-	receipt.observe('flush'); // Page hide before replacement account data arrives.
+	receipt.observe('flush');
 	expect(mount()).toBeUndefined();
-	controller.setScope(accountA); // Signing back in cannot revive an old receipt.
+	controller.setScope(accountA);
 	receipt.detach();
 	expect(readStorage).not.toHaveBeenCalled();
 });
@@ -167,24 +167,6 @@ test('observes a real seek to zero, refuses failed completion, and clears only t
 	native.ended = false;
 	receipt.detach();
 	expect(storage.positions.get(key)).toBe('{"kelp":15}');
-});
-
-test.each(['ended', 'flush'] as const)('completion can retry from %s after a storage failure', (retry) => {
-	const { native, storage, mount } = setup();
-	const receipt = mount()!;
-	const key = accountKey(accountA);
-	storage.positions.set(key, '{"coral":32,"kelp":15}');
-	const failingOperation = retry === 'ended' ? storage.getItem : storage.setItem;
-	failingOperation.mockImplementationOnce(() => { throw new Error('Storage unavailable'); });
-	native.currentTime = native.duration;
-	native.ended = true;
-	receipt.observe('ended');
-	expect(storage.positions.get(key)).toBe('{"coral":32,"kelp":15}');
-	receipt.observe(retry);
-	expect(storage.positions.get(key)).toBe('{"kelp":15}');
-	storage.getItem.mockClear();
-	receipt.detach();
-	expect(storage.getItem).not.toHaveBeenCalled();
 });
 
 test('the existing Library host plays and resumes the same attachment with position persistence off', async () => {

@@ -1,6 +1,3 @@
-//! The feed History on the CI step's own template copy of the migrated
-//! `nntune_ci`, which holds the app and mirror schemas side by side.
-
 use nntune_popular_feed::plan::{Candidate, History, Skip};
 use nntune_popular_feed::Entry;
 use serde_json::json;
@@ -16,17 +13,14 @@ const FAILED_JOB: &str = "aaaaaaaa-0000-4000-8000-000000000004";
 const DECLINED: &str = "aaaaaaaa-0000-4000-8000-000000000005";
 const OWNED_ONLY: &str = "aaaaaaaa-0000-4000-8000-000000000006";
 const NEW: &str = "aaaaaaaa-0000-4000-8000-000000000007";
-/// A failed job and a later open request.
 const RETRIED: &str = "aaaaaaaa-0000-4000-8000-000000000008";
 const ISRC_QUEUED: &str = "GBAAA2600001";
 const ISRC_NEW: &str = "GBAAA2600002";
-/// Names a declined recording and a new one.
 const ISRC_AMBIGUOUS: &str = "GBAAA2600003";
 
 async fn connect() -> Client {
     let url = std::env::var("NNTUNE_TEST_DATABASE_URL").expect("the disposable Actions database");
     let mut config: Config = url.parse().unwrap();
-    // The track-requests CI step's URL (numeric loopback); own template copy.
     assert_eq!(config.get_dbname(), Some("nntune_track_requests_ci"));
     config.dbname("nntune_feed_history_ci");
     assert!(config.get_hostaddrs().is_empty());
@@ -37,7 +31,6 @@ async fn connect() -> Client {
     client
 }
 
-/// A whole serialized job, as the store writes it.
 fn job(id: &str, mbid: &str, state: serde_json::Value) -> String {
     let job: FulfilmentJob = serde_json::from_value(json!({
         "request_id": id, "target": {"kind": "recording", "mbid": mbid}, "origin": "human",
@@ -58,7 +51,6 @@ async fn seed(db: &Client) {
     .unwrap();
     let ledger = "INSERT INTO library (idempotency_key, job_id, user_id, recording_mbids) \
                   VALUES ($1, $1, $2, $3)";
-    // Upper case in the ledger still matches.
     let shared = vec![CATALOGUED.to_uppercase()];
     db.execute(ledger, &[&"shared", &None::<&str>, &shared])
         .await
@@ -69,8 +61,6 @@ async fn seed(db: &Client) {
         .unwrap();
     let queued = json!({"state": "queued"});
     let failed = json!({"state": "failed", "reason": "no source"});
-    // Catalogued wins over a job on the same recording. Job MBIDs compare
-    // without case.
     for (n, mbid, state) in [
         (1, QUEUED_JOB.to_uppercase(), queued),
         (2, FAILED_JOB.to_owned(), failed.clone()),
@@ -140,9 +130,7 @@ async fn history_skips_catalogued_queued_and_rejected_recordings() {
         (OPEN_REQUEST, Some(Skip::Queued)),
         (FAILED_JOB, Some(Skip::Rejected)),
         (DECLINED, Some(Skip::Rejected)),
-        // An open request after a failed job is queued, not rejected.
         (RETRIED, Some(Skip::Queued)),
-        // Only a member's own ledger row: the shared catalogue lacks it.
         (OWNED_ONLY, None),
         (NEW, None),
     ];
@@ -150,7 +138,6 @@ async fn history_skips_catalogued_queued_and_rejected_recordings() {
         let got = history.check(&candidate(Some(mbid), None)).await.unwrap();
         assert_eq!(got, want, "{mbid}");
     }
-    // Without a chart MBID the ISRC's one mirror recording is checked.
     let isrc = |i| candidate(None, Some(i));
     assert_eq!(
         history.check(&isrc(ISRC_QUEUED)).await.unwrap(),
@@ -158,9 +145,7 @@ async fn history_skips_catalogued_queued_and_rejected_recordings() {
     );
     assert_eq!(history.check(&isrc(ISRC_NEW)).await.unwrap(), None);
     assert_eq!(history.check(&isrc("GBAAA2600009")).await.unwrap(), None);
-    // An ISRC naming a declined recording and a new one goes to matching.
     assert_eq!(history.check(&isrc(ISRC_AMBIGUOUS)).await.unwrap(), None);
-    // A chart MBID wins over its ISRC; neither passes to matching.
     let both = candidate(Some(NEW), Some(ISRC_QUEUED));
     assert_eq!(history.check(&both).await.unwrap(), None);
     assert_eq!(history.check(&candidate(None, None)).await.unwrap(), None);

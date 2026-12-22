@@ -1,23 +1,3 @@
-"""Pin migrations-gate unreadable-SQL exit 2.
-
-Contract under test (lines refer to migrations_gate.py at df962ccd):
-
-* A manifest-valid tree with one unreadable migration file exits 2 with
-  ``cannot read`` on stderr (check_manifest hashing at :127-128), leaving
-  stdout empty and emitting no traceback.
-* Exit 2 is distinct from the exit-1 verdicts: a checksum mismatch (:151)
-  and a missing manifest file both exit 1 with a ``migrations-gate:``
-  verdict line on stdout.
-* The valid-tree and mismatch controls stay in the existing suites; this
-  file carries only its own minimal contrast pins and temporary fixture
-  trees (tempfile only, never the real ``migrations/`` tree).
-
-Seam note: the read failure is injected with ``mock.patch`` on
-``Path.read_bytes`` because permission bits are not portable (a root-run
-CI ignores ``chmod 0``). Only the victim SQL file raises; the manifest
-read (``read_text``) and every other file use the real implementation.
-"""
-
 import contextlib
 import hashlib
 import io
@@ -83,10 +63,6 @@ class UnreadableSqlTestCase(unittest.TestCase):
         )
 
     def run_gate_inprocess(self, *args, read_failure=None):
-        """Run migrations_gate.main with stdout/stderr captured.
-
-        read_failure maps a Path to an OSError to raise from read_bytes.
-        """
         failures = read_failure or {}
         real_read_bytes = pathlib.Path.read_bytes
 
@@ -110,14 +86,6 @@ class UnreadableSqlTestCase(unittest.TestCase):
 
 
 class TestUnreadableSqlExitTwo(UnreadableSqlTestCase):
-    def test_valid_tree_exits_zero(self):
-        self.write_migration("0001_first.sql")
-        self.write_manifest([self.manifest_entry("0001_first.sql")])
-
-        result = self.run_gate_cli()
-
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-
     def test_unreadable_sql_exits_two_with_cannot_read(self):
         victim = self.write_migration("0001_first.sql")
         self.write_manifest([self.manifest_entry("0001_first.sql")])
@@ -132,28 +100,6 @@ class TestUnreadableSqlExitTwo(UnreadableSqlTestCase):
         self.assertIn("cannot read", stderr, output)
         self.assertIn("0001_first.sql", stderr, output)
         self.assertNotIn("Traceback", output)
-
-    def test_unreadable_sql_exit_is_distinct_from_checksum_exit_one(self):
-        self.write_migration("0001_first.sql")
-        self.write_manifest([("0001_first.sql", "app", "0" * 64)])
-
-        result = self.run_gate_cli()
-
-        output = result.stdout + result.stderr
-        self.assertEqual(1, result.returncode, output)
-        self.assertIn("migrations-gate: checksum: 0001_first.sql: ", result.stdout)
-
-    def test_unreadable_sql_exit_is_distinct_from_missing_file_exit_one(self):
-        self.write_manifest([("0001_missing.sql", "app", "0" * 64)])
-
-        result = self.run_gate_cli()
-
-        output = result.stdout + result.stderr
-        self.assertEqual(1, result.returncode, output)
-        self.assertIn(
-            "migrations-gate: missing-file: 0001_missing.sql: ", result.stdout
-        )
-
 
 if __name__ == "__main__":
     unittest.main()

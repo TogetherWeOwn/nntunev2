@@ -18,7 +18,6 @@ function fakeAudio(overrides: Partial<AudioLike> = {}) {
 
 describe('createPlayback', () => {
 	it('plays only after the pending src update has been flushed', async () => {
-		// Models the race: play() before the flush hits the *old* source.
 		let srcApplied = false;
 		const seenAtPlay: boolean[] = [];
 		const { audio } = fakeAudio({
@@ -40,23 +39,32 @@ describe('createPlayback', () => {
 		expect(seenAtPlay).toEqual([true]);
 	});
 
-	it('swallows a rejected or throwing play() so navigation never breaks', async () => {
-		const rejecting = fakeAudio({ play: () => Promise.reject(new Error('NotSupportedError')) });
-		const throwing = fakeAudio({
-			play: () => {
-				throw new Error('sync failure');
-			}
-		});
-		for (const { audio } of [rejecting, throwing]) {
-			const playback = createPlayback({ audio: () => audio, flush: () => Promise.resolve() });
-			await expect(playback.play()).resolves.toBeUndefined();
-		}
+	it('a pause while play waits for the flush wins: the element never starts', async () => {
+		const { audio, calls } = fakeAudio();
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		const playback = createPlayback({ audio: () => audio, flush: () => gate });
+
+		const pending = playback.play();
+		playback.pause();
+		release();
+		await pending;
+
+		expect(calls).toEqual(['pause']);
 	});
 
-	it('pauses immediately', () => {
+	it('an end whose page handler already started the next play does not cancel it', async () => {
 		const { audio, calls } = fakeAudio();
-		createPlayback({ audio: () => audio, flush: () => Promise.resolve() }).pause();
-		expect(calls).toEqual(['pause']);
+		const element = Object.assign(new EventTarget(), audio, { paused: false });
+		const playback = createPlayback({ audio: () => element, flush: () => Promise.resolve() });
+		let next: Promise<void> | undefined;
+		element.addEventListener('ended', () => { next = playback.play(); });
+
+		await playback.play();
+		element.dispatchEvent(new Event('ended'));
+		await next;
+
+		expect(calls).toEqual(['play', 'play']);
 	});
 
 	it('unload pauses at once, then load()s only after the flush', async () => {
@@ -113,14 +121,7 @@ describe('endedForCurrent', () => {
 	});
 
 	it('ignores a late end from a superseded track', () => {
-		// Queue already moved to the third track; the element still carries
-		// the second track's src until Svelte flushes.
 		const { audio } = fakeAudio({ getAttribute: () => '/api/demo/audio?track=second-signal' });
 		expect(endedForCurrent(audio, '/api/demo/audio?track=third-light')).toBe(false);
-	});
-
-	it('ignores an end once the queue is empty', () => {
-		const { audio } = fakeAudio({ getAttribute: () => '/api/demo/audio' });
-		expect(endedForCurrent(audio, undefined)).toBe(false);
 	});
 });

@@ -1,4 +1,3 @@
-//! Disposable-PostgreSQL controls for private acquisition through Store.
 use super::playback_dispatch::{playback_store, with_playback_account, TRACK};
 use super::{dispatch, disposable_accounts};
 use nntune_api::handlers::{Store, StoreError};
@@ -118,11 +117,9 @@ async fn dispatched_acquisition_faults_withhold_grant_and_distinguish_commit_out
             let client = Rc::new(Cell::new(Some(client)));
             let injected_client = Rc::clone(&client);
             let checkouts = Cell::new(0);
-            // One checkout per Store call, so the fault lands on acquisition only.
             let faulted = unpooled_playback_store_for_postgres_test(move || {
                 let nth = checkouts.get() + 1;
                 checkouts.set(nth);
-                // Session, deletion, holder, subscription, caps and usage precede acquisition.
                 let injected = (nth == 7).then(|| injected_client.take().unwrap());
                 async { match injected { Some(client) => Ok(client), None => playback_client().await } }
             });
@@ -132,7 +129,6 @@ async fn dispatched_acquisition_faults_withhold_grant_and_distinguish_commit_out
             assert!(serde_json::from_str::<Value>(&response.body).unwrap().get("grant").is_none());
         };
 
-        // Fault only this fixture's prospective marks; server-minted play IDs need not be known.
         let tag = format!("df_{}", fx.user.replace('-', ""));
         let rejected = timeout(Duration::from_secs(30), AssertUnwindSafe(async {
             fx.observer.batch_execute(&format!("
@@ -197,7 +193,6 @@ async fn private_delivery_is_hidden_from_history_not_metering() {
         format!("safety_{}_{}_a", std::process::id(), nonce),
         format!("safety_{}_{}_b", std::process::id(), nonce),
     ];
-    // No fixture writes occur until this bounded connection setup succeeds.
     let db = tokio::time::timeout(Duration::from_secs(5), connection())
         .await
         .expect("fixture connection timed out")
@@ -254,10 +249,8 @@ async fn private_delivery_is_hidden_from_history_not_metering() {
         if !boundary.get::<_, bool>(0) || boundary.get::<_, bool>(1) {
             return Err("private mark not committed before metering".into());
         }
-        // Use a strictly later timestamp even when acquisition and delivery share a second.
         let at = (boundary.get::<_, i64>(2).max(boundary.get::<_, i64>(3)) + 1) as u64;
         let month = nntune_api::ledger::period_month_for_timestamp(at);
-        // Only the first, second and foreign grants receive metered bytes.
         for (user, play, bytes) in [
             (&a, "secret", 100_000),
             (&a, "visible", 200_000),
@@ -286,7 +279,6 @@ async fn private_delivery_is_hidden_from_history_not_metering() {
         if billed.get::<_, i64>(0) != 100_000 || billed.get::<_, i64>(1) != 10 {
             return Err("private play ledger values incorrect".into());
         }
-        // Zero-byte activity cannot produce an authoritative meter window.
         if nntune_api::ledger::prepare_play_window(&a, "track", "zero", 0, None, None, at).is_ok() {
             return Err("zero-byte window accepted".into());
         }
@@ -321,7 +313,6 @@ async fn private_delivery_is_hidden_from_history_not_metering() {
         if usage != 30 || row.get::<_, i64>(0) != 30 || row.get::<_, i64>(1) != 300_000 {
             return Err("private and public delivery not both metered".into());
         }
-        // A legacy row can contain seconds but no bytes; it is not history.
         let zero = format!("play:{a}:track:zero");
         db.execute("INSERT INTO public.stream_play_ledger (idempotency_key,user_id,track_id,period_month,stream_seconds,bytes_served,recorded_at) VALUES ($1,$2,'track',$3,1,0,$4)", &[&zero, &a, &month, &(at as i64)]).await.map_err(|e| e.to_string())?;
         let history = store().await?.history_list(&a).await.map_err(|_| "zero-byte history failed")?;

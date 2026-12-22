@@ -1,9 +1,3 @@
-//! Production credential/session helpers on CI's disposable PostgreSQL service.
-//! Run with --features postgres-tests --test credential_session_postgres.
-//! Missing test configuration fails; ordinary unit tests need no database.
-//! Overlap tests pause the real helpers mid-transaction with production-shaped
-//! triggers gated on an advisory lock, and prove each contender is waiting
-//! (pg_stat_activity + pg_blocking_pids) before the pause is released.
 use nntune_api::credential_session_store::{
     insert_native_credential, revoke_sessions_and_native_credentials,
 };
@@ -57,9 +51,8 @@ async fn joined<T>(mut task: JoinHandle<T>) -> T {
     }
 }
 
-// No arbitrary database URLs: wired only to a local throwaway service, never
-// an application or production credential. Checks the driver's effective
-// settings, including `hostaddr`, which the driver dials instead of `host`.
+// Checks the driver's effective settings, including `hostaddr`, which the
+// driver dials instead of `host`.
 fn disposable_config(url: &str) -> Result<Config, &'static str> {
     let config: Config = url.parse().map_err(|_| "invalid test database URL")?;
     if config.get_dbname() != Some("nntune_ci") {
@@ -116,9 +109,6 @@ fn cred(id: &str, user: &str, hmac: &str) -> NativeCredentialRow {
 }
 
 impl Fixture {
-    /// Real migrations 0002 (auth), 0006 (deletion marker) and 0019 (native
-    /// credentials) in a private schema. Users: u1, u2 live; u3 deleting.
-    /// Sessions: s1, s1b (u1 live), sr (u1 revoked), s2 (u2), s3 (u3).
     async fn new() -> Self {
         let url = std::env::var("NNTUNE_TEST_DATABASE_URL")
             .expect("NNTUNE_TEST_DATABASE_URL must name CI's disposable database");
@@ -146,13 +136,6 @@ impl Fixture {
         .await
         .unwrap();
         db.batch_execute(
-            &include_str!("../../../migrations/0037_subsonic_credentials.sql")
-                .replace("SET search_path = public, pg_catalog;", "")
-                .replace("public.", &format!("{schema}.")),
-        )
-        .await
-        .unwrap();
-        db.batch_execute(
             "INSERT INTO users (id,email,created_at) VALUES
                ('u1','one@example.test',1),('u2','two@example.test',1);
              INSERT INTO users (id,email,created_at,deleting_at)
@@ -176,8 +159,6 @@ impl Fixture {
         connect(&self.config, &self.schema).await
     }
 
-    /// Production-shaped trigger on the credential table. `pause` waits on the
-    /// fixture's advisory lock; otherwise it raises (a failing credential write).
     async fn trigger(&self, event: &str, each: &str, pause: bool) {
         let body = if pause {
             format!("PERFORM pg_advisory_xact_lock({});", self.lock_key)
@@ -196,7 +177,6 @@ impl Fixture {
             .unwrap();
     }
 
-    /// A client that holds the advisory lock the pause trigger waits on.
     async fn hold(&self) -> (Client, i32) {
         let client = self.client().await;
         client
@@ -214,7 +194,6 @@ impl Fixture {
             .unwrap();
     }
 
-    /// Bounded wait until `waiter` is in a lock wait that `holder` blocks.
     async fn wait_blocked(&self, waiter: i32, holder: i32) {
         let seen = tokio::time::timeout(Duration::from_secs(8), async {
             loop {
@@ -274,7 +253,6 @@ impl Fixture {
             .collect()
     }
 
-    /// Every row the helpers lock must be immediately lockable by a stranger.
     async fn assert_unlocked(&self) {
         let mut other = self.client().await;
         let tx = other.transaction().await.unwrap();
@@ -326,7 +304,6 @@ async fn mint_persists_full_row_then_revoke_is_scoped_and_sticky() {
     assert_eq!(row.get::<_, Option<i64>>(9), None);
     assert_eq!(row.get::<_, String>(10), "203.0.113.7");
 
-    // A credential revoked earlier keeps its timestamp and is not counted.
     f.db.execute(
         "UPDATE native_rest_credentials SET revoked_at=50 WHERE id='c2'",
         &[],
@@ -344,7 +321,6 @@ async fn mint_persists_full_row_then_revoke_is_scoped_and_sticky() {
     );
     assert_eq!(f.revoked_sessions().await, ["s1", "s1b", "sr"]);
 
-    // Repeat revoke and empty owner are no-ops; later times never overwrite.
     for (owner, at) in [("u1", 900), ("", 900), ("nobody", 900)] {
         let n = revoke_sessions_and_native_credentials(&mut client, owner, at)
             .await
@@ -356,18 +332,6 @@ async fn mint_persists_full_row_then_revoke_is_scoped_and_sticky() {
         vec![rev("c1", 500), rev("c2", 50), live("c3")]
     );
     assert_eq!(f.revoked_sessions().await, ["s1", "s1b", "sr"]);
-}
-
-#[tokio::test]
-async fn revoke_then_mint_is_refused_and_leaves_no_credential() {
-    let f = Fixture::new().await;
-    let mut client = f.client().await;
-    revoke_sessions_and_native_credentials(&mut client, "u1", 500)
-        .await
-        .unwrap();
-    assert!(f.mint("c1", "u1", "h1", "s1").await.is_err());
-    assert!(f.credentials().await.is_empty());
-    f.assert_unlocked().await;
 }
 
 #[tokio::test]
@@ -397,14 +361,12 @@ async fn failed_insert_rolls_back_and_releases_locks() {
     insert_native_credential(&mut client, &cred("c1", "u1", "h1"), "s1")
         .await
         .unwrap();
-    // Duplicate (pepper_version, key_hmac) fails after both fences are held.
     assert!(
         insert_native_credential(&mut client, &cred("c2", "u1", "h1"), "s1")
             .await
             .is_err()
     );
     f.assert_unlocked().await;
-    // The same connection stays usable.
     insert_native_credential(&mut client, &cred("c2", "u1", "h2"), "s1")
         .await
         .unwrap();
@@ -435,71 +397,6 @@ async fn failure_after_session_update_rolls_back_both_updates() {
         .unwrap();
     assert_eq!(n, 1);
     assert_eq!(f.credentials().await, vec![rev("c1", 600)]);
-}
-
-#[tokio::test]
-async fn compatibility_failure_rolls_back_recovery_across_all_credential_surfaces() {
-    let f = Fixture::new().await;
-    f.mint("c1", "u1", "h1", "s1").await.unwrap();
-    f.db.batch_execute(
-        "INSERT INTO subsonic_credentials
-               (user_id,subsonic_username,api_key_hmac,pepper_version,revoked_at) VALUES
-               ('u1','compat_live',repeat('a',64),1,NULL),
-               ('u1','compat_revoked',repeat('b',64),1,to_timestamp(50)),
-               ('u2','compat_foreign',repeat('c',64),1,NULL);
-             CREATE FUNCTION compatibility_revoke_failure() RETURNS trigger LANGUAGE plpgsql AS
-               $$ BEGIN RAISE EXCEPTION 'synthetic compatibility update failure'; END $$;
-             CREATE TRIGGER compatibility_revoke_failure BEFORE UPDATE ON subsonic_credentials
-               FOR EACH STATEMENT EXECUTE FUNCTION compatibility_revoke_failure()",
-    )
-    .await
-    .unwrap();
-    let mut client = f.client().await;
-    assert!(
-        revoke_sessions_and_native_credentials(&mut client, "u1", 500)
-            .await
-            .is_err()
-    );
-    assert_eq!(f.revoked_sessions().await, ["sr"]);
-    assert_eq!(f.credentials().await, vec![live("c1")]);
-    let rows = f.db
-        .query("SELECT subsonic_username, EXTRACT(EPOCH FROM revoked_at)::bigint FROM subsonic_credentials ORDER BY subsonic_username", &[])
-        .await.unwrap();
-    assert_eq!(
-        rows.iter()
-            .map(|r| r.get::<_, Option<i64>>(1))
-            .collect::<Vec<_>>(),
-        vec![None, None, Some(50)]
-    );
-    f.assert_unlocked().await;
-
-    f.db.batch_execute("DROP TRIGGER compatibility_revoke_failure ON subsonic_credentials")
-        .await
-        .unwrap();
-    assert_eq!(
-        revoke_sessions_and_native_credentials(&mut client, "u1", 600)
-            .await
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        revoke_sessions_and_native_credentials(&mut client, "u1", 900)
-            .await
-            .unwrap(),
-        0
-    );
-    assert_eq!(f.revoked_sessions().await, ["s1", "s1b", "sr"]);
-    assert_eq!(f.credentials().await, vec![rev("c1", 600)]);
-    let rows = f.db
-        .query("SELECT subsonic_username, EXTRACT(EPOCH FROM revoked_at)::bigint FROM subsonic_credentials ORDER BY subsonic_username", &[])
-        .await.unwrap();
-    assert_eq!(
-        rows.iter()
-            .map(|r| r.get::<_, Option<i64>>(1))
-            .collect::<Vec<_>>(),
-        vec![None, Some(600), Some(50)]
-    );
-    f.assert_unlocked().await;
 }
 
 #[tokio::test]

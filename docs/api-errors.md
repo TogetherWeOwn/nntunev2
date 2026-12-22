@@ -75,20 +75,26 @@ emit the code.
 | code | HTTP status | retryable | owning worker | meaning |
 | --- | --- | --- | --- | --- |
 | `unauthorized` | 401 | false | api, ingest, stream | Missing, invalid, or expired credentials/session/grant. Deliberately generic: never says which check failed. |
+| `invalid_invite` | 401 | false | api | Signup requires a valid invite. |
 | `reauth_required` | 401 | false | api | Session is valid for ordinary operations but too old for a vault credential change; complete a fresh authentication proof. |
 | `provider_auth_expired` | 401 | false | api, stream | Provider credentials expired; prompts inline credential refresh rather than signing the user out. |
 | `plan_limit_exceeded` | 402 | false | api, ingest, stream | The plan quota (monthly stream hours; the fixed daily ingest guard) is exhausted; upgrade or wait for the period reset. Defined ahead of server-side enforcement so clients can build the upgrade path now. |
 | `subscription_required` | 402 | false | api | Playback requires an active subscription and the account has none current. The body carries `reason`: `never_subscribed` (no subscription ever; → `/pricing`) or `lapsed` (a subscription exists but confers no entitlement; → billing portal), plus `upgrade_url`. Browsing, search, and library remain available in both states — only playback refuses. Subscribing or reactivating changes the answer; retrying unchanged does not. |
 | `forbidden` | 403 | false | api, stream | Authenticated, but the resource belongs to someone else (or the grant names a different track). |
+| `turnstile_required` | 403 | false | api | A Turnstile challenge is required and none valid came with the request (sign-in starts and new play starts, only while the matching admin switch is on). The body adds `site_key`, the public widget key; solve the challenge and send the same request again with the token. |
+| `api_playback_not_approved` | 403 | false | api | `POST /v1/plays` with a member API key while the admin switch for API-key playback is on and an admin has not approved this member. Nothing was started; cookie sessions and plays already running are unaffected. Retrying unchanged does not help. |
 | `not_found` | 404 | false | api, ingest, mb, stream | No such (visible) resource. Invisible private rows are 404, never 403. |
 | `conflict` | 409 | false | api, ingest | The request conflicts with existing state (for example an overlapping invite window or re-posting a failed ingest job inside its replay window). Nothing was accepted; inspect the existing resource instead of retrying unchanged. |
 | `account_deleting` | 409 | false | api | An account the write targets — the caller's own, or an admin write's subject — is being deleted (`users.deleting_at` is set), so the write is fenced off (ADR 0002 rule 3). Nothing was written; do not retry unchanged. |
+| `library_full` | 409 | false | api | A new item cannot be saved because the member already keeps the maximum 500 saved albums, followed artists and saved playlists. Nothing was written; remove an item first. Saving an item already held still succeeds. |
 | `invalid_request` | 400 | false | api, ingest, mb, stream | Malformed body, bad identifier shape, or out-of-range parameter. |
 | `MB_SEARCH_EMPTY_QUERY` | 400 | false | mb | Empty or whitespace-only `q` on `GET /v1/mb/search`; returned before `type` validation without touching the mirror or the cache. Send a non-empty `q` of at least 2 chars. |
-| `payload_too_large` | 413 | false | api, ingest | Body, NZB, or element counts exceed the intake caps. The api worker emits it only for admin NZB uploads that breach the admin caps. |
+| `superseded` | 409 | false | api | The play's lease no longer holds it (another start took the account's stream, or it ended or lapsed). Only the protected piece route answers it; start a new play. |
+| `payload_too_large` | 413 | false | api, ingest | Body, NZB, or element counts exceed the intake caps. The api worker emits it for admin NZB uploads that breach the admin caps and for an account export (`POST /v1/me/export`) over the format's row or size limits. |
 | `range_not_satisfiable` | 416 | false | stream | The requested byte range lies outside the track. |
 | `validation_failed` | 422 | false | api | Well-formed request whose values fail validation (names, items, provider config). |
 | `rate_limited` | 429 | true | api, ingest, stream | Too many requests or no pool connection free right now; retry after backoff. |
+| `piece_budget_exhausted` | 429 | true | stream, api | The protected piece route's listening-speed clock has no room for another piece yet; stream sends it and the API passes it through with `Retry-After`. |
 | `internal_error` | 500 | true | api, ingest, mb, stream | Generic unexpected failure, including the unknown-code fallback. |
 | `corrupt_content` | 502 | false | stream | A fetched segment could not be decoded; retrying the same bytes will not help. |
 | `transport_port_not_allowed` | 502 | false | stream | The pinned NNTP endpoint policy refused the provider dial (off-allowlist port) before any connection; redialing the same endpoint can never succeed. |
@@ -168,8 +174,8 @@ missing or unparseable code, or a status outside that list, becomes 502
 container-origin repair-only codes with no registry row (two of the
 six — `invalid_manifest` and `scratch_input_mismatch` — are also
 emitted directly by the repair worker itself:
-`workers/repair/src/contract.rs:123,129` and
-`workers/repair/src/runtime.rs:358,429`). The repair worker also emits
+`workers/repair/src/contract.rs:100,106` and
+`workers/repair/src/runtime.rs:289,357`). The repair worker also emits
 `container_unavailable` (502), `scratch_unavailable` (503),
 `repair_unavailable` (500/503), and `scratch_missing` (404) directly
 (not through `leak_code`); those have no registry row either.
@@ -299,13 +305,12 @@ code, status, or retryable drift):
   `workers/repair/src/runtime.rs`, and `classify_repair_reply` in
   `workers/ingest/src/repair.rs`.
 - Pool error-wire codes: `ProbeError::status`/`code` and `ProbeReply::from`
-  in `workers/stream/src/probe.rs:98-161`, `BodyReply::from` in
-  `workers/stream/src/body.rs:73-101`, route constants and decisions in
-  `workers/stream/src/routes.rs:29-107`, pool fetch in
-  `workers/stream/src/runtime.rs:79-206`, consumed by `classify_reply` in
-  `workers/ingest/src/pool_probe.rs:69-99` and `classify_body_reply` in
-  `workers/ingest/src/pool_body.rs:83-118`, pinned by
-  `workers/stream/tests/pool_error_wire_codes.rs` (served set ⊆ pool table).
+  in `workers/stream/src/probe.rs:51-105`, `BodyReply::from` in
+  `workers/stream/src/body.rs:39-64`, route constants and decisions in
+  `workers/stream/src/routes.rs:12-55`, pool fetch in
+  `workers/stream/src/runtime.rs:37-145`, consumed by `classify_reply` in
+  `workers/ingest/src/pool_probe.rs:41-65` and `classify_body_reply` in
+  `workers/ingest/src/pool_body.rs:52-77`.
 
 ## Adding a code
 

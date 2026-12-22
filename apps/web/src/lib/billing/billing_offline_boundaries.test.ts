@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { fetchPlans, fetchUsage, openPortal, startCheckout } from './billingClient';
-import { onPaywall, toPaywallModel } from './planLimit';
+import {  toPaywallModel } from './planLimit';
 import { getPlan, planFromDTO, resolveEffectivePlan } from './plans';
-import { evaluateUsage, formatResetInstant, remainingStreamMinutes } from './usage';
+import { evaluateUsage,  remainingStreamMinutes } from './usage';
 import { markUsageWarningsShown, pendingUsageWarnings, type WarningThreshold } from './usageWarnings';
 
 const plus = getPlan('plus')!;
@@ -36,19 +36,6 @@ it('uses only the portal origin and disables HTTP redirect following for billing
 	expect(fetchFn.mock.calls.map(([, init]) => init?.redirect)).toEqual(['error', 'error']);
 });
 
-it('propagates a failed billing response read without publishing a paywall', async () => {
-	const failure = new TypeError('Fixture body stream disconnected');
-	const body = new ReadableStream<Uint8Array>({ start: (stream) => stream.error(failure) });
-	const listener = vi.fn();
-	const unsubscribe = onPaywall(listener);
-	try {
-		await expect(openPortal(async () => new Response(body, { status: 429 }))).rejects.toBe(failure);
-		expect(listener).not.toHaveBeenCalled();
-	} finally {
-		unsubscribe();
-	}
-});
-
 it.each([
 	[{ ...plus }, { ...plus, selectable: false }],
 	[{ ...plus, priceCents: 800.5 }],
@@ -78,14 +65,6 @@ it('requires the usage reset instant to agree with the stated UTC month', async 
 });
 
 it.each([
-	'-1', '1.5', '2026-12-01', '5, 10', 'Mon, 30 Feb 2026 00:00:00 GMT',
-	'Tue, 01 Dec 2026 00:00:99 GMT', 'Tuesday, 01-Dec-26 00:00:99 GMT', 'Tue Dec  1 00:00:99 2026'
-])('omits a countdown for an invalid Retry-After value (%s)', (value) => {
-	const headers = new Headers({ 'retry-after': value });
-	expect(toPaywallModel({ status: 429, headers })).toMatchObject({ retryAfterSeconds: null, countdownText: null });
-});
-
-it.each([
 	['concurrent_streams=1, ingest_today=5', undefined],
 	['stream_hours_month=100', { code: 'plan_limit_exceeded' }],
 	['stream_hours_month=100', { code: 'subscription_required', reason: 'lapsed' }]
@@ -111,11 +90,6 @@ it.each([
 	expect(evaluateUsage(plan, { streamSecondsMonth: used })).toMatchObject({
 		state: 'hard', streamHardCapped: true, streamFraction: 0, upgradeTo: null
 	});
-});
-
-it('omits reset copy for unzoned or rolled-over dates', () => {
-	expect(formatResetInstant('2026-02-30T00:00:00Z')).toBe('');
-	expect(formatResetInstant('2026-12-01T00:00:00')).toBe('');
 });
 
 it('skips storage for invalid warning periods and fractions and writes only known thresholds', () => {

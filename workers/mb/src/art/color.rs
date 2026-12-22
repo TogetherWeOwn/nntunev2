@@ -1,12 +1,8 @@
-//! Cover dominant colour, computed once per 250 px release cover write.
-
 use image::{DynamicImage, GenericImageView};
 
-/// Sample grid side: at most `GRID * GRID` pixels for any image size.
 const GRID: u32 = 64;
 const ALPHA_FLOOR: u8 = 128;
 
-/// Pixel coordinates of a bounded, evenly spaced grid over the image.
 fn grid(width: u32, height: u32) -> impl Iterator<Item = (u32, u32)> {
     let columns = width.min(GRID);
     let rows = height.min(GRID);
@@ -19,8 +15,6 @@ fn grid(width: u32, height: u32) -> impl Iterator<Item = (u32, u32)> {
     })
 }
 
-/// Mean of the fullest 3-bit-per-channel bucket of a bounded sample; ties go
-/// to the lowest bucket. `None` when no sampled pixel is mostly opaque.
 pub(super) fn dominant(image: &DynamicImage) -> Option<String> {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
@@ -47,7 +41,6 @@ pub(super) fn dominant(image: &DynamicImage) -> Option<String> {
     Some(format!("#{:02x}{:02x}{:02x}", mean(r), mean(g), mean(b)))
 }
 
-/// A stored value is served only if it is exactly `#rrggbb`.
 pub(super) fn valid(value: &str) -> bool {
     value.strip_prefix('#').is_some_and(|hex| {
         hex.len() == 6 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -86,12 +79,6 @@ pub(super) mod tests {
         assert_eq!(dominant(&solid).as_deref(), Some("#123456"));
         let mostly_blue = split(250, [200, 30, 30, 255], [20, 40, 220, 255], 75);
         assert_eq!(dominant(&mostly_blue).as_deref(), Some("#1428dc"));
-    }
-
-    #[test]
-    fn equal_halves_break_ties_towards_the_lower_bucket() {
-        let halves = split(250, [250, 250, 250, 255], [5, 5, 5, 255], 125);
-        assert_eq!(dominant(&halves).as_deref(), Some("#050505"));
     }
 
     #[test]

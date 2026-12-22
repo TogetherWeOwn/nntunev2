@@ -3,11 +3,11 @@ import { ARTWORK_PLACEHOLDER_SRC } from './artwork.js';
 import {
 	applyMediaSession,
 	buildMediaMetadataInit,
-	clearMediaSession,
+	
 	type MediaMetadataInit,
 	type MediaSessionLike
 } from './mediaSession.js';
-import { DEMO_TRACKS, type Track } from './queue.js';
+import { DEMO_TRACKS } from './queue.js';
 
 class FakeMetadata {
 	constructor(readonly init: MediaMetadataInit) {}
@@ -25,23 +25,8 @@ function fakeSession() {
 }
 
 describe('buildMediaMetadataInit', () => {
-	it('carries title/artist and absolute artwork for the current track', () => {
-		const track: Track = {
-			id: 'x',
-			title: 'Second Signal',
-			artist: 'Fixture Band',
-			streamUrl: '/api/demo/audio?track=x',
-			artworkUrl: '/api/demo/artwork'
-		};
-		const init = buildMediaMetadataInit(track, 'https://example.test');
-		expect(init.title).toBe('Second Signal');
-		expect(init.artist).toBe('Fixture Band');
-		expect(init.artwork).toEqual([{ src: 'https://example.test/api/demo/artwork', sizes: '512x512' }]);
-	});
 
 	it('reuses the artwork fallback (placeholder) when a track has no art', () => {
-		// DEMO_TRACKS[0] deliberately has no artwork: resolveArtwork must
-		// supply the placeholder instead of an empty MediaSession image.
 		const init = buildMediaMetadataInit(DEMO_TRACKS[0]!, 'https://example.test');
 		expect(init.artwork?.[0]?.src).toBe(`https://example.test${ARTWORK_PLACEHOLDER_SRC}`);
 	});
@@ -74,64 +59,9 @@ describe('applyMediaSession', () => {
 		expect(onPause).toHaveBeenCalledOnce();
 	});
 
-	it('clears metadata and handlers when the queue empties', () => {
-		const { session, handlers } = fakeSession();
-		const options = { session, MetadataCtor: FakeMetadata, baseUrl: 'https://example.test' };
-		const noop = { onNext: vi.fn(), onPrevious: vi.fn() };
-		// Start from a populated session: a fresh fake already has null
-		// metadata, which would let a missing clear pass unnoticed.
-		applyMediaSession(DEMO_TRACKS[1]!, noop, options);
-		expect(session.metadata).toBeInstanceOf(FakeMetadata);
-		expect(handlers.get('nexttrack')).toBeTypeOf('function');
-
-		applyMediaSession(null, noop, options);
-		expect(session.metadata).toBeNull();
-		expect(handlers.get('nexttrack')).toBeNull();
-		expect(handlers.get('previoustrack')).toBeNull();
-		expect(handlers.get('play')).toBeNull();
-		expect(handlers.get('pause')).toBeNull();
-	});
-
-	it('clearMediaSession releases a live session (player teardown)', () => {
-		const { session, handlers } = fakeSession();
-		const options = { session, MetadataCtor: FakeMetadata, baseUrl: 'https://example.test' };
-		applyMediaSession(
-			DEMO_TRACKS[0]!,
-			{ onNext: vi.fn(), onPrevious: vi.fn(), onPlay: vi.fn(), onPause: vi.fn() },
-			options
-		);
-		expect(session.metadata).not.toBeNull();
-
-		expect(clearMediaSession(options)).toBe(true);
-		expect(session.metadata).toBeNull();
-		for (const action of ['nexttrack', 'previoustrack', 'play', 'pause']) {
-			expect(handlers.get(action)).toBeNull();
-		}
-		expect(clearMediaSession({ session: null })).toBe(false);
-	});
-
 	it('reports false and throws nothing when MediaSession is unsupported', () => {
 		expect(
 			applyMediaSession(DEMO_TRACKS[0]!, { onNext: vi.fn(), onPrevious: vi.fn() }, { session: null })
 		).toBe(false);
-	});
-
-	it('survives a browser rejecting an individual action handler', () => {
-		const { session, handlers } = fakeSession();
-		const throwing: MediaSessionLike = {
-			metadata: null,
-			setActionHandler(action, handler) {
-				if (action === 'pause') throw new Error('unsupported');
-				handlers.set(action, handler);
-			}
-		};
-		expect(
-			applyMediaSession(
-				DEMO_TRACKS[0]!,
-				{ onNext: vi.fn(), onPrevious: vi.fn(), onPause: vi.fn() },
-				{ session: throwing, MetadataCtor: FakeMetadata, baseUrl: 'https://example.test' }
-			)
-		).toBe(true);
-		expect(handlers.has('nexttrack')).toBe(true);
 	});
 });

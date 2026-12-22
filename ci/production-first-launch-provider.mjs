@@ -80,7 +80,7 @@ export async function checkApi(api, { account, sha, hyperdrive, inviteRequired }
   const bindings = result?.resources?.bindings;
   requireMatch(result?.id === live.version && Array.isArray(bindings), 'API version readback unavailable');
   const byName = new Map(bindings.map(binding => [binding.name, binding]));
-  const off = ['MB_DB', 'SUBSONIC_REST_ENABLED', 'PRIVATE_TRIAL_UPLOAD_ENABLED',
+  const off = ['MB_DB', 'PRIVATE_TRIAL_UPLOAD_ENABLED',
     'PRIVATE_LISTENING_COHORT', 'INGEST_STAGING_ENABLED', 'PROGRAMMATIC_INGEST_WRITER_DB',
     'PROGRAMMATIC_INGEST_AUTH_DB', 'STREAM'];
   const build = byName.get('BUILD_SHA')?.text;
@@ -119,10 +119,10 @@ export async function checkHyperdriveCa(api, account, ca) {
   'Production Hyperdrive CA association is not active');
 }
 
-export async function checkHyperdrive(api, { account, hyperdrive, host, user }, env) {
+export async function checkHyperdrive(api, { account, hyperdrive, host, user, database = DATABASE }, env) {
   const tls = hyperdriveTlsPolicy(env);
   const { result } = await api(`/accounts/${account}/hyperdrive/configs/${hyperdrive}`);
-  requireMatch(result?.id === hyperdrive && result.origin?.database === DATABASE &&
+  requireMatch(result?.id === hyperdrive && result.origin?.database === database &&
     host?.endsWith('.psdb.cloud') && result.origin.host === host && result.origin.port === 5432 &&
     result.origin.scheme === 'postgres' &&
     user && result.origin.user === user && result.caching?.disabled === true &&

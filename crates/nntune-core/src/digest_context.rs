@@ -1,8 +1,3 @@
-//! Canonical digest-map context encoding, not an enrolled manifest or serving authority.
-//!
-//! The caller supplies trusted application identities and the exact origin header.
-//! Provider data cannot establish either trust or publication eligibility here.
-
 use crate::digest_geometry::DigestGeometry;
 use sha2::{Digest, Sha256};
 
@@ -10,8 +5,6 @@ pub(crate) fn is_uuid_v4(id: &[u8; 16]) -> bool {
     id[6] >> 4 == 4 && id[8] >> 6 == 2
 }
 
-/// Encodes the root-version-independent scheme-2 context. This value alone
-/// cannot enroll a map, verify a page, or authorize serving.
 pub fn context_hash(
     identities: &[[u8; 16]; 5],
     geometry: DigestGeometry,

@@ -283,7 +283,6 @@ async fn public_clear_commits_for_other_connections_and_keeps_other_owner() {
     assert_eq!(kept.len(), 1);
 
     clear(&mut clearer, &owner).await.unwrap();
-    // A separate connection can only see the delete if clear committed it.
     assert!(export(&reader, &owner, None).await.unwrap().is_empty());
     assert_eq!(export(&reader, &other, None).await.unwrap(), kept);
     let cleanup = "DELETE FROM public.users WHERE id IN ($1, $2)";
@@ -301,21 +300,17 @@ async fn first_admission_requires_each_lease_predicate() {
     seed_owner(&client, &other).await;
     let other = other.as_str();
 
-    // Owner: only another account holds the lease.
     seed_lease(&client, other, 1).await;
     assert_eq!(write(&mut client, &owner, event(1, Start)).await, Conflict);
     assert_eq!(write(&mut client, other, event(1, Start)).await, Written);
-    // Track: same lease and play id, different catalogue track.
     seed_lease(&client, other, 2).await;
     let mut wrong_track = event(2, Start);
     wrong_track.track_id = "catalogue-43".into();
     assert_eq!(write(&mut client, other, wrong_track).await, Conflict);
     assert_eq!(write(&mut client, other, event(2, Start)).await, Written);
-    // Play id: lease still names playback 2.
     assert_eq!(write(&mut client, other, event(3, Start)).await, Conflict);
     seed_lease(&client, other, 3).await;
     assert_eq!(write(&mut client, other, event(3, Start)).await, Written);
-    // Expiry: the lease expires at 1045 and must be strictly in the future.
     seed_lease(&client, other, 4).await;
     let expired = record(&mut client, other, &event(4, Start), 1045).await;
     assert_eq!(expired.unwrap(), Conflict);
@@ -328,8 +323,6 @@ async fn first_admission_requires_each_lease_predicate() {
     client.execute(cleanup, &[&owner, &other]).await.unwrap();
 }
 
-/// A play held only in an extra lease slot (`playback_lease_slots`) admits
-/// its first event while live, and nothing once that slot was released.
 async fn extra_slot_lease_admits_only_its_own_live_play() {
     use ListenEvent::Start;
     use WriteOutcome::{Conflict, Written};
@@ -345,7 +338,6 @@ async fn extra_slot_lease_admits_only_its_own_live_play() {
             expires_at,
         )
     };
-    // Slot 0 holds a different play; only slot 1 names playback 7.
     seed_lease(&client, &owner, 6).await;
     let (sql, play, expires) = slot(7, 1045);
     client
@@ -353,7 +345,6 @@ async fn extra_slot_lease_admits_only_its_own_live_play() {
         .await
         .unwrap();
     assert_eq!(write(&mut client, &owner, event(7, Start)).await, Written);
-    // Another account's live extra-slot play is never admitted for it.
     let stranger = format!("{owner}-other");
     seed_owner(&client, &stranger).await;
     let (sql, play, expires) = slot(9, 1045);
@@ -370,7 +361,6 @@ async fn extra_slot_lease_admits_only_its_own_live_play() {
         .execute("DELETE FROM public.users WHERE id = $1", &[&stranger])
         .await
         .unwrap();
-    // Released (expiry 0): no first event is admitted for playback 8.
     let (sql, play, expires) = slot(8, 0);
     client
         .execute(sql, &[&owner, &play, &expires])
@@ -381,4 +371,170 @@ async fn extra_slot_lease_admits_only_its_own_live_play() {
         .execute("DELETE FROM public.users WHERE id = $1", &[&owner])
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn play_counts_are_read_only_from_three_distinct_members() {
+    let client = connect().await;
+    let suffix = rand::random::<u64>();
+    let members: Vec<String> = (0..4).map(|n| format!("counts-{suffix:x}-{n}")).collect();
+    for member in &members {
+        seed_owner(&client, member).await;
+    }
+    let (a, b) = (
+        format!("counts-{suffix:x}-a"),
+        format!("counts-{suffix:x}-b"),
+    );
+    let play = |member: usize, track: &str, seconds: i32, at: i64| {
+        let (user, track) = (members[member].clone(), track.to_owned());
+        let client = &client;
+        async move {
+            let key = format!("play:{user}:{track}:{:x}", rand::random::<u64>());
+            let bytes = i64::from(seconds) * 48_000;
+            client
+                .execute(
+                    "INSERT INTO public.stream_play_ledger \
+                     (idempotency_key, user_id, track_id, period_month, stream_seconds, bytes_served, recorded_at) \
+                     VALUES ($1, $2, $3, '2026-12', $4, $5, $6)",
+                    &[&key, &user, &track, &seconds, &bytes, &at],
+                )
+                .await
+                .unwrap();
+            key
+        }
+    };
+    for (member, at) in [(0, 1000), (0, 1000), (1, 1000), (2, 100)] {
+        play(member, &a, 60, at).await;
+    }
+    // Repeats on one UTC day count once; counted each, these would round up to 10.
+    for _ in 0..4 {
+        play(0, &a, 60, 1000).await;
+    }
+    for member in 0..2 {
+        play(member, &b, 60, 1000).await;
+    }
+    play(2, &b, 10, 1000).await;
+    let ids = [a.clone(), b.clone()];
+    let read = |since: i64| crate::play_counts::read(&client, &ids, &ids, since);
+
+    let counts = read(50).await.unwrap();
+    assert_eq!(counts.tracks.get(&a), Some(&5));
+    assert_eq!(counts.tracks.get(&b), None);
+    assert_eq!(counts.monthly_listeners, Some(5));
+    assert_eq!(read(500).await.unwrap().monthly_listeners, None);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    play(3, &b, 60, now).await;
+    assert_eq!(read(500).await.unwrap().tracks.get(&b), None);
+    let key = play(3, &b, 60, 1000).await;
+    assert_eq!(read(500).await.unwrap().tracks.get(&b), Some(&5));
+    client
+        .execute(
+            "INSERT INTO public.private_plays (user_id, play_key, marked_at) VALUES ($1, $2, 1000)",
+            &[&members[3], &key],
+        )
+        .await
+        .unwrap();
+    assert_eq!(read(500).await.unwrap().tracks.get(&b), None);
+
+    let row = client
+        .query_one(
+            "INSERT INTO public.tracks (mbid, release_id, title, medium_no, track_no) \
+             VALUES (gen_random_uuid(), gen_random_uuid(), 'T', 1, 1) RETURNING id::text, mbid::text",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (track, recording): (String, String) = (row.get(0), row.get(1));
+    play(0, &track, 60, 1500).await;
+    play(0, &track, 60, 2000).await;
+    play(0, &track, 20, 1600).await;
+    let private = play(0, &track, 60, 1700).await;
+    client
+        .execute(
+            "INSERT INTO public.private_plays (user_id, play_key, marked_at) VALUES ($1, $2, 1700)",
+            &[&members[0], &private],
+        )
+        .await
+        .unwrap();
+    let found = crate::play_counts::history(&client, &members[0], 0, 2000)
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (found[0].track_id.as_str(), found[0].mbid.as_str()),
+        (track.as_str(), recording.as_str())
+    );
+    let held = client
+        .query_one(
+            "INSERT INTO public.tracks (mbid, release_id, title, medium_no, track_no) \
+             VALUES (gen_random_uuid(), gen_random_uuid(), 'H', 1, 1) RETURNING id::text",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, String>(0);
+    play(0, &held, 60, 1800).await;
+    assert_eq!(
+        crate::play_counts::history(&client, &members[0], 0, 2000)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let public_id = format!("excl-playlist-{suffix:x}");
+    client
+        .execute(
+            "INSERT INTO public.member_playlists (id, user_id, name, created_at, updated_at) \
+             VALUES ($1, $2, 'P', 0, 0)",
+            &[&public_id, &members[0]],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, position, added_at) \
+             SELECT $1, mbid::text, 0, 0 FROM public.tracks WHERE id = $2::text::uuid",
+            &[&public_id, &held],
+        )
+        .await
+        .unwrap();
+    for (kind, target) in [("track", &track), ("playlist", &public_id)] {
+        client
+            .execute(
+                "INSERT INTO public.taste_exclusions (user_id, kind, target_id, created_at) \
+                 VALUES ($1, $2, $3, 0)",
+                &[&members[0], &kind, target],
+            )
+            .await
+            .unwrap();
+        let left = crate::play_counts::history(&client, &members[0], 0, 2000)
+            .await
+            .unwrap();
+        assert_eq!(left.len(), if kind == "track" { 1 } else { 0 });
+    }
+    let saved = client
+        .query(
+            crate::preference_rows::export_saved_statement(),
+            &[&members[0]],
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].get::<_, String>("item_id"), public_id);
+    assert_eq!(
+        saved[0]
+            .get::<_, String>("track_ids")
+            .split('\u{1f}')
+            .count(),
+        1
+    );
+    for member in &members {
+        client
+            .execute("DELETE FROM public.users WHERE id = $1", &[member])
+            .await
+            .unwrap();
+    }
 }

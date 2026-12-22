@@ -1,5 +1,3 @@
-//! Dormant handoff from a scoped write lease to a committed S3 upload ID.
-
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nntune_core::{
@@ -28,15 +26,10 @@ const RECORD: &str = "UPDATE public.ingest_session_reservations
 #[derive(Debug, PartialEq, Eq)]
 pub enum HandoffError {
     Refused,
-    /// Initiation may be in flight or its ID may have been lost. Re-read or
-    /// reconcile under the session fence. Never send another initiation.
     Pending,
-    /// The store or commit was unconfirmed. Retry only via the scoped handoff.
     Indeterminate,
 }
 
-/// A committed target for the supplied checkpoint and write lease. Recover
-/// again with the current lease on resume and respect its deadline on sends.
 pub struct DurableUpload<'a> {
     bucket: &'a str,
     key: &'a str,
@@ -97,7 +90,6 @@ impl<'a> DurableUpload<'a> {
 }
 
 pub(super) fn completion_marker(lease: &str) -> String {
-    // Bind provider metadata to this write lease without sending the lease ID.
     hex::encode(
         Sha256::new()
             .chain_update(b"nntune-s3-completion\0")
@@ -113,8 +105,6 @@ pub(super) fn now() -> SystemTime {
     SystemTime::now()
 }
 
-/// Commit the scoped object claim and provider ID before returning a target.
-/// The initiator must use the exact trusted configuration, bucket and key.
 pub async fn handoff<'a>(
     db: &mut Client,
     scope: &CompletionScope<'_>,
@@ -216,8 +206,6 @@ pub async fn handoff<'a>(
     }
     tx.commit().await.map_err(db_error)?;
 
-    // A committed claim is exclusive even if this future is dropped, the
-    // response is lost, the lease is consumed, or the second commit fails.
     let receipt = initiate_committed_claim(deadline, &marker, initiate).await?;
     let target = receipt.target();
     if receipt.configuration() != configuration || target.bucket != bucket || target.key != key {

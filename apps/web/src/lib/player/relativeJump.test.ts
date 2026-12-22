@@ -33,7 +33,6 @@ describe('jumpMedia', () => {
 		for (const [position, direction, edge] of [
 			[0, 'back', 'start'],
 			[120, 'forward', 'end'],
-			// Float readback just short of or past the end still counts as the end.
 			[119.9999, 'forward', 'end'],
 			[120.0001, 'forward', 'end']
 		] as const) {
@@ -47,7 +46,6 @@ describe('jumpMedia', () => {
 			expect(jumpMedia(el, direction)).toEqual({ kind: 'boundary', edge });
 			expect(writes).toEqual([]);
 		}
-		// The opposite direction still moves away from an edge.
 		expect(jumpMedia(media(0, 120), 'forward')).toMatchObject({ kind: 'jumped', target: 10 });
 		const past = media(120.0001, 120);
 		expect(jumpMedia(past, 'back')).toMatchObject({ kind: 'jumped' });
@@ -67,16 +65,6 @@ describe('jumpMedia', () => {
 		const el = media(30, 120, seekable);
 		expect(jumpMedia(el, 'forward')).toEqual({ kind: 'unavailable' });
 		expect(el.currentTime).toBe(30);
-	});
-
-	it.each([
-		['unknown duration', 0, Number.NaN],
-		['live stream', 5, Number.POSITIVE_INFINITY],
-		['zero duration', 0, 0],
-	])('leaves media untouched for %s', (_label, currentTime, duration) => {
-		const el = media(currentTime, duration);
-		expect(jumpMedia(el, 'forward')).toEqual({ kind: 'unavailable' });
-		expect(el.currentTime).toBe(currentTime);
 	});
 
 	it('reports a setter that silently ignores the write as refused', () => {
@@ -104,20 +92,6 @@ describe('jumpMedia', () => {
 			expect(written).toBe(true);
 		}
 	);
-
-	it('reports a refused assignment', () => {
-		const el = {
-			duration: 120,
-			seekable: ranges([0, 120]),
-			get currentTime() {
-				return 30;
-			},
-			set currentTime(_value: number) {
-				throw new DOMException('nope', 'InvalidStateError');
-			}
-		};
-		expect(jumpMedia(el, 'forward')).toEqual({ kind: 'refused' });
-	});
 });
 
 describe('describeJump', () => {

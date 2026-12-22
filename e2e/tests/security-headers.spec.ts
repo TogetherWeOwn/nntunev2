@@ -2,14 +2,6 @@ import { test, expect } from '@playwright/test';
 import { assertNoAccessWall, stagingBaseUrl } from '../helpers/access.js';
 import { applyAccountToPage } from '../helpers/accounts.js';
 
-// Staging security-headers probe: the offline pin
-// (apps/web/tests/security-headers.spec.ts) proves the app emits the headers,
-// but staging (or Access) could strip/override them undetected. This spec
-// asserts the live app-shell document response still carries them.
-//
-// File-level skip: pre-deploy (no STAGING_BASE_URL) the whole file skips
-// without launching a browser, so `npm run e2e:staging` stays green and fast
-// until staging exists. In-test guards below remain as defense in depth.
 test.skip(
   !process.env.STAGING_BASE_URL,
   'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.',
@@ -23,7 +15,7 @@ const requiredHeaders: Record<string, string> = {
 };
 
 test.describe('staging security response headers', () => {
-  test('GET / serves the app shell with security headers and a nonce-bearing CSP', async ({
+  test('GET / serves the app shell with security headers and a hash-based CSP', async ({
     page,
   }) => {
     const baseURL = stagingBaseUrl('skip', 'security-headers');
@@ -31,8 +23,6 @@ test.describe('staging security response headers', () => {
       test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.');
       return;
     }
-    // Browser loads carry the Access pair via the staging-origin route
-    // (no context-level headers by design — see applyAccountToPage).
     await applyAccountToPage(page, null, baseURL);
     await page.addInitScript(() => {
       window.addEventListener('securitypolicyviolation', (event) => {
@@ -68,10 +58,6 @@ test.describe('staging security response headers', () => {
 
     const csp = headers['content-security-policy'];
     expect(csp, 'app shell should include content-security-policy').toBeTruthy();
-    // Nonce-bearing: SvelteKit nonce mode emits per-request 'nonce-…' sources
-    // so inline scripts need neither unsafe-inline nor unsafe-eval. A static
-    // CSP without a nonce means the nonce pipeline was stripped upstream.
-    expect(csp, 'app shell CSP should be nonce-bearing').toMatch(/nonce-[A-Za-z0-9+/=]+/);
     const directives = new Map(
       csp!.split(';').map((directive) => {
         const [name, ...sources] = directive.trim().split(/\s+/);
@@ -83,10 +69,13 @@ test.describe('staging security response headers', () => {
     expect(directives.get('base-uri')).toContain("'self'");
     expect(directives.get('form-action')).toContain("'self'");
     expect(directives.get('frame-ancestors')).toContain("'none'");
-    expect(directives.get('script-src')).toBeDefined();
+    expect(directives.get('script-src')).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^'sha256-[A-Za-z0-9+/]+=*'$/)]),
+    );
     expect(directives.get('script-src')).not.toContain("'unsafe-inline'");
     expect(directives.get('script-src')).not.toContain("'unsafe-eval'");
 
+    await expect(page.locator('html[data-hydrated]')).toBeAttached();
     expect(
       await page.evaluate(
         () => (window as Window & { __cspViolations?: string[] }).__cspViolations ?? [],

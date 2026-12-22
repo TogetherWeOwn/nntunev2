@@ -1,4 +1,3 @@
-/** One owner's retained URL; callers own the link lifecycle, feedback and teardown. */
 export function createM3UDownload() {
 	let url: string | null = null;
 

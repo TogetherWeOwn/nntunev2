@@ -271,7 +271,6 @@ def main():
         isolated = target_config(os.environ[CONFIG_ENV], scope, fixture) if args.isolated else None
         run(args.action, scope, fixture, isolated)
     except StagingApplyError as exc:
-        # The URL helper also emits only fixed errors. Never relay psql output.
         print(f"Trial role lifecycle refused: {exc}", file=sys.stderr)
         return 1
     except (ApplyError, KeyError, ValueError, OSError, subprocess.TimeoutExpired):

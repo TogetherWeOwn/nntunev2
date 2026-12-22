@@ -1,5 +1,3 @@
-//! Unmounted retry receiver for the one-object FLAC review contract.
-
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use super::*;
@@ -20,9 +18,6 @@ pub struct ReviewTarget<'a> {
     pub library: [u8; 16],
 }
 
-/// Resolved by the server for the locked job and revision. The upload carries
-/// the sealed authenticated readback, scoped final checkpoint and exact pins.
-/// Use the pinned job and authorized CC0 mirror. Return Unavailable for outages.
 pub struct ResolvedCompletion<'a> {
     pub job_id: &'a str,
     pub revision: u32,
@@ -33,10 +28,6 @@ pub struct ResolvedCompletion<'a> {
     pub recordings: (u16, &'a str),
 }
 
-/// Use a bounded connection and the existing fenced completed-outcome reader.
-/// `lock` fences live admin role, account deletion, owner, serving scope and
-/// the job's revision and retention through commit, including on replay.
-/// `record` persists the outcome, input revision and audit in that transaction.
 pub async fn retry_completed<'a>(
     auth: &Authorization<'_>,
     client: &mut Client,

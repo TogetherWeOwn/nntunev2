@@ -2,7 +2,7 @@
 	import { page } from '$app/state';
 	import type { Snippet } from 'svelte';
 	import { displayTitle } from '#lib/library/order.js';
-	import { getAppPlayer } from './AppPlayer.svelte';
+	import { getAppPlayer } from './appPlayerContext.js';
 	import { fixtureLink } from './fixtures/music-video.js';
 	import MusicVideoDialog from './MusicVideoDialog.svelte';
 	import { verifiedVideoId } from './musicVideo.js';

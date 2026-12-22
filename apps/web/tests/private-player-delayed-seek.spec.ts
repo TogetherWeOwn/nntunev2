@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { playQueuedTrack, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 type DelayedSeekAudio = HTMLAudioElement & {
 	delaySeeked?: () => void;
@@ -44,7 +45,6 @@ test('a delayed private seek completion leaves the replacement seek pending', as
 						const callbacks = queued.splice(0);
 						const aborted = callbacks.every((callback) => callback.signal.aborted);
 						let delivered = 0;
-						// Deliver the already captured callbacks with the original target and currentTarget.
 						add.call(this, 'seeked', (event) => {
 							for (const callback of callbacks) {
 								callback.listener.call(this, event);
@@ -85,7 +85,7 @@ test('a delayed private seek completion leaves the replacement seek pending', as
 	await fixture.signIn();
 	await page.goto(origin + library.path);
 	for (const track of tracks) {
-		await page.getByTestId(library.item).filter({ hasText: track.title }).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).filter({ hasText: track.title }));
 	}
 	const [firstGrant] = await Promise.all([
 		page.waitForResponse(origin + player.plays),
@@ -120,7 +120,6 @@ test('a delayed private seek completion leaves the replacement seek pending', as
 				const before = read();
 				if (!before.status?.startsWith('Seeking to ')) return;
 				observer.disconnect();
-				// Replay after the pending UI renders, in the same turn as the seek.
 				try {
 					const delivery = (old as DelayedSeekAudio).releaseSeeked!();
 					queueMicrotask(() => resolve({ before, after: read(), delivery }));
@@ -139,7 +138,6 @@ test('a delayed private seek completion leaves the replacement seek pending', as
 			}
 			let before: ReturnType<typeof read> | undefined;
 			node.addEventListener('seeked', () => { before = read(); }, { capture: true, once: true });
-			// This listener is registered after the player's seeked handlers.
 			node.addEventListener('seeked', (event) => {
 				const trusted = event.isTrusted;
 				queueMicrotask(() => {

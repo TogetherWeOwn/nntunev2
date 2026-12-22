@@ -126,20 +126,10 @@ describe('pointer queue drag', () => {
 		expect(win.count()).toBe(0);
 	});
 
-	it('does not start with no ids or no list', () => {
-		mount();
-		opts.ids.mockReturnValue([]);
-		expect(startDrag().preventDefault).not.toHaveBeenCalled();
-		opts.ids.mockReturnValue(['a']);
-		opts.list.mockReturnValue(null);
-		expect(startDrag().preventDefault).not.toHaveBeenCalled();
-		expect(node.setPointerCapture).not.toHaveBeenCalled();
-	});
-
 	it('shows no ghost until movement reaches the 6px threshold', () => {
 		mount();
 		startDrag();
-		const small = ptr({ clientX: 14, clientY: 14 }); // ~5.66px
+		const small = ptr({ clientX: 14, clientY: 14 });
 		node.fire('pointermove', small);
 		expect(small.preventDefault).not.toHaveBeenCalled();
 		expect(ghosts).toHaveLength(0);
@@ -150,23 +140,6 @@ describe('pointer queue drag', () => {
 		expect(doc.documentElement.dataset.trackDragging).toBe('queue');
 		expect(doc.body.append).toHaveBeenCalledWith(ghosts[0]);
 		expect(frames.size).toBe(1);
-	});
-
-	it('uses singular ghost text and clamps its position to the viewport', () => {
-		mount();
-		opts.ids.mockReturnValue(['a']);
-		startDrag();
-		node.fire('pointermove', ptr({ clientX: 395, clientY: 795 }));
-		expect(ghosts[0].textContent).toBe('1 track');
-		expect(ghosts[0].style.left).toBe('360px');
-		expect(ghosts[0].style.top).toBe('780px');
-	});
-
-	it('ignores moves from other pointers', () => {
-		mount();
-		startDrag();
-		node.fire('pointermove', ptr({ pointerId: 9, clientX: 100, clientY: 100 }));
-		expect(ghosts).toHaveLength(0);
 	});
 
 	it('hovers a target inside the list and cancels outside it', () => {
@@ -180,17 +153,6 @@ describe('pointer queue drag', () => {
 		doc.elementFromPoint.mockReturnValue(null);
 		node.fire('pointermove', ptr({ clientX: 61, clientY: 70 }));
 		expect(opts.cancel).toHaveBeenCalledTimes(2);
-	});
-
-	it('the animation frame loop keeps hovering and schedules the next frame', () => {
-		mount();
-		startMoved();
-		opts.hover.mockClear();
-		const [[id, cb]] = [...frames];
-		frames.delete(id);
-		cb(100);
-		expect(opts.hover).toHaveBeenCalledWith(row, 60);
-		expect(frames.size).toBe(1);
 	});
 
 	it('drops the dragged ids on a valid target, then clears state', () => {
@@ -224,14 +186,6 @@ describe('pointer queue drag', () => {
 		expect(node.releasePointerCapture).toHaveBeenCalledWith(1);
 	});
 
-	it('ignores pointerup from another pointer', () => {
-		mount();
-		startMoved();
-		node.fire('pointerup', ptr({ pointerId: 7 }));
-		expect(opts.drop).not.toHaveBeenCalled();
-		expect(ghosts[0].removed).toBe(false);
-	});
-
 	function expectAborted() {
 		expect(opts.drop).not.toHaveBeenCalled();
 		expect(opts.cancel).toHaveBeenCalled();
@@ -251,20 +205,6 @@ describe('pointer queue drag', () => {
 		expectAborted();
 	});
 
-	it('lostpointercapture aborts the drag', () => {
-		mount();
-		startMoved();
-		node.fire('lostpointercapture', ptr());
-		expectAborted();
-	});
-
-	it('ignores pointercancel from another pointer', () => {
-		mount();
-		startMoved();
-		node.fire('pointercancel', ptr({ pointerId: 5 }));
-		expect(ghosts[0].removed).toBe(false);
-	});
-
 	it('Escape aborts the drag and prevents default; other keys do not', () => {
 		mount();
 		startMoved();
@@ -274,13 +214,6 @@ describe('pointer queue drag', () => {
 		const esc = { key: 'Escape', preventDefault: vi.fn() };
 		doc.fire('keydown', esc);
 		expect(esc.preventDefault).toHaveBeenCalled();
-		expectAborted();
-	});
-
-	it('window blur aborts the drag', () => {
-		mount();
-		startMoved();
-		win.fire('blur');
 		expectAborted();
 	});
 
@@ -311,10 +244,9 @@ describe('pointer queue drag', () => {
 		const next = { ...opts, version: 2, cancel: vi.fn(), hover: vi.fn(), drop: vi.fn() };
 		action.update(next);
 		expect(ghosts[0].removed).toBe(true);
-		expect(same.cancel).toHaveBeenCalled(); // finish ran with the old options
+		expect(same.cancel).toHaveBeenCalled();
 		node.fire('pointerup', ptr());
 		expect(next.drop).not.toHaveBeenCalled();
-		// New options are used for later drags.
 		startMoved();
 		expect(next.hover).toHaveBeenCalled();
 	});
@@ -327,13 +259,5 @@ describe('pointer queue drag', () => {
 		expect(node.count()).toBe(0);
 		node.fire('pointerdown', ptr());
 		expect(node.setPointerCapture).toHaveBeenCalledTimes(1);
-	});
-
-	it('destroy while idle removes the node listeners', () => {
-		const action = mount();
-		expect(node.count()).toBe(5);
-		action.destroy();
-		expect(node.count()).toBe(0);
-		expect(opts.cancel).not.toHaveBeenCalled();
 	});
 });

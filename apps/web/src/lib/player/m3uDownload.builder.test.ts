@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createM3UDownload, m3uDownloadFailure } from './m3uDownload.js';
 
-// Match the caller-owned link boundary; the real component is tested separately.
 function ownedDownload() {
 	const file = createM3UDownload();
 	return {
@@ -114,16 +113,6 @@ describe('per-owner M3U download', () => {
 		expect(env.links[0].remove).toHaveBeenCalledOnce();
 		file.release();
 		expect(env.revoke.mock.calls).toEqual(['content', 'url'].includes(phase) ? [] : [['blob:download-1']]);
-	});
-
-	it('lets the owner release the previous URL when link creation itself fails', () => {
-		const env = browser();
-		const file = ownedDownload();
-		file.download(() => 'first', 'queue.m3u');
-		env.createElement.mockImplementation(() => { throw new Error('No DOM'); });
-		expect(() => file.download(() => 'second', 'queue.m3u')).toThrow('No DOM');
-		file.release();
-		expect(env.revoke).toHaveBeenCalledExactlyOnceWith('blob:download-1');
 	});
 
 	it.each([

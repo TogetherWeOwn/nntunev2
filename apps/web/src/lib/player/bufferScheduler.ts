@@ -9,11 +9,6 @@ interface ScheduledTrack {
 	started: boolean;
 }
 
-/**
- * Standalone scheduler for one or two already-decoded audio buffers. The caller
- * owns the context and must have it ready to render. Each play replaces the
- * previous schedule, including sources whose start times are still in the future.
- */
 export function createBufferScheduler(context: SchedulerContext) {
 	const active = new Set<ScheduledTrack>();
 
@@ -44,14 +39,11 @@ export function createBufferScheduler(context: SchedulerContext) {
 	}
 
 	return {
-		/** Crossfade is opt-in, capped at five seconds and half of each buffer. */
 		play(firstBuffer: AudioBuffer, nextBuffer?: AudioBuffer, crossfadeSeconds = 0): void {
 			stop();
 			try {
 				const first = prepare(firstBuffer);
 				const next = nextBuffer && prepare(nextBuffer);
-				// Make both graph paths before taking one clock snapshot. Give the
-				// audio thread time to receive both starts, even for short buffers.
 				const start = context.currentTime + START_LEAD_SECONDS;
 				const end = start + firstBuffer.duration;
 				let nextStart = end;

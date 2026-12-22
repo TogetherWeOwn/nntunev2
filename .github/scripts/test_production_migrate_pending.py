@@ -1,0 +1,161 @@
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import production_migrate
+from apply_migration import ApplyError
+
+ROOT = Path(__file__).resolve().parents[2]
+HOST = "aws.connect.psdb.cloud"
+BRANCH = "abcdefghij"
+LEDGER = [[file, sha] for file, sha, _ in production_migrate.load_expected(ROOT / "migrations/manifest.toml")]
+
+
+def environment(*, user=f"migrator.{BRANCH}", runtime=f"nntune_runtime.{BRANCH}", **overrides):
+    return {
+        "GITHUB_RUN_ID": "1",
+        "PRODUCTION_MIGRATOR_URL": f"postgresql://{user}:pw@{HOST}:5432/nntunev2_production?sslmode=verify-full",
+        "PRODUCTION_DB_HOST": HOST, "PRODUCTION_DATABASE_OID": "16384",
+        "PRODUCTION_DB_RUNTIME_LOGIN": runtime,
+        **overrides,
+    }
+
+
+class MigratePending(unittest.TestCase):
+    def run_pending(self, env, *, guard="t", rows=(LEDGER[:-1], LEDGER), observed="16384:nntunev2_production"):
+        calls = self.calls = []
+        ledgers = iter(rows)
+
+        def query(connection, sql):
+            calls.append(sql)
+            if sql in (production_migrate.LEDGER_GUARD, production_migrate.LAUNCH_ANCHORS):
+                return guard
+            if sql == production_migrate.LEDGER_ROWS:
+                return json.dumps(next(ledgers))
+            return observed
+
+        def apply(*args):
+            calls.append(("apply", args))
+
+        production_migrate.migrate_pending(env, query=query, apply=apply)
+        return calls
+
+    def test_applies_pending_migrations_and_checks_the_ledger_before_and_after(self):
+        calls = self.run_pending(environment())
+        self.assertEqual(sum(1 for call in calls if isinstance(call, tuple) and call[0] == "apply"), 1)
+        applied = next(i for i, call in enumerate(calls) if isinstance(call, tuple))
+        self.assertEqual(calls[:applied].count(production_migrate.LEDGER_ROWS), 1)
+        self.assertEqual(calls[applied + 1:].count(production_migrate.LEDGER_ROWS), 1)
+
+    def test_already_complete_ledger_applies_nothing(self):
+        calls = self.run_pending(environment(), rows=(LEDGER, LEDGER))
+        self.assertEqual(sum(1 for call in calls if isinstance(call, tuple) and call[0] == "apply"), 0)
+
+    def test_refuses_a_writable_or_short_ledger_before_applying(self):
+        for label, before, guard in (
+            ("writable", LEDGER[:-1], "f"),
+            ("gap", LEDGER[:1] + LEDGER[2:], "t"),
+            ("twice", LEDGER + LEDGER[-1:], "t"),
+        ):
+            with self.subTest(before=label), self.assertRaises(ValueError):
+                self.run_pending(environment(), rows=(before, LEDGER), guard=guard)
+            self.assertFalse(any(isinstance(call, tuple) for call in self.calls))
+
+    def test_refuses_a_mismatched_ledger_after_applying(self):
+        extra = [["9999_x.sql", "0" * 64]]
+        with self.assertRaises(ValueError):
+            self.run_pending(environment(), rows=(LEDGER[:-1], LEDGER + extra))
+
+    def test_refuses_an_unapproved_migrator_target(self):
+        clone = "zyxwvutsrq"
+        cases = {
+            "other branch runtime": environment(runtime=f"nntune_runtime.{clone}"),
+            "other host": environment() | {"PRODUCTION_DB_HOST": "other.connect.psdb.cloud"},
+            "other oid": environment() | {"PRODUCTION_DATABASE_OID": "99"},
+            "other migrator login": environment(user=f"migrator.{clone}"),
+        }
+        for label, env in cases.items():
+            with self.subTest(label), self.assertRaises(ValueError):
+                self.run_pending(env)
+
+    def test_refuses_a_self_consistent_target_for_another_database(self):
+        with self.assertRaises(ValueError):
+            self.run_pending(environment(), observed="99:nntunev2_production")
+
+
+
+def refusal(reason="connect-too-many-connections"):
+    error = ApplyError("redacted")
+    error.reason = reason
+    return error
+
+
+class WaitForSlot(unittest.TestCase):
+    def setUp(self):
+        self.now = 0.0
+        self.pauses = []
+        self.enterContext(patch.object(production_migrate.time, "monotonic", lambda: self.now))
+        self.enterContext(patch.object(production_migrate.time, "sleep", self.sleep))
+        self.log = self.enterContext(patch.object(production_migrate, "log"))
+
+    def sleep(self, seconds):
+        self.pauses.append(seconds)
+        self.now += seconds
+
+    def query(self, *outcomes):
+        remaining = iter(outcomes)
+
+        def run(connection, sql):
+            outcome = next(remaining)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        return production_migrate.wait_for_slot(run, 240, "runtime login check")
+
+    def test_waits_for_a_free_session_and_logs_each_attempt(self):
+        self.assertEqual(self.query(refusal(), refusal(), "runtime")({}, "SELECT 1"), "runtime")
+        self.assertEqual(self.pauses, [5, 10])
+        self.assertEqual([call.args[0].split(": ")[1].split(" [")[0] for call in self.log.call_args_list],
+                         ["attempt 1 refused", "attempt 2 refused", "attempt 3 connected"])
+
+    def test_any_other_failure_is_not_retried(self):
+        for reason in ("connect-auth", "connect-timeout", "connection-lost", "sql-error", None):
+            with self.subTest(reason=reason), self.assertRaises(ApplyError):
+                self.query(refusal(reason), "runtime")({}, "SELECT 1")
+        self.assertEqual(self.pauses, [])
+
+    def test_stops_when_the_time_is_spent_across_every_query(self):
+        run = self.query(*[refusal()] * 4, "ok", *[refusal()] * 20)
+        self.assertEqual(run({}, "first"), "ok")
+        with self.assertRaises(ApplyError):
+            run({}, "second")
+        self.assertEqual(sum(self.pauses), 240)
+        self.assertLessEqual(max(self.pauses), 60)
+
+    def test_a_refusal_once_migrations_start_is_not_retried(self):
+        for failing in ("apply", "readback"):
+            applied, reads = [], iter((json.dumps(LEDGER[:-1]),))
+
+            def query(connection, sql):
+                if sql in (production_migrate.LEDGER_GUARD, production_migrate.LAUNCH_ANCHORS):
+                    return "t"
+                if sql != production_migrate.LEDGER_ROWS:
+                    return "16384:nntunev2_production"
+                rows = next(reads, None)
+                if rows is None:
+                    raise refusal()
+                return rows
+
+            def apply(*args):
+                applied.append(args)
+                if failing == "apply":
+                    raise refusal()
+
+            with self.subTest(failing=failing), self.assertRaises(ApplyError):
+                production_migrate.migrate_pending(environment(), query=query, apply=apply)
+            self.assertEqual((len(applied), self.pauses), (1, []))
+
+if __name__ == "__main__":
+    unittest.main()

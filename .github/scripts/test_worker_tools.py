@@ -1,5 +1,3 @@
-"""Unit tests for worker_tools.py. Run: python3 <this file>."""
-
 from __future__ import annotations
 
 import base64
@@ -593,7 +591,7 @@ class CheckBuild(unittest.TestCase):
 
     def test_cache_dirt(self):
         (self.cache / "worker-build").mkdir()
-        self.run_check()  # an empty directory is fine
+        self.run_check()
         (self.cache / "worker-build" / "esbuild-x").mkdir()
         with self.assertRaises(ValueError):
             self.run_check()

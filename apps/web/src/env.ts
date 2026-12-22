@@ -1,23 +1,8 @@
 import { defineEnvVars } from '@sveltejs/kit/env';
+import { previewSiteOrigin } from './lib/server/preview-origin.js';
 
-/**
- * Public runtime environment for the web frontend. Declared here (SvelteKit 3
- * `defineEnvVars`) so `$app/env/public` is typed; consumed by the app
- * through {@link ApiClient}.
- *
- * `PUBLIC_API_BASE_URL` is empty by default, which makes the client use
- * same-origin relative URLs (e.g. `/v1/auth/magic/start`). Set it to the
- * `workers/api` URL when the API deploys separately (wrangler `[vars]` or
- * platform env). A non-empty value must also be present in the **build**
- * environment: the Content-Security-Policy's `connect-src`/`media-src` are
- * derived from it at build time (`cspSources` in `src/lib/security/headers.ts`,
- * wired in `vite.config.ts`), so a runtime-only override would have the
- * browser block the cross-origin calls this value enables. ApiClient includes credentials so the HttpOnly session cookie
- * is sent. For a different origin, the API must allow the exact frontend origin
- * with credentialed CORS (never `*`); because the cookie is SameSite=Lax, the
- * frontend and API must also be same-site over HTTPS. No secrets here: public
- * vars ship to the browser.
- */
+type SessionApi = { fetch: typeof fetch };
+
 export const variables = defineEnvVars({
 	PUBLIC_BROWSER_PLAYBACK: {
 		public: true,
@@ -33,5 +18,26 @@ export const variables = defineEnvVars({
 		description:
 			'Cloudflare Web Analytics site token. Unset or empty serves no RUM beacon (src/lib/observability/web-analytics.ts).',
 		schema: (value) => value ?? ''
+	},
+	PROTECTED_PLAYER: {
+		description:
+			"The API's protected player switch: off, admin or on. Unset is off. Anything but off adds 'wasm-unsafe-eval' to script-src (src/lib/security/headers.ts).",
+		schema: (value) => (value === 'admin' || value === 'on' ? value : 'off')
+	},
+	TEST_SITE_ORIGIN: {
+		description:
+			"A PR preview site's own https workers.dev origin. Only that origin serves member pages besides nntune.com and staging.nntune.com. Unset, blank or any other value refuses them; never set it in production or staging.",
+		schema: previewSiteOrigin
+	},
+	SESSION_API: {
+		description:
+			'Cloudflare service binding for member session verification. Absent in local previews.',
+		schema: (value: unknown): SessionApi | undefined =>
+			value !== null &&
+			typeof value === 'object' &&
+			'fetch' in value &&
+			typeof value.fetch === 'function'
+				? (value as SessionApi)
+				: undefined
 	}
 });

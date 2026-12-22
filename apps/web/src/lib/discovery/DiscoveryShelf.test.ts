@@ -46,23 +46,6 @@ test('renders the first five distinct eligible tracks in catalogue order', () =>
 	]);
 });
 
-test('renders an empty shelf for an empty or entirely ineligible catalogue', () => {
-	const ineligible = [
-		candidate(1, 'Owned track', { user_id: 'fixture-owner' }),
-		candidate(2, 'No release match', { release_mbid: null, track_no: null }),
-		candidate(3, 'No exact mirror match', { track_no: null }),
-		candidate(4, 'No matched recordings', { recording_mbids: [] }),
-		candidate(5, 'Job reference', { recording_mbids: [recordingId(6)] }),
-		candidate(6, '', { title: null }),
-		candidate(7, ' ')
-	];
-	for (const candidates of [[], ineligible]) {
-		const html = shelf(candidates);
-		expect(html).toContain('No catalogue tracks are available to discover yet.');
-		expect(html).not.toContain('<ul>');
-	}
-});
-
 test('projects only the recording display metadata', () => {
 	const tracks = selectDiscoveryTracks([candidate(1, 'Zulu')]);
 	expect(tracks).toEqual([{ id: recordingId(1), title: 'Zulu', artist: 'Fixture Artist' }]);

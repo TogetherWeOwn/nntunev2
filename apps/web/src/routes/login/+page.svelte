@@ -1,15 +1,17 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import '#lib/design/page.css';
+	import { onDestroy, onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { invalidateLibraryCache } from '#lib/library/cache.js';
-	import { ApiClient, ApiError } from '#lib/api/client.js';
-	import { stashSignedInEmail } from '#lib/signed-in-email.js';
-	import { serializePublicKeyCredential, toRequestOptions } from '#lib/webauthn.js';
+	import type { ApiError } from '#lib/api/errors.js';
 
-	const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
-	// Teardown is permanent even when a transport or authenticator ignores abort.
+	const isApiError = (error: unknown): error is ApiError => error instanceof Error && error.name === 'ApiError';
+
 	const attempt = new AbortController();
 	onDestroy(() => attempt.abort());
+	let hydrated = $state(false);
+	onMount(() => {
+		hydrated = true;
+	});
 	let emailInput = $state<HTMLInputElement>();
 
 	let email = $state('');
@@ -26,14 +28,17 @@
 		event.preventDefault();
 		if (attempt.signal.aborted || status === 'sending') return;
 		status = 'sending';
+		const attemptedEmail = email.trim();
 		try {
-			await client.requestMagicLink(email.trim(), attempt.signal);
+			const { ApiClient } = await import('#lib/api/client.js');
 			if (attempt.signal.aborted) return;
-			// Generic either way: the API never reveals which emails exist.
+			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
+			await client.requestMagicLink(attemptedEmail, attempt.signal);
+			if (attempt.signal.aborted) return;
 			status = 'sent';
 		} catch (error) {
 			if (attempt.signal.aborted) return;
-			status = error instanceof ApiError && error.paywall ? 'idle' : 'error';
+			status = isApiError(error) && error.paywall ? 'idle' : 'error';
 		}
 	}
 
@@ -63,65 +68,19 @@
 		}
 		passkeyStatus = 'working';
 		try {
-			// Email-first login: the API answers the same shape for known
-			// and unknown addresses (never an oracle) with an empty
-			// allow-list, and the browser offers any local credential.
-			const options = await client.loginStart(attemptedEmail, attempt.signal);
+			const { signInWithPasskey: ceremony } = await import('#lib/passkey-login.js');
 			if (attempt.signal.aborted) return;
-			const assertion = await navigator.credentials.get({
-				signal: attempt.signal,
-				publicKey: toRequestOptions({
-					challenge: options.challenge,
-					rpId: options.rp_id,
-					allowCredentials: []
-				})
-			});
-			if (attempt.signal.aborted) return;
-			if (!(assertion instanceof PublicKeyCredential)) {
-				throw new Error('no public-key credential');
-			}
-			const serialized = serializePublicKeyCredential(assertion);
-			const response = serialized.response as Record<string, unknown>;
-			const authenticatorData = response.authenticatorData;
-			const clientDataJSON = response.clientDataJSON;
-			const signature = response.signature;
-			const credentialId = serialized.id;
-			if (
-				typeof authenticatorData !== 'string' ||
-				typeof clientDataJSON !== 'string' ||
-				typeof signature !== 'string' ||
-				typeof credentialId !== 'string'
-			) {
-				throw new Error('credential missing assertion fields');
-			}
-			// Exact finish shape (the API rejects unknown fields).
-			await client.loginFinish(
-				{
-					challenge: options.challenge,
-					credentialId,
-					authenticatorData,
-					clientDataJson: clientDataJSON,
-					signature
-				},
-				attempt.signal
-			);
-			if (attempt.signal.aborted) return;
-			stashSignedInEmail(attemptedEmail);
-			await invalidateLibraryCache();
-			if (!attempt.signal.aborted) window.location.href = '/library';
+			await ceremony(attemptedEmail, attempt.signal);
 		} catch (error) {
 			if (attempt.signal.aborted) return;
-			if (error instanceof ApiError && error.paywall) {
+			if (isApiError(error) && error.paywall) {
 				passkeyStatus = 'idle';
 				return;
 			}
 			if (isPasskeyDismissal(error)) {
-				// Interrupted ceremony: same possible causes for every
-				// address, so login stays non-enumerating.
 				passkeyStatus = 'dismissed';
 				return;
 			}
-			// Generic: login errors stay non-enumerating, like the API.
 			passkeyStatus = 'error';
 		}
 	}
@@ -132,10 +91,10 @@
 	<meta name="description" content="Sign in to NNTune with a passkey or an email magic link." />
 </svelte:head>
 
-<main class="nt-public-container nt-public-page nt-public-page--narrow nt-public-card nt-public-stack login-card">
+<main class="nt-auth" id="main-content">
 	<h1>Sign in</h1>
 
-	<section class="nt-public-stack" aria-labelledby="passkey-heading">
+	<section aria-labelledby="passkey-heading">
 		<h2 id="passkey-heading">Passkey</h2>
 		<p id="passkey-instructions">Enter your email below, then use your passkey.</p>
 		<button
@@ -143,7 +102,7 @@
 			type="button"
 			aria-describedby="passkey-instructions"
 			onclick={signInWithPasskey}
-			disabled={passkeyStatus === 'working'}
+			disabled={!hydrated || passkeyStatus === 'working'}
 		>
 			Sign in with passkey
 		</button>
@@ -163,10 +122,10 @@
 		{/if}
 	</section>
 
-	<section class="nt-public-stack" aria-labelledby="magic-link-heading">
+	<section aria-labelledby="magic-link-heading">
 		<h2 id="magic-link-heading">Email link</h2>
-		<form class="nt-public-form" onsubmit={sendMagicLink}>
-			<label for="login-email">
+		<form onsubmit={sendMagicLink}>
+			<label class="nt-field" for="login-email">
 				Email
 				<input
 					id="login-email"
@@ -179,7 +138,11 @@
 					disabled={status === 'sending' || passkeyStatus === 'working'}
 				/>
 			</label>
-			<button class="nt-button nt-button--ghost" type="submit" disabled={status === 'sending'}>
+			<button
+				class="nt-button nt-button--ghost"
+				type="submit"
+				disabled={!hydrated || status === 'sending'}
+			>
 				{status === 'sending' ? 'Sending…' : 'Email me a sign-in link'}
 			</button>
 		</form>
@@ -190,12 +153,6 @@
 		{/if}
 	</section>
 
-	<p>New here? <a href="/signup">Create an account</a>.</p>
+	<p class="nt-auth-note">New here? <a href="/signup">Create an account</a>.</p>
 </main>
 
-<style>
-	.login-card > section + section {
-		padding-block-start: var(--nt-space-4);
-		border-block-start: 1px solid var(--nt-border);
-	}
-</style>

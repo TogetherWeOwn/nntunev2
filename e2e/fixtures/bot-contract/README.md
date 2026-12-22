@@ -60,8 +60,6 @@ and verdict mapping so implementations converge before the runtime exists:
   where it lives: the Rust route-map tests and the offline half of
   `e2e/tests/scoped-credentials.spec.ts`. This corpus takes bearer state
   and scopes as matrix inputs.
-- **Subsonic compat** (the `/70` half of the spec's 404/70) rides the
-  Subsonic card; this corpus banks the native REST verdicts only.
 
 ## Stable IDs
 

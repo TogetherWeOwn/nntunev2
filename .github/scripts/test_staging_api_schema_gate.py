@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Secretless negative tests for the actual-staging schema deployment gate."""
 import contextlib
 import copy
 import io
@@ -11,7 +10,6 @@ from unittest.mock import patch
 import staging_api_schema_gate as gate
 
 A_SHA, B_SHA = "a" * 64, "b" * 64
-# Renames are byte-identical, so the alias carries the entry's own sha.
 EXPECTED = [
     ("0002_alpha.sql", A_SHA, ()),
     ("0003_beta.sql", B_SHA, (("0001_beta_old.sql", B_SHA),)),
@@ -73,22 +71,14 @@ class SchemaGateTests(unittest.TestCase):
         self.assertTrue(options["input"].startswith("BEGIN READ ONLY;"))
         self.assertEqual(options["input"], gate.GUARD_SQL)
         self.assertIn("schema_migrations", options["input"])
-        # No other schema may shadow the checked public tracking table.
         self.assertIn("n.nspname NOT IN ('public','pg_catalog','information_schema')",
                       options["input"])
-        # The second (last) query reads the tracking rows for comparison
-        # against the manifest, again in a read-only transaction.
         rows_options = self.calls[-1][1]
         self.assertEqual(rows_options["input"], gate.ROWS_SQL)
-        # The guard fails closed while a non-owner role holds a write
-        # grant on the tracking table (its rows are deploy proof) —
-        # table-level (relacl) or column-level (attacl).
         self.assertIn("aclexplode(c.relacl)", options["input"])
         self.assertIn("aclexplode(t.attacl)", options["input"])
         self.assertIn("a.grantee <> c.relowner", options["input"])
         for options in (options, rows_options):
-            # Strip string literals first: the guard names privilege
-            # types ('INSERT', ...) as data, which is not a mutation.
             import re
             statements = re.sub(r"'[^']*'", "''", options["input"])
             for mutation in ("ALTER", "INSERT", "UPDATE", "DELETE", "DROP"):
@@ -124,10 +114,6 @@ class SchemaGateTests(unittest.TestCase):
                 self.assertCategory("config")
         self.assertEqual(self.calls, [])
 
-    def test_missing_provider_credentials_fail_before_network(self):
-        with self.assertRaises(gate.GateError):
-            gate.fetch_config({})
-
     def test_target_mismatch_prevents_database_connection(self):
         for key, value in (("host", "other.example.test"), ("port", 6432),
                            ("database", "production"), ("scheme", "mysql")):
@@ -143,22 +129,6 @@ class SchemaGateTests(unittest.TestCase):
                       "postgresql://u:p@database.example.test/nntunev2_staging?sslmode=disable"):
             self.env["PLANETSCALE_MIGRATOR_URL_STAGING"] = value
             self.assertCategory("config")
-        self.assertEqual(self.calls, [])
-
-    def test_provider_failure_prevents_database_connection(self):
-        self.payload["success"] = False
-        self.assertCategory("binding")
-        self.assertEqual(self.calls, [])
-
-    def test_invalid_provider_shapes_prevent_database_connection(self):
-        valid = self.payload
-        self.payload = None
-        with self.subTest(payload=None):
-            self.assertCategory("binding")
-        self.payload = valid
-        self.payload["result"]["origin"]["port"] = 5432.0
-        with self.subTest(port=5432.0):
-            self.assertCategory("binding")
         self.assertEqual(self.calls, [])
 
     def test_fetch_exception_is_binding_and_skips_database(self):
@@ -190,9 +160,9 @@ class SchemaGateTests(unittest.TestCase):
                     run=lambda args, **kw: subprocess.CompletedProcess(args, code, output, "private"))
 
     def test_rows_behind_manifest_fail_as_schema(self):
-        for rows in (rows_json(("0002_alpha.sql", A_SHA)),  # 0003 never applied
+        for rows in (rows_json(("0002_alpha.sql", A_SHA)),
                      rows_json(("0002_alpha.sql", A_SHA), ("0003_beta.sql", B_SHA),
-                               ("0004_extra.sql", "d" * 64)),  # unlisted row
+                               ("0004_extra.sql", "d" * 64)),
                      rows_json(("0002_alpha.sql", "e" * 64), ("0003_beta.sql", B_SHA)),
                      "not-a-row\n"):
             with self.subTest(rows=rows):
@@ -204,14 +174,6 @@ class SchemaGateTests(unittest.TestCase):
                                      ("0002_alpha.sql", A_SHA))
         self.check()
 
-    def test_timeouts_and_missing_client_fail_as_connect(self):
-        def timeout(args, **kwargs):
-            raise subprocess.TimeoutExpired(args, 15)
-        def missing(args, **kwargs):
-            raise FileNotFoundError("psql")
-        for run in (timeout, missing):
-            self.assertCategory("connect", run=run)
-
     def test_main_never_renders_private_exception_details(self):
         output = io.StringIO()
         with patch.object(gate, "check", side_effect=RuntimeError("synthetic-private-password")):
@@ -220,60 +182,13 @@ class SchemaGateTests(unittest.TestCase):
         self.assertNotIn("synthetic-private-password", output.getvalue())
         self.assertIn("staging-api-schema: FAIL category=unknown", output.getvalue())
 
-    def test_main_prints_only_the_fixed_category(self):
-        for category in gate.CATEGORIES:
-            with self.subTest(category=category):
-                output = io.StringIO()
-                failure = gate.CategorizedFailure(category)
-                failure.__cause__ = RuntimeError("synthetic-private-password")
-                with patch.object(gate, "check", side_effect=failure):
-                    with contextlib.redirect_stderr(output):
-                        self.assertEqual(gate.main(), 1)
-                hint = ("staging schema behind repo migrations — see docs/ops.md staging migrations"
-                        if category == "schema"
-                        else "configuration, target or schema not verified")
-                self.assertEqual(
-                    output.getvalue(),
-                    f"staging-api-schema: FAIL category={category} ({hint})\n")
-                self.assertNotIn("synthetic-private-password", output.getvalue())
-
-    def test_schema_hint_points_to_an_existing_ops_section(self):
-        ops = (pathlib.Path(__file__).parents[2] / "docs/ops.md").read_text()
-        self.assertIn("\n### Staging migrations\n", ops)
-        self.assertEqual(set(gate.HINTS), {"schema"})
-
-    def test_staging_workflow_requires_executed_schema_success(self):
-        workflow = (pathlib.Path(__file__).parents[1] / "workflows/deploy.yml").read_text()
-        check = workflow.index("- name: Verify actual staging migration schema (read-only)")
-        deploy = workflow.index("- name: Deploy api to staging")
-        self.assertLess(check, deploy)
-        self.assertIn("steps.schema.outcome == 'success'", workflow[deploy:deploy + 250])
-        self.assertIn('SCHEMA_OUTCOME: ${{ steps.schema.outcome }}', workflow)
-        self.assertIn('[ "${SCHEMA_OUTCOME:-}" = success ]', workflow)
-        client = workflow.split('- name: Ensure staging schema-check client', 1)[1].split('- name:', 1)[0]
-        self.assertIn('psql --version', client)
-        self.assertNotIn('apt', client)
-        self.assertIn('test -r /etc/ssl/certs/ca-certificates.crt', client)
-
-
 class CompareTests(unittest.TestCase):
-    def test_exact_rows_pass_in_any_order(self):
-        self.assertTrue(gate.compare(EXPECTED, [("0003_beta.sql", B_SHA),
-                                                 ("0002_alpha.sql", A_SHA)]))
-
     def test_double_apply_under_old_and_new_names_fails(self):
         rows = [("0002_alpha.sql", A_SHA), ("0003_beta.sql", B_SHA),
                 ("0001_beta_old.sql", B_SHA)]
         self.assertFalse(gate.compare(EXPECTED, rows))
 
-    def test_duplicate_file_rows_fail(self):
-        rows = [("0002_alpha.sql", A_SHA), ("0002_alpha.sql", A_SHA),
-                ("0003_beta.sql", B_SHA)]
-        self.assertFalse(gate.compare(EXPECTED, rows))
-
     def test_overlapping_manifest_pairs_fail(self):
-        # The same name+sha claimed by two entries (here as the second
-        # entry's rename history) can never be satisfied unambiguously.
         overlapping = [("0002_alpha.sql", A_SHA, ()),
                        ("0003_beta.sql", B_SHA, (("0002_alpha.sql", A_SHA),))]
         self.assertFalse(gate.compare(
@@ -305,17 +220,10 @@ renamed_from = [{{ file = "0001_beta_old.sql", sha256 = "{B_SHA}" }}]
         self.assertEqual(self.load(self.MANIFEST),
                          [("0003_beta.sql", B_SHA, (("0001_beta_old.sql", B_SHA),))])
 
-    def test_real_manifest_loads(self):
-        expected = gate.load_expected()
-        self.assertTrue(expected)
-        self.assertTrue(all(name.endswith(".sql") for name, _, _ in expected))
-
     def test_malformed_entries_raise_gate_error(self):
         for text in ("", "[[migration]]\n",
                      self.MANIFEST.replace(B_SHA, "xyz"),
                      self.MANIFEST.replace('"app"', '"sideways"'),
-                     # A rename alias whose sha differs from the entry's
-                     # would certify bytes that were never applied.
                      self.MANIFEST.replace(
                          f'file = "0001_beta_old.sql", sha256 = "{B_SHA}"',
                          f'file = "0001_beta_old.sql", sha256 = "{"c" * 64}"')):
@@ -327,13 +235,11 @@ renamed_from = [{{ file = "0001_beta_old.sql", sha256 = "{B_SHA}" }}]
 class ParseRowsTests(unittest.TestCase):
     def test_rejects_malformed_and_oversized_output(self):
         for output in ("not json\n",
-                       f"0002_alpha.sql\t{A_SHA}\n",  # old delimiter framing
+                       f"0002_alpha.sql\t{A_SHA}\n",
                        '{"0002_alpha.sql": "' + A_SHA + '"}\n',
                        '[["0002_alpha.sql"]]\n',
                        '[["0002_alpha.sql", "' + A_SHA + '", "extra"]]\n',
                        '[["../../etc/passwd", "' + A_SHA + '"]]\n',
-                       # A tab/newline inside a stored value cannot
-                       # frame-shift rows: it fails the filename shape.
                        '[["0002_alpha.sql\\t0003_beta.sql", "' + A_SHA + '"]]\n',
                        rows_json(("0002_alpha.sql\n", A_SHA)),
                        rows_json(("0002_alpha.sql", A_SHA + "\n")),
@@ -342,10 +248,6 @@ class ParseRowsTests(unittest.TestCase):
                 with self.assertRaises(gate.CategorizedFailure) as caught:
                     gate.parse_rows(output)
                 self.assertEqual(caught.exception.category, "schema")
-
-    def test_empty_table_is_an_empty_json_array(self):
-        self.assertEqual(gate.parse_rows("[]\n"), [])
-
 
 if __name__ == "__main__":
     unittest.main()

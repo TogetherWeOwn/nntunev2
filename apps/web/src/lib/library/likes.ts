@@ -11,8 +11,6 @@ export interface LibraryLike {
 
 const LIKES_PATH = '/v1/me/likes';
 export const MAX_LIKES = 500;
-// Import does catalogue resolution and a preference write per item. Keep each
-// request comfortably below the API's 500-item ceiling.
 const IMPORT_BATCH_SIZE = 50;
 const REJECTION_ID_LIMIT = 64;
 const TRACK_ID = /^[A-Za-z0-9_-]{1,512}$/;
@@ -30,7 +28,6 @@ function record(value: unknown): Record<string, unknown> {
 	return (value ?? {}) as Record<string, unknown>;
 }
 
-/** Only the Library server knows whether an uppercase MBID is also an exact job ID. */
 export function trackLikeTarget(id: string, resolved: unknown): string | undefined {
 	if (!isTrackId(id)) return;
 	const lower = id.toLowerCase();
@@ -58,14 +55,12 @@ export async function loadLikes(client: Pick<LikesClient, 'get'>) {
 	return { items: likes, binding };
 }
 
-/** Bind the write to the caller's verified scope and return the confirmed server identity. */
 export async function setTrackLike(
 	client: Pick<LikesClient, 'put' | 'delete'>,
 	id: string,
 	liked: boolean
 ): Promise<string> {
 	if (!isTrackId(id)) throw new Error('Invalid track ID');
-	// The server checks exact member job IDs before resolving recording MBIDs.
 	const path = `${LIKES_PATH}/track/${id}`;
 	const receipt = record(liked ? await client.put<unknown>(path, {}) : await client.delete<unknown>(path));
 	if (!isTrackId(receipt.target_id) ||
@@ -99,16 +94,9 @@ function confirmedIds(batch: readonly string[], payload: unknown): string[] {
 		candidates.set(target_id, remaining - 1);
 		rejectedPrefixes.add(target_id);
 	}
-	// Rejections echo at most 64 characters. If several IDs share that prefix,
-	// keep all of them rather than deleting an unconfirmed local favorite.
 	return batch.filter((id) => !rejectedPrefixes.has(id.slice(0, REJECTION_ID_LIMIT)));
 }
 
-/**
- * Import a snapshot of legacy track IDs. The caller binds the client and
- * retirement callback to the same auth scope; never use an abandoned receipt
- * to update device storage. Previously confirmed batches survive a later error.
- */
 export async function importDeviceLikes(
 	client: Pick<LikesClient, 'post'>,
 	ids: readonly string[],

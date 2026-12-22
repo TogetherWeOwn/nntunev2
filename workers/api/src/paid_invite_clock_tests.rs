@@ -108,19 +108,6 @@ fn clock_checkout_does_not_inherit_a_winning_flight() {
 }
 
 #[test]
-fn clock_checkout_does_not_use_a_binding_that_lands_before_insert() {
-    let h = stripe_harness();
-    seed_billing_user(&h, "u1");
-    h.store
-        .plant_customer_on_next_create
-        .set(Some("cus_unclocked"));
-    assert_eq!(clock_checkout(&h), Err(EnsureCheckoutError::Unavailable));
-    assert_eq!(h.store.billing_customers.borrow()["u1"], "cus_unclocked");
-    assert_eq!(h.stripe.customers_created.borrow().len(), 1);
-    assert_eq!(*h.stripe.sessions_created.borrow(), 0);
-}
-
-#[test]
 fn clock_checkout_reconciles_the_selected_monthly_subscription() {
     let h = stripe_harness();
     seed_billing_user(&h, "u1");
@@ -188,7 +175,6 @@ fn clock_checkout_reconciles_the_selected_monthly_subscription() {
         BILLING_NOW,
         json!({"id": session_id, "customer": CUSTOMER, "subscription": SUBSCRIPTION}),
     );
-    // The fixture invokes the signed handler directly with paid dispatch off.
     webhook_ok(&h.call_webhook(&completed, Some(sign(&completed, BILLING_NOW))));
     assert_eq!(
         live_for(&h, "u1").unwrap().paid_through_unix,

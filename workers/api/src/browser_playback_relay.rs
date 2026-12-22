@@ -1,10 +1,12 @@
-//! Private media relay. The trusted issuer supplies the committed receipt.
-
-use super::{not_found, preference_authenticate, session_binding, unavailable};
+use super::{
+    internal, json_response, not_found, private_listening_required, require_active_account,
+    session_and_listening, session_binding, unavailable,
+};
 use super::{AsyncDns, Ctx, Dialer, Mailer, Request, Response, SingleUseStore, Store};
 use crate::play_grant::{self, IssuedGrant};
 use crate::playback::LeaseRow;
-use std::num::NonZeroU64;
+use sha2::{Digest, Sha256};
+use std::{cell::RefCell, collections::HashMap, num::NonZeroU64};
 
 pub(crate) struct BrowserGrant<'a> {
     pub(super) user_id: &'a str,
@@ -15,18 +17,24 @@ pub(crate) struct BrowserGrant<'a> {
     pub(super) grant: &'a IssuedGrant,
 }
 
-/// A committed receipt for the member's authorized catalogue track and lease.
 #[derive(Clone)]
 pub struct BrowserReceipt {
     pub user_id: String,
     pub session_binding: String,
     pub lease: LeaseRow,
+    pub recording_mbid: Option<String>,
     pub artifact_sha256: String,
     pub duration_ms: NonZeroU64,
     pub grant: IssuedGrant,
 }
 
 impl BrowserReceipt {
+    pub(crate) fn public_track_id(&self) -> &str {
+        self.recording_mbid
+            .as_deref()
+            .unwrap_or(&self.lease.track_id)
+    }
+
     fn as_grant(&self) -> BrowserGrant<'_> {
         BrowserGrant {
             user_id: &self.user_id,
@@ -40,14 +48,66 @@ impl BrowserReceipt {
 
     pub(crate) fn valid_private_grant(&self, secret: &[u8], now: u64) -> bool {
         super::is_private_play_id(&self.lease.play_id)
-            && valid_grant(Some(secret), &self.as_grant(), now, "v4")
+            && valid_grant(
+                Some(secret),
+                &self.as_grant(),
+                self.public_track_id(),
+                now,
+                "v4",
+            )
     }
 }
 
 pub(crate) const MEDIA_PREFIX: &str = "/v1/plays/media/";
+pub(crate) const PIECE_PREFIX: &str = "/v1/plays/pieces/";
 
-/// Use the configured Stream service with redirects disabled. Stream the
-/// receiver's body with inbound cancellation so it can account for delivery.
+struct PiecePass {
+    track_id: String,
+    authorization: String,
+    until: u64,
+}
+
+const MAX_PIECE_PASSES: usize = 512;
+const PIECE_PASS_SECS: u64 = 300;
+
+thread_local! {
+    static PIECE_PASSES: RefCell<HashMap<([u8; 32], String), PiecePass>> = RefCell::default();
+}
+
+fn pass_key(cookie: &str, trio: &str) -> ([u8; 32], String) {
+    (Sha256::digest(cookie.as_bytes()).into(), trio.to_owned())
+}
+
+fn piece_pass(cookie: &str, trio: &str, now: u64) -> Option<(String, String)> {
+    PIECE_PASSES.with_borrow(|passes| {
+        let pass = passes.get(&pass_key(cookie, trio))?;
+        (pass.until > now).then(|| (pass.track_id.clone(), pass.authorization.clone()))
+    })
+}
+
+fn remember_piece_pass(cookie: &str, trio: &str, pass: PiecePass, now: u64) {
+    PIECE_PASSES.with_borrow_mut(|passes| {
+        if passes.len() >= MAX_PIECE_PASSES {
+            passes.retain(|_, held| held.until > now);
+        }
+        if passes.len() >= MAX_PIECE_PASSES {
+            passes.clear();
+        }
+        passes.insert(pass_key(cookie, trio), pass);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn forget_piece_passes() {
+    PIECE_PASSES.with_borrow_mut(HashMap::clear);
+}
+
+fn superseded() -> Response {
+    let error =
+        crate::api_error::ApiError::by_code("superseded", "playback lease no longer active");
+    json_response(error.status, serde_json::json!(error))
+}
+
 pub(crate) struct StreamGet<'a> {
     pub(crate) path: String,
     pub(crate) authorization: String,
@@ -71,6 +131,7 @@ pub(crate) async fn relay<S, M, D, N, T>(
     committed: Option<&BrowserGrant<'_>>,
     fetch_site: Option<&str>,
     range: Option<&str>,
+    asn: Option<u32>,
     stream_get: impl AsyncFnOnce(StreamGet<'_>) -> T,
 ) -> Result<T, Response>
 where
@@ -86,34 +147,84 @@ where
         || fetch_site != Some("same-origin")
         || !range.is_none_or(valid_range)
         || (committed.is_none() && ctx.cfg.private_listening.is_none())
+        || req.authorization.is_some()
     {
         return Err(not_found());
     }
-    let (claims, _) = preference_authenticate(ctx, req, false).await?;
+    let piece = match req.path.strip_prefix(PIECE_PREFIX) {
+        None => None,
+        Some(rest) => Some(
+            rest.rsplit_once('/')
+                .filter(|(_, n)| n.len() <= 6)
+                .and_then(|(trio, n)| Some((trio, n.parse::<u32>().ok()?)))
+                .ok_or_else(not_found)?,
+        ),
+    };
+    if let (Some((trio, n)), Some(cookie), None) = (piece, req.cookie.as_deref(), committed) {
+        let canonical = req.path == format!("{PIECE_PREFIX}{trio}/{n}");
+        if let Some((track_id, authorization)) =
+            piece_pass(cookie, trio, ctx.now).filter(|_| canonical)
+        {
+            return Ok(stream_get(StreamGet {
+                path: format!("/piece/{track_id}/{n}"),
+                authorization,
+                range: None,
+            })
+            .await);
+        }
+    }
+    let policy = ctx.cfg.private_listening.as_ref();
+    let open_policy = policy.filter(|policy| ctx.now < policy.expires_at);
+    let (claims, admitted) = match open_policy {
+        Some(policy) => {
+            let (claims, admitted) = session_and_listening(ctx, req, policy).await?;
+            (claims, Some(admitted))
+        }
+        None => (ctx.authenticate(req, false).await?.0, None),
+    };
+    if !matches!(admitted, Some(Ok(true))) {
+        require_active_account(ctx.store, &claims.user_id).await?;
+    }
+    if piece.is_some()
+        && !ctx
+            .cfg
+            .protected_player
+            .allows(ctx.store, &claims.user_id)
+            .await
+    {
+        return Err(not_found());
+    }
     let receipt;
-    let (grant, version, policy_end) = match committed {
+    let (grant, version, policy_end, reread) = match committed {
         #[cfg(test)]
-        Some(grant) => (BrowserGrant { ..*grant }, "v3", None),
+        Some(grant) => (BrowserGrant { ..*grant }, "v3", None, None),
         _ => {
-            let path = req
-                .path
-                .strip_prefix(MEDIA_PREFIX)
+            let path = piece
+                .map(|(trio, _)| trio)
+                .or_else(|| req.path.strip_prefix(MEDIA_PREFIX))
                 .filter(|path| path.len() <= 512 + 128 + 30 + 2)
                 .ok_or_else(not_found)?;
-            let deadline = ctx
-                .private_listening_deadline(&claims.user_id)
-                .await?
-                .ok_or_else(not_found)?;
-            receipt = ctx
+            let deadline = match (policy, admitted) {
+                (None, _) => return Err(not_found()),
+                (Some(policy), Some(admitted)) => {
+                    if !admitted.map_err(|_| internal())? {
+                        return Err(private_listening_required());
+                    }
+                    policy.expires_at
+                }
+                (Some(_), None) => return Err(private_listening_required()),
+            };
+            let (found, lease) = ctx
                 .store
                 .browser_playback_receipt(&claims, path, ctx.cfg)
                 .await
                 .map_err(|_| unavailable())?
                 .ok_or_else(not_found)?;
+            receipt = found;
             if !super::is_private_play_id(&receipt.lease.play_id) {
                 return Err(not_found());
             }
-            (receipt.as_grant(), "v4", Some(deadline))
+            (receipt.as_grant(), "v4", Some(deadline), Some(lease))
         }
     };
     let LeaseRow {
@@ -126,13 +237,16 @@ where
     let secret = ctx.cfg.play_grant_secret.as_deref();
     if claims.user_id != grant.user_id
         || session_binding(&claims) != grant.session_binding
-        || !valid_grant(secret, &grant, ctx.now, version)
-        || req.path != format!("{MEDIA_PREFIX}{track_id}/{session_id}/{play_id}")
+        || !valid_grant(secret, &grant, track_id, ctx.now, version)
+        || req.path
+            != match piece {
+                Some((_, n)) => format!("{PIECE_PREFIX}{track_id}/{session_id}/{play_id}/{n}"),
+                None => format!("{MEDIA_PREFIX}{track_id}/{session_id}/{play_id}"),
+            }
     {
         return Err(not_found());
     }
 
-    // The browser receipt store already checks canonical publication duration.
     if !crate::private_playback::browser::is_browser_play(play_id) {
         let meta = ctx
             .store
@@ -143,11 +257,14 @@ where
             return Err(not_found());
         }
     }
-    let lease = ctx
-        .store
-        .playback_lease(grant.user_id)
-        .await
-        .map_err(|_| unavailable())?;
+    let lease = match reread {
+        Some(lease) => lease,
+        None => ctx
+            .store
+            .playback_lease(grant.user_id)
+            .await
+            .map_err(|_| unavailable())?,
+    };
     if !lease.is_some_and(|lease| {
         let cutoff = lease
             .continuation_deadline
@@ -158,18 +275,56 @@ where
             && lease.epoch == *epoch
             && grant.grant.exp_unix <= cutoff
     }) {
-        return Err(not_found());
+        return Err(if piece.is_some() {
+            superseded()
+        } else {
+            not_found()
+        });
     }
 
-    Ok(stream_get(StreamGet {
-        path: format!("/play/{track_id}"),
-        authorization: play_grant::bearer(&grant.grant.token),
+    let authorization = play_grant::bearer(&grant.grant.token);
+    let (path, range) = match piece {
+        Some((trio, n)) => {
+            if let (Some(cookie), Some(_)) = (req.cookie.as_deref(), policy_end) {
+                let pass = PiecePass {
+                    track_id: track_id.clone(),
+                    authorization: authorization.clone(),
+                    until: grant.grant.exp_unix.min(ctx.now + PIECE_PASS_SECS),
+                };
+                remember_piece_pass(cookie, trio, pass, ctx.now);
+            }
+            (format!("/piece/{track_id}/{n}"), None)
+        }
+        None => (format!("/play/{track_id}"), range),
+    };
+    let stream = stream_get(StreamGet {
+        path,
+        authorization,
         range,
-    })
-    .await)
+    });
+    if piece.is_some() {
+        return Ok(stream.await);
+    }
+    let signal = crate::ripping::Signal {
+        user_id: grant.user_id,
+        track_id,
+        play_id,
+        now_ms: crate::worker_entry::now_millis(),
+        range_start: crate::ripping::range_start(range),
+        asn,
+    };
+    let (_, response) =
+        futures_util::future::join(ctx.store.record_play_signal(&signal), stream).await;
+    Ok(response)
 }
 
-fn valid_grant(secret: Option<&[u8]>, grant: &BrowserGrant<'_>, now: u64, version: &str) -> bool {
+fn valid_grant(
+    secret: Option<&[u8]>,
+    grant: &BrowserGrant<'_>,
+    public_track_id: &str,
+    now: u64,
+    version: &str,
+) -> bool {
     let exp = grant.grant.exp_unix;
     let LeaseRow {
         session_id,
@@ -192,9 +347,8 @@ fn valid_grant(secret: Option<&[u8]>, grant: &BrowserGrant<'_>, now: u64, versio
     let Some(secret) = secret else {
         return false;
     };
-    // Authenticate the exact receipt against the receiver's canonical signed wire format.
     let payload = format!(
-        "{}|{track_id}|{play_id}|{epoch}|{exp}|{}",
+        "{}|{public_track_id}|{play_id}|{epoch}|{exp}|{}",
         grant.user_id, grant.artifact_sha256
     );
     let expected = format!("{version}.{}", crate::b64::encode(payload.as_bytes()));

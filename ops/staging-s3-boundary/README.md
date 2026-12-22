@@ -15,7 +15,7 @@ traffic. Routable OPTIONS requests receive the boundary denial.
 Compose gives SeaweedFS one isolated, internal network and publishes only
 Caddy's loopback HTTP port. The internal network is shared by the two services.
 The provisioning identity is used via `docker compose exec -T backend`.
-See the [provider-only preflight](../../docs/ops/private-staging-trial.md#provider-only-preflight)
+See the provider-only preflight (retired runbook)
 for protected dispatch and custody.
 
 ## Render the credential's policy
@@ -47,7 +47,7 @@ one-key reference when checking the backend policy and its attachment.
 Use a clean checkout at the reviewed commit, Python 3.10+, Node 24+, OpenSSL,
 a recent local Docker Engine with isolated bridge gateway support, and Docker
 Compose v2.30+. Build the standalone probe from that same commit using the
-[provider-only preflight build](../../docs/ops/private-staging-trial.md#provider-only-preflight)
+provider-only preflight build (retired runbook)
 in the controlled qualification environment. With `probe_dir` pointing to the
 absolute disposable directory holding the build, run from the repository root.
 
@@ -136,7 +136,7 @@ python3 -B ops/staging-s3-boundary/test_dns_convergence.py -v
 This tabletop uses placeholder records. The protected rollout owner handles
 any live recovery in the coordinated shared-writer window. The dedicated
 shared Caddy site and proxied DNS record were created, then setup stopped
-before [provider-only preflight](../../docs/ops/private-staging-trial.md#provider-only-preflight)
+before provider-only preflight (retired runbook)
 started. First reconcile the rollout's dispatch record with workflow run
 metadata. In this example no matching run was queued or started. If either
 occurred or the status is unclear, defer to the rollout owner for

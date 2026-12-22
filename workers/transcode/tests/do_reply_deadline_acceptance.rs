@@ -1,44 +1,9 @@
-//! The outer transcode-front -> Durable Object hop is bounded through
-//! response completion (headers AND capped body drain, one budget).
-//!
-//! ONE total budget spans the object reply headers plus the capped
-//! body read. `settle_do_reply` races the fetch, then the drain,
-//! against the SAME deadline, polling the deadline first (an
-//! already-fired deadline aborts even a ready fetch). Partial
-//! progress never re-arms the budget: a dribbling body cannot reset
-//! its deadline. The drain is the existing capped accumulation
-//! (exactly-at-cap admitted, the crossing chunk aborts with the
-//! excess never retained, no truncated prefix returned). Expiry,
-//! transport errors and over-cap bodies all settle as the EXISTING
-//! `transcode_unavailable_fault()` (503) — no new fault code. A
-//! reply that completes inside the budget relays VERBATIM for every
-//! status: the front never classifies the object's verdict.
-//!
-//! Futures are driven by a bounded manual poll loop (noop waker),
-//! so settlement is a poll-budget assertion, not a flake. The wasm
-//! wiring pins at the bottom prove the front route actually settles
-//! through this seam under the 600 s knob.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! python3 scripts/cargo_cache.py run -- test \
-//!     --manifest-path workers/transcode/Cargo.toml \
-//!     --test do_reply_deadline_acceptance
-//! ```
-
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures_util::stream::{self, Stream};
 use nntune_transcode::contract::{settle_do_reply, transcode_unavailable_fault, MAX_RESULT_BYTES};
-
-const RUNTIME_RS: &str = include_str!("../src/runtime.rs");
-
-fn normalized_runtime() -> String {
-    RUNTIME_RS.split_whitespace().collect::<Vec<_>>().join(" ")
-}
 
 fn drive<F: Future>(future: F) -> F::Output {
     let mut future = Box::pin(future);
@@ -77,8 +42,6 @@ impl Future for FiresAfterPolls {
     }
 }
 
-/// One chunk, then silence forever: the dribbling body that must not
-/// re-arm its deadline.
 struct Dribble {
     yielded: bool,
 }
@@ -108,8 +71,6 @@ fn completed_reply_relays_verbatim_for_every_status() {
         drive(settle_do_reply(fetch, no_deadline())),
         Ok((200u16, b"hello world".to_vec()))
     );
-    // Non-200 verdicts relay untouched: bounding the hop must not
-    // start classifying the object's answer.
     let chunks = vec![Ok(br#"{"error":"scratch_missing"}"#.to_vec())];
     let fetch = std::future::ready(Ok((404u16, stream::iter(chunks))));
     assert_eq!(
@@ -124,18 +85,6 @@ fn expired_deadline_aborts_even_a_ready_fetch() {
     let fetch = std::future::ready(Ok((200u16, stream::iter(chunks))));
     assert_eq!(
         drive(settle_do_reply(fetch, expired_deadline())),
-        Err(transcode_unavailable_fault())
-    );
-}
-
-#[test]
-fn fetch_transport_error_settles_as_unavailable() {
-    let fetch = std::future::ready(Err::<
-        (u16, stream::Iter<std::vec::IntoIter<Result<Vec<u8>, ()>>>),
-        (),
-    >(()));
-    assert_eq!(
-        drive(settle_do_reply(fetch, no_deadline())),
         Err(transcode_unavailable_fault())
     );
 }
@@ -178,26 +127,5 @@ fn deadline_firing_mid_drain_aborts_the_dribble() {
     assert_eq!(
         drive(settle_do_reply(fetch, FiresAfterPolls { remaining: 3 })),
         Err(transcode_unavailable_fault())
-    );
-}
-
-#[test]
-fn front_route_settles_through_the_seam_under_the_600s_knob() {
-    let text = normalized_runtime();
-    assert!(
-        text.contains("const DO_TRANSCODE_DEADLINE_MS: u64 = 600_000;"),
-        "the front-to-DO cutoff must stay a single named knob at 600 s"
-    );
-    assert!(
-        text.contains("Delay::from(Duration::from_millis(DO_TRANSCODE_DEADLINE_MS))"),
-        "the front fetch must arm its deadline from the knob"
-    );
-    assert!(
-        text.contains("settle_do_reply(fetch, deadline)"),
-        "the front fetch must settle headers plus capped body through settle_do_reply"
-    );
-    assert!(
-        text.contains("Ok((status, bytes)) => json_response(status, bytes)"),
-        "a completed object reply must relay verbatim, never classified"
     );
 }

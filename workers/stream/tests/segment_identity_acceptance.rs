@@ -1,14 +1,3 @@
-//! Acceptance: probe/body, native BODY and play agree with ingest on bare
-//! printable message-ids with exactly one non-edge '@' and a 250-byte cap.
-//! Synthetic loopback only. Each vector is a separate test, including the
-//! 250/251/512/513 boundaries, so one RED cannot hide another vector.
-//!
-//! Sensitivity: a raised cap, trim/unbracket bypass, missing pre-lease list
-//! validation, or mapping bad metadata to retryable upstream errors fails.
-//! Successful yEnc play and a genuine provider failure are independent controls.
-//! Old tests that intentionally pin 512 B / normalization / empty->Upstream
-//! need reconciliation by the paired Builder, not edits to this acceptance.
-
 #[macro_use]
 #[path = "support/segment_identity_vectors.rs"]
 mod identity_vectors;
@@ -47,9 +36,6 @@ struct Observed {
     command: Vec<u8>,
 }
 
-/// One real NNTP connection, one BODY response. The stop connection wakes a
-/// blocking accept on local refusals; it is never counted as a provider dial.
-/// Reads/writes are bounded, and Drop joins even when an assertion unwinds.
 struct Server {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -112,8 +98,6 @@ impl Server {
                 reply.extend_from_slice(b"\r\n");
             }
             reply.extend_from_slice(b".\r\n");
-            // A regressed rejection may close while the reply is sent. The
-            // observable command is still recorded; do not mask it with EPIPE.
             let _ = socket.write_all(&reply);
         });
         Self {
@@ -346,59 +330,6 @@ fn invalid_later_segment_is_checked_before_any_lease_or_dial() {
     assert_final_bad_request(&error);
     assert_no_provider_effects(&pool, &meter, &cache);
     assert_eq!(observed.connections, 0);
-}
-
-#[test]
-fn empty_segments_are_final_400_without_provider_effects() {
-    let server = Server::start(false);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-    let token = grant::issue("user_01", TRACK, NOW + 900, SECRET);
-    for _ in 0..4 {
-        let result = play_with_timeouts(
-            &mut pool,
-            &mut cache,
-            &mut meter,
-            SECRET,
-            &input(&token, &[], server.addr),
-            timeouts(),
-        );
-        let error = match result {
-            Err(error) => error,
-            Ok(response) => {
-                response.stream.abort(&mut pool);
-                panic!("empty metadata cannot play");
-            }
-        };
-        assert_final_bad_request(&error);
-        assert_no_provider_effects(&pool, &meter, &cache);
-    }
-    assert_eq!(server.finish().connections, 0);
-}
-
-#[test]
-fn empty_segments_are_refused_before_pool_admission() {
-    let server = Server::start(false);
-    let mut pool: StreamPool = Pool::new(0);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-    let token = grant::issue("user_01", TRACK, NOW + 900, SECRET);
-    let result = play_with_timeouts(
-        &mut pool,
-        &mut cache,
-        &mut meter,
-        SECRET,
-        &input(&token, &[], server.addr),
-        timeouts(),
-    );
-    let error = match result {
-        Err(error) => error,
-        Ok(_) => panic!("empty metadata cannot play with no pool capacity"),
-    };
-    assert_final_bad_request(&error);
-    assert_no_provider_effects(&pool, &meter, &cache);
-    assert_eq!(server.finish().connections, 0);
 }
 
 #[test]

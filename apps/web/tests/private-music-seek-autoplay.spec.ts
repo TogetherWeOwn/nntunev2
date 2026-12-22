@@ -2,7 +2,8 @@ import { expect, type Request } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { seekViaPlayerUi } from '../../../e2e/helpers/player-ui.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
-import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { fixtureCookie, hasFixtureSession, pinEndOfTrackAdvance, serveFlac, test } from './helpers/private-music-fixture.js';
+import { expectRepeat, queueSong } from './helpers/library-page.js';
 
 test('invited playback advances once after an absolute seek near the end', async ({ page, context, origin }) => {
 	const listener = 'synthetic-listener';
@@ -68,17 +69,17 @@ test('invited playback advances once after an absolute seek near the end', async
 		(rows, attribute) => rows.map((row) => row.getAttribute(attribute)), contract.queueId
 	);
 
+	await pinEndOfTrackAdvance(page);
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
-		await rows.and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+		await queueSong(rows.and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	await expect.poll(queueIds).toEqual([first.id, second.id]);
 	await expect(active).toHaveAttribute(contract.queueId, first.id);
-	await expect(page.getByTestId('player-repeat')).toHaveValue('off');
+	await expectRepeat(page, 'off');
 	await expect(audio).toHaveCount(0);
 	expect(grants).toHaveLength(0);
 
-	// Record play attempts and forward to the browser's real decoder.
 	const playCalls = await page.evaluateHandle(() => {
 		const sources: (string | null)[] = [];
 		const nativePlay = HTMLMediaElement.prototype.play;
@@ -107,7 +108,6 @@ test('invited playback advances once after an absolute seek near the end', async
 		}
 		return { beforeSeek, events };
 	});
-	// Leave enough media after the seek for the browser to play to the end.
 	expect((await seekViaPlayerUi(page, audio, 0.82)).surface).toBe('custom');
 	await expect.poll(async () => (await firstMedia.jsonValue()).events.map(({ type }) => type))
 		.toEqual(['seeked', 'ended']);
@@ -125,10 +125,10 @@ test('invited playback advances once after an absolute seek near the end', async
 	await expect(player.getByTestId('library-now-playing')).toHaveText(second.title);
 	await expect(audio).toHaveAttribute('src', secondPath);
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0.2)).toBe(true);
-	await expect.poll(queueIds).toEqual([first.id, second.id]);
+	await expect.poll(queueIds).toEqual([second.id]);
 
 	expect(grants.map((request) => request.postDataJSON())).toEqual([
-		{ track_id: first.id, session_id: tab }, { track_id: second.id, session_id: tab }
+		{ track_id: first.id, session_id: tab }, { track_id: second.id, session_id: tab, auto_advance: true }
 	]);
 	expect(await playCalls.jsonValue()).toEqual([firstPath, secondPath]);
 	// Resource timing and the native event use the same browser clock.

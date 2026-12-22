@@ -1,0 +1,4 @@
+interface:
+  display_name: "NNTune v2 Testing"
+  short_description: "Verify a web change in a real browser"
+  default_prompt: "Use $test-app to verify the affected flow in a real run of NNTune v2."

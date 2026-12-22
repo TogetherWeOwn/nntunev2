@@ -1,25 +1,4 @@
 #!/usr/bin/env python3
-"""Staging/prod KV config parity check against the versioned schema.
-
-Loads the staging and prod key sets and validates both against
-``config/schema.json``. Exits 1 on drift (an invalid schema, a missing
-required key, a type mismatch, an undeclared key, or a staging/prod
-key-set asymmetry) and 0 when both sides validate with identical key
-sets. Per-environment VALUES may differ (hostnames, TTLs); only keys and
-types must match, so changing a value never fails this check but adding
-a key without updating the schema always does.
-
-Exit codes: 0 = parity holds; 1 = drift found (including an invalid
-schema); 2 = unusable input (missing file, bad JSON, or a duplicate
-JSON member name in any input: the check itself never ran).
-
-Usage:
-  python3 .github/scripts/config_parity_check.py \
-    --schema config/schema.json \
-    --staging config/staging.json \
-    --prod config/prod.json
-"""
-
 import argparse
 import json
 import sys
@@ -28,29 +7,17 @@ U64_MAX = 2**64 - 1
 
 TYPES = ("u64", "bool", "string")
 
-# Cap on member-name characters shown in a duplicate diagnostic; the
-# name is escaped before display and member values are never shown.
 MEMBER_NAME_DISPLAY_MAX = 32
 
 
 class DuplicateMemberError(ValueError):
-    """A JSON object repeated a member name (compared after decoding)."""
 
     def __init__(self, member_name):
-        # Keep the exception text free of the name itself; load_json
-        # renders it escaped and length-bounded via display_member_name.
         super().__init__("duplicate JSON member name")
         self.member_name = member_name
 
 
 def object_without_duplicates(pairs):
-    """object_pairs_hook: build a dict, rejecting repeated member names.
-
-    The decoder calls this for every JSON object at any depth (including
-    objects nested in arrays), with member names already decoded, so an
-    escape-encoded repeat (e.g. ``\\u005f`` for ``_``) counts as a
-    duplicate too. Ordinary json.load would silently keep the last value.
-    """
     obj = {}
     for name, value in pairs:
         if name in obj:
@@ -60,7 +27,6 @@ def object_without_duplicates(pairs):
 
 
 def display_member_name(name):
-    """Render a member name for a diagnostic: escaped and bounded."""
     shown = json.dumps(name[:MEMBER_NAME_DISPLAY_MAX], ensure_ascii=True)
     if len(name) > MEMBER_NAME_DISPLAY_MAX:
         shown += "..."
@@ -68,7 +34,6 @@ def display_member_name(name):
 
 
 def fail_input(message):
-    """Report an unusable input (exit 2): the check itself never ran."""
     print(f"config-parity: input error: {message}", file=sys.stderr)
     return 2
 
@@ -92,7 +57,6 @@ def load_json(path, label):
 
 
 def check_value(key, declared_type, value):
-    """Return an error string when value does not match declared_type."""
     if declared_type == "u64":
         if isinstance(value, bool) or not isinstance(value, int):
             return f"{key}: expected u64, got {type(value).__name__}"
@@ -113,7 +77,6 @@ def check_value(key, declared_type, value):
 
 
 def validate_schema(schema):
-    """Return a list of schema-shape errors (empty when the schema is sound)."""
     errors = []
     if not isinstance(schema, dict):
         return ["schema root must be a JSON object"]
@@ -152,7 +115,6 @@ def validate_schema(schema):
 
 
 def validate_env(label, data, keys):
-    """Validate one environment fixture against the schema key table."""
     errors = []
     if not isinstance(data, dict):
         return [f"{label}: fixture root must be a JSON object"]
@@ -175,7 +137,6 @@ def reject_json_constant(_):
 
 
 def check_parity(schema, staging, prod):
-    """Full check: schema shape, both envs, then key-set parity."""
     errors = validate_schema(schema)
     if errors:
         return errors

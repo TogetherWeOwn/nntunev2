@@ -6,20 +6,12 @@ use serde_json::Value;
 
 const EVIDENCE_API_VERSION: &str = "2024-12-18.acacia";
 
-/// A confirmed observation, not an identity claim. Intentionally opaque:
-/// no Debug, serialization, raw-value accessors, or equality implementation.
 pub(crate) struct ConfirmedCardPayment<'a> {
     customer: &'a str,
     fingerprint: &'a str,
     livemode: bool,
 }
 
-/// Verify an authenticated Stripe Invoice response with `charge` expanded.
-/// The caller must supply the actual response version and configured mode,
-/// the already reconciled paid invoice ID, and the account's uniquely bound
-/// customer ID. Never pass client input or a mutable default payment method.
-/// Shapes and bindings are checked here; response provenance is the caller's
-/// responsibility. Any missing or unsupported evidence is `None`.
 pub(crate) fn confirm_card_payment<'a>(
     response_version: &str,
     livemode: bool,
@@ -69,7 +61,7 @@ pub(crate) fn confirm_card_payment<'a>(
     })
 }
 
-fn reference<'a>(value: &'a Value, object: &str, prefix: &str) -> Option<&'a str> {
+pub(super) fn reference<'a>(value: &'a Value, object: &str, prefix: &str) -> Option<&'a str> {
     let id = match value.as_str() {
         Some(id) => id,
         None if value.get("object")?.as_str()? == object => value.get("id")?.as_str()?,
@@ -78,7 +70,7 @@ fn reference<'a>(value: &'a Value, object: &str, prefix: &str) -> Option<&'a str
     stripe_id(id, prefix)
 }
 
-fn stripe_id<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+pub(super) fn stripe_id<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
     opaque_token(value.strip_prefix(prefix)?).then_some(value)
 }
 
@@ -94,12 +86,6 @@ pub(crate) enum PaymentSharing {
     Unknown,
 }
 
-/// Compare only observations from the same Stripe account. `SharedCustomer`
-/// describes equal verified customer IDs, not two users sharing a current
-/// billing binding: the unique binding rules that out. For distinct users
-/// with current bindings, only the card fingerprint can match.
-/// A match is a review hint, not grounds for enforcement; a non-match does
-/// not rule out a shared funding card (wallets can use different tokens).
 pub(crate) fn compare(
     issuer: Option<&ConfirmedCardPayment<'_>>,
     invitee: Option<&ConfirmedCardPayment<'_>>,
@@ -250,6 +236,11 @@ mod tests {
             *invoice.pointer_mut(path).unwrap() = replacement;
             assert!(confirm(&invoice).is_none(), "accepted {path}");
         }
+        let other_customer = paid_invoice("cus_Other", "in_Issuer", "SyntheticCardA", false);
+        assert!(
+            confirm(&other_customer).is_none(),
+            "accepted another customer's invoice"
+        );
         assert!(
             confirm_card_payment("other-version", false, "in_Issuer", "cus_Issuer", &fixture)
                 .is_none()

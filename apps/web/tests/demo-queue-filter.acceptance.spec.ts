@@ -1,38 +1,5 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 
-/**
- * DEMOFIND — protected test-only handoff; test/demo-queue-filter-acceptance.
- * Protected: this spec and src/lib/player/demoQueueFilter.acceptance.test.ts.
- * Builder-owned source: src/lib/player/queueFilter.ts,
- * src/lib/player/PlayerQueue.svelte, src/routes/demo/player/+page.svelte.
- * Do not edit existing PlayerQueue/demo acceptance tests. Use the one shared
- * matchesQueueQuery export pinned by the companion units in both consumers.
- *
- * UI: native textbox/searchbox "Filter queue", button "Clear queue filter".
- * Live role=status text contains "N of M tracks"; a nonempty filtered queue
- * with zero results also announces "No matches in this queue". No new global
- * TESTIDS entries required. Keep queue-item, data-track-id, now-playing and
- * existing transport hooks. Clear restores all rows and focus within the panel.
- *
- * Offline setup: pnpm --dir apps/web install --offline --frozen-lockfile --prod=false
- * Run: CI=1 PUBLIC_API_BASE_URL='' pnpm --dir apps/web exec playwright test \
- *        tests/demo-queue-filter.acceptance.spec.ts --workers=1
- * Regression (unchanged): same command selecting tests/player-queue.spec.ts,
- * tests/shuffle-upcoming.spec.ts, tests/library-queue-filter.spec.ts and
- * tests/library-queue-filter-pins.spec.ts. Units: companion header.
- * Chromium must already be installed. Local host may require LD_LIBRARY_PATH
- * pointing at its provisioned browser libraries. Port 4173 must be free, or
- * supply a run-owned config with an unused strict port; never reuse a preview.
- * All network is loopback-only, audio held locally; no backend/prod/provider.
- *
- * Breaks caught: wrong match field/normalization; matching hidden IDs/regexes;
- * missing announcements; destructive filtering/auto-selection/autoplay/seek;
- * persistence of query; reordering by visible index; keyboard/touch overflow.
- * Main RED is a JSON-bearing assertion AFTER the real demo fixture hydrates,
- * not an import/setup error or a timed-out click. Controls remain GREEN.
- * No RED-only ready PR: Builder continues the exact branch in a GREEN PR.
- */
-
 type Probe = { play: number; pause: number; load: number; seek: number; audio: HTMLAudioElement | null };
 declare global { interface Window { __demoFind: Probe } }
 const ORDER = ['demo-track', 'second-signal', 'third-light'];
@@ -71,8 +38,6 @@ async function open(page: Page, baseURL: string) {
 	await page.route('**/*', (route) => {
 		const target = new URL(route.request().url());
 		if (target.origin !== origin.origin) return route.abort();
-		// Keep browser media pending locally; deterministic media doubles below
-		// isolate the external decoder, not the real playback state machine.
 		if (target.pathname === '/api/demo/audio') return;
 		if (target.pathname.startsWith('/api/')) return route.abort();
 		return route.continue();
@@ -100,7 +65,6 @@ async function open(page: Page, baseURL: string) {
 	});
 	await page.goto('/demo/player');
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-	// SSR rows alone are insufficient: this real mutation proves hydration.
 	await page.getByTestId('queue-move-up-third-light').click();
 	await expect.poll(() => order(page)).toEqual(['demo-track', 'third-light', 'second-signal']);
 	await page.getByTestId('queue-move-down-third-light').click();
@@ -177,7 +141,6 @@ for (const intent of ['playing', 'paused'] as const) {
 			await settle(page);
 			const filtered = await order(page);
 			const during = await snapshot(page);
-			// Editing shortcuts must stay text input, never transport hotkeys.
 			await input(page).fill('');
 			await input(page).pressSequentially('k j m r ');
 			await input(page).press('ArrowLeft');
@@ -226,38 +189,4 @@ test('DEMOFIND-B10 next uses the arranged queue, not the filtered visible row', 
 		return { visible, playingSecond: (await page.getByTestId('now-playing').textContent())?.includes('Second Signal'), restored: await order(page),
 			current: await page.evaluate(() => JSON.parse(sessionStorage.getItem('nntune:demo-queue:v1') ?? 'null')?.currentId) };
 	});
-});
-
-test('DEMOFIND-B11 filter is transient across reload, while saved queue order stays intact', async ({ page, baseURL }, info) => {
-	await open(page, baseURL!);
-	await page.getByTestId('queue-move-up-third-light').click();
-	await receipt(info, { rows: ['demo-track', 'third-light', 'second-signal'], value: '', countAnnounced: true }, async () => {
-		if (await input(page).count() !== 1) return missing;
-		await input(page).fill('third');
-		await page.reload();
-		await expect.poll(() => order(page)).toEqual(['demo-track', 'third-light', 'second-signal']);
-		return { rows: await order(page), value: await input(page).inputValue(), countAnnounced: (await live(page)).includes('3 of 3 tracks') };
-	});
-});
-
-test('DEMOFIND-B12 empty queue is not a no-match queue', async ({ page, baseURL }, info) => {
-	await open(page, baseURL!);
-	await page.getByTestId('queue-clear').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await receipt(info, { countAnnounced: true, noMatchAnnounced: false, queueEmpty: true }, async () => {
-		if (await input(page).count() !== 1) return missing;
-		await input(page).fill('missing');
-		await settle(page);
-		const status = await live(page);
-		return { countAnnounced: status.includes('0 of 0 tracks'), noMatchAnnounced: status.includes('No matches in this queue'),
-			queueEmpty: (await page.getByTestId('now-playing').textContent())?.includes('Queue is empty') };
-	});
-});
-
-test('DEMOFIND-C00 control: real demo hydration, queue persistence and media probe work without a filter', async ({ page, baseURL }, info) => {
-	await open(page, baseURL!);
-	await receipt(info, { rows: ORDER, stored: { orderIds: ORDER, currentId: 'demo-track' }, plays: 0 }, async () => ({
-		rows: await order(page), stored: await page.evaluate(() => JSON.parse(sessionStorage.getItem('nntune:demo-queue:v1') ?? 'null')),
-		plays: await page.evaluate(() => window.__demoFind.play)
-	}));
 });

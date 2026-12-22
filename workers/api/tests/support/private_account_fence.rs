@@ -1,4 +1,3 @@
-//! Shared account-row fence controls for future private-session mutations.
 use super::{blocker_observer::observe_blocked, connect, disposable_config, SCHEMA};
 use nntune_api::account_deletion::PRIVATE_SESSION_ACCOUNT_FENCE_SQL as FENCE;
 use std::sync::atomic::Ordering;
@@ -33,13 +32,14 @@ async fn private_account_fence_serializes_and_refuses_closed_accounts() {
         waiter.batch_execute("BEGIN; SET LOCAL lock_timeout = '3s'").await?;
         let holder_pid: i32 = holder.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
         let waiter_pid: i32 = waiter.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
+        // Another transaction's child-row insert holds this lock until it commits.
+        observer.batch_execute("BEGIN; SELECT id FROM users WHERE id = 'a' FOR KEY SHARE").await?;
         let held = fence(&holder, "a").await?;
+        observer.batch_execute("COMMIT").await?;
         let absent = fence(&holder, "missing").await?;
         let deleting = fence(&holder, "deleting").await?;
         let independent = fence(&waiter, "b").await?;
 
-        // Drive the actual waiting statement and identify its specific blocker,
-        // rather than inferring serialization from elapsed time.
         let account = "a";
         let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&account];
         let pending = waiter.query(FENCE, params);
@@ -50,10 +50,9 @@ async fn private_account_fence_serializes_and_refuses_closed_accounts() {
         Ok::<_, Box<dyn std::error::Error>>((held, absent, deleting, independent, acquired))
     }).await;
 
-    // End both transactions before dropping the isolated schema, including on
-    // error or timeout; assertions happen only after cleanup.
     let _ = holder.batch_execute("ROLLBACK").await;
     let _ = waiter.batch_execute("ROLLBACK").await;
+    let _ = observer.batch_execute("ROLLBACK").await;
     let cleanup = admin
         .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await;

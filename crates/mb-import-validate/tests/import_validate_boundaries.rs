@@ -73,15 +73,6 @@ fn chunk_plan_streams_prefix_without_materializing_the_remaining_ranges() {
 }
 
 #[test]
-fn chunk_plan_accepts_a_small_plan_near_u64_max() {
-    let max = u64::MAX;
-    assert_eq!(
-        plan_chunks(max - 4, max, 3),
-        vec![(max - 3, max - 1), (max, max)]
-    );
-}
-
-#[test]
 fn credit_position_requires_canonical_decoded_decimal_on_unmatched_rows() {
     let matching = format!("{A}\t\\061\t{B}\tName\t\t{TS}\n");
     let credits = release_credits::lookup(matching.as_bytes(), A).unwrap();

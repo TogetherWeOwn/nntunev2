@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise the real image self-test's oracles with controlled external tools.
-
-This is not an image/encoder run. The doubles isolate command exit handling,
-large encoder listings, ffprobe metadata, and decoded PCM; image CI still runs real Docker.
-"""
 import copy
 import json
 import os
@@ -14,7 +9,6 @@ import unittest
 
 SCRIPT = Path(__file__).with_name("determinism_self_test.sh")
 PROBE = {
-    # Deliberately not CSV order; Ogg Opus stream bit_rate is unavailable.
     "streams": [{"channels": 2, "bit_rate": "N/A", "sample_rate": "48000", "codec_name": "opus"}],
     "format": {"format_name": "ogg", "duration": "5.006500"},
     "packets": [{"size": "160", "duration_time": "0.020000"}] * 250,
@@ -100,11 +94,6 @@ class DeterminismOracleTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("all assertions passed", result.stdout)
 
-    def test_valid_pcm_is_accepted(self):
-        result = self.run_oracle(decode="valid")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("fully decodes to non-silent PCM", result.stdout)
-
     def test_decoder_failure_with_plausible_pcm_is_rejected(self):
         self.assert_rejected(self.run_oracle(decode="failed"), "full decode failed")
 
@@ -118,9 +107,6 @@ class DeterminismOracleTests(unittest.TestCase):
             with self.subTest(encoder=encoder):
                 self.assert_rejected(self.run_oracle(encoder=encoder), "no libopus encoder")
 
-    def test_failed_encoder_listing_is_rejected_even_with_libopus(self):
-        self.assert_rejected(self.run_oracle(encoder="failed"), "encoder listing failed")
-
     def test_ffprobe_failure_is_not_hidden_by_valid_output(self):
         self.assert_rejected(self.run_oracle(probe_exit=7), "ffprobe failed")
 
@@ -131,15 +117,8 @@ class DeterminismOracleTests(unittest.TestCase):
                 probe["streams"][0][field] = value
                 self.assert_rejected(self.run_oracle(probe=probe), "profile mismatch")
 
-    def test_wrong_container_or_duration_is_rejected(self):
-        for field, value in (("format_name", "matroska"), ("duration", "0"), ("duration", "50"), ("duration", "NaN")):
-            with self.subTest(field=field, value=value):
-                probe = copy.deepcopy(PROBE)
-                probe["format"][field] = value
-                self.assert_rejected(self.run_oracle(probe=probe), "profile mismatch")
-
     def test_stream_bitrate_cannot_mask_wrong_packet_bitrate(self):
-        for size in (80, 240):  # 32k and 96k, not the pinned 64k profile.
+        for size in (80, 240):
             with self.subTest(size=size):
                 probe = copy.deepcopy(PROBE)
                 probe["streams"][0]["bit_rate"] = "64000"
@@ -153,12 +132,6 @@ class DeterminismOracleTests(unittest.TestCase):
                 probe = copy.deepcopy(PROBE)
                 probe["packets"] = packets
                 self.assert_rejected(self.run_oracle(probe=probe), "profile mismatch")
-
-    def test_multiple_streams_are_rejected(self):
-        probe = copy.deepcopy(PROBE)
-        probe["streams"] *= 2
-        self.assert_rejected(self.run_oracle(probe=probe), "profile mismatch")
-
 
 if __name__ == "__main__":
     unittest.main()

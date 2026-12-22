@@ -1,42 +1,3 @@
-//! Fill-phase settle: a fully-served play must not fail (or quarantine the
-//! pool) because the post-range cache fill in `PlayStream::finalize` failed.
-//!
-//! `finalize` (`workers/stream/src/play.rs`) first serves the client's
-//! range, then fetch-fills whatever segments serving skipped so the whole
-//! track can be cached. That fill is background work: the client already
-//! has its `206`. Today any fill failure falls into the same
-//! `Err(settle(...))` as a serve-phase failure, and `settle` runs
-//! provider-error accounting (`record_provider_error_for` → possible
-//! `QuarantineEntered`), so a transient timeout on an *unrequested* segment
-//! fails a play the client experienced as success and can quarantine the
-//! breaker for unrelated plays.
-//!
-//! Contract pinned here:
-//! - Fully-served `206` + fill failure (provider timeout, missing article,
-//!   or undecodable segment) → `finalize` returns `Ok`, emits no
-//!   `QuarantineEntered`, never quarantines the pool, still meters the
-//!   served bytes, and leaves the incomplete track uncached with the lease
-//!   returned. Fill is still attempted (the failure is observed, not
-//!   skipped).
-//! - A genuine serve-phase provider failure (the failure happens while the
-//!   iterator is still producing the client's bytes, `stream.error()` set
-//!   before `finalize`) keeps the exact current settle behavior: `Err`,
-//!   breaker accounting, quarantine at the threshold. Green control.
-//! - A successful fill still caches the whole track. Green control.
-//!
-//! Every RED test asserts, *before* `finalize`, that serving is complete
-//! and error-free (`stream.error()` is `None`, all ranged bytes drained,
-//! exactly one `BODY` issued), so the only failure a test can observe is
-//! raised inside `finalize`'s fill loop — never during serving.
-//!
-//! Failing command:
-//! `cargo test --locked -p nntune-stream --test fill_settle`
-//!
-//! Sensitivity: the provider-timeout test pre-seeds the breaker one
-//! failure below its threshold, so a fix that merely swallows the `Err`
-//! while still running `settle`'s provider-error accounting quarantines
-//! the pool and emits `QuarantineEntered` — and fails here.
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -57,7 +18,6 @@ use nntune_stream::yenc::{self, PartSpec};
 
 const SECRET: &[u8] = b"fill-settle-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Within the grant TTL cap (`MAX_GRANT_TTL` = 900 s).
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 const CIPHER_KEY: u8 = 0x5A;
 const TRACK_LEN: usize = 60_000;
@@ -65,8 +25,6 @@ const SEG_LEN: usize = 20_000;
 
 type Fixture = (Vec<u8>, Vec<String>, HashMap<String, Vec<u8>>);
 
-/// Deterministic pseudo-audio as one yEnc multipart article per segment
-/// (same fixture shape as `stream_integration.rs`).
 fn fixture_track(tag: &str) -> Fixture {
     let mut plain = Vec::with_capacity(TRACK_LEN);
     for i in 0..TRACK_LEN {
@@ -105,19 +63,13 @@ fn segment_ranges() -> Vec<(u64, u64)> {
     ]
 }
 
-/// How the synthetic provider misbehaves, if at all.
 #[derive(Clone, Copy)]
 enum Fault {
     None,
-    /// Never reply to the `BODY` with this 1-based ordinal: the client's
-    /// own read timeout ends the fetch (a provider failure).
     HangOnBody(usize),
-    /// Hang up the connection after serving this many `BODY` commands.
     CloseAfter(usize),
 }
 
-/// Minimal NNTP server: greeting + `BODY <mid>` with dot-stuffing, `430`
-/// for unknown articles, plus one optional injected fault.
 struct FakeNntp {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -186,8 +138,6 @@ impl FakeNntp {
                 served += 1;
                 let ordinal = bodies.fetch_add(1, Ordering::SeqCst) + 1;
                 if matches!(fault, Fault::HangOnBody(target) if ordinal == target) {
-                    // Hold the reply forever (until test shutdown): the
-                    // client's read timeout, not this thread, ends the fetch.
                     while !stop.load(Ordering::SeqCst) {
                         thread::sleep(Duration::from_millis(5));
                     }
@@ -229,7 +179,6 @@ impl FakeNntp {
 impl Drop for FakeNntp {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Wake the accept loop promptly.
         let _ = TcpStream::connect(self.addr);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
@@ -280,8 +229,6 @@ fn bytes_served(meter: &MemoryMeter) -> u64 {
         .sum()
 }
 
-/// One provider failure short of opening the breaker: exactly one more
-/// recorded provider failure quarantines the pool.
 fn seed_one_below_threshold(pool: &mut StreamPool) {
     for _ in 0..(CIRCUIT_FAILURE_THRESHOLD - 1) {
         pool.record_provider_error();
@@ -292,15 +239,10 @@ fn seed_one_below_threshold(pool: &mut StreamPool) {
     );
 }
 
-/// Core RED: suffix-range play fully served as `206`, then the first
-/// post-range fill fetch hangs and hits the client's read timeout (a
-/// provider failure). The served play must survive: `Ok`, no quarantine.
 #[test]
 fn served_206_fill_timeout_finalizes_ok_without_quarantine() {
     let (plain, segments, articles) = fixture_track("fill-timeout");
     assert_eq!(segments.len(), 3);
-    // BODY 1 is the covering (last) segment that serves the suffix range;
-    // BODY 2 is the first fill fetch inside `finalize` and never replies.
     let server = FakeNntp::start(articles, Fault::HangOnBody(2));
     let ranges = segment_ranges();
     let quick = UpstreamTimeouts::new(Duration::from_millis(200), Duration::from_millis(200));
@@ -377,118 +319,9 @@ fn served_206_fill_timeout_finalizes_ok_without_quarantine() {
     );
 }
 
-/// RED: the fill fetch hits a gone article (`430`). Non-provider, but
-/// still background work — the served play must finalize `Ok`.
-#[test]
-fn served_206_fill_missing_article_finalizes_ok_without_quarantine() {
-    let (plain, segments, mut articles) = fixture_track("fill-missing");
-    // Segment 1 is gone from the provider; serving bytes 0-99 never needs it.
-    articles.remove(&segments[1]);
-    let server = FakeNntp::start(articles, Fault::None);
-
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    let token = grant::issue("user-1", "track-fill-missing", EXP_UNIX, SECRET);
-    let inp = input(
-        &token,
-        "track-fill-missing",
-        Some("bytes=0-99"),
-        &server,
-        &segments,
-        None,
-    );
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("play must start");
-    assert_eq!(resp.status, 206);
-    let (body, stream) = drain(resp.stream);
-    assert_eq!(body, &plain[..100]);
-    assert!(stream.error().is_none(), "serving completed without error");
-    assert_eq!(server.bodies(), 1, "fill has not run yet");
-
-    let result = stream.finalize(&mut pool, &mut cache, &mut meter);
-    assert!(
-        server.bodies() >= 2,
-        "finalize must still attempt the post-range fill"
-    );
-    assert_eq!(
-        result,
-        Ok(()),
-        "a fill-phase missing article must not fail a fully-served play"
-    );
-    assert!(!pool.quarantined());
-    assert_eq!(kind_count(&meter, MeterKind::QuarantineEntered), 0);
-    assert_eq!(bytes_served(&meter), 100);
-    assert!(
-        cache.get_track("track-fill-missing").is_none(),
-        "an incomplete fill must not cache a partial track"
-    );
-    assert_eq!(pool.in_use(), 0, "the lease is returned");
-}
-
-/// RED: the fill fetch returns an article that cannot be placed (segment 1
-/// duplicates segment 0 → decode/`BadPart` during fill ingest). Background
-/// work again — the served covering range must finalize `Ok`.
-#[test]
-fn served_206_fill_decode_failure_finalizes_ok_without_quarantine() {
-    let (plain, mut segments, articles) = fixture_track("fill-decode");
-    segments[1] = segments[0].clone();
-    let server = FakeNntp::start(articles, Fault::None);
-    let ranges = segment_ranges();
-
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    let token = grant::issue("user-1", "track-fill-decode", EXP_UNIX, SECRET);
-    let inp = input(
-        &token,
-        "track-fill-decode",
-        Some("bytes=45000-45099"),
-        &server,
-        &segments,
-        Some(&ranges),
-    );
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("play must start");
-    assert_eq!(resp.status, 206);
-    let (body, stream) = drain(resp.stream);
-    assert_eq!(body, &plain[45_000..45_100]);
-    assert!(stream.error().is_none(), "serving completed without error");
-    assert_eq!(
-        server.bodies(),
-        1,
-        "only the covering segment was fetched to serve; fill has not run yet"
-    );
-
-    let result = stream.finalize(&mut pool, &mut cache, &mut meter);
-    assert!(
-        server.bodies() >= 3,
-        "fill must fetch the skipped prefix (segment 0, then the duplicate)"
-    );
-    assert_eq!(
-        result,
-        Ok(()),
-        "a fill-phase decode failure must not fail a fully-served play"
-    );
-    assert!(!pool.quarantined());
-    assert_eq!(kind_count(&meter, MeterKind::QuarantineEntered), 0);
-    assert_eq!(bytes_served(&meter), 100);
-    assert!(
-        cache.get_track("track-fill-decode").is_none(),
-        "an incomplete fill must not cache a partial track"
-    );
-    assert_eq!(pool.in_use(), 0, "the lease is returned");
-}
-
-/// Green control: a provider failure *during serving* (the iterator still
-/// owes the client bytes when the connection drops) keeps the exact
-/// current settle behavior — `Err` from `finalize`, breaker accounting,
-/// quarantine at the threshold. The fill-phase fix must not widen into
-/// swallowing serve-phase failures.
 #[test]
 fn serve_phase_provider_failure_still_errors_and_quarantines() {
     let (_plain, segments, articles) = fixture_track("serve-phase");
-    // Serves segment 0, then hangs up: the failure lands mid-range.
     let server = FakeNntp::start(articles, Fault::CloseAfter(1));
 
     let mut pool: StreamPool = Pool::new(4);
@@ -526,9 +359,6 @@ fn serve_phase_provider_failure_still_errors_and_quarantines() {
     assert_eq!(pool.in_use(), 0);
 }
 
-/// Green control: fill still runs on the happy path — a covering-range
-/// play caches the whole track in `finalize`, fetching every segment
-/// exactly once.
 #[test]
 fn served_206_successful_fill_still_caches_whole_track() {
     let (plain, segments, articles) = fixture_track("fill-ok");

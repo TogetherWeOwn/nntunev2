@@ -41,6 +41,7 @@ fn receipt(track_id: &str, digest: &str, epoch: u64, exp: u64) -> BrowserReceipt
     BrowserReceipt {
         user_id: MEMBER.into(),
         session_binding: "synthetic-session".into(),
+        recording_mbid: None,
         lease: LeaseRow {
             session_id: "catalogue-tab".into(),
             track_id: track_id.into(),
@@ -62,8 +63,6 @@ fn receipt(track_id: &str, digest: &str, epoch: u64, exp: u64) -> BrowserReceipt
 async fn resolves_only_the_committed_scoped_publication() {
     let mut reader = connect().await;
     let mut writer = connect().await;
-    // The preceding ingest regression commits two canonical tracks sharing the
-    // winning object and revision. Neither has a playback reference yet.
     let rows = writer
         .query(
             include_str!("../tests/fixtures/private_catalogue_read.sql"),
@@ -107,7 +106,6 @@ async fn resolves_only_the_committed_scoped_publication() {
     };
     assert_eq!(acquire(&writer).await, LeaseAcquire::Acquired { epoch: 1 });
 
-    // Keep grant time fixed so expiry cannot mask an authority check.
     let query = async |db: &mut Client, receipt: &BrowserReceipt, pins: &PublicationPins<'_>| {
         resolve(db, receipt, pins, SECRET, || UNIX_EPOCH + now)
             .await
@@ -157,6 +155,11 @@ async fn resolves_only_the_committed_scoped_publication() {
     let resolved = query(&mut reader, &signed, &pins)
         .await
         .expect("committed publication");
+    let beyond_lease = receipt(track, digest, 1, exp + 1);
+    assert!(
+        query(&mut reader, &beyond_lease, &pins).await.is_none(),
+        "a successful publication lookup cannot authorize a grant beyond the lease"
+    );
     assert_eq!(resolved.target.reference, id("track_id"));
     assert_eq!(resolved.target.object, id("object_id"));
     assert!(matches!(resolved.locator.binding(), S3Binding::VersionId(v) if v == pins.version));
@@ -195,7 +198,6 @@ async fn resolves_only_the_committed_scoped_publication() {
     let renewed = receipt(track, digest, 2, exp);
     assert!(query(&mut reader, &renewed, &pins).await.is_some());
 
-    // Exercise custody with the original authenticated publisher fixture.
     let original_row = writer
         .query_one(
             include_str!("../tests/fixtures/private_catalogue_custody.sql"),
@@ -334,6 +336,50 @@ async fn resolves_only_the_committed_scoped_publication() {
     let issued = issue(&mut reader, configured, session, &original_pins)
         .await
         .unwrap();
+    let recording: String = writer
+        .query_one(
+            "UPDATE public.tracks SET mbid = COALESCE(mbid, gen_random_uuid()) \
+             WHERE id = $1::text::uuid RETURNING mbid::text",
+            &[&track],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let playable_in = async |user, policy: &PrivateListening, recordings: Option<&[&str]>| {
+        let scope = crate::private_playback::browser::BrowserScope {
+            publication: (&original_pins).into(),
+            root_version: root.version,
+        };
+        let found: crate::catalogue::Playable = crate::private_catalogue_playable::playable_tracks(
+            &reader, user, policy, scope, recordings,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+        found
+    };
+    let playable = async |user, policy: &PrivateListening| {
+        playable_in(user, policy, Some(&[recording.as_str()])).await
+    };
+    assert_eq!(
+        playable(MEMBER, &policy)
+            .await
+            .track_id(&recording, None)
+            .as_deref(),
+        Some(track)
+    );
+    assert!(playable("catalogue-stranger", &policy).await.is_empty());
+    assert_eq!(
+        playable_in(MEMBER, &policy, None)
+            .await
+            .track_id(&recording, None)
+            .as_deref(),
+        Some(track)
+    );
+    assert!(playable_in("catalogue-stranger", &policy, None)
+        .await
+        .is_empty());
     let token = &issued.relay().grant.token;
     let resolve = async |db: &mut Client, admission, token: &str, time| {
         service(admission)
@@ -355,9 +401,33 @@ async fn resolves_only_the_committed_scoped_publication() {
             .is_none());
     }
     reader.batch_execute("ROLLBACK").await.unwrap();
+    let session_state = async |db: &Client| {
+        let show = async |setting| {
+            db.query_one(&format!("SHOW {setting}"), &[])
+                .await
+                .unwrap()
+                .get::<_, String>(0)
+        };
+        (
+            show("transaction_isolation").await,
+            show("statement_timeout").await,
+        )
+    };
+    let idle = session_state(&reader).await;
     let resolved = resolve(&mut reader, configured, token, current)
         .await
         .unwrap();
+    assert_eq!(session_state(&reader).await, idle);
+    let wrong_root = custody::PlaybackRoot {
+        secret: &[18; 32],
+        ..root
+    };
+    assert!(service(configured)
+        .resolve(&mut reader, &issued, token, &wrong_root, || current)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(session_state(&reader).await, idle);
     assert_eq!(resolved.read.pins().media_version, original_pins.version);
     browser_cases::receipt_retries(
         &mut reader,
@@ -384,6 +454,7 @@ async fn resolves_only_the_committed_scoped_publication() {
         }
         let playback = resolve(&mut reader, configured, token, current).await;
         assert_eq!(playback.is_some(), state == "race", "{state}");
+        assert_eq!(session_state(&reader).await, idle, "{state}");
     }
 }
 

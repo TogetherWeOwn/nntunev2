@@ -23,6 +23,7 @@ pub(crate) fn hex<const N: usize>(raw: &str) -> Option<[u8; N]> {
     Some(bytes)
 }
 
+#[derive(Clone)]
 pub(super) struct Settings {
     environment: [u8; 16],
     library: [u8; 16],
@@ -32,6 +33,23 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+    pub(super) fn for_test(
+        environment: [u8; 16],
+        library: [u8; 16],
+        provider: [u8; 16],
+        bucket: &str,
+        root_version: [u8; 16],
+    ) -> Self {
+        Self {
+            environment,
+            library,
+            provider,
+            bucket: bucket.into(),
+            root_version,
+        }
+    }
+
     pub(super) fn load(env: &Env) -> Option<Self> {
         if !enabled(env) {
             return None;

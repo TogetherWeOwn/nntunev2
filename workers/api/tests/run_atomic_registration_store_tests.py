@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Require and execute the production-seam tests on disposable PostgreSQL.
-
-Ordinary native tests do not require a database. This runner opts in to the
-ignored PostgreSQL tests and fails if the private test module was not compiled,
-if a test disappeared, if the disposable URL is missing, or if a test fails.
-GitHub-hosted CI uses Cargo directly, like the other CI jobs; local invocations
-must use the repository's bounded Cargo pool.
-"""
 
 import os
 from pathlib import Path
@@ -33,6 +25,7 @@ EXPECTED = {
         "postgres_reap_bounded_batch_drains_cap_plus_one",
         "postgres_reap_preserves_explicit_protected_user_and_dependents",
         "postgres_reap_preserves_admin_stub_accounts",
+        "postgres_reap_skips_users_with_library_rows",
         "postgres_magic_issuance_skips_locked_expired_proof_and_retries",
         "postgres_reap_holds_selected_parent_lock_through_delete",
         "postgres_admin_role_change_audits_each_replaced_value",
@@ -44,6 +37,7 @@ EXPECTED = {
         "postgres_admin_simultaneous_opposing_demotions_keep_one_admin",
         "postgres_admin_invite_issue_and_revoke_audit_by_row_id",
         "postgres_admin_invite_batch_commits_together_or_not_at_all",
+        "postgres_admin_invite_issue_and_revoke_roll_back_when_the_audit_insert_fails",
         "postgres_admin_invite_windows_are_bounded_and_audited_atomically",
         "postgres_admin_invite_ledger_uses_effective_expiry_before_limit",
         "postgres_admin_invite_tree_is_scoped_paged_and_read_only",
@@ -54,12 +48,21 @@ EXPECTED = {
         "postgres_member_expiry_observer_rechecks_window_after_waiting",
         "postgres_signup_expiry_audit_failure_and_timeout_are_retryable",
         "postgres_invite_revocation_wins_against_stale_redemption_snapshot",
+        "postgres_owner_invite_creates_first_admin_atomically",
         "postgres_registration_invite_claim_stamps_spend_and_invited_by",
-        "postgres_registration_invite_claim_survives_issuer_deletion",
+        "postgres_registration_invite_claim_refuses_deleted_issuer",
         "postgres_admin_ingest_upload_accept_then_duplicate_converges",
         "postgres_admin_ingest_rejected_upload_stores_failed_without_original",
         "postgres_admin_ingest_delete_then_reupload_is_fresh",
         "postgres_admin_ingest_list_and_get_read_redacted_jobs",
+        "postgres_rate_limit_claim_refuses_when_every_slot_is_taken",
+        "postgres_native_credential_with_an_unknown_scope_is_refused",
+        "postgres_registration_with_an_unstamped_invite_is_refused_and_rolls_back",
+        "postgres_member_enrollment_waits_on_the_issuer_billing_row_and_loses_to_a_lapse",
+        "postgres_invite_revoke_waits_for_an_in_flight_redemption",
+        "postgres_admin_ingest_delete_leaves_a_pipeline_job_alone",
+        "postgres_admin_ingest_upload_by_a_deleting_actor_writes_nothing",
+        "postgres_account_admission_counts_a_revoked_session",
     )
 }
 EXPECTED_CONFIG = {
@@ -142,24 +145,10 @@ def main():
     config_output = _require_config_bank_green(config_result, EXPECTED_CONFIG)
     print(config_output, flush=True)
     print(f"PostgreSQL acceptance: executing {len(actual)} production-seam tests", flush=True)
-    try:
-        subprocess.run(
-            command + ["--", "--ignored", "--nocapture", "--test-threads=1"],
-            cwd=ROOT, check=True,
-        )
-    except subprocess.CalledProcessError:
-        # Blind batching tests intentionally start RED. Prove the independent
-        # protected-id mutant in the same disposable job, without skipping or
-        # converting the original bank failure into a successful check.
-        if (
-            os.environ.get("GITHUB_ACTIONS") == "true"
-            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-        ):
-            subprocess.run(
-                [sys.executable, "workers/api/tests/run_atomic_registration_mutation_tests.py", "--protected-only"],
-                cwd=ROOT, check=True,
-            )
-        raise
+    subprocess.run(
+        command + ["--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, check=True,
+    )
 
 
 if __name__ == "__main__":

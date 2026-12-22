@@ -1,5 +1,3 @@
-"""Synthetic offline ancestry traversal tests."""
-
 import importlib.util
 import os
 import unittest

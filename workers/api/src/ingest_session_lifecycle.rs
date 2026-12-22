@@ -1,5 +1,3 @@
-//! Scoped status and abort for programmatic reservations.
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nntune_ingest::multipart::session_upload::begin;
@@ -123,8 +121,6 @@ pub async fn status(
     Ok(result)
 }
 
-/// Recheck current abort authority after taking the same reservation lock as
-/// completion and part registration. Existing aborts replay idempotently.
 pub async fn abort(
     writer: &mut Client,
     auth: Authorization<'_>,

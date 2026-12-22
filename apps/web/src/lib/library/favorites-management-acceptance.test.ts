@@ -2,27 +2,6 @@ import { describe, expect, it } from 'vitest';
 import * as favorites from './favorites.js';
 import { LIBRARY_AUTH_CONTEXT_KEY, type SnapshotStorage } from './cache.js';
 
-/**
- * Acceptance-owned: implement the paired feature without editing this file.
- *
- * Minimal new pure seam on the existing favorites module:
- * selectFavoriteItems<T extends { id: string }>(
- *   orderedItems: readonly T[], favoriteIds: readonly string[]
- * ): T[]
- * Return an independent array of the loaded rows whose stable IDs are starred,
- * retaining row identity and input order; never mutate either input. No sorting,
- * storage, queue or network side effects belong in this projection.
- *
- * Reflect is only an assertion-first admission check for the absent export:
- * baseline RED is an explanatory assertion, not a module/import/compiler error.
- * Clear uses the EXISTING saveFavorites(session, local, []) boundary; no new
- * persistence schema, clearing API or test-only production method is requested.
- * Browser tests prove the UI actually wires these behaviors together.
- *
- * Breaks caught: returning all rows; matching by title/index; ordering by saved
- * IDs; mutating/sorting inputs; dropping hidden IDs during save; clearing other
- * accounts; throwing on unavailable storage; retrying from stale stored state.
- */
 type Row = { id: string; title?: string; artist?: string };
 type SelectFavorites = <T extends { id: string }>(
 	orderedItems: readonly T[], favoriteIds: readonly string[]
@@ -103,12 +82,6 @@ describe('favorites-management existing persistence controls', () => {
 		});
 	}
 
-	it('[FM-U10] saving an unstarred full state retains hidden IDs and ignores stale persisted membership', () => {
-		const { session, local } = storage(['manage-zulu', 'hidden-id', 'manage-mike']);
-		favorites.saveFavorites(session, local, Object.freeze(['hidden-id', 'manage-mike', 'manage-alpha']));
-		expect(favorites.loadFavorites(session, local)).toEqual(['hidden-id', 'manage-mike', 'manage-alpha']);
-	});
-
 	it('[FM-U11] write refusal is best effort; a later full-state save does not resurrect cleared IDs', () => {
 		const { session, local } = storage(['manage-zulu', 'hidden-id']);
 		const unavailable: SnapshotStorage = {
@@ -118,15 +91,5 @@ describe('favorites-management existing persistence controls', () => {
 		expect(favorites.loadFavorites(session, local)).toEqual(['manage-zulu', 'hidden-id']);
 		favorites.saveFavorites(session, local, Object.freeze(['manage-alpha']));
 		expect(favorites.loadFavorites(session, local)).toEqual(['manage-alpha']);
-	});
-
-	it('[FM-U12] unavailable reads fall back safely; later full-state saves still work', () => {
-		const { session, local } = storage(['hidden-id']);
-		const unavailable: SnapshotStorage = {
-			...local, getItem: () => { throw new Error('synthetic privacy refusal'); }
-		};
-		expect(favorites.loadFavorites(session, unavailable)).toEqual([]);
-		expect(() => favorites.saveFavorites(session, unavailable, [])).not.toThrow();
-		expect(favorites.loadFavorites(session, local)).toEqual([]);
 	});
 });

@@ -1,10 +1,3 @@
-//! Structured error mappings for the API worker: see `docs/api-errors.md`.
-//! The registry test checks that this worker's declared codes stay in sync.
-//!
-//! Wire shape: `{"code": "...", "message": "...", "retryable": bool}` with
-//! the registry HTTP status. Error messages on 5xx paths are sealed to fixed
-//! public text, and auth/session failures remain generic.
-
 use serde::Serialize;
 
 use crate::auth::AuthError;
@@ -12,7 +5,6 @@ use crate::library::LibraryError;
 use crate::session::SessionError;
 use crate::vault::VaultError;
 
-/// One registry row: the HTTP status and retry policy for a `code`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodeSpec {
     pub code: &'static str,
@@ -20,7 +12,6 @@ pub struct CodeSpec {
     pub retryable: bool,
 }
 
-/// Codes this worker may emit. Must match `docs/api-errors.md`.
 pub const REGISTRY: &[CodeSpec] = &[
     CodeSpec {
         code: "invalid_request",
@@ -29,6 +20,11 @@ pub const REGISTRY: &[CodeSpec] = &[
     },
     CodeSpec {
         code: "unauthorized",
+        status: 401,
+        retryable: false,
+    },
+    CodeSpec {
+        code: "invalid_invite",
         status: 401,
         retryable: false,
     },
@@ -47,9 +43,6 @@ pub const REGISTRY: &[CodeSpec] = &[
         status: 402,
         retryable: false,
     },
-    // Registered ahead of the grant-issuance gate that emits it (the
-    // parity test does not assert a current emitter) so clients can build
-    // the never-subscribed / lapsed paywall states against the real code.
     CodeSpec {
         code: "subscription_required",
         status: 402,
@@ -57,6 +50,16 @@ pub const REGISTRY: &[CodeSpec] = &[
     },
     CodeSpec {
         code: "forbidden",
+        status: 403,
+        retryable: false,
+    },
+    CodeSpec {
+        code: "turnstile_required",
+        status: 403,
+        retryable: false,
+    },
+    CodeSpec {
+        code: "api_playback_not_approved",
         status: 403,
         retryable: false,
     },
@@ -76,6 +79,16 @@ pub const REGISTRY: &[CodeSpec] = &[
         retryable: false,
     },
     CodeSpec {
+        code: "library_full",
+        status: 409,
+        retryable: false,
+    },
+    CodeSpec {
+        code: "superseded",
+        status: 409,
+        retryable: false,
+    },
+    CodeSpec {
         code: "payload_too_large",
         status: 413,
         retryable: false,
@@ -91,6 +104,11 @@ pub const REGISTRY: &[CodeSpec] = &[
         retryable: true,
     },
     CodeSpec {
+        code: "piece_budget_exhausted",
+        status: 429,
+        retryable: true,
+    },
+    CodeSpec {
         code: "internal_error",
         status: 500,
         retryable: true,
@@ -102,14 +120,12 @@ pub const REGISTRY: &[CodeSpec] = &[
     },
 ];
 
-/// The documented generic every unknown code falls back to.
 pub const FALLBACK: CodeSpec = CodeSpec {
     code: "internal_error",
     status: 500,
     retryable: true,
 };
 
-/// Look up a code; unregistered codes return [`FALLBACK`].
 pub fn spec(code: &str) -> CodeSpec {
     REGISTRY
         .iter()
@@ -125,8 +141,6 @@ fn message_for_server_error(code: &str) -> &'static str {
     }
 }
 
-/// A user-facing error ready for the HTTP layer: `status` is the response
-/// status, the serialized body is exactly `{code, message, retryable}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApiError {
     pub code: &'static str,
@@ -137,9 +151,6 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    /// Build from a registry code; unknown codes become the generic
-    /// fallback. Registered 5xx codes use fixed public text; other
-    /// registered codes keep the caller's message.
     pub fn by_code(code: &str, message: impl Into<String>) -> Self {
         let spec = spec(code);
         let message = if spec.code != code {
@@ -175,11 +186,17 @@ impl ApiError {
     pub fn forbidden(message: impl Into<String>) -> Self {
         Self::by_code("forbidden", message)
     }
+    pub fn api_playback_not_approved(message: impl Into<String>) -> Self {
+        Self::by_code("api_playback_not_approved", message)
+    }
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::by_code("not_found", message)
     }
     pub fn account_deleting(message: impl Into<String>) -> Self {
         Self::by_code("account_deleting", message)
+    }
+    pub fn library_full(message: impl Into<String>) -> Self {
+        Self::by_code("library_full", message)
     }
     pub fn payload_too_large(message: impl Into<String>) -> Self {
         Self::by_code("payload_too_large", message)
@@ -197,7 +214,6 @@ impl ApiError {
         Self::by_code("service_unavailable", message)
     }
 
-    /// Serialized envelope body. Infallible: the shape is three scalars.
     pub fn body_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| {
             r#"{"code":"internal_error","message":"unexpected error","retryable":true}"#.to_string()
@@ -218,9 +234,6 @@ impl From<LibraryError> for ApiError {
     }
 }
 
-/// Credential failures are one generic 401: the type cannot express which
-/// check failed, so neither can the wire code (no enumeration oracle).
-/// Server-side RP/origin configuration failures map separately to 500.
 impl From<AuthError> for ApiError {
     fn from(e: AuthError) -> Self {
         match e {
@@ -297,8 +310,6 @@ mod tests {
             ),
             ("validation_failed", 422)
         );
-        // The deletion fence is a stable, non-retryable 409 with its own
-        // code: clients must not see it as a retryable 5xx or a 404.
         let deleting = ApiError::from(LibraryError::AccountDeleting);
         assert_eq!(
             (deleting.code, deleting.status, deleting.retryable),
@@ -372,16 +383,6 @@ mod tests {
     }
 
     #[test]
-    fn provider_auth_expired_uses_its_registered_reauth_code() {
-        let err = ApiError::provider_auth_expired("provider credentials expired");
-        assert_eq!(
-            (err.code, err.status, err.retryable),
-            ("provider_auth_expired", 401, false)
-        );
-        assert_eq!(err.message, "provider credentials expired");
-    }
-
-    #[test]
     fn unknown_code_falls_back_to_the_documented_generic() {
         let err = ApiError::by_code("no_such_code", "leaky internal detail");
         assert_eq!(
@@ -398,15 +399,11 @@ mod tests {
         let mut parsed = 0;
         for line in doc.lines().filter(|l| l.starts_with("| `")) {
             let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-            // cells: ["", "`code`", status, retryable, workers, meaning, ""]
             let code = cells[1].trim_matches('`');
             let status: u16 = cells[2].parse().expect("registry status parses");
             let retryable: bool = cells[3].parse().expect("registry retryable parses");
             let owners: Vec<&str> = cells[4].split(',').map(str::trim).collect();
             let mine = REGISTRY.iter().find(|s| s.code == code);
-            // Reverse direction: a row naming this worker must be a code
-            // declared by its mapping module. This does not assert that an
-            // HTTP handler currently emits the mapping.
             assert_eq!(
                 owners.contains(&"api"),
                 mine.is_some(),

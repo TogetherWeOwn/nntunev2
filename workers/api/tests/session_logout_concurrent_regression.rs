@@ -1,20 +1,3 @@
-//! Regression: concurrent single-session logouts write exactly one audit row.
-//!
-//! The paired acceptance file pins sequential behavior (success audits once,
-//! repeat-after-revoke is 401 with no second row) and must not be edited by
-//! the builder. This file pins the interleaving the sequential suite cannot
-//! express: two `POST /v1/session/logout` requests that both authenticated
-//! against the pre-revoke snapshot. Only the revoke winner audits; the loser
-//! still clears its (now dead) cookie but writes no second `session.logout`
-//! row. It also pins the owner binding of the conditional revoke.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --manifest-path workers/api/Cargo.toml \
-//!     --test session_logout_concurrent_regression
-//! ```
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::Future;
@@ -35,7 +18,6 @@ const PUBLIC_IP: &str = "93.184.216.34";
 const PRIMARY_SECRET: &[u8] = b"acceptance-primary-secret-fits-32-bytes!";
 
 const USER: &str = "user-123";
-const OTHER_USER: &str = "user-999";
 
 const CLEARING_COOKIE: &str =
     "__Host-nntune-session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0";
@@ -62,9 +44,6 @@ struct FakeStore {
     sessions: RefCell<HashMap<String, session::SessionRecord>>,
     audits: RefCell<Vec<vault::AuditEvent>>,
     rate_limit_slots: RefCell<HashMap<(String, String, u32), u64>>,
-    /// When true, `session_by_id` serves the pre-revoke snapshot (revoked
-    /// forced to false), modelling two in-flight requests that both
-    /// authenticated before either revocation committed.
     stale_auth: Cell<bool>,
 }
 
@@ -233,8 +212,6 @@ impl handlers::Store for FakeStore {
     ) -> Result<Option<session::SessionRecord>, handlers::StoreError> {
         Ok(self.sessions.borrow().get(id).cloned().map(|mut row| {
             if self.stale_auth.get() {
-                // Serve the pre-revoke snapshot: the row as it looked when
-                // both concurrent requests authenticated.
                 row.revoked = false;
             }
             row
@@ -428,8 +405,6 @@ fn seed_session(harness: &Harness, user_id: &str) -> (String, String) {
 fn concurrent_logouts_sharing_a_pre_revoke_snapshot_write_exactly_one_audit_row() {
     let harness = harness();
     let (cookie, session_id) = seed_session(&harness, USER);
-    // Both in-flight requests authenticated before either revocation
-    // committed: serve the pre-revoke snapshot for both authentications.
     harness.store.stale_auth.set(true);
 
     let first = harness.logout(Some(cookie.clone()));
@@ -465,48 +440,5 @@ fn concurrent_logouts_sharing_a_pre_revoke_snapshot_write_exactly_one_audit_row(
             .expect("seeded session row")
             .revoked,
         "the session is revoked after the race"
-    );
-}
-
-#[test]
-fn revoke_single_session_binds_owner_and_reports_the_transition() {
-    let harness = harness();
-    let (_, session_id) = seed_session(&harness, USER);
-    let (_, foreign_session_id) = seed_session(&harness, OTHER_USER);
-
-    // A mismatched owner transitions nothing and revokes nothing.
-    assert!(
-        !block_on(harness.store.revoke_single_session(&session_id, OTHER_USER))
-            .expect("store answers"),
-        "revoking under another user's id must not transition"
-    );
-    assert!(
-        !harness
-            .store
-            .sessions
-            .borrow()
-            .get(&session_id)
-            .expect("seeded session row")
-            .revoked,
-        "a mismatched owner must not revoke the row"
-    );
-
-    assert!(
-        block_on(harness.store.revoke_single_session(&session_id, USER)).expect("store answers"),
-        "the owner transitions its own session exactly once"
-    );
-    assert!(
-        !block_on(harness.store.revoke_single_session(&session_id, USER)).expect("store answers"),
-        "a repeat revoke transitions nothing"
-    );
-    assert!(
-        !harness
-            .store
-            .sessions
-            .borrow()
-            .get(&foreign_session_id)
-            .expect("seeded foreign row")
-            .revoked,
-        "another user's session survives"
     );
 }

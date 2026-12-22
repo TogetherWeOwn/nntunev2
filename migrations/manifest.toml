@@ -371,3 +371,163 @@ sha256 = "e2c3132c645d44c2e9b410026402c2ee6f8fc4eca47a2565ac42de478b05e7b6"
 file = "0073_production_private_publication.sql"
 target = "app"
 sha256 = "97eb8c7ad6e2695a4423e66dbf660c3bb2374ce8174f4b538b48661164af86dc"
+
+[[migration]]
+file = "0074_lrclib_lyrics.sql"
+target = "app"
+sha256 = "2417b128eb11d6f393dde815b93d982a27d713fc9c87ba8cc0630b766dac24eb"
+
+[[migration]]
+file = "0075_request_quota_unlimited.sql"
+target = "app"
+sha256 = "55f1ed13c47ee976c4ddfb450f9e815ce6bb5302c6ce04984a614265d38dc6c8"
+
+[[migration]]
+file = "0076_production_playback_lock_execute.sql"
+target = "app"
+sha256 = "5af4ce0f91878c6de19fedf9126ac72f612d608eb2961fcfe28bd5e4011dff68"
+
+[[migration]]
+file = "0077_mb_search_views.sql"
+target = "mirror"
+sha256 = "cf20128c9236ed74744483c14ae8ac16ad9fe08c4440d05b1550f97b21d9933f"
+
+[[migration]]
+file = "0078_mb_suggest_indexes.sql"
+target = "mirror"
+sha256 = "5f7418f3af7cca83b93fa7113eb7755a878f53d2a85b5b2ddc35adcaa8fc1712"
+
+[[migration]]
+file = "0079_mb_drop_narrow_prefix_indexes.sql"
+target = "mirror"
+sha256 = "4848a0b7454c797adfa430301651dac0041878c58df6e84b7c2b84991e455d84"
+
+[[migration]]
+file = "0080_mb_release_artist_covering_index.sql"
+target = "mirror"
+sha256 = "a7f363067a27304c45df022f1f8ce3542dc42b3cf281481b8b7ebfc506c3c512"
+
+[[migration]]
+file = "0081_mb_search_track_next.sql"
+target = "mirror"
+sha256 = "fed5901736a46f6254b04d6a545ed73233d2d6b80bb0638d0064e56a7ea861dd"
+
+[[migration]]
+file = "0082_hide_owner_probe_plays.sql"
+target = "app"
+sha256 = "a8b8d12058e33d04045737a4e9fef4599671510cdb0decb784ac2e2868f8aca8"
+
+[[migration]]
+file = "0083_mb_search_track_swap.sql"
+target = "mirror"
+sha256 = "aa95c485d8c5ecad9711c1854b687532ea1573fb654cba1bf363518c872bd21d"
+
+[[migration]]
+file = "0084_member_settings.sql"
+target = "app"
+sha256 = "8bf55d858519a0691a745d8845f06d57f33837cfa54fcdedbb105a50a499884b"
+
+[[migration]]
+file = "0085_member_settings_runtime_grant.sql"
+target = "app"
+sha256 = "1fec3bfb0d245b77ab6d71eb26b00ca2c2ddea1beb9198ea00a5a943facdbbdc"
+
+[[migration]]
+file = "0086_mb_recording_credit.sql"
+target = "mirror"
+sha256 = "c85429f7d702bb291f8f7496140b4a53463bf68f3bf446d18092bbbfc1168a70"
+
+[[migration]]
+file = "0087_mb_mirror_extras.sql"
+target = "mirror"
+sha256 = "c20dd890c66b1848b2adc0a98e2e2ba72468f206a67198307fd2fc9b5586faf1"
+
+[[migration]]
+file = "0088_mb_recording_display_title.sql"
+target = "mirror"
+sha256 = "3a31e06a89e3564b9f7f960bb0e30f53be4f8cf2440c673a103e03940f48c474"
+
+[[migration]]
+file = "0089_member_library_items.sql"
+target = "app"
+sha256 = "209e902a07e1dd2e1531080643310ab8636e111d1c78302096a8ec45e05a52ce"
+
+[[migration]]
+file = "0090_lyrics_search_index.sql"
+target = "app"
+sha256 = "000d28f637764780c235856b4680269d6f2996e59912c102a219cdfa6399ae1c"
+
+[[migration]]
+file = "0091_mb_release_barcode.sql"
+target = "mirror"
+sha256 = "b1a6899603a92a15d4bb891d691d46d4d5efb15086446454f3414954afc64f8e"
+
+[[migration]]
+file = "0092_member_hidden.sql"
+target = "app"
+sha256 = "aed94475eefe71b032cbe6472650f84fe3e17606bc187619aabaf7c98b4ce93d"
+
+[[migration]]
+file = "0093_member_devices.sql"
+target = "app"
+sha256 = "de81563fa333edee18f1036684c8b253674a15908bc5f09d963d28268c14aeb0"
+
+[[migration]]
+file = "0094_lyrics_index_by_recording.sql"
+target = "app"
+sha256 = "8b9d93e5e5cdc57a21e0a8b79c99fbd9396458b4a548ef33a189632bd354940c"
+
+[[migration]]
+file = "0095_member_playlists.sql"
+target = "app"
+sha256 = "f107c934aa4f0c7dffc4f1a5329672bf06b8ff4da5daa9201868f6661a405454"
+
+[[migration]]
+file = "0096_account_settings_and_taste_exclusions.sql"
+target = "app"
+sha256 = "9fa0543f451873116da8d0692c5991dd4453be1cf9cf429e6fca57f6e8296af4"
+
+[[migration]]
+file = "0097_mb_release_label_by_label.sql"
+target = "mirror"
+sha256 = "4955f8d8e43c1d109e093e4d869ff601e1a13e779587fb7503a13a3361c67e2a"
+
+[[migration]]
+file = "0098_member_autoplay.sql"
+target = "app"
+sha256 = "f2f0a7424e6ead5a7c0b1c3cadd4fd2e4701bead11241d884a0eaba83a1f824f"
+
+[[migration]]
+file = "0099_radio_track_features.sql"
+target = "app"
+sha256 = "1853c4097c0fe3c9d2d60ecc018374ac7cfce10ed7699922fa982a24719959e1"
+
+[[migration]]
+file = "0100_mb_credit_and_year_indexes.sql"
+target = "mirror"
+sha256 = "0592e21ae4e806e0d45cdafeb3f8227501731ef7e199204cff555db83198607c"
+
+[[migration]]
+file = "0101_api_playback_approvals.sql"
+target = "app"
+sha256 = "46e39bd7fa2ec07d810f4e43e4f04c1afb2dc0b0e6e933881a7adeb5a3db9f46"
+
+[[migration]]
+file = "0102_session_device_binding.sql"
+target = "app"
+sha256 = "5def696dbc70e98ee0f2e4f6353269f611f68726047e31d9cb87f221ad680cfd"
+
+[[migration]]
+file = "0103_play_signals.sql"
+target = "app"
+sha256 = "76b5b59c8ebcafa9a7769b71e9ee2f3fd61b53af35d6eb5db8b245398290d7c2"
+
+[[migration]]
+file = "0104_recording_explicit.sql"
+target = "app"
+sha256 = "25e3cf2537e26e1dc19db6e8f83749529ba95f90c53de81c023c4181157ff272"
+
+[[migration]]
+file = "0105_mb_track_title.sql"
+target = "mirror"
+sha256 = "b41047c9923ba823263067c4f6565982c273ecd392e4ce71e0b772721df7f523"

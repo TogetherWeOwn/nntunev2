@@ -1,9 +1,3 @@
-/**
- * MediaSession wiring: OS media keys / lock-screen controls follow the
- * queue. Artwork goes through `resolveArtwork` from player-resilience —
- * the placeholder fallback is reused here, never reimplemented — and is
- * absolutized, since MediaSession artwork is resolved outside the page.
- */
 import { ARTWORK_PLACEHOLDER_SRC, resolveArtwork } from './artwork.js';
 import type { Track } from './queue.js';
 
@@ -35,7 +29,6 @@ export interface MediaSessionPosition {
 
 type ActionHandler = (details?: MediaSessionSeekDetails) => void;
 
-/** Structural subset of `navigator.mediaSession` (injectable for tests). */
 export interface MediaSessionLike {
 	metadata: unknown;
 	setActionHandler(action: string, handler: ActionHandler | null): void;
@@ -53,13 +46,9 @@ export interface MediaSessionHandlers {
 }
 
 export interface ApplyMediaSessionOptions {
-	/** Defaults to `navigator.mediaSession` when present. Null = unsupported. */
 	session?: MediaSessionLike | null;
-	/** Defaults to the global `MediaMetadata` constructor when present. */
 	MetadataCtor?: new (init: MediaMetadataInit) => unknown;
-	/** Base for absolutizing artwork; defaults to `location.origin`. */
 	baseUrl?: string;
-	/** Unknown/omitted duration clears any previous track's position state. */
 	positionState?: MediaSessionPosition | null;
 }
 
@@ -69,9 +58,6 @@ function absolutizeArtworkSrc(src: string, baseUrl: string): string {
 	try {
 		return new URL(src, baseUrl).toString();
 	} catch {
-		// `resolveArtwork` only prefix-checks, so a malformed URL such as
-		// `https://[` reaches here. Fall back to the placeholder rather
-		// than throwing out of metadata construction.
 		try {
 			return new URL(ARTWORK_PLACEHOLDER_SRC, baseUrl).toString();
 		} catch {
@@ -126,8 +112,6 @@ const SEEK_HANDLERS = [
 const seekingSessions = new WeakSet<MediaSessionLike>();
 
 export function setSeekHandlers(session: MediaSessionLike, handlers?: MediaSessionHandlers): void {
-	// Legacy consumers need not opt into seeking. Once opted in, every seek
-	// action is replaced/cleared, even if one registration was unsupported.
 	if (!seekingSessions.has(session) && !SEEK_HANDLERS.some(([, key]) => handlers?.[key])) return;
 	seekingSessions.add(session);
 	for (const [action, key] of SEEK_HANDLERS) {
@@ -136,7 +120,6 @@ export function setSeekHandlers(session: MediaSessionLike, handlers?: MediaSessi
 	}
 }
 
-/** Event-driven position updates without rebuilding metadata or transport handlers. */
 export function setMediaSessionPosition(
 	state: MediaSessionPosition | null,
 	options: Pick<ApplyMediaSessionOptions, 'session'> = {}
@@ -149,26 +132,15 @@ export function setMediaSessionPosition(
 		Number.isFinite(state.position) && state.position >= 0 && state.position <= state.duration &&
 		Number.isFinite(state.playbackRate) && state.playbackRate > 0;
 	try {
-		// Calling without a state clears it. Unsupported/throwing position APIs
-		// must not break metadata, transport controls or their cleanup.
 		session.setPositionState?.(valid ? state : undefined);
-	} catch {
-		// Best effort on engines with only partial Media Session support.
-	}
+	} catch {}
 }
 
-/**
- * Drop metadata and every action handler. Call on player teardown: the
- * OS controls are global and would otherwise keep driving a destroyed page.
- */
+/** Media Session handlers outlive the page component that set them, so clear them on player teardown. */
 export function clearMediaSession(options: ApplyMediaSessionOptions = {}): boolean {
 	return applyMediaSession(null, {}, options);
 }
 
-/**
- * Point MediaSession at `track` (or clear it when null). Returns false
- * when the API is unavailable so callers can stay silent on old engines.
- */
 export function applyMediaSession(
 	track: Track | null,
 	handlers: MediaSessionHandlers,
@@ -180,10 +152,7 @@ export function applyMediaSession(
 	if (track === null) {
 		try {
 			session.metadata = null;
-		} catch {
-			// A setter rejecting null must not orphan OS controls: the
-			// handler clears below still run via per-action isolation.
-		}
+		} catch {}
 		setHandler(session, 'nexttrack', null);
 		setHandler(session, 'previoustrack', null);
 		setHandler(session, 'play', null);
@@ -193,8 +162,6 @@ export function applyMediaSession(
 		return true;
 	}
 
-	// Handlers first: a metadata failure below must never leave the
-	// previous track's callbacks wired to the OS controls.
 	setHandler(session, 'nexttrack', handlers.onNext);
 	setHandler(session, 'previoustrack', handlers.onPrevious);
 	setHandler(session, 'play', handlers.onPlay);
@@ -208,14 +175,9 @@ export function applyMediaSession(
 		try {
 			session.metadata = new MetadataCtor(buildMediaMetadataInit(track, baseUrl));
 		} catch {
-			// Metadata is decorative next to working transport controls.
-			// Drop any stale metadata so the OS does not keep showing the
-			// previous track; the next good track repopulates it.
 			try {
 				session.metadata = null;
-			} catch {
-				// Best effort only; handlers above are already current.
-			}
+			} catch {}
 		}
 	}
 	return true;

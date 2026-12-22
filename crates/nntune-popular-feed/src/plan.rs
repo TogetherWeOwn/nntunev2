@@ -1,8 +1,3 @@
-//! Run planner: merges enabled charts into candidates and picks what to
-//! request. Tracks on two or more charts rank first, then by best
-//! position. The wiring slice supplies [`History`] and re-checks the
-//! blocklist against each matched recording's full MB artist credits.
-
 use crate::settings::{Settings, Source};
 use crate::{Entry, FeedError};
 use std::collections::HashMap;
@@ -10,9 +5,7 @@ use std::collections::HashMap;
 #[cfg(test)]
 mod tests;
 
-/// Artist credits kept per candidate; merging stays linear.
 const MAX_CREDITS: usize = 50;
-/// History lookups per run, however many candidates are already known.
 pub const MAX_LOOKUPS: u32 = 100;
 
 /// One fetched chart, in chart order.
@@ -39,7 +32,6 @@ pub enum Skip {
     Rejected,
 }
 
-/// Catalogue, queue and rejection lookups, filled in by the wiring slice.
 #[allow(async_fn_in_trait)] // Isolate-local I/O.
 pub trait History {
     async fn check(&self, candidate: &Candidate) -> Result<Option<Skip>, FeedError>;
@@ -52,7 +44,6 @@ pub struct Plan {
     pub skipped: Vec<(Candidate, Skip)>,
 }
 
-/// Lowercase alphanumeric words before the first of `cuts`.
 fn norm(s: &str, cuts: &[&str]) -> String {
     let lower = s.to_lowercase();
     let end = cuts.iter().filter_map(|c| lower.find(c)).min();
@@ -63,8 +54,6 @@ fn norm(s: &str, cuts: &[&str]) -> String {
 
 const FEAT: [&str; 6] = [" feat.", " feat ", " ft.", " ft ", "(feat", "[feat"];
 
-/// The lowercased title without its guest credit, keeping any version
-/// such as `[Live]` after it.
 fn drop_guest(title: &str) -> String {
     let lower = title.to_lowercase();
     let at = FEAT.iter().filter_map(|m| lower.find(m)).min();
@@ -76,8 +65,6 @@ fn drop_guest(title: &str) -> String {
     format!("{}{}", &lower[..lower.len() - rest.len()], &rest[end..])
 }
 
-/// Exact IDs, then the primary artist and the title without guest credits.
-/// Versions such as `(Live)` stay distinct.
 fn keys(e: &Entry) -> Vec<String> {
     let artist = norm(&e.artist, &[&FEAT[..], &[",", " & ", " x "]].concat());
     let title = norm(&drop_guest(&e.title), &[]);
@@ -90,7 +77,6 @@ fn keys(e: &Entry) -> Vec<String> {
     keys
 }
 
-/// Two sightings with different ISRCs or recording MBIDs never merge.
 fn conflict(a: &Entry, b: &Entry) -> bool {
     let differ = |x: &Option<String>, y: &Option<String>| x.is_some() && y.is_some() && x != y;
     differ(&a.isrc, &b.isrc) || differ(&a.recording_mbid, &b.recording_mbid)
@@ -111,7 +97,6 @@ fn absorb((e, charts): &mut (Entry, Vec<usize>), (f, more): (Entry, Vec<usize>))
     charts.dedup();
 }
 
-/// The set's first row; every set is rooted at its smallest index.
 fn find(root: &mut [usize], mut i: usize) -> usize {
     while root[i] != i {
         root[i] = root[root[i]];
@@ -138,7 +123,6 @@ pub fn rank(charts: Vec<Chart>, settings: &Settings) -> Vec<Candidate> {
         rows.extend(entries.map(|e| (e, vec![n])));
     }
     let mut root: Vec<usize> = (0..rows.len()).collect();
-    // Per key, one row from each group that conflicts with the others.
     let mut index: HashMap<String, Vec<usize>> = HashMap::new();
     for i in 0..rows.len() {
         for key in keys(&rows[i].0) {

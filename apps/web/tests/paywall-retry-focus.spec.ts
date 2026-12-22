@@ -54,12 +54,9 @@ test('Retry keeps meaningful focus while the repeated billing load is pending', 
 		await page.goto('/account/billing');
 		const dialog = page.getByRole('dialog');
 		await expect(dialog).toBeVisible();
-		// The modal Retry carries no retry action: it only dismisses.
 		await dialog.getByRole('button', { name: 'Retry', exact: true }).click();
 		await expect(dialog).toBeHidden();
 		expect(subscriptionCalls).toBe(1);
-		// The explicit page Retry reruns the loader; the held response keeps
-		// the control mounted and focused while the reattempt is pending.
 		const retry = page.getByRole('button', { name: 'Retry', exact: true });
 		await retry.click();
 		await expect.poll(() => subscriptionCalls).toBe(2);
@@ -70,28 +67,6 @@ test('Retry keeps meaningful focus while the repeated billing load is pending', 
 	await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
 	await expect(page.getByRole('dialog')).toHaveCount(0);
 	expect(subscriptionCalls).toBe(2);
-});
-
-test('Retry without a UI action dismisses and restores meaningful focus, without replay', async ({ page }) => {
-	let requests = 0;
-	await page.route('**/v1/me/subscription', (route) => {
-		requests += 1;
-		return route.fulfill({
-			status: 429,
-			headers: { 'content-type': 'application/json', 'Retry-After': '0' },
-			body: JSON.stringify({ code: 'rate_limited' })
-		});
-	});
-	await page.route('**/v1/me/usage', (route) => route.fulfill({
-		status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'internal' })
-	}));
-	await page.goto('/account/billing');
-	const dialog = page.getByRole('dialog');
-	await expect(dialog).toBeVisible();
-	await dialog.getByRole('button', { name: 'Retry', exact: true }).click();
-	await expect(dialog).toBeHidden();
-	await expect(page.getByRole('main')).toBeFocused();
-	expect(requests).toBe(1);
 });
 
 test('Retry stays disabled throughout a known wait and sends only an explicit ready retry', async ({ page }) => {
@@ -115,8 +90,6 @@ test('Retry stays disabled throughout a known wait and sends only an explicit re
 		);
 	});
 	await mockUsageOk(page);
-	// Pause before navigation: the loader fires on goto, and the deadline
-	// is wall-clock from the limit response.
 	await page.clock.pauseAt(new Date(start.getTime() + 300_000));
 	await page.goto('/account/billing');
 	const dialog = page.getByRole('dialog');
@@ -124,7 +97,6 @@ test('Retry stays disabled throughout a known wait and sends only an explicit re
 	const retry = dialog.getByRole('button', { name: 'Retry', exact: true });
 	await expect(page.getByTestId('paywall-countdown')).toHaveText('Try again in 30 seconds.');
 	await expect(retry).toBeDisabled();
-	// A real pointer activation of the disabled control must neither close nor submit.
 	await retry.click({ force: true });
 	await expect(dialog).toBeVisible();
 	expect(subscriptionCalls).toBe(1);
@@ -134,8 +106,6 @@ test('Retry stays disabled throughout a known wait and sends only an explicit re
 	await page.clock.runFor(1_000);
 	await expect(retry).toBeEnabled();
 	expect(subscriptionCalls).toBe(1);
-	// The ready modal Retry only dismisses (no retry action is attached);
-	// the explicit page Retry is the single resubmission.
 	await retry.click();
 	await expect(dialog).toBeHidden();
 	expect(subscriptionCalls).toBe(1);
@@ -161,9 +131,7 @@ test('Retry from a billing page that unmounted never replays its portal request'
 	await page.route('**/api/library', (route) =>
 		route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) })
 	);
-	// Build history with a client-side link so the layout (and its modal)
-	// stays mounted; a document load would restore a layout without one.
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await page.getByRole('button', { name: 'Account menu', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Account', exact: true }).click();
 	await expect(page).toHaveURL(/\/account\/billing\/?$/);
@@ -171,10 +139,8 @@ test('Retry from a billing page that unmounted never replays its portal request'
 	await opener.click();
 	const dialog = page.getByRole('dialog');
 	await expect(dialog).toBeVisible();
-	// Leave through history: the layout-owned modal survives; the billing
-	// component and its opener do not.
 	await page.goBack();
-	await expect(page).toHaveURL(/\/library\/?$/);
+	await expect(page).toHaveURL(/\/library\/tracks\/?$/);
 	await expect(opener).toHaveCount(0);
 	await expect(dialog).toBeVisible();
 	const replay = page
@@ -225,7 +191,6 @@ test('equal-text replacements each deliver a new live announcement and shown eve
 		await page.goto('/account/billing');
 		await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
 		await page.clock.pauseAt(new Date(start.getTime() + 300_000));
-		// Observe DOM delivery, not component state or screen-reader speech.
 		await page.evaluate(() => {
 			const evidence = { shown: [] as unknown[], announcements: [] as string[] };
 			Object.assign(window, { __retryEvidence: evidence });

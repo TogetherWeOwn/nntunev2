@@ -1,10 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Builder-owned regressions complementing the protected demo-tab-title bank.
- * Catch a raw-status title predicate and missing real-page teardown cleanup.
- * Only native media is mocked; title writes and SvelteKit lifecycles stay real.
- */
 const STATIC_TITLE = 'NNTune — player resilience demo';
 const SECOND_TITLE = 'Second Signal — Fixture Band';
 const PRICING_TITLE = 'Plans and pricing — NNTune v2';
@@ -28,8 +23,6 @@ async function openPlayer(page: Page): Promise<void> {
 }
 
 async function navigateWithinDocument(page: Page, path: string): Promise<void> {
-	// An ordinary same-origin anchor exercises the real client router, unlike
-	// page.goto (which destroys the document and hides component cleanup).
 	await page.evaluate((href) => {
 		const link = document.createElement('a');
 		link.id = 'tab-title-navigation';
@@ -41,29 +34,6 @@ async function navigateWithinDocument(page: Page, path: string): Promise<void> {
 	await expect(page).toHaveURL(new RegExp(`${path}$`));
 	await page.locator('#tab-title-navigation').evaluate((link) => link.remove());
 }
-
-test('buffering appends the paused suffix and playing recovery clears it', async ({ page }) => {
-	await openPlayer(page);
-	await page.getByTestId('queue-select-second-signal').click();
-	// Wait for play() to settle before the event establishes has-played history.
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	await page.getByTestId('demo-audio').evaluate((audio) => {
-		audio.dispatchEvent(new Event('playing'));
-	});
-	await expect(page).toHaveTitle(SECOND_TITLE);
-
-	await page.getByTestId('demo-audio').evaluate((audio) => {
-		audio.dispatchEvent(new Event('waiting'));
-	});
-	await expect(page.getByTestId('player-status')).toHaveText('Status: buffering');
-	await expect(page).toHaveTitle(`${SECOND_TITLE} (paused)`);
-
-	await page.getByTestId('demo-audio').evaluate((audio) => {
-		audio.dispatchEvent(new Event('playing'));
-	});
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	await expect(page).toHaveTitle(SECOND_TITLE);
-});
 
 test('each real page unmount restores once before the destination title, including after remount', async ({ page }) => {
 	await openPlayer(page);

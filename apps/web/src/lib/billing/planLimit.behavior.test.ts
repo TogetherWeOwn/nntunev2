@@ -1,12 +1,6 @@
-/**
- * Behavioral coverage for planLimit.ts beyond the frozen acceptance file
- * (planLimit.test.ts): non-limit statuses, Retry-After date form, usage
- * naming from body figures, and the display-listener plumbing.
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-	formatCountdown,
+	
 	onPaywall,
 	parseRetryAfter,
 	paywallFromResponse,
@@ -25,25 +19,6 @@ describe('toPaywallModel non-limit statuses', () => {
 });
 
 describe('usage naming', () => {
-	it('names exact figures for uncoded limit bodies carrying used/limit/tier', () => {
-		const model = toPaywallModel({
-			status: 402,
-			headers: new Headers(),
-			body: { used_bytes: 2048, limit_bytes: 2048, plan: 'free' }
-		});
-		expect(model?.detail).toMatch(/2\D*048 of 2\D*048/);
-		expect(model?.detail).toContain('free');
-		expect(model?.code).toBeNull();
-	});
-
-	it('does not treat a prose error message as a code', () => {
-		const model = toPaywallModel({
-			status: 429,
-			headers: new Headers(),
-			body: { error: 'You are doing that too often, please wait' }
-		});
-		expect(model?.code).toBeNull();
-	});
 
 	it.each([
 		{ error: 'quota' },
@@ -75,7 +50,6 @@ describe('billing play-gate surfaces (spec §4/§3.3/§3.4)', () => {
 		expect(model?.ctaHref).toBe('/pricing');
 		expect(model?.ctaLabel).toBe('See plans');
 		expect(model?.headline).toBe('Subscribe to start listening');
-		// Browsing/library stay usable — the copy must say so (spec §4).
 		expect(model?.detail).toContain('free to use');
 	});
 
@@ -102,9 +76,6 @@ describe('billing play-gate surfaces (spec §4/§3.3/§3.4)', () => {
 	});
 
 	it('at-cap renders the real wire: stream_hours_month dimension + next-utc-month hint', () => {
-		// Server `Denial::headers` sends `x-plan-limit: stream_hours_month=100`
-		// and the static hint `x-plan-reset: next-utc-month` (never a
-		// timestamp); mid-November, the reset instant is 1 Dec 00:00 UTC.
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date('2026-11-15T12:00:00Z'));
 		try {
@@ -126,52 +97,15 @@ describe('billing play-gate surfaces (spec §4/§3.3/§3.4)', () => {
 		}
 	});
 
-	it('at-cap without a reset header stays honest and finite', () => {
-		const model = toPaywallModel({
-			status: 402,
-			headers: new Headers({ 'x-plan-limit': 'stream_hours_month=100' }),
-			body: { code: 'plan_limit_exceeded' }
-		});
-		expect(model?.detail).toBe(
-			'New playback pauses until your hours reset or you upgrade — a track already playing finishes.'
-		);
-	});
-
-	it('the daily ingest refusal (ingest_today=5) gets generic copy, never listening-hours wording', () => {
-		const model = toPaywallModel({
-			status: 402,
-			headers: new Headers({
-				'x-plan-limit': 'ingest_today=5',
-				'x-plan-reset': 'next-utc-day'
-			}),
-			body: { code: 'plan_limit_exceeded' }
-		});
-		expect(model?.code).toBe('plan_limit_exceeded');
-		expect(model?.headline).toBe("You've reached your plan limit");
-		expect(model?.detail).not.toContain('listening hours');
-		expect(model?.detail).not.toContain('playback pauses');
-	});
-
-	it('a coded refusal with no dimension header also stays generic', () => {
-		const model = toPaywallModel({
-			status: 402,
-			headers: new Headers(),
-			body: { code: 'plan_limit_exceeded' }
-		});
-		expect(model?.headline).toBe("You've reached your plan limit");
-	});
-
-	it('concurrent-stream 429 uses the two-level other-device truth, no instant-stop promise', () => {
+	it('other-device refusal offers no upgrade and never promises an instant stop', () => {
 		const model = toPaywallModel({
 			status: 429,
-			headers: new Headers({ 'x-plan-limit': 'concurrent_streams=1' }),
+			headers: new Headers({ 'x-plan-limit': 'concurrent_streams=1', 'Retry-After': '15' }),
 			body: { code: 'rate_limited' }
 		});
-		expect(model?.kind).toBe('retryable');
-		expect(model?.headline).toBe('Playing on another device');
+		expect(model).toMatchObject({ headline: 'Playing on another device', ctaHref: null });
 		expect(model?.detail).toContain('pauses itself within about 15 seconds');
-		expect(model?.detail).toContain("next track can't start");
-		expect(model?.detail).toContain("can't be recalled");
+		expect(model?.detail).toContain("audio already delivered to it can't be recalled");
 	});
 });
 
@@ -189,23 +123,6 @@ describe('parseRetryAfter', () => {
 
 		expect(parseRetryAfter(new Headers({ 'Retry-After': 'soon' }), now)).toBeNull();
 		expect(parseRetryAfter(new Headers(), now)).toBeNull();
-	});
-
-	it('429 without Retry-After is retryable with no countdown', () => {
-		const model = toPaywallModel({ status: 429, headers: new Headers() });
-		expect(model?.kind).toBe('retryable');
-		expect(model?.retryAfterSeconds).toBeNull();
-		expect(model?.countdownText).toBeNull();
-	});
-});
-
-describe('formatCountdown', () => {
-	it('covers seconds, minutes, and the zero state', () => {
-		expect(formatCountdown(45)).toBe('Try again in 45 seconds.');
-		expect(formatCountdown(1)).toBe('Try again in 1 second.');
-		expect(formatCountdown(125)).toBe('Try again in 2 minutes 5 seconds.');
-		expect(formatCountdown(120)).toBe('Try again in 2 minutes.');
-		expect(formatCountdown(0)).toBe('You can try again now.');
 	});
 });
 

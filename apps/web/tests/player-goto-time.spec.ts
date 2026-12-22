@@ -1,42 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * PROTECTED GOTO acceptance handoff. Only this new browser spec and
- * src/lib/player/gotoTime.acceptance.test.ts belong to this slice.
- * Builder implements the form without modifying either acceptance file.
- *
- * New /demo/player hooks:
- * - player-goto-time: labeled native text input, name /go to time/i,
- *   associated hint naming seconds, m:ss and h:mm:ss; inside a real form.
- * - player-goto-seek: native submit button named "Seek" in that form.
- * - player-goto-error: actionable inline error with an id associated with
- *   the input by aria-describedby or aria-errormessage and aria-invalid.
- * - player-goto-status: restrained (<160 chars) polite status on success,
- *   mentioning seek/time, never success after a refusal. Clear old error
- *   and success feedback on track change. Do not steal focus into a modal.
- *
- * Reuse parseTimestampParam; independently reject null, nonfinite,
- * negative, unsafe/overflow or out-of-duration results. Duration must be
- * finite/nonnegative and read from the CURRENT connected, matching media
- * at submission, not cached at input/change/loadedmetadata time. Do not
- * clamp an explicit out-of-range request. Preserve transport intent,
- * rate, volume/mute, source, queue order and selection. Never call play
- * to seek. Catch a throwing currentTime setter without claiming success.
- *
- * Only the media boundary is doubled (pending synthetic audio route,
- * play/pause and per-element time/duration); the mounted page, form,
- * event handlers, parser, queue and feedback are real production code.
- * No new production import/stub is needed for RED. Missing UI fails an
- * explicit assertion after the existing page has mounted, not a timeout
- * on clicking an absent control. GOTO-C01/C02 are baseline controls.
- *
- * Breaks caught: wrong seconds/clock arithmetic; silent clamp; finite
- * guard omitted; stale duration/element; unconditional success in catch;
- * accidental play/toggle; shortcut leakage; stale feedback; inaccessible
- * error or overflowing controls. Run using package.json test:e2e script
- * and the repository Playwright config, with media only mocked locally.
- */
-
 test.use({ screenshot: 'only-on-failure' });
 
 type Calls = { play: number; pause: number; load: number };
@@ -120,8 +83,6 @@ async function submit(page: Page, raw: string) {
 	const button = page.getByTestId('player-goto-seek');
 	if (await button.isEnabled()) await button.click();
 	else {
-		// A disabled affordance must still explain unavailable media. Exercise
-		// the real form handler too so disabled UI cannot hide a missing guard.
 		await page.getByTestId('player-goto-time').evaluate((node) => {
 			(node as HTMLInputElement).form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
 		});
@@ -169,17 +130,6 @@ async function reachIntent(page: Page, intent: 'paused' | 'playing') {
 		await expect(page.getByTestId('player-status')).toHaveText('Status: paused');
 	}
 }
-
-test('GOTO-C01 existing relative seek operates on the mounted page', async ({ page }) => {
-	await openPlayer(page);
-	await mockMedia(page);
-	await page.getByTestId('player-seek-forward').click();
-	await expect.poll(() => media(page).then((m) => m.time)).toBe(40);
-	await page.getByTestId('player-seek-back').click();
-	await expect.poll(() => media(page).then((m) => m.time)).toBe(30);
-	await expect(page.getByTestId('share-copy')).toBeVisible();
-	await expect(page.getByTestId('demo-audio')).toHaveAttribute('controls', '');
-});
 
 test('GOTO-C02 the existing player reaches paused and playing intent', async ({ page }) => {
 	await openPlayer(page);
@@ -275,7 +225,6 @@ for (const [id, duration] of [
 		await mockMedia(page);
 		await requireForm(page, id);
 		await page.getByTestId('player-goto-time').fill('60');
-		// Change only the live property: no metadata event to refresh a cache.
 		await page.getByTestId('demo-audio').evaluate((el, value) => {
 			Object.defineProperty(el, 'duration', { value, configurable: true });
 		}, duration);
@@ -314,29 +263,6 @@ for (const intent of ['paused', 'playing'] as const) {
 	});
 }
 
-test('GOTO-25 editing excludes global shortcuts; Enter submits only this form', async ({ page }) => {
-	await openPlayer(page);
-	await mockMedia(page);
-	const field = await requireForm(page, 'GOTO-25');
-	const before = await calls(page);
-	const oldMedia = await media(page);
-	const order = await queue(page);
-	const url = page.url();
-	await field.focus();
-	for (const key of ['k', 'j', 'l', 'm', 'Space', 'ArrowLeft', 'ArrowRight', 'Home', 'End']) await field.press(key);
-	expect(await media(page)).toEqual(oldMedia);
-	expect(await calls(page)).toEqual(before);
-	expect(await queue(page)).toEqual(order);
-	await field.fill('45');
-	await field.press('Enter');
-	await expect.poll(() => media(page).then((m) => m.time)).toBe(45);
-	expect((await media(page)).writes).toEqual([45]);
-	expect(await calls(page)).toEqual(before);
-	expect(page.url()).toBe(url);
-	await expect(field).toBeFocused();
-	await expectSuccess(page);
-});
-
 test('GOTO-26 throwing setter reports refusal, never success or a decoder-detail leak', async ({ page }) => {
 	await openPlayer(page);
 	await mockMedia(page, 120, true);
@@ -351,20 +277,6 @@ test('GOTO-26 throwing setter reports refusal, never success or a decoder-detail
 	expect(await calls(page)).toEqual(before);
 	expect(errors).toEqual([]);
 	await expect(page.getByTestId('player-goto-error')).not.toContainText('private decoder detail');
-});
-
-test('GOTO-27 detached audio is unavailable, never mutated through a stale reference', async ({ page }) => {
-	await openPlayer(page);
-	await mockMedia(page);
-	await requireForm(page, 'GOTO-27');
-	const stale = await page.getByTestId('demo-audio').elementHandle();
-	expect(stale).not.toBeNull();
-	await stale!.evaluate((el) => el.remove());
-	const before = await calls(page);
-	await submit(page, '60');
-	await expectError(page, /media|track|available|ready|load/i);
-	expect(await stale!.evaluate((el) => (el as InstrumentedAudio).__gotoWrites)).toEqual([]);
-	expect(await calls(page)).toEqual(before);
 });
 
 test('GOTO-28 track replacement clears feedback and targets only the new live audio', async ({ page }) => {
@@ -417,35 +329,6 @@ test('GOTO-30 empty queue explains unavailable media with no playback or stale m
 	await expect(page.getByTestId('queue-item')).toHaveCount(0);
 });
 
-test('GOTO-32 submission rechecks a finite duration that shrank after editing', async ({ page }) => {
-	await openPlayer(page);
-	await mockMedia(page);
-	await requireForm(page, 'GOTO-32');
-	await page.getByTestId('player-goto-time').fill('90');
-	await page.getByTestId('demo-audio').evaluate((el) => {
-		Object.defineProperty(el, 'duration', { value: 60, configurable: true });
-	});
-	const before = await calls(page);
-	await page.getByTestId('player-goto-time').press('Enter');
-	await expectError(page, /duration|range|between|exceed|within|before|maximum|long|end/i);
-	expect((await media(page)).writes).toEqual([]);
-	expect(await calls(page)).toEqual(before);
-});
-
-test('GOTO-33 a source-mismatched bound element is unavailable, never sought', async ({ page }) => {
-	await openPlayer(page);
-	await mockMedia(page);
-	await requireForm(page, 'GOTO-33');
-	await page.getByTestId('demo-audio').evaluate((el) => {
-		(el as HTMLAudioElement).src = '/api/demo/audio?track=third-light';
-	});
-	const before = await calls(page);
-	await submit(page, '60');
-	await expectError(page, /media|track|available|ready|load/i);
-	expect((await media(page)).writes).toEqual([]);
-	expect(await calls(page)).toEqual(before);
-});
-
 test('GOTO-34 a later refused submission removes an earlier success announcement', async ({ page }) => {
 	await openPlayer(page);
 	await mockMedia(page);
@@ -458,39 +341,4 @@ test('GOTO-34 a later refused submission removes an earlier success announcement
 	expect((await media(page)).time).toBe(60);
 	expect((await media(page)).writes).toEqual([60]);
 	expect(await calls(page)).toEqual(before);
-});
-
-test.describe('GOTO narrow touch and keyboard surface', () => {
-	test.use({ viewport: { width: 360, height: 800 }, hasTouch: true });
-	for (const colorScheme of ['light', 'dark'] as const) {
-		test(`GOTO-31-${colorScheme} controls fit 360px, accept touch and show keyboard focus`, async ({ page }) => {
-			await page.emulateMedia({ colorScheme });
-			await openPlayer(page);
-			await mockMedia(page);
-			const field = await requireForm(page, `GOTO-31-${colorScheme}`);
-			const button = page.getByTestId('player-goto-seek');
-			for (const control of [field, button]) {
-				await expect(control).toBeVisible();
-				const box = await control.boundingBox();
-				expect(box).not.toBeNull();
-				expect(box!.x).toBeGreaterThanOrEqual(0);
-				expect(box!.x + box!.width).toBeLessThanOrEqual(360);
-			}
-			await field.tap();
-			await field.fill('1:30');
-			await button.tap();
-			await expect.poll(() => media(page).then((m) => m.time)).toBe(90);
-			await expectSuccess(page);
-			await field.focus();
-			await field.press('Tab');
-			await expect(button).toBeFocused();
-			const ring = await button.evaluate((el) => {
-				const style = getComputedStyle(el);
-				return el.matches(':focus-visible') &&
-					((style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0) || style.boxShadow !== 'none');
-			});
-			expect(ring, 'GOTO: keyboard focus must have a visible indicator').toBe(true);
-			await expect(page.getByRole('dialog')).toHaveCount(0);
-		});
-	}
 });

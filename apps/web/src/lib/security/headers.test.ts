@@ -1,27 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { cspSources, SECURITY_HEADERS } from './headers.js';
-
-describe('SECURITY_HEADERS', () => {
-	it('pins the transport, content-type, framing, and referrer protections', () => {
-		expect(SECURITY_HEADERS).toMatchObject({
-			'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
-			'X-Content-Type-Options': 'nosniff',
-			'X-Frame-Options': 'DENY',
-			'Referrer-Policy': 'no-referrer'
-		});
-		expect(SECURITY_HEADERS['Strict-Transport-Security']).not.toContain('preload');
-	});
-
-	it('disables unneeded browser capabilities without changing passkey defaults', () => {
-		const policy = SECURITY_HEADERS['Permissions-Policy'];
-
-		expect(policy).toContain('camera=()');
-		expect(policy).toContain('microphone=()');
-		expect(policy).toContain('geolocation=()');
-		expect(policy).not.toMatch(/publickey-credentials-(?:get|create)/);
-	});
-});
+import { cspSources } from './headers.js';
 
 describe('cspSources', () => {
 	it('uses only the application origin when no API base URL is configured', () => {

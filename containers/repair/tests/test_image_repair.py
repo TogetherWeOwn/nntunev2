@@ -1,5 +1,3 @@
-"""Exercise the shipped repair server and its real par2 binary over HTTP."""
-
 import hashlib
 import json
 import pathlib

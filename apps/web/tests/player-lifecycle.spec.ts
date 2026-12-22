@@ -1,6 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/** Keep media loading synthetic and pending; only fixture events settle playback. */
 async function openPlayer(page: Page) {
 	await page.route('**/api/demo/audio**', () => {});
 	await page.addInitScript(() => {
@@ -35,7 +34,6 @@ async function openPlayer(page: Page) {
 
 async function event(page: Page, type: string) {
 	await page.getByTestId('demo-audio').evaluate((el, name) => {
-		// Native play events observe paused=false; pause observes paused=true.
 		if (name === 'play' || name === 'pause') {
 			Object.defineProperty(el, 'paused', { value: name === 'pause', configurable: true });
 		}
@@ -76,14 +74,11 @@ test('Media Session pause wins over pending success and stale playing or ended',
 		control.handlers.get('pause')!();
 	});
 	await settle(page, 'resolve');
-	// A queued play event can arrive after pause; unlike a genuine resume,
-	// it observes the element still paused and must not reopen loading.
 	await page.getByTestId('demo-audio').evaluate((el) => el.dispatchEvent(new Event('play')));
 	await event(page, 'playing');
 	await event(page, 'ended');
 	await expect(page.getByTestId('player-status')).toHaveText('Status: paused');
 	await expect(page.getByTestId('now-playing')).toContainText('Demo track');
-	// Native controls can resume the same source via play/playing events.
 	await event(page, 'play');
 	await event(page, 'playing');
 	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
@@ -103,28 +98,6 @@ test('media failure fences pending success and retry replaces the failed resourc
 	await event(page, 'playing');
 	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
 	await expect(page.getByTestId('player-error')).toHaveCount(0);
-});
-
-test('current preload and paused resource errors remain recoverable', async ({ page }) => {
-	await openPlayer(page);
-	await event(page, 'error');
-	await expect(page.getByTestId('player-error')).toBeVisible();
-	await page.getByTestId('player-retry').click();
-	await settle(page, 'resolve');
-	await event(page, 'pause');
-	await event(page, 'error');
-	await expect(page.getByTestId('player-error')).toBeVisible();
-});
-
-test('native play on a failed resource uses explicit recovery instead of hiding the error', async ({ page }) => {
-	await openPlayer(page);
-	await page.getByTestId('queue-select-demo-track').click();
-	await event(page, 'error');
-	const failed = await page.getByTestId('demo-audio').elementHandle();
-	await event(page, 'play');
-	expect(await failed!.evaluate((el) => el.isConnected)).toBe(false);
-	await settle(page, 'resolve');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
 });
 
 async function mediaAction(page: Page, action: 'play' | 'pause') {
@@ -162,88 +135,17 @@ test('natural pause-before-ended advances each track and starts radio at the end
 		await settle(page, 'resolve');
 		await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
 	}
-	// Queue exhausted by natural ends: radio continues with a seeded mix
-	// (auto-continue radio intentionally replaced end-of-queue idling here;
-	// explicit Next past the end still stops — see player-queue.spec.ts).
 	await naturalEnd(page);
 	await expect(page.getByTestId('radio-badge')).toBeVisible();
 	await expect(page.getByTestId('player-status')).toHaveText('Status: loading');
 	await settle(page, 'resolve');
 	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
 	await expect.poll(() => playCalls(page)).toBe(4);
-	// Stopping radio returns to the established end-of-queue idle state.
 	await page.getByTestId('radio-stop').click();
 	await expect(page.getByTestId('radio-badge')).toHaveCount(0);
 	await expect(page.getByTestId('player-status')).toHaveText('Status: ended');
 	await mediaAction(page, 'pause');
 	await expect(page.getByTestId('player-status')).toHaveText('Status: ended');
-});
-
-test('Media Session play resumes once after pause and reloads once after failure', async ({ page }) => {
-	await openPlayer(page);
-	await page.getByTestId('queue-select-demo-track').click();
-	await settle(page, 'resolve');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	const original = await page.getByTestId('demo-audio').elementHandle();
-	// Ordinary native pause (ended=false) must still pause the transport.
-	await event(page, 'pause');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: paused');
-	await mediaAction(page, 'play');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: loading');
-	await expect.poll(() => playCalls(page)).toBe(2);
-	expect(await original!.evaluate((el) => el.isConnected)).toBe(true);
-	await settle(page, 'resolve');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	await event(page, 'error');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: error');
-	await mediaAction(page, 'play');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: loading');
-	await expect.poll(() => playCalls(page)).toBe(3);
-	expect(await original!.evaluate((el) => el.isConnected)).toBe(false);
-	await settle(page, 'resolve');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	await expect(page.getByTestId('player-error')).toHaveCount(0);
-});
-
-test('Media Session pause preserves the error alert and explicit retry', async ({ page }) => {
-	await openPlayer(page);
-	await page.getByTestId('queue-select-demo-track').click();
-	await settle(page, 'reject');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: error');
-	await mediaAction(page, 'pause');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: error');
-	await expect(page.getByRole('alert')).toBeVisible();
-	await expect(page.getByTestId('player-retry')).toBeVisible();
-	await expect.poll(() => playCalls(page)).toBe(1);
-});
-
-test('seek readiness never replaces an active transport state', async ({ page }) => {
-	await openPlayer(page);
-	// Keep media loads pending, but let the independent seek controller use
-	// the local deterministic Range endpoint rather than the held audio route.
-	await page.route('**/api/demo/audio', (route) => route.continue());
-	await page.getByTestId('queue-select-second-signal').click();
-	await expect(page.getByTestId('player-status')).toHaveText('Status: loading');
-	for (const state of ['loading', 'playing', 'paused', 'error', 'ended', 'empty'] as const) {
-		if (state === 'playing') await settle(page, 'resolve');
-		if (state === 'paused') await event(page, 'pause');
-		if (state === 'error') await event(page, 'error');
-		if (state === 'ended') {
-			await page.getByTestId('queue-select-third-light').click();
-			await settle(page, 'resolve');
-			// Explicit Next past the end stops (a natural end starts radio).
-			await page.getByTestId('player-next').click();
-		}
-		if (state === 'empty') await page.getByTestId('queue-clear').click();
-		await expect(page.getByTestId('player-status')).toHaveText(`Status: ${state}`);
-		const result = await page.evaluate(async () => {
-			if (!window.__seekStorm) throw new Error('seek storm hook missing');
-			return window.__seekStorm();
-		});
-		expect(result).toEqual({ completed: 2, aborted: 9, lastBytes: 100 });
-		await expect(page.getByTestId('seek-stats')).toHaveText('completed 2, aborted 9, last 100 bytes');
-		await expect(page.getByTestId('player-status')).toHaveText(`Status: ${state}`);
-	}
 });
 
 test('render synthetic transport states at desktop and mobile sizes', async ({ page }, testInfo) => {

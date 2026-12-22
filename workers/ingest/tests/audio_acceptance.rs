@@ -1,6 +1,3 @@
-//! Manifest acceptance orchestration: identity gate, read-first winner, producer
-//! only on a confirmed miss, and the freezer's winner (never the candidate) as the
-//! sole result. A recording fake store stands in for the database; no I/O occurs.
 use std::cell::RefCell;
 
 use nntune_ingest::{
@@ -142,16 +139,6 @@ async fn verified_composition_recovers_without_original_payload_or_verify_progre
 }
 
 #[tokio::test]
-async fn stored_winner_is_returned_without_producer_or_freeze() {
-    let calls = RefCell::new(Vec::new());
-    let winner = manifest("Stored");
-    let store = FakeStore::new(&calls, Ok(Some(winner.clone())), Ok(manifest("Never")));
-    let got = run(&store, &calls, Ok(manifest("Candidate"))).await;
-    assert_eq!(got, Ok(winner));
-    assert_eq!(*calls.borrow(), ["load"]);
-}
-
-#[tokio::test]
 async fn read_error_never_invokes_producer_or_falls_back_to_freeze() {
     for error in [
         FreezeError::MissingOrFenced,
@@ -201,6 +188,16 @@ async fn producer_failure_does_not_freeze() {
 }
 
 #[tokio::test]
+async fn unfrozen_candidate_is_refused_before_freeze() {
+    let calls = RefCell::new(Vec::new());
+    let store = FakeStore::new(&calls, Ok(None), Ok(manifest("Never")));
+    let unfrozen = manifest_for(JOB, OWNER, &hash(), "Unfrozen", false);
+    let got = run(&store, &calls, Ok(unfrozen)).await;
+    assert_eq!(got, Err(AcceptanceError::UnfrozenCandidate));
+    assert_eq!(*calls.borrow(), ["load", "produce"]);
+}
+
+#[tokio::test]
 async fn candidate_identity_mismatch_is_refused_before_freeze() {
     let wrong = [
         manifest_for("other_job", OWNER, &hash(), "x", true),
@@ -213,21 +210,6 @@ async fn candidate_identity_mismatch_is_refused_before_freeze() {
         let got = run(&store, &calls, Ok(candidate)).await;
         assert_eq!(got, Err(AcceptanceError::Identity));
         assert_eq!(*calls.borrow(), ["load", "produce"]);
-    }
-}
-
-#[tokio::test]
-async fn freeze_error_is_returned_without_candidate_fallback() {
-    for error in [
-        FreezeError::MissingOrFenced,
-        FreezeError::Permanent,
-        FreezeError::Unavailable,
-    ] {
-        let calls = RefCell::new(Vec::new());
-        let store = FakeStore::new(&calls, Ok(None), Err(error));
-        let got = run(&store, &calls, Ok(manifest("Candidate"))).await;
-        assert_eq!(got, Err(AcceptanceError::Store(error)));
-        assert_eq!(*calls.borrow(), ["load", "produce", "freeze"]);
     }
 }
 

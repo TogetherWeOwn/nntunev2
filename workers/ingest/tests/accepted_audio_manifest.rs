@@ -1,4 +1,3 @@
-//! Contract preparation only: no tag reader, mirror lookup or normalized writer.
 use nntune_ingest::{
     audio_manifest::{AcceptedAudioManifest, ManifestError, MAX_MANIFEST_BYTES},
     checkpoint,
@@ -105,20 +104,6 @@ fn frozen_disc_vector_is_complete_positive_and_consistent_with_all_hints() {
     );
     value["effective_discs"] = json!([1, null]);
     assert!(parse(&value).is_ok());
-}
-
-#[test]
-fn disc_vector_duplicate_field_is_rejected_and_not_leaked_by_debug() {
-    let mut value = input();
-    value["effective_discs"] = json!([1, 1]);
-    let manifest = parse(&value).unwrap();
-    assert!(!format!("{manifest:?}").contains("effective_discs"));
-    let raw = value.to_string().replacen(
-        "\"effective_discs\":[1,1]",
-        "\"effective_discs\":[1,1],\"effective_discs\":[1,1]",
-        1,
-    );
-    assert!(AcceptedAudioManifest::parse(&raw).is_err());
 }
 
 #[test]

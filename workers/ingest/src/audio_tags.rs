@@ -1,9 +1,3 @@
-//! Bounded FLAC metadata reader for the accepted-audio producer (ADR 0002 §6).
-//!
-//! This component reads untrusted hints, not catalog matches. Callers must bind
-//! bytes to a verified original selection and enforce the 32 MiB job-wide prefix
-//! budget. No network, fingerprint computation, picture validation/staging or
-//! checkpoint write happens here; this reader is not yet wired into Matching.
 use std::collections::BTreeMap;
 
 use crate::{audio_manifest::AudioHints, queue::validate_mbid};
@@ -76,8 +70,6 @@ fn position(raw: Option<&str>) -> Option<i32> {
 }
 
 fn comments(mut body: &[u8], hints: &mut AudioHints) -> Result<(), TagReadError> {
-    // An inconsistent length inside a complete block is malformed, not a reason
-    // to fetch a bigger prefix. No allocation follows an untrusted length/count.
     let parsed = (|| {
         let vendor_len = le_len(&mut body)?;
         std::str::from_utf8(take(&mut body, vendor_len)?).map_err(|_| TagReadError::Malformed)?;
@@ -103,12 +95,10 @@ fn comments(mut body: &[u8], hints: &mut AudioHints) -> Result<(), TagReadError>
                 key,
                 "ARTIST" | "ALBUMARTIST" | "MUSICBRAINZ_ARTISTID" | "MUSICBRAINZ_ALBUMARTISTID"
             ) {
-                // Artist credits can repeat. Keep the first valid hint in comment order.
                 if let Some(value) = value {
                     fields.entry(key).or_insert(Some(value));
                 }
             } else {
-                // A conflicting or invalid singular claim stays unusable on later duplicates.
                 fields
                     .entry(key)
                     .and_modify(|current| {
@@ -137,8 +127,6 @@ fn comments(mut body: &[u8], hints: &mut AudioHints) -> Result<(), TagReadError>
         hints.release_mbid = text("MUSICBRAINZ_ALBUMID");
         hints.recording_mbid = text("MUSICBRAINZ_TRACKID");
         hints.track_no = position(get("TRACKNUMBER"));
-        // Preserve presence of a malformed/ambiguous disc tag as a nonpositive
-        // hint. ADR 0002 permits implicit disc 1 only if *no* entry has a tag.
         hints.disc_no = fields
             .contains_key("DISCNUMBER")
             .then(|| position(get("DISCNUMBER")).unwrap_or(0));
@@ -147,10 +135,6 @@ fn comments(mut body: &[u8], hints: &mut AudioHints) -> Result<(), TagReadError>
     parsed.map_err(|_| TagReadError::Malformed)
 }
 
-/// Read a capped FLAC prefix through its last metadata block. Incomplete or
-/// malformed metadata yields no partial hints. Unknown formats are refused.
-/// Picture blocks are skipped: their presence never implies valid/staged art.
-/// STREAMINFO duration is a hint too; no tag can assert a computed fingerprint.
 pub fn read_flac_hints(prefix: &[u8]) -> Result<AudioHints, TagReadError> {
     if prefix.len() > MAX_TAG_PREFIX_BYTES {
         return Err(TagReadError::TooLarge);
