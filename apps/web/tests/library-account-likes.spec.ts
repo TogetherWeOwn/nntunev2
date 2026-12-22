@@ -177,6 +177,82 @@ test('an open recording request cannot confirm a different disc in Liked Songs',
 	expect(sent).toEqual([{ kind: 'recording', mbid, release_mbid: RELEASE, place }]);
 });
 
+test('hiding music we don’t have hides it from Liked Songs and showing it puts it back in place', async ({ page }) => {
+	await seedLibrary(page);
+	const songs = [
+		{ mbid: 'abcd0000-0000-4000-8000-000000000011', title: 'First Light', available: true, place: { medium_no: 1, track_no: 3 } },
+		{ mbid: 'abcd0000-0000-4000-8000-000000000012', title: 'Reprise', available: false, place: { medium_no: 2, track_no: 1 } },
+		{ mbid: 'abcd0000-0000-4000-8000-000000000013', title: 'Last Ferry', available: true, place: { medium_no: 2, track_no: 4 } }
+	];
+	const settings = { show_unavailable: true };
+	await page.route('**/v1/me/settings', (route) => {
+		if (route.request().method() === 'PUT') Object.assign(settings, route.request().postDataJSON());
+		return route.fulfill({ json: settings });
+	});
+	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes(songs.map((song, n) => (
+		{ ...likedTrack, target_id: song.mbid, release_mbid: RELEASE, place: song.place, created_at: likedTrack.created_at - n }
+	))) }));
+	for (const { place, ...song } of songs) {
+		await page.route(`**/v1/tracks/${song.mbid}?release=${RELEASE}&disc=${place.medium_no}&track=${place.track_no}`,
+			(route) => route.fulfill({ json: { ...song, release_mbid: RELEASE, ...place } }));
+	}
+	await page.route('**/v1/me/track-requests', (route) => route.fulfill({ json: {
+		session_binding: BINDING, eligible: true, quota: { limit: 5, used: 0, remaining: 5, resets_at: 1_800_000_000 }, requests: []
+	} }));
+	const sent: unknown[] = [];
+	await page.route('**/v1/track-requests', (route) => {
+		const body = route.request().postDataJSON() as Record<string, unknown>;
+		sent.push(body);
+		return route.fulfill({ status: 201, json: { id: 'new', outcome: 'created', title: 'Reprise', artist_name: null, ...body } });
+	});
+	const rows = page.getByRole('main').getByRole('listitem');
+	const setting = page.getByRole('switch', { name: 'Show songs we don’t have yet' });
+	async function choose(shown: boolean) {
+		await page.goto('/settings');
+		await expect(setting).toHaveAttribute('aria-checked', String(!shown));
+		await setting.click();
+		await expect.poll(() => settings.show_unavailable).toBe(shown);
+	}
+
+	async function expectRows(titles: string[]) {
+		await expect(rows).toHaveCount(titles.length);
+		await expect(rows).toContainText(titles);
+	}
+
+	await page.goto('/library/liked');
+	await expectRows(['First Light', 'Reprise', 'Last Ferry']);
+
+	await choose(false);
+	await page.goto('/library/liked');
+	await expectRows(['First Light', 'Last Ferry']);
+	await page.reload();
+	await expectRows(['First Light', 'Last Ferry']);
+	await page.getByRole('button', { name: 'Play Liked Songs' }).click();
+	await expect(rows.nth(0)).toHaveAttribute('aria-current', 'true');
+	await page.getByRole('button', { name: 'Next track' }).click();
+	await expect(rows.nth(1)).toHaveAttribute('aria-current', 'true');
+
+	await choose(true);
+	await page.goto('/library/liked');
+	await expectRows(['First Light', 'Reprise', 'Last Ferry']);
+	await rows.nth(1).getByRole('button', { name: 'Request Reprise' }).click();
+	await expect(rows.nth(1).getByText('Requested', { exact: true })).toBeVisible();
+	expect(sent).toEqual([{ kind: 'recording', mbid: songs[1]!.mbid, release_mbid: RELEASE, place: songs[1]!.place }]);
+});
+
+test('Liked Songs with only music we don’t have points to Settings instead of saying nothing is liked', async ({ page }) => {
+	await seedLibrary(page);
+	const missing = 'abcd0000-0000-4000-8000-000000000012';
+	await page.route('**/v1/me/settings', (route) => route.fulfill({ json: { show_unavailable: false } }));
+	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes([{ ...likedTrack, target_id: missing }]) }));
+	await page.route(`**/v1/tracks/${missing}`, (route) => route.fulfill({ json: { mbid: missing, title: 'Reprise', available: false } }));
+	await page.goto('/library/liked');
+	const main = page.getByRole('main');
+	await expect(main.getByRole('heading', { name: 'Nothing to play here yet' })).toBeVisible();
+	await expect(main.getByRole('link', { name: 'Change in Settings' })).toHaveAttribute('href', '/settings');
+	await expect(main.getByText('Reprise')).toHaveCount(0);
+});
+
 test('making a playlist keeps the saved positions of unavailable Liked Songs', async ({ page }) => {
 	await seedLibrary(page);
 	await installPlaylistMocks(page);
