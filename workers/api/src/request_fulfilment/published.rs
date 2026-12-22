@@ -7,7 +7,8 @@ use super::Target;
 use crate::meter_sink::is_uuid_shaped;
 
 /// The owner's (`$1`) tracks published in environment `$2` and library `$3`:
-/// each from a finished ingest job, stored as a live validated object.
+/// each from a finished ingest job, stored as a live validated object. A past
+/// `retain_until` is no fault: it only frees an unreferenced object to delete.
 pub(crate) const PUBLISHED: &str = "FROM public.ingest_jobs j
      JOIN public.catalogue_s3_sources s ON s.source_job_id = j.id
      JOIN public.tracks t ON t.id = s.track_id
@@ -17,7 +18,6 @@ pub(crate) const PUBLISHED: &str = "FROM public.ingest_jobs j
           (w.environment_id, w.library_id, s.track_id, w.object_id)
      WHERE j.user_id = $1 AND j.status = 'done'
        AND (w.environment_id, w.library_id) = ($2::text::uuid, $3::text::uuid)
-       AND w.retain_until > clock_timestamp()
        AND NOT w.quarantined AND w.deleting_at IS NULL AND w.delete_until <= clock_timestamp()";
 
 /// For each target, a release or a recording on one, the releases where a
