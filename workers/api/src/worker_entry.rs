@@ -11423,6 +11423,9 @@ pub fn text_binding_test(env: Env, name: &str) -> Option<String> {
 mod catalogue_art;
 #[path = "catalogue_cache.rs"]
 mod catalogue_cache;
+#[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
+#[path = "catalogue_compact_postgres_tests.rs"]
+mod catalogue_compact_postgres_tests;
 // The browser playback Worker forwards this path to the general API to keep its Wasm
 // under the Workers size limit.
 #[cfg(not(feature = "browser-playback-worker"))]

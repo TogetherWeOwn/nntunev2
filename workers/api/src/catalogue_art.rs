@@ -439,7 +439,7 @@ pub(super) async fn decorate(
     response.body = body.to_string();
 }
 
-async fn mirror_releases(
+pub(super) async fn mirror_releases(
     store: &PgStore,
     ids: &[String],
 ) -> Vec<crate::catalogue::LibraryReleaseHit> {

@@ -77,6 +77,12 @@ psql_run -d nntune_app_ci -v locator_schema="$locator_schema" -v replay=false < 
 echo 'test (after replay): storage_s3_locator_upgrade.sql'
 psql_run -d nntune_app_ci -v locator_schema="$locator_schema" -v replay=true < "$locator_fixture"
 
+docker_clean exec --user root "$id" bash -ec 'apt-get update -qq; cd /tmp
+  apt-get download postgresql-18-roaringbitmap; dpkg-deb -x postgresql-18-roaringbitmap_*.deb /'
+psql_run -d nntune_ci -c 'CREATE DATABASE "ts-nntunev2-parity-db" TEMPLATE nntune_mirror_ci'
+cat "$fixtures/compact_mirror_parity.sql" "$root/containers/mb-import/prune-mirror.sql" \
+  | psql_run -d ts-nntunev2-parity-db
+
 port="$(docker_clean port "$id" 5432/tcp)"
 [[ "$port" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
 port="${BASH_REMATCH[1]}"
@@ -89,6 +95,11 @@ for test_name in repeated_entries_read owned_library_playlist_reload owner_scope
       -- --exact --ignored | tee "$tmp/$test_name.log"
   grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$tmp/$test_name.log"
 done
+test_name='worker_entry::catalogue_compact_postgres_tests::layouts_answer_alike_and_dropping_the_marker_rolls_back'
+NNTUNE_TEST_APP_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/nntune_app_ci" \
+NNTUNE_TEST_COMPACT_MIRROR_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/ts-nntunev2-parity-db" \
+  cargo test "${playlist_test[@]}" "$test_name" -- --exact | tee "$tmp/compact.log"
+grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$tmp/compact.log"
 NNTUNE_TEST_APP_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/nntune_app_ci" \
 NNTUNE_TEST_MIRROR_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/nntune_mirror_ci" \
   cargo test --locked --manifest-path "$root/workers/api/Cargo.toml" --features postgres-tests --test meter_meta_store_postgres
