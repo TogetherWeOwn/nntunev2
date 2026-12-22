@@ -17,7 +17,7 @@ const toasts = async () => (await import('../shell/toasts.js')).readToasts();
 const bodyOf = (index: number) => JSON.parse(fetchMock.mock.calls[index]![1].body as string);
 
 const turn = () => new Promise((resolve) => setTimeout(resolve));
-let switchAccount: () => void;
+let switchAccount: (heard?: boolean) => void;
 
 beforeEach(() => {
 	vi.resetModules();
@@ -31,9 +31,9 @@ beforeEach(() => {
 	vi.stubGlobal('window', tab);
 	vi.stubGlobal('caches', { keys: async () => [] });
 	vi.stubGlobal('navigator', { locks: { request: async (name: string, _: LockOptions, work: LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) } });
-	switchAccount = () => {
+	switchAccount = (heard = true) => {
 		generation = 'second';
-		tab.dispatchEvent(Object.assign(new Event('storage'), { key: AUTH_GENERATION_KEY }));
+		if (heard) tab.dispatchEvent(Object.assign(new Event('storage'), { key: AUTH_GENERATION_KEY }));
 	};
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -201,13 +201,32 @@ it.each<[string, (() => Promise<Response>)[], (store: typeof memberPlaylists) =>
 	expect(store.playlists.map(({ name }) => name)).toEqual(['Theirs']);
 });
 
-it('sends nothing for an edit when another account signs in before its session is ready', async () => {
+it.each<[string, boolean]>([
+	['before its session is ready', true],
+	['first and this tab has not heard of it', false]
+])('sends nothing for an edit when another account signs in %s', async (_, heard) => {
 	const store = await loaded([row('a', 'Mix')]);
+	if (!heard) switchAccount(false);
 	const made = store.create({ name: 'Liked Songs', tracks: [MBID(1)] });
-	switchAccount();
+	if (heard) switchAccount();
 	expect(await made).toBeUndefined();
 	expect(calls()).toEqual(['GET /v1/me/playlists']);
 	expect(await toasts()).toEqual([]);
+});
+
+it.each<[string, () => Promise<Response>, (store: typeof memberPlaylists) => Promise<unknown>]>([
+	['fails', lost, (store) => store.create()],
+	['succeeds', async () => new Response(null, { status: 204 }), (store) => store.deleteFolder('f')]
+])('reads nothing when an edit %s before this tab hears of the new account', async (_, reply, edit) => {
+	const store = await loaded([row('a', 'Mix')], [{ id: 'f', name: 'Folder' }]);
+	fetchMock.mockImplementationOnce(() => {
+		switchAccount(false);
+		return reply();
+	});
+	await edit(store);
+	expect(calls()).toHaveLength(2);
+	expect(await toasts()).toEqual([]);
+	expect(store.status).toBe('idle');
 });
 
 it('keeps one account’s device-local playlists out of the next account', async () => {
