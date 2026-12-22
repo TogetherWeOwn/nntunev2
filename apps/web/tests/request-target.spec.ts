@@ -7,16 +7,17 @@ const missing = tracks[2]!;
 const release = albums[1]!;
 const place = { medium_no: 2, track_no: 3 };
 const song = { kind: 'recording', mbid: missing.mbid, release_mbid: release.release_mbid };
+const listed = [missing, tracks[3]!, { ...missing, ...place }];
 
-/** The catalogue mocks with the member's visibility choice, every request body sent, and a song page lookup that
- * answers a missing song as the API does: its metadata with `available: false`. */
+/** The catalogue mocks with the member's visibility choice, every request body sent, and two answers as the API gives
+ * them: a missing song's page has its metadata with `available: false`, and a release alone is refused for a song it lists twice. */
 async function open(page: Page, showUnavailable: boolean) {
 	await installSearchMocks(page);
 	const sent: unknown[] = [];
 	await page.route('**/v1/me/settings', (route) => route.fulfill({ json: { show_unavailable: showUnavailable } }));
 	await page.route(`**/v1/tracks/${missing.mbid}`, (route) => route.fulfill({ json: { ...missing, ...place, available: false } }));
 	await page.route(`**/v1/release-groups/${release.mbid}*`, (route) => route.fulfill({ json: {
-		album: release, tracks: [missing, tracks[3], { ...missing, ...place }]
+		album: release, tracks: listed
 	} }));
 	await page.route((url) => url.pathname === '/v1/me/mixes', (route) => route.fulfill({ json: {
 		generated_for: '2026-12-09', week: '2026-W50', reason: null,
@@ -25,17 +26,21 @@ async function open(page: Page, showUnavailable: boolean) {
 	await page.route('**/v1/track-requests', (route) => {
 		const body = route.request().postDataJSON() as Record<string, unknown>;
 		sent.push(body);
+		if (body.release_mbid === release.release_mbid && !body.place && listed.filter(({ mbid }) => mbid === body.mbid).length > 1)
+			return route.fulfill({ status: 404, json: { code: 'not_found', message: 'Not found', retryable: false } });
 		return route.fulfill({ status: 201, json: { id: 'req1', outcome: 'created', ...body, title: missing.title, artist_name: null } });
 	});
+	await page.route('**/v1/track-requests/release', (route) => route.fulfill({ json: {
+		release: { mbid: release.release_mbid, title: release.title, artist_name: release.artist, year: release.year, available: false },
+		tracks: listed.map(({ mbid, title, duration_ms, medium_no, track_no, available }) => ({ recording_mbid: mbid, title, duration_ms, medium_no, track_no, available }))
+	} }));
 	return sent;
 }
 
 for (const [surface, path, list, target] of [
 	['album', `/album/${release.mbid}`, `${release.title} tracks`, { ...song, place }],
 	['song page', `/track/${missing.mbid}`, null, { ...song, place }],
-	['mix', '/made-for-you/daily-1', 'Not on NNTune yet', { ...song, place }],
-	// The artist API names the release of a missing song but not its position.
-	['artist page', `/artist/${missing.artist_mbid}`, 'Popular tracks', song]
+	['mix', '/made-for-you/daily-1', 'Not on NNTune yet', { ...song, place }]
 ] as const) {
 	test(`Request on the ${surface} sends the recording, release and position it is listed on`, async ({ page }) => {
 		const sent = await open(page, true);
@@ -47,6 +52,38 @@ for (const [surface, path, list, target] of [
 		expect(sent).toEqual([target]);
 	});
 }
+
+// The artist API names the release of a missing song but not its position.
+test('Request on the artist page sends the release alone when it lists the song once', async ({ page }) => {
+	const sent = await open(page, true);
+	const once = tracks[5]!;
+	await page.goto(`/artist/${once.artist_mbid}`);
+	const songs = page.getByRole('main').getByRole('list', { name: 'Popular tracks' });
+	await songs.getByRole('button', { name: `Request ${once.title}`, exact: true }).click();
+	await expect(songs.getByRole('status').filter({ hasText: 'Requested' })).toHaveCount(1);
+	expect(sent).toEqual([{ kind: 'recording', mbid: once.mbid, release_mbid: once.release_mbid }]);
+});
+
+test('Request on the artist page asks which position when the release lists the song twice, and only the member who asked can answer', async ({ page }) => {
+	const sent = await open(page, true);
+	const songs = page.getByRole('main').getByRole('list', { name: 'Popular tracks' });
+	const ask = songs.getByRole('button', { name: `Request ${missing.title}`, exact: true });
+	const positions = page.getByRole('menuitem', { name: /^Request disc/ });
+	await page.goto(`/artist/${missing.artist_mbid}`);
+	await ask.click();
+	await expect(positions).toHaveText([/disc 1, track 1/, /disc 2, track 3/]);
+	await page.evaluate(() => {
+		localStorage.setItem('nntune.auth.generation.v1', 'another-member');
+		window.dispatchEvent(new StorageEvent('storage', { key: 'nntune.auth.generation.v1' }));
+	});
+	await expect(positions).toHaveCount(0);
+
+	await page.goto(`/artist/${missing.artist_mbid}`);
+	await ask.click();
+	await positions.filter({ hasText: 'disc 2, track 3' }).click();
+	await expect(songs.getByRole('status').filter({ hasText: 'Requested' })).toHaveCount(1);
+	expect(sent.at(-1)).toEqual({ ...song, place });
+});
 
 test('with songs we don’t have hidden, no surface lists or offers the missing song, even by direct link', async ({ page }) => {
 	const sent = await open(page, false);
