@@ -14,6 +14,7 @@ CONSTANTS
     ResumeAnytime, \* TRUE lets a member resume a paused device while a move is under way, see Resume
     \* Each guard is TRUE while its clause is in the code. check.py reads them from the source.
     HeardFirst, FreshReport, ReportedPaused, KeepsReceiver,             \* STEP_SQL
+    TakesOnlyAnswers, AnswersThisMove, StartWentOut,                    \* STEP_SQL, on what the report had heard
     WaitsForSounding, WaitsForSource, CarriesWaits, KeepsOwnStart,      \* HANDOFF_SQL
     StartCountsAsSound                                                  \* localState
 
@@ -27,14 +28,15 @@ VARIABLES
     mine,     \* pressing play resumes here without a handoff: nothing made it yield its grant
     unsaid,   \* the devices that sound again but whose row still says paused
     seen,     \* the newest handoff this player heard of
+    told,     \* the newest handoff the last reply settled here, sent back as `heard`
     accepted, \* the newest handoff whose start sounded here
     sync,     \* the one sync in flight per player
     late,     \* a sync the player gave up on that the API still runs
     lates, gone
 
-vars == <<h, row, mail, lease, sounding, starting, mine, unsaid, seen, accepted, sync, late, lates, gone>>
+vars == <<h, row, mail, lease, sounding, starting, mine, unsaid, seen, told, accepted, sync, late, lates, gone>>
 api == <<h, row, mail, lease>>
-player == <<sounding, starting, mine, unsaid, seen, accepted>>
+player == <<sounding, starting, mine, unsaid, seen, told, accepted>>
 
 Idle == [at |-> "idle"]
 
@@ -48,7 +50,7 @@ Init ==
     /\ mail = {} /\ lease = {First}
     /\ sounding = [d \in Device |-> d = First]
     /\ starting = [d \in Device |-> "no"] /\ mine = [d \in Device |-> d = First] /\ unsaid = {}
-    /\ seen = [d \in Device |-> 0] /\ accepted = [d \in Device |-> 0]
+    /\ seen = [d \in Device |-> 0] /\ told = [d \in Device |-> 0] /\ accepted = [d \in Device |-> 0]
     /\ sync = [d \in Device |-> Idle] /\ late = [d \in Device |-> Idle]
     /\ lates = 0 /\ gone = 0
 
@@ -89,9 +91,10 @@ Lapse ==
 Send(d) ==
     /\ sync[d].at = "idle"
     /\ sync' = [sync EXCEPT ![d] = [at |-> "sent",
-           paused |-> ~sounding[d] /\ (StartCountsAsSound => starting[d] = "no"), accepted |-> accepted[d]]]
+           paused |-> ~sounding[d] /\ (StartCountsAsSound => starting[d] = "no"),
+           accepted |-> accepted[d], heard |-> told[d]]]
     /\ mine' = [mine EXCEPT ![d] = @ /\ (sounding[d] \/ starting[d] # "no" \/ accepted[d] = 0 \/ accepted[d] # seen[d])]
-    /\ UNCHANGED <<api, sounding, starting, unsaid, seen, accepted, late, lates, gone>>
+    /\ UNCHANGED <<api, sounding, starting, unsaid, seen, told, accepted, late, lates, gone>>
 
 \* UPSERT_SQL: state_at is the database clock, however old the report is.
 Upserted(d, report) == [row EXCEPT ![d] = [@ EXCEPT !.live = TRUE, !.paused = report.paused, !.fresh = row[d].took]]
@@ -108,13 +111,15 @@ Steps(d, report) ==
     LET me == row[d]
         toMe == h.seq > 0 /\ h.dest = d
         yes == toMe /\ h.delivered /\ report.accepted = h.seq
-        take == h.seq > 0 /\ ~me.taken /\ (~toMe \/ ~me.heard \/ yes)
-        answers == me.fresh /\ me.heard /\
-            IF h.delivered THEN toMe /\ me.paused = (d \in h.waits)
-            ELSE h.seq > 0 /\ ~toMe /\ me.taken /\ me.paused /\ d \in h.waits
+        \* A "paused" from before this device knew of the move, or of its start, answers nothing.
+        knows == me.live /\ report.paused /\ report.heard >= h.seq
+        after == me.fresh /\ me.heard /\ (toMe \/ me.taken)
+        take == h.seq > 0 /\ ~me.taken /\ IF toMe THEN ~me.heard \/ yes ELSE TakesOnlyAnswers => knows
+        answers == h.seq > 0 /\ (IF AnswersThisMove /\ me.paused THEN knows ELSE after) /\
+            IF h.delivered THEN toMe /\ me.paused = (d \in h.waits) ELSE ~toMe /\ me.paused /\ d \in h.waits
         deliver == toMe /\ ~h.delivered /\ h.open /\ \A w \in h.waits \ {d} : Silent(w)
     IN /\ row' = IF take THEN [row EXCEPT ![d] = [@ EXCEPT !.taken = ~toMe \/ yes, !.took = TRUE,
-                                                          !.heard = TRUE, !.fresh = FALSE]] ELSE row
+                                                          !.heard = TRUE, !.fresh = ~toMe /\ TakesOnlyAnswers]] ELSE row
        /\ h' = IF deliver THEN [h EXCEPT !.delivered = TRUE, !.waits = IF KeepsReceiver THEN {d} ELSE {}]
                ELSE IF answers THEN [h EXCEPT !.waits = IF me.paused THEN @ \ {d} ELSE {d}]
                ELSE h
@@ -125,13 +130,14 @@ Upsert(d) ==
     /\ row' = Upserted(d, sync[d])
     /\ sync' = [sync EXCEPT ![d].at = "upserted"]
     /\ unsaid' = IF sync[d].paused THEN unsaid ELSE unsaid \ {d}
-    /\ UNCHANGED <<h, mail, lease, sounding, starting, mine, seen, accepted, late, lates, gone>>
+    /\ UNCHANGED <<h, mail, lease, sounding, starting, mine, seen, told, accepted, late, lates, gone>>
 
 Step(d) ==
     /\ sync[d].at = "upserted"
     /\ Steps(d, sync[d])
     /\ sync' = [sync EXCEPT ![d] = [at |-> "replied", seq |-> h.seq, dest |-> h.dest,
-                    start |-> h'.delivered /\ ~h.delivered, pause |-> d \in mail, live |-> h'.delivered \/ h.open]]
+                    start |-> h'.delivered /\ ~h.delivered, pause |-> d \in mail, live |-> h'.delivered \/ h.open,
+                    heard |-> IF h.seq = 0 \/ h.dest # d \/ h'.delivered \/ ~StartWentOut THEN h.seq ELSE h.seq - 1]]
     /\ UNCHANGED <<lease, player, late, lates, gone>>
 
 \* receive: a newer handoff to another device cancels a start, and pauses this device unless that handoff lapsed: the
@@ -142,7 +148,7 @@ Receive(d) ==
            newer == r.seq > seen[d]
            away == newer /\ r.dest # d
            quiet == r.pause \/ (away /\ r.live)
-       IN /\ seen' = [seen EXCEPT ![d] = IF newer THEN r.seq ELSE @]
+       IN /\ seen' = [seen EXCEPT ![d] = IF newer THEN r.seq ELSE @] /\ told' = [told EXCEPT ![d] = r.heard]
           /\ sounding' = [sounding EXCEPT ![d] = @ /\ ~quiet]
           /\ mine' = [mine EXCEPT ![d] = @ /\ ~(away /\ (~sounding[d] \/ quiet))]
           /\ starting' = [starting EXCEPT ![d] = IF r.start THEN "yes" ELSE IF @ = "yes" /\ (away \/ quiet) THEN "stopping" ELSE @]
@@ -182,12 +188,12 @@ Finish(d) ==
           /\ lease' = IF plays THEN {d} ELSE lease
           /\ mine' = [mine EXCEPT ![d] = @ \/ plays]
     /\ starting' = [starting EXCEPT ![d] = "no"]
-    /\ UNCHANGED <<h, row, mail, unsaid, seen, sync, late, lates, gone>>
+    /\ UNCHANGED <<h, row, mail, unsaid, seen, told, sync, late, lates, gone>>
 
 Pause(d) ==
     /\ sounding[d]
     /\ sounding' = [sounding EXCEPT ![d] = FALSE] /\ unsaid' = unsaid \ {d}
-    /\ UNCHANGED <<api, starting, mine, seen, accepted, sync, late, lates, gone>>
+    /\ UNCHANGED <<api, starting, mine, seen, told, accepted, sync, late, lates, gone>>
 
 StartComing(d) == sync[d].at = "replied" /\ sync[d].start
 
@@ -199,7 +205,7 @@ Resume(d) ==
     /\ ~sounding[d] /\ starting[d] = "no" /\ mine[d] /\ d \in lease /\ row[d].live
     /\ ResumeAnytime \/ (seen[d] = h.seq /\ Settled)
     /\ sounding' = [sounding EXCEPT ![d] = TRUE] /\ unsaid' = unsaid \cup {d}
-    /\ UNCHANGED <<api, starting, mine, seen, accepted, sync, late, lates, gone>>
+    /\ UNCHANGED <<api, starting, mine, seen, told, accepted, sync, late, lates, gone>>
 
 \* UPSERT_SQL, evicted: no sync for 45 seconds. Only a receiver the handoff still waits for may be sounding then.
 Evict(d) ==
@@ -218,7 +224,7 @@ Leave(d) ==
     /\ sounding' = [sounding EXCEPT ![d] = FALSE]
     /\ starting' = [starting EXCEPT ![d] = "no"]
     /\ sync' = [sync EXCEPT ![d] = Idle] /\ unsaid' = unsaid \ {d}
-    /\ UNCHANGED <<mail, lease, mine, seen, accepted, late, lates>>
+    /\ UNCHANGED <<mail, lease, mine, seen, told, accepted, late, lates>>
 
 Next ==
     \/ \E dst, src \in Device, after \in BOOLEAN : Request(dst, src, after)

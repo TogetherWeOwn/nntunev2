@@ -43,16 +43,30 @@ GUARDS = {
     "FreshReport": (SQL, "STEP_SQL", "d.state_at IS NULL OR d.state_at <= d.taken_at OR", 2),
     "ReportedPaused": (SQL, "STEP_SQL", "OR NOT d.paused)", 2),
     "KeepsReceiver": (SQL, "STEP_SQL", "SET delivered = TRUE, waits = ARRAY[m.destination]", 2),
+    "TakesOnlyAnswers": (SQL, "STEP_SQL", "THEN $4 IS NULL OR $4 >= h.seq ELSE", 1),
+    "AnswersThisMove": (SQL, "STEP_SQL", "CASE WHEN d.paused AND $4 IS NOT NULL THEN $4 >= m.seq ELSE", 2),
+    "StartWentOut": (SQL, "STEP_SQL", "OR h.delivered OR delivered.seq IS NOT NULL THEN h.seq ELSE h.seq - 1 END AS heard", 2),
     "WaitsForSounding": (SQL, "HANDOFF_SQL", "SELECT device_id FROM sounding UNION SELECT origin.id", 2),
     "WaitsForSource": (SQL, "HANDOFF_SQL", "UNION SELECT origin.id WHERE origin.id <> $2", 2),
     "CarriesWaits": (SQL, "HANDOFF_SQL", "UNION SELECT w.device_id FROM unnest(m.waits) AS w(device_id)", 2),
     "KeepsOwnStart": (SQL, "HANDOFF_SQL", "WHERE CASE WHEN m.delivered THEN w.device_id = m.destination", 3),
     "StartCountsAsSound": (PLAYER, "localState", "&& !starting,", 2),
 }
+# What else must happen to miss a guard, where one departure is not enough.
+NEEDS = {
+    "TakesOnlyAnswers": dict(anytime=True),
+    "AnswersThisMove": dict(anytime=True, late=1),
+    "StartWentOut": dict(late=1),
+    "KeepsOwnStart": {},
+}
+# A player that sends no `heard` skips these two clauses, and only such a player still needs ONLY_OLDER.
+OLDER = {"TakesOnlyAnswers": False, "AnswersThisMove": False}
+ONLY_OLDER = {"FreshReport", "ReportedPaused"}
 # Broken today and reported. A run that no longer breaks one means the code or the model moved on.
 KNOWN = {
-    "ResumeAnytime": "a member presses play on the old device while a move is under way",
-    "LateSyncs": "a sync the player gave up on reaches the database after a newer one",
+    "a page that left comes back and plays before its first sync": dict(anytime=True, departures=1),
+    "a third device plays while a move between the other two is under way": dict(devices="abc", anytime=True),
+    "a late sync hides that a third device plays": dict(devices="abc", late=1),
 }
 
 
@@ -96,9 +110,11 @@ def jar():
     return cache
 
 
-def tlc(tool, workers, guards, moves, departures=0, late=0, anytime=False, invariant="OneDevicePlays"):
+def tlc(tool, workers, guards, moves, departures=0, late=0, anytime=False, devices="ab", invariant="OneDevicePlays"):
     constants = {"MaxSeq": moves, "Departures": departures, "LateSyncs": late, "ResumeAnytime": anytime, **guards}
-    config = ["SPECIFICATION Spec", f"INVARIANT {invariant}", "CHECK_DEADLOCK FALSE", "CONSTANTS a = a b = b Device = {a, b} First = a"]
+    named = " ".join(f"{device} = {device}" for device in devices)
+    config = ["SPECIFICATION Spec", f"INVARIANT {invariant}", "CHECK_DEADLOCK FALSE", "SYMMETRY Others",
+              f"CONSTANTS {named} Device = {{{', '.join(devices)}}} First = a"]
     config += [f"{name} = {str(value).upper()}" for name, value in constants.items()]
     with tempfile.TemporaryDirectory() as scratch:
         shutil.copy(HERE / "PlaybackHandoff.tla", scratch)
@@ -148,14 +164,17 @@ def main(argv):
     runs = {
         "2 devices, 3 moves": (True, dict(workers=3, guards=guards, moves=3)),
         "2 devices, 2 moves, 1 departure": (True, dict(workers=2, guards=guards, moves=2, departures=1)),
+        "2 devices, 2 moves, play pressed at any time": (True, dict(workers=2, guards=guards, moves=2, anytime=True)),
+        "2 devices, 1 move, play pressed at any time, a late sync": (True, dict(workers=2, guards=guards, moves=1, anytime=True, late=1)),
+        "2 devices, 2 moves, 1 departure, players without `heard`": (True, dict(workers=2, guards={**guards, **OLDER}, moves=2, departures=1)),
         "playback can move": (False, dict(workers=1, guards=guards, moves=1, invariant="NeverMoves")),
-        f"known: {KNOWN['ResumeAnytime']}": (False, dict(workers=1, guards=guards, moves=1, anytime=True)),
-        f"known: {KNOWN['LateSyncs']}": (False, dict(workers=1, guards=guards, moves=1, late=1)),
+        **{f"known: {gap}": (False, dict(workers=2, guards=guards, moves=1, **options)) for gap, options in KNOWN.items()},
     }
     if argv:
+        runs["2 devices, 2 moves, play pressed at any time, a late sync"] = (True, dict(workers=4, guards=guards, moves=2, anytime=True, late=1))
         for name, (*_, moves) in GUARDS.items():
-            broken = {**guards, name: False}
-            runs[f"without {name}"] = (False, dict(workers=1, guards=broken, moves=moves, departures=0 if moves == 3 else 1))
+            broken = {**guards, **(OLDER if name in ONLY_OLDER else {}), name: False}
+            runs[f"without {name}"] = (False, dict(workers=2, guards=broken, moves=moves, **NEEDS.get(name, dict(departures=1))))
 
     tool, broke, unsure = jar(), False, bool(moved)
     cores = os.cpu_count() or 2
