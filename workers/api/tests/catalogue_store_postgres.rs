@@ -2477,7 +2477,7 @@ async fn member_devices_sync_command_cap_and_isolation() {
         let transfer = Command::parse(br#"{"kind":"transfer","args":{"track_id":"t","position_ms":1,"paused":true,"queue":["u"]}}"#)
             .ok_or("transfer")?;
         fresh().await?.device_command(&alice, "d-b", &transfer).await.map_err(|_| "cmd")?;
-        db.execute("UPDATE public.device_commands SET created_at = created_at - interval '31 seconds'", &[]).await.map_err(|e| e.to_string())?;
+        db.execute("UPDATE public.device_commands SET created_at = created_at - interval '31 seconds' WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?;
         age(2.0).await?;
         if !run(&alice, "d-b", false).await?.commands.is_empty() {
             return Err("an expired command was delivered".into());
