@@ -61,10 +61,9 @@ pub enum MusicSourceError {
 
 impl MusicSourceError {
     /// Transient failures worth retrying with backoff: timeouts, network
-    /// errors, expired links and 500/502/503/504. Any other status is
-    /// permanent. A capped or rate-limited key is not retried inline: the
-    /// fulfilment queue waits for `retry_after_s` instead of holding a
-    /// request open.
+    /// errors, expired links and 500/502/503/504. A capped or rate-limited
+    /// key is not retried inline: the fulfilment queue waits for
+    /// `retry_after_s` instead of holding a request open.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Timeout | Self::Transport | Self::LinkExpired => true,
