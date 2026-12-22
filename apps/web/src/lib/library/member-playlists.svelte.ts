@@ -34,8 +34,8 @@ function createMemberPlaylists() {
 	const lanes = new Map<string, Promise<void>>();
 	let edits: Promise<void> | undefined;
 	let reads = 0, listed = 0;
-	/** Own playlists read one by one, and when each was asked for: of two reads, the one asked for last counts. */
-	const details = new Map<string, { at: number; playlist: PlaylistSummary }>();
+	/** What each read of one playlist found (`null`: the member has no such playlist), and when it was asked for: of two reads, the one asked for last counts. */
+	const details = new Map<string, { at: number; playlist: PlaylistSummary | null }>();
 
 	const account = observeAccountSession(() => {
 		epoch++;
@@ -71,9 +71,10 @@ function createMemberPlaylists() {
 	}
 
 	/** Keeps the folder of a row the list has: a reply can still name one that is being deleted. */
-	function put(playlist: PlaylistSummary) {
-		const row = playlists.find(({ id }) => id === playlist.id);
-		if (row) patchRow(row.id, { ...playlist, folder_id: row.folder_id });
+	function put(id: string, playlist: PlaylistSummary | null) {
+		const row = playlists.find((row) => row.id === id);
+		if (!playlist) playlists = playlists.filter((other) => other !== row);
+		else if (row) patchRow(id, { ...playlist, folder_id: row.folder_id });
 		else playlists = [playlist, ...playlists];
 	}
 
@@ -101,7 +102,7 @@ function createMemberPlaylists() {
 		if (at !== epoch) return;
 		listed = asked;
 		({ playlists, folders } = library);
-		for (const detail of details.values()) if (detail.at > asked) put(detail.playlist);
+		for (const [id, detail] of details) if (detail.at > asked) put(id, detail.playlist);
 	}
 
 	function refresh(): Promise<void> {
@@ -206,10 +207,10 @@ function createMemberPlaylists() {
 		message: string, show: () => unknown, send: (api: PlaylistClient) => Promise<unknown>, id: string, after?: () => unknown,
 		{ lane, leaving, check }: { lane?: string; leaving?: PlaylistSummary['leaving']; check?: Check } = {}
 	): Promise<boolean> {
-		if (gone(id, message)) return false;
+		const shown = () => playlists.find((row) => row.id === id)?.leaving;
+		if (gone(id, message) || (leaving && shown() === leaving)) return false;
 		const at = epoch;
 		let notice = message;
-		const shown = () => playlists.find((row) => row.id === id)?.leaving;
 		const settle = () => leaving && shown() === leaving && patchRow(id, { leaving: undefined });
 		/** A reply can fail or get lost after the server has saved, so ask what it holds before the next edit goes out. */
 		const verified = async (api: PlaylistClient) => {
@@ -221,7 +222,8 @@ function createMemberPlaylists() {
 				hideReference(reference);
 				const found = await api.readPlaylist(id).catch((failed) => (missing(failed) ? null : undefined));
 				if (found !== undefined && check.saved(found)) return;
-				if (found === undefined) notice = check.unsure;
+				// The old state proves nothing while the write can still finish.
+				if (found === undefined || !missing(cause)) notice = check.unsure;
 				if (current(at)) showRequestReference(reference);
 				throw cause;
 			}
@@ -273,19 +275,23 @@ function createMemberPlaylists() {
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
 			const api = await client(), at = epoch;
+			let asked = 0;
+			const learn = (playlist: PlaylistSummary | null) => {
+				details.set(id, { at: asked, playlist });
+				if (asked > listed) put(id, playlist);
+			};
 			try {
-				let asked = 0;
 				const playlist = await settled(() => lanes.get(id), () => {
 					asked = ++reads;
 					return api.readPlaylist(id, signal);
 				}, signal);
 				if (at !== epoch) throw new Error('No account session');
 				setTracks(id, playlist.track_mbids);
-				details.set(id, { at: asked, playlist });
-				if (asked > listed) put(playlist);
+				learn(playlist);
 				return { own: true, playlist };
 			} catch (cause) {
 				if (!missing(cause)) throw cause;
+				if (at === epoch) learn(null);
 			}
 			try {
 				return { own: false, playlist: await api.readPublicPlaylist(id, signal) };
@@ -333,8 +339,7 @@ function createMemberPlaylists() {
 			return change('We couldn’t save that change.', () => patchRow(id, { ...next, updated_at: now() }), (api) => api.patchPlaylist(id, next), id, undefined, access);
 		},
 
-		async remove(id: string, done?: () => unknown): Promise<boolean> {
-			if (playlists.find((row) => row.id === id)?.leaving === 'Deleting…') return false;
+		remove(id: string, done?: () => unknown): Promise<boolean> {
 			return change('We couldn’t delete that playlist.', async () => {
 				await done?.();
 				playlists = playlists.filter((row) => row.id !== id);
