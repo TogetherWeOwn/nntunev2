@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type BrowserContext } from '@playwright/test';
 import { AUTH_GENERATION_KEY } from '../src/lib/auth-fence.js';
 import { albums, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js';
@@ -6,6 +6,12 @@ import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js'
 test.describe('saves and playlists made before the library listing loads', () => {
 	const binding = `${'a'.repeat(42)}A`;
 	const SAVED_KEY = 'nntune.library.saved.v1.';
+	const signInElsewhere = async (context: BrowserContext) => {
+		const other = await context.newPage();
+		await other.route('**/other-tab', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+		await other.goto('/other-tab');
+		await other.evaluate((key) => localStorage.setItem(key, 'someone-else'), AUTH_GENERATION_KEY);
+	};
 
 	test.beforeEach(async ({ page }) => {
 		await installCatalogueMocks(page);
@@ -64,11 +70,8 @@ test.describe('saves and playlists made before the library listing loads', () =>
 		await page.getByRole('button', { name: 'Save' }).click();
 		await expect.poll(() => saving).toBe(true);
 
-		const other = await context.newPage();
-		await other.route('**/other-tab', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
-		await other.goto('/other-tab');
 		api.calls.length = 0;
-		await other.evaluate((key) => localStorage.setItem(key, 'someone-else'), AUTH_GENERATION_KEY);
+		await signInElsewhere(context);
 		await expect(page.getByText('Sign in to see this playlist.')).toBeVisible();
 		await page.getByRole('link', { name: 'Your Library' }).first().click();
 		await expect.poll(() => api.calls).toContain('GET /v1/me/playlists');
@@ -88,11 +91,78 @@ test.describe('saves and playlists made before the library listing loads', () =>
 
 		await duplicate();
 		await expect(page.getByText('Made Late night drive (copy) (copy)')).toBeVisible();
-		const other = await context.newPage();
-		await other.route('**/other-tab', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
-		await other.goto('/other-tab');
-		await other.evaluate((key) => localStorage.setItem(key, 'someone-else'), AUTH_GENERATION_KEY);
+		await signInElsewhere(context);
 		await expect(page.getByText('Sign in to see this playlist.')).toBeVisible();
 		await expect(page.getByTestId('toast')).toHaveCount(0, { timeout: 2_000 });
+	});
+
+	test('a song menu left open closes when another account signs in', async ({ page, context }) => {
+		await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'p0', name: 'Late night drive' }] }));
+		await page.route('**/api/library', (route) => route.fulfill({ json: [{ id: tracks[0].mbid, title: tracks[0].title, artist: tracks[0].artist }], headers: { 'x-nntune-session-binding': binding } }));
+		await page.goto('/library/tracks');
+		await expect(page.locator('a.row[href="/playlist/p0"]')).toBeVisible();
+		await page.getByTestId('track-more').first().click();
+		await page.getByRole('menuitem', { name: /^Add to playlist/ }).click();
+		await expect(page.getByRole('menuitem', { name: 'Late night drive' })).toBeVisible();
+		await signInElsewhere(context);
+		await expect(page.getByRole('menu')).toHaveCount(0);
+	});
+
+	test('Make private and Delete say access is gone only once the server has confirmed it', async ({ page }) => {
+		await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'p0', name: 'Late night drive', is_public: true }] }));
+		const held: (() => void)[] = [];
+		await page.route('**/v1/me/playlists/p0', async (route) => {
+			if (route.request().method() !== 'GET') await new Promise<void>((resolve) => held.push(resolve));
+			await route.fallback();
+		});
+		const confirm = async () => {
+			await expect.poll(() => held.length).toBe(1);
+			held.pop()!();
+		};
+		await page.goto('/playlist/p0');
+		const main = page.getByRole('main');
+		const choose = async (name: RegExp) => {
+			await main.getByRole('button', { name: 'More options', exact: true }).click();
+			await page.getByRole('menuitem', { name }).click();
+		};
+		await choose(/^Make private/);
+		await expect(main.getByText('Making private…')).toBeVisible();
+		await confirm();
+		await expect(main.getByText('Private', { exact: true })).toBeVisible();
+
+		await choose(/^Delete/);
+		await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+		await expect(main.getByText('Deleting…')).toBeVisible();
+		await confirm();
+		await expect(page).toHaveURL(/\/library$/);
+	});
+
+	test('a photo removed after a rename that failed stays removed', async ({ page }) => {
+		const api = await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'p0', name: 'Late night drive', cover: true }, { id: 'p1', name: 'Road trip' }] }));
+		await page.route('**/v1/me/playlists/p0', (route) => route.request().method() === 'PATCH' ? route.fulfill({ status: 503, json: {} }) : route.fallback());
+		// An unfinished edit to another playlist delays the list that the failed rename asks for.
+		let finish: (() => void) | undefined;
+		await page.route('**/v1/me/playlists/p1', async (route) => {
+			await new Promise<void>((resolve) => (finish = resolve));
+			await route.fallback();
+		});
+		await page.goto('/library');
+		const choose = async (id: string, name: RegExp) => {
+			await page.locator(`a.row[href="/playlist/${id}"]`).click({ button: 'right' });
+			await page.getByRole('menuitem', { name }).click();
+		};
+		await choose('p1', /^Make public/);
+		await expect.poll(() => finish).toBeDefined();
+		const dialog = page.getByRole('dialog');
+		await choose('p0', /^Edit details/);
+		await dialog.getByLabel('Name').fill('Night drive');
+		await dialog.locator('input[type=file]').setInputFiles('tests/fixtures/approved-design/fern.webp');
+		await dialog.getByRole('button', { name: 'Use photo' }).click();
+		await dialog.getByRole('button', { name: 'Save' }).click();
+		await choose('p0', /^Edit details/);
+		await dialog.getByRole('button', { name: 'Remove photo' }).click();
+		await dialog.getByRole('button', { name: 'Save' }).click();
+		finish!();
+		await expect.poll(() => api.calls.filter((call) => call.endsWith('/cover'))).toEqual(['PUT /v1/me/playlists/p0/cover', 'DELETE /v1/me/playlists/p0/cover']);
 	});
 });
