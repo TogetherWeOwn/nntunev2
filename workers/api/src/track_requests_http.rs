@@ -1,7 +1,7 @@
 use super::*;
 use crate::track_requests::{
-    self as tr, Allowance, CreateOutcome, PlanFeatureOutcome, RequestStatus, StatusOutcome,
-    TargetKind,
+    self as tr, AdminRequestRow, Allowance, CreateOutcome, PlanFeatureOutcome, RequestStatus,
+    StatusOutcome, TargetKind,
 };
 
 pub(super) const ME_PATH: &str = "/v1/me/track-requests";
@@ -815,11 +815,38 @@ where
         .admin_track_requests(&claims.user_id, ctx.now)
         .await
     {
-        Ok(Some(requests)) => json_response(
-            200,
-            serde_json::json!({"requests": requests, "session_binding": session_binding(&claims)}),
-        ),
+        Ok(Some(mut requests)) => {
+            name_editions(ctx.store, &mut requests).await;
+            json_response(
+                200,
+                serde_json::json!({"requests": requests, "session_binding": session_binding(&claims)}),
+            )
+        }
         Ok(None) | Err(_) => not_found(),
+    }
+}
+
+/// Names each wanted edition the mirror knows. The queue still answers without the mirror.
+async fn name_editions(store: &impl Store, requests: &mut [AdminRequestRow]) {
+    let mut chosen: Vec<_> = requests
+        .iter_mut()
+        .flat_map(|row| &mut row.wanted)
+        .collect();
+    let mut releases: Vec<_> = chosen
+        .iter()
+        .filter_map(|c| c.release_mbid.clone())
+        .collect();
+    releases.sort_unstable();
+    releases.dedup();
+    if releases.is_empty() {
+        return;
+    }
+    let names = store
+        .track_request_edition_names(&releases)
+        .await
+        .unwrap_or_default();
+    for choice in &mut chosen {
+        choice.edition = (choice.release_mbid.as_ref()).and_then(|id| names.get(id).cloned());
     }
 }
 

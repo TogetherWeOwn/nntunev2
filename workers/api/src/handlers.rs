@@ -1554,8 +1554,19 @@ pub trait Store {
         &self,
         _actor_user_id: &str,
         _now: u64,
-    ) -> impl Future<Output = Result<Option<Vec<crate::track_requests::TrackRequestRow>>, StoreError>>
+    ) -> impl Future<Output = Result<Option<Vec<crate::track_requests::AdminRequestRow>>, StoreError>>
     {
+        async { Err(StoreError) }
+    }
+    fn track_request_edition_names(
+        &self,
+        _releases: &[String],
+    ) -> impl Future<
+        Output = Result<
+            std::collections::HashMap<String, crate::track_requests::EditionName>,
+            StoreError,
+        >,
+    > {
         async { Err(StoreError) }
     }
     fn admin_track_request_plan_features(
@@ -11155,6 +11166,9 @@ pub(crate) mod tests {
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
         track_on_release: RefCell<HashSet<(String, String)>>,
         track_supporter_releases: RefCell<Vec<(String, String, Option<String>)>>,
+        track_wanted: RefCell<HashMap<String, Vec<crate::track_requests::WantedChoice>>>,
+        /// None while the mirror can't answer.
+        track_edition_names: RefCell<Option<HashMap<String, crate::track_requests::EditionName>>>,
         track_audit: RefCell<Vec<String>>,
         live_match: RefCell<Option<crate::request_fulfilment::LiveMatch>>,
         live_start: RefCell<Option<crate::request_fulfilment::LiveStart>>,
@@ -14247,7 +14261,7 @@ pub(crate) mod tests {
             &self,
             actor_user_id: &str,
             now: u64,
-        ) -> Result<Option<Vec<crate::track_requests::TrackRequestRow>>, StoreError> {
+        ) -> Result<Option<Vec<crate::track_requests::AdminRequestRow>>, StoreError> {
             if !crate::admin::is_admin_role(
                 self.user_roles
                     .borrow()
@@ -14275,7 +14289,28 @@ pub(crate) mod tests {
                     .then(b.created_at.cmp(&a.created_at))
                     .then(a.id.cmp(&b.id))
             });
+            let wanted = self.track_wanted.borrow();
+            let rows = rows
+                .into_iter()
+                .map(|request| crate::track_requests::AdminRequestRow {
+                    reopened: false,
+                    wanted: wanted.get(&request.id).cloned().unwrap_or_default(),
+                    request,
+                })
+                .collect();
             Ok(Some(rows))
+        }
+        async fn track_request_edition_names(
+            &self,
+            releases: &[String],
+        ) -> Result<HashMap<String, crate::track_requests::EditionName>, StoreError> {
+            let mut names = self
+                .track_edition_names
+                .borrow()
+                .clone()
+                .ok_or(StoreError)?;
+            names.retain(|id, _| releases.contains(id));
+            Ok(names)
         }
         async fn admin_track_request_plan_features(
             &self,

@@ -1,5 +1,6 @@
 use super::*;
-use crate::track_requests::{PlanFeatureRow, TargetKind};
+use crate::member_playlists::Place;
+use crate::track_requests::{EditionName, PlanFeatureRow, TargetKind, WantedChoice};
 use serde_json::json;
 
 const RELEASE: &str = "7a1c0e1e-0000-4000-8000-000000000001";
@@ -401,6 +402,42 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
     assert_eq!(queue.status, 200, "{}", queue.body);
     assert_eq!(body(&queue)["requests"][0]["id"], json!(id));
     assert_eq!(body(&queue)["requests"][0]["supporters"], 1);
+
+    // What is still wanted, named by the mirror where it can be, and never whose choice it is.
+    let unlisted = "7a1c0e1e-0000-4000-8000-000000000009";
+    let choice = |release: Option<&str>, place, published| WantedChoice {
+        release_mbid: release.map(str::to_string),
+        place,
+        published,
+        edition: None,
+    };
+    let at = |medium_no, track_no| Some(Place { medium_no, track_no });
+    h.store.track_wanted.borrow_mut().insert(id.clone(), vec![
+        choice(Some(RELEASE), at(2, 1), false),
+        choice(Some(unlisted), None, true),
+        choice(None, None, false),
+    ]);
+    let wanted = |edition: serde_json::Value| {
+        json!([
+            {"release_mbid": RELEASE, "place": {"medium_no": 2, "track_no": 1}, "published": false, "edition": edition},
+            {"release_mbid": unlisted, "place": null, "published": true, "edition": null},
+            {"release_mbid": null, "place": null, "published": false, "edition": null},
+        ])
+    };
+    let queue = send(&h, "GET", "/v1/admin/track-requests", None, &admin);
+    assert_eq!(queue.status, 200, "the queue answers while the mirror can't: {}", queue.body);
+    assert_eq!(body(&queue)["requests"][0]["wanted"], wanted(json!(null)));
+    let name = json!({"title": "Fixture Album", "disambiguation": "deluxe edition", "year": 2001});
+    *h.store.track_edition_names.borrow_mut() = Some([(RELEASE.to_string(), EditionName {
+        title: "Fixture Album".into(),
+        disambiguation: Some("deluxe edition".into()),
+        year: Some(2001),
+    })].into());
+    let queue = send(&h, "GET", "/v1/admin/track-requests", None, &admin);
+    assert_eq!(body(&queue)["requests"][0]["wanted"], wanted(name));
+    assert!(!queue.body.contains("plus1") && !queue.body.contains("plus@example.com"));
+    let mine = body(&send(&h, "GET", "/v1/me/track-requests", None, &plus));
+    assert!(mine["requests"][0].get("wanted").is_none(), "{mine}");
 
     let item = format!("/v1/admin/track-requests/{id}");
     let bad = put(&h, &item, Some(json!({"status": "done", "expected_status": "open", "expected_revision": 0})), &admin);

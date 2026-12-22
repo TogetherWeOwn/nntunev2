@@ -421,7 +421,7 @@ async fn fulfil(
 
 // Require the actual recording on the published release. A held track has
 // a negative sequence. Older supporters have no disc/track selection.
-const PUBLISHED: &str = "EXISTS (
+pub(crate) const PUBLISHED: &str = "EXISTS (
     SELECT FROM public.tracks t JOIN public.catalogue_s3_sources src ON src.track_id = t.id
     WHERE src.accepted_seq > 0 AND t.duration_ms > 0 AND t.mbid = r.target_mbid::uuid
       AND t.release_id = s.release_mbid::uuid

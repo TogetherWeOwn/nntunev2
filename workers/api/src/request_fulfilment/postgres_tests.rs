@@ -758,7 +758,10 @@ async fn a_reopened_delivery_stays_open_until_the_owner_resolves_it() {
 
     let all_open = "ro-back:open,ro-job:open,ro-shared:open,ro-undo:open";
     let queue = admin_queue_on(&mut pg, "ro-admin", 60).await.unwrap();
-    assert!(queue.unwrap().iter().all(|row| row.status == "open"));
+    assert!(queue
+        .unwrap()
+        .iter()
+        .all(|row| row.request.status == "open"));
     assert!(member_sweep_on(&mut pg, "ro-a", 61).await.unwrap());
     assert_eq!(sweep_fulfilled_on(&pg, 62, None).await.unwrap(), 0);
     deliver("ro-job", 63).await;
@@ -1183,7 +1186,8 @@ const HOURS: &str = "d8a2b2d3-2e25-54b1-98aa-6d2f9dfbf2ef";
 // The same song on Paper Boats (track two) and Small Hours (track one).
 async fn creek_releases(db: &str, automatic: bool) {
     use crate::track_requests::{
-        member_job_states_on, member_requests_on, member_stage, sweep_fulfilled_on,
+        admin_requests_on, member_job_states_on, member_requests_on, member_stage,
+        sweep_fulfilled_on,
     };
     let pg = connect_to(db).await;
     pg.batch_execute(&format!(
@@ -1218,6 +1222,15 @@ async fn creek_releases(db: &str, automatic: bool) {
         let jobs = member_job_states_on(&pg, user).await.unwrap();
         member_stage(&rows[0].status, jobs.get("creek").map(String::as_str))
     };
+    // What the owner's queue says is still wanted, and whether it is already published.
+    let wanted = async || {
+        let queue = admin_requests_on(&pg).await.unwrap();
+        let row = queue.into_iter().find(|row| row.request.id == "creek");
+        (row.unwrap().wanted.into_iter())
+            .map(|choice| (choice.release_mbid.unwrap(), choice.published))
+            .collect::<Vec<_>>()
+    };
+    let choice = |release: &str, published| (release.to_string(), published);
     let store = PgFulfilmentStore::new(connect_to(db).await);
     let waiting = async || {
         let budget = super::fair_share::SourceBudget {
@@ -1244,6 +1257,8 @@ async fn creek_releases(db: &str, automatic: bool) {
         }
     }
     assert_eq!(snapshot().await, "open/0/-");
+    let both = [choice(PAPER, false), choice(HOURS, false)];
+    assert_eq!(wanted().await, both);
     for (release, at) in [(HOURS, 10), (PAPER, 20)] {
         let key = submissions
             .iter()
@@ -1258,6 +1273,11 @@ async fn creek_releases(db: &str, automatic: bool) {
         let publish = "UPDATE catalogue_s3_sources src SET accepted_seq = 1 FROM tracks t
                        WHERE t.id = src.track_id AND t.release_id = $1::text::uuid";
         assert_eq!(pg.execute(publish, &[&release]).await.unwrap(), 1);
+        let published = choice(release, true);
+        assert!(
+            wanted().await.contains(&published),
+            "published, not yet told"
+        );
         if automatic {
             let mut j = store.get(key).await.unwrap().unwrap();
             j.state = State::Playable;
@@ -1288,6 +1308,7 @@ async fn creek_releases(db: &str, automatic: bool) {
             .unwrap();
             sweep_fulfilled_on(&pg, 15, Some("boats")).await.unwrap();
             assert_eq!(snapshot().await, "open/0/hours");
+            assert_eq!(wanted().await, both[..1]);
             assert_eq!(stage("boats").await, "queued");
             assert_eq!(stage("hours").await, "ready");
             if !automatic {
@@ -1297,6 +1318,7 @@ async fn creek_releases(db: &str, automatic: bool) {
         }
     }
     assert_eq!(snapshot().await, "fulfilled/1/boats,hours");
+    assert!(wanted().await.is_empty());
     assert_eq!(stage("boats").await, "ready");
     assert!(waiting().await.is_empty());
     let heard = text(

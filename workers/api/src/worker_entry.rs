@@ -9425,11 +9425,25 @@ impl Store for PgStore {
         &self,
         actor_user_id: &str,
         now: u64,
-    ) -> Result<Option<Vec<crate::track_requests::TrackRequestRow>>, StoreError> {
+    ) -> Result<Option<Vec<crate::track_requests::AdminRequestRow>>, StoreError> {
         Self::bounded(
             async {
                 let mut client = self.connect().await?;
                 crate::track_requests::admin_queue_on(&mut client, actor_user_id, now).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn track_request_edition_names(
+        &self,
+        releases: &[String],
+    ) -> Result<HashMap<String, crate::track_requests::EditionName>, StoreError> {
+        Self::bounded(
+            async {
+                let mirror = self.connect_mirror().await?;
+                crate::track_requests::edition_names_on(&mirror, releases).await
             },
             TOTAL_TIMEOUT_MS,
         )
