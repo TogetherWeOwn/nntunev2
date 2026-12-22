@@ -481,8 +481,10 @@ const REPLIES: [string, () => Promise<Response>, string, (failed: string, unsure
 	['is lost', lost, 'saved', () => []],
 	['is a 503', answers(503), 'saved', () => []],
 	['is a 404', answers(404), 'saved', () => []],
-	['is lost', lost, 'not saved', (failed) => [failed]],
-	['is a 503', answers(503), 'not saved', (failed) => [CODE, failed]],
+	['is lost', lost, 'not saved yet', (_, unsure) => [unsure]],
+	['is a 503', answers(503), 'not saved yet', (_, unsure) => [CODE, unsure]],
+	['is a 404', answers(404), 'not saved', (failed) => [CODE, failed]],
+	['is a 404', answers(404), 'unreadable', (_, unsure) => [CODE, unsure]],
 	['is lost', lost, 'unreadable', (_, unsure) => [unsure]],
 	['is a refusal', answers(403), 'unreadable', (failed) => [failed]]
 ];
@@ -514,6 +516,43 @@ it('keeps saying “Deleting…”, and deletes once, when the playlist is made 
 	deleted();
 	expect(await removed).toBe(true);
 	expect(calls().filter((call) => call.startsWith('DELETE'))).toHaveLength(1);
+});
+
+it('sends Make private once, and says so until the server answers', async () => {
+	const store = await loaded([row('a', 'Mix', { is_public: true })]);
+	let answer = () => {};
+	fetchMock.mockImplementation(async (_, { method }: RequestInit) => method === 'GET'
+		? Response.json({ folders: [], playlists: [row('a', 'Mix', { is_public: true })] })
+		: new Promise((resolve) => (answer = () => resolve(Response.json({ code: 'forbidden', message: 'no' }, { status: 403 })))));
+	const first = store.update('a', { is_public: false });
+	await turn();
+	expect(await store.update('a', { is_public: false })).toBe(false);
+	expect(store.get('a')?.leaving).toBe('Making private…');
+	answer();
+	expect(await first).toBe(false);
+	expect(store.get('a')).toEqual(row('a', 'Mix', { is_public: true }));
+	expect(calls().filter((call) => call.startsWith('PATCH'))).toHaveLength(1);
+});
+
+it.each(['before', 'after'])('drops a playlist that a read finds deleted when an older list arrives %s it', async (arrives) => {
+	const store = await loaded([row('a', 'Mix'), row('b', 'Road')]);
+	let list = () => {};
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method !== 'GET') return lost();
+		if (!url.endsWith('/playlists')) return answers(404)();
+		return new Promise((resolve) => (list = () => resolve(Response.json({ folders: [], playlists: [row('a', 'Mix'), row('b', 'Road')] }))));
+	});
+	const failed = store.createFolder('Folder');
+	await turn();
+	if (arrives === 'before') {
+		list();
+		await failed;
+		expect(store.get('a')).toBeDefined();
+	}
+	expect(await store.read('a')).toBeNull();
+	list();
+	await failed;
+	expect(store.playlists.map(({ id }) => id)).toEqual(['b']);
 });
 
 it.each(['before', 'after'])('keeps a newer list when the reply to an older read of the playlist arrives %s it', async (arrives) => {
