@@ -978,6 +978,9 @@ jobs:
           printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
           cargo test "${args[@]}" -- --exact | tee "$RUNNER_TEMP/song-likes-test.log"
           grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/song-likes-test.log"
+          test_name='mixes_store::mixes_postgres_tests::private_publications_neither_appear_nor_displace_the_newest_shared_songs'
+          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name" -- --exact | tee "$RUNNER_TEMP/starter-songs-test.log"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/starter-songs-test.log"
       - name: Rehearse scoped publication locks on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:

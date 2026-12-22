@@ -8323,14 +8323,7 @@ impl Store for PgStore {
                             _ => mixes::Mark::BlockTrack(row.mbid),
                         }),
                 );
-                let mut known = mixes::known_recordings(&history, &marks);
-                if mixes::is_new_listener(&history, &marks) {
-                    known.extend(
-                        mixes_store::newest(&app)
-                            .await
-                            .map_err(fail("api.db.statement_failed.mix_newest"))?,
-                    );
-                }
+                let known = mixes::known_recordings(&history, &marks);
                 let mut candidates = mixes::Candidates::new(history, marks, follow.to_vec());
                 self.require_mirror()?;
                 let mut mirror = self.connect_mirror().await?;
@@ -8351,6 +8344,28 @@ impl Store for PgStore {
                 .map_err(fail("api.db.statement_failed.mix_more_songs"))?;
                 candidates.add_songs(more);
                 Ok(candidates)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn mix_starters(&self) -> Result<crate::mixes::Candidates, StoreError> {
+        use crate::{mixes, mixes_store};
+        Self::bounded(
+            async {
+                let app = self.connect().await?;
+                let newest = mixes_store::newest(&app)
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.mix_newest"))?;
+                self.require_mirror()?;
+                let mirror = self.connect_mirror().await?;
+                let songs = mixes_store::songs(&mirror, &newest)
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.mix_songs"))?;
+                let mut starters = mixes::Candidates::default();
+                starters.add_songs(songs.into_values());
+                Ok(starters)
             },
             TOTAL_TIMEOUT_MS,
         )

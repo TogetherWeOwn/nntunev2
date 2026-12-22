@@ -5,6 +5,7 @@ use serde::Serialize;
 pub const MIN_TRACKS: usize = 8;
 pub const MAX_TRACKS: usize = 50;
 pub const MAX_MISSING: usize = 10;
+const DISCOVER: &str = "discover";
 const MIN_PLAYS: u32 = 10;
 const DAILY_MIXES: usize = 6;
 const DAY: u64 = 86_400;
@@ -80,6 +81,7 @@ pub struct Candidates {
     pub marks: Vec<Mark>,
     pub follow: Vec<String>,
     songs: Vec<Song>,
+    starters: Vec<Song>,
 }
 
 impl Candidates {
@@ -88,8 +90,30 @@ impl Candidates {
             history,
             marks,
             follow,
-            songs: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    /// Whether the shared starter songs should fill what is left of Discover.
+    /// The number of known songs cannot decide it, because sixty songs by one artist
+    /// give Discover three. A member who knows few songs keeps a full mix, so a first
+    /// save does not remove the one it came from. Later their own artists are enough.
+    pub fn need_starters(&self, mixes: &Mixes) -> bool {
+        let found = mixes.mixes.iter().find(|mix| mix.kind == DISCOVER);
+        let known = known_recordings(&self.history, &self.marks).len();
+        let enough = if known < MAX_TRACKS {
+            MAX_TRACKS
+        } else {
+            MIN_TRACKS
+        };
+        found.map_or(0, |mix| mix.tracks.len()) < enough
+    }
+
+    /// Kept apart from the member's own songs so only Discover can use them.
+    pub fn add_starters(&mut self, starters: Candidates) {
+        let own: HashSet<&str> = self.songs.iter().map(|s| s.mbid.as_str()).collect();
+        self.starters = starters.songs;
+        self.starters.retain(|s| !own.contains(s.mbid.as_str()));
     }
 
     pub fn add_songs(&mut self, songs: impl IntoIterator<Item = Song>) {
@@ -605,21 +629,27 @@ impl<'a> View<'a> {
             scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.mbid.cmp(&b.1.mbid)));
             scored.into_iter().map(|(_, s)| s)
         };
-        let tracks = diverse(
-            rank(
-                self.catalog
-                    .iter()
-                    .copied()
-                    .filter(|s| !self.heard(s))
-                    .collect(),
-            ),
+        let own = self
+            .catalog
+            .iter()
+            .copied()
+            .filter(|s| !self.heard(s))
+            .collect();
+        let (start, start_missing) = self
+            .candidates
+            .starters
+            .iter()
+            .filter(|s| !self.hides(s) && !self.heard(s))
+            .partition(|s| self.playable.contains_key(&s.mbid));
+        let tracks = diverse(rank(own).chain(rank(start)), 3, MAX_TRACKS);
+        let missing = diverse(
+            rank(self.unavailable().collect()).chain(rank(start_missing)),
             3,
-            MAX_TRACKS,
+            MAX_MISSING,
         );
-        let missing = diverse(rank(self.unavailable().collect()), 3, MAX_MISSING);
         self.mix(
-            "discover".into(),
-            "discover",
+            DISCOVER.into(),
+            DISCOVER,
             "Discover",
             subtitle.into(),
             tracks,
@@ -1130,6 +1160,61 @@ mod tests {
             "b0000000-0000-4000-8000-000000000000".into(),
         ));
         assert_eq!(case.build("m", NOW).reason, None);
+    }
+
+    #[test]
+    fn starters_fill_discover_behind_the_members_own_songs_and_no_other_mix() {
+        // One artist's songs: three at most reach Discover, however many are known.
+        let saved = |known: usize, artists: usize| {
+            let mut case = Case::default();
+            for n in 0..known {
+                let s = song(n, n % artists, "GB", 1994);
+                case.candidates.marks.push(Mark::LoveTrack(s.mbid.clone()));
+                case.add(s);
+            }
+            case
+        };
+        let fill = |case: &mut Case| {
+            let mut starters = Candidates::default();
+            starters.add_songs((500..590).map(|n| song(n, n, "US", 2026)));
+            starters.add_songs(case.candidates.songs.first().cloned());
+            for s in &starters.songs[..80] {
+                case.playable.insert(s.mbid.clone(), "start".into());
+            }
+            case.candidates.add_starters(starters);
+        };
+        let others = |out: &Mixes| -> Vec<_> {
+            let others = out.mixes.iter().filter(|m| m.kind != DISCOVER);
+            others.map(|m| serde_json::to_string(m).unwrap()).collect()
+        };
+        for (known, artists, own, needed) in [
+            (0, 1, 0, true),
+            (1, 1, 1, true),
+            (3, 3, 3, true),
+            (8, 8, 8, true),
+            (49, 17, 49, true),
+            (49, 16, 48, true),
+            (49, 3, 9, true),
+            (50, 3, 9, false),
+            (50, 2, 6, true),
+            (60, 1, 3, true),
+        ] {
+            let mut case = saved(known, artists);
+            let before = case.build("m", NOW);
+            let label = format!("{known} songs by {artists} artists");
+            assert_eq!(case.candidates.need_starters(&before), needed, "{label}");
+            fill(&mut case);
+            let after = case.build("m", NOW);
+            let discover = find(&after, "discover").unwrap();
+            assert_eq!(discover.tracks.len(), MAX_TRACKS, "{label}");
+            let of_start = |t: &Track| t.track_id.as_deref() == Some("start");
+            assert!(!discover.tracks[..own].iter().any(of_start), "{label}");
+            assert!(discover.tracks[own..].iter().all(of_start), "{label}");
+            if let Some(alone) = find(&before, "discover") {
+                assert_eq!(ids(alone), ids(discover)[..own], "{label}");
+            }
+            assert_eq!(others(&before), others(&after), "{label}");
+        }
     }
 
     #[test]
