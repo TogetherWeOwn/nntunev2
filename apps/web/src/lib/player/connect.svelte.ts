@@ -176,7 +176,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let mine: NonNullable<Player['device']> | undefined;
 	let lifetime = new AbortController();
 	let timer: ReturnType<typeof setTimeout> | undefined, due = 0, replied = 0;
-	let busy = false, again = false, answer = false, stopped = false, throttled = false;
+	let request: AbortController | undefined, again = false, answer = false, stopped = false, throttled = false;
 	let pinned: { id: string; until: number; paused?: boolean; volume?: number } | undefined;
 	let commands = Promise.resolve();
 	const known = new Map<string, CatalogueTrack | null>();
@@ -203,6 +203,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let silenced: { id: string; until: number; asked: number } | undefined;
 	// The API lists this page with its track. A page that signed off can come back with everything else it knew.
 	let listed = false;
+	// It has signed off and is not back yet.
+	let away = false;
 	// Syncs in a row that got no answer.
 	let failures = 0;
 	// How long ago an older page last said that it plays. It is not in the list, but it stops for a handoff like any other.
@@ -229,7 +231,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let priorSelection: Track | null = null;
 
 	const hidden = () => document.visibilityState !== 'visible';
-	const runnable = () => !stopped && (!hidden() || playing || owed || !!player.selection.track);
+	const runnable = () => !stopped && !away && (!hidden() || playing || owed || !!player.selection.track);
 
 	/** Paused only when nothing here sounds or may yet start: a handoff waits on that report. */
 	function localState(): DeviceState {
@@ -273,7 +275,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	/** Syncs within `delay`, never later than a sync already due. */
 	function kick(delay = QUICK_MS): void {
 		if (!api) return;
-		if (busy) again = true;
+		if (request) again = true;
 		else if (!timer || Date.now() + delay < due) schedule(delay);
 	}
 
@@ -389,8 +391,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		timer = undefined;
 		const client = api, session = mine;
 		if (!client || !session || !runnable()) return;
-		if (busy) { again = true; return; }
-		busy = true;
+		if (request) { again = true; return; }
+		const sent = request = new AbortController();
 		owed = false;
 		let reply: DeviceSync | undefined, unanswered = false;
 		const asked = watch;
@@ -403,16 +405,16 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const beside = !alone() && yielded?.grant !== grant;
 			if (state.paused && grant && (delivered?.seq === seen || beside || releases)) yielded = { grant, to: session.id, until: 0 };
 			reply = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, state, queue_version: DEVICE_QUEUE_VERSION, accepted, heard,
-				...(own && { queue: own }) }, lifetime.signal);
+				...(own && { queue: own }) }, sent.signal);
 		} catch (error) {
 			if (error instanceof ApiError && STOP_STATUSES.has(error.status)) stopped = true;
 			else if (error instanceof ApiError && error.status === 429) throttled = true;
 			else if (error instanceof ApiError && error.status === 400 && heard !== undefined) { heard = undefined; again = true; }
 			else unanswered = !(error instanceof ApiError);
 		}
-		busy = false;
+		if (request !== sent) return;
+		request = undefined;
 		replied = Date.now();
-		if (client !== api) return;
 		failures = reply ? 0 : failures + 1;
 		if (reply) receive(reply);
 		else if (stopped) devices = [];
@@ -444,14 +446,19 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			media.pauseCurrent();
 			if (player.selection.streamUrl) yielded = { grant: player.selection.streamUrl, to: session.id, until: 0 };
 			listed = false;
+			away = true;
+			// The browser can freeze a sync with the page, and until that one ended no other would be sent.
+			request?.abort();
+			request = undefined;
 			void client.forgetDevice(session.id).catch(() => undefined);
 		};
-		const back = () => kick(0);
+		const online = () => kick(0);
+		const back = () => { away = false; kick(0); };
 		document.addEventListener('visibilitychange', wake);
 		window.addEventListener('pagehide', leave);
 		window.addEventListener('pageshow', back);
 		// Another device may have started while nothing could reach this one, and what it had buffered plays on.
-		window.addEventListener('online', back);
+		window.addEventListener('online', online);
 		const unclaim = player.reclaimWith(reclaim);
 		kick(0);
 		return () => {
@@ -459,7 +466,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			document.removeEventListener('visibilitychange', wake);
 			window.removeEventListener('pagehide', leave);
 			window.removeEventListener('pageshow', back);
-			window.removeEventListener('online', back);
+			window.removeEventListener('online', online);
 			clearTimeout(timer);
 			timer = undefined;
 			watch?.cancel();
@@ -472,13 +479,15 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			lifetime.abort();
 			api = mine = undefined;
 			known.clear();
-			busy = again = answer = false;
+			request?.abort();
+			request = undefined;
+			again = answer = false;
 			seen = heard = startBy = failures = 0;
 			delivered = undefined;
 			devices = [];
 			resumableId = picked = silenced = undefined;
 			taken = 0;
-			waiting = listed = false;
+			waiting = listed = away = false;
 			older = undefined;
 		};
 	}
@@ -708,8 +717,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (!up) return true;
 		}
 		// The API delivers a handoff for 30 s and lists a device for 45 s after its last word, so one that said nothing is asked twice.
-		for (let round = 0; round < 2; round++) {
-			const previous = seen;
+		for (let rounds = 2; rounds > 0;) {
+			const previous = seen, holders = [currentMove?.destination, ...others.filter(isPlaying).map((device) => device.device_id)];
 			turn.seq = 0;
 			for (let sure = true; ; sure = false) {
 				try {
@@ -734,8 +743,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				// `heard` says that this start went out, so the reply that carried it was lost.
 				if (seen > previous && currentMove?.heard === seen) return 'free' as const;
 				if (!others.some(reachable) && older === undefined && (alone() || Date.now() - asked >= QUIET_MS)) return 'free' as const;
+				// The API still waits for a device that it no longer lists, when that one had the music. The next request leaves it out.
+				if (holders.some((id) => id && id !== session.id && !others.some((device) => device.device_id === id))) return 'dropped' as const;
 			});
-			if (outcome !== false) return outcome === 'free' ? true : undefined;
+			if (outcome === false) rounds--;
+			else if (outcome !== 'dropped') return outcome === 'free' ? true : undefined;
 		}
 		return false;
 	}

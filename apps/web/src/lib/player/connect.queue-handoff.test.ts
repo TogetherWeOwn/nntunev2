@@ -111,13 +111,15 @@ function store(queues = true) {
 				if (after !== undefined && (handoff?.seq !== after || handoff.delivered)) return Response.json({ code: 'conflict', message: 'replaced', retryable: false }, { status: 409 });
 				const prev = handoff;
 				const sounding = [...rows.keys()].filter((other) => !paused(rows.get(other)) || startHeld(other) || (to === from && after === undefined && other === this.holder && live(other)));
-				const carried = prev ? prev.waits.filter((wait) => prev.delivered || !answered(wait, prev.seq)) : [];
+				// A device whose row is gone is waited for only by the player that sent it the music.
+				const known = (device: string) => rows.has(device) || device === body!.follow;
+				const carried = prev ? prev.waits.filter((wait) => prev.delivered || (known(wait) && !answered(wait, prev.seq))) : [];
 				let source = from;
 				if (prev?.delivered && !body!.local && (prev.source === from || body!.follow === prev.destination) && prev.destination !== to && paused(rows.get(from)) &&
 					((rows.get(prev.destination)?.takenSeq === prev.seq && rows.get(prev.destination)?.state?.track_id) || (body!.follow === prev.destination &&
 					prev.waits.includes(prev.destination) && (prev.source === prev.destination || !rows.has(prev.destination))))) {
 					source = prev.destination;
-				} else if (prev && !prev.delivered && after === undefined && to === from && prev.destination === to && prev.waits.includes(prev.source)) {
+				} else if (prev && !prev.delivered && after === undefined && to === from && prev.destination === to && prev.waits.includes(prev.source) && known(prev.source)) {
 					source = prev.source;
 				}
 				const waits = [...new Set([...[source, ...sounding].filter((wait) => wait !== to), ...carried])].sort();
@@ -1128,10 +1130,10 @@ function owned() {
 		d.fetchFn.mockImplementation(async (path, init) => {
 			if (String(path) !== '/v1/plays') return grant(path, init);
 			const { session_id, track_id, play_id, auto_advance, check } = JSON.parse(String(init?.body));
-			if (check) return Response.json({});
 			if (play_id ? lease?.id !== d.id || lease.play !== play_id || lease.track !== track_id : auto_advance && lease && lease.id !== d.id) {
 				return Response.json({ code: 'not_found', message: 'Not found', retryable: false }, { status: 404 });
 			}
+			if (check) return Response.json(play_id ? receipt(session_id, track_id, play_id) : {});
 			if (!play_id) {
 				rig.server.holder = d.id;
 				lease = { id: d.id, play: `lease-${++plays}`, track: track_id };
@@ -1244,8 +1246,9 @@ test('a player whose browser asks for a tap before it plays keeps the turn', asy
 	const { computer, phone, peer, step, until } = owned();
 	const attach = phone.media.attach;
 	phone.media.attach = (audio) => {
+		const detach = attach(audio);
 		audio.play = async () => { throw new DOMException('blocked', 'NotAllowedError'); };
-		return attach(audio);
+		return detach;
 	};
 	await playing(computer, 4, 40);
 	await until(() => !!peer(computer, phone));
@@ -1362,6 +1365,35 @@ test('a row still plays when the other player is gone for good, and stops that p
 	expect([seen.both, phone.playing(), computer.playing(), approvals(computer)]).toEqual([0, false, true, 1]);
 });
 
+test('a row and a later Play wait only briefly for a paused player that is out of reach', async () => {
+	const { server, computer, phone, delay, step, until } = owned();
+	await playing(phone, 0, 10);
+	await until(() => computer.connect.remote?.device_id === phone.id);
+	phone.media.pauseCurrent();
+	await step(3_000);
+	server.offline.add(phone.id);
+	pick(computer, 4);
+	for (let at = 0; at < 5_000; at += 50) await step();
+	expect(computer.playing()).toBe(true);
+	computer.media.pauseCurrent();
+	await step(3_000);
+	expect(computer.connect.others.length).toBe(1);
+	void computer.media.playCurrent();
+	for (let at = 0; at < 5_000; at += 50) await step();
+	expect([computer.playing(), approvals(computer)]).toEqual([true, 1]);
+	// A row pressed right after Play shows once the API was asked about it as well.
+	computer.media.pauseCurrent();
+	await step(3_000);
+	delay.grantMs = 500;
+	void computer.media.playCurrent();
+	await step(100);
+	pick(computer, 6);
+	await step();
+	expect(computer.ids()[0]).toBe(edition(5));
+	await until(computer.playing);
+	expect(computer.ids()[0]).toBe(edition(7));
+});
+
 for (const away of [24_000, 38_000]) test(`a player that is back after ${away / 1_000} s without a network stops before the row picked meanwhile sounds`, async () => {
 	const { server, computer, phone, step, until, watch, seen } = owned();
 	await playing(phone, 0, 10);
@@ -1374,6 +1406,24 @@ for (const away of [24_000, 38_000]) test(`a player that is back after ${away / 
 	server.offline.delete(phone.id);
 	await until(computer.playing);
 	expect([seen.both, phone.playing(), approvals(computer), computer.ids()[0]]).toEqual([0, false, 1, edition(5)]);
+});
+
+for (const wait of [1_000, 20_000, 60_000]) test(`a row picked ${wait / 1_000} s after a player was lost plays with a third one open`, async () => {
+	const { server, computer, phone, tick, join } = devices();
+	join();
+	await tick(20_000);
+	pick(phone, 0);
+	for (let i = 0; i < 1_000 && !phone.playing(); i++) await tick(20);
+	await tick(5_000);
+	expect([phone.playing(), server.handoff?.destination, computer.connect.others.length]).toEqual([true, phone.id, 2]);
+	server.offline.add(phone.id);
+	const lost = Date.now();
+	await tick(wait);
+	pick(computer, 4);
+	while (!computer.playing() && Date.now() - lost < 100_000) await tick(50);
+	expect(Date.now() - lost > 40_000).toBe(true);
+	expect(Date.now() - lost).toBeLessThan(Math.max(wait, 45_000) + 5_000);
+	expect(computer.ids()[0]).toBe(edition(5));
 });
 
 test('a row still plays without a lost player when the reply to its second request is lost', async () => {
@@ -1580,23 +1630,12 @@ for (const [press, reach] of [['a row', 'in reach'], ['a row', 'gone'], ['Play',
 }
 
 test('one Play is enough on a device that started without a lost one, once that one is back and playing', async () => {
-	const { server, computer, phone, delay, step, until, watch, seen } = owned();
+	const { server, computer, phone, step, until, watch, seen } = owned();
 	await playing(phone, 3, 5);
 	await until(() => computer.connect.remote?.device_id === phone.id);
 	server.offline.add(phone.id);
 	pick(computer, 4);
 	await until(computer.playing);
-	computer.media.pauseCurrent();
-	await step(3_000);
-	// A row pressed right after Play shows once the API was asked about it as well.
-	delay.grantMs = 500;
-	void computer.media.playCurrent();
-	await step(100);
-	pick(computer, 6);
-	await step();
-	expect(computer.ids()[0]).toBe(edition(5));
-	await until(computer.playing);
-	delay.grantMs = 0;
 	computer.media.pauseCurrent();
 	server.offline.delete(phone.id);
 	await step(3_000);
@@ -1608,7 +1647,7 @@ test('one Play is enough on a device that started without a lost one, once that 
 	watch();
 	void computer.media.playCurrent();
 	for (let at = 0; at < 10_000; at += 50) await step();
-	expect([seen.both, phone.playing(), computer.playing(), computer.ids()[0]]).toEqual([0, false, true, edition(7)]);
+	expect([seen.both, phone.playing(), computer.playing(), computer.ids()[0]]).toEqual([0, false, true, edition(5)]);
 });
 
 test('the last press counts while the API is still being asked', async () => {
@@ -1727,6 +1766,31 @@ for (const reverse of [false, true]) test(`a page that the browser brings back a
 	void a.media.playCurrent();
 	for (let at = 0; at < 10_000; at += 50) await step();
 	expect([seen.both, rig.sounding().filter(Boolean).length]).toEqual([0, 1]);
+});
+
+for (const frozen of [false, true]) test(`a page that left while its last check was on the way plays on when it is back (${frozen ? 'no check of it ends' : 'its answer lands'})`, async () => {
+	const { server, computer, phone, step, until } = owned();
+	await playing(computer, 0, 10);
+	await until(() => !!computer.connect.others.length);
+	const handle = server.handle.bind(server);
+	let left = false, back = false;
+	server.handle = (device, path, ...rest) => {
+		const reply = handle(device, path, ...rest);
+		if (back || device !== computer.id || path !== '/v1/me/devices/sync') return reply;
+		if (!left) computer.window.dispatchEvent(new Event('pagehide'));
+		left = true;
+		return frozen ? new Promise<never>(() => {}) as never : reply;
+	};
+	await until(() => left);
+	// Leaving paused it, and that is news to send.
+	computer.connect.changed();
+	await step(1_000);
+	back = true;
+	computer.window.dispatchEvent(new Event('pageshow'));
+	void computer.media.playCurrent();
+	for (let at = 0; at < 5_000; at += 50) await step();
+	expect([computer.playing(), approvals(computer), computer.player.queueAnnouncement.text]).toEqual([true, 1, 'Playing Song 1a.']);
+	expect(phone.connect.remote?.device_id).toBe(computer.id);
 });
 
 for (const late of [false, true]) test(`a move between two players waits for a third one that plays again (${late ? 'its old pause lands late' : 'its next check is slow'})`, async () => {
@@ -2381,22 +2445,25 @@ test('a page that learns of a move from its first answer, and plays on, asks bef
 	expect([tablet.playing() !== phone.playing(), both]).toEqual([true, 0]);
 });
 
-test('unconfirmed fallback never claims local playback while a buffered device has not answered', async () => {
+for (const gone of [false, true]) test(`an unconfirmed move ${gone ? 'comes back here once the API has dropped a buffered device' : 'never claims local playback while a buffered device has not answered'}`, async () => {
 	const { computer, phone, server, tick, move, join, peer } = devices();
 	await playing(computer, 0, 10);
 	await move(computer, phone);
 	await tick(4_000);
-	server.offline.add(phone.id);
-	server.offline.add(computer.id);
-	await tick(130_000);
+	if (gone) {
+		server.offline.add(phone.id);
+		server.offline.add(computer.id);
+		await tick(130_000);
+	}
 	const a = join(), b = join();
 	await playing(a, 4, 27);
 	await tick(5_000);
+	server.offline.add(phone.id);
 	const messages = vi.spyOn(a.player, 'announceQueue');
 	void a.connect.transferTo(peer(a, b));
 	await tick(40_000);
-	expect([a.playing(), b.playing(), phone.playing()]).toEqual([false, false, true]);
-	expect(messages).not.toHaveBeenCalledWith(expect.stringContaining('Playing here'), true);
+	expect([a.playing(), b.playing(), phone.playing()]).toEqual([gone, false, true]);
+	expect(messages.mock.calls.some(([text]) => text.includes('Playing here'))).toBe(gone);
 	expect(messages).toHaveBeenCalledWith(expect.stringMatching(/^Could not confirm playback/), true);
 });
 

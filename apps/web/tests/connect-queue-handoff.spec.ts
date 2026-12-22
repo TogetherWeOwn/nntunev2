@@ -377,7 +377,10 @@ test('a row pressed on the silent device plays there once the other one has stop
 	try {
 		for (const [to, from, presses] of [[phone, computer, [5]], [computer, phone, [30, 40, 8]]] as const) {
 			const before = to.grants.length, last = presses.at(-1)!;
+			// The other device hears of it after the last press, however slow the presses are.
+			from.link.up = false;
 			for (const place of presses) await press(to, place);
+			from.link.up = true;
 			await handover(to, from);
 			await expect.poll(to.queue).toEqual(ids.slice(last - 1));
 			expect(to.grants.slice(before)).toEqual([{ track_id: ids[last - 1] }]);
