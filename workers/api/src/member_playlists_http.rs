@@ -765,7 +765,7 @@ where
     let mbids: Vec<&str> = mixed.iter().map(|t| t.mbid.as_str()).collect();
     let available = available_recordings(ctx.store, ctx.cfg, user, None, &mbids).await?;
     for track in &mut mixed {
-        track.set_playable(&available);
+        track.show_playing(&available);
     }
     let mut shown = crate::catalogue_search::playable_first(mixed);
     shown.truncate(limit);
@@ -781,13 +781,7 @@ where
         .collect();
     if !untitled.is_empty() {
         let titles = ctx.store.catalogue_titles(&untitled).await?;
-        for track in &mut shown {
-            if let Some((title, duration_ms, release)) = titles.get(&track.mbid) {
-                track.title.clone_from(title);
-                track.duration_ms = *duration_ms;
-                track.release = Some(release.clone());
-            }
-        }
+        shown.iter_mut().for_each(|t| t.set_title(&titles));
     }
     shown.retain(|t| !t.title.is_empty());
     Ok(shown)
