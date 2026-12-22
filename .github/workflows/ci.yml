@@ -925,7 +925,8 @@ jobs:
             -c 'CREATE DATABASE nntune_search_ci TEMPLATE nntune_ci'
           for test_name in \
             playable_search_and_typeahead_use_real_sql_for_an_eligible_member \
-            an_artist_page_keeps_every_release_a_member_can_play_past_the_song_list_limit; do
+            an_artist_page_keeps_every_release_a_member_can_play_past_the_song_list_limit \
+            an_artist_page_keeps_its_songs_and_releases_when_their_copies_pass_one_read; do
             test_name="handlers::tests::search_playable::$test_name"
             args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name")
             inventory="$(cargo test "${args[@]}" -- --list --exact)"
