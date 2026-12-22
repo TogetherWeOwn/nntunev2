@@ -202,6 +202,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let taken = 0;
 	// The API lists this page with its track. A page that signed off can come back with everything else it knew.
 	let listed = false;
+	// Syncs in a row that got no answer.
+	let failures = 0;
 	// A wait on one other device: each sync it spans runs quickly and hands over that device's row as the API sent it,
 	// null once it is no longer live.
 	let watch: { id: string; check: (row: MemberDevice | null) => void; failed: () => void; cancel: () => void } | undefined;
@@ -384,6 +386,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		busy = false;
 		replied = Date.now();
 		if (client !== api) return;
+		failures = reply ? 0 : failures + 1;
 		if (reply) receive(reply);
 		else if (stopped) devices = [];
 		if (asked && asked === watch) {
@@ -440,7 +443,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			api = mine = undefined;
 			known.clear();
 			busy = again = answer = false;
-			seen = heard = startBy = 0;
+			seen = heard = startBy = failures = 0;
 			delivered = undefined;
 			devices = [];
 			resumableId = picked = undefined;
@@ -645,7 +648,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	async function arrange(turn: Picked): Promise<boolean | undefined> {
 		const client = api!, session = mine!, previous = seen;
 		const over = () => client !== api || picked !== turn;
-		// A page that believes it is alone may not have heard of another one yet. Two failed syncs in a row are answer enough.
+		// A page that believes it is alone may not have heard of another one yet. Two syncs in a row without an answer are enough.
 		if (!others.length) {
 			const heardBack = await observe(session.id, () => true, UNHEARD_MS, 2);
 			if (over()) return;
@@ -808,10 +811,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	}
 
 	/**
-	 * What `accept` makes of `target`'s row on the syncs from now on. False after `within` or `failures` syncs without an
-	 * answer, or once the API takes no more of them, and undefined if this player stops.
+	 * What `accept` makes of `target`'s row on the syncs from now on. False after `within` or `most` syncs in a row without
+	 * an answer, or once the API takes no more of them, and undefined if this player stops.
 	 */
-	function observe<T>(target: string, accept: (row: MemberDevice | null) => T | undefined, within = CONFIRM_MS, failures = Infinity): Promise<T | false | undefined> {
+	function observe<T>(target: string, accept: (row: MemberDevice | null) => T | undefined, within = CONFIRM_MS, most = Infinity): Promise<T | false | undefined> {
 		watch?.cancel();
 		fastUntil = Date.now() + within;
 		kick(0);
@@ -825,7 +828,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const limit = setTimeout(() => finish(false), within);
 			const me = {
 				id: target,
-				failed: () => { if (stopped || --failures <= 0) finish(false); },
+				failed: () => { if (stopped || failures >= most) finish(false); },
 				check: (row: MemberDevice | null) => {
 					const result = accept(row);
 					if (result !== undefined) finish(result);

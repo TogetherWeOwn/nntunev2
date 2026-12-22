@@ -283,7 +283,7 @@ account's devices. There is no push channel: each player polls.
   still sounds out of reach, both do until it is back, and then it is stopped.
   While these routes answer with errors nothing can be asked, so after 8 s the
   player starts by itself under the lease alone. A player that knows of no
-  other device does so after two failed syncs.
+  other device does so after two failed syncs in a row.
 - Once every wait has answered, the destination's next sync carries the
   start: a `transfer` with the source's stored position and queue, or `play`
   when it is its own source. It is delivered once, within 30 s of the
