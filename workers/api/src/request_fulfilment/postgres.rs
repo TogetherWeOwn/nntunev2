@@ -627,7 +627,7 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         let sql = format!(
             "SELECT job::text FROM fulfilment_jobs WHERE state IN ('needs_review', 'failed') \
                AND EXISTS (SELECT FROM fulfilment_job_requests m \
-                 JOIN track_requests r ON r.id = m.request_id \
+                 JOIN track_requests r ON r.id = split_part(m.request_id, '.', 1) \
                  JOIN track_request_supporters s ON s.request_id = r.id \
                  JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL \
                  WHERE m.job_id = fulfilment_jobs.request_id \
