@@ -20,6 +20,7 @@
 	let since = $state<{ at: number | null; releases: string[] | null } | null>(null);
 	let loaded = $state(false);
 	let open = false;
+	let requestsPending = false;
 	const id = $props.id();
 	let abort: AbortController | undefined;
 	const account = observeAccountSession(() => { abort?.abort(); releases = ready = seenAt = seenReleases = since = null; loaded = false; });
@@ -44,11 +45,11 @@
 	async function refresh(withRequests: boolean) {
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
-		try {
-			await read(withRequests, signal);
-		} finally {
-			if (!signal.aborted && withRequests) loaded = true;
-		}
+		const readRequests = (requestsPending ||= withRequests);
+		await read(readRequests, signal).catch(() => {});
+		if (signal.aborted) return;
+		requestsPending = false;
+		if (readRequests) loaded = true;
 	}
 
 	async function read(withRequests: boolean, signal: AbortSignal) {
@@ -64,7 +65,7 @@
 			withRequests ? readReady(api, owner, signal) : ready
 		]);
 		if (signal.aborted || !owner.isCurrent()) return;
-		releases = feed;
+		releases = following ? feed : [];
 		ready = requests;
 		const session = browserStorage('session');
 		seenAt ??= loadSeenAt(session);
@@ -83,7 +84,12 @@
 	async function toggled(event: ToggleEvent) {
 		open = event.newState === 'open';
 		if (!open) return;
-		await ensureLibraryScope();
+		try {
+			await ensureLibraryScope();
+		} catch {
+			loaded = true;
+			return;
+		}
 		if (!open) return;
 		const session = browserStorage('session');
 		seenAt ??= loadSeenAt(session);
@@ -95,7 +101,8 @@
 
 	$effect(() => {
 		void catalogueVisibility.version;
-		if (following) untrack(() => void refresh(false).catch(() => {}));
+		if (following) untrack(() => void refresh(false));
+		else untrack(() => (releases &&= []));
 	});
 	onDestroy(() => { abort?.abort(); account.dispose(); });
 </script>
