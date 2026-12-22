@@ -68,7 +68,8 @@ kept AS (
     SELECT * FROM cards
     ORDER BY (type IS NOT DISTINCT FROM 'Album' AND NOT live AND NOT compilation AND variant IS NULL) DESC,
              year DESC NULLS LAST, issued DESC NULLS LAST, name, mbid
-    LIMIT 500
+    -- What the caller can play is already bounded by their library.
+    LIMIT CASE WHEN $2::text[] IS NULL THEN 500 END
 )
 SELECT k.gid::text AS mbid, CASE WHEN k.variant IS NULL THEN k.name ELSE k.title END AS title,
        CASE WHEN k.compilation OR (k.live AND k.name ~ '^[0-9]{4}[-.‐‑–][0-9]{2}[-.‐‑–][0-9]{2}')

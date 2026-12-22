@@ -395,6 +395,7 @@ mod search_playable {
     const NINE: u32 = 400;
     const BUSY: u32 = 500;
     const STUDIO: u32 = 500;
+    const CONCERTS: u32 = 510;
     const DEMOS: [u32; 5] = [501, 502, 503, 504, 505];
     /// Never published, so no page may offer it as playable.
     const UNHELD: u32 = DEMOS[2];
@@ -455,7 +456,7 @@ mod search_playable {
         release(&mut c, BUSY, STUDIO, STUDIO, "Studio 1991", 1991, true, &[STUDIO]);
         let (artist, g, r) = (uid(ARTIST, BUSY), uid_sql(GROUP, "10000 + n"), uid_sql(RELEASE, "10000 + n"));
         let song = uid_sql(RECORDING, "100000 + n * 100 + t");
-        let concerts = "FROM generate_series(1, 510) n";
+        let concerts = format!("FROM generate_series(1, {CONCERTS}) n");
         c.0.extend([
             format!("INSERT INTO mb_release_group (mbid, name, artist_mbid, type) SELECT {g}, 'Concert ' || n, '{artist}', 'Album' {concerts}"),
             format!("INSERT INTO mb_release_group_info SELECT {g}, NULL, NULL, {LIVE} {concerts}"),
@@ -562,6 +563,22 @@ mod search_playable {
         let songs = sorted(songs.collect());
         if songs != sorted(held.map(|n| uid(RECORDING, n)).into()) {
             wrong.push(format!("busy, top songs: {songs:?}"));
+        }
+
+        // More playable releases than the shared page has room for.
+        let mut c = Catalogue(vec!["SET session_replication_role = replica".into()]);
+        for n in 1..=CONCERTS {
+            c.published(2000 + n, 100_000 + n * 100, 10_000 + n);
+        }
+        c.0.push("SET session_replication_role = origin".into());
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+        let concerts = (1..=CONCERTS).map(|n| uid(RELEASE, 10_000 + n));
+        let every = sorted(kept.iter().cloned().chain(concerts).collect());
+        for query in ["?playable=1", ""] {
+            let shown = sorted(cards(BUSY, query).await);
+            if shown != every {
+                wrong.push(format!("busy, {} playable{query}: {} cards", every.len(), shown.len()));
+            }
         }
 
         let publish = async |only: Option<u32>| {
