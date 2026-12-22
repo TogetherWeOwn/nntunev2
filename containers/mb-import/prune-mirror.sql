@@ -347,6 +347,103 @@ AS $$
     WHERE candidates.ids IS NULL AND r.title ILIKE pattern
 $$;
 
+-- Release titles and artist names in the order a release search shows them, 256
+-- releases a page. A broad search stops after a few pages. One with no match
+-- reads the text once, instead of a packed page for every candidate.
+-- U+0001 separates labels. Upstream text cannot hold it, and the CHECK proves it.
+CREATE TABLE mb_pruned.mb_release_rank_pages (
+    page integer PRIMARY KEY,
+    release_ids integer[] COMPRESSION lz4 NOT NULL,
+    titles text COMPRESSION lz4 NOT NULL,
+    artist_names text COMPRESSION lz4 NOT NULL,
+    CHECK (cardinality(string_to_array(titles, E'\x01')) = cardinality(release_ids)
+       AND cardinality(string_to_array(artist_names, E'\x01')) = cardinality(release_ids))
+);
+INSERT INTO mb_pruned.mb_release_rank_pages
+SELECT rank / 256, array_agg((bucket << 15) | slot ORDER BY rank),
+       string_agg(lower(title), E'\x01' ORDER BY rank),
+       -- Without an artist, repeat the title, which adds no match.
+       string_agg(lower(coalesce(name, title)), E'\x01' ORDER BY rank)
+FROM (
+    SELECT r.bucket, r.slot, r.title, a.name,
+           (row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) - 1)::integer AS rank
+    FROM release_seed r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
+) ranked GROUP BY 1;
+
+-- Every release that matches by title or artist, or NULL when that takes more
+-- than `most` candidates or matches.
+CREATE FUNCTION mb_pruned.mb_few_matching_releases(pattern text, most integer)
+RETURNS uuid[]
+LANGUAGE plpgsql STABLE
+SET jit = off
+AS $$
+DECLARE
+    hits uuid[];
+BEGIN
+    IF public.rb_cardinality(mb_pruned.mb_substring_candidates(1::smallint, pattern)) <= most
+       AND public.rb_cardinality(mb_pruned.mb_substring_candidates(2::smallint, pattern)) <= most THEN
+        hits := ARRAY(
+            SELECT mb_pruned.mb_release_like(pattern)
+            UNION ALL
+            SELECT r.mbid FROM mb_pruned.mb_artist_like(pattern) a
+            -- OFFSET 0 keeps one page lookup for each artist, whatever the planner expects.
+            CROSS JOIN LATERAL (SELECT * FROM mb_pruned.mb_linked_releases(a.mbid, 'artist') OFFSET 0) AS r(mbid)
+            LIMIT most + 1
+        );
+        IF cardinality(hits) <= most THEN
+            RETURN hits;
+        END IF;
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+-- The first releases whose title or artist matches, by title length, title and
+-- ID. Reading the pages in order needs no cap on matches before the sort.
+CREATE FUNCTION mb_pruned.mb_release_first(pattern text, wanted bigint)
+RETURNS TABLE (mbid uuid, title text, artist_name text, year smallint)
+LANGUAGE plpgsql STABLE
+SET jit = off
+SET enable_seqscan = off -- the index gives the page order, so the loop can stop early
+AS $$
+DECLARE
+    hits uuid[] := mb_pruned.mb_few_matching_releases(pattern, 1024);
+    folded text := lower(pattern);
+    ids integer[] := '{}';
+    ranked record;
+BEGIN
+    IF hits IS NULL THEN
+        FOR ranked IN
+            SELECT p.release_ids, p.titles, p.artist_names FROM mb_pruned.mb_release_rank_pages p
+            WHERE p.titles LIKE '%' || folded || '%' OR p.artist_names LIKE '%' || folded || '%'
+            ORDER BY p.page
+        LOOP
+            ids := ids || ARRAY(
+                SELECT r.id
+                FROM unnest(ranked.release_ids, string_to_array(ranked.titles, E'\x01'),
+                            string_to_array(ranked.artist_names, E'\x01'))
+                    WITH ORDINALITY AS r(id, title, artist_name, place)
+                WHERE r.title LIKE folded OR r.artist_name LIKE folded
+                ORDER BY r.place LIMIT wanted - cardinality(ids)
+            );
+            EXIT WHEN cardinality(ids) >= wanted;
+        END LOOP;
+        hits := ARRAY(
+            SELECT p.mbids[i.id & 32767] FROM unnest(ids) AS i(id)
+            JOIN mb_pruned.mb_release_pages p ON p.bucket = i.id >> 15
+        );
+    END IF;
+    RETURN QUERY
+    SELECT r.mbid, r.title, a.name, r.year
+    FROM (
+        SELECT * FROM mb_pruned.mb_release_lookup(hits) m
+        ORDER BY length(m.title), m.title, m.mbid LIMIT wanted
+    ) r
+    LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
+    ORDER BY length(r.title), r.title, r.mbid;
+END
+$$;
+
 -- pg_trgm compares its real score with a double precision threshold, so a
 -- score of 0.7 falls just below 0.7. Rounding the threshold would admit it.
 CREATE FUNCTION mb_pruned.mb_title_matches(label_kind integer, wanted text, threshold double precision)
