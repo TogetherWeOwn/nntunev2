@@ -481,18 +481,21 @@ FROM public.member_devices WHERE user_id = $1
 "#;
 
 /// A `Beside` for one live device. An older page never hears of a handoff, so the API stops it, and refuses it a new start,
-/// while a newer page has the music: that one says it plays, or a start for it is on its way.
+/// while a newer page has the music: it says it plays and has a song or the lease, or a start for it is on its way.
+/// One that is still asking has neither, and may yet be refused.
 pub const BESIDE_SQL: &str = r#"
 WITH live AS (
-    SELECT device_id, paused, seen_at, COALESCE(substring(queue_rev FROM '^q[345]-'), '') AS version
+    SELECT device_id, paused, track_id, taken_seq, seen_at, COALESCE(substring(queue_rev FROM '^q[345]-'), '') AS version
     FROM public.member_devices WHERE user_id = $1 AND seen_at > now() - interval '45 seconds'
 ), starting AS (
-    SELECT destination FROM public.member_handoffs WHERE user_id = $1
-      AND CASE WHEN delivered THEN destination = ANY(waits) ELSE created_at > now() - interval '30 seconds' END
+    SELECT seq, destination FROM public.member_handoffs WHERE user_id = $1
+      AND created_at > now() - interval '30 seconds' AND (NOT delivered OR destination = ANY(waits))
 )
 SELECT count(o.device_id) > 0 AS any,
     (EXTRACT(EPOCH FROM now() - max(o.seen_at) FILTER (WHERE me.version = 'q5-' AND NOT o.paused)) * 1000)::bigint AS older_ago_ms,
-    COALESCE(bool_or(o.version = 'q5-' AND (NOT o.paused OR o.device_id IN (SELECT destination FROM starting))), FALSE) AS outdated
+    COALESCE(bool_or(o.version = 'q5-' AND (EXISTS (SELECT 1 FROM starting s WHERE s.destination = o.device_id AND s.seq IS DISTINCT FROM o.taken_seq)
+        OR NOT o.paused AND (o.track_id IS NOT NULL OR EXISTS (SELECT 1 FROM public.playback_leases l WHERE l.user_id = $1 AND l.session_id = o.device_id))
+    )), FALSE) AS outdated
 FROM live me LEFT JOIN live o ON o.version <> me.version WHERE me.device_id = $2
 "#;
 

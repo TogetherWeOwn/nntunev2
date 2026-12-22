@@ -506,16 +506,19 @@ async fn newest_play_wins(
         };
         assert!(open(reader, &again).await.is_none());
     }
-    // An older page would play over a newer one without knowing, so it gets no new start until that one is silent.
+    // An older page would play over a newer one without knowing, so it gets no new start while that one has a song and plays.
     let (older, newer) = (&check.session_id, "newer-tab");
-    for paused in [false, true] {
+    for (song, paused) in [(Some("song"), false), (None, false), (Some("song"), true)] {
         writer.execute(
-            "INSERT INTO public.member_devices (user_id, device_id, label, kind, paused, volume, seen_at, queue_rev)
-             VALUES ($1, $2, 'Older', 'desktop', TRUE, 70, now(), NULL), ($1, $3, 'Newer', 'desktop', $4, 70, now(), 'q5-0-a')
-             ON CONFLICT (user_id, device_id) DO UPDATE SET paused = EXCLUDED.paused",
-            &[&MEMBER, older, &newer, &paused],
+            "INSERT INTO public.member_devices (user_id, device_id, label, kind, track_id, paused, volume, seen_at, queue_rev)
+             VALUES ($1, $2, 'Older', 'desktop', NULL, TRUE, 70, now(), NULL), ($1, $3, 'Newer', 'desktop', $4, $5, 70, now(), 'q5-0-a')
+             ON CONFLICT (user_id, device_id) DO UPDATE SET track_id = EXCLUDED.track_id, paused = EXCLUDED.paused",
+            &[&MEMBER, older, &newer, &song, &paused],
         ).await.unwrap();
-        assert_eq!(open(reader, &check).await.is_some(), paused);
+        assert_eq!(
+            open(reader, &check).await.is_some(),
+            song.is_none() || paused
+        );
     }
     writer
         .execute(

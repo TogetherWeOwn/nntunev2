@@ -870,8 +870,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (Date.now() < yielded.until && holder?.device_id !== yielded.to) return Promise.resolve();
 		}
 		if (reason !== 'missing' && (taken ? taken === seen : reason === 'start' && !holder && !seen)) return take();
-		// The API heard that this device was about to play, and stops a page from an older version for that.
-		if (reason === 'missing' && !others.some((device) => device.state?.track_id)) return void kick(0);
+		if (reason === 'missing' && !others.some((device) => device.state?.track_id)) return;
 		moving = true;
 		return bringBack(reason === 'missing').then(async (moved) => {
 			if (moved === undefined) return;

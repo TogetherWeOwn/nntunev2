@@ -2862,6 +2862,13 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         check(older(paused("t1", 1_000)).await?.commands.is_empty(), "nothing to tell a silent page")?;
         sync(&alice, "new-source", &heard(playing("t2", 41_600), 20)).await?;
         check(kinds(&older(playing("t1", 1_000)).await?) == [("pause".into(), None)], "a newer page plays")?;
+        // A newer page that asks for a start may yet be refused, so it stops nothing until the lease is its own.
+        let asking = format!(r#"{},"accepted":20"#, heard(idle.replace("true", "false"), 20));
+        for (holder, stops) in [("new-target", false), ("new-source", true)] {
+            db.execute("UPDATE public.playback_leases SET session_id = $2 WHERE user_id = $1", &[&alice, &holder]).await.map_err(|e| e.to_string())?;
+            sync(&alice, "new-source", &asking).await?;
+            check(older(playing("t1", 1_000)).await?.commands.is_empty() != stops, holder)?;
+        }
         sync(&alice, "new-source", &heard(paused("t2", 41_700), 20)).await?;
         check(older(playing("t1", 1_000)).await?.commands.is_empty(), "the older page may play beside silent ones")?;
         let seen = sync(&alice, "new-source", &heard(paused("t2", 41_700), 20)).await?;
