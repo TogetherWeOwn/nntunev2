@@ -30,6 +30,11 @@ mod search_playable {
         format!("{:08x}-0000-4000-8000-{n:012x}", 0x5eed_0000 + kind)
     }
 
+    /// `uid` for a number PostgreSQL works out.
+    fn uid_sql(kind: u32, n: &str) -> String {
+        format!("('{:08x}-0000-4000-8000-' || lpad(to_hex({n}), 12, '0'))::uuid", 0x5eed_0000 + kind)
+    }
+
     const ARTIST: u32 = 1;
     const GROUP: u32 = 2;
     const RELEASE: u32 = 3;
@@ -90,59 +95,54 @@ mod search_playable {
             ));
         }
 
-        /// A published private copy of `recording` on `release`: the full publication chain the
-        /// playable lookup joins.
+        /// A published private copy of `recording` on `release`.
         fn published(&mut self, n: u32, recording: u32, release: u32) {
-            let (track, object, generation, map) = (
-                uid(TRACK, n),
-                uid(OBJECT, n),
-                uid(GENERATION, n),
-                uid(MAP, n),
-            );
-            let (environment, library, provider, root) = (
-                uid(SCOPE, 1),
-                uid(SCOPE, 2),
-                uid(SCOPE, 3),
-                uid(SCOPE, 4),
-            );
+            let (recording, release) = (uid(RECORDING, recording), uid(RELEASE, release));
+            self.copies(n, n, &format!("'{recording}'"), &format!("'{release}'"));
+        }
+
+        /// Copies `from` to `to`, with the full publication chain the playable lookup joins. `recording`
+        /// and `release` are SQL over the copy's number `n`.
+        fn copies(&mut self, from: u32, to: u32, recording: &str, release: &str) {
+            let [track, object, generation, map] = [TRACK, OBJECT, GENERATION, MAP].map(|kind| uid_sql(kind, "n"));
+            let [environment, library, provider, root] = [1, 2, 3, 4].map(|n| format!("'{}'::uuid", uid(SCOPE, n)));
+            let each = format!("FROM generate_series({from}, {to}) n");
             self.0.extend([
                 format!(
                     "INSERT INTO tracks (id, mbid, release_id, title, medium_no, track_no, duration_ms)
-                     VALUES ('{track}', '{}', '{}', 'Published {n}', 1, {n}, 180000)",
-                    uid(RECORDING, recording),
-                    uid(RELEASE, release)
+                     SELECT {track}, {recording}, {release}, 'Published ' || n, n / 30000 + 1, n % 30000 + 1, 180000 {each}"
                 ),
                 format!(
                     "INSERT INTO storage_object_intents (object_id, generation_id, environment_id, library_id,
                        provider_configuration_version_id, plaintext_bytes, envelope_bytes, header_tag)
-                     VALUES ('{object}', '{generation}', '{environment}', '{library}', '{provider}', 1000, 1064,
-                       decode(repeat('00', 48), 'hex'))"
+                     SELECT {object}, {generation}, {environment}, {library}, {provider}, 1000, 1064,
+                       decode(repeat('00', 48), 'hex') {each}"
                 ),
                 format!(
                     "INSERT INTO storage_digest_map_intents (map_id, object_id, environment_id, library_id, plaintext_bytes)
-                     VALUES ('{map}', '{object}', '{environment}', '{library}', 1000)"
+                     SELECT {map}, {object}, {environment}, {library}, 1000 {each}"
                 ),
                 format!(
                     "INSERT INTO storage_digest_inventory_intents (map_id, media_version, page_versions)
-                     VALUES ('{map}', 'v1', ARRAY['p1'])"
+                     SELECT {map}, 'v1', ARRAY['p1'] {each}"
                 ),
                 format!(
                     "INSERT INTO storage_validated_digest_winners (object_id, environment_id, library_id,
                        plaintext_bytes, plaintext_sha256, root_version_id, retain_until)
-                     VALUES ('{object}', '{environment}', '{library}', 1000,
-                       decode(lpad(to_hex({n}), 64, '0'), 'hex'), '{root}', now() + interval '1 day')"
+                     SELECT {object}, {environment}, {library}, 1000, decode(lpad(to_hex(n), 64, '0'), 'hex'), {root},
+                       now() + interval '1 day' {each}"
                 ),
                 format!(
                     "INSERT INTO storage_validated_digest_references (environment_id, library_id, reference_id, object_id)
-                     VALUES ('{environment}', '{library}', '{track}', '{object}')"
+                     SELECT {environment}, {library}, {track}, {object} {each}"
                 ),
                 format!(
                     "INSERT INTO storage_s3_locator_intents (object_id, root_version_id, s3_bucket, s3_key, s3_version_id)
-                     VALUES ('{object}', '{root}', '{BUCKET}',
-                       'media/' || encode(uuid_send('{object}'::uuid), 'hex') || '/' || encode(uuid_send('{generation}'::uuid), 'hex'), 'v1')"
+                     SELECT {object}, {root}, '{BUCKET}', 'media/' || encode(uuid_send({object}), 'hex') || '/' ||
+                       encode(uuid_send({generation}), 'hex'), 'v1' {each}"
                 ),
                 format!(
-                    "INSERT INTO catalogue_s3_sources (track_id, accepted_seq, object_id) VALUES ('{track}', 1, '{object}')"
+                    "INSERT INTO catalogue_s3_sources (track_id, accepted_seq, object_id) SELECT {track}, 1, {object} {each}"
                 ),
             ]);
         }
@@ -219,6 +219,7 @@ mod search_playable {
         DELETE FROM storage_object_intents WHERE object_id::text LIKE '5eed%';
         DELETE FROM storage_library_namespaces WHERE id::text LIKE '5eed%';
         DELETE FROM tracks WHERE id::text LIKE '5eed%';
+        DELETE FROM stream_play_ledger WHERE track_id LIKE '5eed%';
         DELETE FROM mb_track WHERE release_mbid::text LIKE '5eed%';
         DELETE FROM mb_release_barcode WHERE release_mbid::text LIKE '5eed%';
         DELETE FROM mb_release_info WHERE release_mbid::text LIKE '5eed%';
@@ -387,11 +388,6 @@ mod search_playable {
         }
     }
 
-    /// `uid` for a number PostgreSQL works out.
-    fn uid_sql(kind: u32, n: &str) -> String {
-        format!("('{:08x}-0000-4000-8000-' || lpad(to_hex({n}), 12, '0'))::uuid", 0x5eed_0000 + kind)
-    }
-
     const NINE: u32 = 400;
     const BUSY: u32 = 500;
     const STUDIO: u32 = 500;
@@ -524,11 +520,11 @@ mod search_playable {
             source_ip: h.ctx().source_ip,
         };
         let member = cookie_of(&ctx.start_session(MEMBER).await.unwrap());
-        let get = async |path: &str| -> Value {
+        let get_as = async |cookie: &str, path: &str| {
             let request = Request {
                 method: "GET".into(),
                 path: path.into(),
-                cookie: Some(member.clone()),
+                cookie: Some(cookie.into()),
                 origin: Some(ORIGIN.into()),
                 authorization: None,
                 stripe_signature: None,
@@ -537,13 +533,24 @@ mod search_playable {
             let started = Instant::now();
             let response = handle(&ctx, &request).await;
             eprintln!("{:>6.1} ms  {path}", started.elapsed().as_secs_f64() * 1000.0);
+            response
+        };
+        let get = async |path: &str| -> Value {
+            let response = get_as(&member, path).await;
             assert_eq!(response.status, 200, "{path}: {}", response.body);
             serde_json::from_str(&response.body).unwrap()
         };
-        let cards = async |artist: u32, query: &str| -> Vec<String> {
-            let body = get(&format!("/v1/artists/{}{query}", uid(ARTIST, artist))).await;
+        let releases = |body: &Value| -> Vec<String> {
             let cards = body["albums"].as_array().unwrap().iter();
             cards.map(|card| card["release_mbid"].as_str().unwrap().to_owned()).collect()
+        };
+        let playing = |body: &Value| -> Vec<String> {
+            let songs = body["top_tracks"].as_array().unwrap().iter();
+            let songs = songs.filter(|t| t["track_id"].is_string()).map(|t| t["mbid"].as_str().unwrap().to_owned());
+            sorted(songs.collect())
+        };
+        let cards = async |artist: u32, query: &str| {
+            releases(&get(&format!("/v1/artists/{}{query}", uid(ARTIST, artist))).await)
         };
         let mut wrong = Vec::new();
 
@@ -558,10 +565,9 @@ mod search_playable {
             wrong.push(format!("busy, shown: {} cards, lost {lost:?}", shown.len()));
         }
         let top = get(&format!("/v1/artists/{busy}?playable=1")).await;
-        let songs = top["top_tracks"].as_array().unwrap().iter();
-        let songs = songs.filter(|t| t["track_id"].is_string()).map(|t| t["mbid"].as_str().unwrap().to_owned());
-        let songs = sorted(songs.collect());
-        if songs != sorted(held.map(|n| uid(RECORDING, n)).into()) {
+        let songs = playing(&top);
+        let kept_songs = sorted(held.map(|n| uid(RECORDING, n)).into());
+        if songs != kept_songs {
             wrong.push(format!("busy, top songs: {songs:?}"));
         }
 
@@ -610,6 +616,87 @@ mod search_playable {
                 if album["album"]["release_mbid"] != release || plays != 1 {
                     wrong.push(format!("{case}, opened{query}: {album}"));
                 }
+            }
+        }
+
+        // Unrelated copies around the size at which the whole library is no longer read. The unheld demo has a
+        // copy too, in someone else's library, and one more demo is held only on another artist's release.
+        const UNRELATED: u32 = 900_000;
+        const GUEST: u32 = 506;
+        const COMPILATION: u32 = 520;
+        let mut c = Catalogue(vec!["SET session_replication_role = replica".into(), "UPDATE catalogue_s3_sources SET accepted_seq = 0".into()]);
+        c.artist(COMPILATION, "Other Artist");
+        for (n, artist) in [(COMPILATION, COMPILATION), (GUEST, BUSY)] {
+            c.group(n, &format!("Release {n}"), artist);
+            c.release(n, artist, Some(n), 2024);
+            c.on(n, GUEST, 1);
+        }
+        c.recording(GUEST, "Guest Song", GUEST);
+        c.published(GUEST, GUEST, COMPILATION);
+        c.published(UNHELD, UNHELD, UNHELD);
+        c.0.push(format!("INSERT INTO storage_library_namespaces (id, environment_id, owner_id) VALUES ('{}', '{}', '{OUTSIDER}')", uid(SCOPE, 9), uid(SCOPE, 1)));
+        c.0.push(format!("UPDATE storage_validated_digest_winners SET library_id = '{}' WHERE object_id = '{}'", uid(SCOPE, 9), uid(OBJECT, UNHELD)));
+        c.0.push(format!("UPDATE storage_validated_digest_references SET library_id = '{}' WHERE object_id = '{}'", uid(SCOPE, 9), uid(OBJECT, UNHELD)));
+        c.0.push(format!("UPDATE catalogue_s3_sources SET accepted_seq = 1 WHERE track_id IN ('{}')", held.map(|n| uid(TRACK, n)).join("', '")));
+        let (mut kept, mut kept_songs, mut every) = (kept, kept_songs, every);
+        kept.push(uid(RELEASE, GUEST));
+        kept_songs.push(uid(RECORDING, GUEST));
+        every.push(uid(RELEASE, GUEST));
+        let (kept_songs, every) = (sorted(kept_songs), sorted(every));
+        c.copies(UNRELATED, UNRELATED + 39_992, &uid_sql(RECORDING, "n"), &uid_sql(RELEASE, "n"));
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+        db.batch_execute("ANALYZE").await.unwrap();
+        let outsider = cookie_of(&ctx.start_session(OUTSIDER).await.unwrap());
+        for size in 39_999..=40_001 {
+            if size > 39_999 {
+                let mut c = Catalogue(Vec::new());
+                c.copies(UNRELATED + size, UNRELATED + size, &uid_sql(RECORDING, "n"), &uid_sql(RELEASE, "n"));
+                db.batch_execute(&c.0.join(";\n")).await.unwrap();
+            }
+            let count = "SELECT count(*) FROM catalogue_s3_sources s JOIN storage_validated_digest_winners w USING (object_id)
+                         WHERE accepted_seq > 0 AND library_id = $1::text::uuid";
+            let copies: i64 = db.query_one(count, &[&uid(SCOPE, 2)]).await.unwrap().get(0);
+            assert_eq!(copies, i64::from(size));
+            for query in ["?playable=1", ""] {
+                let body = get(&format!("/v1/artists/{busy}{query}")).await;
+                let shown = sorted(releases(&body));
+                let lost = kept.iter().filter(|release| !shown.contains(release)).count();
+                let extra = if query.is_empty() { shown.contains(&uid(RELEASE, UNHELD)) } else { shown.len() > kept.len() };
+                if lost > 0 || extra {
+                    wrong.push(format!("{size} copies{query}: lost {lost} of {}, extra {extra}", kept.len()));
+                }
+                if !query.is_empty() && playing(&body) != kept_songs {
+                    wrong.push(format!("{size} copies{query}, top songs: {:?}", playing(&body)));
+                }
+            }
+            // Listening access is still needed, whatever the size of the library.
+            for query in ["?playable=1", ""] {
+                let refused = get_as(&outsider, &format!("/v1/artists/{busy}{query}")).await;
+                assert_eq!(refused.status, 403, "{}", refused.body);
+            }
+        }
+
+        // Every one of the artist's 51,000 live songs as well, so even their own copies pass the limit. Three
+        // members played the last song of the first concert.
+        let live = 100_100;
+        let mut c = Catalogue(vec!["SET session_replication_role = replica".into(),
+            format!("DELETE FROM tracks WHERE id >= {} AND id <= {}", uid_sql(TRACK, "2000"), uid_sql(TRACK, "2999"))]);
+        c.copies(live, live + CONCERTS * 100 - 1, &uid_sql(RECORDING, "n"), &uid_sql(RELEASE, "10000 + (n - 100000) / 100"));
+        for user in [MEMBER, OUTSIDER, OWNER] {
+            c.0.push(format!(
+                "INSERT INTO stream_play_ledger (idempotency_key, user_id, track_id, period_month, stream_seconds, bytes_served, recorded_at)
+                 VALUES ('{user}-5eed', '{user}', '{}', '1970-01', 60, 2880000, 1000)", uid(TRACK, live + 99)));
+        }
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+        db.batch_execute("ANALYZE").await.unwrap();
+        for query in ["?playable=1", ""] {
+            let body = get(&format!("/v1/artists/{busy}{query}")).await;
+            if body["artist"]["monthly_listeners"] != 5 {
+                wrong.push(format!("every song held{query}: {} listeners", body["artist"]["monthly_listeners"]));
+            }
+            let shown = sorted(releases(&body));
+            if shown != every {
+                wrong.push(format!("every song held{query}: {} of {} cards", shown.len(), every.len()));
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
