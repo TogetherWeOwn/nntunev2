@@ -12,7 +12,7 @@
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import TrackTable from '../ui/TrackTable.svelte';
-	import { cardId } from './artist-view.svelte.js';
+	import { cardId, saveId } from './artist-view.svelte.js';
 	import { readAlbum, type AlbumDetail, type CatalogueAlbum } from './client.js';
 	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks } from './play.js';
 	import { songRadio } from './radio-actions.js';
@@ -21,6 +21,7 @@
 
 	let { album }: { album: CatalogueAlbum } = $props();
 	const id = $derived(cardId(album));
+	const savedId = $derived(saveId(album));
 	const player = getAppPlayer();
 	const queue = player.queue;
 	const playingId = $derived(currentTrack($queue)?.id);
@@ -60,8 +61,8 @@
 				<ActionRow {playing} canPlay={playable.length > 0} playLabel={`Play ${album.title}`}
 					onplay={() => active ? void player.media.playCurrent() : void playTracks(player, tracks, firstPlayIndex(tracks))}
 					onpause={() => player.media.pauseCurrent()}
-					saved={saved.has('album', id)} saveLabel={`Save ${album.title}`}
-					onsave={() => saved.toggle({ kind: 'album', id, title: album.title, subtitle: album.artist ?? '', artPath: cover })}
+					saved={saved.has('album', savedId)} saveLabel={`Save ${album.title}`}
+					onsave={() => saved.toggle({ kind: 'album', id: savedId, title: album.title, subtitle: album.artist ?? '', artPath: cover })}
 					menu={[
 						...(playable.length ? [{ label: 'Add to queue', run: () => enqueueTracks(player, playable) }] : []),
 						shareMenuAction({ kind: 'album', id, title: album.title })

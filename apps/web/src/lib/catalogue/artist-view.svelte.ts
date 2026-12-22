@@ -19,7 +19,10 @@ export const releaseFilters = [
 	{ id: 'compilations', label: 'Compilations', match: (album: CatalogueAlbum) => album.type === 'Compilation' }
 ];
 
-export const cardId = (album: CatalogueAlbum) => album.original ? album.mbid : album.release_mbid ?? album.mbid;
+export const cardId = (album: CatalogueAlbum) => album.original && !album.hasSeparateEdition ? album.mbid : album.release_mbid ?? album.mbid;
+
+// The original represents the group's library entry even when its link pins a pressing.
+export const saveId = (album: CatalogueAlbum) => (album.original ? album.mbid : cardId(album));
 
 export function cardLines(albums: readonly CatalogueAlbum[]) {
 	const key = (album: CatalogueAlbum) => `${album.title}\n${album.year}`;

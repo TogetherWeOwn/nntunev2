@@ -1,3 +1,4 @@
+import { cardId } from './artist-view.svelte.js';
 import { ApiError } from '../api/errors.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -53,6 +54,17 @@ describe('catalogue parsing', () => {
 		expect(detail.albums.map((row) => [row.release_mbid, row.art_url, row.track_count, row.reissue, row.original])).toEqual([
 			[C, `/v1/art/release/${C}/500`, 16, true, undefined], [A, `/v1/art/release-group/${B}/500`, undefined, undefined, true], [null, `/v1/art/release-group/${B}/500`, undefined, undefined, undefined]
 		]);
+	});
+
+	it('opens split album cards by release and a lone original by group', () => {
+		const artist = { mbid: A, name: 'Aurora' };
+		const original = { mbid: B, release_mbid: A, title: 'Glass', original: true };
+		const deluxe = { mbid: B, release_mbid: C, title: 'Glass (Deluxe)' };
+		const links = (albums: unknown[]) => parseArtist({ artist, albums }).albums.map(cardId);
+		expect(links([deluxe, original])).toEqual([C, A]);
+		expect(links([original, deluxe])).toEqual([A, C]);
+		expect(links([original])).toEqual([B]);
+		expect(links([deluxe])).toEqual([C]);
 	});
 
 	it('treats a non-object body as empty and requires the artist and album head rows', () => {

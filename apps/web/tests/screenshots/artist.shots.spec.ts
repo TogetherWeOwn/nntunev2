@@ -136,6 +136,9 @@ test('keyboard browsing reaches a later edition and requests its missing song on
 		album: deluxe, versions, tracks: [{ ...tracks[0], available: false, release_mbid: deluxe.release_mbid }]
 	} }));
 	await page.goto(`${origin}?mbid=${artist.mbid}&discography`);
+	// The group can resolve to the deluxe when it has more playable tracks.
+	await expect(page.getByRole('heading', { name: albums[0].title, exact: true }).getByRole('link')).toHaveAttribute('href', `/album/${albums[0].release_mbid}`);
+	await expect(page.getByRole('heading', { name: albums[1].title, exact: true }).getByRole('link')).toHaveAttribute('href', `/album/${albums[1].mbid}`);
 	const more = page.getByRole('button', { name: 'More releases' });
 	await more.focus();
 	await page.keyboard.press('Enter');

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/state';
-	import { artistView, cardId, cardLines } from '#lib/catalogue/artist-view.svelte.js';
+	import { artistView, cardId, cardLines, saveId } from '#lib/catalogue/artist-view.svelte.js';
 	import ArtistStates from '#lib/catalogue/ArtistStates.svelte';
 	import DiscographyRelease from '#lib/catalogue/DiscographyRelease.svelte';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
@@ -85,7 +85,7 @@
 					{@const lines = cardLines(releases)}
 					{#each releases as album (cardId(album))}
 						<MediaCard title={album.title} lines={lines(album)} art={artAt(album.art_url, 250)} href={`/album/${cardId(album)}`}
-							save={{ kind: 'album', id: cardId(album), title: album.title, subtitle: album.artist ?? detail.artist.name, artPath: album.art_url }} />
+							save={{ kind: 'album', id: saveId(album), title: album.title, subtitle: album.artist ?? detail.artist.name, artPath: album.art_url }} />
 					{/each}
 				{:else}
 					{#each releases.slice(0, limit) as album (cardId(album))}
