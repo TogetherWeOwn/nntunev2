@@ -89,9 +89,10 @@ test('a song the member already asked for elsewhere says the earlier request is 
 	await open(page, true);
 	let refusal = 'an earlier shared request is still open';
 	await page.route('**/v1/track-requests', (route) => route.fulfill({ status: 409, json: { code: 'conflict', message: refusal, retryable: false } }));
-	await page.goto(`/album/${release.mbid}`);
-	const songs = page.getByRole('main').getByRole('list', { name: `${release.title} tracks` });
-	const ask = songs.getByRole('button', { name: `Request ${missing.title}`, exact: true }).last();
+	const once = tracks[5]!;
+	await page.goto(`/artist/${once.artist_mbid}`);
+	const songs = page.getByRole('main').getByRole('list', { name: 'Popular tracks' });
+	const ask = songs.getByRole('button', { name: `Request ${once.title}`, exact: true });
 	await ask.click();
 	await expect(songs.getByRole('alert')).toHaveText('An earlier shared request is still open.');
 	await expect(songs.getByRole('status')).toHaveCount(0);
@@ -102,7 +103,7 @@ test('a song the member already asked for elsewhere says the earlier request is 
 	expect(await inRow()).toBe(true);
 	await page.setViewportSize({ width: 390, height: 844 });
 	expect(await inRow()).toBe(true);
-	await expect(songs.getByText(missing.title, { exact: true }).last()).toBeVisible();
+	await expect(songs.getByText(once.title, { exact: true })).toBeVisible();
 
 	refusal = 'already available';
 	await ask.click();
@@ -115,7 +116,8 @@ test('a song the member already asked for elsewhere says the earlier request is 
 		localStorage.setItem('nntune.auth.generation.v1', 'another-member');
 		window.dispatchEvent(new StorageEvent('storage', { key: 'nntune.auth.generation.v1' }));
 	});
-	await expect(page.getByRole('alert').filter({ hasText: 'An earlier shared request' })).toHaveCount(0);
+	await expect(songs.getByRole('alert')).toHaveCount(0);
+	await expect(ask).toBeVisible();
 });
 
 test('with songs we don’t have hidden, no surface lists or offers the missing song, even by direct link', async ({ page }) => {
