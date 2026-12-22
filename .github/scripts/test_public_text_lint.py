@@ -1,11 +1,3 @@
-"""Unit tests for public_text_lint.
-
-FIXTURE NOTE: this file holds manufactured violations (fake TOG ids,
-internal hosts, agent handles) to trial the check. It is excluded from the
-lint itself via FIXTURE_EXCLUSIONS in public_text_lint — exact path only,
-no directory or extension exemptions.
-"""
-
 import contextlib
 import io
 import os
@@ -50,8 +42,6 @@ class TestInternalHosts(unittest.TestCase):
         )
 
     def test_sentence_end_punctuation_flags(self):
-        # The most common place for a hostname in prose docs: the end of
-        # a sentence or wrapped in markup. All of these must flag.
         for text in [
             "The control plane lives at ops.acme.internal.",
             "see <ops.acme.internal> for details",
@@ -101,14 +91,10 @@ class TestAgentNames(unittest.TestCase):
         self.assertEqual([], find_violations("set PAPERCLIP_API_URL in the environment"))
 
 class TestHostFixtureExclusions(unittest.TestCase):
-    # SSRF-guard negative tests must name RFC-reserved ranges to assert
-    # rejection. Without a path-scoped exemption those tests are
-    # unmergeable; with a whole-file exemption a real leak there would
-    # be missed. So: internal-host only, exact paths only.
     SSRF_FIXTURE = '"10.0.0.5",\n"http://169.254.169.254/latest/meta-data/"'
 
     def test_exempt_paths_skip_internal_host_only(self):
-        self.assertTrue(HOST_FIXTURE_EXCLUSIONS)  # never an empty bypass
+        self.assertTrue(HOST_FIXTURE_EXCLUSIONS)
         for path in sorted(HOST_FIXTURE_EXCLUSIONS):
             self.assertNotIn("internal-host", rules_for(self.SSRF_FIXTURE, path))
 
@@ -117,8 +103,6 @@ class TestHostFixtureExclusions(unittest.TestCase):
             self.assertIn("tog-id", rules_for("see TOG-23644", path))
 
     def test_exempt_paths_still_flag_other_host_shapes(self):
-        # Only the private-IPv4 pattern is skipped on these paths: a
-        # pasted hostname, control-plane host or UI link must still fail.
         for path in sorted(HOST_FIXTURE_EXCLUSIONS):
             self.assertIn(
                 "internal-host",
@@ -143,9 +127,6 @@ class TestHostFixtureExclusions(unittest.TestCase):
             self.assertIn("agent-name", rules_for("run as paperclip-agent-7", path))
 
 class TestBinaries(unittest.TestCase):
-    # A tracked binary IS public text once merged: NUL bytes must not
-    # hide content, and compiled artifacts must never be tracked at all
-    # (a .pyc once leaked an internal worktree path with CI green).
     NUL_FIXTURE = b"\x00\x01TOG-90000\x00\x02"
 
     def test_nul_bytes_do_not_hide_content(self):
@@ -174,11 +155,6 @@ class TestMechanics(unittest.TestCase):
         self.assertEqual([(2, "tog-id")], lines)
 
     def test_emoji_before_violation_keeps_line_number(self):
-        # The ✅ glyph is bytes E2 9C 85 in UTF-8; scan_path decodes raw
-        # bytes as latin-1, so 0x85 becomes U+0085 (NEL), which
-        # str.splitlines() treats as a line break. Only the bytes ->
-        # latin-1 -> split path pins the split("\n") fix: calling
-        # find_violations on a str passes even with splitlines().
         with tempfile.TemporaryDirectory() as tmp:
             fixture = os.path.join(tmp, "emoji.md")
             with open(fixture, "wb") as fh:
@@ -186,8 +162,6 @@ class TestMechanics(unittest.TestCase):
             self.assertEqual([(3, "tog-id")], scan_path(fixture))
 
 class TestMultiRuleHits(unittest.TestCase):
-    # One hit per rule per line at most: a line matching two rules
-    # yields two hits, the same rule twice on one line yields one.
     def test_one_line_matching_two_rules_yields_two_hits(self):
         hits = find_violations("see TOG-90001 and /NNTUNE/issues/99 here")
         self.assertEqual(2, len(hits))
@@ -203,8 +177,6 @@ class TestArtifactPathEdges(unittest.TestCase):
         self.assertTrue(is_artifact_path("docs\\note.pyo"))
         self.assertTrue(is_artifact_path("docs\\note.pyc"))
         self.assertTrue(is_artifact_path("a\\b\\__pycache__\\x.pyc"))
-        # Non-compiled file under a backslash __pycache__: only passes
-        # when backslashes are normalized before matching.
         self.assertTrue(is_artifact_path("a\\b\\__pycache__\\y.py"))
 
 class TestAnnotationEscaping(unittest.TestCase):
@@ -232,9 +204,6 @@ class TestAnnotationEscaping(unittest.TestCase):
 
 
 class TestTrackedFilesPlumbing(unittest.TestCase):
-    # Pins public_text_lint.py:208-214 (-z/NUL split, empty-drop) and :214
-    # FIXTURE_EXCLUSIONS filtering through the function (not just the
-    # constant membership check above).
     def test_splits_nul_drops_empties_and_excludes_fixtures(self):
         fake_stdout = (
             b"docs/guide.md\x00"
@@ -255,10 +224,44 @@ class TestTrackedFilesPlumbing(unittest.TestCase):
             ["git", "ls-files", "-z"], check=True, capture_output=True
         )
 
+class TestCloudflareAccountSettingForms(unittest.TestCase):
+    ACCOUNT = "aB12" * 8
+
+    def test_flags_the_value_wherever_the_setting_puts_it(self):
+        account = self.ACCOUNT
+        for text in [
+            f"env:\n  CLOUDFLARE_ACCOUNT_ID: >-\n    {account}\n",
+            f"env:\n  CLOUDFLARE_ACCOUNT_ID: |\n    {account}\n",
+            f"env:\n  CLOUDFLARE_ACCOUNT_ID:\n    {account}\n",
+            f'account_id = """\n{account}"""\n',
+            f"account_id = \'\'\'{account}\'\'\'\n",
+            f'env["CLOUDFLARE_ACCOUNT_ID"] = "{account}"\n',
+            f'os.environ.setdefault("CLOUDFLARE_ACCOUNT_ID", "{account}")\n',
+            f'{{"CLOUDFLARE_ACCOUNT_ID": "{account}"}}\n',
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(["cloudflare-account-id"], rules_for(text))
+
+    def test_a_multiline_value_is_reported_on_the_setting_line(self):
+        text = f"a: 1\nCLOUDFLARE_ACCOUNT_ID: >-\n  {self.ACCOUNT}\n"
+        self.assertEqual([(2, "cloudflare-account-id")], find_violations(text))
+
+    def test_placeholders_and_other_ids_are_allowed(self):
+        account = self.ACCOUNT
+        for text in [
+            "env:\n  CLOUDFLARE_ACCOUNT_ID: >-\n    placeholder\n",
+            'account_id = """\nplaceholder"""\n',
+            'env["CLOUDFLARE_ACCOUNT_ID"] = "placeholder"\n',
+            f"env:\n  CLOUDFLARE_ACCOUNT_ID: >-\n    {account}0\n",
+            f"member_account_id: >-\n  {account}\n",
+            f'env["MEMBER_ACCOUNT_ID"] = "{account}"\n',
+            f'record["account_id"] is "{account}"\n',
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual([], find_violations(text))
+
+
 class TestMainDefaultAndSummary(unittest.TestCase):
-    # Pins public_text_lint.py:267 main(["prog"]) default (tracked_files)
-    # path and :293-297 summary counts. Positive controls assert the
-    # hit-count/dict text, not just rule names.
     TWO_RULE_BODY = "see TOG-99 here\nsee /NNTUNE/issues/99 for context\n"
 
     def _run_main(self, argv):
@@ -266,6 +269,32 @@ class TestMainDefaultAndSummary(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             rc = main(argv)
         return rc, buf.getvalue()
+
+    def test_cloudflare_account_locations_are_reported_without_the_id(self):
+        account = "aB12" * 8
+        lines = [
+            f'account_id = "{account}"',
+            f"CLOUDFLARE_ACCOUNT_ID={account}",
+            f"NNTUNE_FIXTURE_R2_ACCOUNT_ID: {account}",
+            f"https://api.cloudflare.com/client/v4/accounts/{account}/workers",
+            f"https://dash.cloudflare.com/{account}/",
+            f"https://bucket.{account}.r2.cloudflarestorage.com/key",
+            f'id = "{account}"',
+            f"member_account_id={account}",
+            f"CLOUDFLARE_ACCOUNT_ID={account}0",
+            f"https://example.org/accounts/{account}/",
+            f"https://{account}.r2.cloudflarestorage.com.example.org",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config")
+            with open(path, "w") as fixture:
+                fixture.write("\n".join(lines))
+            rc, out = self._run_main(["prog", path])
+        self.assertEqual(1, rc)
+        self.assertNotIn(account.lower(), out.lower())
+        self.assertEqual(6, out.count("::error"))
+        for line in range(1, 7):
+            self.assertIn(f"line={line}::public-text: cloudflare-account-id", out)
 
     def test_default_path_scans_tracked_files_and_counts_two_rules(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -280,7 +309,6 @@ class TestMainDefaultAndSummary(unittest.TestCase):
                 rc, out = self._run_main(["prog"])
             tracked.assert_called_once_with()
         self.assertEqual(rc, 1)
-        # Positive control on counts, not just rule names.
         self.assertIn("scanned 1 files", out)
         self.assertIn("0 failed", out)
         self.assertIn("2 hits", out)

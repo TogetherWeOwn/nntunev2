@@ -1,0 +1,106 @@
+<script lang="ts">
+	import type { Snippet } from 'svelte';
+	import Icon from '../design/Icon.svelte';
+	import ContextMenu from '../interactions/ContextMenu.svelte';
+	import { menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
+	import { SORTS, type SortId } from './track-table.js';
+
+	let {
+		playing = false, canPlay = true, playLabel = 'Play', lead, onplay, onpause, onshuffle,
+		saved = false, onsave, saveLabel = 'Save to Your Library', menu = [], extra,
+		query = $bindable(''), sort = $bindable<SortId>('custom'), view = $bindable<'list' | 'compact'>('list'), sorts
+	}: {
+		playing?: boolean; canPlay?: boolean; playLabel?: string; lead?: Snippet; onplay: () => void; onpause?: () => void; onshuffle?: () => void;
+		saved?: boolean; onsave?: () => void; saveLabel?: string; menu?: MenuAction[]; extra?: Snippet;
+		query?: string; sort?: SortId; view?: 'list' | 'compact'; sorts?: readonly SortId[];
+	} = $props();
+
+	let searching = $state(false);
+	let moreMenu = $state.raw<MenuRequest | null>(null);
+	let input = $state<HTMLInputElement>();
+
+	function openSearch() {
+		searching = true;
+		queueMicrotask(() => input?.focus());
+	}
+
+	function sortMenu(): MenuAction[] {
+		return [
+			{ label: 'Sort by', children: (sorts ?? []).map((id) => ({ label: SORTS[id].label, checked: sort === id, run: () => (sort = id) })) },
+			{ label: 'View as', children: [['list', 'List'], ['compact', 'Compact']].map(([id, text]) => ({ label: text, checked: view === id, run: () => (view = id as 'list' | 'compact') })) }
+		];
+	}
+
+	function closeSearch() {
+		if (!query) searching = false;
+	}
+</script>
+
+<div class="actions">
+	{#if lead}
+		<div class="lead">{@render lead()}</div>
+	{:else}
+		<button type="button" class="play" disabled={!canPlay} aria-label={playing ? 'Pause' : playLabel}
+			onclick={() => (playing ? onpause?.() : onplay())}>
+			<Icon name={playing ? 'pause' : 'play'} size={24} />
+		</button>
+	{/if}
+	{#if onshuffle}
+		<button type="button" class="round" aria-label="Shuffle" disabled={!canPlay} onclick={onshuffle}><Icon name="shuffle" size={22} /></button>
+	{/if}
+	{#if onsave}
+		<button type="button" class="round" class:on={saved} aria-label={saveLabel} aria-pressed={saved} onclick={onsave}>
+			<Icon name={saved ? 'heart-filled' : 'heart'} size={22} />
+		</button>
+	{/if}
+	{#if extra}{@render extra()}{/if}
+	{#if menu.length}
+		<button type="button" class="round" aria-label="More options" aria-haspopup="menu"
+			onclick={(event) => (moreMenu = menuAt(event.currentTarget, 'More options', menu))}>
+			<Icon name="more-horizontal" size={22} />
+		</button>
+	{/if}
+
+	{#if sorts}
+		<div class="tools">
+			{#if searching || query}
+				<label class="find">
+					<Icon name="search" size={16} />
+					<input bind:this={input} bind:value={query} type="search" placeholder="Search in list" aria-label="Search in list"
+						onblur={closeSearch} onkeydown={(event) => { if (event.key === 'Escape') { query = ''; searching = false; } }} />
+				</label>
+			{:else}
+				<button type="button" class="round" aria-label="Search in list" onclick={openSearch}><Icon name="search" size={20} /></button>
+			{/if}
+			<button type="button" class="sort" aria-haspopup="menu" onclick={(event) => (moreMenu = menuAt(event.currentTarget, 'Sort and view', sortMenu()))}>
+				{view === 'compact' ? 'Compact' : SORTS[sort].label}<Icon name="chevron-down" size={14} />
+			</button>
+		</div>
+	{/if}
+</div>
+{#if moreMenu}<ContextMenu request={moreMenu} onclose={() => (moreMenu = null)} />{/if}
+
+<style>
+	.actions { display: flex; align-items: center; gap: var(--nt-space-px-16); min-block-size: 3.5rem; }
+	.actions button:is(.play, .round, .sort) { min-block-size: 0; padding: 0; border: 0; background: none; color: var(--nt-fg-muted); font: inherit; cursor: pointer; white-space: nowrap; }
+	.actions button:is(.round, .sort):hover:not(:disabled) { color: var(--nt-fg); }
+	.actions button.play { display: grid; place-items: center; flex: none; inline-size: var(--nt-control-lg); block-size: var(--nt-control-lg); border-radius: 50%; background: var(--nt-accent); color: var(--nt-accent-fg); }
+	.actions button.play:hover:not(:disabled) { color: var(--nt-accent-fg); transform: scale(1.04); }
+	.actions button:disabled { opacity: 0.5; cursor: default; }
+	.actions button.round { display: grid; place-items: center; inline-size: var(--nt-control); block-size: var(--nt-control); border-radius: 50%; }
+	.actions button.round.on { color: var(--nt-accent); }
+	.actions :global(button.pill) { flex: none; min-block-size: var(--nt-control-sm); padding: 0 var(--nt-space-px-16); border: 1px solid var(--nt-fg-muted); white-space: nowrap; border-radius: var(--nt-radius-pill); background: none; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); font-weight: 700; cursor: pointer; }
+	.actions :global(button.pill:hover:not(:disabled)) { border-color: var(--nt-fg); }
+	.actions :global(button.pill:disabled) { opacity: 0.5; cursor: default; }
+	.lead :global(:is(button.ask, .state)) { min-block-size: var(--nt-control-lg); padding-inline: var(--nt-space-px-24); border-radius: var(--nt-radius-pill); font-size: var(--nt-text-base); }
+	.lead :global(button.ask) { border: 0; background: var(--nt-accent); color: var(--nt-accent-fg); }
+	.lead :global(.state) { display: inline-flex; align-items: center; border: 1px solid var(--nt-fg-muted); }
+	.lead :global(.label) { position: static; inline-size: auto; block-size: auto; clip-path: none; }
+	.tools { display: flex; align-items: center; gap: var(--nt-space-px-8); margin-inline-start: auto; }
+	.find { display: flex; align-items: center; gap: var(--nt-space-px-8); padding-inline: var(--nt-space-px-12); border-radius: var(--nt-radius-sm); background: var(--nt-surface-tint-hover); color: var(--nt-fg-muted); }
+	.find input { inline-size: min(14rem, 40vw); min-block-size: 2rem; padding: 0; border: 0; background: none; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); outline: none; }
+	.find:focus-within { outline: 2px solid var(--nt-focus-ring); }
+	.actions button.sort { display: flex; align-items: center; gap: var(--nt-space-px-4); padding-inline: var(--nt-space-px-8); min-block-size: var(--nt-control-sm); font-size: var(--nt-text-sm); }
+	@media (width <= 40rem) { .actions { flex-wrap: wrap; gap: var(--nt-space-px-4); } .tools { gap: var(--nt-space-px-4); } }
+	@media (prefers-reduced-motion: reduce) { .actions button.play:hover:not(:disabled) { transform: none; } }
+</style>

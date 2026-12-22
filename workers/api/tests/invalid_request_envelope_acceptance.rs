@@ -1,69 +1,3 @@
-//! API 400 `invalid_request` as the standard error envelope (tests-only).
-//!
-//! Contract under test: the api Worker's uniform pre-routing rejection
-//! (`handlers::invalid_request`, `workers/api/src/handlers.rs`) must answer
-//! 400 with the standard error envelope (`docs/api-errors.md`, rendered via
-//! `workers/api/src/api_error.rs`):
-//!
-//! ```json
-//! {"code": "invalid_request", "message": "invalid request", "retryable": false}
-//! ```
-//!
-//! with no `set_cookie` and zero raw request-body bytes in the response.
-//! Every caller of that rejection inherits the shape, including:
-//!
-//! - the in-handler oversize gate (`handlers::handle` rejects
-//!   `req.body.len() > MAX_BODY_BYTES` before routing), and
-//! - the Worker-entry dispatch gate (`dispatch_collected` maps
-//!   `CollectedBody::Oversized` / `TransportFailure` to the same rejection
-//!   and invokes no handler).
-//!
-//! Defect pinned here: `invalid_request()` still returns the legacy shape
-//! `{"error":"invalid request"}`, which carries neither `code` nor
-//! `retryable`, and `invalid_request` is not yet in the api Worker's
-//! `api_error` registry (`spec("invalid_request")` falls back to the
-//! 500 `internal_error` generic). The paired build registers the code
-//! (400, `retryable: false`), renders the rejection as that envelope while
-//! keeping the status and the user-facing wording unchanged, and adds
-//! `api` to the `invalid_request` row's owning workers in
-//! `docs/api-errors.md` so the registry/docs sync test stays green.
-//!
-//! Builder notes:
-//!
-//! - This file is acceptance-owned: do not edit it to make the build pass.
-//!   Build on this branch; test corrections come back to the Test Author.
-//! - Pre-existing pins of the legacy body (not this file) contradict the
-//!   envelope contract and must be updated to the envelope shape by the
-//!   paired build; their other assertions (no dispatch, no storage, no
-//!   cookie) stay valid. Verified under the canonical fix: exactly
-//!   11 such tests fail (7 transport + 2 cap-literals + 1 short-read +
-//!   1 pr30), each on its file's single body constant/assertion, while
-//!   the crate's 232 lib tests stay green once the docs row gains `api`:
-//!   `tests/request_body_transport_acceptance.rs` (`REJECT_BODY`),
-//!   `tests/request_body_cap_literals_acceptance.rs` (`REJECT_BODY`),
-//!   `tests/request_body_short_read.rs` (short-read gate body), and
-//!   `tests/pr30_findings_acceptance.rs` (oversized request body).
-//!   The `worker_entry` unit tests that use the legacy string as a
-//!   synthetic *input* fixture (codeless-body log mapping, header
-//!   rendering) do not pin this rejection's output and need no change.
-//! - The body-cap value itself is out of scope here: boundaries are
-//!   spelled against `handlers::MAX_BODY_BYTES`, never a literal.
-//!
-//! RED/GREEN expectation: on the pre-fix tree the envelope and registry
-//! tests below fail by assertion (missing `code`/`retryable`, legacy
-//! `error` key, unregistered code); the status, no-cookie, no-dispatch,
-//! no-raw-body, at-cap, and complete-body controls already pass and must
-//! keep passing after the fix. Everything uses the existing public API,
-//! so RED is an assertion failure, never a compile error.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --locked -p nntune-api --test invalid_request_envelope_acceptance
-//! ```
-//!
-//! Fixtures are synthetic only; no DB, provider, or network is touched.
-
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -79,8 +13,6 @@ use nntune_api::{auth, handlers, session, vault};
 
 const MAX: usize = handlers::MAX_BODY_BYTES;
 const REJECT_STATUS: u16 = 400;
-/// Distinctive marker woven through oversize bodies: it must never appear
-/// in a rejection body (an oversize response echoes no raw request bytes).
 const CANARY: &str = "CANARY-BODY-BYTES-7f3a";
 
 fn canary_body(len: usize) -> Vec<u8> {
@@ -104,9 +36,6 @@ fn block_on<F: Future>(future: F) -> F::Output {
     panic!("deterministic fake unexpectedly awaited external work");
 }
 
-/// The rejection body, parsed. Every envelope assertion works on the
-/// parsed value so a formatting-only difference (key order, spacing)
-/// cannot mask a shape change or fake one.
 fn assert_invalid_request_envelope(response: &handlers::Response, context: &str) {
     assert_eq!(
         response.status, REJECT_STATUS,
@@ -153,14 +82,6 @@ fn assert_invalid_request_envelope(response: &handlers::Response, context: &str)
     );
 }
 
-// --- In-handler oversize gate (`handlers::handle`) ------------------------------
-// Defense in depth behind the Worker entry: the handler re-checks
-// `req.body.len()` itself and answers through `invalid_request()`, so this
-// path pins that function's output directly.
-
-/// Store fake that must never be touched: the oversize gate answers before
-/// routing and `GET /healthz` answers before any store, mailer, DNS, or
-/// dialer work, so any call is a test bug.
 struct UnreachableStore;
 
 macro_rules! unreachable_store {
@@ -273,8 +194,6 @@ fn handle(body: Vec<u8>) -> handlers::Response {
 
 #[test]
 fn handler_gate_still_passes_exactly_at_cap() {
-    // Control: the envelope change must not move the boundary. An at-cap
-    // body passes the size gate and routes normally.
     let response = handle(vec![0x61; MAX]);
     assert_eq!(
         response.status, 200,
@@ -283,8 +202,6 @@ fn handler_gate_still_passes_exactly_at_cap() {
     );
     assert_eq!(response.body, r#"{"build_sha":"unknown","ok":true}"#);
 }
-
-// --- Worker-entry dispatch gate (`dispatch_collected`) -------------------------
 
 fn template_request() -> handlers::Request {
     handlers::Request {
@@ -323,8 +240,6 @@ fn dispatch_rejection(collected: CollectedBody) -> handlers::Response {
 
 #[test]
 fn transport_failure_dispatch_gate_answers_the_same_envelope() {
-    // Both non-Complete outcomes share `invalid_request()`: the gate can
-    // never drift into two rejection shapes.
     let oversized = dispatch_rejection(CollectedBody::Oversized);
     let transport = dispatch_rejection(CollectedBody::TransportFailure);
     assert_invalid_request_envelope(&transport, "dispatch gate (transport failure)");
@@ -337,8 +252,6 @@ fn transport_failure_dispatch_gate_answers_the_same_envelope() {
 
 #[test]
 fn complete_body_still_dispatches_through_the_gate() {
-    // Control: only the rejection shape changes. A complete body still
-    // reaches the handler exactly once and its response passes through.
     let calls = Rc::new(Cell::new(0usize));
     let seen = Rc::clone(&calls);
     let response = block_on(dispatch_collected(
@@ -362,8 +275,6 @@ fn complete_body_still_dispatches_through_the_gate() {
     assert_eq!(response.status, 200);
     assert_eq!(response.body, r#"{"body_len":11}"#);
 }
-
-// --- End-to-end oversize mapping (`collect_body` -> gate) -----------------------
 
 struct FakeStream {
     chunks: VecDeque<Vec<u8>>,
@@ -412,9 +323,6 @@ fn declared_oversize_maps_to_the_envelope_without_reading_the_body() {
 
 #[test]
 fn chunked_oversize_maps_to_the_envelope_and_echoes_no_raw_bytes() {
-    // The oversize bytes are actually pulled here (no declared length),
-    // so this is the case where an echo could happen: the canary woven
-    // through the chunk must not survive into the response.
     let (stream, _polls) = FakeStream::one_chunk(canary_body(MAX + 1));
     let collected = block_on(collect_body(None, BodySource::Stream(stream)));
     assert_eq!(collected, CollectedBody::Oversized);

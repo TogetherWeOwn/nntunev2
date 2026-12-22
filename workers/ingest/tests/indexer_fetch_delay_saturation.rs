@@ -1,29 +1,3 @@
-//! Hostile indexer-fetch chunk delays time out (saturating elapsed).
-//!
-//! Tests-only pin of the current `fetch_indexer` timeout clock: connect +
-//! chunk `delay_ms` values accumulate with `saturating_add` against
-//! `FetchConfig::timeout_ms`, so a hostile `u64::MAX` delay (or two
-//! mid-size delays whose true sum overflows `u64`) saturates to `u64::MAX`
-//! and aborts with [`FetchRejection::Timeout`] instead of wrapping to a
-//! small elapsed value and returning partial bytes as success.
-//!
-//! - single chunk with `delay_ms: u64::MAX` yields
-//!   `Err(FetchRejection::Timeout)`;
-//! - two `2^63` chunks under `timeout_ms: u64::MAX` (true sum `2^64`,
-//!   one past the budget) likewise time out — a `wrapping_add` clock
-//!   would fold to `0` and succeed;
-//! - small-delay control returns the body.
-//!
-//! Standalone suite with its own `FakeTransport`/`FakeDns`: no real
-//! network, no DNS, no Cloudflare bindings. Implementation stays
-//! untouched.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --locked -p nntune-ingest --test indexer_fetch_delay_saturation
-//! ```
-
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -85,8 +59,6 @@ fn chunk(delay_ms: u64, bytes: &[u8]) -> BodyChunk {
     }
 }
 
-/// One hostile chunk carrying `u64::MAX` ms must time out, never succeed
-/// with (partial) bytes.
 #[test]
 fn single_max_chunk_delay_times_out() {
     let dns = FakeDns::public();
@@ -104,10 +76,6 @@ fn single_max_chunk_delay_times_out() {
     assert_eq!(err.http_status(), 504);
 }
 
-/// Two mid-size (`2^63`) chunks whose true sum (`2^64`) exceeds a
-/// `u64::MAX` budget time out via saturation. A wrapping clock would fold
-/// the sum to `0` and return success, so this fails under a
-/// `saturating_add` -> `wrapping_add` mutation.
 #[test]
 fn two_mid_size_chunk_delays_saturating_sum_times_out() {
     let dns = FakeDns::public();

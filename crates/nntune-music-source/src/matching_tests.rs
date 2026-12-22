@@ -1,6 +1,3 @@
-//! Table tests over mirror-shaped rows (`mb_release`/`mb_track`,
-//! `mb_recording`, `mb_recording_isrc`). Synthetic MBIDs and codes.
-
 use super::*;
 use crate::{Isrc, SourceId, SourceTrack, Upc};
 
@@ -78,7 +75,6 @@ fn review(reasons: &[ReviewReason]) -> MatchOutcome {
 
 type Case = (&'static str, SourceTrack, MbEvidence, MatchOutcome);
 
-/// Every case must hold for its evidence in both orders, nested lists too.
 fn check(cases: Vec<Case>) {
     for (name, src, evidence, want) in cases {
         assert_eq!(match_track(&src, &evidence), want, "{name}");
@@ -244,7 +240,6 @@ fn matcher_table_artist_title() {
 #[test]
 fn reason_codes_are_stable_and_unique() {
     use ReviewReason::*;
-    // These strings are persisted by the fulfilment queue: never change one.
     #[rustfmt::skip]
     let all = [
         (NoCandidate, "no_candidate"),
@@ -267,4 +262,117 @@ fn reason_codes_are_stable_and_unique() {
         MatchBasis::ArtistTitleLength.as_str(),
         "artist_title_length"
     );
+}
+
+#[test]
+fn edition_labels_drop_from_an_album_title_and_nothing_else() {
+    for (source, mirror) in [
+        ("thank u, next (Edited)", "thank u, next"),
+        ("thank u, next (Explicit)", "thank u, next"),
+        (
+            "Eternal Atake (Deluxe) - LUV vs. The World 2",
+            "Eternal Atake - LUV vs. The World 2",
+        ),
+        ("Abbey Road - Remastered 2019", "Abbey Road"),
+        ("Rumours [Expanded Edition]", "Rumours"),
+        (
+            "Thriller (25th Anniversary Edition) (Bonus Track Version)",
+            "Thriller",
+        ),
+    ] {
+        assert_eq!(without_edition(source), mirror, "{source}");
+    }
+    for title in [
+        "Clean (Live)",
+        "(Deluxe)",
+        "Songs - Of Experience",
+        "Mask (arcade version)",
+    ] {
+        assert_eq!(without_edition(title), title.trim(), "{title}");
+    }
+}
+
+fn zama(disc: u32, no: u32, title: &str, ms: u32) -> SourceTrack {
+    SourceTrack {
+        artist: "Die Antwoord".into(),
+        title: title.into(),
+        disc_number: Some(disc),
+        track_number: Some(no),
+        duration_ms: Some(ms),
+        ..source()
+    }
+}
+
+fn listed(no: u32, title: &str, ms: u32) -> MbListedTrack {
+    MbListedTrack {
+        medium_no: 1,
+        track_no: no,
+        recording_mbid: format!("bbbbbbbb-0000-4000-8000-{no:012}"),
+        title: title.into(),
+        length_ms: Some(ms),
+    }
+}
+
+fn zama_release() -> MbTracklist {
+    MbTracklist {
+        release_mbid: REL_A.into(),
+        artist: "Die Antwoord".into(),
+        tracks: vec![
+            listed(1, "STIEK UIT", 204_000),
+            listed(2, "UGLY BOY", 190_000),
+        ],
+    }
+}
+
+fn zama_album() -> Vec<SourceTrack> {
+    vec![
+        zama(1, 1, "Stiek Uit", 204_000),
+        zama(1, 2, "UGLY BOY", 190_900),
+    ]
+}
+
+#[test]
+fn a_whole_tracklist_confirms_a_release_with_no_isrcs() {
+    assert!(tracklist_confirms(&zama_album(), &zama_release()));
+    let mut cases: Vec<(&str, Vec<SourceTrack>)> = Vec::new();
+    cases.push(("a missing track", zama_album()[..1].to_vec()));
+    let mut extra = zama_album();
+    extra.push(zama(1, 3, "BONUS", 100_000));
+    cases.push(("an extra track", extra));
+    let mut moved = zama_album();
+    moved[1].track_number = Some(3);
+    cases.push(("a moved position", moved));
+    let mut twice = zama_album();
+    twice[1].track_number = Some(1);
+    cases.push(("one position twice", twice));
+    let mut title = zama_album();
+    title[1].title = "UGLY GIRL".into();
+    cases.push(("another title", title));
+    let mut far = zama_album();
+    far[1].duration_ms = Some(193_000);
+    cases.push(("a length 3 s off", far));
+    let mut unknown = zama_album();
+    unknown[1].duration_ms = None;
+    cases.push(("an unknown length", unknown));
+    let mut artist = zama_album();
+    artist[1].artist = "Someone Else".into();
+    cases.push(("another artist", artist));
+    for (name, album) in cases {
+        assert!(!tracklist_confirms(&album, &zama_release()), "{name}");
+    }
+    let mut unlisted = zama_release();
+    unlisted.tracks.clear();
+    assert!(!tracklist_confirms(&[], &unlisted));
+}
+
+#[test]
+fn a_recording_is_the_source_track_at_its_release_position() {
+    let release = zama_release();
+    let album = zama_album();
+    let second = release.tracks[1].recording_mbid.as_str();
+    assert_eq!(
+        track_of_recording(&album, &release, second).map(|t| t.title.as_str()),
+        Some("UGLY BOY")
+    );
+    assert!(track_of_recording(&album, &release, "cccccccc-0000-4000-8000-000000000001").is_none());
 }

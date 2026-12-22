@@ -1,17 +1,9 @@
-//! Artifact validation wiring: the runtime validates the Container
-//! result before fetching, verifies fetched bytes before persisting,
-//! and skips the fetch entirely for terminal `untranscodable`.
-//!
-//! `runtime` compiles only for `wasm32`, so these pins read its
-//! source (normalised) instead of calling it.
-
 const RUNTIME_RS: &str = include_str!("../src/runtime.rs");
 
 fn normalized() -> String {
     RUNTIME_RS.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Source slice of one `async fn` (up to the next `async fn`).
 fn fn_slice(name: &str) -> String {
     let text = normalized();
     let start = text

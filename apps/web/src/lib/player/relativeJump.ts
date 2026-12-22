@@ -1,7 +1,6 @@
 import { formatDuration } from '../format.js';
 import { seekable } from './absoluteSeek.js';
 
-/** Seconds moved by one Back/Forward activation. */
 export const RELATIVE_JUMP_SECONDS = 10;
 
 export type JumpDirection = 'back' | 'forward';
@@ -14,7 +13,6 @@ export type JumpOutcome =
 
 type JumpMedia = Pick<HTMLMediaElement, 'currentTime' | 'duration' | 'seekable'> & Partial<Pick<HTMLMediaElement, 'error'>>;
 
-// Readback slack for float/quantised positions, as in the restart readback.
 const TOLERANCE = 0.05;
 
 function seekableCovers(ranges: TimeRanges, target: number): boolean {
@@ -28,14 +26,6 @@ function seekableCovers(ranges: TimeRanges, target: number): boolean {
 	return false;
 }
 
-/**
- * Move native media by the fixed step, clamped to [0, duration]. Media
- * without a finite positive duration, a finite position, or a native
- * seekable range covering the target is unavailable and left untouched (a
- * source served without range support reports only [0, 0]). Success needs
- * readback at the target. Never plays or loads, so paused/playing intent is
- * unchanged.
- */
 export function jumpMedia(
 	media: JumpMedia & { readonly seeking?: boolean }, direction: JumpDirection, matches: () => boolean = () => true, assigned?: () => void,
 	seconds = RELATIVE_JUMP_SECONDS, onSystemUnavailable?: () => void, landed?: (target: number, duration: number, observed: number) => void
@@ -85,7 +75,6 @@ export function jumpMedia(
 	return { kind: 'jumped', target, clamped: target !== raw };
 }
 
-/** Polite status text; only a jump that happened is described as one. */
 export function describeJump(direction: JumpDirection, outcome: JumpOutcome, seconds = RELATIVE_JUMP_SECONDS): string {
 	const back = direction === 'back';
 	const word = back ? 'Back' : 'Forward';

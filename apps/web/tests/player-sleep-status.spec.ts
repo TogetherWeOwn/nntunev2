@@ -1,21 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-/**
- * Protected test-first human-UX contract; do not edit this or neighboring suites.
- * Existing comfort/transport hooks remain unchanged. ONE additive DOM seam:
- * `sleep-timer-remaining` is visible text showing remaining m:ss / h:mm:ss
- * (ceil fractional seconds, never negative), end-of-track, or N tracks remaining.
- * It has no live ancestor/descendant. Existing sleep-timer-status stays polite
- * and announces meaningful transitions, not elapsed seconds. Input errors are
- * visible, associated by aria-describedby/aria-errormessage and actionable; no
- * exact error wording, new validation helper or refresh implementation is pinned.
- *
- * Only native media I/O is stubbed. Playwright's clock drives real Date/timers;
- * jump-without-ticks + visibility tests background resync, not the old offset
- * hook. No providers, persistence fixture, production, OS IME or real-decoder
- * claims. IDs SLP-Bxx are stable. Test-only timer instrumentation accepts timeout,
- * interval or animation-frame refresh; callbacks can be replayed after cleanup.
- */
 type Task = { kind: 'interval' | 'timeout' | 'frame'; fire: () => void; callback: TimerHandler };
 type Probe = {
 	plays: number;
@@ -40,7 +24,7 @@ async function boot(page: Page) {
 	await page.route('**/*', (route) => {
 		const url = new URL(route.request().url());
 		if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') return route.abort();
-		if (url.pathname === '/api/demo/audio') return; // media intentionally pending
+		if (url.pathname === '/api/demo/audio') return;
 		return route.continue();
 	});
 	await page.addInitScript(() => {
@@ -91,10 +75,6 @@ async function boot(page: Page) {
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
 	await page.evaluate(() => {
 		const p = (window as unknown as ProbeWindow).__sleepStatus;
-		// Existing framework one-shot tasks (e.g. app-version polling) belong
-		// to the document, not this feature. Follow their callback identity if
-		// rescheduled; never replay them as stale sleep callbacks. Existing
-		// intervals include the real sleep authority and remain under test.
 		p.background = new Set([...p.tasks.values()].filter((task) => task.kind === 'timeout').map((task) => task.callback));
 	});
 	return errors;
@@ -127,8 +107,6 @@ async function order(page: Page) {
 	return page.getByTestId('queue-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-track-id')));
 }
 async function visibleRemaining(page: Page, pattern: RegExp) {
-	// Missing new presentation is an explicit assertion failure, not a missing
-	// method/selector action that prevents testing existing pause/queue controls.
 	await expect.soft.poll(async () => (await remaining(page).allTextContents()).join(' '), {
 		message: 'Show truthful remaining sleep state, separately from announcements', timeout: 700
 	}).toMatch(pattern);
@@ -150,7 +128,6 @@ async function feedback(input: Locator, kind: 'minutes' | 'tracks') {
 }
 async function noFeedback(input: Locator, staleDescription = '') {
 	expect(await input.getAttribute('aria-invalid')).not.toBe('true');
-	// Guidance may remain, but the old associated error may not remain visible.
 	const messages = await input.evaluate((el) => {
 		const ids = `${el.getAttribute('aria-describedby') ?? ''} ${el.getAttribute('aria-errormessage') ?? ''}`.trim().split(/\s+/);
 		return ids.flatMap((id) => {
@@ -231,7 +208,7 @@ test('SLP-B04 visibility resync skips missed ticks, clamps and pauses exactly on
 	await visibility(page, 'hidden');
 	await page.clock.setSystemTime(new Date(epoch.getTime() + 75_000));
 	await visibility(page, 'visible');
-	await page.clock.runFor(1_000); // at most one ordinary refresh, not 76 missed ticks
+	await page.clock.runFor(1_000);
 	await visibleRemaining(page, /\b0:44\b/);
 	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
 	await visibility(page, 'hidden');

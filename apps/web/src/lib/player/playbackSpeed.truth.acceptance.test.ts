@@ -7,38 +7,6 @@ import {
 	parsePlaybackSpeed
 } from './playbackSpeed.js';
 
-/**
- * Test-Author owned RED acceptance for rate truth: the speed state, the
- * displayed selection and the persisted preference must agree with the rate
- * the media element actually plays. The Builder implements
- * `playbackSpeed.ts` (and the demo player wiring) to satisfy this file and
- * must not edit it.
- *
- * Sibling `playbackSpeed.acceptance.test.ts` pins the existing export shapes,
- * range, key and no-audio/fail-soft behavior; this file only refines what
- * "effective" means and must stay compatible with every passing assertion
- * there. Stable case IDs: RATETRUTH-U01..U12.
- *
- * LOCKED VERIFICATION CONTRACT (refines `createPlaybackSpeed`):
- * - `set(rate)` clamps the request, writes it to the current element when one
- *   exists, then reads the element back. A finite readback becomes the
- *   current rate (clamped into range) and is persisted, even when the media
- *   rejected or clamped the request: the stored value is the verified actual
- *   rate, never an unapplied request.
- * - When the media write throws, the readback throws, or the readback is
- *   non-finite, `set` keeps the previous current rate, leaves storage
- *   untouched, returns the previous rate and never throws.
- * - `apply()` follows the same rule for a swapped-in element: a valid
- *   readback reconciles current state and persistence to the actual rate; a
- *   throwing setter, throwing getter or non-finite reading retains the
- *   previous rate, leaves storage untouched and never throws.
- * - Without an audio element, `set`/`apply` keep the sibling-pinned behavior
- *   (clamp, persist the effective rate, return it, never throw).
- * - The storage key, schema (`String(rate)`), supported range [0.5, 2] and
- *   1x default are unchanged. Valid stored values (including non-preset 1.3)
- *   are never snapped to presets.
- */
-
 type RateHolder = { playbackRate: number };
 
 function fakeStorage(initial: Record<string, string> = {}) {
@@ -64,19 +32,15 @@ function throwingStorage() {
 	};
 }
 
-/** Media that silently ignores every write: reads always return the old rate. */
 function rejectingAudio(rate = 1): RateHolder {
 	return Object.defineProperty({} as RateHolder, 'playbackRate', {
 		configurable: true,
 		enumerable: true,
 		get: () => rate,
-		set: (_value: number) => {
-			// The request is rejected: the actual rate never moves.
-		}
+		set: (_value: number) => {}
 	});
 }
 
-/** Media whose setter throws (detached or restricted element). */
 function throwingSetterAudio(rate = 1): RateHolder {
 	return Object.defineProperty({} as RateHolder, 'playbackRate', {
 		configurable: true,
@@ -88,15 +52,12 @@ function throwingSetterAudio(rate = 1): RateHolder {
 	});
 }
 
-/** Media that reports a non-finite reading despite accepting writes. */
 function nonfiniteGetterAudio(reading: number): RateHolder {
 	return Object.defineProperty({} as RateHolder, 'playbackRate', {
 		configurable: true,
 		enumerable: true,
 		get: () => reading,
-		set: (_value: number) => {
-			// Accepted, but the native reading is unusable.
-		}
+		set: (_value: number) => {}
 	});
 }
 

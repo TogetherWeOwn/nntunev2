@@ -2,14 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiClient, ApiError } from './client.js';
 
-/**
- * Test Author-owned companion to auth-journey-lifecycle.spec.ts.
- * Public contract: these five auth methods accept an optional trailing caller
- * AbortSignal, without changing their existing payload/result/deadline contract.
- * Reflect.apply lets the baseline RUN and fail behaviorally when it ignores the
- * added argument, rather than failing the typecheck on the missing overload.
- * No reauthentication, magic redemption, or session-policy changes are requested.
- */
 const LOGIN_FINISH = {
 	challenge: 'Y2hhbGxlbmdl',
 	credentialId: 'AQ',

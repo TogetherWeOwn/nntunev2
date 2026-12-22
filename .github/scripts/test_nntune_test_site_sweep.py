@@ -141,3 +141,41 @@ class PlanetScaleSweep(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 site.main(args)
         connect.assert_not_called()
+
+    @patch.object(site, "connect")
+    def test_empty_cloudflare_token_stops_before_any_provider_call(self, connect):
+        for token in ("", "  \n"):
+            with patch.dict(site.os.environ, {"CLOUDFLARE_API_TOKEN": token, "CLOUDFLARE_ACCOUNT_ID": "acct"}):
+                with self.assertRaises(site.MissingCredential) as raised:
+                    site.main(["--apply"])
+            message = site.missing_credential_exit(raised.exception)
+            self.assertIn("CLOUDFLARE_API_TOKEN is empty", message)
+            self.assertNotIn("acct", message)
+        connect.assert_not_called()
+
+
+class RefusedConnection(unittest.TestCase):
+    def failing(self, reason):
+        failure = site.ApplyError("psql failed")
+        failure.reason = reason
+        return failure
+
+    def test_only_a_failed_first_connection_is_retried(self):
+        sleeps = []
+        with patch.object(site, "apply_psql", side_effect=[
+                self.failing("connect-too-many-connections"), self.failing("connect-refused"), "t\n"]) as run:
+            self.assertEqual(site.psql({}, "SELECT 1", sleep=sleeps.append), "t\n")
+        self.assertEqual((run.call_count, sleeps), (3, [2, 4]))
+        # An SQL error, a lost session or bad credentials ran a statement or can never succeed: never repeat them.
+        for reason in ("sql-error", "connection-lost", "connect-auth", None):
+            with patch.object(site, "apply_psql", side_effect=self.failing(reason)) as run:
+                with self.assertRaises(site.ApplyError):
+                    site.psql({}, "SELECT 1", sleep=lambda _: None)
+            self.assertEqual(run.call_count, 1)
+
+    def test_a_refusal_that_outlasts_the_wait_is_reported_with_its_class(self):
+        with patch.object(site, "apply_psql", side_effect=self.failing("connect-too-many-connections")) as run:
+            with self.assertRaises(site.ApplyError) as caught:
+                site.psql({}, "SELECT 1", sleep=lambda _: None)
+        self.assertEqual((run.call_count, caught.exception.reason), (len(site.RETRY_DELAYS) + 1, "connect-too-many-connections"))
+

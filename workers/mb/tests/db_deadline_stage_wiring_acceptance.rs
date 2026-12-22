@@ -1,54 +1,12 @@
-//! Acceptance wiring pins: the Postgres repository must actually USE the
-//! deadline/stage seam specified in `db_deadline_stage_acceptance.rs`.
-//!
-//! This file deliberately references no new library API, so it compiles
-//! and fails by assertion on the pre-change baseline (genuine RED, not a
-//! missing-symbol compile error), and keeps passing only while the
-//! production call sites stay wired:
-//!
-//! - the Hyperdrive `connect_raw` future and every repository query
-//!   (`lookup`, `search`, and both `release_recordings` queries) run
-//!   under `with_db_deadline` — exactly five call sites in the HTTP
-//!   layer, each fed by `Self::db_budget()` (itself drawn from the
-//!   `DB_OPERATION_DEADLINE_MS` default); `connect` keeps ONE deadline
-//!   covering `connect_raw` + the driver spawn + `SET statement_timeout`;
-//! - driver/connect failures are staged (`RepoStage::Connect`, exactly 5
-//!   setup sites in `connect`), row decoding failures are
-//!   `RepoStage::Decode` (exactly 22: entity 11 + recording 6 + search
-//!   hit 5), query failures are `RepoStage::Query` (exactly 4), and no
-//!   unit-shaped `RepoError` construction survives in production code;
-//! - exactly three `self.emit_db_failed(err.stage())` calls exist, one in
-//!   each of `lookup` / `search` / `release_recordings`, emitting the
-//!   `mb.db.failed` event through the shared `DB_FAILED_EVENT` /
-//!   `db_failed_fields` seam (the behavioral suite pins the rendered
-//!   line; this file pins that production emits via that seam, inside
-//!   the HTTP layer where the trace id lives);
-//! - `workers/mb/README.md` documents the deadline and the staged
-//!   failure line instead of the old unlabelled "generic 500" story.
-//!
-//! Sensitivity (each verified to turn this suite red): deleting the
-//! `search` emit, flipping the five `hit_from_row` Decode stages to
-//! Query, or inflating one call-site budget away from `db_budget`.
-//!
-//! Protected acceptance file: the implementing change must pass it
-//! unchanged. Standalone integration target: no existing suite is edited.
-
 const LIB_RS: &str = include_str!("../src/lib.rs");
 const README: &str = include_str!("../README.md");
 
-/// Production source with every `#[cfg(test)]` module removed, so literals
-/// inside tests can never satisfy these pins.
 fn production_source() -> String {
     let mut out = String::new();
     let rest = LIB_RS;
     match rest.split_once("#[cfg(test)]") {
         Some((head, tail)) => {
             out.push_str(head);
-            // Skip to the end of the test module: the next top-level
-            // `#[cfg(test)]` or end of file. Test modules in this file
-            // are the trailing items, so dropping the remainder after
-            // the first test module is the established slice used by
-            // the in-module build-sha pin.
             let _ = tail;
         }
         None => {
@@ -66,9 +24,6 @@ fn http_layer_source() -> String {
     http.to_string()
 }
 
-/// Source slice from the `start` marker (inclusive) to the `end` marker
-/// (exclusive), so per-site pins cannot be satisfied by a neighboring
-/// function. Both markers must exist exactly once in the HTTP layer.
 fn slice_between<'a>(http: &'a str, start: &str, end: &str) -> &'a str {
     let s = http
         .find(start)
@@ -83,11 +38,6 @@ fn slice_between<'a>(http: &'a str, start: &str, end: &str) -> &'a str {
 #[test]
 fn every_connect_and_query_call_site_uses_the_deadline_helper() {
     let http = http_layer_source();
-    // One for `connect_raw` (covering the driver spawn + SET
-    // statement_timeout under the same deadline), one each for the
-    // lookup and search queries, and two for release_recordings
-    // (existence check + recordings list): each operation gets its own
-    // budget, started before dispatch.
     let call_sites = http.matches("with_db_deadline(").count();
     assert!(
         call_sites == 5,
@@ -111,8 +61,6 @@ fn every_connect_and_query_call_site_uses_the_deadline_helper() {
         "premise: the Hyperdrive connect_raw call site must still exist"
     );
 
-    // Per-site: connect keeps ONE deadline covering connect_raw + the
-    // driver spawn + SET statement_timeout.
     let connect = slice_between(&http, "async fn connect(", "impl MbRepo for PgRepo");
     assert!(
         connect.contains("connect_raw"),
@@ -141,7 +89,6 @@ fn every_connect_and_query_call_site_uses_the_deadline_helper() {
          found {connect_ms}"
     );
 
-    // Per-site: each repository function carries its own deadline call.
     let lookup = slice_between(&http, "async fn lookup(", "async fn search(");
     let lookup_deadlines = lookup.matches("with_db_deadline(").count();
     assert!(
@@ -180,8 +127,6 @@ fn every_connect_and_query_call_site_uses_the_deadline_helper() {
          found {release_budgeted}"
     );
 
-    // No ad-hoc Duration budget outside db_budget: both Duration
-    // spellings in the HTTP layer live in the db_budget definition.
     let db_budget = slice_between(&http, "fn db_budget()", "fn emit_db_failed");
     let total_duration = http.matches("Duration").count();
     assert!(
@@ -228,9 +173,6 @@ fn production_failures_are_staged_and_no_unit_repo_error_survives() {
         "deadline expiry must surface as the Timeout stage"
     );
 
-    // Per-site staging: all Connect labels live in connect, each query
-    // site stages its own driver failure as Query, and the search-hit
-    // decoder keeps its five Decode labels.
     let connect = slice_between(&http, "async fn connect(", "impl MbRepo for PgRepo");
     let connect_in_connect = connect.matches("RepoStage::Connect").count();
     assert!(
@@ -321,7 +263,6 @@ fn readme_documents_the_deadline_and_staged_failure_line() {
     );
 }
 
-/// Tiered search (Rank 157): the wasm-only path must set each floor.
 #[test]
 fn search_sets_each_tier_floor_inside_a_bounded_read_only_transaction() {
     let http = http_layer_source();

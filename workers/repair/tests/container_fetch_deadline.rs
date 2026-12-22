@@ -1,105 +1,8 @@
-//! Both Container fetch sites are bounded by one 10 s deadline.
-//!
-//! PROTECTED acceptance spec: the implementation is built against this
-//! file; this file is never edited to match an implementation.
-//!
-//! Gap under test (`workers/repair/src/runtime.rs`):
-//!
-//! - `stage_input` awaits `container.fetch_request(request)` and then
-//!   `response.bytes()` with no deadline;
-//! - `container_json` (the `/health`, `/cleanup` and `/repair`
-//!   exchanges) awaits `port.fetch_request(request)` and then
-//!   `response.bytes()` with no deadline.
-//!
-//! A hung or trickling Container therefore pends each call until some
-//! coarse outer timeout, holding the job's Durable Object. The only
-//! `Delay` in the file today is the 500 ms `/health` pacing sleep in
-//! `container_port`, which bounds nothing.
-//!
-//! Contract the implementation must provide:
-//!
-//! - One named knob, next to `HEALTH_ATTEMPTS`:
-//!   `const CONTAINER_FETCH_DEADLINE_MS: u64 = 10_000;`
-//!   (the `*_MS: u64` shape the sibling ingest MB deadline uses).
-//!   Both sites arm from this constant only — no inline
-//!   `from_millis(10_000)` / `from_secs(10)` copies — so the budget is
-//!   overridable in exactly one place.
-//! - At EACH site the deadline is armed BEFORE the fetch is issued
-//!   and spans headers AND the body handling as one total: race the
-//!   fetch against a `Delay::from(
-//!   Duration::from_millis(CONTAINER_FETCH_DEADLINE_MS))` future
-//!   (the codebase `std::future::poll_fn` race, deadline polled
-//!   first, or a `select`), either inline at the site or in one
-//!   shared helper both sites call. Partial progress never re-arms
-//!   it, and a body still incomplete at expiry fails whole.
-//!   `stage_input` never reads its PUT reply (it cancels the
-//!   unread body after the race); `container_json` reads its
-//!   streamed reply under the same deadline.
-//! - Expiry maps to the EXISTING `ApiFault::new(502,
-//!   "container_unavailable")` each site already returns for a
-//!   failed fetch. No new fault code (`container_timeout`,
-//!   `deadline_exceeded`, ...) may be introduced.
-//! - The timer is a pinned local future dropped on every exit path
-//!   (success, transport error, expiry): no leaked, forgotten or
-//!   spawned timers.
-//!
-//! Scoped follow-up semantics, now pinned per site (not just the flat
-//! 10 s shape above):
-//!
-//! - Each site derives a `budget_ms` and arms exactly one
-//!   `Duration::from_millis(budget_ms)` from it — never
-//!   `from_secs(budget_ms)`, which would be 1000x the budget.
-//! - `container_json` selects the budget by path: `path == "/repair"`
-//!   arms `CONTAINER_REPAIR_DEADLINE_MS` (`150_000`, covering the
-//!   Container's 120 s par2 budget), every other path keeps
-//!   `CONTAINER_FETCH_DEADLINE_MS`.
-//! - `stage_input` and `fetch_output` scale with transfer size atop
-//!   the 10 s base (`size.saturating_div(1024)` ms, a ~1 MB/s floor)
-//!   so a large healthy transfer is not expired mid-stream.
-//! - `stage_input` never reads its reply body: it cancels the
-//!   streamed body (`let _ = stream.cancel();`, the result ignored)
-//!   after the fetch race, so no drain transport error can override
-//!   the verdict — only the fetch race itself (expiry or transport
-//!   failure) fails as 502, and a stored 201 and a known 400/413
-//!   keep their mapping.
-//! - `container_json` reads its reply as a raced stream: chunks via
-//!   `.stream()` (`while let Some(chunk) = stream.next().await`)
-//!   aborted past `MAX_RESULT_BYTES` as 502, under the same
-//!   deadline — never a whole-body `.bytes()` collect.
-//! - `fetch_output` races BOTH its Container fetch and the relaying
-//!   R2 put against that one armed deadline; its output never passes
-//!   through `.bytes()`.
-//!
-//! Out of scope: the result-byte cap values and the 500 ms
-//! health-pacing sleep (all unchanged).
-//!
-//! Why source text: `runtime` compiles only for `wasm32`, so a native
-//! integration target cannot call it; the pins read `runtime.rs` via
-//! `include_str!` with comments and string literals stripped
-//! (string-aware, so `"http://container/..."` URLs and comments
-//! mentioning a deadline can neither satisfy nor break a pin), the
-//! same technique as `health_budget_literals_acceptance`. This suite
-//! therefore proves the wiring shape, not wasm behaviour; it does
-//! not prove the Container was not mutated by a timed-out request.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --locked --manifest-path workers/repair/Cargo.toml \
-//!     -p nntune-repair --test container_fetch_deadline
-//! ```
-
-/// `runtime.rs` source, read as text (the module is
-/// `cfg(target_arch = "wasm32")` and unreachable from native tests).
 const RUNTIME_RS: &str = include_str!("../src/runtime.rs");
 
 const DEADLINE_CONST: &str = "CONTAINER_FETCH_DEADLINE_MS";
 const RACE_TOKENS: [&str; 4] = ["poll_fn", "select!", "future::select", ".select("];
 
-/// Blank out comments and string/char literal contents, preserving
-/// newlines. String-aware: `//` inside a string literal (e.g. a
-/// `"http://container/..."` URL) does not start a comment, and a
-/// token mentioned only in a comment or string cannot satisfy a pin.
 fn strip_comments_and_strings(src: &str) -> String {
     let chars: Vec<char> = src.chars().collect();
     let mut out: Vec<char> = Vec::with_capacity(chars.len());
@@ -108,7 +11,6 @@ fn strip_comments_and_strings(src: &str) -> String {
         let c = chars[i];
         let next = chars.get(i + 1).copied().unwrap_or('\0');
         if c == '/' && next == '/' {
-            // Line comment: blank to (but not including) the newline.
             while i < chars.len() && chars[i] != '\n' {
                 out.push(' ');
                 i += 1;
@@ -134,7 +36,6 @@ fn strip_comments_and_strings(src: &str) -> String {
                 }
             }
         } else if c == '"' {
-            // String literal: blank contents, honouring escapes.
             out.push(' ');
             i += 1;
             while i < chars.len() {
@@ -155,8 +56,6 @@ fn strip_comments_and_strings(src: &str) -> String {
                 }
             }
         } else if c == '\'' && (next == '\\' || chars.get(i + 2) == Some(&'\'')) {
-            // Char literal (lifetimes like `'static` fall through):
-            // blank to the closing quote, honouring escapes.
             out.push(' ');
             i += 1;
             while i < chars.len() {
@@ -184,13 +83,10 @@ fn strip_comments_and_strings(src: &str) -> String {
     out.into_iter().collect()
 }
 
-/// `runtime.rs` with comments and literals stripped: the code pins
-/// below read only this view.
 fn code() -> String {
     strip_comments_and_strings(RUNTIME_RS)
 }
 
-/// Slice of one function, bounded by the next named function.
 fn fn_slice<'a>(src: &'a str, start: &str, next: &str) -> &'a str {
     let after = src
         .split_once(start)
@@ -214,21 +110,14 @@ fn container_json_code(code: &str) -> &str {
     )
 }
 
-/// `fetch_output` runs to `container_json`, the next definition.
 fn fetch_output_code(code: &str) -> &str {
     fn_slice(code, "async fn fetch_output", "async fn container_json")
 }
 
-/// Collapse every run of whitespace (including newlines) to one
-/// space, so a pin matches the arming expression whether rustfmt
-/// keeps it on one line or breaks it across lines.
 fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Every `fn name` definition with the source segment up to the next
-/// definition, so a shared deadline helper can be recognised by what
-/// its own body contains rather than by a pinned helper name.
 fn fn_defs(code: &str) -> Vec<(String, &str)> {
     let mut starts: Vec<(usize, String)> = Vec::new();
     for (idx, _) in code.match_indices("fn ") {
@@ -253,10 +142,6 @@ fn fn_defs(code: &str) -> Vec<(String, &str)> {
         .collect()
 }
 
-/// Names of functions whose own body arms the named deadline and
-/// races it: calling one bounds a fetch exactly as an inline race
-/// would. (The health pacing sleep qualifies on neither count: it
-/// references no deadline constant and races nothing.)
 fn deadline_helpers(code: &str) -> Vec<String> {
     fn_defs(code)
         .into_iter()
@@ -281,8 +166,6 @@ fn helper_call_positions(slice: &str, code: &str) -> Vec<usize> {
         .collect()
 }
 
-/// The site races its fetch against the named deadline, inline or
-/// through a shared helper that does.
 fn site_races_deadline(slice: &str, code: &str) -> bool {
     let inline = slice.contains(DEADLINE_CONST)
         && slice.contains("Delay::from")
@@ -290,15 +173,10 @@ fn site_races_deadline(slice: &str, code: &str) -> bool {
     inline || !helper_call_positions(slice, code).is_empty()
 }
 
-/// The deadline (constant, timer, or helper call) is armed textually
-/// before `fetch_request(` is issued, so slow headers count against
-/// the same total as the body.
 fn armed_before_fetch(slice: &str, code: &str) -> bool {
     armed_before_token(slice, code, "fetch_request(")
 }
 
-/// Same arm-before-issue check for a site whose fetch is spelled
-/// differently (`fetch_output` calls `.fetch(url, ...)`).
 fn armed_before_token(slice: &str, code: &str, fetch_token: &str) -> bool {
     let Some(fetch_at) = slice.find(fetch_token) else {
         return false;
@@ -311,10 +189,6 @@ fn armed_before_token(slice: &str, code: &str, fetch_token: &str) -> bool {
     arms.iter().any(|arm| *arm < fetch_at)
 }
 
-/// The streamed body read is inside the bound, not a bare await
-/// after a headers-only race: a `.stream()`-fed read raced against
-/// the deadline (a race token, or a shared-helper call doing the
-/// racing, positioned after the stream read is constructed).
 fn stream_body_covered(slice: &str, code: &str) -> bool {
     let Some(stream_at) = slice.find(".stream()") else {
         return false;
@@ -333,11 +207,6 @@ fn stream_body_covered(slice: &str, code: &str) -> bool {
     tokens.iter().any(|t| *t > stream_at)
 }
 
-/// Body of the shared capped reader, so delegation can be verified
-/// as genuinely streamed + capped rather than a renamed
-/// whole-body collect (same shape as `result_reply_cap` and
-/// `stage_input_drain`: `.stream()` chunks admitted via
-/// `push_chunk_capped`, check-before-extend).
 fn capped_reader_body(code: &str) -> &str {
     fn_defs(code)
         .into_iter()
@@ -346,9 +215,6 @@ fn capped_reader_body(code: &str) -> &str {
         .expect("read_response_capped must exist in runtime.rs")
 }
 
-/// Delegated cap: the site reads through `read_response_capped`
-/// bounded by `MAX_RESULT_BYTES`, and the helper really streams
-/// under the cap. Accepts exactly what `result_reply_cap` accepts.
 fn capped_delegation(slice: &str, code: &str) -> bool {
     if !(slice.contains("read_response_capped") && slice.contains("MAX_RESULT_BYTES")) {
         return false;
@@ -357,12 +223,6 @@ fn capped_delegation(slice: &str, code: &str) -> bool {
     helper.contains(".stream()") && helper.contains("push_chunk_capped")
 }
 
-/// Delegated body read is inside the bound: `container_json`
-/// constructs a `read_response_capped(..., MAX_RESULT_BYTES)` future
-/// and races it against the same armed deadline (a race token
-/// polling `deadline` after the read is constructed), instead of an
-/// inline `.stream()` loop. The delegation itself must be the
-/// genuinely streamed + capped helper (see `capped_delegation`).
 fn delegated_body_covered(slice: &str, code: &str) -> bool {
     if !capped_delegation(slice, code) {
         return false;
@@ -388,11 +248,6 @@ fn container_json_still_caps_the_reply_bytes() {
         "container_json must stream the Container-chosen reply under the \
          cap, not collect it whole with `.bytes()` before rejecting it"
     );
-    // Inline streamed shape (`.stream()` loop aborting past the cap)
-    // or delegation to the shared capped reader (the shape
-    // `result_reply_cap` accepts): `read_response_capped` bounded by
-    // `MAX_RESULT_BYTES`, with the helper itself streaming via
-    // `push_chunk_capped`.
     let inline = slice.contains(".stream()") && slice.contains("> MAX_RESULT_BYTES");
     assert!(
         inline || capped_delegation(slice, &code),
@@ -439,9 +294,6 @@ fn container_json_races_its_container_fetch_against_the_deadline() {
 #[test]
 fn deadline_at_both_sites_covers_the_body_read_not_only_headers() {
     let code = code();
-    // `stage_input` performs no body read at all: the fetch race
-    // covers the upload plus the reply headers, and the unread reply
-    // is cancelled. Any `.bytes()` here would sit outside that bound.
     let stage = stage_input_code(&code);
     assert!(
         !stage.contains(".bytes()"),
@@ -462,19 +314,8 @@ fn deadline_at_both_sites_covers_the_body_read_not_only_headers() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Scoped budgets: each pin below fails on one single-site revert of
-// the per-operation semantics (repair path selection, size scaling,
-// expiry-only drain, unit of the arming expression) that the flat
-// races-a-timer pins above cannot see.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn each_site_arms_once_from_its_budget_in_millis() {
-    // `Duration::from_millis(budget_ms)` exactly once per site: the
-    // arming expression and its unit are the pin. `from_secs(...)`
-    // would arm 1000x the budget while still naming the constants
-    // and racing, so the race pins above cannot see it.
     let code = code();
     for (name, slice) in [
         ("stage_input", stage_input_code(&code)),
@@ -497,13 +338,6 @@ fn each_site_arms_once_from_its_budget_in_millis() {
 
 #[test]
 fn container_json_selects_the_repair_budget_by_path() {
-    // `/repair` runs par2 under the Container's 120 s budget: only
-    // the path selection keeps a legitimate repair from expiring at
-    // the 10 s base. Stripping blanks string literals, so `/repair`
-    // itself is invisible in `code()`; the selection is therefore
-    // pinned on the raw source, and the constant order on `code`
-    // (repair budget first, base as the else arm) is pinned here so
-    // a swapped-arm rewrite still fails.
     let code = code();
     assert!(
         code.contains("const CONTAINER_REPAIR_DEADLINE_MS: u64 = 150_000;"),
@@ -534,9 +368,6 @@ fn container_json_selects_the_repair_budget_by_path() {
 
 #[test]
 fn stage_and_output_budgets_scale_with_transfer_size() {
-    // The streamed upload/download rides inside the fetch, so a flat
-    // 10 s expiry kills large healthy transfers mid-stream; the
-    // budget must add `size/1024` ms atop the base.
     let code = code();
     let stage = collapse_ws(stage_input_code(&code));
     assert!(
@@ -556,12 +387,6 @@ fn stage_and_output_budgets_scale_with_transfer_size() {
 
 #[test]
 fn stage_input_drain_transport_error_falls_through_to_status() {
-    // The PUT reply is never read: it is cancelled with its result
-    // ignored, so no drain transport error can override the verdict
-    // — mapping a cancel failure to 502 (the drain-override shape)
-    // must not come back. Only the fetch race itself (expiry or
-    // transport failure) fails as 502; the known status below keeps
-    // its mapping.
     let code = code();
     let slice = stage_input_code(&code);
     assert!(
@@ -586,10 +411,6 @@ fn stage_input_drain_transport_error_falls_through_to_status() {
 
 #[test]
 fn fetch_output_races_fetch_and_put_against_the_deadline() {
-    // `fetch_output` had no slice at all: its Container fetch and
-    // the relaying R2 put must both race the one armed deadline,
-    // and its streamed output must never be materialised via
-    // `.bytes()`.
     let code = code();
     let slice = fetch_output_code(&code);
     assert!(
@@ -625,22 +446,8 @@ fn fetch_output_races_fetch_and_put_against_the_deadline() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Expiry consequences: every deadline race yields `None` on expiry and
-// every `None` maps to the existing 502. The race-shape pins above
-// cannot see a gutted consequence: returning an empty `Ok` on expiry
-// or softening a `None` arm to `Ok` keeps every race token, timer and
-// budget pin green while silently succeeding a timed-out call.
-// Pinned on the collapsed raw source (string literals are blanked in
-// `code()`, so the 502 text is only visible raw).
-// ---------------------------------------------------------------------------
-
 #[test]
 fn deadline_expiry_yields_none_at_every_race() {
-    // M-A: the `container_json` body race expiry (`runtime.rs:587`)
-    // returning `Some(Ok(Vec::new()))` turns a `/repair` body still
-    // incomplete at 150 s into `Ok((status, empty))`. The count below
-    // drops from 2 to 1 and this pin turns red.
     for (name, start, next, expected) in [
         (
             "stage_input",
@@ -674,8 +481,6 @@ fn deadline_expiry_yields_none_at_every_race() {
             "{name} must not succeed an expired race with an empty body"
         );
     }
-    // Body-race-specific: the `container_json` body poll itself
-    // (`runtime.rs:584-594`) yields `None` on expiry.
     let json_flat = collapse_ws(fn_slice(
         RUNTIME_RS,
         "async fn container_json",
@@ -693,10 +498,6 @@ fn deadline_expiry_yields_none_at_every_race() {
 
 #[test]
 fn deadline_expiry_maps_none_to_502_container_unavailable() {
-    // M-B: the `fetch_output` put match (`runtime.rs:478`)
-    // `None => Ok(())` reports a stalled R2 put as stored. The put-tail
-    // pin below turns red; softening any fetch/body `None` arm the same
-    // way breaks its count.
     let stage_flat = collapse_ws(fn_slice(
         RUNTIME_RS,
         "async fn stage_input",

@@ -106,14 +106,11 @@ fn decode_keeps_invalid_escapes_and_never_panics() {
     assert_eq!(decode("%FF"), "\u{FFFD}");
     assert_eq!(decode("%+F%-1"), "% F%-1", "a sign is not a hex digit");
 
-    // Through the router: "100%+Artist" must decode to "100% Artist" (a
-    // sign-accepting decoder would read "%+A" as a newline and miss).
     let mut config = StubConfig::with_default_catalogue(KEY);
     config.catalogue[2].artist = "100% Artist".into();
     let s = MusicSourceStub::new(config);
     let hit = get(&s, "/v1/match?artist=100%+Artist&title=Lone+Single").json();
     assert_eq!(hit["items"][0]["track_id"], "trk-3");
-    // Non-UTF-8 input and `://` inside a relative query are served, not lost.
     assert_eq!(
         get(&s, "/v1/match?artist=%FF&title=%C3").json(),
         json!({ "items": [] })
@@ -131,9 +128,6 @@ fn crcs_match_the_published_check_values() {
     assert_eq!(flac::crc16(b"123456789"), 0xFEE8);
 }
 
-/// Walks the whole stream: STREAMINFO then the last-block Vorbis comment,
-/// and exactly 22 frames with fixed header and subframe bytes, frame
-/// numbers, CRC-8 and CRC-16, so a stream without audio cannot pass.
 #[test]
 fn synthetic_flac_parses_end_to_end() {
     let s = stub();

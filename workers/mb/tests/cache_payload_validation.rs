@@ -1,37 +1,3 @@
-//! Treat malformed cached search / release-recordings payloads as misses.
-//!
-//! `handle_search_paged` and `handle_release_recordings` must minimally
-//! validate a cached body before serving it as a cacheable 200:
-//!
-//! - search: JSON object whose `q` is the normalized query, whose `type`
-//!   is the requested kind, whose `limit`/`offset` are the *effective*
-//!   page coordinates, and whose `results` is a typed hit list no longer
-//!   than the effective limit (artist hits carry a string `name`,
-//!   release/recording hits a string `title`, every hit a UUID-shaped
-//!   string `mbid` and a numeric `score`);
-//! - recordings: JSON object whose `release_mbid` is the requested
-//!   release (canonical UUID comparison, case-insensitive) and whose
-//!   `recordings` is a typed recording list no longer than the existing
-//!   1000-row cap (string UUID `mbid`, string `title`, optional fields
-//!   null or correctly typed).
-//!
-//! Anything else — malformed JSON, wrong shape, wrong identity, wrong
-//! page, over-cap — is a cache *miss*: the repository is read, a healthy
-//! success replaces the corrupt body through the existing success-only
-//! cache path, and a repository failure / missing release stays the
-//! existing non-cacheable error without refreshing the corrupt success.
-//!
-//! Valid hits keep short-circuiting: empty result lists, extra unknown
-//! fields, null optional fields and uppercase UUIDs are all still hits,
-//! and the repository is not touched.
-//!
-//! The fake cache returns its seeded body for any key (cache keys are
-//! private), so these tests exercise payload validation, not keying.
-//! Unpaged entity lookup validation is out of scope here.
-//!
-//! Standalone integration target: no existing suite is edited, and no
-//! production code is touched by this file.
-
 use nntune_mb::{
     handle_release_recordings, handle_search_paged, ApiResponse, Entity, Kind, MbRepo, Recording,
     RepoError, SearchHit, SuccessCache,
@@ -40,7 +6,6 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
-/// Minimal executor: the fakes below complete on first poll.
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -58,15 +23,9 @@ const RELEASE_MBID_UPPER: &str = "123E4567-E89B-12D3-A456-426614174000";
 const OTHER_MBID: &str = "123e4567-e89b-12d3-a456-426614179999";
 const HIT_MBID: &str = "123e4567-e89b-12d3-a456-426614174001";
 
-/// Pinned TTLs from `workers/mb/src/lib.rs` (`SEARCH_CACHE_TTL_S` /
-/// `LOOKUP_CACHE_TTL_S`). Hardcoded on purpose: a TTL change is a
-/// separate slice and must turn this file red first.
 const SEARCH_TTL: u32 = 300;
 const RECORDINGS_TTL: u32 = 86_400;
-/// Pinned release-recordings row cap (`RELEASE_RECORDINGS_LIMIT`).
 const RECORDINGS_CAP: usize = 1000;
-
-// --- Doubles --------------------------------------------------------------
 
 #[derive(Clone)]
 enum SearchOutcome {
@@ -144,7 +103,6 @@ impl MbRepo for FakeRepo {
     }
 }
 
-/// Seeded cache: `get` returns the seed for any key, `put` is recorded.
 struct SeededCache {
     seed: Option<String>,
     gets: RefCell<u32>,
@@ -173,8 +131,6 @@ impl SuccessCache for SeededCache {
             .push((key.to_string(), body.to_string(), ttl_s));
     }
 }
-
-// --- Fixture builders -----------------------------------------------------
 
 fn fresh_search_hits() -> Vec<SearchHit> {
     vec![SearchHit {
@@ -249,8 +205,6 @@ fn parse_body(resp: &ApiResponse) -> serde_json::Value {
     serde_json::from_str(&resp.body).expect("response body is JSON")
 }
 
-/// A cached body served as a hit must come back verbatim, cacheable,
-/// with no repository read and no cache rewrite.
 fn assert_search_hit(resp: &ApiResponse, seed: &str, repo: &FakeRepo, cache: &SeededCache) {
     assert_eq!(resp.status, 200);
     assert_eq!(resp.body, seed, "valid cached body is served verbatim");
@@ -285,8 +239,6 @@ fn assert_recordings_hit(resp: &ApiResponse, seed: &str, repo: &FakeRepo, cache:
     );
 }
 
-/// A rejected cached body is a miss: the repository answer is served
-/// instead and replaces the corrupt body via one success-only `put`.
 fn assert_search_miss_recovered(
     resp: &ApiResponse,
     seed: &str,
@@ -344,8 +296,6 @@ fn run_search(seed: String, repo: &FakeRepo, cache: &SeededCache) -> ApiResponse
     ))
 }
 
-/// Every seed in `seeds` must be treated as a search cache miss for the
-/// canonical request (artist / "blue monday" / limit 10 / offset 20).
 fn assert_search_seeds_are_misses(seeds: Vec<(&str, String)>) {
     for (label, seed) in seeds {
         let repo = FakeRepo::search_returning(fresh_search_hits());
@@ -353,7 +303,6 @@ fn assert_search_seeds_are_misses(seeds: Vec<(&str, String)>) {
         let resp = run_search(seed.clone(), &repo, &cache);
         assert_eq!(*cache.gets.borrow(), 1, "{label}");
         assert_search_miss_recovered(&resp, &seed, &repo, &cache);
-        // The repository still receives the effective request coordinates.
         assert_eq!(
             *repo.last_search.borrow(),
             Some((Kind::Artist, "blue monday".to_string(), 10, 20)),
@@ -362,8 +311,6 @@ fn assert_search_seeds_are_misses(seeds: Vec<(&str, String)>) {
     }
 }
 
-/// Every seed in `seeds` must be treated as a recordings cache miss for
-/// `RELEASE_MBID`.
 fn assert_recordings_seeds_are_misses(seeds: Vec<(&str, String)>) {
     for (label, seed) in seeds {
         let repo = FakeRepo::recordings_returning(RecordingsOutcome::Some(fresh_recordings()));
@@ -381,9 +328,6 @@ fn assert_recordings_seeds_are_misses(seeds: Vec<(&str, String)>) {
 
 #[test]
 fn cached_search_matching_normalized_query_and_clamped_limit_is_a_hit() {
-    // Raw query differs in case/whitespace and the raw limit is above the
-    // page-size cap; identity is the normalized q + effective (clamped)
-    // coordinates, so a body cached under those coordinates is valid.
     let seed = cached_search(
         "blue monday",
         "artist",
@@ -403,8 +347,6 @@ fn cached_search_matching_normalized_query_and_clamped_limit_is_a_hit() {
     ));
     assert_search_hit(&resp, &seed, &repo, &cache);
 }
-
-// --- Search: malformed / wrong-identity bodies are misses -----------------
 
 #[test]
 fn malformed_cached_search_json_is_a_miss() {
@@ -542,8 +484,6 @@ fn cached_search_over_effective_limit_is_a_miss() {
 
 #[test]
 fn cached_release_search_hit_without_title_is_a_miss() {
-    // Typed results are kind-aware: a release hit carries `title`, not
-    // the artist label key `name`.
     let seed = cached_search(
         "blue monday",
         "release",
@@ -582,14 +522,12 @@ fn cached_release_search_hit_without_title_is_a_miss() {
 
 #[test]
 fn cached_recordings_match_release_mbid_case_insensitively() {
-    // Requested uppercase, cached lowercase (the stored canonical form).
     let seed = valid_cached_recordings();
     let repo = FakeRepo::recordings_returning(RecordingsOutcome::Some(fresh_recordings()));
     let cache = SeededCache::seeded(seed.clone());
     let resp = block_on(handle_release_recordings(&repo, &cache, RELEASE_MBID_UPPER));
     assert_recordings_hit(&resp, &seed, &repo, &cache);
 
-    // Cached uppercase, requested lowercase: same canonical UUID.
     let seed = cached_recordings(RELEASE_MBID_UPPER, serde_json::json!([recording_json()]));
     let repo = FakeRepo::recordings_returning(RecordingsOutcome::Some(fresh_recordings()));
     let cache = SeededCache::seeded(seed.clone());

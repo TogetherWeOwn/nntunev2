@@ -1,5 +1,3 @@
-//! Retire only a completed trial fixture and return its immutable delete pins.
-
 use nntune_core::s3_locator::{S3Binding, S3Locator};
 use nntune_ingest::multipart::session_upload::begin;
 use tokio_postgres::{types::Type, Client};
@@ -27,7 +25,6 @@ pub struct Fixture<'a> {
     pub issuer: &'a str,
     pub invite: i64,
     pub bucket: &'a str,
-    /// The staged cohort's configured access cutoff in Unix seconds.
     pub cutoff: i64,
 }
 
@@ -50,10 +47,6 @@ impl RetiredFixture {
     }
 }
 
-/// Runner entry point for the Worker WASM transport. Supply a separately
-/// authorized cleanup DB connection and remover from trusted staging custody,
-/// with the same selected fixture pins on each retry. `until` is the absolute
-/// deadline shared by all S3 requests in this attempt.
 #[cfg(target_arch = "wasm32")]
 pub async fn cleanup_with_s3(
     db: &mut Client,
@@ -83,9 +76,6 @@ fn s3_confirmation(
     }
 }
 
-/// Invoke from a protected staging cleanup job with its selected fixture. The
-/// transport must delete the indicated version and confirm its absence. A retry
-/// can resume after the first version disappears or a commit is unconfirmed.
 pub async fn cleanup(
     db: &mut Client,
     fixture: &Fixture<'_>,
@@ -152,7 +142,6 @@ async fn retire(
     )
     .map_err(|_| TrialError::Unconfirmed)?;
     let page_version = field("page_version")?;
-    // Apply the same opaque token validation as for a media version.
     S3Locator::new(
         fixture.bucket.into(),
         media.key().into(),
@@ -180,8 +169,6 @@ async fn retire(
     {
         return Ok(None);
     }
-    // Take a fresh snapshot after the source lock. The admission writer can
-    // finish while this cleanup waits for it, including at the cutoff.
     let no_other_links = tx.query_typed_one(
         "SELECT NOT EXISTS (
              SELECT FROM public.catalogue_s3_sources s WHERE s.object_id = $2::text::uuid AND s.track_id <> $1::text::uuid

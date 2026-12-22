@@ -1,30 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createResumeStore, RESUME_STORAGE_KEY } from './resume.js';
 
-/**
- * Test-Author owned RED acceptance for per-track resume positions. The
- * Builder implements `resume.ts` to satisfy this file and must not edit it.
- *
- * LOCKED CONTRACT (`apps/web/src/lib/player/resume.ts`):
- * - `RESUME_STORAGE_KEY = 'nntune:resume:v1'`.
- * - `createResumeStore({ storage, storageKey? })` where `storage` is
- *   `Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>`; `storageKey`
- *   defaults to `RESUME_STORAGE_KEY`. All storage access is fail-soft:
- *   throwing or corrupt stores degrade to "no positions", never throw.
- * - `store.save(trackId, seconds)`: persists `seconds` for `trackId`.
- *   Non-finite or negative `seconds`, and empty track ids, are ignored
- *   (no write, no throw). A later save for the same track overwrites.
- *   Values are stored verbatim (no rounding by the store).
- * - `store.positionFor(trackId)`: the saved seconds, or null when absent,
- *   corrupt, or non-finite. Never throws.
- * - `store.clear(trackId)`: drops the entry (no-op when absent). The page
- *   calls it when a track ends, so a finished track never resumes mid-way.
- * - Serialized shape (pinned so the browser suite can seed deterministically
- *   and the page can share one reader): the key holds a JSON object mapping
- *   track id -> seconds, e.g. `{"demo-track":42.5}`. Non-object JSON and
- *   non-finite/negative values inside the map are treated as absent.
- */
-
 function fakeStorage(initial: Record<string, string> = {}) {
 	const map = new Map(Object.entries(initial));
 	return {

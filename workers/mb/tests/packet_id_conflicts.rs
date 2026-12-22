@@ -1,18 +1,3 @@
-//! Acceptance contract: a recorded sequence keeps its first `packet_id`.
-//!
-//! The builder owns the implementation; this file pins the observable
-//! contract through the existing public surface (`records()`, `pending()`,
-//! and the SLO probe report):
-//!
-//! - Re-recording a sequence with a *different* `packet_id` is rejected:
-//!   the original record (id, timestamps, lag) is left untouched.
-//! - The rejection is surfaced, not silent: the probe reports a
-//!   `packet_id_conflict` breach for that sequence, so probe health cannot
-//!   read green while the ledger has seen a conflicting identity.
-//! - Re-recording with the *same* `packet_id` stays an idempotent retry
-//!   exactly as today (replacement/lag recomputation, no conflict).
-//! - A conflict on one sequence changes no other record, clears/resurrects
-//!   no pending entry, and does not poison later recording.
 use nntune_mb::replication::{PacketLedger, ReplicationSloProbe};
 use serde_json::Value;
 
@@ -30,8 +15,6 @@ fn record(
 fn conflicting_packet_id_does_not_overwrite_the_recorded_packet() {
     let mut ledger = PacketLedger::default();
     record(&mut ledger, "id-A", 5, 1_000, 1_120);
-    // A different upstream identity for the same sequence must not replace
-    // the recorded packet, its timestamps, or its lag.
     record(&mut ledger, "id-B", 5, 2_000, 2_600);
 
     let records = ledger.records();
@@ -49,8 +32,6 @@ fn conflicting_packet_id_is_surfaced_as_a_probe_breach() {
     record(&mut ledger, "id-A", 5, 1_000, 1_120);
     record(&mut ledger, "id-B", 5, 2_000, 2_600);
 
-    // Lag is within budget and no sequence is missing, so the conflict is
-    // the only thing the probe may report.
     let report = ReplicationSloProbe::default().evaluate(&ledger, 5, 3_000);
     assert_eq!(
         report.breach_count, 1,
@@ -76,7 +57,6 @@ fn conflicting_packet_id_is_surfaced_as_a_probe_breach() {
 fn same_packet_id_retry_is_idempotent_and_not_a_conflict() {
     let mut ledger = PacketLedger::default();
     record(&mut ledger, "id-A", 5, 1_000, 1_120);
-    // Byte-identical retry (e.g. a retried applier write).
     record(&mut ledger, "id-A", 5, 1_000, 1_120);
 
     let records = ledger.records();
@@ -98,8 +78,6 @@ fn same_packet_id_retry_is_idempotent_and_not_a_conflict() {
 fn same_packet_id_rerecord_still_updates_lag_like_today() {
     let mut ledger = PacketLedger::default();
     record(&mut ledger, "id-A", 5, 1_000, 1_120);
-    // Same identity, corrected application time: today's replacement and
-    // lag recomputation are unchanged, and this is not a conflict.
     record(&mut ledger, "id-A", 5, 1_000, 1_300);
 
     let records = ledger.records();
@@ -121,7 +99,6 @@ fn conflict_does_not_touch_other_records_pending_or_later_recording() {
     let mut ledger = PacketLedger::default();
     record(&mut ledger, "id-A", 5, 1_000, 1_120);
     record(&mut ledger, "id-B", 5, 2_000, 2_600);
-    // The ledger stays usable after a rejected conflict.
     record(&mut ledger, "id-C", 6, 1_100, 1_220);
     ledger.record_published(7, 2_900);
 
@@ -138,8 +115,6 @@ fn conflict_does_not_touch_other_records_pending_or_later_recording() {
     assert_eq!(pending[0].sequence, 7);
     assert_eq!(pending[0].published_at, 2_900);
 
-    // Sequence 7 is in flight inside its budget (pending, not missing) and
-    // no lag is exceeded; the conflict on 5 is the only breach.
     let report = ReplicationSloProbe::default().evaluate(&ledger, 7, 3_000);
     assert_eq!(report.pending_count, 1);
     assert_eq!(

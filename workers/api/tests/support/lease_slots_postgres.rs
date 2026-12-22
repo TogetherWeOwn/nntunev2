@@ -1,8 +1,3 @@
-//! Extra lease slots (`playback_lease_slots`) through the production
-//! statements: a live extra slot holds the one-lease acquisition, holder
-//! writes reach the extra slot, and a heartbeat queued behind the account
-//! lock cannot revive a slot the acquisition sealed. Ordinary starts fill
-//! slots up to the plan cap the account holds under the lock.
 use super::{blocker_observer::observe_blocked, disposable_accounts};
 use nntune_api::handlers::Store;
 use nntune_api::playback::LeaseAcquire;
@@ -26,7 +21,6 @@ async fn pid(client: &Client) -> i32 {
         .get(0)
 }
 
-/// Seed extra slot 1 for `session` holding `play` (epoch 1) until `expires_at`.
 async fn seed_slot(db: &Client, user: &str, session: &str, play: &str, expires_at: u64) {
     db.execute(
         "INSERT INTO public.playback_lease_slots (user_id,slot,session_id,track_id,play_id,epoch,expires_at,updated_at,continuation_deadline) VALUES ($1,1,$2,'track',$3,1,$4::bigint,0,$4::bigint + 900)",
@@ -55,8 +49,6 @@ async fn extra_slots_hold_the_sole_lease_and_resist_a_queued_heartbeat() {
     .await
     .unwrap();
     let db = &accounts.observer;
-    // Production statements are unqualified, so run them on a connection
-    // with the default search path (the observer pins `pg_temp`).
     let raw = disposable_accounts::connect_guarded().await.unwrap();
     let (user, other) = (accounts.id(0).to_string(), accounts.id(1).to_string());
     let now: i64 = db
@@ -69,15 +61,11 @@ async fn extra_slots_hold_the_sole_lease_and_resist_a_queued_heartbeat() {
         .get(0);
     let now = now as u64;
     timeout(Duration::from_secs(20), async {
-        // A live extra slot already holds the account's stream: the one-lease
-        // acquisition is held even with slot 0 free.
         seed_slot(&raw, &user, "b", "play-b", now + 45).await;
         match sole(&raw, &user, "private", "play-p", now).await.unwrap() {
             LeaseAcquire::Held { retry_after_secs } => assert_eq!(retry_after_secs, 45),
             other => panic!("one-lease acquisition must be held, got {other:?}"),
         }
-        // Holder-exact touch and release reach the extra slot (slot 0 misses
-        // first); a touch stamped earlier cannot revive a released slot.
         let user = user.as_str();
         let touch = |session, play, now: u64| async move {
             store()
@@ -106,9 +94,6 @@ async fn extra_slots_hold_the_sole_lease_and_resist_a_queued_heartbeat() {
             LeaseAcquire::Acquired { epoch: 1 }
         );
 
-        // A heartbeat stamped before its slot lapsed, but queued behind the
-        // account lock of an acquisition that counted the slot as lapsed,
-        // finds the slot sealed and cannot revive it beside the new lease.
         seed_slot(&raw, &other, "c", "play-c", now + 5).await;
         let holder = disposable_accounts::connect_guarded().await.unwrap();
         holder.batch_execute("BEGIN").await.unwrap();
@@ -161,8 +146,6 @@ async fn start(user: &str, session: &str, play: &str, now: u64) -> LeaseAcquire 
         play,
         now,
         false,
-        // A stale, wider cap from before the lock: admission must still
-        // honour the plan the account holds now (two streams below).
         3,
     )
     .await
@@ -188,8 +171,6 @@ async fn plan_cap_fills_slots_holds_the_next_and_reuses_a_released_slot() {
         .unwrap()
         .get(0);
     let now = now as u64;
-    // Only this test uses the `max` plan; give it two streams and an
-    // active subscription for the account. Restored below.
     raw.execute(
         "UPDATE public.plans SET max_concurrent_streams = 2 WHERE id = 'max'",
         &[],
@@ -224,8 +205,6 @@ async fn plan_cap_fills_slots_holds_the_next_and_reuses_a_released_slot() {
         .map(|(slot, row)| (slot, row.session_id))
         .collect();
     assert_eq!(slots, [(0, "a".to_string()), (1, "b".to_string())]);
-    // One stream (the private path) refuses while an extra slot is live,
-    // even for the slot 0 holder.
     let sole_start = acquire(
         disposable_accounts::connect_guarded().await.unwrap(),
         user,
@@ -240,8 +219,6 @@ async fn plan_cap_fills_slots_holds_the_next_and_reuses_a_released_slot() {
         LeaseAcquire::Held { retry_after_secs } => assert!(retry_after_secs > 0),
         other => panic!("a one-stream start must be held, got {other:?}"),
     }
-    // A downgrade to one stream committed after the caller read two: the
-    // slot 0 holder's start is held while slot 1 is live, even on takeover.
     let set_cap = |cap: i32| {
         let raw = &raw;
         async move {
@@ -269,7 +246,6 @@ async fn plan_cap_fills_slots_holds_the_next_and_reuses_a_released_slot() {
         other => panic!("a downgraded start must be held, got {other:?}"),
     }
     set_cap(2).await;
-    // Ending a play frees its slot at once for the next start.
     assert!(store()
         .await
         .release_playback_lease(user, "b", "play-b", 1, now)
@@ -296,9 +272,6 @@ async fn plan_cap_fills_slots_holds_the_next_and_reuses_a_released_slot() {
         .unwrap()
         .get(0);
     assert_eq!(expiry, now as i64 + 50, "the heartbeat extended slot 1");
-    // Once a later start counts slot 1 as lapsed, a heartbeat stamped
-    // before its lapse (proposing an expiry past that start) cannot
-    // revive it beside the new lease.
     assert_eq!(
         start(user, "e", "play-e", now + 60).await,
         LeaseAcquire::Acquired { epoch: 2 }

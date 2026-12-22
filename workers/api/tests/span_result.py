@@ -1,17 +1,3 @@
-"""Validate synthetic span observations; this module does not execute a Worker.
-
-The caller supplies decoded JSON objects, not a pass/fail flag. Identities are
-non-empty strings. Both evaluators raise ValueError on any unexpected shape or
-identity. A successful negative control proves the unscoped task observed root,
-not merely that some unrelated check failed.
-
-Positive: {root, tasks: [{before, mid, end, after}, ...], child:
-{before, mid, end, after}}. At least two concurrent tasks are required; child
-is the live-span future awaited outside its scope. Every after is root.
-Negative: {root, before, mid, end, after}, all identities equal root.
-"""
-
-
 def _object(value, keys):
     if type(value) is not dict or value.keys() != set(keys):
         raise ValueError("unexpected observation shape")
@@ -34,7 +20,6 @@ def _scoped(value, root):
 
 
 def evaluate_positive(value):
-    """Require distinct, stable task and child spans and restored root."""
     _object(value, ("root", "tasks", "child"))
     root = _identity(value["root"])
     tasks = value["tasks"]
@@ -47,7 +32,6 @@ def evaluate_positive(value):
 
 
 def evaluate_negative(value):
-    """Require an unscoped control to observe root at every checkpoint."""
     _object(value, ("root", "before", "mid", "end", "after"))
     root = _identity(value["root"])
     if any(_identity(value[key]) != root for key in ("before", "mid", "end", "after")):

@@ -1,11 +1,13 @@
+import { fromStore } from 'svelte/store';
 import { displayArtist, displayTitle } from '../library/order.js';
 import { resolveStreamUrl } from '../library/stream-url.js';
 import { clearMiniPlayerHint, setMiniPlayerHint } from '../shell/mini-player.js';
 import { validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
+import type { PlaybackElement } from './playbackElement.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
-import { createMediaController, type MediaSelection } from './mediaController.js';
-import { clearQueue, currentTrack, moveTrack, removeTrack, type QueueState, type Track } from './queue.js';
+import { createMediaController, type MediaSelection, type PlaybackStatus } from './mediaController.js';
+import { clearQueue, currentTrack, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
 import { createQueueController, type LibrarySources, type QueueCommitKind } from './queueController.js';
 
 type PlayerEffects = Pick<MediaSelection, 'flush'>;
@@ -18,19 +20,21 @@ type PlaybackSession = ReturnType<typeof createBrowserPlaybackSession>;
 type PlaybackBinding = {
 	owner: AccountSession;
 	binding: string;
+	deviceId: string;
 	active?: PlaybackSession;
 	loading?: Promise<PlaybackSession | undefined>;
 };
 
 export function createPlayerController(
-	initial: QueueState, effects: PlayerEffects, matchesNative?: (audio: HTMLAudioElement, source: string) => boolean,
-	browserPlayback?: { fetchFn?: typeof fetch }
+	initial: QueueState, effects: PlayerEffects, matchesNative?: (audio: PlaybackElement, source: string) => boolean,
+	browserPlayback?: { fetchFn?: typeof fetch }, skip?: SkipTrack
 ) {
 	const queue = createQueueController(initial);
+	const queueState = fromStore(queue);
 	let browserSession: PlaybackBinding | undefined;
 	let privateListening = $state.raw<PrivateListeningState>();
+	let device = $state.raw<{ id: string; owner: AccountSession; binding: string }>();
 	let activeGrant = $state.raw<BrowserPlaybackSource>();
-	// Retry keeps the media locator and attachment, and refreshes only this hint.
 	let grantExpiry: BrowserPlaybackSource['expired'];
 	function setActiveGrant(grant?: BrowserPlaybackSource) {
 		grantExpiry = grant?.expired;
@@ -47,23 +51,34 @@ export function createPlayerController(
 		previous?.active?.dispose();
 		setActiveGrant();
 		privateListening = undefined;
+		device = undefined;
+	}
+	function registerDevice(owner: AccountSession, binding: string) {
+		if (!browserPlayback || destroyed || device || !owner.isCurrent() || !validSessionBinding(binding)) return;
+		device = { id: crypto.randomUUID(), owner, binding };
+		owner.signal.addEventListener('abort', () => { if (!browserSession && device?.owner === owner) device = undefined; }, { once: true });
+	}
+	function ensurePlaybackSession() {
+		if (!browserSession && device) bindBrowserPlayback(device.owner, device.binding);
 	}
 	function bindBrowserPlayback(owner: AccountSession, binding: string) {
 		if (!browserPlayback || destroyed || queue.purging || !owner.isCurrent() || !validSessionBinding(binding) ||
 			(browserSession?.owner === owner && browserSession.binding === binding)) return;
+		const idle = browserSession || device?.owner !== owner || device.binding !== binding ? undefined : device;
 		if (browserSession) purgeAtAuthBoundary();
 		if (destroyed || !owner.isCurrent()) return;
-		browserSession = { owner, binding };
+		const id = idle?.id ?? crypto.randomUUID();
+		browserSession = { owner, binding, deviceId: id };
+		device = idle ?? { id, owner, binding };
 		privateListening = { enabled: false, pending: false, feedback: '' };
 		owner.signal.addEventListener('abort', purgeAtAuthBoundary, { once: true });
 	}
 	function loadBrowserSession(entry: PlaybackBinding): Promise<PlaybackSession | undefined> {
 		return entry.loading ??= import('./browserPlaybackSession.js').then(({ createBrowserPlaybackSession }) => {
-			// A logout or rebinding can retire this owner while the chunk is loading.
 			if (browserSession !== entry || !entry.owner.isCurrent()) return;
 			return entry.active = createBrowserPlaybackSession(entry.owner, entry.binding, (state) => {
 				if (browserSession === entry) privateListening = state;
-			}, browserPlayback?.fetchFn);
+			}, browserPlayback?.fetchFn, entry.deviceId);
 		}).catch(() => undefined).finally(() => { entry.loading = undefined; });
 	}
 	async function setPrivateListening(enabled: boolean): Promise<void> {
@@ -99,7 +114,7 @@ export function createPlayerController(
 		...effects, browseCopy, streamFor, announce: announceQueue,
 		commit: (next, source) => commitQueue(next, 'replace', undefined, source),
 		grantExpired: (id) => activeGrant?.trackId === id && grantExpiry?.() === true,
-		prepare: browserPlayback ? async (id, current, publish, { retry, retireSuperseded } = {}) => {
+		prepare: browserPlayback ? async (id, current, publish, { retry, autoAdvance, retireSuperseded } = {}) => {
 			const entry = browserSession;
 			if (!entry) return false;
 			const before = activeGrant;
@@ -121,18 +136,30 @@ export function createPlayerController(
 						media.bindPausedTransport(track);
 						announceQueue('Playback stopped. Press Play to continue.', true);
 					}
-				}));
+				}), autoAdvance);
 		} : undefined
-	}, matchesNative);
+	}, matchesNative, skip);
+	const playbackStatus = fromStore(media.playbackStatus);
+	const selection = $derived.by(() => {
+		const track = currentTrack(queueState.current);
+		const streamUrl = streamFor(track);
+		return { track, streamUrl, canPlay: !!streamUrl || !!(track && privateListening), protectedPlay: streamUrl ? activeGrant?.protectedPlay : undefined };
+	});
 
-	// Keyed messages can announce identical text again without replacing the live region.
+	function playQueued(id: string): void {
+		const snapshot = queue.snapshot;
+		const index = snapshot.tracks.findIndex((track) => track.id === id);
+		const track = snapshot.tracks[index];
+		if (!track) return;
+		const source = queue.sourceForQueuedPlay(track.id, resolveStreamUrl(track) || undefined);
+		if (source) void media.playSelected(snapshot, index, source);
+	}
+
 	function announceQueue(text: string, replay = false): void {
 		if (destroyed || queue.purging || (text === queueAnnouncement.text && !replay)) return;
 		queueAnnouncement = { text, version: queueAnnouncement.version + Number(replay) };
 	}
 
-	// A source round trip before Svelte flushes must not revive a retired node.
-	// This keys the render, independently of attachment and detach receipts.
 	let mediaRevision = $state(0);
 
 	function retireNativeHost(): void {
@@ -140,12 +167,20 @@ export function createPlayerController(
 		media.reset();
 	}
 
+	function stopPlayback(): void {
+		const track = currentTrack(queue.snapshot);
+		if (!activeGrant || !track) return;
+		setActiveGrant();
+		retireNativeHost();
+		media.clearSeekFeedback();
+		media.bindPausedTransport(track);
+	}
+
 	function purgeAtAuthBoundary(): void {
 		if (destroyed || queue.purging) return;
 		accountGeneration += 1;
 		retireBrowserPlayback();
 		// Svelte can deliver nested queue notifications after the purge returns.
-		// Don't accept new queue entries until fresh Library evidence arrives.
 		awaitingLibrary = true;
 		queue.purgeAtAuthBoundary(() => {
 			browseCopy.invalidate();
@@ -159,7 +194,6 @@ export function createPlayerController(
 		if (destroyed) return;
 		destroyed = true;
 		retireBrowserPlayback();
-		// Retire queue and copy receipts before media destruction can call native pause.
 		queue.destroy();
 		browseCopy.invalidate();
 		media.destroy();
@@ -170,7 +204,6 @@ export function createPlayerController(
 			(!library && awaitingLibrary && next.tracks.length > 0)) return false;
 		const receipt = queue.begin(next, kind, !!library);
 		let version = media.attachmentVersion;
-		// A callback can reset media without publishing a queue write (e.g. auth reset).
 		const isCurrent = () => (!library || library.isCurrent()) && grant?.isCurrent() !== false &&
 			queue.isCurrentOperation(receipt) && media.attachmentVersion === version;
 		if (library && next === queue.snapshot) {
@@ -194,7 +227,6 @@ export function createPlayerController(
 		const nextSource = grant?.streamUrl ?? streamFor(after);
 		const canPrepare = browserSession && after && queue.hasLibraryTrack(after.id);
 		if (trackChanged || streamFor(before) !== nextSource) {
-			// Sample the live element before retiring its queued volumechange events.
 			media.observeSound();
 			if (!isCurrent()) return false;
 			const rate = media.speed.observe();
@@ -218,7 +250,6 @@ export function createPlayerController(
 		} else {
 			clearMiniPlayerHint();
 		}
-		// Hint listeners run synchronously and can retire this operation too.
 		return isCurrent();
 	}
 
@@ -230,7 +261,6 @@ export function createPlayerController(
 		const ownsSnapshot = () => !queue.purging && isCurrent() && !destroyed && generation === accountGeneration;
 		if (!ownsSnapshot()) return false;
 		const { next, sources } = queue.prepareLibrary(items);
-		// The caller's UI work runs inline; the guarded commit rechecks both receipts afterward.
 		beforeCommit?.(next !== queue.snapshot);
 		if (!commitQueue(next, 'replace', { sources, isCurrent: ownsSnapshot })) return false;
 		if (sources.size) awaitingLibrary = false;
@@ -241,8 +271,6 @@ export function createPlayerController(
 		return commitQueue(next, 'replace');
 	}
 
-	// These callbacks edit the live snapshot synchronously. The renderer owns
-	// gesture validation, confirmation and focus recovery.
 	function moveQueuedTrack(from: number, to: number): boolean {
 		const state = queue.snapshot;
 		const moved = state.tracks[from];
@@ -261,7 +289,6 @@ export function createPlayerController(
 		if (next === state) return false;
 		const title = removed.title?.trim() ? removed.title : removed.id;
 		if (!commitQueue(next, 'remove')) return false;
-		// Distinct rows with equal titles still replay in the stable live region.
 		announceQueue(`${title} removed from the queue.`, true);
 		return true;
 	}
@@ -275,8 +302,12 @@ export function createPlayerController(
 	}
 
 	return {
-		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks,
-		streamFor, bindBrowserPlayback, get privateListening() { return privateListening; },
+		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks, playQueued, stopPlayback,
+		get selection() { return selection; },
+		get transportStatus(): PlaybackStatus { return selection.streamUrl ? playbackStatus.current : 'paused'; },
+		streamFor, bindBrowserPlayback, registerDevice, ensurePlaybackSession, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
+		get privateListening() { return privateListening; },
+		get device() { return device; },
 		setPrivateListening,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,

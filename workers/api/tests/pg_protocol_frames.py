@@ -1,8 +1,5 @@
-"""Bounded PostgreSQL wire framing for disposable loopback test controls.
-
-This module does not open sockets or interpret SQL. Startup and TLS negotiation
-must be handled separately before using the typed-message decoder.
-"""
+"""Startup and TLS negotiation must be handled separately before using the
+typed-message decoder."""
 
 import struct
 
@@ -12,8 +9,6 @@ class ProtocolError(ValueError):
 
 
 class FrameDecoder:
-    """Incrementally decode typed PostgreSQL messages without trusting lengths."""
-
     def __init__(self, max_frame=1024 * 1024):
         if max_frame < 5:
             raise ValueError("max_frame must include a type and length")
@@ -22,8 +17,6 @@ class FrameDecoder:
 
     def feed(self, data):
         frames = []
-        # Process a bounded slice at a time, even if the caller supplies a large
-        # coalesced read containing many small messages.
         view = memoryview(data)
         while view:
             needed = 5 - len(self.buffer) if len(self.buffer) < 5 else self._size() - len(self.buffer)

@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test } from './helpers/private-music-fixture.js';
+import { expectRepeat, queueSong } from './helpers/library-page.js';
 
 test('Play replays the ended final private track with repeat off', async ({ page, origin }) => {
 	test.setTimeout(45_000);
@@ -22,15 +23,13 @@ test('Play replays the ended final private track with repeat off', async ({ page
 
 	await fixture.signIn();
 	await page.goto(origin + library.path);
-	await page.getByTestId(library.item).locator(library.select).click();
-	await expect(page.getByLabel('Repeat', { exact: true })).toHaveValue('off');
+	await queueSong(page.getByTestId(library.item));
+	await expectRepeat(page, 'off');
 	await play.click();
-	// Wait for Chromium to finish the FLAC at its normal speed.
 	await expect(audio).toHaveJSProperty('ended', true, { timeout: 20_000 });
 	const source = origin + fixture.mediaPath(track.id);
 	await expect(audio).toHaveJSProperty('currentSrc', source);
 
-	// Sample the native start and observe any reload of the attached decoder.
 	const replay = await audio.evaluateHandle((node: HTMLAudioElement) => {
 		const observed = { node, startedAt: null as number | null, reloadEvents: [] as string[] };
 		node.addEventListener('play', () => { observed.startedAt = node.currentTime; }, { once: true });
@@ -52,7 +51,6 @@ test('Play replays the ended final private track with repeat off', async ({ page
 	await expect(audio).toHaveJSProperty('currentSrc', source);
 	expect(await audio.evaluate((node, { node: original }) => node === original, replay)).toBe(true);
 	expect(await replay.evaluate(({ reloadEvents }) => reloadEvents), 'Replay should keep the attached decoder loaded').toEqual([]);
-	// Play on an attached source reuses its grant, including after native completion.
 	expect(grants).toEqual([track.id]);
 	await replay.dispose();
 });

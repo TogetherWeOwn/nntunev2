@@ -58,7 +58,6 @@ it('orders the current grant’s events and refuses the retired grant’s late t
 	onTestFinished(() => { retiredObserver.dispose(); currentObserver.dispose(); });
 	const retiredGrant = new AbortController();
 
-	// The expected IDs spell out the wire encoding independently of the observer.
 	const retiredStart = { playback_id: '40c325c0-2cee-489d-a8b6-fbe974155601', track_id: trackId, event: 'start', context };
 	const currentStart = { ...retiredStart, playback_id: '40c325c0-2cee-489d-a8b6-fbe974155602' };
 	expect(await open('QMMlwCzuSJ2otvvpdBVWAQ', retiredGrant.signal)).toBe(true);
@@ -69,8 +68,6 @@ it('orders the current grant’s events and refuses the retired grant’s late t
 	retiredGrant.abort();
 	expect(await open('QMMlwCzuSJ2otvvpdBVWAg')).toBe(true);
 	currentMedia.dispatchEvent(new Event('playing'));
-	// Both elements are for the same track. A terminal that re-reads the grant
-	// could preempt the replacement's skip with the retired element's complete.
 	retiredMedia.ended = true;
 	retiredMedia.dispatchEvent(new Event('ended'));
 	currentMedia.dispatchEvent(new Event('emptied'));
@@ -175,7 +172,6 @@ it('reuses the listen context on page restore and stays closed after an auth tra
 	await vi.advanceTimersByTimeAsync(0);
 	expect(requests()).toEqual(expected);
 
-	// Exercise the sender directly because the closed observer cannot forward a start.
 	sender.send({ playback_id: '00000000-0000-0000-0000-000000000002', track_id: trackId, event: 'start' });
 	await vi.advanceTimersByTimeAsync(0);
 	expect(requests()).toEqual(expected);
@@ -307,7 +303,6 @@ it('emits one start and complete per track across normal end transitions without
 
 	f.end(firstAudio, 'pause', 'ended', 'ended');
 	await f.flushWrites();
-	// Late events on the retired element cannot double-credit track-a or leak into track-b.
 	fire(firstAudio, 'ended', 'emptied', 'error', 'playing');
 	const secondAudio = f.audio();
 	expect(secondAudio).not.toBe(firstAudio);
@@ -324,7 +319,6 @@ it('emits one start and complete per track across normal end transitions without
 	await f.flushWrites();
 	f.end(thirdAudio, 'timeupdate', 'ended');
 	await f.flushWrites();
-	// Replaying the ended final track reuses its grant and must not emit a second start or complete.
 	thirdAudio.ended = false;
 	await f.player.media.playCurrent();
 	fire(thirdAudio, 'playing');
@@ -350,7 +344,6 @@ it('keeps one listen across seeks and clears sampled end when seeking back befor
 	await f.flushWrites();
 	expect(f.eventWrites).toEqual([f.row(0, 'track-a', 'start')]);
 
-	// Seeking back invalidates the sampled end and any queued ended event.
 	firstAudio.ended = true; fire(firstAudio, 'timeupdate');
 	Object.assign(firstAudio, { ended: false, currentTime: 40 });
 	fire(firstAudio, 'seeking', 'seeked', 'ended');
@@ -379,7 +372,6 @@ it.each([200, 409] as const)('prevents leaks across rapid skips over an unstarte
 	fire(f.audio(), 'playing');
 	await f.flushWrites();
 
-	// Skip track-a while its start is in flight, then skip track-b before it ever plays.
 	await f.play(1);
 	const unstartedSecond = f.audio();
 	fire(unstartedSecond, 'emptied');
@@ -413,7 +405,6 @@ it('does not double-credit or leak across an aborted track-end transition', asyn
 	await f.flushWrites();
 	expect(f.eventWrites).toEqual([f.row(0, 'track-a', 'start'), f.row(0, 'track-a', 'complete')]);
 
-	// Pause alone cancels the in-flight track-b transition before any later selection.
 	f.player.media.pauseCurrent();
 	delayedSuccessor.release();
 	await f.flushWrites();

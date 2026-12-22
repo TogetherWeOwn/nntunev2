@@ -201,7 +201,6 @@ async fn unmounted_history_receiver_writes_through_pg_store() {
     let complete = with_field(&start, "event", "complete");
     let skip = with_field(&start, "event", "skip");
 
-    // Neither the other owner's grant nor their admitted start can authorize this owner.
     assert_history_conflict(receiver::write(&ctx, &start).await);
     assert_history_conflict(receiver::write(&ctx, &complete).await);
     seed_lease(&observer, &owner, 1).await;
@@ -257,8 +256,6 @@ async fn unmounted_history_receiver_writes_through_pg_store() {
     assert_eq!(envelope["code"], ACCOUNT_DELETING_CODE);
     assert_eq!(export(&observer, &owner, None).await.unwrap(), owner_rows);
 
-    // Model the final database transaction after the grace period. The
-    // operation is a restrictive FK, so remove it before deleting the user.
     let tx = observer.transaction().await.unwrap();
     tx.execute(
         "DELETE FROM public.delete_operations WHERE user_id = $1",
@@ -341,7 +338,6 @@ async fn assert_transition_write_boundaries<S, M, D, N>(
     let (play_b, uuid_b) = play_ids(0x12);
     let (play_c, uuid_c) = play_ids(0x13);
 
-    // Track A starts, then rapid skip acquires Track B (never started) and Track C.
     acquire("track-a", play_a, 1).await;
     assert_eq!(
         receiver::write(ctx, &req(&uuid_a, "track-a", "start"))
@@ -351,9 +347,6 @@ async fn assert_transition_write_boundaries<S, M, D, N>(
     );
     acquire("track-b", play_b, 2).await;
     acquire("track-c", play_c, 3).await;
-    // Rapid-skipped Track B never started; Track A's delayed terminal rejects wrong track,
-    // commits once idempotently, and refuses `complete` after `skip`; Track C replays start
-    // and complete idempotently while refusing mismatched track or `skip` after `complete`.
     for (now, playback_id, track_id, event, ok) in [
         (2005, uuid_b.as_str(), "track-b", "start", false),
         (2005, uuid_b.as_str(), "track-b", "complete", false),

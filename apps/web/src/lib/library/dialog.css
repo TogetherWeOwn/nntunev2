@@ -1,0 +1,14 @@
+.nt-playlist-dialog { inline-size: min(26rem, calc(100vw - 2rem)); max-block-size: calc(100dvh - 2rem); padding: var(--nt-space-px-24); border: 0; border-radius: var(--nt-radius-dialog); background: var(--nt-bg-raised); color: var(--nt-fg); box-shadow: 0 16px 24px rgb(0 0 0 / 0.3), 0 6px 8px rgb(0 0 0 / 0.2); overscroll-behavior: contain; }
+.nt-playlist-dialog::backdrop { background: var(--nt-scrim); overflow: hidden; overscroll-behavior: contain; }
+.nt-playlist-dialog form { display: grid; gap: var(--nt-space-px-16); }
+.nt-playlist-dialog h1 { margin: 0; font-size: var(--nt-text-2xl); line-height: var(--nt-leading-base); }
+.nt-playlist-dialog p { margin: 0; color: var(--nt-fg-muted); }
+.nt-playlist-dialog label { display: grid; gap: var(--nt-space-px-8); font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); }
+.nt-playlist-dialog :is(input[type='text'], textarea) { padding: var(--nt-space-px-12); border: 1px solid var(--nt-border); border-radius: var(--nt-radius-sm); background: var(--nt-shell-elevated); color: var(--nt-fg); font: inherit; font-weight: 400; }
+.nt-playlist-dialog textarea { min-block-size: 6rem; resize: vertical; }
+.nt-playlist-dialog .buttons { display: flex; justify-content: flex-end; gap: var(--nt-space-px-8); }
+.nt-playlist-dialog .buttons button { min-block-size: var(--nt-control); padding-inline: var(--nt-space-px-24); border: 0; border-radius: var(--nt-radius-pill); background: var(--nt-fg); color: var(--nt-bg); cursor: pointer; font: inherit; font-weight: var(--nt-weight-strong); }
+.nt-playlist-dialog .buttons button.ghost { background: transparent; color: var(--nt-fg); }
+.nt-playlist-dialog .buttons button.danger { background: var(--nt-bad); color: var(--nt-bg); }
+.nt-playlist-dialog .buttons button:hover { transform: scale(1.03); }
+@media (prefers-reduced-motion: reduce) { .nt-playlist-dialog .buttons button:hover { transform: none; } }

@@ -1,5 +1,3 @@
-"""Regression tests for base-aware migration numbering and discovery."""
-
 import hashlib
 import pathlib
 import subprocess

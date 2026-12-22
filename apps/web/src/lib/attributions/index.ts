@@ -16,13 +16,11 @@ function runtimePackage(
 	};
 }
 
-/** Direct web build/test tools: classified, but not claimed as shipped runtime packages. */
 export const WEB_TOOL_PACKAGES = [
 	'@axe-core/playwright', '@playwright/test', '@sveltejs/vite-plugin-svelte',
 	'@typescript/native', 'svelte-check', 'terser', 'typescript', 'vite', 'vitest', 'wrangler'
 ] as const;
 
-/** First-party, JSON-serializable inventory; see docs/attributions.md for scope and upkeep. */
 export const attributionInventory: AttributionInventory = {
 	schemaVersion: 1,
 	entries: [
@@ -75,7 +73,6 @@ export const attributionInventory: AttributionInventory = {
 	]
 };
 
-/** Future UI consumers must not present planned integrations as current sources. */
 const validatedEntries = validateAttributionInventory(attributionInventory).length === 0
 	? attributionInventory.entries : [];
 export const activeAttributions = validatedEntries.filter((entry) => entry.status === 'active');

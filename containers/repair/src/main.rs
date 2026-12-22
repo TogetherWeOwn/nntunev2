@@ -1,7 +1,3 @@
-//! Repair Container entry point. Configuration comes only from the
-//! image environment; requests can never choose the binary or the
-//! scratch root.
-
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Arc;

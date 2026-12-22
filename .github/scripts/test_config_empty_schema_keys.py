@@ -1,22 +1,4 @@
 #!/usr/bin/env python3
-"""Pin empty-schema-keys vacuous-pass guard in config_parity_check.py.
-
-``validate_schema`` rejects a schema whose ``keys`` member is missing,
-a non-dict, or an empty dict with ``keys must be a non-empty object``
-(exit 1). That is the only stop against an emptied schema validating
-zero keys and passing everything vacuously (exit 0).
-
-Each shape below (``keys: {}``, missing ``keys``, ``keys: []``, and a
-truthy non-dict ``keys: ["x"]``) must
-exit 1 and name the guard; the shipped schema stays green as the
-control. Temporary fixture schemas only; the shipped config/ fixtures
-stay read-only.
-
-Run from the repo root:
-
-  python3 .github/scripts/test_config_empty_schema_keys.py
-"""
-
 import json
 import subprocess
 import sys

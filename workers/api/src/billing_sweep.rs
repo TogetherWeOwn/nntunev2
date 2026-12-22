@@ -1,24 +1,13 @@
-//! Inert selection of caller-supplied eligible subscription keys.
-//!
-//! This module does not query, schedule, persist, or dispatch work. The
-//! caller must supply the complete eligible set and stable, unique keys (the
-//! billing schema makes `stripe_subscription_id` unique). Keys and cursors
-//! use Rust's bytewise string ordering, not a database collation.
-
 pub const CRON: &str = "0 * * * *";
 pub const BATCH_SIZE: i64 = 16;
 // Scheduled events carry integer epoch milliseconds in the JavaScript Date range.
 const MAX_EPOCH_MILLIS: f64 = 8_640_000_000_000_000.0;
 
-/// Accept only the hourly trigger with a usable scheduled timestamp.
 pub fn scheduled_hour(cron: &str, millis: f64) -> Option<i64> {
     (cron == CRON && (0.0..=MAX_EPOCH_MILLIS).contains(&millis) && millis.fract() == 0.0)
         .then(|| (millis / 3_600_000.0).floor() as i64)
 }
 
-/// One bounded, rotating window over the same due set. A persistent
-/// failure stays eligible, but cannot hold a place at the front forever.
-/// Parameters: UTC scheduled hour, positive batch size.
 pub const DUE_TARGETS: &str = r#"
     WITH due AS (
         SELECT user_id, NULL::text AS subscription_id FROM billing_operations
@@ -37,19 +26,9 @@ pub const DUE_TARGETS: &str = r#"
     ORDER BY (slot - (($1 % eligible) * $2 % eligible) + eligible) % eligible
     LIMIT $2"#;
 
-/// Duplicate keys are rejected rather than silently dropping eligible entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DuplicateKey;
 
-/// Select at most `limit` keys in circular order strictly after `cursor`.
-///
-/// `None` starts at the smallest key. The returned cursor is the last key
-/// selected, or the original cursor when the batch is empty. A cursor need
-/// not be present in the set. Each key appears at most once per batch.
-///
-/// Repeated batches reach every key only for a stable eligibility set and
-/// when the caller atomically persists and advances the returned cursor.
-/// This function establishes no concurrency, scheduling, or delivery guarantee.
 pub fn select<'a>(
     eligible: &[&'a str],
     cursor: Option<&'a str>,

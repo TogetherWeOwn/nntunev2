@@ -1,5 +1,3 @@
-//! Offline comparison only. No provider or publication authority.
-
 use nntune_core::{
     media::{ciphertext_size, HEADER_SIZE, TAG_SIZE},
     media_envelope::EnvelopeContext,
@@ -9,8 +7,6 @@ use nntune_core::{
 
 use super::{CompletedVersionedMedia, Completion, MultipartError};
 
-/// Metadata observed for the exact HEAD request. Supply the configuration
-/// used and the returned locator and length independently of the expected pin.
 pub struct HeadReceipt<'a> {
     pub configuration: Option<[u8; 16]>,
     pub locator: Option<&'a S3Locator>,
@@ -28,9 +24,6 @@ pub enum HeadReceiptError {
     SizeMismatch,
 }
 
-/// Check the completion response and HEAD against independently supplied expectations.
-/// A locator binds the canonical object/generation key and version or opaque ETag.
-/// A match says nothing about stored bytes, map eligibility or permission to reuse.
 pub fn compare_head_receipt(
     completion: &Completion<'_>,
     status: u16,
@@ -57,8 +50,6 @@ pub fn compare_head_receipt(
 }
 
 impl CompletedVersionedMedia {
-    /// Compare HEAD against the version captured by completion and its trusted
-    /// context. This comparison only verifies transport metadata.
     pub fn verify_head(
         &self,
         context: &EnvelopeContext,

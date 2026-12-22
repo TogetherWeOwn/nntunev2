@@ -1,5 +1,3 @@
-//! Unmounted boundary reader for one FLAC frame.
-
 use crate::flac_frame_footer::{FrameCrc, FrameFooter};
 use crate::flac_frame_header::FrameHeader;
 use crate::flac_preamble::StreamInfo;
@@ -23,13 +21,10 @@ pub(crate) struct FrameReader {
 }
 
 impl FrameReader {
-    /// The caller supplies the exact frame boundary and retains an incomplete
-    /// header (at most 16 bytes).
     pub(crate) fn start(input: &mut &[u8], info: &StreamInfo) -> Result<Option<Self>, ()> {
         Self::start_with_pcm(input, info, &mut None)
     }
 
-    /// Move reusable scratch into the frame only when its header is complete.
     pub(crate) fn start_with_pcm(
         input: &mut &[u8],
         info: &StreamInfo,
@@ -83,8 +78,6 @@ impl FrameReader {
         }))
     }
 
-    /// Decode subframes, check coupled PCM ranges, and verify the footer.
-    /// Leaves the byte after the frame unread; retained PCM stays private until finish.
     pub(crate) fn read(&mut self, input: &mut &[u8]) -> Result<bool, ()> {
         if self.failed {
             return Err(());
@@ -120,7 +113,6 @@ impl FrameReader {
                 Samples::Sample(sample) => {
                     if let Some(stereo) = &self.stereo {
                         if self.channels_left == 2 {
-                            // SubframeSamples emits exactly block_size samples.
                             self.first_channel.push(sample);
                         } else {
                             let (left, right) = stereo.restore(
@@ -179,8 +171,6 @@ impl FrameReader {
 mod tests {
     use super::*;
 
-    // Synthetic 192-sample mono constant frames with 12-bit samples. Both
-    // CRCs were pinned independently via polynomial long division.
     const FIRST: [u8; 11] = [0xff, 0xf8, 0x19, 4, 0, 0x46, 0, 0x5a, 0xb0, 0x7f, 0x33];
     const SECOND: [u8; 11] = [0xff, 0xf8, 0x19, 4, 1, 0x41, 0, 0x32, 0x10, 0x60, 0x8d];
     const INFO: StreamInfo = StreamInfo {
@@ -206,9 +196,6 @@ mod tests {
 
     #[test]
     fn checks_coupled_pairs_at_every_body_split() {
-        // Left/side alternates opposite PCM extrema; pairing either side
-        // with the wrong left sample overflows. Side/right and mid/side
-        // use opposite i32 extrema, requiring signed 33-bit coded sides.
         let left_side = [
             0xff, 0xf8, 0x69, 0x80, 0x00, 0x0f, 0x6a, 0x02, 0x87, 0x87, 0x87, 0x87, 0x87, 0x87,
             0x87, 0x87, 0x02, 0x8b, 0xe2, 0xf8, 0xbe, 0x2f, 0x8b, 0xe2, 0xf8, 0xbe, 0x2f, 0x11,
@@ -246,8 +233,6 @@ mod tests {
 
     #[test]
     fn refuses_coupled_pcm_overflow_even_with_matching_crc() {
-        // The inputs fit their coded widths in all three assignments; at
-        // least one reconstructed output is outside the signed 4-bit range.
         let info = coupled_info(4);
         for wire in [
             [
@@ -263,7 +248,7 @@ mod tests {
             let mut input = wire.as_slice();
             let mut frame = FrameReader::start(&mut input, &info).unwrap().unwrap();
             assert_eq!(frame.read(&mut input), Err(()));
-            assert_eq!(input, &wire[11..]); // Refusal occurred before the CRC.
+            assert_eq!(input, &wire[11..]);
             assert_eq!(frame.read(&mut input), Err(()));
             assert_eq!(input, &wire[11..]);
             assert!(frame.finish().is_err());
@@ -288,7 +273,6 @@ mod tests {
         }
         let mut wrong_crc = SECOND;
         wrong_crc[10] ^= 1;
-        // Matching CRC for the same frame with a nonzero padding bit.
         let bad_padding = [0xff, 0xf8, 0x19, 4, 1, 0x41, 0, 0x32, 0x11, 0xe0, 0x88];
         for bad in [wrong_crc, bad_padding] {
             let mut input = bad.as_slice();

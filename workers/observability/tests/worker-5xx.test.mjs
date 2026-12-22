@@ -11,7 +11,7 @@ const hooks = registerHooks({
     return next(specifier, context);
   },
 });
-const { default: worker, Worker5xxBurst } = await import('../worker-5xx.mjs');
+const { default: worker, MusicCanary, Worker5xxBurst } = await import('../worker-5xx.mjs');
 hooks.deregister();
 
 const API = 'nntune-api';
@@ -60,6 +60,63 @@ function harness(t, mode, responseStatus = 200) {
     },
   };
 }
+
+test('playback canary validates the grant destination, measures body bytes and alerts by episode', async (t) => {
+  const track = '0b4345a4-e257-44c9-82cc-b93bce5bfd4b';
+  const key = 'ntk_' + 'A'.repeat(43);
+  const streamUrl = 'https://stream.nntune.com/play/' + track;
+  const env = {
+    ALERT_MODE: 'production',
+    MUSIC_CANARY_CONFIG: JSON.stringify({ key, track, accessId: 'staging-id', accessSecret: 'staging-value' }),
+    OPS_ALERT_WEBHOOK_URL: 'https://discord.com/api/webhooks/123/synthetic-test',
+  };
+  const object = new MusicCanary({
+    storage: new Storage(new Clock()).api(),
+    blockConcurrencyWhile: (fn) => fn(),
+  }, env);
+  const alerts = [];
+  let url = streamUrl;
+  let ms = 800;
+  let now = 0;
+  let streamCalls = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', async (target, options) => {
+    if (target === `${env.OPS_ALERT_WEBHOOK_URL}?wait=true`) {
+      alerts.push(JSON.parse(options.body));
+      return new Response(null, { status: alerts.length === 2 ? 503 : 200 });
+    }
+    assert.equal(options.redirect, 'manual');
+    if (target === streamUrl) {
+      streamCalls += 1;
+      assert.deepEqual(options.headers, { authorization: 'Bearer v4.synthetic', range: 'bytes=0-1023' });
+      return new Response(new ReadableStream({
+        pull(controller) {
+          now += ms;
+          controller.enqueue(new Uint8Array(1024));
+          controller.close();
+        },
+      }), { status: 206, headers: { 'content-range': 'bytes 0-1023/2048' } });
+    }
+    assert.equal(options.headers.authorization, 'Bearer ' + key);
+    if (target === 'https://nntune.com/v1/tracks?limit=1') return Response.json({ items: [{ mbid: track }] });
+    assert.equal(target, 'https://nntune.com/v1/plays');
+    return Response.json({ grant: 'v4.synthetic', stream_url: url });
+  });
+  const slot = (number) => START + 300_000 * number;
+  for (let i = 0; i < 6; i++) assert.equal((await object.run(slot(i))).firstByteMs, 800);
+  assert.equal(alerts.length, 0);
+  ms = 801;
+  assert.equal((await object.run(slot(6))).p95Ms, 801);
+  assert.equal(await object.run(slot(6)), null);
+  assert.match(alerts[0].content, /p95 801 ms/);
+  url = 'https://outside.example/play/leak';
+  for (let i = 7; i <= 10; i++) assert.equal((await object.run(slot(i))).failure, 'play');
+  assert.equal(streamCalls, 7);
+  assert.equal(alerts.length, 3);
+  assert.match(alerts[1].content, /two consecutive failures/);
+  assert.deepEqual(alerts[1], alerts[2]);
+  await worker.scheduled({ cron: '*/5 * * * *', scheduledTime: slot(11) }, {});
+});
 
 test('only allowlisted integer HTTP 5xx statuses reach storage', async (t) => {
   const h = harness(t, 'production');

@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Evaluate Worker span probe observations with offline self-tests."""
-
 import json
 import os
 import shutil
@@ -73,7 +71,7 @@ def evaluate_negative(body):
 
 
 class BuildShutdownError(RuntimeError):
-    """The build process group could not be verified stopped."""
+    pass
 
 
 def build(env, output):

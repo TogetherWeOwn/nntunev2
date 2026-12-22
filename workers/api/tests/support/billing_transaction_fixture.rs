@@ -1,6 +1,3 @@
-//! Disposable-schema runner for the unused coupled billing transaction SQL.
-//! Only the generated Fx schema is substituted for the fixed `public` relation.
-
 use nntune_api::billing_reconcile::{insert_paid_invoice_history_statement, ReconcileOutcome};
 use nntune_api::billing_store_classification::{
     classify_explicit_stale, classify_target, classify_write, has_slot_suppression_proof,
@@ -33,7 +30,6 @@ impl From<&str> for FixtureError {
     }
 }
 
-/// `schema` must be the Fx-generated identifier, never request or user input.
 pub fn fixed_sql(schema: &str) -> [String; 3] {
     assert!(
         schema.starts_with("billing_test_")
@@ -69,8 +65,6 @@ pub async fn run(
         .await
         .map_err(e)?;
     let result = async {
-    // Model the reserved work-phase ceiling; the fixture does not model the
-    // Worker connection or its outer deadline.
     tx.batch_execute("SET LOCAL transaction_timeout = 9000; SET LOCAL lock_timeout = 4000; SET LOCAL statement_timeout = 5000; SET LOCAL idle_in_transaction_session_timeout = 5000")
         .await.map_err(e)?;
     tx.query(
@@ -94,7 +88,6 @@ pub async fn run(
         plan: &r.plan_id,
         cancel_at_period_end: r.cancel_at_period_end,
     };
-    // Fresh global lookup, a separate statement after the lock; no owner filter.
     let found = tx
         .query_typed(&lookup, &binds.typed())
         .await

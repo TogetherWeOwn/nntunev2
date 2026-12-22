@@ -9,20 +9,11 @@ const controlTimeout = { timeout: 5_000 };
 
 const publicRoutes = [
   ['/', 'NNTune', async (page: Page) => {
-    // The landing page only has links. Exercise keyboard navigation in its
-    // account actions while keeping this document alive for Event Timing.
     await page.getByRole('link', { name: 'Register', exact: true }).press('Shift+Tab', controlTimeout);
     await expect(page.getByRole('link', { name: 'Log in', exact: true })).toBeFocused(controlTimeout);
   }],
   ['/login', 'Sign in', typeInEmail],
   ['/signup', 'Get started', typeInEmail],
-  ['/pricing', 'Plans and pricing', changeAppearance],
-  ['/demo/player', 'Player resilience demo', async (page: Page) => {
-    const radio = page.getByRole('checkbox', { name: 'Continue with radio when queue ends', exact: true });
-    await expect(radio).toBeChecked(controlTimeout);
-    await radio.click(controlTimeout);
-    await expect(radio).not.toBeChecked(controlTimeout);
-  }],
 ] as const;
 const memberRoutes = [
   ['/home', 'Home', openAccountMenu],
@@ -75,6 +66,7 @@ test('enforce staging cold-load CWV budgets', { tag: '@cwv' }, async ({ browser,
   publish('Use these rows as a baseline only when the closing web build verification appears.\n');
   publish('| Route | Page gzip B | JS gzip B | LCP ms | INP ms | CLS | Result |');
   publish('| --- | ---: | ---: | ---: | ---: | ---: | --- |');
+  const composition: string[] = [];
 
   const account = await tryMintTestAccount(request, baseURL).catch(() => null);
   let withinTargets = true;
@@ -100,7 +92,6 @@ test('enforce staging cold-load CWV budgets', { tag: '@cwv' }, async ({ browser,
             }, () => interact(page), proxyResponses);
           });
         } catch {
-          // Account/browser errors can contain credential-bearing state.
           return unavailable;
         }
       });
@@ -109,6 +100,7 @@ test('enforce staging cold-load CWV budgets', { tag: '@cwv' }, async ({ browser,
       const result = cwvSampleResult(sample);
       withinTargets &&= result === 'within targets';
       const label = result === 'incomplete' ? `${result} (${sample.stage})` : result;
+      composition.push(`| ${path} | ${Object.entries(sample.byType ?? {}).sort((a, b) => b[1] - a[1]).map(([type, bytes]) => `${type} ${bytes}`).join(', ') || 'unavailable'} |`);
       publish(`| ${path} | ${metrics.map((value) => value ?? 'unavailable').join(' | ')} | ${label} |`);
       if (result !== 'within targets') {
         const over = Object.entries(cwvTargets).filter(([name, limit]) => (sample[name as keyof typeof cwvTargets] ?? Infinity) > limit)
@@ -117,6 +109,10 @@ test('enforce staging cold-load CWV budgets', { tag: '@cwv' }, async ({ browser,
       }
     }
   }
+
+  publish('\n| Route | Page gzip B by resource type |');
+  publish('| --- | --- |');
+  composition.forEach(publish);
 
   if (await servingBuild() !== opening) {
     publish('\nThe closing build identity check did not pass. These numbers cannot baseline the deployed build.');

@@ -1,5 +1,3 @@
-"""Synthetic tests for offline root selection."""
-
 import importlib.util
 import os
 import unittest

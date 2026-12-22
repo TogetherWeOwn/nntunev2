@@ -27,7 +27,7 @@ impl FakeS3 {
         for plain in vec![0x42; len].chunks(PLAIN_CHUNK_SIZE as usize) {
             let mut chunk = sealer.seal_chunk(plain).unwrap();
             wire.extend_from_slice(&chunk.bytes);
-            chunk.digest = [0; 32]; // Transport must hash wire bytes, not codec digests.
+            chunk.digest = [0; 32];
             parts.extend(partition.push(&chunk).unwrap());
         }
         parts.extend(partition.finish().unwrap());
@@ -63,7 +63,6 @@ impl FakeS3 {
 
 #[test]
 fn exact_wire_partition_and_retry() {
-    // The next byte past this boundary is part of the final authentication tag.
     let boundary = 80 * PLAIN_CHUNK_SIZE as usize - HEADER_SIZE as usize;
     for (len, count) in [(boundary - 1, 1), (boundary, 1), (boundary + 1, 2)] {
         let (fake, plan, parts) = FakeS3::fixture(len);

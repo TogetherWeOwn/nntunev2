@@ -64,8 +64,8 @@ Citations refer to the source snapshot above; names are the durable search keys.
 All routes below are POST. Binary values are unpadded base64url. Finish request
 structs reject unknown fields. Browser credential objects are flattened by the
 client; transports, attachment, extensions and userHandle are not finish fields.
-Sources: `workers/api/src/handlers.rs:1416-1444`,
-`apps/web/src/lib/api/client.ts:158-195`, `apps/web/src/lib/webauthn.ts:36-54`.
+Sources: `workers/api/src/handlers.rs:980-997`,
+`apps/web/src/lib/api/client.ts:112-142`, `apps/web/src/lib/webauthn.ts:28-44`.
 
 | Route | Request | Success |
 | --- | --- | --- |
@@ -76,12 +76,12 @@ Sources: `workers/api/src/handlers.rs:1416-1444`,
 | `/v1/session/reauthenticate/start` | client sends `{}`; no route-specific body parsing | login-start shape |
 | `/v1/session/reauthenticate/finish` | login-finish shape | 200 `{ok:true}` and replacement session cookie |
 
-Sources: `workers/api/src/handlers.rs:1467-1501`,
-`workers/api/src/handlers.rs:1897-1913`,
-`workers/api/src/handlers.rs:1985-2043`,
-`workers/api/src/handlers.rs:2140-2156`,
-`workers/api/src/handlers.rs:2290-2297`,
-`apps/web/src/lib/api/client.ts:342-417`.
+Sources: `workers/api/src/handlers.rs:1012-1033`,
+`workers/api/src/handlers.rs:1331-1346`,
+`workers/api/src/handlers.rs:1393-1422`,
+`workers/api/src/handlers.rs:1481-1493`,
+`workers/api/src/handlers.rs:1608-1614`,
+`apps/web/src/lib/api/client.ts:276-341`.
 
 Registration is initial enrollment only. An existing account with any passkey
 receives the same-shaped stand-in/unusable challenge; finish also rejects it.
@@ -90,8 +90,8 @@ optional/required invites are also validated. Proof is account-bound, not
 registration-challenge-bound. The proof claims and credential insertion commit
 in one enrollment transaction; a failed claim or insertion rolls them all back.
 Never loosen these existing routes
-to add another key. Sources: `workers/api/src/handlers.rs:1593-1603`,
-`workers/api/src/handlers.rs:1782-1896`.
+to add another key. Sources: `workers/api/src/handlers.rs:1102-1112`,
+`workers/api/src/handlers.rs:1242-1330`.
 
 Login's browser ceremony is discoverable, but HTTP login remains email-selected:
 finish requires the selected account's credential. Unknown-email starts have
@@ -100,11 +100,11 @@ purpose `reauth`, requires the current cookie and exact request Origin, and chec
 challenge user and credential user against that cookie. Its challenge has no
 session-ID binding: it is account/purpose-bound, and finish replaces the session
 presented at finish, not necessarily the one used at start. Sources:
-`workers/api/src/handlers.rs:1951-1992`,
-`workers/api/src/handlers.rs:2075-2107`,
-`workers/api/src/handlers.rs:2002-2030`,
-`workers/api/src/handlers.rs:2166-2287`,
-`workers/api/src/handlers.rs:415-420`.
+`workers/api/src/handlers.rs:1375-1398`,
+`workers/api/src/handlers.rs:1437-1460`,
+`workers/api/src/handlers.rs:1403-1413`,
+`workers/api/src/handlers.rs:1501-1605`,
+`workers/api/src/handlers.rs:194-199`.
 
 ### 2.2 RP, verifier, allow-lists and limits
 
@@ -113,40 +113,40 @@ presented at finish, not necessarily the one used at start. Sources:
   `https://staging.nntune.com`. These are config-file observations, not live
   settings. RP ID must exactly equal the canonical origin host; one configured
   origin, not a multi-origin list. HTTPS except explicitly enabled loopback dev.
-  Sources: `workers/api/src/worker_entry.rs:193-194`, `config/prod.json:6-7`,
-  `config/staging.json:6-7`, `workers/api/src/auth.rs:185-203`.
+  Sources: `workers/api/src/worker_entry.rs:178-179`, `config/prod.json:6-7`,
+  `config/staging.json:6-7`, `workers/api/src/auth.rs:128-143`.
 - Verifier checks client-data type/challenge/exact origin, rejects crossOrigin,
   verifies RP-ID hash and requires UP plus UV. ES256 and EdDSA are accepted;
   attestation is none or packed self-attestation, not x5c chains. Counter 0 to 0
   is allowed; otherwise presented count must increase. Sources:
-  `workers/api/src/webauthn.rs:330-388`,
-  `workers/api/src/webauthn.rs:469-496`,
-  `workers/api/src/webauthn.rs:524-530`.
+  `workers/api/src/webauthn.rs:283-338`,
+  `workers/api/src/webauthn.rs:409-435`,
+  `workers/api/src/webauthn.rs:459-463`.
 - Signup creation requests discoverable credentials, required UV, none
   attestation and an empty excludeCredentials. Login and reauth return empty
   allow-lists. Do not infer a device/provider from these choices. Sources:
-  `apps/web/src/lib/webauthn.ts:65-86`,
-  `apps/web/src/lib/webauthn.ts:118-129`,
-  `workers/api/src/handlers.rs:1987-1990`,
-  `workers/api/src/handlers.rs:2037-2040`.
+  `apps/web/src/lib/webauthn.ts:47-66`,
+  `apps/web/src/lib/webauthn.ts:89-98`,
+  `workers/api/src/handlers.rs:1393-1396`,
+  `workers/api/src/handlers.rs:1418-1419`.
 - Challenges are 32 random bytes, expire after 300 seconds and are single-use;
   finish checks a 43-character challenge ID. Inbox tokens last 900 seconds.
   Request bodies are capped at 32 KiB. Sources:
-  `workers/api/src/auth.rs:17-20`, `workers/api/src/auth.rs:53-56`,
-  `workers/api/src/auth.rs:205-211`,
-  `workers/api/src/handlers.rs:1073-1077`,
-  `workers/api/src/handlers.rs:3380-3382`.
+  `workers/api/src/auth.rs:5-6`, `workers/api/src/auth.rs:31-33`,
+  `workers/api/src/auth.rs:145-149`,
+  `workers/api/src/handlers.rs:697-699`,
+  `workers/api/src/handlers.rs:2471-2473`.
 
 | Existing rate scope | Limit and observable denial | Sources |
 | --- | --- | --- |
-| Register/login start IP | shared 30/hour plus default 10/60-second burst; register IP denial 429 with Retry-After; login preserves shaped 200 | `workers/api/src/handlers.rs:67-111`, `workers/api/src/handlers.rs:1287-1375`, `workers/api/src/handlers.rs:1503-1505`, `workers/api/src/handlers.rs:1935-1949` |
-| Register/login account | separate actions, 10/hour each; opaque scope for unknown login email, ordinary-shaped 200 denial | `workers/api/src/handlers.rs:1627-1643`, `workers/api/src/handlers.rs:1951-1971` |
-| Reauth start | 10/user/hour, generic 401 denial | `workers/api/src/handlers.rs:2012-2024` |
-| Each finish | 100/IP/300 seconds before lookup; 10/challenge/300 seconds before crypto; generic 401 denial | `workers/api/src/handlers.rs:1735-1780`, `workers/api/src/handlers.rs:2058-2101`, `workers/api/src/handlers.rs:2176-2219` |
-| Inbox mail | 30/IP/hour, 100/global/300 seconds, 3/email/900 seconds; no token/mail on denial | `workers/api/src/handlers.rs:1385-1404` |
+| Register/login start IP | shared 30/hour plus default 10/60-second burst; register IP denial 429 with Retry-After; login preserves shaped 200 | `workers/api/src/handlers.rs:27-49`, `workers/api/src/handlers.rs:883-952`, `workers/api/src/handlers.rs:1035-1037`, `workers/api/src/handlers.rs:1363-1373` |
+| Register/login account | separate actions, 10/hour each; opaque scope for unknown login email, ordinary-shaped 200 denial | `workers/api/src/handlers.rs:1133-1145`, `workers/api/src/handlers.rs:1375-1385` |
+| Reauth start | 10/user/hour, generic 401 denial | `workers/api/src/handlers.rs:1408-1413` |
+| Each finish | 100/IP/300 seconds before lookup; 10/challenge/300 seconds before crypto; generic 401 denial | `workers/api/src/handlers.rs:1207-1240`, `workers/api/src/handlers.rs:1430-1456`, `workers/api/src/handlers.rs:1510-1549` |
+| Inbox mail | 30/IP/hour, 100/global/300 seconds, 3/email/900 seconds; no token/mail on denial | `workers/api/src/handlers.rs:960-972` |
 
 Burst overrides have bounded validation; do not describe defaults as immutable
-runtime values. Source: `workers/api/src/rate_limit.rs:206-246`.
+runtime values. Source: `workers/api/src/rate_limit.rs:121-153`.
 
 ### 2.3 Storage, errors, sessions and UI
 
@@ -154,12 +154,12 @@ Credential rows contain credential ID, owning user ID, COSE public key, sign
 counter and registration Unix timestamp. No label, last-used timestamp,
 transports, AAGUID or backup eligibility/state is persisted. The verifier
 explicitly does not record BE/BS. Sources: `migrations/0002_auth_vault.sql:17-35`,
-`workers/api/src/auth.rs:255-263`, `workers/api/src/webauthn.rs:21-28`.
+`workers/api/src/auth.rs:189-197`, `workers/api/src/webauthn.rs:26-30`.
 
 **No passkey list, remove, rename or authenticated add route exists** in the
 dispatcher. `/v1/credentials` is the separate native-REST bearer surface.
-Sources: `workers/api/src/handlers.rs:3398-3432`,
-`apps/web/src/lib/api/client.ts:320-338`.
+Sources: `workers/api/src/handlers.rs:2489-2521`,
+`apps/web/src/lib/api/client.ts:254-272`.
 
 The registry uses `{code,message,retryable}`, not `error_code/next_action`.
 Relevant registered codes are invalid_request (400), unauthorized and
@@ -167,37 +167,37 @@ reauth_required (401), forbidden (403), not_found (404), account_deleting (409),
 validation_failed (422), rate_limited (429), internal_error (500) and
 service_unavailable (503); only 429/500/503 are retryable. Other registered codes
 are provider_auth_expired (401) and plan_limit_exceeded (402). Unknown codes fall
-back to 500 internal_error. Sources: `workers/api/src/api_error.rs:24-107`.
+back to 500 internal_error. Sources: `workers/api/src/api_error.rs:15-95`.
 
 Reachable auth handlers also return legacy generic 401
 `{error:"check your email and try again"}` and 500 `{error:"internal error"}`.
 Do not promise a uniform structured envelope for old routes. Freshness failure
 is structured reauth_required. The frontend validates start-success shapes
-before opening a ceremony. Sources: `workers/api/src/handlers.rs:906-969`,
-`apps/web/src/lib/api/client.ts:94-148`.
+before opening a ceremony. Sources: `workers/api/src/handlers.rs:557-607`,
+`apps/web/src/lib/api/client.ts:63-106`.
 
 Session created_at is the fresh-auth timestamp: 600 seconds inclusive. Refresh
 preserves it; no method-specific proof receipt is in session claims. Existing
 reauth replaces only the current session, atomically revoking its predecessor
-and inserting the replacement. Sources: `workers/api/src/session.rs:19-26`,
-`workers/api/src/session.rs:67-79`, `workers/api/src/session.rs:358-416`,
-`workers/api/src/worker_entry.rs:1314-1360`.
+and inserting the replacement. Sources: `workers/api/src/session.rs:9-11`,
+`workers/api/src/session.rs:27-33`, `workers/api/src/session.rs:242-287`,
+`workers/api/src/worker_entry.rs:1058-1092`.
 
 Revoke-all authenticates cookie plus Origin, without freshness; revokes native
 REST credentials and all account sessions via separate sweeps; does not delete
 passkeys or consume outstanding auth challenges. Successful local sign-out and
 qualifying 401s invalidate library/display identity. These are regression
 boundaries, not permission to change session semantics. Sources:
-`workers/api/src/handlers.rs:2498-2540`,
-`apps/web/src/routes/account/security/+page.svelte:18-102`.
+`workers/api/src/handlers.rs:1746-1775`,
+`apps/web/src/routes/account/security/+page.svelte:18-84`.
 
 Security UI has sign-out and sign-out-everywhere only. **It is not SSR:** its
 load explicitly sets ssr=false and checks session via GET /v1/me/subscription,
 a single account snapshot even without a subscription; it never reads credential
 history. A 401 clears cached identity and redirects; other failures expose a warning. Do not claim
 server-rendered authenticated inventory or add private data to HTML. Sources:
-`apps/web/src/routes/account/security/+page.svelte:105-135`,
-`apps/web/src/routes/account/security/+page.ts:8-28`.
+`apps/web/src/routes/account/security/+page.svelte:87-116`,
+`apps/web/src/routes/account/security/+page.ts:8-23`.
 
 ## 3. Proposed management contract — not implemented
 
@@ -536,15 +536,15 @@ counts/order as well as visible copy; a mocked browser green is not cryptographi
 DB race or staging proof. Manual screen-reader/contrast checks remain separate.
 
 Existing source review seams: start-body/client pins
-`apps/web/src/lib/api/client.passkey-start-shape.test.ts:155-166`; browser-option
+`apps/web/src/lib/api/client.passkey-start-shape.test.ts:132-143`; browser-option
 and serialization unit bank `apps/web/src/lib/webauthn.test.ts`; dismissal and
-no-finish behavior `apps/web/tests/passkey-dismissal.spec.ts:175-242`; in-flight
+no-finish behavior `apps/web/tests/passkey-dismissal.spec.ts:154-217`; in-flight
 bank `apps/web/tests/passkey-in-flight.spec.ts`; identity bank
 `apps/web/tests/passkey-login-display-identity.spec.ts`; security confirmation and
-failed-revoke bank `apps/web/tests/account-security.spec.ts:13-66`; load/cache
+failed-revoke bank `apps/web/tests/account-security.spec.ts:13-64`; load/cache
 bank `apps/web/src/routes/account/security/page.test.ts`; auth transition bank
 `apps/web/tests/security-auth-transition.spec.ts`. Backend synthetic ceremony
-builders and reauth cases start at `workers/api/src/handlers.rs:6267-6398`;
+builders and reauth cases start at `workers/api/src/handlers.rs:5008-5129`;
 additional verifier caps live in `workers/api/tests/webauthn_input_caps_acceptance.rs`
 and `workers/api/tests/webauthn_cbor_hardening_acceptance.rs`.
 These were inspected statically, not executed as feature evidence.

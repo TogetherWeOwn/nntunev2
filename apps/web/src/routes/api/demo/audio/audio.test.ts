@@ -31,7 +31,6 @@ describe('demo audio route', () => {
 		expect(decoder.decode(body.slice(8, 12))).toBe('WAVE');
 	});
 
-	// Fingerprints of the independent WAV formula in e2e/helpers/demo-audio.ts.
 	const defaultHash = 'c950476bd1f6006e970593a4e8e54af0878482159baff6418c5a3efd90aad729';
 	it.each([
 		{ track: undefined, hash: defaultHash },
@@ -53,7 +52,6 @@ describe('demo audio route', () => {
 		expect(response.headers.get('content-length')).toBe('100');
 		const body = await response.arrayBuffer();
 		expect(body.byteLength).toBe(100);
-		// Offset 1000 starts at PCM sample 478 after the 44-byte header.
 		expect(new DataView(body).getInt16(0, true)).toBe(16_975);
 		expect(await sha256(body)).toBe(
 			'c23409f029b09e7df618931f610c19c1dbf9fa5c9cc5d040c1411d09972e5c79'

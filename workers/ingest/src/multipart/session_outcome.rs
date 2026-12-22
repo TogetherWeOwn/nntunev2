@@ -1,6 +1,3 @@
-//! Internal contract for reading the durable result of a scoped completion.
-
-/// Exact scope of the authorized session and its checkpoint (final for completion).
 #[derive(Clone, Copy)]
 pub struct CompletionScope<'a> {
     pub environment: [u8; 16],
@@ -13,8 +10,6 @@ pub struct CompletionScope<'a> {
     pub offset: i64,
 }
 
-/// Immutable pins from the committed completion row and its inventory. IDs
-/// are canonical PostgreSQL UUID text. Pins confer no storage access.
 pub struct CommittedOutcome {
     pub map: String,
     pub object: String,

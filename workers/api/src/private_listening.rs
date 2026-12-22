@@ -1,7 +1,6 @@
 use crate::auth::{InviteRecord, INVITE_KIND_ADMIN};
 use serde::Deserialize;
 
-/// Time-bounded policy referencing this environment's owner-issued invites.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrivateListening {

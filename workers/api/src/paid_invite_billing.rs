@@ -13,7 +13,6 @@ struct Checkout {
     plan_id: String,
 }
 
-// Keep checkout's large future off the shared dispatcher's stack frame.
 #[inline(never)]
 pub(super) fn browser_purchase<'a, S, M, D, N>(
     ctx: &'a Ctx<'_, S, M, D, N>,
@@ -69,7 +68,7 @@ where
         Ok(input) => input,
         Err(_) => return unavailable(),
     };
-    let Some(price) = selectable_test_price(&input.bindings, &plan_id) else {
+    let Some(price) = selectable_price(&input.bindings, ctx.cfg.stripe_livemode, &plan_id) else {
         return invalid_request();
     };
     let result =
@@ -101,15 +100,18 @@ async fn portal_for<S: Store + SingleUseStore, M: Mailer, D: Dialer, N: AsyncDns
         .create_portal_session(&customer, configuration, return_url)
         .await
     {
-        Ok(session) if !session.livemode && session.customer == customer => {
+        Ok(session)
+            if !ctx.cfg.stripe_mode_mismatch(session.livemode) && session.customer == customer =>
+        {
             redirect_response(session.url, "billing.stripe.com")
         }
         _ => unavailable(),
     }
 }
 
-pub(super) fn selectable_test_price<'a>(
+pub(super) fn selectable_price<'a>(
     bindings: &'a [crate::billing_reconcile::PriceBinding],
+    livemode: bool,
     plan: &str,
 ) -> Option<&'a str> {
     if crate::plan_limits::PlanId::parse_id(plan)? == crate::plan_limits::PlanId::Free {
@@ -117,7 +119,7 @@ pub(super) fn selectable_test_price<'a>(
     }
     let mut eligible = bindings
         .iter()
-        .filter(|row| row.plan_id == plan && row.selectable && !row.livemode);
+        .filter(|row| row.plan_id == plan && row.selectable && row.livemode == livemode);
     let price = eligible.next()?.price_id.as_str();
     eligible.next().is_none().then_some(price)
 }

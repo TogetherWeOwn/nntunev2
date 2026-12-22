@@ -1,9 +1,5 @@
-//! Inert target identity parsing and normalization.
-
-/// Maximum target identifier length, in bytes.
 pub const MAX_TARGET_ID_LEN: usize = 512;
 
-/// A supported target class, parsed case-sensitively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetKind {
     Track,
@@ -27,12 +23,10 @@ impl TargetKind {
     }
 }
 
-/// Checks the common identifier shape, not kind-specific requirements.
 pub fn valid_target_id(value: &str) -> bool {
     crate::ledger::is_valid_key_field(value, MAX_TARGET_ID_LEN)
 }
 
-/// Lowercases catalogue MBIDs while preserving opaque identifiers.
 pub fn canonical_target_id(value: &str) -> String {
     crate::catalogue::enrichment_key(value).unwrap_or_else(|| value.to_owned())
 }

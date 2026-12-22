@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createM3UDownload, m3uDownloadFailure } from './m3uDownload.js';
 
-// Match the caller-owned link boundary; the real component is tested separately.
 function ownedDownload() {
 	const file = createM3UDownload();
 	return {

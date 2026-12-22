@@ -1,20 +1,5 @@
-//! Independently owned live-loader slice containment guards, native and
-//! hermetic. These inspect source; they do not instantiate a Worker/DO,
-//! establish authority, or exercise a live loader. Oracle: S:360 (no
-//! KEK/vault connection in stream/ingest; resolve-all/vet-all with no
-//! second resolution), runtime fail-closed posture. See
-//! loader-slice-acceptance.md for the oracle and proof limits.
-//!
-//! Unlike the behavioral loader suites, this file compiles and runs before
-//! the seam exists: it imports nothing from the future module. The
-//! loader-purity fence activates when the seam file lands; until then that
-//! one test passes with nothing to fence while the missing-seam RED
-//! preflight (see the oracle doc) records the absent module.
-
 use quote::ToTokens;
 use std::path::{Path, PathBuf};
-
-// ---- Fail-closed runtime posture (mirrors the inert L0 guard) ----
 
 fn provider_stays_unavailable(source: &str) -> bool {
     let file = syn::parse_file(source).expect("parse runtime source");
@@ -44,18 +29,12 @@ fn actual_provider_body_is_unconditionally_unavailable() {
     );
 }
 
-/// Replace comments, strings, chars and doc prose with spaces so the fence
-/// scans code words only. Handles line comments, nested block comments,
-/// cooked/byte strings with escapes, chars (not lifetimes) and raw strings
-/// with any hash count. Stripped spans become spaces so adjacent words never
-/// fuse. Dependency-free: the fenced crate has no AST visitor available.
 fn push_spaces(out: &mut String, n: usize) {
     for _ in 0..n {
         out.push(' ');
     }
 }
 
-// Consume a cooked ("..."/b"...") string starting at the quote at `i`.
 fn consume_cooked(bytes: &[u8], i: &mut usize, out: &mut String) {
     let start = *i;
     *i += 1;
@@ -117,7 +96,7 @@ fn strip_prose(source: &str) -> String {
                 hashes += 1;
                 j += 1;
             }
-            j += 1; // Opening quote.
+            j += 1;
             i = j;
             while i < bytes.len() {
                 if bytes[i] == b'"' && (0..hashes).all(|h| bytes.get(i + 1 + h) == Some(&b'#')) {
@@ -136,9 +115,6 @@ fn strip_prose(source: &str) -> String {
             push_spaces(&mut out, end - i);
             i = end;
         } else {
-            // Lifetimes, idents, keywords and punctuation scan as words;
-            // non-ASCII bytes pass through as separators (no banned ident
-            // is non-ASCII).
             out.push(b as char);
             i += 1;
         }
@@ -146,7 +122,6 @@ fn strip_prose(source: &str) -> String {
     out
 }
 
-/// True when a raw-string opening (`r"` / `r#"...`) starts at `i`.
 fn is_raw_open(bytes: &[u8], i: usize) -> bool {
     if bytes.get(i) != Some(&b'r') {
         return false;
@@ -158,8 +133,6 @@ fn is_raw_open(bytes: &[u8], i: usize) -> bool {
     bytes.get(j) == Some(&b'"')
 }
 
-/// True when the quote at `i` opens a char literal rather than a lifetime:
-/// `'x'`, an escaped char, or a unicode escape with its closing quote.
 fn is_char_close(bytes: &[u8], i: usize) -> bool {
     if bytes.get(i) != Some(&b'\'') {
         return false;
@@ -176,7 +149,6 @@ fn is_char_close(bytes: &[u8], i: usize) -> bool {
     bytes.get(i + 2) == Some(&b'\'')
 }
 
-/// End offset (exclusive) of the char literal whose quote is at `i`.
 fn char_end(bytes: &[u8], i: usize) -> usize {
     if bytes.get(i + 1) == Some(&b'\\')
         && bytes.get(i + 2) == Some(&b'u')
@@ -210,8 +182,6 @@ fn banned_hits(source: &str, banned: &[&str]) -> Vec<String> {
         .into_iter()
         .collect()
 }
-
-// ---- No KEK material in stream/ingest production sources ----
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read source directory") {
@@ -251,7 +221,6 @@ fn has_tracker_id(text: &str) -> bool {
 }
 
 fn has_relative_ui_path(text: &str) -> bool {
-    // Mirrors the lint's /PREFIX/issues|agents|projects|approvals|runs rule.
     let mut rest = text;
     while let Some(i) = rest.find('/') {
         rest = &rest[i + 1..];
@@ -275,8 +244,6 @@ fn has_relative_ui_path(text: &str) -> bool {
     false
 }
 
-/// True when `tail` opens with `groups` dot-separated 1-3-digit groups
-/// followed by a word boundary, mirroring the lint's trailing `\b`.
 fn quad_tail_valid(tail: &str, groups: usize) -> bool {
     let mut rest = tail;
     for g in 0..groups {
@@ -299,8 +266,6 @@ fn quad_tail_valid(tail: &str, groups: usize) -> bool {
 }
 
 fn quad_start_ok(text: &str, i: usize) -> bool {
-    // Word boundary before the address, plus no fusing dot: version-like
-    // "1.10.0.1" must not match at the inner "10.".
     !text[..i]
         .chars()
         .last()
@@ -308,11 +273,6 @@ fn quad_start_ok(text: &str, i: usize) -> bool {
 }
 
 fn has_private_ipv4_literal(text: &str) -> bool {
-    // Mirrors the lint's dotted-quad rule: full 10/8 and 192.168/16 quads,
-    // full 172.16-31/12 quads, and the exact link-local metadata endpoint.
-    // Family mentions (CIDR, octet tuples) never match. Detection patterns
-    // are assembled from fragments so this scanner's own source stays
-    // lint-clean.
     const METADATA: &str = concat!("169.254.", "169.254");
     for (i, _) in text.match_indices(METADATA) {
         if !quad_start_ok(text, i) {
@@ -359,9 +319,6 @@ fn has_private_ipv4_literal(text: &str) -> bool {
 
 #[test]
 fn public_text_scanners_trip_on_known_shapes() {
-    // Violation-shaped fixtures are assembled from fragments so this test's
-    // own source stays lint-clean; each assembled string holds the exact
-    // banned shape at runtime.
     assert!(has_tracker_id(&format!("see TOG-{} for context", 1)));
     assert!(!has_tracker_id("see the authoring card for context"));
     assert!(!has_tracker_id("TOG- alone and TOG-x are not IDs"));
@@ -392,8 +349,6 @@ fn public_text_scanners_trip_on_known_shapes() {
     assert!(!has_private_ipv4_literal("host 172.32.0.1 end"));
     assert!(!has_private_ipv4_literal("host 93.184.216.34 end"));
     assert!(!has_private_ipv4_literal("Ipv4Addr::new(10, 0, 0, 5)"));
-    // Family mentions, CIDR ranges, versions and trailing-word runs are
-    // not dotted-quad literals and must not match.
     assert!(!has_private_ipv4_literal("RFC 1918 172.16/12"));
     assert!(!has_private_ipv4_literal("RFC 1918 192.168/16"));
     assert!(!has_private_ipv4_literal("version 1.10.0.1 packaged"));

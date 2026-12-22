@@ -61,7 +61,6 @@ const SCOPE: ReadbackScope<'_> = ReadbackScope {
     bucket: BUCKET,
     configuration: CONFIGURATION,
 };
-// Mono, 8-bit, 19 constant samples at 44.1 kHz.
 const FLAC: &[u8] = b"fLaC\x80\0\0\x22\0\x10\0\x10\0\0\0\0\0\0\x0a\xc4\x40\x70\0\0\0\x13\
     \x46\xd2\xbe\x27\x5e\xd2\xdd\x86\xab\x2b\x53\x88\xf7\x34\x6d\x15\
     \xff\xf8\x69\x02\0\x0f\xb7\0\x2a\x7a\xdd\xff\xf8\x69\x02\x01\x02\x81\0\x2a\x9d\x1d";
@@ -218,8 +217,6 @@ impl ReadbackFixture {
             S3Binding::VersionId(media_version.into()),
         )
         .unwrap();
-        // The synthetic provider can report all bytes even when the trusted
-        // checkpoint has no confirmation for the middle part.
         let head = HeadReceipt {
             configuration: Some(CONFIGURATION),
             locator: Some(&observed),
@@ -450,7 +447,6 @@ async fn seek_readback_refuses_missing_or_untrusted_sidecar_bytes() {
     *altered.last_mut().unwrap() ^= 1;
     let mut oversized = page.clone();
     oversized.push(0);
-    // A purported seek payload with the right response length and version.
     let mut malformed_seek = vec![0; page.len()];
     malformed_seek[..5].copy_from_slice(&[0x83, 0, 0, 18, 0xff]);
     let invalid_hash = || {
@@ -602,7 +598,6 @@ async fn postgres_append_stages_only_exact_live_candidate_inventory() {
     let observer = connect(&url).await;
     let mut writer = connect(&url).await;
 
-    // Put the audio frames after the first digest page boundary using FLAC padding.
     let mut plaintext = FLAC[..42].to_vec();
     plaintext[4] = 0;
     plaintext.extend_from_slice(&[0x81, 0xff, 0xff, 0xff]);
@@ -721,7 +716,6 @@ async fn postgres_append_stages_only_exact_live_candidate_inventory() {
     intent.reservation_generation = 2;
 
     let mut tx = writer.transaction().await.unwrap();
-    // Expire the reservation in a deferred-to-end-of-statement row trigger.
     tx.batch_execute(
         "CREATE TEMP SEQUENCE inventory_insert_attempt;
          CREATE FUNCTION public.test_mark_inventory_insert() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -852,7 +846,6 @@ async fn postgres_append_stages_only_exact_live_candidate_inventory() {
         (&other_environment, &other_library, Ok(())),
     ] {
         let mut tx = writer.transaction().await.unwrap();
-        // Seed a second object with the same digest in a selected library.
         tx.batch_execute(&format!(
             "INSERT INTO public.storage_environments VALUES ('{environment}') ON CONFLICT DO NOTHING;
              INSERT INTO public.storage_library_namespaces VALUES ('{library}', '{environment}', NULL) ON CONFLICT DO NOTHING;
@@ -894,8 +887,6 @@ async fn postgres_append_stages_only_exact_live_candidate_inventory() {
     .await
     .unwrap();
     let mut tx = writer.transaction().await.unwrap();
-    // The foreign-key check waits for the envelope row. The test trigger
-    // crosses the deadline during the statement without using wall-clock sleeps.
     tx.batch_execute(
         "CREATE TEMP SEQUENCE winner_insert_attempt;
          CREATE FUNCTION public.test_expire_winner_insert() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -935,8 +926,6 @@ async fn postgres_append_stages_only_exact_live_candidate_inventory() {
     tx.rollback().await.unwrap();
 
     let mut tx = writer.transaction().await.unwrap();
-    // Count candidate rows before insertion. Sequence increments survive
-    // savepoint rollback, so an empty winner table alone cannot mask an attempt.
     tx.batch_execute(
         "CREATE TEMP SEQUENCE winner_row_insert_attempts;
          CREATE FUNCTION pg_temp.test_count_winner_insert() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -977,7 +966,6 @@ async fn postgres_append_stages_only_exact_live_candidate_inventory() {
     assert!(expired.query_opt(winner, key).await.unwrap().is_none());
     expired.rollback().await.unwrap();
 
-    // Restoring the same reservation makes the otherwise identical input valid.
     let mut live = tx.transaction().await.unwrap();
     stage(&mut live).await.unwrap();
     live.rollback().await.unwrap();
@@ -1207,7 +1195,7 @@ fn assembles_only_complete_scoped_receipts_in_page_order() {
     }
 
     let mut foreign_context = EnvelopeContext { ..context };
-    foreign_context.identities[2] = id(8); // Same key, different library.
+    foreign_context.identities[2] = id(8);
     let foreign_media = complete_media(&foreign_context);
     for (bucket, provider, map, media, error) in [
         (

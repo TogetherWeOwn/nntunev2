@@ -1,61 +1,3 @@
-//! Acceptance: the native-dial port refusal must surface through the
-//! play error taxonomy as the stable `transport_port_not_allowed` code,
-//! not as a generic I/O failure whose message callers must string-match.
-//!
-//! The endpoint-policy gate itself already exists on the native dial
-//! (see `native_play_dial_endpoint_policy_acceptance.rs`): a non-loopback
-//! dial on an off-allowlist port is refused before any TCP connection.
-//! What is missing — and what this file pins — is the *taxonomy*: today
-//! that refusal is a generic `NntpError::Io` carrying the code only inside
-//! its message text, so `NntpError::code()` and `PlayError::code()` both
-//! report the generic `request_failed`, the play envelope reports
-//! `upstream_unavailable`, and the refusal is counted as a provider
-//! failure that can quarantine the pool. The pinned/pool path instead
-//! carries the refusal as `TransportRejection::PortNotAllowed`, whose
-//! typed `code()` accessor returns `transport_port_not_allowed`.
-//!
-//! Contract pinned for the paired build (observable surface only, so this
-//! file compiles unchanged both before and after the fix):
-//!
-//! - On the native client, a non-loopback off-allowlist dial fails with
-//!   an error whose typed `code()` accessor returns exactly
-//!   `transport_port_not_allowed` — the same value
-//!   `TransportRejection::PortNotAllowed(port).code()` returns in core —
-//!   for every off-allowlist port. The refusal is distinguishable without
-//!   string matching: it is not the generic `NntpError::Io` variant.
-//! - Through the play path, the same refusal is a dedicated play-taxonomy
-//!   case (not the generic `PlayError::Upstream`): `PlayError::code()`
-//!   and the user-facing envelope code (`api_error().code`) both return
-//!   exactly `transport_port_not_allowed`, the envelope is non-retryable
-//!   (redialing the same endpoint can never succeed), and
-//!   `http_status()` agrees with the envelope status. Adding the
-//!   envelope code to the stream registry and `docs/api-errors.md` is
-//!   part of the paired build.
-//! - A port refusal is a local policy verdict, not provider ill-health:
-//!   the provider was never contacted. It must not count as a provider
-//!   failure (`is_provider_failure()` is false), must not emit
-//!   `ProviderError` / `QuarantineEntered` meter events, and repeated
-//!   refusals must never quarantine the pool or mask the code behind a
-//!   quarantined-pool error — every attempt keeps surfacing the port
-//!   code (the same rationale as the stale-credentials taxonomy case).
-//! - Off-allowlist ports still never reach `TcpStream::connect_timeout`:
-//!   tripwire listeners on this host's non-loopback address observe no
-//!   connection from either the native connect or the play path.
-//! - Nothing else moves: allowlisted provider ports (`119`, `563`) are
-//!   never port-refused, genuine I/O failures keep the generic
-//!   `request_failed` code, and the loopback ephemeral-port harness
-//!   contract (direct connect and full play) stays intact.
-//!
-//! Deliberately not pinned: the new variant names and payloads, the
-//! exact HTTP status paired with the envelope code (only its consistency
-//! with `http_status()` and its non-retryable flag), any dedicated meter
-//! kind for the refusal (one may be added or not, but it may not be
-//! `ProviderError` / `QuarantineEntered`), and the pool's
-//! observability `pool_error_code()` for this case.
-//!
-//! Failing command on the base code:
-//! `cargo test -p nntune-stream --test native_dial_port_refusal_taxonomy_acceptance`
-
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::{
@@ -75,13 +17,9 @@ use nntune_stream::pool::Pool;
 
 const SECRET: &[u8] = b"native-dial-port-refusal-taxonomy-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Within the grant TTL cap (`MAX_GRANT_TTL` = 900 s).
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 const CIPHER_KEY: u8 = 0x5A;
 const PORT_CODE: &str = "transport_port_not_allowed";
-/// RFC 5737 TEST-NET-1: documentation range, never a real provider; a
-/// dial to it can only fail at the network layer, so any fast, coded
-/// refusal must come from endpoint policy, not the peer.
 const TEST_NET_HOST: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 7);
 
 fn short_timeouts() -> UpstreamTimeouts {
@@ -116,9 +54,6 @@ fn nonloopback_local_ipv4() -> Ipv4Addr {
     }
 }
 
-/// A counting NNTP-ish server: accepts, greets `200`, answers one `BODY`
-/// with `430`, then closes. Used as the tripwire behind a refused dial —
-/// if the dial happens at all, `accepted` moves.
 struct TripwireServer {
     port: u16,
     accepted: Arc<AtomicUsize>,
@@ -215,10 +150,6 @@ fn play_err(
     }
 }
 
-/// The stable code must ride the typed accessor — the same value core's
-/// pinned-transport rejection reports — not merely appear inside a
-/// free-text message. A caller comparing `err.code()` must be able to
-/// recognize the refusal without parsing debug or message text.
 #[test]
 fn native_connect_port_refusal_carries_transport_code_on_code_accessor() {
     for port in [80u16, 25, 8080] {
@@ -258,10 +189,6 @@ fn native_connect_port_refusal_carries_transport_code_on_code_accessor() {
     }
 }
 
-/// Through the play path, the refusal is a first-class taxonomy case:
-/// dedicated variant (name unpinned), stable code on both the typed
-/// accessor and the user-facing envelope, non-retryable, with the HTTP
-/// status surfaces in agreement — and still no dial.
 #[test]
 fn play_port_refusal_surfaces_through_play_error_taxonomy() {
     let tripwire = TripwireServer::start_on_first_free(&[8080, 18080, 28080, 38080]);
@@ -279,7 +206,6 @@ fn play_port_refusal_surfaces_through_play_error_taxonomy() {
         "track-port-taxonomy",
     );
     let elapsed = started.elapsed();
-    // Give any erroneous dial a chance to land before reading the tripwire.
     thread::sleep(Duration::from_millis(300));
 
     assert_eq!(
@@ -329,10 +255,6 @@ fn play_port_refusal_surfaces_through_play_error_taxonomy() {
     );
 }
 
-/// Repeated refusals keep surfacing the port code and never indict the
-/// provider: no provider-error metering, no quarantine entry, and the
-/// pool is never quarantined (which would mask later refusals behind a
-/// quarantined-pool error).
 #[test]
 fn repeated_play_port_refusals_never_quarantine_or_meter_provider_error() {
     let addr = SocketAddr::from((TEST_NET_HOST, 8080));
@@ -340,8 +262,6 @@ fn repeated_play_port_refusals_never_quarantine_or_meter_provider_error() {
     let mut cache = ContentCache::new();
     let mut meter = MemoryMeter::default();
 
-    // More attempts than the breaker's consecutive-failure threshold, so
-    // a build that counts refusals as provider failures trips here.
     for attempt in 0..4 {
         let err = play_err(&mut pool, &mut cache, &mut meter, addr, "track-port-repeat");
         assert_eq!(

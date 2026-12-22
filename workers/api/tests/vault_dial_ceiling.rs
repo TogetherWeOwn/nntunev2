@@ -1,31 +1,3 @@
-//! Vault dial-address truncation + max-connections ceiling pins
-//! (`workers/api/src/vault.rs::resolve_public_target`,
-//! `ProviderConfig::validate`).
-//!
-//! Contract under test:
-//!
-//! - [`MAX_DIAL_ADDRESSES`] is 4 and [`MAX_CONNECTIONS_CEILING`] is 50.
-//! - `ProviderConfig::validate` resolves ALL DNS answers, rejects the whole
-//!   target when ANY answer is forbidden, and only then retains the first 4
-//!   addresses in order for a pinned dial.
-//! - `max_connections` 0 and 51 map to [`VaultError::Invalid`]; 50 passes.
-//!
-//! Boundary vs the pool dial-time guard: this file pins the vault
-//! validate-then-truncate ordering plus the ceiling. The pool dial path,
-//! DNS impl, and any `src` change are out of scope — tests only, in-test
-//! fake [`DnsResolver`], no network.
-//!
-//! Sensitivity (mutants this file catches): truncating before the forbidden
-//! check lets a forbidden 5th/6th answer pass; `MAX_DIAL_ADDRESSES` 5 keeps
-//! 5 addresses and breaks the length/order pin; a ceiling of 51 accepts
-//! `max_connections` 51; a ceiling of 49 (or `>=` instead of `>`) rejects
-//! the legal 50; dropping the `== 0` arm accepts 0.
-//!
-//! Distinct from the in-module
-//! `validated_target_retains_only_a_bounded_address_prefix_after_checking_all`
-//! unit test (5 answers): this file pins 6 answers through the public
-//! `ProviderConfig::validate` surface plus the ceiling boundary.
-
 use nntune_api::vault::{DnsResolver, ProviderConfig, VaultError};
 use std::net::IpAddr;
 
@@ -76,12 +48,7 @@ fn six_public_addresses_succeed_with_first_four_in_order() {
 
 #[test]
 fn forbidden_at_any_position_including_fifth_rejects_whole_target() {
-    // TEST-NET-1 documentation address: forbidden by the SSRF guard
-    // (`is_documentation`) yet lint-clean for this public repo.
     let forbidden: IpAddr = "192.0.2.1".parse().unwrap();
-    // Every slot — including the 5th (index 4) and 6th (index 5) beyond the
-    // retained prefix — must reject the whole target. A truncate-before-
-    // validate implementation would wrongly accept the beyond-prefix cases.
     for pos in 0..6 {
         let mut answers = public_six();
         answers[pos] = forbidden;

@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise the real image self-test's oracles with controlled external tools.
-
-This is not an image/encoder run. The doubles isolate command exit handling,
-large encoder listings, ffprobe metadata, and decoded PCM; image CI still runs real Docker.
-"""
 import copy
 import json
 import os
@@ -14,7 +9,6 @@ import unittest
 
 SCRIPT = Path(__file__).with_name("determinism_self_test.sh")
 PROBE = {
-    # Deliberately not CSV order; Ogg Opus stream bit_rate is unavailable.
     "streams": [{"channels": 2, "bit_rate": "N/A", "sample_rate": "48000", "codec_name": "opus"}],
     "format": {"format_name": "ogg", "duration": "5.006500"},
     "packets": [{"size": "160", "duration_time": "0.020000"}] * 250,
@@ -124,7 +118,7 @@ class DeterminismOracleTests(unittest.TestCase):
                 self.assert_rejected(self.run_oracle(probe=probe), "profile mismatch")
 
     def test_stream_bitrate_cannot_mask_wrong_packet_bitrate(self):
-        for size in (80, 240):  # 32k and 96k, not the pinned 64k profile.
+        for size in (80, 240):
             with self.subTest(size=size):
                 probe = copy.deepcopy(PROBE)
                 probe["streams"][0]["bit_rate"] = "64000"

@@ -1,7 +1,3 @@
-//! Unmounted FLAC preparation. The caller must supply frame boundaries from
-//! complete CRC/PCM validation of this same immutable input; this module
-//! checks geometry, not audio integrity. It cannot authorize storage or reads.
-
 use std::ops::Range;
 
 use crate::flac_preamble::FlacPreamble;
@@ -21,7 +17,6 @@ pub(crate) enum PrepareError {
 pub(crate) struct FrameSpan {
     pub(crate) first_sample: u64,
     pub(crate) samples: u16,
-    /// Half-open offsets relative to the first audio frame, not the input file.
     pub(crate) bytes: Range<usize>,
 }
 
@@ -48,7 +43,6 @@ pub struct FlacSeekIndex {
 }
 
 impl PreparedFlac<'_> {
-    /// New metadata followed by the unchanged input audio; no audio copy.
     pub(crate) fn parts(&self) -> (&[u8], &[u8]) {
         (&self.preamble, self.audio)
     }
@@ -180,8 +174,6 @@ pub(crate) fn prepare<'a>(
         return Err(PrepareError::FrameGeometry);
     }
 
-    // Emit only STREAMINFO, the replacement comment, and a rebuilt SEEKTABLE.
-    // In particular, source PICTURE blocks and foreign offsets never survive.
     let mask = source_channel_mask(&input[42..input.len() - audio.len()], info.channels)
         .ok_or(PrepareError::Preamble)?;
     let comments = vorbis_comments(tags, mask)?;
@@ -215,7 +207,6 @@ fn take_vorbis_field<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(field)
 }
 
-// Layout describes the unchanged frames, not the replacement catalogue tags.
 fn source_channel_mask(mut blocks: &[u8], channels: u8) -> Option<Option<u32>> {
     let mut mask = None;
     let mut seen_comment = false;
@@ -230,7 +221,7 @@ fn source_channel_mask(mut blocks: &[u8], channels: u8) -> Option<Option<u32>> {
             return None;
         }
         seen_comment = true;
-        take_vorbis_field(&mut payload)?; // vendor
+        take_vorbis_field(&mut payload)?;
         let (count, mut fields) = payload.split_first_chunk::<4>()?;
         for _ in 0..u32::from_le_bytes(*count) {
             let field = take_vorbis_field(&mut fields)?;

@@ -17,7 +17,6 @@ async function open(page: Page) {
 		const request = route.request();
 		const url = new URL(request.url());
 		origin ||= url.origin;
-		// The root server load adds a SvelteKit data request when navigating to /.
 		const frameworkNavigation = request.resourceType() === 'fetch' && url.pathname === '/__data.json';
 		const applicationFetch = ['fetch', 'xhr'].includes(request.resourceType()) && !frameworkNavigation;
 		if (url.origin !== origin || request.method() !== 'GET' || applicationFetch) {
@@ -88,7 +87,6 @@ test('real mounted store clears without remount and records again', async ({ pag
 	await expect.poll(async () => JSON.parse((await raw(page))!)[0]?.trackId).toBe('third-light');
 	const after = await snapshot(page);
 	expect(after.id).toBe(before.id);
-	// Switching tracks intentionally replaces the keyed audio element; clear did not.
 	expect(after.node).not.toBe(before.node);
 });
 

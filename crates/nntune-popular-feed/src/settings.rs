@@ -1,6 +1,3 @@
-//! Super-admin settings for the popular-tracks auto-feed. The defaults are
-//! inert: the master switch is off.
-
 use crate::is_mbid;
 use serde::{Deserialize, Serialize};
 
@@ -61,7 +58,6 @@ impl Default for Settings {
     }
 }
 
-/// Assigned ISO 3166-1 alpha-2 codes, two letters each (from tzdata).
 const ISO_3166: &str = concat!(
     "adaeafagaialamaoaqarasatauawaxazbabbbdbebfbgbhbibjblbmbnbobqbrbsbtbvbwbybzcacccdcfcgchci",
     "ckclcmcncocrcucvcwcxcyczdedjdkdmdodzeceeegeheresetfifjfkfmfofrgagbgdgegfggghgiglgmgngpgq",
@@ -72,13 +68,11 @@ const ISO_3166: &str = concat!(
 );
 
 impl Source {
-    /// Regional sources read one chart per configured country.
     pub fn regional(self) -> bool {
         matches!(self, Source::RssChart | Source::HtmlChart)
     }
 }
 
-/// True when `items` has a repeat.
 fn repeats<T: PartialEq>(items: &[T]) -> bool {
     (1..items.len()).any(|i| items[..i].contains(&items[i]))
 }
@@ -107,8 +101,6 @@ impl Settings {
         }
     }
 
-    /// Whether a chart is on: a regional source needs one of its countries
-    /// and any other source none.
     pub fn allows(&self, source: Source, country: Option<&str>) -> bool {
         let region = |s: &SourceSetting| match country {
             Some(c) => source.regional() && s.countries.iter().any(|k| k == c),
@@ -125,7 +117,6 @@ mod tests {
 
     const MBID: &str = "8538e728-ca0b-4321-b7e5-cff6565dd4c0";
 
-    /// The first `n` assigned codes, all distinct and valid.
     fn codes(n: usize) -> Vec<String> {
         let codes = ISO_3166.as_bytes().chunks(2).take(n);
         codes
@@ -162,7 +153,6 @@ mod tests {
         s.blocked_artists = vec![MBID.into(); 500];
         s.sources[1].countries = codes(50);
         assert_eq!(s.validate(), Ok(()));
-        // A disabled regional source may have no countries.
         (s.sources[1].enabled, s.sources[1].countries) = (false, Vec::new());
         assert_eq!(s.validate(), Ok(()));
     }

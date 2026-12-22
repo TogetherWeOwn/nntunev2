@@ -1,16 +1,19 @@
-"""Build and recover a per-packet mirror transaction."""
-
+import hashlib
+import json
+import os
 import re
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
-from live_projection import BACKFILL_TABLES, LEGACY_LINKS, LINKS, link_rows, project, scopes
+from live_projection import BACKFILL_TABLES, LEGACY_LINKS, LINKS, link_rows, project, scopes, title_rows
 from live_source import LINK_FORMAT, mutate
 from refresh import SCHEMA_SEQUENCE, STATE, TABLES, RefreshError, emit, psql, write_changes, write_delta
 
 MAX_OUTBOX = 128 << 20
-MAX_BACKFILL = 2 << 30  # About ten times the expected staging link backfill.
+MAX_BACKFILL = 2 << 30
+GRANT = Path(__file__).with_name("title-release.json")
 
 
 def local_state(db):
@@ -65,6 +68,8 @@ def stage_packet(db, packet, work):
             return False
         if packet.sequence != previous[0] + 1 or packet.timestamp <= timestamp:
             raise RefreshError("sequence_gap")
+        if db.execute("SELECT state FROM track_title").fetchone()[0] == "unchecked":
+            raise RefreshError("track_titles_unchecked")
         db.execute("DELETE FROM dirty")
         db.execute("SAVEPOINT candidate")
         for change in packet.changes:
@@ -92,8 +97,6 @@ def publish(db, work):
         return local[0], timestamp
     if local[0] != remote[0] + 1 or not sql:
         raise RefreshError("checkpoint_diverged")
-    # The durable SQL outbox compares its previous digest under lock. If the
-    # client lost the commit response, the next cycle sees matching states.
     with tempfile.TemporaryFile(dir=work) as script:
         script.write(sql)
         script.seek(0)
@@ -110,13 +113,6 @@ def published_links(db):
 
 
 def backfill_links(db, work):
-    """Publish the rows of newly allowlisted link types before any packet can change them.
-
-    A packet's delta assumes the mirror holds every projected row it removes or
-    replaces, so a link type joins the projection only after this one guarded
-    transaction copies its rows at the published checkpoint. Rows the mirror
-    already holds must match; a retry after a lost commit is a no-op.
-    """
     published = published_links(db)
     if set(published) - set(LINKS):
         raise RefreshError("link_allowlist_narrowed")
@@ -129,13 +125,10 @@ def backfill_links(db, work):
     # Fence off older replay builds before the mirror can hold backfilled rows.
     # EXTRA also syncs the journal unlink, so power loss cannot undo the fence.
     db.execute("PRAGMA synchronous=EXTRA")
-    db.execute(f"PRAGMA user_version={LINK_FORMAT}")
+    db.execute(f"PRAGMA user_version={max(LINK_FORMAT, db.execute('PRAGMA user_version').fetchone()[0])}")
     db.execute("PRAGMA synchronous=FULL")
     rows = 0
     with tempfile.TemporaryFile(dir=work) as sql:
-        # A first backfill can insert hundreds of thousands of links with
-        # foreign-key and index maintenance. Keep the usual short lock timeout
-        # and extend the statement budget only for this one transaction.
         emit(sql, "BEGIN;", "SET LOCAL statement_timeout = '20min';",
              "SET LOCAL search_path = pg_catalog, pg_temp;", "DO $$ BEGIN",
              f"IF NOT EXISTS (SELECT FROM {STATE} WHERE singleton AND sequence={sequence} "
@@ -165,8 +158,96 @@ def backfill_links(db, work):
         sql.seek(0)
         psql(script=sql)
     with db:
-        # One SQLite transaction: an interrupted marker write must not leave an empty table.
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS projection_link (gid TEXT PRIMARY KEY)")
         db.executemany("INSERT OR IGNORE INTO projection_link VALUES (?)", ((gid,) for gid in LINKS))
+    return rows
+
+
+def grant():
+    """The unexpired grant a protected apply left for this mirror, naming the title rows it may publish."""
+    try:
+        value = json.loads(GRANT.read_bytes())
+    except (OSError, ValueError):
+        return None
+    fields = {"title_digest", "titles", "title_bytes", "target", "expires"}
+    target = [os.environ.get("PGHOST"), os.environ.get("PGDATABASE")]
+    if (isinstance(value, dict) and value.keys() == fields and value["target"] == target
+            and type(value["expires"]) is int and value["expires"] > time.time()):
+        return value
+    return None
+
+
+def releasing():
+    """Whether this run is the first cycle of a protected apply, which writes only the release it was granted."""
+    return grant() is not None
+
+
+def backfill_titles(db, work):
+    state = db.execute("SELECT state FROM track_title").fetchone()[0]
+    if state == "published":
+        return 0
+    if state == "unchecked":
+        # Replay projects no titles before `published`, so it runs only over a mirror without any. Another session
+        # of this role may be a cut-short publish that can still commit, so while one is open nothing is decided.
+        # Titles are read in a later statement: one statement's snapshot predates its session read, so it could
+        # miss a publish that commits and leaves in between.
+        if psql(statement="""SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE usename = current_user
+                AND datname = current_database() AND pid <> pg_catalog.pg_backend_pid())""") != "f":
+            raise RefreshError("replay_still_writing")
+        # This scans a legacy mb_track once, like the backfill, and fails on a mirror without the column.
+        if psql(statement="SELECT EXISTS (SELECT FROM public.mb_track WHERE title IS NOT NULL)",
+                statement_timeout=1_200_000) == "f":
+            with db:
+                db.execute("UPDATE track_title SET state='untitled'")
+            state = "untitled"
+    if db.execute("SELECT 1 FROM track WHERE name IS NULL LIMIT 1").fetchone():
+        if state == "unchecked":
+            raise RefreshError("track_titles_unnamed")
+        return 0
+    # Only the first cycle of a protected apply holds a grant; every other run keeps the titles back.
+    if not (granted := grant()):
+        return 0
+    (sequence, digest), timestamp, _ = local_state(db)
+    if mirror_state() != (sequence, digest):
+        raise RefreshError("checkpoint_diverged")
+    rows, size = 0, 0
+    content = hashlib.sha256(f"{sequence}|{SCHEMA_SEQUENCE}|{digest}".encode())
+    key = "release_mbid,medium_no,track_no"
+    with tempfile.TemporaryFile(dir=work) as sql:
+        emit(sql, "BEGIN;", "SET LOCAL statement_timeout = '20min';",
+             "SET LOCAL search_path = pg_catalog, pg_temp;", "DO $$ BEGIN",
+             f"IF NOT EXISTS (SELECT FROM {STATE} WHERE singleton AND sequence={sequence} "
+             f"AND schema_sequence={SCHEMA_SEQUENCE} AND snapshot_sha256='{digest}' FOR UPDATE) THEN",
+             "RAISE EXCEPTION 'mirror checkpoint changed'; END IF; END $$;",
+             "LOCK TABLE public.mb_track IN SHARE ROW EXCLUSIVE MODE;",
+             f"CREATE TEMP TABLE new_track (LIKE public.mb_track INCLUDING DEFAULTS, PRIMARY KEY ({key}));",
+             f"COPY new_track ({TABLES['track'][0].replace(' ', ',')}) FROM STDIN;")
+        for line in title_rows(db, timestamp):
+            sql.write(line)
+            content.update(line)
+            rows, size = rows + 1, size + len(line)
+            if sql.tell() > MAX_BACKFILL:
+                raise RefreshError("title_backfill_too_large")
+        if [content.hexdigest(), rows, size] != [granted["title_digest"], granted["titles"], granted["title_bytes"]]:
+            return 0
+        emit(sql, r"\.", "DO $$ BEGIN",
+             f"IF EXISTS (SELECT FROM new_track new LEFT JOIN public.mb_track live USING ({key}) WHERE "
+             "live.recording_mbid IS DISTINCT FROM new.recording_mbid OR live.title <> new.title) OR EXISTS ("
+             f"SELECT FROM public.mb_track live LEFT JOIN new_track new USING ({key}) "
+             "WHERE live.title IS NOT NULL AND new.title IS NULL) THEN",
+             "RAISE EXCEPTION 'mirror differs from the title backfill'; END IF; END $$;",
+             f"UPDATE public.mb_track live SET title=new.title, updated_at='{timestamp.isoformat()}' FROM new_track new "
+             "WHERE live.release_mbid=new.release_mbid AND live.medium_no=new.medium_no "
+             "AND live.track_no=new.track_no AND live.title IS NULL;",
+             "COMMIT;")
+        # A publish cut short may still have committed. Unless a later run finds the mirror without titles, replay
+        # stops (track_titles_unchecked) until a granted run retries it, rather than stage packets whose renames
+        # the mirror's titles would miss.
+        with db:
+            db.execute("UPDATE track_title SET state='unchecked'")
+        sql.seek(0)
+        psql(script=sql)
+    with db:
+        db.execute("UPDATE track_title SET state='published'")
     return rows

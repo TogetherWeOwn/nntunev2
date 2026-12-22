@@ -1,26 +1,3 @@
-//! Pin the release-recordings 1000-row truncation.
-//!
-//! [`handle_release_recordings`] truncates the release→recordings expansion
-//! to 1000 rows (`RELEASE_RECORDINGS_LIMIT`) before caching/serving, so a
-//! repository that over-returns (ignores the SQL `LIMIT 1000`) can never
-//! widen the listing. The in-module suite only feeds `LIMIT + 5` rows, so
-//! the exact boundary behavior — 1001 and 1500 in, exactly 1000 out, head
-//! order kept — has no failing test without this file: remove the
-//! `recordings.truncate` line and the cap tests below go red.
-//!
-//! The empty (`Some(vec![])`) and missing (`None`) controls behave as
-//! before: an empty listing is a cacheable 200 with `"recordings": []`,
-//! a missing release is a 404 that is never cached.
-//!
-//! Premise note (checked 2026-10-18): a `tests/` target cannot reach the
-//! private handler or build `Recording` values (private fields), so this
-//! pin needs the same visibility-only precedent `search_validation` uses —
-//! `handle_release_recordings` and `Recording`'s fields are `pub`, mirroring
-//! `handle_search_paged`/`SearchHit`. No behavior, SQL, TTL or existing
-//! test changed.
-//!
-//! Standalone integration target: no existing suite is edited.
-
 use nntune_mb::{
     handle_release_recordings, ApiResponse, Entity, Kind, MbRepo, Recording, RepoError, SearchHit,
     SuccessCache,
@@ -30,7 +7,6 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
-/// Minimal executor: the fakes below complete on first poll.
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -45,14 +21,8 @@ fn block_on<F: Future>(future: F) -> F::Output {
 
 const MBID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
-/// The pinned cap: `RELEASE_RECORDINGS_LIMIT` in `workers/mb/src/lib.rs`.
-/// Hardcoded on purpose — a cap-value change must turn this file red
-/// (cap value itself is out of scope).
 const PINNED_CAP: usize = 1000;
 
-/// Fake repository holding one release-recordings corpus. It over-returns
-/// on purpose: the full corpus, ignoring the SQL `LIMIT`, the way a repo
-/// that drops the bound would.
 struct CapRepo {
     recordings: Option<Vec<Recording>>,
     recordings_calls: RefCell<u32>,
@@ -127,7 +97,6 @@ fn parse_body(resp: &ApiResponse) -> serde_json::Value {
     serde_json::from_str(&resp.body).expect("success body is JSON")
 }
 
-/// One row past the cap: the served body holds exactly the pinned cap.
 #[test]
 fn one_past_cap_yields_exactly_pinned_cap_rows() {
     let repo = repo_with(PINNED_CAP + 1);
@@ -142,7 +111,6 @@ fn one_past_cap_yields_exactly_pinned_cap_rows() {
         PINNED_CAP,
         "1001 in must serve exactly 1000 rows"
     );
-    // Truncation keeps the head of the repo order.
     let expected: Vec<String> = corpus(PINNED_CAP + 1)[..PINNED_CAP]
         .iter()
         .map(|r| r.mbid.clone())
@@ -155,7 +123,6 @@ fn one_past_cap_yields_exactly_pinned_cap_rows() {
     assert_eq!(*repo.recordings_calls.borrow(), 1);
 }
 
-/// Well past the cap: the served body still holds exactly the pinned cap.
 #[test]
 fn fifty_percent_past_cap_yields_exactly_pinned_cap_rows() {
     let repo = repo_with(1500);
@@ -169,7 +136,6 @@ fn fifty_percent_past_cap_yields_exactly_pinned_cap_rows() {
         PINNED_CAP,
         "1500 in must serve exactly 1000 rows"
     );
-    // The cached body is the truncated one, so replays stay capped too.
     assert_eq!(*cache.puts.borrow(), 1);
     let cached: serde_json::Value = serde_json::from_str(
         cache
@@ -183,8 +149,6 @@ fn fifty_percent_past_cap_yields_exactly_pinned_cap_rows() {
     assert_eq!(cached["recordings"].as_array().unwrap().len(), PINNED_CAP);
 }
 
-/// Missing control: an unknown release is a 404 that is never cached,
-/// as before.
 #[test]
 fn missing_release_stays_uncached_404() {
     let repo = CapRepo {

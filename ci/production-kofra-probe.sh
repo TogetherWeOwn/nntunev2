@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Prove the production Kofra pairs before an arm deploys them. The writer conditionally creates the one fixed
-# probe object (create-once, so runs never add another), and a conflicting create must be refused. With playback
-# armed, the read-only pair must read it back with its fixed SHA-256. A wrong bucket, endpoint, region or key
-# fails here, before activation. Env: KOFRA_S3_*, PRIVATE_PLAYBACK_PRODUCTION_ENABLED, RUNNER_TEMP.
 set -euo pipefail
 bucket="$KOFRA_S3_BUCKET" endpoint="$KOFRA_S3_ENDPOINT" region="$KOFRA_S3_REGION"
 writer_id="$KOFRA_S3_RW_ACCESS_KEY_ID" writer_key="$KOFRA_S3_RW_SECRET_ACCESS_KEY"
@@ -29,7 +25,6 @@ digest=$(sha256sum "$dir/original" | cut -d' ' -f1)
 key=.nntune-launch-proof/kofra-probe-v1
 s3() { AWS_ACCESS_KEY_ID="$1" AWS_SECRET_ACCESS_KEY="$2" timeout 60 aws --no-cli-pager --endpoint-url "$endpoint" s3api "${@:3}"; }
 create() { s3 "$writer_id" "$writer_key" put-object --bucket "$bucket" --key "$key" --body "$1" --if-none-match '*'; }
-# The first run creates the object; every later run must be refused because it already exists.
 if ! create "$dir/original" > /dev/null 2> "$dir/error" && ! grep -Fq '(PreconditionFailed)' "$dir/error"; then
   echo '::error::The production Kofra writer could not create or find the probe object.'
   exit 1

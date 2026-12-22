@@ -1,42 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * PROTECTED GOTO acceptance handoff. Only this new browser spec and
- * src/lib/player/shareTimestamp.acceptance.test.ts belong to this slice.
- * Builder implements the form without modifying either acceptance file.
- *
- * New /demo/player hooks:
- * - player-goto-time: labeled native text input, name /go to time/i,
- *   associated hint naming seconds, m:ss and h:mm:ss; inside a real form.
- * - player-goto-seek: native submit button named "Seek" in that form.
- * - player-goto-error: actionable inline error with an id associated with
- *   the input by aria-describedby or aria-errormessage and aria-invalid.
- * - player-goto-status: restrained (<160 chars) polite status on success,
- *   mentioning seek/time, never success after a refusal. Clear old error
- *   and success feedback on track change. Do not steal focus into a modal.
- *
- * Reuse parseTimestampParam; independently reject null, nonfinite,
- * negative, unsafe/overflow or out-of-duration results. Duration must be
- * finite/nonnegative and read from the CURRENT connected, matching media
- * at submission, not cached at input/change/loadedmetadata time. Do not
- * clamp an explicit out-of-range request. Preserve transport intent,
- * rate, volume/mute, source, queue order and selection. Never call play
- * to seek. Catch a throwing currentTime setter without claiming success.
- *
- * Only the media boundary is doubled (pending synthetic audio route,
- * play/pause and per-element time/duration); the mounted page, form,
- * event handlers, parser, queue and feedback are real production code.
- * No new production import/stub is needed for RED. Missing UI fails an
- * explicit assertion after the existing page has mounted, not a timeout
- * on clicking an absent control. GOTO-C01/C02 are baseline controls.
- *
- * Breaks caught: wrong seconds/clock arithmetic; silent clamp; finite
- * guard omitted; stale duration/element; unconditional success in catch;
- * accidental play/toggle; shortcut leakage; stale feedback; inaccessible
- * error or overflowing controls. Run using package.json test:e2e script
- * and the repository Playwright config, with media only mocked locally.
- */
-
 test.use({ screenshot: 'only-on-failure' });
 
 type Calls = { play: number; pause: number; load: number };
@@ -120,8 +83,6 @@ async function submit(page: Page, raw: string) {
 	const button = page.getByTestId('player-goto-seek');
 	if (await button.isEnabled()) await button.click();
 	else {
-		// A disabled affordance must still explain unavailable media. Exercise
-		// the real form handler too so disabled UI cannot hide a missing guard.
 		await page.getByTestId('player-goto-time').evaluate((node) => {
 			(node as HTMLInputElement).form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
 		});
@@ -264,7 +225,6 @@ for (const [id, duration] of [
 		await mockMedia(page);
 		await requireForm(page, id);
 		await page.getByTestId('player-goto-time').fill('60');
-		// Change only the live property: no metadata event to refresh a cache.
 		await page.getByTestId('demo-audio').evaluate((el, value) => {
 			Object.defineProperty(el, 'duration', { value, configurable: true });
 		}, duration);

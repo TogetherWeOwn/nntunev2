@@ -29,7 +29,6 @@ pub struct WireMatch {
     pub items: Vec<WireTrack>,
 }
 
-/// One `/v1/match` item. Fields NNTune does not use are ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireTrack {
     pub track_id: String,
@@ -60,9 +59,10 @@ pub struct WireJobStart {
     pub quality: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<&'static str>,
 }
 
-/// Source text that may echo anything; `Debug` never prints it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Hidden(pub String);
@@ -73,7 +73,6 @@ impl std::fmt::Debug for Hidden {
     }
 }
 
-/// The job object. Fields NNTune does not use are ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireJob {
     pub id: String,
@@ -113,7 +112,6 @@ impl SearchQuery {
         })
     }
 
-    /// Query-string pairs for `GET /v1/match` (values not yet encoded).
     pub fn query_pairs(&self) -> Vec<(&'static str, &str)> {
         match self {
             Self::Isrc(isrc) => vec![("isrc", isrc.as_str())],
@@ -123,7 +121,6 @@ impl SearchQuery {
     }
 }
 
-/// One search hit, validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceTrack {
     pub source_id: SourceId,
@@ -170,6 +167,8 @@ pub struct FetchRequest {
     pub source_id: SourceId,
     pub client_ref: SourceId,
     pub callback_url: Option<String>,
+    /// Asks the source to start this track now, ahead of its background queue.
+    pub live: bool,
 }
 
 impl FetchRequest {
@@ -179,6 +178,7 @@ impl FetchRequest {
             id: self.source_id.to_string(),
             quality,
             callback_url: self.callback_url.clone(),
+            priority: self.live.then_some("live"),
         }
     }
 }
@@ -314,8 +314,6 @@ impl TryFrom<WireJobTrack> for JobFile {
 
 impl TryFrom<WireJob> for FetchJob {
     type Error = MusicSourceError;
-    /// `done` and `partial` both complete with the tracks that finished;
-    /// the caller decides whether the one it needs is among them.
     fn try_from(w: WireJob) -> Result<Self, Self::Error> {
         let state = match w.status.as_str() {
             "queued" => JobState::Queued,

@@ -1,15 +1,3 @@
-//! Boundary pins for cached search / release-recordings payload validation.
-//!
-//! Companion to the protected `cache_payload_validation` suite (which this
-//! file does not touch): it pins the exact-cap boundaries the validators
-//! allow through as hits, so a `>` → `>=` regression on either length check
-//! turns this file red instead of silently degrading every full page /
-//! large release into a permanent cache miss. It also pins the per-row
-//! `release_mbid` type check as a miss.
-//!
-//! Standalone integration target: in-memory `SuccessCache` / `MbRepo`
-//! doubles, no KV/SQL/service calls.
-
 use nntune_mb::{
     handle_release_recordings, handle_search_paged, ApiResponse, Kind, MbRepo, Recording,
     RepoError, SearchHit, SuccessCache,
@@ -18,7 +6,6 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
-/// Minimal executor: the fakes below complete on first poll.
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -33,15 +20,10 @@ fn block_on<F: Future>(future: F) -> F::Output {
 
 const RELEASE_MBID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
-/// Pinned TTLs from `workers/mb/src/lib.rs` (`SEARCH_CACHE_TTL_S` /
-/// `LOOKUP_CACHE_TTL_S`) and the existing caps (`MAX_PAGE_SIZE` = 25,
-/// `RELEASE_RECORDINGS_LIMIT` = 1000). Hardcoded on purpose: a TTL or cap
-/// change is a separate slice and must turn this file red first.
 const SEARCH_TTL: u32 = 300;
 const RECORDINGS_TTL: u32 = 86_400;
 const RECORDINGS_CAP: usize = 1000;
 
-/// Distinct UUID-shaped hit MBIDs (`is_valid_mbid` shape check only).
 fn hit_mbid(i: usize) -> String {
     format!("123e4567-e89b-12d3-a456-42661417{i:04}")
 }
@@ -87,7 +69,6 @@ impl MbRepo for FakeRepo {
     }
 }
 
-/// Seeded cache: `get` returns the seed for any key, `put` is recorded.
 struct SeededCache {
     seed: Option<String>,
     puts: RefCell<Vec<(String, String, u32)>>,
@@ -133,8 +114,6 @@ fn recording_row(i: usize) -> serde_json::Value {
     })
 }
 
-/// A cached body served as a hit comes back verbatim with no repo read
-/// and no cache rewrite.
 fn assert_hit(resp: &ApiResponse, seed: &str, ttl: u32, repo_calls: u32, cache: &SeededCache) {
     assert_eq!(resp.status, 200);
     assert_eq!(resp.body, seed, "valid cached body is served verbatim");
@@ -149,8 +128,6 @@ fn assert_hit(resp: &ApiResponse, seed: &str, ttl: u32, repo_calls: u32, cache: 
 
 #[test]
 fn cached_search_with_exactly_limit_results_is_a_hit() {
-    // A full page (exactly `limit` hits) is the common cached shape; the
-    // validator allows `len <= limit`, so 10-for-10 is a hit.
     let results: Vec<serde_json::Value> = (0..10).map(artist_hit).collect();
     let seed = serde_json::json!({
         "q": "blue monday",
@@ -184,8 +161,6 @@ fn cached_search_with_exactly_limit_results_is_a_hit() {
 
 #[test]
 fn cached_recordings_with_exactly_row_cap_is_a_hit() {
-    // SQL caps at exactly 1000 rows and the handler truncates to 1000, so
-    // a 1000-row cached body is the normal large-release shape and a hit.
     let rows: Vec<serde_json::Value> = (0..RECORDINGS_CAP).map(recording_row).collect();
     let seed = serde_json::json!({
         "release_mbid": RELEASE_MBID,
@@ -209,9 +184,6 @@ fn cached_recordings_with_exactly_row_cap_is_a_hit() {
 
 #[test]
 fn cached_recordings_with_non_uuid_row_release_mbid_is_a_miss() {
-    // Per-row `release_mbid`, when present and non-null, must be a
-    // UUID-shaped string; a non-UUID value is a miss recovered from the
-    // repo through the existing success-only `put`.
     let mut bad_row = recording_row(0);
     bad_row["release_mbid"] = serde_json::json!("not-a-uuid");
     let seed = serde_json::json!({

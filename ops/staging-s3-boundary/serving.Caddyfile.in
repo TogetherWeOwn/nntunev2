@@ -1,5 +1,3 @@
-		# These are synthetic-trial operations on canonical media and digest keys.
-		# Sealed readback uses whole-object GETs. Stream uses ranged media GETs.
 		@serving expression `
 			{http.request.proto} == "HTTP/1.1" &&
 			!header({"Transfer-Encoding": "*"}) &&

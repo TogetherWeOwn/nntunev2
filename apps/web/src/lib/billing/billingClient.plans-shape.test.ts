@@ -1,24 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BillingApiError, fetchPlans, type PlanDTO } from './billingClient';
 
-/**
- * Protected acceptance surface: successful (HTTP 200) GET /v1/plans
- * payloads must be validated at the client boundary before any caller
- * renders pricing from them.
- *
- * Contract under test (envelope + per-row display fields):
- * - The body is an object whose `plans` field is an array.
- * - Every row carries a non-empty string `id`, finite non-negative
- *   `priceCents`/`streamHoursMonth`/`maxConcurrentStreams`, and a
- *   boolean `selectable`.
- * - A valid envelope resolves with that array unchanged, including an
- *   empty array; unknown extra fields are allowed.
- * - Anything else rejects (so loaders take their existing recoverable
- *   failure path) instead of resolving `undefined`, a string, or a
- *   malformed row the pricing page would render as `$NaN/mo`.
- * - HTTP error semantics are unchanged.
- */
-
 const PLUS: PlanDTO = {
 	id: 'plus',
 	priceCents: 800,
@@ -35,12 +17,10 @@ const PRO: PlanDTO = {
 	selectable: true
 };
 
-/** HTTP 200 with a JSON-serialized body, as a real endpoint would send. */
 function jsonOk(body: unknown): typeof fetch {
 	return vi.fn(async () => new Response(JSON.stringify(body), { status: 200 })) as typeof fetch;
 }
 
-/** Malformed payloads must never surface as a 401/404/402/429 billing error. */
 async function expectMalformedRejection(fetchFn: typeof fetch) {
 	const failure = await fetchPlans(fetchFn).catch((e: unknown) => e);
 	expect(failure).toBeInstanceOf(Error);

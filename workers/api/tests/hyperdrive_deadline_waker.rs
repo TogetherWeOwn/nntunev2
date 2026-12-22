@@ -1,15 +1,3 @@
-//! Waker-sensitivity pin for `worker_entry::with_deadline`.
-//!
-//! Companion to the acceptance suites, which this file does not modify: the
-//! shared helper must register the caller's waker on its timer, not merely
-//! become ready under repeated polling. One poll followed by parking the test
-//! thread until the waker fires proves expiry arrives through the wake — the
-//! only re-poll signal a real executor provides. No Worker sockets, database,
-//! or test-side timeout result: the watchdog only fails a stuck test.
-//!
-//! Breaks caught: polling the deadline with a foreign or no-op waker context
-//! while the operation itself never resolves.
-
 use nntune_api::worker_entry::with_deadline;
 use std::future::Future;
 use std::pin::Pin;
@@ -84,10 +72,7 @@ fn expiry_arrives_through_the_callers_wake_without_repolling() {
     let mut cx = Context::from_waker(&waker);
     let mut deadline = Box::pin(with_deadline(Never, 25, Failure("caller timeout")));
     let start = Instant::now();
-    // Exactly one poll: Pending, with the timer armed on OUR waker.
     assert!(deadline.as_mut().poll(&mut cx).is_pending());
-    // Park until the timer's wake — no manual re-polling. The independent
-    // watchdog only fails a test whose wake never arrives.
     let end = start + WATCHDOG;
     while !parker.woken.load(Ordering::SeqCst) {
         assert!(
@@ -100,7 +85,6 @@ fn expiry_arrives_through_the_callers_wake_without_repolling() {
         start.elapsed() >= Duration::from_millis(25),
         "the wake must follow the budget, not precede it"
     );
-    // The wake delivered expiry: one more poll observes it.
     assert_eq!(
         deadline.as_mut().poll(&mut cx),
         Poll::Ready(Err(Failure("caller timeout")))

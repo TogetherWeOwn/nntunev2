@@ -4,8 +4,6 @@ export const APPEARANCE_KEY = 'nntune:appearance:v1';
 export type Appearance = 'system' | 'light' | 'dark';
 export type Palette = 'light' | 'dark';
 
-// Hand-derived from the existing tokens, not a new palette. Comparing the full
-// palette catches selectors that repaint only the body but leave controls mixed.
 const palettes = {
 	light: ['#f7f8fb', '#ffffff', '#141824', '#4d5670', '#2f4fe0', '#ffffff', '#dfe3ee', '#1a7f45', '#c0262d'],
 	dark: ['#0b0d12', '#141824', '#f2f4f8', '#a7b0c2', '#7c9aff', '#0b0d12', '#262d40', '#57d98d', '#ff7a7a']
@@ -38,8 +36,6 @@ export async function assertPalette(page: Page, value: Palette) {
 
 export async function assertNativeScheme(page: Page, value: Palette) {
 	const mode = await selector(page).inputValue();
-	// System may let the UA negotiate light/dark against the current OS. An
-	// explicit override must constrain native controls to the chosen palette.
 	for (const element of [page.locator('html'), selector(page)]) {
 		await expect.poll(async () => {
 			const scheme = await element.evaluate((node) => getComputedStyle(node).colorScheme
@@ -70,8 +66,6 @@ export async function installAudit(page: Page) {
 	page.on('console', (message) => {
 		if (/hydrat|mismatch|content security policy|violates.*policy/i.test(message.text())) errors.push(message.text());
 	});
-	// Never call a provider/backend. API attempts are counted even though the
-	// fixture contains them; an appearance write must not turn into an HTTP call.
 	await page.route('**/*', async (route) => {
 		const url = new URL(route.request().url());
 		if (!['localhost', '127.0.0.1'].includes(url.hostname)) return route.abort('blockedbyclient');
@@ -89,8 +83,6 @@ export async function installAudit(page: Page) {
 			audit.writes.push([String(key), String(value)]);
 			return setItem.call(this, key, value);
 		};
-		// Observe the first *renderable* application frame, not only the final DOM.
-		// A hidden app may bootstrap, but must not reveal the wrong palette.
 		function frame() {
 			const main = document.querySelector('main');
 			let visible = Boolean(main?.getClientRects().length);

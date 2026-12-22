@@ -1,34 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Acceptance: a signup user with an unusable emailed code (typically a
- * mistyped email) can start over BEFORE submitting it — from the
- * code-sent, dismissed, and code-error states — instead of inducing a
- * finish error or reloading.
- *
- * Required behavior:
- * - the existing Start over action is offered in code-sent, dismissed,
- *   and code-error; it is never active while finishing or after the
- *   account is created;
- * - starting over reuses the reset semantics: pending challenge,
- *   magic code, and invite code are cleared and the user returns to an
- *   editable email — and the reset itself sends no request (no
- *   registerFinish, no new registerStart, no authenticator ceremony);
- * - the next explicit start obtains a new challenge and the next finish
- *   uses that fresh challenge, never the discarded one;
- * - the dismissal in-place retry (same code, same challenge) and the
- *   generic non-enumerating code-error copy are preserved.
- *
- * The finishing/created exclusion is pinned behaviorally for finishing
- * (held ceremony) and against the route source for `created` (the
- * success state navigates away immediately, so it cannot be held) in
- * `src/routes/signup/page.test.ts`.
- */
-
 const SIGNUP_GENERIC =
 	"That didn't work — re-enter the email code and invite code and try again. If it keeps failing, start over to get a fresh code.";
-// Valid base64 (the client decodes the challenge into creation options):
-// 'first' then 'second'.
 const FIRST_CHALLENGE = 'Zmlyc3Q=';
 const SECOND_CHALLENGE = 'c2Vjb25k';
 
@@ -40,14 +13,6 @@ declare global {
 	}
 }
 
-/**
- * `navigator.credentials.create` double (same fixture shape as
- * `passkey-dismissal.spec.ts`). Calls listed in `rejectNames` (1-based
- * call index -> error name) reject; with `hold` the first call stays
- * pending until the test calls `window.__releasePasskeyCreate()`;
- * every other call resolves. Calls are counted on
- * `window.__passkeyCreateCalls`.
- */
 async function installCreateDouble(
 	page: Page,
 	{ rejectNames = {}, hold = false }: { rejectNames?: Record<number, string>; hold?: boolean } = {}
@@ -106,7 +71,6 @@ interface SignupTraffic {
 	finishBodies: Array<Record<string, unknown>>;
 }
 
-/** Start answers a fresh challenge per call (first, then second, ...). */
 async function routeSignup(page: Page, { finishStatus = 200 } = {}): Promise<SignupTraffic> {
 	const traffic: SignupTraffic = { startPosts: 0, startBodies: [], finishPosts: 0, finishBodies: [] };
 	const challenges = [FIRST_CHALLENGE, SECOND_CHALLENGE];
@@ -156,19 +120,15 @@ test('signup: Start over from code-sent sends nothing; the next start finishes w
 	const traffic = await routeSignup(page);
 
 	await reachSignupCodeStep(page, 'alice@example.com');
-	// Code-sent offers the reset before any code is submitted.
 	await expect(startOver(page)).toBeVisible();
 	await page.getByLabel('Email code').fill('stale-code');
 	await page.getByLabel(/invite code/i).fill('stale-invite');
 
 	await startOver(page).click();
 
-	// The reset alone contacts nothing and requests no authenticator.
 	expect(traffic.startPosts).toBe(1);
 	expect(traffic.finishPosts).toBe(0);
 	expect(await createCalls(page)).toBe(0);
-	// Back at an editable email with the mistyped address preserved for
-	// fixing; the code step (and any alert) is gone.
 	const email = page.getByTestId('signup-email');
 	await expect(email).toBeVisible();
 	await expect(email).toBeEnabled();
@@ -176,8 +136,6 @@ test('signup: Start over from code-sent sends nothing; the next start finishes w
 	await expect(page.getByLabel('Email code')).toHaveCount(0);
 	await expect(page.getByRole('alert')).toHaveCount(0);
 
-	// A subsequent explicit start obtains a new challenge; both typed
-	// codes were cleared by the reset.
 	await email.fill('alice.corrected@example.com');
 	await page.getByTestId('signup-submit').click();
 	const code = page.getByLabel('Email code');
@@ -191,7 +149,6 @@ test('signup: Start over from code-sent sends nothing; the next start finishes w
 	await page.getByRole('button', { name: /finish creating account/i }).click();
 	await page.waitForURL('/account/billing');
 
-	// The finish used the fresh challenge and code — never the discarded ones.
 	expect(traffic.finishPosts).toBe(1);
 	expect(traffic.finishBodies[0]).toMatchObject({
 		challenge: SECOND_CHALLENGE,
@@ -212,12 +169,10 @@ test('signup: Start over is hidden while finishing and returns with the settled 
 	const finish = page.getByRole('button', { name: /finish creating account/i });
 	await finish.click();
 
-	// Finishing: the ceremony is pending, the reset is not active.
 	await expect.poll(() => createCalls(page)).toBe(1);
 	await expect(page.getByRole('button', { name: /creating/i })).toBeVisible();
 	await expect(startOver(page)).toHaveCount(0);
 
-	// Once the finish settles (here: code-error), the reset is back.
 	await page.evaluate(() => window.__releasePasskeyCreate?.());
 	await expect(page.getByRole('alert')).toHaveText(SIGNUP_GENERIC);
 	await expect(startOver(page)).toBeVisible();

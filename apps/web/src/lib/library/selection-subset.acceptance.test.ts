@@ -9,74 +9,6 @@ import {
 	type Track
 } from '../player/queue.js';
 
-/**
- * RED acceptance for the explicit library-subset selection helpers.
- *
- * OWNERSHIP: Test-Author owned. The paired builder implements
- * `apps/web/src/lib/library/selection.ts` to satisfy this file and must not
- * edit it; a wrong test comes back to the acceptance lane instead.
- *
- * RED MECHANISM: the module under test does not exist yet, so it is loaded
- * through a variable-specifier dynamic import (a static import would fail
- * `pnpm check` with TS2307 and fail vitest at collection — both are import
- * failures, not assertion RED). Every case gates on `requireModule`, whose
- * `not.toBeNull()` assertion names the case ID: on current code each case
- * fails as an assertion with expected (the locked contract) vs actual
- * (module missing). After the build the same assertions run against the real
- * module with no edits here.
- *
- * LOCKED CONTRACT (`apps/web/src/lib/library/selection.ts`):
- * - A selection is an ordered `string[]` of stable track IDs in checkbox
- *   activation order: no duplicates, no empty/non-string entries. IDs compare
- *   exactly (case-sensitive), matching the keyed list and the snapshot
- *   dedupe discipline.
- * - `createSelection(): string[]` returns a fresh empty selection.
- * - `toggleSelected(selection, id)`: `id` must be a non-empty string or the
- *   call is a no-op returning the same reference. A present ID is removed
- *   (all occurrences, so duplicate inputs self-heal); an absent ID is
- *   appended at the end. Changes return a new array; the input is never
- *   mutated.
- * - `clearSelection(selection)`: returns a fresh `[]`; the input is never
- *   mutated.
- * - `pruneSelection(selection, loadedIds)`: keeps selected IDs present in
- *   `loadedIds` (exact match, duplicates in `loadedIds` ignored), preserving
- *   activation order — never loaded order. Drops non-string/empty entries
- *   from the selection. No-op (nothing dropped, nothing sanitized) returns
- *   the same reference; otherwise a new array. Inputs never mutated.
- * - `hiddenSelectedCount(selection, visibleIds)`: counts valid selected IDs
- *   absent from `visibleIds` (exact match). Invalid entries ignored.
- * - `appendSelection(queue, selection, loaded)`: appends current loaded
- *   metadata for the selection in activation order through the existing
- *   queue dedupe semantics (first loaded occurrence wins; already-queued IDs
- *   are skipped, never duplicated). Missing IDs are ignored — neither added
- *   nor counted as skipped. New tracks carry `{ id, title, artist,
- *   streamUrl: '' }` (the metadata-only contract: `displayTitle` /
- *   `displayArtist(item) ?? ''`, empty stream URL). Existing entries, order
- *   and current track are preserved; an empty queue selects its first added
- *   ID (currentIndex 0) under current queue semantics. Returns
- *   `{ queue, added, skipped }` with `added` newly appended and `skipped`
- *   already-queued duplicates. When `added` is 0 the same queue reference
- *   returns. Duplicate selection inputs append once (first occurrence).
- *   Inputs never mutated.
- * - `selectionCountLabel(count)`: `${count} selected` for a finite integer
- *   `count >= 0`; anything else clamps to `0 selected`.
- * - `appendResultLabel(added, skipped)`: `Added ${added} ${track|tracks}
- *   (${skipped} already queued)` with exact singular/plural.
- * - All helpers are pure: no storage, network, clock or randomness, and no
- *   `window` required.
- *
- * CASE INDEX (stable IDs; SUB-B-* live in tests/library-subset-append.spec.ts):
- * SUB-U-01 create fresh empty, SUB-U-02 activation order, SUB-U-03 deselect,
- * SUB-U-04 reselect to end, SUB-U-05 no duplicates, SUB-U-06 invalid IDs,
- * SUB-U-07 no input mutation, SUB-U-08 clear, SUB-U-09 prune missing,
- * SUB-U-10 prune ignores loaded order, SUB-U-11 prune duplicate loaded IDs,
- * SUB-U-12 hidden count, SUB-U-13 append order + metadata, SUB-U-14 dedupe
- * counts, SUB-U-15 missing ignored, SUB-U-16 queue preserved, SUB-U-17 empty
- * no-op, SUB-U-18 current metadata, SUB-U-19 append purity, SUB-U-20 empty
- * queue first-added + metadata-only URL, SUB-U-21 count label, SUB-U-22
- * result label, SUB-U-23 no globals, SUB-U-24 duplicate selection appends once.
- */
-
 interface AppendResult {
 	queue: QueueState;
 	added: number;
@@ -113,12 +45,6 @@ function isSelectionModule(value: unknown): value is SelectionModule {
 	);
 }
 
-/**
- * Deliberately typed `string` (not a literal): TypeScript resolves literal
- * dynamic imports at typecheck time, which would fail `pnpm check` while the
- * module does not exist yet. A `string` specifier defers to the runtime,
- * where vitest throws a catchable resolution error on RED.
- */
 const MODULE_SPECIFIER: string = './selection.js';
 
 async function loadModule(): Promise<SelectionModule | null> {
@@ -175,7 +101,6 @@ describe('selection activation order', () => {
 		const selected = mod.toggleSelected(mod.createSelection(), 'row-mike');
 		expect(mod.toggleSelected(selected, 'row-mike')).toEqual([]);
 
-		// Defensive: a duplicate input deselects to zero, never to one leftover.
 		expect(mod.toggleSelected(['row-mike', 'row-zulu', 'row-mike'], 'row-mike')).toEqual([
 			'row-zulu'
 		]);
@@ -216,7 +141,6 @@ describe('selection append through queue dedupe', () => {
 			artist: 'Harbor Lights',
 			streamUrl: ''
 		});
-		// Untitled metadata falls back to the shared display contract.
 		expect(queue.tracks[2]).toMatchObject({
 			id: 'row-alpha',
 			title: 'Alpha Song',

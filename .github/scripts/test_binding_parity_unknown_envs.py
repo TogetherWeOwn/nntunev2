@@ -1,15 +1,3 @@
-"""Pin unrecognized Wrangler environment-section drift.
-
-Covers ``binding_parity.py`` ``parse_config`` unknown-env collection
-(:322-330) and the ``check`` drift arm (:645-648): an ``[env.<name>]``
-section whose name is not a staging/production alias must surface as
-``worker=<name> env=<raw> ... unrecognized environment section`` with
-exit 1 (drift), never exit 2 (fail-closed) or a clean pass.
-
-Fixture helpers are imported from :mod:`test_binding_parity` without
-modifying that suite; all configs are throwaway mini-repos in temp dirs.
-"""
-
 import contextlib
 import io
 import os

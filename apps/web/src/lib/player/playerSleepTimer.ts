@@ -15,7 +15,6 @@ export function createPlayerSleepTimer(pause: () => void, canStart: () => boolea
 			pause();
 			announcement = 'Sleep timer fired — playback paused';
 		} finally {
-			// A synchronous transport observer may have reset or rearmed us.
 			if (receipt === generation) state.set({ ...off, announcement });
 		}
 	} });
@@ -57,6 +56,11 @@ export function createPlayerSleepTimer(pause: () => void, canStart: () => boolea
 			state.set(off);
 		},
 		tick,
+		wouldStopAtEnd(): boolean {
+			const progress = timer.progress;
+			return progress?.kind === 'end-of-track' || (progress?.kind === 'stop-after-tracks' && progress.remainingTracks <= 1) ||
+				(progress?.kind === 'duration' && progress.remainingMs <= 0);
+		},
 		observeEnd(natural: boolean): boolean {
 			if (timer.mode?.kind === 'duration') return tick();
 			if (!natural) return false;

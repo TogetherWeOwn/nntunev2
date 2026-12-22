@@ -50,6 +50,24 @@ it('publishes storage tied to the verified listing and refuses it after account 
 	expect(verifiedFavoritesKey(session, label)).toBe(deviceScope);
 });
 
+it('releases the auth read lock while session verification is on the wire', async () => {
+	const { refresh, verify } = setup();
+	const { locks } = navigator;
+	let held = 0;
+	vi.stubGlobal('navigator', { locks: { request: (name: string, options: LockOptions, read: LockGrantedCallback<unknown>) =>
+		locks.request(name, options, async (lock) => { held++; try { return await read(lock); } finally { held--; } }) } });
+	const dispatched = Promise.withResolvers<void>(), reply = Promise.withResolvers<Response>();
+	verify.mockImplementationOnce(() => { dispatched.resolve(); return reply.promise; });
+	const pending = refresh();
+	try {
+		await dispatched.promise;
+		await vi.waitFor(() => expect(held).toBe(0));
+	} finally {
+		reply.resolve(proof());
+		await pending;
+	}
+});
+
 it.each([2, 3])('suspends when verification lock admission %i exceeds the deadline', async (delayedRead) => {
 	vi.useFakeTimers();
 	const requested = Promise.withResolvers<void>(), admitted = Promise.withResolvers<void>(), finished = Promise.withResolvers<void>();

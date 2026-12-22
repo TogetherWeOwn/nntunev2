@@ -10,22 +10,10 @@ import {
 	type Track
 } from './queue.js';
 
-/**
- * Acceptance-owned contract; Builder must not edit this file.
- * Add `naturalEndPolicy(queue, context)` to queue.ts (or re-export it there).
- * Unlike explicit nextTrack/previousTrack, this pure policy may replay/wrap.
- * `play` means play the result from zero; `radio` delegates to existing radio;
- * `ignore` does nothing; `stop` completes without starting another track.
- * Host event validity, transport effects, timer/resume and a11y are also tested
- * in tests/repeat-modes.spec.ts. No source-string assertions or native loop.
- * A missing export is an assertion failure, NOT behavioral RED evidence; use
- * the paired browser suite for actual baseline playback mismatches.
- */
 type Context = {
 	repeat: 'off' | 'one' | 'queue';
 	radioActive: boolean;
 	continueRadio: boolean;
-	/** Playback intent before completion, not the native ended element's paused flag. */
 	playing: boolean;
 	validEnd: boolean;
 	sleepComplete: boolean;

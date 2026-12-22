@@ -1,29 +1,3 @@
-//! CC0 fixture album (Holizna "Busted Guitar (JAZZ)") against the MB
-//! match pipeline and the manifest's dedupe keys (tests-only).
-//!
-//! Contract under test:
-//!
-//! - `pick_release_mbid` (`workers/ingest/src/matching.rs`) resolves the
-//!   query `Holizna - Busted Guitar (JAZZ)` to the manifest release MBID
-//!   among decoys, and to `None` when only wrong-artist hits exist.
-//! - `parse_mb_recordings_detailed` / `parse_mb_recordings_response`
-//!   return the manifest recordings in track order whatever the wire
-//!   order, with MBIDs exactly the manifest `recording_mbid`s.
-//! - The manifest is self-consistent: MB length vs. decoded duration,
-//!   and the dedupe keys (FLAC STREAMINFO MD5, sha256, recording and
-//!   track MBIDs) are well-formed and pairwise distinct.
-//! - Real bytes (skipped without R2 read access): track 1 matches the
-//!   manifest bytes, sha256, STREAMINFO format and MD5. The mini
-//!   STREAMINFO reader lives in this test only; it verifies the
-//!   manifest, it is not production code.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --locked --manifest-path workers/ingest/Cargo.toml \
-//!     --test cc0_fixture_album
-//! ```
-
 use nntune_ingest::matching::{
     parse_mb_recordings_detailed, parse_mb_recordings_response, pick_release_mbid, MbSearchHit,
 };
@@ -78,7 +52,6 @@ fn pick_release_mbid_finds_the_manifest_release_among_decoys() {
         r["artist"].as_str(),
         r["artist_mbid"].as_str(),
     );
-    // Same title, different artist, higher score.
     let wrong_artist = hit(
         DECOY_A,
         r["title"].as_str().unwrap(),
@@ -86,7 +59,6 @@ fn pick_release_mbid_finds_the_manifest_release_among_decoys() {
         Some("Someone Else"),
         Some(DECOY_ARTIST),
     );
-    // Same artist, different title.
     let wrong_title = hit(
         DECOY_B,
         "Busted Guitar (BLUES)",

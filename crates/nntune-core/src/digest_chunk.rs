@@ -1,5 +1,3 @@
-//! Source-only opening against sealer-origin evidence; not serving authority.
-
 use crate::digest_enrollment::OriginManifest;
 use crate::digest_verifier::PageError;
 use crate::media::{FileKey, Header, KeyMode, Profile, VerifiedHeader};
@@ -28,8 +26,6 @@ impl OpenPart {
     }
 }
 
-/// Authenticate a complete chunk before exposing the portion selected by a range.
-/// This is source-only and does not enforce ordering or authorize serving.
 pub fn open_chunk_part(
     manifest: &OriginManifest,
     key: &FileKey,
@@ -55,9 +51,6 @@ pub fn open_chunk_part(
     })
 }
 
-/// Verify the enrolled header and page, then authenticate one complete chunk.
-/// Supply the exact wire header for chunk zero only. No plaintext escapes on
-/// failure; successful plaintext is zeroized when dropped.
 pub fn open_chunk(
     manifest: &OriginManifest,
     key: &FileKey,

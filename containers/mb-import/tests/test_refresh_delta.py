@@ -1,5 +1,3 @@
-"""Offline checks for the refresh planner's COPY and identity semantics."""
-
 import hashlib
 import io
 import os
@@ -23,11 +21,10 @@ class RefreshDeltaTest(unittest.TestCase):
             before, after = work / "old", work / "new"
             before.mkdir()
             after.mkdir()
-            # The escaped position still resolves to the original track key.
             old = (b"AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA\t"
-                   b"BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB\t1\t2\t2026-11-28T00:00:00Z\n")
+                   b"BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB\t1\t2\t\\N\t2026-11-28T00:00:00Z\n")
             next_stamp = datetime(2026, 12, 1, tzinfo=timezone.utc)
-            new = old.lower().replace(b"\t1\t2\t2026-11-28t00:00:00z", b"\t01\t\\062\t2026-12-01T00:00:00Z")
+            new = old.lower().replace(b"\t1\t2\t\\n\t2026-11-28t00:00:00z", b"\t01\t\\062\t\\N\t2026-12-01T00:00:00Z")
             sources = []
             for path, content, timestamp in ((before, old, STAMP), (after, new, next_stamp)):
                 (path / "mbdump-track.tsv").write_bytes(content)

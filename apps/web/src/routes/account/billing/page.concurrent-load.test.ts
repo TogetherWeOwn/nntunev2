@@ -5,21 +5,6 @@ import { useSessionFixture } from './page.fixture.js';
 
 useSessionFixture();
 
-/**
- * Protected acceptance spec: the billing loader dispatches the subscription
- * and usage reads concurrently, so both are in flight before either settles
- * and two hung reads are bounded by ONE existing 30-second request-deadline
- * window, not two serial windows. Each read keeps its own separate outcome:
- * every status combination (401 / 404 / 402 / 429 / 500 / transport failure /
- * success) must produce exactly the page data the serial loader produced for
- * the same pair of outcomes, in either completion order, and the paywall
- * replay must remain whichever limit response was received latest.
- *
- * All transport is injected and deferred by hand; fake timers own the
- * deadline, so nothing here sleeps in wall-clock time. The deadline value is
- * the existing billing-client budget (30s) — this spec pins that it is
- * neither raised nor removed, only overlapped.
- */
 const DEADLINE_MS = 30_000;
 const SUB_URL = '/v1/me/subscription';
 const USAGE_URL = '/v1/me/usage';
@@ -46,7 +31,6 @@ interface PendingCall {
 	reject: (err: unknown) => void;
 }
 
-/** Deferred fetch: every call parks until the test answers it explicitly. */
 function deferredFetch() {
 	const calls: PendingCall[] = [];
 	const fetchFn = ((input: unknown, init?: RequestInit) => {
@@ -98,7 +82,6 @@ function startLoad(fetchFn: typeof fetch) {
 	return { promise, state };
 }
 
-/** Flush microtasks/stream reads without consuming the fake deadline. */
 async function flush() {
 	await vi.advanceTimersByTimeAsync(0);
 	await vi.advanceTimersByTimeAsync(0);
@@ -110,10 +93,6 @@ async function settledData(state: { settled: boolean; value: LoadData | undefine
 	return state.value!;
 }
 
-/**
- * Start a load over deferred transport, prove both reads were dispatched
- * before either settles, then answer them in the given order.
- */
 async function loadInOrder(
 	first: (t: ReturnType<typeof deferredFetch>) => void,
 	second: (t: ReturnType<typeof deferredFetch>) => void
@@ -133,8 +112,6 @@ async function loadInOrder(
 }
 
 function drainPendingPaywall() {
-	// Subscribing replays (and clears) any queued limit model, so a failed
-	// paywall test cannot leak its pending model into the next one.
 	const unsubscribe = onPaywall(() => {});
 	unsubscribe();
 }
@@ -257,7 +234,6 @@ describe('paywall behaviour in either completion order', () => {
 
 		expect(data.loadError).toBeNull();
 		expect(data.planUnknown).toBe(true);
-		// A 429 anywhere keeps the page Retry control available.
 		expect(data.hadFetchError).toBe(true);
 	});
 });

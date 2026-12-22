@@ -17,19 +17,22 @@ DOMAIN = "nntune.com"
 API = "nntune-api"
 WEB = "nntune-web"
 API_PATHS = ("/v1/*", "/healthz", "/api/library")
-SUBSONIC_PATH = "/rest/*"
 HYPERDRIVE_ID = r"[0-9a-f]{32}"
 UUID_V4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 STREAM = "nntune-stream"
 MB = "nntune-mb-production"
 STREAM_ORIGIN = "https://stream.nntune.com"
 ART_ORIGIN = "https://art.nntune.com"
+DATABASE_REGION = "aws:us-east-1"
 FULFILMENT_CRON = "*/5 * * * *"
+# The tick pulls each lossless file twice (hash, then seal), so a 16-track album spends far more than the default
+# 30 s of CPU. A tick killed at the default limit never releases its 30-minute run lease and stalls the queue.
+FULFILMENT_CPU_MS = 300_000
 
 
-def checked(env, key, pattern):
+def checked(env, key, pattern, max_len=253):
     value = env.get(key, "")
-    if len(value) > 253 or not re.fullmatch(pattern, value):
+    if len(value) > max_len or not re.fullmatch(pattern, value):
         raise ValueError(f"{key} is missing or invalid")
     return value
 
@@ -81,7 +84,6 @@ def canonical_api_key(env, name, *, exact_length=False):
 
 
 def first_launch_api_secrets(env):
-    """Preserve legacy key bytes while emitting the Worker's canonical encoding."""
     mail = {name: env.get(name, "") for name in ("EMAIL_API_KEY", "EMAIL_WEBHOOK_URL")}
     if not all(mail.values()):
         raise ValueError("Production first-launch mail credentials are missing")
@@ -120,9 +122,8 @@ def api_config(env, *, verified_hyperdrive_ids):
         if not (ingest_arm and optional_arm(env, "PRIVATE_PLAYBACK_PRODUCTION_ENABLED")):
             raise ValueError("The catalogue writer requires the production ingest and playback arms")
         bindings["REQUEST_FULFILMENT_INGEST_DB"] = checked(env, "PRODUCTION_REQUEST_FULFILMENT_DB_ID", HYPERDRIVE_ID)
-    if fulfilment_arm and (fixture_arm or not mirror_db
-                          or env.get("PRODUCTION_REQUEST_FULFILMENT_SHA") != env.get("DEPLOY_SHA")):
-        raise ValueError("Production fulfilment requires an exact SHA and mirror with the fixture off")
+    if fulfilment_arm and (fixture_arm or not mirror_db):
+        raise ValueError("Production fulfilment requires the mirror with the fixture off")
     if len(set(bindings.values())) != len(bindings) or set(bindings.values()) != set(verified_hyperdrive_ids):
         raise ValueError("Each production Hyperdrive binding needs its own verified target")
     variables = {
@@ -144,11 +145,18 @@ def api_config(env, *, verified_hyperdrive_ids):
             "PROGRAMMATIC_INGEST_S3_REGION": storage["region"],
         })
     if optional_arm(env, "HEADLESS_PLAYBACK_PRODUCTION_ENABLED"):
-        # `ntk_` play grants need the native keyring (shipped by the ingest arm) and the
-        # play-grant secret (shipped by the playback arm); the Worker accepts only this origin pair.
         if not (ingest_arm and variables["PRIVATE_PLAYBACK_ENABLED"] == "true"):
             raise ValueError("Headless playback needs the ingest and playback arms")
         variables.update(HEADLESS_PLAYBACK="1", STREAM_PUBLIC_ORIGIN=STREAM_ORIGIN)
+    protected = env.get("PROTECTED_PLAYER_PRODUCTION", "")
+    if protected not in ("", "false", "off"):
+        if protected not in ("admin", "on") or variables["PRIVATE_PLAYBACK_ENABLED"] != "true":
+            raise ValueError("PROTECTED_PLAYER_PRODUCTION is invalid or the playback arm is off")
+        variables["PROTECTED_PLAYER"] = protected
+        if protected == "admin" and env.get("PROTECTED_PLAYER_PRODUCTION_ALLOW"):
+            variables["PROTECTED_PLAYER_ALLOW"] = checked(
+                env, "PROTECTED_PLAYER_PRODUCTION_ALLOW", r"[A-Za-z0-9_-]{1,64}(,[A-Za-z0-9_-]{1,64}){0,19}",
+                max_len=20 * 64 + 19)
     if fixture_arm:
         if "HEADLESS_PLAYBACK" in variables:
             raise ValueError("MUSIC-P1 fixture needs headless playback off")
@@ -163,12 +171,15 @@ def api_config(env, *, verified_hyperdrive_ids):
             raise ValueError("Invalid production artwork origin")
         variables.update(ART_ENABLED="1", ART_PUBLIC_ORIGIN=art_origin)
         services.append({"binding": "ART_MB", "service": MB})
-    if switch(env, "PRODUCTION_SUBSONIC_ENABLED"):
-        variables["SUBSONIC_REST_ENABLED"] = "1"
     if fulfilment_arm or fixture_arm:
         variables["REQUEST_FULFILMENT_SOURCE_AUDIO"] = "1"
     if fulfilment_arm:
         variables["REQUEST_FULFILMENT_ENABLED"] = "1"
+        # The source key allows 8 jobs, and the source queues its own upstream transfers.
+        variables["MUSIC_SOURCE_MAX_CONCURRENT_JOBS"] = "4"
+        if env.get("SERVICE_ACCOUNT_MONTHLY_REQUESTS"):
+            variables["SERVICE_ACCOUNT_MONTHLY_REQUESTS"] = checked(
+                env, "SERVICE_ACCOUNT_MONTHLY_REQUESTS", r"-1|[0-9]{1,6}|1000000")
     return {
         "name": API,
         "main": "build/worker/shim.mjs",
@@ -178,6 +189,9 @@ def api_config(env, *, verified_hyperdrive_ids):
         "compatibility_flags": ["enable_request_signal", "fetch_redirect_error", "global_fetch_strictly_public"],
         "workers_dev": False,
         "preview_urls": False,
+        # Every request makes several sequential Hyperdrive round trips to PlanetScale in AWS us-east-1;
+        # running beside it makes each one cheap instead of crossing the caller-to-origin path.
+        "placement": {"region": DATABASE_REGION},
         "observability": {
             "enabled": True,
             "head_sampling_rate": 1.0,
@@ -188,6 +202,7 @@ def api_config(env, *, verified_hyperdrive_ids):
         "vars": variables,
         "hyperdrive": [{"binding": name, "id": target} for name, target in bindings.items()],
         "triggers": {"crons": [FULFILMENT_CRON] if fulfilment_arm else []},
+        **({"limits": {"cpu_ms": FULFILMENT_CPU_MS}} if fulfilment_arm else {}),
         **({"services": services} if services else {}),
     }
 
@@ -225,6 +240,7 @@ def mb_config(env, *, verified_hyperdrive_ids):
         "compatibility_date": "2026-10-01",
         "workers_dev": False,
         "preview_urls": False,
+        "placement": {"region": DATABASE_REGION},
         "observability": {
             "enabled": True,
             "head_sampling_rate": 1.0,
@@ -234,12 +250,9 @@ def mb_config(env, *, verified_hyperdrive_ids):
         },
         "vars": variables,
     }
-    if env.get("PHASE") == "mb-disarm" and not verified_hyperdrive_ids:
-        variables["MB_STAGING_DISABLED"] = "1"
-        return config
     mirror = checked(env, "PRODUCTION_MB_HYPERDRIVE_ID", HYPERDRIVE_ID)
     old_mirror = bindings["MB_DB"]
-    if (env.get("PHASE") != "mb-deploy" or list(verified_hyperdrive_ids) != [mirror]
+    if (list(verified_hyperdrive_ids) != [mirror]
             or mirror in (old_mirror["staging"], old_mirror["prod"], env.get("PRODUCTION_API_HYPERDRIVE_ID"))):
         raise ValueError("Production MusicBrainz needs a distinct verified Hyperdrive")
     variables["ART_ENABLED"] = "1"
@@ -252,7 +265,6 @@ def mb_config(env, *, verified_hyperdrive_ids):
 
 
 def ingest_policy(env):
-    """The one-credential production policy the armed ingest route admits."""
     try:
         policy = json.loads(env.get("PRODUCTION_PROGRAMMATIC_INGEST_POLICY", ""))
     except json.JSONDecodeError:
@@ -271,7 +283,6 @@ def ingest_policy(env):
 
 
 def native_pepper(env):
-    """The Worker accepts only canonical unpadded base64url of 32 to 256 bytes."""
     raw = env.get("PRODUCTION_NATIVE_REST_PEPPER_BASE64", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{43,342}", raw):
         raise ValueError("PRODUCTION_NATIVE_REST_PEPPER_BASE64 is missing or invalid")
@@ -287,7 +298,6 @@ def native_pepper(env):
 def ingest_secrets(env):
     policy = ingest_policy(env)
     version = checked(env, "PRODUCTION_NATIVE_REST_PEPPER_VERSION", r"[1-9][0-9]{0,5}")
-    # The arm must admit exactly the namespace and credential row the database phase seeded.
     try:
         seed = json.loads(env.get("PRODUCTION_PROGRAMMATIC_INGEST_SEED", ""))
     except json.JSONDecodeError:
@@ -300,7 +310,6 @@ def ingest_secrets(env):
             and seed.get("pepper_version") == version):
         raise ValueError("PRODUCTION_PROGRAMMATIC_INGEST_SEED does not match the policy")
     pepper = native_pepper(env)
-    # The smoke bearer must be the Worker's display shape and match the admitted HMAC.
     bearer = env.get("PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER", "")
     decoded = base64.urlsafe_b64decode(pepper + "=" * (-len(pepper) % 4))
     if not (re.fullmatch(r"ntk_[A-Za-z0-9]{43}", bearer) and hmac.compare_digest(
@@ -316,12 +325,10 @@ def ingest_secrets(env):
 
 
 def playback_secrets(env):
-    """Shared API and Stream playback custody, supplied only to an armed deploy."""
     secrets = {
         "PRIVATE_PLAYBACK_ROOT_KEY": checked(env, "PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY", r"[0-9a-f]{64}"),
         "PRIVATE_PLAYBACK_CUSTODY_SECRET": checked(env, "PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET", r"[!-~]{32,253}"),
         "PLAY_GRANT_SECRET": checked(env, "PRODUCTION_PLAY_GRANT_SECRET", r"[!-~]{32,253}"),
-        # Stream signs delivered-byte settlements to the API with it.
         "METER_SINK_SECRET": checked(env, "PRODUCTION_METER_SINK_SECRET", r"[!-~]{32,253}"),
     }
     if len(set(secrets.values())) != len(secrets):
@@ -330,10 +337,8 @@ def playback_secrets(env):
 
 
 def custody_fingerprint(env):
-    """Keyed by the random root key, so the published value reveals nothing about the secrets.
-
-    API and Stream each carry it as a plain var; equal values prove both hold the same custody set.
-    """
+    if env.get("PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT"):
+        return checked(env, "PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT", r"[0-9a-f]{64}")
     secrets = playback_secrets(env)
     message = "\0".join(("nntune-production-playback-custody-v1", secrets["PRIVATE_PLAYBACK_CUSTODY_SECRET"],
                           secrets["PLAY_GRANT_SECRET"], secrets["METER_SINK_SECRET"]))
@@ -345,11 +350,6 @@ UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 
 
 def listening_cohort(env, now=None):
-    """The owner-only private listening policy, held to the API's own parser so it never fails to load.
-
-    The Worker requires a key-field owner ID, up to eight positive i64 invites, a nonzero u64
-    deadline and, when present, a lowercase UUID scope. A scope here must also name the playback pins.
-    """
     try:
         cohort = json.loads(env.get("PRODUCTION_PRIVATE_LISTENING_COHORT", ""))
     except json.JSONDecodeError:
@@ -363,7 +363,7 @@ def listening_cohort(env, now=None):
             and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", cohort["owner_user_id"])
             and isinstance(cohort["invite_ids"], list) and len(cohort["invite_ids"]) <= 8
             and all(whole(item, 1, 2**63 - 1) for item in cohort["invite_ids"])
-            and whole(cohort["expires_at"], now + 1, 2**63 - 1)  # Library binds it as PostgreSQL INT8
+            and whole(cohort["expires_at"], now + 1, 2**63 - 1)
             and (scope is None or (isinstance(scope, dict) and set(scope) == {"environment_id", "library_id"}
                                    and all(isinstance(value, str) and re.fullmatch(UUID, value)
                                            for value in scope.values())
@@ -377,7 +377,6 @@ def listening_cohort(env, now=None):
 
 
 def coarmed_storage(env, secrets):
-    """The owner upload namespace and published catalogue use distinct libraries."""
     admitted = json.loads(secrets["PROGRAMMATIC_INGEST_POLICY"])
     pins = {
         "environment": env.get("PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT"),
@@ -463,22 +462,21 @@ def fulfilment_writer_secrets(env, secrets):
 def music_source_secrets(env):
     provider = checked(env, "PRODUCTION_MUSIC_SOURCE_BASE_URL",
                        r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
-    return {"MUSIC_SOURCE_BASE_URL": provider,
-            "MUSIC_SOURCE_API_KEY": checked(env, "PRODUCTION_MUSIC_SOURCE_API_KEY", r"[!-~]{1,253}"),
-            "MUSIC_SOURCE_CALLBACK": env.get("PRODUCTION_MUSIC_SOURCE_CALLBACK") or "{}"}
+    secrets = {"MUSIC_SOURCE_BASE_URL": provider,
+               "MUSIC_SOURCE_API_KEY": checked(env, "PRODUCTION_MUSIC_SOURCE_API_KEY", r"[!-~]{1,253}"),
+               "MUSIC_SOURCE_CALLBACK": env.get("PRODUCTION_MUSIC_SOURCE_CALLBACK") or "{}"}
+    if env.get("PRODUCTION_REQUEST_SEED_KEY"):
+        secrets["REQUEST_SEED_KEY"] = checked(env, "PRODUCTION_REQUEST_SEED_KEY", r"[A-Za-z0-9_-]{32,128}")
+    return secrets
 
 
 def edge_plan(env):
     access = {"owner": {"domain": DOMAIN, "decision": "allow"}}
-    api_paths = API_PATHS
-    if switch(env, "PRODUCTION_SUBSONIC_ENABLED"):
-        api_paths = (*api_paths, SUBSONIC_PATH)
-        access["subsonic"] = {"domain": f"{DOMAIN}{SUBSONIC_PATH}", "decision": "bypass"}
     return {
         "dns": {"name": DOMAIN, "type": "AAAA", "content": "100::", "ttl": 1, "proxied": True},
         "routes": [
             {"pattern": f"{DOMAIN}/*", "script": WEB},
-            *({"pattern": f"{DOMAIN}{path}", "script": API} for path in api_paths),
+            *({"pattern": f"{DOMAIN}{path}", "script": API} for path in API_PATHS),
         ],
         "access": access,
     }

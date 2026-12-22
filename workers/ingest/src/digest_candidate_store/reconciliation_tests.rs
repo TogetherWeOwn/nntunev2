@@ -1,6 +1,3 @@
-//! Disposable PostgreSQL only. The harness chooses commit or rollback; the
-//! observer sees neither writer reply. This does not inject a wire-level loss.
-
 use std::future::{pending, ready};
 use tokio_postgres::Client;
 
@@ -99,8 +96,6 @@ pub(super) async fn exercise(url: &str, db: &Client) {
             .collect();
         let writer = connect(url).await;
         writer.batch_execute("BEGIN").await.unwrap();
-        // Execute the adapter's exact statement but hold transaction completion
-        // so the observer can be forced to take its lock snapshot first.
         writer
             .query_one(
                 STORE_SQL,
@@ -166,8 +161,6 @@ pub(super) async fn exercise(url: &str, db: &Client) {
             observe_with_deadline(connect(url).await, &i, &m, pending()).await,
             Indeterminate
         );
-        // Same-holder reacquisition reaches the function's generation check;
-        // a different holder no longer matches the writer's outer query.
         let (next_holder, stale_error) = if base == 80 {
             (&i, CandidateError::Permanent)
         } else {
@@ -188,7 +181,6 @@ pub(super) async fn exercise(url: &str, db: &Client) {
                 Err(stale_error)
             );
             assert_no_candidate(db, &object, &map).await;
-            // Isolate the two join arms in separate append-only scopes.
             let (conflict_map, conflict_object) = if base == 60 {
                 (uuid(&successor.map_id), object)
             } else {

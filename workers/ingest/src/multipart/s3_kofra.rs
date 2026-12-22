@@ -1,12 +1,8 @@
-//! Conditional Kofra writes. Publication still requires authenticated readback.
-
 use super::*;
 use crate::multipart::{completed_media, s3_xml::Element, UploadTarget, S3_XML_NAMESPACE};
 use quick_xml::escape::escape;
 
 impl S3CompletionSender {
-    /// Salt the plaintext commitment with the trusted, private sealed-key record.
-    /// This keeps the known-file digest out of provider-visible keys and URLs.
     pub fn with_media_address(mut self, record: &[u8; 230], plaintext_sha256: &[u8; 32]) -> Self {
         if KofraPin::bucket(&self.bucket) {
             let address = Sha256::new()
@@ -187,8 +183,6 @@ impl S3CompletionSender {
                 .map_err(|()| Transport)?,
             _ => return Err(Receipt(SidecarError::Response)),
         };
-        // For a conditional conflict, the existing page still needs the same
-        // full byte verification as a newly created page before publication.
         let version = observed
             .headers
             .get("x-amz-version-id")

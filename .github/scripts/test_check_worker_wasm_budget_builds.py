@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Mocked build-orchestration tests for check_worker_wasm_budget.py.
-
-Run: python3 .github/scripts/test_check_worker_wasm_budget_builds.py
-
-Every test that exercises the build path mocks ``subprocess.run``: no real
-cargo invocation ever happens. Fixture ``.wasm`` artifacts live in per-test
-temporary directories only.
-"""
-
 from __future__ import annotations
 
 import gzip
@@ -33,8 +24,6 @@ from check_worker_wasm_budget import (
     wasm_path,
 )
 
-# Independently pinned cargo argv per worker (literals, never cargo_args()).
-# Changing TARGET, a manifest path, the -p selector or --locked must fail.
 EXPECTED_API_ARGV = [
     "cargo",
     "build",
@@ -123,7 +112,6 @@ TINY_WASM = b"\x00asm" + b"\x00" * 64
 
 
 def write_fixture(root: Path, worker: str) -> Path:
-    """Create a tiny under-budget fixture artifact for one worker."""
     spec = next(s for s in WORKERS if s["worker"] == worker)
     path = wasm_path(root, spec)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -163,9 +151,7 @@ class CollectRowsBuildTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # Stale artifact for the failing worker: must NOT be reused.
             write_fixture(root, "api")
-            # Fresh fixture for a later worker: proves collection continues.
             write_fixture(root, "ingest")
 
             def fake_run(argv, **kwargs):
@@ -184,13 +170,11 @@ class CollectRowsBuildTests(unittest.TestCase):
             self.assertIsNone(api_row["raw"])
             self.assertIsNone(api_row["compressed"])
             self.assertIn("build failed", api_row["status"])
-            # Collection continued past the failure: ingest measured ok.
             self.assertEqual(by_worker["ingest"]["status"], "ok")
             self.assertIsNotNone(by_worker["ingest"]["compressed"])
 
 class MainExitTests(unittest.TestCase):
     def run_main_isolated(self, argv):
-        """Run main() without touching the real CI job-summary file."""
         with patch.dict(os.environ):
             os.environ.pop("GITHUB_STEP_SUMMARY", None)
             buf = io.StringIO()

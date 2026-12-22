@@ -1,8 +1,3 @@
-//! HTTP framing pins: chunked request bodies (with extensions),
-//! missing framing (411), and oversize JSON declarations and streams
-//! (413). The encoder never runs here: PUT staging and JSON
-//! pre-checks reject before any encode could start.
-
 mod common;
 
 use common::*;
@@ -10,8 +5,6 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::time::{Duration, Instant};
 
-/// Read to clean EOF, not merely Content-Length: a reset after a valid
-/// response is still a teardown regression and must fail this assertion.
 fn closed_response(stream: &mut TcpStream) -> (u16, serde_json::Value) {
     let mut out = Vec::new();
     stream
@@ -140,7 +133,6 @@ fn half_closed_short_cleanup_json_cannot_remove_staging() {
         assert_eq!(status, 400, "short cleanup JSON accepted: {reply}");
         assert_eq!(h.invocation_count(), 0);
     }
-    // Exact framing is still accepted, and proves cleanup did not remove input.
     let (status, reply) = h.post_json("/transcode", &transcode_body(job, HEX_A, &source, None));
     assert_eq!(status, 200, "input was not preserved: {reply}");
     assert_eq!(h.invocation_count(), 1);
@@ -180,9 +172,6 @@ fn half_closed_short_transcode_json_cannot_invoke_encoder() {
 fn chunked_put_rejects_oversize_trailer_section() {
     let h = Harness::start();
     let path = format!("/jobs/job_bigtrail01/t/{HEX_A}/in/{}", input_key());
-    // Many individually small fields exceed a bounded trailer budget.
-    // Stay below the 1 MiB teardown allowance so resets cannot be excused
-    // by deliberately exceeding the discard contract.
     let mut body = b"5\r\nhello\r\n0\r\n".to_vec();
     for _ in 0..8192 {
         body.extend_from_slice(b"X-Trailer: aaaaaaaaaaaaaaaaaaaaaaaa\r\n");
@@ -196,8 +185,6 @@ fn chunked_put_rejects_oversize_trailer_section() {
     .unwrap();
     stream.write_all(&body).unwrap();
     let (status, reply) = closed_response(&mut stream);
-    // The protocol requires rejection, not a particular trailer-budget
-    // error spelling; both malformed-framing and payload-size errors fit.
     assert!(
         matches!(status, 400 | 413),
         "oversize trailers accepted: {status} {reply}"
@@ -217,13 +204,10 @@ fn early_size_refusals_close_without_waiting_for_advertised_body() {
         let mut stream = h.connect();
         let start = Instant::now();
         write!(stream, "{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").unwrap();
-        // No body and no client half-close: waiting for either would deadlock.
         let (status, reply) = closed_response(&mut stream);
         assert_eq!(status, 413);
         assert_eq!(reply["error"], "payload_too_large");
         assert!(start.elapsed() < Duration::from_secs(2));
-        // Keep the refused client's write side open while another mutation
-        // completes: teardown must not retain the instance's mutation gate.
         let mut next = h.connect();
         write!(next, "PUT /jobs/job_afterrefusal{length}/t/{HEX_A}/in/{} HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello", input_key()).unwrap();
         let (status, reply) = closed_response(&mut next);
@@ -238,7 +222,6 @@ fn chunked_put_with_extension_stages() {
     let h = Harness::start();
     let key = input_key();
     let path = format!("/jobs/job_chunk01/t/{HEX_A}/in/{key}");
-    // Two chunks plus a chunk extension and a trailer.
     let body = b"5;ext=1\r\nhello\r\n7\r\n chunk!\r\n0\r\nX-Trailer: yes\r\n\r\n";
     let head = format!(
         "PUT {path} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
@@ -270,8 +253,6 @@ fn post_without_framing_is_length_required() {
 #[test]
 fn oversize_json_declaration_rejects_before_reading() {
     let h = Harness::start();
-    // Declared 2 MiB over a tiny actual body: the pre-check rejects
-    // from the declaration alone.
     let (status, bytes) = h.raw(
         "POST /transcode HTTP/1.1\r\nHost: x\r\nContent-Length: 2097152\r\nConnection: close\r\n\r\n",
         b"{}",
@@ -284,8 +265,6 @@ fn oversize_json_declaration_rejects_before_reading() {
 #[test]
 fn oversize_json_stream_rejects_past_the_cap() {
     let h = Harness::start();
-    // 1 MiB + 1 byte streamed in chunks: the running total trips the
-    // cap mid-stream, never after buffering the whole body.
     let chunk = vec![b'x'; 64 * 1024];
     let mut body = Vec::new();
     for _ in 0..17 {
@@ -308,7 +287,6 @@ fn oversize_put_declaration_rejects() {
     let h = Harness::start();
     let key = input_key();
     let path = format!("/jobs/job_bigput01/t/{HEX_A}/in/{key}");
-    // 65 MiB declared: past the 64 MiB input ceiling.
     let (status, bytes) = h.raw(
         &format!("PUT {path} HTTP/1.1\r\nHost: x\r\nContent-Length: 68157440\r\nConnection: close\r\n\r\n"),
         b"",

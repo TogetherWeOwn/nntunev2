@@ -1,9 +1,3 @@
-//! Offline contract coverage for the dormant MusicBrainz Phase 2 readers.
-//!
-//! The fixture inventory mirrors the signed proposal's closed 20-table
-//! publication set. It is deliberately test-only. No generation, network,
-//! storage, selector, or staging path is exercised here.
-
 use std::fs;
 use std::path::Path;
 

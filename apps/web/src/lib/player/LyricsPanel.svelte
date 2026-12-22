@@ -11,11 +11,15 @@
 	import Icon from '#lib/design/Icon.svelte';
 	import { activeLyricIndex, isLyricsTrackId, parseTrackLyrics, type Lyrics } from './lyrics.js';
 
-	let { trackId, lyrics, positionMs }: { trackId: string; lyrics: TrackLyrics | null; positionMs: number } = $props();
+	let { trackId, lyrics, positionMs, startOpen = false }: {
+		trackId: string; lyrics: TrackLyrics | null; positionMs: number; startOpen?: boolean;
+	} = $props();
+	const FOLLOW_PAUSE_MS = 5000;
 	let disclosure: HTMLDetailsElement | undefined = $state();
 	let open = $state(false);
 	let remote = $state.raw<Lyrics | null>(null);
 	let status = $state('');
+	let followPausedUntil = 0;
 	let active: AbortController | undefined;
 	const local = $derived(lyrics?.trackId === trackId ? lyrics.result : null);
 	const lines = $derived(remote?.lines ?? local?.cues.map(({ atMs, text }) => ({ tMs: atMs, text })) ?? []);
@@ -29,6 +33,24 @@
 	});
 
 	$effect(() => () => session.dispose());
+	$effect(() => {
+		const panel = disclosure;
+		if (!panel) return;
+		const stop = new AbortController();
+		const pauseFollow = () => { followPausedUntil = Date.now() + FOLLOW_PAUSE_MS; };
+		for (const type of ['wheel', 'pointerdown', 'keydown']) panel.addEventListener(type, pauseFollow, { passive: true, signal: stop.signal });
+		return () => stop.abort();
+	});
+	// scrollIntoView would also scroll the page.
+	$effect(() => {
+		const panel = disclosure;
+		if (!open || !panel || lyricIndex < 0) return;
+		const line = panel.querySelector<HTMLElement>('li[aria-current]');
+		if (!line || Date.now() < followPausedUntil) return;
+		const top = line.offsetTop + line.offsetHeight / 2 - panel.clientHeight / 2;
+		const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+		panel.scrollTo({ top: Math.max(0, top), behavior });
+	});
 	$effect(() => {
 		const panel = disclosure;
 		if (!open || !panel || local || !supported) return;
@@ -92,7 +114,7 @@
 </script>
 
 {#if supported || hasLines}
-	<details bind:this={disclosure} ontoggle={(event) => { open = event.currentTarget.open; }}>
+	<details bind:this={disclosure} open={startOpen} class="lyrics" ontoggle={(event) => { open = event.currentTarget.open; }}>
 		<summary><Icon name="list-music" size={17} /> Lyrics</summary>
 		{#if remote?.instrumental}
 			<p>Instrumental</p>
@@ -114,38 +136,48 @@
 
 <style>
 	details {
+		position: relative;
 		max-inline-size: 65ch;
 		margin-block-start: var(--nt-space-3);
-		border: 1px solid var(--nt-border);
-		border-radius: .62rem;
-		background: var(--nt-bg-raised);
-		font-size: .83rem;
+		border-radius: var(--nt-radius-pane);
+		background: color-mix(in srgb, var(--nt-accent) 30%, var(--nt-shell-pane));
+		font-size: var(--nt-text-sm);
+	}
+	details[open] {
+		overflow-y: auto;
 	}
 	summary {
 		min-block-size: 3rem;
 		align-content: center;
 		padding-inline: .65rem;
-		font-weight: 700;
+		font-weight: var(--nt-weight-strong);
 		cursor: pointer;
 	}
 	summary :global(svg) { margin-inline: .2rem; vertical-align: middle; }
-	details[open] > summary { border-block-end: 1px solid var(--nt-border); }
+	details[open] > summary {
+		position: sticky;
+		inset-block-start: 0;
+		z-index: 1;
+		background: color-mix(in srgb, var(--nt-accent) 30%, var(--nt-shell-pane));
+	}
 	ol {
 		list-style: none;
-		padding: .55rem .65rem;
+		padding: .55rem 1rem 1.5rem;
 		margin: 0;
 	}
-	p { margin: 0; padding: .55rem .65rem; }
+	p { margin: 0; padding: .55rem 1rem; }
 	li, .plain {
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 		color: var(--nt-fg-muted);
+		font-size: clamp(1.25rem, 1rem + 0.8vw, 1.5rem);
+		font-weight: var(--nt-weight-display);
+		line-height: 1.25;
 	}
 	li[aria-current] {
-		color: var(--nt-accent);
-		font-weight: 700;
+		color: var(--nt-fg);
 	}
 	li + li {
-		margin-block-start: var(--nt-space-2);
+		margin-block-start: var(--nt-space-3);
 	}
 </style>

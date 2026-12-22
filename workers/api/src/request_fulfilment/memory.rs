@@ -1,7 +1,5 @@
-//! In-memory store and fakes for native tests of the fulfilment worker.
-
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nntune_music_source::{
     FetchJob, FetchRequest, FileId, JobId, JobState, MatchOutcome, MusicSource, MusicSourceError,
@@ -13,12 +11,17 @@ use super::{
     PulledFile, State, StoreError, Target, TargetHints,
 };
 
-/// Mirror fake: hints by MBID; outcomes by `id@upc/disc`, then by source id.
 #[derive(Default)]
 pub struct MemoryMirror {
     pub hints: BTreeMap<String, TargetHints>,
     pub outcomes: BTreeMap<String, MatchOutcome>,
     pub reject_albums: bool,
+    pub album_edition: Option<super::AlbumMatch>,
+    pub carriers: Vec<String>,
+    pub barcodes: BTreeMap<String, MatchOutcome>,
+    pub albums: BTreeMap<String, MatchOutcome>,
+    pub other_editions: BTreeSet<String>,
+    pub tracklist: Option<nntune_music_source::MbTracklist>,
 }
 
 impl Mirror for MemoryMirror {
@@ -39,12 +42,56 @@ impl Mirror for MemoryMirror {
         Ok(found.cloned().unwrap_or(fallback))
     }
 
+    async fn target_carries(
+        &self,
+        target: &Target,
+        _: &nntune_music_source::SourceTrack,
+    ) -> Result<bool, StoreError> {
+        Ok(self.carriers.contains(&target.mbid))
+    }
+
+    async fn album_at(
+        &self,
+        _: &Target,
+        track: &SourceTrack,
+    ) -> Result<Option<MatchOutcome>, StoreError> {
+        Ok(self.albums.get(track.source_id.as_str()).cloned())
+    }
+
+    async fn barcode_at(
+        &self,
+        _: &Target,
+        track: &SourceTrack,
+    ) -> Result<Option<MatchOutcome>, StoreError> {
+        Ok(self.barcodes.get(track.source_id.as_str()).cloned())
+    }
+
+    async fn other_edition(&self, _: &Target, track: &SourceTrack) -> Result<bool, StoreError> {
+        Ok(self.other_editions.contains(track.source_id.as_str()))
+    }
+
+    async fn tracklist_without_isrcs(
+        &self,
+        _: &Target,
+    ) -> Result<Option<nntune_music_source::MbTracklist>, StoreError> {
+        Ok(self.tracklist.clone())
+    }
+
     async fn album_files_match(
         &self,
-        _: &str,
+        release: &str,
         files: &[nntune_music_source::JobFile],
-    ) -> Result<bool, StoreError> {
-        Ok(!self.reject_albums && !files.is_empty())
+    ) -> Result<Option<super::AlbumMatch>, StoreError> {
+        if let Some(edition) = &self.album_edition {
+            return Ok(Some(edition.clone()));
+        }
+        let positions = |f: &nntune_music_source::JobFile| Some((f.disc_number?, f.track_number?));
+        let matched = (!self.reject_albums && !files.is_empty()).then(|| super::AlbumMatch {
+            release_mbid: release.to_owned(),
+            same_edition: true,
+            positions: files.iter().filter_map(positions).collect(),
+        });
+        Ok(matched)
     }
 }
 
@@ -52,12 +99,9 @@ impl Mirror for MemoryMirror {
 pub struct MemoryStore {
     jobs: RefCell<BTreeMap<String, FulfilmentJob>>,
     notices: RefCell<Vec<String>>,
-    /// Human request ids each job fulfils when it turns playable.
     joined: RefCell<BTreeMap<String, Vec<String>>>,
     fulfilled: RefCell<Vec<String>>,
-    /// Set: the next `get` is followed by another writer's save.
     pub race_after_get: std::cell::Cell<bool>,
-    /// Store operations observed by the run-lease tests.
     pub calls: RefCell<Vec<&'static str>>,
     #[cfg(test)]
     pub(super) fail_due: std::cell::Cell<bool>,
@@ -121,6 +165,14 @@ impl FulfilmentStore for MemoryStore {
         Ok(job)
     }
 
+    async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
+        let joined = self.joined.borrow();
+        let serving = joined
+            .iter()
+            .find(|(_, ids)| ids.iter().any(|id| id == request_id));
+        Ok(self.job(serving.map_or(request_id, |(job, _)| job.as_str())))
+    }
+
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
         #[cfg(test)]
         self.calls.borrow_mut().push("due");
@@ -131,9 +183,9 @@ impl FulfilmentStore for MemoryStore {
         let ready = |j: &&FulfilmentJob| j.due_at <= now && j.state.is_workable();
         let js = self.jobs.borrow();
         let mut due: Vec<_> = js.values().filter(ready).cloned().collect();
-        // Stable: ties keep request-id order from the map.
-        let ingesting = |j: &FulfilmentJob| matches!(j.state, State::Ingesting { .. });
-        let late = |j: &FulfilmentJob| !(j.state.holds_source_slot() || ingesting(j));
+        let moving =
+            |j: &FulfilmentJob| matches!(j.state, State::Pulling { .. } | State::Ingesting { .. });
+        let late = |j: &FulfilmentJob| !(j.state.holds_source_slot() || moving(j));
         let rank = |j: &FulfilmentJob| (std::cmp::Reverse(j.priority), j.due_at, j.created_at);
         due.sort_by_key(|j| (late(j), rank(j)));
         due.truncate(limit);
@@ -159,6 +211,25 @@ impl FulfilmentStore for MemoryStore {
         Ok(js.values().filter(|j| j.state.holds_source_slot()).count() as u32)
     }
 
+    async fn jobs_pulling(&self) -> Result<u32, StoreError> {
+        let js = self.jobs.borrow();
+        let pulling = |j: &&FulfilmentJob| {
+            matches!(j.state, State::Pulling { .. })
+                && j.last_error.as_deref() != Some(super::DIGEST_RESERVED)
+        };
+        Ok(js.values().filter(pulling).count() as u32)
+    }
+
+    async fn jobs_waiting_above(&self, priority: i16) -> Result<u32, StoreError> {
+        let js = self.jobs.borrow();
+        let waiting = |j: &&FulfilmentJob| {
+            let unslotted = matches!(j.state, State::Queued | State::Matching)
+                || (j.state.as_str() == "fetching" && !j.state.holds_source_slot());
+            j.priority > priority && unslotted
+        };
+        Ok(js.values().filter(waiting).count() as u32)
+    }
+
     async fn find_by_source_job(
         &self,
         source_job_id: &str,
@@ -177,7 +248,6 @@ impl FulfilmentStore for MemoryStore {
             return Ok(false);
         }
         let became_playable = job.state == State::Playable && current.state != State::Playable;
-        // A join changes no version, so a save never lowers what it raised.
         let human = current.origin == Origin::Human;
         let saved = FulfilmentJob {
             origin: if human { Origin::Human } else { job.origin },
@@ -197,16 +267,15 @@ impl FulfilmentStore for MemoryStore {
     }
 }
 
-/// Ingest fake: idempotent per (request, file), refuses unverifiable files;
-/// known tickets poll as `outcome` (default playable), pending for a file id
-/// in `pending`, or a permanent error for one in `broken`, after `poll_errors`.
 #[derive(Default)]
 pub struct FakeIngest {
     pub submitted: RefCell<Vec<PulledFile>>,
     pub outcome: Option<IngestStatus>,
     pub pending: Vec<String>,
     pub broken: Vec<String>,
+    pub stalled: Vec<String>,
     pub poll_errors: RefCell<Vec<HandoffError>>,
+    pub reserved: RefCell<Vec<String>>,
 }
 
 impl IngestHandoff for FakeIngest {
@@ -218,6 +287,12 @@ impl IngestHandoff for FakeIngest {
                 retryable: false,
                 code,
             });
+        }
+        if self.stalled.contains(&file.file.file_id) {
+            std::future::pending::<()>().await;
+        }
+        if self.reserved.borrow().contains(&file.file.file_id) {
+            return Err(super::pull::retry(super::DIGEST_RESERVED));
         }
         let mut submitted = self.submitted.borrow_mut();
         if !submitted.iter().any(|f| ticket(f) == ticket(file)) {
@@ -257,10 +332,6 @@ fn ticket(file: &PulledFile) -> String {
     format!("{}:{}", file.request_id, file.file.file_id)
 }
 
-/// Source fake: `results` by ISRC, UPC or `artist/title`; idempotent `jobs`;
-/// `errors` fail searches and `start_errors` fail starts, last first;
-/// `crash_after_start` accepts one start, then panics as if the tick died;
-/// `link_errors` fail one link request per file id.
 #[derive(Default)]
 pub struct MemorySource {
     pub results: BTreeMap<String, Vec<SourceTrack>>,
@@ -270,7 +341,6 @@ pub struct MemorySource {
     pub start_errors: RefCell<Vec<MusicSourceError>>,
     pub crash_after_start: std::cell::Cell<bool>,
     pub link_errors: RefCell<BTreeMap<String, MusicSourceError>>,
-    /// Each link request's file and clock, and a fixed expiry.
     pub links: RefCell<Vec<(String, u64)>>,
     pub link_expiry: Option<u64>,
     pub searches: RefCell<Vec<SearchQuery>>,
@@ -304,7 +374,6 @@ impl MusicSource for MemorySource {
         };
         let mut jobs = self.jobs.borrow_mut();
         let held = jobs.entry(job.job_id.to_string()).or_insert(job.clone());
-        // The source replays the held job; the client refuses the mismatch.
         match (held.kind, &held.source_id) == (job.kind, &job.source_id) {
             true => Ok(held.clone()),
             false => Err(MusicSourceError::BadResponse(
@@ -331,7 +400,6 @@ impl MusicSource for MemorySource {
         if let Some(e) = self.link_errors.borrow_mut().remove(file.as_str()) {
             return Err(e);
         }
-        // Like the source: only a file listed on a completed job has a link.
         let jobs = self.jobs.borrow();
         let listed = match jobs.get(job.as_str()).map(|j| &j.state) {
             Some(JobState::Completed { files }) => files.iter().any(|f| &f.file_id == file),

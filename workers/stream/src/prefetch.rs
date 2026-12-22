@@ -1,18 +1,9 @@
-//! Prefetch: when a play misses and the pool has spare capacity, queue the
-//! next track on the [`Lane::Prefetch`](crate::pool::Lane) lane so the
-//! following play is a cache hit. The pool enforces the guarantee: prefetch
-//! may never take the last free connection, so the next playback always has
-//! a slot.
-
 use crate::pool::{Lane, Pool};
 
-/// True when a prefetch may take a connection right now without starving
-/// playback (the pool's lane rules, quarantine included).
 pub fn should_prefetch<C>(pool: &Pool<C>) -> bool {
     pool.can_acquire(Lane::Prefetch)
 }
 
-/// The track after `current` in the play `queue`, if any.
 pub fn next_track(queue: &[String], current: usize) -> Option<&str> {
     queue.get(current.checked_add(1)?).map(|s| s.as_str())
 }

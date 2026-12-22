@@ -1,20 +1,6 @@
-//! Acceptance tests: mb worker structured logging + trace-ID propagation.
-//!
-//! Pins the runtime contract from `docs/logging-standard.md`: inbound
-//! `x-trace-id` values resolve (keep valid, mint fresh otherwise), the mb
-//! emitter renders the `mb.*`-namespaced six-key envelope for lookup/search
-//! completions, the trace rides back out on the same `x-trace-id` header, and
-//! the emitter's privacy backstop rejects personal-data and credential shapes
-//! while operational labels still pass.
-//!
-//! These tests link the shared emitter directly, so they fail without the
-//! worker-logging runtime and pass with it. Static fixtures only: no live
-//! database, no network.
-
 use nntune_logging::{fields_from_json, Level, LogRecord, Worker, TRACE_HEADER};
 
 const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
-/// The fixture instant from the logging standard: `2026-10-15T20:00:00.123Z`.
 const FIXTURE_MILLIS: u64 = 1_792_094_400_123;
 
 #[test]
@@ -47,10 +33,6 @@ fn mb_lookup_completion_renders_the_mb_envelope() {
 #[test]
 fn trace_echo_rides_the_same_header_name() {
     assert_eq!(TRACE_HEADER, "x-trace-id");
-    // Pin the wasm-only adapter by source (Response/Headers need
-    // wasm-bindgen, so it cannot run natively): `with_trace` must echo on
-    // the shared header and `inbound_trace_id` must resolve the inbound
-    // value, so renaming the echo or minting unconditionally fails here.
     let source = include_str!("../src/lib.rs");
     let production = source
         .split_once("#[cfg(test)]")
@@ -77,5 +59,33 @@ fn trace_echo_rides_the_same_header_name() {
     assert!(
         inbound.contains("resolve_trace_id(header.as_deref())"),
         "inbound_trace_id must resolve the inbound header value, not mint unconditionally"
+    );
+}
+
+#[test]
+fn edge_copies_and_search_logs_carry_nothing_from_one_request() {
+    let source = include_str!("../src/lib.rs");
+    let serve = source
+        .split_once("async fn serve(")
+        .expect("serve must exist")
+        .1
+        .split_once("\n    }\n")
+        .expect("serve must close")
+        .0;
+    assert!(
+        serve.contains("let edge_copy = render(&api)?;")
+            && serve.matches("with_trace(").count() == 1,
+        "a cached trace would replay one request's ID to later clients"
+    );
+    let kind_label = source
+        .split_once("let kind_label =")
+        .expect("kind_label must exist")
+        .1
+        .split_once("};")
+        .expect("kind_label must close")
+        .0;
+    assert!(
+        kind_label.contains("Kind::parse("),
+        "the raw `type` query value never reaches a log line"
     );
 }

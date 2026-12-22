@@ -1,11 +1,5 @@
 import { expect, test } from '@playwright/test';
 
-/**
- * A paywall closed without a user action (an auth boundary crossed in another
- * tab, or the track-request quota coming back) restores focus the same way a
- * dismissal does, instead of unmounting the dialog and dropping focus to the
- * body. All responses are synthetic.
- */
 const T0 = new Date('2026-10-19T12:00:00Z');
 const OK = { 'content-type': 'application/json' };
 
@@ -33,7 +27,6 @@ for (const key of ['nntune.auth.generation.v1', 'nntune.library.auth-transition.
 		const dialog = page.getByRole('dialog');
 		await expect(dialog).toBeVisible();
 
-		// Another tab signed out or switched account.
 		await page.evaluate((changed) => window.dispatchEvent(new StorageEvent('storage', { key: changed })), key);
 
 		await expect(dialog).toBeHidden();
@@ -42,7 +35,6 @@ for (const key of ['nntune.auth.generation.v1', 'nntune.library.auth-transition.
 }
 
 test('a track-request paywall withdrawn by the monthly reset restores focus to its Request button', async ({ page }) => {
-	// An hour before a real UTC month boundary.
 	const resetsAt = Date.UTC(2026, 10, 1) / 1000;
 	await page.clock.install({ time: new Date((resetsAt - 3600) * 1000) });
 	const binding = `${'b'.repeat(42)}A`;
@@ -84,13 +76,11 @@ test('a track-request paywall withdrawn by the monthly reset restores focus to i
 	await opener.click();
 	const dialog = page.getByRole('dialog');
 	await expect(dialog).toBeVisible();
-	// Let the post-402 refresh settle on the spent quota (summary, then the release) before the reset.
 	await expect.poll(() => served.spent).toBe(1);
 	await expect.poll(() => served.releases).toBe(2);
 	await expect(page.getByText('Working…')).toHaveCount(0);
 	await expect(dialog).toBeVisible();
 
-	// The month turns over while the dialog is open: only the page's reset refresh can withdraw it.
 	phase = 'reset';
 	await page.clock.fastForward(3_600_000 + 2_000);
 

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Focused tests for the experimental immutable consumer input."""
 import hashlib
 import os
 import subprocess

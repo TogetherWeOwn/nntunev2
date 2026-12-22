@@ -1,16 +1,3 @@
-//! Independent acceptance tests for the bounded/resumable DEK re-wrap job
-//! (`workers/api/src/rotation.rs`, `docs/security/kek-rotation.md` §6).
-//!
-//! Second-implementation coverage over a synthetic in-memory sqlite vault:
-//! every test builds its own fixture (migrations 0002 + 0015, then the job's
-//! `ROTATION_RUNS_DDL` verbatim), drives `run_rewrap_pass` through a local
-//! `RewrapStore` that executes the historical vault SQL, and asserts the
-//! end-state a rotation drill would check. Keys are random per test; user ids
-//! and payloads are synthetic.
-//!
-//! Each test names the production change that would make it fail. A test
-//! that cannot fail is not a test.
-
 #[path = "support/historical_vault_rotation_sql.rs"]
 mod historical_vault_rotation_sql;
 
@@ -131,7 +118,6 @@ fn place_fixture(
     blob
 }
 
-/// Synthetic three-version key set: random per test, never reused.
 struct TrialKeks {
     keys: HashMap<u32, [u8; 32]>,
 }
@@ -153,8 +139,6 @@ impl KekSource for TrialKeks {
 }
 
 fn bind_sql(template: &str, pairs: &[(&str, String)]) -> (String, Vec<rusqlite::types::Value>) {
-    // Record placeholder order first, then substitute the longest name first
-    // so a short name ($n) can never corrupt a longer one ($new, $now).
     let mut order: Vec<String> = Vec::new();
     let mut scan = template;
     while let Some(dollar) = scan.find('$') {
@@ -190,8 +174,6 @@ fn bind_sql(template: &str, pairs: &[(&str, String)]) -> (String, Vec<rusqlite::
     (sql, values)
 }
 
-/// sqlite-backed [`RewrapStore`] executing the job's SQL consts, with a
-/// programmable racing PUT between claim and CAS.
 struct AcceptanceStore<'a> {
     db: &'a Connection,
     seq: Cell<u64>,
@@ -484,12 +466,6 @@ fn section_six(runbook: &str) -> &str {
     &rest[..end]
 }
 
-/// A same-version PUT between claim and CAS loses with zero rows; the job
-/// reloads, retries, and preserves the newer envelope.
-///
-/// Mutants killed: version-only CAS guard (the stale write matches and the
-/// newer payload is destroyed); lost claim counted as progress; no
-/// reload/retry (the row is left at the old version).
 #[test]
 fn stale_claim_loses_and_retries_on_current_envelope() {
     let db = acceptance_db();
@@ -497,7 +473,6 @@ fn stale_claim_loses_and_retries_on_current_envelope() {
     place_fixture(&db, "race-row", &first_kek, V1, b"captured payload");
     let store = AcceptanceStore::new(&db, first_kek, V1);
 
-    // Capture, then land a same-version PUT underneath the capture.
     let claimed = drive(store.claim_batch(TARGET, None, MAX_BATCH_LIMIT)).expect("claim");
     assert_eq!(claimed.len(), 1);
     let captured = claimed.into_iter().next().expect("one row");
@@ -522,7 +497,6 @@ fn stale_claim_loses_and_retries_on_current_envelope() {
         .expect("same-version PUT");
     assert_eq!(changed, 1);
 
-    // A CAS built from the stale capture must lose with zero rows affected.
     let stale_blob = VaultBlob {
         kek_version: captured.kek_version,
         dek_wrapped_nonce_b64url: captured.dek_wrapped_nonce.clone(),
@@ -549,8 +523,6 @@ fn stale_claim_loses_and_retries_on_current_envelope() {
     );
     assert_eq!(kept_mark, None);
 
-    // The job path: a racing PUT inside the pass loses once, then the retry
-    // rewraps the current envelope instead of the stale one.
     store.race("race-row", 1);
     let mut run = drive(store.open_run("acceptance", V1, TARGET, PIN)).expect("open run");
     let report = drive(run_rewrap_pass(
@@ -573,11 +545,6 @@ fn stale_claim_loses_and_retries_on_current_envelope() {
     );
 }
 
-/// The job module emits no log calls and its errors carry no ciphertext.
-///
-/// Mutants killed: an added `println!`/tracing/log call (a ciphertext log
-/// path); an error variant gaining a blob or cursor field (also breaks the
-/// `Copy` bound below at compile time).
 #[test]
 fn job_module_has_no_log_path_and_scalar_errors() {
     fn assert_scalar<T: Copy + std::fmt::Debug + std::fmt::Display>() {}
@@ -617,11 +584,6 @@ fn job_module_has_no_log_path_and_scalar_errors() {
     }
 }
 
-/// The fixture claim/CAS SQL matches the historical runbook byte for byte.
-///
-/// Mutants killed: a const edited without updating the runbook (or the
-/// reverse); an unbound batch size; a CAS dropping a captured-envelope
-/// guard.
 #[test]
 fn job_sql_matches_normative_runbook() {
     let runbook = runbook_text();

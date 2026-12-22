@@ -1,6 +1,3 @@
-//! Off-route creation. The reservation winner wraps its fresh FileKey with
-//! the Worker root and keeps the raw key in memory until the one-time response.
-
 use nntune_core::{
     digest_geometry::DigestGeometry,
     media::FileKey,
@@ -22,8 +19,6 @@ use crate::{
 };
 use UploadError::{Refused, Unconfirmed};
 
-/// Select the environment, provider configuration and root version from
-/// trusted Worker configuration. The requested library must match the grant.
 pub struct CreateScope {
     pub environment: [u8; 16],
     pub library: [u8; 16],
@@ -36,8 +31,6 @@ pub enum CreateResult {
     Replay([u8; 16]),
 }
 
-/// A confirmed commit. Keep this value request-local and deliver the FileKey
-/// once over authorized HTTPS. Replay can only return the session ID.
 pub struct CreatedSession {
     pub context: EnvelopeContext,
     sealer: OriginSealer,
@@ -100,8 +93,6 @@ pub async fn create(
         .map_err(|_| Unconfirmed)?
         .ok_or(Refused)?;
     let ReadUuid(session) = reservation.try_get(0).map_err(|_| Unconfirmed)?;
-    // The reservation may have waited on a competing create. Fetch current
-    // authority using the separate, non-locking reader after the wait.
     let current = with_deadline(reload(&auth.record.id), AUTHORITY_TIMEOUT_MS, StoreError)
         .await
         .map_err(|_| Unconfirmed)?
@@ -120,8 +111,6 @@ pub async fn create(
         return Ok(CreateResult::Replay(session));
     }
 
-    // Programmatic sessions use their own reservation UUID as object identity.
-    // Existing fixture reservations can never be mistaken for a new winner.
     let generation = fresh_uuid()?;
     let sealer = OriginSealer::new(request.file_bytes).map_err(|_| Unconfirmed)?;
     let context = EnvelopeContext {
@@ -168,8 +157,6 @@ pub async fn create(
     )
     .await
     .map_err(|_| Unconfirmed)?;
-    // A claim is needed for enrolled verification and winner admission. Its
-    // bytes only become eligible after independent authenticated readback.
     tx.execute_typed(
         "INSERT INTO public.storage_plaintext_digest_claim_intents
             (object_id, environment_id, library_id, plaintext_bytes, plaintext_sha256)

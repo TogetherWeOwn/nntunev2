@@ -3,17 +3,6 @@ import { render } from 'svelte/server';
 import PlayerQueue from './PlayerQueue.svelte';
 import { createQueue, currentTrack, nextTrack, selectTrack, type Track } from './queue.js';
 
-/**
- * PICK — independent test bank, paired with tests/library-queue-direct-selection.spec.ts.
- * Public callback contract: optional onselect(index: number), following the existing
- * onremove/onplaynext coordinate convention. It selects metadata, never playback.
- * No callback means no enabled inert Select action; omitted or disabled is valid.
- * Builder: preserve these new files and existing queue/management/orientation tests.
- * Run: pnpm --dir apps/web test src/lib/player/playerQueue.direct-selection.acceptance.test.ts
- * Breaks caught: reordered selection, clamped invalid coordinates, wrong current
- * marker, implicit playback language and unavailable host actions advertised as live.
- * Existing validated transitions are positive controls, NOT claimed as feature RED.
- */
 const TRACKS: Track[] = [
 	{ id: 'pick-zulu', title: 'Zulu Song', artist: 'Pick Band', streamUrl: '', artworkUrl: null },
 	{ id: 'pick-alpha', title: 'Alpha Song', artist: 'Pick Band', streamUrl: '', artworkUrl: null },
@@ -90,8 +79,6 @@ describe('PICK state transitions and shared component contract', () => {
 	});
 
 	it('PICK-U13 an available host callback exposes a native metadata Select button per row', () => {
-		// A spread keeps the pre-feature component compilable: missing support must
-		// fail at the rendered-control assertion, never at TypeScript setup.
 		const props = { state: frozenQueue(), onselect: (_index: number) => {} };
 		const buttons = selectButtons(render(PlayerQueue, { props }).body);
 		expect(buttons, 'missing host-owned direct-selection controls').toHaveLength(3);

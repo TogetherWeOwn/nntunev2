@@ -1,24 +1,3 @@
-//! Article body fetch for the ingest pipeline: NNTP `BODY` through the
-//! user's pool, on [`Lane::Ingest`].
-//!
-//! Ingest sends one [`BodyRequest`] per segment to the user's `NntpPool`
-//! Durable Object and gets the raw article body back (still yEnc-encoded:
-//! decoding and verification are ingest's job), or learns the provider no
-//! longer has the article ([`BodyOutcome::Missing`], a `430` — data for the
-//! par2 block count, not an error). One segment per call keeps every
-//! response bounded by [`MAX_BODY_ARTICLE_BYTES`] and makes the ingest side
-//! resumable per file.
-//!
-//! The envelope, error shape and lease discipline mirror the probe
-//! ([`crate::probe`]): ids are re-validated with the strict message-id rule
-//! (an id is interpolated into `BODY <id>` on the user's authenticated
-//! connection), the lease is on [`Lane::Ingest`] so a fetch never takes the
-//! playback slot, a full lane or quarantined pool answers `503` with
-//! `Retry-After`, and any provider failure quarantines the pool, drops the
-//! connection and answers a generic `502`. Provider text never leaves this
-//! module. A warm connection the provider closed while idle is redialed
-//! once: `BODY` is idempotent, so the fetch simply reruns.
-
 use std::cell::RefCell;
 use std::future::Future;
 
@@ -31,18 +10,10 @@ use crate::probe::{
     provider_failed, valid_probe_id, ProbeError, LANE_FULL_RETRY_MS, MAX_USER_ID_LEN,
 };
 
-/// Largest accepted body-request envelope: one id of up to 250 bytes,
-/// JSON-escaped at worst to double length, plus the envelope fields.
 pub const MAX_BODY_REQUEST_BYTES: usize = 64 * 1024;
 
-/// Largest article body one fetch hands back. The client already bounds a
-/// read by `NntpConfig::max_article_bytes`; this caps the reply the pool
-/// buffers and returns, so one hostile segment cannot press the Durable
-/// Object's memory. An over-cap article is refused with `413`, a
-/// request-specific answer that does not quarantine the pool.
 pub const MAX_BODY_ARTICLE_BYTES: usize = 16 << 20;
 
-/// One segment to fetch, as ingest sends it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BodyRequest {
     pub job_id: String,
@@ -51,17 +22,12 @@ pub struct BodyRequest {
     pub segment_id: String,
 }
 
-/// What one `BODY` fetch found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BodyOutcome {
-    /// The raw article body (dot-unstuffed, still transfer-encoded).
     Bytes(Vec<u8>),
-    /// The provider answered `430`: the article is gone.
     Missing,
 }
 
-/// HTTP answer for one body call: raw bytes on `200`, a small JSON error
-/// object otherwise (`{"error": <code>}`; `{"error": "missing"}` on `404`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BodyReply {
     pub status: u16,
@@ -71,9 +37,6 @@ pub struct BodyReply {
 }
 
 impl From<Result<BodyOutcome, ProbeError>> for BodyReply {
-    /// Renders a fetch result as its HTTP answer: the article bytes on
-    /// `200`, `404` for a missing article, otherwise the error's status
-    /// and generic code.
     fn from(result: Result<BodyOutcome, ProbeError>) -> Self {
         match result {
             Ok(BodyOutcome::Bytes(bytes)) => BodyReply {
@@ -100,8 +63,6 @@ impl From<Result<BodyOutcome, ProbeError>> for BodyReply {
     }
 }
 
-/// Parse and validate one body-request body for the pool owned by
-/// `pool_user` (same refusal rules as the probe envelope).
 pub fn parse_body_request(body: &[u8], pool_user: &str) -> Result<BodyRequest, ProbeError> {
     if body.len() > MAX_BODY_REQUEST_BYTES {
         return Err(ProbeError::TooLarge);
@@ -128,26 +89,13 @@ fn validate_segment_id(segment_id: &str) -> Result<(), ProbeError> {
     }
 }
 
-/// Why one fetch on a live connection produced no outcome.
 enum FetchFail {
-    /// Article over [`MAX_BODY_ARTICLE_BYTES`]: connection in sync, provider
-    /// healthy — refuse only this fetch (`413`).
     TooLarge,
-    /// Article over the *client's* read limit, hit mid-dot-block: the
-    /// provider is healthy (refuse only this fetch, `413`), but the
-    /// transport has invalidated the connection — the rest of the
-    /// dot-block is still on the wire, so it must be dropped, never
-    /// pooled for reuse.
     TooLargeUnusable,
-    /// The connection died (`Io`): redial once when it was warm.
     Closed,
-    /// Auth, protocol or any other provider failure.
     Provider,
 }
 
-/// Fetch one article body on `client`: `222` is bytes, `430` is missing.
-/// The first-response callback runs as soon as one answer proves the
-/// provider is responding (half-open probe release, as in the probe).
 async fn fetch_body<T: Transport>(
     client: &mut NntpClient<T>,
     segment_id: &str,
@@ -166,10 +114,6 @@ async fn fetch_body<T: Transport>(
             on_response();
             Ok(BodyOutcome::Missing)
         }
-        // The client's own article limit, enforced while reading the
-        // dot-block (it can bind below the reply cap when the client is
-        // configured tighter): a request-specific `413`, never a
-        // provider failure against the user's pool.
         Err(nntune_core::Error::Io(e)) if is_article_limit_error(&e) => {
             on_response();
             Err(FetchFail::TooLargeUnusable)
@@ -179,9 +123,6 @@ async fn fetch_body<T: Transport>(
     }
 }
 
-/// Run one validated body fetch on `pool`'s ingest lane. `dial` and `tick`
-/// are as for [`run_probe`](crate::probe::run_probe); `dial` is called at
-/// most once (none when a warm connection answers).
 pub async fn run_body<T, D, F, S>(
     pool: &RefCell<Pool<NntpClient<T>>>,
     mut dial: D,
@@ -230,8 +171,6 @@ where
                 pool.release(lease, Some(client));
                 return Ok(found);
             }
-            // Article over the reply cap: the connection is in sync and the
-            // provider is healthy, so keep both and refuse only this fetch.
             Err(FetchFail::TooLarge) => {
                 let mut pool = pool.borrow_mut();
                 pool.record_reuse();
@@ -239,17 +178,12 @@ where
                 pool.release(lease, Some(client));
                 return Err(ProbeError::TooLarge);
             }
-            // Over the client limit mid-block: provider healthy, so no
-            // quarantine and no redial (the same article would refuse
-            // again) — but the connection is desynced, so release the
-            // lease without pooling it.
             Err(FetchFail::TooLargeUnusable) => {
                 let mut pool = pool.borrow_mut();
                 pool.record_success_for_if_epoch_matches(lease.id, success_epoch);
                 pool.release(lease, None);
                 return Err(ProbeError::TooLarge);
             }
-            // Closed while idle: drop it and redial once below.
             Err(FetchFail::Closed) => {}
             Err(FetchFail::Provider) => return Err(provider_failed(pool, &tick, lease)),
         }
@@ -291,8 +225,6 @@ where
     }
 }
 
-/// Serve one body call end to end: validate `body` for `pool_user`'s pool,
-/// then run it (`dial` and `tick` as for [`run_body`]).
 pub async fn serve_body<T, D, F, S>(
     pool: &RefCell<Pool<NntpClient<T>>>,
     pool_user: &str,

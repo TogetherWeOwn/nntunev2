@@ -1,24 +1,12 @@
-//! Analytics Engine metering: one event per stage transition.
-//!
-//! Billing truth lives with the metering card; these events are the ingest
-//! pipeline's usage signal (stage entered, outcome, attempt). The worker
-//! writes them through the `INGEST_METER` dataset binding (see
-//! `wrangler.toml`; the runtime write is `EdgeMeterSink` in
-//! `lib.rs`) while this module owns the event shape.
-
 use serde::{Deserialize, Serialize};
 
 use crate::dispatch::validate_user_id;
 use crate::jobs::{validate_job_id, MAX_ATTEMPTS};
 use crate::queue::{QueueMsg, WORKFLOW_STEPS};
 
-/// Analytics Engine binding name: must match `[analytics_engine_datasets]`
-/// in `wrangler.toml`.
 pub const METER_DATASET_BINDING: &str = "INGEST_METER";
-/// Analytics Engine dataset receiving ingest usage events.
 pub const METER_DATASET: &str = "nntune_ingest_meter";
 
-/// What happened when the job entered the stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MeterOutcome {
@@ -27,7 +15,6 @@ pub enum MeterOutcome {
     Failed,
 }
 
-/// One usage event: which job, which stage, what happened, which attempt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MeterEvent {
     pub job_id: String,
@@ -37,8 +24,6 @@ pub struct MeterEvent {
     pub attempt: u32,
 }
 
-/// Build the event for a stage transition, checking the stage and field
-/// bounds before copying identities into the event.
 pub fn meter_event(
     msg: &QueueMsg,
     stage: &str,
@@ -47,8 +32,6 @@ pub fn meter_event(
     if !WORKFLOW_STEPS.contains(&stage) {
         return Err(MeterWriteError::UnknownStage);
     }
-    // The edge sink duplicates both IDs in the JSON and separate blobs.
-    // Their existing byte limits bound the total size even with JSON escaping.
     if !validate_job_id(&msg.job_id)
         || !validate_user_id(&msg.user_id)
         || !(1..=MAX_ATTEMPTS).contains(&msg.attempt)
@@ -64,16 +47,10 @@ pub fn meter_event(
     })
 }
 
-/// Exact wire body for one meter event.
-///
-/// The body round-trips back to the same [`MeterEvent`] and carries exactly
-/// the shape [`meter_event`] builds: this module owns the event shape, and
-/// every writer (edge binding call, test fake) sends this body unchanged.
 pub fn meter_write_body(event: &MeterEvent) -> serde_json::Value {
     serde_json::to_value(event).expect("MeterEvent serializes")
 }
 
-/// Failures before a dataset status exists. Sinks cannot return upstream text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeterTransportReason {
     BindingMissing,
@@ -86,27 +63,16 @@ impl MeterTransportReason {
     }
 }
 
-/// How a meter write or admission ledger failed. A dropped event must never look accepted:
-/// an invalid stage is a caller error (400). An unavailable event, including
-/// invalid metering metadata, maps to 503 + `Retry-After` at the route.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MeterWriteError {
-    /// `stage` was not in [`WORKFLOW_STEPS`]. Returned before any write is
-    /// attempted, so the sink is never touched.
     UnknownStage,
-    /// An identity or attempt fell outside the ingest event bounds.
     InvalidEvent,
-    /// The binding/transport failed before any dataset status existed
-    /// (missing `INGEST_METER` binding, connection refused, timeout).
     Transport(MeterTransportReason),
-    /// The dataset endpoint answered with a non-2xx HTTP-equivalent status.
     Rejected { status: u16 },
-    /// Ledger failures use the generic retry response and admission diagnostics.
     AdmissionLedgerUnavailable,
 }
 
 impl MeterWriteError {
-    /// Fixed code for display and meter diagnostics.
     pub fn reason_code(&self) -> &'static str {
         match self {
             Self::UnknownStage => "meter_unknown_stage",
@@ -139,24 +105,11 @@ impl core::fmt::Display for MeterWriteError {
 
 impl std::error::Error for MeterWriteError {}
 
-/// One meter-event delivery to the named dataset.
-///
-/// The `u16` is the HTTP-equivalent status of the dataset write and `Err`
-/// means the binding/transport failed before any status existed. At the edge
-/// this is the `INGEST_METER` binding call; a native binding success maps to
-/// 2xx.
 pub trait MeterSink {
     fn send(&mut self, dataset: &str, body: serde_json::Value)
         -> Result<u16, MeterTransportReason>;
 }
 
-/// Emit one stage-transition meter event through the sink.
-///
-/// Builds and validates the event with [`meter_event`] before touching the
-/// sink, delivers exactly one [`MeterEvent`] body, and classifies the
-/// result: 2xx is `Ok`, anything else (transport `Err` or non-2xx) is a
-/// retryable `Err`. Never `Ok` on failure: a dropped event must never look
-/// accepted.
 pub fn emit_meter<S: MeterSink>(
     sink: &mut S,
     msg: &QueueMsg,
@@ -246,8 +199,6 @@ mod tests {
             0,
         )
         .unwrap();
-        // These are the wire values accepted by the meter. Individual callers
-        // choose which stages and outcomes to emit.
         for mut msg in [upload, search] {
             msg.attempt = 3;
             for stage in WORKFLOW_STEPS {

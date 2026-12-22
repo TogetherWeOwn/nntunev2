@@ -1,15 +1,3 @@
-/**
- * Session-local recently-played list for the demo player. Serialized as a
- * JSON array of `{ trackId, playedAt }` (most-recent-first) under one
- * sessionStorage key; all storage access is fail-soft. Demo synthetic
- * tracks only — never library or private history.
- *
- * Decoding is bounded (see `./localStateBounds.js`): raw payloads over
- * `MAX_SERIALIZED_CHARS` are refused without calling `JSON.parse`, and ids
- * over `MAX_OPAQUE_ID_CHARS` code units are treated as absent. Loads still cap
- * at `MAX_RECENTLY_PLAYED` keeping the front.
- */
-
 import { MAX_OPAQUE_ID_CHARS, MAX_SERIALIZED_CHARS } from './localStateBounds.js';
 
 export const RECENTLY_PLAYED_STORAGE_KEY = 'nntune:demo-recently-played:v1';
@@ -17,7 +5,6 @@ export const MAX_RECENTLY_PLAYED = 10;
 
 export interface RecentEntry {
 	trackId: string;
-	/** Unix-epoch-milliseconds timestamp, stored verbatim (no rounding). */
 	playedAt: number;
 }
 
@@ -28,29 +15,10 @@ export interface RecentlyPlayedStoreDeps {
 }
 
 export interface RecentlyPlayedStore {
-	/** Entries most-recent-first as a snapshot (safe to mutate). */
 	entries(): RecentEntry[];
-	/**
-	 * Prepend `{ trackId, playedAt }`, moving an existing entry for the
-	 * track to the front with the new timestamp, then cap to
-	 * `MAX_RECENTLY_PLAYED` distinct tracks. Blank ids and non-finite or
-	 * negative `playedAt` values are ignored (no write, no throw).
-	 */
 	record(trackId: string, playedAt?: number): void;
-	/**
-	 * Move the existing entry for the track to the front with a refreshed
-	 * `now()` timestamp. Unknown or blank ids are a no-op (never invents).
-	 */
 	replay(trackId: string): void;
-	/**
-	 * Remove exactly the entry for `trackId`, preserving the remaining
-	 * order and timestamps, then best-effort persist the same array
-	 * schema. Unknown, blank or whitespace-padded ids are a no-op that
-	 * never touches storage (exact stable-ID match only). A later actual
-	 * playback may legitimately re-add the track via `record`.
-	 */
 	forget(trackId: string): void;
-	/** Empty the list and persist `[]`. */
 	clear(): void;
 }
 
@@ -77,21 +45,8 @@ export function createRecentlyPlayedStore({
 	storageKey = RECENTLY_PLAYED_STORAGE_KEY,
 	now = Date.now
 }: RecentlyPlayedStoreDeps): RecentlyPlayedStore {
-	/**
-	 * The visit's known-good list. `null` until the first successful
-	 * storage read establishes the baseline; afterwards every operation
-	 * runs against the cache and persistence is best-effort, so a later
-	 * quota/read denial can neither resurrect a forgotten entry nor roll
-	 * back this visit's result. A store that never reads successfully
-	 * keeps the legacy degrade-to-empty behavior instead.
-	 */
 	let cached: RecentEntry[] | null = null;
 
-	/**
-	 * Sanitized storage contents, or `null` when the key is unreadable.
-	 * Missing/corrupt/non-array payloads read as empty (a successful read
-	 * of nothing known), matching the legacy fallback.
-	 */
 	function readStorage(): RecentEntry[] | null {
 		let raw: string | null;
 		try {
@@ -123,12 +78,9 @@ export function createRecentlyPlayedStore({
 	function write(entries: RecentEntry[]): void {
 		try {
 			storage.setItem(storageKey, JSON.stringify(entries));
-		} catch {
-			// Fail-soft: the list is a demo nicety, never load-bearing.
-		}
+		} catch {}
 	}
 
-	/** The current list: the cached visit result once known, else a fresh read. */
 	function current(): RecentEntry[] {
 		if (cached === null) {
 			const fresh = readStorage();
@@ -139,8 +91,6 @@ export function createRecentlyPlayedStore({
 	}
 
 	function commit(next: RecentEntry[]): void {
-		// Retain the visit's result even when persistence below fails; a
-		// store with no readable baseline stays degrade-to-empty instead.
 		if (cached !== null) cached = next;
 		write(next);
 	}
@@ -180,11 +130,6 @@ export function createRecentlyPlayedStore({
 	};
 }
 
-/**
- * Relative played-at label: under 60s is `'just now'` (future timestamps
- * clamp here too), under 60min is `'<N> min ago'`, under 24h is
- * `'<N> hr ago'`, otherwise `'<N> d ago'`.
- */
 export function formatRecentPlayedAt(playedAt: number, now: number): string {
 	const elapsed = now - playedAt;
 	if (elapsed < 60_000) return 'just now';

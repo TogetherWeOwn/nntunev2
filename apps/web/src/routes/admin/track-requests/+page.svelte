@@ -1,27 +1,26 @@
 <script lang="ts">
-	import '#lib/design/signed-in.css';
+	import '#lib/design/page.css';
 	import { onMount } from 'svelte';
 	import {
-		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX,
-		type AdminTrackRequest as TrackRequest, type PlanTrackRequestFeature, type TrackRequestStatus
+		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_QUOTA_UNLIMITED,
+		type AdminTrackRequest as TrackRequest, type PlanTrackRequestFeature, type TrackRequestStatus, type TrackRequestUsage
 	} from '#lib/api/client.js';
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import { TRACK_REQUEST_STATUS_LABELS } from '#lib/trackRequests.js';
 
-	/** `stale`: a write moved or may have moved this plan's revision; its controls wait for a fresh read. */
 	type Plan = PlanTrackRequestFeature & { draftEnabled: boolean; draft: string; error: string; saved: boolean; stale: boolean };
 	const account = observeAccountSession(clear);
 	const unavailable = 'Track requests are unavailable. Reload this page to check access again.';
 	const reauth = 'Sign out and sign in again, then reopen this page to make changes.';
 	const sessionChanged = 'Your session changed. Reload this page to continue.';
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+	const periodFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+	const UNLIMITED = String(TRACK_REQUEST_QUOTA_UNLIMITED);
 	let owner: Fence | undefined;
 	let queue = $state.raw<TrackRequest[] | null>(null);
-	/** The session binding read before the queue; every read and write echoes it. */
 	let binding: string | undefined;
-	/** Rows written since the last queue read; their actions wait for a reload with the new revision. */
 	let unsettled = $state.raw<string[]>([]);
 	let plans = $state<Plan[]>([]);
 	let request = $state<AbortController>();
@@ -29,6 +28,9 @@
 	let notice = $state('');
 	let queueError = $state('');
 	let plansError = $state('');
+	let memberId = $state('');
+	let usage = $state.raw<TrackRequestUsage | null>(null);
+	let usageError = $state('');
 	let error = $state('');
 	let heading: HTMLHeadingElement;
 
@@ -36,7 +38,8 @@
 		if (queue && heading?.parentElement?.contains(document.activeElement)) heading.focus();
 		request?.abort();
 		request = undefined;
-		busy = notice = queueError = plansError = '';
+		busy = notice = queueError = plansError = usageError = memberId = '';
+		usage = null;
 		owner = binding = undefined;
 		queue = null;
 		unsettled = [];
@@ -44,24 +47,20 @@
 		error = message;
 	}
 
-	/** Shared admin denial handling: hide everything on 401/403/404 or a stale session. */
 	function denied(cause: unknown): boolean {
 		if (!(cause instanceof ApiError)) return false;
 		if (cause.code === 'reauth_required') return clear(reauth), true;
 		if ([401, 403, 404].includes(cause.status)) return clear(), true;
-		// A replaced session: drop the queue and plan drafts rather than reload them under another admin.
 		if (cause.status === 412) return clear(sessionChanged), true;
 		return false;
 	}
 
-	/** Every read must come from the session the binding read saw; another one clears the page. */
 	function sameSession(read: { binding: string }): boolean {
 		if (read.binding === binding) return true;
 		clear(sessionChanged);
 		return false;
 	}
 
-	/** Replace the plans with a fresh read, keeping unsaved drafts only for plans that didn't change. */
 	function applyPlans(read: { plans: PlanTrackRequestFeature[]; binding: string }) {
 		if (!sameSession(read)) return;
 		plans = read.plans.map((row) => {
@@ -79,7 +78,6 @@
 		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
 
-	/** Read a fresh session binding, then the queue and plans under it. */
 	async function load() {
 		await run(undefined, (client, signal) => client.readSessionBinding(signal), (read, fence) => {
 			owner = fence;
@@ -100,9 +98,7 @@
 		request = attempt;
 		try {
 			const guard = fence ?? await account.capture();
-			// Box the settled outcome: hold the auth lock for dispatch, not the network wait.
 			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
-				// Same origin: the API refuses cross-origin preflights for the admin namespace.
 				result: send(new ApiClient({ baseUrl: '', session: { owner: guard, binding } }), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
 			});
@@ -131,7 +127,6 @@
 		const fence = owner;
 		queueError = notice = '';
 		busy = `${row.id}:${next}`;
-		// Lock the row until the queue reloads: any write, confirmed or not, may move its revision.
 		unsettled = [...unsettled, row.id];
 		await run(fence, (client, signal) => client.setAdminTrackRequestStatus(row.id, next, row, signal), () => {
 			queue = queue?.map((item) => item.id === row.id ? { ...item, status: next } : item) ?? null;
@@ -145,7 +140,7 @@
 		if (owner === fence) await reloadQueue(fence);
 	}
 
-	const parseDraft = (draft: string) => /^[0-9]+$/.test(draft) ? Number(draft) : NaN;
+	const parseDraft = (draft: string) => /^(-1|[0-9]+)$/.test(draft) ? Number(draft) : NaN;
 	const isFree = (plan: Plan) => plan.plan_id === 'free';
 	const dirty = (plan: Plan) => plan.draftEnabled !== plan.enabled || parseDraft(plan.draft) !== (plan.monthly_quota ?? 0);
 	const locked = (plan: Plan) => busy === `plan:${plan.plan_id}` || plan.stale;
@@ -155,7 +150,7 @@
 		if (request || !owner || isFree(plan) || plan.stale) return;
 		const quota = parseDraft(plan.draft);
 		if (!isTrackRequestQuota(quota)) {
-			plan.error = `Enter a whole number from 0 to ${TRACK_REQUEST_QUOTA_MAX}.`;
+			plan.error = `Enter a whole number from 0 to ${TRACK_REQUEST_QUOTA_MAX}, or choose unlimited.`;
 			return;
 		}
 		if (!dirty(plan)) return;
@@ -164,7 +159,6 @@
 		plan.saved = false;
 		busy = `plan:${plan.plan_id}`;
 		const enabled = plan.draftEnabled;
-		// Sent from the revision shown; locked until a fresh read replaces it, since any write may move it.
 		const input = { enabled, monthly_quota: quota, expected_revision: plan.revision };
 		plan.stale = true;
 		await run(fence, (client, signal) => client.writeAdminPlanFeature(plan.plan_id, input, signal), (saved) => {
@@ -188,6 +182,19 @@
 			(cause) => { if (!denied(cause)) plansError = 'Couldn’t refresh the plans. Reload to see current values.'; });
 	}
 
+	async function lookup(event: SubmitEvent) {
+		event.preventDefault();
+		const id = memberId.trim();
+		if (request || !owner || !id) return;
+		usage = null;
+		usageError = '';
+		await run(owner, (client, signal) => client.readAdminTrackRequestUsage(id, signal), (read) => { usage = read; }, (cause) => {
+			if (denied(cause)) return;
+			usageError = cause instanceof TypeError || (cause instanceof ApiError && cause.status === 422)
+				? 'No member has that ID.' : 'Couldn’t read usage. Try again.';
+		});
+	}
+
 	const actions: { status: TrackRequestStatus; label: string; when: TrackRequestStatus[] }[] = [
 		{ status: 'fulfilled', label: 'Fulfil', when: ['open'] },
 		{ status: 'declined', label: 'Decline', when: ['open'] },
@@ -198,7 +205,7 @@
 <svelte:window onpagehide={() => clear()} onpageshow={({ persisted }) => { if (persisted) { clear(''); void load(); } }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>NNTune — Track requests</title></svelte:head>
 
-<main class="nt-workbench-page nt-signed-page">
+<main class="nt-page nt-page--wide" id="main-content">
 	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Track requests</h1>
 	{#if error}<p role="alert">{error}</p>{/if}
 	{#if queue}
@@ -209,8 +216,8 @@
 			{#if queueError}<p role="alert">{queueError}</p>{/if}
 			{#if queue.length}
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the table.) -->
-				<div class="table" tabindex="0" role="region" aria-labelledby="queue-caption">
-					<table>
+				<div class="nt-table-wrap" tabindex="0" role="region" aria-labelledby="queue-caption">
+					<table class="nt-table">
 						<caption id="queue-caption" class="nt-visually-hidden">Track request queue</caption>
 						<thead>
 							<tr>
@@ -225,14 +232,16 @@
 									<th scope="row">{row.title}</th>
 									<td>{row.artist_name ?? '—'}</td>
 									<td>{row.kind === 'release' ? 'Release' : 'Track'}</td>
-									<td class="num">{row.supporters}</td>
+									<td class="nt-num">{row.supporters}</td>
 									<td>{TRACK_REQUEST_STATUS_LABELS[row.status]}</td>
 									<td>{dateFormat.format(row.created_at * 1000)}</td>
-									<td class="actions">
-										{#each actions.filter((action) => action.when.includes(row.status)) as action (action.status)}
-											<button type="button" class="nt-button" aria-label={`${action.label}: ${row.title}`}
-												aria-disabled={!!request || unsettled.includes(row.id)} onclick={() => setStatus(row, action.status)}>{action.label}</button>
-										{/each}
+									<td>
+										<div class="nt-actions">
+											{#each actions.filter((action) => action.when.includes(row.status)) as action (action.status)}
+												<button type="button" class="nt-button" aria-label={`${action.label}: ${row.title}`}
+													aria-disabled={!!request || unsettled.includes(row.id)} onclick={() => setStatus(row, action.status)}>{action.label}</button>
+											{/each}
+										</div>
 									</td>
 								</tr>
 							{/each}
@@ -240,73 +249,95 @@
 					</table>
 				</div>
 			{:else}
-				<p class="nt-signed-empty">No requests yet.</p>
+				<p class="nt-empty">No requests yet.</p>
 			{/if}
 		</section>
 
 		{#if plans.length}
 			<section aria-labelledby="plans-heading">
 				<h2 class="nt-workbench-heading" id="plans-heading">Plan features</h2>
-				<p>Each paid plan can turn track requests on and set a monthly quota. Save each plan separately.</p>
+				<p>Each paid plan can turn track requests on and set how many a member may make each billing period, or allow unlimited. Save each plan separately.</p>
 				{#if plansError}<p role="alert">{plansError}</p>{/if}
 				{#each plans as plan (plan.plan_id)}
-					<form aria-labelledby={`plan-${plan.plan_id}-legend`} onsubmit={(event) => savePlan(event, plan)}>
+					<form class="nt-panel" aria-labelledby={`plan-${plan.plan_id}-legend`} onsubmit={(event) => savePlan(event, plan)}>
 						<fieldset disabled={isFree(plan)}>
 							<legend id={`plan-${plan.plan_id}-legend`}>{plan.plan_id}</legend>
 							{#if isFree(plan)}<p id={`plan-${plan.plan_id}-help`}>The free plan can’t request tracks.</p>{/if}
 							<div class="check">
-								<!-- Locked while this plan saves and until a fresh read, so a response can't overwrite a newer edit. -->
 								<input id={`plan-${plan.plan_id}-enabled`} type="checkbox" bind:checked={plan.draftEnabled}
 									disabled={locked(plan)} onchange={() => { plan.saved = false; }} />
 								<label for={`plan-${plan.plan_id}-enabled`}>Requests enabled</label>
 							</div>
-							<label for={`plan-${plan.plan_id}-quota`}>Monthly quota (requests, 0–{TRACK_REQUEST_QUOTA_MAX})</label>
+							<div class="check">
+								<input id={`plan-${plan.plan_id}-unlimited`} type="checkbox" checked={plan.draft === UNLIMITED}
+									disabled={locked(plan)} onchange={(event) => {
+										plan.draft = event.currentTarget.checked ? UNLIMITED : '0';
+										plan.error = '';
+										plan.saved = false;
+									}} />
+								<label for={`plan-${plan.plan_id}-unlimited`}>Unlimited requests</label>
+							</div>
+							{#if plan.draft !== UNLIMITED}
+								<label class="nt-field" for={`plan-${plan.plan_id}-quota`}>Requests allowed per billing period (0–{TRACK_REQUEST_QUOTA_MAX})</label>
+							{/if}
 							<div class="controls">
-								<input id={`plan-${plan.plan_id}-quota`} inputmode="numeric" bind:value={plan.draft}
-									readonly={locked(plan)} aria-invalid={!!plan.error}
-									aria-describedby={plan.error ? `plan-${plan.plan_id}-error` : undefined}
-									oninput={() => { plan.error = ''; plan.saved = false; }} />
+								{#if plan.draft !== UNLIMITED}
+									<input id={`plan-${plan.plan_id}-quota`} inputmode="numeric" bind:value={plan.draft}
+										readonly={locked(plan)} aria-invalid={!!plan.error}
+										aria-describedby={plan.error ? `plan-${plan.plan_id}-error` : undefined}
+										oninput={() => { plan.error = ''; plan.saved = false; }} />
+								{/if}
 								{#if !isFree(plan)}
 									<button class="nt-button" aria-label={`Save ${plan.plan_id}`}
 										aria-disabled={!!request || !dirty(plan) || plan.stale}>Save</button>
 								{/if}
 							</div>
 							{#if plan.error}<div id={`plan-${plan.plan_id}-error`} role="alert">{plan.error}</div>{/if}
-							<div role="status">{busy === `plan:${plan.plan_id}` ? 'Saving…' : plan.saved ? `Saved: ${plan.enabled ? 'enabled' : 'off'}, ${plan.monthly_quota} a month.` : ''}</div>
+							<div role="status">{busy === `plan:${plan.plan_id}` ? 'Saving…' : plan.saved ? `Saved: ${plan.enabled ? 'enabled' : 'off'}, ${plan.monthly_quota === TRACK_REQUEST_QUOTA_UNLIMITED ? 'unlimited requests' : `${plan.monthly_quota} per billing period`}.` : ''}</div>
 						</fieldset>
 					</form>
 				{/each}
 			</section>
 		{/if}
+
+		<section aria-labelledby="usage-heading">
+			<h2 class="nt-workbench-heading" id="usage-heading">Member usage</h2>
+			<p>See how many requests a member has made this billing period. Find the member ID in the invite tree. Admins and the owner are unlimited.</p>
+			<form class="nt-panel" aria-labelledby="usage-heading" onsubmit={lookup}>
+				<label class="nt-field" for="usage-member">Member ID</label>
+				<div class="controls">
+					<input id="usage-member" bind:value={memberId} autocomplete="off" spellcheck="false" />
+					<button class="nt-button" aria-disabled={!!request || !memberId.trim()}>Look up</button>
+				</div>
+			</form>
+			{#if usageError}<p role="alert">{usageError}</p>{/if}
+			{#if usage}
+				<dl aria-label={`Usage for ${usage.user_id}`}>
+					<dt>Member</dt><dd>{usage.user_id}</dd>
+					<dt>Requests used</dt><dd class="num">{usage.limit === null ? `${usage.used} (unlimited)` : `${usage.used} of ${usage.limit}`}</dd>
+					<dt>Period starts</dt><dd>{periodFormat.format(usage.period_start * 1000)} UTC</dd>
+					<dt>Resets</dt><dd>{periodFormat.format(usage.period_end * 1000)} UTC</dd>
+				</dl>
+			{/if}
+		</section>
 	{:else if !error}
 		<p role="status">Checking access…</p>
 	{/if}
 </main>
 
 <style>
-	form { max-width: 32rem; padding-block: var(--nt-space-2); }
-	fieldset { border: 1px solid var(--nt-border); border-radius: var(--nt-radius); padding: var(--nt-space-3); }
-	legend { font-weight: 600; text-transform: capitalize; padding-inline: var(--nt-space-1); }
-	label { display: block; font-weight: 600; }
-	.check { display: flex; align-items: center; gap: var(--nt-space-2); min-height: 44px; }
-	.check label { display: inline; }
-	.check input { width: 1.25rem; height: 1.25rem; }
-	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-2); margin-block: var(--nt-space-2); }
-	.controls input, button { min-height: 44px; font: inherit; }
-	.controls input {
-		width: 8rem;
-		max-width: 100%;
-		padding-inline: var(--nt-space-2);
-		background: var(--nt-bg);
-		color: var(--nt-fg);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-	}
-	button { font-weight: 600; }
+	form { max-inline-size: 32rem; }
+	fieldset { display: grid; gap: var(--nt-space-px-12); min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+	legend { padding: 0; font-weight: var(--nt-weight-strong); text-transform: capitalize; }
+	.check { display: flex; align-items: center; gap: var(--nt-space-px-8); min-block-size: var(--nt-control); }
+	.check input { inline-size: 1.25rem; block-size: 1.25rem; }
+	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
+	.controls input { inline-size: 8rem; max-inline-size: 100%; }
 	button[aria-disabled='true'] { opacity: 0.65; }
-	table { border-collapse: collapse; width: 100%; }
-	th, td { text-align: start; padding: var(--nt-space-2); border-bottom: 1px solid var(--nt-border); white-space: nowrap; }
-	tbody th { font-weight: 400; }
+	.nt-table td { white-space: nowrap; }
+	#usage-member { inline-size: 16rem; }
 	.num { font-variant-numeric: tabular-nums; }
-	.actions { display: flex; gap: var(--nt-space-2); }
+	dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--nt-space-px-4) var(--nt-space-px-12); margin-block: var(--nt-space-px-8); }
+	dt { font-weight: var(--nt-weight-strong); }
+	dd { margin: 0; overflow-wrap: anywhere; }
 </style>

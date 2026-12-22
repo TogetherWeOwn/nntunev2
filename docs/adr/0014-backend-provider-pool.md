@@ -35,10 +35,9 @@ Existing pieces this design reuses rather than replaces:
   the owner changes, from per-user vault rows to service accounts.
 - The connection-pool and circuit-breaker logic in the stream worker
   (`workers/stream/src/pool.rs`: capacity clamp, 3-failures-in-30s
-  breaker) and the reserve/finalize/invalidate shape modelled in
-  `provider_authority_store.rs` (currently inert and not installed —
-  this ADR is the design that installs a production version of that
-  idea, it does not bless the model file as-is).
+  breaker) and the reserve/finalize/invalidate shape defined in
+  `docs/design/provider-authority-store/` (definition only, not
+  installed; this ADR installs a production version of that idea).
 - The synthetic NNTP test server (`crates/nntune-test-nntp`, a re-export
   of velmora's `velmora-test-nntp`) for pool
   behaviour tests without real Usenet access.
@@ -77,8 +76,7 @@ and with many; no code path may assume a second account exists.
 
 Credentials are service credentials: created and rotated by the operator
 through an admin-only path, stored only as envelope ciphertext, decrypted
-in memory at connection time, and never exposed to users, clients or the
-Subsonic surface. KEK rotation re-wraps pool rows the same way it did
+in memory at connection time, and never exposed to users or clients. KEK rotation re-wraps pool rows the same way it did
 vault rows.
 
 ### Connection budgeting

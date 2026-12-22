@@ -24,16 +24,23 @@ sends mail to the relay's fixed `/send` endpoint over HTTPS, refuses redirects
 and sends the credential in the authorization header. Legacy ingest accepts
 provider-supplied NZB and indexer URLs, which can carry credentials in their
 paths. Its Worker uses invocation logs with query redaction while that outbound
-path exists. The staging alert
+path exists. The alerts
 consumer has a credential-bearing Discord webhook path. The retired YouTube
 spike has no serving deployment.
 
-The protected mail relay workflow applies full-rate logs and traces on publish.
-For a serving relay, use its `observability-on` phase with the reviewed
-`PRODUCTION_MAIL_RELAY_OBSERVABILITY_PIN` (Worker, deployment, version, build
-and desired `enabled` state).
-The settings update keeps the existing version and hostname. The matching
-`observability-off` phase restores telemetry to disabled on the same live pin.
+The mail relay has its own workflow, [`deploy-production-mail.yml`](../.github/workflows/deploy-production-mail.yml).
+It runs on a merge that changes `ci/production-mail/**` and on a manual dispatch. It
+reads the serving Worker (bindings, telemetry, compatibility date, workers.dev state),
+renders the config from that record and refuses any change except `BUILD_SHA`. The
+secrets are never uploaded, so the bearer and the recipient stay as they are. After the
+deploy it proves the same bindings and telemetry, then checks that an unauthenticated
+request returns 401 with an `x-request-id` that matches the JSON `request_id`, that the
+authenticated health check returns 204 with the new build, and that a send to a stranger
+is refused with 403 and its own reference (no mail leaves). A failed deploy or proof puts the
+previous version back at 100%. A push refuses while the repository bearer is empty, malformed or
+not the relay's; only a manual dispatch with `bearerless=true` skips the authenticated 204 and 403
+checks, and then the 401 and its reference, the unchanged bindings and the rollback still apply. A live relay whose telemetry is not the reviewed full-rate setting is refused,
+not overwritten.
 
 The web Worker adds the same-origin loader
 [`rum-init.js`](../apps/web/static/rum-init.js) to every page it renders when
@@ -52,7 +59,7 @@ The web app reads the token when an isolate starts, and Cloudflare may keep
 isolates running across a binding-only change. A code upload starts fresh ones.
 
 Production RUM for `nntune.com` is a
-[production release task](../CONTRIBUTING.md#production-releases) on
+production deploy (see [Production deploys](ops.md#production-deploys)) on
 `nntune-web`. Never run `wrangler secret put` or `secret delete` against
 production: both deploy outside the protected workflow. The production web
 upload always writes `CF_WEB_ANALYTICS_TOKEN` from the `production` Environment
@@ -72,8 +79,7 @@ staging uses the same site token. To switch production RUM on:
    are absent.
 
 To switch RUM off, clear the secret, promote a new commit and confirm that
-pages carry no `rum-init.js` loader. Staging has no rollback verifier: from
-`apps/web`, run `npx wrangler secret put CF_WEB_ANALYTICS_TOKEN --env staging`.
+pages carry no `rum-init.js` loader.
 
 Read [Cloudflare Billable Usage](https://developers.cloudflare.com/observability/pricing/)
 before release. Workers Logs and Traces share 50 GB of ingestion and 10 GB-month
@@ -105,125 +111,22 @@ After each production Worker deployment, read back its Tail settings and account
 
 For rollback, dispatch `disarm`. It detaches the production Workers and verifies that the owned production probe is gone. If the shared production lock cancels the queued run, dispatch it again and verify both outcomes. Keep the token for the health watch, then revoke it and remove release custody. The detached consumer has no public route.
 
-## Integrated error-rate runtime: staging deployment lane, delivery not activated
+## TWO Music playback canary
 
-[`workers/observability/runtime.mjs`](../workers/observability/runtime.mjs)
-integrates the staging API Tail projector, durable receive-time error windows,
-reducer, renderer and secret-bound Discord delivery. The
-[`deploy-alerts-staging` workflow](../.github/workflows/deploy-alerts-staging.yml)
-deploys only `nntune-alerts-staging` after a qualifying push to `main`, when the
-existing repository deployment token is configured. It derives a temporary
-staging config from the [inactive local example](../workers/observability/wrangler.toml.example).
-It does not provision a secret or attach the consumer to `nntune-api-staging`.
-An already provisioned `OPS_ALERT_WEBHOOK_URL` is allowed only as `secret_text`;
-its value is never read by the verifier. **A merged lane is not evidence that the
-consumer is deployed, attached or delivering messages.** Check the workflow's
-actual deploy and verify results; a credential-gate skip is not a deployment.
-Producer deployment settings are unchanged. The [runtime contract and local
-verification](../workers/observability/README.md#runtime-contract) describe the
-frozen interfaces, retention caps and deterministic local tests. A green local
-suite is not Cloudflare/Discord delivery evidence.
+The alerts Worker leaves the five-minute canary off by default. In Workers Logs for `nntune-alerts-production`, filter for `music-playback-canary` to see the build, scheduled time, first-byte milliseconds or failed step, and Discord delivery result. It alerts on two adjacent failures or a first-byte p95 above 800 ms across six scheduled slots. A rejected alert is retried at the next tick if its threshold is still breached.
 
-Alerting is event-driven: Tail forwards only failed invocations, so healthy
-traffic costs no Durable Object request. A complete 60-second DO receipt-time
-window alerts when it holds at least 2 failures. Incomplete/overloaded windows are **lost coverage**,
-not healthy monitoring: they emit neither a sampled-rate alert nor a pass verdict.
-The renderer includes the configured logs link, original receive-time boundaries
-and producer release identity (or honest `unknown`), never a consumer build SHA.
-Only `GET /health` / `upstream` grouping is currently allowlisted; other grouping
-values remain unknown. This is not the separate two-minute sustained-health rule.
-
-Delivery reserves one durable 300000ms global cooldown before any POST, including
-failed delivery. This is **at-most-once attempt**, not exactly-once delivery: a
-crash after reservation can lose the message; 429/5xx, redirect, network and
-5000ms timeout failures have no retry. Response bodies are cancelled without
-retaining text. `OPS_ALERT_WEBHOOK_URL` is a secret binding name, not a value to
-inspect or paste. A missing/invalid webhook or `LOGS_URL` disables delivery while
-cleanup continues. Consumer logs/traces must stay disabled to avoid secret URL
-capture in automatic subrequest spans. Public HTTP is always empty 404.
-
-Before deploying, the guard compares the exact bytes of the four runtime modules
-against their individual SHA-256 pins in
-[`FROZEN_MODULE_SHA256`](../.github/scripts/alerts_staging.py). It reads the
-checked-out files directly, so the result is independent of Git history.
-Changed bytes, missing or unreadable files, symlinks, or missing or malformed
-pins stop the check with `FROZEN_RUNTIME_MISMATCH`. When reviewing an intentional
-module update, calculate its new digest with `sha256sum <module-path>` and
-review the source and its updated pin in the same PR.
-
-The guard also rejects config drift before deploying.
-The generated config disables consumer observability/logs/invocation logs/traces,
-workers.dev and preview URLs; it has no routes and only the `v1` SQLite
-`ErrorRateAlerts` migration. Verification lists every namespace page, matches the
-binding's namespace ID/class/script, and rejects unexpected bindings or enabled
-logging. The required `release-checks` CI job executes the same freeze guard and
-offline rejection fixtures. The verifier prints IDs and binding names, not values.
-A verification failure happens **after deployment**: it does not automatically
-undo a serving version. Do not rerun a failed deployment as a diagnostic shortcut.
-
-Secret provisioning and Tail attachment remain a separate staging-first machine
-contract: exact-head CI and review, existing-plan/cost and secret-version checks,
-approved attachment, controlled staging breach plus real message/log-link evidence,
-health and a tested rollback. This lane supplies only the consumer deployment;
-it is not permission to provision secrets, attach Tail, run live delivery or change
-production. Missing/invalid configuration keeps delivery fail-closed.
-
-### Staging consumer rollback
-
-This is a recorded procedure, **not an exercised live rollback receipt**. Before
-any activation or later redeploy, the authorized executor records the workflow
-run/head, current serving deployment/version (from Cloudflare Deployments, not
-just the newest uploaded version), last known-good version, namespace ID and
-attachment state in the private deployment record. Never record secret values.
-
-1. Pause further staging consumer deployments through the approved workflow
-   control, and retain the failed run's evidence. Producer and production data
-   remain untouched. If a separately approved Tail attachment is active, its
-   authorized executor restores/removes only that attachment under its own
-   recorded rollback contract; this lane does not manage producer settings.
-2. For an existing known-good version with the same DO migration lineage, use
-   pinned Wrangler 4.159.0:
-   `wrangler rollback "$LAST_KNOWN_GOOD_VERSION" --name nntune-alerts-staging`.
-   Select the recorded version explicitly; never rely on implicit "previous".
-   [Cloudflare rollback limits](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
-   prohibit crossing a DO lifecycle migration. No new migration, Worker deletion,
-   namespace deletion or durable-history deletion is an undo step here.
-   Rolling back past the failure-only runtime is safe mid-window: that build
-   keeps its windows under `windows:v2`, which the previous build never reads,
-   and mirrors its alert cooldown into the `windows:v1` record that build uses.
-   Two bounded staging-only effects remain. The previous build never reads
-   or deletes `rows:v2:*`, so up to 2,048 failure rows can sit beside its own
-   2,048 until a re-upgraded alarm consumes them. And if the previous build
-   consumes the shared alarm while quiet, a closed v2 window is evaluated on
-   the first receipt after re-upgrade, so at most one alert per rollback can
-   arrive late. Both are accepted: the runtime cannot tell a rollback from
-   a running or abandoned alarm, and dropping windows on that guess could
-   suppress a real alert. To reduce them, when Tail is attached, detach it
-   under its own contract and wait at least 3 minutes (one window plus
-   Cloudflare's documented alarm delay) before rolling back. This drain is
-   best effort and cannot be verified from outside the object; do not claim
-   the 2,048-row cap held through a rollback.
-3. On the first deployment there is no pre-creation version to restore. Keep the
-   consumer unattached, pause the lane and preserve the Worker/namespace. Fix
-   forward through an exact-head reviewed PR; do not invent a rollback ID.
-4. Recheck Cloudflare's active deployment against the selected version and run
-   `python3 .github/scripts/alerts_staging.py verify` using existing scoped
-   credentials. Confirm observability remains off and attachment state matches the
-   approved record. Record version/namespace IDs and staging API health; require
-   controlled delivery evidence separately before calling monitoring live.
-
-Source undo is a normal gated revert PR. Reverting workflow source does not undo
-a Cloudflare deployment. No live deployment, delivery test or rollback drill was
-performed while adding this lane. Production stays passive.
+- Issue a dedicated, expiring `ntk_` key on the synthetic service account with `library:read` and `stream:read`. Use a fixed admitted track and a dedicated API Access service token. Put the key, playback UUID and Access credentials in the protected `MUSIC_CANARY_CONFIG` JSON secret as `key`, `track`, `accessId` and `accessSecret`.
+- Keep the credential ID and expiry in custody. Revoke the key with a fresh account session via `DELETE /v1/credentials/{credential_id}`. An issued grant may remain usable until expiry. Revoke the canary's Access token separately.
+- With the reviewed checkout, staging credentials, staging `MUSIC_CANARY_CONFIG` and `OPS_ALERT_WEBHOOK_URL`, run `python3 .github/scripts/worker_5xx_alerts.py stage <sha>`. The disposable Worker runs on workers.dev and probes the existing staging playback endpoints. Record 13 consecutive green readings spanning one hour from its Workers Logs. Run `stage-clean <sha>` with the same helper and revoke the staging credential pair.
+- After production playback handback and key admission, pass the 5xx delivery proof on the approved commit and set both `PRODUCTION_5XX_ALERT_SHA` and `PRODUCTION_MUSIC_CANARY_SHA` in the protected production environment before dispatching `canary-arm`. Record the first green readings and watch for at least 30 minutes. Use `canary-disarm` to remove the cron and secret without redeploying, then remove the environment secret. Keep the v2 Durable Object migration and export in any rollback build. [Alerts workflow](../.github/workflows/production-worker-5xx-alert.yml)
 
 ## Current baseline and gaps
 
-- **Cloudflare Logs:** use the Cloudflare dashboard under **Workers & Pages → [service] → Observability → Logs** only if Workers Logs are enabled for that deployed service. The `staging-api` lane's generated config sets `[env.staging.observability] enabled = true`; a deploy from before that setting left `nntune-api-staging` with `observability: null`, which persists no records, so confirm the Worker's settings show observability enabled before expecting any record. The logging contract is implemented in code but not yet emitted by any deployed Worker: [`docs/logging-standard.md`](logging-standard.md) specifies the six-key target envelope (`ts`, `level`, `worker`, `trace_id`, `event`, `fields`) with `x-trace-id` propagation, and [`docs/api-errors.md`](api-errors.md) defines the shared `{code, message, retryable}` taxonomy whose `code` is the `error_class` grouping key. `api`/`ingest`/`mb` emit the envelope in code via `crates/nntune-logging`, each record carrying `build_sha` in `fields` (40-hex commit from the public `BUILD_SHA` var, explicit `"unknown"` until a lane wires it; `stream` has only the build-SHA normalizer mirror, no emission yet), but `deploy.yml` carries only the api staging lane (`staging-api`, skipped until the Operator wires staging) so no backend Worker is proven serving; until its first `success` no release/`build_sha` field is deployed, so do not expect `trace_id`/`request_id`, `build_sha`, `release`, `route`/`job`, or `error_class` filters to return results. Cloudflare's native issue grouping is platform-generated; group application errors by the registry `code` in the configured structured-log or tail-consumer/error-tracking view rather than assuming the native grouping key.
+- **Cloudflare Logs:** use the Cloudflare dashboard under **Workers & Pages → [service] → Observability → Logs** only if Workers Logs are enabled for that deployed service; confirm the Worker's settings show observability enabled before expecting any record. The logging contract is implemented in code: [`docs/logging-standard.md`](logging-standard.md) specifies the six-key target envelope (`ts`, `level`, `worker`, `trace_id`, `event`, `fields`) with `x-trace-id` propagation, and [`docs/api-errors.md`](api-errors.md) defines the shared `{code, message, retryable}` taxonomy whose `code` is the `error_class` grouping key. `api`/`ingest`/`mb` emit the envelope in code via `crates/nntune-logging`, each record carrying `build_sha` in `fields` (40-hex commit from the public `BUILD_SHA` var, explicit `"unknown"` until a lane wires it; `stream` has only the build-SHA normalizer mirror, no emission yet). Cloudflare's native issue grouping is platform-generated; group application errors by the registry `code` in the configured structured-log or tail-consumer/error-tracking view rather than assuming the native grouping key.
 - **Cloudflare Issues:** **Workers & Pages → [service] → Observability → Issues** can show grouped Worker failures when enabled. Error-class grouping and release-to-commit linkage are not configured by this repository yet. Use the issue as a starting point, not proof of release attribution.
-- **Staging synthetic:** `.github/workflows/e2e-staging.yml` triggers at minute 17 every six hours (`17 */6 * * *`). Each configured scheduled or manually dispatched run executes only the health-only `synthetic` job (monitoring-only); the full staging journey runs solely on the post-deploy call from `deploy.yml` after a successful `staging-web` deploy of the same run. The journey includes signup and other writes and is staging-only. This is not the required five-minute user-flow synthetic. Jobs skip when staging is not configured; check the workflow run and job results before relying on it.
-- **Production synthetic:** none is configured. `e2e-staging.yml` exercises the staging URL only; `deploy-production.yml` (web only, disabled unless `PRODUCTION_DEPLOY_ENABLED=true`) runs one post-promotion smoke check, not a scheduled synthetic. Do not attempt production signup, playback setup, or other writes. Any later production synthetic must be explicitly read-only and passive.
-- **Alerts:** `deploy-alerts-staging.yml` now defines a staging-only consumer deployment lane with frozen error-rate logic; it neither provisions the Discord destination/secret nor attaches Tail. Check the actual run and environment before calling any monitoring live. No two-minute sustained-red threshold is configured. The expected Discord destination and secret injection still need environment-level verification; do not infer they exist from a secret name mentioned in a task.
-- **Rollout/rollback:** `deploy-production.yml` promotes the web Worker through the shared `TogetherWeOwn/.github` gradual-promote action (5% → 50% → 100%, per-stage health gates, automatic rollback); the lane is disabled unless `PRODUCTION_DEPLOY_ENABLED=true`. No error-rate auto-rollback is wired. Of the backend Workers, the api, mb and ingest staging lanes deploy three (the alerts consumer has its own lane) — see the future-lanes section of [`docs/ops.md`](ops.md#staging-promotion-checklist). The current staging checklist in [`docs/ops.md`](ops.md#staging-promotion-checklist) documents the web redeploy rollback; it does not cover Worker rollback or prove which SHA is serving.
+- **Production synthetic:** none is configured. `deploy-production.yml`'s own smoke check (`bin/smoke.mjs --expected-sha`) confirms the deployed SHA after each production deploy, not a scheduled synthetic. Do not attempt production signup, playback setup, or other writes. Any later production synthetic must be explicitly read-only and passive. There is no staging to run a synthetic against; a flow that needs a live API is checked on a `preview:site`-labeled PR instead ([PR previews](ops.md#pr-previews)).
+- **Alerts:** Production 5xx alerting is the manually dispatched `production-worker-5xx-alert.yml`. No two-minute sustained-red threshold is configured there. Check the actual run before calling any monitoring live; do not infer a destination/secret exists from a name mentioned in a task.
+- **Rollout/rollback:** `deploy-production.yml` deploys the web Worker version at 100% directly, with no gradual rollout and no automatic rollback; a bad release is fixed forward or reverted on `main` ([Production deploys](ops.md#production-deploys)). No error-rate auto-rollback is wired. The repair, transcode and ingest Workers still have no deploy lane.
 
 ## Where to look after the kit is enabled
 
@@ -244,7 +147,7 @@ Once release-tagged alert events are available:
 3. Follow the `trace_id` across Worker → Durable Object/queue → consumer logs where propagation is implemented. (Legacy `stream` events may still carry `request_id`.) For an uncaught exception, start with the Cloudflare Issue and its stack trace, then confirm the matching release in the structured event or error-tracking view.
 4. Record the environment, first/last-seen times, error class, correlation ID, release SHA, related commit/PR URL, impact without PII, and mitigation/rollback decision.
 
-Until the deployed service exposes and verifies its build identity, neither a workflow run nor the public `/api/health` response proves which SHA is serving. See the build-identity caveat in [`docs/ops.md`](ops.md#staging-promotion-checklist).
+Until the deployed service exposes and verifies its build identity, neither a workflow run nor the public `/api/health` response proves which SHA is serving. `deploy-production.yml`'s own smoke check does this for production ([Production deploys](ops.md#production-deploys)).
 
 ## Alert response
 
@@ -255,7 +158,7 @@ Until the deployed service exposes and verifies its build identity, neither a wo
 
 ## Rollback and verification boundaries
 
-Staging is the first verification target. The current web rollback procedure is to rerun all jobs for the last known-good successful staging deployment as documented in [`docs/ops.md`](ops.md#staging-promotion-checklist); confirm `staging-web` succeeds and verify staging health. The rerun also redeploys the api Worker when `staging-api` is configured, but that is not verified api rollback; it does not deploy or roll back the ingest, stream, MB, repair or transcode Workers, and does not prove the serving SHA. Establish and test each Worker rollback separately before relying on it.
+There is no staging. The production rollback procedure is fix-forward or revert on `main`, which `deploy-production.yml` deploys the same way as any other merge ([Production deploys](ops.md#production-deploys)); that redeploys the api, stream and mb Workers together, but does not deploy or roll back ingest, repair or transcode, which still have no deploy lane. Establish and test each Worker's rollback separately before relying on it.
 
 Production monitoring is passive. No production deploy, synthetic write, data migration, secret change, or alert-suppression change is authorized by this runbook. Do not manufacture production incidents to test alert delivery.
 

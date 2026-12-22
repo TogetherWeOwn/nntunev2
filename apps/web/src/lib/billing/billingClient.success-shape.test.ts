@@ -3,20 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import {
 	BillingApiError,
 	fetchPlans,
-	fetchSubscription
+	fetchSubscription,
+	startCheckout
 } from './billingClient';
+import { MAX_JSON_BODY_BYTES } from '../api/cappedJson';
 import { onPaywall, type PaywallModel } from './planLimit';
-
-// Protected acceptance spec: a 2xx response whose body cannot be decoded as
-// JSON must surface as the typed `BillingApiError` — never a bare
-// `SyntaxError` escaping `readJson`'s success path, and never a downstream
-// `TypeError` from reading fields off an undecodable body. The typed error
-// keeps the real HTTP status and the caller's label in its message, uses the
-// generic documented fallback code (`request_failed`, as for undecodable
-// error bodies), is not retryable and carries no paywall. Its message must
-// not leak the raw body or the decode failure. Valid-JSON success and the
-// existing error path are unchanged. Shape validation of well-formed JSON
-// is out of scope.
 
 const HTML_SENTINEL = '<html><body>gateway sentinel SUCCESS-SHAPE-6e2c</body></html>';
 
@@ -73,5 +64,16 @@ describe('billingClient non-JSON success responses', () => {
 
 		expectTypedSuccessFailure(failure, 200, 'Load plans');
 		expect(models).toEqual([]);
+	});
+
+	it.each([200, 402, 503])('rejects an over-cap %i checkout body unread: no retry, no paywall', async (status) => {
+		const pad = 'OVER-CAP-7f1d'.repeat(MAX_JSON_BODY_BYTES / 13 + 1);
+		const body = JSON.stringify({ url: 'https://checkout.stripe.com/c/pay_fixture', code: 'rate_limited', retryable: true, pad });
+		const failure = await startCheckout('plus', fetching(responseWith(body, status, 'application/json')))
+			.catch((error: unknown) => error);
+
+		expect(failure).toBeInstanceOf(BillingApiError);
+		expect(failure).toMatchObject({ status, retryable: false, paywall: null });
+		expect((failure as Error).message).not.toContain('OVER-CAP-7f1d');
 	});
 });

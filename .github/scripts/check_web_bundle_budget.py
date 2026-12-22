@@ -40,21 +40,18 @@ import stat
 import sys
 from pathlib import Path
 
-# Pinned budget, raw bytes. See module docstring for how to update.
 BUDGET_CLIENT_JS_BYTES = 600_000
 
 CLIENT_DIR_PARTS = ("apps", "web", ".svelte-kit", "output", "client")
 
-# Largest files listed on an overage so the culprit is visible in the log.
 TOP_FILES_ON_REPORT = 5
 
 
 class BudgetError(Exception):
-    """The client bundle could not be measured safely."""
+    pass
 
 
 class BudgetExceeded(BudgetError):
-    """The client bundle was measured and its total exceeds the budget."""
 
     def __init__(self, message, sized):
         super().__init__(message)
@@ -92,7 +89,6 @@ def client_js_files(client_dir: Path) -> list[Path]:
 
 
 def measure(client_dir: Path) -> list[tuple[Path, int]]:
-    """Return ``(path, size_bytes)`` for every client JS file, largest first."""
     sized = []
     try:
         for path in client_js_files(client_dir):
@@ -112,11 +108,6 @@ def measure(client_dir: Path) -> list[tuple[Path, int]]:
 
 
 def check(client_dir: Path, budget: int) -> tuple[int, list[tuple[Path, int]]]:
-    """Return ``(total_bytes, sized_files)`` or raise ``BudgetError``.
-
-    Raises ``BudgetError`` when the bundle cannot be measured or when the
-    total exceeds ``budget``. A non-positive budget is a caller error.
-    """
     if budget <= 0:
         raise BudgetError(f"budget must be positive, got {budget}")
     sized = measure(client_dir)
@@ -131,7 +122,6 @@ def check(client_dir: Path, budget: int) -> tuple[int, list[tuple[Path, int]]]:
 
 
 def publish_warning(message: str) -> None:
-    """Surface an advisory overage as an Actions annotation and job summary."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
     escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Boundary and fail-closed coverage for the temporary Rust advisory exception."""
-
 import contextlib
 import datetime as dt
 import io
+import re
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -27,7 +27,6 @@ class AdvisoryExpiryTests(unittest.TestCase):
     def test_before_boundary(self):
         policy = _policy_with_reason("owner exception 2026-11-17; review by 2027-02-17")
         check(policy, HARD_EXPIRY - dt.timedelta(microseconds=1))
-        # Equivalent non-UTC timezone instant just before the UTC boundary.
         plus_two = dt.timezone(dt.timedelta(hours=2))
         check(policy, (HARD_EXPIRY - dt.timedelta(seconds=1)).astimezone(plus_two))
 
@@ -202,6 +201,29 @@ class AdvisoryExpiryTests(unittest.TestCase):
                 self.assertEqual(main(removed_toml, HARD_EXPIRY), 0)
             self.assertEqual(stderr.getvalue(), "")
 
+
+
+class DenyPolicyTests(unittest.TestCase):
+    def test_licence_allow_list_admits_no_copyleft(self):
+        with REPO_DENY_TOML.open("rb") as policy_file:
+            allowed = tomllib.load(policy_file)["licenses"]["allow"]
+        self.assertEqual([name for name in allowed if re.search(r"GPL|SSPL", name)], [])
+
+    def test_git_dependencies_pin_one_full_rev(self):
+        repo = REPO_DENY_TOML.parent
+        revs = set()
+        for manifest in subprocess.run(["git", "ls-files", "*Cargo.toml"], cwd=repo, check=True,
+                                       capture_output=True, text=True).stdout.split():
+            tables = [tomllib.loads((repo / manifest).read_text(encoding="utf-8"))]
+            while tables:
+                table = tables.pop()
+                if "git" in table:
+                    with self.subTest(manifest=manifest, dependency=table["git"]):
+                        self.assertRegex(table.get("rev", ""), r"^[0-9a-f]{40}$")
+                        self.assertFalse({"branch", "tag"} & table.keys())
+                        revs.add(table["rev"])
+                tables += [value for value in table.values() if isinstance(value, dict)]
+        self.assertEqual(len(revs), 1, "every velmora pin moves together")
 
 if __name__ == "__main__":
     unittest.main()

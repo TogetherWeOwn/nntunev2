@@ -1,5 +1,3 @@
-//! Unmounted caller from a scoped upload outcome to catalogue publication.
-
 use tokio_postgres::Transaction;
 
 use super::{stage, AuthorizedRelease, CommittedFlac, StageOutcome};
@@ -9,22 +7,12 @@ use crate::{
     multipart::session_outcome::{uuid_text, CommittedOutcome, CompletionScope},
 };
 
-/// Trusted final checkpoint and authenticated readback in job file order.
 #[derive(Clone, Copy)]
 pub struct VerifiedUpload<'a> {
     pub scope: CompletionScope<'a>,
     pub flac: CommittedFlac<'a>,
 }
 
-/// Stage a release from immutable `completed` session outcomes. The reader
-/// must recheck live authorization and resolve each outcome under the session
-/// fence after the atomic winner and terminal-session commit. Abort, expiry and
-/// their cleanup must preserve completed inventory. Missing results and errors stop writes.
-///
-/// Use the same path on retry. It reads outcomes and stages catalogue rows
-/// without dispatching storage operations or restaging the guarded winner.
-/// The caller supplies a bounded READ COMMITTED transaction, retains the job's
-/// lifecycle fence, and acknowledges publication only after outer commit.
 pub async fn stage_completed_release(
     tx: &mut Transaction<'_>,
     job: &AuthorizedRelease<'_>,
