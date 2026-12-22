@@ -1,14 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AUTH_GENERATION_KEY } from '../auth-fence.js';
+import type { memberPlaylists } from './member-playlists.svelte.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
-vi.mock('../auth-fence.js', () => ({
-	observeAccountSession: () => {
-		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
-		return { prepare() {}, capture: async () => owner, dispose() {} };
-	}
-}));
-const legacy = vi.hoisted(() => ({ list: [] as { id: string; title: string; trackIds: string[] }[], dropped: [] as string[][] }));
+const legacy = vi.hoisted(() => ({ list: [] as { id: string; title: string; trackIds: string[] }[], dropped: [] as string[][], settled: Promise.resolve() }));
 vi.mock('./saved.svelte.js', () => ({
-	saved: { sync() {}, settled: async () => {}, get legacyPlaylists() { return legacy.list; }, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
+	saved: { sync() {}, settled: () => legacy.settled, get legacyPlaylists() { return legacy.list; }, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
 }));
 
 const MBID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -20,12 +16,25 @@ const calls = () => fetchMock.mock.calls.map(([url, init]) => `${init.method} ${
 const toasts = async () => (await import('../shell/toasts.js')).readToasts();
 const bodyOf = (index: number) => JSON.parse(fetchMock.mock.calls[index]![1].body as string);
 
+const turn = () => new Promise((resolve) => setTimeout(resolve));
+let switchAccount: () => void;
+
 beforeEach(() => {
 	vi.resetModules();
 	fetchMock.mockReset();
 	legacy.list = [];
 	legacy.dropped = [];
+	legacy.settled = Promise.resolve();
 	vi.stubGlobal('fetch', fetchMock);
+	let generation = 'first';
+	const tab = Object.assign(new EventTarget(), { localStorage: { getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : null) } });
+	vi.stubGlobal('window', tab);
+	vi.stubGlobal('caches', { keys: async () => [] });
+	vi.stubGlobal('navigator', { locks: { request: async (name: string, _: LockOptions, work: LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) } });
+	switchAccount = () => {
+		generation = 'second';
+		tab.dispatchEvent(Object.assign(new Event('storage'), { key: AUTH_GENERATION_KEY }));
+	};
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -165,4 +174,50 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	await store.create({ name: store.freeName('Liked Songs'), tracks: [MBID(2), MBID(1)] });
 	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', track_mbids: [MBID(2), MBID(1)] });
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
+});
+
+const lost = async () => { throw new TypeError('Failed to fetch'); };
+const hanging = () => new Promise<Response>(() => {});
+it.each<[string, (() => Promise<Response>)[], (store: typeof memberPlaylists) => Promise<unknown>]>([
+	['a new playlist', [hanging], (store) => store.create()],
+	['a new folder', [hanging], (store) => store.createFolder('Folder')],
+	['a copy queued behind another edit', [hanging], (store) => Promise.all([store.update('a', { name: 'Mix 2' }), store.duplicate('a')])],
+	['a lost edit that waits for another one to finish', [lost, hanging], (store) => Promise.all([store.create(), store.update('a', { name: 'Mix 2' })])]
+])('stops recovering %s when another account signs in', async (_, replies, edit) => {
+	const store = await loaded([row('a', 'Mix')]);
+	for (const reply of replies) fetchMock.mockImplementationOnce(reply);
+	const edited = edit(store);
+	await turn();
+	expect(calls()).toHaveLength(1 + replies.length);
+	const said = (await toasts()).length;
+	fetchMock.mockImplementation(async () => Response.json({ folders: [], playlists: [row('b', 'Theirs')] }));
+	switchAccount();
+	await edited;
+	await turn();
+	expect(calls()).toHaveLength(1 + replies.length);
+	expect(await toasts()).toHaveLength(said);
+	expect(store).toMatchObject({ status: 'idle', playlists: [], folders: [] });
+	await store.load();
+	expect(store.playlists.map(({ name }) => name)).toEqual(['Theirs']);
+});
+
+it('sends nothing for an edit when another account signs in before its session is ready', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	const made = store.create({ name: 'Liked Songs', tracks: [MBID(1)] });
+	switchAccount();
+	expect(await made).toBeUndefined();
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	expect(await toasts()).toEqual([]);
+});
+
+it('keeps one account’s device-local playlists out of the next account', async () => {
+	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1)] }];
+	let settle = () => {};
+	legacy.settled = new Promise((resolve) => (settle = resolve));
+	await loaded();
+	switchAccount();
+	settle();
+	await turn();
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	expect(legacy.dropped).toEqual([]);
 });
