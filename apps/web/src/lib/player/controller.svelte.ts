@@ -135,6 +135,13 @@ export function createPlayerController(
 				}), autoAdvance, onMissing);
 		} : undefined
 	}, matchesNative, skip);
+	/** What the API would answer to a new start of this track here, or with `resume` to the play that is selected, if there is one. */
+	async function mayPlay(trackId: string | undefined, resume = false): Promise<'yes' | 'missing' | 'no'> {
+		ensurePlaybackSession();
+		const entry = browserSession, playId = resume ? activeGrant?.playId : undefined;
+		const session = entry && (entry.active ?? await loadBrowserSession(entry));
+		return session && trackId && browserSession === entry ? session.check(trackId, playId) : 'no';
+	}
 	const playbackStatus = fromStore(media.playbackStatus);
 	const selection = $derived.by(() => {
 		const track = currentTrack(queueState.current);
@@ -308,7 +315,7 @@ export function createPlayerController(
 			reclaim = handler;
 			return () => { if (reclaim === handler) reclaim = undefined; };
 		},
-		setPrivateListening,
+		setPrivateListening, mayPlay,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,
 		commitQueue: (next: QueueState, kind: QueueCommitKind) => commitQueue(next, kind),

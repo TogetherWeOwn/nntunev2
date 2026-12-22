@@ -260,8 +260,8 @@ test('a hidden player with a track keeps listening for commands, slowly', async 
 	expect(syncs).toHaveLength(2);
 });
 
-test('Play here asks the API for the other player\'s playback and starts it here, from where it stopped, once handed over', async () => {
-	const { connect, player, sent, fetchFn, requests, queue, media, reply, tick } = connected();
+test.each(['played', 'only registered'])('Play here on a tab that has %s asks the API for the other player\'s playback and starts it here, from where it stopped, once handed over', async (tab) => {
+	const { connect, player, sent, fetchFn, requests, queue, media, reply, tick } = connected(tab === 'played');
 	reply.devices = [playing('second', 30_000)];
 	await tick(1);
 	expect(connect.remote?.device_id).toBe('phone-1');

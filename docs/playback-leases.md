@@ -273,10 +273,17 @@ account's devices. There is no push channel: each player polls.
   resume through another handoff before it can sound again. That holds for a
   page the browser brings back too. The sender cannot resume on an old grant
   while the destination is loading, even if the transfer reply went missing.
+- A player asks others to stop only for a start that the API would grant.
+  Just before the handoff it sends the browser's `POST /v1/plays` with
+  `check: true`, which passes every gate of a new start and then keeps
+  nothing, so the playing device stays on its lease. A play that goes on is
+  checked with its own `play_id`, and once another play has replaced it the
+  player needs a new one. After a refusal nobody is stopped, and the player
+  says that it could not start. An API from before `check` answers `400`, and
+  the player then learns the outcome only from the start itself.
 - A track or queue entry the member picks takes the same path as Play here.
-  Beside other devices the player selects it at once and starts it when the
-  API delivers the start. With no other device it only checks that first, and
-  what was selected stays until the new track may play.
+  Beside other devices what was selected stays until that check has passed.
+  Then the pick shows, and it starts when the API delivers the start.
   Play here gives up on a device that never answers, but a pick may not: the
   member would press the row and hear nothing. So a pick stops waiting for a
   device that has gone quiet for longer than its slowest poll. If that device

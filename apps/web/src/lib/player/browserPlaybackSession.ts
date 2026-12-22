@@ -1,6 +1,6 @@
 import { API_REQUEST_TIMEOUT_MS, ApiClient, ApiError } from '../api/client.js';
 import type { AccountSession } from '../auth-fence.js';
-import { createBrowserPlaybackGrant, type BrowserPlaybackSource } from './browserPlaybackGrant.js';
+import { createBrowserPlaybackGrant, receiptFor, type BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import { protectedPlayerAllowed } from './protected/capability.js';
 
 export type PrivateListeningState = { enabled: boolean; pending: boolean; feedback: string };
@@ -90,6 +90,26 @@ export function createBrowserPlaybackSession(
 				if (expired?.()) expire();
 				return (playId !== undefined || !uncertain) && current();
 			}, publish, onDiscarded, onMissing));
+		},
+		/** Whether the API would start this track here now, or with `playId` let that play go on. It changes nothing there. */
+		check(trackId: string, playId?: string): Promise<'yes' | 'missing' | 'no'> {
+			return serialize(async () => {
+				if (expired?.()) expire();
+				if (!isCurrent() || (!playId && uncertain)) return 'no';
+				const { playbackSessionId } = grant;
+				try {
+					const dispatched = await owner.run(() => isCurrent() && { pending: api.writeBrowserPlayback({ track_id: trackId,
+						session_id: playbackSessionId, ...(playId ? { play_id: playId } : { check: true as const }) }, signal) });
+					const reply = dispatched && await dispatched.pending;
+					if (!reply || reply.status !== 200) return 'no';
+					return !playId || receiptFor(reply.data, { sessionBinding: binding, playbackSessionId, trackId, playId }) ? 'yes' : 'no';
+				} catch (error) {
+					if (!(error instanceof ApiError)) return 'no';
+					if (playId) return error.status === 404 && error.code === 'not_found' && !error.retryable ? 'missing' : 'no';
+					// An API from before this question refuses it, and only the start itself can tell.
+					return error.status === 400 ? 'yes' : 'no';
+				}
+			});
 		}
 	};
 }

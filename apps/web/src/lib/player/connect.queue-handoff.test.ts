@@ -1351,25 +1351,39 @@ test('a page that comes back leaves a player that it cannot see playing, since i
 	expect(computer.player.queueAnnouncement.text).toBe('Could not start playback.');
 });
 
-test('one Play is enough on a device that had the turn after an older page played without asking', async () => {
-	const { computer, phone, step, until, watch, seen } = owned();
+test('one Play is enough on a device that started without a lost one, once that one is back and playing', async () => {
+	const { server, computer, phone, delay, step, until, watch, seen } = owned();
 	await playing(phone, 3, 5);
 	await until(() => computer.connect.remote?.device_id === phone.id);
+	server.offline.add(phone.id);
 	pick(computer, 4);
 	await until(computer.playing);
-	await step(3_000);
 	computer.media.pauseCurrent();
 	await step(3_000);
-	phone.player.reclaimWith(() => undefined);
+	// A row pressed right after Play shows once the API was asked about it as well.
+	delay.grantMs = 500;
+	void computer.media.playCurrent();
+	await step(100);
+	pick(computer, 6);
+	await step();
+	expect(computer.ids()[0]).toBe(edition(5));
+	await until(computer.playing);
+	delay.grantMs = 0;
+	computer.media.pauseCurrent();
+	server.offline.delete(phone.id);
+	await step(3_000);
+	// The computer does not hear of that start, and only its own play tells it.
+	server.offline.add(computer.id);
 	pick(phone, 9);
-	await until(() => computer.connect.remote?.device_id === phone.id);
+	await until(phone.playing);
+	server.offline.delete(computer.id);
 	watch();
 	void computer.media.playCurrent();
 	for (let at = 0; at < 10_000; at += 50) await step();
-	expect([seen.both, phone.playing(), computer.playing(), computer.ids()[0]]).toEqual([0, false, true, edition(5)]);
+	expect([seen.both, phone.playing(), computer.playing(), computer.ids()[0]]).toEqual([0, false, true, edition(7)]);
 });
 
-test('a row pressed around Play counts while the API is still being asked', async () => {
+test('the last press counts while the API is still being asked', async () => {
 	const { computer, phone, step, until, watch, seen } = owned();
 	await playing(computer, 0, 10);
 	computer.media.pauseCurrent();
@@ -1381,15 +1395,17 @@ test('a row pressed around Play counts while the API is still being asked', asyn
 		return String(init?.body).includes(edition(10)) ? Response.json({ code: 'not_found', message: 'Not found', retryable: false }, { status: 404 }) : own(path, init);
 	});
 	const stops = vi.spyOn(phone.media.audio!, 'pause');
-	void computer.media.playCurrent();
-	await step(100);
-	pick(computer, 9);
-	for (let at = 0; at < 6_000; at += 50) await step();
-	expect([phone.playing(), stops.mock.calls.length, computer.playing(), computer.ids()[0]]).toEqual([true, 0, false, edition(1)]);
+	for (const first of [() => pick(computer, 4), () => void computer.media.playCurrent()]) {
+		first();
+		await step(100);
+		pick(computer, 9);
+		for (let at = 0; at < 6_000; at += 50) await step();
+		expect([phone.playing(), stops.mock.calls.length, computer.playing(), computer.ids()[0]]).toEqual([true, 0, false, edition(1)]);
+	}
 	watch();
-	pick(computer, 4);
-	await step(100);
 	void computer.media.playCurrent();
+	await step(100);
+	pick(computer, 4);
 	for (let at = 0; at < 8_000; at += 50) await step();
 	expect([seen.both, phone.playing(), computer.playing(), computer.ids()[0]]).toEqual([0, false, true, edition(5)]);
 });

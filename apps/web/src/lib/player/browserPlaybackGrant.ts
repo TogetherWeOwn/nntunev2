@@ -19,6 +19,15 @@ function validId(value: unknown): value is string {
 	return typeof value === 'string' && /^[A-Za-z0-9_-]{1,512}$/.test(value);
 }
 
+/** The API's reply, when it is a whole receipt for exactly what was asked. */
+export function receiptFor(data: unknown, { sessionBinding, playbackSessionId, trackId, playId }: Owner & Target): Reply | undefined {
+	const reply = data as Reply | undefined;
+	if (!reply || Object.keys(reply).length !== 5 || reply.sessionBinding !== sessionBinding ||
+		reply.playbackSessionId !== playbackSessionId || reply.trackId !== trackId || !validId(reply.playId) ||
+		(playId !== undefined && reply.playId !== playId) || !Number.isSafeInteger(reply.durationMs) || reply.durationMs <= 0) return;
+	return reply;
+}
+
 export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding: string, prepare?: Prepare, playbackSessionId: string = crypto.randomUUID()) {
 	const lifetime = new AbortController();
 	let opening = false;
@@ -46,10 +55,8 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 				if (!dispatched) return false;
 				const prepared = await dispatched.pending;
 				discardProtected = prepared?.discardProtected;
-				const reply = prepared?.data as Reply | undefined;
-				if (!reply || Object.keys(reply).length !== 5 || reply.sessionBinding !== sessionBinding ||
-					reply.playbackSessionId !== playbackSessionId || reply.trackId !== trackId || !validId(reply.playId) ||
-					(playId !== undefined && reply.playId !== playId) || !Number.isSafeInteger(reply.durationMs) || reply.durationMs <= 0) return false;
+				const reply = receiptFor(prepared?.data, { sessionBinding, playbackSessionId, trackId, playId });
+				if (!reply) return false;
 				const { playId: issuedPlayId, durationMs } = reply;
 				return (await owner.run(() => {
 					if (!ownsAccount()) return false;
