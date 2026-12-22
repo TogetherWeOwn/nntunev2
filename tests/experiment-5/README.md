@@ -9,7 +9,7 @@ Protected playback fetches a track in pieces of about 10 seconds. The Stream Wor
 
 ## Result
 
-The target was to remove 99% of the repeated reads during uninterrupted playback. **It passed: 690 repeated reads became 0.** The audio is byte-identical in every case, before and after.
+The target was to remove 99% of the repeated reads during uninterrupted playback. **It passed: 690 repeated reads became 0 across nine cases.** The audio is byte-identical in every case, before and after.
 
 | Case | Repeated reads | Storage requests | MB read |
 |---|---|---|---|
@@ -19,6 +19,9 @@ The target was to remove 99% of the repeated reads during uninterrupted playback
 | 240 s, 1,412 kbps | 48 → 0 | 52 → 27 | 44.1 → 42.4 |
 | 120 s, 24-bit 96 kHz | 22 → 0 | 28 → 17 | 70.0 → 69.2 |
 | 600 s, about 910 kbps | 120 → 0 | 126 → 65 | 72.6 → 68.2 |
+| 240 s, about 875 kbps, with the early page read on | 48 → 0 | 51 → 26 | 27.9 → 26.2 |
+| Two listeners at once | 96 → 0 | 101 → 51 | 37.2 → 33.9 |
+| 64 listeners taking turns | 256 → 0 | 384 → 256 | 211.4 → 202.8 |
 
 A repeated read is any read of a chunk or digest page after the first one in the same play. `results/before.json` and `results/after.json` hold every count and audio hash.
 
@@ -30,7 +33,8 @@ One piece of a 240 s track fails, and the player asks again. Every retry gave th
 |---|---|
 | Storage answers 503 twice | 48 → 0 |
 | Transfer stops halfway | 58 → 8 |
-| A byte is damaged in the first or last chunk | 67 → 17 |
+| A byte is damaged in the first chunk | 67 → 17 |
+| A byte is damaged in the last chunk | 67 → 17 |
 | The piece is lost after the Worker sent it | 66 → 17 |
 
 The remaining repeats are the failed piece itself. The Worker does not keep whole pieces.
