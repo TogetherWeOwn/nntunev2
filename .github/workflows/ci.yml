@@ -780,6 +780,11 @@ jobs:
           psql "$base/nntune_ci" -X -v ON_ERROR_STOP=1 \
             -c 'DROP DATABASE nntunev2_production' \
             -c 'DROP ROLE nntune_launch_runtime, publication_fixture_bystander, publication_fixture_column_only'
+      - name: Plan the API's SQL as the production runtime role
+        if: matrix.leg == 'schema'
+        run: python3 workers/api/tests/check_runtime_privileges.py
+        env:
+          DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
       - name: Rehearse private trial role isolation on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_trial_role_preflight.py
