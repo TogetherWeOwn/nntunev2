@@ -78,7 +78,7 @@ function store(queues = true) {
 				if (now?.delivered && now.destination === self && body!.state) now.waits = paused(mine) ? [] : [self];
 				if (now && !now.delivered && answered(self, now.seq)) now.waits = now.waits.filter((id) => id !== self);
 				let start: (DeviceCommand & { id: number; handoff: number; args?: unknown }) | undefined;
-				if (now && rows.get(now.source)?.state?.track_id && now.destination === self && !now.delivered && Date.now() - now.at < 30_000 && now.waits.every((wait) => answered(wait, now.seq))) {
+				if (now && rows.get(now.source)?.state?.track_id && now.destination === self && !now.delivered && Date.now() - now.at < 30_000 && now.waits.every((wait) => wait === self || answered(wait, now.seq))) {
 					now.delivered = true;
 					now.waits = [self];
 					const source = rows.get(now.source);
@@ -116,9 +116,9 @@ function store(queues = true) {
 				} else if (prev && !prev.delivered && after === undefined && to === from && prev.destination === to && prev.waits.includes(prev.source)) {
 					source = prev.source;
 				}
-				const waits = [...new Set([source, ...sounding, ...carried])].filter((wait) => wait !== to).sort();
+				const waits = [...new Set([...[source, ...sounding].filter((wait) => wait !== to), ...carried])].sort();
 				handoff = { seq: (prev?.seq ?? 0) + 1, destination: to, source, waits, delivered: false, at: Date.now() };
-				for (const wait of waits) inbox.set(wait, [...(inbox.get(wait) ?? []), { kind: 'pause', id: ++id, at: Date.now() }]);
+				for (const wait of waits) if (wait !== to) inbox.set(wait, [...(inbox.get(wait) ?? []), { kind: 'pause', id: ++id, at: Date.now() }]);
 				return Response.json({ seq: handoff.seq });
 			}
 			const command = /^\/v1\/me\/devices\/([^/]+)\/commands$/.exec(path);

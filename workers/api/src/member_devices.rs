@@ -450,7 +450,7 @@ delivered AS (
     AND m.created_at > now() - interval '30 seconds'
     AND NOT EXISTS (SELECT 1 FROM unnest(m.waits) AS w (device_id)
     LEFT JOIN public.member_devices d ON d.user_id = $1 AND d.device_id = w.device_id
-    WHERE d.taken_seq IS NULL OR d.taken_seq < m.seq OR d.state_at IS NULL OR d.state_at <= d.taken_at OR NOT d.paused)
+    WHERE w.device_id <> $2 AND (d.taken_seq IS NULL OR d.taken_seq < m.seq OR d.state_at IS NULL OR d.state_at <= d.taken_at OR NOT d.paused))
     RETURNING m.seq, m.source),
 popped AS (
     DELETE FROM public.device_commands WHERE user_id = $1 AND (target_device_id = $2 OR created_at <= now() - interval '30 seconds') RETURNING id, target_device_id, kind, args, created_at)
@@ -475,6 +475,8 @@ FROM (SELECT 1) AS one LEFT JOIN h ON TRUE LEFT JOIN delivered ON TRUE
 /// predate that selection, so wait for the source to report again. STEP_SQL retains the delivered destination
 /// as a possible player across eviction until a fresh report or explicit sign-off. A sender can
 /// follow the queue it saw accepted even when a local resume on that player replaced the move.
+/// The new destination can stay in `waits` too: an earlier start may still be on its way to it. It does not hold up
+/// its own start, only a later move to another device.
 pub const HANDOFF_SQL: &str = r#"
 WITH account AS MATERIALIZED (
     SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE
@@ -504,7 +506,7 @@ WITH account AS MATERIALIZED (
                 UNION SELECT origin.id WHERE origin.id <> $2
                 UNION SELECT w.device_id FROM unnest(m.waits) AS w(device_id)
                     LEFT JOIN public.member_devices d ON d.user_id = m.user_id AND d.device_id = w.device_id
-                    WHERE w.device_id <> $2 AND CASE WHEN m.delivered THEN w.device_id = m.destination
+                    WHERE CASE WHEN m.delivered THEN w.device_id = m.destination
                         ELSE (d.taken_seq >= m.seq AND d.paused AND d.state_at > d.taken_at) IS NOT TRUE END
                 ORDER BY 1
             ) FROM (SELECT CASE
@@ -524,7 +526,7 @@ WITH account AS MATERIALIZED (
     DELETE FROM public.device_commands WHERE user_id = $1 AND created_at <= now() - interval '30 seconds'
 ), paused AS (
     INSERT INTO public.device_commands (user_id, target_device_id, kind, args, created_at)
-    SELECT $1, w, 'pause', '{}'::jsonb, now() FROM made, unnest(made.waits) AS w
+    SELECT $1, w, 'pause', '{}'::jsonb, now() FROM made, unnest(made.waits) AS w WHERE w <> $2
 )
 SELECT (SELECT count(*) FROM named) AS named, (SELECT seq FROM made) AS seq
 "#;
