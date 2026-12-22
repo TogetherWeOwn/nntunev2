@@ -37,9 +37,9 @@ export type MediaSelection = {
 	announce: (message: string, replay?: boolean) => void;
 	/**
 	 * Ask Connect to arrange a start after the previous player stops. A missing play requires corroboration
-	 * from another device. Undefined if there is no handoff to make.
+	 * from another device. A pick brings the queue the member chose. Undefined if there is no handoff to make.
 	 */
-	reclaim?: (reason: 'resume' | 'missing' | 'start') => Promise<void> | undefined;
+	reclaim?: (reason: 'resume' | 'missing' | 'start' | 'pick', next?: QueueState) => Promise<void> | undefined;
 };
 
 const REPEAT_KEY = 'nntune:library-repeat:v1';
@@ -874,7 +874,11 @@ export function createMediaController(
 			try { storage?.setItem(REPEAT_KEY, value); } catch {}
 		},
 		sleepTimer,
-		playSelected,
+		/** What the member picks. Another device may be playing, and then Connect starts it here in its turn. */
+		playSelected(base: QueueState, index: number, source: QueuedPlaySource, suffix?: string): Promise<void> {
+			void graph.wake();
+			return selection?.reclaim?.('pick', selectTrack(base, index)) ?? playSelected(base, index, source, suffix);
+		},
 		restart,
 		jump,
 		beginShareInput() { pendingShare.clear(); return ++positionIntent; },

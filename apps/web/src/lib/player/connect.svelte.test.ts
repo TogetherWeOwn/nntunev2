@@ -159,11 +159,11 @@ test('picking another player asks the API to move playback there from here, and 
 });
 
 test('a player that never starts is not left holding the only copy: this one asks for it back, unless the move went out, and says so', async () => {
-	const { player, connect, media, attach, play, sent, reply, tick } = connected();
+	const { player, connect, media, attach, sent, reply, tick } = connected();
 	reply.devices = [other(null)];
-	await play(0);
+	await media.playCurrent(() => undefined);
 	const audio = attach();
-	await media.playCurrent();
+	await media.playCurrent(() => undefined);
 	audio.dispatchEvent(new Event('playing'));
 	await tick(1);
 	expect(connect.playing).toBe(true);

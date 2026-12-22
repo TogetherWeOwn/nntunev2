@@ -366,6 +366,41 @@ test('Play here takes the order the playing phone has, on a computer that held a
 	}
 });
 
+const press = (on: Device, place: number) => on.page.getByRole('button', { name: `${place}. Play ${TRACKS[place - 1]!.title}`, exact: true }).click();
+
+test('a row pressed on the silent device plays there once the other one has stopped, both ways', async ({ browser, origin }) => {
+	test.setTimeout(120_000);
+	const { computer, phone, close } = await pair(browser, origin);
+	try {
+		for (const [to, from, presses] of [[phone, computer, [5]], [computer, phone, [30, 40, 8]]] as const) {
+			const before = to.grants.length, last = presses.at(-1)!;
+			for (const place of presses) await press(to, place);
+			await handover(to, from);
+			await expect.poll(to.queue).toEqual(ids.slice(last - 1));
+			expect(to.grants.slice(before)).toEqual([{ track_id: ids[last - 1] }]);
+			// Past the other device's next check: it stays silent.
+			for (const end = Date.now() + 4_000; Date.now() < end; await to.page.waitForTimeout(200)) expect([await to.sounding(), await from.sounding()]).toEqual([true, false]);
+		}
+	} finally {
+		await close();
+	}
+});
+
+test('a row pressed on a page that has just opened waits for the device that plays', async ({ browser, origin }) => {
+	test.setTimeout(120_000);
+	const { store, computer, close } = await pair(browser, origin);
+	const fresh = await device(browser, origin, store, false);
+	try {
+		await press(fresh, 5);
+		await handover(fresh, computer);
+		expect(fresh.grants).toEqual([{ track_id: ids[4] }]);
+		await expect.poll(fresh.queue).toEqual(ids.slice(4));
+	} finally {
+		await fresh.context.close();
+		await close();
+	}
+});
+
 for (const cut of ['the whole connection', 'only the devices link'] as const) {
 	test(`a computer that loses ${cut} mid-handover leaves one stream, then Play here resumes its own queue`, async ({ browser, origin }) => {
 		test.setTimeout(180_000);
