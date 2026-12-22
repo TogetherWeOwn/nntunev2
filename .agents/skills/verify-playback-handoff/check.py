@@ -21,7 +21,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 JAR_URL = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
 JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
-SECONDS = 600
+SECONDS = 1200
 
 SQL = "workers/api/src/member_devices.rs"
 PLAYER = "apps/web/src/lib/player/connect.svelte.ts"

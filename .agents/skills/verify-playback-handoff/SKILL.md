@@ -12,8 +12,8 @@ description: Model-check that moving playback between a member's devices never s
 Your change matters here if it touches a row of the [coverage table](#coverage). You need Python 3 and Java 11 or newer. The first run downloads the pinned TLC release and checks its hash.
 
 ```sh
-python3 .agents/skills/verify-playback-handoff/check.py              # about 2 minutes on 8 cores
-python3 .agents/skills/verify-playback-handoff/check.py --self-test  # also removes each guard in turn, about 4 minutes
+python3 .agents/skills/verify-playback-handoff/check.py              # about 13 minutes on 8 cores
+python3 .agents/skills/verify-playback-handoff/check.py --self-test  # also removes each guard in turn, about 14 minutes
 ```
 
 `check.py` looks for each guard clause in the real source. A clause that is gone is switched off in the model, so TLC shows what can go wrong without it.
@@ -33,7 +33,7 @@ The exit code is 0 when the promise holds, 1 when it breaks, and 2 when the chec
 
 ## Coverage
 
-Sync commit: `3a752a59009fb21b202b9385bff50293619b5760`.
+Sync commit: `87fff6eea1c76d036497bdac5b72e8a67bfb7fa8`.
 
 | File | Code | Model step | Digest |
 | --- | --- | --- | --- |
@@ -43,14 +43,14 @@ Sync commit: `3a752a59009fb21b202b9385bff50293619b5760`.
 | `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave | `4edba4d04d62` |
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `5c08f9067fce` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `eeefc80fd9c4` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `5cd3d9e2f52c` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `146d086ccdab` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `0f9c81c250e4` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `7b4805af8fa6` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `bringBack` | Request | `da0817482de1` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `b3ad2279a587` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `f2aac62ac399` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `98d060cb2f79` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `ea663f639bd1` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `0b406fb915ff` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `bringBack` | Request | `16a97d167e33` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `ebfef15d65b6` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `59a60847e5d5` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `033dd777ec19` |
 
 Each Rust constant is one SQL statement, so each is one step in the model. A player step is code that runs without an `await`.
 
@@ -60,7 +60,7 @@ Each Rust constant is one SQL statement, so each is one step in the model. A pla
 
 - A device that sounds syncs at least every 45 seconds, unless the handoff still waits for it and only the device that sent it the music asks again. Any other device's next request goes ahead without a dropped device. If that one sounds out of reach, both do until it is back or its song ends. When the API drops a device after 45 silent seconds, none of its syncs is on its way.
 - A paused device knows that another one is live. One that still believes it is alone learns it within 15 seconds. Until then it resumes without asking, and the lease refuses it once the other one has started.
-- Every start goes through a handoff. A player starts by itself only when nobody can answer: the device it waits for has been out of reach for 18 seconds, or the API has not answered for 8, or for two syncs in a row when the player knows of no other device. Then both can sound until that device is back.
+- Every start goes through a handoff. A player starts by itself only when nobody can answer: the API has dropped the device it waits for, or the API has not answered for 8 seconds, or for two syncs in a row when the player knows of no other device. Then both can sound until that device is back.
 - Every player sends `heard`, the newest handoff its last reply settled, unless the run says otherwise. A player from before that field can overlap for up to 2 seconds when playback leaves it, if play is pressed during the move or a sync is late.
 - In the runs without "play pressed at any time", a paused device plays again only while no move is under way, and the next move either starts from that device or comes after its next sync.
 - In the runs without "a late sync", requests from one device reach the database in the order the device sent them.

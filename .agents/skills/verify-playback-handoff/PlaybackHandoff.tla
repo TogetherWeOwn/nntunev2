@@ -47,7 +47,7 @@ Idle == [at |-> "idle"]
 NoRow == [live |-> FALSE, paused |-> TRUE, taken |-> FALSE, took |-> FALSE, heard |-> FALSE, fresh |-> FALSE]
 
 Init ==
-    /\ h = [seq |-> 0, dest |-> First, source |-> First, waits |-> {}, delivered |-> FALSE, open |-> FALSE, back |-> FALSE]
+    /\ h = [seq |-> 0, dest |-> First, source |-> First, waits |-> {}, delivered |-> FALSE, open |-> FALSE, back |-> {}]
     /\ row = [d \in Device |-> [NoRow EXCEPT !.live = TRUE, !.paused = (d # First)]]
     /\ mail = {} /\ lease = {First}
     /\ sounding = [d \in Device |-> d = First]
@@ -60,13 +60,13 @@ StartComing(d) == sync[d].at = "replied" /\ sync[d].start
 MaySound(d) == sounding[d] \/ starting[d] # "no" \/ StartComing(d)
 
 ------------------------------------------------------------------------------
-\* HANDOFF_SQL: play on `dst` what `src` has. `after` is handOff's fallback: back to
-\* the playing device the last move took from.
+\* HANDOFF_SQL: play on `dst` what `src` has. Any device can ask: a receiver whose start failed asks for the one that was
+\* stopped for it. `after` is that one asking for itself, once the move that stopped it has started nothing.
 Request(dst, src, after) ==
     /\ h.seq < MaxSeq
     /\ row[dst].live /\ row[src].live
     /\ ResumeAnytime \/ unsaid \subseteq {src}
-    /\ after => (h.seq > 0 /\ ~h.delivered /\ dst = src /\ src = h.source /\ h.back)
+    /\ after => (h.seq > 0 /\ ~h.delivered /\ dst = src /\ src \in h.back)
     /\ LET sound == {d \in Device \ {dst} : row[d].live /\ (~row[d].paused \/ (dst = src /\ ~after /\ d \in lease))}
            \* A device whose row is gone is waited for only when the request comes from the one that sent it the music.
            \* See Evict: no other dropped device sounds.
@@ -75,7 +75,8 @@ Request(dst, src, after) ==
            waits == (IF WaitsForSounding THEN sound ELSE {}) \cup (IF WaitsForSource THEN {src} \ {dst} ELSE {})
                     \cup (IF ~CarriesWaits THEN {} ELSE IF KeepsOwnStart THEN unanswered ELSE unanswered \ {dst})
        IN /\ h' = [seq |-> h.seq + 1, dest |-> dst, source |-> src, waits |-> waits,
-                    delivered |-> FALSE, open |-> TRUE, back |-> sounding[src] \/ ~row[src].paused]
+                    delivered |-> FALSE, open |-> TRUE,
+                    back |-> h.back \cup {d \in Device : sounding[d] \/ ~row[d].paused}]
           /\ mail' = mail \cup (waits \ {dst})
     /\ row' = [d \in Device |-> [row[d] EXCEPT !.taken = FALSE, !.heard = FALSE]]
     /\ UNCHANGED <<lease, player, sync, late, lates, gone>>
@@ -127,7 +128,7 @@ Steps(d, report) ==
         deliver == toMe /\ ~h.delivered /\ h.open /\ \A w \in h.waits \ {d} : Silent(w)
     IN /\ row' = IF take THEN [row EXCEPT ![d] = [@ EXCEPT !.taken = ~toMe \/ yes, !.took = TRUE,
                                                           !.heard = TRUE, !.fresh = ~toMe /\ TakesOnlyAnswers]] ELSE row
-       /\ h' = IF deliver THEN [h EXCEPT !.delivered = TRUE, !.waits = IF KeepsReceiver THEN {d} ELSE {}]
+       /\ h' = IF deliver THEN [h EXCEPT !.delivered = TRUE, !.back = {}, !.waits = IF KeepsReceiver THEN {d} ELSE {}]
                ELSE IF answers THEN [h EXCEPT !.waits = IF me.paused THEN @ \ {d} ELSE {d}]
                ELSE h
        /\ mail' = mail \ {d}
