@@ -207,7 +207,8 @@ account's devices. There is no push channel: each player polls.
 - `POST /v1/me/devices/sync` is the poll. A player sends its `device_id`, a
   generic `label` (browser and OS, never a name), a `kind` and optionally its
   playback `state`. It gets back the member's live devices, its own pending
-  commands and `poll_hint_ms` (2 s while another device is live, else 15 s).
+  commands and `poll_hint_ms` (2 s while another device or an older page is
+  live, else 15 s).
   A device is its playback `session_id` and is live for 45 s after its last
   sync, the lease TTL. A member keeps at most 8; a ninth evicts the one seen
   longest ago. One device may sync at most four times a second (`429`).
@@ -273,6 +274,17 @@ account's devices. There is no push channel: each player polls.
   resume through another handoff before it can sound again. That holds for a
   page the browser brings back too. The sender cannot resume on an old grant
   while the destination is loading, even if the transfer reply went missing.
+- A page from an older version takes no part in handoffs, and it and a newer
+  page do not list each other. The API holds them to one player. While a newer
+  page plays, or a start for it is on its way, each sync of an older page that
+  plays brings a `pause`, and a new start from it is refused like any other
+  start the member may not make (`404`). It can sound until its next sync,
+  within 2 s beside a newer page and 15 s after it lost its network. A page
+  that has not synced yet is not known as older, so its first start goes
+  through and its first sync stops it. A newer page hears in `older_ago_ms`
+  how long ago an older page last said that it plays. Beside one it asks for a
+  handoff, which waits for that page like for any device. An API from before
+  this leaves the field out, and then both can sound.
 - A player asks others to stop only for a start that the API would grant.
   Just before the handoff it sends the browser's `POST /v1/plays` with
   `check: true`, which passes every gate of a new start and then keeps

@@ -17,7 +17,11 @@ export type DeviceCommand =
 export type PendingCommand = DeviceCommand & { id: number; handoff?: number; displaced?: boolean };
 /** The member's newest handoff: only its destination may start playback from it. `heard` goes back on the next sync. */
 export type Handoff = { seq: number; destination: string; source?: string; pending?: boolean; accepted?: boolean; heard?: number };
-export type DeviceSync = { devices: MemberDevice[]; commands: PendingCommand[]; poll_hint_ms: number; handoff: Handoff | null };
+export type DeviceSync = {
+	devices: MemberDevice[]; commands: PendingCommand[]; poll_hint_ms: number; handoff: Handoff | null;
+	/** How long ago a page from an older version, which is not listed, last said that it plays. */
+	older_ago_ms?: number;
+};
 
 const DEVICES = '/v1/me/devices';
 const DEVICE_KINDS: readonly unknown[] = ['desktop', 'phone', 'tablet'];
@@ -68,7 +72,7 @@ function parseDeviceSync(value: unknown): DeviceSync {
 			source: typeof value.handoff.source === 'string' ? value.handoff.source : undefined,
 			pending: value.handoff.pending === true, accepted: value.handoff.accepted === true,
 			heard: Number.isSafeInteger(value.handoff.heard) ? value.handoff.heard as number : undefined } : null;
-	return { devices, commands, poll_hint_ms: value.poll_hint_ms, handoff };
+	return { devices, commands, poll_hint_ms: value.poll_hint_ms, handoff, ...(isAmount(value.older_ago_ms) && { older_ago_ms: value.older_ago_ms }) };
 }
 
 export function createDevicesApi(client: ApiClient) {

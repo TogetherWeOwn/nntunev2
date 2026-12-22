@@ -5558,18 +5558,20 @@ impl Store for PgStore {
                     return Ok(devices::SyncOutcome::Throttled);
                 }
                 let mut views = Vec::new();
-                for row in db
-                    .query_typed(
+                let (listed, beside) = futures_util::future::join(
+                    db.query_typed(
                         devices::LIST_SQL,
                         &[
                             (&user_id, Type::TEXT),
                             (&sync.device_id, Type::TEXT),
                             (&sync.queue_of, Type::TEXT),
                         ],
-                    )
-                    .await
-                    .map_err(|_| StoreError)?
-                {
+                    ),
+                    devices::beside(&db, user_id, &sync.device_id),
+                )
+                .await;
+                let beside = beside?;
+                for row in listed.map_err(|_| StoreError)? {
                     let state_ago_ms: Option<i64> =
                         row.try_get("state_ago_ms").map_err(|_| StoreError)?;
                     views.push(devices::DeviceView {
@@ -5628,6 +5630,7 @@ impl Store for PgStore {
                         step.try_get("queue").map_err(|_| StoreError)?,
                     ));
                 }
+                commands.extend(beside.pause(paused));
                 let handoff = match step
                     .try_get::<_, Option<i64>>("seq")
                     .map_err(|_| StoreError)?
@@ -5646,6 +5649,7 @@ impl Store for PgStore {
                     devices: views,
                     commands,
                     handoff,
+                    beside,
                 }))
             },
             TOTAL_TIMEOUT_MS,

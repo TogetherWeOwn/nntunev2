@@ -807,7 +807,7 @@ impl PrivatePlayback<'_> {
                 [(&user, Type::TEXT), (&start_i64, Type::INT8)];
             let (
                 (timeout, locked, authorized),
-                (current, publication, private),
+                (current, publication, private, beside),
                 (sealed_zero, sealed_extra, extra_slots_live),
             ) = futures_util::future::join3(
                 futures_util::future::join3(
@@ -819,10 +819,11 @@ impl PrivatePlayback<'_> {
                     timed(steps, "fence_ms", lock_playback_account(&tx, user)),
                     caller.authorized(&tx, policy, user, track),
                 ),
-                futures_util::future::join3(
+                futures_util::future::join4(
                     current(&tx, user),
                     lookup_scoped(&tx, track, scope.publication, None, None),
                     private_session_active(&tx, user, tab),
+                    crate::member_devices::beside(&tx, user, tab),
                 ),
                 futures_util::future::join3(
                     tx.execute_typed(playback::playback_lease_seal_statement(), &seal_params),
@@ -870,7 +871,7 @@ impl PrivatePlayback<'_> {
             let mut pins = if let Some(pins) = continuation {
                 pins
             } else {
-                if input.play_id.is_some() {
+                if input.play_id.is_some() || beside?.outdated {
                     return Ok(None);
                 }
                 let Some((music, row)) = publication? else {

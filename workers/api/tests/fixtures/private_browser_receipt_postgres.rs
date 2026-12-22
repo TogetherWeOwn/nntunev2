@@ -506,6 +506,24 @@ async fn newest_play_wins(
         };
         assert!(open(reader, &again).await.is_none());
     }
+    // An older page would play over a newer one without knowing, so it gets no new start until that one is silent.
+    let (older, newer) = (&check.session_id, "newer-tab");
+    for paused in [false, true] {
+        writer.execute(
+            "INSERT INTO public.member_devices (user_id, device_id, label, kind, paused, volume, seen_at, queue_rev)
+             VALUES ($1, $2, 'Older', 'desktop', TRUE, 70, now(), NULL), ($1, $3, 'Newer', 'desktop', $4, 70, now(), 'q5-0-a')
+             ON CONFLICT (user_id, device_id) DO UPDATE SET paused = EXCLUDED.paused",
+            &[&MEMBER, older, &newer, &paused],
+        ).await.unwrap();
+        assert_eq!(open(reader, &check).await.is_some(), paused);
+    }
+    writer
+        .execute(
+            "DELETE FROM public.member_devices WHERE user_id = $1",
+            &[&MEMBER],
+        )
+        .await
+        .unwrap();
     assert_eq!(
         query_playback_lease_row(writer, MEMBER).await.unwrap(),
         Some(taken.relay().lease.clone())

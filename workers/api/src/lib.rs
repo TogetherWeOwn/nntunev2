@@ -79,7 +79,6 @@ pub mod lyrics_search;
 #[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
 mod lyrics_store;
 mod magic_redemption;
-#[cfg(not(feature = "browser-playback-worker"))]
 pub mod member_devices;
 pub mod member_playlists;
 pub mod meter_sink;

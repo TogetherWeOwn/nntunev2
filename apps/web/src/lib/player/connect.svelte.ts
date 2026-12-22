@@ -204,6 +204,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let listed = false;
 	// Syncs in a row that got no answer.
 	let failures = 0;
+	// How long ago an older page last said that it plays. It is not in the list, but it stops for a handoff like any other.
+	let older: number | undefined;
 	// A wait on one other device: each sync it spans runs quickly and hands over that device's row as the API sent it,
 	// null once it is no longer live.
 	let watch: { id: string; check: (row: MemberDevice | null) => void; failed: () => void; cancel: () => void } | undefined;
@@ -288,6 +290,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (pin && pin.paused === undefined && pin.volume === undefined) pinned = undefined;
 		receivedAt = performance.now();
 		listed = reply.devices.some((device) => device.is_self && device.state?.track_id);
+		older = reply.older_ago_ms;
 		if (reply.handoff) heard = reply.handoff.heard;
 		if (queueToSend()) again = true;
 		if (yielded && reply.devices.some((device) => device.device_id === yielded?.to && isPlaying(device))) yielded.until = 0;
@@ -373,7 +376,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			// back under the handoff lock so an immediate disconnect cannot hide buffered playback.
 			const releases = currentMove?.pending && currentMove.destination !== session.id && yielded?.grant !== grant;
 			// Beside other devices the API then stops counting on this one, so it has to ask before it plays on.
-			const beside = others.length > 0 && yielded?.grant !== grant;
+			const beside = !alone() && yielded?.grant !== grant;
 			if (state.paused && grant && (delivered?.seq === seen || beside || releases)) yielded = { grant, to: session.id, until: 0 };
 			reply = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, state, queue_version: DEVICE_QUEUE_VERSION, accepted, heard,
 				...(own && { queue: own }) }, lifetime.signal);
@@ -452,6 +455,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			resumableId = picked = undefined;
 			taken = 0;
 			waiting = listed = false;
+			older = undefined;
 		};
 	}
 
@@ -586,6 +590,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		append();
 	}
 
+	const alone = () => !others.length && older === undefined;
+
 	/** Whether an answer from this device can still come. */
 	const reachable = (device: MemberDevice) => device.seen_ago_ms < (isPlaying(device) ? LOST_MS : QUIET_MS);
 
@@ -657,10 +663,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const client = api!, session = mine!, previous = seen;
 		const over = () => client !== api || picked !== turn;
 		// A page that believes it is alone may not have heard of another one yet. Two syncs in a row without an answer are enough.
-		if (!others.length) {
+		if (alone()) {
 			const heardBack = await observe(session.id, () => true, UNHEARD_MS, 2);
 			if (over()) return;
-			if (!heardBack || (!others.length && !seen)) return true;
+			if (!heardBack || (alone() && !seen)) return true;
 		}
 		// Nobody is asked to stop for a start that the API then refuses. What was selected here stays as well.
 		let next: QueueState | undefined, may: 'yes' | 'missing' | 'no';
@@ -698,7 +704,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (seen > previous && (currentMove?.destination !== session.id || (turn.seq && seen > turn.seq))) return 'replaced' as const;
 			// `heard` says that this start went out, so the reply that carried it was lost.
 			if (seen > previous && currentMove?.heard === seen) return 'free' as const;
-			if (!others.some(reachable) && (!others.length || Date.now() - asked >= QUIET_MS)) return 'free' as const;
+			if (!others.some(reachable) && (older ?? LOST_MS) >= LOST_MS && (alone() || Date.now() - asked >= QUIET_MS)) return 'free' as const;
 		});
 		return outcome === 'free' ? true : outcome === false ? false : undefined;
 	}

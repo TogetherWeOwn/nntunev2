@@ -2844,6 +2844,29 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         check(handoff(&alice, "q4", "new-source", None).await? == HandoffOutcome::Unknown, "no move to an older receiver")?;
         check(handoff(&alice, "new-source", "q4", None).await? == HandoffOutcome::Unknown, "no move from an older sender")?;
 
+        // An older page hears of no handoff, so the API itself pauses it, but only while a newer page has the music.
+        let older = |state: String| {
+            let (fresh, alice) = (&fresh, &alice);
+            async move {
+                db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '1 second' WHERE user_id = $1", &[alice]).await.map_err(|e| e.to_string())?;
+                let body = format!(r#"{{"device_id":"old","label":"Legacy","kind":"phone"{state}}}"#);
+                let sync = Sync::parse(body.as_bytes()).ok_or("legacy body")?;
+                match fresh().await?.device_sync(alice, &sync).await.map_err(|_| "legacy sync")? {
+                    SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
+                    SyncOutcome::Throttled => Err("throttled".to_string()),
+                }
+            }
+        };
+        let told = older(playing("t1", 1_000)).await?;
+        check(kinds(&told) == [("pause".into(), None)] && told.poll_hint_ms() == 2_000, "a start on its way to a newer page")?;
+        check(older(paused("t1", 1_000)).await?.commands.is_empty(), "nothing to tell a silent page")?;
+        sync(&alice, "new-source", &heard(playing("t2", 41_600), 20)).await?;
+        check(kinds(&older(playing("t1", 1_000)).await?) == [("pause".into(), None)], "a newer page plays")?;
+        sync(&alice, "new-source", &heard(paused("t2", 41_700), 20)).await?;
+        check(older(playing("t1", 1_000)).await?.commands.is_empty(), "the older page may play beside silent ones")?;
+        let seen = sync(&alice, "new-source", &heard(paused("t2", 41_700), 20)).await?;
+        check(seen.beside.older_ago_ms.is_some_and(|ago| (1_000..5_000).contains(&ago)), "and a newer page hears that it does")?;
+
         db.execute("DELETE FROM public.users WHERE id = $1", &[&alice]).await.map_err(|e| e.to_string())?;
         let left: i64 = db.query_one("SELECT count(*) FROM public.member_handoffs WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?.get(0);
         check(left == 0, "account deletion left a handoff")?;

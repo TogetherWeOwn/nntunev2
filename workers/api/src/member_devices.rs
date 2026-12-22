@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::handlers::StoreError;
 use crate::ledger::{is_valid_key_field, MAX_TRACK_ID_LEN};
+use crate::postgres::PgQuery;
+use tokio_postgres::types::Type;
 
 pub const MAX_DEVICE_ID_LEN: usize = 128;
 const MAX_LABEL_CHARS: usize = 40;
@@ -242,11 +245,50 @@ pub struct SyncReply {
     pub devices: Vec<DeviceView>,
     pub commands: Vec<PendingCommand>,
     pub handoff: Option<HandoffView>,
+    pub beside: Beside,
+}
+
+/// What a device needs to know of the member's pages from other versions. None of them is listed: they cannot read this
+/// device's queue, nor take part in its handoffs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Beside {
+    pub any: bool,
+    /// How long ago an older page last said that it plays, for a page of the newest version.
+    pub older_ago_ms: Option<i64>,
+    /// This page is an older one, and a newer one plays or is about to.
+    pub outdated: bool,
+}
+
+impl Beside {
+    pub fn pause(self, paused: bool) -> Option<PendingCommand> {
+        (self.outdated && !paused).then(|| PendingCommand {
+            id: 0,
+            kind: Command::Pause.kind().to_owned(),
+            args: serde_json::json!({}),
+            handoff: None,
+        })
+    }
+}
+
+/// The default for a device that is not live, such as a page that has not synced yet.
+pub async fn beside(db: &impl PgQuery, user: &str, device: &str) -> Result<Beside, StoreError> {
+    let row = db
+        .query_typed_opt(BESIDE_SQL, &[(&user, Type::TEXT), (&device, Type::TEXT)])
+        .await
+        .map_err(|_| StoreError)?;
+    let Some(row) = row else {
+        return Ok(Beside::default());
+    };
+    Ok(Beside {
+        any: row.try_get("any").map_err(|_| StoreError)?,
+        older_ago_ms: row.try_get("older_ago_ms").map_err(|_| StoreError)?,
+        outdated: row.try_get("outdated").map_err(|_| StoreError)?,
+    })
 }
 
 impl SyncReply {
     pub fn poll_hint_ms(&self) -> u64 {
-        if self.devices.iter().any(|device| !device.is_self) {
+        if self.beside.any || self.devices.iter().any(|device| !device.is_self) {
             BUSY_POLL_MS
         } else {
             IDLE_POLL_MS
@@ -436,6 +478,22 @@ FROM public.member_devices WHERE user_id = $1
     AND COALESCE(substring(queue_rev FROM '^q[345]-'), '') =
     (SELECT COALESCE(substring(me.queue_rev FROM '^q[345]-'), '') FROM public.member_devices me WHERE me.user_id = $1 AND me.device_id = $2)
     AND seen_at > now() - interval '45 seconds' ORDER BY device_id
+"#;
+
+/// A `Beside` for one live device. An older page never hears of a handoff, so the API stops it, and refuses it a new start,
+/// while a newer page has the music: that one says it plays, or a start for it is on its way.
+pub const BESIDE_SQL: &str = r#"
+WITH live AS (
+    SELECT device_id, paused, seen_at, COALESCE(substring(queue_rev FROM '^q[345]-'), '') AS version
+    FROM public.member_devices WHERE user_id = $1 AND seen_at > now() - interval '45 seconds'
+), starting AS (
+    SELECT destination FROM public.member_handoffs WHERE user_id = $1
+      AND CASE WHEN delivered THEN destination = ANY(waits) ELSE created_at > now() - interval '30 seconds' END
+)
+SELECT count(o.device_id) > 0 AS any,
+    (EXTRACT(EPOCH FROM now() - max(o.seen_at) FILTER (WHERE me.version = 'q5-' AND NOT o.paused)) * 1000)::bigint AS older_ago_ms,
+    COALESCE(bool_or(o.version = 'q5-' AND (NOT o.paused OR o.device_id IN (SELECT destination FROM starting))), FALSE) AS outdated
+FROM live me LEFT JOIN live o ON o.version <> me.version WHERE me.device_id = $2
 "#;
 
 /// Return the newest handoff and its pause commands together. For the destination, taken_seq
@@ -824,6 +882,7 @@ mod tests {
             devices,
             commands: Vec::new(),
             handoff: None,
+            beside: Beside::default(),
         };
         assert_eq!(reply(vec![]).poll_hint_ms(), IDLE_POLL_MS);
         assert_eq!(reply(vec![device(true)]).poll_hint_ms(), IDLE_POLL_MS);

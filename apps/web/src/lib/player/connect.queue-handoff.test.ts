@@ -1324,32 +1324,74 @@ for (const press of ['a row', 'Play', 'Play here', 'Play after sending it away']
 	expect(computer.ids()[0]).toBe(press === 'a row' ? edition(5) : press === 'Play here' ? edition(4) : edition(1));
 });
 
-test('a page that comes back leaves a player that it cannot see playing, since its own play is over', async () => {
-	const { server, computer, phone, step, until } = owned();
-	await playing(computer, 0, 10);
-	await until(() => computer.connect.others.length > 0);
-	// The API leaves out a page of another release, even as the holder, and still tells it to stop.
+// The API leaves a page of another release out of the list, even as the holder, and still tells it to stop. Unless it is an
+// older API, it says how long ago that page last reported that it plays.
+function unseen({ server, computer, phone }: ReturnType<typeof owned>, says = true) {
 	const handle = server.handle.bind(server);
 	server.handle = (device, path, body, ...rest) => {
 		server.holder = undefined;
 		const reply = handle(device, path, body, ...rest);
 		if (device !== computer.id || path !== '/v1/me/devices/sync' || !reply.ok) return reply;
 		return new Response(new ReadableStream({ start: async (out) => {
-			const said = await reply.json();
-			out.enqueue(new TextEncoder().encode(JSON.stringify({ ...said, devices: said.devices.filter((row: MemberDevice) => row.is_self) })));
+			const said = await reply.json(), other = said.devices.find((row: MemberDevice) => row.device_id === phone.id);
+			out.enqueue(new TextEncoder().encode(JSON.stringify({ ...said, devices: said.devices.filter((row: MemberDevice) => row.is_self),
+				...(says && other?.state && !other.state.paused && { older_ago_ms: other.seen_ago_ms }) })));
 			out.close();
 		} }), { headers: { 'content-type': 'application/json' } });
 	};
-	computer.window.dispatchEvent(new Event('pagehide'));
+}
+
+for (const [how, says] of [['left', true], ['left', false], ['paused', true]] as const) test(`a page that was ${how} leaves a player that it cannot see playing, since its own play is over (API tells of it: ${says})`, async () => {
+	const rig = owned();
+	const { computer, phone, step, until, watch, seen } = rig;
+	await playing(computer, 0, 10);
+	await until(() => computer.connect.others.length > 0);
+	unseen(rig, says);
+	if (how === 'left') computer.window.dispatchEvent(new Event('pagehide'));
+	else computer.media.pauseCurrent();
 	await playing(phone, 3, 5);
-	await step(3_000);
-	computer.window.dispatchEvent(new Event('pageshow'));
+	for (let at = 0; at < 5_000; at += 50) await step();
+	if (how === 'left') computer.window.dispatchEvent(new Event('pageshow'));
 	await step(1_000);
+	watch();
 	void computer.media.playCurrent();
 	for (let at = 0; at < 10_000; at += 50) await step();
-	expect([phone.playing(), computer.playing(), computer.connect.moving]).toEqual([true, false, false]);
+	expect([seen.both, phone.playing(), computer.playing(), computer.connect.moving]).toEqual([0, true, false, false]);
 	expect(computer.player.queueAnnouncement.text).toBe('Could not start playback.');
 });
+
+for (const [press, reach] of [['a row', 'in reach'], ['a row', 'gone'], ['Play', 'in reach'], ['Play', 'gone'], ['Play on a paused song', 'in reach']] as const) {
+	test(`${press} beside an older page that plays (${reach})`, async () => {
+		const rig = owned();
+		const { server, computer, phone, step, until, watch, seen } = rig;
+		unseen(rig);
+		await playing(phone, 3, 5);
+		if (press === 'Play on a paused song') {
+			phone.media.pauseCurrent();
+			await playing(computer, 0, 10);
+			computer.media.pauseCurrent();
+			// An older page plays on from what it has loaded without asking anyone, so the computer still holds the play.
+			await phone.media.audio!.play();
+		} else {
+			computer.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
+			computer.player.replaceQueue({ tracks: QUEUE, currentIndex: 0 });
+		}
+		for (let at = 0; at < 5_000; at += 50) await step();
+		if (reach === 'gone') {
+			phone.media.pauseCurrent();
+			server.offline.add(phone.id);
+		}
+		watch();
+		const began = Date.now();
+		if (press === 'a row') pick(computer, 4);
+		else void computer.media.playCurrent();
+		await until(computer.playing);
+		expect([seen.both, phone.playing(), computer.ids()[0]]).toEqual([0, false, edition(press === 'a row' ? 5 : 1)]);
+		// A page that no longer answers holds the start up for as long as it may still sound, and not for good.
+		expect(Date.now() - began > 14_000).toBe(reach === 'gone');
+		expect(Date.now() - began).toBeLessThan(20_000);
+	});
+}
 
 test('one Play is enough on a device that started without a lost one, once that one is back and playing', async () => {
 	const { server, computer, phone, delay, step, until, watch, seen } = owned();
