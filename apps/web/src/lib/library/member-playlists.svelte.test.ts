@@ -88,6 +88,54 @@ it('sends writes to one playlist one after another', async () => {
 	expect(calls().slice(2)).toEqual([`DELETE /v1/me/playlists/a/tracks/${MBID(1)}`, 'PUT /v1/me/playlists/a/tracks/order']);
 });
 
+it('reads a playlist again after the edits queued behind a failed one, not before', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	let songs = [MBID(1), MBID(2), MBID(3)], release = () => {};
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'POST') return new Response(null, { status: 503 });
+		if (method === 'GET') return Response.json(url.endsWith('/a') ? { ...row('a', 'Mix'), track_mbids: songs } : { folders: [], playlists: [row('a', 'Mix')] });
+		await new Promise<void>((resolve) => (release = resolve));
+		songs = songs.filter((id) => !url.endsWith(id));
+		return new Response(null, { status: 204 });
+	});
+	await store.read('a');
+	const edits = [store.add('a', [MBID(4)]), store.removeTrack('a', MBID(2))];
+	await vi.waitFor(() => expect(store.tracksOf('a')).toBeUndefined());
+	const reading = store.read('a');
+	await new Promise((resolve) => setTimeout(resolve));
+	release();
+	await reading;
+	expect(await Promise.all(edits)).toEqual([false, true]);
+	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(3)]);
+});
+
+it('keeps a deleted playlist off the list when an older read of the list arrives late', async () => {
+	const store = await loaded([row('a', 'Mix'), row('b', 'Road')]);
+	let playlists = [row('a', 'Mix'), row('b', 'Road')], arrive = () => {};
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'DELETE') playlists = playlists.filter(({ id }) => !url.endsWith(`/${id}`));
+		if (method !== 'GET') return new Response(null, { status: 204 });
+		const reply = Response.json({ folders: [], playlists });
+		await new Promise<void>((resolve) => (arrive = resolve));
+		return reply;
+	});
+	await store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().at(-1)).toBe('GET /v1/me/playlists'));
+	expect(await store.remove('b')).toBe(true);
+	for (let turn = 0; turn < 3; turn++) {
+		arrive();
+		await new Promise((resolve) => setTimeout(resolve));
+	}
+	expect(store.playlists.map(({ id }) => id)).toEqual(['a']);
+});
+
+it('shows a playlist the server made when only its reply was lost', async () => {
+	const store = await loaded();
+	fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'My playlist #1')] }));
+	expect(await store.create()).toBeUndefined();
+	expect(store.playlists.map(({ name }) => name)).toEqual(['My playlist #1']);
+});
+
 it('moves device-local playlists to the account once the list has loaded, and drops them only after it says yes', async () => {
 	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1), MBID(1), 'queue-id'] }];
 	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [] })).mockResolvedValueOnce(new Response(null, { status: 500 }));
