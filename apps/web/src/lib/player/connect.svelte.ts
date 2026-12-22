@@ -711,9 +711,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 
 	const send = (device: MemberDevice, command: DeviceCommand) => api?.sendDeviceCommand(device.device_id, command);
 
-	/** Nobody is asked to stop for a start here that the API then refuses. What comes from another device, or was sent away, needs a new play. */
-	function mayStart(from: MemberDevice | undefined, displaced: boolean) {
-		if (!from?.state?.track_id) return player.mayPlay(player.selection.track?.id, !displaced && !follow);
+	/** Nobody is asked to stop for a start that the API then refuses. Only a play that this device still holds goes on, everything else needs a new one. */
+	function mayStart(from: MemberDevice | undefined, resume: boolean) {
+		if (!from?.state?.track_id) return player.mayPlay(player.selection.track?.id, resume);
 		const { recording, edition } = parseWire(from.state.track_id);
 		return player.mayPlay(edition ?? recording);
 	}
@@ -766,7 +766,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		};
 		let seq: number;
 		try {
-			const may = target === session.id ? await mayStart(source ?? others.find((device) => device.device_id === from), displaced) : 'yes';
+			const may = await mayStart(source ?? others.find((device) => device.device_id === from), self && !displaced && !follow);
 			if (over()) return undefined;
 			if (may !== 'yes') return may;
 			seq = await client.requestHandoff(target, { from, local: !source && !self,
@@ -918,6 +918,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			moving = true;
 			const moved = await handOff(device.device_id, from);
 			if (moved === undefined) return;
+			if (moved === 'no') player.announceQueue('Could not move playback.', true);
 			moving = false;
 			if ((moved === 'started' || moved === 'observed') && !from) {
 				follow = device.device_id;

@@ -1324,6 +1324,27 @@ for (const press of ['a row', 'Play', 'Play here', 'Play after sending it away']
 	expect(computer.ids()[0]).toBe(press === 'a row' ? edition(5) : press === 'Play here' ? edition(4) : edition(1));
 });
 
+for (const refusal of refusals) test(`a song sent to another device that may not start there plays on here (${refusal})`, async () => {
+	const { computer, phone, step, until, peer } = owned();
+	await playing(computer, 0, 10);
+	await until(() => !!peer(computer, phone));
+	const own = computer.fetchFn.getMockImplementation()!, stops = vi.spyOn(computer.media.audio!, 'pause');
+	computer.fetchFn.mockImplementation(async (path, init) => {
+		if (String(path) !== '/v1/plays' || JSON.parse(String(init?.body)).play_id) return own(path, init);
+		if (refusal === 'no answer') throw new TypeError('Failed to fetch');
+		return Response.json({ code: 'refused', message: 'Refused', retryable: refusal === 503 }, { status: refusal });
+	});
+	void computer.connect.transferTo(peer(computer, phone));
+	for (let at = 0; at < 8_000; at += 50) await step();
+	expect([computer.playing(), stops.mock.calls.length, phone.playing(), computer.connect.moving]).toEqual([true, 0, false, false]);
+	expect(computer.media.audio!.currentTime).toBeGreaterThan(17);
+	expect(computer.player.queueAnnouncement.text).toBe('Could not move playback.');
+	computer.fetchFn.mockImplementation(own);
+	void computer.connect.transferTo(peer(computer, phone));
+	await until(phone.playing);
+	expect([computer.playing(), phone.ids()[0]]).toEqual([false, edition(1)]);
+});
+
 // The API leaves a page of another release out of the list, even as the holder, and still tells it to stop. Unless it is an
 // older API, it says how long ago that page last reported that it plays.
 function unseen({ server, computer, phone }: ReturnType<typeof owned>, says = true) {
