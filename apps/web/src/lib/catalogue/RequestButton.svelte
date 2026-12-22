@@ -95,13 +95,14 @@
 </span>
 
 <style>
-	.request { position: relative; display: inline-flex; align-items: center; gap: var(--nt-space-px-8); }
+	.request { position: relative; display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--nt-space-px-8); }
 	.state { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	.request.round .state { display: grid; place-items: center; inline-size: var(--nt-control); block-size: var(--nt-control); border-radius: 50%; background: var(--nt-surface-raised); }
 	button.ask { gap: var(--nt-space-px-4); min-block-size: 0; padding: var(--nt-space-px-4) var(--nt-space-px-12); border: 1px solid var(--nt-fg-muted); border-radius: var(--nt-radius-pill); background: transparent; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); white-space: nowrap; cursor: pointer; }
 	button.ask:hover { border-color: var(--nt-fg); }
 	.request.round button.ask { inline-size: var(--nt-control); block-size: var(--nt-control); padding: 0; border-radius: 50%; background: var(--nt-surface-raised); }
-	.failure { font-size: var(--nt-text-xs); }
+	.failure { font-size: var(--nt-text-xs); white-space: normal; }
+	@media (max-width: 30rem) { .failure { max-inline-size: 6rem; } }
 	@media (max-width: 30rem) { .compactOnMobile { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); } }
 	.request.round .failure { position: absolute; inset-inline-end: 0; inset-block-end: calc(100% + var(--nt-space-px-8)); inline-size: max-content; max-inline-size: 14rem; }
 </style>

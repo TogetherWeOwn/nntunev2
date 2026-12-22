@@ -95,6 +95,14 @@ test('a song the member already asked for elsewhere says the earlier request is 
 	await ask.click();
 	await expect(songs.getByRole('alert')).toHaveText('An earlier shared request is still open.');
 	await expect(songs.getByRole('status')).toHaveCount(0);
+	const inRow = () => songs.getByRole('alert').evaluate((message) => {
+		const [text, row] = [message, message.closest('li')!].map((part) => part.getBoundingClientRect());
+		return text!.left >= row!.left && text!.right <= row!.right;
+	});
+	expect(await inRow()).toBe(true);
+	await page.setViewportSize({ width: 390, height: 844 });
+	expect(await inRow()).toBe(true);
+	await expect(songs.getByText(missing.title, { exact: true }).last()).toBeVisible();
 
 	refusal = 'already available';
 	await ask.click();
