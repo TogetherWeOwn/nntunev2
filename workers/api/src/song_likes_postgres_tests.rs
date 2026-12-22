@@ -56,6 +56,8 @@ mod song_likes {
     const EXPLICIT: u32 = 31;
     const CLEAN: u32 = 32;
     const UNKNOWN: u32 = 99;
+    // Songs by three other artists, since a Daylist needs eight songs and takes two an artist.
+    const OTHERS: std::ops::Range<u32> = 40..46;
 
     fn scope(n: u32) -> [u8; 16] {
         crate::worker_entry::private_browser_worker::hex(&uid(SCOPE, n).replace('-', "")).unwrap()
@@ -427,11 +429,25 @@ mod song_likes {
         all.extend(copy(LOST_HELD, LOST_HELD, UNKNOWN, 8, 2, -21));
         all.extend(copy(LOST_PRIVATE, LOST_PRIVATE, UNKNOWN, 9, 5, 22));
         all.extend(copy(CLEANED, CLEANED, CLEAN, CLEANED, 2, 23));
-        for user in [OWNER, MEMBER, OTHER] {
+        for n in OTHERS {
+            all.push(format!(
+                "INSERT INTO mb_artist (mbid, name) VALUES ('{0}', 'Zl Act') ON CONFLICT DO NOTHING;
+                 INSERT INTO mb_release (mbid, artist_mbid, title, release_type, year) VALUES ('{1}', '{0}', 'Zl Other', 'Album', 2005);
+                 INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES ('{2}', '{1}', 'Zl Song {n}', 180000);
+                 INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES ('{1}', '{2}', 1, 1)",
+                uid(1, 2 + n % 3),
+                uid(RELEASE, n),
+                uid(RECORDING, n)
+            ));
+            all.extend(copy(n, n, n, 1, 2, n.into()));
+        }
+        let heard = [CLEANED, LOST_HELD, LOST_PRIVATE].into_iter().chain(OTHERS);
+        let plays = [OWNER, MEMBER, OTHER].map(|user| (user, LOST)).into_iter();
+        for (user, song) in plays.chain(heard.map(|song| (MEMBER, song))) {
             all.push(format!(
                 "INSERT INTO stream_play_ledger (idempotency_key, user_id, track_id, period_month, stream_seconds, bytes_served, recorded_at)
-                 VALUES ('zl-{user}', '{user}', '{}', to_char(now(), 'YYYY-MM'), 60, 2880000, extract(epoch FROM now())::bigint - 172800)",
-                uid(TRACK, LOST)
+                 VALUES ('{user}-{song}', '{user}', '{}', to_char(now(), 'YYYY-MM'), 60, 2880000, extract(epoch FROM now())::bigint - 172800)",
+                uid(TRACK, song)
             ));
         }
         all.push("SET session_replication_role = origin".into());
@@ -515,6 +531,28 @@ mod song_likes {
             for n in [LOST_HELD, LOST_PRIVATE] {
                 assert_ne!(top(n)["available"], true, "{query}: song {n}");
                 assert_eq!(top(n)["track_id"], Value::Null);
+            }
+        }
+
+        // A Daylist and a playlist's recommended songs describe the copy that plays too.
+        let seeded = json!({ "tracks": [{ "track_mbid": uid(RECORDING, SIBLING) }] });
+        let (_, made) = send("POST", "/v1/me/playlists", None, seeded).await;
+        let recommended = format!("/v1/me/playlists/{}/recommendations", made["id"].as_str().unwrap());
+        for list in ["/v1/me/daylist?utc_offset=0", &recommended] {
+            let (status, body) = get(list.into()).await;
+            assert_eq!(status, 200, "{list}: {body}");
+            let song = |n: u32| {
+                let songs = body["tracks"].as_array().unwrap();
+                songs.iter().find(|t| t["mbid"] == uid(RECORDING, n)).cloned().unwrap_or_default()
+            };
+            assert_eq!(playing(&song(LOST)), lost, "{list}");
+            let places = ["position", "medium_no", "track_no"].map(|key| song(LOST)[key].clone());
+            assert_eq!(places, [Value::Null, Value::Null, Value::Null], "{list}");
+            let clean = uid(RELEASE, CLEAN);
+            let cleaned = json!(["Zl Song 23", true, uid(TRACK, CLEANED), "Zl Loud (Clean)", clean, format!("/v1/releases/{clean}/art")]);
+            assert_eq!(playing(&song(CLEANED)), cleaned, "{list}");
+            for n in [LOST_HELD, LOST_PRIVATE] {
+                assert_ne!(song(n)["available"], true, "{list}: song {n}");
             }
         }
 
