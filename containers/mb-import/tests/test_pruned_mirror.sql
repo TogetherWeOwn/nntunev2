@@ -68,6 +68,13 @@ VALUES ('a0000000-0000-0000-0000-000000000001', 'Planet Go');
 INSERT INTO public.mb_recording (mbid, title, track_no)
 VALUES ('10000000-0000-0000-0000-000000000005', 'Planet Go', 1);
 
+INSERT INTO public.mb_artist (mbid, name)
+SELECT ('20000000-0000-0000-0001-' || lpad(slot::text, 12, '0'))::uuid, name
+FROM unnest(ARRAY['椎名林檎', '椎名林檎と東京事変 100%', '椎名', '林檎', 'КИНО', 'Kino Кино', 'BJÖRK']) WITH ORDINALITY AS a(name, slot);
+INSERT INTO public.mb_release (mbid, title)
+SELECT ('a0000000-0000-0000-0001-' || lpad(slot::text, 12, '0'))::uuid, title
+FROM unnest(ARRAY['椎名林檎 Live', '林檎の唄', 'Кино']) WITH ORDINALITY AS r(title, slot);
+
 \ir ../prune-mirror.sql
 
 DO $$
@@ -77,7 +84,11 @@ DECLARE
     floor text;
     page_at integer;
 BEGIN
-    FOREACH wanted IN ARRAY ARRAY['%mEr%', '%FORM%', '%nal%', E'%100\\%%', '%Été%', '%er%', '%missing%'] LOOP
+    FOREACH wanted IN ARRAY ARRAY[
+        '%mEr%', '%FORM%', '%nal%', E'%100\\%%', '%Été%', '%er%', '%missing%',
+        '%椎名林檎%', '椎名林檎', '%名林檎と東京%', '%椎名_檎%', '%椎名%live%', E'%\\椎名\\林檎%', '%椎名%', '%檎%', '%見つからない%',
+        '%кИНо%', '%kino кино%', '%björk%', '%%', '%'
+    ] LOOP
         IF (SELECT array_agg(mbid ORDER BY mbid) FROM mb_pruned.mb_artist_like(wanted))
            IS DISTINCT FROM (SELECT array_agg(mbid ORDER BY mbid) FROM public.mb_artist WHERE name ILIKE wanted)
            OR (SELECT array_agg(mbid ORDER BY mbid) FROM mb_pruned.mb_release_like(wanted) AS r(mbid))
@@ -85,6 +96,11 @@ BEGIN
             RAISE EXCEPTION 'substring search mismatch for %', wanted;
         END IF;
     END LOOP;
+    IF public.rb_cardinality(mb_pruned.mb_substring_candidates(1::smallint, '%椎名林檎%')) IS DISTINCT FROM 2
+       OR public.rb_cardinality(mb_pruned.mb_substring_candidates(2::smallint, '%椎名林檎%')) IS DISTINCT FROM 1
+       OR mb_pruned.mb_substring_candidates(1::smallint, '%椎名%') IS NOT NULL THEN
+        RAISE EXCEPTION 'a selective name reads every label, or a short name lost its full scan';
+    END IF;
     IF EXISTS (
         SELECT FROM public.mb_artist source
         JOIN mb_pruned.mb_artist_lookup(ARRAY[source.mbid]) candidate USING (mbid)
@@ -141,7 +157,7 @@ BEGIN
        OR (SELECT count(*) FROM mb_pruned.mb_track_pages) <> 2
        OR (SELECT track_ends FROM mb_pruned.mb_track_pages WHERE bucket = 0)
            IS DISTINCT FROM ARRAY[1, 3, 3]
-       OR (SELECT count(*) FROM mb_pruned.mb_release) <> 5 THEN
+       OR (SELECT count(*) FROM mb_pruned.mb_release) <> 8 THEN
         RAISE EXCEPTION 'release packing lost multiplicity or an empty release';
     END IF;
     IF (SELECT count(*) FROM mb_pruned.mb_recording WHERE release_mbid IS NULL AND track_no IS NULL) <> 262
@@ -243,3 +259,40 @@ DO $$ BEGIN
         RAISE EXCEPTION 'release search did not use the default similarity threshold';
     END IF;
 END $$;
+
+-- ICU folds a sigma by the letters around it, across the apostrophe below. pg_trgm folds each word alone.
+SELECT current_database() AS home \gset
+CREATE DATABASE "ts-nntunev2-folding-db" TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'en-US';
+\connect "ts-nntunev2-folding-db"
+\ir ../../../migrations/0001_mb_mirror.sql
+\ir ../../../migrations/0014_mb_import_resume_dlq.sql
+\ir ../../../migrations/0016_mb_track.sql
+\ir ../../../migrations/0030_mb_mirror_w6b.sql
+\ir ../../../migrations/0064_mb_cc0_refresh_state.sql
+\ir ../../../migrations/0065_mb_mirror_slim.sql
+\ir ../../../migrations/0105_mb_track_title.sql
+CREATE EXTENSION roaringbitmap WITH SCHEMA public;
+INSERT INTO public.mb_cc0_refresh_state
+    (singleton, sequence, schema_sequence, published_at, snapshot_sha256)
+VALUES (true, 100, 31, '2026-01-01T00:00:00Z', repeat('a', 64));
+INSERT INTO public.mb_artist (mbid, name) VALUES
+    ('20000000-0000-0000-0000-000000000001', 'ΜΑΣ''ΑΡΕΣΕΙ'),
+    ('20000000-0000-0000-0000-000000000002', 'ΟΔΥΣΣΕΥΣ');
+INSERT INTO public.mb_release (mbid, title) VALUES
+    ('00000000-0000-0000-0000-000000000001', 'ΜΑΣ''ΑΡΕΣΕΙ'),
+    ('00000000-0000-0000-0000-000000000002', 'ΟΔΥΣΣΕΥΣ');
+\ir ../prune-mirror.sql
+DO $$
+DECLARE
+    wanted text;
+BEGIN
+    FOREACH wanted IN ARRAY ARRAY['%μασ''αρ%', '%ΟΔΥΣΣΕ%'] LOOP
+        IF (SELECT count(*) FROM public.mb_artist WHERE name ILIKE wanted) <> 1
+           OR (SELECT count(*) FROM mb_pruned.mb_artist_like(wanted)) <> 1
+           OR (SELECT count(*) FROM mb_pruned.mb_release_like(wanted)) <> 1 THEN
+            RAISE EXCEPTION 'substring search mismatch for % under ICU', wanted;
+        END IF;
+    END LOOP;
+END $$;
+\connect :"home"
+DROP DATABASE "ts-nntunev2-folding-db";
