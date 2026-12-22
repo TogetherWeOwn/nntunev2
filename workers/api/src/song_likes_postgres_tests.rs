@@ -57,7 +57,12 @@ mod song_likes {
     const CLEAN: u32 = 32;
     const UNKNOWN: u32 = 99;
     // Songs by three other artists, since a Daylist needs eight songs and takes two an artist.
-    const OTHERS: std::ops::Range<u32> = 40..46;
+    // COMPILED plays only from HITS, a Various Artists release. STALE plays from its own release,
+    // at a place where the catalogue does not list it.
+    const OTHERS: std::ops::Range<u32> = 40..47;
+    const COMPILED: u32 = 45;
+    const STALE: u32 = 46;
+    const HITS: u32 = 50;
 
     fn scope(n: u32) -> [u8; 16] {
         crate::worker_entry::private_browser_worker::hex(&uid(SCOPE, n).replace('-', "")).unwrap()
@@ -442,8 +447,21 @@ mod song_likes {
                 uid(RELEASE, n),
                 uid(RECORDING, n)
             ));
-            all.extend(copy(n, n, n, 1, 2, n.into()));
+            let (release, at) = match n {
+                COMPILED => (HITS, 5),
+                STALE => (n, 2),
+                _ => (n, 1),
+            };
+            all.extend(copy(n, n, release, at, 2, n.into()));
         }
+        all.push(format!(
+            "INSERT INTO mb_release (mbid, artist_mbid, title, release_type, year)
+               VALUES ('{0}', '{1}', 'Zl Hits', 'Compilation', 2007);
+             INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES ('{0}', '{2}', 1, 5)",
+            uid(RELEASE, HITS),
+            crate::catalogue::VARIOUS_ARTISTS_MBID,
+            uid(RECORDING, COMPILED)
+        ));
         let heard = [CLEANED, LOST_HELD, LOST_PRIVATE].into_iter().chain(OTHERS);
         let plays = [OWNER, MEMBER, OTHER].map(|user| (user, LOST)).into_iter();
         for (user, song) in plays.chain(heard.map(|song| (MEMBER, song))) {
@@ -662,6 +680,39 @@ mod song_likes {
             let (status, song) = read(LOST, on).await;
             assert_eq!((status, playing(&song)), (200, lost.clone()), "{on:?}");
             assert_eq!((&song["medium_no"], &song["track_no"]), (&Value::Null, &Value::Null));
+        }
+
+        // A mix shows each song as the copy that plays and leaves out STALE, whose place would not
+        // open again. The eight others are just enough for On Repeat.
+        let (status, body) = get("/v1/me/mixes".into()).await;
+        assert_eq!(status, 200, "{body}");
+        let mut mixes = body["mixes"].as_array().unwrap().iter();
+        let repeat = mixes.find(|mix| mix["id"] == "on-repeat").expect("eight songs for On Repeat");
+        let songs = repeat["tracks"].as_array().unwrap();
+        let mut ids: Vec<_> = songs.iter().map(|song| song["mbid"].clone()).collect();
+        ids.sort_by_key(Value::to_string);
+        let expected = [LOST, CLEANED].into_iter().chain(OTHERS.filter(|n| *n != STALE));
+        assert_eq!(json!(ids), json!(expected.map(|n| uid(RECORDING, n)).collect::<Vec<_>>()));
+        let song = |n: u32| songs.iter().find(|song| song["mbid"] == uid(RECORDING, n)).unwrap();
+        assert_eq!(playing(song(LOST)), lost);
+        assert_eq!(playing(song(CLEANED)), cleaned);
+        assert_eq!(song(COMPILED)["artist_mbid"], uid(1, 2 + COMPILED % 3));
+        assert_eq!((&song(COMPILED)["release"], &song(COMPILED)["track_no"]), (&json!("Zl Hits"), &json!(5)));
+
+        // Saved from the mix, each reopens as the copy it played.
+        for song in songs {
+            let recording = song["mbid"].as_str().unwrap();
+            let (_, likes) = get("/v1/me/likes".into()).await;
+            let saved = json!({ "track_id": song["track_id"] });
+            let path = format!("/v1/me/likes/track/{recording}");
+            assert_eq!(send("PUT", &path, likes["session_binding"].as_str(), saved).await.0, 200);
+            let (_, likes) = get("/v1/me/likes".into()).await;
+            let mut likes = likes["items"].as_array().unwrap().iter();
+            let like = likes.find(|like| like["target_id"] == recording).unwrap();
+            let (release, place) = (like["release_mbid"].as_str().unwrap(), &like["place"]);
+            let on = format!("?release={release}&disc={}&track={}", place["medium_no"], place["track_no"]);
+            let (status, opened) = get(format!("/v1/tracks/{recording}{on}")).await;
+            assert_eq!((status, playing(&opened)), (200, playing(song)), "{recording}{on}");
         }
 
         // Only the copy itself answers there: not another place, a known release that does not

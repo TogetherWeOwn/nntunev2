@@ -1047,6 +1047,108 @@ mod tests {
         assert_eq!(candidates.songs, [original]);
     }
 
+    fn placed(n: usize, artist: usize, year: i16) -> Song {
+        Song {
+            release_mbid: Some(format!("b0000000-0000-4000-8000-{n:012}")),
+            medium_no: Some(1),
+            track_no: Some(1),
+            ..song(n, artist, "GB", year)
+        }
+    }
+
+    const HITS: &str = "c0000000-0000-4000-8000-000000000001";
+
+    /// The song on one 2026 compilation, which the catalogue files under Various Artists.
+    fn compiled(song: &Song) -> Song {
+        Song {
+            release_mbid: Some(HITS.into()),
+            release: Some("Hits".into()),
+            artist_mbid: Some(crate::catalogue::VARIOUS_ARTISTS_MBID.into()),
+            artist: Some("Various Artists".into()),
+            country: None,
+            year: Some(2026),
+            track_no: song.mbid[24..].parse().ok(),
+            ..song.clone()
+        }
+    }
+
+    /// The mixes of a member with these marks and one more like, over songs each found on one
+    /// release and playing from another.
+    fn mixes_of(marks: &[Mark], follow: Option<String>, songs: Vec<(Song, Song)>) -> Mixes {
+        let liked = Mark::LoveTrack(placed(500, 50, 1994).mbid);
+        let marks = marks.iter().cloned().chain([liked]).collect();
+        let mut candidates = Candidates::new(Vec::new(), marks, follow.into_iter().collect());
+        let mut found = crate::catalogue::Playable::default();
+        let mut editions = HashMap::new();
+        for (song, plays) in songs {
+            let audio = crate::catalogue::Audio {
+                release: plays.release_mbid.clone(),
+                position: plays.medium_no.zip(plays.track_no),
+                track_id: Some(format!("t-{}", song.mbid)),
+            };
+            found.add(song.mbid.clone(), audio);
+            editions.insert(song.mbid.clone(), plays);
+            candidates.add_songs([song]);
+        }
+        let playable = candidates.resolve(&found, editions);
+        build("m", NOW, &candidates, &playable)
+    }
+
+    #[test]
+    fn a_favourite_artists_new_songs_stay_theirs_on_a_compilation_and_old_ones_stay_old() {
+        let first = placed(1, 1, 2026);
+        let album = Mark::LoveRelease(first.release_mbid.unwrap());
+        for (marks, follow) in [
+            (vec![], first.artist_mbid.clone()),
+            (vec![album], None),
+            (vec![Mark::LoveRelease(HITS.into())], None),
+        ] {
+            let songs = (1..=9).map(|n| placed(n, 1, if n < 9 { 2026 } else { 1994 }));
+            let songs = songs.map(|song| (song.clone(), compiled(&song))).collect();
+            let out = mixes_of(&marks, follow, songs);
+            let radar = find(&out, "release-radar");
+            let radar = radar.unwrap_or_else(|| panic!("no Release Radar for {marks:?}"));
+            assert_eq!(radar.tracks.len(), 8, "{marks:?}");
+            for track in &radar.tracks {
+                assert_eq!(track.artist_mbid, first.artist_mbid);
+                assert_eq!(track.year, Some(2026));
+                let release = (track.release_mbid.as_deref(), track.release.as_deref());
+                assert_eq!(release, (Some(HITS), Some("Hits")));
+                let place = (track.medium_no, track.track_no);
+                assert_eq!(place, (Some(1), track.mbid[24..].parse().ok()));
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_member_hides_stays_hidden_whichever_release_plays() {
+        let song = placed(10, 2, 2026);
+        let artist = Mark::BlockArtist(song.artist_mbid.clone().unwrap());
+        let album = Mark::BlockRelease(song.release_mbid.clone().unwrap());
+        let shown = |marks: &[Mark], found: &Song, plays: &Song| {
+            let others = (20..28).map(|n| (placed(n, n, 2026), placed(n, n, 2026)));
+            let songs = others.chain([(found.clone(), plays.clone())]).collect();
+            let out = mixes_of(marks, None, songs);
+            ids(find(&out, "discover").unwrap()).contains(&song.mbid.as_str())
+        };
+        let hits = compiled(&song);
+        let hidden = [
+            ("artist", artist.clone(), &song, &hits),
+            (
+                "artist of a song found on a compilation",
+                artist,
+                &hits,
+                &song,
+            ),
+            ("album", album, &song, &hits),
+            ("compilation", Mark::BlockRelease(HITS.into()), &song, &hits),
+        ]
+        .map(|(what, mark, found, plays)| {
+            (what, shown(&[], found, plays), shown(&[mark], found, plays))
+        });
+        assert_eq!(hidden, hidden.map(|(what, ..)| (what, true, false)));
+    }
+
     fn listen(s: &Song, plays: u32, skips: u32, days_ago: u64, recent: u32) -> Listen {
         Listen {
             mbid: s.mbid.clone(),
