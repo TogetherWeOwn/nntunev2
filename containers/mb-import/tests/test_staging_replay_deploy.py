@@ -1036,6 +1036,7 @@ os._exit(0)"""
             patch.object(deploy, "quiet"), patch.object(deploy, "check_credentials"),
             patch.object(deploy, "compact_status", return_value=(False, checkpoint, checkpoint)) as status,
             patch.object(deploy, "source_state", return_value=checkpoint),
+            patch.object(deploy, "title_state", return_value="published") as titles,
             patch.object(deploy, "compact_artifact", return_value=True),
             patch.object(deploy, "sql", side_effect=lambda _, query: "migrator" if "current_user" in query else "100"),
             patch.object(deploy, "runtime_role", return_value="replay"),
@@ -1043,6 +1044,10 @@ os._exit(0)"""
             patch.object(deploy, "activate_compact") as activate,
             patch.object(deploy, "command") as command, patch("builtins.print"),
         ):
+            with self.assertRaisesRegex(deploy.Refused, "compact_track_titles_unsupported"):
+                deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
+            install.assert_not_called()
+            titles.return_value = "untitled"
             with self.assertRaises(OSError):
                 deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
             activate.assert_not_called()

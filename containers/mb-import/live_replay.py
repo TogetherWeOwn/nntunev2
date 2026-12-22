@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from compact_replay import STATE as COMPACT_STATE, write_compact_changes
+from compact_replay import COMPACT_TABLES, STATE as COMPACT_STATE, packed, write_compact_changes
 from live_projection import BACKFILL_TABLES, LEGACY_LINKS, LINKS, link_rows, project, scopes, title_rows
 from live_source import LINK_FORMAT, mutate
 from refresh import SCHEMA_SEQUENCE, STATE, TABLES, RefreshError, emit, psql, write_changes, write_delta
@@ -37,7 +37,10 @@ def mirror_state(compact=False):
 
 
 def prepare_mirror_sql(previous, packet, before, after, work, compact=False):
-    state = COMPACT_STATE if compact else STATE
+    state, tables, target_prefix = STATE, TABLES, "public.mb_"
+    if compact:
+        state, tables, target_prefix = COMPACT_STATE, COMPACT_TABLES, "mb_pruned.delta_"
+        before, after = packed(before), packed(after)
     old_seq, old_digest = previous
     if not re.fullmatch(r"[a-f0-9]{64}", old_digest) or not re.fullmatch(r"[a-f0-9]{64}", packet.digest):
         raise RefreshError("invalid_checkpoint_digest")
@@ -47,14 +50,13 @@ def prepare_mirror_sql(previous, packet, before, after, work, compact=False):
              f"AND schema_sequence={SCHEMA_SEQUENCE} AND snapshot_sha256='{old_digest}' FOR UPDATE) THEN",
              "RAISE EXCEPTION 'mirror checkpoint changed'; END IF; END $$;")
         if before != after:
-            target_prefix = "mb_pruned.delta_" if compact else "public.mb_"
-            emit(sql, "LOCK TABLE " + ",".join(f"{target_prefix}{table}" for table in TABLES) + " IN SHARE ROW EXCLUSIVE MODE;")
-            for table in TABLES:
+            emit(sql, "LOCK TABLE " + ",".join(f"{target_prefix}{table}" for table in tables) + " IN SHARE ROW EXCLUSIVE MODE;")
+            for table in tables:
                 old, new = Path(directory) / "old", Path(directory) / "new"
                 for path, rows in ((old, before[table]), (new, after[table])):
                     with path.open("wb") as stream:
                         stream.writelines(rows[key] for key in sorted(rows))
-                write_delta(table, old, new, sql, target_prefix)
+                write_delta(table, old, new, sql, target_prefix, tables)
             if compact:
                 write_compact_changes(sql)
             else:
@@ -75,8 +77,11 @@ def stage_packet(db, packet, work, compact=False):
             return False
         if packet.sequence != previous[0] + 1 or packet.timestamp <= timestamp:
             raise RefreshError("sequence_gap")
-        if db.execute("SELECT state FROM track_title").fetchone()[0] == "unchecked":
+        titles = db.execute("SELECT state FROM track_title").fetchone()[0]
+        if titles == "unchecked":
             raise RefreshError("track_titles_unchecked")
+        if compact and titles == "published":
+            raise RefreshError("compact_track_titles_unsupported")
         db.execute("DELETE FROM dirty")
         db.execute("SAVEPOINT candidate")
         for change in packet.changes:

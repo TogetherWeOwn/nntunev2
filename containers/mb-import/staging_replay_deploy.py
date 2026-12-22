@@ -376,9 +376,13 @@ def pending_titles(local):
     return {"checkpoint": local, "titles": rows, "title_bytes": size, "title_digest": digest.hexdigest()}
 
 
-def titles_published():
+def title_state():
     with closing(sqlite3.connect(f"{(WORK / 'source.sqlite').as_uri()}?mode=ro", uri=True)) as db:
-        return db.execute("SELECT state FROM track_title").fetchone() == ("published",)
+        return db.execute("SELECT state FROM track_title").fetchone()[0]
+
+
+def titles_published():
+    return title_state() == "published"
 
 
 def job_code(read):
@@ -1100,6 +1104,9 @@ def compact(mode, ref, proof, read, migrator, runtime):
     with applier_locks():
         quiet(migrator, None, None)
         active, original, candidate, receipt, size = status()
+        if mode in ("compact-build", "compact-activate"):
+            # The packed layout cannot hold the title an edition prints, and replay stops rather than drop one.
+            require(title_state() == "untitled", "compact_track_titles_unsupported")
         if mode == "compact-build":
             require(not active and original and source_state(original) == original, "compact_source_moved")
             require(candidate in (None, original), "compact_snapshot_checkpoint_moved")
