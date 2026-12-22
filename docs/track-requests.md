@@ -110,7 +110,9 @@ Request outcomes:
 - `409 account_deleting` on any member POST while the account is in
   deletion grace, even once ineligible. No rate slot is claimed.
 
-Admin routes keep the non-enumerable admin posture:
+Admin routes keep the non-enumerable admin posture. Each read below also
+answers the plain 404 while the owner's own account is being deleted, or when
+the API cannot check that:
 
 | Route | Purpose |
 |---|---|
@@ -118,7 +120,7 @@ Admin routes keep the non-enumerable admin posture:
 | `PUT /v1/admin/track-requests/{id}` `{status, expected_status, expected_revision}` | `open`, `fulfilled` or `declined`; audited as `track_request.status_changed`. Session-bound. `409 conflict` with nothing written when the current status is not `expected_status` or the revision is not `expected_revision` |
 | `GET /v1/admin/plan-features` | Every plan's `track_requests` switch, quota and `revision`, with `session_binding` |
 | `PUT /v1/admin/plan-features/{plan}/track_requests` `{enabled, monthly_quota, expected_revision}` | Edit one paid plan; quota 0–10000 per billing period, or `-1` for unlimited; audited as `plan_feature.changed`. Session-bound. `409 conflict` with nothing written when the revision is not `expected_revision` |
-| `GET /v1/admin/track-request-usage/{user_id}` | One member's requests used, allowance (`limit: null` for admins and the owner) and quota period `[period_start, period_end)`. Session-bound. `422` for an unknown member, since admin pages read 404 as a lost session |
+| `GET /v1/admin/track-request-usage/{user_id}` | One member's requests used, allowance and quota period `[period_start, period_end)`. Session-bound. `422` for an unknown member, since admin pages read 404 as a lost session. `limit` is `null` for every admin, a member on a `-1` plan, and a service account while `SERVICE_ACCOUNT_MONTHLY_REQUESTS` is `-1`; other service accounts show that variable's value. An admin who is not the owner also reads `null`, although the owner gate refuses them the member routes |
 
 Admin writes carry the revision the page last saw. Every status change,
 including the automatic fulfilment sweep, and every plan write bumps the
@@ -256,7 +258,7 @@ is lost. Each tick reopens a gate an earlier attempt left closed once the app
 primary shows the import, even after a restart or restore, or shows the write
 aborted under the start it began in. A write lost to a restart or restore
 shows neither, so the gate stays closed, as it does for a publication claim,
-until a maintainer reopens it
+until the Operator reopens it
 ([steps](#reopening-the-gate-after-a-restart-or-restore)). A write whose
 transaction number a crash lost keeps it closed too, and the steps stop. A
 reference recorded there meanwhile wins: the same pin counts as recorded, and
@@ -273,6 +275,8 @@ ships before its grants delays fulfilment and fails no request. This includes
 a reference view that predates the recording ID. Before reverting to a writer
 that ignores recording IDs, pause imports, drain work and withdraw the import
 grants. Leave imports off until recording checks are in place again.
+A build from before one job per edition needs more: follow
+[Going back to an older build](#going-back-to-an-older-build) first.
 Each import records the acoustic fingerprint the core computes from its own
 decode, as evidence only, and its version names how it was made: Chromaprint,
 or band levels for audio Chromaprint cannot describe, such as a short
@@ -405,6 +409,44 @@ releasing, <m> waiting to import`.
 Pausing imports and withdrawing database rights are separate operations.
 Before withdrawing rights, pause imports and confirm a tick with no releases
 in progress. Keep stored audio and publication receipts in place for replay.
+
+### Going back to an older build
+
+Production goes back by reverting on `main`, which deploys the older code. A
+build from before one job per edition does not recognise these jobs. With
+fulfilment on, it starts open requests again, even one whose start was never
+confirmed or whose source job still runs. So switch fulfilment off before
+reverting to such a build, and keep it off until this build is live again.
+
+1. **Switch off.** Unset `REQUEST_FULFILMENT_PRODUCTION_ENABLED` and redeploy
+   `main`, once the [live-var check](#source-connection-fulfilment) allows it.
+   Keep the source key and secrets, because the jobs resume with them. If the
+   deploy fails, fulfilment is still on: stop here.
+2. **Verify it stopped.** `https://nntune.com/healthz` reports the redeployed
+   commit, and a signed-out `GET https://nntune.com/v1/me/track-requests`
+   answers 404, not 401. Then run this block twice on the app primary with app
+   reader access, at least 10 minutes apart. `running` must be `0` both times
+   and `steps` must not change. A tick that began before the deploy counts as
+   running until it ends, or for 15 minutes if it was cut off.
+
+   ```sql
+   SELECT (SELECT count(*) FROM public.fulfilment_run_locks
+            WHERE name = 'popular_feed' AND expires_at > extract(epoch FROM now())) AS running,
+          (SELECT coalesce(sum(version), 0) FROM public.fulfilment_jobs) AS steps;
+   ```
+
+3. **Revert** the code only after step 2, with the variable still unset. Keep
+   the `migrations/` files and their manifest entries: the deploy refuses a
+   ledger that lists more than the manifest. Finished albums keep playing.
+   Request routes answer 404 until fulfilment is back.
+4. **Hold everything as it is.** Do not retry, edit or delete jobs, held
+   uploads or publication receipts. Reopen the placement gate only by
+   [its own steps](#reopening-the-gate-after-a-restart-or-restore). A start
+   that was never confirmed may still be running at the source.
+5. **Go forward.** Deploy this build with the variable still unset and check
+   that `/healthz` reports it. Only then set the variable and redeploy. Each
+   job carries on from the source job it recorded. A start that was never
+   confirmed is not sent again: the owner uploads that album.
 
 ### Recovery access
 
@@ -693,5 +735,11 @@ configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
 Production arms it only when the repository variable
 `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy
 adds the var and both secrets from the `production` Environment, or fails.
+A deploy refuses to drop a live var that `OMIT_TO_DISABLE_VARS` in
+`ci/production_worker_state.py` does not list, and fulfilment then stays on.
+Before switching off, check that it lists `REQUEST_FULFILMENT_ENABLED`,
+`REQUEST_FULFILMENT_SOURCE_AUDIO`, `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS`, or land a reviewed change that adds them.
+
 Switch-off: unset the variable and redeploy, then revoke the key at the
 source and delete both Worker secrets, which survive deploys.

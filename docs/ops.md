@@ -1254,6 +1254,8 @@ deployed commit (`bin/smoke.mjs --expected-sha`). `workflow_dispatch` redeploys
 current `main`, for example after a variable change with no code change.
 There is no rollback automation: fix forward, or revert the offending commit
 on `main`, which deploys the previous code again through the same job.
+Before reverting past one fulfilment job per edition,
+[switch fulfilment off and verify it stopped](track-requests.md#going-back-to-an-older-build).
 
 The deploy ships code only.
 Runtime secrets (playback keys, database and ingest
