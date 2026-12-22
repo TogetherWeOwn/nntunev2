@@ -300,7 +300,8 @@ fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
 
 #[test]
 fn admin_usage_reads_one_members_window_and_admins_are_unlimited() {
-    let h = enabled();
+    let mut h = enabled();
+    h.config.service_account_requests = 40;
     seed_user(&h, "plus1", "plus@example.com");
     let plus = magic_login(&h, "plus@example.com");
     paid(&h, "plus1", "plus");
@@ -319,10 +320,19 @@ fn admin_usage_reads_one_members_window_and_admins_are_unlimited() {
     assert_eq!((&unlimited["used"], &unlimited["limit"]), (&json!(0), &json!(null)));
     seed_user(&h, "free1", "free@example.com");
     assert_eq!(body(&usage("free1"))["limit"], json!(0));
+    seed_user(&h, "bot", "bot@example.test");
+    h.store.service_accounts.borrow_mut().insert("bot".into());
+    assert_eq!(body(&usage("bot"))["limit"], json!(40));
+    let longest = "m".repeat(128);
+    seed_user(&h, &longest, "long@example.test");
+    assert_eq!(body(&usage(&longest))["user_id"], json!(longest));
     assert_eq!(usage("nobody").status, 422);
-    for id in ["a/b", ""] {
+    for id in ["a/b", "", &"m".repeat(129)] {
         assert_eq!(usage(id).status, 404, "{id:?}");
     }
+    h.config.service_account_requests = crate::track_requests::UNLIMITED;
+    let bot = send(&h, "GET", "/v1/admin/track-request-usage/bot", None, &admin);
+    assert_eq!(body(&bot)["limit"], json!(null));
 }
 
 #[test]
