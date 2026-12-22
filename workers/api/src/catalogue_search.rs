@@ -206,6 +206,29 @@ impl TrackHit {
         self.available = playable.contains(&self.mbid);
         self.track_id = playable.track_id(&self.mbid, self.release_mbid.as_deref());
     }
+
+    /// [`Self::set_playable`], and shows the release, cover and place of the copy that plays.
+    pub(crate) fn show_playing(&mut self, playable: &crate::catalogue::Playable) {
+        self.set_playable(playable);
+        let playing = playable.audio(&self.mbid, self.release_mbid.as_deref());
+        if let Some(release) = playing.and_then(|a| a.release.clone()) {
+            self.position = playing.and_then(|a| a.position);
+            self.art_url = release_art_path(&release);
+            self.release_mbid = Some(release);
+        }
+    }
+
+    /// A release the catalogue does not know gives the song no album, cover or place.
+    pub(crate) fn set_title(&mut self, titles: &crate::catalogue_detail::Titles) {
+        if let Some((title, duration_ms, release)) = titles.get(&self.mbid) {
+            self.title.clone_from(title);
+            self.duration_ms = *duration_ms;
+            self.release.clone_from(release);
+            if release.is_none() {
+                (self.release_mbid, self.art_url, self.position) = (None, None, None);
+            }
+        }
+    }
 }
 
 pub(crate) fn playable_first(tracks: Vec<TrackHit>) -> Vec<TrackHit> {

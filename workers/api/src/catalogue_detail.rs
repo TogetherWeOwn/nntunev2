@@ -229,15 +229,7 @@ fn candidate(
 impl ArtistPage {
     fn top_tracks(&self, available: &Playable) -> Vec<TrackHit> {
         let mut tracks = self.candidates.clone();
-        for track in &mut tracks {
-            track.set_playable(available);
-            let playing = available.audio(&track.mbid, track.release_mbid.as_deref());
-            if let Some(release) = playing.and_then(|a| a.release.clone()) {
-                track.position = playing.and_then(|a| a.position);
-                track.art_url = release_art_path(&release);
-                track.release_mbid = Some(release);
-            }
-        }
+        tracks.iter_mut().for_each(|t| t.show_playing(available));
         let mut tracks = playable_first(tracks);
         tracks.truncate(TOP_TRACKS);
         tracks
@@ -521,15 +513,7 @@ impl Page {
                 let credit = Credit::single(Some(&page.artist.mbid), Some(&page.artist.name));
                 for track in &mut tracks {
                     track.set_credit(credit.clone());
-                    if let Some((title, duration_ms, release)) = titles.get(&track.mbid) {
-                        track.title.clone_from(title);
-                        track.duration_ms = *duration_ms;
-                        track.release.clone_from(release);
-                        if release.is_none() {
-                            (track.release_mbid, track.art_url, track.position) =
-                                (None, None, None);
-                        }
-                    }
+                    track.set_title(titles);
                 }
                 tracks.retain(|t| !t.title.is_empty());
                 credits.apply(&mut tracks);
