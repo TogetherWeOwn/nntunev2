@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
 import type { memberPlaylists } from './member-playlists.svelte.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
+vi.mock('$app/navigation', () => ({ goto: async () => {} }));
 const legacy = vi.hoisted(() => ({ list: [] as { id: string; title: string; trackIds: string[] }[], dropped: [] as string[][], settled: Promise.resolve() }));
 vi.mock('./saved.svelte.js', () => ({
 	saved: { sync() {}, settled: () => legacy.settled, get legacyPlaylists() { return legacy.list; }, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
@@ -227,6 +228,117 @@ it.each<[string, () => Promise<Response>, (store: typeof memberPlaylists) => Pro
 	expect(calls()).toHaveLength(2);
 	expect(await toasts()).toEqual([]);
 	expect(store.status).toBe('idle');
+});
+
+const theirs = async () => Response.json({ folders: [], playlists: [row('b', 'Theirs')] });
+it.each<[string, (store: typeof memberPlaylists) => Promise<unknown>]>([
+	['a rename and a copy', (store) => Promise.all([store.update('a', { name: 'Mix 2' }), store.duplicate('a')])],
+	['a removed song and a new order', (store) => Promise.all([store.removeTrack('a', MBID(1)), store.reorderTracks('a', [MBID(3), MBID(2)])])],
+	['a new playlist and a rename', (store) => Promise.all([store.create(), store.update('a', { name: 'Mix 2' })])],
+	['a new folder and a cover', (store) => Promise.all([store.createFolder('Folder'), store.setCover('a', null)])]
+])('sends neither %s when another account signed in first', async (_, edit) => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockImplementation(theirs);
+	switchAccount(false);
+	await edit(store);
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	expect(await toasts()).toEqual([]);
+	expect(store).toMatchObject({ status: 'idle', playlists: [], folders: [] });
+	expect(store.tracksOf('a')).toBeUndefined();
+	await store.load();
+	fetchMock.mockImplementation(async () => new Response(null, { status: 204 }));
+	expect(await store.reorderTracks('b', [MBID(2), MBID(1)])).toBe(true);
+	expect(calls().slice(2)).toEqual(['PUT /v1/me/playlists/b/tracks/order']);
+});
+
+it.each<[string, (store: typeof memberPlaylists) => Promise<() => unknown>]>([
+	['playlist menu', async (store) => (await import('./playlist-menu.js')).playlistActions(store.get('a')!).find(({ label }) => label === 'Make public')!.run!],
+	['folder menu', async () => {
+		const { createPlaylistAndOpen } = await import('./playlist-menu.js');
+		return () => createPlaylistAndOpen('f');
+	}]
+])('sends nothing from a %s left open by the account before', async (_, open) => {
+	const store = await loaded([row('a', 'Mix')], [{ id: 'f', name: 'Folder' }]);
+	const choose = await open(store);
+	fetchMock.mockImplementation(theirs);
+	switchAccount();
+	await store.load();
+	await choose();
+	await turn();
+	expect(calls()).toEqual(['GET /v1/me/playlists', 'GET /v1/me/playlists']);
+	expect(store.playlists.map(({ name }) => name)).toEqual(['Theirs']);
+});
+
+it('closes an open playlist dialog when another account signs in', async () => {
+	await loaded();
+	const { playlistDialogs } = await import('./playlist-dialogs.svelte.js');
+	(await import('./playlist-menu.js')).createFolder();
+	expect(playlistDialogs.request?.kind).toBe('folder');
+	switchAccount();
+	expect(playlistDialogs.request).toBeNull();
+});
+
+it('makes no playlist from the Liked Songs of the account before', async () => {
+	fetchMock.mockImplementationOnce(lost);
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js'), { playlistFromLiked } = await import('./playlist-menu.js');
+	await store.load();
+	fetchMock.mockImplementationOnce(hanging);
+	const made = playlistFromLiked([MBID(1)]);
+	await turn();
+	fetchMock.mockImplementation(theirs);
+	switchAccount();
+	await made;
+	expect(calls()).toEqual(['GET /v1/me/playlists', 'GET /v1/me/playlists']);
+	await store.load();
+	fetchMock.mockImplementation(async () => Response.json(row('c', 'Liked Songs'), { status: 201 }));
+	await playlistFromLiked([MBID(2)]);
+	expect(bodyOf(3)).toEqual({ name: 'Liked Songs', track_mbids: [MBID(2)] });
+});
+
+it.each(['starts', 'asks for songs', 'saves the new order', 'is done'])('says nothing more about an Enhance when another account signs in as it %s', async (moment) => {
+	const store = await loaded([row('a', 'Mix')]), song = { mbid: MBID(2), track_id: MBID(2), title: 'Song', artist: 'Artist', available: true };
+	fetchMock.mockImplementation(async (url: string, { method = 'GET' }: RequestInit) => {
+		if (moment === (url.includes('/v1/radio') ? 'asks for songs' : method === 'PUT' && 'saves the new order')) switchAccount();
+		if (method !== 'GET') return new Response(null, { status: 204 });
+		return Response.json(url.includes('/v1/radio') ? { items: [song] } : { ...row('a', 'Mix'), track_mbids: [MBID(1)], folders: [], playlists: [row('a', 'Mix')] });
+	});
+	await store.read('a');
+	await import('../catalogue/radio.js');
+	(await import('../catalogue/radio-actions.js')).enhanceAction('a').run!();
+	const said = async () => (await toasts()).filter(({ message }) => message !== 'Added to Mix');
+	if (moment === 'is done') await vi.waitFor(async () => expect(await said()).toMatchObject([{ message: 'Enhanced with 1 song.' }]));
+	if (moment === 'is done' || moment === 'starts') switchAccount();
+	await vi.waitFor(() => expect(store.status).toBe('idle'));
+	await turn();
+	const before = await said(), sent = calls().length;
+	fetchMock.mockImplementation(theirs);
+	await store.load();
+	before[0]?.action?.run();
+	await turn();
+	expect(before).toHaveLength(moment === 'is done' ? 1 : 0);
+	expect(await said()).toEqual(before);
+	expect(calls().slice(sent)).toEqual(['GET /v1/me/playlists']);
+	if (moment === 'starts') expect(sent).toBe(2);
+});
+
+it('reads no suggestions for the account before, but opens a playlist the new one asks for', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	switchAccount(false);
+	await expect(store.recommendations('a')).rejects.toThrow();
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	fetchMock.mockResolvedValueOnce(Response.json({ ...row('b', 'Theirs'), track_mbids: [] }));
+	expect((await store.read('b'))?.playlist.name).toBe('Theirs');
+});
+
+it('stops waiting for an edit when the reader leaves the playlist', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockImplementationOnce(hanging);
+	void store.update('a', { name: 'Mix 2' });
+	const reader = new AbortController(), read = store.read('a', reader.signal);
+	await turn();
+	reader.abort();
+	await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+	expect(calls()).toEqual(['GET /v1/me/playlists', 'PATCH /v1/me/playlists/a']);
 });
 
 it('keeps one account’s device-local playlists out of the next account', async () => {
