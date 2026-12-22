@@ -29,6 +29,21 @@ Ten jumps in one play, one second apart:
 
 A listener who jumps once and stays ten seconds fetches between 3% more and 15% less than today. That takes 7 requests instead of 2.4 to 2.8.
 
+## The browser's own player
+
+The protected player is off by default in production. Members use the browser's `<audio>` element. CI measured it in Chromium 159, with 8 jumps in a 4 minute, 35.3 MB synthetic FLAC over a local link held to 20 Mbps and 120 ms to the first byte.
+
+| | No seek table in the file | Seek table every 10 seconds |
+| --- | --- | --- |
+| Bytes received until sound, mean | 991 KB | 1,429 KB |
+| Bytes received until sound, range | 372 to 1,758 KB | 654 to 2,077 KB |
+| Requests per jump | 5 to 15 | 0 or 1 |
+| Median wait for sound | 1,100 ms | 601 ms |
+| Longest wait for sound | 2,318 ms | 952 ms |
+| Sound heard after the target | 1 to 26 ms | 1 to 17 ms |
+
+The left channel of the file counts hundredths of a second, so the sound itself names its position. Each reading covers 23 ms of audio. This is one run of 8 jumps on a shared CI machine, so treat the waits as rough. The file differs from the tracks above, so don't compare the two tables closely.
+
 ## Why 100 times is out of reach
 
 - **A jump is one 10 second piece.** One hundredth of it is 100 ms of audio.
@@ -73,7 +88,7 @@ node --no-warnings run.mjs --candidate --mbps 10 --first-byte-ms 260
 node --no-warnings run.mjs --admit-ms 20
 ```
 
-Repeat runs print the same numbers, because one virtual clock drives the timers, the network and the audio thread. `results/` holds every jump.
+Repeat runs print the same numbers, because one virtual clock drives the timers, the network and the audio thread. `results/` holds every jump, including the browser's own player in `default-player.jsonl`.
 
 `parity.mjs` checks the piece ranges, sealed sizes, storage reads and pacing in `server.mjs` against the Rust crates. All 67 comparisons match.
 
@@ -81,6 +96,20 @@ Repeat runs print the same numbers, because one virtual clock drives the timers,
 cp ../../Cargo.lock parity/
 cargo build --manifest-path parity/Cargo.toml
 node parity.mjs parity/target/debug/seek-cost-parity
+```
+
+To measure the browser's own player, save this as `apps/web/tests/seek-cost.spec.ts` and run `pnpm --dir apps/web test:e2e seek-cost`. The spec isn't kept, because it measures and checks nothing.
+
+```ts
+import { test } from '@playwright/test';
+
+test('measure what a seek costs in the default player', async ({ browser }) => {
+	test.setTimeout(900_000);
+	const script = '../../../tests/experiment-2/default-player.mjs';
+	const { measureDefaultPlayer } = await import(script);
+	const rows: unknown[] = await measureDefaultPlayer(() => browser.newPage(), [150, 60, 200, 30, 120, 215, 95, 45]);
+	for (const row of rows) console.log(JSON.stringify(row));
+});
 ```
 
 To run the existing player tests on the prototype, apply the patch, test and undo it. All 934 pass.
