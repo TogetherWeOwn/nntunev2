@@ -167,7 +167,7 @@
 		: [...radio, ...(playlist?.is_public !== false ? [{ label: 'Copy link', run: () => void copyLink() }] : [])]);
 
 	const summary = $derived(rowsSummary(rows));
-	const visibility = $derived(own ? playlist?.leaving ?? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
+	const visibility = $derived(own ? playlist?.pending ?? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
 </script>
 
 <svelte:head><title>{playlist ? `${playlist.name} — NNTune` : 'Playlist — NNTune'}</title></svelte:head>

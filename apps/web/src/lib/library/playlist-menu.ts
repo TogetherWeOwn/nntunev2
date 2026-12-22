@@ -87,14 +87,16 @@ async function copyLink(id: string) {
 }
 
 export function playlistActions(playlist: PlaylistSummary): MenuAction[] {
-	const { id, is_public } = playlist;
+	const { id, is_public, pending } = playlist;
+	const make = (is_public: boolean, hint?: string): MenuAction =>
+		({ label: is_public ? 'Make public' : 'Make private', hint, run: () => void memberPlaylists.update(id, { is_public }) });
+	const access = pending ? [make(false), make(true)] : is_public
+		? [make(false, 'Public now. Any NNTune member with the link can open it.'), { label: 'Copy link', run: () => void copyLink(id) }]
+		: [make(true, 'Private now. Only you can open it.')];
 	return [
 		{ label: 'Edit details', run: () => playlistDialogs.edit(id) },
 		{ label: 'Duplicate', run: () => void memberPlaylists.duplicate(id, (copy) => pushToast(`Made ${copy.name}`, view(copy))) },
-		is_public
-			? { label: 'Make private', hint: 'Public now. Any NNTune member with the link can open it.', run: () => void memberPlaylists.update(id, { is_public: false }) }
-			: { label: 'Make public', hint: 'Private now. Only you can open it.', run: () => void memberPlaylists.update(id, { is_public: true }) },
-		...(is_public ? [{ label: 'Copy link', run: () => void copyLink(id) }] : []),
+		...access,
 		folderAction(playlist),
 		...tasteExclusionActions('playlist', id),
 		{ label: 'Delete', destructive: true, run: () => playlistDialogs.remove(id, () => leavePlaylist(id)) }
