@@ -16,8 +16,10 @@ WITH releases AS (
     LEFT JOIN mb_release_group_info gi ON gi.release_group_mbid = g.mbid
     LEFT JOIN mb_release_info i ON i.release_mbid = r.mbid
     LEFT JOIN mb_release_barcode b ON b.release_mbid = r.mbid
-    WHERE r.artist_mbid = $1::text::uuid AND g.type IN ('Album', 'EP', 'Single')
-      AND COALESCE(gi.secondary_types, 0) & (4 | 8 | 16 | 512 | 1024 | 2048) = 0
+    WHERE r.artist_mbid = $1::text::uuid
+      AND ($2::text[] IS NOT NULL
+           OR (g.type IN ('Album', 'EP', 'Single')
+               AND COALESCE(gi.secondary_types, 0) & (4 | 8 | 16 | 512 | 1024 | 2048) = 0))
 ),
 distribution AS (
     SELECT gid, bool_or(barcoded) AS barcoded, count(DISTINCT country) AS territories,
@@ -36,8 +38,17 @@ cards AS (
     SELECT DISTINCT ON (r.gid, r.variant) r.*,
            CASE WHEN r.variant IS NULL AND NOT live THEN first_release_date ELSE release_date END AS issued
     FROM releases r JOIN distribution d USING (gid)
+    -- The archive screen guesses which releases are official. It never hides one
+    -- the caller can play.
     WHERE CASE WHEN $2::text[] IS NULL
           THEN EXISTS (SELECT FROM mb_track t WHERE t.release_mbid = r.mbid)
+               AND (r.variant IS NULL OR r.barcoded OR r.labelled)
+               AND ((d.worldwide AND (NOT live OR d.barcoded OR d.pressings > 1))
+                    OR (d.barcoded AND d.territories >= 2)
+                    OR (NOT EXISTS (SELECT FROM distribution WHERE worldwide)
+                        AND (d.barcoded OR (NOT live AND NOT compilation)))
+                    OR EXISTS (SELECT FROM mb_track t JOIN mb_recording_isrc i USING (recording_mbid)
+                               WHERE t.release_mbid = r.mbid))
           ELSE EXISTS (SELECT FROM mb_track t JOIN audio p USING (recording_mbid)
                        WHERE t.release_mbid = r.mbid
                          AND (p.source = r.mbid OR p.gid IS DISTINCT FROM r.gid
@@ -45,13 +56,6 @@ cards AS (
                                   ARRAY(SELECT recording_mbid FROM mb_track WHERE release_mbid = p.source ORDER BY medium_no, track_no)
                                 = ARRAY(SELECT recording_mbid FROM mb_track WHERE release_mbid = r.mbid ORDER BY medium_no, track_no))))
           END
-      AND (r.variant IS NULL OR r.barcoded OR r.labelled)
-      AND ((d.worldwide AND (NOT live OR d.barcoded OR d.pressings > 1))
-           OR (d.barcoded AND d.territories >= 2)
-           OR (NOT EXISTS (SELECT FROM distribution WHERE worldwide)
-               AND (d.barcoded OR (NOT live AND NOT compilation)))
-           OR EXISTS (SELECT FROM mb_track t JOIN mb_recording_isrc i USING (recording_mbid)
-                      WHERE t.release_mbid = r.mbid))
     ORDER BY r.gid, r.variant, (r.live AND r.barcoded) DESC, r.year, r.release_date, r.barcoded DESC, r.mbid
 ),
 kept AS (

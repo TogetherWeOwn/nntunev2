@@ -192,7 +192,27 @@ fn candidate(
     }
 }
 
+impl ArtistAlbum {
+    fn same_card(&self, other: &Self) -> bool {
+        self.hit.mbid == other.hit.mbid
+            && self.original == other.original
+            && (self.original || self.hit.title.to_lowercase() == other.hit.title.to_lowercase())
+    }
+}
+
 impl ArtistPage {
+    /// The shared page can't know what a caller plays, so it can screen out a
+    /// playable release or show a pressing that doesn't play.
+    pub fn keep_playable(&mut self, playable: Vec<ArtistAlbum>) {
+        for card in playable {
+            match self.albums.iter_mut().find(|shown| shown.same_card(&card)) {
+                Some(shown) => *shown = card,
+                None => self.albums.push(card),
+            }
+        }
+        self.albums.sort_by_key(|card| Reverse(card.hit.year));
+    }
+
     fn top_tracks(&self, available: &Playable) -> Vec<TrackHit> {
         let mut tracks = self.candidates.clone();
         tracks.iter_mut().for_each(|t| t.set_playable(available));

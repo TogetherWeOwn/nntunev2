@@ -148,6 +148,30 @@ test('keyboard browsing reaches a later edition and requests its missing song on
 	expect((await request).postDataJSON()).toEqual({ kind: 'release', mbid: deluxe.release_mbid });
 });
 
+for (const show of [true, false]) {
+	test(`the discography ${show ? 'offers Request for' : 'hides'} songs we don’t have when missing music is ${show ? 'shown' : 'hidden'}`, async ({ page, origin }) => {
+		await installCatalogueMocks(page);
+		const [held, missing] = albums;
+		const asked: string[] = [];
+		await page.route('**/v1/me/settings', route => route.fulfill({ json: { show_unavailable: show } }));
+		await page.route('**/v1/release-groups/**', route => {
+			const { pathname, searchParams } = new URL(route.request().url());
+			if (pathname.endsWith('/art')) return route.fallback();
+			const playableOnly = searchParams.get('playable') === '1';
+			asked.push(playableOnly ? 'playable' : 'all');
+			const album = [held.mbid, held.release_mbid].some(id => pathname.endsWith(id)) ? held : missing;
+			const rows = tracks.filter(row => row.release_mbid === album.release_mbid).map((row, i) => ({ ...row, available: album === held && i === 0 }));
+			return route.fulfill({ json: { album, versions: [], tracks: rows.filter(row => row.available || !playableOnly) } });
+		});
+		await page.goto(`${origin}?mbid=${artists[0].mbid}&discography`);
+		const songs = page.getByRole('list', { name: `${held.title} tracks` }).getByRole('listitem');
+		await expect(songs).toHaveCount(show ? 2 : 1);
+		await expect(page.getByText('No songs to show with your current settings.')).toHaveCount(show ? 0 : 1);
+		await expect(page.getByRole('button', { name: /^Request / })).toHaveCount(show ? 3 : 0);
+		expect(new Set(asked)).toEqual(new Set([show ? 'all' : 'playable']));
+	});
+}
+
 const devices = [
 	['desktop', { width: 1440, height: 900 }, 1, false], ['foldable', { width: 945, height: 900 }, 2, false], ['phone', { width: 390, height: 844 }, 2, true]
 ] as const;

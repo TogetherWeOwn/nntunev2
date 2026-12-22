@@ -1659,6 +1659,12 @@ async fn album_page_lists_each_edition_and_opens_the_one_asked_for() {
     }
 }
 
+const RELEASE_METADATA: &str = "CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
+     CREATE TEMP TABLE mb_release_group_info (release_group_mbid uuid PRIMARY KEY, first_release_date date, secondary_types smallint);
+     CREATE TEMP TABLE mb_release_barcode (release_mbid uuid PRIMARY KEY);
+     CREATE TEMP TABLE mb_release_label (release_mbid uuid PRIMARY KEY, label_mbid uuid);
+     CREATE TEMP TABLE mb_recording_isrc (recording_mbid uuid PRIMARY KEY);";
+
 #[tokio::test]
 async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
     const GROUP: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
@@ -1673,11 +1679,7 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
     const TWIN: &str = "88888888-8888-4888-8888-888888888888";
     const REORDERED: &str = "99999999-9999-4999-8999-999999999999";
     let seed = format!(
-            "CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
-             CREATE TEMP TABLE mb_release_group_info (release_group_mbid uuid PRIMARY KEY, first_release_date date, secondary_types smallint);
-             CREATE TEMP TABLE mb_release_barcode (release_mbid uuid PRIMARY KEY);
-             CREATE TEMP TABLE mb_release_label (release_mbid uuid PRIMARY KEY, label_mbid uuid);
-             CREATE TEMP TABLE mb_recording_isrc (recording_mbid uuid PRIMARY KEY);
+            "{RELEASE_METADATA}
              INSERT INTO mb_artist (mbid, name) VALUES ('{SNAPSHOT_ARTIST}', 'Artist');
              INSERT INTO mb_release_group VALUES ('{GROUP}', 'Album', 'Album', '{SNAPSHOT_ARTIST}'),
                  ('{NEWER_GROUP}', 'Newer', 'Album', '{SNAPSHOT_ARTIST}'),
@@ -1693,7 +1695,7 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
              INSERT INTO mb_release_group_info SELECT mbid, '2021-01-01', 32 FROM mb_release_group WHERE name LIKE 'Concert %';
              INSERT INTO mb_release (mbid, title, year, artist_mbid, release_group_mbid)
                  SELECT mbid, name, 2021, artist_mbid, mbid FROM mb_release_group WHERE name LIKE 'Concert %';
-             INSERT INTO mb_track SELECT mbid, '{RECORDING}', 1, 1 FROM mb_release;
+             INSERT INTO mb_track SELECT mbid, mbid, 1, 1 FROM mb_release;
              INSERT INTO mb_release (mbid, title, year, artist_mbid, release_group_mbid) VALUES
                  ('{RELEASE}', 'Album', 2000, '{SNAPSHOT_ARTIST}', '{GROUP}'),
                  ('{PRESSING}', 'Album', 2000, '{SNAPSHOT_ARTIST}', '{GROUP}'),
@@ -1794,13 +1796,132 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
     };
     assert_eq!(opened(BONUS, Some(DELUXE)).await, [DELUXE]);
     assert_eq!(opened(BONUS, Some(TWIN)).await, [DELUXE]);
-    assert!(opened(BONUS, Some(REORDERED)).await.is_empty());
+    assert_eq!(opened(BONUS, Some(REORDERED)).await, [REORDERED]);
     // The compilation can use an outside copy, but the original cannot borrow from its deluxe.
     assert_eq!(opened(RECORDING, Some(DELUXE)).await, [HITS, DELUXE]);
     assert_eq!(opened(RECORDING, Some(RELEASE)).await, [HITS, PRESSING]);
     assert_eq!(opened(RECORDING, Some(UNDATED)).await, [HITS, UNDATED]);
     // A copy from outside the album plays on every edition of it.
     assert_eq!(opened(RECORDING, None).await, [HITS, DELUXE, PRESSING]);
+}
+
+#[tokio::test]
+async fn artist_page_keeps_a_card_for_every_release_that_plays() {
+    let id = |n: u32| format!("{n:08x}-0000-4000-8000-000000000000");
+    const DEMO: i16 = 512;
+    const LIVE: i16 = 32;
+    // Worldwide switches on the strictest screen for the artist's other releases.
+    let groups = [
+        (0x1, "Studio", "Album", 0),
+        (0x2, "Demo Tape", "Album", DEMO),
+        (0x3, "Live Night", "Album", LIVE),
+        (0x4, "Odd Release", "Other", 0),
+        (0x5, "Worldwide", "Single", 0),
+        (0x6, "Self Released", "Album", 0),
+    ];
+    // Release, group, title, year, country, whether it has a barcode and label, songs.
+    let releases: [(u32, u32, &str, i32, &str, bool, &[u32]); 10] = [
+        (0x11, 0x1, "Studio", 1991, "US", true, &[1, 2]),
+        (0x12, 0x1, "Studio", 1991, "GB", true, &[1, 2]),
+        (0x13, 0x1, "Studio", 2009, "GB", true, &[1, 2]),
+        (
+            0x14,
+            0x1,
+            "Studio (Deluxe Edition)",
+            2011,
+            "GB",
+            true,
+            &[1, 2, 3],
+        ),
+        (
+            0x15,
+            0x1,
+            "Studio (Tour Edition)",
+            2012,
+            "GB",
+            false,
+            &[1, 2, 4],
+        ),
+        (0x21, 0x2, "Demo Tape", 1990, "", false, &[21]),
+        (0x31, 0x3, "Live Night", 2001, "", false, &[31]),
+        (0x41, 0x4, "Odd Release", 2005, "GB", true, &[41]),
+        (0x51, 0x5, "Worldwide", 2015, "XW", true, &[51]),
+        (0x61, 0x6, "Self Released", 2003, "", false, &[61]),
+    ];
+    let mut seed = format!(
+        "{RELEASE_METADATA} INSERT INTO mb_artist (mbid, name) VALUES ('{SNAPSHOT_ARTIST}', 'Artist');"
+    );
+    for (group, name, kind, secondary) in groups {
+        let group = id(group);
+        seed += &format!(
+            "INSERT INTO mb_release_group VALUES ('{group}', '{name}', '{kind}', '{SNAPSHOT_ARTIST}');
+             INSERT INTO mb_release_group_info VALUES ('{group}', NULL, {secondary});"
+        );
+    }
+    for (release, group, title, year, country, published, songs) in releases {
+        let (release, group) = (id(release), id(group));
+        seed += &format!(
+            "INSERT INTO mb_release (mbid, title, year, artist_mbid, release_group_mbid)
+                 VALUES ('{release}', '{title}', {year}, '{SNAPSHOT_ARTIST}', '{group}');
+             INSERT INTO mb_release_info (release_mbid, country) VALUES ('{release}', NULLIF('{country}', ''));"
+        );
+        if published {
+            seed += &format!(
+                "INSERT INTO mb_release_barcode VALUES ('{release}');
+                 INSERT INTO mb_release_label VALUES ('{release}', '{OTHER_RELEASE}');"
+            );
+        }
+        for (i, song) in songs.iter().enumerate() {
+            let (song, track_no) = (id(0xf000 + song), i + 1);
+            seed += &format!(
+                "INSERT INTO mb_recording VALUES ('{song}', 'Song', 1) ON CONFLICT DO NOTHING;
+                 INSERT INTO mb_track VALUES ('{release}', '{song}', 1, {track_no});"
+            );
+        }
+    }
+    let read = async |kind: Kind, mbid: &str, playable: &Playable| {
+        let mirror = mirror_client().await;
+        mirror.batch_execute(&seed).await.unwrap();
+        let store = catalogue_store_for_postgres_test(
+            client(false).await,
+            true,
+            Ok(mirror),
+            Default::default(),
+        );
+        let page = store.catalogue_page(kind, mbid, Some(playable)).await;
+        page.unwrap().unwrap().render(
+            playable,
+            &Default::default(),
+            true,
+            &Default::default(),
+            &Default::default(),
+        )
+    };
+    for (case, song, release) in [
+        ("only on the deluxe", 3, 0x14),
+        ("shared, held on the deluxe", 1, 0x14),
+        ("shared, held on the original", 1, 0x11),
+        ("shared, held on the remaster", 1, 0x13),
+        ("unlabelled tour edition", 4, 0x15),
+        ("demo", 21, 0x21),
+        ("live without a barcode", 31, 0x31),
+        ("type Other", 41, 0x41),
+        ("album without a barcode or country", 61, 0x61),
+    ] {
+        let (song, release) = (id(0xf000 + song), id(release));
+        let audio = Audio {
+            release: Some(release.clone()),
+            track_id: None,
+        };
+        let playable = Playable::from_iter([(song.clone(), audio)]);
+        let artist = read(Kind::Artist, SNAPSHOT_ARTIST, &playable).await;
+        let cards = artist["albums"].as_array().unwrap().iter();
+        let cards: Vec<_> = cards.map(|card| card["release_mbid"].clone()).collect();
+        assert_eq!(cards, [release.as_str()], "{case}");
+        let album = read(Kind::ReleaseGroup, &release, &playable).await;
+        assert_eq!(album["album"]["release_mbid"], release, "{case}");
+        assert_eq!(album["tracks"][0]["mbid"], song, "{case}");
+    }
 }
 
 #[tokio::test]

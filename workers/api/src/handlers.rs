@@ -5957,7 +5957,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    use crate::catalogue_detail::Kind;
+    use crate::catalogue_detail::{Kind, Page};
     let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
         Ok(user_id) => user_id,
         Err(resp) => return resp,
@@ -5978,31 +5978,43 @@ where
         _ => return validation_failed("invalid query"),
     };
     let wanted = wanted && bearer.is_none();
-    let mut only = None;
-    if wanted && kind == Kind::Artist && browser_playback_policy(ctx.store, ctx.cfg).is_some() {
+    let mut playable = None;
+    if kind == Kind::Artist
+        && bearer.is_none()
+        && browser_playback_policy(ctx.store, ctx.cfg).is_some()
+    {
         let Ok(recordings) = ctx.store.artist_recordings(mbid).await else {
             return unavailable();
         };
         let asked: Vec<&str> = recordings.iter().map(String::as_str).collect();
-        only = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&asked)).await {
-            Ok(only) => only,
+        playable = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&asked)).await {
+            Ok(playable) => playable,
             Err(_) => return unavailable(),
         };
     }
-    let mut page = match ctx.store.catalogue_page(kind, mbid, only.as_ref()).await {
+    let only = playable.as_ref().filter(|_| wanted);
+    let mut page = match ctx.store.catalogue_page(kind, mbid, only).await {
         Ok(Some(page)) => page,
         Ok(None) => return not_found(),
         Err(_) => return unavailable(),
     };
+    let held = playable.as_ref().filter(|held| !wanted && !held.is_empty());
+    if let (Page::Artist(shown), Some(held)) = (&mut page, held) {
+        match ctx.store.catalogue_page(kind, mbid, Some(held)).await {
+            Ok(Some(Page::Artist(own))) => shown.keep_playable(own.albums),
+            Ok(_) => {}
+            Err(_) => return unavailable(),
+        }
+    }
     if wanted && kind == Kind::ReleaseGroup {
-        only = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&page.recordings())).await
-        {
-            Ok(only) => only,
+        let asked = page.recordings();
+        playable = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&asked)).await {
+            Ok(playable) => playable,
             Err(_) => return unavailable(),
         };
     }
-    let playable_only = only.is_some();
-    let available = match only {
+    let playable_only = wanted && playable.is_some();
+    let available = match playable {
         Some(available) => available,
         None => {
             let recordings = page.recordings();
@@ -11012,6 +11024,7 @@ pub(crate) mod tests {
         lyrics_hits: RefCell<Vec<crate::lyrics_search::LyricsHit>>,
         explicit: RefCell<HashMap<String, Option<bool>>>,
         detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
+        playable_page: RefCell<Option<crate::catalogue_detail::Page>>,
         group_pages: RefCell<Vec<crate::catalogue_detail::AlbumPage>>,
         artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::About>>,
         artist_pick_page: RefCell<Option<crate::catalogue_artist_extras::PickCandidates>>,
@@ -13642,7 +13655,12 @@ pub(crate) mod tests {
             self.catalogue_only
                 .borrow_mut()
                 .push(only.map(|p| p.recordings().cloned().collect()));
-            Ok(self.detail_page.borrow().clone())
+            let playable = self
+                .playable_page
+                .borrow()
+                .clone()
+                .filter(|_| only.is_some());
+            Ok(playable.or_else(|| self.detail_page.borrow().clone()))
         }
         async fn group_editions(
             &self,
@@ -33068,6 +33086,85 @@ pub(crate) mod tests {
                 "{missing}"
             );
         }
+    }
+
+    #[test]
+    fn the_artist_page_keeps_playable_releases_when_missing_music_is_shown() {
+        use crate::catalogue_detail::{ArtistAlbum, ArtistPage, Page};
+        let mut h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        let cookie = magic_login(&h, "a@example.com");
+        let (artist, recording) = paged_ids(0xa1);
+        let page = |cards: &[(&str, &str, Option<i16>, bool)]| {
+            Page::Artist(ArtistPage {
+                artist: crate::catalogue_search::ArtistHit {
+                    mbid: artist.clone(),
+                    name: "Artist".into(),
+                    r#type: None,
+                    country: None,
+                },
+                albums: (cards.iter())
+                    .map(|&(group, release, year, original)| ArtistAlbum {
+                        hit: crate::catalogue_search::AlbumHit {
+                            mbid: group.into(),
+                            title: if original { group } else { "Studio (Deluxe)" }.into(),
+                            r#type: None,
+                            year,
+                            artist_mbid: None,
+                            artist: None,
+                            art_url: String::new(),
+                        },
+                        release_mbid: release.into(),
+                        track_count: 1,
+                        reissue: false,
+                        original,
+                    })
+                    .collect(),
+                candidates: Vec::new(),
+                pool: Vec::new(),
+            })
+        };
+        *h.store.detail_page.borrow_mut() = Some(page(&[
+            ("single", "missing", Some(2015), true),
+            ("studio", "deluxe", Some(2011), false),
+            ("studio", "first", Some(1991), true),
+        ]));
+        *h.store.playable_page.borrow_mut() = Some(page(&[
+            ("studio", "remaster", Some(2009), true),
+            ("demo", "tape", Some(1990), true),
+            ("live", "undated", None, true),
+        ]));
+        h.store
+            .artist_recordings
+            .borrow_mut()
+            .insert(artist.clone(), vec![recording.clone()]);
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(
+            &serde_json::json!({"owner_user_id": "u1", "invite_ids": [1], "expires_at": NOW + 3600})
+                .to_string(),
+        );
+        h.store.browser_playback_armed.set(true);
+        let shown = |query: &str| -> Vec<String> {
+            let path = format!("/v1/artists/{artist}{query}");
+            let resp = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
+            assert_eq!(resp.status, 200, "{}", resp.body);
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            (body["albums"].as_array().unwrap().iter())
+                .map(|card| card["release_mbid"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(shown(""), ["missing", "deluxe", "first"]);
+        h.store.browser_playable.borrow_mut().push((
+            recording,
+            crate::catalogue::Audio {
+                release: None,
+                track_id: None,
+            },
+        ));
+        assert_eq!(
+            shown(""),
+            ["missing", "deluxe", "remaster", "tape", "undated"]
+        );
+        assert_eq!(shown("?playable=1"), ["remaster", "tape", "undated"]);
     }
 
     #[test]
