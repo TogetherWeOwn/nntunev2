@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test as base, type Page } from '@playwright/test';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { mkdir } from 'node:fs/promises';
+import { AUTH_GENERATION_KEY, AUTH_LOCK } from '../../src/lib/auth-fence.js';
 import { daylist, emptyDaylist, installCatalogueMocks } from '../fixtures/catalogue-mocks.js';
 import { installPlaylistMocks } from '../fixtures/playlist-mocks.js';
 import { withIsolatedViteFixture } from '../vite-fixture.helpers.js';
@@ -31,10 +32,11 @@ const failure = (status: number) => ({ status, headers: { 'x-request-id': '01234
 
 async function open(page: Page, origin: string, reply?: object | number) {
 	await installCatalogueMocks(page);
-	await installPlaylistMocks(page);
+	const api = await installPlaylistMocks(page);
 	if (typeof reply === 'number') await page.route('**/v1/me/daylist**', (route) => route.fulfill(failure(reply)));
 	else if (reply) await page.route('**/v1/me/daylist**', (route) => route.fulfill({ json: reply }));
 	await page.goto(origin);
+	return api;
 }
 
 const settle = (page: Page) => page.evaluate(async () => {
@@ -58,6 +60,40 @@ test('the Daylist asks for the local UTC offset, lists its songs and saves them 
 	await expect(page.getByRole('button', { name: 'Save as playlist' })).toHaveCount(0);
 	const { violations } = await new AxeBuilder({ page }).analyze();
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
+});
+
+/** Signs in as another member from a second tab, whose Daylist has the same slot and title but other songs. */
+async function changeAccount(page: Page, origin: string) {
+	const next = { ...daylist, tracks: daylist.tracks.slice(0, 5).reverse() };
+	await page.route('**/v1/me/daylist**', (route) => route.fulfill({ json: next }));
+	const other = await page.context().newPage();
+	await other.route('**/other-tab', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+	await other.goto(`${origin}/other-tab`);
+	await other.evaluate(([lock, key]) => navigator.locks.request(lock!, () => localStorage.setItem(key!, 'next')), [AUTH_LOCK, AUTH_GENERATION_KEY]);
+	return next.tracks.map(({ mbid }) => mbid);
+}
+
+test('a sign-in in another tab replaces the Daylist, and Save saves the new one in order', async ({ page, origin }) => {
+	const api = await open(page, origin);
+	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	await expect(page.getByRole('link', { name: 'View playlist' })).toBeVisible();
+	const next = await changeAccount(page, origin);
+	await expect(page.getByText(`${next.length} songs`)).toBeVisible();
+	await expect(page.getByRole('link', { name: 'View playlist' })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	await expect(page.getByRole('link', { name: 'View playlist' })).toBeVisible();
+	expect([...api.playlists.values()].map((row) => row.track_mbids)).toEqual([daylist.tracks.map(({ mbid }) => mbid), next]);
+});
+
+test('Save on a Daylist from before a sign-in in another tab saves nothing', async ({ page, origin }) => {
+	// The other tab's storage event has not arrived yet.
+	await page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
+	const api = await open(page, origin);
+	await expect(page.getByText(`${daylist.tracks.length} songs`)).toBeVisible();
+	const next = await changeAccount(page, origin);
+	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	await expect(page.getByText(`${next.length} songs`)).toBeVisible();
+	expect(api.playlists.size).toBe(0);
 });
 
 test('no history says the Daylist is on its way and points at search', async ({ page, origin }) => {
