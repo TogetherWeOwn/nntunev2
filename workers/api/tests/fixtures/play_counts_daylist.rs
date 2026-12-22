@@ -74,6 +74,51 @@ fn pages_show_counts_that_cleared_the_threshold_and_survive_a_store_failure() {
     assert!(body["artist"].get("monthly_listeners").is_none());
 }
 
+#[test]
+fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() {
+    const ARTIST: &str = "bbbbbbbb-0000-4000-8000-000000000001";
+    let (h, cookie, _) = counts_harness();
+    h.store.browser_playable.borrow_mut().push((recording(1), crate::catalogue::Audio { release: None, track_id: Some("track-1".into()) }));
+    h.store.play_counts.replace(Some(crate::play_counts::Plays {
+        tracks: [("track-1".to_owned(), 7)].into(),
+        monthly_listeners: Some(5),
+    }));
+    // Pages as the cache stores them.
+    let cached = |release: &str, year: i16, songs: &[usize]| -> crate::catalogue_detail::Page {
+        let tracks: Vec<_> = songs.iter().map(|&n| serde_json::json!([recording(n), release, year])).collect();
+        let card = serde_json::json!({
+            "mbid": format!("group of {release}"), "title": release, "year": year, "art_url": "",
+            "release_mbid": release, "track_count": 1, "original": true,
+        });
+        serde_json::from_value(serde_json::json!({ "Artist": {
+            "artist": { "mbid": ARTIST, "name": "Artist" }, "albums": [card], "tracks": tracks, "pool": null,
+        } })).unwrap()
+    };
+    h.store.detail_page.replace(Some(cached("missing", 2015, &[2, 1])));
+    h.store.playable_page.replace(Some(cached("held", 1990, &[1])));
+    let check = |case: &str, query: &str, cards: &[&str]| {
+        let response = routed_get(&h, &cookie, &format!("/v1/artists/{ARTIST}{query}"));
+        assert_eq!(response.status, 200, "{case}: {}", response.body);
+        let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        let song = &body["top_tracks"][0];
+        assert_eq!((song["mbid"].as_str(), song["track_id"].as_str(), song["plays"].as_i64()), (Some(recording(1).as_str()), Some("track-1"), Some(7)), "{case}");
+        assert_eq!(body["artist"]["monthly_listeners"], 5, "{case}");
+        let shown: Vec<_> = body["albums"].as_array().unwrap().iter().map(|card| card["release_mbid"].as_str().unwrap()).collect();
+        assert_eq!(shown, cards, "{case}");
+    };
+    let list = |songs: Vec<String>| h.store.artist_recordings.borrow_mut().insert(ARTIST.into(), songs);
+    list(vec![recording(1), recording(2)]);
+    check("missing music hidden", "?playable=1", &["held"]);
+    check("missing music shown", "", &["missing", "held"]);
+    // The list is capped and cached apart from the page.
+    list(vec![recording(9)]);
+    check("the list lacks the song", "", &["missing", "held"]);
+    h.store.artist_failures.borrow_mut().insert(ARTIST.into());
+    check("the list cannot be read", "", &["missing", "held"]);
+    h.store.playable_page_fails.set(true);
+    check("the playable cards cannot be read", "", &["missing"]);
+}
+
 fn seed_daylist(h: &Harness, listened: std::ops::RangeInclusive<usize>) {
     for n in listened {
         let artist = format!("cccccccc-0000-4000-8000-{:012}", n.min(10).div_ceil(2));
