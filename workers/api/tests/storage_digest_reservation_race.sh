@@ -111,6 +111,32 @@ tests_dir="$(dirname -- "${BASH_SOURCE[0]}")"
 psql_run -v storage_digest_claim_lookup_sql="$(<"$tests_dir/../src/storage_digest_claim_lookup.sql")" \
   -v storage_digest_read_lookup_sql="$(<"$tests_dir/../src/storage_digest_read_lookup.sql")" \
   -f "$tests_dir/fixtures/storage_digest_reference.sql"
+
+wait_for_marker() {
+  for _ in {1..100}; do
+    if [[ -e "$1" ]]; then return 0; fi
+    sleep 0.1
+  done
+  printf 'race did not reach %s\n' "${1#"$dir"/}" >&2
+  return 1
+}
+
+coproc RACE_MONITOR { PGAPPNAME=race_monitor psql_run -At; }
+monitor_pid=$RACE_MONITOR_PID
+monitor() {
+  printf '%s;\n' "$1" >&"${RACE_MONITOR[1]}"
+  read -r -t 10 -u "${RACE_MONITOR[0]}" answer || { printf 'race monitor did not answer: %s\n' "$1" >&2; exit 1; }
+}
+wait_for_answer() {
+  for _ in {1..100}; do
+    monitor "$2"
+    if [[ "$answer" == "$1" ]]; then return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
+
+waiting_sql="SELECT count(*) FROM pg_stat_activity c JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(c.pid)) WHERE c.application_name='digest_ref_contender' AND h.application_name='digest_ref_holder' AND c.wait_event='transactionid'"
 for scenario in '11 false COMMIT f - 11' '11 false COMMIT f - 12' \
   '11 false ROLLBACK f - 12' '11 false ROLLBACK t - 12' '9 false COMMIT f false' '10 true COMMIT f true' \
   '11 false ROLLBACK t true' '12 true ROLLBACK t false' '9 detach COMMIT f false' '12 detach ROLLBACK t false'; do
@@ -124,8 +150,6 @@ for scenario in '11 false COMMIT f - 11' '11 false COMMIT f - 12' \
   if [[ -n "$other" ]]; then
     holder_query="SELECT public.digest_ref_fixture($id, false)"
     duration='1 minute'; [[ "$finish" != ROLLBACK || "$expected" != f ]] || duration='8 seconds'
-    deadline="$(psql_run -Atc "SELECT clock_timestamp() + interval '$duration'")"
-    query="SELECT public.digest_ref_fixture($other, false, '', '$object', '$deadline')"
   elif [[ "$deleting" == detach ]]; then
     holder_query="SELECT 1 FROM public.storage_validated_digest_winners WHERE object_id='$object' FOR UPDATE"
     query="SELECT * FROM public.digest_read_lookup_fixture($id, clock_timestamp() + interval '5 minutes')"
@@ -143,28 +167,40 @@ for scenario in '11 false COMMIT f - 11' '11 false COMMIT f - 12' \
   else
     holder_query="$lookup"; query="$delete"; holder_expected="$pins"
   fi
-  mkfifo "$dir/ref-$scenario"; exec 3<>"$dir/ref-$scenario"
-  PGAPPNAME=digest_ref_holder psql_run -At <"$dir/ref-$scenario" >"$dir/ref-holder" & holder=$!
-  printf "BEGIN ISOLATION LEVEL READ COMMITTED; %s;\n\\! touch '%s/ready-%s'\n" "$holder_query" "$dir" "$scenario" >&3
-  for _ in {1..100}; do [[ -e "$dir/ready-$scenario" ]] && break; sleep 0.1; done
-  [[ -e "$dir/ready-$scenario" ]] || exit 1
-  PGAPPNAME=digest_ref_contender psql_run -Atc "$query" >"$dir/ref-contender" & contender=$!
-  blocked=0
-  for _ in {1..100}; do
-    if [[ "$(psql_run -Atc "SELECT count(*) FROM pg_stat_activity c JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(c.pid)) WHERE c.application_name='digest_ref_contender' AND h.application_name='digest_ref_holder' AND c.wait_event='transactionid' AND clock_timestamp() < '$deadline'")" == 1 ]]; then blocked=1; break; fi
-    sleep 0.1
-  done
-  [[ "$blocked" == 1 ]] || { printf 'reference contender did not block before deadline: %s\n' "$scenario" >&2; exit 1; }
+  race="$dir/ref-$scenario"
+  mkdir -- "$race"
+  mkfifo "$race/holder-input" "$race/contender-input"
+  exec 3<>"$race/holder-input" 4<>"$race/contender-input"
+  PGAPPNAME=digest_ref_holder psql_run -At <"$race/holder-input" 3>&- 4>&- >"$race/holder" & holder=$!
+  PGAPPNAME=digest_ref_contender psql_run -At <"$race/contender-input" 3>&- 4>&- >"$race/contender" & contender=$!
+  printf "BEGIN ISOLATION LEVEL READ COMMITTED; %s;\n\\! touch '%s/holder-ready'\n" "$holder_query" "$race" >&3
+  printf "\\! touch '%s/contender-connected'\n" "$race" >&4
+  wait_for_marker "$race/holder-ready"
+  wait_for_marker "$race/contender-connected"
+  if [[ -n "$other" ]]; then
+    # Start the deadline only once every connection it times is open.
+    monitor "SELECT clock_timestamp() + interval '$duration'"
+    deadline="$answer"
+    query="SELECT public.digest_ref_fixture($other, false, '', '$object', '$deadline')"
+  fi
+  printf '%s;\n\\q\n' "$query" >&4; exec 4>&-
+  wait_for_answer 1 "$waiting_sql" || { printf 'reference contender did not wait on holder: %s\n' "$scenario" >&2; exit 1; }
+  monitor "SELECT clock_timestamp() < '$deadline'"
+  [[ "$answer" == t ]] || { printf 'reference contender did not block before deadline: %s\n' "$scenario" >&2; exit 1; }
   if [[ "$deleting" == detach ]]; then
     printf "%s\n" "SET LOCAL lock_timeout = '2s';
       WITH detached AS (DELETE FROM public.storage_validated_digest_references
                         WHERE reference_id='$object' AND object_id='$object' RETURNING 1)
       SELECT count(*) FROM detached;" >&3
   fi
-  if [[ -n "$other" && "$finish" == ROLLBACK && "$expected" == f ]]; then psql_run -c "SELECT pg_sleep_until('$deadline')" >/dev/null; fi
+  if [[ -n "$other" && "$finish" == ROLLBACK && "$expected" == f ]]; then
+    wait_for_answer t "SELECT clock_timestamp() >= '$deadline'" || { printf 'reference deadline did not pass while the contender waited\n' >&2; exit 1; }
+    monitor "$waiting_sql"
+    [[ "$answer" == 1 ]] || { printf 'reference contender stopped waiting before the holder finished: %s\n' "$scenario" >&2; exit 1; }
+  fi
   printf '%s;\n\\q\n' "$finish" >&3; exec 3>&-
   wait "$holder"; wait "$contender"
-  [[ "$(<"$dir/ref-holder")" == "$holder_expected" && "$(<"$dir/ref-contender")" == "$contender_expected" ]] || { printf 'unexpected reference race result: %s\n' "$scenario" >&2; exit 1; }
+  [[ "$(<"$race/holder")" == "$holder_expected" && "$(<"$race/contender")" == "$contender_expected" ]] || { printf 'unexpected reference race result: %s\n' "$scenario" >&2; exit 1; }
   if [[ -n "$other" ]]; then
     target=none
     if [[ "$finish" == COMMIT ]]; then
@@ -218,21 +254,6 @@ scope="'01000000-0000-4000-8000-000000000001', '11000000-0000-4000-8000-00000000
 fp="decode(repeat('de', 32), 'hex')"
 gen="'41000000-0000-4000-8000-000000000001'"
 
-wait_for_marker() {
-  for _ in {1..100}; do
-    if [[ -e "$1" ]]; then return 0; fi
-    sleep 0.1
-  done
-  printf 'race did not reach %s\n' "${1#"$dir"/}" >&2
-  return 1
-}
-
-coproc RACE_MONITOR { PGAPPNAME=ingest_session_monitor psql_run -At; }
-monitor_pid=$RACE_MONITOR_PID
-monitor() {
-  printf '%s;\n' "$1" >&"${RACE_MONITOR[1]}"
-  read -r -t 10 -u "${RACE_MONITOR[0]}" answer || { printf 'race monitor did not answer: %s\n' "$1" >&2; exit 1; }
-}
 waiting_sql="SELECT count(*) FROM pg_stat_activity c JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(c.pid)) WHERE c.application_name='ingest_session_contender' AND h.application_name='ingest_session_holder' AND c.wait_event='transactionid'"
 for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal ROLLBACK aborted 1 1 100 active' \
                 'abort checkpoint COMMIT 1 aborted 1 100 aborted' 'abort checkpoint ROLLBACK 1 aborted 0 0 aborted' \
@@ -350,8 +371,6 @@ for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal RO
   printf 'ingest session row fence and cleanup intents passed: %s, %s first, %s; checkpoint revision=%s, state=%s\n' \
     "$action" "$first" "$finish" "$rev" "$terminal"
 done
-printf '\\q\n' >&"${RACE_MONITOR[1]}"
-wait "$monitor_pid"
 
 claim_cleanup="PREPARE claim_cleanup(uuid, uuid, text, uuid) AS $(<"$tests_dir/../src/ingest_session_claim_cleanup.sql")"
 ack_cleanup="PREPARE ack_cleanup(uuid, uuid, text, uuid, text, uuid) AS $(<"$tests_dir/../src/ingest_session_ack_cleanup_enqueue.sql")"
@@ -385,29 +404,24 @@ exec 4<>"$race/ack-input"
 PGAPPNAME=cleanup_intent_ack psql_run -At <"$race/ack-input" 3>&- 4>&- >"$race/ack" & contender=$!
 printf "%s\n\\! touch '%s/ack-prepared'\n" "$ack_cleanup" "$race" >&4
 wait_for_marker "$race/ack-prepared"
-intent_snapshot="$(psql_run -Atc "UPDATE public.ingest_session_cleanup_intents AS intent
+# Start the short claim only once every connection it times is open.
+monitor "UPDATE public.ingest_session_cleanup_intents AS intent
   SET claimed_until=clock_timestamp() + interval '8 seconds'
-  WHERE $intent_predicate AND delivery_claim_id='$claim_id' RETURNING to_jsonb(intent)")"
-[[ -n "$intent_snapshot" ]]
+  WHERE $intent_predicate AND delivery_claim_id='$claim_id' RETURNING to_jsonb(intent)"
+intent_snapshot="$answer"
 printf "BEGIN; SET LOCAL idle_in_transaction_session_timeout = '30s';\n%s\n\\! touch '%s/ack-locked'\n" "$lock_intent" "$race" >&3
 wait_for_marker "$race/ack-locked"
 printf "BEGIN ISOLATION LEVEL READ COMMITTED;\nEXECUTE ack_cleanup(%s, '%s', 'absolute_expiry', '%s');\nCOMMIT;\n\\q\n" \
   "$scope" "$sid" "$claim_id" >&4
 exec 4>&-
-blocked=0
-for _ in {1..100}; do
-  if [[ "$(psql_run -Atc "SELECT count(*) FROM pg_stat_activity c JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(c.pid))
-    WHERE c.application_name='cleanup_intent_ack' AND h.application_name='cleanup_intent_holder' AND c.wait_event='transactionid'")" == 1 ]]; then
-    blocked=1
-    break
-  fi
-  sleep 0.1
-done
-[[ "$blocked" == 1 ]] || { printf 'cleanup acknowledgement did not wait on the intent lock\n' >&2; exit 1; }
+waiting_sql="SELECT count(*) FROM pg_stat_activity c JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(c.pid)) WHERE c.application_name='cleanup_intent_ack' AND h.application_name='cleanup_intent_holder' AND c.wait_event='transactionid'"
+wait_for_answer 1 "$waiting_sql" || { printf 'cleanup acknowledgement did not wait on the intent lock\n' >&2; exit 1; }
 intent_live="SELECT clock_timestamp() < claimed_until FROM public.ingest_session_cleanup_intents WHERE $intent_predicate"
-[[ "$(psql_run -Atc "$intent_live")" == t ]] || { printf 'cleanup claim expired before the acknowledgement waited\n' >&2; exit 1; }
-psql_run -c "SELECT pg_sleep_until(claimed_until) FROM public.ingest_session_cleanup_intents WHERE $intent_predicate" >/dev/null
-[[ "$(psql_run -Atc "$intent_live")" == f ]]
+monitor "$intent_live"
+[[ "$answer" == t ]] || { printf 'cleanup claim expired before the acknowledgement waited\n' >&2; exit 1; }
+wait_for_answer f "$intent_live" || { printf 'cleanup claim did not expire while the acknowledgement waited\n' >&2; exit 1; }
+monitor "$waiting_sql"
+[[ "$answer" == 1 ]] || { printf 'cleanup acknowledgement stopped waiting before the intent lock was released\n' >&2; exit 1; }
 printf 'ROLLBACK;\n\\q\n' >&3; exec 3>&-
 wait "$holder"; wait "$contender"
 [[ "$(<"$race/holder")" == $'1\n1' && ! -s "$race/ack" &&
@@ -415,6 +429,8 @@ wait "$holder"; wait "$contender"
   printf 'acknowledgement consumed or changed a claim that expired during the lock wait\n' >&2; exit 1;
 }
 printf 'cleanup acknowledgement refused the claim that expired during the lock wait\n'
+printf '\\q\n' >&"${RACE_MONITOR[1]}"
+wait "$monitor_pid"
 psql_run <<'SQL'
 BEGIN;
 DELETE FROM public.ingest_session_cleanup_intents AS c
