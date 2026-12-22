@@ -968,6 +968,9 @@ where
     if let Err(resp) = require_session_binding(&claims, expected) {
         return resp;
     }
+    if !matches!(ctx.store.account_deleting(&claims.user_id).await, Ok(false)) {
+        return not_found();
+    }
     let Some(subject) = req
         .path
         .strip_prefix(ADMIN_USAGE_PREFIX)

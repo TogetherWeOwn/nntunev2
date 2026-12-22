@@ -107,7 +107,9 @@ Request outcomes:
 - `409 account_deleting` on any member POST while the account is in
   deletion grace, even once ineligible. No rate slot is claimed.
 
-Admin routes keep the non-enumerable admin posture:
+Admin routes keep the non-enumerable admin posture. Each read below also
+answers the plain 404 while the owner's own account is being deleted, or when
+the API cannot check that:
 
 | Route | Purpose |
 |---|---|
