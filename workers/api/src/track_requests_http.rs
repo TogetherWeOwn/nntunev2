@@ -983,7 +983,13 @@ where
     let allowance = if crate::admin::is_admin_role(Some(&role)) {
         Ok(Some(Allowance::Unlimited))
     } else {
-        paid_allowance(ctx, subject).await
+        match ctx.store.is_service_account(subject).await {
+            Ok(true) => Ok(Some(Allowance::Service {
+                limit: ctx.cfg.service_account_requests,
+            })),
+            Ok(false) => paid_allowance(ctx, subject).await,
+            Err(_) => return internal(),
+        }
     };
     let allowance = match allowance {
         Ok(allowance) => allowance.unwrap_or(Allowance::Monthly {
