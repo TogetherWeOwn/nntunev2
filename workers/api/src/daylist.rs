@@ -104,9 +104,9 @@ where
             // the copy in the daylist. Share only the place of the selected audio.
             let audio = available.audio(&mbid, None)?;
             if let Some(release) = &audio.release {
-                if release != &track.release_mbid {
-                    track.release_mbid.clone_from(release);
-                    track.release.clear();
+                if track.release_mbid.as_ref() != Some(release) {
+                    track.release_mbid = Some(release.clone());
+                    track.release = None;
                     track.art_url = crate::catalogue::release_art_path(release);
                 }
                 (track.medium_no, track.track_no) = audio.position.unzip();

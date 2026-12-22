@@ -86,20 +86,22 @@ const PLAYLIST_ARTISTS_SQL: &str = "SELECT r.artist_mbid::text AS mbid FROM mb_t
      WHERE t.recording_mbid = ANY($1::text[]::uuid[]) AND r.artist_mbid IS NOT NULL \
        AND r.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377' \
      GROUP BY r.artist_mbid ORDER BY count(DISTINCT t.recording_mbid) DESC, r.artist_mbid LIMIT 5";
-// A song is titled as its first position on the release prints it.
+// A song is titled as its first position on the release prints it, or by its recording when the
+// catalogue has no row for the release its copy names.
 const TITLES_SQL: &str = concat!(
     "SELECT split_part(w.k, ' ', 1) AS mbid, ",
     track_title!(),
     " AS title, rec.duration_ms, \
      rel.title AS release_title FROM unnest($1::text[]) AS w(k) \
      JOIN mb_recording rec ON rec.mbid = split_part(w.k, ' ', 1)::uuid \
-     JOIN mb_release rel ON rel.mbid = split_part(w.k, ' ', 2)::uuid \
+     LEFT JOIN mb_release rel ON rel.mbid = split_part(w.k, ' ', 2)::uuid \
      LEFT JOIN LATERAL (SELECT * FROM mb_track WHERE release_mbid = rel.mbid \
        AND recording_mbid = rec.mbid ORDER BY medium_no, track_no LIMIT 1) t ON true",
     display_title_join!()
 );
 
-pub type Titles = HashMap<String, (String, Option<i32>, String)>;
+/// Each song's title, length and release title, which is `None` for an unknown release.
+pub type Titles = HashMap<String, (String, Option<i32>, Option<String>)>;
 const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
      (SELECT min(r.year) FROM mb_release r WHERE r.release_group_mbid = g.mbid) AS year, \
      g.artist_mbid::text AS artist_mbid, a.name AS artist \
@@ -522,7 +524,11 @@ impl Page {
                     if let Some((title, duration_ms, release)) = titles.get(&track.mbid) {
                         track.title.clone_from(title);
                         track.duration_ms = *duration_ms;
-                        track.release = Some(release.clone());
+                        track.release.clone_from(release);
+                        if release.is_none() {
+                            (track.release_mbid, track.art_url, track.position) =
+                                (None, None, None);
+                        }
                     }
                 }
                 tracks.retain(|t| !t.title.is_empty());

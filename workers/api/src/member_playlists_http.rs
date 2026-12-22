@@ -471,7 +471,7 @@ where
             if let Some((title, duration_ms, release)) = titles.get(&track.mbid) {
                 track.title.clone_from(title);
                 track.duration_ms = *duration_ms;
-                track.release = Some(release.clone());
+                track.release.clone_from(release);
             }
         }
     }
