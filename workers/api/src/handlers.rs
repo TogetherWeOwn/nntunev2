@@ -6035,19 +6035,26 @@ where
         };
     }
     let playable_only = wanted && playable.is_some();
-    let available = match playable {
-        // A member can hold more by one artist than one read returns.
-        Some(available) if available.len() <= crate::private_catalogue_playable::CATALOGUE_MAX => {
-            available
-        }
-        _ => {
-            let recordings = page.recordings();
+    let recordings = page.recordings();
+    let mut available = match playable {
+        Some(available) => available,
+        None => {
             match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &recordings).await {
                 Ok(available) => available,
                 Err(_) => return unavailable(),
             }
         }
     };
+    // A member can hold more copies than one read returns. Then ask again for the
+    // page's own songs, and first for their copies on its own releases.
+    if bearer.is_none() && copies_cut(&available) {
+        let (songs, releases) = (Some(&recordings[..]), page.releases());
+        match browser_playable_on(ctx.store, ctx.cfg, &user_id, songs, &releases).await {
+            Ok(Some(own)) => available = own,
+            Ok(None) => {}
+            Err(_) => return unavailable(),
+        }
+    }
     let untitled = page.untitled(&available);
     let (shown, artist) = page.play_targets(&available);
     let since = ctx.now.saturating_sub(crate::play_counts::MONTH_SECS);
@@ -6497,10 +6504,14 @@ async fn browser_playable_on(
     Ok(Some(found))
 }
 
+fn copies_cut(available: &crate::catalogue::Playable) -> bool {
+    available.len() > crate::private_catalogue_playable::CATALOGUE_MAX
+}
+
 /// What the member can play by an artist, given the artist's song list and any
 /// other songs to check. A list cut short can't say what it lacks, so then this
-/// reads the member's whole library. A library too large to read is asked for the
-/// artist's releases instead, and for the songs that can be on anyone else's.
+/// reads the member's whole library, or asks a library too large to read for
+/// everything the artist has out.
 async fn artist_playable(
     store: &impl Store,
     cfg: &Config,
@@ -6509,23 +6520,55 @@ async fn artist_playable(
     listed: &[String],
     also: &[&str],
 ) -> Result<Option<crate::catalogue::Playable>, StoreError> {
-    let (mut releases, mut shared) = (Vec::new(), Vec::new());
-    if listed.len() >= crate::catalogue_detail::ARTIST_RECORDINGS_MAX {
+    let songs = listed.iter().map(String::as_str);
+    let mut songs: Vec<&str> = songs.chain(also.iter().copied()).collect();
+    let more;
+    if listed.len() < crate::catalogue_detail::ARTIST_RECORDINGS_MAX {
+        let found = browser_playable(store, cfg, user_id, Some(&songs)).await?;
+        if !found.as_ref().is_some_and(copies_cut) {
+            return Ok(found);
+        }
+    } else {
         if let Ok(library) = browser_playable(store, cfg, user_id, None).await {
             return Ok(library);
         }
-        let lists = futures_util::future::join(
-            store.artist_list(ArtistList::Releases, artist),
-            store.artist_list(ArtistList::SharedSongs, artist),
-        );
-        let (found_releases, found_shared) = lists.await;
-        releases = found_releases.unwrap_or_default();
-        shared = found_shared.unwrap_or_default();
+        more = artist_songs(store, artist).await;
+        songs.extend(more.iter().map(String::as_str));
     }
-    let songs = listed.iter().chain(&shared).map(String::as_str);
-    let songs: Vec<&str> = songs.chain(also.iter().copied()).collect();
+    let releases = store.artist_list(ArtistList::Releases, artist).await;
+    let releases = releases.unwrap_or_default();
     let releases: Vec<&str> = releases.iter().map(String::as_str).collect();
     browser_playable_on(store, cfg, user_id, Some(&songs), &releases).await
+}
+
+/// Every song by an artist with more than one list holds. For an artist with too
+/// many to list, the ones that can be on another artist's release and the ones their
+/// page shows: a copy of any other song is on one of their own releases.
+async fn artist_songs(store: &impl Store, artist: &str) -> Vec<String> {
+    use crate::catalogue_detail::{Kind, ARTIST_RECORDINGS_MAX, SONG_PAGES};
+    let mut songs = Vec::new();
+    for page in 0..SONG_PAGES {
+        match store.artist_list(ArtistList::SongPage(page), artist).await {
+            Ok(found) if page > 0 || !found.is_empty() => {
+                let last = found.len() < ARTIST_RECORDINGS_MAX;
+                songs.extend(found);
+                if last {
+                    return songs;
+                }
+            }
+            _ => break,
+        }
+    }
+    let (shared, page) = futures_util::future::join(
+        store.artist_list(ArtistList::SharedSongs, artist),
+        store.catalogue_page(Kind::Artist, artist, None),
+    )
+    .await;
+    songs.extend(shared.unwrap_or_default());
+    if let Ok(Some(page)) = page {
+        songs.extend(page.recordings().into_iter().map(String::from));
+    }
+    songs
 }
 
 async fn catalogue_service_query(

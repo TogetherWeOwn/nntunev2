@@ -7890,10 +7890,11 @@ impl Store for PgStore {
         list: crate::catalogue_detail::ArtistList,
         mbid: &str,
     ) -> Result<Vec<String>, StoreError> {
-        // The one list that visits every song's other releases, and the page can do
-        // without it.
+        // The lists that sort or look past every song, and the page can do without
+        // them.
         let budget = match list {
-            crate::catalogue_detail::ArtistList::SharedSongs => COVER_READ_MS,
+            crate::catalogue_detail::ArtistList::SharedSongs
+            | crate::catalogue_detail::ArtistList::SongPage(_) => COVER_READ_MS,
             _ => TOTAL_TIMEOUT_MS,
         };
         let key = mirror_page_key(self.env.as_ref(), list.slug(), mbid);

@@ -48,11 +48,21 @@ const ARTIST_SHARED_RECORDINGS_SQL: &str = "SELECT DISTINCT t.recording_mbid::te
        WHERE o.recording_mbid = t.recording_mbid AND s.artist_mbid IS DISTINCT FROM r.artist_mbid) \
      LIMIT $2";
 
+// More than $4 rows are too many to sort for one page, and then this finds none.
+const ARTIST_SONG_PAGE_SQL: &str = "WITH songs AS MATERIALIZED (SELECT t.recording_mbid \
+       FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
+       WHERE r.artist_mbid = $1::text::uuid LIMIT $4 + 1) \
+     SELECT recording_mbid::text AS mbid FROM songs WHERE (SELECT count(*) FROM songs) <= $4 \
+     GROUP BY recording_mbid ORDER BY recording_mbid LIMIT $2 OFFSET $3";
+
 /// A list of what an artist has out, for finding what a member holds of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ArtistList {
     /// The songs on their releases.
     Songs,
+    /// One of the `SONG_PAGES` pages of all their songs, for an artist with more than
+    /// `Songs` holds.
+    SongPage(usize),
     Releases,
     /// Their songs that are also on another artist's release. A copy of any other
     /// song can only be on one of their own releases.
@@ -63,6 +73,7 @@ impl ArtistList {
     pub(crate) fn slug(self) -> &'static str {
         match self {
             Self::Songs => "artist-recordings",
+            Self::SongPage(page) => SONG_PAGE_SLUGS[page],
             Self::Releases => "artist-releases",
             Self::SharedSongs => "artist-shared-recordings",
         }
@@ -71,6 +82,7 @@ impl ArtistList {
     fn sql(self) -> &'static str {
         match self {
             Self::Songs => ARTIST_RECORDINGS_SQL,
+            Self::SongPage(_) => ARTIST_SONG_PAGE_SQL,
             Self::Releases => ARTIST_RELEASES_SQL,
             Self::SharedSongs => ARTIST_SHARED_RECORDINGS_SQL,
         }
@@ -79,6 +91,13 @@ impl ArtistList {
 
 /// A list this long is cut short: the artist has more.
 pub(crate) const ARTIST_RECORDINGS_MAX: usize = 50_000;
+const SONG_PAGE_SLUGS: [&str; SONG_PAGES] = [
+    "artist-songs-1",
+    "artist-songs-2",
+    "artist-songs-3",
+    "artist-songs-4",
+];
+pub(crate) const SONG_PAGES: usize = 4;
 const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
        (SELECT DISTINCT ON (t.recording_mbid) t.recording_mbid::text AS mbid, \
          t.release_mbid::text AS release_mbid, r.year \
@@ -536,6 +555,20 @@ impl Page {
         mbids
     }
 
+    /// The releases whose own copies the page's songs should play.
+    pub fn releases(&self) -> Vec<&str> {
+        match self {
+            Self::Artist(page) => (page.candidates.iter())
+                .filter_map(|t| t.release_mbid.as_deref())
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect(),
+            Self::Album(page) => (page.editions.iter().flat_map(|e| &e.releases))
+                .map(String::as_str)
+                .collect(),
+        }
+    }
+
     pub fn untitled(&self, available: &Playable) -> Vec<String> {
         match self {
             Self::Artist(page) => page
@@ -656,8 +689,20 @@ pub(crate) async fn artist_list(
     mbid: &str,
 ) -> Result<Vec<String>, Error> {
     let most = ARTIST_RECORDINGS_MAX as i64;
+    let page = match list {
+        ArtistList::SongPage(page) => page as i64,
+        _ => 0,
+    };
     let rows = db
-        .query_typed(list.sql(), &[param(&mbid), (&most, Type::INT8)])
+        .query_typed(
+            list.sql(),
+            &[
+                param(&mbid),
+                (&most, Type::INT8),
+                (&(page * most), Type::INT8),
+                (&(SONG_PAGES as i64 * most), Type::INT8),
+            ],
+        )
         .await?;
     rows.iter().map(|row| row.try_get("mbid")).collect()
 }

@@ -129,6 +129,22 @@ fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() 
         h.store.artist_lists.replace([(list, vec![found])].into());
         assert_eq!(reads(50_000, "?playable=1", &["held"]), [true, false], "{list:?}");
     }
+    // Or in the pages of all the artist's songs. An artist with too many has none, and the
+    // list of shared songs can time out. The songs their page shows are still checked.
+    let full = || (100..50_100).map(recording).collect::<Vec<_>>();
+    let page = ArtistList::SongPage;
+    for (case, lists) in [
+        ("first page", vec![(page(0), vec![recording(1)])]),
+        ("second page", vec![(page(0), full()), (page(1), vec![recording(1)])]),
+        ("past the last page", (0..4).map(|n| (page(n), full())).chain([(ArtistList::SharedSongs, vec![recording(1)])]).collect()),
+        ("too many songs", vec![(page(0), vec![]), (ArtistList::Releases, vec!["other".into()])]),
+        ("no list", vec![]),
+    ] {
+        h.store.artist_lists.replace(lists.into_iter().collect());
+        for (query, cards) in [("?playable=1", &["held"][..]), ("", &["missing", "held"])] {
+            assert_eq!(reads(50_000, query, cards), [true, false], "{case}{query}");
+        }
+    }
     // The list is cached apart from the page.
     list(vec![recording(9)]);
     check("the list lacks the song", "", &["missing", "held"]);
