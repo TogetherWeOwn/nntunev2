@@ -1148,6 +1148,27 @@ function owned() {
 	return { ...rig, delay, step, until, watch, seen, sounding: () => sound.map((s) => s.sounding()), get holder() { return lease?.id; } };
 }
 
+for (const how of ['sent', 'taken'] as const) test(`Play works again soon after the other player was paused as it started (${how})`, async () => {
+	const { server, computer, phone, step, until, watch, seen, peer } = owned();
+	await playing(computer, 0, 10);
+	await until(() => phone.connect.remote?.device_id === computer.id && !!peer(computer, phone));
+	// The computer never sees the phone start or play.
+	const handle = server.handle.bind(server);
+	let missed = true;
+	server.handle = (device, ...rest) => { if (missed && device === computer.id && server.handoff?.delivered) throw new TypeError('Failed to fetch'); return handle(device, ...rest); };
+	void (how === 'sent' ? computer.connect.transferTo(peer(computer, phone)) : phone.connect.playHereFromRemote());
+	await until(phone.playing);
+	phone.media.pauseCurrent();
+	await step(1_000);
+	missed = false;
+	watch();
+	for (let at = 0; at < 3_000; at += 50) await step();
+	expect(computer.connect.moving).toBe(false);
+	void computer.media.playCurrent();
+	for (let at = 0; at < 6_000; at += 50) await step();
+	expect([seen.both, computer.playing(), phone.playing(), computer.ids()]).toEqual([0, true, false, QUEUE.map(({ id }) => id)]);
+});
+
 // The computer is paused at 10 s when the member plays something on the phone, which takes their playback over. Play on
 // the computer then starts it again only once the phone has stopped, from where the computer paused.
 for (const { grantMs, commandMs } of [{ grantMs: 0, commandMs: 0 }, { grantMs: 700, commandMs: 0 }, { grantMs: 0, commandMs: 600 }]) {

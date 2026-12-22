@@ -178,7 +178,7 @@ test('a player that never starts is not left holding the only copy: this one ask
 	expect(sent.at(-1)).toEqual({ device: player.device!.id, body: { kind: 'handoff', from: player.device!.id, after: 1, local: false } });
 });
 
-test('only a fresh playing report for the selected edition confirms a move', async () => {
+test('a move is over once its start has sounded there, even if that player is paused again by then', async () => {
 	const { player, connect, reply, tick } = connected();
 	const track = { id: P2, recordingMbid: M1, title: 'Song', artist: 'Band', streamUrl: '' };
 	player.replaceQueue({ tracks: [track], currentIndex: 0 });
@@ -192,19 +192,11 @@ test('only a fresh playing report for the selected edition confirms a move', asy
 	await tick(1_000);
 	expect(stop).not.toHaveBeenCalled();
 	reply.handoff.accepted = true;
-	for (const report of [
-		playing(`${M1}_${P1}`), playing(M1), playing(`${T1}_${P2}`),
-		other({ ...exact.state!, paused: true }), other({ ...exact.state!, state_ago_ms: 20_000 })
-	]) {
-		reply.devices = [report];
-		await tick(2_000);
-		expect(stop).not.toHaveBeenCalled();
-		expect(connect.moving).toBe(true);
-	}
-	reply.devices = [exact];
+	reply.devices = [other({ ...exact.state!, paused: true, state_ago_ms: 20_000 })];
 	await tick(500);
 	await done;
 	expect(stop).toHaveBeenCalledOnce();
+	expect(connect.moving).toBe(false);
 });
 
 test('picking a third player moves the listening one\'s playback, not this tab\'s queue', async () => {

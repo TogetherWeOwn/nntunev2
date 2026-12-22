@@ -274,6 +274,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (queueToSend()) again = true;
 		if (yielded && reply.devices.some((device) => device.device_id === yielded?.to && isPlaying(device))) yielded.until = 0;
 		const handoff = reply.handoff;
+		// It has started. Its row alone cannot tell once it is paused again.
+		if (yielded && handoff?.accepted && handoff.destination === yielded.to) yielded.until = 0;
 		currentMove = handoff;
 		if (handoff && handoff.source === mine?.id && handoff.destination !== mine?.id) follow = handoff.destination;
 		if (handoff && handoff.seq > seen && (handoff.source !== confirmedReceiver || handoff.destination !== confirmedReceiver)) {
@@ -550,7 +552,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	 * The API waits for fresh pause confirmations before starting the target. A newer handoff supersedes this one.
 	 * On refusal or timeout, try to return playback to the source only while this move still owns it.
 	 */
-	async function handOff(target: string, source: MemberDevice | undefined, trackId?: string, displaced = false):
+	async function handOff(target: string, source: MemberDevice | undefined, displaced = false):
 		Promise<'started' | 'observed' | 'delivered' | 'replaced' | 'unconfirmed' | false | undefined> {
 		const client = api, session = mine;
 		if (!client || !session) return undefined;
@@ -582,8 +584,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		}
 		const hasStarted = (row: MemberDevice | null, seq: number) => {
 			const state = row?.state;
-			return currentMove?.accepted && currentMove.seq === seq && currentMove.destination === target && state && state.track_id === trackId &&
-				!state.paused && state.state_ago_ms < Date.now() - since;
+			// It has sounded there. By now it can be paused, or further on in the queue.
+			return currentMove?.accepted && currentMove.seq === seq && currentMove.destination === target && !!state?.track_id;
 		};
 		let seq: number;
 		try {
@@ -641,7 +643,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (reason === 'missing' && !others.some((device) => device.state?.track_id)) return;
 		moving = true;
 		if (reason === 'missing') missingGrant = player.selection.streamUrl;
-		return handOff(mine.id, undefined, undefined, reason === 'missing').then((moved) => {
+		return handOff(mine.id, undefined, reason === 'missing').then((moved) => {
 			if (moved === undefined) return;
 			missingGrant = undefined;
 			moving = false;
@@ -716,7 +718,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const trackId = from ? from.state?.track_id : current && wireId(current);
 			if (!trackId) return;
 			moving = true;
-			const moved = await handOff(device.device_id, from, trackId);
+			const moved = await handOff(device.device_id, from);
 			moving = false;
 			if (moved === undefined) return;
 			if ((moved === 'started' || moved === 'observed') && !from) {
