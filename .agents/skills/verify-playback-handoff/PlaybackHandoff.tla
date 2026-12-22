@@ -56,6 +56,9 @@ Init ==
     /\ sync = [d \in Device |-> Idle] /\ late = [d \in Device |-> Idle]
     /\ lates = 0 /\ gone = [count |-> 0, left |-> {}]
 
+StartComing(d) == sync[d].at = "replied" /\ sync[d].start
+MaySound(d) == sounding[d] \/ starting[d] # "no" \/ StartComing(d)
+
 ------------------------------------------------------------------------------
 \* HANDOFF_SQL: play on `dst` what `src` has. `after` is handOff's fallback: back to
 \* the playing device the last move took from.
@@ -65,8 +68,10 @@ Request(dst, src, after) ==
     /\ ResumeAnytime \/ unsaid \subseteq {src}
     /\ after => (h.seq > 0 /\ ~h.delivered /\ dst = src /\ src = h.source /\ h.back)
     /\ LET sound == {d \in Device \ {dst} : row[d].live /\ (~row[d].paused \/ (dst = src /\ ~after /\ d \in lease))}
-           unanswered == {w \in h.waits : IF h.delivered THEN w = h.dest
-                             ELSE ~(row[w].live /\ row[w].taken /\ row[w].paused /\ row[w].fresh)}
+           \* A device whose row is gone is waited for only when the request comes from the one that sent it the music.
+           \* See Evict: no other dropped device sounds.
+           unanswered == {w \in h.waits : IF h.delivered THEN w = h.dest ELSE IF ~row[w].live THEN MaySound(w)
+                             ELSE ~(row[w].taken /\ row[w].paused /\ row[w].fresh)}
            waits == (IF WaitsForSounding THEN sound ELSE {}) \cup (IF WaitsForSource THEN {src} \ {dst} ELSE {})
                     \cup (IF ~CarriesWaits THEN {} ELSE IF KeepsOwnStart THEN unanswered ELSE unanswered \ {dst})
        IN /\ h' = [seq |-> h.seq + 1, dest |-> dst, source |-> src, waits |-> waits,
@@ -197,8 +202,6 @@ Pause(d) ==
     /\ sounding' = [sounding EXCEPT ![d] = FALSE] /\ unsaid' = unsaid \ {d}
     /\ UNCHANGED <<api, starting, mine, seen, told, accepted, sync, late, lates, gone>>
 
-StartComing(d) == sync[d].at = "replied" /\ sync[d].start
-
 Settled == (h.delivered \/ ~h.open) /\ \A d \in Device : ~StartComing(d) /\ starting[d] = "no"
 
 \* The member resumes a paused track on the device that still holds the stream and has not yielded its grant. reclaim
@@ -211,7 +214,7 @@ Resume(d) ==
     /\ UNCHANGED <<api, starting, mine, seen, told, accepted, sync, late, lates, gone>>
 
 \* UPSERT_SQL, evicted: no sync for 45 seconds, and none on its way. Only a receiver the handoff still waits for may be
-\* sounding then.
+\* sounding then, and only the device that sent it the music asks again.
 Evict(d) ==
     /\ gone.count < Departures /\ gone' = [gone EXCEPT !.count = @ + 1]
     /\ row[d].live
@@ -242,8 +245,6 @@ Others == Permutations(Device \ {First})
 Spec == Init /\ [][Next]_vars
 
 ------------------------------------------------------------------------------
-MaySound(d) == sounding[d] \/ starting[d] # "no" \/ StartComing(d)
-
 \* The promise: a second device never starts while another one sounds or may still start.
 OneDevicePlays == \A d, e \in Device : d # e => ~(MaySound(d) /\ MaySound(e))
 
