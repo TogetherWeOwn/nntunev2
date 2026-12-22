@@ -549,12 +549,10 @@ FROM (SELECT 1) AS one LEFT JOIN h ON TRUE LEFT JOIN delivered ON TRUE
     LEFT JOIN public.member_devices s ON s.user_id = $1 AND s.device_id = delivered.source
 "#;
 
-/// A remote picker can lag a move, but a local push always uses its own selection. Even a cached pause can
-/// predate that selection, so wait for the source to report again. STEP_SQL retains the delivered destination
-/// as a possible player across eviction until a fresh report or explicit sign-off. A sender can
-/// follow the queue it saw accepted even when a local resume on that player replaced the move.
-/// Any other device holds up no later request once its row is gone. It may never come back, and a first request made
-/// that late does not wait for it either.
+/// A remote picker can lag a move, but a local push uses its own selection. A cached pause can predate that selection, so
+/// wait for the source to report again. A delivered destination may sound until it reports or signs off, even once its
+/// row is gone. Any other device without a row is waited for only by the player that sent it the music (`$7`), which can
+/// follow the queue it saw accepted there even when a local resume on that player replaced the move.
 pub const HANDOFF_SQL: &str = r#"
 WITH account AS MATERIALIZED (
     SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE
