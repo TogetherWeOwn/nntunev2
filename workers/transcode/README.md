@@ -135,5 +135,4 @@ small Rust work goes through the bounded pool
 through the guarded `boat` PATH wrapper with `--no-env` and a source-only
 export, with cleanup verified. Do not run the full suite, a CI mirror, or an
 image build locally, including under Boat or a fallback; if no compliant path
-is available, defer to Actions. See the
-[focused reproduction policy](../../CONTRIBUTING.md#focused-reproduction-only).
+is available, defer to Actions.
