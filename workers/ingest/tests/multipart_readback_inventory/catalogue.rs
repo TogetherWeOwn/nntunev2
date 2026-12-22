@@ -47,6 +47,7 @@ pub(super) async fn exercise(
         (environment, library, 0x76),
         (id(0x7f), id(0x80), 0x79),
         (environment, id(0x81), 0x7c),
+        (environment, library, 0x85),
     ]
     .map(|(environment, library, seed)| {
         let [object, generation, map_id] = [seed, seed + 1, seed + 2].map(id);
@@ -59,19 +60,18 @@ pub(super) async fn exercise(
         .unwrap();
         let intent = CandidateIntent {
             identities: [environment, library, object, generation, configuration],
-            plaintext_len: 256 * 65536 + 1,
             map_id,
             ..*old_intent
         };
         (intent, locator)
     });
-    let [new, foreign, private] = injected
+    let [new, foreign, private, two_pages] = injected
         .each_ref()
         .map(|(intent, locator)| PublishedObject {
             intent,
             locator,
             plaintext_sha256: &[0xfd; 32],
-            page_versions: &["page-zero-pin", "page-one-pin"],
+            page_versions: &["new-page-pin"],
             ..old
         });
 
@@ -126,14 +126,28 @@ pub(super) async fn exercise(
     assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
     tx.rollback().await.unwrap();
 
-    let reversed_pins = PublishedObject {
-        page_versions: &["page-one-pin", "page-zero-pin"],
-        ..new
+    let stored_order = PublishedObject {
+        intent: &CandidateIntent {
+            plaintext_len: 256 * 65536 + 1,
+            ..*two_pages.intent
+        },
+        page_versions: &["page-zero-pin", "page-one-pin"],
+        ..two_pages
     };
+    let reversed_order = PublishedObject {
+        page_versions: &["page-one-pin", "page-zero-pin"],
+        ..stored_order
+    };
+    let two_page_match = occurrence("catalogue-new", two_pages.intent.identities[2], 1);
     let mut tx = writer.transaction().await.unwrap();
-    refuse(&mut tx, &next_match, &reversed_pins).await;
+    tx.batch_execute(include_str!("../fixtures/catalogue_two_pages.sql"))
+        .await
+        .unwrap();
+    refuse(&mut tx, &two_page_match, &reversed_order).await;
     assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
-    stage(&mut tx, &next_match, &new).await.unwrap();
+    stage(&mut tx, &two_page_match, &stored_order)
+        .await
+        .unwrap();
     let staged = tx.query_one(ROWS, &[&RELEASE]).await.unwrap();
     assert_eq!(staged.get::<_, &str>(1), "catalogue-new");
     tx.rollback().await.unwrap();
