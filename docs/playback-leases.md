@@ -274,6 +274,10 @@ account's devices. There is no push channel: each player polls.
   resume through another handoff before it can sound again. That holds for a
   page the browser brings back too. The sender cannot resume on an old grant
   while the destination is loading, even if the transfer reply went missing.
+  A device that is gone for good never answers. Once it has dropped off the
+  list, only the player that sent it the music (`follow`) still waits for it,
+  and the next request from any other player goes ahead. If that device was
+  only out of reach, it can sound until its loaded song ends or it is back.
 - A page from an older version takes no part in handoffs, and it and a newer
   page do not list each other. The API holds them to one player. While a newer
   page plays, or a start for it is on its way, each sync of an older page that

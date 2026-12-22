@@ -2867,6 +2867,19 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         let seen = sync(&alice, "new-source", &heard(paused("t2", 41_700), 20)).await?;
         check(seen.beside.older_ago_ms.is_some_and(|ago| (1_000..5_000).contains(&ago)), "and a newer page hears that it does")?;
 
+        // It takes its turn in a handoff like any other device. If it is gone for good, it holds up no later request.
+        let own = |seq: i64| {
+            let request = handoff(&alice, "new-source", "new-source", None);
+            async move { check(request.await? == HandoffOutcome::Accepted(seq), "Play") }
+        };
+        own(21).await?;
+        let silent = heard(paused("t2", 41_700), 20);
+        check(waits().await? == ["old"] && sync(&alice, "new-source", &silent).await?.commands.is_empty(), "no start while the older page plays")?;
+        db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '50 seconds' WHERE user_id = $1 AND device_id = 'old'", &[&alice]).await.map_err(|e| e.to_string())?;
+        check(sync(&alice, "new-source", &silent).await?.commands.is_empty(), "nor when it vanishes meanwhile")?;
+        own(22).await?;
+        check(waits().await?.is_empty() && kinds(&sync(&alice, "new-source", &silent).await?) == [("play".into(), Some(22))], "the next Play starts")?;
+
         db.execute("DELETE FROM public.users WHERE id = $1", &[&alice]).await.map_err(|e| e.to_string())?;
         let left: i64 = db.query_one("SELECT count(*) FROM public.member_handoffs WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?.get(0);
         check(left == 0, "account deletion left a handoff")?;

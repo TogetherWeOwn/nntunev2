@@ -553,6 +553,8 @@ FROM (SELECT 1) AS one LEFT JOIN h ON TRUE LEFT JOIN delivered ON TRUE
 /// predate that selection, so wait for the source to report again. STEP_SQL retains the delivered destination
 /// as a possible player across eviction until a fresh report or explicit sign-off. A sender can
 /// follow the queue it saw accepted even when a local resume on that player replaced the move.
+/// Any other device holds up no later request once its row is gone. It may never come back, and a first request made
+/// that late does not wait for it either.
 pub const HANDOFF_SQL: &str = r#"
 WITH account AS MATERIALIZED (
     SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE
@@ -583,6 +585,7 @@ WITH account AS MATERIALIZED (
                 UNION SELECT w.device_id FROM unnest(m.waits) AS w(device_id)
                     LEFT JOIN public.member_devices d ON d.user_id = m.user_id AND d.device_id = w.device_id
                     WHERE CASE WHEN m.delivered THEN w.device_id = m.destination
+                        WHEN d.device_id IS NULL THEN w.device_id = $7
                         ELSE (d.taken_seq >= m.seq AND d.paused AND d.state_at > d.taken_at) IS NOT TRUE END
                 ORDER BY 1
             ) FROM (SELECT CASE
@@ -593,6 +596,7 @@ WITH account AS MATERIALIZED (
                             SELECT 1 FROM public.member_devices p WHERE p.user_id = m.user_id AND p.device_id = m.destination))))
                     THEN m.destination
                 WHEN NOT m.delivered AND $4 IS NULL AND $2 = $3 AND m.destination = $2 AND m.source = ANY(m.waits)
+                    AND (m.source = $7 OR EXISTS (SELECT 1 FROM public.member_devices p WHERE p.user_id = m.user_id AND p.device_id = m.source))
                     THEN m.source
                 ELSE $3 END AS id) origin
         ), delivered = FALSE, created_at = now()
