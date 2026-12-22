@@ -2,8 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
-import { enqueueNext, playId, playTracks } from './play.js';
+import { enqueueNext, enqueueTracks, playId, playTracks } from './play.js';
 import { catalogueRow, libraryItemRow, libraryItemTrack, unknownPlayRow } from './track-rows.js';
+
+const session = vi.hoisted(() => ({ read: (): Promise<string | null> => Promise.resolve(null) }));
+vi.mock('../library/session-verification.js', () => ({ readSessionBinding: () => session.read() }));
 
 const row = (mbid: string, available: boolean, track_id?: string): CatalogueTrack => ({
 	mbid, title: `T ${mbid}`, artist: 'A', artist_mbid: null, release_mbid: null, release: 'R', year: null, duration_ms: null,
@@ -36,6 +39,30 @@ describe('playTracks', () => {
 		const playSelected = vi.fn();
 		await playTracks({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, [row('a', false)], 0);
 		expect(playSelected).not.toHaveBeenCalled();
+	});
+});
+
+describe('a listener who leaves while the player reads their session', () => {
+	it.each([
+		['Play', (p: never, asker: never) => playTracks(p, [row('a', true)], 0, undefined, asker)],
+		['Add to queue', (p: never, asker: never) => enqueueTracks(p, [row('a', true)], undefined, asker)],
+		['Play next', (p: never, asker: never) => enqueueNext(p, [row('a', true)], asker)]
+	])('%s changes nothing, and still works for one who stays', async (_name, press) => {
+		for (const stays of [false, true]) {
+			const queue = createQueueController(createQueue([]));
+			const changed = vi.fn(() => true);
+			const reply = Promise.withResolvers<string | null>();
+			session.read = () => reply.promise;
+			let current = true;
+			const asker = { signal: new AbortController().signal, isCurrent: () => current };
+			const player = { needsBrowserSession: true, bindBrowserPlayback() {}, queue, replaceQueue: changed, media: { playSelected: changed }, announceQueue() {} };
+			const pressed = press(player as never, asker as never);
+			current = stays;
+			reply.resolve('binding');
+			await pressed;
+			expect(changed).toHaveBeenCalledTimes(stays ? 1 : 0);
+			expect(queue.hasLibraryTrack('a')).toBe(stays);
+		}
 	});
 });
 

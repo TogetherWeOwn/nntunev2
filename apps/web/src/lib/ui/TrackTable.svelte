@@ -14,12 +14,13 @@
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { formatTrackDuration } from '../trackRequests.js';
 	import type { TrackRow } from './track-table.js';
+	import type { AccountSession } from '../auth-fence.js';
 
 	type RowLike = { liked: boolean; pending: boolean; toggle: () => void | Promise<void> };
 
 	let {
 		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
-		onplaynext, onqueue, onradio, oncopylink, onshare, onmove, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
+		onplaynext, onqueue, onradio, oncopylink, onshare, onmove, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId, session, onstale
 	}: {
 		rows: readonly TrackRow[]; label: string; onplay: (row: TrackRow) => void;
 		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
@@ -28,6 +29,8 @@
 		onmove?: (from: number, to: number) => void;
 		extraActions?: (row: TrackRow) => MenuAction[]; request?: Snippet<[TrackRow]>; dateLabel?: string;
 		listTestId?: string; itemTestId?: string;
+		/** The listener these rows belong to. Menu actions then run only for them, and call `onstale` once they have gone. */
+		session?: AccountSession; onstale?: () => void;
 	} = $props();
 
 	onMount(() => void tasteExclusions.load());
@@ -60,7 +63,12 @@
 
 	const addedOn = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
-	function actionsFor(row: TrackRow): MenuAction[] {
+	/** The lock keeps the account from changing until an action has captured it. */
+	const ownedBy = (owner: AccountSession, actions: MenuAction[]): MenuAction[] => actions.map((action) => action.children
+		? { ...action, children: ownedBy(owner, action.children) }
+		: { ...action, run: () => void owner.run(() => { action.run(); return true; }).then((ran) => { if (!ran) onstale?.(); }) });
+
+	function actionsFor(row: TrackRow, owner?: AccountSession): MenuAction[] {
 		const heart = likes?.(row);
 		const songs = recordingIds([row]);
 		return [
@@ -69,12 +77,12 @@
 			...(onradio && row.playable && songs.length ? [{ label: 'Go to song radio', run: () => onradio(row) }] : []),
 			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
-			...(songs.length ? [{ label: 'Show credits', run: () => void openCredits(songs[0]!) }] : []),
+			...(songs.length ? [{ label: 'Show credits', run: () => void openCredits(songs[0]!, owner) }] : []),
 			...(row.playable && songs.length ? [addToPlaylistAction(songs)] : []),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
-			...tasteExclusionActions('track', row.id),
+			...tasteExclusionActions('track', row.id, owner),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
-			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }),
+			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }, owner),
 			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
 			...moveActions(row),
 			...(extraActions?.(row) ?? [])
@@ -162,7 +170,8 @@
 	function openMenu(row: TrackRow, invoker: HTMLElement, point?: { x: number; y: number }) {
 		const anchor = invoker.matches('li') ? invoker.querySelector<HTMLElement>('.more') ?? invoker : invoker;
 		menuHeartRow = likes?.(row) ? row : undefined;
-		menu = { ...menuAt(anchor, `Actions for ${row.title}`, actionsFor(row)), ...point };
+		const owner = session, actions = actionsFor(row, owner);
+		menu = { ...menuAt(anchor, `Actions for ${row.title}`, owner ? ownedBy(owner, actions) : actions), ...point };
 	}
 
 	function rowClick(event: MouseEvent, row: TrackRow) {

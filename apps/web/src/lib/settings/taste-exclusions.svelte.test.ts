@@ -47,6 +47,23 @@ it('puts the state back and says so when saving fails', async () => {
 	expect(pushToast).toHaveBeenLastCalledWith('We couldn’t update your taste profile. Try again.');
 });
 
+it('drops a change still waiting its turn when the member who asked has gone', async () => {
+	const taste = await store();
+	fetchMock.mockResolvedValueOnce(items());
+	await taste.load();
+	const first = Promise.withResolvers<Response>();
+	fetchMock.mockReturnValueOnce(first.promise);
+	let current = true;
+	const asker = { signal: new AbortController().signal, isCurrent: () => current, run: async (work: () => unknown) => (current ? work() : undefined) } as never;
+	const changes = [taste.set('track', 't1', true, asker), taste.set('track', 't2', true, asker)];
+	await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+	current = false;
+	first.resolve(Response.json({}));
+	await Promise.all(changes);
+	expect(fetchMock).toHaveBeenCalledTimes(2);
+	expect(taste.has('track', 't2')).toBe(false);
+});
+
 it('stays unloaded for a signed-out visitor', async () => {
 	const taste = await store();
 	fetchMock.mockResolvedValueOnce(new Response('{}', { status: 401 }));

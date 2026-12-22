@@ -96,6 +96,65 @@ test('Save on a Daylist from before a sign-in in another tab saves nothing', asy
 	expect(api.playlists.size).toBe(0);
 });
 
+for (const [label, inside] of [['Go to song radio'], ['Add to playlist', 'New playlist'], ['Exclude from your taste profile'], ['Share'], ['Hide this song']] as const) {
+	test(`${label} in a song menu left open since before a sign-in in another tab does nothing`, async ({ page, origin }) => {
+		await page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
+		await page.route('**/v1/me/taste-exclusions', (route) => route.fulfill({ json: { items: [] } }));
+		const api = await open(page, origin);
+		api.playlists.set('mix', { id: 'mix', name: 'Mix', description: '', is_public: false, folder_id: null, track_mbids: [], cover: false, version: 0, updated_at: 1 });
+		const song = page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem').first();
+		// The first menu asks for the playlists that the second one lists.
+		await song.click({ button: 'right' });
+		await expect.poll(() => api.calls).toContain('GET /v1/me/playlists');
+		await page.keyboard.press('Escape');
+		await song.click({ button: 'right' });
+		await page.getByRole('menuitem', { name: label }).hover();
+		if (inside) await page.getByRole('menuitem', { name: label }).click();
+		const action = page.getByRole('menuitem', { name: inside ?? label });
+		await expect(action).toBeVisible();
+		const next = await changeAccount(page, origin);
+		const sent: string[] = [];
+		page.on('request', (request) => { if (request.method() !== 'GET' || request.url().includes('/v1/radio')) sent.push(`${request.method()} ${request.url()}`); });
+		await action.click();
+		await expect(page.getByText(`${next.length} songs`)).toBeVisible();
+		expect(sent).toEqual([]);
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		await expect(page.locator('#nt-player-queue')).toHaveCount(0);
+	});
+}
+
+test('Copy link in a Share window left open since before a sign-in in another tab copies nothing', async ({ page, origin }) => {
+	await page.addInitScript(() => {
+		addEventListener('storage', (event) => event.stopImmediatePropagation(), true);
+		Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { document.documentElement.dataset.copied = text; } } });
+	});
+	await open(page, origin);
+	const share = async () => {
+		await page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem').first().click({ button: 'right' });
+		await page.getByRole('menuitem', { name: 'Share' }).click();
+	};
+	await share();
+	await changeAccount(page, origin);
+	await page.getByRole('button', { name: 'Copy link' }).click();
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+	await expect(page.locator('html')).not.toHaveAttribute('data-copied');
+	await page.reload();
+	await share();
+	await page.getByRole('button', { name: 'Copy link' }).click();
+	await expect(page.locator('html')).toHaveAttribute('data-copied', /\/s\/track\//);
+});
+
+test('a browser without Web Locks is told why, and gets no list to act on', async ({ page, origin }) => {
+	await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'locks', { value: undefined }));
+	const asked: string[] = [];
+	page.on('request', (request) => { if (request.url().includes('/v1/me/daylist')) asked.push(request.url()); });
+	await open(page, origin);
+	await expect(page.getByRole('heading', { name: 'This browser can’t show your Daylist' })).toBeVisible();
+	await expect(page.getByText('Web Locks')).toBeVisible();
+	await expect(page.getByRole('button', { name: /^Play |Save as playlist|Try again/ })).toHaveCount(0);
+	expect(asked).toEqual([]);
+});
+
 test('no history says the Daylist is on its way and points at search', async ({ page, origin }) => {
 	await open(page, origin, emptyDaylist);
 	await expect(page.getByRole('heading', { name: 'Your Daylist is on its way' })).toBeVisible();

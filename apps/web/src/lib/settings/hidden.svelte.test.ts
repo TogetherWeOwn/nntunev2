@@ -51,6 +51,22 @@ it('hides at once, saves, and puts the song back when saving fails', async () =>
 	expect(hidden.isArtistHidden({ artistMbid: ARTIST })).toBe(false);
 });
 
+it('drops a hide still waiting its turn when the member who asked has gone', async () => {
+	const { hidden, hiddenMenuActions } = await import('./hidden.svelte.js');
+	fetchMock.mockResolvedValueOnce(list({ tracks: [], artists: [] }));
+	await hidden.load();
+	const first = Promise.withResolvers<Response>();
+	fetchMock.mockReturnValueOnce(first.promise);
+	let current = true;
+	const asker = { signal: new AbortController().signal, isCurrent: () => current, run: async (work: () => unknown) => (current ? work() : undefined) } as never;
+	for (const { run } of hiddenMenuActions({ recordingMbid: SONG, title: 'Time', artist: 'Pink Floyd', artistMbid: ARTIST }, asker)) run();
+	await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+	current = false;
+	first.resolve(Response.json({ hidden: true }));
+	await vi.waitFor(() => expect(hidden.isArtistHidden({ artistMbid: ARTIST })).toBe(false));
+	expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
 it('forgets the list when the account changes', async () => {
 	const hidden = await store();
 	fetchMock.mockResolvedValueOnce(list());

@@ -1,7 +1,9 @@
+import type { AccountSession } from '../auth-fence.js';
 import type { Suggestion } from '../player/queue.js';
 import { memberPlaylists } from '../library/member-playlists.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
 import { pushToast } from '../shell/toasts.js';
+import { asOwner } from '../api/as-owner.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
 import { isMbid, obj, parseTracks, type CatalogueTrack } from './client.js';
 import { claimPlay, enqueueTracks, firstPlayIndex, playTracks, shuffled } from './play.js';
@@ -16,24 +18,26 @@ const SMART_SHUFFLE_EVERY = 3;
 export const trackSeeds = (mbids: readonly string[]): RadioSeed[] =>
 	shuffled([...new Set(mbids)].filter(isMbid)).slice(0, MAX_SEEDS).map((mbid) => ({ kind: 'track', mbid }));
 
-export async function readRadio(seeds: readonly RadioSeed[], limit = RADIO_LENGTH, signal?: AbortSignal): Promise<CatalogueTrack[]> {
+export async function readRadio(seeds: readonly RadioSeed[], limit = RADIO_LENGTH, signal?: AbortSignal, asker?: AccountSession): Promise<CatalogueTrack[]> {
 	const seed = seeds.slice(0, MAX_SEEDS).map(({ kind, mbid }) => `${kind}:${mbid}`).join(',');
-	const api = await memberPlaylists.client();
-	const body = obj(await api.get(`/v1/radio?${new URLSearchParams({ seed, limit: String(limit) })}`, undefined, signal));
+	const path = `/v1/radio?${new URLSearchParams({ seed, limit: String(limit) })}`;
+	const body = obj(await (asker ? asOwner(asker, (api) => api.get(path, undefined, signal)) : (await memberPlaylists.client()).get(path, undefined, signal)));
 	return parseTracks(body?.items).filter((track) => track.available && (preferences.explicit || !track.explicit));
 }
 
-export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[], name: string): Promise<void> {
+export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[], name: string, asker?: AccountSession): Promise<void> {
+	const gone = () => !!asker && !asker.isCurrent();
+	if (gone()) return;
 	if (!seeds.length) return void pushToast('There is nothing to start a radio from.');
 	player.announceQueue(`Starting ${name} radio.`, true);
 	const current = claimPlay();
 	try {
-		const songs = await readRadio(seeds);
-		if (!current()) return;
+		const songs = await readRadio(seeds, undefined, undefined, asker);
+		if (!current() || gone()) return;
 		if (!songs.length) return void pushToast(`We have no songs like ${name} to play yet.`);
-		await playTracks(player, songs, firstPlayIndex(songs));
+		await playTracks(player, songs, firstPlayIndex(songs), undefined, asker);
 	} catch {
-		pushToast(`We couldn’t start ${name} radio. Try again.`);
+		if (!gone()) pushToast(`We couldn’t start ${name} radio. Try again.`);
 	}
 }
 

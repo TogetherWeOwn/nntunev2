@@ -19,7 +19,7 @@
 
 	type View =
 		| { kind: 'loading' }
-		| { kind: 'signed-out' }
+		| { kind: 'signed-out' | 'unsupported' }
 		| { kind: 'ready'; daylist: Daylist; session: AccountSession }
 		| { kind: 'error'; reference?: string };
 	const STALE_MS = 10 * 60_000;
@@ -40,11 +40,12 @@
 
 	async function load(quiet: boolean) {
 		abort?.abort();
+		if (!navigator.locks) return void (view = { kind: 'unsupported' });
 		const { signal } = (abort = new AbortController());
 		if (!quiet) view = { kind: 'loading' };
 		try {
 			// A sign-in or sign-out in any tab holds this lock, so this waits for the account it leaves.
-			await navigator.locks?.request(AUTH_LOCK, { mode: 'shared', signal }, () => {});
+			await navigator.locks.request(AUTH_LOCK, { mode: 'shared', signal }, () => {});
 			const session = await captureAuthFence();
 			if (!session) throw new Error('No account session');
 			void hidden.load();
@@ -112,17 +113,18 @@
 		</CollectionHeader>
 		<ActionRow
 			{playing} playLabel={`Play ${daylist.title}`}
-			onplay={() => act(() => (inList ? player.media.playCurrent() : playTracks(player, tracks, 0)))} onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => act(() => playTracks(player, shuffled(tracks), 0))}
+			onplay={() => act((session) => (inList ? player.media.playCurrent() : playTracks(player, tracks, 0, undefined, session)))} onpause={() => player.media.pauseCurrent()}
+			onshuffle={() => act((session) => playTracks(player, shuffled(tracks), 0, undefined, session))}
 			saved={playlistId !== null} saveLabel={playlistId ? 'Saved as a playlist' : 'Save as playlist'} onsave={() => act((session) => !playlistId && saveAsPlaylist(daylist, session))}
-			menu={[{ label: 'Add to queue', run: () => act(() => enqueueTracks(player, tracks)) }]}
+			menu={[{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, tracks, undefined, session)) }]}
 		/>
 		{#if playlistId}<p class="saved" role="status"><Icon name="check" size={16} />Saved <a href={`/playlist/${playlistId}`}>View playlist</a></p>{/if}
-		<TrackTable onradio={songRadio(player)} rows={rows} label={`${daylist.title} songs`} playingId={player.selection.track?.id ?? null} {playing}
-			onplay={(row) => act(() => playTracks(player, tracks, rows.indexOf(row)))}
-			onplaynext={(row) => act(() => enqueueNext(player, [tracks[rows.indexOf(row)]!]))}
-			onqueue={(row) => act(() => enqueueTracks(player, [tracks[rows.indexOf(row)]!]))}
-			onshare={(row) => shareTrack(tracks[rows.indexOf(row)])} />
+		<TrackTable session={view.kind === 'ready' ? view.session : undefined} onstale={() => attempt++} rows={rows} label={`${daylist.title} songs`} playingId={player.selection.track?.id ?? null} {playing}
+			onplay={(row) => act((session) => playTracks(player, tracks, rows.indexOf(row), undefined, session))}
+			onplaynext={(row) => act((session) => enqueueNext(player, [tracks[rows.indexOf(row)]!], session))}
+			onqueue={(row) => act((session) => enqueueTracks(player, [tracks[rows.indexOf(row)]!], undefined, session))}
+			onradio={(row) => act((session) => songRadio(player, session)(row))}
+			onshare={(row) => act((session) => shareTrack(tracks[rows.indexOf(row)], session))} />
 	{:else if daylist}
 		<h1 class="nt-visually-hidden">Daylist</h1>
 		{#if daylist.reason === 'tailored_off'}
@@ -140,6 +142,9 @@
 				<h1>Couldn’t load your Daylist</h1>
 				<p class="note" role="alert">Something went wrong.{#if view.reference} <ErrorReference reference={view.reference} />{/if}</p>
 				<button type="button" class="pill" onclick={() => attempt++}>Try again</button>
+			{:else if view.kind === 'unsupported'}
+				<h1>This browser can’t show your Daylist</h1>
+				<p class="note" role="status">Your Daylist needs a browser with Web Locks support. Update this browser or open NNTune in another one.</p>
 			{:else}
 				<h1>Sign in to see your Daylist</h1>
 				<p class="note"><a href="/login">Sign in</a></p>

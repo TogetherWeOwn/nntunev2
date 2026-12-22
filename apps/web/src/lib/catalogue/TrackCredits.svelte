@@ -5,13 +5,18 @@
 
 	let showing = false;
 
-	export function mountCredits(mbid: string) {
+	/** Closes with `signal`, which ends when the account that opened it does. */
+	export function mountCredits(mbid: string, signal?: AbortSignal) {
 		if (showing) return;
 		showing = true;
-		const dialog = mount(Self, {
-			target: document.body,
-			props: { mbid, onclose: () => { showing = false; void unmount(dialog); } }
-		});
+		const onclose = () => {
+			if (!showing) return;
+			showing = false;
+			signal?.removeEventListener('abort', onclose);
+			void unmount(dialog);
+		};
+		const dialog = mount(Self, { target: document.body, props: { mbid, onclose } });
+		signal?.addEventListener('abort', onclose);
 	}
 
 	export function formatPartialDate(date: string | null | undefined): string | null {

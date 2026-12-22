@@ -1,6 +1,7 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient, ApiError, type TasteKind } from '../api/client.js';
-import { observeAccountSession } from '../auth-fence.js';
+import { asOwner } from '../api/as-owner.js';
+import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { pushToast } from '../shell/toasts.js';
 
 const keyOf = (kind: TasteKind, id: string) => `${kind}:${id}`;
@@ -55,22 +56,24 @@ function createTasteExclusions() {
 		},
 		load,
 		has: (kind: TasteKind, id: string) => excluded.has(keyOf(kind, id)),
-		async set(kind: TasteKind, id: string, on: boolean) {
+		async set(kind: TasteKind, id: string, on: boolean, asker?: AccountSession) {
 			const run = epoch;
 			const key = keyOf(kind, id);
+			const say = (message: string) => { if (!asker || asker.isCurrent()) pushToast(message); };
 			write(key, on);
 			const save = saves.then(async () => {
 				if (run !== epoch) throw new Error('Account changed');
-				await (await client()).setTasteExclusion(kind, id, on);
+				const send = (api: ApiClient) => api.setTasteExclusion(kind, id, on);
+				await (asker ? asOwner(asker, send) : send(await client()));
 			});
 			saves = save.catch(() => {});
 			try {
 				await save;
-				pushToast(on ? 'Excluded from your taste profile.' : 'Included in your taste profile.');
+				say(on ? 'Excluded from your taste profile.' : 'Included in your taste profile.');
 				return true;
 			} catch {
 				if (run === epoch && excluded.has(key) === on) write(key, !on);
-				pushToast('We couldn’t update your taste profile. Try again.');
+				say('We couldn’t update your taste profile. Try again.');
 				return false;
 			}
 		}
