@@ -1178,7 +1178,12 @@ test('the last of several rows pressed is the one that plays', async () => {
 	await playing(computer, 0, 10);
 	await until(() => phone.connect.remote?.device_id === computer.id);
 	watch();
-	for (const index of [3, 9, 22]) { pick(phone, index); await step(200); }
+	for (const index of [3, 9, 22]) {
+		pick(phone, index);
+		await step(200);
+		// Each press shows while it waits.
+		expect([phone.playing(), phone.ids()[0]]).toEqual([false, QUEUE[index]!.id]);
+	}
 	for (let at = 0; at < 10_000; at += 50) await step();
 	expect([seen.both, phone.playing(), approvals(phone), phone.ids()[0]]).toEqual([0, true, 1, edition(5, 'b')]);
 });
@@ -1188,6 +1193,8 @@ test('a row pressed on a page that just opened stops the player it has not heard
 	await playing(computer, 0, 10);
 	await step(2_000);
 	const page = join();
+	// It opened with nothing in its queue, and the API hands playback only to a page that reported a track.
+	page.player.replaceQueue({ tracks: [], currentIndex: -1 });
 	pick(page, 4);
 	let both = 0;
 	for (let at = 0; at < 10_000; at += 50) { await tick(50); if (computer.playing() && page.playing()) both++; }
@@ -1237,15 +1244,14 @@ test('the first Play on a page that only holds a queue asks as well', async () =
 	expect([seen.both, phone.playing(), computer.playing()]).toEqual([0, true, false]);
 });
 
-test('the first Play of a queue sounds although the devices service answers with errors', async () => {
+for (const status of [503, 404]) test(`the first Play of a queue sounds although the devices service answers with ${status}`, async () => {
 	const { server, computer, step } = owned();
 	const handle = server.handle.bind(server);
-	server.handle = (device, path, ...rest) => path.startsWith('/v1/me/devices') ? new Response(null, { status: 503 }) : handle(device, path, ...rest);
+	server.handle = (device, path, ...rest) => path.startsWith('/v1/me/devices') ? new Response(null, { status }) : handle(device, path, ...rest);
 	computer.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
 	computer.player.replaceQueue({ tracks: [...QUEUE], currentIndex: 3 });
-	await step(1_000);
 	void computer.media.playCurrent();
-	// It knows of no other device, so two refusals are enough.
+	// It knows of no other device, so it does not wait for the service to recover.
 	for (let at = 0; at < 2_000; at += 50) await step();
 	expect([computer.playing(), computer.connect.moving, approvals(computer)]).toEqual([true, false, 1]);
 });
