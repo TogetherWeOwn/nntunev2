@@ -164,6 +164,7 @@ test('Copy link in a Share window left open since before a sign-in in another ta
 	const share = async () => {
 		await page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem').first().click({ button: 'right' });
 		await page.getByRole('menuitem', { name: 'Share' }).click();
+		await expect(page.getByRole('button', { name: 'Copy link' })).toBeVisible();
 	};
 	await share();
 	await changeAccount(page, origin);
