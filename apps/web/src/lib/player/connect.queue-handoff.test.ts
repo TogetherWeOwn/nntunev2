@@ -1082,6 +1082,30 @@ test('a move that a newer one replaces before its target ever syncs gives nothin
 	expect([both, sounding]).toEqual([0, [true, false, false]]);
 });
 
+// Three presses while the reply that carries the computer's start is slow: the computer, the computer again, then the tab.
+test('a start still on its way holds up a move elsewhere, even after a second move to the same device', async () => {
+	const { both, sounding } = await race(async ({ server, computer, phone, fresh, peer, tick }) => {
+		const handle = server.handle.bind(server);
+		let started = false;
+		server.handle = (device, path, ...rest) => {
+			const answer = handle(device, path, ...rest);
+			if (device === computer.id && server.handoff?.delivered && server.handoff.destination === device && !started) {
+				started = true;
+				server.latencyMs = 4_000;
+				queueMicrotask(() => { server.latencyMs = 0; });
+			}
+			return answer;
+		};
+		const moves = [computer.connect.playHereFromRemote()];
+		while (!started) await tick(10);
+		moves.push(fresh.connect.transferTo(peer(fresh, computer)));
+		await tick(20);
+		moves.push(phone.connect.transferTo(peer(phone, fresh)));
+		await Promise.all(moves);
+	});
+	expect([both, sounding]).toEqual([0, [false, false, true]]);
+});
+
 // The member's one browser lease as private_browser_receipt.rs keeps it: a request naming a play continues it only while
 // that tab still holds that play, an explicit start takes it over, and the next track's start is refused while another
 // tab holds it. A device that sounds without the lease is what the member would hear as silence.
@@ -1615,6 +1639,36 @@ test('silent pause followed by resume and immediate signal loss cannot authorize
 	phone.connect.refresh();
 	await until(() => computer.playing());
 	expect([rig.sounding(), seen.both, computer.ids()]).toEqual([[true, false], 0, phone.ids()]);
+});
+
+test.each([false, true])('a lost reply that carried the pause still leaves only the new device playing (paused and resumed on the old one: %s)', async (resumed) => {
+	const rig = owned();
+	const { computer, phone, step, server, until, seen } = rig;
+	await playing(computer, 0, 10);
+	await until(() => phone.connect.remote?.device_id === computer.id);
+	const handle = server.handle.bind(server);
+	let lost = 0;
+	server.handle = (device, path, ...rest) => {
+		const answer = handle(device, path, ...rest);
+		if (server.handoff && device === computer.id && lost < (resumed ? 2 : 1)) {
+			lost++;
+			throw new TypeError('Failed to fetch');
+		}
+		return answer;
+	};
+	void phone.connect.playHereFromRemote();
+	await until(() => lost === 1);
+	if (resumed) {
+		computer.media.pauseCurrent();
+		await until(() => lost === 2);
+		void computer.media.playCurrent();
+	}
+	rig.watch();
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect(rig.sounding()).toEqual([false, true]);
+	// A resume the computer made before it heard of the move ends with its next sync, 2 s later at most.
+	expect(seen.both * 50).toBeLessThanOrEqual(resumed ? 2_000 : 0);
+	expect(phone.ids()).toEqual(QUEUE.map(({ id }) => id));
 });
 
 test('unconfirmed fallback never claims local playback while a buffered device has not answered', async () => {
