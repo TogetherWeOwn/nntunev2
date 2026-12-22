@@ -33,7 +33,7 @@ The exit code is 0 when the promise holds, 1 when it breaks, and 2 when the chec
 
 ## Coverage
 
-Sync commit: `3b093804f549e3b7cbce772f11638006674e767b`.
+Sync commit: `3cdd877f2ebe392a2a7b5f88b70a6e7214d63402`.
 
 | File | Code | Model step | Digest |
 | --- | --- | --- | --- |
@@ -43,13 +43,13 @@ Sync commit: `3b093804f549e3b7cbce772f11638006674e767b`.
 | `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave | `4edba4d04d62` |
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `bb6548c2a4dd` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `966eeb055037` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `28092eab7411` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `bf3b3b73c4ec` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `02348f1309e6` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `c0454647a150` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `55a6841ae158` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `be98bdf29915` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `e11172d991f6` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `cbfcf1a00f37` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `9f97d3dbc2f4` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `f6a9465fe9eb` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `815902e092ed` |
 
 Each Rust constant is one SQL statement, so each is one step in the model. A player step is code that runs without an `await`.
 
@@ -59,7 +59,7 @@ Each Rust constant is one SQL statement, so each is one step in the model. A pla
 
 - A device that sounds syncs at least every 45 seconds, unless the handoff still waits for it. When the API drops a device after 45 silent seconds, none of its syncs is on its way.
 - A paused device knows that another one is live. One that still believes it is alone learns it within 15 seconds. Until then it resumes without asking, and the lease refuses it once the other one has started.
-- Every start goes through a handoff. A player starts by itself only when nobody can answer: the device it waits for has been out of reach for 18 seconds, or the API has not answered for 8. Then both can sound until that device is back.
+- Every start goes through a handoff. A player starts by itself only when nobody can answer: the device it waits for has been out of reach for 18 seconds, or the API has not answered for 8, or for two syncs when the player knows of no other device. Then both can sound until that device is back.
 - Every player sends `heard`, the newest handoff its last reply settled, unless the run says otherwise. A player from before that field can overlap for up to 2 seconds when playback leaves it, if play is pressed during the move or a sync is late.
 - In the runs without "play pressed at any time", a paused device plays again only while no move is under way, and the next move either starts from that device or comes after its next sync.
 - In the runs without "a late sync", requests from one device reach the database in the order the device sent them.
