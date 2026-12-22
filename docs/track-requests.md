@@ -697,3 +697,7 @@ Production arms it only when the repository variable
 adds the var and both secrets from the `production` Environment, or fails.
 Switch-off: unset the variable and redeploy, then revoke the key at the
 source and delete both Worker secrets, which survive deploys.
+
+The source shows a job only to the key that started it. Let fetches in
+flight finish before you revoke or replace the key. Otherwise each one
+keeps its slot, and is read about once an hour, until that key works again.
