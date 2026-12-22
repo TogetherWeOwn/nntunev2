@@ -95,7 +95,7 @@ where
     let Ok(rows) = ctx.store.mirror_tracks(&wanted).await else {
         return unavailable();
     };
-    let found: Vec<_> = playable
+    let mut found: Vec<_> = playable
         .into_iter()
         .filter_map(|(mbid, track_id)| {
             let row = rows.iter().find(|row| row.recording_mbid == mbid)?;
@@ -104,9 +104,9 @@ where
             // the copy in the daylist. Share only the place of the selected audio.
             let audio = available.audio(&mbid, None)?;
             if let Some(release) = &audio.release {
-                if release != &track.release_mbid {
-                    track.release_mbid.clone_from(release);
-                    track.release.clear();
+                if track.release_mbid.as_ref() != Some(release) {
+                    track.release_mbid = Some(release.clone());
+                    track.release = None;
                     track.art_url = crate::catalogue::release_art_path(release);
                 }
                 (track.medium_no, track.track_no) = audio.position.unzip();
@@ -115,6 +115,27 @@ where
             Some(track)
         })
         .collect();
+    let moved: Vec<String> = found
+        .iter()
+        .filter(|t| t.release.is_none())
+        .filter_map(|t| Some(format!("{} {}", t.mbid, t.release_mbid.as_ref()?)))
+        .collect();
+    if !moved.is_empty() {
+        let Ok(titles) = ctx.store.catalogue_titles(&moved).await else {
+            return unavailable();
+        };
+        for track in &mut found {
+            if let Some((title, _, release)) = titles.get(&track.mbid) {
+                track.title.clone_from(title);
+                track.release.clone_from(release);
+                if release.is_none() {
+                    // The copy still plays, so the song shows without an album, cover or place.
+                    (track.release_mbid, track.art_url) = (None, None);
+                    (track.medium_no, track.track_no) = (None, None);
+                }
+            }
+        }
+    }
     let artists: Vec<String> = found
         .iter()
         .map(|t| {
