@@ -18,6 +18,7 @@ use crate::{
     catalogue_search::{album, artist, playable_first, AlbumHit, ArtistHit, TrackHit},
     play_counts::Plays,
     postgres::PgQuery,
+    private_catalogue_playable::CATALOGUE_MAX,
 };
 
 const TOP_TRACKS: usize = 10;
@@ -563,9 +564,24 @@ impl Page {
                 .collect::<HashSet<_>>()
                 .into_iter()
                 .collect(),
-            Self::Album(page) => (page.editions.iter().flat_map(|e| &e.releases))
-                .map(String::as_str)
-                .collect(),
+            Self::Album(page) => {
+                let opened = page.requested.as_ref().and_then(|release| {
+                    (page.editions.iter()).find(|e| e.releases.contains(release))
+                });
+                let copies = page
+                    .editions
+                    .iter()
+                    .map(|e| e.releases.len() * e.tracks.len());
+                let editions = match opened {
+                    // One read can't hold every edition's copies, so the opened one's come first.
+                    Some(opened) if copies.sum::<usize>() > CATALOGUE_MAX => {
+                        std::slice::from_ref(opened)
+                    }
+                    _ => &page.editions,
+                };
+                let releases = editions.iter().flat_map(|e| &e.releases);
+                releases.map(String::as_str).collect()
+            }
         }
     }
 

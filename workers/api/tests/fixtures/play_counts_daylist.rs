@@ -126,6 +126,20 @@ fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() 
     let elsewhere = |n| (recording(1), crate::catalogue::Audio { release: Some(format!("elsewhere {n}")), track_id: Some(format!("copy-{n}")) });
     h.store.browser_playable.borrow_mut().extend((0..40_000).map(elsewhere));
     assert_eq!(reads(49_999, "", &["missing", "held"]), [false, false, false]);
+    // If one of those fails, the page shows what the reads before it found. Without the first,
+    // it has no cards of the member's own, but its songs still play.
+    for (failed, cards) in [(&[1][..], &["missing", "held"][..]), (&[2], &["missing", "held"]), (&[1, 2], &["missing", "held"]), (&[0], &["missing"]), (&[0, 2], &["missing"])] {
+        h.store.failed_playable_reads.replace(failed.to_vec());
+        assert_eq!(reads(49_999, "", cards), [false, false, false], "{failed:?}");
+    }
+    // With missing music hidden the page can't stand without the member's songs, and neither
+    // page can without any read.
+    for (failed, query) in [(&[0][..], "?playable=1"), (&[0, 1], "")] {
+        h.store.failed_playable_reads.replace(failed.to_vec());
+        h.store.playable_reads.borrow_mut().clear();
+        assert_eq!(routed_get(&h, &cookie, &format!("/v1/artists/{ARTIST}{query}")).status, 503, "{failed:?}{query}");
+    }
+    h.store.failed_playable_reads.borrow_mut().clear();
     h.store.browser_playable.borrow_mut().truncate(1);
     h.store.whole_library_fails.set(true);
     assert_eq!(reads(50_000, "", &["missing", "held"]), [true, false]);

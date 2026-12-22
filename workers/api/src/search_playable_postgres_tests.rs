@@ -862,6 +862,21 @@ mod search_playable {
         let found = store.browser_playable_tracks(MEMBER, policy, Some(&[]), &[&sets[0]]).await.unwrap();
         assert_eq!(found.len(), 21);
 
+        // As releases of one album, the opened edition's copies come before its siblings'.
+        db.batch_execute(&format!("UPDATE mb_release SET release_group_mbid = '{}', year = CASE mbid WHEN '{}' THEN 1999 ELSE 2000 END WHERE artist_mbid = '{}'",
+            uid(GROUP, SET_RELEASE + 3), sets[1], uid(ARTIST, SETS))).await.unwrap();
+        for query in ["?playable=1", ""] {
+            let edition = get(&format!("/v1/release-groups/{}{query}", sets[1])).await;
+            let every: Vec<_> = (1..=21).map(|at| (uid(RECORDING, SONG + 21 - at), uid(TRACK, COPIES + 42 + at - 1))).collect();
+            if edition["album"]["release_mbid"] != sets[1] || playing(&edition["tracks"]) != every {
+                wrong.push(format!("one album{query}, opened: {} of 21 songs play on {}", playing(&edition["tracks"]).len(), edition["album"]["release_mbid"]));
+            }
+            let album = get(&format!("/v1/release-groups/{}{query}", uid(GROUP, SET_RELEASE + 3))).await;
+            if playing(&album["tracks"]).len() != 21 {
+                wrong.push(format!("one album{query}: {} of 21 songs play", playing(&album["tracks"]).len()));
+            }
+        }
+
         // The hit is the first song of so many other releases that those alone fill one read.
         const STRANGER: u32 = 4_000_000;
         const OWN: u32 = 5_000_000;

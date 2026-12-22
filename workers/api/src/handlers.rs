@@ -6012,11 +6012,10 @@ where
             .await
             .unwrap_or_default();
         let on_page = page.recordings();
-        playable =
-            match artist_playable(ctx.store, ctx.cfg, &user_id, mbid, &listed, &on_page).await {
-                Ok(playable) => playable,
-                Err(_) => return unavailable(),
-            };
+        // If this fails, the page's own songs are still read below.
+        playable = artist_playable(ctx.store, ctx.cfg, &user_id, mbid, &listed, &on_page)
+            .await
+            .unwrap_or_default();
         let held = playable.as_ref().filter(|held| !held.is_empty());
         if let (Page::Artist(shown), Some(held)) = (&mut page, held) {
             // Without its own cards the shared page still stands.
@@ -6049,10 +6048,11 @@ where
     // page's own songs, and first for their copies on its own releases.
     if bearer.is_none() && copies_cut(&available) {
         let (songs, releases) = (Some(&recordings[..]), page.releases());
-        match browser_playable_on(ctx.store, ctx.cfg, &user_id, songs, &releases).await {
-            Ok(Some(own)) => available = own,
-            Ok(None) => {}
-            Err(_) => return unavailable(),
+        // If this fails, the first answer still plays what it holds.
+        if let Ok(Some(own)) =
+            browser_playable_on(ctx.store, ctx.cfg, &user_id, songs, &releases).await
+        {
+            available = own;
         }
     }
     let untitled = page.untitled(&available);
@@ -6522,23 +6522,28 @@ async fn artist_playable(
 ) -> Result<Option<crate::catalogue::Playable>, StoreError> {
     let songs = listed.iter().map(String::as_str);
     let mut songs: Vec<&str> = songs.chain(also.iter().copied()).collect();
-    let more;
+    let (cut, more);
     if listed.len() < crate::catalogue_detail::ARTIST_RECORDINGS_MAX {
         let found = browser_playable(store, cfg, user_id, Some(&songs)).await?;
         if !found.as_ref().is_some_and(copies_cut) {
             return Ok(found);
         }
+        cut = found;
     } else {
         if let Ok(library) = browser_playable(store, cfg, user_id, None).await {
             return Ok(library);
         }
         more = artist_songs(store, artist).await;
         songs.extend(more.iter().map(String::as_str));
+        cut = None;
     }
     let releases = store.artist_list(ArtistList::Releases, artist).await;
     let releases = releases.unwrap_or_default();
     let releases: Vec<&str> = releases.iter().map(String::as_str).collect();
-    browser_playable_on(store, cfg, user_id, Some(&songs), &releases).await
+    match browser_playable_on(store, cfg, user_id, Some(&songs), &releases).await {
+        Err(_) if cut.is_some() => Ok(cut),
+        read => read,
+    }
 }
 
 /// Every song by an artist with more than one list holds. For an artist with too
@@ -11138,6 +11143,7 @@ pub(crate) mod tests {
         playable_page: RefCell<Option<crate::catalogue_detail::Page>>,
         playable_page_fails: Cell<bool>,
         whole_library_fails: Cell<bool>,
+        failed_playable_reads: RefCell<Vec<usize>>,
         artist_lists: RefCell<HashMap<ArtistList, Vec<String>>>,
         group_pages: RefCell<Vec<crate::catalogue_detail::AlbumPage>>,
         artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::About>>,
@@ -11793,7 +11799,10 @@ pub(crate) mod tests {
             self.playable_reads
                 .borrow_mut()
                 .push(recordings.map(|r| r.iter().map(ToString::to_string).collect()));
-            if recordings.is_none() && self.whole_library_fails.get() {
+            let read = self.playable_reads.borrow().len() - 1;
+            if recordings.is_none() && self.whole_library_fails.get()
+                || self.failed_playable_reads.borrow().contains(&read)
+            {
                 return Err(StoreError);
             }
             let playable = self.browser_playable.borrow();
