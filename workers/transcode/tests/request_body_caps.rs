@@ -1,6 +1,3 @@
-//! Request body caps: the 64 KiB request ceiling (exact-cap
-//! admissible, cap+1 rejected) and per-field rejection boundaries.
-
 use nntune_transcode::contract::{parse_request, ApiFault, MAX_REQUEST_BYTES};
 
 const JOB: &str = "job_0123456789abcdef";
@@ -22,9 +19,6 @@ fn body_with_user(user_id: &str) -> Vec<u8> {
 
 #[test]
 fn oversize_body_rejects_from_length() {
-    // Pad past the ceiling. Length is checked before field
-    // validation, so this 413s even though the padded user id would
-    // also fail its own boundary.
     let mut body = body_with_user("user_01");
     assert!(body.len() < MAX_REQUEST_BYTES);
     let pad = MAX_REQUEST_BYTES - body.len() + 1;
@@ -41,14 +35,9 @@ fn oversize_body_rejects_from_length() {
 fn exact_cap_body_parses() {
     let base = body_with_user("u");
     let pad = MAX_REQUEST_BYTES - base.len();
-    // Grow the user id to land exactly on the cap: user ids over 128
-    // chars reject, so pad inside a field the parser ignores instead.
-    // Unknown fields are ignored by serde, which is exactly what lets
-    // this test isolate the byte ceiling from field validation.
     let mut value: serde_json::Value = serde_json::from_slice(&base).unwrap();
     value["padding"] = "x".repeat(pad - 15).into();
     let mut body = serde_json::to_vec(&value).unwrap();
-    // Nudge to the exact boundary (key overhead is constant).
     while body.len() < MAX_REQUEST_BYTES {
         value["padding"] = format!("{}x", value["padding"].as_str().unwrap()).into();
         body = serde_json::to_vec(&value).unwrap();
@@ -59,13 +48,11 @@ fn exact_cap_body_parses() {
 
 #[test]
 fn field_boundaries_reject() {
-    // user: empty, >128, colon, NUL.
     assert!(parse_request(&body_with_user("")).is_err());
     assert!(parse_request(&body_with_user(&"u".repeat(129))).is_err());
     assert!(parse_request(&body_with_user("user:01")).is_err());
     assert!(parse_request(&body_with_user("user\0")).is_err());
     assert!(parse_request(&body_with_user(&"u".repeat(128))).is_ok());
-    // job: empty, >64, hostile charset.
     let job_body = |job_id: &str| {
         serde_json::to_vec(&serde_json::json!({
             "job_id": job_id,
@@ -82,7 +69,6 @@ fn field_boundaries_reject() {
     assert!(parse_request(&job_body(&"j".repeat(65))).is_err());
     assert!(parse_request(&job_body("job 01")).is_err());
     assert!(parse_request(&job_body(&"j".repeat(64))).is_ok());
-    // key: empty, >768, wrong shape, NUL.
     let key_body = |key: &str| {
         serde_json::to_vec(&serde_json::json!({
             "job_id": JOB,

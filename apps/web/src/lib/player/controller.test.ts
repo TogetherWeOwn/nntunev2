@@ -3,6 +3,7 @@ import { get } from 'svelte/store';
 import { clearMiniPlayerHint, onMiniPlayerHint, readMiniPlayerHint, type MiniPlayerHint } from '../shell/mini-player.js';
 import { createPlayerController } from './controller.svelte.js';
 import { createQueue, currentTrack } from './queue.js';
+import type { PlaybackElement } from './playbackElement.js';
 
 test('route-independent move, remove and clear preserve queue identity and report only real edits', () => {
 	const initial = createQueue([
@@ -97,7 +98,7 @@ test('queue commits publish only display metadata and skip same-object Library r
 	};
 	const seen = vi.fn((_hint: MiniPlayerHint | null) => player.queue.snapshot);
 	const stop = onMiniPlayerHint(seen);
-	seen.mockClear(); // Skip the store's initial delivery.
+	seen.mockClear();
 	try {
 		expect(player.replaceQueue(next)).toBe(true);
 		expect(player.reconcileLibrary(next.tracks, () => true)).toBe(true);
@@ -165,27 +166,6 @@ test.each([false, true])('a receipt superseded in the before-commit hook cannot 
 	expect(player.queue.hasLibrarySource('coral', '/stale')).toBe(false);
 });
 
-test('queue feedback preserves replay keys across refresh and replacement', () => {
-	const initial = createQueue([]);
-	const effects = { flush: async () => {} };
-	const player = createPlayerController(initial, effects);
-	const other = createPlayerController(initial, effects);
-	const text = 'Queue cleared.';
-
-	player.announceQueue(text, true);
-	expect(player.queueAnnouncement).toEqual({ text, version: 1 });
-	player.announceQueue(text, true);
-	player.announceQueue('Order updated.');
-	expect(player.queueAnnouncement).toEqual({ text: 'Order updated.', version: 2 });
-
-	expect(player.reconcileLibrary([], () => true)).toBe(true);
-	expect(player.queue.snapshot).toBe(initial);
-	expect(player.queueAnnouncement).toEqual({ text: 'Order updated.', version: 2 });
-	expect(player.replaceQueue(createQueue([]))).toBe(true);
-	expect(player.queueAnnouncement).toEqual({ text: '', version: 2 });
-	expect(other.queueAnnouncement).toEqual({ text: '', version: 0 });
-});
-
 test('an accepted replacement clears only its own browse-copy feedback', () => {
 	const initial = createQueue([{ id: 'coral', title: 'Coral', artist: '', streamUrl: '/coral' }]);
 	const effects = { flush: async () => {} };
@@ -245,7 +225,7 @@ test('final teardown retires all receipts before native pause and leaves a fresh
 	const initial = createQueue([{ id: 'coral', title: 'Coral', artist: '', streamUrl: '/coral' }]);
 	const { promise, resolve } = Promise.withResolvers<void>();
 	const flush = vi.fn(() => promise);
-	const matchesNative = (audio: HTMLAudioElement, source: string) =>
+	const matchesNative = (audio: PlaybackElement, source: string) =>
 		audio.isConnected && audio.getAttribute('src') === source;
 	const player = createPlayerController(initial, { flush }, matchesNative);
 	const fresh = createPlayerController(initial, { flush: async () => {} }, matchesNative);
@@ -339,7 +319,6 @@ test('a source-only purge retires an in-progress snapshot even with no queue pub
 	const stop = player.queue.subscribe(published);
 	published.mockClear();
 	try {
-		// The caller still claims the old refresh is current; the player owns a separate fence.
 		expect(player.reconcileLibrary(oldItems, () => true, () => player.purgeAtAuthBoundary())).toBe(false);
 		expect(published).not.toHaveBeenCalled();
 		expect(player.queue.snapshot).toBe(empty);

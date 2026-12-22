@@ -9,75 +9,6 @@ import {
   type TestAccount,
 } from '../helpers/accounts.js';
 
-// Acceptance (offline, no staging, no real credentials): account-specific
-// assertions must run as the minted account, never as the generic QA seam
-// identity. These fixtures drive the SAME helpers the live specs use
-// (tryMintTestAccount / requireApiAccount / accountHeaders /
-// applyAccountToPage) with fake seam responses and captured outgoing
-// requests — not a copy of them. Live seam acceptance is unverified and
-// out of scope here.
-//
-// Contract the builder implements in e2e/helpers/accounts.ts (mint
-// validation + account-specific guard/header behavior ONLY; redirect
-// formatting and BYOP controls belong to other slices):
-//
-// tryMintTestAccount (seam configured, i.e. QA_AUTH_TOKEN set):
-//   - A 2xx body that is JSON null, an array, or a primitive, or an object
-//     whose `email` is missing, non-string, or blank/whitespace, THROWS an
-//     Error whose message contains `[seam]` and names the identity problem
-//     (`identity` or `email`). The email is NEVER fabricated client-side,
-//     and no credential value (session/token/QA) appears in the message.
-//   - `session` / `token`: the first nonblank string variant (session
-//     preferred, as today) becomes the account session. Missing, blank,
-//     whitespace-only, or non-string variants yield `session: undefined`
-//     (a setup-only result, as documented) — never a blank-string session.
-//   - Unconfigured seam (no QA_AUTH_TOKEN) still resolves null so callers
-//     keep the UI-signup fallback, and no request is made.
-//
-// requireApiAccount(account, context):
-//   - Passes ONLY when `account.session` is a nonblank string. A null
-//     account, a sessionless account, and a blank/whitespace session all
-//     throw (message contains `[${context}]`, no values) — even when
-//     QA_AUTH_TOKEN is set. The generic QA token is seam-setup-only and
-//     can never satisfy this account-identity guard.
-//
-// accountHeaders(account):
-//   - With a nonblank session: Authorization is `Bearer <session>` and the
-//     QA seam token appears nowhere in the headers.
-//   - With a null, sessionless, or blank-session account: THROWS naming
-//     the missing session/credential (no values) instead of falling back
-//     to the QA token. Every accountHeaders caller is account-specific.
-//
-// applyAccountToPage(page, account, baseURL):
-//   - `null` plants no cookie (clearing any earlier plant, so a re-applied
-//     page cannot leak the previous identity) and stays allowed
-//     (Access-only routing for the UI-signup fallback and health checks):
-//     staging-origin requests carry the Access pair only, no Authorization,
-//     no QA token.
-//   - A non-null account without a nonblank session THROWS naming the
-//     missing session/credential BEFORE any route is registered or cookie
-//     planted — a sessionless minted account must not silently become the
-//     page's (non-)identity for account-specific browser assertions.
-//   - With a session: the minted session is planted as the `__Host-`
-//     session cookie (pinned name, host-only origin scope, `Path=/`,
-//     `Secure`, `HttpOnly`, `SameSite=Lax`) on HTTPS. Staging-origin
-//     requests carry the Access pair with maxRedirects: 0 and authenticate
-//     with the cookie. HTTP doubles use `Bearer <session>` for identity.
-//     Foreign-origin requests continue unmodified (origin scoping and
-//     no-follow protections preserved).
-//   - Non-https origins (the offline http doubles) get no cookie plant:
-//     `__Host-` is Secure-only and the browser would reject it there.
-//
-// Account isolation: two minted accounts (including a distinct capped /
-// `plan` account) keep distinct emails and credentials; each account's
-// headers carry only its own session. The seam SETUP request itself still
-// carries the QA token and the requested plan — that is its one allowed
-// use. No new seam, auth scheme, or endpoint is required by this file.
-//
-// This file intentionally has NO STAGING_BASE_URL skip guard and never
-// prints sentinel values in expectations about error messages: sentinel
-// strings below exist only to prove they do NOT leak.
-
 const BASE = 'https://staging.example';
 const QA_SENTINEL = 'sentinel-qa-token-do-not-leak';
 const SEAM_ENV = {
@@ -137,7 +68,6 @@ const fakeResponse = (body: string, status = 200) => ({
   text: async () => body,
 });
 
-/** Fake seam: records outgoing POSTs, answers with the queued bodies. */
 function fakeSeam(bodies: string[]): { request: APIRequestContext; posts: CapturedPost[] } {
   const posts: CapturedPost[] = [];
   const queue = [...bodies];
@@ -200,12 +130,9 @@ test.describe('tryMintTestAccount mint-schema validation', () => {
       const cases: Array<{ body: string; session: string | undefined }> = [
         { body: '{"email":"a@b","session":"sentinel-session-a"}', session: 'sentinel-session-a' },
         { body: '{"email":"a@b","token":"sentinel-token-a"}', session: 'sentinel-token-a' },
-        // session keeps precedence when both are nonblank (existing contract)
         { body: '{"email":"a@b","session":"sentinel-session-a","token":"sentinel-token-a"}', session: 'sentinel-session-a' },
-        // a blank session must not shadow a usable token variant
         { body: '{"email":"a@b","session":"","token":"sentinel-token-a"}', session: 'sentinel-token-a' },
         { body: '{"email":"a@b","session":"   ","token":"sentinel-token-a"}', session: 'sentinel-token-a' },
-        // a non-string session must not shadow a usable token variant
         { body: '{"email":"a@b","session":123,"token":"sentinel-token-a"}', session: 'sentinel-token-a' },
       ];
       for (const { body, session } of cases) {
@@ -467,9 +394,6 @@ test.describe('applyAccountToPage browser credential scoping', () => {
       const routeHandler = handler();
       expect(routeHandler, 'no route registered for a session account').toBeDefined();
 
-      // The minted session rides as the `__Host-` session cookie: pinned
-      // name, host-only origin scope, Secure/HttpOnly/Lax. The value is
-      // compared as an opaque token — never logged, never split.
       expect(cookies).toHaveLength(1);
       expect(cookies[0]?.name).toBe(SESSION_COOKIE_NAME);
       expect(cookies[0]?.value).toBe('sentinel-session-a');
@@ -511,7 +435,6 @@ test.describe('applyAccountToPage browser credential scoping', () => {
       const routeHandler = handler();
       expect(routeHandler, 'no Access-only route registered for null account').toBeDefined();
       expect(cookies, 'anonymous page must plant no session cookie').toHaveLength(0);
-      // A re-applied null must not inherit an earlier identity's cookie.
       await applyAccountToPage(page, sessionAccount(), BASE);
       expect(cookies).toHaveLength(1);
       const clearsBeforeReapply = cleared();
@@ -524,8 +447,6 @@ test.describe('applyAccountToPage browser credential scoping', () => {
       expect(staging.record.fetched?.headers['CF-Access-Client-Id']).toBe('dummy-client-id');
       expect(JSON.stringify(staging.record.fetched?.headers)).not.toContain(QA_SENTINEL);
 
-      // TWO-434: the auth-start POST alone carries the QA bearer, so the
-      // public form is admitted past the shared per-IP start budget.
       const start = fakeRoute(`${BASE}/v1/auth/passkey/register/start`, 'POST');
       await routeHandler!(start.route);
       expect(start.record.fetched?.headers.Authorization).toBe(`Bearer ${QA_SENTINEL}`);
@@ -576,16 +497,12 @@ test.describe('applyAccountToPage browser credential scoping', () => {
   });
 
   test('browserSessionCookie pins the host-only Secure scope on https, nothing elsewhere', () => {
-    // Pinned scope: the `__Host-` plant the server accepts (no Domain, Path
-    // from the origin root, Secure + HttpOnly + Lax).
     const plant = browserSessionCookie('sentinel-session-a', BASE);
     expect(plant?.name).toBe(SESSION_COOKIE_NAME);
     expect(plant?.url).toBe(`${BASE}/`);
     expect(plant?.secure).toBe(true);
     expect(plant?.httpOnly).toBe(true);
     expect(plant?.sameSite).toBe('Lax');
-    // No plant without a usable session, on non-https origins (the offline
-    // http doubles — `__Host-` is Secure-only), or on garbage URLs.
     expect(browserSessionCookie(undefined, BASE)).toBeNull();
     expect(browserSessionCookie('   ', BASE)).toBeNull();
     expect(browserSessionCookie('sentinel-session-a', 'http://127.0.0.1:9/')).toBeNull();

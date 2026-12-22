@@ -10,11 +10,6 @@
 	interface Props {
 		model: PaywallModel;
 		onclose: (retry?: () => void, navigating?: boolean) => void;
-		/**
-		 * Analytics sink; defaults to re-dispatching the documented event as a
-		 * same-named CustomEvent on window (see planLimit.ts). Props only —
-		 * never PII.
-		 */
 		track?: TrackFn;
 	}
 
@@ -24,10 +19,6 @@
 	let fallback: HTMLElement | undefined = $state();
 	const view = import('./PaywallDialog.svelte');
 
-	// Local ticking copy of the server-provided wait, counted from a
-	// per-model deadline in wall-clock time; the model stays frozen. The
-	// effect below resynchronizes both when another limit response updates
-	// this still-open modal, so a fresh response starts a fresh deadline.
 	// svelte-ignore state_referenced_locally
 	let remaining = $state<number | null>(model.retryAfterSeconds);
 	// svelte-ignore state_referenced_locally
@@ -55,8 +46,6 @@
 	onDestroy(() => { announcementVersion += 1; });
 
 	$effect(() => {
-		// Identity, not seconds: equal waits from new responses get a fresh
-		// deadline and one display event each, without timer-driven duplicates.
 		const current = model;
 		const seconds = current.retryAfterSeconds;
 		remaining = seconds;
@@ -92,18 +81,10 @@
 		window.dispatchEvent(new CustomEvent(name, { detail: props }));
 	};
 
-	// Open natively for Esc and focus trapping; replacements never reopen it.
 	$effect(() => {
 		if (dialog && !dialog.open && !closing) dialog.showModal();
 	});
 
-	// Count down the retry wait by elapsed wall-clock time from the
-	// per-model deadline: each callback recomputes what is left, so a
-	// suspended tab (or throttled timer) that jumps forward lands on the
-	// correct remaining time instead of one second less. At zero the text
-	// flips to "You can try again now." and the interval stops; the
-	// cleanup also disposes the timer when a fresh deadline replaces it,
-	// when the wait is unknown/zero, or when the modal unmounts.
 	$effect(() => {
 		const currentDeadline = deadline;
 		if (currentDeadline === null) return;
@@ -125,12 +106,8 @@
 	}
 
 	function upgrade(event: MouseEvent) {
-		// ctaHref is null for models with no upgrade action; the anchor
-		// is not rendered then, so this guard only satisfies the type.
 		if (model.ctaHref && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
 			navigating = new URL(model.ctaHref, window.location.href).href !== window.location.href;
-			// Already on pricing: don't run a redundant router navigation
-			// that resets the focus we are returning to the plan control.
 			if (!navigating) event.preventDefault();
 		}
 		close();

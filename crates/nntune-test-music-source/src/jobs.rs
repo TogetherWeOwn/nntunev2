@@ -1,13 +1,8 @@
-//! Fetch jobs: creation under the per-key cap, and clock-driven progress
-//! `queued` -> `running` -> `done` | `failed`. There is no idempotency key.
-
 use serde_json::{json, Value};
 
 use crate::{error, respond, MusicSourceStub, Request, Response, State};
 
-/// Quality codes a job accepts; 27 is the default.
 const QUALITIES: [u64; 4] = [27, 7, 6, 5];
-/// A synthetic placeholder listed as an album job's cover art.
 pub(crate) const COVER: &[u8] = b"\xFF\xD8\xFF\xD9";
 
 pub(crate) struct Job {
@@ -19,7 +14,6 @@ pub(crate) struct Job {
     created: u64,
     pub(crate) callback_url: Option<String>,
     pub(crate) callback_sent: bool,
-    /// Catalogue indexes, in disc and track order.
     pub(crate) tracks: Vec<usize>,
 }
 
@@ -42,7 +36,6 @@ impl MusicSourceStub {
         if body.keys().any(|k| !known.contains(&k.as_str())) {
             return error(400, "unknown_field", "unknown field");
         }
-        // The client's id rule: 1..=128 of [A-Za-z0-9._-], but not "." or "..".
         let valid = |id: &String| {
             (1..=128).contains(&id.len())
                 && !matches!(id.as_str(), "." | "..")
@@ -77,7 +70,6 @@ impl MusicSourceStub {
                 _ => catalogue[*i].album_source_id == source_id,
             })
             .collect();
-        // A track id names one track: take the first catalogue match.
         tracks.truncate(if kind == "track" { 1 } else { usize::MAX });
         if tracks.is_empty() {
             return error(404, "not_found", "unknown catalogue id");
@@ -111,13 +103,11 @@ impl MusicSourceStub {
         response
     }
 
-    /// Jobs are visible only to the key that created them.
     pub(crate) fn find<'a>(&self, state: &'a State, key: &str, id: &str) -> Option<&'a Job> {
         state.jobs.iter().find(|j| j.id == id && j.key == key)
     }
 
     pub(crate) fn status(&self, job: &Job, now: u64) -> &'static str {
-        // Before its creation time a job is only queued, never terminal.
         let Some(elapsed) = now.checked_sub(job.created) else {
             return "queued";
         };
@@ -136,8 +126,6 @@ impl MusicSourceStub {
         matches!(self.status(job, now), "done" | "failed")
     }
 
-    /// Track file names: `<disc>-<track>` (two digits each), or
-    /// `track-<n>` for track 0 or a repeat; then `.flac`.
     pub(crate) fn track_names(&self, job: &Job) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for (n, i) in job.tracks.iter().enumerate() {
@@ -151,8 +139,6 @@ impl MusicSourceStub {
         names
     }
 
-    /// Stored files of a `done` job: `(name, content type, bytes)`, the
-    /// tracks then (album jobs) `cover.jpg`.
     pub(crate) fn job_files(&self, job: &Job, now: u64) -> Vec<(String, &'static str, &[u8])> {
         if self.status(job, now) != "done" {
             return Vec::new();
@@ -169,7 +155,6 @@ impl MusicSourceStub {
         files
     }
 
-    /// The wire job object.
     pub(crate) fn job_json(&self, job: &Job, now: u64) -> Value {
         let status = self.status(job, now);
         let names = self.track_names(job);

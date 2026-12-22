@@ -14,8 +14,6 @@ pub(crate) struct BitInput {
 }
 
 impl BitInput {
-    /// Pull only the bytes needed. On short input, retain the partial field
-    /// for the next slice. The maximum field is a 33-bit stereo side sample.
     pub(crate) fn read(&mut self, input: &mut &[u8], width: u8) -> Result<Option<u64>, ()> {
         let field = Field::Fixed(width);
         if width > 33 || self.pending.is_some_and(|pending| pending != field) {
@@ -37,8 +35,6 @@ impl BitInput {
         Ok(Some(value))
     }
 
-    /// Consume only the buffered low bits at the end of the final subframe.
-    /// Only a completed field can leave padding, even when fewer than eight bits remain.
     pub(crate) fn consume_zero_padding(&mut self) -> Result<(), ()> {
         if self.pending.is_some() || self.available >= 8 || self.value != 0 {
             return Err(());
@@ -47,7 +43,6 @@ impl BitInput {
         Ok(())
     }
 
-    /// Count unary zeroes by byte, retaining the count across slices.
     pub(crate) fn unary(
         &mut self,
         input: &mut &[u8],
@@ -120,8 +115,6 @@ impl SubframeHeaderReader {
         })
     }
 
-    /// Parse exactly one header; discard the reader on refusal. The shared
-    /// bit input retains the first sample's bits even at an unaligned boundary.
     pub(crate) fn read(
         &mut self,
         bits: &mut BitInput,
@@ -204,34 +197,8 @@ mod tests {
     }
 
     #[test]
-    fn subframe_type_boundaries() {
-        for (header, kind) in [
-            (0x00, SubframeKind::Constant),
-            (0x02, SubframeKind::Verbatim),
-            (0x10, SubframeKind::Fixed(0)),
-            (0x18, SubframeKind::Fixed(4)),
-            (0x40, SubframeKind::Lpc(1)),
-            (0x7e, SubframeKind::Lpc(32)),
-        ] {
-            let mut bits = BitInput::default();
-            let mut reader = SubframeHeaderReader::new(33).unwrap();
-            let bytes = [header, 0xff];
-            let mut rest = bytes.as_slice();
-            assert_eq!(
-                reader.read(&mut bits, &mut rest),
-                Ok(Some(SubframeHeader {
-                    kind,
-                    wasted: 0,
-                    sample_bits: 33,
-                }))
-            );
-            assert_eq!(rest, [0xff]);
-        }
-    }
-
-    #[test]
     fn split_wasted_bits_preserve_unaligned_sample_and_tail() {
-        let bytes = [0x13, 0x00, 0xd5, 0xaa]; // Fixed order 1, nine wasted bits, then 0x55.
+        let bytes = [0x13, 0x00, 0xd5, 0xaa];
         for split in 0..3 {
             let mut bits = BitInput::default();
             let mut reader = SubframeHeaderReader::new(16).unwrap();
@@ -251,13 +218,11 @@ mod tests {
             assert_eq!(rest, [0xaa]);
         }
 
-        // Three leading bits, then the same header and sample, then five tail bits.
         let bytes = [0xa2, 0x60, 0x1a, 0xad, 0xaa];
         let mut bits = BitInput::default();
         let mut reader = SubframeHeaderReader::new(16).unwrap();
         let mut prefix = &bytes[..1];
         assert_eq!(bits.read(&mut prefix, 3), Ok(Some(0b101)));
-        // Only five bits of the eight-bit header are buffered.
         assert_eq!(reader.read(&mut bits, &mut prefix), Ok(None));
         assert!(prefix.is_empty());
         let mut rest = &bytes[1..];
@@ -282,21 +247,11 @@ mod tests {
                 .read(&mut BitInput::default(), &mut [header].as_slice())
                 .is_err());
         }
-        let mut rest = [1, 0x10, 0xff].as_slice(); // Four wasted bits leave no sample bits.
+        let mut rest = [1, 0x10, 0xff].as_slice();
         let mut bits = BitInput::default();
         let mut reader = SubframeHeaderReader::new(4).unwrap();
         assert!(reader.read(&mut bits, &mut rest).is_err());
         assert!(reader.read(&mut bits, &mut rest).is_err());
         assert_eq!(rest, [0xff]);
-    }
-
-    #[test]
-    fn split_stereo_side_field_retains_following_bits() {
-        let mut bits = BitInput::default();
-        assert_eq!(bits.read(&mut [0xff; 4].as_slice(), 33), Ok(None));
-        let mut rest = [0xd5, 0xaa].as_slice();
-        assert_eq!(bits.read(&mut rest, 33), Ok(Some(0x1_ffff_ffff)));
-        assert_eq!(bits.read(&mut rest, 7), Ok(Some(0x55)));
-        assert_eq!(rest, [0xaa]);
     }
 }

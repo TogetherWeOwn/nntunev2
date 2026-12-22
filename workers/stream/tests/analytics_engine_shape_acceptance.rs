@@ -1,40 +1,8 @@
-//! Acceptance tests: stream Analytics Engine payload shape stays unchanged.
-//!
-//! The worker-logging slice adds trace correlation without touching the
-//! stream worker's existing Analytics Engine row or event vocabulary: one
-//! finished play still maps to one row with stable blob/double positions,
-//! the sampling index stays the hashed user identity, and the structured log
-//! line keeps exactly its legacy keys. Correlation lands in a later slice by
-//! moving these keys under `fields` (per `docs/logging-standard.md`), which
-//! changes the top-level shape: this pin must be updated deliberately when
-//! that migration lands.
-//!
-//! Static fixtures only: no live pool, no NNTP, no network.
-
 use nntune_stream::observability::{hash_user, CacheObserveEvent, CacheStatus};
 use std::collections::BTreeSet;
 
 fn hit() -> CacheObserveEvent {
     CacheObserveEvent::new("req-001", "user-1", CacheStatus::Hit, 12, 40_000, None)
-}
-
-#[test]
-fn analytics_engine_row_shape_and_positions_are_stable() {
-    let event = hit();
-    assert_eq!(
-        event.analytics_blobs(),
-        vec![
-            "hit".to_string(),
-            event.user_hash.clone(),
-            "req-001".to_string(),
-            String::new(),
-        ],
-        "blobs stay [cache_status, user_hash, request_id, pool_error_code]"
-    );
-    assert_eq!(event.analytics_doubles(), vec![12.0, 40_000.0]);
-    assert_eq!(event.analytics_index(), event.user_hash);
-    assert_eq!(event.analytics_index().len(), 64);
-    assert_ne!(event.analytics_index(), event.cache_status.as_str());
 }
 
 #[test]

@@ -64,8 +64,7 @@ own vendor and shared chunk placement.
 5. **Measure in the pull request.** Push the PR branch (draft while
    incomplete) and use the exact-head Actions `web-build` job, which runs
    the build and `check_web_bundle_budget.py`. Link the job and record the
-   new total and headroom; do not mirror the build gate locally. Follow
-   [verification policy](../CONTRIBUTING.md#verification-github-actions-first).
+   new total and headroom; do not mirror the build gate locally.
    A change that halves the remaining headroom needs a splitting note like
    this one.
 
@@ -73,8 +72,6 @@ own vendor and shared chunk placement.
 
 The cold-load targets are 150,000 B raw and 60,000 B gzip per route, with
 40,000 B gzip for route-specific code.
-`apps/web/tests/web-vitals.spec.ts` measures LCP, INP, CLS and the JS fetched
-on the preview build, advisory on a miss and failing on a missing measurement.
 After the split, the cold browser runs measured the following JS, gzipped
 through startup network idle. [Route measurements](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47372570047/job/145189147818)
 
@@ -91,6 +88,28 @@ visible route readiness. Use the network-idle window consistently for
 future comparisons and repeat the cold-route readback after the next
 protected production release. The earlier ~205 kB estimate covered all
 emitted JS chunks. [Previous route measurements](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47366097067/job/145162343175)
+
+### Staging cold load at `af26bbb8c` (CX-CWV, 2026-12-05)
+
+The staging cold-load step in `tests/cwv-staging.spec.ts` measured the build
+after #2832, verified before and after collection. Targets: page gzip
+100,000 B, LCP 1,000 ms, INP 100 ms, CLS 0.02. [Staging run](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47556749324/job/145793414162)
+
+| Route | Page gzip B | JS gzip B | LCP ms | INP ms | CLS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `/` | 119,897 | 75,402 | 360 | 24 | 0.002 |
+| `/login` | 121,986 | 77,746 | 364 | 24 | 0.0004 |
+| `/signup` | 123,152 | 79,066 | 292 | 8 | 0.0006 |
+| `/pricing` | 124,027 | 78,858 | 260 | 16 | 0.016 |
+| `/demo/player` | 414,022 | 97,897 | 340 | 16 | 0.002 |
+| `/home` | 135,935 | 91,619 | 500 | 16 | 0.0001 |
+| `/library` | 194,971 | 145,890 | 808 | 16 | 0.0004 |
+| `/now-playing` | 150,428 | 116,241 | 436 | 0 | 0.0003 |
+
+LCP, INP and CLS meet their targets on all eight routes. Only page weight is
+over target on every route, by 20 kB (`/`) to 315 kB (`/demo/player`, which
+includes its audio preload). The step now also prints gzip bytes by resource
+type per route, so the next run shows what the non-script weight is.
 
 Follow-up after the shell, public-page, and member-screen redesigns land:
 
@@ -121,8 +140,7 @@ Follow-up after the shell, public-page, and member-screen redesigns land:
 ## Related gates
 
 - Accessibility: `apps/web/tests/accessibility-axe.spec.ts` (axe, zero
-  serious/critical per route) runs in the `web-a11y` CI job and inside
-  the full `web-e2e` suite. Splitting must not hide content from that
+  serious/critical per route) runs in the full `web-e2e` suite. Splitting must not hide content from that
   scan; lazy chunks still render before the scan's readiness checks.
 - Visual screenshot baselines are deferred until the next shell rebuild;
   when they land, add them per route so a split does not silently change

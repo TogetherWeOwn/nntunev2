@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Unit tests for check_worker_wasm_budget.py. Run: python3 <this file>."""
-
 from __future__ import annotations
 
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -203,8 +202,6 @@ class RenderTests(unittest.TestCase):
         self.assertIn("1 \\| foo", table)
         for line in table.splitlines():
             if line.startswith("| `api`"):
-                # Seven structural pipes delimit the six data columns; an
-                # unescaped diagnostic pipe would add an eighth.
                 self.assertEqual(line.replace("\\|", "").count("|"), 7)
 
 
@@ -230,7 +227,6 @@ class MainTests(unittest.TestCase):
             root = Path(tmp)
             target = root / "workers/api/target" / TARGET / "release"
             target.mkdir(parents=True)
-            # Incompressible payload: gzip output stays near input size.
             import random
 
             rng = random.Random(1234)
@@ -250,8 +246,6 @@ class MainTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # One passing Worker is enough to prove the zero path; the
-            # other four missing Workers must still fail the run.
             target = root / "workers/mb/target" / TARGET / "release"
             target.mkdir(parents=True)
             target.joinpath("nntune_mb.wasm").write_bytes(b"\x00asm" + b"\x00" * 64)
@@ -278,6 +272,58 @@ class MainTests(unittest.TestCase):
             rows = collect_rows(Path(tmp), skip_build=True)
             self.assertEqual(len(rows), len(WORKERS))
             self.assertTrue(all("status" in row for row in rows))
+
+
+class MeasureModeTests(unittest.TestCase):
+    def run_main(self, root: Path, *args: str) -> tuple[int, str]:
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf), patch("check_worker_wasm_budget.build_worker") as build:
+            code = main(["--root", str(root), *args])
+        build.assert_not_called()
+        return code, buf.getvalue()
+
+    def test_named_modules_only_pass_under_budget(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "build").mkdir()
+            (root / "build/index_bg.wasm").write_bytes(b"\x00asm" + b"\x00" * 64)
+            code, out = self.run_main(root, "--measure", "api=build/index_bg.wasm")
+            self.assertEqual(code, 0)
+            self.assertIn("| `api` | 68 B |", out)
+            self.assertNotIn("`mb`", out)
+
+    def test_over_budget_and_missing_modules_fail(self):
+        import random
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root.joinpath("a.wasm").write_bytes(random.Random(7).randbytes(4096))
+            code, out = self.run_main(root, "--measure", "api=a.wasm", "--budget", "100")
+            self.assertEqual(code, 1)
+            self.assertIn("exceeds budget", out)
+            code, out = self.run_main(root, "--measure", "mb=absent.wasm")
+            self.assertEqual(code, 1)
+            self.assertIn("missing artifact", out)
+
+    def test_rejects_unknown_duplicate_and_malformed_entries(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stderr
+
+        bad = (["--measure", "web=a.wasm"], ["--measure", "api=a.wasm", "--measure", "api=b.wasm"],
+               ["--measure", "api"], ["--measure", "api=a.wasm", "--skip-build"])
+        with tempfile.TemporaryDirectory() as tmp:
+            for args in bad:
+                with self.subTest(args=args), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as raised:
+                        self.run_main(Path(tmp), *args)
+                    self.assertEqual(raised.exception.code, 2)
 
 
 class SummarizeFailureEdgeTests(unittest.TestCase):
@@ -332,8 +378,6 @@ class PublishTests(unittest.TestCase):
         from unittest.mock import patch
 
         with tempfile.TemporaryDirectory() as tmp:
-            # Pointing GITHUB_STEP_SUMMARY at a directory makes the
-            # append open() raise IsADirectoryError (an OSError).
             with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": tmp}):
                 out, err = io.StringIO(), io.StringIO()
                 with redirect_stdout(out), redirect_stderr(err):
@@ -341,8 +385,6 @@ class PublishTests(unittest.TestCase):
                 self.assertEqual(out.getvalue(), "TABLE\n")
                 self.assertIn("warning:", err.getvalue())
 
-                # The warning must not mask the budget verdict: an empty
-                # root still fails closed with exit 1.
                 out2, err2 = io.StringIO(), io.StringIO()
                 with redirect_stdout(out2), redirect_stderr(err2):
                     code = main(["--root", tmp, "--skip-build"])
@@ -352,18 +394,6 @@ class PublishTests(unittest.TestCase):
 
 
 class MeasureWorkerErrorTests(unittest.TestCase):
-    def test_report_file_probe_oserror_returns_unreadable(self):
-        from tempfile import TemporaryDirectory
-        from unittest.mock import patch
-
-        import report_worker_wasm_sizes as report
-
-        sentinel = "synthetic stat failure"
-        with TemporaryDirectory() as tmp, patch.object(Path, "is_file", side_effect=OSError(sentinel)):
-            raw, compressed, detail = report.measure_worker(Path(tmp), report.WORKERS[0])
-        self.assertEqual((raw, compressed), (None, None))
-        self.assertIn(sentinel, detail)
-
     def test_directory_artifact_is_unreadable(self):
         import tempfile
         from unittest.mock import patch
@@ -374,11 +404,6 @@ class MeasureWorkerErrorTests(unittest.TestCase):
             path = wasm_path(root, api)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.mkdir()
-            # A directory is not a file, so is_file() would report
-            # "missing artifact" before the read is attempted. Force the
-            # read path to prove directory bytes surface as unreadable
-            # (read_bytes on a directory raises IsADirectoryError, an
-            # OSError) via the OSError arm.
             with patch.object(Path, "is_file", return_value=True):
                 raw, compressed, detail = measure_worker(root, api)
             self.assertIsNone(raw)

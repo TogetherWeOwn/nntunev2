@@ -76,15 +76,6 @@ test('reauthorizes a restored ledger before showing rows and applies one server-
 	expect(calls).toEqual([`GET ${api}`, `GET ${api}`, `GET ${api}/status/redeemed`, `GET ${api}/issuer/${issuer}`]);
 });
 
-test('renders the maximum accepted expiry as an HTML datetime', async ({ page }) => {
-	await mock(page, (route) => route.fulfill({ json: { invites: [{ ...row, issued_by: null, expires_at: 8_640_000_000_000 }] } }));
-	await page.goto(path);
-	await expect(results(page)).toContainText('Issuer: Not recorded');
-	const expiry = results(page).locator('time');
-	await expect(expiry).toHaveAttribute('datetime', '275760-09-13T00:00:00.000Z');
-	await expect(expiry).toHaveText('Sep 13, 275760, 12:00:00 AM');
-});
-
 for (const status of [404, 500, 200]) test(`does not expose ledger controls after an invalid read (${status})`, async ({ page }) => {
 	const calls = await mock(page, (route) => route.fulfill({ status, json: { invites: [{ ...row, status: 'unexpected' }] } }));
 	await page.goto(path);

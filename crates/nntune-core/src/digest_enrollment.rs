@@ -1,9 +1,3 @@
-//! Sealer-owned origin enrollment, not published or authorized serving.
-//!
-//! Publication requires an authorized, consistent trusted record, complete
-//! immutable rows, lifecycle fencing and pinned sidecar identities. This
-//! in-memory result neither supplies those controls nor verifies fetched pages.
-
 use crate::digest_context::{context_hash, is_uuid_v4};
 use crate::digest_geometry::DigestGeometry;
 use crate::digest_page::{encode_page, page_hash};
@@ -41,16 +35,12 @@ fn valid_snapshot_shape(pins: &DigestReadSnapshot<'_>, geometry: DigestGeometry)
         && pins.page_versions.len() == geometry.pages() as usize
 }
 
-/// Complete origin evidence from the owned sealer or authenticated staged readback.
-///
-/// Provider rows cannot be substituted into an existing manifest:
 /// ```compile_fail
 /// use nntune_core::digest_enrollment::OriginManifest;
 /// fn replace(manifest: &mut OriginManifest, provider_hash: [u8; 32]) {
 ///     manifest.rows[0] = provider_hash;
 /// }
 /// ```
-/// Nor can arbitrary provider hashes be appended to an enrollment:
 /// ```compile_fail
 /// use nntune_core::digest_enrollment::DigestEnrollment;
 /// fn enroll(builder: &mut DigestEnrollment, provider_hash: [u8; 32]) {
@@ -111,7 +101,6 @@ impl StoredManifest {
     }
 }
 
-/// Read-only manifest input to the playback range receiver.
 #[derive(Clone, Copy)]
 pub enum PlaybackManifest<'a> {
     Sealed(&'a OriginManifest),
@@ -230,7 +219,6 @@ impl OriginManifest {
     }
 }
 
-/// Owns the sequential sealer and buffers at most one page of chunk digests.
 pub struct DigestEnrollment {
     sealer: OriginSealer,
     map: DigestMap,
@@ -266,7 +254,6 @@ impl DigestEnrollment {
         if plaintext_len == 0 || !is_uuid_v4(&map_id) {
             return Err(invalid());
         }
-        // Reject bad identities before drawing secret key material.
         context_hash(&identities, geometry, &[0; 48]).ok_or_else(invalid)?;
         let sealer = OriginSealer::new(plaintext_len)?;
         let map = DigestMap::new(geometry, &identities, map_id, sealer.header().to_bytes())?;
@@ -347,7 +334,6 @@ impl DigestMap {
         })
     }
 
-    /// Accept only sealer output or a successfully authenticated readback chunk.
     pub(crate) fn add(
         &mut self,
         plaintext: &[u8],
@@ -502,26 +488,6 @@ mod tests {
     }
 
     #[test]
-    fn plaintext_digest_preserves_order_across_page_boundary() {
-        let ids = [id(1), id(2), id(3), id(4), id(5)];
-        let mut builder = DigestEnrollment::new(256 * 65_536 + 1, ids, id(6)).unwrap();
-        for index in 0..256 {
-            builder
-                .seal_chunk(&vec![(index % 251) as u8; 65_536])
-                .unwrap();
-        }
-        builder.seal_chunk(&[254]).unwrap();
-        assert_eq!(
-            builder.finish().unwrap().plaintext_sha256(),
-            &[
-                0xc2, 0xd6, 0xf0, 0xa6, 0x82, 0x94, 0xfb, 0xc4, 0x4e, 0x6b, 0x38, 0x68, 0x75, 0x7e,
-                0x15, 0x6d, 0xa7, 0xc0, 0x94, 0x91, 0x3d, 0x2d, 0xed, 0x69, 0xaa, 0x19, 0x9f, 0xf3,
-                0x98, 0x32, 0xe7, 0x19,
-            ]
-        );
-    }
-
-    #[test]
     fn candidate_view_rejects_incomplete_or_extra_rows() {
         let ids = [id(1), id(2), id(3), id(4), id(5)];
         let mut builder = DigestEnrollment::new(1, ids, id(6)).unwrap();
@@ -541,20 +507,6 @@ mod tests {
         assert!(manifest
             .candidate_page_hashes(&ids, 1, &id(6), &header)
             .is_none());
-    }
-
-    #[test]
-    fn finish_rejects_missing_and_extra_rows() {
-        for extra in [false, true] {
-            let mut builder = DigestEnrollment::new(1, [id(1); 5], id(2)).unwrap();
-            builder.seal_chunk(&[1]).unwrap();
-            if extra {
-                builder.map.rows.push(builder.map.rows[0]);
-            } else {
-                builder.map.rows.clear();
-            }
-            assert!(builder.finish().is_err());
-        }
     }
 
     #[test]

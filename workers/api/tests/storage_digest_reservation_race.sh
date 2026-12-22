@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# Only the GitHub-hosted migration job's ephemeral service is supported.
 set -euo pipefail
 if [[ $# != 0 || ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted || ${DATABASE_URL:-} != 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci' ]]; then
   printf 'disposable GitHub-hosted migration database required\n' >&2; exit 1
 fi
-# Ignore inherited libpq configuration, including service files and host overrides.
 dir="$(mktemp -d)"
 trap 'jobs -pr | xargs -r kill; wait || :; rm -rf -- "$dir"' EXIT
 psql_run() { env -i PATH="$PATH" PGAPPNAME="${PGAPPNAME:-}" PGOPTIONS='-c search_path=public,pg_catalog -c statement_timeout=30000' psql 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci?hostaddr=127.0.0.1' -X -q -v ON_ERROR_STOP=1 "$@"; }
@@ -29,7 +27,6 @@ SELECT object_id,environment_id,library_id,plaintext_bytes,decode(repeat(CASE WH
 FROM public.storage_object_intents WHERE object_id::text LIKE '21000000-%';
 SQL
 
-# Separate database sessions contend for the same asserted identity.
 pids=()
 for i in {1..8}; do
   id="$(printf '21000000-0000-4000-8000-%012d' "$i")"
@@ -88,7 +85,6 @@ BEGIN
 END $$;
 SQL
 
-# Hold an uncommitted first insert until a second session is demonstrably blocked.
 mkfifo "$dir/input"
 exec 3<>"$dir/input"
 psql_run <"$dir/input" >"$dir/holder" &
@@ -104,7 +100,6 @@ for _ in {1..100}; do
   sleep 0.1
 done
 [[ "$blocked" == 1 ]] || { printf 'contender did not block\n' >&2; exit 1; }
-# The wait exceeds the lease duration, then rollback removes the conflicting insert.
 psql_run -c 'SELECT pg_sleep(4)' >/dev/null
 printf 'ROLLBACK;\n\\q\n' >&3
 exec 3>&-
@@ -116,8 +111,6 @@ tests_dir="$(dirname -- "${BASH_SOURCE[0]}")"
 psql_run -v storage_digest_claim_lookup_sql="$(<"$tests_dir/../src/storage_digest_claim_lookup.sql")" \
   -v storage_digest_read_lookup_sql="$(<"$tests_dir/../src/storage_digest_read_lookup.sql")" \
   -f "$tests_dir/fixtures/storage_digest_reference.sql"
-# Keep the reference-key commit/rollback/expiry cases and both claim/delete lock orders.
-# Then use the committed references on 9 and 12 for the read/detach controls.
 for scenario in '11 false COMMIT f - 11' '11 false COMMIT f - 12' \
   '11 false ROLLBACK f - 12' '11 false ROLLBACK t - 12' '9 false COMMIT f false' '10 true COMMIT f true' \
   '11 false ROLLBACK t true' '12 true ROLLBACK t false' '9 detach COMMIT f false' '12 detach ROLLBACK t false'; do
@@ -138,8 +131,6 @@ for scenario in '11 false COMMIT f - 11' '11 false COMMIT f - 12' \
     query="SELECT * FROM public.digest_read_lookup_fixture($id, clock_timestamp() + interval '5 minutes')"
     holder_expected=$'1\n1'; contender_expected=''
     if [[ "$expected" == t ]]; then
-      # The existing reference can return provisional pins, but a rollback must
-      # leave no lease before the separate, committed read is attempted below.
       provisional="$(psql_run -Atc "BEGIN ISOLATION LEVEL READ COMMITTED; $query; ROLLBACK")"
       [[ "$provisional" == "$pins" && "$(psql_run -Atc "SELECT read_until = '-infinity' FROM public.storage_validated_digest_winners WHERE object_id='$object'")" == t ]] ||
         { printf 'rolled-back playback lookup left protection or returned wrong pins\n' >&2; exit 1; }
@@ -165,8 +156,6 @@ for scenario in '11 false COMMIT f - 11' '11 false COMMIT f - 12' \
   done
   [[ "$blocked" == 1 ]] || { printf 'reference contender did not block before deadline: %s\n' "$scenario" >&2; exit 1; }
   if [[ "$deleting" == detach ]]; then
-    # The holder owns only the winner lock at this point. A reference-first
-    # lookup would block this delete while still waiting for the winner.
     printf "%s\n" "SET LOCAL lock_timeout = '2s';
       WITH detached AS (DELETE FROM public.storage_validated_digest_references
                         WHERE reference_id='$object' AND object_id='$object' RETURNING 1)
@@ -184,7 +173,6 @@ for scenario in '11 false COMMIT f - 11' '11 false COMMIT f - 12' \
       target="$(printf '21000000-0000-4000-8000-%012d' "$other")"
     fi
     [[ "$(psql_run -Atc "SELECT coalesce(string_agg(object_id::text, ','), 'none') FROM public.storage_validated_digest_references WHERE reference_id='$object'")" == "$target" ]] || exit 1
-    # Remove the verified synthetic reference so the winner-lock cases can reuse the objects.
     psql_run -c "DELETE FROM public.storage_validated_digest_references WHERE reference_id='$object'"
     printf 'reference-key lock case passed: holder=%s contender=%s committed reference target=%s\n' "$finish" "$expected" "$target"
   elif [[ "$deleting" == detach ]]; then
@@ -197,8 +185,6 @@ for scenario in '11 false COMMIT f - 11' '11 false COMMIT f - 12' \
     fi
     printf 'read lookup/detach lock case passed: detach=%s committed-read=%s\n' "$finish" "$expected"
   else
-    # Any pins seen before ROLLBACK are provisional. Verify the committed
-    # outcome has either the exact reference or a tombstone with no references.
     [[ "$(psql_run -Atc "SELECT (deleting_at IS NOT NULL) = $tombstone AND ARRAY(SELECT r.reference_id FROM public.storage_validated_digest_references r WHERE r.object_id=w.object_id) = CASE WHEN $tombstone THEN ARRAY[]::uuid[] ELSE ARRAY[w.object_id] END FROM public.storage_validated_digest_winners w WHERE object_id='$object'")" == t ]] || exit 1
     printf 'claim lookup/delete lock case passed: delete-first=%s holder=%s contender-won=%s\n' "$deleting" "$finish" "$expected"
   fi
@@ -224,8 +210,6 @@ DROP FUNCTION public.digest_claim_statement(UUID, UUID, BYTEA, BIGINT, UUID, UUI
 DROP FUNCTION public.digest_ref_fixture(int, bool, text, uuid, timestamptz);
 SQL
 
-# Reuse the disposable lookup fixture's namespace and owner, not its digest
-# winners. The app migration supplies the upload-session tables.
 reserve="PREPARE reserve_session(uuid, uuid, text, text, bytea, uuid) AS $(<"$tests_dir/../src/ingest_session_reserve.sql")"
 terminate="PREPARE terminate_session(uuid, uuid, text, uuid, text, bytea, uuid, bigint, bigint, uuid) AS $(<"$tests_dir/../src/ingest_session_terminate.sql")"
 lease="PREPARE acquire_write_lease(uuid, uuid, text, uuid, bytea, uuid, bigint, bigint, uuid) AS $(<"$tests_dir/../src/ingest_session_acquire_write_lease.sql")"
@@ -233,8 +217,6 @@ advance="PREPARE advance_checkpoint(uuid, uuid, text, uuid, bytea, uuid, bigint,
 scope="'01000000-0000-4000-8000-000000000001', '11000000-0000-4000-8000-000000000001', 'digest-test-owner'"
 fp="decode(repeat('de', 32), 'hex')"
 gen="'41000000-0000-4000-8000-000000000001'"
-# Exercise both lock orders and both possible holder dispositions. '-' denotes
-# a successful statement returning zero rows, not a database/transport error.
 for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal ROLLBACK aborted 1 1 100 active' \
                 'abort checkpoint COMMIT 1 aborted 1 100 aborted' 'abort checkpoint ROLLBACK 1 aborted 0 0 aborted' \
                 'expire checkpoint ROLLBACK 1 expired 0 0 expired' 'advance checkpoint ROLLBACK 1 - 0 0 active' \
@@ -300,7 +282,6 @@ for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal RO
   done
   [[ "$blocked" == 1 ]] || { printf 'ingest session contender did not wait on holder: %s\n' "$scenario" >&2; exit 1; }
   if [[ "$action" == expire || "$action" == advance ]]; then
-    # The observer sees the original deadline while the holder's renewal is uncommitted.
     expired_sql="SELECT clock_timestamp() >= idle_deadline FROM public.ingest_session_reservations WHERE id='$sid'"
     [[ "$(psql_run -Atc "$expired_sql")" == f ]] || { printf 'contender arrived after the idle cutoff: %s\n' "$scenario" >&2; exit 1; }
     expired=0
@@ -310,7 +291,6 @@ for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal RO
     done
     [[ "$expired" == 1 ]] || { printf 'idle cutoff did not pass while the contender waited\n' >&2; exit 1; }
   fi
-  # A separate connection must see only the committed reservation and expiry intent.
   [[ "$(psql_run -Atc "SELECT checkpoint_revision=0 AND checkpoint_offset=0
        AND checkpoint_generation IS NULL AND terminal_reason IS NULL AND terminal_at IS NULL
        AND ($lease_before)
@@ -343,7 +323,6 @@ for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal RO
     "$action" "$first" "$finish" "$rev" "$terminal"
 done
 
-# Use a single pending intent so a second claim has no unlocked work to take.
 claim_cleanup="PREPARE claim_cleanup(uuid, uuid, text, uuid) AS $(<"$tests_dir/../src/ingest_session_claim_cleanup.sql")"
 ack_cleanup="PREPARE ack_cleanup(uuid, uuid, text, uuid, text, uuid) AS $(<"$tests_dir/../src/ingest_session_ack_cleanup_enqueue.sql")"
 sid="$(psql_run -Atc 'SELECT gen_random_uuid()')"
@@ -369,7 +348,6 @@ exec 3<>"$race/holder-input"
 PGAPPNAME=cleanup_intent_holder psql_run -At <"$race/holder-input" 3>&- >"$race/holder" & holder=$!
 printf "BEGIN; SET LOCAL idle_in_transaction_session_timeout = '30s';\n%s\n\\! touch '%s/claim-locked'\n" "$lock_intent" "$race" >&3
 wait_for_cleanup_marker "$race/claim-locked"
-# A lock error must fail this test instead of counting as an empty result.
 result="$(psql_run -Atc "$claim_cleanup" -c "SET lock_timeout = '2s'" -c "$claim_query")"
 [[ -z "$result" ]] || { printf 'competing claim did not skip the locked intent\n' >&2; exit 1; }
 printf "ROLLBACK;\n\\! touch '%s/claim-unlocked'\n" "$race" >&3
@@ -382,7 +360,6 @@ IFS='|' read -r claimed_session kind claim_id delay <<<"$result"
 }
 printf 'cleanup claim skipped the locked intent and succeeded after release\n'
 
-# Connect both sessions before shortening the committed claim's lifetime.
 exec 4<>"$race/ack-input"
 PGAPPNAME=cleanup_intent_ack psql_run -At <"$race/ack-input" 3>&- 4>&- >"$race/ack" & contender=$!
 printf "%s\n\\! touch '%s/ack-prepared'\n" "$ack_cleanup" "$race" >&4

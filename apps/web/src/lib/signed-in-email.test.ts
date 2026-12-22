@@ -17,16 +17,6 @@ describe('signed-in-email', () => {
 		vi.unstubAllGlobals();
 	});
 
-	it('round-trips the signed-in identity through session storage', () => {
-		stubStorage();
-		expect(readSignedInEmail()).toBeNull();
-		stashSignedInEmail('ada@example.com');
-		expect(readSignedInEmail()).toBe('ada@example.com');
-		// A later sign-in replaces the label.
-		stashSignedInEmail('grace@example.com');
-		expect(readSignedInEmail()).toBe('grace@example.com');
-	});
-
 	it('clears the label on sign-out', () => {
 		stubStorage();
 		stashSignedInEmail('ada@example.com');

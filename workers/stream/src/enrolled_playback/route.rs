@@ -1,10 +1,8 @@
-//! Private playback for the stream route, with an injected committed source.
-
 use std::{
     future::{poll_fn, Future},
     io,
-    pin::pin,
-    task::Poll,
+    pin::{pin, Pin},
+    task::{Context, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -30,37 +28,24 @@ use crate::{
 pub(crate) mod worker;
 
 pub struct CatalogueMedia<'a> {
-    /// The reference from the member's catalogue, independent of the snapshot.
     pub reference: [u8; 16],
     pub pins: DigestReadSnapshot<'a>,
     pub media: EnrolledMedia<'a>,
 }
 
-/// Resolve the exact signed member, track, play and epoch. Confirm the
-/// protected read commit and independently resolve the manifest, envelope
-/// and configured bucket. GET operations use read-only credentials and the
-/// exact version, with strict HTTP framing, no redirects or decoding, and
-/// cancellation on drop or at the supplied deadline.
-#[allow(async_fn_in_trait)] // Isolate-local I/O.
+#[allow(async_fn_in_trait)]
 pub trait PrivateSource {
     type Body: ReadbackBody;
 
     async fn resolve(&self, grant: &Grant) -> Option<CatalogueMedia<'_>>;
     async fn lease_live(&self, grant: &Grant) -> bool;
-    /// `Some(false)` only for an authoritative lease denial; `None` when the
-    /// lease could not be checked.
     async fn lease_state(&self, grant: &Grant) -> Option<bool> {
         Some(self.lease_live(grant).await)
     }
-    /// Overlap independent round trips before the first byte: the first
-    /// lease check with resolve and the first sidecar page with the media
-    /// GET. Each part's own lease check still runs after its read.
     fn pipelined(&self) -> bool {
         false
     }
     async fn media(&self, request: S3Get<'_>) -> io::Result<S3GetReply<Self::Body>>;
-    /// Return the observed version and exactly `length` bytes from a 200 with
-    /// unambiguous Content-Length, no Content-Range and no Content-Encoding.
     async fn page(
         &self,
         bucket: &str,
@@ -76,10 +61,6 @@ pub struct ResponseRange {
     pub content_range: Option<String>,
 }
 
-/// Render errors before `start` at the HTTP boundary. For a 416, the start
-/// callback renders the refusal and returns no writer. The caller cancels
-/// this future on expiry or disconnect and its writer aborts on drop.
-/// Only the sink-acknowledged prefix is reported, including on drop.
 pub async fn serve<S: PrivateSource, W: OriginalWriter>(
     request: &PlayRouteRequest,
     secret: &[u8],
@@ -88,44 +69,60 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
     start: impl FnOnce(ResponseRange) -> Result<Option<W>, ApiError>,
     report: impl FnOnce(DeliveredInterval),
 ) -> Result<(), ApiError> {
-    let unavailable = ApiError::upstream_unavailable;
     let now_unix = now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| ApiError::unauthorized())?;
-    let (grant, digest) = grant::verify_private(
+    let verified = grant::verify_private(
         request.token.as_deref().unwrap_or(""),
         secret,
         now_unix.as_secs(),
     )
     .map_err(|_| ApiError::unauthorized())?;
+    let range = async |_, _| Ok(request.range.clone());
+    serve_verified(request, verified, source, now, range, start, report).await
+}
+
+pub fn catalogue_track_id(reference: [u8; 16]) -> String {
+    let id = format!("{:032x}", u128::from_be_bytes(reference));
+    format!(
+        "{}-{}-{}-{}-{}",
+        &id[..8],
+        &id[8..12],
+        &id[12..16],
+        &id[16..20],
+        &id[20..]
+    )
+}
+
+async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
+    request: &PlayRouteRequest,
+    (grant, digest): (Grant, String),
+    source: Option<&S>,
+    now: impl Fn() -> SystemTime,
+    range: impl AsyncFnOnce(u64, [u8; 16]) -> Result<Option<String>, ApiError>,
+    start: impl FnOnce(ResponseRange) -> Result<Option<W>, ApiError>,
+    report: impl FnOnce(DeliveredInterval),
+) -> Result<(), ApiError> {
+    let unavailable = ApiError::upstream_unavailable;
+    let cutoff = UNIX_EPOCH
+        .checked_add(Duration::from_secs(grant.exp_unix))
+        .ok_or_else(ApiError::unauthorized)?;
+    if now() >= cutoff {
+        return Err(ApiError::unauthorized());
+    }
     if grant.track_id != request.track_id {
         return Err(ApiError::forbidden());
     }
     let source = source.ok_or_else(ApiError::not_found)?;
     let pipelined = source.pipelined();
-    let resolved = if pipelined {
-        let lease = async {
-            match source.lease_live(&grant).await {
-                true => Ok(()),
-                false => Err(ApiError::not_found()),
-            }
-        };
-        let resolve = async { source.resolve(&grant).await.ok_or_else(ApiError::not_found) };
-        try_join(resolve, lease).await?.0
-    } else {
-        source
-            .resolve(&grant)
-            .await
-            .ok_or_else(ApiError::not_found)?
-    };
     let CatalogueMedia {
         reference,
         mut pins,
         media,
-    } = resolved;
-    let cutoff = UNIX_EPOCH
-        .checked_add(Duration::from_secs(grant.exp_unix))
-        .ok_or_else(ApiError::unauthorized)?;
+    } = source
+        .resolve(&grant)
+        .await
+        .ok_or_else(ApiError::not_found)?;
     pins.usable_until = pins.usable_until.min(cutoff);
     let until = pins.usable_until;
     let len = pins.plaintext_len;
@@ -142,12 +139,13 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
     {
         return Err(ApiError::not_found());
     }
+    let range = range(len, reference).await?;
     let locator = media.media.locator();
     let page_versions = pins.page_versions;
     let configuration = pins.provider_configuration;
     let map = u128::from_be_bytes(pins.map_id);
-    let (outcome, play) = EnrolledPlayback::start(request.range.as_deref(), pins, media, now())
-        .map_err(|_| unavailable())?;
+    let (outcome, play) =
+        EnrolledPlayback::start(range.as_deref(), pins, media, now()).map_err(|_| unavailable())?;
     let (offset, size, status, content_range) = match outcome {
         RangeOutcome::Full => (0, len, 200, None),
         RangeOutcome::Partial(slice) => (
@@ -157,8 +155,6 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
             Some(range::content_range_value(slice, len)),
         ),
         RangeOutcome::Unsatisfiable => {
-            // The overlapped lease check may predate resolve; a 416 discloses
-            // the length, so confirm the lease after resolve first.
             if pipelined && !source.lease_live(&grant).await {
                 return Err(ApiError::not_found());
             }
@@ -218,9 +214,6 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
             None => Ok(None),
         }
     };
-    // The overlapped lease check may predate resolve. Before the response
-    // starts, a failure under an authoritatively denied lease answers 404 as
-    // the serial path would; an unavailable recheck keeps the original error.
     let displaced = async |error: ApiError| {
         if pipelined && error.status != 404 && source.lease_state(&grant).await == Some(false) {
             ApiError::not_found()
@@ -228,10 +221,18 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
             error
         }
     };
-    let (mut play, mut cached) = match try_join(open, prefetch).await {
-        Ok(opened) => opened,
-        Err(error) => return Err(displaced(error).await),
+    let early_check = async {
+        Ok(if pipelined {
+            Some(source.lease_live(&grant).await)
+        } else {
+            None
+        })
     };
+    let ((mut play, mut cached), mut early_live) =
+        match try_join(try_join(open, prefetch), early_check).await {
+            Ok(opened) => opened,
+            Err(error) => return Err(displaced(error).await),
+        };
     let mut start = Some(|| {
         start(ResponseRange {
             status,
@@ -244,14 +245,19 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
         report(DeliveredInterval {
             user_id: grant.user_id.clone(),
             play_id: grant.play_id.clone().expect("v4 has a play id"),
-            track_id: grant.track_id.clone(),
+            track_id: catalogue_track_id(reference),
             start: offset,
             end: offset + served,
             file_bytes: Some(len),
         })
     });
+    let mut lease = pin!(None);
     let result = async {
         while let Some(index) = play.next_page(now()).map_err(|_| unavailable())? {
+            let started = writer.is_some();
+            if started && lease.is_none() {
+                lease.set(Some(source.lease_live(&grant)));
+            }
             let next = async {
                 let open = async {
                     if cached
@@ -267,8 +273,14 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
                         .ok_or_else(unavailable)
                 };
                 let part = open.await?;
-                if !source.lease_live(&grant).await {
-                    return Err(ApiError::not_found());
+                if !started {
+                    let live = match early_live.take() {
+                        Some(live) => live,
+                        None => source.lease_live(&grant).await,
+                    };
+                    if !live {
+                        return Err(ApiError::not_found());
+                    }
                 }
                 if now() >= until {
                     return Err(unavailable());
@@ -278,13 +290,14 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
             let part = {
                 let mut next = pin!(next);
                 poll_fn(|cx| {
-                    // A cancelled response must wake the pump even while a
-                    // read is its only outstanding operation.
                     if writer
                         .as_mut()
                         .is_some_and(|w| w.poll_cancel(cx).is_ready())
                     {
                         return Poll::Ready(Err(unavailable()));
+                    }
+                    if denied(lease.as_mut(), cx) {
+                        return Poll::Ready(Err(ApiError::not_found()));
                     }
                     next.as_mut().poll(cx)
                 })
@@ -298,12 +311,14 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
             while !remaining.is_empty() {
                 let accepted = poll_fn(|cx| {
                     if now() >= until || writer.poll_cancel(cx).is_ready() {
-                        return Poll::Ready(Err(SourceError::Cancelled));
+                        return Poll::Ready(Err(unavailable()));
                     }
-                    writer.poll_write(cx, remaining)
+                    if denied(lease.as_mut(), cx) {
+                        return Poll::Ready(Err(ApiError::not_found()));
+                    }
+                    writer.poll_write(cx, remaining).map_err(|_| unavailable())
                 })
-                .await
-                .map_err(|_| unavailable())?;
+                .await?;
                 if accepted == 0 {
                     return Err(unavailable());
                 }
@@ -334,8 +349,15 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
     }
 }
 
-/// Poll both futures on the same task. Return the first error at once and
-/// drop the other future, which cancels its pending I/O.
+fn denied<F: Future<Output = bool>>(mut check: Pin<&mut Option<F>>, cx: &mut Context<'_>) -> bool {
+    let answer = check.as_mut().as_pin_mut().map(|check| check.poll(cx));
+    let Some(Poll::Ready(live)) = answer else {
+        return false;
+    };
+    check.set(None);
+    !live
+}
+
 async fn try_join<T, U, E>(
     a: impl Future<Output = Result<T, E>>,
     b: impl Future<Output = Result<U, E>>,

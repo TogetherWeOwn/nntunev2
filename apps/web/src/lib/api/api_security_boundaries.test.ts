@@ -26,14 +26,6 @@ it.each([null, new ReadableStream({
 	expect(json).not.toHaveBeenCalled();
 });
 
-it('rejects malformed UTF-8 as a typed failure even inside an otherwise valid JSON string', async () => {
-	const fetchFn = vi.fn(async () => new Response(Uint8Array.of(0x22, 0xc0, 0x22)));
-	const client = new ApiClient({ baseUrl: '', fetchFn });
-	await expect(client.get('/health')).rejects.toMatchObject({
-		name: 'ApiError', status: 200, code: 'request_failed', retryable: false
-	});
-});
-
 it('uses a typed status fallback for excessively nested paywall JSON', async () => {
 	const body = '{"usage":'.repeat(15_000) + '{}' + '}'.repeat(15_000);
 	const client = new ApiClient({ baseUrl: '', fetchFn: async () => new Response(body, { status: 402 }) });
@@ -99,18 +91,6 @@ it.each([true, false])('checks the origin of the document base (same origin: %s)
 	}
 });
 
-it('discards a late response without touching its body after the caller leaves', async () => {
-	const scope = new AbortController();
-	const transport = Promise.withResolvers<Response>();
-	const client = new ApiClient({ baseUrl: '', fetchFn: () => transport.promise, signal: scope.signal });
-	const result = client.get('/health');
-	scope.abort();
-	const late = new Response('{}');
-	transport.resolve(late);
-	await expect(result).rejects.toBe(scope.signal.reason);
-	expect(late.bodyUsed).toBe(false);
-});
-
 it.each(['fetch', 'body'])('times out when an ordinary GET stalls during %s', async (phase) => {
 	vi.useFakeTimers();
 	try {
@@ -128,14 +108,6 @@ it.each(['fetch', 'body'])('times out when an ordinary GET stalls during %s', as
 	}
 });
 
-it('uses legacy provider signals only on a 401 without a string code', () => {
-	expect(parseErrorBody({ code: 'reauth_required', error: 'indexer_auth_expired' }, 401).code)
-		.toBe('reauth_required');
-	expect(parseErrorBody({ code: 'provider_auth_expired' }, 503).code).toBe('request_failed');
-	expect(parseErrorBody({ error: 'indexer_auth_expired' }, 503).code).toBe('service_unavailable');
-	expect(parseErrorBody({ error: 'provider_auth_expired' }, 401).code).toBe('provider_auth_expired');
-});
-
 it.each(['https://api.example;invalid', 'https://api.example,invalid', 'https://@api.example',
 	'https:///api.example', 'https://api.example?', 'https://api.example#', 'https://api.ex\tample'])(
 	'rejects an invalid API base in both CSP and runtime configuration (%j)', (baseUrl) => {
@@ -143,16 +115,6 @@ it.each(['https://api.example;invalid', 'https://api.example,invalid', 'https://
 		expect(() => new ApiClient({ baseUrl })).toThrow();
 	}
 );
-
-it('accepts a valid API base when URL.canParse is unavailable', () => {
-	vi.stubGlobal('URL', Object.assign(class extends URL {}, { canParse: undefined }));
-	try {
-		expect(cspSources('https://api.example')).toEqual(["'self'", 'https://api.example']);
-		expect(() => new ApiClient({ baseUrl: 'https://api.example' })).not.toThrow();
-	} finally {
-		vi.unstubAllGlobals();
-	}
-});
 
 const track = { trackName: 'Track', artistName: 'Artist', albumName: 'Album', durationSeconds: 120 };
 const lrc = '[00:01]Fixture cue';

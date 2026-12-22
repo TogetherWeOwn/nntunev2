@@ -1,6 +1,3 @@
-"""Apply validated taxonomy overrides to offline root selection."""
-
-
 class Overrides:
     def __init__(self, config, roots, present):
         self.roots = roots
@@ -12,7 +9,6 @@ class Overrides:
             )
 
     def resolve(self, genre_qid):
-        """Return ordered roots, cap, cycle, and missing-target status."""
         actions = self.actions.get(genre_qid, {})
         missing = bool(actions) and genre_qid not in self.present
         if missing:

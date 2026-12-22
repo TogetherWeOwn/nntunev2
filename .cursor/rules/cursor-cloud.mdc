@@ -1,0 +1,6 @@
+---
+description: Cloud agent setup
+alwaysApply: true
+---
+
+Install Rust stable with the `wasm32-unknown-unknown` target, Node 24 with pnpm 10, and Python 3.11+. Run `pnpm --dir apps/web install --frozen-lockfile` for the web app and `cd e2e && npm ci` for the harness. No secrets are needed for local tests. Reproduce one failing test or crate at a time; GitHub Actions runs the full suites.

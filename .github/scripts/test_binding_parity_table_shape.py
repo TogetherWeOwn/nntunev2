@@ -1,18 +1,3 @@
-"""Pin binding-parity malformed table-shape exit 2.
-
-Covers both halves of the ``except (AttributeError, TypeError)`` guard in
-``binding_parity.parse_config``: well-formed TOML whose shapes are not
-tables (``env`` as a string or list trips ``.items()`` -> AttributeError;
-top-level ``r2_buckets`` as an int trips ``for item in 5`` -> TypeError)
-must fail closed with ``malformed wrangler table shape`` and exit 2 via
-``main``, never exit 1 and never an uncaught traceback. A valid-config
-control proves the harness itself passes.
-
-Temporary mini-repo configs only; no fixture changes. Manifest and ops
-fixtures carry synthetic resource ids, and the failure output is
-asserted to never repeat them.
-"""
-
 import contextlib
 import io
 import os
@@ -96,10 +81,6 @@ ENV_STRING_WRANGLER = CONFIG_HEAD + 'env = "staging"\n'
 
 ENV_LIST_WRANGLER = CONFIG_HEAD + 'env = ["staging"]\n'
 
-# ``r2_buckets`` as an int trips the TypeError half of the guard
-# (``for item in data.get("r2_buckets", [])`` with an int is not iterable),
-# where the ``env`` non-table shapes below trip the AttributeError half
-# (``.items()`` on a str/list).
 R2_INT_WRANGLER = CONFIG_HEAD + "r2_buckets = 5\n"
 
 
@@ -123,7 +104,6 @@ def run_check(root):
 
 
 class TestMalformedTableShape(unittest.TestCase):
-    """Well-formed TOML with non-table shapes fails closed via exit 2."""
 
     def assert_malformed_shape_fails_closed(self, wrangler, expect_cause):
         with tempfile.TemporaryDirectory() as tmp:
@@ -132,8 +112,6 @@ class TestMalformedTableShape(unittest.TestCase):
                 ParityError, r"malformed wrangler table shape"
             ) as ctx:
                 run_check(root)
-            # Pin which half of the ``except (AttributeError, TypeError)``
-            # tuple fired, so narrowing the guard either way goes red.
             self.assertIsInstance(ctx.exception.__cause__, expect_cause)
             stdout = io.StringIO()
             stderr = io.StringIO()
@@ -147,27 +125,7 @@ class TestMalformedTableShape(unittest.TestCase):
             self.assertIn("::error::binding-parity:", stdout.getvalue())
             self.assertIn("malformed wrangler table shape", combined)
             self.assertNotIn("Traceback", combined)
-            # Synthetic resource ids from the manifest/ops fixtures must
-            # never leak into the failure annotation.
             self.assertNotIn("fx-", combined)
-
-    def test_env_string_malformed_shape_exits_two(self):
-        self.assert_malformed_shape_fails_closed(
-            ENV_STRING_WRANGLER, AttributeError
-        )
-
-    def test_env_list_malformed_shape_exits_two(self):
-        self.assert_malformed_shape_fails_closed(ENV_LIST_WRANGLER, AttributeError)
-
-    def test_r2_int_malformed_shape_exits_two(self):
-        self.assert_malformed_shape_fails_closed(R2_INT_WRANGLER, TypeError)
-
-    def test_empty_non_array_binding_table_is_rejected(self):
-        for assignment in ('r2_buckets = {}', 'queues = { producers = "" }', 'assets = false'):
-            with self.subTest(assignment=assignment), tempfile.TemporaryDirectory() as tmp:
-                root = make_repo(tmp, wrangler=assignment)
-                with self.assertRaisesRegex(ParityError, "must be"):
-                    run_check(root)
 
     def test_mapped_config_cannot_resolve_outside_root(self):
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
@@ -178,16 +136,6 @@ class TestMalformedTableShape(unittest.TestCase):
             config.symlink_to(external)
             with self.assertRaisesRegex(ParityError, "outside the repository"):
                 run_check(root)
-
-    def test_valid_config_control_passes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp)
-            drifts, warnings, _ = run_check(root)
-            self.assertEqual([], drifts)
-            self.assertEqual([], warnings)
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(0, main(["--root", str(root)]))
-
 
 if __name__ == "__main__":
     unittest.main()

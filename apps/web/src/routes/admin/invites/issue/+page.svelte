@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/page.css';
 	import { onMount, tick } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { beforeNavigate } from '$app/navigation';
@@ -58,7 +59,6 @@
 		request = attempt;
 		try {
 			const fence = previous ?? await account.capture();
-			// Box the promise: hold the auth lock for dispatch and publication, not the network wait.
 			const sent = fence && await fence.run(() => attempt.signal.aborted ? undefined : {
 				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: fence } }), attempt.signal)
 					.then((value) => () => apply(value, fence), (cause) => () => fail(cause))
@@ -174,23 +174,23 @@
 }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>NNTune — Create an invite</title></svelte:head>
 
-<main class="nt-wrap">
-	<h1 tabindex="-1" bind:this={heading}>Create an invite</h1>
+<main class="nt-page nt-page--wide" id="main-content">
+	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Create an invite</h1>
 	<p><a href="/admin/invites">Back to invite ledger</a></p>
 	{#if invite}
 		<section aria-labelledby="new-invite-heading">
-			<h2 id="new-invite-heading">{batch ? `Batch: ${invite.count} ${invite.count === 1 ? 'invite' : 'invites'}` : 'Your invite link'}</h2>
+			<h2 class="nt-workbench-heading" id="new-invite-heading">{batch ? `Batch: ${invite.count} ${invite.count === 1 ? 'invite' : 'invites'}` : 'Your invite link'}</h2>
 			<p id="link-help">{batch
 				? 'Share these single-use links privately. Once hidden or after you leave, they can’t be shown again.'
 				: 'Share this single-use link privately. Once hidden or after you leave, it can’t be shown again.'}</p>
 			<p>{batch ? 'Shared expiry:' : 'Expires'} <time datetime={invite.expires.toISOString()}>{dateFormat.format(invite.expires)}</time>.</p>
-			<label for="invite-link">{batch ? 'Signup links (one per line)' : 'Signup link'}</label>
+			<label class="nt-field" for="invite-link">{batch ? 'Signup links (one per line)' : 'Signup link'}</label>
 			{#if batch}
 				<textarea id="invite-link" bind:this={field} value={invite.text} rows="5" readonly autocomplete="off" aria-describedby="link-help"></textarea>
 			{:else}
 				<input id="invite-link" bind:this={field} value={invite.text} readonly autocomplete="off" aria-describedby="link-help" />
 			{/if}
-			<div class="actions">
+			<div class="nt-actions">
 				<button class="nt-button" type="button" onclick={copy} disabled={copying}>{batch ? 'Copy all links' : 'Copy link'}</button>
 				<button class="nt-button nt-button--ghost" type="button" onclick={() => hide(batch ? 'Batch links hidden.' : 'Invite link hidden.')}>
 					{batch ? 'Hide links' : 'Hide link'}
@@ -198,25 +198,25 @@
 			</div>
 		</section>
 	{:else if owner}
-		<form onsubmit={issue} autocomplete="off">
-			<label for="invite-mode">Issuance mode</label>
+		<form class="nt-panel" onsubmit={issue} autocomplete="off">
+			<label class="nt-field" for="invite-mode">Issuance mode</label>
 			<select id="invite-mode" bind:value={batch} disabled={!!request}>
 				<option value={false}>Single invite</option>
 				<option value={true}>Invite batch</option>
 			</select>
 			{#if batch}
-				<label for="invite-count">Number of invites</label>
+				<label class="nt-field" for="invite-count">Number of invites</label>
 				<input id="invite-count" type="number" bind:value={count} required min="1" max={ADMIN_INVITE_BATCH_MAX} step="1"
 					aria-describedby="count-help" disabled={!!request} />
-				<small id="count-help">Enter 1–{ADMIN_INVITE_BATCH_MAX}. Batch links are not restricted to an email address.</small>
+				<small class="nt-muted" id="count-help">Enter 1–{ADMIN_INVITE_BATCH_MAX}. Batch links are not restricted to an email address.</small>
 			{:else}
-				<label for="invite-email">Email (optional)</label>
+				<label class="nt-field" for="invite-email">Email (optional)</label>
 				<input id="invite-email" type="email" bind:value={email} maxlength="254" aria-describedby="email-help" disabled={!!request} />
-				<small id="email-help">If set, only this email address can redeem the invite.</small>
+				<small class="nt-muted" id="email-help">If set, only this email address can redeem the invite.</small>
 			{/if}
-			<label for="invite-expiry">Expiry in days (optional)</label>
+			<label class="nt-field" for="invite-expiry">Expiry in days (optional)</label>
 			<input id="invite-expiry" type="number" bind:value={expiry} {min} {max} step="1" aria-describedby="expiry-help" disabled={!!request} />
-			<small id="expiry-help">Enter {min}–{max} days, or leave blank to use the configured default.</small>
+			<small class="nt-muted" id="expiry-help">Enter {min}–{max} days, or leave blank to use the configured default.</small>
 			<button class="nt-button" bind:this={submitButton} disabled={!!request}>
 				{batch ? (request ? 'Creating batch…' : 'Create batch') : (request ? 'Creating invite…' : 'Create invite')}
 			</button>
@@ -229,12 +229,7 @@
 </main>
 
 <style>
-	form { display: grid; gap: var(--nt-space-2); max-width: 28rem; }
-	label { font-weight: 600; }
-	input, select, textarea, button { min-height: 44px; font: inherit; }
-	input, select, textarea { min-width: 0; padding-inline: var(--nt-space-2); background: var(--nt-bg); color: var(--nt-fg); border: 1px solid var(--nt-border); border-radius: var(--nt-radius); }
-	#invite-link { display: block; width: 100%; margin-block: var(--nt-space-2); }
-	textarea { resize: vertical; overflow-wrap: anywhere; }
+	form { max-inline-size: 28rem; }
+	textarea { resize: vertical; }
 	button { justify-self: start; }
-	.actions { display: flex; flex-wrap: wrap; gap: var(--nt-space-2); }
 </style>

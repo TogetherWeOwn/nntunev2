@@ -1,11 +1,8 @@
-//! Bounded observation of a specific PostgreSQL lock blocker.
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 use tokio_postgres::Client;
 
-/// Drive an operation until PostgreSQL reports the expected backend as its blocker.
-/// The caller retains the pinned future to release the holder and await completion.
 pub async fn observe_blocked<F: Future>(
     observer: &Client,
     holder_pid: i32,

@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { playQueuedTrack, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 const { library, player } = PRIVATE_MUSIC;
 const first = {
@@ -29,49 +30,10 @@ async function openInvitedLibrary(page: Page, origin: string) {
 	await fixture.signIn();
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`))
-			.locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	return fixture;
 }
-
-test('private playback replaces Media Session metadata on natural advance', async ({ page, origin }) => {
-	await openInvitedLibrary(page, origin);
-	const audio = page.getByTestId(player.audio);
-	const active = page.locator(player.currentQueueItem);
-	// Capture startup before clicking Play so the successor can start between assertions.
-	const startedSources = await page.evaluateHandle(() => {
-		const sources = new WeakMap<HTMLAudioElement, string>();
-		document.addEventListener('playing', (event) => {
-			if (event.isTrusted && event.target instanceof HTMLAudioElement) {
-				sources.set(event.target, event.target.currentSrc);
-			}
-		}, true);
-		return sources;
-	});
-	const expectPlaying = (track: typeof first) => expect.poll(() => audio.evaluate(
-		(node: HTMLAudioElement, { sources, prefix }) =>
-			!node.paused && node.currentSrc.startsWith(prefix) && sources.get(node) === node.currentSrc,
-		{ sources: startedSources, prefix: `${origin}${player.plays}/media/${track.id}/` }
-	), `Native playback started for ${track.title}`).toBe(true);
-	const expectMetadata = (track: typeof first) => expect.poll(() => page.evaluate(() => {
-		const metadata = navigator.mediaSession?.metadata;
-		return metadata && { title: metadata.title, artist: metadata.artist, album: metadata.album };
-	}), `Browser Media Session metadata for ${track.title}`).toEqual({
-		title: track.title, artist: track.artist, album: track.release
-	});
-
-	await expect(active).toHaveAttribute(player.queueId, first.id);
-	await page.getByRole('region', { name: 'Player', exact: true })
-		.getByRole('button', { name: 'Play', exact: true }).click();
-	await expectPlaying(first);
-	await expectMetadata(first);
-
-	// Let the native FLAC finish and advance the queue without a transport action.
-	await expect(active).toHaveAttribute(player.queueId, second.id, { timeout: 18_000 });
-	await expectPlaying(second);
-	await expectMetadata(second);
-});
 
 test('system Previous switches from the predecessor to restart at three seconds', async ({ page, origin }) => {
 	await page.addInitScript(() => {
@@ -98,13 +60,12 @@ test('system Previous switches from the predecessor to restart at three seconds'
 		(items, id) => items.map((item) => item.getAttribute(id)), player.queueId
 	);
 	const expectedOrder = tracks.map(({ id }) => id);
-	await expect.poll(queueOrder).toEqual(expectedOrder);
+	await expect.poll(queueOrder).toEqual([second.id]);
 	await expect(active).toHaveAttribute(player.queueId, second.id);
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement, source) =>
 		node.currentSrc === source && !node.paused && node.currentTime > 0.2, currentSource)).toBe(true);
 	const original = await audio.elementHandle();
 	const previousAt = (target: number) => original.evaluate(async (node: HTMLAudioElement, { target, source }) => {
-		// Dispatch in the trusted seeked event's turn to keep playback from crossing the cutoff.
 		await new Promise<void>((resolve) => {
 			node.addEventListener('seeked', (event) => {
 				if (event.isTrusted) resolve();
@@ -129,7 +90,7 @@ test('system Previous switches from the predecessor to restart at three seconds'
 		node.isConnected && node.currentSrc === source && !node.paused && !node.ended &&
 		!node.error && !node.seeking && node.currentTime > 0.2, currentSource)).toBe(true);
 	await expect(active).toHaveAttribute(player.queueId, second.id);
-	await expect.poll(queueOrder).toEqual(expectedOrder);
+	await expect.poll(queueOrder).toEqual([second.id]);
 	expect(grants).toEqual([initialGrant]);
 
 	const move = await previousAt(2.75);

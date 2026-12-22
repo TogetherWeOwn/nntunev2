@@ -6,19 +6,11 @@ type PositionObservation = 'sample' | 'flush' | 'seeked' | 'ended';
 type PositionAttachment = {
 	trackId: string;
 	audio: HTMLAudioElement;
-	/** The attachment's exact src attribute, as selected by the playback owner. */
 	source: string;
-	/** Checks the host's current attachment receipt, track and selected source. */
 	ownsAttachment: () => boolean;
 	storage: () => ResumeStoreDeps['storage'] | null;
 };
 
-/**
- * Opt-in Library position writer. The playback host remains responsible for native
- * events and attachment lifetime. Scope comes from accepted authenticated Library
- * data. The host must clear it before auth teardown or when response headers no
- * longer attest its current account, even if the replacement body is refused.
- */
 export function createResumeController() {
 	let scope: string | null = null;
 	let current: object | undefined;
@@ -73,7 +65,6 @@ export function createResumeController() {
 					}
 					const storage = getStorage();
 					if (!storage || !matches()) return;
-					// A failed or revoked read must not turn into an empty-map write.
 					let read = false;
 					let writeRequested = false;
 					let saved = false;
@@ -99,7 +90,6 @@ export function createResumeController() {
 					} });
 					if (seconds === null) {
 						store.clear(trackId);
-						// An accepted read with no rewrite is an idempotent clear.
 						if (read && (!writeRequested || saved)) completion = 'cleared';
 					} else {
 						store.save(trackId, seconds);
@@ -108,16 +98,13 @@ export function createResumeController() {
 							completion = undefined;
 						}
 					}
-				} catch {
-					// Optional storage and native reads must stay outside transport settlement.
-				} finally {
+				} catch {} finally {
 					observing = false;
 				}
 			}
 
 			return {
 				observe,
-				/** Observe a final flush while still current, then retire the receipt. */
 				detach() {
 					observe('flush');
 					if (current === receipt) current = undefined;

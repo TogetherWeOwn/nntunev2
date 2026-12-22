@@ -1,11 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createPlayback, type AudioLike } from './playback.js';
 
-/**
- * A `pause()` after `unload()` is redundant (unload already paused), not a
- * newer source intent: it must not cancel the pending unload's `load()`
- * release, or the emptied element keeps its old media loaded.
- */
 describe('unload then pause', () => {
 	it('still load()s after the flush when pause follows unload', async () => {
 		const calls: string[] = [];

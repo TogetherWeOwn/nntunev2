@@ -1,23 +1,3 @@
-//! Admin NZB ingest: per-file upload validation, the encrypted
-//! no-expiry original, and the redacted job views (migration 0034).
-//!
-//! Pure decisions plus the v2 field envelope live here, mirroring the
-//! `track_sources` `nzb_ref_*` envelope shapes from migration 0022
-//! (fresh per-row DEK, 12-byte nonces, 48-byte wrapped DEK, envelope
-//! version 2 literal). The store traits stay in [`crate::handlers`]
-//! and the Postgres statements in [`crate::worker_entry`]; both sides
-//! share this module's caps, vocabulary, identity derivation and row
-//! types, so the two stores cannot drift apart.
-//!
-//! Validation order mirrors the pipeline intake
-//! (`workers/ingest/src/nzb_intake.rs`, which this worker must not
-//! depend on): empty, too-large, not-NZB heuristic, malformed, then
-//! the per-dimension caps. The parse itself runs on the real
-//! `nntune-core` NZB parser with the admin limits — never a forked
-//! predicate — and every rejection maps to one fixed-vocabulary
-//! reason. Parser internals (message IDs, subjects, file names) never
-//! leave this module: responses carry the reason string only.
-
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
@@ -27,53 +7,26 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::vault::VaultError;
 
-/// Raw NZB cap for `POST /v1/admin/ingest`: 8 MiB. Own constant plus a
-/// `max_body_bytes` entry — the user 2 MiB intake gate and
-/// `workers/ingest` stay untouched. Both the entry's collection bound
-/// and the in-handler gate call `max_body_bytes`, so the two caps
-/// cannot drift apart.
 pub const ADMIN_INGEST_BODY_LIMIT_BYTES: usize = 8 * 1024 * 1024;
-/// Validated `<file>` cap: the core compiled-in maximum.
 pub const ADMIN_MAX_FILES: usize = 1024;
-/// Validated `<segment>`-per-file cap: the core compiled-in maximum.
 pub const ADMIN_MAX_SEGMENTS_PER_FILE: usize = 4096;
-/// Validated total-segment cap across the document: the core parser
-/// bounds segments per file only, so the cross-file total is checked
-/// after the parse.
 pub const ADMIN_MAX_TOTAL_SEGMENTS: usize = 60_000;
-/// Validated total declared-bytes cap: the core compiled-in maximum.
 pub const ADMIN_MAX_DECLARED_BYTES: i64 = 64 << 30;
 
-/// Audit action for a guarded admin ingest attempt (actor in
-/// `user_id`, job and outcome in `details`, subject always null:
-/// writers reference the job by id, as before).
 pub const INGEST_UPLOAD_AUDIT_ACTION: &str = "ingest.uploaded";
 
-/// Value bound into `ingest_originals.nzb_ref_envelope_version`: the
-/// v2 field envelope. A SQL literal, never a caller parameter (the
-/// schema `CHECK (nzb_ref_envelope_version = 2)` backstops it).
 pub const ENVELOPE_VERSION: i16 = 2;
 
-/// Value bound into `ingest_originals.nzb_ref_payload_format`: raw NZB
-/// bytes. A SQL literal, never a caller parameter.
 pub const PAYLOAD_FORMAT_RAW_NZB_V1: i16 = 1;
 
-/// GCM nonce length (schema `CHECK (octet_length(..) = 12)`).
 pub const NONCE_LEN: usize = 12;
 const GCM_TAG_LEN: usize = 16;
-/// Wrapped-DEK length: 32-byte DEK + 16-byte GCM tag (schema `CHECK
-/// (octet_length(nzb_ref_dek_wrapped) = 48)`).
 pub const WRAPPED_DEK_LEN: usize = 32 + GCM_TAG_LEN;
 
-/// AAD domain pinning the v2 envelope family (ADR 0002 rule 1).
 const AAD_DOMAIN: &str = "nntune-envelope-v2";
-/// AAD table/field pins for this envelope.
 const AAD_TABLE: &str = "ingest_originals";
 const AAD_FIELD: &str = "nzb_body";
 
-/// Fixed failure vocabulary (migration 0034 `failure_reason` CHECK).
-/// The wire `code` is the registry code for the HTTP status; the
-/// `reason` is this vocabulary word. Parser errors are never echoed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureReason {
     Empty,
@@ -98,8 +51,6 @@ impl FailureReason {
         }
     }
 
-    /// Every vocabulary word parses back (exact match only); anything
-    /// else — including case or whitespace variants — is not a reason.
     pub fn parse(raw: &str) -> Option<FailureReason> {
         match raw {
             "empty" => Some(FailureReason::Empty),
@@ -113,7 +64,6 @@ impl FailureReason {
         }
     }
 
-    /// HTTP status: shape failures are 400, cap failures are 413.
     pub fn http_status(self) -> u16 {
         match self {
             FailureReason::Empty | FailureReason::Malformed | FailureReason::NotNzb => 400,
@@ -124,8 +74,6 @@ impl FailureReason {
         }
     }
 
-    /// Registry wire code for the status: the api-owned 400 is the
-    /// existing `invalid_request`; every 413 is `payload_too_large`.
     pub fn wire_code(self) -> &'static str {
         match self.http_status() {
             400 => "invalid_request",
@@ -134,9 +82,6 @@ impl FailureReason {
     }
 }
 
-/// A validated upload: counts only — the document bytes stay with the
-/// caller for envelope encryption. No message IDs, subjects, file
-/// names or segment lists cross this boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidatedNzb {
     pub file_count: u64,
@@ -144,9 +89,6 @@ pub struct ValidatedNzb {
     pub declared_bytes: u64,
 }
 
-/// Validate raw upload bytes against the admin caps, in intake order.
-/// `Ok` carries counts; `Err` carries the fixed reason (never parser
-/// detail). Empty and over-cap bodies fail before the parser runs.
 pub fn classify_upload(body: &[u8]) -> Result<ValidatedNzb, FailureReason> {
     if body.is_empty() {
         return Err(FailureReason::Empty);
@@ -154,9 +96,6 @@ pub fn classify_upload(body: &[u8]) -> Result<ValidatedNzb, FailureReason> {
     if body.len() > ADMIN_INGEST_BODY_LIMIT_BYTES {
         return Err(FailureReason::TooLarge);
     }
-    // The intake's not-NZB heuristic, on bytes (panic-free like the
-    // intake's str-slice version: `windows` yields nothing when the
-    // body is shorter than the needle, never panics).
     let head = &body[..body.len().min(1024)];
     let head_has_nzb = head.windows(4).any(|w| w == b"<nzb");
     let head_has_xml = head.windows(5).any(|w| w == b"<?xml");
@@ -197,7 +136,6 @@ pub fn classify_upload(body: &[u8]) -> Result<ValidatedNzb, FailureReason> {
     })
 }
 
-/// Content identity: lowercase hex SHA-256 of the raw upload bytes.
 pub fn content_sha256_hex(body: &[u8]) -> String {
     digest_hex(&Sha256::digest(body))
 }
@@ -210,10 +148,6 @@ fn digest_hex(digest: &[u8]) -> String {
     out
 }
 
-/// Deterministic job id: `adm_` plus unpadded-base64url SHA-256 (47
-/// chars, inside the `ingest_jobs` id alphabet). Content-derived only:
-/// the uploader never participates, so two admins uploading the same
-/// bytes converge on one job.
 pub fn derive_job_id(body: &[u8]) -> String {
     job_id_from_digest(&Sha256::digest(body))
 }
@@ -227,25 +161,13 @@ fn matches_content_identity(body: &[u8], content_hash: &str, job_id: &str) -> bo
     digest_hex(&digest) == content_hash && job_id_from_digest(&digest) == job_id
 }
 
-/// Source-namespaced idempotency key: the content hash under the
-/// `admin:` namespace, never colliding with pipeline keys.
 pub fn idempotency_key(content_hex: &str) -> String {
     format!("admin:{content_hex}")
 }
 
-/// Per-row data-encrypting key, cleared on drop (same zeroizing
-/// discipline as the provider envelope in [`crate::providers`]: not a
-/// second crypto design).
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct Dek([u8; 32]);
 
-/// v2 original envelope: raw bytes for the `BYTEA` columns. No `Debug`
-/// derive: this struct carries key material adjacent to ciphertext, and
-/// a derived dump would print both (threat-model §3: no log line may
-/// contain credential material). `Clone` copies the stored-form bytes
-/// only (wrapped DEK, nonces, ciphertext — exactly what the table
-/// holds); the unwrapped DEK never lives in this struct, so cloning
-/// cannot duplicate key material.
 #[derive(Clone)]
 pub struct IngestOriginalEnvelope {
     pub dek_wrapped_nonce: [u8; NONCE_LEN],
@@ -254,21 +176,11 @@ pub struct IngestOriginalEnvelope {
     pub ciphertext: Vec<u8>,
 }
 
-/// Frame one variable-length AAD segment: `u32` big-endian length +
-/// bytes. Fixed field order + fixed int widths make the encoding
-/// unambiguous (ADR 0002 rule 1: no delimiter joins).
 fn frame(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&(s.len() as u32).to_be_bytes());
     out.extend_from_slice(s.as_bytes());
 }
 
-/// Canonical v2 AAD: `(domain, purpose, table, field, content-hash,
-/// job-id, envelope_version, payload_format)` plus `kek_version` for
-/// the DEK wrap. Built from the row being written/read, never from a
-/// stored unauthenticated claim. The owner slot is the content hash —
-/// never the uploader — so a re-upload by a second admin converges on
-/// the identical AAD. Payload AAD intentionally excludes `kek_version`:
-/// an authorized rewrap changes only the wrap columns.
 fn aad_v2(
     purpose: &str,
     content_sha256_hex: &str,
@@ -292,9 +204,6 @@ fn aad_v2(
     out
 }
 
-/// Encrypt upload bytes into a v2 envelope bound to (content hash,
-/// job id). Fail-closed: secure-randomness failure (DEK or either
-/// nonce) returns [`VaultError::RandomnessUnavailable`] (HTTP 503).
 pub fn encrypt_ingest_original(
     kek: &[u8; 32],
     kek_version: u32,
@@ -313,7 +222,6 @@ pub fn encrypt_ingest_original(
     // the DEK lives only in the zeroizing holder (mirrors `vault.rs`).
     dek_bytes.zeroize();
 
-    // Wrap the DEK with the KEK (AAD binds content + job + KEK version).
     let kek_cipher = Aes256Gcm::new_from_slice(kek).map_err(|_| VaultError::Crypto)?;
     let wrap_nonce = crate::random::secure_random_bytes::<NONCE_LEN>()?;
     let dek_wrapped = kek_cipher
@@ -333,8 +241,6 @@ pub fn encrypt_ingest_original(
         )
         .map_err(|_| VaultError::Crypto)?;
 
-    // Encrypt the payload with the DEK (AAD binds content + job; no
-    // KEK version, so an authorized rewrap never touches the payload).
     let dek_cipher = Aes256Gcm::new_from_slice(&dek.0).map_err(|_| VaultError::Crypto)?;
     let payload_nonce = crate::random::secure_random_bytes::<NONCE_LEN>()?;
     let ciphertext = dek_cipher
@@ -362,14 +268,6 @@ pub fn encrypt_ingest_original(
     })
 }
 
-/// Decrypt a stored original. The expected AAD is built from the row
-/// being read (ADR 0002 rule 1): the caller passes the row's stored
-/// `envelope_version`, `payload_format` and `kek_version`, and the KEK
-/// for that stored version (version-pinned decrypt — no fallback
-/// loop). Unsupported versions, invalid lengths, and authenticated bytes
-/// with the wrong content identity are [`VaultError::CorruptStoredData`];
-/// authentication failures are the generic [`VaultError::Crypto`].
-/// No `Debug` on the envelope: nothing here may land in a log line.
 pub fn decrypt_ingest_original(
     kek: &[u8; 32],
     content_sha256_hex: &str,
@@ -433,11 +331,6 @@ pub fn decrypt_ingest_original(
     Ok(plaintext)
 }
 
-/// One guarded upload attempt: everything the store transaction needs.
-/// `failure`/`original` are coupled — a failed attempt carries the
-/// reason and no original; an accepted attempt carries the envelope
-/// and no reason — and the store persists them in one transaction
-/// with the audit row.
 pub struct AdminIngestAttempt {
     pub actor_user_id: String,
     pub job_id: String,
@@ -448,16 +341,11 @@ pub struct AdminIngestAttempt {
     pub segment_count: Option<u64>,
     pub failure: Option<FailureReason>,
     pub original: Option<IngestOriginalEnvelope>,
-    /// KEK version the envelope was wrapped under (accepted attempts
-    /// only; the readers select the key by this stored version).
     pub kek_version: u32,
     pub source_ip: String,
     pub now: u64,
 }
 
-/// A stored admin job row, redacted by construction: counts and the
-/// failure reason only — never NZB bytes, message IDs, subjects, file
-/// names or segment lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredAdminIngestJob {
     pub job_id: String,
@@ -471,12 +359,6 @@ pub struct StoredAdminIngestJob {
     pub uploader_user_id: String,
 }
 
-/// Outcome of one guarded upload transaction: the stored row plus
-/// whether this attempt converged on a pre-existing row, the actor
-/// re-check refusal (nothing written or audited — the handler answers
-/// the plain 404, as for any non-admin caller), or the account-deletion
-/// fence refusal (nothing written or audited — the handler answers the
-/// typed `account_deleting` 409, like every other fenced writer).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminIngestUploadOutcome {
     Stored {
@@ -487,8 +369,6 @@ pub enum AdminIngestUploadOutcome {
     AccountDeleting,
 }
 
-/// Outcome of the store-level delete primitive (no route serves it):
-/// the original goes first, then the job, under the actor re-check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdminIngestDeleteOutcome {
     Deleted,
@@ -496,11 +376,6 @@ pub enum AdminIngestDeleteOutcome {
     ActorNotAdmin,
 }
 
-/// View status for an admin job row: the ledger stores `queued` for an
-/// accepted upload (a later slice wires dispatch; the source
-/// discriminator keeps the pipeline consumer off admin rows) and
-/// `failed` for a rejected one. Anything else is a store bug, never a
-/// client answer.
 pub fn view_status(db_status: &str) -> Option<&'static str> {
     match db_status {
         "queued" => Some("accepted"),
@@ -509,9 +384,6 @@ pub fn view_status(db_status: &str) -> Option<&'static str> {
     }
 }
 
-/// Status filter for the list reader: `None` lists every admin job;
-/// `Some` admits exactly one view status. Anything else rejects
-/// before any store read.
 pub fn parse_status_filter(raw: Option<&str>) -> Option<Option<&'static str>> {
     match raw {
         None => Some(None),
@@ -521,14 +393,9 @@ pub fn parse_status_filter(raw: Option<&str>) -> Option<Option<&'static str>> {
     }
 }
 
-/// Default list window: 50 rows.
 pub const LIST_DEFAULT_LIMIT: u64 = 50;
-/// Hard list window cap: the reader never serves more per call.
 pub const LIST_MAX_LIMIT: u64 = 100;
 
-/// Bounded list window: limit clamps to 1..=`LIST_MAX_LIMIT` (default
-/// `LIST_DEFAULT_LIMIT`), offset saturates at PostgreSQL's BIGINT maximum.
-/// Unparsable query text uses the default for that parameter.
 pub fn parse_list_window(limit_raw: Option<&str>, offset_raw: Option<&str>) -> (u64, u64) {
     let limit = limit_raw
         .and_then(|raw| raw.parse::<u64>().ok())
@@ -546,8 +413,6 @@ pub fn parse_list_window(limit_raw: Option<&str>, offset_raw: Option<&str>) -> (
 mod tests {
     use super::*;
 
-    /// Minimal valid NZB: one file, two contiguous segments. Test
-    /// fixtures only — never competitor content.
     pub(crate) fn minimal_nzb() -> Vec<u8> {
         b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\">\n<head><meta type=\"title\">syntheticfixture</meta></head>\n<file poster=\"poster@example.invalid\" date=\"1700000000\" subject=\"&quot;synthetic.part1.rar&quot; yEnc (1/2)\">\n<groups><group>alt.binaries.synthetic</group></groups>\n<segments>\n<segment bytes=\"100\" number=\"1\">mid-one-part-0001@example.invalid</segment>\n<segment bytes=\"200\" number=\"2\">mid-one-part-0002@example.invalid</segment>\n</segments>\n</file>\n</nzb>\n".to_vec()
     }
@@ -592,7 +457,6 @@ mod tests {
             classify_upload(b"{\"not\": \"nzb\"}"),
             Err(FailureReason::NotNzb)
         );
-        // Well-formed XML that is not an NZB document.
         assert_eq!(
             classify_upload(b"<?xml version=\"1.0\"?><feed><entry/></feed>"),
             Err(FailureReason::NotNzb)
@@ -625,6 +489,64 @@ mod tests {
             .bytes()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert!(idempotency_key(&hex).starts_with("admin:"));
+    }
+
+    const _: fn() = || {
+        trait AmbiguousIfDebug<A> {
+            fn marker() {}
+        }
+        impl<T: ?Sized> AmbiguousIfDebug<()> for T {}
+        struct DebugMarker;
+        impl<T: ?Sized + std::fmt::Debug> AmbiguousIfDebug<DebugMarker> for T {}
+        let _ = <IngestOriginalEnvelope as AmbiguousIfDebug<_>>::marker;
+        let _ = <Dek as AmbiguousIfDebug<_>>::marker;
+    };
+
+    #[test]
+    fn rewrapping_the_dek_leaves_the_payload_openable() {
+        let body = minimal_nzb();
+        let hex = content_sha256_hex(&body);
+        let job_id = derive_job_id(&body);
+        let (old_kek, new_kek) = ([7u8; 32], [9u8; 32]);
+        let envelope = encrypt_ingest_original(&old_kek, 1, &hex, &job_id, &body).unwrap();
+        let version = ENVELOPE_VERSION as u16;
+        let format = PAYLOAD_FORMAT_RAW_NZB_V1 as u16;
+        let dek_aad =
+            |kek_version| aad_v2("dek", &hex, &job_id, version, format, Some(kek_version));
+        let nonce = Nonce::from(envelope.dek_wrapped_nonce);
+        let dek = Aes256Gcm::new_from_slice(&old_kek)
+            .unwrap()
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: &envelope.dek_wrapped,
+                    aad: &dek_aad(1),
+                },
+            )
+            .unwrap();
+        let rewrapped = IngestOriginalEnvelope {
+            dek_wrapped: Aes256Gcm::new_from_slice(&new_kek)
+                .unwrap()
+                .encrypt(
+                    &nonce,
+                    Payload {
+                        msg: &dek,
+                        aad: &dek_aad(2),
+                    },
+                )
+                .unwrap(),
+            ..envelope
+        };
+        let open = decrypt_ingest_original(
+            &new_kek,
+            &hex,
+            &job_id,
+            ENVELOPE_VERSION,
+            PAYLOAD_FORMAT_RAW_NZB_V1,
+            2,
+            &rewrapped,
+        );
+        assert_eq!(open, Ok(body));
     }
 
     #[test]
@@ -665,8 +587,6 @@ mod tests {
         )
         .expect("decrypts");
         assert_eq!(open, body);
-        // A flipped ciphertext byte fails authentication, never
-        // partial plaintext.
         let mut tampered = IngestOriginalEnvelope {
             dek_wrapped_nonce: envelope.dek_wrapped_nonce,
             dek_wrapped: envelope.dek_wrapped.clone(),
@@ -684,8 +604,6 @@ mod tests {
             &tampered
         )
         .is_err());
-        // A different job id fails the AAD check: rows do not open
-        // under each other's identity.
         assert!(decrypt_ingest_original(
             &kek,
             &hex,
@@ -696,7 +614,6 @@ mod tests {
             &envelope
         )
         .is_err());
-        // A wrong KEK version's key fails the wrap check.
         assert!(decrypt_ingest_original(
             &[9u8; 32],
             &hex,

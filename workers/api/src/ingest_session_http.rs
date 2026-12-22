@@ -1,5 +1,3 @@
-//! Wire parsing and route admission for staging programmatic ingest.
-
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{de, Deserialize, Deserializer};
 use std::{fmt, marker::PhantomData};
@@ -74,7 +72,6 @@ impl Route {
     }
 }
 
-/// An absent, misspelled or non-staging flag leaves the route family dormant.
 pub fn staging_enabled(stage: Option<&str>, flag: Option<&str>) -> bool {
     stage == Some("staging") && flag == Some("true")
 }
@@ -91,7 +88,6 @@ pub fn production_enabled(
         && flag == Some("true")
 }
 
-/// Logical database and the dedicated logins for one armed environment.
 /// Roles are cluster-wide, so production uses its own names and passwords.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DatabaseTarget {
@@ -114,8 +110,6 @@ pub const PRODUCTION_TARGET: DatabaseTarget = DatabaseTarget {
 
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
 impl DatabaseTarget {
-    /// Fulfilment publishes to the catalogue, so its writer is separate
-    /// from the public programmatic upload writer in either environment.
     pub(crate) fn fulfilment_writer(&self, bucket: &str) -> Option<&'static str> {
         match (self.database, bucket) {
             ("nntunev2_staging", "nntune-staging") => Some("nntune_fulfilment_ingest"),
@@ -125,8 +119,6 @@ impl DatabaseTarget {
     }
 }
 
-/// Exactly one armed environment selects a target. A Worker carrying both
-/// arm flags is refused, so a mixed configuration opens neither database.
 pub fn database_target(
     stage: Option<&str>,
     staging_flag: Option<&str>,

@@ -5,12 +5,6 @@ import {
   type MediaSessionSnapshot,
 } from '../helpers/media-session.js';
 
-// Offline acceptance for the Media Session verdict used by the live
-// "Media Session metadata reflects the playing track" spec in
-// ingest-play-meter.spec.ts. No staging, no credentials, no skip guard:
-// these cases pin that missing, stale or artwork-malformed metadata can
-// never be reported as matching the playing ingested track.
-
 const TRACK: ExpectedTrack = { title: 'Synthetic Fixture', artist: 'Fixture Band' };
 const ARTWORK = 'https://staging.example/artwork/placeholder-artwork.svg';
 

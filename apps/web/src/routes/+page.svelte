@@ -10,7 +10,7 @@
 	/>
 </svelte:head>
 
-<main class="nt-public-container nt-public-page" data-testid="app-root">
+<main class="nt-public-container nt-public-page nt-public-stack" data-testid="app-root">
 	<section class="landing-hero nt-public-card" aria-labelledby="landing-title">
 		<div class="landing-copy nt-public-stack">
 			<h1 id="landing-title">NNTune</h1>

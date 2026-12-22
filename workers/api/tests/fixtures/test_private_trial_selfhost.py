@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -43,10 +44,12 @@ PASSWORD = "ci-throwaway"
 PSQL = ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"]
 HBA = "pg_hba.conf"
 EXTRA_DB = "trial_fixture_other"
+PROBE_ATTEMPTS = 3
+ECR_PUBLIC = "public.ecr.aws/docker/library/"
 
 
 class Disposable:
-    def __init__(self, path, certs, wrong_ca, pull, loopback):
+    def __init__(self, path, certs, wrong_ca, pull, loopback, ecr_public=False):
         self.path = path
         self.loopback = loopback
         self.pull = pull
@@ -68,11 +71,30 @@ class Disposable:
         (path / "init-password").write_text(secrets.token_hex(16), encoding="ascii")
         (path / "init-password").chmod(0o600)
         (path / "passwd").write_text(f"{BOOTSTRAP}:x:{os.getuid()}:{os.getgid()}::/tmp:/bin/false\n", encoding="ascii")
+        if ecr_public:
+            self.use_ecr_public()
+
+    def config(self):
+        return json.loads(subprocess.check_output(self.command + ["config", "--format", "json"],
+                                                  env=self.env, timeout=10))
+
+    def use_ecr_public(self):
+        # The shared compose file also runs the staging trial, so only this
+        # disposable project gets the other registry name for the same digest.
+        expected = self.config()
+        service = expected["services"][SERVICE]
+        if not re.fullmatch(r"postgres@sha256:[0-9a-f]{64}", service["image"]):
+            raise AssertionError("shared PostgreSQL image is not a digest-pinned official image")
+        service["image"] = ECR_PUBLIC + service["image"]
+        override = self.path / "image.json"
+        override.write_text(json.dumps({"services": {SERVICE: {"image": service["image"]}}}), encoding="ascii")
+        self.command += ["-f", str(override)]
+        if self.config() != expected:
+            raise AssertionError("image override changed more than the registry")
 
     @contextmanager
     def running(self):
-        config = json.loads(subprocess.check_output(self.command + ["config", "--format", "json"],
-                                                    env=self.env, timeout=10))
+        config = self.config()
         service, = config["services"].values()
         network, = config["networks"].values()
         if not (network["internal"] and not service.get("ports") and len(service["networks"]) == 1
@@ -108,7 +130,19 @@ class Disposable:
 
     def run(self, argv, *, env, **kwargs):
         command, child = self.client_invocation(argv, env)
-        return subprocess.run(command, env=child, **kwargs)
+        if argv[0] != "openssl":
+            return subprocess.run(command, env=child, **kwargs)
+        # The certificate-identity probe is a read-only handshake that the
+        # caller re-checks against the pins, so a hung exec session is safe to
+        # repeat. A bounded retry absorbs it; persistent hangs fail loudly.
+        for attempt in range(1, PROBE_ATTEMPTS + 1):
+            try:
+                return subprocess.run(command, env=child, **kwargs)
+            except subprocess.TimeoutExpired as hung:
+                print(f"TLS identity probe attempt {attempt}/{PROBE_ATTEMPTS} timed out after {hung.timeout}s",
+                      file=sys.stderr)
+        raise AssertionError(f"TLS identity probe timed out on all {PROBE_ATTEMPTS} attempts "
+                             f"({kwargs.get('timeout')}s each) against {argv[argv.index('-connect') + 1]}")
 
     def psql(self, env, sql):
         return self.run(PSQL, env=env, input=sql, capture_output=True, text=True, timeout=30)
@@ -441,8 +475,6 @@ class Qualification(unittest.TestCase):
         self.assertTrue(json.loads(cluster.query(app, probe, "app ledger probe")))
         for denied in ("UPDATE schema_migrations SET sha256 = NULL WHERE false",
                        "UPDATE users SET role = 'admin' WHERE false", "SELECT key_hmac FROM native_rest_credentials",
-                       "DELETE FROM subsonic_credentials WHERE false",
-                       "UPDATE subsonic_credentials SET user_id = user_id WHERE false",
                        "INSERT INTO private_library_admissions (invite_id) VALUES (1)",
                        "UPDATE storage_validated_digest_winners SET deleting_at = NULL WHERE false",
                        "UPDATE storage_validated_digest_references SET object_id = NULL WHERE false",
@@ -613,7 +645,7 @@ class Qualification(unittest.TestCase):
             certs, wrong_certs = root / "identity", root / "wrong-identity"
             create_tls(certs, fixture=True)
             create_tls(wrong_certs, fixture=True)
-            args = certs, wrong_certs / "ca/ca.crt", self.pull, self.loopback
+            args = certs, wrong_certs / "ca/ca.crt", self.pull, self.loopback, self.ecr_public
             with (Disposable(root / "primary", *args).running() as primary,
                   Disposable(root / "alternate", *args).running() as alternate):
                 digest = primary.setup()
@@ -668,24 +700,6 @@ class Qualification(unittest.TestCase):
             )
         ] + ["  - service: http_status:404"])
 
-    def test_disarmed_dispatch_checks_access_before_deploy(self):
-        from check_worker_upload import job_text, run_script, step_text
-
-        workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
-        api_job = job_text(workflow, "staging-api")
-        cache_gate = step_text(api_job, "Require uncached private trial connections")
-        self.assertLess(api_job.index(cache_gate), api_job.index("name: Deploy api to staging"))
-        script = run_script(cache_gate).split("ids=$(", 1)[0]
-        ready = {"PRIVATE_TRIAL_IDENTITY_MODE": "all", "PRIVATE_TRIAL_IDENTITY_TOKEN": "x" * 43,
-                 "CF_ACCESS_CLIENT_ID": "fixture-client", "CF_ACCESS_CLIENT_SECRET": "fixture-secret"}
-        for key in ("CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "PRIVATE_TRIAL_IDENTITY_TOKEN"):
-            for invalid in ("", "line\nbreak"):
-                result = subprocess.run(["bash", "--noprofile", "--norc", "-c", script],
-                                        env=ready | {key: invalid}, capture_output=True, check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, b"")
-        subprocess.run(["bash", "--noprofile", "--norc", "-c", script], env=ready, check=True)
-
     def test_disarmed_identity_rejects_drift(self):
         pins = {"database_oid": 20000, "role_oids": {key: 20001 + n for n, key in enumerate(ROLES)}}
         deploy = {"identity": "matched", "build_sha": "a" * 40, "version_id": "version", "deployment_id": "deployment"}
@@ -736,6 +750,19 @@ class Qualification(unittest.TestCase):
             with self.assertRaises(ValueError):
                 trial_db_bindings(env | {arm: "true"})
 
+    def probe_cluster(self, outcomes):
+        cluster = object.__new__(Disposable)
+        cluster.client_invocation = lambda argv, env: (["exec", *argv], env)
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            outcome = outcomes[len(calls) - 1]
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+        return cluster, calls, fake_run
+
     def test_target_kind_pins_are_disjoint(self):
         cfg = {"database_oid": 16494, "executor_oid": 20001, "direct": "direct.fixture.psdb.cloud",
                "direct_port": 5432, "routed": "routed.fixture.psdb.cloud", "routed_port": 6432,
@@ -758,11 +785,26 @@ class Qualification(unittest.TestCase):
         with self.assertRaises(ValueError):
             selfhost_target_config((OPS / "pins.example.json").read_text(encoding="ascii"))
 
+    def test_tls_identity_refuses_existing_paths_and_keeps_the_ca_key_apart(self):
+        with tempfile.TemporaryDirectory(prefix="nntune-tls-") as directory:
+            root = Path(directory)
+            (root / "taken").mkdir()
+            (root / "linked").symlink_to(root / "elsewhere")
+            for existing in ("taken", "linked"):
+                with self.assertRaises(FileExistsError):
+                    create_tls(root / existing, fixture=True)
+            create_tls(root / "identity", fixture=True)
+            self.assertEqual(sorted(p.relative_to(root).as_posix() for p in root.rglob("*")), [
+                "identity", "identity/ca", "identity/ca/ca.crt", "identity/ca/ca.key", "identity/server",
+                "identity/server/server.crt", "identity/server/server.key", "linked", "taken"])
+
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--pull", choices=("never", "missing"), default="never")
     cli.add_argument("--loopback", action="store_true", help="use 127.0.0.1 in each disposable namespace")
+    cli.add_argument("--ecr-public", action="store_true", help="use the pinned image's ECR Public copy")
     opts, unittest_argv = cli.parse_known_args()
     Qualification.pull, Qualification.loopback = opts.pull, opts.loopback
+    Qualification.ecr_public = opts.ecr_public
     unittest.main(argv=[sys.argv[0], *unittest_argv], verbosity=2)

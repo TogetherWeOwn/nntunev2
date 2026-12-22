@@ -1,13 +1,9 @@
-//! Offline reads from curated CC0 directed relationship sidecars.
-
 use std::collections::BTreeSet;
 
 use super::{decode_required, is_curated_timestamp, is_uuid, reason, FieldKind};
 
-/// Intended for curated slices, not full dumps or compressed input.
 pub const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
 
-/// The caller must select the actual sidecar: its rows do not encode entity kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Projection {
     ArtistRecording,
@@ -39,9 +35,6 @@ pub enum ReadError {
     InvalidRow { line: usize, reason: &'static str },
 }
 
-/// Validate every row before returning outgoing edges ordered by lowercase
-/// target MBID, then decoded link type. An empty vector means no matching edges.
-/// The three-column music-video projection is not a relationship sidecar.
 pub fn lookup(
     projection: Projection,
     bytes: &[u8],

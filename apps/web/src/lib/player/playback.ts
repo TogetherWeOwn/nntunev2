@@ -1,10 +1,3 @@
-/**
- * Audio-element orchestration for the queue page, kept free of Svelte and
- * the DOM so the ordering rules are unit-testable (the Playwright specs
- * cannot run on every host, vitest can).
- */
-
-/** The slice of `HTMLAudioElement` the controller drives. */
 export interface AudioLike {
 	play(): Promise<void> | void;
 	pause(): void;
@@ -17,22 +10,16 @@ export interface AudioLike {
 
 export interface PlaybackDeps {
 	audio: () => AudioLike | null | undefined;
-	/** Resolves once the DOM reflects the latest state (Svelte's `tick`). */
 	flush: () => Promise<void>;
-	/** Only the current attempt can report an outcome; never passes raw errors. */
 	onPlaybackFailure?: () => void;
 	onPlaybackStarted?: () => void;
-	/** Interruption transitions only; initial loading is not buffering. */
 	onBufferingChange?: (buffering: boolean) => void;
 }
 
 export interface Playback {
-	/** Observe native controls too; release subscriptions with the element. */
 	observe(element: AudioLike): () => void;
-	/** Start the current source, after the pending `src` update has landed. */
 	play(): Promise<void>;
 	pause(): void;
-	/** Stop and release the loaded resource (queue cleared, `src` removed). */
 	unload(): Promise<void>;
 }
 
@@ -43,14 +30,6 @@ export function createPlayback({
 	onPlaybackStarted,
 	onBufferingChange
 }: PlaybackDeps): Playback {
-	// The latest intent wins: every operation bumps the transport
-	// generation, and an async continuation that wakes up under a newer
-	// generation is inert. Without this, a play awaiting flush would call
-	// audio.play() after a later pause once its (older) flush resolves.
-	// Source intent is tracked separately: only play() and unload() change
-	// which source the element should hold, so unload() guards on that
-	// counter alone. A pause() after unload() is redundant, not a newer
-	// source intent, and must not cancel the pending load() release.
 	let latestIntent = 0;
 	let latestSourceIntent = 0;
 	let intended = false;
@@ -92,8 +71,6 @@ export function createPlayback({
 			if (intended && hasPlayed && canPlay()) setBuffering(true);
 		};
 		const onStop = () => {
-			// The page's ended handler may already have started a new attempt
-			// awaiting flush. That reset intent must not be cancelled by this end.
 			if (!isCurrent() || !intended) return;
 			++latestIntent;
 			reset();
@@ -137,8 +114,6 @@ export function createPlayback({
 			try {
 				await element.play();
 			} catch {
-				// Navigation still resolves, but only the current attempt may
-				// expose a failure. A pause/source change often rejects old plays.
 				if (isCurrent()) {
 					reset();
 					onPlaybackFailure?.();
@@ -166,11 +141,6 @@ export function createPlayback({
 	};
 }
 
-/**
- * True when an `ended` event belongs to the source the queue currently
- * points at. A queued `ended` from a superseded track (the queue already
- * moved on, `src` not yet swapped) must not advance the new track.
- */
 export function endedForCurrent(audio: AudioLike, currentStreamUrl: string | undefined): boolean {
 	return currentStreamUrl !== undefined && audio.getAttribute('src') === currentStreamUrl;
 }

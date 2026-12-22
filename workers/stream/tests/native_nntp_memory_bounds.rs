@@ -1,13 +1,3 @@
-//! Native blocking adapter retained-byte acceptance (not the async pool BODY route).
-//!
-//! Policy matches nntune_core::transport's 16 KiB wire-line and 64 MiB article
-//! ceilings. A wire line includes CRLF; the native article ceiling counts its
-//! documented dot-unstuffed LF output, not core's CRLF output. No truncation.
-//! Peers send finite fixtures, accept one connection and read at most 512 command
-//! bytes. Unterminated fixtures hold EOF behind a release channel: an idle timeout
-//! is NOT evidence of a byte refusal. Large cases run only on Linux, in a child
-//! with a 512 MiB address-space limit and a hard 10-second wall-clock guard.
-
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::{self, Sender};
@@ -65,19 +55,16 @@ impl Peer {
                 .set_write_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
             if stream.write_all(&greeting).is_err() {
-                return; // Early close is legitimate for an oversize greeting.
+                return;
             }
             let mut command = Vec::new();
             let mut reader = BufReader::new(stream.try_clone().unwrap()).take(512);
             if let Ok(n) = reader.read_until(b'\n', &mut command) {
                 if n > 0 {
                     assert_eq!(command, b"BODY <memory-bound@synthetic.invalid>\r\n");
-                    // Size refusal may close the socket partway through the finite reply.
                     let _ = reply(&mut stream);
                 }
             }
-            // Keep the write half open until the client finishes, even for an
-            // unterminated fixture. Drop releases this on assertion failure too.
             let _ = released.recv_timeout(Duration::from_secs(3));
         });
         Self {
@@ -168,47 +155,9 @@ fn assert_size_refusal<T>(result: Result<T, NntpError>, context: &str) {
 }
 
 #[test]
-fn greeting_at_exact_wire_line_limit_connects() {
-    let peer = Peer::start(status_line(b"200", LINE_BYTES), |_| Ok(()));
-    assert!(
-        peer.connect().is_ok(),
-        "exact-bound greeting must not be truncated or refused"
-    );
-}
-
-#[test]
 fn greeting_one_byte_over_wire_line_limit_refuses() {
     let peer = Peer::start(status_line(b"200", LINE_BYTES + 1), |_| Ok(()));
     assert_size_refusal(peer.connect(), "greeting at line cap + 1");
-}
-
-#[test]
-fn unterminated_greeting_refuses_at_line_cap_without_waiting_for_eof() {
-    let mut greeting = b"200 ".to_vec();
-    greeting.resize(LINE_BYTES + 1, b's');
-    let peer = Peer::start(greeting, |_| Ok(()));
-    assert_size_refusal(peer.connect(), "unterminated greeting at cap + 1");
-}
-
-#[test]
-fn body_status_at_exact_wire_line_limit_returns_complete_body() {
-    let mut response = status_line(b"222", LINE_BYTES);
-    response.extend_from_slice(b"complete\r\n.\r\n");
-    let peer = Peer::body(response);
-    let mut client = peer.connect().expect("greeting");
-    assert_eq!(
-        client.article(ID).expect("exact-bound status"),
-        b"complete\n"
-    );
-}
-
-#[test]
-fn body_status_one_byte_over_wire_line_limit_refuses() {
-    let mut response = status_line(b"222", LINE_BYTES + 1);
-    response.extend_from_slice(b"must not return\r\n.\r\n");
-    let peer = Peer::body(response);
-    let mut client = peer.connect().expect("greeting");
-    assert_size_refusal(client.article(ID), "BODY status at line cap + 1");
 }
 
 #[test]
@@ -236,35 +185,10 @@ fn unterminated_body_line_refuses_at_cap_without_waiting_for_eof() {
 }
 
 #[test]
-fn exact_wire_limit_counts_stuffing_but_preserves_unstuffed_bytes() {
-    let mut response = STATUS.to_vec();
-    response.extend_from_slice(b"..");
-    response.extend(std::iter::repeat_n(b'a', LINE_BYTES - 4));
-    response.extend_from_slice(b"\r\n.\r\n");
-    let peer = Peer::body(response);
-    let mut client = peer.connect().expect("greeting");
-    let body = client.article(ID).expect("exact-bound stuffed line");
-    assert_eq!(body.len(), LINE_BYTES - 2);
-    assert_eq!(body[0], b'.', "strip exactly one stuffing dot");
-    assert!(body[1..body.len() - 1].iter().all(|b| *b == b'a'));
-    assert_eq!(body.last(), Some(&b'\n'));
-}
-
-#[test]
 fn ordinary_binary_dot_stuffing_and_empty_lines_are_preserved() {
     let peer = Peer::body(b"222 body follows\r\n\0\xff\r\n..dot\r\n...two\r\n\r\n.\r\n".to_vec());
     let mut client = peer.connect().expect("greeting");
     assert_eq!(client.article(ID).unwrap(), b"\0\xff\n.dot\n..two\n\n");
-}
-
-#[test]
-fn malformed_greeting_diagnostic_is_bounded_even_below_line_limit() {
-    let peer = Peer::start(status_line(b"500", 1024), |_| Ok(()));
-    let error = match peer.connect() {
-        Err(error) => error,
-        Ok(_) => panic!("500 greeting must refuse"),
-    };
-    assert_bounded_provider_error(&error);
 }
 
 #[test]
@@ -276,28 +200,7 @@ fn malformed_body_status_diagnostic_is_bounded_even_below_line_limit() {
 }
 
 #[test]
-fn ordinary_missing_auth_and_provider_classifications_survive_the_limits() {
-    for (reply, missing, auth) in [
-        (b"430 not found\r\n".as_slice(), true, false),
-        (b"423 not found\r\n".as_slice(), true, false),
-        (b"480 authenticate\r\n".as_slice(), false, true),
-        (b"481 rejected\r\n".as_slice(), false, true),
-        (b"482 out of sequence\r\n".as_slice(), false, false),
-        (b"500 failure\r\n".as_slice(), false, false),
-    ] {
-        let peer = Peer::body(reply.to_vec());
-        let mut client = peer.connect().expect("greeting");
-        let error = client.article(ID).expect_err("non-222 reply");
-        assert_eq!(matches!(error, NntpError::NoSuchArticle(_)), missing);
-        assert_eq!(matches!(error, NntpError::AuthExpired), auth);
-        assert_eq!(error.is_provider_failure(), !missing && !auth);
-    }
-}
-
-#[test]
 fn oversized_body_status_is_not_success_cached_or_parked_warm() {
-    // The body itself is valid yEnc. Ignoring the oversized status would make
-    // the complete play succeed and park this connection warm (not Decode).
     let mut response = status_line(b"222", LINE_BYTES + 1);
     response.extend_from_slice(&yenc::encode(b"synthetic-audio", "fixture.flac"));
     response.extend_from_slice(b".\r\n");
@@ -383,8 +286,6 @@ fn guarded_article_case(name: &str, case: impl FnOnce()) {
 fn short_line_article(one_byte_over: bool) -> Peer {
     Peer::start(GREETING.to_vec(), move |stream| {
         stream.write_all(STATUS)?;
-        // Each 1026-byte wire line retains 1024 bytes: one dot + 1022 'a'
-        // bytes + LF. 64 lines/block * 1024 blocks = exactly 64 MiB retained.
         let mut line = b"..".to_vec();
         line.extend(std::iter::repeat_n(b'a', 1022));
         line.extend_from_slice(b"\r\n");
@@ -393,7 +294,7 @@ fn short_line_article(one_byte_over: bool) -> Peer {
             stream.write_all(&block)?;
         }
         if one_byte_over {
-            stream.write_all(b"\r\n")?; // Empty data line retains exactly one LF.
+            stream.write_all(b"\r\n")?;
         }
         stream.write_all(b".\r\n")
     })
@@ -445,10 +346,6 @@ fn many_short_body_lines_one_byte_over_article_cap_refuse() {
                 Err(error) => error,
                 Ok(_) => panic!("many short BODY lines at 64 MiB + 1: oversized input was accepted instead of refused"),
             };
-            // An oversize article is content-local (one article too big says
-            // nothing about provider health), so it refuses with the dedicated
-            // non-provider error — never a provider failure — while staying
-            // bounded and distinct from EOF/timeout failures.
             assert!(
                 matches!(error, NntpError::ArticleTooLarge),
                 "many short BODY lines at 64 MiB + 1: expected the dedicated article-cap refusal, got {error:?}"

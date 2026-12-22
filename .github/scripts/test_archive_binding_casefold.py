@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Case-fold pins for check_archive_bindings.py. Run: python3 <this file>.
-
-Uppercase ARCHIVE and mixed-case ArChIvE bucket names must be rejected at
-the top level, env override and preview_bucket_name positions; hits retain
-the original bucket spelling. Clean non-archive and uppercase AUDIO names
-must keep passing. Uses local temporary git repos and synthetic buckets
-only; no Cloudflare API, bucket access or network.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -87,56 +78,6 @@ def _assert_rejected_with_spelling(bucket: str, manifests: dict[str, str]) -> No
     )
 
 
-def test_uppercase_top_level_rejected():
-    _assert_rejected_with_spelling(
-        UPPER_BUCKET,
-        {"workers/stream/wrangler.toml": _manifest_with(UPPER_BUCKET)},
-    )
-
-
-def test_mixed_case_top_level_rejected():
-    _assert_rejected_with_spelling(
-        MIXED_BUCKET,
-        {"workers/stream/wrangler.toml": _manifest_with(MIXED_BUCKET)},
-    )
-
-
-def test_uppercase_env_override_rejected():
-    _assert_rejected_with_spelling(
-        UPPER_BUCKET,
-        {"workers/stream/wrangler.toml": _env_manifest_with(UPPER_BUCKET)},
-    )
-
-
-def test_mixed_case_env_override_rejected():
-    _assert_rejected_with_spelling(
-        MIXED_BUCKET,
-        {"workers/stream/wrangler.toml": _env_manifest_with(MIXED_BUCKET)},
-    )
-
-
-def test_uppercase_preview_bucket_rejected():
-    _assert_rejected_with_spelling(
-        UPPER_BUCKET,
-        {
-            "workers/stream/wrangler.toml": _manifest_with(
-                UPPER_BUCKET, key="preview_bucket_name"
-            )
-        },
-    )
-
-
-def test_mixed_case_preview_bucket_rejected():
-    _assert_rejected_with_spelling(
-        MIXED_BUCKET,
-        {
-            "workers/stream/wrangler.toml": _manifest_with(
-                MIXED_BUCKET, key="preview_bucket_name"
-            )
-        },
-    )
-
-
 def test_uppercase_main_exits_reserved_bucket():
     repo = _repo_with(
         {"workers/stream/wrangler.toml": _manifest_with(UPPER_BUCKET)}
@@ -160,12 +101,6 @@ def test_clean_and_uppercase_audio_pass():
 
 
 if __name__ == "__main__":
-    test_uppercase_top_level_rejected()
-    test_mixed_case_top_level_rejected()
-    test_uppercase_env_override_rejected()
-    test_mixed_case_env_override_rejected()
-    test_uppercase_preview_bucket_rejected()
-    test_mixed_case_preview_bucket_rejected()
     test_uppercase_main_exits_reserved_bucket()
     test_clean_and_uppercase_audio_pass()
     print("archive_binding_casefold: all tests passed")

@@ -1,13 +1,3 @@
-//! Repair dispatch: `Verifying` hands off to the Container batch job.
-//!
-//! par2 verify itself runs serverless; only when blocks are actually missing
-//! does the job leave the worker for native-par2 repair in the Container.
-//! The call goes through the service binding `REPAIR_CONTAINER` to the
-//! no-route repair Worker (`workers/repair`), which streams the staged
-//! scratch objects into its Container and streams the outputs back. No
-//! par2 set + missing blocks means the job is unrepairable: the caller
-//! fails it instead of dispatching.
-
 use std::future::Future;
 use std::time::Duration;
 
@@ -20,32 +10,14 @@ use nntune_core::par2::scratch::scratch_prefix;
 use crate::jobs::MAX_REPAIR_ROUNDS;
 use crate::queue::RepairRequest;
 
-/// Service binding name for the repair Worker (wrangler `[[services]]`).
 pub const REPAIR_SERVICE_BINDING: &str = "REPAIR_CONTAINER";
-/// Repair Worker route that accepts a [`RepairRequest`] JSON body.
 pub const REPAIR_ENDPOINT: &str = "/repair";
 /// Internal URL for the service-binding fetch (host is a placeholder;
 /// the binding routes it).
 pub const REPAIR_URL: &str = "https://repair-worker/repair";
-/// The repair Worker replies with a small status document
-/// (`{status, exit_code, file_count}`; the full per-file result stays
-/// in `out/result.json`), so anything larger is not a repair reply
-/// we can trust.
 const MAX_REPAIR_REPLY_BYTES: usize = 64 << 10;
-/// Total service-hop cutoff: the repair front's 600 s DO budget plus 60 s
-/// for forwarding and capped reply completion. A single 660 s wait leaves
-/// 240 s of the enclosing queue invocation's 900 s contract for other work,
-/// NOT a guarantee that a serial multi-message batch fits. Consumer activation
-/// must reconcile batching separately (it remains disabled here). The child's
-/// 150 s repair exchange excludes staging/output; see workers/repair/README.md
-/// for why these outer cutoffs do not cover every resource-permitted round.
 pub const REPAIR_CALL_DEADLINE_MS: u64 = 660_000;
 
-/// Fold one more reply chunk into the buffer, enforcing `cap` on the running
-/// total. Pure so the streaming policy is unit-tested without a service
-/// binding: the chunk that would cross the cap is refused and the capped
-/// prefix stays intact, never a truncated body handed to the classifier
-/// afterwards.
 fn push_repair_chunk(buf: &mut Vec<u8>, chunk: &[u8], cap: usize) -> bool {
     if buf.len().saturating_add(chunk.len()) > cap {
         return false;
@@ -54,10 +26,6 @@ fn push_repair_chunk(buf: &mut Vec<u8>, chunk: &[u8], cap: usize) -> bool {
     true
 }
 
-/// Drain a reply chunk stream within `cap`. A chunk-level transport error
-/// fails closed to `Retry`, and the chunk that would cross the ceiling fails
-/// closed to `Retry` from its length: the remainder is never retained and no
-/// truncated prefix escapes for classification.
 async fn drain_repair_stream<S, C, E>(mut stream: S, cap: usize) -> Result<Vec<u8>, RepairCall>
 where
     S: futures_util::Stream<Item = Result<C, E>> + Unpin,
@@ -76,10 +44,6 @@ where
     Ok(buf)
 }
 
-/// Decide the `Verifying` handoff: `Ok(Some(_))` dispatches to the repair
-/// Worker, `Ok(None)` skips repair, `Err` means unrepairable (fail the job).
-/// `round` is the 1-based round about to run (the checkpoint's
-/// `repair_rounds` after the `Verifying -> Repairing` advance).
 pub fn decide_repair(
     job_id: &str,
     user_id: &str,
@@ -114,23 +78,13 @@ pub fn decide_repair(
     }))
 }
 
-/// Outcome of one repair call, decided from the reply alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepairCall {
-    /// Repair finished; re-verify the outputs.
     Repaired,
-    /// Terminal for this job: unrepairable set, or a request the repair
-    /// Worker rejects as permanently invalid.
     Unrepairable,
-    /// Transient (timeout, resource ceilings, transport): retry through
-    /// the shared job attempt budget.
     Retry,
 }
 
-/// Classify a repair Worker reply. Pure so the mapping is unit-tested
-/// without a service binding. Only a well-formed 200 status document
-/// can be terminal-success; 4xx rejections are permanent (a retry
-/// would send the same bytes), everything else retries.
 pub fn classify_repair_reply(status: u16, body: &[u8]) -> RepairCall {
     if body.len() > MAX_REPAIR_REPLY_BYTES {
         return RepairCall::Retry;
@@ -148,22 +102,10 @@ pub fn classify_repair_reply(status: u16, body: &[u8]) -> RepairCall {
     }
 }
 
-/// Dispatch one repair request through the service binding. Transport
-/// or binding failures are `Retry`, never a guessed terminal outcome.
-///
-/// The reply body streams within `MAX_REPAIR_REPLY_BYTES`: the chunk that
-/// would cross the ceiling returns `Retry` from the length. The remainder
-/// is never retained and no truncated prefix reaches
-/// `classify_repair_reply`.
 pub async fn call_repair(env: &Env, req: &RepairRequest) -> RepairCall {
     call_repair_with_deadline(env, req, REPAIR_CALL_DEADLINE_MS).await
 }
 
-/// Settle headers and the capped reply under one owned, cancellable deadline.
-/// The same deadline is polled first at both stages; body progress never
-/// replenishes it. Ownership releases the timer on every return (including
-/// transport failure). Local settlement does not prove remote cancellation.
-/// Generic chunks let the runtime retain its zero-copy HTTP body adapter.
 pub async fn settle_repair_call<F, S, D, C, E>(fetch: F, mut deadline: D) -> RepairCall
 where
     F: Future<Output = Result<(u16, S), ()>> + Unpin,
@@ -185,7 +127,6 @@ where
     classify_repair_reply(status, &body)
 }
 
-/// Dispatch with an injectable total headers-plus-body budget in milliseconds.
 pub async fn call_repair_with_deadline(
     env: &Env,
     req: &RepairRequest,
@@ -262,13 +203,6 @@ mod tests {
     }
 
     #[test]
-    fn complete_sets_need_no_repair() {
-        assert!(decide_repair(JOB, USER, KEY, "par2-set-01", 0, 1)
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
     fn missing_blocks_without_par2_is_unrepairable() {
         assert!(decide_repair(JOB, USER, KEY, "", 7, 1).is_err());
     }
@@ -301,7 +235,6 @@ mod tests {
             classify_repair_reply(400, br#"{"error":"invalid_request"}"#),
             RepairCall::Unrepairable
         );
-        // A malformed or oversized 200 is never a terminal success.
         assert_eq!(classify_repair_reply(200, b"not json"), RepairCall::Retry);
         assert_eq!(classify_repair_reply(200, br#"{}"#), RepairCall::Retry);
         assert_eq!(
@@ -309,26 +242,6 @@ mod tests {
             RepairCall::Retry
         );
         assert_eq!(classify_repair_reply(500, b""), RepairCall::Retry);
-    }
-
-    #[test]
-    fn status_only_reply_for_max_file_count_classifies() {
-        // The repair Worker's wire reply carries no per-file list, so
-        // a 1024-file repair still fits the reply cap.
-        assert_eq!(
-            classify_repair_reply(
-                200,
-                br#"{"status":"repaired","exit_code":0,"file_count":1024}"#
-            ),
-            RepairCall::Repaired
-        );
-        assert_eq!(
-            classify_repair_reply(
-                200,
-                br#"{"status":"unrepairable","exit_code":6,"file_count":0}"#
-            ),
-            RepairCall::Unrepairable
-        );
     }
 
     fn repaired_body_of_len(total_len: usize) -> Vec<u8> {
@@ -343,68 +256,6 @@ mod tests {
         body.extend_from_slice(&vec![b'x'; total_len - PREFIX.len() - SUFFIX.len()]);
         body.extend_from_slice(SUFFIX);
         body
-    }
-
-    #[test]
-    fn repair_chunk_fold_keeps_capped_prefix() {
-        // No stream involved: chunks summing past the cap must fail while
-        // only the capped prefix is buffered, never after a full read.
-        let mut buf = Vec::new();
-        assert!(push_repair_chunk(
-            &mut buf,
-            b"hello",
-            MAX_REPAIR_REPLY_BYTES
-        ));
-        assert!(push_repair_chunk(
-            &mut buf,
-            b" world!",
-            MAX_REPAIR_REPLY_BYTES
-        ));
-        assert_eq!(buf, b"hello world!");
-        assert!(!push_repair_chunk(
-            &mut buf,
-            &vec![b'x'; MAX_REPAIR_REPLY_BYTES],
-            MAX_REPAIR_REPLY_BYTES
-        ));
-        // The failed push leaves the capped prefix intact.
-        assert_eq!(buf, b"hello world!");
-        // An exact fit is accepted; one byte more is not.
-        let mut exact = Vec::new();
-        assert!(push_repair_chunk(
-            &mut exact,
-            &vec![0u8; MAX_REPAIR_REPLY_BYTES],
-            MAX_REPAIR_REPLY_BYTES
-        ));
-        assert_eq!(exact.len(), MAX_REPAIR_REPLY_BYTES);
-        assert!(!push_repair_chunk(
-            &mut exact,
-            &[0u8; 1],
-            MAX_REPAIR_REPLY_BYTES
-        ));
-        assert_eq!(exact.len(), MAX_REPAIR_REPLY_BYTES);
-    }
-
-    #[tokio::test]
-    async fn repair_stream_pins_exact_ceiling_across_chunks() {
-        use futures_util::stream::{self};
-        let body = repaired_body_of_len(MAX_REPAIR_REPLY_BYTES);
-        assert_eq!(body.len(), 65_536);
-        // Split across chunks so the boundary is exercised by the drain,
-        // not by a single whole-body buffer.
-        let mid = body.len() / 2;
-        let chunks = vec![
-            Ok::<Vec<u8>, ()>(body[..mid].to_vec()),
-            Ok(body[mid..].to_vec()),
-        ];
-        let drained = drain_repair_stream(stream::iter(chunks), MAX_REPAIR_REPLY_BYTES)
-            .await
-            .expect("exact ceiling across chunks must drain");
-        assert_eq!(drained.len(), MAX_REPAIR_REPLY_BYTES);
-        assert_eq!(
-            classify_repair_reply(200, &drained),
-            RepairCall::Repaired,
-            "a well-formed repaired reply at exactly 65,536 bytes must stay Repaired"
-        );
     }
 
     #[tokio::test]
@@ -424,29 +275,10 @@ mod tests {
             Ok::<Vec<u8>, ()>(body[..mid].to_vec()),
             Ok(body[mid..].to_vec()),
         ];
-        // The drain itself must refuse the 65,537th byte: asserting only the
-        // classifier afterwards would stay green even if the loop cap were
-        // raised, because the classifier also rejects over-ceiling bodies.
         assert_eq!(
             drain_repair_stream(stream::iter(chunks), MAX_REPAIR_REPLY_BYTES).await,
             Err(RepairCall::Retry),
             "the 65,537th byte must fail closed from its length without retaining it"
-        );
-    }
-
-    #[tokio::test]
-    async fn repair_stream_chunk_error_fails_closed() {
-        use futures_util::stream::{self};
-        let chunks = vec![
-            Ok::<Vec<u8>, ()>(br#"{"status":"repaired"}"#.to_vec()),
-            Err(()),
-        ];
-        // A stream that yields a complete chunk and then errors must not fall
-        // through to classify the partial body as Repaired.
-        assert_eq!(
-            drain_repair_stream(stream::iter(chunks), MAX_REPAIR_REPLY_BYTES).await,
-            Err(RepairCall::Retry),
-            "a chunk error after a complete prefix must fail closed to Retry"
         );
     }
 

@@ -1,10 +1,3 @@
-//! Durable first acceptance for private audio manifests (ADR 0002 §6).
-//!
-//! Unmounted preparation: Matching must use the returned database winner, not
-//! its proposed selection, before copying it to KV or performing mirror lookup.
-//! Only jobs with a retained, digest-bound original qualify. Legacy flat ledger
-//! rows cannot be promoted into selections or membership through this seam.
-
 use crate::audio_manifest::AcceptedAudioManifest;
 
 pub const FREEZE_SQL: &str = include_str!("audio_manifest_store.sql");
@@ -52,18 +45,12 @@ fn accept_stored(
 }
 
 fn encode_candidate(manifest: &AcceptedAudioManifest) -> Result<String, FreezeError> {
-    // Legacy winners remain readable, but a new first acceptance must
-    // carry frozen disc geometry for classification and publication.
     if manifest.effective_discs().is_none() {
         return Err(FreezeError::Permanent);
     }
     serde_json::to_string(manifest).map_err(|_| FreezeError::Permanent)
 }
 
-/// Only a present, owner/digest-bound original whose manifest is SQL NULL
-/// returns None. Missing originals, deletion fences and invalid records refuse
-/// rather than authorizing regeneration. The returned selection is immutable;
-/// this read grants neither membership nor permission to publish after deletion.
 pub async fn load(
     client: tokio_postgres::Client,
     job_id: &str,
@@ -101,13 +88,8 @@ pub async fn load(
     .await
 }
 
-/// One autocommit statement serializes contenders on the retained original row.
 /// PostgreSQL re-evaluates COALESCE after a concurrent updater commits, returning
-/// that first winner rather than an earlier statement-snapshot read. No fallback
-/// to the candidate is allowed on a missing row, malformed winner or DB failure.
-/// The owned client is dropped on deadline; an uncertain commit is safe to retry
-/// through this same seam. No driver detail or manifest reaches errors/logs.
-/// The caller opens the client through `library_db_client`'s bounded connect.
+/// that first winner rather than an earlier statement-snapshot read.
 pub async fn freeze(
     client: tokio_postgres::Client,
     manifest: &AcceptedAudioManifest,
@@ -242,5 +224,8 @@ mod tests {
         assert!(FREEZE_SQL.contains("job.content_sha256 = original.content_sha256"));
         assert!(FREEZE_SQL.contains("RETURNING original.accepted_audio_manifest_v1"));
         assert!(!FREEZE_SQL.contains("DO NOTHING"));
+        assert!(LOAD_SQL.contains("owner.deleting_at IS NULL"));
+        assert!(LOAD_SQL.contains("job.user_id = $2"));
+        assert!(LOAD_SQL.contains("original.content_sha256 = $3"));
     }
 }

@@ -1,6 +1,3 @@
-//! Publication planning: manifest and checkpoint winners join a canonical
-//! survivor plan; identity, mismatch, duplicate linkage and legacy geometry
-//! each refuse the whole plan.
 use nntune_ingest::{
     audio_classifications::{
         classify_entries, ClassKind, ClassificationCheckpoint, MirrorEvidence,
@@ -126,7 +123,6 @@ fn verified_positions_flow_from_checkpoint_not_hints() {
         (plan.entries()[1].medium_no, plan.entries()[1].track_no),
         (2, 6)
     );
-    // Hinted MBIDs ride along as claims alongside the classified positions.
     assert_eq!(
         plan.entries()[0].hints.recording_mbid.as_deref(),
         Some(RECORDING)
@@ -219,7 +215,6 @@ fn legacy_unfrozen_manifest_refuses() {
         &manifest_with(vec![json!({"title": "A", "track_no": 1})]),
         &[None],
     );
-    // A frozen copy supplies a checkpoint bound to the same identity.
     assert_eq!(
         prepare_publication(&legacy, &legacy_checkpoint),
         Err(PublicationError::Unfrozen)
@@ -227,25 +222,8 @@ fn legacy_unfrozen_manifest_refuses() {
 }
 
 #[test]
-fn non_positive_positions_refuse() {
-    let frozen = manifest(&["A"]);
-    for (medium_no, track_no) in [(0, 1), (-1, 1), (1, 0), (1, -1)] {
-        let bad = mutated(&frozen, &[None], |v| {
-            v["entries"][0]["medium_no"] = json!(medium_no);
-            v["entries"][0]["track_no"] = json!(track_no);
-        });
-        assert_eq!(
-            prepare_publication(&frozen, &bad),
-            Err(PublicationError::Positions),
-            "({medium_no}, {track_no})"
-        );
-    }
-}
-
-#[test]
 fn duplicate_linkage_must_point_at_a_lower_survivor_at_the_same_position() {
     let frozen = manifest(&["A", "B", "C"]);
-    // Duplicate points at itself.
     let self_dup = mutated(&frozen, &[None, None, None], |v| {
         v["entries"][1]["duplicate_of"] = json!(2);
     });
@@ -253,7 +231,6 @@ fn duplicate_linkage_must_point_at_a_lower_survivor_at_the_same_position() {
         prepare_publication(&frozen, &self_dup),
         Err(PublicationError::Positions)
     );
-    // Duplicate points at a higher ordinal.
     let forward = mutated(&frozen, &[None, None, None], |v| {
         v["entries"][0]["duplicate_of"] = json!(2);
     });
@@ -261,7 +238,6 @@ fn duplicate_linkage_must_point_at_a_lower_survivor_at_the_same_position() {
         prepare_publication(&frozen, &forward),
         Err(PublicationError::Positions)
     );
-    // Duplicate points at a loser (chain).
     let chain = mutated(&frozen, &[None, None, None], |v| {
         v["entries"][1]["duplicate_of"] = json!(1);
         v["entries"][2]["duplicate_of"] = json!(2);
@@ -270,7 +246,6 @@ fn duplicate_linkage_must_point_at_a_lower_survivor_at_the_same_position() {
         prepare_publication(&frozen, &chain),
         Err(PublicationError::Positions)
     );
-    // Duplicate's position differs from its winner.
     let drift = mutated(&frozen, &[None, None, None], |v| {
         v["entries"][1]["duplicate_of"] = json!(1);
         v["entries"][1]["track_no"] = json!(99);

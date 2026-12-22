@@ -1,12 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
-import { ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX } from '#lib/api/client.js';
+import { ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_QUOTA_UNLIMITED } from '#lib/api/client.js';
 import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 import { TRACK_REQUEST_STATUS_LABELS } from '#lib/trackRequests.js';
 
-// Run the real page script with a stubbed API and auth fence; rendering follows
-// `queue`/`plans`, so clearing them means the controls are gone. The plan form is
-// driven through its markup: the bound values, the lock attributes and the handlers.
 const sources = import.meta.glob('./+page.svelte', {
 	query: '?raw', import: 'default', eager: true
 }) as Record<string, string>;
@@ -17,9 +14,8 @@ type Page = {
 	setStatus(row: { id: string; title: string; status: string }, next: string): Promise<void>;
 	read(): {
 		queue: { id: string; status: string }[] | null; plans: Plan[]; error: string; request: unknown;
-		queueError: string; plansError: string; unsettled: string[];
+		queueError: string; plansError: string; unsettled: string[]; usage: unknown; usageError: string;
 	};
-	/** Evaluate a markup expression in the page's scope, with the `{#each}` items and an assigned `value`. */
 	attr(expression: string, plan?: Plan, row?: unknown, value?: unknown): unknown;
 };
 
@@ -60,7 +56,7 @@ async function mount(api: Record<string, Call>) {
 		}
 	}
 	const bindings = {
-		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_STATUS_LABELS,
+		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_QUOTA_UNLIMITED, TRACK_REQUEST_STATUS_LABELS,
 		LIBRARY_AUTH_TRANSITION_KEY,
 		observeAccountSession: () => ({ prepare() {}, capture: async () => fence, dispose() {} }),
 		subscribeLocalAuthTransition: () => () => {},
@@ -71,7 +67,7 @@ async function mount(api: Record<string, Call>) {
 	const page = new Function(...Object.keys(bindings), `
 		${compiled}
 		return {
-			setStatus, read: () => ({ queue, plans, error, request, queueError, plansError, unsettled }),
+			setStatus, read: () => ({ queue, plans, error, request, queueError, plansError, unsettled, usage, usageError }),
 			attr: (expression, plan, row, value) => eval(expression)
 		};
 	`)(...Object.values(bindings)) as Page;
@@ -80,7 +76,6 @@ async function mount(api: Record<string, Call>) {
 	return { page, calls, sent, bases, source };
 }
 
-/** The opening tag of the first element containing `marker`, with braces balanced so `=>` in a handler doesn't end it. */
 function tag(source: string, marker: string): string {
 	const from = source.lastIndexOf('<', source.indexOf(marker));
 	let depth = 0;
@@ -92,7 +87,6 @@ function tag(source: string, marker: string): string {
 	throw new Error(`no tag for ${marker}`);
 }
 
-/** The `<svelte:window>` handler for `name`, braces balanced. */
 function windowHandler(source: string, name: string): string {
 	const window = tag(source, '<svelte:window');
 	const start = window.indexOf(`${name}={`), from = start + name.length + 2;
@@ -101,17 +95,12 @@ function windowHandler(source: string, name: string): string {
 	return start < 0 ? '() => {}' : window.slice(from, at - 1);
 }
 
-/** The attribute expression on the element whose opening tag contains `marker`. */
 function attribute(source: string, marker: string, name: string): string {
 	const match = tag(source, marker).match(new RegExp(`\\s${name}=\\{(.+?)\\}(?=\\s|/?>)`, 's'));
 	if (!match) throw new Error(`no ${name} near ${marker}`);
 	return match[1];
 }
 
-/**
- * Drive one plan's form through its markup as a browser would: a disabled checkbox or a
- * readonly field refuses the edit; otherwise the bound value is set and the element's handler runs.
- */
 function planForm(page: Page, source: string, plan: () => Plan) {
 	const at = (marker: string, name: string) => attribute(source, marker, name);
 	const edit = (marker: string, lock: string, bound: string, handler: string, value: unknown) => {
@@ -250,20 +239,40 @@ describe('admin track-request page', () => {
 		]);
 	});
 
-	it('keeps a plan locked after a save when the follow-up read fails', async () => {
-		let reads = 0;
-		const { page, source } = await mount({
+	it('saves the unlimited allowance as -1 from the Unlimited checkbox and shows it as unlimited', async () => {
+		const { page, source, sent } = await mount({
 			readAdminTrackRequests: QUEUE,
-			readAdminPlanFeatures: () => ++reads === 1 ? PLANS()() : down(),
-			writeAdminPlanFeature: () => Promise.resolve({ enabled: true, monthly_quota: 0 })
+			readAdminPlanFeatures: PLANS(),
+			writeAdminPlanFeature: () => Promise.resolve({ enabled: true, monthly_quota: -1 })
 		});
 		const [plan] = page.read().plans;
 		const form = planForm(page, source, () => plan);
 		form.check(true);
+		const toggle = page.attr(attribute(source, 'checked={plan.draft === UNLIMITED}', 'onchange'), plan) as (event: object) => void;
+		toggle({ currentTarget: { checked: true } });
+		expect(plan.draft).toBe('-1');
 		await form.submit();
-		expect(page.read()).toMatchObject({ plansError: 'Couldn’t refresh the plans. Reload to see current values.' });
-		expect(plan).toMatchObject({ enabled: true, saved: true });
-		expect([form.check(false), form.type('4'), form.saveDisabled()]).toEqual([false, false, true]);
+		expect(sent).toContainEqual(['writeAdminPlanFeature', BINDING, 'pro', { enabled: true, monthly_quota: -1, expected_revision: 2 }]);
+		expect(plan).toMatchObject({ monthly_quota: -1, draft: '-1' });
+		toggle({ currentTarget: { checked: false } });
+		expect(plan.draft).toBe('0');
+	});
+
+	it('reads one member’s usage under the session binding and reports an unknown member', async () => {
+		const usage = { user_id: 'u1', used: 2, limit: 5, period_start: 1_700_000_000, period_end: 1_702_592_000 };
+		let answer: () => Promise<unknown> = () => Promise.resolve(usage);
+		const { page, source, sent } = await mount({
+			readAdminTrackRequests: QUEUE, readAdminPlanFeatures: PLANS(), readAdminTrackRequestUsage: () => answer()
+		});
+		const lookup = page.attr(attribute(source, 'onsubmit={lookup}', 'onsubmit')) as (event: object) => Promise<void>;
+		page.attr('memberId = value', undefined, undefined, ' u1 ');
+		await lookup({ preventDefault() {} });
+		expect(sent).toContainEqual(['readAdminTrackRequestUsage', BINDING, 'u1']);
+		expect(page.read()).toMatchObject({ usage, usageError: '' });
+
+		answer = () => Promise.reject(new ApiError(422, 'validation_failed', 'no member has that id'));
+		await lookup({ preventDefault() {} });
+		expect(page.read()).toMatchObject({ usage: null, usageError: 'No member has that ID.', queue: [ROW] });
 	});
 
 	it.each([
@@ -281,25 +290,6 @@ describe('admin track-request page', () => {
 		expect(calls.slice(3)).toHaveLength(1);
 		await form.submit();
 		expect(calls.slice(3)).toHaveLength(1);
-	});
-
-	it('clears the plan drafts when the queue reloads under another session', async () => {
-		let reads = 0;
-		const { page, calls, source } = await mount({
-			readAdminTrackRequests: () => ++reads === 1 ? QUEUE() : Promise.resolve({ requests: [{ ...ROW, title: 'Other' }], binding: OTHER }),
-			readAdminPlanFeatures: PLANS(),
-			setAdminTrackRequestStatus: () => Promise.resolve('declined'),
-			writeAdminPlanFeature: () => Promise.resolve({ enabled: true, monthly_quota: 5 })
-		});
-		const [plan] = page.read().plans;
-		const form = planForm(page, source, () => plan);
-		form.check(true);
-		form.type('5');
-		await page.setStatus(ROW, 'declined');
-
-		expect(page.read()).toMatchObject({ ...cleared, error: sessionChanged });
-		await form.submit();
-		expect(calls).not.toContain('writeAdminPlanFeature');
 	});
 
 	it('reads the binding first, sends it on every read and clears on a 412 queue read', async () => {

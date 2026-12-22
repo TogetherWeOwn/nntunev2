@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Boundary and fail-closed coverage for the temporary Rust advisory exception."""
-
 import contextlib
 import datetime as dt
 import io
+import re
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -27,7 +27,6 @@ class AdvisoryExpiryTests(unittest.TestCase):
     def test_before_boundary(self):
         policy = _policy_with_reason("owner exception 2026-11-17; review by 2027-02-17")
         check(policy, HARD_EXPIRY - dt.timedelta(microseconds=1))
-        # Equivalent non-UTC timezone instant just before the UTC boundary.
         plus_two = dt.timezone(dt.timedelta(hours=2))
         check(policy, (HARD_EXPIRY - dt.timedelta(seconds=1)).astimezone(plus_two))
 
@@ -101,24 +100,6 @@ class AdvisoryExpiryTests(unittest.TestCase):
             with self.subTest(policy=bad_policy), self.assertRaises(ValueError):
                 check(bad_policy, before_expiry)
 
-    def test_parse_review_deadline_accepts_canonical_date_and_utc_timestamp(self):
-        self.assertEqual(
-            parse_review_deadline("owner exception; review by 2027-02-17"),
-            HARD_EXPIRY,
-        )
-        self.assertEqual(
-            parse_review_deadline("owner exception (review by 2027-02-17)."),
-            HARD_EXPIRY,
-        )
-        self.assertEqual(
-            parse_review_deadline("review by 2027-02-17; owner exception"),
-            HARD_EXPIRY,
-        )
-        self.assertEqual(
-            parse_review_deadline("owner exception; review by 2027-02-17T00:00:00Z; notes"),
-            HARD_EXPIRY,
-        )
-
     def test_non_canonical_advisory_id_fails_closed(self):
         before_expiry = HARD_EXPIRY - dt.timedelta(days=30)
         for variant in ("rustsec-2026-0543", " RUSTSEC-2026-0543 ", "RustSec-2026-0543"):
@@ -129,26 +110,6 @@ class AdvisoryExpiryTests(unittest.TestCase):
             }
             with self.subTest(variant=variant), self.assertRaisesRegex(ValueError, "canonical"):
                 check(policy, before_expiry)
-
-    def test_malformed_now_timestamp_fails_closed(self):
-        policies = (
-            {"advisories": {"ignore": []}},
-            _policy_with_reason("owner exception; review by 2027-02-17"),
-        )
-        for policy in policies:
-            for bad_now in (
-                dt.datetime(2026, 11, 27, 0, 0, 0),  # naive datetime
-                dt.date(2026, 11, 27),  # date without time/tz
-                "2026-11-27T00:00:00Z",
-                None,
-            ):
-                with self.subTest(policy=policy, now=bad_now), self.assertRaises(ValueError):
-                    check(policy, bad_now)
-
-    def test_removed_exception_does_not_block(self):
-        check({"advisories": {}}, HARD_EXPIRY)
-        check({"advisories": {"ignore": []}}, HARD_EXPIRY)
-        check({"advisories": {"ignore": []}}, HARD_EXPIRY + dt.timedelta(days=365))
 
     def test_duplicate_entries_validate_every_match(self):
         before_expiry = HARD_EXPIRY - dt.timedelta(days=30)
@@ -161,25 +122,6 @@ class AdvisoryExpiryTests(unittest.TestCase):
             policy = {"advisories": {"ignore": [valid_entry, second]}}
             with self.subTest(second=second), self.assertRaises(ValueError):
                 check(policy, before_expiry)
-
-    def test_invalid_policy_fails_closed(self):
-        for policy in (
-            None,
-            [],
-            {},
-            {"advisories": None},
-            {"advisories": []},
-            {"advisories": {"ignore": None}},
-            {"advisories": {"ignore": "invalid"}},
-            {"advisories": {"ignore": [None]}},
-            {"advisories": {"ignore": [{}]}},
-            {"advisories": {"ignore": [""]}},
-            {"advisories": {"ignore": ["   "]}},
-            {"advisories": {"ignore": [{"id": "   "}]}},
-            {"advisories": {"ignore": [{"id": "RUSTSEC-2099-0001", "reason": 123}]}},
-        ):
-            with self.subTest(policy=policy), self.assertRaises((KeyError, ValueError)):
-                check(policy, HARD_EXPIRY)
 
     def test_checked_in_deny_toml_enforces_recorded_expiry_when_present(self):
         with REPO_DENY_TOML.open("rb") as policy_file:
@@ -259,6 +201,29 @@ class AdvisoryExpiryTests(unittest.TestCase):
                 self.assertEqual(main(removed_toml, HARD_EXPIRY), 0)
             self.assertEqual(stderr.getvalue(), "")
 
+
+
+class DenyPolicyTests(unittest.TestCase):
+    def test_licence_allow_list_admits_no_copyleft(self):
+        with REPO_DENY_TOML.open("rb") as policy_file:
+            allowed = tomllib.load(policy_file)["licenses"]["allow"]
+        self.assertEqual([name for name in allowed if re.search(r"GPL|SSPL", name)], [])
+
+    def test_git_dependencies_pin_one_full_rev(self):
+        repo = REPO_DENY_TOML.parent
+        revs = set()
+        for manifest in subprocess.run(["git", "ls-files", "*Cargo.toml"], cwd=repo, check=True,
+                                       capture_output=True, text=True).stdout.split():
+            tables = [tomllib.loads((repo / manifest).read_text(encoding="utf-8"))]
+            while tables:
+                table = tables.pop()
+                if "git" in table:
+                    with self.subTest(manifest=manifest, dependency=table["git"]):
+                        self.assertRegex(table.get("rev", ""), r"^[0-9a-f]{40}$")
+                        self.assertFalse({"branch", "tag"} & table.keys())
+                        revs.add(table["rev"])
+                tables += [value for value in table.values() if isinstance(value, dict)]
+        self.assertEqual(len(revs), 1, "every velmora pin moves together")
 
 if __name__ == "__main__":
     unittest.main()

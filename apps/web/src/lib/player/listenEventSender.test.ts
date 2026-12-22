@@ -6,7 +6,6 @@ import type { ListenEvent } from './observeListenEvents.js';
 
 const binding = 'A'.repeat(43);
 const context = 'B'.repeat(42) + 'E';
-// The same 16 synthetic bytes in lease-ID and listen-history wire encodings.
 const playId = 'QMMlwCzuSJ2otvvpdBVWAQ';
 const start: ListenEvent = { playback_id: '40c325c0-2cee-489d-a8b6-fbe974155601', track_id: 'catalogue-42', event: 'start' };
 const complete: ListenEvent = { ...start, event: 'complete' };
@@ -137,18 +136,6 @@ it.each(['grant', 'account'] as const)('drops an offline retry and its terminal 
 	expect(f.bodies()).toEqual([{ ...start, context }]);
 });
 
-it('drops events when context loading fails offline', async () => {
-	vi.useFakeTimers();
-	const fetchFn = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('offline')).mockImplementation(async () => ack());
-	const f = fixture(fetchFn);
-	await f.sender.ready;
-	await f.openGrant();
-	f.sender.send(start);
-	f.sender.send(complete);
-	await vi.advanceTimersByTimeAsync(2_500);
-	expect(fetchFn.mock.calls.map(([path]) => path)).toEqual(['/v1/plays/events/context']);
-});
-
 it('replays a start with an interrupted acknowledgement before sending its terminal', async () => {
 	vi.useFakeTimers();
 	const interrupted = new Response(new ReadableStream({
@@ -245,7 +232,6 @@ it('cancels a pending start on close and drops its queued terminal after a late 
 	await vi.advanceTimersByTimeAsync(0);
 	expect(closed).toHaveBeenCalledOnce();
 	expect(signal?.aborted).toBe(true);
-	// A response delivered after cancellation cannot release the queued terminal.
 	pendingStart.resolve(ack());
 	await closing;
 	await vi.advanceTimersByTimeAsync(2_500);

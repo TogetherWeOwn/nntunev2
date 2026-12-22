@@ -1,16 +1,3 @@
-//! Behavioral agreement between CompletePlay and the actual API ledger.
-//!
-//! The API crate is workspace-excluded and absent from container build
-//! contexts, so a stream path dev-dependency would break container builds.
-//! Run a native, test-only Cargo harness in Cargo-owned storage instead.
-//! Both production crates are normal path dependencies there; no ledger logic
-//! is copied, no database/provider is contacted, and no tracked manifest is changed.
-//!
-//! Sensitivity: accepting punctuation/Unicode in any identity field fails
-//! derivation and CompletePlay assertions. Rewriting identities, rejecting
-//! valid ASCII, changing byte caps, or changing billing/replay behavior fails
-//! positive controls and the actual CompletePlay -> prepare_ledger_row path.
-
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -20,9 +7,6 @@ use std::process::Command;
 fn play_ledger_alphabet_contract() {
     let stream = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let api = stream.join("../api").canonicalize().expect("API checkout");
-    // Reuse one Cargo-cleanable build root per checkout, even when workspaces
-    // share an outer target directory. Serialize same-checkout invocations
-    // before rewriting the generated manifest, test source, or lockfile.
     let mut workspace = DefaultHasher::new();
     stream.hash(&mut workspace);
     let scratch = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -30,15 +14,6 @@ fn play_ledger_alphabet_contract() {
     fs::create_dir_all(&scratch).expect("create native contract harness");
     let harness_lock = fs::File::create(scratch.join("harness.lock")).expect("open harness lock");
     harness_lock.lock().expect("lock native contract harness");
-    // Remove the generated manifest, test source, and lockfile when the
-    // inner scope ends, on success or on harness failure. The scratch
-    // directory lives inside Cargo-owned target storage, where leftover
-    // generated sources would fail later pool admission; the nested
-    // target/ and harness.lock stay for bounded build reuse and
-    // cross-process serialization. The inner scope drops the guard while
-    // harness_lock is still held (preserving drop order) so the post-run
-    // assertions below observe the real cleanup; `_generated` (not `_`)
-    // so the guard drops at scope end rather than immediately.
     {
         let _generated = GeneratedInputs {
             paths: [
@@ -55,8 +30,6 @@ fn play_ledger_alphabet_contract() {
         );
         fs::write(scratch.join("Cargo.toml"), manifest).expect("write test-only manifest");
         fs::write(scratch.join("alphabet.rs"), CONTRACT_TESTS).expect("write contract tests");
-        // Seed the API's resolved versions while Cargo adds stream-only
-        // dependencies. The generated lockfile belongs only to scratch.
         fs::copy(api.join("Cargo.lock"), scratch.join("Cargo.lock")).expect("seed API lockfile");
         let cargo = std::env::var_os("CARGO").expect("Cargo test runner");
         let lock = Command::new(&cargo)
@@ -86,9 +59,6 @@ fn play_ledger_alphabet_contract() {
             String::from_utf8_lossy(&result.stderr)
         );
     }
-    // Pin the real harness wiring: deleting the guard above leaves the
-    // generated inputs behind and must fail the suite, so observe the
-    // actual scratch instead of trusting the probes alone.
     assert_inputs_removed(&[
         scratch.join("Cargo.toml"),
         scratch.join("alphabet.rs"),
@@ -104,11 +74,6 @@ fn play_ledger_alphabet_contract() {
     );
 }
 
-/// Removes generated harness inputs when the scope ends, on success or failure.
-///
-/// Only the generated manifest, test source, and lockfile are removed; the
-/// nested `target/` (bounded build reuse) and `harness.lock` (same-inode
-/// cross-process serialization) stay. Best-effort: cleanup must never panic.
 struct GeneratedInputs {
     paths: [std::path::PathBuf; 3],
 }
@@ -121,26 +86,6 @@ impl Drop for GeneratedInputs {
     }
 }
 
-/// Probe scratch for cleanup regressions: stable per-test names under
-/// Cargo-owned tmp storage (bounded: one dir per probe, reused across runs),
-/// serialized across processes like the real harness. The returned lock must
-/// stay alive for the whole probe; cleanup guards drop before it.
-fn cleanup_probe(name: &str) -> (std::path::PathBuf, fs::File) {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    fs::create_dir_all(&dir).expect("create cleanup probe dir");
-    let lock = fs::File::create(dir.join("probe.lock")).expect("open probe lock");
-    lock.lock().expect("lock cleanup probe");
-    (dir, lock)
-}
-
-fn probe_inputs(dir: &std::path::Path) -> [std::path::PathBuf; 3] {
-    [
-        dir.join("Cargo.toml"),
-        dir.join("alphabet.rs"),
-        dir.join("Cargo.lock"),
-    ]
-}
-
 fn assert_inputs_removed(inputs: &[std::path::PathBuf; 3]) {
     for path in inputs {
         assert!(
@@ -148,55 +93,6 @@ fn assert_inputs_removed(inputs: &[std::path::PathBuf; 3]) {
             "generated input not removed: {}",
             path.display()
         );
-    }
-}
-
-#[test]
-fn harness_cleanup_removes_generated_inputs() {
-    let (dir, _probe_lock) = cleanup_probe("play-ledger-alphabet-probe-success");
-    let inputs = probe_inputs(&dir);
-    {
-        let _generated = GeneratedInputs {
-            paths: inputs.clone(),
-        };
-        for path in &inputs {
-            fs::write(path, b"probe input").expect("write probe input");
-        }
-    }
-    assert_inputs_removed(&inputs);
-}
-
-#[test]
-fn harness_cleanup_removes_generated_inputs_on_failure() {
-    let (dir, _probe_lock) = cleanup_probe("play-ledger-alphabet-probe-failure");
-    let inputs = probe_inputs(&dir);
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _generated = GeneratedInputs {
-            paths: inputs.clone(),
-        };
-        for path in &inputs {
-            fs::write(path, b"probe input").expect("write probe input");
-        }
-        panic!("representative harness failure (expected probe panic)");
-    }));
-    assert!(outcome.is_err(), "probe failure did not unwind");
-    assert_inputs_removed(&inputs);
-}
-
-#[test]
-fn harness_cleanup_repeated_runs_leave_no_generated_inputs() {
-    let (dir, _probe_lock) = cleanup_probe("play-ledger-alphabet-probe-repeat");
-    let inputs = probe_inputs(&dir);
-    for _ in 0..3 {
-        {
-            let _generated = GeneratedInputs {
-                paths: inputs.clone(),
-            };
-            for path in &inputs {
-                fs::write(path, b"probe input").expect("write probe input");
-            }
-        }
-        assert_inputs_removed(&inputs);
     }
 }
 

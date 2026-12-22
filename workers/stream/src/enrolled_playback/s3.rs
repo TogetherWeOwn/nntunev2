@@ -1,5 +1,3 @@
-//! Version-pinned ciphertext for one authorized playback response.
-
 use std::{ops::Range, time::SystemTime};
 
 use nntune_core::{
@@ -16,16 +14,13 @@ use crate::s3_range_response::{
 pub struct S3Get<'a> {
     pub configuration: [u8; 16],
     pub locator: &'a S3Locator,
-    /// Half-open ciphertext offsets into the pinned media object.
     pub range: Range<u64>,
-    /// Trusted ciphertext object size from the committed playback geometry.
     pub sealed_len: u64,
     pub usable_until: SystemTime,
 }
 
 pub struct S3GetReply<B> {
     pub status: u16,
-    /// Observed, unambiguous headers. Any ambiguous metadata is a transport error.
     pub version: Option<String>,
     pub content_range: Option<String>,
     pub content_length: Option<u64>,
@@ -45,16 +40,10 @@ pub struct S3EnrolledPlayback<'a, B> {
 }
 
 impl<'a> EnrolledPlayback<'a> {
-    /// The committed page of the media GET's first chunk, so the caller can
-    /// read that sidecar alongside the GET instead of after it.
     pub fn first_page(&mut self, now: SystemTime) -> Result<Option<u32>, PlaybackError> {
         Ok(self.next_chunk(now)?.map(|chunk| chunk.selection.page))
     }
 
-    /// Open the response's one media GET after the caller authorizes the snapshot.
-    /// The opener selects the independently configured reader, signs the exact
-    /// bucket, key, version and span, and disables redirects and decoding.
-    /// Enforce the request deadline and cancellation for GET and body reads.
     pub async fn open_s3<B: ReadbackBody>(
         mut self,
         mut now: impl FnMut() -> SystemTime,
@@ -113,13 +102,10 @@ impl<'a> EnrolledPlayback<'a> {
 }
 
 impl<B: ReadbackBody> S3EnrolledPlayback<'_, B> {
-    /// Select the next committed page before the caller opens its pinned sidecar.
     pub fn next_page(&mut self, now: SystemTime) -> Result<Option<u32>, PlaybackError> {
         Ok(self.play.next_chunk(now)?.map(|chunk| chunk.selection.page))
     }
 
-    /// Open one complete frame before releasing its plaintext. The caller
-    /// binds sidecar I/O to the canonical key, version, length and deadline.
     pub async fn next(
         &mut self,
         page: (&str, &[u8]),
@@ -128,7 +114,6 @@ impl<B: ReadbackBody> S3EnrolledPlayback<'_, B> {
         let Some(chunk) = self.play.next_chunk(now())? else {
             return Ok(None);
         };
-        // Take both before awaiting so failure or cancellation fences the response.
         let reader = self.play.reader.take().ok_or(PlaybackError::Stopped)?;
         let mut body = self.body.take().ok_or(PlaybackError::Stopped)?;
         let index = chunk.selection.index;

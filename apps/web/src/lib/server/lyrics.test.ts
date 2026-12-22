@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { activeAttributions, plannedAttributions } from '../attributions/index.js';
+import { validateAttributionInventory } from '../attributions/contract.js';
+import { internalAttributionInventory } from './attributions.js';
 import {
 	bindVerifiedLocalLyrics, createLyricsResolver, cueAt, parseTimedLrc, type ExactLyricsProvider
 } from './lyrics.js';
@@ -18,7 +19,6 @@ describe('verified local lyrics binding', () => {
 		libraryScope: Symbol('fixture library'), trackId: 'fixture-recording',
 		occurrenceKey: 'fixture-release:1', sourceRevision: 'fixture-bundle-v1'
 	});
-	// The producer reads the identity from the verified source independently of the selection.
 	const identity = { ...selection };
 
 	it('projects matching nonempty timed tags first, then a verified sidecar', () => {
@@ -115,7 +115,6 @@ describe('lyrics resolution', () => {
 			{ ...sidecar, path: 'album/other.lrc' }, { ...sidecar, lrc: 'Untimed' }]) {
 			expect(await resolve({ mediaPath, sidecar: candidate }, track)).toMatchObject({ source: 'lrclib' });
 		}
-		// A cached remote result cannot mask a newly available local source.
 		expect(await resolve({ embedded: lrc }, track)).toMatchObject({ source: 'embedded' });
 		expect(provider).toHaveBeenCalledTimes(1);
 	});
@@ -132,7 +131,7 @@ describe('lyrics resolution', () => {
 		expect(provider).not.toHaveBeenCalled();
 	});
 
-	it('checks the exact release and duration and returns a planned source credit', async () => {
+	it('checks the exact release and duration and records internal provenance', async () => {
 		const provider = vi.fn<ExactLyricsProvider>();
 		for (const other of [{ trackName: 'Different Track' }, { artistName: 'Different Artist' },
 			{ albumName: 'Another Edition' }, { durationSeconds: 122.01 }]) {
@@ -146,10 +145,11 @@ describe('lyrics resolution', () => {
 		expect(provider).toHaveBeenLastCalledWith(track, expect.any(AbortSignal));
 		expect(result?.source).toBe('lrclib');
 		const id = result?.source === 'lrclib' ? result.attributionId : undefined;
-		expect(plannedAttributions.find((entry) => entry.id === id)).toMatchObject({
-			name: 'LRCLIB', sourceUrl: 'https://lrclib.net/', status: 'planned', license: 'not-assessed'
+		expect(validateAttributionInventory(internalAttributionInventory)).toEqual([]);
+		expect(internalAttributionInventory.entries.find((entry) => entry.id === id)).toMatchObject({
+			name: 'LRCLIB', sourceUrl: 'https://lrclib.net/', status: 'active',
+			license: 'community-submitted; no lyrics licence held'
 		});
-		expect(activeAttributions.some((entry) => entry.id === id)).toBe(false);
 	});
 
 	it('caches positive results for one hour from completion, without sliding expiry', async () => {

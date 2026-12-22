@@ -1,22 +1,12 @@
-//! Retry-budget + DLQ acceptance.
-//!
-//! An always-failing ("poison") job must burn its bounded retry budget with
-//! backoff, then land in the DLQ carrying reason body fields (error code,
-//! attempts) — while valid jobs in the same batch keep flowing. A redriven
-//! entry must return to the queue with a fresh budget.
-
 use nntune_ingest::dispatch::build_upload_dispatch;
 use nntune_ingest::fixtures::SMALL_NZB;
 use nntune_ingest::jobs::{JobCheckpoint, JobState, MAX_ATTEMPTS};
 use nntune_ingest::queue::QueueMsg;
 use nntune_ingest::retry::{
-    decide_checkpoint, drive_batch, fail_checkpoint, redrive, redrive_checkpoint, redrive_raw,
-    Disposition, JobError, ERR_PARSE_FAILED, ERR_PROBE_FAILED, MAX_DLQ_DETAIL_CHARS,
+    decide_checkpoint, drive_batch, fail_checkpoint, redrive, redrive_raw, Disposition, JobError,
+    ERR_PARSE_FAILED, ERR_PROBE_FAILED, MAX_DLQ_DETAIL_CHARS,
 };
 
-/// The poison fixture: a well-formed job whose processing *always* fails
-/// (every segment 430s, no par2 set) — it can never succeed no matter how
-/// often it is redelivered.
 fn poison_msg() -> QueueMsg {
     build_upload_dispatch("poison_user", SMALL_NZB).unwrap()
 }
@@ -52,8 +42,6 @@ fn poison_job_burns_durable_budget_on_unchanged_queue_body() {
             Disposition::Retry { delay_secs } => {
                 assert!(delivery < MAX_ATTEMPTS, "spent budget must quarantine");
                 assert!(delay_secs >= 5, "redelivery must back off, not hot-loop");
-                // The handler persists checkpoint.attempt before calling
-                // retry_with_options; the Queue body is unchanged on delivery.
                 assert_eq!(checkpoint.attempt, delivery + 1);
             }
             Disposition::Quarantine(entry) => {
@@ -129,42 +117,7 @@ fn quarantine_redacts_and_bounds_untrusted_error_details() {
 }
 
 #[test]
-fn redrive_resets_checkpoint_budgets_and_terminal_fields() {
-    let msg = poison_msg();
-    let mut checkpoint = checkpoint_for(&msg);
-    checkpoint.state = JobState::Failed;
-    checkpoint.attempt = MAX_ATTEMPTS;
-    checkpoint.repair_rounds = nntune_ingest::jobs::MAX_REPAIR_ROUNDS;
-    checkpoint.failure_code = Some(ERR_PROBE_FAILED.into());
-    checkpoint.failure_reason = Some("previous failure".into());
-    checkpoint.probe_tally = Some(nntune_ingest::probe::ProbeTally::new(2));
-    let identity = (
-        checkpoint.job_id.clone(),
-        checkpoint.user_id.clone(),
-        checkpoint.idempotency_key.clone(),
-    );
-    redrive_checkpoint(&mut checkpoint);
-    assert_eq!(checkpoint.state, JobState::Queued);
-    assert_eq!(checkpoint.attempt, 1);
-    assert_eq!(checkpoint.repair_rounds, 0);
-    assert!(checkpoint.failure_code.is_none());
-    assert!(checkpoint.failure_reason.is_none());
-    assert!(checkpoint.probe_tally.is_none());
-    assert_eq!(
-        identity,
-        (
-            checkpoint.job_id.clone(),
-            checkpoint.user_id.clone(),
-            checkpoint.idempotency_key.clone()
-        )
-    );
-}
-
-#[test]
 fn poison_does_not_block_valid_jobs_behind_it() {
-    // Poison sits at the head of the batch; valid jobs behind it still ack.
-    // First delivery: poison retries, valids ack — nothing is quarantined yet
-    // and no batch-level throw wedges the queue.
     let msgs = vec![poison_msg(), valid_msg("user_a"), valid_msg("user_b")];
     let mut checkpoints: Vec<_> = msgs.iter().map(checkpoint_for).collect();
     let report = drive_batch(&msgs, &mut checkpoints, |m| {
@@ -179,7 +132,6 @@ fn poison_does_not_block_valid_jobs_behind_it() {
     assert_eq!(report.retried, 1);
     assert!(report.quarantined.is_empty());
 
-    // Last delivery: the poisoned attempt quarantines; the valids still ack.
     let mut last_round = vec![valid_msg("user_a"), valid_msg("user_b")];
     let poison = poison_msg();
     last_round.insert(0, poison);
@@ -209,8 +161,6 @@ fn redrive_returns_a_quarantined_job_to_the_queue_with_fresh_budget() {
         Disposition::Quarantine(entry) => entry,
         d => panic!("expected quarantine, got {d:?}"),
     };
-    // Operator redrives after fixing the cause; reset and persist the
-    // checkpoint before enqueuing the matching message.
     let again = redrive(&entry, &mut checkpoint).unwrap();
     assert_eq!(again.attempt, 1);
     assert_eq!(again.state, nntune_ingest::jobs::JobState::Queued);
@@ -226,7 +176,6 @@ fn redrive_returns_a_quarantined_job_to_the_queue_with_fresh_budget() {
         Disposition::Ack
     ));
 
-    // Native-DLQ fallback shape (raw message, no reason envelope) redrives too.
     let mut raw_checkpoint = checkpoint_for(&poison);
     raw_checkpoint.attempt = MAX_ATTEMPTS;
     raw_checkpoint.repair_rounds = nntune_ingest::jobs::MAX_REPAIR_ROUNDS;

@@ -1,6 +1,6 @@
 // Loopback S3-shaped origin for the unmounted Wasm playback transport.
 const assert = require('node:assert/strict');
-const { createHash, createHmac } = require('node:crypto');
+const { createDecipheriv, createHash, createHmac } = require('node:crypto');
 const { once } = require('node:events');
 const { readFileSync } = require('node:fs');
 const { createServer } = require('node:https');
@@ -15,6 +15,8 @@ const span = 'bytes 65600-65616/65617';
 const shiftedSpan = 'bytes 65599-65615/65617';
 const pagePath = path.replace('/media/', '/media-digests/') + '/00000000000040008000000000000006/00000000';
 const pageQuery = 'versionId=page%2B%2F%25%3F%3D%26';
+// Settlement uses the verified publication reference, not the URL track id.
+const REFERENCE = '00000000-0000-4000-8000-000000000009';
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const mac = (key, value) => createHmac('sha256', key).update(value).digest();
 
@@ -190,8 +192,8 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   const grantKey = 'fixture-only-play-grant-key-material';
   const custodyKey = 'fixture-only-transport-authentication-key';
   const play = 'private_1234567890abcdefghijkl';
-  function grant(track, playId, epoch) {
-    const payload = Buffer.from(`member|${track}|${playId}|${epoch}|${expires}|${hash(plaintext)}`).toString('base64url');
+  function grant(track, playId, epoch, expiry = expires) {
+    const payload = Buffer.from(`member|${track}|${playId}|${epoch}|${expiry}|${hash(plaintext)}`).toString('base64url');
     const signed = `v4.${payload}`;
     return `${signed}.${mac(grantKey, signed).toString('base64url')}`;
   }
@@ -203,6 +205,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   let resolveFault;
   let leaseNo = 0;
   let revokeAt = Infinity;
+  let clockHeaders;
   let host;
   let mediaVersionOverride;
   let observedPageVersion = 'page+/%?=&';
@@ -285,7 +288,8 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
             req.signal.addEventListener('abort', () => reject(req.signal.reason), { once: true });
           });
         }
-        return Response.json(this.token === bearer ? snapshot : JSON.parse(fixture.custody(this.token, expires)));
+        return Response.json(this.token === bearer ? snapshot : JSON.parse(fixture.custody(this.token, expires)),
+          { headers: clockHeaders });
       }
       return new Response(null, { status: ++leaseNo >= revokeAt ? 404 : 204 });
     }
@@ -296,8 +300,8 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     idFromName(user) { assert.equal(user, 'member'); return {}; }
     get() {
       return { fetch: async req => {
-        assert.equal(req.url, 'https://nntp-pool/delivered');
         if (this.deliver) return this.deliver(req);
+        assert.equal(req.url, 'https://nntp-pool/delivered');
         reports.push(await req.json());
         return new Response(null, { status: 202 });
       } };
@@ -355,7 +359,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   assert.deepEqual(bytes, plaintext.subarray(65_536));
   assert.deepEqual(fetches, ['media', 'page']);
   assert.deepEqual(custody, ['resolve', 'lease', 'lease'].map(x => `/internal/v1/private-playback/${x}`));
-  assert.deepEqual(reports, [{ user_id: 'member', play_id: play, track_id: 'track', start: 65_536, end: 65_537, file_bytes: 65_537 }]);
+  assert.deepEqual(reports, [{ user_id: 'member', play_id: play, track_id: REFERENCE, start: 65_536, end: 65_537, file_bytes: 65_537 }]);
 
   const status = async (overrides, suffix, token) => (await request(overrides, suffix, token)).response.status;
   const { response: missing, bytes: missingBody } = await request({}, '/health');
@@ -365,6 +369,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   assert.match(missingBody.toString(), new RegExp(reference));
   assert.equal(await status({}, '/play/other'), 403);
   assert.equal(await status({}, '/play/track', 'v4.invalid'), 401);
+  assert.equal(await status({}, '/play/track', grant('track', play, 42, expires - 120)), 401);
   for (const binding of Object.keys(env).filter(x => x.startsWith('PRIVATE_PLAYBACK_')).concat('API', 'NNTP_POOL')) {
     assert.equal(await status({ [binding]: undefined }), 404, binding);
   }
@@ -473,7 +478,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.deepEqual(cacheReads, []);
     assert.deepEqual(fetches.slice(firstFetch), ['media', 'page', 'media', 'page']);
     assert.deepEqual(reports.slice(firstReport), [{
-      user_id: 'member', play_id: play, track_id: 'track', start: 65_536, end: 65_537, file_bytes: 65_537,
+      user_id: 'member', play_id: play, track_id: REFERENCE, start: 65_536, end: 65_537, file_bytes: 65_537,
     }]);
   });
 
@@ -526,7 +531,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.deepEqual(control.bytes, plaintext.subarray(65_536));
     assert.deepEqual(fetches.slice(fetchStart), ['media', 'page', 'media', 'page']);
     assert.deepEqual(reports.slice(reportStart), [{
-      user_id: 'member', play_id: play, track_id: 'track', start: 65_536, end: 65_537, file_bytes: 65_537,
+      user_id: 'member', play_id: play, track_id: REFERENCE, start: 65_536, end: 65_537, file_bytes: 65_537,
     }]);
   });
 
@@ -560,7 +565,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.deepEqual(retry.bytes, plaintext.subarray(65_536));
     assert.deepEqual(fetches.slice(fetchStart), ['media', 'media', 'page']);
     assert.deepEqual(reports.slice(reportStart), [{
-      user_id: 'member', play_id: play, track_id: 'track', start: 65_536, end: 65_537, file_bytes: 65_537,
+      user_id: 'member', play_id: play, track_id: REFERENCE, start: 65_536, end: 65_537, file_bytes: 65_537,
     }]);
   });
 
@@ -576,8 +581,65 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.deepEqual(bytes, Buffer.from('XYZ'));
     assert.deepEqual(fetches.slice(firstFetch), ['media', 'page']);
     assert.deepEqual(reports.slice(firstReport), [{
-      user_id: 'member', play_id: play, track_id: 'track', start: 65_534, end: 65_537, file_bytes: 65_537,
+      user_id: 'member', play_id: play, track_id: REFERENCE, start: 65_534, end: 65_537, file_bytes: 65_537,
     }]);
+  });
+
+  await t.test('a sealed piece is the range route bytes under the key its pool object released', { timeout: 5_000 }, async (t) => {
+    const salt = Buffer.alloc(16, 9), key = Buffer.alloc(32, 5);
+    const asks = [];
+    let answer = () => Response.json({ salt: salt.toString('hex'), piece_key: key.toString('hex') });
+    const NNTP_POOL = new DurableObjectNamespace(async req => {
+      assert.equal(req.url, 'https://nntp-pool/piece');
+      asks.push(await req.json());
+      return answer();
+    });
+    clockHeaders = { 'x-nntune-lease-slot': '2', 'x-nntune-track-duration-ms': '10000' };
+    t.after(() => { clockHeaders = undefined; });
+    const reportStart = reports.length;
+    const piece = (n = 0) => request({ NNTP_POOL }, `/piece/track/${n}`, bearer, {});
+    const { response, bytes } = await piece();
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'application/octet-stream');
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(asks, [{
+      slot: 2, play_id: play, epoch: 42, n: 0, cost_ms: 10_000,
+      delivered: { user_id: 'member', play_id: play, track_id: REFERENCE, start: 0, end: 65_537, file_bytes: 65_537 },
+    }]);
+    // version | id length | play id | epoch | piece | salt | expires_at, then 16 KiB sub-chunks.
+    const id = play.length, head = bytes.subarray(0, 39 + id);
+    assert.equal(head[0], 2);
+    assert.equal(head.subarray(3, 3 + id).toString(), play);
+    assert.equal(head.readBigUInt64BE(3 + id), 42n);
+    assert.equal(head.readUInt32BE(11 + id), 0);
+    assert.deepEqual(head.subarray(15 + id, 31 + id), salt);
+    assert.ok(Math.abs(Number(head.readBigUInt64BE(31 + id)) - Date.now() / 1000 - 30) < 5);
+    const body = bytes.subarray(head.length), opened = [];
+    for (let i = 0; i * 16_400 < body.length; i++) {
+      const chunk = body.subarray(i * 16_400, (i + 1) * 16_400);
+      const iv = Buffer.alloc(12);
+      iv.writeUInt32BE(i, 8);
+      const last = (i + 1) * 16_400 >= body.length;
+      const aad = Buffer.concat([head, Buffer.from([0, 0, 0, i, last ? 1 : 0])]);
+      const decipher = createDecipheriv('aes-256-gcm', key, iv).setAAD(aad).setAuthTag(chunk.subarray(-16));
+      opened.push(decipher.update(chunk.subarray(0, -16)), decipher.final());
+    }
+    assert.deepEqual(Buffer.concat(opened), plaintext);
+    assert.equal(reports.length, reportStart, 'a piece is metered by its pool call, not /delivered');
+
+    answer = () => Response.json({ error: 'piece_budget_exhausted' }, { status: 429, headers: { 'retry-after': '7' } });
+    const exhausted = await piece();
+    assert.equal(exhausted.response.status, 429);
+    assert.equal(exhausted.response.headers.get('retry-after'), '7');
+    assert.equal(JSON.parse(exhausted.bytes).code, 'piece_budget_exhausted');
+    answer = () => new Response(null, { status: 404 });
+    assert.equal((await piece()).response.status, 404);
+    const asked = asks.length;
+    assert.equal((await piece(1)).response.status, 404, 'there is no second piece');
+    assert.equal(asks.length, asked);
+    assert.equal((await request({ NNTP_POOL }, '/piece/track/0', bearer, {}).then(r => r.response.status)), 404);
+    clockHeaders = undefined;
+    assert.equal((await piece()).response.status, 404, 'no clock headers, no piece');
   });
 
   await t.test('a transient usage write retries the batch after valid range reads', { timeout: 5_000 }, async (t) => {
@@ -655,13 +717,13 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
       alarm = null;
       assert.equal((await pool.alarm()).status, 200);
     };
-    const otherKey = `member/other-track/${otherPlay}`;
-    const playKey = `member/track/${play}`;
+    const otherKey = `member/${REFERENCE}/${otherPlay}`;
+    const playKey = `member/${REFERENCE}/${play}`;
     await runAlarm();
     assert.equal(batches.length, 1);
     assert.deepEqual(batches[0].map(({ started_at, ...window }) => window), [
-      { user_id: 'member', track_id: 'other-track', play_id: otherPlay, union_bytes: 2, file_bytes: 65_537 },
-      { user_id: 'member', track_id: 'track', play_id: play, union_bytes: 3, file_bytes: 65_537 },
+      { user_id: 'member', track_id: REFERENCE, play_id: otherPlay, union_bytes: 2, file_bytes: 65_537 },
+      { user_id: 'member', track_id: REFERENCE, play_id: play, union_bytes: 3, file_bytes: 65_537 },
     ]);
     assert.deepEqual([...ledger], [[otherKey, 2]]);
     assert.ok(alarm > Date.now(), 'the write error rearmed the flush');
@@ -699,7 +761,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.deepEqual(retry.bytes, Buffer.from('YZ'));
     assert.deepEqual(fetches.slice(firstFetch), ['media', 'media', 'page']);
     assert.deepEqual(reports.slice(firstReport), [{
-      user_id: 'member', play_id: play, track_id: 'track', start: 65_535, end: 65_537, file_bytes: 65_537,
+      user_id: 'member', play_id: play, track_id: REFERENCE, start: 65_535, end: 65_537, file_bytes: 65_537,
     }]);
   });
 
@@ -712,7 +774,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
       const API = new (class ServiceStub extends Fetcher {
         async fetch(req) {
           if (new URL(req.url).pathname.endsWith('/lease')) {
-            // The overlapped check passes; the post-failure recheck answers `recheck`.
+            // The check beside the reads passes; the post-failure recheck answers `recheck`.
             leases.push(recheck);
             return new Response(null, { status: leases.length === 1 ? 204 : recheck });
           }
@@ -790,7 +852,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
       await settled;
       assert.deepEqual(fetches.slice(firstFetch), ['media', 'page']);
       assert.deepEqual(reports.slice(firstReport), [{
-        user_id: 'member', play_id: play, track_id: 'track',
+        user_id: 'member', play_id: play, track_id: REFERENCE,
         start: 65_534, end: short ? 65_536 : 65_537, file_bytes: 65_537,
       }]);
     });
@@ -848,7 +910,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
       assert.deepEqual(bytes, Buffer.from(expected));
       assert.deepEqual(fetches.slice(firstFetch), ['media', 'page']);
       assert.deepEqual(reports.slice(firstReport), [{
-        user_id: 'member', play_id: play, track_id: 'track', start, end, file_bytes: plaintext.length,
+        user_id: 'member', play_id: play, track_id: REFERENCE, start, end, file_bytes: plaintext.length,
       }]);
 
       assert.notEqual(alarm, null);
@@ -933,14 +995,14 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.equal(copiedRejection, true);
     assert.deepEqual(events(), [started, completed, started, aborted]);
     assert.deepEqual(reports.at(-1), {
-      user_id: 'member', play_id: play, track_id: 'track', start: 0, end: 65_536, file_bytes: 65_537,
+      user_id: 'member', play_id: play, track_id: REFERENCE, start: 0, end: 65_536, file_bytes: 65_537,
     });
   });
 
   await t.test('a short pinned range aborts and a retry delivers only the missing bytes', { timeout: 5_000 }, async () => {
     const firstFetch = fetches.length;
     const firstReport = reports.length;
-    const identity = { user_id: 'member', play_id: play, track_id: 'track', file_bytes: plaintext.length };
+    const identity = { user_id: 'member', play_id: play, track_id: REFERENCE, file_bytes: plaintext.length };
     const prefix = { ...identity, start: 65_534, end: 65_536 };
     const tail = { ...identity, start: 65_536, end: 65_537 };
     const providerClose = new Promise(resolve => { truncateTail = resolve; });

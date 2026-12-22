@@ -1,8 +1,3 @@
-//! Reserved relative-duration phases for the future owned billing operation.
-//!
-//! This is not elapsed-time accounting: unused connect and bootstrap time is
-//! deliberately not reclaimed. The outer deadline must enclose every phase.
-
 use std::cell::Cell;
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
@@ -34,7 +29,6 @@ pub(super) struct BillingBudget {
 }
 
 impl BillingBudget {
-    /// Start the total timer before constructing or polling operation work.
     pub(super) async fn run<T, F>(operation: impl FnOnce(Self) -> F) -> Result<T, StoreError>
     where
         F: Future<Output = Result<T, StoreError>>,
@@ -76,7 +70,6 @@ impl BillingBudget {
             .await
     }
 
-    /// Keep the same driver in the request while each active phase races its timer.
     pub(super) async fn bootstrap_driven<T, E, D, F>(
         &self,
         driver: Pin<&mut D>,
@@ -140,9 +133,7 @@ impl BillingBudget {
             self.phase.set(Phase::Failed);
             return Err(PhaseFailure::Operation);
         }
-        // A cancelled or failed phase remains Running and cannot be restarted.
         let result = phase_deadline(operation, duration_ms).await?;
-        // An invalid overlapping call may have poisoned this phase while it ran.
         if self.phase.get() != Phase::Running {
             return Err(PhaseFailure::Operation);
         }
@@ -157,8 +148,6 @@ enum PhaseFailure {
     Operation,
 }
 
-// Keep the timer outcome separate from an operation or driver error until the
-// caller deliberately maps both to the public, fail-closed store error.
 async fn phase_deadline<T, F: Future<Output = Result<T, StoreError>>>(
     operation: impl FnOnce() -> F,
     duration_ms: u64,
@@ -169,9 +158,6 @@ async fn phase_deadline<T, F: Future<Output = Result<T, StoreError>>>(
         .map_err(|_| PhaseFailure::Operation)
 }
 
-/// Start the future billing transaction with conservative work-phase limits.
-/// A failed batch may have begun a transaction, so attempt rollback; failure
-/// or cancellation of that attempt does not establish connection cleanup.
 pub(super) async fn bootstrap_transaction(client: &mut impl PgBilling) -> Result<(), StoreError> {
     if client.begin_billing(WORK_MS).await.is_err() {
         let _ = client.rollback_billing().await;
@@ -203,8 +189,6 @@ pub(super) async fn with_owned_connection<T: 'static>(
     .await
 }
 
-/// Resolve the binding inside the connect phase. Callbacks must not spawn work
-/// or let database handles escape.
 #[cfg(target_arch = "wasm32")]
 pub(super) async fn with_owned_connection_from<T: 'static>(
     target: impl FnOnce() -> Result<(String, u16, String), StoreError>,
@@ -274,8 +258,6 @@ async fn drive_owned_connection<T: 'static, C>(
     .await
 }
 
-// The test Worker has no configurable destination; the hosted Actions harness
-// supplies the disposable service with these fixed loopback credentials.
 #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
 pub(crate) async fn test_real_connection() -> Result<(i32, i32), &'static str> {
     use std::rc::Rc;
@@ -365,7 +347,6 @@ pub(crate) async fn test_real_connection() -> Result<(i32, i32), &'static str> {
     Ok((success_pid, timeout_pid.get()))
 }
 
-// This runs only in the disposable Worker test bundle, against its fixed service.
 #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
 pub(crate) async fn test_transaction_bootstrap() -> Result<(), &'static str> {
     const CONNECTION: &str = "host=127.0.0.1 user=postgres password=ci-throwaway dbname=nntune_ci sslmode=disable application_name=bootstrap_test";
@@ -401,7 +382,6 @@ pub(crate) async fn test_transaction_bootstrap() -> Result<(), &'static str> {
 #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
 pub(crate) const BILLING_FIXTURE: &str = "host=127.0.0.1 user=postgres password=ci-throwaway dbname=nntune_billing_ack sslmode=disable application_name=billing_ack_test";
 
-// Standalone transport control; this does not invoke billing reconciliation.
 #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
 pub(crate) async fn test_deadline_after_write() -> Result<i32, &'static str> {
     let ready_pid = std::rc::Rc::new(Cell::new(0));
@@ -421,7 +401,6 @@ pub(crate) async fn test_deadline_after_write() -> Result<i32, &'static str> {
             let row = client.query_one("SELECT count(*) FROM public.users WHERE id = 'deadline_probe'", &[]).await.map_err(|_| StoreError)?;
             if row.get::<_, i64>(0) != 1 { return Err(StoreError); }
             client.batch_execute("SET LOCAL idle_in_transaction_session_timeout = 0; SET LOCAL transaction_timeout = 0").await.map_err(|_| StoreError)?;
-            // Expiry only proves Worker cleanup once PostgreSQL has acknowledged both settings.
             observed_ready_pid.set(backend_pid);
             std::future::pending::<Result<(), StoreError>>().await
         }),
@@ -472,7 +451,6 @@ mod postgres_tests {
 
     #[tokio::test]
     async fn bootstrap_overrides_session_isolation_and_commit_restores_limits() {
-        // Fixed disposable Actions service; never accept an arbitrary database URL.
         let (mut client, connection) = tokio_postgres::connect(
             "host=127.0.0.1 user=postgres password=ci-throwaway dbname=nntune_ci sslmode=disable",
             NoTls,
@@ -503,7 +481,6 @@ mod postgres_tests {
 
     #[tokio::test]
     async fn bootstrap_sets_local_limits_and_rollback_restores_them() {
-        // Fixed disposable Actions service; never accept an arbitrary database URL.
         let (mut client, connection) = tokio_postgres::connect(
             "host=127.0.0.1 user=postgres password=ci-throwaway dbname=nntune_ci sslmode=disable",
             NoTls,
@@ -539,7 +516,6 @@ mod postgres_tests {
     }
 }
 
-// Called only within a phase deadline, itself enclosed by the total deadline.
 async fn drive<T, E, D, F>(mut driver: Pin<&mut D>, operation: F) -> Result<T, StoreError>
 where
     D: Future<Output = Result<(), E>>,
@@ -654,7 +630,6 @@ pub(crate) async fn test_budget() -> Result<(), &'static str> {
     {
         return Err("failed phase restarted");
     }
-    // An operation failure must never be mistaken for a Worker timer firing.
     if !matches!(
         phase_deadline(|| async { Err::<(), _>(StoreError) }, 100).await,
         Err(PhaseFailure::Operation)
@@ -665,8 +640,6 @@ pub(crate) async fn test_budget() -> Result<(), &'static str> {
         return Err("phase failure classification was incorrect");
     }
 
-    // Exercise expiry and destruction inside the actual Worker, without waiting
-    // for the production connect allowance or relying on a native mock timer.
     struct DropMarker<'a>(&'a Cell<bool>);
     impl Drop for DropMarker<'_> {
         fn drop(&mut self) {

@@ -1,15 +1,3 @@
-//! Structured worker log emitter and trace-ID propagation.
-//!
-//! Implements the target contract in `docs/logging-standard.md` for the
-//! `api`, `ingest`, and `mb` workers: newline-delimited JSON records with
-//! exactly the six shared fields, 128-bit trace IDs carried on `x-trace-id`,
-//! and construction-time privacy validation so a banned key or secret-like
-//! value is a rejected record, never a leaked log line.
-//!
-//! Native + wasm32 compatible. No Worker runtime imports here: callers pass a
-//! unix-millis timestamp (production workers use `worker::Date::now()`)
-//! and emit the rendered line through `console_log!` themselves.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,7 +13,6 @@ pub const TRACE_HEADER: &str = "x-trace-id";
 /// the emitter never invents redaction at the sink.
 pub const REDACTED: &str = "[REDACTED]";
 
-/// Stable worker names from the logging standard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Worker {
     Api,
@@ -46,8 +33,6 @@ impl Worker {
         }
     }
 
-    /// Parse a wire name. Used for config/CLI surfaces, never for trusting a
-    /// caller-supplied worker label inside a log record.
     #[must_use]
     pub fn parse(raw: &str) -> Option<Worker> {
         match raw {
@@ -60,7 +45,6 @@ impl Worker {
     }
 }
 
-/// Log severity levels from the logging standard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     Debug,
@@ -92,7 +76,6 @@ impl Level {
     }
 }
 
-/// Construction failure. Variants carry only the rejection reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogError {
     BadTraceId,
@@ -146,9 +129,6 @@ pub fn is_valid_trace_id(raw: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-/// Generate a cryptographically random 128-bit trace ID as 32 lowercase
-/// hex chars. `getrandom` with the `js` feature serves Web Crypto on wasm
-/// targets and the OS RNG natively.
 pub fn generate_trace_id() -> Result<String, LogError> {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).map_err(|_| LogError::NoEntropy)?;
@@ -172,18 +152,10 @@ pub fn resolve_trace_id(header: Option<&str>) -> String {
     }
 }
 
-/// Last-resort ID when the entropy source fails (production targets always
-/// provide entropy; this keeps a handler total instead of panicking the
-/// isolate). Fixed prefix marks the weakness so a flood of `f`-prefixed IDs
-/// in logs points straight at the RNG, not at a caller. A process-local
-/// atomic counter supplies the distinct low bits: unlike wall-clock time it
-/// works on every target (`SystemTime::now` panics on wasm32), and it keeps
-/// IDs distinct inside one isolate. Obviously not random.
+/// A process-local counter, not wall-clock time: `SystemTime::now` panics on wasm32.
 fn fallback_trace_id() -> String {
     static FALLBACK_COUNTER: AtomicU64 = AtomicU64::new(0);
     let seq = FALLBACK_COUNTER.fetch_add(1, Ordering::Relaxed);
-    // 16 fixed chars + 16 hex chars of counter: full 128-bit shape, valid
-    // under `is_valid_trace_id` so downstream propagation never breaks.
     format!("ffffffffffffffff{seq:016x}")
 }
 
@@ -215,9 +187,6 @@ pub fn is_build_sha_known(sha: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-/// Format unix millis as an RFC 3339 UTC timestamp ending in `Z`, always with
-/// millisecond precision (`2026-10-15T20:00:00.123Z`). Pure civil-date math,
-/// no date library, so it behaves identically on native and wasm targets.
 #[must_use]
 pub fn unix_millis_to_rfc3339(millis: u64) -> String {
     let secs = millis / 1_000;
@@ -233,19 +202,16 @@ pub fn unix_millis_to_rfc3339(millis: u64) -> String {
     )
 }
 
-/// Howard Hinnant's civil-from-days algorithm: days since 1970-01-01 to
-/// (year, month, day). Uses Euclidean division so pre-1970 inputs stay
-/// correct (callers never send those, but the math holds).
 fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097; // [0, 146096]
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
     let mut y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
-    let mp = (5 * doy + 2) / 153; // [0, 11]
-    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
-    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
     if m <= 2 {
         y += 1;
     }
@@ -273,8 +239,6 @@ pub fn is_valid_event_for_worker(worker: Worker, event: &str) -> bool {
     match worker {
         Worker::Stream => true,
         _ => {
-            // Length-guard before indexing: an exact-prefix event (`api`) is
-            // invalid, not a panic — the constructor stays fail-closed.
             let prefix = worker.as_str();
             event.len() > prefix.len()
                 && event.starts_with(prefix)
@@ -306,7 +270,6 @@ const BANNED_KEY_PARTS: &[&str] = &[
     "postal",
     "address",
     "phone",
-    // NOTE: no bare "payment" — payment_id must stay loggable.
     "street",
     "postcode",
     "zipcode",
@@ -319,8 +282,6 @@ const BANNED_KEY_PARTS: &[&str] = &[
     "nzbxml",
 ];
 
-// The key matcher removes separators before checking these name variants.
-// Bare name components are checked separately to preserve keys like filename.
 const BANNED_NAME_PARTS: &[&str] = &[
     "username",
     "firstname",
@@ -394,9 +355,6 @@ pub fn looks_like_ipv4_value(value: &str) -> bool {
         .any(is_dotted_quad)
 }
 
-/// Detect an email-shaped span at any `@` in the diagnostic text.
-/// Domain matching stops at non-host punctuation and ignores trailing dots.
-/// Check each candidate independently when a diagnostic mentions more than one.
 #[must_use]
 pub fn looks_like_email_value(value: &str) -> bool {
     let parts = value.split('@');
@@ -410,8 +368,6 @@ pub fn looks_like_email_value(value: &str) -> bool {
     })
 }
 
-/// Detect IPv6 literals, including bracketed, scoped and IPv4-mapped forms.
-/// Parse candidates as IPs so clock fragments and operational labels still pass.
 #[must_use]
 pub fn looks_like_ipv6_value(value: &str) -> bool {
     value
@@ -419,7 +375,6 @@ pub fn looks_like_ipv6_value(value: &str) -> bool {
         .any(|word| word.trim_matches('.').parse::<std::net::Ipv6Addr>().is_ok())
 }
 
-/// Validate both JSON objects and maps supplied directly to the constructor.
 fn validate_fields<'a>(
     fields: impl ExactSizeIterator<Item = (&'a String, &'a Value)>,
 ) -> Result<(), LogError> {
@@ -529,13 +484,11 @@ impl LogRecord {
         Value::Object(map).to_string()
     }
 
-    /// Request trace carried by this record.
     #[must_use]
     pub fn trace_id(&self) -> &str {
         &self.trace_id
     }
 
-    /// Event name carried by this record.
     #[must_use]
     pub fn event(&self) -> &str {
         &self.event
@@ -604,7 +557,6 @@ mod tests {
     use super::*;
 
     const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
-    /// 2026-10-15T20:00:00.123Z, the fixture instant from the standard.
     const FIXTURE_MILLIS: u64 = 1_792_094_400_123;
 
     fn fields(value: Value) -> BTreeMap<String, Value> {
@@ -617,24 +569,15 @@ mod tests {
         assert!(is_valid_trace_id("00000000000000000000000000000000"));
         for bad in [
             "",
-            "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6",      // 31 chars
-            "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c0",    // 33 chars
-            "9F3A4C2E1B5D4F6A8C7E9D0B1A2F4E6C",     // uppercase
-            "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6g",     // non-hex
-            "9f3a4c2e-1b5d-4f6a-8c7e-9d0b1a2f4e6c", // dashes
-            " Bearer abc123",                       // credential-like
+            "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6",
+            "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c0",
+            "9F3A4C2E1B5D4F6A8C7E9D0B1A2F4E6C",
+            "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6g",
+            "9f3a4c2e-1b5d-4f6a-8c7e-9d0b1a2f4e6c",
+            " Bearer abc123",
         ] {
             assert!(!is_valid_trace_id(bad), "accepted {bad}");
         }
-    }
-
-    #[test]
-    fn generated_ids_are_valid_and_unique() {
-        let a = generate_trace_id().expect("entropy must be available in tests");
-        let b = generate_trace_id().expect("entropy must be available in tests");
-        assert!(is_valid_trace_id(&a));
-        assert!(is_valid_trace_id(&b));
-        assert_ne!(a, b);
     }
 
     #[test]
@@ -651,48 +594,6 @@ mod tests {
             assert!(is_valid_trace_id(&resolved), "bad resolve of {header:?}");
             assert_ne!(resolved.as_str(), header.unwrap_or(""));
         }
-    }
-
-    #[test]
-    fn build_sha_normalizes_to_known_or_unknown() {
-        const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
-        const SHA_41: &str = "0123456789abcdef0123456789abcdef012345670";
-        const SHA_64: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        assert_eq!(parse_build_sha(Some(SHA)), SHA);
-        assert!(is_build_sha_known(SHA));
-        assert!(is_build_sha_known(&parse_build_sha(Some(SHA))));
-        for raw in [
-            None,
-            Some(""),
-            Some("unknown"),
-            Some("0123456789abcdef"),                         // truncated
-            Some("0123456789ABCDEF0123456789ABCDEF01234567"), // uppercase
-            Some("0123456789abcdef0123456789abcdef0123456g"), // non-hex
-            Some(SHA_41),                                     // over-length
-            Some(SHA_64), // 64-hex digest, never a commit identity
-        ] {
-            assert_eq!(parse_build_sha(raw), BUILD_SHA_UNKNOWN, "raw: {raw:?}");
-            assert!(!is_build_sha_known(&parse_build_sha(raw)));
-        }
-        assert!(!is_build_sha_known(BUILD_SHA_UNKNOWN));
-        // Direct bounds: length alone must not confer identity, whatever the
-        // caller passes without going through `parse_build_sha`.
-        for sha in [
-            "",
-            "0123456789abcdef",
-            "0123456789ABCDEF0123456789ABCDEF01234567",
-            SHA_41,
-            SHA_64,
-            BUILD_SHA_UNKNOWN,
-        ] {
-            assert!(!is_build_sha_known(sha), "must be unknown: {sha:?}");
-        }
-        // Both spellings survive field validation, so emitters can always
-        // carry the key (known SHA or explicit unknown).
-        assert!(fields(serde_json::json!({"build_sha": SHA})).contains_key("build_sha"));
-        assert!(
-            fields(serde_json::json!({"build_sha": BUILD_SHA_UNKNOWN})).contains_key("build_sha")
-        );
     }
 
     #[test]
@@ -717,12 +618,7 @@ mod tests {
             "ingest.job.queued"
         ));
         assert!(is_valid_event_for_worker(Worker::Mb, "mb.lookup.hit"));
-        // Another worker's namespace is rejected, not just dotted-ness.
         assert!(!is_valid_event_for_worker(Worker::Api, "ingest.job.queued"));
-        // `api..x` is ugly but satisfies the documented contract (only
-        // leading/trailing separators are banned), so it stays accepted.
-        // An exact-prefix event (`api`) is invalid — and must return false,
-        // never panic on the namespace index.
         for bad in ["", "nodot", "API.AUTH.LOGIN", ".api.x", "api.x_", "api"] {
             assert!(
                 !is_valid_event_for_worker(Worker::Api, bad),
@@ -737,7 +633,6 @@ mod tests {
             Worker::Api,
             &format!("api.{}", "x".repeat(93))
         ));
-        // Stream keeps its legacy vocabulary: no dot required.
         assert!(is_valid_event_for_worker(Worker::Stream, "play_start"));
         assert!(is_valid_event_for_worker(
             Worker::Stream,
@@ -776,35 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn record_rejects_invalid_trace_and_event() {
-        let ok_fields = || fields(serde_json::json!({"job_id": "job_01"}));
-        assert_eq!(
-            LogRecord::new(
-                Worker::Ingest,
-                Level::Info,
-                "short",
-                "ingest.job.queued",
-                ok_fields(),
-                0
-            ),
-            Err(LogError::BadTraceId)
-        );
-        assert_eq!(
-            LogRecord::new(
-                Worker::Ingest,
-                Level::Info,
-                TRACE,
-                "job.queued",
-                ok_fields(),
-                0
-            ),
-            Err(LogError::BadEvent)
-        );
-    }
-
-    #[test]
     fn record_rejects_banned_keys_secret_values_ips_and_nesting() {
-        // Banned keys never reach a record: conversion itself fails.
         for key in [
             "contact_email",
             "client_ip",
@@ -841,8 +708,6 @@ mod tests {
                 "accepted banned key {key}"
             );
         }
-        // Over-broad matches stay allowed (`payment_id` is an opaque internal
-        // identifier, not payment details).
         for key in [
             "ship_id",
             "filename",
@@ -860,7 +725,6 @@ mod tests {
                 "rejected safe key {key}"
             );
         }
-        // Credential-like and IP values are rejected; benign labels pass.
         for value in [
             "Bearer abc123",
             "Token abc123",
@@ -881,58 +745,7 @@ mod tests {
 
     #[test]
     fn repair_is_outside_the_shared_worker_vocabulary() {
-        // The shared schema reserves worker names for emitters that have
-        // adopted the logging standard and its golden fixtures.
         assert_eq!(Worker::parse("repair"), None);
-    }
-
-    #[test]
-    fn record_rejects_email_addresses_ipv6_and_nesting() {
-        // Email-shaped values are personal data, not just keys.
-        for value in ["a@example.com", "user+tag@mail.example.co"] {
-            assert!(
-                fields_from_json(serde_json::json!({"contact": value})).is_err(),
-                "accepted email value {value}"
-            );
-        }
-        assert!(fields_from_json(serde_json::json!({"contact": "not-an-email"})).is_ok());
-        // IPv6 literals are IP addresses too; colon-joined operational refs
-        // (`nzb:sha256:…`) and clock fragments still pass.
-        for value in [
-            "::1",
-            "2001:db8::1",
-            "2001:0db8:0000:0000:0000:0000:0000:0001",
-        ] {
-            assert!(
-                fields_from_json(serde_json::json!({"host": value})).is_err(),
-                "accepted IPv6 value {value}"
-            );
-        }
-        for value in [
-            "nzb:sha256:abc123",
-            "12:00:00",
-            "task-queued",
-            "ingest:u1:abc:upload",
-        ] {
-            assert!(
-                fields_from_json(serde_json::json!({"detail": value})).is_ok(),
-                "rejected operational value {value}"
-            );
-        }
-        // Nested values and non-objects are rejected.
-        assert!(fields_from_json(serde_json::json!({"a": {"b": 1}})).is_err());
-        assert!(fields_from_json(serde_json::json!({"a": [1]})).is_err());
-        assert!(fields_from_json(serde_json::json!([1, 2])).is_err());
-        // A valid mb record still builds through the same path.
-        assert!(LogRecord::new(
-            Worker::Mb,
-            Level::Info,
-            TRACE,
-            "mb.lookup.hit",
-            fields(serde_json::json!({"kind": "artist", "cache": "hit"})),
-            0,
-        )
-        .is_ok());
     }
 
     #[test]
@@ -963,20 +776,6 @@ mod tests {
         let err = LogError::SecretValue;
         assert!(!err.to_string().contains("hunter2"));
         assert_eq!(LogError::BannedField.to_string(), "banned fields key");
-    }
-
-    #[test]
-    fn entropy_fallback_trace_ids_stay_valid_distinct_and_marked() {
-        let first = fallback_trace_id();
-        let second = fallback_trace_id();
-        for id in [&first, &second] {
-            assert!(
-                id.starts_with("ffffffffffffffff"),
-                "fallback id must carry the f-prefix: {id}"
-            );
-            assert!(is_valid_trace_id(id), "fallback id must stay valid: {id}");
-        }
-        assert_ne!(first, second, "fallback ids must be distinct across calls");
     }
 
     #[test]

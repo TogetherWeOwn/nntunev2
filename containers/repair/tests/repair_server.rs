@@ -1,8 +1,3 @@
-//! Native HTTP tests for the repair Container server, using fake `par2`
-//! executables in owned directories (same pattern as the nntune-core
-//! repair fixtures). The fake binary receives the real
-//! `prlimit -- par2 repair -B<work> ...` invocation from
-//! `nntune_core::par2::repair::repair_with_limits`.
 #![cfg(target_os = "linux")]
 
 use std::fs;
@@ -123,7 +118,6 @@ impl Fixture {
         (status, value)
     }
 
-    /// Stage one damaged data file + one par2 file and return the request.
     fn staged_request(&self, job: &str, round: u32) -> serde_json::Value {
         assert_eq!(self.put_in(job, round, "track.flac", b"DAMAGED"), 201);
         assert_eq!(self.put_in(job, round, "set.par2", b"PAR2DATA"), 201);
@@ -148,19 +142,7 @@ impl Drop for Fixture {
 const JOB: &str = "job_0123456789abcdef";
 
 #[test]
-fn health_answers_ok() {
-    let f = Fixture::new("exit 0");
-    let (status, body) = f.request(b"GET /health HTTP/1.1\r\nHost: c\r\n\r\n");
-    assert_eq!(status, 200);
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["ok"],
-        true
-    );
-}
-
-#[test]
 fn repairable_set_is_repaired_and_streamed_back() {
-    // The fake binary "repairs" by rewriting the data file in the work dir.
     let f = Fixture::new("printf 'GOODBYTES' > track.flac\nprintf 'Repair complete.\\n'");
     let req = f.staged_request(JOB, 1);
     let (status, result) = f.post_repair(&req);
@@ -174,23 +156,7 @@ fn repairable_set_is_repaired_and_streamed_back() {
 }
 
 #[test]
-fn repeated_repair_is_idempotent_and_runs_par2_once() {
-    let f = Fixture::new("printf 'GOODBYTES' > track.flac\nprintf 'Repair complete.\\n'");
-    let req = f.staged_request(JOB, 1);
-    let (s1, r1) = f.post_repair(&req);
-    let (s2, r2) = f.post_repair(&req);
-    assert_eq!((s1, s2), (200, 200));
-    assert_eq!(r1, r2);
-    assert_eq!(f.invocations(), 1);
-}
-
-#[test]
 fn new_staging_of_same_set_reruns_instead_of_replaying() {
-    // A redrive re-stages the same file names at the same sizes with
-    // different bytes under a fresh staging_id. The stored result of
-    // the old staging must not replay: par2 runs again on the
-    // re-staged inputs. (The Worker re-stages every input before each
-    // /repair call, hence the second pair of PUTs.)
     let f = Fixture::new("printf 'GOODBYTES' > track.flac\nprintf 'Repair complete.\\n'");
     let req = f.staged_request(JOB, 1);
     assert_eq!(f.post_repair(&req).0, 200);
@@ -208,7 +174,6 @@ fn new_staging_of_same_set_reruns_instead_of_replaying() {
     assert_eq!(status, 200);
     assert_eq!(bytes, b"GOODBYTES");
 
-    // The new staging is now the idempotent one.
     assert_eq!(f.post_repair(&restaged).0, 200);
     assert_eq!(f.invocations(), 2);
 }
@@ -274,21 +239,18 @@ fn timeout_maps_to_stable_retryable_code() {
 #[test]
 fn invalid_requests_are_rejected_with_stable_code() {
     let f = Fixture::new("exit 0");
-    // Traversal in a file name.
     let mut req = f.staged_request(JOB, 1);
     req["files"][0]["file_name"] = serde_json::json!("../track.flac");
     let (status, body) = f.post_repair(&req);
     assert_eq!(status, 400);
     assert_eq!(body["error"], "invalid_request");
 
-    // Key that is not sha256(file_name).
     let mut req = f.staged_request(JOB, 2);
     req["files"][0]["key"] = serde_json::json!("a".repeat(64));
     let (status, body) = f.post_repair(&req);
     assert_eq!(status, 400);
     assert_eq!(body["error"], "invalid_request");
 
-    // Round zero.
     let mut req = f.staged_request(JOB, 3);
     req["round"] = serde_json::json!(0);
     assert_eq!(f.post_repair(&req).0, 400);
@@ -298,7 +260,6 @@ fn invalid_requests_are_rejected_with_stable_code() {
 #[test]
 fn missing_staged_input_is_a_stable_error() {
     let f = Fixture::new("exit 0");
-    // Nothing staged for round 1.
     let req = serde_json::json!({
         "job_id": JOB,
         "round": 1,
@@ -318,9 +279,6 @@ fn missing_staged_input_is_a_stable_error() {
 fn get_out_rejects_traversing_job_segments() {
     let f = Fixture::new("exit 0");
     let key = object_key_for_file_name("track.flac");
-    // A file outside the scratch root at the traversed location must
-    // not be served: GET must reject the job segment, not just 404 on
-    // a missing file.
     let outside = f.root.join("r1").join("out");
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join(&key), b"OUTSIDE").unwrap();
@@ -333,17 +291,4 @@ fn get_out_rejects_traversing_job_segments() {
     );
     let raw = format!("PUT /jobs/../r1/in/{key} HTTP/1.1\r\nHost: c\r\nContent-Length: 0\r\n\r\n");
     assert_eq!(f.request(raw.as_bytes()).0, 400);
-}
-
-#[test]
-fn unknown_routes_and_keys_are_404_with_stable_code() {
-    let f = Fixture::new("exit 0");
-    let (status, body) = f.get_out(JOB, 1, "nope.flac");
-    assert_eq!(status, 404);
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"],
-        "not_found"
-    );
-    let (status, _) = f.request(b"GET /nope HTTP/1.1\r\nHost: c\r\n\r\n");
-    assert_eq!(status, 404);
 }

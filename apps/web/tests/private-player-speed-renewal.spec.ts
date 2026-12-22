@@ -2,6 +2,8 @@ import { expect, type Request, type Response } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { expectPlaybackRefusal, fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
+import { openPlaybackOptions } from './helpers/playback-options.js';
 
 test('same-track Retry keeps the chosen speed after the private playback grant expires', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -62,9 +64,10 @@ test('same-track Retry keeps the chosen speed after the private playback grant e
 		await expect(speed).toHaveValue(String(rate));
 	};
 	await page.goto(origin + library.path);
-	await page.getByTestId(library.item).and(page.locator(`[${library.id}="${track.id}"]`)).locator(library.select).click();
+	await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${track.id}"]`)));
 	await transport.getByRole('button', { name: 'Play', exact: true }).click();
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0.2)).toBe(true);
+	await openPlaybackOptions(page);
 	await speed.selectOption(String(rate));
 	await expectRate();
 	const node = await audio.evaluateHandle((element: HTMLAudioElement) => element);
@@ -78,7 +81,6 @@ test('same-track Retry keeps the chosen speed after the private playback grant e
 		waitForMedia((response) => response.status() === 404),
 		node.evaluate((element) => {
 			// Force a read at expiry even if Chromium already buffered the entire tone.
-			// Keep the chosen rate through this fixture reload so the real Retry owns the rate handoff.
 			const chosen = element.playbackRate;
 			element.load();
 			element.playbackRate = chosen;

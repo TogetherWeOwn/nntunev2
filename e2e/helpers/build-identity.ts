@@ -1,60 +1,23 @@
-/**
- * Deployed-build identity assertion for exact-head staging evidence.
- *
- * Staging builds bake the promotion commit SHA into `GET /api/build`
- * (`apps/web/src/lib/build.ts` via `vite.config.ts`, sourced from
- * `BUILD_SHA` / `GITHUB_SHA` at build time). The post-deploy E2E proves the
- * serving build is the promoted one by comparing that baked identity with
- * the promotion SHA from the push-triggered deploy run — never with a local
- * source checkout (`git rev-parse` would prove what is checked out, not what
- * is serving).
- *
- * Pure except for `expectedPromotionSha`, which reads `process.env`.
- * Nothing here skips: callers skip pre-deploy on `STAGING_BASE_URL`, and
- * once staging is configured every gap below throws by name.
- */
-
 const SHA40 = /^[0-9a-f]{40}$/;
 
-/**
- * Read the promotion SHA the deploy run promoted.
- *
- * The value arrives as `EXPECTED_BUILD_SHA`, set by `deploy.yml` from
- * `${{ github.sha }}` and threaded through `e2e-staging.yml`
- * (`inputs.expected_sha`). It must be a 40-char lowercase hex SHA.
- * Missing, empty or malformed values throw naming the variable — a
- * configured run without a promotion SHA can never pass silently.
- */
 export function expectedPromotionSha(context: string): string {
   const raw = (process.env.EXPECTED_BUILD_SHA || '').trim();
   if (!raw) {
     throw new Error(
-      `[${context}] build identity has no promotion SHA: EXPECTED_BUILD_SHA is not set. ` +
-        'The post-deploy E2E must receive the promotion SHA from the push-triggered ' +
-        'deploy run (deploy.yml expected_sha from github.sha) — refusing to pass ' +
-        'without it. See e2e/README.md.',
+      `[${context}] build identity has no expected SHA: EXPECTED_BUILD_SHA is not set. ` +
+        'The journey must receive the SHA the deployed target is expected to serve ' +
+        '— refusing to pass without it. See e2e/README.md.',
     );
   }
   if (!SHA40.test(raw)) {
     throw new Error(
-      `[${context}] build identity promotion SHA is malformed: EXPECTED_BUILD_SHA must be ` +
-        'a 40-char lowercase hex commit SHA from the push-triggered deploy run ' +
-        '(deploy.yml expected_sha from github.sha). See e2e/README.md.',
+      `[${context}] build identity expected SHA is malformed: EXPECTED_BUILD_SHA must be ` +
+        'a 40-char lowercase hex commit SHA. See e2e/README.md.',
     );
   }
   return raw;
 }
 
-/**
- * Pull the deployed build SHA out of a `GET /api/build` body.
- *
- * The surface returns exactly `{ sha }`, where `sha` is a 40-char lowercase
- * hex commit SHA or the explicit string `"unknown"` when the build carried
- * no identity. Extra keys, a missing key, non-JSON or a null/empty sha throw
- * naming the gap — drift fails by name instead of passing silently. The
- * returned value may be `"unknown"`: callers pass it to
- * `assertDeployedBuildMatchesPromotion`, which fails it by name.
- */
 export function extractDeployedSha(bodyText: string, context: string): string {
   let parsed: unknown;
   try {
@@ -89,14 +52,6 @@ export function extractDeployedSha(bodyText: string, context: string): string {
   return sha;
 }
 
-/**
- * Fail unless the deployed build SHA equals the promotion SHA.
- *
- * Passes only when both are 40-char lowercase hex and strictly equal.
- * An `"unknown"` deployed identity, a malformed deployed value, a malformed
- * expected value, or any mismatch throws naming the gap with both SHAs
- * (commit SHAs are public, never secrets) — never skip-green.
- */
 export function assertDeployedBuildMatchesPromotion(
   deployedSha: string,
   expectedSha: string,
@@ -105,8 +60,7 @@ export function assertDeployedBuildMatchesPromotion(
   if (!SHA40.test(expectedSha)) {
     throw new Error(
       `[${context}] build identity promotion SHA is malformed: expected a 40-char ` +
-        'lowercase hex commit SHA from the push-triggered deploy run ' +
-        '(EXPECTED_BUILD_SHA via deploy.yml expected_sha). See e2e/README.md.',
+        'lowercase hex commit SHA from EXPECTED_BUILD_SHA. See e2e/README.md.',
     );
   }
   if (deployedSha === 'unknown') {
@@ -134,31 +88,12 @@ export function assertDeployedBuildMatchesPromotion(
   }
 }
 
-/**
- * Outcome of the same-run `staging-api` job, as `API_DEPLOY_OUTCOME`
- * (`deploy.yml` → `e2e-staging.yml` `inputs.api_deploy_outcome`). Empty when
- * the caller does not wire it; the API verdict then stays strict.
- */
 export function apiDeployOutcome(): string {
   return (process.env.API_DEPLOY_OUTCOME || '').trim();
 }
 
-/**
- * `staging-api` outcomes meaning this run did not redeploy the API on
- * purpose: the job was skipped (no api changes / gate) or staging is not
- * wired. The serving API is then an earlier build and may legitimately
- * differ from head; the verdict says so instead of claiming web=API=head.
- */
 const API_NOT_REDEPLOYED: ReadonlySet<string> = new Set(['skipped', 'unconfigured']);
 
-/**
- * Pull the API Worker build SHA out of a `GET /healthz` body.
- *
- * The Worker returns exactly `{ ok: true, build_sha }`, where `build_sha` is
- * a 40-char lowercase hex SHA or `"unknown"`. A body of exactly `{ ok: true }`
- * is an API build that predates identity reporting and returns `null`
- * (the verdict decides whether that is acceptable). Anything else throws.
- */
 export function extractApiBuildSha(bodyText: string, context: string): string | null {
   let parsed: unknown;
   try {
@@ -196,18 +131,6 @@ export function extractApiBuildSha(bodyText: string, context: string): string | 
   return body.build_sha;
 }
 
-/**
- * Verdict for the API Worker identity against the promotion SHA.
- *
- * - `staging-api` deployed this run (or the outcome is not wired): strict.
- *   The API must report exactly the promotion SHA; absent, `"unknown"`,
- *   malformed or different throws by name.
- * - `staging-api` skipped/unconfigured: the API was not redeployed, so a
- *   different SHA is legitimate. Always returns `sameBuild: false` (even on
- *   an equal SHA) with a note the caller logs and annotates — never a
- *   silent pass, never a web=API claim.
- * - Any other outcome (failed, cancelled, unexpected): throws.
- */
 export function assertApiBuildMatchesPromotion(
   apiSha: string | null,
   expectedSha: string,
@@ -216,8 +139,6 @@ export function assertApiBuildMatchesPromotion(
 ): { sameBuild: boolean; note: string } {
   const shown = apiSha ?? '(absent)';
   if (API_NOT_REDEPLOYED.has(outcome)) {
-    // Never same-run evidence, even when an earlier API deploy happens to
-    // report the same SHA (for example a same-SHA rerun).
     return {
       sameBuild: false,
       note:
@@ -235,7 +156,7 @@ export function assertApiBuildMatchesPromotion(
   const unwired =
     outcome === ''
       ? ' API_DEPLOY_OUTCOME is not set, so the API is held to the promotion SHA; if ' +
-        'staging-api did not deploy this run, wire inputs.api_deploy_outcome from deploy.yml.'
+        'staging-api did not deploy this run, set API_DEPLOY_OUTCOME when running this journey.'
       : '';
   if (apiSha === null) {
     throw new Error(
@@ -267,15 +188,6 @@ export function assertApiBuildMatchesPromotion(
   return { sameBuild: true, note: '' };
 }
 
-/**
- * Turn one `GET /healthz` response into the API identity verdict.
- *
- * When `staging-api` did not redeploy (skipped/unconfigured), a non-200
- * answer (no API Worker route, so the web catch-all answers) records "no
- * API identity" without claiming web=API=head. Every other outcome needs
- * HTTP 200 with the exact `{ ok, build_sha }` shape, judged by
- * `assertApiBuildMatchesPromotion`.
- */
 export function resolveApiIdentity(
   status: number,
   bodyText: string,

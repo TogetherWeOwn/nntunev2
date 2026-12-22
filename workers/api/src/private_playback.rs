@@ -1,6 +1,3 @@
-//! Off-route private playback. The trusted caller supplies deployment scope
-//! and custody, and retains the receipt for the unique lease it created.
-
 use std::{
     num::NonZeroU64,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -17,32 +14,28 @@ use crate::{
     },
     play_grant::{IssuedGrant, MIN_SECRET_BYTES},
     playback::{self, LeaseAcquire, LeaseRow},
-    postgres::{PgConnect, PgQuery},
+    postgres::{PgConnect, PgQuery, PgTransaction},
     private_catalogue_read::{self, lookup, PublicationPins, ResolvedMusic},
     private_listening::PrivateListening,
     session::{verify_session_dual, SessionClaims, SessionKeys},
     storage_digest_read::{
-        custody::{resolve_custody, PlaybackRoot, ResolvedPlayback},
+        custody::{custody_admits, custody_in, PlaybackRoot, ResolvedPlayback, CUSTODY_TIMEOUT_MS},
         protect_digest_read,
     },
     worker_entry::{acquire_sole_playback_lease_on, lock_playback_account, with_deadline},
 };
 
-/// Write-once value for a server-generated play and lease epoch. Keep the
-/// whole receipt in trusted custody for relay and resolution. The v4 bearer
-/// authenticates that unique play, while this value retains its exact pins.
 pub struct PrivateReceipt {
     relay: BrowserReceipt,
     caller: PlaybackCaller,
     accepted_seq: i64,
     music: ResolvedMusic,
+    pub(crate) slot: u32,
 }
 
 #[derive(Clone)]
 enum PlaybackCaller {
     Browser(SessionClaims),
-    Subsonic(String),
-    /// A service account's `stream:read` native credential id.
     ServiceKey(String),
 }
 
@@ -56,9 +49,6 @@ impl PlaybackCaller {
     ) -> Result<bool, StoreError> {
         match self {
             Self::Browser(claims) => authorized(db, policy, claims).await,
-            Self::Subsonic(credential) => {
-                crate::private_library::subsonic_access(db, user, credential, track, policy).await
-            }
             Self::ServiceKey(credential) => {
                 crate::private_library::service_key_access(db, user, credential, track, policy)
                     .await
@@ -150,11 +140,10 @@ pub(crate) fn verify_grant_signature(secret: &[u8], signed: &str, signature: &st
 
 #[path = "private_browser_receipt.rs"]
 pub mod browser;
+#[path = "private_live_play.rs"]
+pub mod live;
 
 impl PrivatePlayback<'_> {
-    /// Start one new private play with a live signed cookie and current
-    /// invitation. Only the server supplies publication pins. The caller
-    /// must enforce its origin policy before mounting this as a mutation.
     #[allow(clippy::too_many_arguments)]
     pub async fn issue(
         &self,
@@ -222,8 +211,6 @@ impl PrivatePlayback<'_> {
                 grant_deadline: deadline,
                 ..music
             };
-            // The one-lease acquisition seals lease rows: take the account
-            // lock first, in the same order as every other acquisition.
             if !lock_playback_account(&tx, user).await? {
                 return Ok(None);
             }
@@ -256,6 +243,7 @@ impl PrivatePlayback<'_> {
                 relay: BrowserReceipt {
                     user_id: user.clone(),
                     session_binding: session_binding(&claims),
+                    recording_mbid: None,
                     lease: LeaseRow {
                         session_id: tab.into(),
                         track_id: track.into(),
@@ -271,6 +259,7 @@ impl PrivatePlayback<'_> {
                 caller: PlaybackCaller::Browser(claims),
                 accepted_seq: pins.accepted_seq,
                 music,
+                slot: 0,
             };
             tx.commit().await.map_err(|_| StoreError)?;
             Ok((now() < deadline).then_some(receipt))
@@ -278,7 +267,6 @@ impl PrivatePlayback<'_> {
         with_deadline(operation, LOOKUP_TIMEOUT_MS, StoreError).await
     }
 
-    /// Resolve only the live receipt's exact publication and protected custody.
     pub async fn resolve<C: PgConnect>(
         &self,
         db: &mut C,
@@ -311,37 +299,65 @@ impl PrivatePlayback<'_> {
                 bucket: stored.locator.bucket(),
                 version,
             };
-            let current = async |db: &mut C| {
-                let Some(found) =
-                    private_catalogue_read::resolve(db, expected, &pins, self.grant_secret, &now)
-                        .await?
-                else {
+            let current = async |tx: &PgTransaction<'_>| {
+                let (found, active) = futures_util::future::join(
+                    private_catalogue_read::resolve_in(
+                        tx,
+                        expected,
+                        &pins,
+                        self.grant_secret,
+                        &now,
+                    ),
+                    receipt.caller.authorized(
+                        tx,
+                        policy,
+                        &expected.user_id,
+                        &expected.lease.track_id,
+                    ),
+                )
+                .await;
+                let Some(found) = found?.filter(|found| found.music == *stored) else {
                     return Ok(None);
                 };
-                let active = found == *stored
-                    && receipt
-                        .caller
-                        .authorized(db, policy, &expected.user_id, &expected.lease.track_id)
-                        .await?;
-                Ok::<_, StoreError>(
-                    (active && now() < stored.grant_deadline).then_some(found.target),
-                )
+                Ok::<_, StoreError>(active?.then_some(found))
             };
-            let Some(target) = current(db).await? else {
+            let grant_valid =
+                || private_catalogue_read::grant_valid(expected, self.grant_secret, &now);
+            if !grant_valid() {
                 return Ok(None);
-            };
+            }
             let until = stored.grant_deadline;
-            let Some(read) =
-                protect_digest_read(db, target, until, async |_| Some(until), &now).await?
+            let Some(read) = protect_digest_read(
+                db,
+                stored.target.clone(),
+                until,
+                async |_| Some(until),
+                &now,
+            )
+            .await?
             else {
                 return Ok(None);
             };
-            let Some(resolved) = resolve_custody(db, read, &stored.locator, root, &now).await?
-            else {
+            if !grant_valid() || !custody_admits(&read, &stored.locator, root, &now)? {
+                return Ok(None);
+            }
+            let tx = db.read_only_snapshot().await.map_err(|_| StoreError)?;
+            let (timeout, resolved, found) = futures_util::future::join3(
+                tx.set_local_statement_timeout(CUSTODY_TIMEOUT_MS),
+                custody_in(&tx, read, &stored.locator, root, &now),
+                current(&tx),
+            )
+            .await;
+            timeout.map_err(|_| StoreError)?;
+            let Some(resolved) = resolved? else {
                 return Ok(None);
             };
-            let active = current(db).await?.is_some();
-            Ok((active && now() < resolved.read.pins().usable_until).then_some(resolved))
+            let Some(found) = found? else {
+                return Ok(None);
+            };
+            tx.commit().await.map_err(|_| StoreError)?;
+            let live = found.authorizes(expected, &now) && now() < stored.grant_deadline;
+            Ok((live && now() < resolved.read.pins().usable_until).then_some(resolved))
         };
         with_deadline(operation, LOOKUP_TIMEOUT_MS, StoreError).await
     }

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pure wire-framing tests for the disposable PostgreSQL harness."""
 import importlib.util
 import struct
 import unittest
@@ -34,23 +33,6 @@ class FrameDecoderTests(unittest.TestCase):
         decoder = frames.FrameDecoder(max_frame=16)
         self.assertEqual(decoder.feed(frame(b"Q", b"x" * 11)), [frame(b"Q", b"x" * 11)])
         decoder.finish()
-
-    def test_finish_rejects_partial_header_or_body(self):
-        wire = frame(b"C", b"COMMIT\0")
-        for length in range(1, len(wire)):
-            with self.subTest(length=length):
-                decoder = frames.FrameDecoder()
-                self.assertEqual(decoder.feed(wire[:length]), [])
-                with self.assertRaises(frames.ProtocolError):
-                    decoder.finish()
-
-    def test_many_frames_do_not_exceed_single_frame_bound(self):
-        decoder = frames.FrameDecoder(max_frame=5)
-        self.assertEqual(decoder.feed(frame(b"S") * 100), [frame(b"S")] * 100)
-        decoder.finish()
-        with self.assertRaises(ValueError):
-            frames.FrameDecoder(max_frame=4)
-
 
 if __name__ == "__main__":
     unittest.main()

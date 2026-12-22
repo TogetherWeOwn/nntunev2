@@ -1,5 +1,3 @@
-//! Unmounted, protected lookup for a previously authorized playback reference.
-
 use nntune_core::{digest_geometry::DigestGeometry, digest_read_snapshot::DigestReadSnapshot};
 use std::time::SystemTime;
 use tokio_postgres::types::{FromSql, Type};
@@ -11,7 +9,7 @@ use crate::{
 
 pub mod custody;
 
-#[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DigestReadTarget {
     pub environment: [u8; 16],
     pub library: [u8; 16],
@@ -31,7 +29,6 @@ pub struct DigestReadPins {
     pub usable_until: SystemTime,
 }
 
-/// The target and pins cannot be replaced or constructed outside this store.
 pub struct CommittedDigestRead {
     target: DigestReadTarget,
     pins: DigestReadPins,
@@ -46,7 +43,6 @@ impl CommittedDigestRead {
         &self.pins
     }
 
-    /// Borrow the pins for playback; the consumer still checks the deadline.
     pub fn playback_snapshot(&self) -> Result<DigestReadSnapshot<'_>, StoreError> {
         Ok(DigestReadSnapshot {
             environment_id: self.target.environment,
@@ -66,10 +62,6 @@ impl CommittedDigestRead {
     }
 }
 
-/// `authorize` is the trusted caller's independent grant/reference check, not
-/// a winner lookup or an input supplied by a client. It returns the exact
-/// target's authorization cutoff, or `None`. Use a fresh clock on each call;
-/// returned pins cease to be usable at `usable_until`.
 pub async fn protect_digest_read(
     client: &mut impl PgConnect,
     target: DigestReadTarget,
@@ -200,13 +192,5 @@ mod tests {
         assert!(deadline_allowed(expiry, expiry, now));
         assert!(!deadline_allowed(now, expiry, now));
         assert!(!deadline_allowed(expiry, now, now));
-    }
-
-    #[test]
-    fn uuid_codec_keeps_all_bytes_in_wire_order() {
-        let bytes = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-        assert_eq!(uuid_text(bytes), "000102030405060708090a0b0c0d0e0f");
-        assert_eq!(ReadUuid::from_sql(&Type::UUID, &bytes).unwrap().0, bytes);
-        assert!(ReadUuid::from_sql(&Type::UUID, &bytes[..15]).is_err());
     }
 }

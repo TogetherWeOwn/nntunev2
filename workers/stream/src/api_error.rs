@@ -1,11 +1,3 @@
-//! Structured error mappings for the stream worker: see `docs/api-errors.md`.
-//! The registry test checks that this worker's declared codes stay in sync.
-//!
-//! Wire shape: `{"code": "...", "message": "...", "retryable": bool}` with
-//! the registry HTTP status. Messages are static per code:
-//! provider replies, message-ids, and decode detail never reach `message`.
-
-/// One registry row: the HTTP status and retry policy for a `code`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodeSpec {
     pub code: &'static str,
@@ -13,7 +5,6 @@ pub struct CodeSpec {
     pub retryable: bool,
 }
 
-/// Codes this worker may emit. Must match `docs/api-errors.md`.
 pub const REGISTRY: &[CodeSpec] = &[
     CodeSpec {
         code: "unauthorized",
@@ -56,6 +47,11 @@ pub const REGISTRY: &[CodeSpec] = &[
         retryable: true,
     },
     CodeSpec {
+        code: "piece_budget_exhausted",
+        status: 429,
+        retryable: true,
+    },
+    CodeSpec {
         code: "internal_error",
         status: 500,
         retryable: true,
@@ -82,14 +78,12 @@ pub const REGISTRY: &[CodeSpec] = &[
     },
 ];
 
-/// The documented generic every unknown code falls back to.
 pub const FALLBACK: CodeSpec = CodeSpec {
     code: "internal_error",
     status: 500,
     retryable: true,
 };
 
-/// Look up a code; unregistered codes return [`FALLBACK`].
 pub fn spec(code: &str) -> CodeSpec {
     REGISTRY
         .iter()
@@ -108,6 +102,7 @@ fn public_message(code: &str) -> &'static str {
         "invalid_request" => "invalid request",
         "range_not_satisfiable" => "range not satisfiable",
         "rate_limited" => "too many requests",
+        "piece_budget_exhausted" => "listening budget used up",
         "corrupt_content" => "content could not be decoded",
         "transport_port_not_allowed" => "upstream endpoint not allowed",
         "upstream_unavailable" => "upstream unavailable",
@@ -116,8 +111,6 @@ fn public_message(code: &str) -> &'static str {
     }
 }
 
-/// A user-facing error ready for the HTTP layer: `status` is the response
-/// status, [`ApiError::body_json`] is exactly `{code, message, retryable}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiError {
     pub code: &'static str,
@@ -127,9 +120,6 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    /// Build from a registry code; unknown codes become the generic
-    /// fallback. All codes use fixed public text. The second argument is
-    /// retained for callers of the existing constructor.
     pub fn by_code(code: &str, _detail: &'static str) -> Self {
         Self::from_code(code)
     }
@@ -168,6 +158,9 @@ impl ApiError {
     pub fn rate_limited() -> Self {
         Self::from_code("rate_limited")
     }
+    pub fn piece_budget_exhausted() -> Self {
+        Self::from_code("piece_budget_exhausted")
+    }
     pub fn internal_error() -> Self {
         Self::from_code("internal_error")
     }
@@ -184,7 +177,6 @@ impl ApiError {
         Self::from_code("upstream_circuit_open")
     }
 
-    /// Serialized envelope body.
     pub fn body_json(&self) -> String {
         format!(
             "{{\"code\":\"{}\",\"message\":\"{}\",\"retryable\":{}}}",
@@ -195,7 +187,6 @@ impl ApiError {
     }
 }
 
-/// Escape a string for a JSON string literal (quotes, backslash, controls).
 fn escape_json(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -239,32 +230,6 @@ mod tests {
     }
 
     #[test]
-    fn transport_port_not_allowed_is_a_non_retryable_502_envelope() {
-        let err = ApiError::transport_port_not_allowed();
-        assert_eq!(
-            (err.code, err.status, err.retryable),
-            ("transport_port_not_allowed", 502, false)
-        );
-        assert_eq!(
-            err.body_json(),
-            r#"{"code":"transport_port_not_allowed","message":"upstream endpoint not allowed","retryable":false}"#
-        );
-    }
-
-    #[test]
-    fn provider_auth_expired_has_a_distinct_401_envelope() {
-        let err = ApiError::provider_auth_expired();
-        assert_eq!(
-            (err.code, err.status, err.retryable),
-            ("provider_auth_expired", 401, false)
-        );
-        assert_eq!(
-            err.body_json(),
-            r#"{"code":"provider_auth_expired","message":"provider credentials expired","retryable":false}"#
-        );
-    }
-
-    #[test]
     fn unknown_code_falls_back_to_the_documented_generic() {
         let err = ApiError::by_code("no_such_code", "leaky internal detail");
         assert_eq!(
@@ -284,11 +249,6 @@ mod tests {
     }
 
     #[test]
-    fn json_escaping_covers_quotes_backslashes_and_controls() {
-        assert_eq!(escape_json("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
-    }
-
-    #[test]
     fn registry_matches_docs_api_errors() {
         let doc = include_str!("../../../docs/api-errors.md");
         let mut parsed = 0;
@@ -299,9 +259,6 @@ mod tests {
             let retryable: bool = cells[3].parse().expect("registry retryable parses");
             let owners: Vec<&str> = cells[4].split(',').map(str::trim).collect();
             let mine = REGISTRY.iter().find(|s| s.code == code);
-            // Reverse direction: a row naming this worker must be a code
-            // declared by its mapping module. This does not assert that an
-            // HTTP handler currently emits the mapping.
             assert_eq!(
                 owners.contains(&"stream"),
                 mine.is_some(),

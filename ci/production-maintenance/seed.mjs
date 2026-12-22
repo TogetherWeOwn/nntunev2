@@ -7,7 +7,7 @@ const shaPattern = /^[0-9a-f]{40}$/;
 const versionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const empty = (value) => Array.isArray(value) && value.length === 0;
 const page = '?page=1&per_page=2';
-const workerInventory = /^(?:\/accounts\/[0-9a-f]{32}\/workers)?\/workers(?:\/[0-9a-f]{32}\/versions)?$/;
+const workerInventory = /^(?:\/accounts\/[0-9a-f]{32}\/workers)?\/workers(?:\/[0-9a-f]{32}\/versions)?$|^\/accounts\/[0-9a-f]{32}\/workers\/scripts\/nntune-[a-z]+\/versions$/;
 const workerDomainInventory = /^\/accounts\/[0-9a-f]{32}\/workers\/domains$/;
 
 export function workerRequestHasNoErrors(path, method, errors) {
@@ -119,7 +119,7 @@ export async function seedMaintenance({ account, token, worker, sha, routeProof,
     main_module: 'worker.mjs', compatibility_date: '2026-10-01', bindings: [],
     annotations: { 'workers/tag': sha, 'workers/message': marker },
     modules: [{ name: 'worker.mjs', content_type: 'application/javascript+module', content_base64: code.toString('base64') }],
-  }).catch(() => null); // The upload may have committed before the response failed.
+  }).catch(() => null);
 
   const active = await api(`${script}/deployments${page}`, 'Deployment readback');
   requireCompletePage(active, active.result.deployments, 1, 'deployments');

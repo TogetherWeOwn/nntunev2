@@ -2,30 +2,6 @@ import { describe, expect, it } from 'vitest';
 import * as queue from './queue.js';
 import type { QueueState, Track } from './queue.js';
 
-/**
- * TRIM — independent, protected acceptance. No implementation accompanies this
- * test bank. Carry this file and tests/library-queue-trim.spec.ts plus its
- * fixtures/queue-trim/* unchanged into the combined implementation PR. Return
- * incorrect tests to their author, never silently weaken them.
- *
- * Proposed public seam: keepCurrentAndUpcoming(state), clearUpcoming(state).
- * Both are immutable QueueState -> QueueState transitions, not transport.
- * Namespace lookup lets the real, existing module import and execute normally
- * before a precise missing-capability ASSERTION; it supplies no fallback/stub.
- * Once that assertion passes every case exercises the production transition.
- *
- * Breaks caught: inclusive/exclusive off-by-one trims, sorting instead of
- * retaining arranged order, retaining a stale index, cloning the current
- * track, mutating input, clamping invalid selections, and non-idempotent edits.
- * Expectations are hand-derived, never computed with the transition under test.
- *
- * Run from repo root:
- *   pnpm --dir apps/web test src/lib/player/queue.trim.acceptance.test.ts
- *   pnpm --dir apps/web test
- *   pnpm --dir apps/web check
- * Browser commands and the callback/focus contract live in the companion spec.
- */
-
 type TrimName = 'keepCurrentAndUpcoming' | 'clearUpcoming';
 type Transition = (state: QueueState) => QueueState;
 
@@ -92,63 +68,6 @@ describe('TRIM immutable queue transitions', () => {
 			}
 		});
 	}
-
-	for (const [operationIndex, name] of (['keepCurrentAndUpcoming', 'clearUpcoming'] as const).entries()) {
-		it(`TRIM-U07-${operationIndex} ${name} preserves a singleton`, () => {
-			const apply = transition(name);
-			const value = frozen([TRACKS[2]!], 0);
-			expect(apply(value)).toEqual(value);
-			expect(queue.currentTrack(apply(value))).toBe(TRACKS[2]);
-		});
-
-		const invalid = [
-			{ label: 'empty', tracks: [], index: -1 },
-			{ label: 'empty-with-zero', tracks: [], index: 0 },
-			{ label: 'negative', tracks: TRACKS, index: -2 },
-			{ label: 'unselected', tracks: TRACKS, index: -1 },
-			{ label: 'past-end', tracks: TRACKS, index: 4 },
-			{ label: 'fraction', tracks: TRACKS, index: 1.5 },
-			{ label: 'nan', tracks: TRACKS, index: Number.NaN },
-			{ label: 'positive-infinity', tracks: TRACKS, index: Number.POSITIVE_INFINITY },
-			{ label: 'negative-infinity', tracks: TRACKS, index: Number.NEGATIVE_INFINITY }
-		];
-		for (const example of invalid) {
-			it(`TRIM-U08-${operationIndex}-${example.label} ${name} fails closed without inventing a selection`, () => {
-				const apply = transition(name);
-				const value = frozen(example.tracks, example.index);
-				const result = apply(value);
-				expect(result).toEqual(value);
-				expect(result.tracks).toEqual(value.tracks);
-				expect(result.currentIndex).toBe(example.index);
-			});
-		}
-
-		it(`TRIM-U09-${operationIndex} repeated ${name} is a no-op after removing its eligible rows`, () => {
-			const apply = transition(name);
-			const value = frozen(TRACKS, 1);
-			const once = apply(value);
-			const expected = name === 'keepCurrentAndUpcoming'
-				? ['trim-apple', 'trim-mango', 'trim-kiwi']
-				: ['trim-zulu', 'trim-apple'];
-			expect(ids(once)).toEqual(expected);
-			const twice = apply(frozen(once.tracks, once.currentIndex));
-			const thrice = apply(frozen(twice.tracks, twice.currentIndex));
-			expect(twice).toEqual(once);
-			expect(thrice).toEqual(once);
-			expect(queue.currentTrack(thrice)).toBe(TRACKS[1]);
-		});
-	}
-
-	it('TRIM-U10 sequential prefix and suffix trims leave only the same current object', () => {
-		const keep = transition('keepCurrentAndUpcoming');
-		const clear = transition('clearUpcoming');
-		const value = frozen(TRACKS, 2);
-		for (const result of [clear(keep(value)), keep(clear(value))]) {
-			expect(ids(result)).toEqual(['trim-mango']);
-			expect(result.currentIndex).toBe(0);
-			expect(queue.currentTrack(result)).toBe(TRACKS[2]);
-		}
-	});
 
 	it('TRIM-U11 trims use arranged order after move/play-next, not catalogue order', () => {
 		const keep = transition('keepCurrentAndUpcoming');

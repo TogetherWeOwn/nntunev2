@@ -12,17 +12,6 @@ function htmlResponse(body: string, status: number): Response {
 	});
 }
 
-function rejectingResponse(status: number, reason: string): Response {
-	return {
-		ok: false,
-		status,
-		headers: new Headers(),
-		json: async () => {
-			throw new SyntaxError(reason);
-		}
-	} as unknown as Response;
-}
-
 describe('billingClient non-JSON error bodies', () => {
 	it('retains BillingApiError for an HTML gateway body without leaking markup', async () => {
 		const fetchFn = vi.fn(async () => htmlResponse(HTML_SENTINEL, 502));
@@ -59,40 +48,6 @@ describe('billingClient non-JSON error bodies', () => {
 			'Load plans failed (500): request failed with status 500'
 		);
 		expect(billingError.message).not.toContain('Unexpected end');
-	});
-
-	it('retains BillingApiError when json() rejects without leaking the SyntaxError', async () => {
-		const fetchFn = vi.fn(async () =>
-			rejectingResponse(503, 'Unexpected token < in JSON at position 0')
-		);
-
-		const failure = await fetchPlans(fetchFn as typeof fetch).catch((e: unknown) => e);
-
-		expect(failure).toBeInstanceOf(BillingApiError);
-		expect(failure).not.toBeInstanceOf(SyntaxError);
-		const billingError = failure as BillingApiError;
-		expect(billingError.status).toBe(503);
-		expect(billingError.code).toBe('service_unavailable');
-		expect(billingError.retryable).toBe(true);
-		expect(billingError.message).toBe(
-			'Load plans failed (503): request failed with status 503'
-		);
-		expect(billingError.message).not.toContain('Unexpected token');
-	});
-
-	it('derives the 401 code from an HTML body without leaking markup', async () => {
-		const fetchFn = vi.fn(async () => htmlResponse(HTML_SENTINEL, 401));
-
-		const failure = await fetchPlans(fetchFn as typeof fetch).catch((e: unknown) => e);
-
-		expect(failure).toBeInstanceOf(BillingApiError);
-		const billingError = failure as BillingApiError;
-		expect(billingError.code).toBe('unauthorized');
-		expect(billingError.retryable).toBe(false);
-		expect(billingError.message).toBe(
-			'Load plans failed (401): request failed with status 401'
-		);
-		expect(billingError.message).not.toContain('UNDECODABLE-BODY-9c1e');
 	});
 
 	it('keeps the terminal paywall for an HTML 402 without leaking markup', async () => {

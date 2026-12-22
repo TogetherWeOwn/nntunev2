@@ -1,55 +1,5 @@
 #!/usr/bin/env python3
-"""Fixture licence guard: all dev/test audio is CC0 (or reviewed-equal).
-
-Owner rule (2026-11-03, stated in docs/fixture-audio-licences.md):
-every audio file used by dev, tests, CI or staging must be CC0 1.0 or
-an equally permissive, redistribution-allowed licence, recorded in a
-committed manifest. No commercial music and no commercial NZBs. This
-script enforces the mechanically checkable half; adding a fixture with
-a new licence still needs the review the doc describes.
-
-Rules (rule id -> shape):
-
-  tracked-audio-unlisted
-    A git-tracked audio/NZB file (AUDIO_EXTENSIONS) that is not listed
-    by a valid licence manifest in its own fixture directory — and any
-    tracked `.nzb` at all, listed or not (NZBs get no exception). In
-    practice fixture audio lives in R2 and only manifests are
-    committed, so any tracked audio file should make a reviewer ask
-    why; a small CC0 clip may be committed only when its manifest
-    lists it by exact relative path.
-  manifest-licence
-    A `fixtures/**/manifest.json` (repo-root fixtures tree) whose
-    `license` is missing or not in ALLOWED_LICENSES, or that lacks a
-    non-empty `license_url` or `source`. ALLOWED_LICENSES starts as
-    exactly {"CC0-1.0"}; widening it is a licence decision, not a
-    drive-by edit (see the doc).
-  manifest-shape
-    A fixture manifest that does not parse, has no `tracks` list, or
-    has a track without `file`, a positive integer `bytes`, or a
-    64-hex `sha256` — the fetch helper verifies downloads against
-    these fields, so a manifest without them cannot be trusted.
-  audio-key-unlisted (best effort)
-    A code file (.rs/.ts/.js/.mjs/.py/.toml/.yml/.yaml) that contains
-    an R2-style key `fixtures/cc0/.../<file>.<audio ext>` which no
-    valid manifest lists (manifest dir prefix + track `file`). Test
-    code must address fixture audio through the manifests, never by
-    inventing keys.
-
-Scope notes: runtime-synthesized audio (generated tones/WAV bytes in
-test code, e.g. crates/nntune-test-nntp via velmora-test-nntp) is
-original test data, not a tracked audio file, and is out of scope here;
-the doc covers it.
-Filename *literals* like "track.flac" inside parser tests are not R2
-keys and do not match audio-key-unlisted.
-
-Reports print file:line + rule id only. An input that cannot be read
-fails the run: an incomplete scan is never a successful check.
-
-Usage:
-  python3 .github/scripts/check_fixture_licences.py [--root PATH]
-  No --root: the repo containing this script.
-"""
+"""Fixture licence guard: all dev/test audio is CC0 (or reviewed-equal)."""
 
 import argparse
 import json
@@ -79,17 +29,12 @@ AUDIO_EXTENSIONS = {
 
 CODE_EXTENSIONS = {".rs", ".ts", ".js", ".mjs", ".py", ".toml", ".yml", ".yaml"}
 
-# This script and its tests must name the shapes they ban. Exact paths,
-# exempt from the best-effort key scan only (their own manifests, if
-# any, would still be checked).
 KEY_SCAN_EXCLUSIONS = {
     ".github/scripts/check_fixture_licences.py",
     ".github/scripts/test_check_fixture_licences.py",
 }
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-# Longest extension first: `aif` must not shadow `aiff` (a listed
-# `x.aiff` key would otherwise match as `x.aif` and false-positive).
 AUDIO_KEY_RE = re.compile(
     r"fixtures/cc0/[A-Za-z0-9._\-/ ()]+\.(?:"
     + "|".join(
@@ -106,11 +51,6 @@ def _is_positive_int(value) -> bool:
 
 
 def _is_safe_track_file(file) -> bool:
-    """A track `file` is a relative sub-path of its manifest directory.
-
-    Absolute paths, backslashes and empty/`.`/`..` segments could make
-    the fetch helper write outside its cache, so they are shape errors.
-    """
     if not isinstance(file, str) or not file or "\\" in file:
         return False
     if file.startswith("/"):
@@ -126,11 +66,6 @@ def _unique_object(pairs):
 
 
 def check_manifest(path: str, text: str) -> tuple[list[tuple[int, str]], set[str]]:
-    """Validate one fixture manifest. Returns (violations, listed R2 keys).
-
-    Listed keys are `<manifest dir>/<track file>` for every well-formed
-    track, returned only when the entire manifest is valid.
-    """
     violations: list[tuple[int, str]] = []
     try:
         data = json.loads(text, object_pairs_hook=_unique_object)
@@ -176,7 +111,6 @@ def check_manifest(path: str, text: str) -> tuple[list[tuple[int, str]], set[str
 def check_tracked_files(
     tracked: list[str], read_text
 ) -> list[tuple[str, int, str]]:
-    """Run every rule. `read_text(path) -> str` may raise OSError."""
     violations: list[tuple[str, int, str]] = []
 
     listed_keys: set[str] = set()
@@ -188,8 +122,6 @@ def check_tracked_files(
 
     for path in tracked:
         suffix = Path(path).suffix.lower()
-        # NZB fixtures get no manifest exception (see the doc): a
-        # tracked .nzb fails even when a valid manifest lists it.
         if suffix in AUDIO_EXTENSIONS and (
             suffix == ".nzb" or path not in listed_keys
         ):
@@ -232,9 +164,6 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     def read_text(path: str) -> str:
-        # Binary tracked files only reach the extension rule, which does
-        # not read them; code/manifest reads decode leniently so a stray
-        # non-UTF8 byte cannot hide a key (nor crash the scan).
         return (root / path).read_bytes().decode("utf-8", "replace")
 
     try:

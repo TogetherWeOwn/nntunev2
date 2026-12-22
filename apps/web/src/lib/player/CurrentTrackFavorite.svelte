@@ -1,9 +1,10 @@
 <script lang="ts">
 	import type { Action } from 'svelte/action';
+	import Icon from '../design/Icon.svelte';
 	import type { createCurrentTrackFavorite } from './currentTrackFavorite.svelte.js';
 	import type { QueueState } from './queue.js';
-	let { currentFavorite, snapshot, statusOnly = false }: {
-		currentFavorite: ReturnType<typeof createCurrentTrackFavorite>; snapshot: QueueState; statusOnly?: boolean;
+	let { currentFavorite, snapshot, statusOnly = false, compact = false }: {
+		currentFavorite: ReturnType<typeof createCurrentTrackFavorite>; snapshot: QueueState; statusOnly?: boolean; compact?: boolean;
 	} = $props();
 	const target = $derived(currentFavorite.view(snapshot));
 	const feedback = $derived(currentFavorite.feedback(target));
@@ -11,7 +12,7 @@
 	const activateRendered: Action<HTMLButtonElement, NonNullable<typeof target>> = (button, rendered) => {
 		const listeners = new AbortController(), capture = { capture: true, signal: listeners.signal };
 		const hits = (event: Event) => event.composedPath().includes(button);
-		const pointers = new Map<string, { id: number; intent: typeof rendered }>(); // Match the originating touch or pen press.
+		const pointers = new Map<string, { id: number; intent: typeof rendered }>();
 		const takePointer = ({ pointerId, pointerType }: PointerEvent) => {
 			const press = pointers.get(pointerType);
 			if (press?.id !== pointerId) return;
@@ -49,7 +50,7 @@
 		}, capture);
 		button.addEventListener('blur', clearSpace, { signal: listeners.signal });
 		window.addEventListener('keyup', (event) => {
-			if (event.key === ' ' && space) release = setTimeout(clearSpace, 0); // Expire if the click never follows.
+			if (event.key === ' ' && space) release = setTimeout(clearSpace, 0);
 		}, capture);
 		window.addEventListener('click', (event) => {
 			const fromPointer = event.isTrusted && (event.detail > 0 || ('pointerType' in event && !!event.pointerType));
@@ -71,13 +72,16 @@
 {#if statusOnly}
 	<p aria-live="polite" aria-atomic="true" data-testid="player-favorite-status">{#if feedback}{#key feedback.edit}{feedback.text}{/key}{/if}</p>
 {:else if target && !target.loading}
-	<button type="button" class="nt-button nt-button--ghost" data-testid="player-favorite"
+	<button type="button" class="nt-button nt-button--ghost" class:compact data-testid="player-favorite"
 		aria-label={`Favorite ${target.title}`} aria-pressed={target.pressed} use:activateRendered={target}>
-		<span aria-hidden="true">{target.pressed ? '★' : '☆'}</span> Favorite
+		{#if compact}<Icon name={target.pressed ? 'heart-filled' : 'heart'} size={18} />
+		{:else}<span aria-hidden="true">{target.pressed ? '★' : '☆'}</span> Favorite{/if}
 	</button>
 {/if}
 <style>
 	button { min-height: 2.75rem; }
+	.compact { display: grid; place-items: center; inline-size: 2.36rem; min-block-size: 2.36rem; padding: 0; border-radius: 50%; }
+	.compact[aria-pressed='true'] { background: var(--nt-accent-tint); color: var(--nt-accent); }
 	p { margin: 0; overflow-wrap: anywhere; }
 	p:empty { position: absolute; }
 </style>

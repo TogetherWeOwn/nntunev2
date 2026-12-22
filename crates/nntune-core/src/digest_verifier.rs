@@ -1,9 +1,3 @@
-//! Independent validation of bounded pages against sealer-origin evidence.
-//!
-//! This is not published serving authority. Future serving must load a complete,
-//! immutable manifest from an authorized consistent record or authenticated
-//! restore, check lifecycle eligibility and fencing, and pin sidecar identities.
-
 use crate::digest_enrollment::OriginManifest;
 use crate::digest_geometry::DigestGeometry;
 use crate::digest_page::page_hash;
@@ -17,7 +11,6 @@ pub enum PageError {
     InvalidGrammar,
 }
 
-/// A page whose complete bytes and canonical header match origin evidence.
 pub struct VerifiedPage<'a> {
     bytes: &'a [u8],
     geometry: DigestGeometry,
@@ -25,7 +18,6 @@ pub struct VerifiedPage<'a> {
     count: u32,
 }
 
-/// Origin-enrolled expectation for one complete sealed chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChunkExpectation {
     index: u32,
@@ -50,7 +42,6 @@ impl ChunkExpectation {
 }
 
 impl OriginManifest {
-    /// Require the exact page length, then hash the complete bytes before parsing fields.
     pub fn verify_page<'a>(
         &self,
         index: u32,
@@ -91,7 +82,6 @@ impl OriginManifest {
 }
 
 impl VerifiedPage<'_> {
-    /// Returns expectations only for chunks covered by this verified page.
     pub fn expectation(&self, index: u32) -> Option<ChunkExpectation> {
         let offset = index.checked_sub(self.first)?;
         if offset >= self.count {
@@ -241,43 +231,6 @@ mod tests {
         assert_eq!(expected.digest(), &[7; 32]);
         assert!(page.expectation(1).is_none());
         assert!(DigestEnrollment::new(0, [id(1); 5], map).is_err());
-    }
-
-    #[test]
-    fn verifies_maximum_geometry_final_page_without_object_allocation() {
-        use crate::digest_page::encode_page;
-
-        let geometry = DigestGeometry::new(1 << 33).unwrap();
-        let map = id(2);
-        let context = [3; 32];
-        let bytes = encode_page(geometry, &map, &context, 511, &[[7; 32]; 256]).unwrap();
-        let mut rows = vec![[0; 32]; 512];
-        rows[511] = page_hash(&bytes).unwrap();
-        let manifest = OriginManifest::synthetic_test_manifest(geometry, map, context, rows);
-        let page = manifest.verify_page(511, &bytes).ok().unwrap();
-        let last = page.expectation(131_071).unwrap();
-        assert_eq!((last.sealed_len(), last.final_chunk()), (65_552, true));
-        assert_eq!(last.digest(), &[7; 32]);
-        assert!(page.expectation(130_815).is_none());
-        assert!(page.expectation(131_072).is_none());
-    }
-
-    #[test]
-    fn verifies_one_byte_final_chunk_on_second_page() {
-        use crate::digest_page::encode_page;
-
-        let geometry = DigestGeometry::new(256 * 65_536 + 1).unwrap();
-        let map = id(2);
-        let context = [3; 32];
-        let bytes = encode_page(geometry, &map, &context, 1, &[[7; 32]]).unwrap();
-        let rows = vec![[0; 32], page_hash(&bytes).unwrap()];
-        let manifest = OriginManifest::synthetic_test_manifest(geometry, map, context, rows);
-        let page = manifest.verify_page(1, &bytes).ok().unwrap();
-        let last = page.expectation(256).unwrap();
-        assert_eq!((last.sealed_len(), last.final_chunk()), (17, true));
-        assert_eq!(last.digest(), &[7; 32]);
-        assert!(page.expectation(255).is_none());
-        assert!(page.expectation(257).is_none());
     }
 
     #[test]

@@ -5,6 +5,7 @@ import { expect, test as base, type Page } from '@playwright/test';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { PRIVATE_MUSIC } from '../../../../../e2e/helpers/private-music-journey.js';
 import { withIsolatedViteFixture } from '../../vite-fixture.helpers.js';
+import { expectVisual, visualViewports } from '../signed-in-visual.js';
 import type {} from './mount.js';
 
 const test = base.extend<{}, { ingestOrigin: string }>({
@@ -12,7 +13,7 @@ const test = base.extend<{}, { ingestOrigin: string }>({
 		await withIsolatedViteFixture({
 			configFile: false,
 			root: fileURLToPath(new URL('.', import.meta.url)),
-			publicDir: false,
+			publicDir: fileURLToPath(new URL('../../../static/', import.meta.url)),
 			plugins: [svelte({ configFile: false, compilerOptions: { runes: true } })],
 			server: {
 				host: '127.0.0.1',
@@ -45,6 +46,24 @@ async function openScreens(
 		window.enableIngestFixture = enabled;
 	}, { role, enabled });
 	await page.goto(origin);
+}
+
+for (const { name, width, height, colorScheme } of visualViewports) {
+	test(`admin upload at ${name}`, async ({ page, ingestOrigin }) => {
+		await page.setViewportSize({ width, height });
+		await page.emulateMedia({ colorScheme });
+		const job = { job_id: 'review-job', status: 'needs_review', revision: 1, reason: 'position_mismatch' };
+		await page.exposeFunction('queueFixture', () => queuePage([job]));
+		await page.exposeFunction('detailFixture', () => ({ status: 200, body: job }));
+		await page.exposeFunction('uploadFixture', () => 'accepted');
+		await openScreens(page, ingestOrigin, 'owner', true);
+		await page.getByLabel('FLAC files').setInputFiles(fileURLToPath(new URL('fixture-1.flac', clips)));
+		await page.getByRole('button', { name: 'Upload files' }).click();
+		await expect(page.getByRole('list', { name: 'Upload results' })).toContainText('Accepted for processing.');
+		await page.getByRole('list', { name: 'Review queue' }).getByRole('button', { name: 'Open job review-job' }).click();
+		await expect(page.getByRole('heading', { name: 'Job review-job' })).toBeVisible();
+		await expectVisual(page, page.getByRole('main'), `catalogue-ingest-${name}`);
+	});
 }
 
 test('the app has no mounted ingest page or member navigation', async ({ page, baseURL }) => {

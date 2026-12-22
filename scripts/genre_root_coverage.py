@@ -22,7 +22,7 @@ ROOT = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
 
 
 class InputError(ValueError):
-    """Malformed input; errors describe the contract, not source values."""
+    pass
 
 
 def _object(value: object, keys: set[str]) -> dict:
@@ -135,7 +135,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = calculate(load(args.input))
     except (InputError, OSError) as error:
-        # Do not echo input, paths, or OS diagnostics into reports.
         message = str(error) if isinstance(error, InputError) else "cannot read input file"
         print(f"coverage input error: {message}", file=sys.stderr)
         return 2

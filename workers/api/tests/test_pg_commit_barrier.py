@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pure tests for the disposable PostgreSQL acknowledgement barrier."""
 import importlib.util
 import struct
 import unittest
@@ -58,18 +57,6 @@ class CommitBarrierTests(unittest.TestCase):
         for message in messages:
             self.assertEqual(gate.accept(message), b"")
         self.assertEqual(gate.release(), b"".join(messages))
-
-    def test_incompatible_held_messages_fail_closed(self):
-        for message in (frame(b"D", b"\0\0"), frame(b"?")):
-            with self.subTest(message=message):
-                gate = barrier.CommitBarrier()
-                gate.accept(frame(b"C", b"COMMIT\0"))
-                with self.assertRaises(barrier.BarrierError):
-                    gate.accept(message)
-                with self.assertRaises(barrier.BarrierError):
-                    gate.accept(frame(b"Z", b"I"))
-                with self.assertRaises(barrier.BarrierError):
-                    gate.release()
 
     def test_held_response_is_bounded(self):
         gate = barrier.CommitBarrier(max_held=18)

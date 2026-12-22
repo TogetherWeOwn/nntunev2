@@ -1,6 +1,7 @@
 <script lang="ts">
-	import '#lib/design/signed-in.css';
+	import '#lib/design/page.css';
 	import Icon from '#lib/design/Icon.svelte';
+	import Artwork from '#lib/player/Artwork.svelte';
 	import { onMount, tick, untrack } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import {
@@ -13,8 +14,8 @@
 	import { nextUtcMonthStart, TRACK_REQUESTS_DIMENSION, withdrawPaywall } from '#lib/billing/planLimit.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import {
-		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint,
-		TRACK_REQUEST_STATUS_LABELS
+		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint, trackRequestStateLabel, createdNotice, REQUEST_COST_NOTE,
+		requestArt, requestChip, requestLibraryHref
 	} from '#lib/trackRequests.js';
 
 	const account = observeAccountSession(clear);
@@ -23,16 +24,9 @@
 	const [queryMin, queryMax] = TRACK_REQUEST_QUERY_BOUNDS;
 	const queryRule = `Enter ${queryMin} to ${queryMax} characters, including at least ${queryMin} letters or digits in a row.`;
 	const refreshFailed = 'Requested. Couldn’t refresh the release; try again shortly.';
-	const fulfilmentLabels: Record<RequestFulfilment['state'], string> = {
-		queued: 'Queued', matching: 'Matching with MusicBrainz', needs_review: 'Match needs review',
-		fetching: 'Fetching', pulling: 'Downloading', ingesting: 'Adding to library',
-		failed: 'Failed', playable: 'Available'
-	};
 	const sessionChanged = 'Your session changed. Reload this page to continue.';
 	let owner: Fence | undefined;
-	/** The session every track-request call is bound to, read before the first summary. */
 	let binding: string | undefined;
-	/** `restart` reloads after a 412; `restarted` stays set until that reload shows a summary. */
 	let restart = false, restarted = false, resetTried = 0;
 	let summary = $state.raw<TrackRequestSummary | null>(null);
 	let request = $state<AbortController>();
@@ -67,7 +61,6 @@
 		error = message;
 	}
 
-	/** Failures that end the page: sign-in, switch-off, account deletion. */
 	function fatal(cause: unknown): boolean {
 		if (!(cause instanceof ApiError)) return false;
 		if (cause.status === 401) return clear('Sign in to request missing tracks.', true), true;
@@ -77,7 +70,6 @@
 		return false;
 	}
 
-	/** The server saw another session: drop every account view and the quota prompt, then reread once. */
 	function invalidate() {
 		withdrawPaywall();
 		if (restarted) return clear(sessionChanged);
@@ -85,14 +77,12 @@
 		restart = restarted = true;
 	}
 
-	// A spent month unlocks at `resets_at`: refresh then while the tab is visible, and again on its return.
 	$effect(() => {
 		const at = (summary?.quota?.resets_at ?? 0) * 1000;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const check = () => untrack(() => {
 			clearTimeout(timer);
 			if (!at || document.visibilityState !== 'visible') return;
-			// Retry at most once a minute while the server still reports the passed reset.
 			const wait = Math.max(at - Date.now(), resetTried + 60_000 - Date.now());
 			if (wait > 0 || request || !owner) return void (timer = setTimeout(check, Math.min(Math.max(wait, 1_000), 2 ** 31 - 1)));
 			resetTried = Date.now();
@@ -109,11 +99,6 @@
 		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
 
-	/**
-	 * Read the session binding if none is held, then the summary under it. A 404 means the
-	 * feature is switched off and clears the page; with `kept`, other failures call it instead
-	 * of clearing. A summary read under another session invalidates every account view.
-	 */
 	async function load(fence: Fence | undefined, kept?: () => void) {
 		const fail = (cause: unknown) => {
 			if (fatal(cause)) return;
@@ -132,18 +117,15 @@
 		await run(fence, (client, signal) => client.readTrackRequests(signal), (data, guard) => {
 			if (binding !== expected || data.binding !== expected) return invalidate();
 			owner = guard;
-			// Allowance is back (the monthly reset): withdraw the refusal and the paywall a 402 showed.
 			if (limitHit && !quotaSpent(data.quota)) { limitHit = false; withdrawPaywall(TRACK_REQUESTS_DIMENSION); if (actionError === spentText) actionError = ''; }
 			summary = data;
 			restarted = false;
 		}, fail);
 	}
 
-	/** A 404, a transport failure with no status or the request deadline may mean the feature was switched off. */
 	const needsRecheck = (cause: unknown) => cause instanceof TypeError ||
 		(cause instanceof ApiError && (cause.status === 404 || !cause.status || cause.code === 'request_timeout'));
 
-	/** After an item 404 or transport failure, check whether the feature was switched off; a failed check hides the page too. */
 	async function recheck(fence: Fence) {
 		if (owner === fence) await load(fence);
 	}
@@ -155,7 +137,6 @@
 		request = attempt;
 		try {
 			const guard = fence ?? await account.capture();
-			// Box the settled outcome: hold the auth lock for dispatch, not the network wait.
 			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
 				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: guard, binding } }), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
@@ -176,11 +157,9 @@
 		}
 	}
 
-	/** Shared handling for search, release and create failures that keep the page. */
 	function inlineFailure(cause: unknown, fallback: string) {
 		if (fatal(cause)) return;
 		if (cause instanceof ApiError) {
-			// A plan disabled or lapsed mid-session: show the paid-plan state.
 			if (cause.status === 403 && cause.code === 'forbidden' && summary) {
 				summary = { ...summary, eligible: false, quota: null };
 				results = release = null;
@@ -199,7 +178,6 @@
 		const text = query.trim();
 		if (!isTrackRequestQuery(text)) {
 			queryError = queryRule;
-			// Focus the field after a failed submit so its error is announced with it.
 			return void queryInput?.focus();
 		}
 		queryError = actionError = notice = '';
@@ -215,10 +193,6 @@
 		if (check) await recheck(fence);
 	}
 
-	/**
-	 * Open a release from the results, or with `focus` false refresh the one shown after a request.
-	 * A refresh applies only while that release is still open, and reports `failed` when non-empty.
-	 */
 	async function openRelease(hit: TrackRequestReleaseHit, focus = true, failed = '') {
 		if (request || !owner) return;
 		const fence = owner;
@@ -236,7 +210,6 @@
 			}
 		}, (cause) => {
 			check = needsRecheck(cause);
-			// A failed refresh never reverts the request already confirmed on screen.
 			if (!focus) return void (fatal(cause) || (failed && (actionError = failed)));
 			if (cause instanceof ApiError && cause.status === 404) return void (actionError = 'That release is no longer in the catalogue.');
 			inlineFailure(cause, 'Couldn’t open that release. Try again.');
@@ -244,7 +217,6 @@
 		if (check) await recheck(fence);
 	}
 
-	/** Close the release and return focus to the result that opened it. */
 	async function backToResults() {
 		release = null;
 		await tick();
@@ -261,13 +233,11 @@
 		actionError = notice = '';
 		const fence = owner;
 		const shown = release.release;
-		// Only a confirmed write may report "Requested"; failures keep their own message.
 		let confirmed = false, check = false;
 		await run(fence, (client, signal) => client.createTrackRequest(kind, mbid, signal), (created) => {
 			confirmed = true;
-			if (release?.release.mbid === shown.mbid) release = markRequested(release, { id: created.id, kind, mbid });
-			notice = created.outcome === 'created' ? `Requested “${title}”.`
-				: created.outcome === 'joined' ? `Added your vote for “${title}”.` : `You’ve already requested “${title}”.`;
+			if (release?.release.mbid === shown.mbid) release = markRequested(release, { id: created.id, kind, mbid, outcome: created.outcome });
+			notice = createdNotice(created.outcome, title, summary?.quota?.limit === null);
 		}, (cause) => {
 			check = needsRecheck(cause);
 			if (cause instanceof ApiError) {
@@ -276,13 +246,12 @@
 					return void (actionError = spentText);
 				}
 				if (cause.status === 409 && cause.code === 'conflict') return void (actionError = cause.message === 'an earlier shared request is still open'
-					? 'An earlier shared request is still open.' : `“${title}” is already available to play.`);
+					? 'An earlier shared request is still open.' : cause.message === 'could not find this one'
+					? `Couldn’t find “${title}”. No request was used.` : `“${title}” is already available to play.`);
 				if (cause.status === 404) return void (actionError = 'That item is no longer in the catalogue.');
 			}
 			inlineFailure(cause, 'The request wasn’t confirmed. Check “Your requests” before trying again.');
 		});
-		// Refresh quota and your list, then the release's states if it is still open; never resend the write.
-		// The summary refresh also clears the page when the feature was switched off.
 		if (owner !== fence) return;
 		await load(fence, check ? undefined : () => { if (confirmed) actionError = refreshFailed; });
 		if (owner === fence && summary?.eligible && release?.release.mbid === shown.mbid)
@@ -306,97 +275,142 @@
 </script>
 
 <svelte:window onpagehide={() => clear()} onpageshow={({ persisted }) => { if (persisted) { clear(''); void load(undefined); } }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
-<svelte:head><title>NNTune — Track requests</title></svelte:head>
+<svelte:head><title>Requests — NNTune</title></svelte:head>
 
-{#snippet action(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState)}
+{#snippet action(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState, primary = false)}
 	{@const next = trackRequestAction(state)}
 	{@const hint = trackRequestHint(state)}
+	{@const tone = primary ? 'nt-button' : 'nt-button nt-button--ghost'}
 	{#if next === 'available'}
-		<span class="state">Available</span>
+		<a class={tone} href="/library" aria-label={`Play ${title} from your library`}>Play</a>
 	{:else if next === 'requested'}
-		<span class="state">Requested</span>
+		<span class="request">
+			{#if hint}<span class="hint">{hint}</span>{/if}
+			<span class="state"><Icon name="check" size={16} />{trackRequestStateLabel(next)}</span>
+		</span>
 	{:else}
 		<span class="request">
 			{#if hint}<span class="hint">{hint}</span>{/if}
-			<button type="button" class="nt-button" aria-label={`Request: ${title}`}
-				aria-disabled={!!request || spent} aria-describedby={spent ? 'quota-spent' : undefined}
+			<button type="button" class={tone} aria-label={`Request: ${title}`}
+				aria-disabled={!!request || spent} aria-describedby={spent ? 'quota-spent' : summary?.quota?.limit == null ? undefined : 'request-cost'}
 				onclick={() => ask(kind, mbid, title, state)}>Request</button>
 		</span>
 	{/if}
 {/snippet}
 
-<main class="nt-workbench-page nt-signed-page nt-signed-page--compact">
-	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Track requests</h1>
+<main class="nt-page nt-page--wide requests" id="main-content" aria-busy={!summary && !error}>
+	<header>
+		<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Requests</h1>
+		{#if !error && summary?.eligible && summary.quota}
+			<p class="nt-page-lead">Request a missing track or release to add it to your library.</p>
+		{/if}
+	</header>
 	{#if error}
-		<p role="alert">{error}</p>
-		{#if signedOut}<p><a href="/login">Log in</a></p>{/if}
+		<div class="nt-panel banner" role="alert">
+			<Icon name="alert-triangle" size={20} />
+			<div><p>{error}</p>{#if signedOut}<p><a href="/login">Log in</a></p>{/if}</div>
+		</div>
 	{:else if !summary}
-		<p role="status">Loading…</p>
+		<p class="nt-muted" role="status">Loading…</p>
 	{:else if !summary.eligible}
-		<p role="status">Requesting missing tracks needs a paid plan. <a href="/pricing">See plans</a></p>
+		<div class="nt-panel banner" role="status">
+			<Icon name="alert-triangle" size={20} />
+			<p>Requesting missing tracks needs a paid plan. <a href="/pricing">See plans</a></p>
+		</div>
 	{:else if summary.quota}
-		<p>Request a missing track or release to add it to your library.</p>
-		<p>{quotaSummary(summary.quota)}</p>
-		{#if spent}<p id="quota-spent" role="status">{spentText}</p>{/if}
-
-		<search>
-			<form aria-labelledby="search-label" onsubmit={search}>
-				<label id="search-label" for="release-query">Search releases by title or artist</label>
-				<div class="controls">
-					<input id="release-query" name="query" type="search" required minlength={queryMin}
-						autocomplete="off" bind:value={query} bind:this={queryInput} aria-invalid={!!queryError}
-						aria-describedby={queryError ? 'release-query-error' : undefined} oninput={() => { queryError = ''; }} />
-					<button class="nt-button" aria-disabled={!!request}>Search</button>
+		<div class="stack">
+			<div class="nt-panel banner" class:spent>
+				<Icon name={spent ? 'alert-triangle' : 'clock'} size={20} />
+				<div>
+					<p>{quotaSummary(summary.quota)}</p>
+					{#if summary.quota.limit !== null}<p id="request-cost" class="fine">{REQUEST_COST_NOTE}</p>{/if}
+					{#if spent}<p id="quota-spent" role="status">{spentText}</p>{/if}
 				</div>
-				{#if queryError}<div id="release-query-error" role="alert">{queryError}</div>{/if}
-			</form>
-		</search>
+			</div>
 
-		<div role="status">{request ? 'Working…' : notice}</div>
-		{#if actionError}<p role="alert">{actionError}</p>{/if}
+			<search>
+				<form aria-labelledby="search-label" onsubmit={search}>
+					<label id="search-label" class="nt-visually-hidden" for="release-query">Search releases by title or artist</label>
+					<div class="controls">
+						<div class="field">
+							<Icon name="search" size={20} />
+							<input id="release-query" name="query" type="search" required minlength={queryMin} placeholder="Release or artist"
+								autocomplete="off" bind:value={query} bind:this={queryInput} aria-invalid={!!queryError}
+								aria-describedby={queryError ? 'release-query-error' : undefined} oninput={() => { queryError = ''; }} />
+						</div>
+						<button class="nt-button" aria-disabled={!!request}>Search</button>
+					</div>
+					{#if queryError}<div id="release-query-error" class="fine" role="alert">{queryError}</div>{/if}
+				</form>
+			</search>
+
+			<div class="notice" role="status">{request ? 'Working…' : notice}</div>
+			{#if actionError}
+				<div class="nt-panel banner" role="alert"><Icon name="alert-triangle" size={20} /><p>{actionError}</p></div>
+			{/if}
+		</div>
 
 		{#if release}
 			<section aria-labelledby="release-heading">
-				<h2 class="nt-workbench-heading release-heading" id="release-heading" tabindex="-1" bind:this={releaseHeading}>
-					<Icon name="disc-3" size={24} />{release.release.title}
-				</h2>
-				<p>{release.release.artist_name ?? 'Unknown artist'}{release.release.year ? ` · ${release.release.year}` : ''}</p>
-				<div class="row">
-					<span>Whole release</span>
-					{@render action('release', release.release.mbid, release.release.title, release.release)}
+				<div class="release-head">
+					<Artwork src={requestArt('release', release.release.mbid)} alt={`${release.release.title} cover`} class="cover" />
+					<div class="release-text">
+						<p class="kind">Release</p>
+						<h2 id="release-heading" tabindex="-1" bind:this={releaseHeading}>{release.release.title}</h2>
+						<p class="sub">{release.release.artist_name ?? 'Unknown artist'}{release.release.year ? ` · ${release.release.year}` : ''}</p>
+						<div class="whole">
+							<span>Whole release</span>
+							{@render action('release', release.release.mbid, release.release.title, release.release, true)}
+						</div>
+					</div>
 				</div>
 				{#if release.tracks.length}
-					<ol class="tracks nt-signed-list" role="list">
-						{#each release.tracks as track (`${track.medium_no}-${track.track_no}-${track.recording_mbid}`)}
-							<li class="row">
-								<span class="num">{track.medium_no > 1 ? `${track.medium_no}-` : ''}{track.track_no}</span>
-								<span class="title">{track.title}</span>
-								<span class="dur">{formatTrackDuration(track.duration_ms)}</span>
-								{@render action('recording', track.recording_mbid, track.title, track)}
-							</li>
-						{/each}
-					</ol>
+					<div class="nt-table-wrap">
+						<table class="nt-table" aria-label={`${release.release.title} tracks`}>
+							<thead>
+								<tr>
+									<th scope="col" class="num">#</th>
+									<th scope="col">Title</th>
+									<th scope="col" class="nt-num">Length</th>
+									<th scope="col"><span class="nt-visually-hidden">Action</span></th>
+								</tr>
+							</thead>
+							<tbody>
+								{#each release.tracks as track (`${track.medium_no}-${track.track_no}-${track.recording_mbid}`)}
+									<tr>
+										<td class="num">{track.medium_no > 1 ? `${track.medium_no}-` : ''}{track.track_no}</td>
+										<th scope="row" class="name">{track.title}</th>
+										<td class="nt-num dur">{formatTrackDuration(track.duration_ms)}</td>
+										<td class="act">{@render action('recording', track.recording_mbid, track.title, track)}</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
 				{:else}
-					<p class="nt-signed-empty">This release has no listed tracks.</p>
+					<p class="nt-empty">This release has no listed tracks.</p>
 				{/if}
-				<p><button type="button" class="nt-button nt-button--ghost" onclick={backToResults}>Back to results</button></p>
+				<button type="button" class="nt-button nt-button--ghost back" onclick={backToResults}>Back to results</button>
 			</section>
 		{:else if results}
 			<section aria-labelledby="results-heading">
 				<h2 class="nt-workbench-heading" id="results-heading">Results</h2>
 				{#if results.length}
-					<ul class="results nt-signed-list" role="list">
+					<ul class="nt-rows" role="list">
 						{#each results as hit (hit.mbid)}
-							<li>
-								<button type="button" id={`result-${hit.mbid}`} class="link" aria-disabled={!!request} onclick={() => openRelease(hit)}>
-									{hit.title}
-								</button>
-								<span>{hit.artist_name ?? 'Unknown artist'}{hit.year ? ` · ${hit.year}` : ''}</span>
+							<li class="nt-row item">
+								<Artwork src={requestArt('release', hit.mbid)} alt={`${hit.title} cover`} class="art" />
+								<span class="text">
+									<button type="button" id={`result-${hit.mbid}`} class="link title" aria-disabled={!!request} onclick={() => openRelease(hit)}>
+										{hit.title}
+									</button>
+									<span class="sub">{hit.artist_name ?? 'Unknown artist'}{hit.year ? ` · ${hit.year}` : ''}</span>
+								</span>
 							</li>
 						{/each}
 					</ul>
 				{:else}
-					<p class="nt-signed-empty">No releases match that search.</p>
+					<p class="nt-empty">No releases match that search.</p>
 				{/if}
 			</section>
 		{/if}
@@ -406,81 +420,117 @@
 		<section aria-labelledby="mine-heading">
 			<h2 class="nt-workbench-heading" id="mine-heading" tabindex="-1">Your requests</h2>
 			{#if summary.requests.length}
-				<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the table.) -->
-				<div class="table" tabindex="0" role="region" aria-labelledby="mine-caption">
-					<table>
-						<caption id="mine-caption" class="nt-visually-hidden">Your track requests</caption>
+				<div class="nt-table-wrap mine">
+					<table class="nt-table" aria-label="Your track requests">
 						<thead>
-							<tr><th scope="col">Title</th><th scope="col">Artist</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Requested</th></tr>
+							<tr>
+								<th scope="col" class="col-title">Title</th>
+								<th scope="col" class="col-type">Type</th>
+								<th scope="col" class="col-date">Requested</th>
+								<th scope="col">Status</th>
+							</tr>
 						</thead>
 						<tbody>
 							{#each summary.requests as row (row.id)}
+								{@const chip = requestChip(row)}
+								{@const href = requestLibraryHref(row)}
 								<tr>
-									<th scope="row">{row.title}</th>
-									<td>{row.artist_name ?? '—'}</td>
-									<td>{row.kind === 'release' ? 'Release' : 'Track'}</td>
+									<th scope="row">
+										<div class="who">
+											<Artwork src={requestArt(row.kind, row.mbid)} alt={`${row.title} artwork`} class="art" />
+											<span class="text">
+												{#if href}<a class="title" {href}>{row.title}</a>{:else}<span class="title">{row.title}</span>{/if}
+												<span class="sub">{row.artist_name ?? 'Unknown artist'}</span>
+												<span class="sub narrow-only">{row.kind === 'release' ? 'Release' : 'Track'} · {dateFormat.format(row.created_at * 1000)}</span>
+												{#if row.fulfilment?.reason}<span class="sub">{row.fulfilment.reason.replaceAll('_', ' ')}</span>{/if}
+											</span>
+										</div>
+									</th>
+									<td class="col-type">{row.kind === 'release' ? 'Release' : 'Track'}</td>
+									<td class="col-date">{dateFormat.format(row.created_at * 1000)}</td>
 									<td>
-										{row.fulfilment ? fulfilmentLabels[row.fulfilment.state] : TRACK_REQUEST_STATUS_LABELS[row.status]}
-										{#if row.fulfilment?.reason}
-											<div>{row.fulfilment.reason.replaceAll('_', ' ')}</div>
-										{/if}
-										{#if row.status === 'open' && row.fulfilment?.retry_version != null}
-											<button type="button" class="nt-button" aria-label={`Retry ${row.title}`}
-												aria-disabled={!!request} onclick={() => retryRequest(row)}>Retry</button>
-										{/if}
+										<span class="status">
+											<span class="chip {chip.tone}">{chip.label}</span>
+											{#if row.status === 'open' && row.fulfilment?.retry_version != null}
+												<button type="button" class="nt-button nt-button--ghost retry" aria-label={`Retry ${row.title}`}
+													aria-disabled={!!request} onclick={() => retryRequest(row)}>Retry</button>
+											{/if}
+										</span>
 									</td>
-									<td>{dateFormat.format(row.created_at * 1000)}</td>
 								</tr>
 							{/each}
 						</tbody>
 					</table>
 				</div>
 			{:else}
-				<p class="nt-signed-empty">You haven’t requested anything yet.</p>
+				<p class="nt-empty">You haven’t requested anything yet.</p>
 			{/if}
 		</section>
 	{/if}
 </main>
 
 <style>
-	.release-heading {
-		display: flex;
-		align-items: center;
-		gap: var(--nt-space-2);
+	.stack { display: grid; gap: var(--nt-space-px-12); }
+	.sub, .hint, .fine, .kind, .num, .dur { color: var(--nt-fg-muted); }
+	.fine, .sub, .hint, .kind { font-size: var(--nt-text-sm); line-height: var(--nt-leading-sm); }
+	main.requests .banner { display: flex; align-items: flex-start; gap: var(--nt-space-px-12); }
+	.banner > :global(svg) { flex: none; margin-block-start: 2px; color: var(--nt-fg-muted); }
+	.banner > div { display: grid; gap: var(--nt-space-px-4); }
+	.banner.spent > :global(svg) { color: var(--nt-accent); }
+	main.requests form [role='alert'] { padding: 0; background: none; }
+	.notice:not(:empty) { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+	.notice:empty { margin-block-start: calc(-1 * var(--nt-space-px-12)); }
+	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
+	.field { position: relative; flex: 1 1 16rem; display: flex; align-items: center; }
+	.field > :global(svg) { position: absolute; inset-inline-start: var(--nt-space-px-16); color: var(--nt-fg-muted); pointer-events: none; }
+	main.requests .field input { padding-inline: 2.75rem var(--nt-space-px-16); border-radius: var(--nt-radius-pill); }
+	.field input::placeholder { color: var(--nt-fg-muted); }
+	main.requests .nt-table .nt-button { min-block-size: 2.5rem; padding-inline: var(--nt-space-px-16); }
+	[aria-disabled='true'] { opacity: 0.65; }
+	ul { list-style: none; padding: 0; margin: 0; }
+	.item { position: relative; justify-content: flex-start; }
+	.item :global(.art) { flex: none; inline-size: 3.5rem; block-size: 3.5rem; border-radius: var(--nt-radius-sm); object-fit: cover; }
+	.text { display: grid; flex: 1; min-inline-size: 0; }
+	.title { overflow: hidden; color: var(--nt-fg); font-size: var(--nt-text-base); line-height: var(--nt-leading-base); text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+	a.title::after, button.title::after { content: ''; position: absolute; inset: 0; }
+	a.title:hover, button.title:hover { text-decoration: underline; }
+	.item button.link { padding: 0; border: 0; background: none; font: inherit; text-align: start; cursor: pointer; }
+	.sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.mine { container-type: inline-size; }
+	.mine tbody th { position: relative; }
+	.narrow-only { display: none; }
+	@container (min-width: 36.01rem) { .mine .col-title { inline-size: 40%; } }
+	.who { display: flex; align-items: center; gap: var(--nt-space-px-12); min-inline-size: 0; }
+	.who :global(.art) { flex: none; inline-size: 2.5rem; block-size: 2.5rem; border-radius: var(--nt-radius-sm); object-fit: cover; }
+	.who .title, .who .sub { white-space: normal; }
+	.status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nt-space-px-12); }
+	.chip { flex: none; display: inline-flex; align-items: center; gap: var(--nt-space-px-8); padding: var(--nt-space-px-4) var(--nt-space-px-12); border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint); font-size: var(--nt-text-xs); font-weight: var(--nt-weight-strong); white-space: nowrap; }
+	.chip::before { content: ''; inline-size: 0.5rem; block-size: 0.5rem; border-radius: 50%; background: var(--nt-fg-muted); }
+	.chip.progress::before { background: var(--nt-accent); }
+	.chip.available::before { background: var(--nt-good); }
+	.chip.failed::before { background: var(--nt-bad); }
+	.chip.declined { color: var(--nt-fg-muted); }
+	.chip.declined::before { background: none; box-shadow: inset 0 0 0 1.5px var(--nt-fg-muted); }
+	.retry { position: relative; z-index: 1; }
+	.release-head { display: flex; align-items: flex-end; gap: var(--nt-space-px-24); padding-block-end: var(--nt-space-px-8); }
+	.release-head :global(.cover) { flex: none; inline-size: 9rem; aspect-ratio: 1; border-radius: var(--nt-radius-sm); object-fit: cover; box-shadow: 0 16px 24px rgb(0 0 0 / 0.3), 0 6px 8px rgb(0 0 0 / 0.2); }
+	.release-text { display: grid; gap: var(--nt-space-px-4); min-inline-size: 0; }
+	.kind { font-weight: var(--nt-weight-strong); }
+	.release-text h2 { font-size: var(--nt-text-3xl); font-weight: var(--nt-weight-display); letter-spacing: -0.03em; line-height: var(--nt-leading-3xl); overflow-wrap: anywhere; }
+	.whole { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nt-space-px-12); margin-block-start: var(--nt-space-px-8); }
+	.num { inline-size: 2.5rem; text-align: center; font-size: var(--nt-text-sm); font-variant-numeric: tabular-nums; }
+	.dur { font-size: var(--nt-text-sm); }
+	.act { inline-size: 1%; white-space: nowrap; }
+	.request { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--nt-space-px-12); }
+	.state { display: inline-flex; align-items: center; gap: var(--nt-space-px-4); color: var(--nt-accent); font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); }
+	.back { justify-self: start; }
+	@container (max-width: 36rem) {
+		.col-type, .col-date { display: none; }
+		.narrow-only { display: block; }
 	}
-	section { border-top: 1px solid var(--nt-border); padding-block: var(--nt-space-3); margin-top: var(--nt-space-3); }
-	label { display: block; font-weight: 600; }
-	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-2); margin-block: var(--nt-space-2); }
-	input, button { min-height: 44px; font: inherit; }
-	input {
-		width: 24rem;
-		max-width: 100%;
-		padding-inline: var(--nt-space-2);
-		background: var(--nt-bg);
-		color: var(--nt-fg);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
+	@media (max-width: 40rem) {
+		.release-head { flex-direction: column; align-items: flex-start; gap: var(--nt-space-px-16); }
+		.release-head :global(.cover) { inline-size: min(11rem, 55vw); }
+		.act { white-space: normal; }
 	}
-	button { font-weight: 600; }
-	button[aria-disabled='true'] { opacity: 0.65; }
-	ul, ol { list-style: none; padding: 0; margin: 0; }
-	.results li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--nt-space-2); padding-block: var(--nt-space-1); }
-	.results span, .hint, .dur, .num { color: var(--nt-fg-muted); }
-	.link { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; text-align: start; }
-	.row {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: var(--nt-space-2);
-		padding-block: var(--nt-space-2);
-	}
-	.title { flex: 1 1 12rem; }
-	.num { min-width: 2.5rem; font-variant-numeric: tabular-nums; }
-	.dur { font-variant-numeric: tabular-nums; }
-	.request { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nt-space-2); margin-inline-start: auto; }
-	.state { margin-inline-start: auto; font-weight: 600; }
-	.table { overflow-x: auto; }
-	table { border-collapse: collapse; width: 100%; }
-	th, td { text-align: start; padding: var(--nt-space-2); border-bottom: 1px solid var(--nt-border); white-space: nowrap; }
-	tbody th { font-weight: 400; }
 </style>

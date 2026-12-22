@@ -61,15 +61,20 @@ BEGIN
            ('eeeeeeee-1111-2222-3333-444444444444'::uuid, 'Second Artist',
             'Artist, Second', NULL, NULL);
 
-    INSERT INTO mb_release (mbid, artist_mbid, title, release_type, year, caa_url)
+    INSERT INTO mb_release_group (mbid, name)
+    VALUES ('99999999-1111-2222-3333-444444444444'::uuid, 'Fixture Group');
+
+    INSERT INTO mb_release (mbid, artist_mbid, title, release_type, year, caa_url,
+                            release_group_mbid)
     VALUES ('aaaaaaaa-1111-2222-3333-444444444444'::uuid,
             'ffffffff-1111-2222-3333-444444444444'::uuid,
             'Fixture Release', 'Album', 1983,
-            'https://coverartarchive.example/release/aaaaaaaa'),
+            'https://coverartarchive.example/release/aaaaaaaa',
+            '99999999-1111-2222-3333-444444444444'::uuid),
            ('dddddddd-1111-2222-3333-444444444444'::uuid,
             'eeeeeeee-1111-2222-3333-444444444444'::uuid,
             'Second Release', 'Album', 1984,
-            'https://coverartarchive.example/release/dddddddd');
+            'https://coverartarchive.example/release/dddddddd', NULL);
 
     INSERT INTO mb_recording (mbid, release_mbid, title, track_no, duration_ms)
     VALUES ('11111111-1111-2222-3333-444444444444'::uuid,
@@ -85,8 +90,8 @@ BEGIN
     -- the (dddddddd, 11111111) member pair for user-lib-1 below returns its
     -- row, while (dddddddd, 22222222) has no member pair and stays
     -- excluded. Track Four (44444444) sits on the fixture release in the
-    -- mirror but in no caller's ledger, so the member-filtered release
-    -- detail below drops it.
+    -- mirror but in no caller's ledger, so the member track list drops it
+    -- while the release detail keeps it.
     INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
     VALUES ('aaaaaaaa-1111-2222-3333-444444444444'::uuid,
             '11111111-1111-2222-3333-444444444444'::uuid, 1, 1),
@@ -310,38 +315,6 @@ BEGIN
                        'not-a-uuid:also-not-a-uuid'] THEN
         RAISE EXCEPTION 'member pairs wrong: %', actual;
     END IF;
-    -- Release recordings (`catalogue_member_release_recordings_statement`
-    -- shape): the caller's distinct recordings on one release, uncapped,
-    -- case-insensitive like the detail gate (the uppercase job's recording
-    -- collapses into the same member set the store probes).
-    SELECT array_agg(recording_mbid ORDER BY recording_mbid) INTO actual FROM (
-        SELECT DISTINCT u.recording_mbid AS recording_mbid
-        FROM library l
-        JOIN LATERAL (SELECT value AS recording_mbid
-        FROM unnest(l.recording_mbids) AS u2(value)) AS u ON true
-        WHERE l.user_id = 'user-lib-1'
-          AND lower(l.release_mbid) = 'aaaaaaaa-1111-2222-3333-444444444444'
-          AND coalesce(cardinality(l.recording_mbids), 0) > 0
-        ORDER BY recording_mbid ASC
-    ) s;
-    IF actual IS DISTINCT FROM ARRAY['11111111-1111-2222-3333-444444444444',
-                       '22222222-1111-2222-3333-444444444444',
-                       '33333333-1111-2222-3333-444444444444'] THEN
-        RAISE EXCEPTION 'member release recordings wrong: %', actual;
-    END IF;
-    -- A release the caller never touched yields no member recordings.
-    SELECT count(*) INTO row_count_var FROM (
-        SELECT DISTINCT u.recording_mbid AS recording_mbid
-        FROM library l
-        JOIN LATERAL (SELECT value AS recording_mbid
-        FROM unnest(l.recording_mbids) AS u2(value)) AS u ON true
-        WHERE l.user_id = 'user-lib-2'
-          AND lower(l.release_mbid) = 'dddddddd-1111-2222-3333-444444444444'
-          AND coalesce(cardinality(l.recording_mbids), 0) > 0
-    ) s;
-    IF row_count_var <> 0 THEN
-        RAISE EXCEPTION 'non-member release must own no member recordings';
-    END IF;
     -- Detail gate (`catalogue_release_membership_statement` shape):
     -- case-insensitive, so the uppercase job counts as membership of the
     -- lowercase release; a non-member release reads zero rows.
@@ -529,10 +502,11 @@ BEGIN
     -- and tracks arrive in album order.
     SELECT count(*) INTO row_count_var FROM (
         SELECT r.mbid::text AS mbid, r.title, r.release_type, r.year,
-               r.artist_mbid::text AS artist_mbid, a.name AS artist_name
+               r.artist_mbid::text AS artist_mbid, a.name AS artist_name,
+               r.release_group_mbid::text AS release_group_mbid
         FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid
         WHERE r.mbid = 'aaaaaaaa-1111-2222-3333-444444444444'::text::uuid
-    ) s;
+    ) s WHERE release_group_mbid = '99999999-1111-2222-3333-444444444444';
     IF row_count_var <> 1 THEN
         RAISE EXCEPTION 'release detail missed a known release';
     END IF;
@@ -543,22 +517,19 @@ BEGIN
     IF row_count_var <> 0 THEN
         RAISE EXCEPTION 'release detail found an unknown release';
     END IF;
-    -- (`release_tracks_statement` shape): the member-recordings filter
-    -- (`AND recording_mbid = ANY($2)`) keeps member occurrences only, in
-    -- album order. The literals stand in for user-lib-1's member recordings
-    -- on aaaaaaaa (111/222/333): unowned 444 is on the release in the mirror
-    -- but drops out of the member detail, as does non-member cccccccc.
+    -- (`release_tracks_statement` shape): every mirror occurrence on the
+    -- release in album order, owned or not (444 is unowned but listed).
     SELECT array_agg(recording_mbid ORDER BY medium_no, track_no, recording_mbid) INTO actual FROM (
         SELECT t.recording_mbid::text AS recording_mbid, rec.title, rec.duration_ms,
                t.medium_no, t.track_no
         FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid
         WHERE t.release_mbid = 'aaaaaaaa-1111-2222-3333-444444444444'::text::uuid
-          AND t.recording_mbid = ANY('{11111111-1111-2222-3333-444444444444,22222222-1111-2222-3333-444444444444,33333333-1111-2222-3333-444444444444}'::uuid[])
         ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT 1000
     ) s;
     IF actual IS DISTINCT FROM ARRAY['11111111-1111-2222-3333-444444444444',
                        '22222222-1111-2222-3333-444444444444',
-                       '33333333-1111-2222-3333-444444444444'] THEN
+                       '33333333-1111-2222-3333-444444444444',
+                       '44444444-1111-2222-3333-444444444444'] THEN
         RAISE EXCEPTION 'release tracks order wrong: %', actual;
     END IF;
 END $$;

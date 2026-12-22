@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { verifyInviteRequired, verifyPublicHomes } from '../bin/production-public-smoke.mjs';
 import { productionSmokeAccess, smoke, verifyProductionAccessDenial } from '../bin/smoke.mjs';
 
 const apex = 'https://nntune.com';
@@ -25,10 +26,10 @@ test('production smoke denies anonymous access and sends the token only to apex 
       '/api/health': { ok: true, version: '1' },
       '/api/ready': { ok: true },
     }[url.pathname];
-    return json ? Response.json(json) : new Response('NNTune sign up pricing sign in server');
+    return json ? Response.json(json) : new Response('NNTune sign up sign in server');
   });
   assert.equal(await smoke(apex, { versionOverride: version, expectedSha: sha, productionAccess: access, log() {} }), 0);
-  assert.equal(requests.length, 8);
+  assert.equal(requests.length, 7);
   assert.equal(requests[0].url.pathname, '/api/build');
   assert.equal(requests[0].init.headers, undefined);
   for (const { url, init } of requests) {
@@ -68,4 +69,33 @@ test('missing credentials, malformed credentials and other origins fail before a
   await assert.rejects(smoke(apex, { productionAccess: { ...access, secret: 'synthetic\n' } }), /Missing or invalid/);
   await assert.rejects(smoke('https://staging.nntune.com', { productionAccess: access }), /require the production apex/);
   assert.equal(requests, 0);
+});
+
+test('the apex home is 200 and www permanently redirects to it', async () => {
+  const urls = [];
+  const www = () => new Response(null, { status: 301, headers: { location: 'https://nntune.com/?smoke=1' } });
+  await verifyPublicHomes(async (url, init) => {
+    urls.push(url);
+    assert.deepEqual([init.method, init.redirect, init.headers], ['HEAD', 'manual', undefined]);
+    return url.startsWith('https://www.') ? www() : new Response(null);
+  });
+  assert.deepEqual(urls, ['https://nntune.com/', 'https://www.nntune.com/?smoke=1']);
+  for (const status of [200, 204, 302, 308, 503]) {
+    await assert.rejects(verifyPublicHomes(async (url) => url.startsWith('https://www.')
+      ? new Response(null, { status, headers: { location: 'https://nntune.com/?smoke=1' } })
+      : new Response(null)), error => error.message.endsWith('got ' + status));
+  }
+  await assert.rejects(verifyPublicHomes(async (url) => url.startsWith('https://www.')
+    ? new Response(null, { status: 301, headers: { location: 'https://fixture.cloudflareaccess.com/login?private=redact' } })
+    : new Response(null)), error => /different location/.test(error.message) && !error.message.includes('private='));
+  await assert.rejects(verifyPublicHomes(async (url) => url.startsWith('https://www.')
+    ? www() : new Response(null, { status: 503 })), /expected 200, got 503/);
+});
+
+test('missing invite requires the app denial code', async () => {
+  await verifyInviteRequired({ request: async (_url, init) => {
+    assert.deepEqual(Object.keys(JSON.parse(init.body)), ['email']);
+    return Response.json({ code: 'invalid_invite' }, { status: 401 });
+  } });
+  await assert.rejects(verifyInviteRequired({ request: async () => Response.json({}, { status: 401 }) }), /invalid_invite/);
 });

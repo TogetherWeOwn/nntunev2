@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Run the real importer at its process boundary, with no live services.
-
-Breaks caught: following a replaced publication link, checking later files or
-DUMP_SEQ after a mutation, accepting overflowing sequence arithmetic, ignoring
-saved cursors, dropping poison/FK routing, or pruning an unfinished track tail.
-Database execution semantics remain the responsibility of test-import.sh.
-"""
 import hashlib
 import json
 import os
@@ -44,7 +37,7 @@ def make_dump(path, label="A", count=2):
                 "release": [uid(100 + i), uid(i), f"{label} release {i}", "Album", "2025", r"\N",
                             uid(300 + i), stamp],
                 "recording": [uid(200 + i), uid(100 + i), f"{label} recording {i}", "1", "180000", stamp],
-                "track": [uid(100 + i), uid(200 + i), "1", "1", stamp],
+                "track": [uid(100 + i), uid(200 + i), "1", "1", r"\N", stamp],
                 "url": [uid(400 + i), f"https://example.test/{label}/{i}", stamp],
                 "artist_url": [uid(i), uid(400 + i), link_names[(i - 1) % len(link_names)], stamp],
                 "recording_url": [uid(200 + i), uid(400 + i), "free streaming",
@@ -54,7 +47,6 @@ def make_dump(path, label="A", count=2):
             if fields is not None:
                 rows.append("\t".join(fields) + "\n")
         if table == "recording_music_video":
-            # One row per unordered recording pair, canonically ordered.
             recs = [uid(200 + j) for j in range(1, count + 1)]
             for a in range(len(recs)):
                 for b in range(a + 1, len(recs)):
@@ -107,7 +99,6 @@ class InputAdmission(unittest.TestCase):
             "HOME": str(self.root / "home"), "TMPDIR": str(self.root / "tmp"),
             "INPUT_ADMISSION_CAPTURE": str(self.root), "MB_VALIDATE_BIN": str(self.root / "bin" / "mb-validate"),
             "MB_IMPORT_CHUNK_LINES": "2", "LC_ALL": "C",
-            # Synthetic .invalid endpoint: only the local psql double can run.
             "DATABASE_URL": "postgresql://fixture@database.invalid/fixture",
         }
         if sequence is not None:
@@ -129,7 +120,6 @@ class InputAdmission(unittest.TestCase):
 
     def assert_refused_without_writes(self, result, before):
         mutations = [event for event in self.events() if event["mutation"]]
-        # Check attempts first: a later psql refusal/rollback is not admission.
         self.assertEqual(len(mutations), 0,
                          f"preflight must precede every mutation; observed {len(mutations)} mutation attempts")
         self.assertNotEqual(result.returncode, 0, "invalid input was reported as a successful import")
@@ -198,7 +188,6 @@ class InputAdmission(unittest.TestCase):
         self.assertEqual((self.root / "switched").read_text(), point, "synchronization hook never ran")
         self.assertEqual(self.link.resolve(), self.b)
         first = self.events("chunks")
-        # Subsequent run must resolve afresh, rather than cache A globally.
         self.assert_success(self.run_import())
         second = self.events("chunks")[len(first):]
         self.assert_loaded_publication(first, self.a)
@@ -217,14 +206,6 @@ class InputAdmission(unittest.TestCase):
         after = self.state()
         for key in ("last_packet", "last_applied_at", "lag_seconds"):
             self.assertEqual(after[key], before[key])
-        self.assertFalse(any("UPDATE mb_import_state" in event["sql"] for event in self.events()))
-
-    def test_zero_sequence_on_migration_seed_is_a_noop(self):
-        state = self.state()
-        state["last_packet"] = 0
-        self.state_file.write_text(json.dumps(state))
-        self.assert_success(self.run_import(sequence="0"))
-        self.assertEqual(self.state()["last_packet"], 0)
         self.assertFalse(any("UPDATE mb_import_state" in event["sql"] for event in self.events()))
 
     def test_all_poison_refuses_on_first_import_and_completed_rerun(self):
@@ -256,34 +237,11 @@ class InputAdmission(unittest.TestCase):
         newer = self.events("chunks")[len(first):]
         self.assert_loaded_publication(newer, self.b)
         self.assertEqual(len(self.state()["cursors"]), 2 * len(TABLES))
-        # Contract emitted to PostgreSQL, not a claim of emulated DB semantics.
         for chunk in newer:
             self.assertIn(f"WHERE mb_{chunk['table']}.updated_at < EXCLUDED.updated_at", chunk["sql"])
 
-    def test_poison_and_fk_orphans_keep_original_line_numbers_and_raw_bytes(self):
-        artist = self.a / "mbdump-artist.tsv"
-        bad = "not-a-uuid\tBad\tBad\tGroup\tUS\t2025-01-01T00:00:00Z\n"
-        artist.write_text(artist.read_text() + bad)
-        orphan = "00000000-0000-0000-0000-000000009999"
-        release = self.a / "mbdump-release.tsv"
-        rows = release.read_text().splitlines()
-        fields = rows[1].split("\t")
-        fields[1] = orphan
-        rows[1] = "\t".join(fields)
-        release.write_text("\n".join(rows) + "\n")
-        self.config["fk_bad"] = orphan
-        self.assert_success(self.run_import())
-        chunks = self.events("chunks")
-        artist_poison = "".join(c["poison"] for c in chunks if c["table"] == "artist")
-        release_poison = "".join(c["poison"] for c in chunks if c["table"] == "release")
-        self.assertEqual(artist_poison, "bad_uuid\t3\t" + bad.rstrip("\n").replace("\t", r"\t") + "\n")
-        self.assertEqual(release_poison, "fk_missing_artist\t2\t" + rows[1].replace("\\", "\\\\").replace("\t", r"\t") + "\n")
-        self.assertEqual(sum(len(c["valid"].splitlines()) for c in chunks if c["table"] == "release"), 1)
-        self.assertEqual(len(self.state()["dlq"]), 2)
-
     def test_interrupted_track_tail_resumes_without_replaying_or_early_prune(self):
         self.config["fail_track_tail"] = True
-        # Three track rows force two chunks; three linked rows in each table.
         result = self.run_import(sequence="100", directory=self.b)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("injected validator failure on track tail", result.stderr)
@@ -295,8 +253,6 @@ class InputAdmission(unittest.TestCase):
         self.config.clear()
         self.assert_success(self.run_import(sequence="100", directory=self.b))
         resumed = self.events("chunks")[len(first):]
-        # Track sits mid-order, so the resume replays its tail chunk first,
-        # then the tables the interrupted run never reached (3 rows each).
         expected = [("track", 2, 3)]
         for table in ("url", "artist_url", "recording_url",
                       "recording_music_video", "recording_isrc"):

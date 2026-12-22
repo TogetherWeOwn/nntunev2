@@ -4,6 +4,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { flacRange, hasFixtureSession, test as privateMusicTest } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 const { library, player } = PRIVATE_MUSIC;
 const tracks = [
@@ -13,7 +14,6 @@ const tracks = [
 
 function delayedAudio() {
 	const tone = privateStagingAudio().find(({ file }) => file === 'tone-a.flac')!.body;
-	// The first 80 KiB contain about six seconds of the 14-second tone.
 	const prefixSize = 80 * 1024;
 	const tail = Promise.withResolvers<void>();
 	let authorizedPath: string | undefined;
@@ -31,7 +31,6 @@ function delayedAudio() {
 			response.end(bytes);
 			return;
 		}
-		// Keep the response open and deliver the rest of the same valid range on demand.
 		response.write(bytes.subarray(0, available));
 		void tail.promise.then(() => {
 			if (!response.destroyed) response.end(bytes.subarray(available));
@@ -78,7 +77,7 @@ for (const pauseDuringBuffering of [true, false]) {
 		await fixture.signIn();
 		await page.goto(origin + library.path);
 		for (const { id } of tracks) {
-			await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+			await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 		}
 		await expect(current).toHaveAttribute(player.queueId, selected.id);
 		try {
@@ -132,7 +131,6 @@ for (const pauseDuringBuffering of [true, false]) {
 				}).toBe(true);
 				await expect(play).toBeEnabled();
 				await play.evaluate((button, { node, events }) => {
-					// Observe the decoder at the trusted gesture, before the Player handles the click.
 					button.addEventListener('click', (event) => {
 						if (!event.isTrusted) return;
 						events.resumeClick = {

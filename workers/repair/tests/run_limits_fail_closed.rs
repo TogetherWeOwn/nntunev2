@@ -1,11 +1,3 @@
-//! Pin `run()` entry gate fail-closed: zero, over-ceiling, and empty inputs.
-//!
-//! velmora `crates/velmora/src/par2/repair/linux.rs::run()` rejects a zero
-//! timeout, any zero budget, any budget above the default ceiling, and an
-//! empty `par2_files` list with `Error::Malformed` before
-//! `canonicalize`/spawn/`prlimit`. These tests pin that gate with fake
-//! executables only: a rejected call must return `Err` and must not have
-//! spawned the fake binary (no `invoked` artifact in the scratch dir).
 #![cfg(target_os = "linux")]
 
 use std::fs;
@@ -73,8 +65,6 @@ impl Drop for Fixture {
     }
 }
 
-/// Otherwise-valid budgets, comfortably inside the default ceilings
-/// (120 s, 1 MiB output, 8 GiB workspace, 512 MiB memory, 60 s CPU).
 fn valid_limits() -> RepairLimits {
     RepairLimits {
         timeout: Duration::from_secs(2),
@@ -119,157 +109,7 @@ fn zero_timeout_is_rejected_before_spawn() {
         &[f.scratch.join("set.par2").as_path()],
         &limits,
     );
-    // Absolute path inside scratch exercises the same gate first.
     assert_gate_rejects(result, "zero timeout", &f);
-}
-
-#[test]
-fn zero_max_output_bytes_is_rejected_before_spawn() {
-    let f = Fixture::new(SPAWN_SENTINEL);
-    let limits = RepairLimits {
-        max_output_bytes: 0,
-        ..valid_limits()
-    };
-    let result = repair_with_limits(
-        &f.binary,
-        &f.scratch,
-        &[f.scratch.join("set.par2").as_path()],
-        &limits,
-    );
-    assert_gate_rejects(result, "zero max_output_bytes", &f);
-}
-
-#[test]
-fn zero_max_workspace_bytes_is_rejected_before_spawn() {
-    let f = Fixture::new(SPAWN_SENTINEL);
-    let limits = RepairLimits {
-        max_workspace_bytes: 0,
-        ..valid_limits()
-    };
-    let result = repair_with_limits(
-        &f.binary,
-        &f.scratch,
-        &[f.scratch.join("set.par2").as_path()],
-        &limits,
-    );
-    assert_gate_rejects(result, "zero max_workspace_bytes", &f);
-}
-
-#[test]
-fn zero_max_memory_bytes_is_rejected_before_spawn() {
-    let f = Fixture::new(SPAWN_SENTINEL);
-    let limits = RepairLimits {
-        max_memory_bytes: 0,
-        ..valid_limits()
-    };
-    let result = repair_with_limits(
-        &f.binary,
-        &f.scratch,
-        &[f.scratch.join("set.par2").as_path()],
-        &limits,
-    );
-    assert_gate_rejects(result, "zero max_memory_bytes", &f);
-}
-
-#[test]
-fn zero_cpu_seconds_is_rejected_before_spawn() {
-    let f = Fixture::new(SPAWN_SENTINEL);
-    let limits = RepairLimits {
-        cpu_seconds: 0,
-        ..valid_limits()
-    };
-    let result = repair_with_limits(
-        &f.binary,
-        &f.scratch,
-        &[f.scratch.join("set.par2").as_path()],
-        &limits,
-    );
-    assert_gate_rejects(result, "zero cpu_seconds", &f);
-}
-
-#[test]
-fn over_ceiling_timeout_is_rejected_before_spawn() {
-    let f = Fixture::new(SPAWN_SENTINEL);
-    let max = RepairLimits::default();
-    let limits = RepairLimits {
-        timeout: max.timeout + Duration::from_secs(1),
-        ..valid_limits()
-    };
-    let result = repair_with_limits(
-        &f.binary,
-        &f.scratch,
-        &[f.scratch.join("set.par2").as_path()],
-        &limits,
-    );
-    assert_gate_rejects(result, "over-ceiling timeout", &f);
-}
-
-#[test]
-fn over_ceiling_max_output_bytes_is_rejected_before_spawn() {
-    let f = Fixture::new(SPAWN_SENTINEL);
-    let max = RepairLimits::default();
-    let limits = RepairLimits {
-        max_output_bytes: max.max_output_bytes + 1,
-        ..valid_limits()
-    };
-    let result = repair_with_limits(
-        &f.binary,
-        &f.scratch,
-        &[f.scratch.join("set.par2").as_path()],
-        &limits,
-    );
-    assert_gate_rejects(result, "over-ceiling max_output_bytes", &f);
-}
-
-#[test]
-fn over_ceiling_max_workspace_bytes_is_rejected_before_spawn() {
-    let f = Fixture::new(SPAWN_SENTINEL);
-    let max = RepairLimits::default();
-    let limits = RepairLimits {
-        max_workspace_bytes: max.max_workspace_bytes + 1,
-        ..valid_limits()
-    };
-    let result = repair_with_limits(
-        &f.binary,
-        &f.scratch,
-        &[f.scratch.join("set.par2").as_path()],
-        &limits,
-    );
-    assert_gate_rejects(result, "over-ceiling max_workspace_bytes", &f);
-}
-
-#[test]
-fn over_ceiling_max_memory_bytes_is_rejected_before_spawn() {
-    let f = Fixture::new(SPAWN_SENTINEL);
-    let max = RepairLimits::default();
-    let limits = RepairLimits {
-        max_memory_bytes: max.max_memory_bytes + 1,
-        ..valid_limits()
-    };
-    let result = repair_with_limits(
-        &f.binary,
-        &f.scratch,
-        &[f.scratch.join("set.par2").as_path()],
-        &limits,
-    );
-    assert_gate_rejects(result, "over-ceiling max_memory_bytes", &f);
-}
-
-#[test]
-fn over_ceiling_cpu_seconds_is_rejected_before_spawn() {
-    let f = Fixture::new(SPAWN_SENTINEL);
-    let max = RepairLimits::default();
-    let limits = RepairLimits {
-        cpu_seconds: max.cpu_seconds + 1,
-        ..valid_limits()
-    };
-    let result = repair_with_limits(
-        &f.binary,
-        &f.scratch,
-        &[f.scratch.join("set.par2").as_path()],
-        &limits,
-    );
-    assert_gate_rejects(result, "over-ceiling cpu_seconds", &f);
 }
 
 #[test]

@@ -47,7 +47,6 @@ test('stock cleanup sends PostgreSQL startup only over the pinned origin', { tim
     try {
       const origin = { hostname: 'cleanup.test', port: server.address().port, ca, caSha256: sha, leafSha256: sha };
       await withStockTransport(origin, async (port) => {
-        // Leave the authenticated connection idle beyond the handshake timeout.
         await delay(5200);
         const client = createConnection({ host: '127.0.0.1', port });
         try {

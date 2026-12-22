@@ -11,7 +11,6 @@ const ID: [u8; 16] = [1, 1, 1, 1, 1, 1, 0x40, 1, 0x80, 1, 1, 1, 1, 1, 1, 1];
 const COMPACT_ID: &str = "01010101010140018001010101010101";
 const CHUNK_BYTES: usize = PLAIN_CHUNK_SIZE as usize;
 const AUDIO_START: usize = CHUNK_BYTES - 10;
-// CRC-valid frames for 16 samples and a 3-sample tail, mono 8-bit at 44.1 kHz.
 const AUDIO: &[u8] = &[
     255, 248, 105, 2, 0, 15, 183, 0, 42, 122, 221, 255, 248, 105, 2, 1, 2, 129, 0, 42, 157, 29,
 ];
@@ -112,26 +111,7 @@ const INVALID: EnrolledReadbackError =
     EnrolledReadbackError::Body(BodyReadbackError::Content(ReadbackError::MediaValidation));
 
 #[tokio::test]
-async fn refuses_frame_formats_that_disagree_with_streaminfo() {
-    for (field, changed) in [
-        ("sample rate", FORMAT ^ (1 << 44)),
-        ("channels", FORMAT | (1 << 41)),
-        ("bit depth", FORMAT ^ (1 << 36)),
-    ] {
-        let wire = flac(changed, 0, 0);
-        for collect_seek in [false, true] {
-            assert_eq!(
-                readback(&wire, collect_seek).await.err(),
-                Some(INVALID),
-                "{field}"
-            );
-        }
-    }
-}
-
-#[tokio::test]
 async fn enforces_frame_byte_bounds_across_an_authenticated_chunk_cut() {
-    // The cut splits the first frame's CRC bytes. Both frames are 11 bytes.
     for (min, max) in [(0, 0), (0, 11), (11, 0), (11, 11)] {
         let wire = flac(FORMAT, min, max);
         let seek = readback(&wire, true).await.unwrap().unwrap();

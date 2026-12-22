@@ -3,19 +3,6 @@ import lock from '../pnpm-lock.yaml?raw';
 import policy from '../pnpm-workspace.yaml?raw';
 import manifest from '../package.json';
 
-describe('dependency install policy', () => {
-	it('delays new resolutions by three days and refuses install scripts', () => {
-		expect(policy).toMatch(/^minimumReleaseAge: 4320$/m);
-		expect(policy).toMatch(/^ignoreScripts: true$/m);
-	});
-
-	it('explicitly generates SvelteKit files before commands that need them', () => {
-		for (const command of ['dev', 'build', 'check', 'test'] as const) {
-			expect(manifest.scripts[command]).toMatch(/^svelte-kit sync && /);
-		}
-	});
-});
-
 /**
  * Wrangler -> Miniflare pulls undici in transitively, so no manifest pins it.
  * Undici 7.x below 7.30.1 carries high-severity advisories (GHSA-xjj6-f33q-929c

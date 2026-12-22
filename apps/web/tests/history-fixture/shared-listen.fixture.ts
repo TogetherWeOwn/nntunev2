@@ -45,7 +45,6 @@ test('signed-in route replacement and pause/resume keep the same listen until co
 		const f = window.sharedListenFixture;
 		f.media('ended'); f.media('ended'); f.abandon();
 		f.issue(next); f.media('playing');
-		// Source teardown clears audio.ended before the ended event arrives.
 		f.setEnded(true); f.media('timeupdate'); f.setEnded(false);
 		f.media('emptied');
 	}, ids[1]);
@@ -63,7 +62,7 @@ test('failed load is silent, native pause keeps the listen, and media error ends
 		const f = window.sharedListenFixture;
 		const audio = document.querySelector('audio')!;
 		audio.muted = true;
-		f.media('playing'); // No issued identity yet.
+		f.media('playing');
 		f.issue(first);
 
 		const loadError = new Promise<Event>((resolve) => audio.addEventListener('error', resolve, { once: true }));
@@ -80,7 +79,6 @@ test('failed load is silent, native pause keeps the listen, and media error ends
 		await audio.play();
 		const afterResume = f.read();
 
-		// Deliver an active playback error in isolation before any source teardown.
 		f.media('error');
 		const afterError = f.read();
 		f.media('playing'); f.media('error'); f.media('emptied'); f.media('ended');

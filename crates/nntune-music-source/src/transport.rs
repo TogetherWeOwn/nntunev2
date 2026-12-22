@@ -1,14 +1,9 @@
-//! Runtime seam: the Worker (or a test stub) supplies HTTP and sleep.
-
-/// HTTP method subset the contract uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Get,
     Post,
 }
 
-/// One outbound request. `headers` may hold the bearer key, so this type
-/// deliberately has no `Debug` impl.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: Method,
@@ -17,9 +12,6 @@ pub struct HttpRequest {
     pub body: Option<Vec<u8>>,
 }
 
-/// One response. Header names compare case-insensitively via
-/// [`HttpResponse::header`]. The body may carry a signed grant, so `Debug`
-/// shows only the status and sizes.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
@@ -46,7 +38,6 @@ impl HttpResponse {
     }
 }
 
-/// Transport failure without any request detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportError {
     Timeout,

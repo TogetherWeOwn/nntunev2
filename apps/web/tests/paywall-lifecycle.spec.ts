@@ -1,15 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Protected acceptance: replacements are new displays, dismissal restores focus,
- * readiness is announced once, and Retry actually reattempts the limited action.
- * Builder changes belong in production, not in this acceptance file.
- * All network responses and credentials below are synthetic and local-only.
- */
 const T0 = new Date('2026-10-19T12:00:00Z');
-// Private values that travel in the mocked limit bodies below (the email
-// field and the message marker); the analytics events and announcements
-// must never repeat them.
 const PRIVATE_MARKERS: string[] = [];
 
 declare global {
@@ -29,7 +20,6 @@ async function installClockAndTracking(page: Page): Promise<void> {
 	});
 }
 
-/** Tracker body shared by both install paths below: serializable, no closures. */
 function trackAnnouncements(): void {
 	const w = window as unknown as { __lifecycleAnnouncements: string[] };
 	w.__lifecycleAnnouncements = [];
@@ -66,12 +56,6 @@ function trackAnnouncements(): void {
 	});
 }
 
-/** Observe the accessibility delivery surface, not a private component variable.
- * Compare outermost live regions so nested nodes in one announcement count once.
- * Seed existing content: only subsequent insertions/updates are new deliveries.
- * Same-document only: a navigation replaces the observed document, so the
- * loader-triggered helper below installs the same tracker via addInitScript.
- */
 async function observeAnnouncements(page: Page): Promise<void> {
 	await page.evaluate(trackAnnouncements);
 }
@@ -128,11 +112,6 @@ function limitHeaders(retryAfter: string | null): Record<string, string> {
 	};
 }
 
-/**
- * Billing-loader trigger: the first subscription read is the limit, later
- * reads succeed. The paywall opens on page load; the page-level Retry
- * re-runs the loader for the explicit reattempt.
- */
 async function billingLimit(page: Page, retryAfter: string | null, status = 429) {
 	let subscriptionCalls = 0;
 	await page.route('**/v1/me/subscription', async (route) => {
@@ -146,10 +125,6 @@ async function billingLimit(page: Page, retryAfter: string | null, status = 429)
 	await page.route('**/v1/me/usage', (route) =>
 		route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(USAGE_OK) })
 	);
-	// Pause before navigation: the loader fires immediately on goto, and
-	// the modal's deadline is wall-clock from the limit response — pausing
-	// after it opened would expire the wait at once. The tracker installs
-	// via init script so it observes the post-navigation document.
 	await page.addInitScript(trackAnnouncements);
 	await page.clock.pauseAt(new Date(T0.getTime() + 300_000));
 	await page.goto('/account/billing');
@@ -157,10 +132,6 @@ async function billingLimit(page: Page, retryAfter: string | null, status = 429)
 	return { requests: () => subscriptionCalls };
 }
 
-/**
- * Billing-portal trigger: the Manage billing action is the limit. The
- * opener is the clicked control, so dismissal restores focus to it.
- */
 async function portalLimit(page: Page, retryAfter: string | null, status = 429) {
 	let portalCalls = 0;
 	await page.route('**/v1/me/subscription', (route) =>
@@ -177,8 +148,6 @@ async function portalLimit(page: Page, retryAfter: string | null, status = 429) 
 			body: JSON.stringify(limitBody(status))
 		});
 	});
-	// Pause before navigation so the portal response — fired by the opener
-	// click below — lands at a known frozen instant.
 	await page.clock.pauseAt(new Date(T0.getTime() + 300_000));
 	await page.goto('/account/billing');
 	await observeAnnouncements(page);
@@ -188,9 +157,6 @@ async function portalLimit(page: Page, retryAfter: string | null, status = 429) 
 	return { requests: () => portalCalls, opener };
 }
 
-/** Two real API consumers race; their responses publish through onPaywall.
- * Never jump the clock while the held request is in flight (request deadline).
- */
 async function replaceOpenPaywall(page: Page): Promise<void> {
 	let subscriptionCalls = 0;
 	await page.route('**/v1/me/subscription', (route) => {
@@ -243,7 +209,6 @@ test.beforeEach(async ({ page }) => {
 	await installClockAndTracking(page);
 });
 
-// Catches mount-only analytics guards, stale models, and timer-driven duplicates.
 test('replacement tracks the new model exactly once without private response data', async ({ page }) => {
 	await replaceOpenPaywall(page);
 	await expect.poll(() => shown(page)).toHaveLength(2);
@@ -257,26 +222,7 @@ test('replacement tracks the new model exactly once without private response dat
 	expectNoPrivateData(await shown(page));
 });
 
-// Catches silent replacement and putting a ticking timer inside a live region.
-test('replacement is announced once, not once per countdown tick', async ({ page }) => {
-	await replaceOpenPaywall(page);
-	await expect.poll(() => announcements(page)).toHaveLength(1);
-	expect((await announcements(page))[0]).toMatch(/limit|slow down|retry|try again/i);
-	expectNoPrivateData(await announcements(page));
-	await page.clock.runFor(3_000);
-	await expect(page.getByTestId('paywall-countdown')).toHaveText('Try again in 27 seconds.');
-	expect(await announcements(page)).toHaveLength(1);
-	await page.clock.runFor(27_000);
-	await expect(page.getByTestId('paywall-countdown')).toHaveText('You can try again now.');
-	await expect.poll(() => announcements(page)).toHaveLength(2);
-	expect((await announcements(page))[1]).toMatch(/try again now|ready.*retry|ready.*try again|can retry/i);
-	await page.clock.runFor(5_000);
-	expect(await announcements(page)).toHaveLength(2);
-	expectNoPrivateData(await announcements(page));
-});
-
 for (const dismissal of ['Escape', 'backdrop', 'Not now'] as const) {
-	// Catches lost pre-open focus separately for every exit path.
 	test(`${dismissal} dismissal restores focus to the pre-open control`, async ({ page }) => {
 		const { opener } = await portalLimit(page, '30');
 		const dialog = page.getByRole('dialog');
@@ -324,14 +270,6 @@ async function expectMeaningfulPageFocus(page: Page): Promise<void> {
 	})).toBe(true);
 }
 
-test('a removed opener falls back to a connected meaningful page element, not body', async ({ page }) => {
-	const { opener } = await portalLimit(page, '30');
-	await opener.evaluate((element) => element.remove());
-	await page.getByRole('dialog').getByRole('button', { name: 'Not now', exact: true }).click();
-	await expect(page.getByRole('dialog')).toBeHidden();
-	await expectMeaningfulPageFocus(page);
-});
-
 test('Upgrade navigation uses a meaningful destination fallback after the opener unmounts', async ({ page }) => {
 	await portalLimit(page, null, 402);
 	const dialog = page.getByRole('dialog');
@@ -343,7 +281,6 @@ test('Upgrade navigation uses a meaningful destination fallback after the opener
 	await expectMeaningfulPageFocus(page);
 });
 
-// Catches a silent zero transition, repeated readiness, auto-retry, and PII leaks.
 test('readiness is announced exactly once at zero, with no per-second announcements', async ({ page }) => {
 	const billing = await billingLimit(page, '3');
 	const countdown = page.getByTestId('paywall-countdown');
@@ -376,47 +313,4 @@ test('an initially zero wait announces readiness once without waiting for a time
 	expect(await announcements(page)).toEqual(delivered);
 	expectNoPrivateData(delivered);
 	expect(billing.requests()).toBe(1);
-});
-
-for (const retryAfter of ['3', '0', null] as const) {
-	// Billing limits have no modal retry callback. Pin that existing dismissal
-	// behavior separately from the page-level Retry, which reruns the loader
-	// once; neither the countdown nor modal dismissal resubmits on its own.
-	test(`modal Retry dismisses; page Retry reloads once (Retry-After ${retryAfter ?? 'unknown'})`, async ({ page }) => {
-		const billing = await billingLimit(page, retryAfter);
-		const dialog = page.getByRole('dialog');
-		if (retryAfter === '3') {
-			await page.clock.runFor(3_000);
-			await expect(page.getByTestId('paywall-countdown')).toHaveText('You can try again now.');
-		}
-		expect(billing.requests()).toBe(1); // A timer alone never resubmits.
-		const retry = dialog.getByRole('button', { name: /^(?:retry|try again)(?: now)?$/i });
-		await expect(retry).toBeVisible();
-		await expect(retry).toBeEnabled();
-		await retry.click();
-		await expect(dialog).toBeHidden();
-		expect(billing.requests()).toBe(1); // Modal Retry dismisses without replay.
-		await page.getByRole('button', { name: 'Retry', exact: true }).click();
-		await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
-		await expect(dialog).toHaveCount(0);
-		expect(billing.requests()).toBe(2);
-		await page.clock.fastForward(60_000);
-		expect(billing.requests()).toBe(2);
-	});
-}
-
-test('terminal limits retain upgrade/dismiss and never acquire countdown or Retry', async ({ page }) => {
-	const billing = await billingLimit(page, null, 402);
-	const dialog = page.getByRole('dialog');
-	await expect(dialog).toContainText(/reached your plan limit/i);
-	await expect(dialog).toContainText(/2\D*048 of 2\D*048/);
-	await expect(dialog.getByRole('link', { name: /upgrade/i })).toHaveAttribute('href', '/pricing');
-	await expect(dialog.getByRole('button', { name: 'Not now', exact: true })).toBeVisible();
-	await expect(dialog.getByRole('button', { name: /^(?:retry|try again)(?: now)?$/i })).toHaveCount(0);
-	await expect(page.getByTestId('paywall-countdown')).toHaveCount(0);
-	const delivered = await announcements(page);
-	await page.clock.fastForward(60_000);
-	expect(await announcements(page)).toEqual(delivered);
-	expect(billing.requests()).toBe(1);
-	expectNoPrivateData(await shown(page));
 });

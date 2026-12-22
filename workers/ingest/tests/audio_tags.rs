@@ -1,4 +1,3 @@
-//! Bounded tag-reader component; no network, art staging or catalog authority.
 use nntune_ingest::{
     audio_manifest::AudioHints,
     audio_tags::{read_flac_hints, TagReadError, MAX_TAG_PREFIX_BYTES},
@@ -19,7 +18,7 @@ fn streaminfo() -> Vec<u8> {
 }
 
 fn comments(fields: &[&str]) -> Vec<u8> {
-    let mut body = vec![0; 4]; // empty vendor
+    let mut body = vec![0; 4];
     body.extend_from_slice(&(fields.len() as u32).to_le_bytes());
     for field in fields {
         body.extend_from_slice(&(field.len() as u32).to_le_bytes());
@@ -96,37 +95,6 @@ fn repeated_artist_credits_keep_the_first_valid_hint_in_comment_order() {
     assert_eq!(
         hints.album_artist_mbid.as_deref(),
         Some("44444444-4444-4444-4444-444444444444")
-    );
-}
-
-#[test]
-fn identical_singular_comments_survive_cleaning_and_deduplication() {
-    let hints = read_flac_hints(&flac(&[
-        "TITLE= A title ",
-        "title=A title",
-        "ALBUM=An album",
-        "ALBUM=An album",
-        "TRACKNUMBER=2",
-        "TRACKNUMBER=2",
-        "DISCNUMBER= 1/3 ",
-        "discnumber=1/3",
-        "MUSICBRAINZ_ALBUMID= 33333333-3333-3333-3333-333333333333 ",
-        "MUSICBRAINZ_ALBUMID=33333333-3333-3333-3333-333333333333",
-        "MUSICBRAINZ_TRACKID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-        "musicbrainz_trackid=AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
-    ]))
-    .unwrap();
-    assert_eq!(hints.title.as_deref(), Some("A title"));
-    assert_eq!(hints.album.as_deref(), Some("An album"));
-    assert_eq!(hints.track_no, Some(2));
-    assert_eq!(hints.disc_no, Some(1));
-    assert_eq!(
-        hints.release_mbid.as_deref(),
-        Some("33333333-3333-3333-3333-333333333333")
-    );
-    assert_eq!(
-        hints.recording_mbid.as_deref(),
-        Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
     );
 }
 

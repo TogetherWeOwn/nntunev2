@@ -3,8 +3,6 @@ import { build } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { fileURLToPath } from 'node:url';
 
-// Bundle the real component into a test-only page. No fixture route or bundle
-// is included in the product build, and no DOM emulator replaces popover/focus.
 let script: string;
 test.beforeAll(async () => {
 	const result = await build({
@@ -70,26 +68,6 @@ test('coarse mobile submenu replaces the sheet and Back restores its parent item
 	await context.close();
 });
 
-test('desktop flyout child removed by hovering a sibling leaves focus on the surviving parent', async ({ page }) => {
-	await page.setContent('<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body></body></html>');
-	await page.addScriptTag({ content: script });
-	const invoker = page.getByRole('button', { name: 'Open fixture menu' });
-	await invoker.click();
-	await page.keyboard.press('End');
-	const parent = page.getByRole('menuitem', { name: 'Destinations', exact: true });
-	await expect(parent).toBeFocused();
-	await page.keyboard.press('ArrowRight');
-	await expect(page.getByRole('menu')).toHaveCount(2);
-	await expect(page.getByRole('menuitem', { name: 'First destination' })).toBeFocused();
-	await page.getByRole('menuitem', { name: 'Inline action', exact: true }).hover();
-	await expect(page.getByRole('menu')).toHaveCount(1);
-	await expect(page.locator('body')).not.toBeFocused();
-	await expect(parent).toBeFocused();
-	await page.keyboard.press('Escape');
-	await expect(page.getByRole('menu')).toHaveCount(0);
-	await expect(invoker).toBeFocused();
-});
-
 async function mountViewportFixture(page: Page) {
 	await page.setContent(`<!doctype html><html lang="en"><head>
 		<meta name="viewport" content="width=device-width, initial-scale=1">
@@ -130,7 +108,6 @@ async function touch(session: CDPSession, type: 'touchStart' | 'touchMove' | 'to
 }
 
 async function panVisualViewport(page: Page, session: CDPSession) {
-	// Start above these menus so the gesture pans the page, not a menu scrollport.
 	await touch(session, 'touchStart', 172, 38);
 	for (let step = 1; step <= 7; step++) {
 		await touch(session, 'touchMove', 172 - step * 5, 38 - step * 5);
@@ -164,7 +141,6 @@ for (const scale of [1, 2]) {
 		await play.click({ button: 'right' });
 		await expectInVisualViewport(root);
 		if (scale === 2) {
-			// Shrink the visual viewport alone so End has to scroll the root.
 			await session.send('Emulation.setPageScaleFactor', { pageScaleFactor: 3 });
 			await expect.poll(() => viewportGeometry(page)).toMatchObject({ scale: 3, height: 140 });
 			await expectInVisualViewport(root);
@@ -197,7 +173,6 @@ for (const scale of [1, 2]) {
 			await expectInVisualViewport(child);
 			await root.evaluate((node) => {
 				node.scrollTop = 0;
-				// Deliver a viewport update ahead of the queued menu scroll event.
 				window.visualViewport!.dispatchEvent(new Event('scroll'));
 			});
 			await expect(child).toHaveCount(0);

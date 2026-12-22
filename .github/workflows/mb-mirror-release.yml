@@ -1,0 +1,71 @@
+name: mb-mirror-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Plan, apply a verified plan, or stop replay
+        type: choice
+        options: [plan, apply, rollback, mirror-plan, mirror-record, mirror-apply, titles-clear]
+        required: true
+      ref:
+        description: Full current protected main SHA
+        type: string
+        required: true
+      plan:
+        description: Plan digest for apply, mirror-record, mirror-apply and titles-clear only
+        type: string
+        default: ''
+
+permissions: {}
+
+# A stop never queues behind a release; the forced command orders the two itself.
+concurrency:
+  group: ${{ inputs.mode == 'rollback' && 'nntune-mb-mirror-stop' || 'nntune-mb-mirror' }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  mirror:
+    name: Release to the MusicBrainz mirror (${{ inputs.mode }})
+    if: >-
+      github.repository == 'TogetherWeOwn/nntunev2' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.workflow_sha == github.sha && (inputs.ref == github.sha || inputs.mode == 'rollback') &&
+      github.run_attempt == 1
+    environment:
+      name: production
+    runs-on: ubuntu-latest
+    # titles-clear runs longest: its export and its clear each get 21 minutes (the server's 20-minute statement
+    # limit and psql's extra minute), the store's backup and downgrade an estimated 20 minutes for a 50 GiB store,
+    # and its short checks the rest. apply waits at most 32 minutes for its first cycle.
+    timeout-minutes: 75
+    steps:
+      - name: Run the forced mirror command
+        env:
+          ACTION: ${{ inputs.mode }}
+          REVISION: ${{ inputs.ref }}
+          PLAN: ${{ inputs.plan }}
+          HOST: ${{ vars.MB_MIRROR_SSH_HOST }}
+          KEY: ${{ secrets.MB_MIRROR_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.MB_MIRROR_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,253}$ ]]
+          case "$ACTION" in
+            apply|mirror-record|mirror-apply|titles-clear) [[ "$PLAN" =~ ^[0-9a-f]{64}$ ]] ;;
+            plan|rollback|mirror-plan) [[ -z "$PLAN" ]] ;;
+            *) exit 2 ;;
+          esac
+          [[ -n "$KEY" && -n "$KNOWN_HOSTS" ]]
+          umask 077
+          directory=$(mktemp -d)
+          trap 'rm -r -- "$directory"' EXIT
+          printf '%s\n' "$KEY" > "$directory/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$directory/known_hosts"
+          unset KEY KNOWN_HOSTS
+          ssh -T -F /dev/null -i "$directory/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$directory/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ClearAllForwardings=yes -o ConnectTimeout=10 \
+            -o ServerAliveInterval=60 -o ServerAliveCountMax=5 \
+            "nntunev2-mb-deploy@$HOST" "$ACTION $REVISION $PLAN"

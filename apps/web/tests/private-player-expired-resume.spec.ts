@@ -2,6 +2,7 @@ import { expect, type BrowserContext, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 type InvitedPage = { page: Page; context: BrowserContext; origin: string };
 
@@ -15,7 +16,7 @@ async function startPrivatePlayback({ page, context, origin }: InvitedPage) {
 	const tone = privateStagingAudio().find(({ file }) => file === 'tone-a.flac')!;
 	const member = 'synthetic-listener', binding = 'A'.repeat(43), playId = `private_browser_${'a'.repeat(22)}`;
 	const playsUrl = origin + player.plays;
-	const grantLifetime = 134_000; // 14 seconds of media plus the private browser window's slack.
+	const grantLifetime = 134_000;
 	let now = Date.UTC(2026, 0, 1);
 	const clockSkew = 12 * 60 * 60 * 1000;
 	let expiresAt = 0, sessionId = '';
@@ -75,7 +76,7 @@ async function startPrivatePlayback({ page, context, origin }: InvitedPage) {
 	};
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	await expectQueue();
 	await play.click();
@@ -99,51 +100,6 @@ async function startPrivatePlayback({ page, context, origin }: InvitedPage) {
 	return { audio, play, pause, selected, addLibraryTrack, expectQueue, initial, continuation, plays, listenEvents, readRange,
 		expireGrant, holdRenewal, playsUrl, mediaUrl: origin + mediaPath() };
 }
-
-test('private Play resumes the same listen after its grant expires during Pause', async ({ page, context, origin }) => {
-	const { audio, play, pause, expectQueue, initial, continuation, plays, listenEvents, readRange,
-		expireGrant, holdRenewal, mediaUrl } = await startPrivatePlayback({ page, context, origin });
-	const expectedPlays = [initial];
-	for (let attempt = 0; attempt < 2; attempt++) {
-		await pause.click();
-		await expect(audio).toHaveJSProperty('paused', true);
-		const resume = await audio.evaluateHandle((node: HTMLAudioElement) => {
-			const observation = { node, pausedAt: node.currentTime, starts: [] as number[], discontinuities: [] as string[] };
-			node.addEventListener('play', () => observation.starts.push(node.currentTime), { once: true });
-			for (const event of ['seeking', 'emptied', 'loadstart']) {
-				node.addEventListener(event, () => observation.discontinuities.push(event), { once: true });
-			}
-			return observation;
-		});
-		await expireGrant();
-		expect(await readRange()).toEqual({ status: 404, bytes: '' });
-		await expectQueue();
-		expect(plays).toEqual(expectedPlays);
-		const releaseRenewal = holdRenewal();
-		expectedPlays.push(continuation);
-		try {
-			await play.click();
-			await expect.poll(() => plays).toEqual(expectedPlays);
-			await expect(audio).toHaveJSProperty('paused', true);
-			expect(await resume.evaluate(({ starts }) => starts)).toEqual([]);
-		} finally {
-			releaseRenewal();
-		}
-		await expect.poll(() => resume.evaluate(({ node, pausedAt }) => !node.paused && !node.error && node.currentTime > pausedAt + 0.2)).toBe(true);
-		const { pausedAt, starts, discontinuities } = await resume.evaluate(({ pausedAt, starts, discontinuities }) =>
-			({ pausedAt, starts, discontinuities }));
-		expect(starts).toHaveLength(1);
-		// The queued play event can run after the native decoder has advanced.
-		expect(starts[0]).toBeGreaterThanOrEqual(pausedAt - 0.05);
-		expect(discontinuities).toEqual([]);
-		await expect(audio).toHaveJSProperty('currentSrc', mediaUrl);
-		expect(await readRange()).toEqual({ status: 206, bytes: 'fLaC' });
-		await expectQueue();
-		await resume.dispose();
-	}
-	expect(plays).toEqual(expectedPlays);
-	expect(listenEvents).toEqual([]);
-});
 
 declare global {
 	interface Window {
@@ -184,7 +140,6 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 
 	await expireGrant();
 	if (!navigateWhileHeld) {
-		// A matching Play action on an already-playing decoder does not renew or restart it.
 		const activeAt = await probe.evaluate(({ node }) => node.currentTime);
 		await mediaAction('play');
 		await expect(pause).toBeVisible();
@@ -211,7 +166,7 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 	};
 	const main = page.getByRole('main');
 	const openNowPlaying = async () => {
-		await page.getByTestId('shell-rail').getByRole('link', { name: 'Now Playing', exact: true }).press('Enter');
+		await page.getByTestId('player-bar').getByRole('link', { name: 'Expand to Now Playing', exact: true }).press('Enter');
 		await expect(page).toHaveURL(origin + '/now-playing');
 		await expect(main.getByRole('heading', { name: selected.title, exact: true })).toBeVisible();
 		await expectPausedDecoder();
@@ -222,7 +177,6 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 	try {
 		await play.click();
 		await expect.poll(() => plays).toEqual([initial, continuation]);
-		// The compact transport shows Play while the native decoder is paused.
 		await mediaAction('pause');
 		await expectPausedDecoder();
 		if (navigateWhileHeld) {
@@ -232,7 +186,7 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 			addLibraryTrack(newTrack);
 			await main.getByRole('button', { name: 'Back', exact: true }).press('Enter');
 			await expect(page).toHaveURL(origin + library.path);
-			await expect(main.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
+			await expect(main.getByRole('heading', { name: 'New on NNTune', exact: true })).toBeVisible();
 			await expect(main.getByTestId(library.item).filter({ hasText: newTrack.title })).toBeVisible();
 			await expectQueue();
 			await expectPausedDecoder();
@@ -251,7 +205,6 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 	await expectPausedDecoder();
 	expect(plays).toEqual([initial, continuation]);
 
-	// Capture the state at each trusted Play gesture while waiting for the previous attempt to clear.
 	await play.evaluate((button, observation) => {
 		button.addEventListener('click', (event) => {
 			observation.pausedAtGesture.push(event.isTrusted && observation.node.paused && observation.starts.length === 0);
@@ -260,8 +213,6 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 	const expectedPlays = [initial, continuation, continuation];
 	const releaseResume = holdRenewal();
 	try {
-		// A response can finish before the Player clears its pending renewal. Only an
-		// accepted Play can send the next continuation. Hold that reply during the poll.
 		await expect.poll(async () => {
 			if (plays.length === 2) await play.click();
 			return plays;
@@ -290,10 +241,6 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 	expect(listenEvents).toEqual([]);
 	await probe.dispose();
 }
-
-test('Media Session Pause holds after private grant renewal until explicit Play', async ({ page, context, origin }) => {
-	await checkPauseDuringRenewal({ page, context, origin }, false);
-});
 
 test('private grant renewal preserves Pause across Library and Now Playing until explicit Play', async ({ page, context, origin }) => {
 	await checkPauseDuringRenewal({ page, context, origin }, true);

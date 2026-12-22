@@ -55,7 +55,6 @@ while [ $# -gt 0 ]; do
 done
 
 run_self_tests() {
-  # Pin the gate's exit codes with a stubbed `curl` (no network, no secrets).
   # An exported shell function (not a PATH shim: some sandboxes manage PATH)
   # serves $SHIM_BODY_FILE with HTTP status $SHIM_HTTP_CODE.
   curl() {
@@ -82,9 +81,6 @@ run_self_tests() {
   tmp="$(mktemp -d)"
 
   expect() {
-    # $1 = case name, $2 = wanted rc, rest = gate args.
-    # Globals: `code` (shim HTTP status); body in $tmp/body.json;
-    # credentials via CLOUDFLARE_* exports set by the caller.
     local name="$1" want="$2"
     shift 2
     local rc=0

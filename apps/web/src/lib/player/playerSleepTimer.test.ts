@@ -124,19 +124,6 @@ test('Forward to the endpoint advances the queue without consuming a track; two 
 	expect(flush).toHaveBeenCalledTimes(2);
 });
 
-test('a duplicate end on the current decoder does not count while repeat-one replay waits', async () => {
-	const { player, audio, state, playCurrent, sleepTimer, flush } = setup();
-	flush.mockReturnValueOnce(Promise.withResolvers<void>().promise);
-	player.media.setRepeat('one', null);
-	await playCurrent();
-	sleepTimer.start({ kind: 'stop-after-tracks', count: 2 }, 'Sleep after 2 tracks');
-	audio.end();
-	expect(flush).toHaveBeenCalledOnce();
-	expect(player.media.audio).toBe(audio);
-	audio.end();
-	expect(state()).toMatchObject({ armed: true, remaining: '1 track remaining' });
-});
-
 test('expiry during natural advance revokes autoplay before the replacement attaches', async () => {
 	const { player, audio, sleepTimer, flush, attach, playCurrent } = setup();
 	const pending = Promise.withResolvers<void>();

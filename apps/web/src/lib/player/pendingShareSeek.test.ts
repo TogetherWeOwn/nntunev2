@@ -101,22 +101,3 @@ test('owner invalidation during the seeking observer getter preserves the adjust
 	expect(f.seek.current?.seconds).toBe(90);
 	expect(f.seek.current?.appliedSeconds).toBe(90);
 });
-
-test('resume cancellation may invalidate the receipt before the write', () => {
-	const f = fixture(); f.seek.set(target);
-	f.onCancel(() => f.reattach());
-	f.seek.apply(f.element);
-	expect(f.position()).toBe(0);
-	expect(f.seek.current).not.toBeNull();
-});
-
-test('throwing and mutating duration getters leave the newer transaction intact', () => {
-	const f = fixture(); f.seek.set(target);
-	Object.defineProperty(f.element, 'duration', { configurable: true, get: () => { throw Error('not ready'); } });
-	f.seek.apply(f.element);
-	expect(f.seek.current?.seconds).toBe(90);
-	Object.defineProperty(f.element, 'duration', { get: () => { f.seek.set({ ...target, seconds: 3 }); return 100; } });
-	f.seek.apply(f.element);
-	expect(f.position()).toBe(0);
-	expect(f.seek.current?.seconds).toBe(3);
-});

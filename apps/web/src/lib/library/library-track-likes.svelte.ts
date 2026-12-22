@@ -3,7 +3,8 @@ import { SvelteMap } from 'svelte/reactivity';
 import { ApiClient, ApiError } from '../api/client.js';
 import type { AccountSession } from '../auth-fence.js';
 import type { LibraryItem } from './cache.js';
-import { loadLikes, MAX_LIKES, trackLikeTarget } from './likes.js';
+import { likedCount } from './liked-count.svelte.js';
+import { loadLikes, MAX_LIKES, trackLikeTarget, type LibraryLike } from './likes.js';
 import type { LibraryRefreshUpdate } from './refresh.js';
 import { verifyLibrarySession } from './session-verification.js';
 import { createTrackLikeControls, type TrackLikeOwner } from './track-like-controls.js';
@@ -16,11 +17,10 @@ function readPreferences(client: ApiClient, binding: string) {
 	};
 }
 
-/** One owner per verified Library listing, shared by Tracks and Queue. */
 export function createLibraryTrackLikes(onInvalidated?: () => void) {
 	const retry = 'Account likes are unavailable. Refresh the library to try again.';
 	let active: AbortController | undefined;
-	type LibraryLikeOwner = TrackLikeOwner & { accountSession: AccountSession; targets: Map<string, string | undefined> };
+	type LibraryLikeOwner = TrackLikeOwner & { accountSession: AccountSession; targets: Map<string, string | undefined>; likes: readonly LibraryLike[] };
 	type RefreshRead = { controller: AbortController; result: Promise<ReturnType<typeof readPreferences> | undefined> };
 	let owner = $state.raw<LibraryLikeOwner>();
 	let refreshing: { owner: LibraryLikeOwner; confirmed: Map<string, TrackTaste | null>; failed: boolean; read?: RefreshRead } | undefined;
@@ -53,7 +53,6 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 		const controller = new AbortController();
 		const result = accountSession.run(() => {
 			if (refreshing !== overlap || writes.has(binding)) return;
-			// Only a confirmation after these reads start can be newer than their snapshot.
 			overlap.confirmed.clear();
 			const session = { owner: accountSession, binding };
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, signal: controller.signal, session });
@@ -73,8 +72,6 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 		const overlap = refreshing;
 		const { sessionBinding: binding, accountSession, runIfCurrent: run } = receipt;
 		if (!binding || !accountSession || !run || !receipt.isCurrent() || !receipt.authoritative || receipt.authBoundary) return retire();
-		// A pending or failed write needs a new read after it settles. A different
-		// account always gets its own read after the catalogue has been verified.
 		const started = overlap?.owner.binding === binding && overlap.owner.accountSession === accountSession &&
 			!overlap.failed && !writes.has(binding) ? overlap.read : undefined;
 		retire(started?.controller);
@@ -85,8 +82,6 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 			if (!signal.aborted && receipt.isCurrent()) return work();
 		});
 		try {
-			// Retire the old owner immediately, but let its already-dispatched
-			// writes settle before reading the same account again.
 			await Promise.all(writes.get(binding) ?? []);
 			const early = await started?.result;
 			const read = early ?? await guarded(() => readPreferences(readClient, binding));
@@ -101,9 +96,7 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 			await guarded(() => {
 				const targets = new Map(items.map(({ id, like_target_id }) => [id, trackLikeTarget(id, like_target_id)]));
 				const liked = new Set(list.items.filter((item) => item.kind === 'track').map((item) => item.targetId));
-				// A full response cannot prove the absence of an older like.
 				const unlisted = list.items.length < MAX_LIKES ? false : undefined;
-				// Explicit taste rows and confirmed writes take precedence over the Likes snapshot.
 				const preferences = new SvelteMap<string, TrackTaste | null>(saved?.tracks);
 				if (early && overlap) {
 					for (const target of targets.values()) {
@@ -112,8 +105,6 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 						if (confirmed !== undefined) preferences.set(target, confirmed);
 					}
 				}
-				// A pending listing request does not revoke verified Like targets. Retiring
-				// this owner still fences them on publication, failure, or auth change.
 				const likeReceipt: LibraryRefreshUpdate = {
 					...receipt,
 					isCurrent: () => !signal.aborted && accountSession.isCurrent() &&
@@ -121,13 +112,14 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 					runIfCurrent: (work) => accountSession.run(() => likeReceipt.isCurrent() ? work() : undefined)
 				};
 				const next: LibraryLikeOwner = {
-					accountSession, binding, client: new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session }), targets, readiness: () => likeReceipt,
+					accountSession, binding, client: new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session }), targets, likes: list.items, readiness: () => likeReceipt,
 					liked: (id) => preferences.has(id) ? preferences.get(id)?.signal === 'love' : liked.has(id) || unlisted,
 					confirm: (id, confirmedId, value) => {
 						if (id !== confirmedId) return invalidate();
 						const preference: TrackTaste | null = value ? { signal: 'love', until: null } : null;
 						preferences.set(id, preference);
 						if (refreshing?.owner === next) refreshing.confirmed.set(id, preference);
+						likedCount.adjust(value ? 1 : -1);
 						feedback = '';
 					},
 					failed: (_id, error, taste) => {
@@ -147,6 +139,7 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 					}
 				};
 				owner = next;
+				likedCount.set(list.items.filter((like) => like.kind === 'track').length);
 				feedback = '';
 			});
 		} catch {
@@ -154,7 +147,7 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 		}
 	}
 
-	return { beginRefresh, publish, clear: () => { retire(); feedback = ''; }, invalidate, retire, get feedback() { return feedback; }, controls(id: string) {
+	return { beginRefresh, publish, clear: () => { retire(); feedback = ''; }, invalidate, retire, get feedback() { return feedback; }, get likes() { return owner?.likes; }, controlsForTarget: (target: string) => (owner ? controls(target) : undefined), controls(id: string) {
 		const target = owner?.targets.get(id);
 		return target ? controls(target) : undefined;
 	} };

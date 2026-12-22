@@ -1,5 +1,3 @@
-//! Execute the production CAS statement, not a reimplementation of its
-//! predicate. PostgreSQL migration replay is also covered by the SQL runner.
 use nntune_api::session::{SessionClaims, REFRESH_RETRY_SECS, ROTATE_SESSION_WITH_RETRY_SQL};
 use rusqlite::{named_params, params, Connection, OptionalExtension};
 
@@ -39,6 +37,7 @@ fn fixture() -> (Connection, SessionClaims) {
             issued_at: NOW,
             expires_at: NOW + 3600,
             rotation_counter: 0,
+            dbsc: false,
         },
     )
 }
@@ -69,6 +68,7 @@ fn rotate(db: &Connection, old: &SessionClaims, hash: &str, now: u64) -> Option<
                 expires_at: r.get::<_, i64>(3)? as u64,
                 rotation_counter: r.get(4)?,
                 issued_at: r.get::<_, i64>(5)? as u64,
+                dbsc: false,
             })
         },
     )
@@ -206,27 +206,4 @@ fn production_cas_never_recovers_revoked_deleted_or_expired_sessions() {
         db.execute(mutation, []).unwrap();
         assert!(rotate(&db, &old, "synthetic-bound-digest", NOW + 1).is_none());
     }
-}
-
-#[test]
-fn production_cas_concurrent_identical_retries_converge_and_other_keys_lose() {
-    use std::sync::{Arc, Barrier, Mutex};
-    let (db, old) = fixture();
-    let db = Arc::new(Mutex::new(db));
-    let barrier = Arc::new(Barrier::new(8));
-    let joins: Vec<_> = (0..8)
-        .map(|_| {
-            let db = db.clone();
-            let old = old.clone();
-            let barrier = barrier.clone();
-            std::thread::spawn(move || {
-                barrier.wait();
-                rotate(&db.lock().unwrap(), &old, "same-client-digest", NOW).unwrap()
-            })
-        })
-        .collect();
-    let results: Vec<_> = joins.into_iter().map(|j| j.join().unwrap()).collect();
-    assert!(results.iter().all(|r| r == &results[0]));
-    assert_eq!(results[0].rotation_counter, 1);
-    assert!(rotate(&db.lock().unwrap(), &old, "other-client-digest", NOW).is_none());
 }

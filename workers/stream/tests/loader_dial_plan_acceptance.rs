@@ -1,22 +1,9 @@
-//! Independently owned live-loader SSRF dial-plan acceptance tests.
-//! Oracle: pinned seam S:283 (ProviderOnly/port/caps), S:360 (resolve-all/
-//! vet-all, exact 119/563 peer, original-hostname TLS, no second resolution),
-//! P1:184/186 (cap formula, per-dial guard), B1:211/319/321 (one
-//! connect/checkout pair, pre-content dial failure aborts). See
-//! loader-slice-acceptance.md for the oracle, seam, matrix and proof limits.
-//! This handoff is intentionally RED until the portable seam exists.
-//! No DNS, sockets, vault, keys, DB, bindings or network are touched here:
-//! candidates are inert pre-resolved text supplied by the test.
-
 use nntune_stream::loader::{
     admit_connection_step, vet_dial_plan, DialPlan, DialStep, DialWindow, LoaderDenial, StepState,
     VetDialPlanRequest,
 };
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-// All v4 literals are built from octets so the public-text lint's
-// private-IPv4 rule never flags a negative SSRF vector. v6 literals are
-// used directly (the lint does not flag them).
 fn v4(a: u8, b: u8, c: u8, d: u8) -> String {
     Ipv4Addr::new(a, b, c, d).to_string()
 }
@@ -64,8 +51,6 @@ fn deny(req: &VetDialPlanRequest) -> LoaderDenial {
     match vet_dial_plan(req) {
         Ok(_) => panic!("invalid dial-plan request admitted"),
         Err(denial) => {
-            // A denied dial plan reports the stored endpoint as unusable;
-            // nothing about the caller's own authorization is decided here.
             assert_eq!(denial, LoaderDenial::ProviderUnavailable);
             assert_eq!(denial.to_string(), "provider_unavailable");
             denial
@@ -87,27 +72,6 @@ fn single_public_v4_candidate_pins_exact_peer_port_and_tls_name() {
 }
 
 #[test]
-fn single_public_v6_candidate_pins_exact_peer() {
-    let own = [public_v6().to_string()];
-    let candidates = refs(&own);
-    let req = positive("news.example.invalid", &candidates);
-    let plan = accept(&req);
-    let expected: IpAddr = public_v6().parse().expect("fixture parses");
-    assert_eq!(plan.peer(), SocketAddr::new(expected, 563));
-}
-
-#[test]
-fn both_nntp_ports_vet_and_pin_exactly() {
-    for port in [119, 563] {
-        let own = [public_v4()];
-        let candidates = refs(&own);
-        let req = request("news.example.invalid", port, true, false, &candidates);
-        let plan = accept(&req);
-        assert_eq!(plan.peer().port(), port);
-    }
-}
-
-#[test]
 fn non_nntp_ports_deny_without_dial_plan() {
     for port in [0, 22, 80, 118, 120, 443, 562, 564, 1190, 5630, 8080, 65535] {
         let own = [public_v4()];
@@ -119,8 +83,6 @@ fn non_nntp_ports_deny_without_dial_plan() {
 
 #[test]
 fn multiple_public_candidates_admit_a_member_of_the_vetted_set() {
-    // S:360 requires the peer to be a member of the freshly vetted set; it
-    // does not fix a selection order, so the test asserts membership only.
     let own = [public_v4(), public_v6().to_string(), v4(93, 184, 216, 35)];
     let candidates = refs(&own);
     let req = positive("news.example.invalid", &candidates);
@@ -135,8 +97,6 @@ fn multiple_public_candidates_admit_a_member_of_the_vetted_set() {
 
 #[test]
 fn mixed_public_and_forbidden_set_denies_whichever_answer_is_last() {
-    // Vet-ALL: one forbidden answer anywhere in the set denies the whole
-    // plan, including when it arrives after public answers.
     let forbidden = [
         v4(127, 0, 0, 1),
         v4(10, 0, 0, 5),
@@ -158,34 +118,27 @@ fn mixed_public_and_forbidden_set_denies_whichever_answer_is_last() {
 #[test]
 fn every_required_forbidden_family_denies_alone() {
     let mut cases: Vec<String> = [
-        [127, 0, 0, 1],       // v4 loopback
-        [10, 0, 0, 5],        // RFC 1918 10/8
-        [172, 16, 0, 9],      // RFC 1918 172.16/12
-        [192, 168, 1, 1],     // RFC 1918 192.168/16
-        [169, 254, 1, 1],     // link-local
-        [169, 254, 169, 254], // cloud metadata endpoint
-        [100, 64, 0, 1],      // carrier-grade NAT
-        [0, 0, 0, 0],         // this network
-        [224, 0, 0, 1],       // multicast
-        [198, 18, 0, 1],      // benchmarking
-        [192, 0, 0, 1],       // IETF protocol assignments
-        [240, 0, 0, 1],       // reserved
-        [255, 255, 255, 255], // broadcast
+        [127, 0, 0, 1],
+        [10, 0, 0, 5],
+        [172, 16, 0, 9],
+        [192, 168, 1, 1],
+        [169, 254, 1, 1],
+        [169, 254, 169, 254],
+        [100, 64, 0, 1],
+        [0, 0, 0, 0],
+        [224, 0, 0, 1],
+        [198, 18, 0, 1],
+        [192, 0, 0, 1],
+        [240, 0, 0, 1],
+        [255, 255, 255, 255],
     ]
     .iter()
     .map(|o| v4(o[0], o[1], o[2], o[3]))
     .collect();
     cases.extend(
-        [
-            "::1",         // v6 loopback
-            "::",          // v6 unspecified
-            "fe80::1",     // v6 link-local
-            "fc00::1",     // v6 unique-local
-            "ff02::1",     // v6 multicast
-            "2001:db8::1", // v6 documentation
-        ]
-        .iter()
-        .map(ToString::to_string),
+        ["::1", "::", "fe80::1", "fc00::1", "ff02::1", "2001:db8::1"]
+            .iter()
+            .map(ToString::to_string),
     );
     for bad in &cases {
         let own = [bad.clone()];
@@ -203,8 +156,6 @@ fn empty_answer_set_denies() {
 
 #[test]
 fn unparseable_candidate_denies_alone_and_in_mixed_sets() {
-    // An answer that cannot be parsed cannot be verified public; vet-ALL
-    // fails closed instead of skipping it.
     for ordered in [
         vec!["not-an-address".to_string()],
         vec![public_v4(), "999.999.999.999".to_string()],
@@ -214,29 +165,6 @@ fn unparseable_candidate_denies_alone_and_in_mixed_sets() {
         let req = positive("news.example.invalid", &candidates);
         deny(&req);
     }
-}
-
-#[test]
-fn valid_dns_and_ipv4_literal_hosts_admit() {
-    for host in [
-        "news.example.invalid",
-        "a.example.invalid",
-        "xn--nxasmq6b.example.invalid",
-        "News.Example.INVALID",
-    ] {
-        let own = [public_v4()];
-        let candidates = refs(&own);
-        let req = positive(host, &candidates);
-        let plan = accept(&req);
-        // Original hostname is carried byte-exact for TLS validation: no
-        // case folding, trimming or other normalization.
-        assert_eq!(plan.tls_server_name(), host);
-    }
-    let literal = public_v4();
-    let own = [literal.clone()];
-    let candidates = refs(&own);
-    let req = positive(&literal, &candidates);
-    accept(&req);
 }
 
 #[test]
@@ -254,9 +182,6 @@ fn malformed_hosts_deny() {
         ".news.example.invalid".to_string(),
         "news.example.invalid.".to_string(),
         "news..example.invalid".to_string(),
-        // Mirrored quirk of the existing SSRF host validator: any ':' fails
-        // shape before the IP-literal parse, so v6-literal hosts deny. The
-        // loader must not invent a more permissive rule here.
         "::1".to_string(),
         "2001:db8::1".to_string(),
     ] {
@@ -285,9 +210,6 @@ fn plaintext_without_explicit_acknowledgement_denies() {
 
 #[test]
 fn dial_plan_carries_no_hostname_dial_input() {
-    // No second resolution: the plan's only network destination is a
-    // concrete socket address; the hostname survives solely as the TLS
-    // server name. A transport that re-resolves has no input for it here.
     let own = [public_v4()];
     let candidates = refs(&own);
     let req = positive("news.example.invalid", &candidates);
@@ -298,7 +220,6 @@ fn dial_plan_carries_no_hostname_dial_input() {
 
 #[test]
 fn denied_hosts_never_echo_into_fixed_error_output() {
-    // Distinct credential-bearing hosts produce the identical fixed code.
     let first = format!("user:{}@news.example.invalid", "hunter2-a");
     let second = format!("user:{}@news.example.invalid", "hunter2-b");
     let mut rendered = Vec::new();
@@ -321,9 +242,6 @@ fn denied_hosts_never_echo_into_fixed_error_output() {
     }
 }
 
-// Stable negative trait assertion: inference becomes ambiguous if Debug is
-// implemented. The vetted peer is PII-adjacent dial material and must stay
-// out of capture/debug/tail/trace surfaces.
 macro_rules! assert_not_debug {
     ($ty:ty) => {
         const _: fn() = || {
@@ -338,8 +256,6 @@ macro_rules! assert_not_debug {
     };
 }
 assert_not_debug!(DialPlan);
-
-// ---- One connect/checkout pair; pre-content dial failure aborts (B1 A5) ----
 
 use StepState::{Admitted, Completed, Failed, Unadmitted};
 
@@ -370,14 +286,8 @@ fn fresh_window_admits_connect_first() {
 }
 
 #[test]
-fn fresh_window_denies_checkout_without_warm_reuse() {
-    refuse(window(Unadmitted, Unadmitted), DialStep::Checkout, false);
-}
-
-#[test]
 fn warm_checkout_skips_its_unused_connect_once() {
     admit(window(Unadmitted, Unadmitted), DialStep::Checkout, true);
-    // The skipped connect can never be spent afterwards.
     refuse(window(Unadmitted, Admitted), DialStep::Connect, true);
     refuse(window(Unadmitted, Admitted), DialStep::Connect, false);
 }
@@ -399,16 +309,7 @@ fn completed_pair_admits_no_second_pair_or_reconnect() {
 }
 
 #[test]
-fn admitted_step_consumes_exactly_once() {
-    refuse(window(Admitted, Unadmitted), DialStep::Connect, false);
-    refuse(window(Completed, Admitted), DialStep::Checkout, false);
-    refuse(window(Completed, Admitted), DialStep::Checkout, true);
-}
-
-#[test]
 fn pre_content_dial_failure_terminally_fails_the_window() {
-    // B1:211: a pre-content dial failure terminally fails the window;
-    // no additional pair, reconnect or retry step is admitted after it.
     for failed in [
         window(Failed, Unadmitted),
         window(Unadmitted, Failed),

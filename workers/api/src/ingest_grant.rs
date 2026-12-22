@@ -1,58 +1,26 @@
-//! Caller grants for the `ingest` Worker (TWO-331).
-//!
-//! Every `/v1/ingest/*` route requires `Authorization: Bearer <grant>`
-//! (`workers/ingest/src/caller_auth.rs`). This Worker authenticates the
-//! session and mints the grant for the session user only; ingest acts on
-//! the grant's signed `user_id`, never a body field.
-//!
-//! Token shape (byte-exact with ingest's verifier):
-//! `v1.<hex(payload)>.<hex(hmac-sha256(payload_hex))>` where the payload is
-//! `user_id|ingest:write|exp_unix`, keyed with the [`CALLER_SECRET_VAR`]
-//! Worker secret, which is provisioned with the same value on both
-//! Workers. Lifetimes clamp to [`MAX_GRANT_TTL`], mirroring the stream
-//! play grant's `issue_at`. Both crates pin the shared vectors in
-//! `fixtures/ingest-caller-grant/vectors.json`.
-//!
-//! Minting requires a configured secret, a valid user id, an accepted
-//! scope and an expiry strictly after issuance.
-
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Worker secret shared with the `ingest` Worker
-/// (`wrangler secret put INGEST_CALLER_SECRET` on both; never a `[vars]`
-/// entry).
 pub const CALLER_SECRET_VAR: &str = "INGEST_CALLER_SECRET";
 
-/// Minimum secret length in bytes; ingest refuses every caller below it.
 pub const MIN_SECRET_BYTES: usize = 32;
 
-/// The scope accepted by the standard ingest routes.
 pub const INGEST_WRITE_SCOPE: &str = "ingest:write";
 
-/// The separate scope accepted by the admin review retry route.
 const INGEST_REVIEW_RETRY_SCOPE: &str = "ingest:review:retry";
 
-/// Maximum grant lifetime: 15 minutes, matching ingest's verifier cap.
 pub const MAX_GRANT_TTL: u64 = 900;
 
-/// Why no grant was minted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MintError {
-    /// The secret is absent or shorter than [`MIN_SECRET_BYTES`].
     NotConfigured,
-    /// The user id is empty, over 128 bytes, or contains `:`, `|` or NUL.
     InvalidUser,
-    /// The scope is outside this signer's allowlist.
     InvalidScope,
-    /// The grant would already be expired at issuance.
     InvalidLifetime,
 }
 
-/// Mint an `ingest:write` grant for `user_id`, valid for up to
-/// `min(ttl_secs, MAX_GRANT_TTL)` seconds from `now_unix` (saturating).
 pub fn issue_at(
     user_id: &str,
     now_unix: u64,
@@ -62,7 +30,6 @@ pub fn issue_at(
     issue_scoped_at(user_id, INGEST_WRITE_SCOPE, now_unix, ttl_secs, secret)
 }
 
-/// The caller must select a fixed, server-owned scope.
 pub(crate) fn issue_scoped_at(
     user_id: &str,
     scope: &str,
@@ -91,13 +58,10 @@ pub(crate) fn issue_scoped_at(
     Ok(format!("v1.{payload_hex}.{}", hex_encode(&sig)))
 }
 
-/// The `Authorization` header value for an ingest call.
 pub fn bearer(grant: &str) -> String {
     format!("Bearer {grant}")
 }
 
-/// Ingest's `validate_user_id`, plus `|` (the payload separator, which
-/// ingest's parser rejects as malformed).
 fn valid_user_id(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= 128

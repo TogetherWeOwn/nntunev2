@@ -1,5 +1,3 @@
-"""Every link name the MB Worker's art lookup reads must reach the mirror."""
-
 import re
 import sys
 import unittest

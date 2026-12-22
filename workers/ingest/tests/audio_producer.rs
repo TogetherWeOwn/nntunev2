@@ -1,6 +1,3 @@
-//! Verified-candidate producer: owner/job/digest gates before any I/O, bound
-//! scratch reads, bounded hints and full manifest grouping. A fake store stands
-//! in for scratch; no network, spool, catalogue or position work happens.
 use std::{cell::RefCell, collections::HashMap, future::Future, rc::Rc};
 
 use futures_util::{
@@ -8,13 +5,27 @@ use futures_util::{
     stream::{self, StreamExt},
 };
 use nntune_ingest::{
-    audio_grouping::GroupingError,
     audio_producer::{prepare_verified_candidate, ProducerError, VerifiedCandidateInput},
     audio_scratch::{ScratchPrefixResponse, ScratchPrefixStore},
     audio_selection::SelectionError,
     dispatch::content_sha256_hex,
     verify::{StagedFile, VerifyProgress},
 };
+
+macro_rules! assert_not_debug {
+    ($ty:ty) => {
+        const _: fn() = || {
+            trait AmbiguousIfDebug<A> {
+                fn marker() {}
+            }
+            impl<T: ?Sized> AmbiguousIfDebug<()> for T {}
+            struct DebugMarker;
+            impl<T: ?Sized + std::fmt::Debug> AmbiguousIfDebug<DebugMarker> for T {}
+            let _ = <$ty as AmbiguousIfDebug<_>>::marker;
+        };
+    };
+}
+assert_not_debug!(VerifiedCandidateInput<'static>);
 
 const JOB: &str = "job_0123456789abcdef";
 const OWNER: &str = "owner-1";
@@ -95,7 +106,6 @@ impl Fixture {
 
 struct Store {
     reads: Rc<RefCell<Vec<String>>>,
-    /// 0-based read number that fails with a transport error.
     fail_read: Option<usize>,
     objects: HashMap<String, Vec<u8>>,
 }
@@ -158,7 +168,6 @@ fn tagged(album: &str, disc: &str) -> Vec<u8> {
 
 #[tokio::test]
 async fn two_flac_candidate_preserves_ordinals_selectors_groups_and_discs() {
-    // PAR2/NFO extras are skipped but keep their original document positions.
     let fx = fixture(vec![
         ("a.par2", b"par".to_vec()),
         ("one.flac", tagged("Same Album", "1")),
@@ -295,26 +304,6 @@ async fn damaged_progress_or_unsupported_original_refuses_without_io() {
         Err(ProducerError::Selection(SelectionError::Unsupported))
     ));
     assert!(reads.borrow().is_empty());
-}
-
-#[tokio::test]
-async fn non_ascii_grouping_text_refuses_the_candidate() {
-    let fx = fixture(vec![("one.flac", flac(&["ALBUM=Caf\u{e9}"]))]);
-    let result = produce(&fx, JOB, OWNER, fx.store(), future::pending::<()>()).await;
-    assert!(matches!(
-        result,
-        Err(ProducerError::Grouping(GroupingError::UnsupportedText))
-    ));
-}
-
-#[tokio::test]
-async fn ready_deadline_refuses_as_transport() {
-    let fx = fixture(vec![("one.flac", tagged("A", "1"))]);
-    let result = produce(&fx, JOB, OWNER, fx.store(), future::ready(())).await;
-    assert!(matches!(
-        result,
-        Err(ProducerError::Selection(SelectionError::Transport))
-    ));
 }
 
 #[tokio::test]

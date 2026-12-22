@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { fixtureCookie, hasFixtureSession, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 // The headless shell cannot restore this document. Use full Chromium's headless
 // mode and remove Playwright's default flag that disables the back/forward cache.
@@ -45,7 +46,7 @@ test('Back after sign-out restores Library offline without private playback', as
 	const libraryUrl = origin + library.path;
 	await fixture.signIn();
 	await page.goto(libraryUrl);
-	await rows.filter({ hasText: track.title }).locator(library.select).click();
+	await queueSong(rows.filter({ hasText: track.title }));
 	await expect(queue).toHaveText(new RegExp(track.title));
 	await transport.getByRole('button', { name: 'Play', exact: true }).click();
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0.2)).toBe(true);
@@ -55,7 +56,6 @@ test('Back after sign-out restores Library offline without private playback', as
 	expect(playRequests).toContain(player.plays);
 	expect(playRequests).toContain(mediaPath);
 
-	// This listener and its original decoder only exist in the visited Library document.
 	await audio.evaluate((decoder: HTMLAudioElement, protectedContent) => {
 		const marker = document.documentElement.dataset;
 		const markPlayback = (event: Event) => { marker.historyPlayback = event.type; };
@@ -87,8 +87,7 @@ test('Back after sign-out restores Library offline without private playback', as
 	await expect(page).toHaveURL(libraryUrl);
 	const html = page.locator('html');
 	await expect(html, 'Back must restore the same Library document from the browser cache').toHaveAttribute('data-history-restored', 'true');
-	// The restored document can retain a stale navigator.onLine value. Check the
-	// actual network boundary using an uncached request to the loopback server.
+	// The restored document can retain a stale navigator.onLine value.
 	const [offlineProbe] = await Promise.all([
 		page.waitForEvent('requestfailed', { predicate: (request) => request.url() === `${origin}/api/build`, timeout: 5_000 }),
 		page.evaluate(() => fetch('/api/build', { cache: 'no-store' }).catch(() => null))

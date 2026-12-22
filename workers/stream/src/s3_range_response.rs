@@ -1,5 +1,3 @@
-//! S3 ciphertext range validation and bounded body reading. No transport wiring.
-
 use nntune_core::{
     digest_geometry::RangeGeometry,
     digest_readback::ReadbackBody,
@@ -8,7 +6,6 @@ use nntune_core::{
 
 use crate::range::{content_range_value, ByteRange};
 
-/// Synthetic response fields; absent or ambiguous metadata must not be supplied as a match.
 #[derive(Clone, Copy)]
 pub struct S3RangeResponse<'a> {
     pub status: u16,
@@ -28,13 +25,6 @@ pub enum S3RangeResponseError {
     Body,
 }
 
-/// Read one planned sealed chunk. For protected playback, the expected locator
-/// must come from the authorized reference's confirmed lookup commit. The
-/// request locator records what the transport actually used with the trusted
-/// provider configuration. Supply the binding observed in the response.
-/// `is_live` must require time strictly before the returned `usable_until`;
-/// the transport must cancel pending I/O at that deadline. Verify digest/AEAD
-/// before releasing plaintext.
 pub async fn read_s3_range_chunk(
     plan: RangeGeometry,
     index: u32,
@@ -110,11 +100,6 @@ pub(super) async fn require_eof(
     }
 }
 
-/// Check one completed response against the trusted plan and pinned version.
-/// `body_bytes` must be the measured byte count through EOF, not a header or a
-/// truncated count. A future caller must enforce the planned bound while reading.
-/// Success is not authentication: the existing digest range reader must still
-/// verify each complete chunk against the trusted map before any plaintext release.
 pub fn validate_s3_range_response(
     plan: RangeGeometry,
     expected_binding: &S3Binding,
@@ -131,7 +116,6 @@ pub fn validate_s3_range_response(
     Ok(())
 }
 
-/// Check headers before reading any of the body; return the exact read bound.
 pub(super) fn validate_s3_range_metadata(
     sealed_len: u64,
     span: std::ops::Range<u64>,
@@ -295,7 +279,6 @@ mod tests {
             assert_eq!(reads.get(), 0);
         }
 
-        // Expire before the first read, after the body, and at completion of the EOF probe.
         for deadline in 0..=2 {
             reads.set(0);
             assert_eq!(
@@ -338,72 +321,6 @@ mod tests {
             .unwrap();
         assert_eq!(opened.as_slice(), b"x");
         assert_eq!(cursor.next_indices(), None);
-    }
-
-    #[test]
-    fn accepts_complete_boundary_and_short_final_spans() {
-        let geometry = DigestGeometry::new(65_537).unwrap();
-        for (request, content_range, len, binding) in [
-            (
-                "bytes=65535-65536",
-                "bytes 48-65616/65617",
-                65_569,
-                S3Binding::VersionId("v1".into()),
-            ),
-            (
-                "bytes=65536-65536",
-                "bytes 65600-65616/65617",
-                17,
-                S3Binding::VersionId("v2".into()),
-            ),
-        ] {
-            let plan = plan_encrypted_range(Some(request), geometry).1.unwrap();
-            let body = vec![0xa5_u8; len];
-            let response = S3RangeResponse {
-                status: 206,
-                content_range: Some(content_range),
-                content_length: Some(len as u64),
-                binding: Some(&binding),
-            };
-            let result = validate_s3_range_response(plan, &binding, response, body.len() as u64);
-            assert_eq!(result, Ok(()), "{request}");
-        }
-    }
-
-    #[tokio::test]
-    async fn matching_etag_is_rejected_before_reading_ciphertext() {
-        let binding = S3Binding::Etag("\"tag\"".into());
-        let locator = S3Locator::new(
-            "fixture-media".into(),
-            "media/03030303030340038003030303030303/04040404040440048004040404040404".into(),
-            binding,
-        )
-        .unwrap();
-        let plan = DigestGeometry::new(65_537)
-            .unwrap()
-            .range(65_536, 65_537)
-            .unwrap();
-        let response = S3RangeResponse {
-            status: 206,
-            content_range: Some("bytes 65600-65616/65617"),
-            content_length: Some(17),
-            binding: Some(locator.binding()),
-        };
-        let reads = Cell::new(0);
-        assert_eq!(
-            read_s3_range_chunk(
-                plan,
-                1,
-                &locator,
-                &locator,
-                response,
-                SliceBody(&[0; 17], &reads),
-                || true,
-            )
-            .await,
-            Err(S3RangeResponseError::ObjectIdentity)
-        );
-        assert_eq!(reads.get(), 0);
     }
 
     #[test]

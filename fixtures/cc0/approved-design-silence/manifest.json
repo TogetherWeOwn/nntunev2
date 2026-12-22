@@ -1,0 +1,12 @@
+{
+  "license": "CC0-1.0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source": "Original silence generated with FFmpeg anullsrc at 8 kHz mono for 272 seconds.",
+  "tracks": [
+    {
+      "file": "silence.flac",
+      "bytes": 55228,
+      "sha256": "2ad87643b24e150037e85a952f44c9579f52dd1d12360b0ce4f80cc0c523f487"
+    }
+  ]
+}

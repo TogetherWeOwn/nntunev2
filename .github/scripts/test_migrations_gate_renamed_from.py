@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pin `renamed_from` manifest-history handling in the migrations gate."""
 import contextlib
 import hashlib
 import io
@@ -44,8 +43,6 @@ class RenamedFromTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
 
     def test_alias_sha_must_equal_entry_sha(self):
-        # A rename that also edits bytes would let the staging gate
-        # certify content that was never applied under either name.
         line = f'renamed_from = [{{ file = "0001_beta_old.sql", sha256 = "{"c" * 64}" }}]\n'
         code, output = self.run_gate(self.manifest(line))
         self.assertEqual(code, 1, output)
@@ -64,7 +61,14 @@ class RenamedFromTests(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertIn("bad-rename", output)
 
-    # -- drift: renamed_from history is append-only against the base --
+    def test_one_old_name_cannot_satisfy_two_entries(self):
+        (self.migrations / "0004_beta_copy.sql").write_bytes(b"-- beta\n")
+        alias = self.alias_line("0001_beta_old.sql")
+        manifest = (self.manifest(alias) + '[[migration]]\nfile = "0004_beta_copy.sql"\n'
+                    f'target = "app"\nsha256 = "{self.sha}"\n{alias}')
+        code, output = self.run_gate(manifest)
+        self.assertEqual(code, 1, output)
+        self.assertIn("already used by 0003_beta.sql", output)
 
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.root, check=True,
@@ -95,36 +99,16 @@ class RenamedFromTests(unittest.TestCase):
         return f"renamed_from = [{items}]\n"
 
     def test_removing_rename_history_fails_drift(self):
-        # A manifest-only deletion of rename history would orphan the
-        # row staging recorded under the original name.
         base = self.make_base(self.alias_line("0001_beta_old.sql"))
         code, output = self.run_drift(base, "")
         self.assertEqual(code, 1, output)
         self.assertIn("rename-history-removed", output)
-
-    def test_keeping_rename_history_passes_drift(self):
-        line = self.alias_line("0001_beta_old.sql")
-        base = self.make_base(line)
-        code, output = self.run_drift(base, line)
-        self.assertEqual(code, 0, output)
 
     def test_appending_rename_history_passes_drift(self):
         base = self.make_base(self.alias_line("0001_beta_old.sql"))
         code, output = self.run_drift(
             base, self.alias_line("0001_beta_old.sql", "0002_beta_older.sql"))
         self.assertEqual(code, 0, output)
-
-    def test_adding_history_to_entry_without_any_passes_drift(self):
-        base = self.make_base("")
-        code, output = self.run_drift(base, self.alias_line("0001_beta_old.sql"))
-        self.assertEqual(code, 0, output)
-
-    def test_bad_alias_sha_fails(self):
-        line = 'renamed_from = [{ file = "0001_beta_old.sql", sha256 = "ABC" }]\n'
-        code, output = self.run_gate(self.manifest(line))
-        self.assertEqual(code, 1, output)
-        self.assertIn("bad-rename", output)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,3 @@
-//! Unmounted transaction for one verified occurrence in the shared catalogue.
-//! The S3 source table and the locator schema are currently rehearsal-only.
-
 use nntune_core::{digest_geometry::DigestGeometry, s3_locator::S3Locator};
 use tokio_postgres::{
     types::{ToSql, Type},
@@ -13,10 +10,8 @@ use crate::{
     track_writers::{validate_track_row, TrackRow},
 };
 
-pub(crate) const MAX_TRACK_TITLE_BYTES: usize = 4096;
+pub const MAX_TRACK_TITLE_BYTES: usize = 4096;
 
-/// Trusted handoff binding an already authorized, verified job to the
-/// matched occurrence and the exact object that backed the match.
 pub struct VerifiedOccurrence<'a> {
     pub job_id: &'a str,
     pub owner_id: &'a str,
@@ -24,8 +19,6 @@ pub struct VerifiedOccurrence<'a> {
     pub track: TrackRow<'a>,
 }
 
-/// Exact committed publisher result. The store cross-checks its immutable
-/// identities against the winner, locator and ordered receipt pins.
 #[derive(Clone, Copy)]
 pub struct PublishedObject<'a> {
     pub intent: &'a CandidateIntent,
@@ -36,7 +29,6 @@ pub struct PublishedObject<'a> {
 }
 
 impl PublishedObject<'_> {
-    /// Validate receipt shape before SQL checks the durable pins and custody.
     pub fn version_pin(&self) -> Result<&str, PublicationError> {
         let Some(version) = self.locator.binding().storage_pin() else {
             return Err(PublicationError::Refused);
@@ -68,11 +60,6 @@ pub enum PublicationError {
     Indeterminate,
 }
 
-/// Stage a canonical track and its current S3 binding, returning the local
-/// track UUID on first publication, replacement or exact replay. Use trusted
-/// evidence in a bounded READ COMMITTED transaction for one occurrence.
-/// Commit before using the ID and roll back on cancellation or uncertainty.
-/// Live use also requires an authorized storage reference for retention.
 pub async fn stage(
     tx: &mut Transaction<'_>,
     matched: &VerifiedOccurrence<'_>,
@@ -81,15 +68,33 @@ pub async fn stage(
     stage_with_duration(tx, matched, result, None).await
 }
 
-/// When authenticated FLAC readback measured a duration, a fresh canonical row
-/// stores it and an existing row must have the same measured value. A legacy
-/// row with no duration requires separate reconciliation of the shared track.
-/// Refuse a measured duration that does not fit the catalogue column.
 pub async fn stage_with_duration(
     tx: &mut Transaction<'_>,
     matched: &VerifiedOccurrence<'_>,
     result: &PublishedObject<'_>,
     duration_ms: Option<u64>,
+) -> Result<String, PublicationError> {
+    stage_row(tx, matched, result, duration_ms, TRACK).await
+}
+
+pub async fn stage_before_owner_fence(
+    tx: &mut Transaction<'_>,
+    matched: &VerifiedOccurrence<'_>,
+    result: &PublishedObject<'_>,
+    duration_ms: Option<u64>,
+) -> Result<String, PublicationError> {
+    let sql = TRACK.replacen(" FOR SHARE) owner", ") owner", 1);
+    stage_row(tx, matched, result, duration_ms, &sql).await
+}
+
+const TRACK: &str = include_str!("catalogue_publication/track.sql");
+
+async fn stage_row(
+    tx: &mut Transaction<'_>,
+    matched: &VerifiedOccurrence<'_>,
+    result: &PublishedObject<'_>,
+    duration_ms: Option<u64>,
+    track_sql: &str,
 ) -> Result<String, PublicationError> {
     use PublicationError::Refused;
     let duration_ms = duration_ms
@@ -130,10 +135,7 @@ pub async fn stage_with_duration(
     let savepoint = tx.transaction().await?;
     let staged = async {
         let job = savepoint
-            .query_typed_opt(
-                include_str!("catalogue_publication/track.sql"),
-                &track_params,
-            )
+            .query_typed_opt(track_sql, &track_params)
             .await?
             .ok_or(Refused)?;
         let seq: i64 = job.get(0);

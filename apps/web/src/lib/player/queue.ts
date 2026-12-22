@@ -1,36 +1,27 @@
-/**
- * Playback queue: pure, immutable state transitions so the panel, the
- * transport buttons and the MediaSession handlers all share one model.
- * Explicit navigation clamps at both ends (no wrap). Natural completion
- * uses its own policy so repeat never traps a deliberate Next.
- */
-
 import { MAX_SERIALIZED_CHARS } from './localStateBounds.js';
 
 export interface Track {
 	id: string;
 	title: string;
-	/** Display title was synthesized from the id, not supplied as metadata. */
 	titleIsFallback?: boolean;
 	artist: string;
 	album?: string;
+	artistMbid?: string;
+	artistName?: string;
+	recordingMbid?: string;
 	streamUrl: string;
-	/** Null/missing artwork goes through the shared artwork fallback. */
 	artworkUrl?: string | null;
+	durationMs?: number;
+	suggestion?: Suggestion;
 }
+
+export type Suggestion = 'smart-shuffle' | 'autoplay';
 
 export interface QueueState {
 	tracks: Track[];
-	/** Index into `tracks`, or -1 when the queue is empty. */
 	currentIndex: number;
 }
 
-/**
- * Three-track fixture for the demo player and the queue smoke tests.
- * Track 1 keeps the plain `/api/demo/audio` URL (player-seek.spec.ts
- * asserts it verbatim) and deliberately has no artwork, so the shared
- * placeholder fallback is what renders and reaches MediaSession.
- */
 export const DEMO_TRACKS: Track[] = [
 	{
 		id: 'demo-track',
@@ -63,9 +54,13 @@ export function currentTrack(state: QueueState): Track | null {
 	return state.tracks[state.currentIndex] ?? null;
 }
 
-export function nextTrack(state: QueueState): QueueState {
-	if (state.currentIndex < 0 || state.currentIndex >= state.tracks.length - 1) return state;
-	return { ...state, currentIndex: state.currentIndex + 1 };
+export type SkipTrack = (track: Track) => boolean;
+const skipNone: SkipTrack = () => false;
+
+export function nextTrack(state: QueueState, skip: SkipTrack = skipNone): QueueState {
+	if (state.currentIndex < 0) return state;
+	const index = state.tracks.findIndex((track, i) => i > state.currentIndex && !skip(track));
+	return index < 0 ? state : { ...state, currentIndex: index };
 }
 
 export type RepeatMode = 'off' | 'one' | 'queue';
@@ -74,19 +69,17 @@ export interface NaturalEndContext {
 	repeat: RepeatMode;
 	radioActive: boolean;
 	continueRadio: boolean;
-	/** Playback intent before completion, not the native element's paused flag. */
 	playing: boolean;
 	validEnd: boolean;
 	sleepComplete: boolean;
+	skip?: SkipTrack;
 }
 
 export interface NaturalEndResult {
 	queue: QueueState;
-	/** `play` starts from zero; `radio` delegates to the existing radio pass. */
 	action: 'play' | 'stop' | 'radio' | 'ignore';
 }
 
-/** Natural completion may replay/wrap; explicit navigation remains clamped. */
 export function naturalEndPolicy(state: QueueState, context: NaturalEndContext): NaturalEndResult {
 	if (!context.validEnd || !context.playing || !currentTrack(state)) {
 		return { queue: state, action: 'ignore' };
@@ -94,17 +87,21 @@ export function naturalEndPolicy(state: QueueState, context: NaturalEndContext):
 	if (context.sleepComplete) return { queue: state, action: 'stop' };
 	if (context.radioActive) return { queue: state, action: 'radio' };
 	if (context.repeat === 'one') return { queue: state, action: 'play' };
-	const advanced = nextTrack(state);
+	const skip = context.skip ?? skipNone;
+	const advanced = nextTrack(state, skip);
 	if (advanced !== state) return { queue: advanced, action: 'play' };
 	if (context.repeat === 'queue') {
-		return { queue: selectTrack(state, 0), action: 'play' };
+		const first = state.tracks.findIndex((track) => !skip(track));
+		if (first >= 0) return { queue: selectTrack(state, first), action: 'play' };
 	}
 	return { queue: state, action: context.continueRadio ? 'radio' : 'stop' };
 }
 
-export function previousTrack(state: QueueState): QueueState {
-	if (state.currentIndex <= 0) return state;
-	return { ...state, currentIndex: state.currentIndex - 1 };
+export function previousTrack(state: QueueState, skip: SkipTrack = skipNone): QueueState {
+	for (let index = state.currentIndex - 1; index >= 0; index -= 1) {
+		if (!skip(state.tracks[index]!)) return { ...state, currentIndex: index };
+	}
+	return state;
 }
 
 export function selectTrack(state: QueueState, index: number): QueueState {
@@ -112,7 +109,6 @@ export function selectTrack(state: QueueState, index: number): QueueState {
 	return { ...state, currentIndex: index };
 }
 
-/** Append a track (by id, duplicates ignored). Never steals the current track. */
 export function addTrack(state: QueueState, track: Track): QueueState {
 	if (state.tracks.some((t) => t.id === track.id)) return state;
 	return {
@@ -121,12 +117,6 @@ export function addTrack(state: QueueState, track: Track): QueueState {
 	};
 }
 
-/**
- * Insert a known set of tracks before a stable queue id (null = end).
- * Existing slots keep their metadata; repeated ids move once, in input order.
- * The current identity survives, including when it is one of the moved rows.
- * A stale destination or a destination inside the moving set is a no-op.
- */
 export function insertTracks(
 	state: QueueState,
 	incoming: readonly Track[],
@@ -153,7 +143,6 @@ export function insertTracks(
 	};
 }
 
-/** Place known tracks immediately after the current one, never moving current. */
 export function insertTracksNext(state: QueueState, incoming: readonly Track[]): QueueState {
 	const currentId = currentTrack(state)?.id;
 	const tracks = incoming.filter((track) => track.id !== currentId);
@@ -167,10 +156,6 @@ export function clearQueue(state: QueueState): QueueState {
 	return { tracks: [], currentIndex: -1 };
 }
 
-/**
- * Move the track at `from` to `to`. The current *track* (not the slot)
- * stays current, so reordering never restarts or skips playback.
- */
 export function moveTrack(state: QueueState, from: number, to: number): QueueState {
 	const len = state.tracks.length;
 	if (
@@ -194,7 +179,6 @@ export function moveTrack(state: QueueState, from: number, to: number): QueueSta
 	};
 }
 
-/** Jump to either end without changing the current track or allocating on a no-op. */
 export function moveToTop(state: QueueState, index: number): QueueState {
 	return moveTrack(state, index, 0);
 }
@@ -203,7 +187,6 @@ export function moveToBottom(state: QueueState, index: number): QueueState {
 	return moveTrack(state, index, state.tracks.length - 1);
 }
 
-/** One-shot Fisher–Yates over the upcoming suffix; prefix/current stay fixed. */
 export function shuffleUpcoming(state: QueueState, random: () => number = Math.random): QueueState {
 	const start = state.currentIndex + 1;
 	if (state.currentIndex < 0 || state.tracks.length - start < 2) return state;
@@ -217,12 +200,6 @@ export function shuffleUpcoming(state: QueueState, random: () => number = Math.r
 	return { ...state, tracks };
 }
 
-/**
- * Remove the track at `index`. The current *track* (not the slot) stays
- * current: removing ahead of it shifts the index down, removing it advances
- * playback to the following track (or the new last track when the tail
- * played), and removing the only track empties the queue.
- */
 export function removeTrack(state: QueueState, index: number): QueueState {
 	const len = state.tracks.length;
 	if (!Number.isInteger(index) || index < 0 || index >= len) return state;
@@ -235,11 +212,6 @@ export function removeTrack(state: QueueState, index: number): QueueState {
 	return { tracks, currentIndex };
 }
 
-/**
- * Move the track at `index` to play immediately after the current track,
- * reusing `moveTrack` so the current track identity is preserved and the
- * track is never duplicated. A no-op on the current track itself.
- */
 export function playNext(state: QueueState, index: number): QueueState {
 	const len = state.tracks.length;
 	if (!Number.isInteger(index) || index < 0 || index >= len) return state;
@@ -248,13 +220,6 @@ export function playNext(state: QueueState, index: number): QueueState {
 	return moveTrack(state, index, to);
 }
 
-/**
- * Drop every track before the current one, keeping the current track and
- * everything after it in arranged order. The current *track* (not the
- * slot) stays current, so the index rewinds to 0. Queue-only edit: never
- * touches transport, position or providers. A no-op (same state) without
- * a valid in-range integer selection or when nothing precedes current.
- */
 export function keepCurrentAndUpcoming(state: QueueState): QueueState {
 	if (
 		!Number.isInteger(state.currentIndex) ||
@@ -266,13 +231,6 @@ export function keepCurrentAndUpcoming(state: QueueState): QueueState {
 	return { tracks: state.tracks.slice(state.currentIndex), currentIndex: 0 };
 }
 
-/**
- * Drop every track after the current one, keeping the prefix and the
- * current track in arranged order. The current track keeps its slot, so
- * the index is unchanged. Queue-only edit: never touches transport,
- * position or providers. A no-op (same state) without a valid in-range
- * integer selection or when nothing follows current.
- */
 export function clearUpcoming(state: QueueState): QueueState {
 	if (
 		!Number.isInteger(state.currentIndex) ||
@@ -287,7 +245,6 @@ export function clearUpcoming(state: QueueState): QueueState {
 	};
 }
 
-/** Keep display metadata on one line, including title/id fallbacks. */
 function exportField(value: string | null | undefined): string {
 	return (value ?? '').replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
 }
@@ -298,18 +255,15 @@ function exportLabel(track: Track): string {
 	return artist ? `${title} — ${artist}` : title;
 }
 
-/** Read-only export of the whole arranged queue, independent of selection. */
 export function formatQueueText(state: QueueState): string {
 	return state.tracks.map((track, index) => `${index + 1}. ${exportLabel(track)}`).join('\n');
 }
 
-/** Preserve identifier-shaped catalogue ids exactly; never turn an id into a URL or directive. */
 function exportTrackId(id: string): string {
 	if (!/^[\p{L}\p{N}_-]+$/u.test(id)) throw new Error('Cannot export an unsafe track id.');
 	return id;
 }
 
-/** Offline list of stable ids, deliberately not a playlist of stream URLs. */
 export function formatQueueM3U(state: QueueState): string {
 	return [
 		'#EXTM3U',
@@ -317,7 +271,6 @@ export function formatQueueM3U(state: QueueState): string {
 	].join('\n');
 }
 
-/** In-session persistence (sessionStorage): order + current track id only. */
 export function serializeQueue(state: QueueState): string {
 	return JSON.stringify({
 		orderIds: state.tracks.map((t) => t.id),
@@ -325,19 +278,10 @@ export function serializeQueue(state: QueueState): string {
 	});
 }
 
-/**
- * Rebuild a queue from `serializeQueue` output against the known track
- * catalogue. Anything unrecognizable falls back to the full catalogue
- * queue, except an explicitly cleared queue (empty `orderIds`), which
- * stays cleared. Repeated ids are unrecognizable too: the panel keys on
- * `track.id` and `moveTrack` locates the current track by id, so a
- * duplicate would break both.
- */
 export function restoreQueue(raw: string | null, catalogue: readonly Track[]): QueueState {
 	return (raw === null ? null : decodeQueue(raw, catalogue, { allowInvalidCurrentId: true })) ?? createQueue(catalogue);
 }
 
-/** Decode an arrangement without defaulting to the caller's whole catalogue. */
 export function decodeQueue(
 	raw: string, catalogue: readonly Track[], { allowInvalidCurrentId = false } = {}
 ): QueueState | null {

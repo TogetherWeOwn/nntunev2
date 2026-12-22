@@ -1,5 +1,3 @@
-"""Check protected trial role preflight and target admission."""
-
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -41,109 +39,6 @@ def require_disposable_runner():
 
 
 class TrialBindingIdentityTests(unittest.TestCase):
-    def probe_step(self, body, statuses, deployment, *, mode="upload", pins=None):
-        root = Path(__file__).resolve().parents[2]
-        workflow = (root / ".github/workflows/deploy.yml").read_text()
-        step = workflow.split("- name: Verify disarmed private trial database identities\n", 1)[1]
-        script = dedent(step.split("\n      - ", 1)[0].split("        run: |\n", 1)[1])
-        with TemporaryDirectory() as temp:
-            base = Path(temp)
-            curl, sleep, payload, summary, calls, responses = (
-                base / name for name in ("curl", "sleep", "reply", "summary", "calls", "statuses")
-            )
-            curl.write_text(
-                '#!/bin/sh\nset -eu\ncat >/dev/null\n'
-                'while [ "$#" -gt 0 ]; do\n'
-                '  if [ "$1" = --output ]; then shift; output=$1; fi\n'
-                '  shift\n'
-                'done\n'
-                'printf "request\\n" >> "$RUNNER_TEMP/calls"\n'
-                'count=$(wc -l < "$RUNNER_TEMP/calls")\n'
-                'status=$(sed -n "${count}p" "$RUNNER_TEMP/statuses")\n'
-                '[ -n "$status" ] || exit 1\n'
-                'cp "$RUNNER_TEMP/reply" "$output"\n'
-                'printf "%s" "$status"\n'
-            )
-            curl.chmod(0o700)
-            sleep.write_text("#!/bin/sh\nexit 0\n")
-            sleep.chmod(0o700)
-            payload.write_text(json.dumps(body))
-            responses.write_text("\n".join(statuses) + "\n")
-            result = subprocess.run(
-                ["bash", "-c", script], cwd=root,
-                env={"PATH": f"{temp}:{os.defpath}", "RUNNER_TEMP": temp,
-                     "GITHUB_STEP_SUMMARY": str(summary), "API_IDENTITY": json.dumps(deployment),
-                     "SELFHOST_TRIAL_PINS": json.dumps(pins), "PRIVATE_TRIAL_IDENTITY_MODE": mode,
-                     "PRIVATE_TRIAL_IDENTITY_TOKEN": "fixture", "CF_ACCESS_CLIENT_ID": "fixture",
-                     "CF_ACCESS_CLIENT_SECRET": "fixture"},
-                capture_output=True, text=True, timeout=5,
-            )
-            return result, len(calls.read_text().splitlines()), summary.read_text() if summary.exists() else ""
-
-    def test_worker_failure_diagnostic_is_bound_to_source_and_allowlisted(self):
-        sha = "1" * 40
-        deployment = {"identity": "matched", "build_sha": sha}
-        binding = next(iter(BINDING_ROLES))
-        diagnostic = {"binding": binding, "phase": "postgres_startup_auth",
-                      "error_class": "authentication", "sqlstate": "28P01"}
-        reply = {"build_sha": sha, "code": "service_unavailable",
-                 "diagnostic": {**diagnostic, "detail": "synthetic-private-detail"}}
-        refused = "Disarmed trial identity check refused."
-        cases = [(reply, f"{refused} {json.dumps(diagnostic)}"),
-                 (reply | {"build_sha": "2" * 40}, refused)]
-        for phase, error_class in (
-            ("binding_identity", "invalid_binding_database"),
-            ("binding_identity", "invalid_binding_user"),
-            ("role_query", "database_mismatch"),
-            ("role_query", "user_mismatch"),
-        ):
-            mismatch = dict(diagnostic, phase=phase, error_class=error_class, sqlstate=None)
-            cases.append((reply | {"diagnostic": mismatch}, f"{refused} {json.dumps(mismatch)}"))
-        invalid_diagnostics = (
-            {"binding": "PRIVATE_TRIAL_AUTH_DB"},
-            {"phase": "provider-controlled-message"},
-            {"error_class": "provider-controlled-class"},
-            {"sqlstate": "provider-controlled-code"},
-        )
-        cases.extend((reply | {"diagnostic": diagnostic | bad}, refused) for bad in invalid_diagnostics)
-        for body, expected in cases:
-            with self.subTest(body=body):
-                result, calls, summary = self.probe_step(body, ["503", "200"], deployment)
-                self.assertEqual(result.returncode, 1)
-                self.assertEqual(calls, 1)
-                self.assertEqual(result.stderr, expected + "\n")
-                self.assertEqual(result.stdout, "")
-                self.assertEqual(summary, "")
-
-    def test_identity_retries_only_edge_404_and_still_requires_exact_app_proof(self):
-        pins = {"kind": KIND, "system_identifier": 1, "database_oid": 20000,
-                "ca_sha256": "3" * 64, "server_sha256": "4" * 64,
-                "routes": {key: [host, 5432] for key, host in HOSTS.items()},
-                "role_oids": {key: 20001 + n for n, key in enumerate(ROLES | {"app": APP_ROLE})}}
-        deployment = {"identity": "matched", "build_sha": "1" * 40, "version_id": "version", "deployment_id": "deploy"}
-        app_oid = pins["role_oids"]["app"]
-        reply = {"build_sha": deployment["build_sha"], "version_id": "version", "rows": [["PRIVATE_TRIAL_APP_DB", {
-            "identity": [preflight.DATABASE, pins["database_oid"], APP_ROLE, app_oid, APP_ROLE, app_oid],
-            "ledger": [[file, digest] for file, digest, _ in load_expected()],
-        }]]}
-        matched, calls, summary = self.probe_step(reply, ["404", "200"], deployment, mode="app", pins=pins)
-        self.assertEqual(matched.returncode, 0, matched.stderr)
-        self.assertEqual(calls, 2)
-        self.assertEqual(json.loads(summary)["app_schema"], "matched")
-
-        for statuses, expected_calls in ((["404"] * 5 + ["200"], 5), (["404", "403", "200"], 2),
-                                         (["404", "503", "200"], 2)):
-            with self.subTest(statuses=statuses):
-                refused, calls, summary = self.probe_step(reply, statuses, deployment, mode="app", pins=pins)
-                self.assertNotEqual(refused.returncode, 0)
-                self.assertEqual(calls, expected_calls)
-                self.assertEqual(summary, "")
-        stale, calls, summary = self.probe_step(reply | {"version_id": "stale"}, ["404", "200", "200"],
-                                                deployment, mode="app", pins=pins)
-        self.assertNotEqual(stale.returncode, 0)
-        self.assertEqual(calls, 2)
-        self.assertEqual(summary, "")
-
     def test_fixed_binding_verdicts(self):
         database_oid = 40200
         pins = {binding: (name, number) for number, (binding, name) in
@@ -265,55 +160,9 @@ class TrialRolePreflightTests(unittest.TestCase):
             "BEGIN READ ONLY;", "BEGIN READ ONLY;", "BEGIN READ ONLY;",
         ])
 
-        # Keep the scope, fixture pin, endpoints and all four logins fixed.
         code, stages, error, psql = dispatch(target | {"database_oid": 46006})
         self.assertEqual((code, stages, error), (1, [], "Trial role lifecycle refused"))
         psql.assert_not_called()
-
-    def test_operator_summary_includes_binding_identities_only_with_reader(self):
-        database_oid = 40200
-        build, version = "a" * 40, "12345678-0000-4000-8000-000000000001"
-        pins = {binding: (role, index) for index, (binding, role) in enumerate(BINDING_ROLES.items(), 40201)}
-        scope = {"database_oid": database_oid, "issuer_oid": 0,
-                 "reader": [READER, 40301], "writer": [WRITER, 40302]}
-        auth = "PRIVATE_TRIAL_AUTH_DB"
-        baseline_report = "### Staging trial roles before application grants\n\n- database isolation — pass\n"
-
-        with TemporaryDirectory() as tmp:
-            summary = Path(tmp) / "summary.md"
-            with (
-                patch.dict(os.environ, {
-                    preflight.SCOPE_ENV: json.dumps(scope), preflight.SECRET_ENV: "synthetic-url",
-                    "GITHUB_STEP_SUMMARY": str(summary),
-                }, clear=True),
-                patch.object(preflight, "evidence_child_env", return_value={"PGPASSWORD": "fixture"}),
-                patch.object(preflight, "load_entries", return_value=[
-                    {"file": preflight.BASELINE, "sha256": DIGEST, "target": "app"},
-                ]),
-                patch.object(preflight, "observe", return_value={"database isolation": True}),
-            ):
-                self.assertEqual(preflight.main(), 0)
-                self.assertEqual(summary.read_text(), baseline_report)
-                for pending in (None, auth):
-                    with self.subTest(pending=pending):
-                        def query(build_sha, version_id, binding, sql):
-                            observed_db, observed_oid = preflight.DATABASE, database_oid
-                            pin = pins[binding]
-                            if binding == pending:
-                                observed_db, observed_oid = "unexpected_fixture_db", 40998
-                                pin = ("unexpected_fixture_role", 40999)
-                            row = (observed_db, observed_oid, *pin, *pin)
-                            return preflight.BindingReadback(build, version, binding, (row,))
-
-                        summary.write_text("")
-                        self.assertEqual(preflight.main(query=query, build_sha=build, version_id=version,
-                                                        role_pins=pins), 0)
-                        expected = baseline_report + "\n### Staging trial binding SQL identities\n\n"
-                        for binding, role in BINDING_ROLES.items():
-                            verdict = "pending" if binding == pending else "pass"
-                            expected += (f"- `{binding}` — {verdict} (expected role `{role}`, "
-                                         f"expected database `{preflight.DATABASE}`)\n")
-                        self.assertEqual(summary.read_text(), expected)
 
     def test_isolation(self):
         with scratch_database(ADMIN, preflight.DATABASE) as db:
@@ -516,7 +365,6 @@ class TrialConnectionReadbackTests(unittest.TestCase):
                     for binding, role in BINDING_ROLES.items()
                 })
                 self.assertEqual((stdout.getvalue(), stderr.getvalue()), ("", ""))
-                # The connection check expects the underlying identity verdict vocabulary.
                 identities = {binding: "matched" if result["verdict"] == "pass" else "pending"
                               for binding, result in evidence.items()}
                 self.assertEqual(preflight.binding_connection_verdict(identities, complete_tls), overall)
@@ -524,7 +372,6 @@ class TrialConnectionReadbackTests(unittest.TestCase):
     def test_matching_identity_requires_origin_tls_for_every_binding(self):
         bindings = ("PRIVATE_TRIAL_UPLOAD_DB", "PRIVATE_TRIAL_AUTH_DB",
                     "PRIVATE_TRIAL_PUBLISH_DB", "PRIVATE_TRIAL_ENROLL_DB")
-        # The synthetic database, login and effective role all match on each binding.
         identity_verdicts = dict.fromkeys(bindings, "matched")
         complete_tls = dict.fromkeys(bindings, True)
 

@@ -1,5 +1,3 @@
-//! Kofra's storage pin binds an application address to observed S3 metadata.
-
 use crate::s3_signing::encode_query_value;
 
 #[derive(Clone, Copy)]

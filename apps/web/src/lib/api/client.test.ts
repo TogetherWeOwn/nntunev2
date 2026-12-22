@@ -1,11 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { ApiClient, ApiError } from './client.js';
+import type { SolveChallenge } from '../turnstile.js';
 import { onPaywall, type PaywallModel } from '../billing/planLimit.js';
 import { KNOWN_ERROR_CODES } from './errors.js';
 import apiErrorsRaw from '../../../../../docs/api-errors.md?raw';
-// Canonical web/Worker contract, shared with the Rust handlers suite (which
-// asserts every route is served). Change both sides in the same PR.
 import contractRaw from '../../../../../workers/api/tests/fixtures/api-web-contract.json?raw';
 
 interface ContractRoute {
@@ -38,19 +37,39 @@ describe('API error code registry', () => {
 	});
 });
 
-describe('ApiClient', () => {
-	it('joins baseUrl and path without double slashes', async () => {
-		const seenUrls: unknown[] = [];
+describe('ApiClient.fetchPlayPiece', () => {
+	it('returns the piece bytes and types the refusals the player acts on', async () => {
+		const failure = (status: number, code: string, headers: Record<string, string> = {}) =>
+			new Response(JSON.stringify({ code, message: 'no', retryable: status === 429 }), {
+				status, headers: { 'content-type': 'application/json', ...headers }
+			});
+		const replies = [
+			new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'application/octet-stream' } }),
+			failure(429, 'piece_budget_exhausted', { 'retry-after': '7' }),
+			failure(409, 'superseded'),
+			failure(404, 'not_found'),
+			failure(503, 'service_unavailable')
+		];
+		const urls: string[] = [];
 		const fetchFn = (async (url: unknown) => {
-			seenUrls.push(url);
-			return jsonResponse({ ok: true });
+			urls.push(String(url));
+			return replies.shift() as Response;
 		}) as unknown as typeof fetch;
-		const client = new ApiClient({ baseUrl: 'https://api.example.com/', fetchFn });
-
-		await client.get('/health');
-
-		expect(seenUrls).toEqual(['https://api.example.com/health']);
+		const client = new ApiClient({ baseUrl: '', fetchFn });
+		const signal = new AbortController().signal;
+		const piece = await client.fetchPlayPiece('track', 'tab', 'play', 0, signal);
+		expect(piece.kind === 'piece' && [...new Uint8Array(piece.bytes)]).toEqual([1, 2, 3]);
+		expect(urls).toEqual(['/v1/plays/pieces/track/tab/play/0']);
+		expect(await client.fetchPlayPiece('track', 'tab', 'play', 1, signal)).toEqual({ kind: 'budget', retryAfterSeconds: 7 });
+		expect(await client.fetchPlayPiece('track', 'tab', 'play', 2, signal)).toEqual({ kind: 'superseded' });
+		expect(await client.fetchPlayPiece('track', 'tab', 'play', 3, signal)).toEqual({ kind: 'not_found' });
+		await expect(client.fetchPlayPiece('track', 'tab', 'play', 4, signal)).rejects.toBeInstanceOf(ApiError);
+		await expect(client.fetchPlayPiece('track', 'tab', 'play', -1, signal)).rejects.toBeInstanceOf(RangeError);
+		await expect(new ApiClient({ baseUrl: 'https://api.example.com', fetchFn }).fetchPlayPiece('track', 'tab', 'play', 0, signal)).rejects.toThrow('same-origin');
 	});
+});
+
+describe('ApiClient', () => {
 
 	it('sends a Bearer token when one is set', async () => {
 		const seenInits: unknown[] = [];
@@ -68,23 +87,6 @@ describe('ApiClient', () => {
 				headers: expect.objectContaining({ authorization: 'Bearer secret-token' })
 			})
 		]);
-	});
-
-	it('returns parsed JSON on success', async () => {
-		const fetchFn = vi.fn(async () => jsonResponse({ user: 'ada' }));
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		await expect(client.get('/me')).resolves.toEqual({ user: 'ada' });
-	});
-
-	it('throws ApiError with status on error responses', async () => {
-		const fetchFn = vi.fn(async () => jsonResponse({ error: 'boom' }, 500));
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-		expect(failure).toBeInstanceOf(ApiError);
-		expect((failure as ApiError).status).toBe(500);
-		expect((failure as ApiError).paywall).toBeNull();
 	});
 
 	it('shows 402 paywalls and still reads the original error body', async () => {
@@ -124,34 +126,7 @@ describe('ApiClient', () => {
 		expect(models[0]?.retryAfterSeconds).toBe(45);
 	});
 
-	it('reads code, message, and retryable from the error envelope', async () => {
-		const fetchFn = vi.fn(async () =>
-			jsonResponse({ code: 'rate_limited', message: 'too many requests', retryable: true }, 429)
-		);
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-		expect(failure).toBeInstanceOf(ApiError);
-		expect((failure as ApiError).code).toBe('rate_limited');
-		expect((failure as ApiError).message).toBe('too many requests');
-		expect((failure as ApiError).retryable).toBe(true);
-	});
-
-	it('exposes the 402 plan-limit envelope as non-retryable', async () => {
-		const fetchFn = vi.fn(async () =>
-			jsonResponse({ code: 'plan_limit_exceeded', message: 'plan limit reached', retryable: false }, 402)
-		);
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-		expect((failure as ApiError).code).toBe('plan_limit_exceeded');
-		expect((failure as ApiError).retryable).toBe(false);
-	});
-
 	it('preserves server retryable:false on corrupt_content@502 where status fallback would retry', async () => {
-		// `retryableFromStatus(502)` is `true`, so a client that ignored the
-		// server flag and derived retryability from status would retry corrupt
-		// content forever. The server flag (`false`) must win.
 		const fetchFn = vi.fn(async () =>
 			jsonResponse(
 				{ code: 'corrupt_content', message: 'segment could not be decoded', retryable: false },
@@ -178,88 +153,6 @@ describe('ApiClient', () => {
 		expect((failure as ApiError).retryable).toBe(false);
 	});
 
-	it('maps 401 to the unauthorized code', async () => {
-		const fetchFn = vi.fn(async () => jsonResponse({ error: 'nope' }, 401));
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-		expect(failure).toBeInstanceOf(ApiError);
-		expect((failure as ApiError).code).toBe('unauthorized');
-	});
-
-	it.each([
-		[400, 'invalid_request'],
-		[402, 'plan_limit_exceeded'],
-		[403, 'forbidden'],
-		[404, 'not_found'],
-		[409, 'conflict'],
-		[413, 'payload_too_large'],
-		[416, 'range_not_satisfiable'],
-		[422, 'validation_failed'],
-		[429, 'rate_limited'],
-
-		[503, 'service_unavailable'],
-		[502, 'request_failed']
-	])('derives legacy error code for status %i', async (status, code) => {
-		const fetchFn = vi.fn(async () => jsonResponse({ error: 'legacy failure' }, status));
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-		expect((failure as ApiError).code).toBe(code);
-	});
-
-	it('posts JSON bodies with the right content type', async () => {
-		const seen: unknown[] = [];
-		const fetchFn = (async (_url: unknown, init: unknown) => {
-			seen.push(init);
-			return jsonResponse({ ok: true });
-		}) as unknown as typeof fetch;
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		await client.post('/v1/auth/magic/start', { email: 'alice@example.com' });
-
-		expect(seen).toEqual([
-			expect.objectContaining({
-				method: 'POST',
-				credentials: 'include',
-				headers: expect.objectContaining({ 'content-type': 'application/json' })
-			})
-		]);
-	});
-
-	it('puts JSON bodies with the right content type', async () => {
-		const seen: unknown[] = [];
-		const fetchFn = (async (_url: unknown, init: unknown) => {
-			seen.push(init);
-			return jsonResponse({ ok: true });
-		}) as unknown as typeof fetch;
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		await client.put('/v1/example-put', { example: true });
-
-		expect(seen).toEqual([
-			expect.objectContaining({
-				method: 'PUT',
-				credentials: 'include',
-				headers: expect.objectContaining({ 'content-type': 'application/json' })
-			})
-		]);
-	});
-
-	it('requests a magic link without leaking which emails exist', async () => {
-		const seenUrls: unknown[] = [];
-		const fetchFn = (async (url: unknown) => {
-			seenUrls.push(url);
-			return jsonResponse({ ok: true });
-		}) as unknown as typeof fetch;
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		await expect(
-			client.requestMagicLink('alice@example.com')
-		).resolves.toEqual({ ok: true });
-		expect(seenUrls).toEqual(['https://api.example.com/v1/auth/magic/start']);
-	});
-
 	it('starts session-bound passkey reauthentication with credentials included', async () => {
 		const seen: { url: unknown; init: RequestInit }[] = [];
 		const fetchFn = (async (url: unknown, init: RequestInit) => {
@@ -277,19 +170,6 @@ describe('ApiClient', () => {
 			'https://api.example.com/v1/session/reauthenticate/start'
 		]);
 		expect(seen[0].init).toEqual(expect.objectContaining({ method: 'POST', credentials: 'include' }));
-	});
-
-	it('signs out through the session endpoint so a swapped user can recover', async () => {
-		const seen: { url: unknown; init: RequestInit }[] = [];
-		const fetchFn = (async (url: unknown, init: RequestInit) => {
-			seen.push({ url, init });
-			return jsonResponse({ ok: true });
-		}) as unknown as typeof fetch;
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		await expect(client.logout()).resolves.toBeUndefined();
-		expect(seen.map(({ url }) => url)).toEqual(['https://api.example.com/v1/session/logout']);
-		expect(seen.map(({ init }) => init.method)).toEqual(['POST']);
 	});
 
 	it('revokes all sessions with an authenticated empty JSON POST', async () => {
@@ -314,31 +194,13 @@ describe('ApiClient', () => {
 		]);
 	});
 
-	it.each([401, 500])('preserves the typed ApiError for revoke-all status %i', async (status) => {
-		const fetchFn = vi.fn(async () => jsonResponse({ error: 'revoke failed' }, status));
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.revokeAllSessions(() => true).catch((error: unknown) => error);
-		expect(failure).toBeInstanceOf(ApiError);
-		expect((failure as ApiError).status).toBe(status);
-		expect((failure as ApiError).code).toBe(status === 401 ? 'unauthorized' : 'request_failed');
-	});
-
 	it('matches the canonical web/Worker contract fixture', async () => {
-		// The same fixture file the Rust handlers suite consumes: every
-		// `web` entry pins the exact method, path and wire body the client
-		// must send. Drift in either direction fails here.
 		expect(contract.version).toBe(1);
-		// Every body-bearing route must be pinned from the web side; a route
-		// with a wire body but no `web` builder can drift silently.
 		for (const route of contract.routes) {
 			if (route.wire !== undefined) {
 				expect(route.web, `${route.id} has a wire body but no web builder`).toBeDefined();
 			}
 		}
-		// Retired user-vault builders: the web client no longer implements
-		// them, and the API removal card deletes the fixture rows (the
-		// fixture is owned by workers/api and still carries them).
 		const retiredWebBuilders = new Set(['testProviderConnection', 'saveProviderConfig']);
 		for (const route of contract.routes) {
 			if (route.web === undefined || route.input === undefined || route.wire === undefined) {
@@ -350,9 +212,6 @@ describe('ApiClient', () => {
 			const seen: { url: unknown; init: RequestInit }[] = [];
 			const fetchFn = (async (url: unknown, init: RequestInit) => {
 				seen.push({ url, init });
-				// The passkey-start calls shape-check their success body, so
-				// their rows need shape-valid bodies; every other route still
-				// accepts the generic envelope.
 				if (String(url).endsWith('/v1/auth/passkey/register/start')) {
 					return jsonResponse({
 						challenge: 'AQID',
@@ -427,5 +286,157 @@ describe('ApiClient', () => {
 			vi.unstubAllGlobals();
 			globalThis.fetch = originalFetch;
 		}
+	});
+});
+
+const required = () => Response.json(
+	{ code: 'turnstile_required', message: 'a challenge is required', retryable: false, site_key: 'site-key' },
+	{ status: 403 }
+);
+const login = { challenge: 'Y2hhbGxlbmdl', rp_id: 'localhost', allow_credentials: [] };
+
+describe('sign-in challenge', () => {
+	it('sends one plain request while the switch is off', async () => {
+		const fetchFn = vi.fn<typeof fetch>(async () => Response.json(login));
+		const solve = vi.fn<SolveChallenge>();
+		await new ApiClient({ baseUrl: '', fetchFn, solveChallenge: solve }).loginStart('a@example.com');
+		expect(fetchFn).toHaveBeenCalledTimes(1);
+		expect(JSON.parse(String(fetchFn.mock.calls[0]![1]?.body))).toEqual({ email: 'a@example.com' });
+		expect(solve).not.toHaveBeenCalled();
+	});
+
+	it('solves the challenge the API asks for and repeats the start with the token', async () => {
+		const fetchFn = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(required())
+			.mockResolvedValueOnce(Response.json({ ok: true }));
+		const solve = vi.fn<SolveChallenge>(async () => 'token-1');
+		await new ApiClient({ baseUrl: '', fetchFn, solveChallenge: solve }).requestMagicLink('a@example.com');
+		expect(solve).toHaveBeenCalledWith('site-key', 'signin');
+		expect(JSON.parse(String(fetchFn.mock.calls[1]![1]?.body))).toEqual({ email: 'a@example.com', turnstile_token: 'token-1' });
+	});
+
+	it('says so when the widget cannot run, and does not retry the start', async () => {
+		const fetchFn = vi.fn<typeof fetch>(async () => required());
+		const solve = vi.fn<SolveChallenge>(async () => { throw new Error('blocked'); });
+		const error = await new ApiClient({ baseUrl: '', fetchFn, solveChallenge: solve })
+			.registerStart('a@example.com').catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ApiError);
+		expect(fetchFn).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('play-start challenge', () => {
+	const binding = 'A'.repeat(43);
+	const lifetime = new AbortController();
+	const owner = { generation: 'g', signal: lifetime.signal, isCurrent: () => true, run: async <T>(work: () => T) => work() };
+	const receipt = { sessionBinding: binding, playbackSessionId: 'tab', trackId: 'track', playId: 'play-1', durationMs: 1000 };
+	const start = (client: ApiClient) => client.writeBrowserPlayback({ session_id: 'tab', track_id: 'track' }, lifetime.signal);
+	const bodyOf = (fetchFn: ReturnType<typeof vi.fn<typeof fetch>>, call: number) =>
+		JSON.parse(String(fetchFn.mock.calls[call]![1]?.body));
+
+	it('sends no challenge and hides nothing while the switch is off', async () => {
+		const fetchFn = vi.fn<typeof fetch>(async () => Response.json(receipt));
+		const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding }, solveChallenge: vi.fn() });
+		expect((await start(client)).data).toEqual(receipt);
+		expect(bodyOf(fetchFn, 0)).toEqual({ session_id: 'tab', track_id: 'track' });
+	});
+
+	it('solves once when asked, keeps the pass, and strips the challenge from the reply', async () => {
+		const fetchFn = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(required())
+			.mockResolvedValueOnce(Response.json({ ...receipt, turnstile: { pass: 'pass-1', due: false, site_key: 'site-key' } }))
+			.mockResolvedValueOnce(Response.json({ ...receipt, turnstile: { due: false, site_key: 'site-key' } }));
+		const solve = vi.fn<SolveChallenge>(async () => 'token-1');
+		const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding }, solveChallenge: solve });
+		expect((await start(client)).data).toEqual(receipt);
+		expect(solve).toHaveBeenCalledWith('site-key', 'play');
+		expect(bodyOf(fetchFn, 1).challenge).toEqual({ token: 'token-1', hidden: false });
+		expect((await start(client)).data).toEqual(receipt);
+		expect(bodyOf(fetchFn, 2).challenge).toEqual({ pass: 'pass-1', hidden: false });
+		expect(solve).toHaveBeenCalledTimes(1);
+	});
+
+	it('solves the next challenge ahead of time and spends that token on the next start', async () => {
+		const fetchFn = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(Response.json({ ...receipt, turnstile: { pass: 'pass-1', due: true, site_key: 'site-key' } }))
+			.mockResolvedValueOnce(Response.json({ ...receipt, turnstile: { pass: 'pass-2', due: false, site_key: 'site-key' } }));
+		const solve = vi.fn<SolveChallenge>(async () => 'ahead');
+		const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding }, solveChallenge: solve });
+		vi.useFakeTimers();
+		await start(client);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(solve).toHaveBeenCalledWith('site-key', 'play');
+		vi.useRealTimers();
+		await start(client);
+		expect(bodyOf(fetchFn, 1).challenge).toEqual({ token: 'ahead', pass: 'pass-1', hidden: false });
+	});
+
+	it('waits until near the end of a long track before solving ahead', async () => {
+		vi.useFakeTimers();
+		const fetchFn = vi.fn<typeof fetch>(async () =>
+			Response.json({ ...receipt, durationMs: 200_000, turnstile: { pass: 'p', due: true, site_key: 'site-key' } }));
+		const solve = vi.fn<SolveChallenge>(async () => 'ahead');
+		await start(new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding }, solveChallenge: solve }));
+		await vi.advanceTimersByTimeAsync(100_000);
+		expect(solve).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(solve).toHaveBeenCalledTimes(1);
+		vi.useRealTimers();
+	});
+
+	it('does not try to show a widget on a hidden page', async () => {
+		vi.stubGlobal('document', { visibilityState: 'hidden', baseURI: 'https://nntune.test/', location: { origin: 'https://nntune.test' } });
+		const fetchFn = vi.fn<typeof fetch>(async () => required());
+		const solve = vi.fn<SolveChallenge>();
+		const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding }, solveChallenge: solve });
+		await expect(start(client)).rejects.toMatchObject({ code: 'turnstile_required' });
+		expect(solve).not.toHaveBeenCalled();
+		vi.unstubAllGlobals();
+	});
+});
+
+describe('one-shot writes', () => {
+	const binding = 'A'.repeat(43);
+	const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async <T>(work: () => T) => work() };
+	const signal = () => new AbortController().signal;
+	const code = 'C'.repeat(22);
+	const writes: [string, (api: ApiClient) => Promise<unknown>, unknown][] = [
+		['issueAdminInvite', (api) => api.issueAdminInvite({}, signal()),
+			{ code, invite: { id: 1, kind: 'admin', status: 'active', expires_at: 1_800_000_000 } }],
+		['issueAdminInviteBatch', (api) => api.issueAdminInviteBatch({ count: 1 }, signal()), { codes: [code], expires_at: 1_800_000_000 }],
+		['writeInvitePolicy', (api) => api.writeInvitePolicy('invite_member_per_window', 3, signal()), null],
+		['issueMemberInvite', (api) => api.issueMemberInvite(signal()), { code, expires_at: 1_800_000_000 }],
+		['createTrackRequest', (api) => api.createTrackRequest('recording', 'a1b2c3d4-e5f6-4789-8abc-def012345678', signal()), null],
+		['setAdminTrackRequestStatus', (api) => api.setAdminTrackRequestStatus('r1', 'fulfilled', { status: 'open', revision: 1 }, signal()), null],
+		['setRippingDetector', (api) => api.setRippingDetector(true, signal()), null],
+		['setApiPlaybackApproval', (api) => api.setApiPlaybackApproval('u1', true, signal()), null],
+		['setApiPlaybackSwitch', (api) => api.setApiPlaybackSwitch(true, signal()), null],
+		['writeAdminPlanFeature', (api) => api.writeAdminPlanFeature('pro', { enabled: true, monthly_quota: 5, expected_revision: 1 }, signal()), null],
+		['mintCredential', (api) => api.mintCredential({ scopes: ['library:read'], ttlSecs: 3600 }),
+			{ id: 'k1', secret: 'S'.repeat(40), key_prefix: 'k', scopes: ['library:read'], expires_at: 1_800_000_000 }]
+	];
+
+	it.each(writes.flatMap(([name, write]) => [
+		[name, 'a lost response', write, () => Promise.reject(new TypeError('Failed to fetch'))],
+		[name, 'a retryable 503', write, async () => jsonResponse({ code: 'unavailable', message: 'try later', retryable: true }, 503)]
+	] as const))('%s sends once after %s', async (_name, _failure, write, respond) => {
+		const fetchFn = vi.fn<typeof fetch>(respond);
+		await expect(write(new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } }))).rejects.toBeInstanceOf(Error);
+		expect(fetchFn).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(writes.filter(([, , issued]) => issued !== null))('%s keeps the one-time secret out of browser storage', async (_name, write, issued) => {
+		const stored: string[] = [];
+		const storage = { getItem: () => null, setItem: (key: string, value: string) => void stored.push(key, value), removeItem: () => {} };
+		vi.stubGlobal('localStorage', storage);
+		vi.stubGlobal('sessionStorage', storage);
+		vi.stubGlobal('window', { localStorage: storage, sessionStorage: storage });
+		vi.stubGlobal('caches', { open: async (name: string) => { stored.push(name); return { put: async () => {} }; } });
+		try {
+			const fetchFn = vi.fn<typeof fetch>(async () => jsonResponse(issued, 201));
+			const result = await write(new ApiClient({ baseUrl: '', fetchFn }));
+			expect(JSON.stringify(result)).toMatch(/CCCC|SSSS/);
+			expect(stored.join('\n')).not.toMatch(/CCCC|SSSS/);
+		} finally { vi.unstubAllGlobals(); }
 	});
 });

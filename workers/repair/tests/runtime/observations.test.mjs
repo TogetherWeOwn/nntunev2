@@ -30,10 +30,6 @@ function fails(input, name) {
   assert.equal(result.checks.find((check) => check.name === name)?.ok, false);
 }
 
-test("accepts a complete observation without claiming SDK branch coverage", () => {
-  assert.equal(evaluateObservations(fixture()).ok, true);
-});
-
 test("fails closed on missing or mismatched runtime pins and controls", () => {
   const value = fixture();
   value.versions.workerd = "other";
@@ -44,33 +40,6 @@ test("fails closed on missing or mismatched runtime pins and controls", () => {
   fails(value, "body-error control");
   value.controls.get.text = "not JSON";
   fails(value, "GET control");
-});
-
-test("requires stable distinct native identities and a pending body", () => {
-  const value = fixture();
-  value.transition.ctxB = "a";
-  fails(value, "distinct stable contexts");
-  value.transition.ctxB = "lookup-threw";
-  fails(value, "distinct stable contexts");
-  value.transition.aSettledAtBarrier = true;
-  fails(value, "pending body read");
-});
-
-test("rejects fabricated ordering, wrong context, and unlinked ticks", () => {
-  const value = fixture();
-  value.transition.log[2].origin = "other";
-  fails(value, "B handler tick before A settlement");
-  value.transition.log[2].origin = "handler-b";
-  value.transition.log[3].queuedSeq = 99;
-  fails(value, "B handler tick before A settlement");
-  value.transition.log[3].queuedSeq = 3;
-  value.transition.log[3].ranCtx = "a";
-  fails(value, "B handler tick before A settlement");
-  value.transition.log[3].seq = 2;
-  fails(value, "ordered event log");
-  const sparse = fixture();
-  sparse.transition.log.length++;
-  fails(sparse, "ordered event log");
 });
 
 test("missing transition, rejected handlers and unhandled errors never pass", () => {

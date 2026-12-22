@@ -9,7 +9,6 @@ use nntune_core::{
 
 const BUCKET: &str = "fixture-media";
 const KEY: &str = "media/00000000000040008000000000000001/00000000000040008000000000000002";
-// Largest P for which 48 + P + 16 * ceil(P / 65536) fits in u64.
 const MAX_PLAIN: u64 = 0xfff0_00ff_f000_ffbf;
 
 fn context(plaintext_len: u64) -> EnvelopeContext {

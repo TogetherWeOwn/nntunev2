@@ -1,4 +1,3 @@
-//! Exact classification freeze SQL against disposable PostgreSQL, including real locks.
 use nntune_ingest::audio_classifications_store::{FREEZE_SQL, LOAD_SQL};
 use serde_json::json;
 use tokio_postgres::{Client, Config, NoTls};
@@ -38,7 +37,6 @@ async fn fixture(client: &Client) -> (String, String) {
     (job, owner)
 }
 
-/// Minimal root-valid checkpoint; the database backstops only the root identity.
 fn checkpoint(job: &str, owner: &str, track: i32) -> String {
     json!({"version": 1, "job_id": job, "user_id": owner,
     "original_content_sha256": "a".repeat(64), "entries": [{
@@ -166,7 +164,6 @@ async fn load_distinguishes_unfrozen_original_from_missing_or_fenced_and_returns
         .await
         .unwrap()
         .is_none());
-    // The read never changes the already accepted record, including on refusal.
     assert_eq!(stored(&db, &job).await, Some(winner));
     cleanup(&db, &job, &owner).await;
 }

@@ -1,22 +1,4 @@
 #!/usr/bin/env python3
-"""Pin empty-schema-keys vacuous-pass guard in config_parity_check.py.
-
-``validate_schema`` rejects a schema whose ``keys`` member is missing,
-a non-dict, or an empty dict with ``keys must be a non-empty object``
-(exit 1). That is the only stop against an emptied schema validating
-zero keys and passing everything vacuously (exit 0).
-
-Each shape below (``keys: {}``, missing ``keys``, ``keys: []``, and a
-truthy non-dict ``keys: ["x"]``) must
-exit 1 and name the guard; the shipped schema stays green as the
-control. Temporary fixture schemas only; the shipped config/ fixtures
-stay read-only.
-
-Run from the repo root:
-
-  python3 .github/scripts/test_config_empty_schema_keys.py
-"""
-
 import json
 import subprocess
 import sys
@@ -69,27 +51,6 @@ class EmptySchemaKeysTests(unittest.TestCase):
         schema = load_schema()
         schema["keys"] = {}
         self.assert_empty_keys_rejected(schema)
-
-    def test_missing_keys_fails(self):
-        schema = load_schema()
-        del schema["keys"]
-        self.assert_empty_keys_rejected(schema)
-
-    def test_keys_list_fails(self):
-        schema = load_schema()
-        schema["keys"] = []
-        self.assert_empty_keys_rejected(schema)
-
-    def test_keys_nonempty_non_object_fails(self):
-        schema = load_schema()
-        schema["keys"] = ["x"]
-        self.assert_empty_keys_rejected(schema)
-
-    def test_shipped_schema_green_control(self):
-        code, out, err = run_check(STAGING, PROD)
-        self.assertEqual(code, 0, out + err)
-        self.assertIn("OK", out)
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

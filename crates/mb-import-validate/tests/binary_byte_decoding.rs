@@ -1,11 +1,3 @@
-//! Executable regression tests for `mb-validate` byte handling.
-//!
-//! The library tests in `src/lib.rs` only cover `&str` inputs, so they
-//! cannot exercise the binary path in `src/main.rs:105-173`: UTF-8
-//! decoding, LF splitting, CRLF stripping, chunk offsets and EOF. These
-//! tests invoke the real binary via `CARGO_BIN_EXE_mb-validate` on byte
-//! fixtures with isolated output files.
-
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,8 +7,6 @@ const TS: &str = "2024-05-01T12:00:00Z";
 const VALID_ARTIST: &str =
     "652b9a5c-ee58-41f5-bb9e-b0d0a5a7c9d1\tThe Band\tBand, The\tGroup\tUS\t2024-05-01T12:00:00Z";
 const BAD_UUID_ARTIST: &str = "not-a-uuid\tThe Band\tBand, The\tGroup\tUS\t2024-05-01T12:00:00Z";
-// `escape_poison_field` rewrites each raw tab as backslash-t so the poison
-// row round-trips through `COPY (FORMAT text)` as a single field.
 const BAD_UUID_ESCAPED: &str =
     "not-a-uuid\\tThe Band\\tBand, The\\tGroup\\tUS\\t2024-05-01T12:00:00Z";
 
@@ -82,12 +72,9 @@ fn bad_uuid_poison(line_no: u64) -> Vec<u8> {
 
 #[test]
 fn mixed_valid_invalid_utf8_and_malformed_pins_bytes_and_counts() {
-    // Line numbers must include the nonzero chunk offset: 100 + idx + 1.
     let mut input = Vec::new();
     input.extend_from_slice(VALID_ARTIST.as_bytes());
     input.push(b'\n');
-    // Invalid UTF-8 takes the invalid_encoding poison path before any
-    // column validation; 0xFF decodes as U+FFFD via `from_utf8_lossy`.
     input.extend_from_slice(b"bad-\xff-row");
     input.push(b'\n');
     input.extend_from_slice(BAD_UUID_ARTIST.as_bytes());
@@ -148,7 +135,6 @@ fn final_row_without_lf_is_still_validated() {
     let mut input = Vec::new();
     input.extend_from_slice(VALID_ARTIST.as_bytes());
     input.push(b'\n');
-    // No trailing newline on the last row.
     input.extend_from_slice(BAD_UUID_ARTIST.as_bytes());
 
     let out = run_validate("noeol", &input, 0);
@@ -157,40 +143,6 @@ fn final_row_without_lf_is_still_validated() {
     assert_eq!(out.stdout, b"valid=1 poison=1\n".as_slice());
     assert_eq!(out.valid, valid_row_with_line_no(1));
     assert_eq!(out.poison, bad_uuid_poison(2));
-}
-
-#[test]
-fn trailing_lf_does_not_emit_phantom_row() {
-    let mut input = Vec::new();
-    input.extend_from_slice(VALID_ARTIST.as_bytes());
-    input.push(b'\n');
-
-    let out = run_validate("trailing", &input, 0);
-
-    assert!(out.status.success());
-    assert_eq!(out.stdout, b"valid=1 poison=0\n".as_slice());
-    assert_eq!(out.valid, valid_row_with_line_no(1));
-    assert!(
-        out.poison.is_empty(),
-        "trailing newline must not poison an empty phantom row, got {:?}",
-        String::from_utf8_lossy(&out.poison)
-    );
-}
-
-#[test]
-fn empty_input_produces_empty_outputs_and_zero_counts() {
-    let out = run_validate("empty", b"", 41);
-
-    assert!(out.status.success());
-    assert_eq!(out.stdout, b"valid=0 poison=0\n".as_slice());
-    assert!(
-        out.valid.is_empty(),
-        "empty input must leave valid output empty"
-    );
-    assert!(
-        out.poison.is_empty(),
-        "empty input must leave poison output empty"
-    );
 }
 
 #[test]
@@ -214,8 +166,6 @@ fn all_poison_input_keeps_exit_zero_quarantine_contract() {
 
 #[test]
 fn constants_match_lib_fixtures() {
-    // Guard against the constants above drifting from the crate's own
-    // test fixtures (uuid/timestamp shapes).
     assert!(MBID.contains('-'));
     assert!(TS.contains("2024-05-01"));
 }

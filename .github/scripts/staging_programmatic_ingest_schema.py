@@ -1,5 +1,3 @@
-"""Compose the protected, opt-in programmatic ingest schema and grants."""
-
 import hashlib
 import re
 from pathlib import Path

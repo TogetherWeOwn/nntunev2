@@ -1,4 +1,3 @@
-//! Private artwork cache. Its only callers are Workers with a service binding.
 mod color;
 mod upstream;
 pub use upstream::load;
@@ -11,8 +10,6 @@ use worker::{Bucket, Conditional, Date, Env, HttpMetadata, Object, Request, Resp
 const IMMUTABLE: &str = "private, max-age=2592000, immutable";
 const MISS_MS: u64 = 3_600_000;
 const BLOCKED: &str = "blocked";
-/// Release cover object metadata: written with the image, so replacing or
-/// clearing the object replaces or clears the colour and revision too.
 const COVER_COLOR: &str = "cover_color";
 const COVER_REVISION: &str = "cover_revision";
 const COLOR_BATCH: usize = 100;
@@ -63,11 +60,9 @@ impl<'a> Target<'a> {
 pub struct Image {
     pub bytes: Vec<u8>,
     pub credit: Option<String>,
-    /// Cover Art Archive image id of a front cover, if the URL has one.
     pub revision: Option<String>,
 }
 
-/// MIME type and decoded image of a bounded, fully decodable JPEG/PNG/WebP.
 fn validated(bytes: &[u8]) -> Option<(&'static str, DynamicImage)> {
     let format = image::guess_format(bytes).ok()?;
     let mime = match format {
@@ -90,8 +85,6 @@ fn validated(bytes: &[u8]) -> Option<(&'static str, DynamicImage)> {
     Some((mime, reader.decode().ok()?))
 }
 
-/// Object metadata. Only the 250 px release front cover carries a colour,
-/// computed once per write from the already decoded image.
 fn object_metadata(
     target: Target<'_>,
     size: &str,
@@ -115,8 +108,6 @@ fn object_metadata(
     metadata
 }
 
-/// The 250 px colour, served only when the advertised 500 px rendition is
-/// cached from the same CAA revision (never with a placeholder or old cover).
 fn served_color(
     source: Option<HashMap<String, String>>,
     advertised: Option<HashMap<String, String>>,
@@ -128,8 +119,6 @@ fn served_color(
         .filter(|colour| color::valid(colour))
 }
 
-/// Stored colours for up to [`COLOR_BATCH`] releases, from metadata heads only
-/// (no fetch or decode). Pre-colour covers read null until next written.
 pub(super) async fn colors(req: &Request, env: &Env) -> Result<Response> {
     if req.method() != worker::Method::Get
         || !env
@@ -142,7 +131,6 @@ pub(super) async fn colors(req: &Request, env: &Env) -> Result<Response> {
         return status(400, "private, no-store");
     };
     let bucket = env.bucket("ART_CACHE")?;
-    // A failed read omits only that release; its colour reads as null.
     let metadata = |mbid: &str, size: &'static str| {
         let key = Target {
             kind: Kind::Release,
@@ -174,7 +162,6 @@ pub(super) async fn colors(req: &Request, env: &Env) -> Result<Response> {
     Ok(response)
 }
 
-/// Unique lowercase release MBIDs from repeated `release=` pairs.
 fn color_query(url: &worker::Url) -> Option<Vec<String>> {
     let mut releases = Vec::new();
     for (name, value) in url.query_pairs() {
@@ -288,7 +275,7 @@ pub(super) fn prewarm(
             let Ok(req) = Request::new(&url, worker::Method::Get) else {
                 return;
             };
-            let _ = serve(&req, &env, target).await;
+            let _ = serve(&req, &env, None, target).await;
             if size != "original" {
                 worker::Delay::from(std::time::Duration::from_millis(1_250)).await;
             }
@@ -297,7 +284,12 @@ pub(super) fn prewarm(
     status(202, "private, no-store").map(Some)
 }
 
-pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Result<Response> {
+pub(super) async fn serve(
+    req: &Request,
+    env: &Env,
+    ctx: Option<&worker::Context>,
+    target: Target<'_>,
+) -> Result<Response> {
     if req.method() != worker::Method::Get
         || !env
             .var("ART_ENABLED")
@@ -308,11 +300,9 @@ pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Resul
     let url = req.url()?;
     let mut size = None;
     let mut credit = false;
-    let mut cached = false;
     for (name, value) in url.query_pairs() {
         match name.as_ref() {
             "size" if size.is_none() => size = Some(value),
-            "cached" if !cached && value == "1" => cached = true,
             "credit" if !credit && value == "1" && target.kind == Kind::Artist => credit = true,
             _ => return status(400, "private, no-store"),
         }
@@ -324,9 +314,6 @@ pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Resul
         return status(400, "private, no-store");
     }
 
-    if cached && (credit || size == "original") {
-        return status(400, "private, no-store");
-    }
     let bucket = env.bucket("ART_CACHE")?;
     let key = target.key(size);
     let existing = if credit {
@@ -336,10 +323,9 @@ pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Resul
     };
     let existing = match existing {
         Some(object) if object.size() > 0 => return render_image(object, credit),
-        miss if cached
-            || miss
-                .as_ref()
-                .is_some_and(|object| cached_miss(object, Date::now().as_millis())) =>
+        miss if miss
+            .as_ref()
+            .is_some_and(|object| cached_miss(object, Date::now().as_millis())) =>
         {
             return status(404, "private, max-age=60");
         }
@@ -355,16 +341,52 @@ pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Resul
         let metadata = object_metadata(target, size, &image, &decoded);
         Some((image.bytes, mime, metadata))
     });
-    let found = image.is_some();
-    cache_image(&bucket, &key, existing, image).await?;
-    if found {
-        match bucket.get(&key).execute().await? {
-            Some(object) => render_image(object, credit),
-            None => status(503, "private, no-store"),
+    let key_owned = key.clone();
+    let stored = {
+        let env = env.clone();
+        let copy = image.clone();
+        async move {
+            if let Ok(bucket) = env.bucket("ART_CACHE") {
+                let _ = cache_image(&bucket, &key_owned, existing, copy).await;
+            }
         }
-    } else {
-        status(404, "private, max-age=60")
+    };
+    match image {
+        Some((bytes, mime, _)) if !credit => {
+            defer(ctx, stored).await;
+            image_reply(bytes, mime)
+        }
+        Some(_) => {
+            stored.await;
+            match bucket.get(&key).execute().await? {
+                Some(object) => render_image(object, credit),
+                None => status(503, "private, no-store"),
+            }
+        }
+        None => {
+            defer(ctx, stored).await;
+            status(404, "private, max-age=60")
+        }
     }
+}
+
+async fn defer(
+    ctx: Option<&worker::Context>,
+    work: impl std::future::Future<Output = ()> + 'static,
+) {
+    match ctx {
+        Some(ctx) => ctx.wait_until(work),
+        None => work.await,
+    }
+}
+
+fn image_reply(bytes: Vec<u8>, mime: &str) -> Result<Response> {
+    let mut response = Response::from_bytes(bytes)?;
+    let headers = response.headers_mut();
+    headers.set("content-type", mime)?;
+    headers.set("cache-control", IMMUTABLE)?;
+    headers.set("x-content-type-options", "nosniff")?;
+    Ok(response)
 }
 
 #[cfg(test)]

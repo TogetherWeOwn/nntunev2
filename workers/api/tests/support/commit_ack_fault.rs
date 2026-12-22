@@ -1,4 +1,3 @@
-//! Owned native client behind the hosted disposable COMMIT relay.
 use std::error::Error;
 use std::net::Ipv4Addr;
 use std::process::{Child, Command, Stdio};
@@ -35,8 +34,6 @@ pub struct CommitAckFault {
 }
 
 impl CommitAckFault {
-    /// One admitted PostgreSQL connection; pass the Client by value to the
-    /// production Store seam. Use a separate, direct connection for observation.
     pub async fn start() -> Result<(Client, Self), Box<dyn Error>> {
         let url = std::env::var(DATABASE_URL)?;
         let mut child = RelayChild(
@@ -57,7 +54,6 @@ impl CommitAckFault {
         );
         let mut receipts = Receiver::from_owned_fd(child.0.stdout.take().unwrap().into())?;
         let mut port = [0; 2];
-        // The relay validates the exact hosted fixture URL before publishing a port.
         timeout(IO_BUDGET, receipts.read_exact(&mut port)).await??;
         let mut config: Config = url
             .parse()
@@ -69,8 +65,6 @@ impl CommitAckFault {
             Ok::<_, Box<dyn Error>>(config.connect_raw(socket, NoTls).await?)
         })
         .await??;
-        // A transport error here is expected on the fault path; finish(), not
-        // the driver result or the Store error, identifies the wire outcome.
         tokio::spawn(connection);
         Ok((client, Self { child, receipts }))
     }

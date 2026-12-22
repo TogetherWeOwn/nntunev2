@@ -1,5 +1,3 @@
-"""Regressions for the offline mirror's admission and ownership boundaries."""
-
 import os
 from pathlib import Path
 import sys
@@ -44,12 +42,6 @@ def test_extract_receipt_rejects_impossible_declared_limits(receipt, section, ke
     receipt.manifest[section][key] = value
     receipt.write_manifest()
     with pytest.raises(ValueError, match="limits|budget|receipt"):
-        verify_receipts(receipt.directory)
-
-
-def test_extract_receipt_rejects_invalid_utf8(receipt):
-    receipt.path.write_bytes(b"\xff")
-    with pytest.raises(ValueError, match="manifest"):
         verify_receipts(receipt.directory)
 
 

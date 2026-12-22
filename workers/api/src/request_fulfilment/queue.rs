@@ -1,5 +1,3 @@
-//! Entry points: enqueue and the source callback hint.
-
 use super::{
     auto_popular_request_id, FulfilmentDeps, FulfilmentJob, FulfilmentStore, Origin, State,
     StoreError, Target,
@@ -9,7 +7,6 @@ use super::{
 pub enum Requester {
     SuperAdmin,
     Member,
-    /// The popular-tracks feed; enqueues with [`auto_popular_request_id`].
     AutoFeed,
 }
 
@@ -28,7 +25,7 @@ pub async fn enqueue_request<D: FulfilmentDeps>(
     now: i64,
 ) -> Result<EnqueueOutcome, StoreError> {
     let s = deps.settings();
-    if !s.enabled || requester == Requester::Member {
+    if !s.enabled || (requester == Requester::Member && !s.paid_member_requests) {
         return Ok(EnqueueOutcome::Disabled);
     }
     let origin = match requester {
@@ -58,7 +55,6 @@ pub async fn enqueue_request<D: FulfilmentDeps>(
     })
 }
 
-/// An untrusted completion hint: makes the job due now; the tick re-reads it.
 pub async fn on_source_callback<D: FulfilmentDeps>(
     deps: &D,
     source_job_id: &str,
@@ -67,12 +63,17 @@ pub async fn on_source_callback<D: FulfilmentDeps>(
     if !deps.settings().enabled {
         return Ok(false);
     }
-    let Some(mut job) = deps.store().find_by_source_job(source_job_id).await? else {
+    make_source_job_due(deps.store(), source_job_id, now).await
+}
+
+pub(super) async fn make_source_job_due(
+    store: &impl FulfilmentStore,
+    source_job_id: &str,
+    now: i64,
+) -> Result<bool, StoreError> {
+    let Some(mut job) = store.find_by_source_job(source_job_id).await? else {
         return Ok(false);
     };
-    // Only a fetch on its normal poll is woken. A backoff or wait (which sets
-    // `last_error`) and a pull keep their schedule, so duplicates cannot
-    // repeatedly jump a delayed job ahead of others.
     if !matches!(job.state, State::Fetching { .. }) || job.last_error.is_some() {
         return Ok(false);
     }
@@ -81,5 +82,5 @@ pub async fn on_source_callback<D: FulfilmentDeps>(
     }
     let expected = job.version;
     job.due_at = now;
-    deps.store().save(&job, expected).await
+    store.save(&job, expected).await
 }

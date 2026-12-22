@@ -17,7 +17,8 @@ the mechanically checkable half in CI.
   licence joins it only through an explicit licence review recorded
   in the change that adds it to the guard's `ALLOWED_LICENSES` — it
   must permit commercial redistribution (NNTune is a paid product, so
-  any NC variant is out, same as the MetaBrainz rule in `AGENTS.md`).
+  any NC variant is out, same as the
+  [MetaBrainz rule](guardrails.md#metabrainz-licences-musicbrainz-listenbrainz-critiquebrainz-cover-art)).
 - Audio bytes are **not committed**. They live in the R2 staging
   bucket `nntunev2-audio-staging` under the same prefix as the
   manifest's repo path (manifest `fixtures/cc0/<album>/manifest.json`,
@@ -61,7 +62,7 @@ One implementation, three entry points:
 **Skip semantics.** When R2 read access is not configured, the helper
 reports a *skip with a reason* (fetcher exit code 77), and the test
 must skip — not fail. CI passes the read-only R2 repo secrets to the
-jobs whose tests actually fetch (`rust-ingest`, `web-e2e`), each with
+job whose tests actually fetch (`rust-ingest`), with
 a visible fetch step that exits 0 only when the file matches the
 manifest `bytes` + `sha256`; that wiring is pinned by
 `.github/scripts/test_ci_fixture_secrets.py`. Fork PRs receive no

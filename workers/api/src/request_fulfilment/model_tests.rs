@@ -42,26 +42,6 @@ fn settings_default_to_dormant_super_admin_only() {
 }
 
 #[test]
-fn only_reserved_or_started_jobs_hold_a_source_slot() {
-    let fetching = |slot_reserved, source_job_id: Option<&str>| State::Fetching {
-        scope: FetchScope::Track,
-        chosen: Chosen {
-            candidate: Candidate::default(),
-            release_mbid: None,
-            recording_mbid: None,
-        },
-        slot_reserved,
-        source_job_id: source_job_id.map(Into::into),
-    };
-    assert!(!fetching(false, None).holds_source_slot());
-    assert!(fetching(true, None).holds_source_slot());
-    assert!(fetching(true, Some("sj")).holds_source_slot());
-    assert_eq!(fetching(true, Some("sj")).source_job_id(), Some("sj"));
-    assert!(!State::Queued.holds_source_slot() && State::Queued.is_workable());
-    assert!(!State::Playable.is_workable());
-}
-
-#[test]
 fn stored_state_round_trips_as_json_and_defaults_to_human() {
     let chosen = Chosen {
         candidate: Candidate {

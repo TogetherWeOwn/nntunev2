@@ -6,7 +6,7 @@ export default {
     const path = new URL(request.url).pathname;
     if (path === '/burst') return new Response(null, { status: 503 });
     if (path === '/receipt') {
-      return Response.json(await env.BURSTS.getByName('ts-nntunev2-cx5xx').syntheticDelivery());
+      return Response.json(await env.BURSTS.getByName(env.PROBE_SCRIPT).syntheticDelivery());
     }
     return new Response(null, { status: 204 });
   },

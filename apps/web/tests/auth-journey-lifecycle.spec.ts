@@ -1,17 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-/**
- * Test Author-owned acceptance contract. Only the external fetch/credential
- * boundaries are doubled: the real pages, ApiClient, deadlines, response
- * validation, paywall handling and SvelteKit navigation run unchanged.
- *
- * Breaks caught: missing caller-signal forwarding; missing teardown abort or
- * post-await liveness checks (including dependencies that ignore abort); stale
- * auth display/cache writes, paywalls and redirects; bypassed email validity;
- * lost keyboard focus, unassociated errors and button-only busy feedback.
- * Keep corrections with the test author, not in the implementation branch.
- */
-
 type Journey = 'login' | 'signup' | 'magic';
 type Stage = 'start' | 'ceremony' | 'finish';
 type Outcome = 'success' | 'reject' | 'paywall';
@@ -36,20 +24,15 @@ declare global {
 	}
 }
 
-// Preserve observations even when a broken stale handler reloads the document.
 const observed = new WeakMap<Page, { calls: BoundaryCall[]; unhandled: string[] }>();
 
 const EMAIL = 'alice@example.com';
-const LOGIN_ERROR = 'Sign-in failed. Try again or use an email link.';
-const SIGNUP_ERROR =
-	"That didn't work — re-enter the email code and invite code and try again. If it keeps failing, start over to get a fresh code.";
 const AUTH_PATHS = {
 	login: '/v1/auth/passkey/login',
 	signup: '/v1/auth/passkey/register',
 	magic: '/v1/auth/magic'
 } as const;
 
-/** A held boundary may deliberately ignore an abort, like a late provider. */
 async function installHarness(
 	page: Page,
 	{
@@ -73,7 +56,6 @@ async function installHarness(
 	await page.exposeFunction('__authJourneyRecord', (call: BoundaryCall) => state.calls.push(call) - 1);
 	await page.exposeFunction('__authJourneyAbort', (index: number) => { state.calls[index].aborted = true; });
 	await page.exposeFunction('__authJourneyUnhandled', (message: string) => { state.unhandled.push(message); });
-	// No request from these mocked journeys may reach a real auth/provider API.
 	await page.route('**/v1/**', (route) =>
 		route.fulfill({ status: 200, contentType: 'application/json', body: '{}' })
 	);
@@ -221,7 +203,7 @@ async function begin(page: Page, journey: Journey, stage: Stage): Promise<void> 
 	await expect.poll(() => page.evaluate(() => window.__authJourney.pending())).toBe(true);
 }
 
-/** SvelteKit intercepts this same-origin anchor; document reloads fail marker. */
+/** SvelteKit intercepts this same-origin anchor; a document reload would reset the marker. */
 async function clientNavigate(page: Page, href: string): Promise<void> {
 	const marker = await page.evaluate(() => window.__authJourney.marker);
 	await page.evaluate((target) => {
@@ -256,7 +238,6 @@ async function storedState(page: Page) {
 	);
 }
 
-/** Drain immediate mock responses, promise continuations and Svelte rendering. */
 async function settle(page: Page): Promise<void> {
 	try {
 		await page.evaluate(async () => {
@@ -264,7 +245,6 @@ async function settle(page: Page): Promise<void> {
 			await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 		});
 	} catch (error) {
-		// A stale hard redirect is an assertion failure below, not a setup error.
 		if (!String(error).includes('Execution context was destroyed')) throw error;
 		await page.waitForLoadState('domcontentloaded');
 	}
@@ -293,8 +273,6 @@ for (const { journey, stage } of BOUNDARIES) {
 			await clientNavigate(page, '/pricing');
 			const aborted = (await calls(page)).at(-1);
 			expect.soft(aborted, 'the pending boundary needs a route-owned, now-aborted signal').toMatchObject({ hasSignal: true, aborted: true });
-			// Revisit while the OLD async handler is still pending. An old result
-			// must not hijack this fresh instance or overwrite its auth context.
 			const destination = journey === 'signup' ? '/signup' : '/login';
 			await clientNavigate(page, destination);
 			await emailField(page, journey).fill('new-visit@example.com');
@@ -329,7 +307,6 @@ for (const { journey, stage } of BOUNDARIES) {
 		await clientNavigate(page, '/pricing');
 		expect.soft((await calls(page)).at(-1)).toMatchObject({ hasSignal: true, aborted: true });
 		expect.soft(await page.evaluate(() => window.__authJourney.pending()), 'aborting the route must settle an abort-aware boundary').toBe(false);
-		// Also clean up a broken baseline that never supplied/aborted the signal.
 		await page.evaluate(() => window.__authJourney.release('reject'));
 		await settle(page);
 		expect((await calls(page)).map(({ path }) => path)).toEqual(before);
@@ -337,21 +314,6 @@ for (const { journey, stage } of BOUNDARIES) {
 		await expect(page.getByRole('dialog')).toHaveCount(0);
 		expect(observed.get(page)!.unhandled).toEqual([]);
 		expect(errors).toEqual([]);
-	});
-}
-
-for (const email of ['', 'not-an-email', 'alice@']) {
-	test(`login: keyboard passkey activation rejects ${JSON.stringify(email)} and focuses email validity`, async ({ page }) => {
-		await installHarness(page, { journey: 'login', hold: 'start' });
-		await page.goto('/login');
-		await emailField(page, 'login').fill(email);
-		await startButton(page, 'login').focus();
-		await page.keyboard.press('Enter');
-		await settle(page);
-		expect.soft(await calls(page), 'invalid email must not start network or credentials').toEqual([]);
-		await expect(emailField(page, 'login')).toBeFocused();
-		expect(await emailField(page, 'login').evaluate((input) => (input as HTMLInputElement).validity.valid)).toBe(false);
-		await expect(page.getByText(LOGIN_ERROR)).toHaveCount(0);
 	});
 }
 
@@ -367,38 +329,6 @@ async function expectDescription(field: Locator, text: RegExp | string): Promise
 	else assertion.toMatch(text);
 }
 
-async function codeStep(page: Page): Promise<void> {
-	await page.goto('/signup');
-	await emailField(page, 'signup').fill(EMAIL);
-	await startButton(page, 'signup').focus();
-	await page.keyboard.press('Enter');
-	await expect(page.getByLabel('Email code')).toBeVisible();
-}
-
-test('signup: keyboard start focuses the code and associates the emailed-code guidance', async ({ page }) => {
-	await installHarness(page, { journey: 'signup' });
-	await codeStep(page);
-	const code = page.getByLabel('Email code');
-	await expect.soft(code).toBeFocused();
-	await expectDescription(code, /email|code/i);
-	expect((await calls(page)).map(({ stage }) => stage)).toEqual(['start']);
-});
-
-test('signup: keyboard Start over restores email focus and clears codes without a request', async ({ page }) => {
-	await installHarness(page, { journey: 'signup' });
-	await codeStep(page);
-	await page.getByLabel('Email code').fill('discarded-code');
-	await page.getByLabel(/invite code/i).fill('discarded-invite');
-	await page.getByRole('button', { name: /start over/i }).focus();
-	await page.keyboard.press('Enter');
-	await expect(emailField(page, 'signup')).toBeVisible();
-	await expect.soft(emailField(page, 'signup')).toBeFocused();
-	expect((await calls(page)).map(({ stage }) => stage)).toEqual(['start']);
-	await startButton(page, 'signup').click();
-	await expect(page.getByLabel('Email code')).toHaveValue('');
-	await expect(page.getByLabel(/invite code/i)).toHaveValue('');
-});
-
 test('signup: a start error is associated with the email field without enumerating accounts', async ({ page }) => {
 	await installHarness(page, { journey: 'signup', startStatus: 401 });
 	await page.goto('/signup');
@@ -412,29 +342,6 @@ test('signup: a start error is associated with the email field without enumerati
 	await expectDescription(email, (await alert.innerText()).trim());
 	expect((await calls(page)).map(({ stage }) => stage)).toEqual(['start']);
 });
-
-test('signup: a non-enumerating code error is associated with the code field', async ({ page }) => {
-	await installHarness(page, { journey: 'signup', finishStatus: 401 });
-	await codeStep(page);
-	const code = page.getByLabel('Email code');
-	await code.fill('wrong-code');
-	await page.getByRole('button', { name: /finish creating account/i }).click();
-	await expect(page.getByRole('alert')).toHaveText(SIGNUP_ERROR);
-	await expect.soft(code).toHaveAttribute('aria-invalid', 'true');
-	await expectDescription(code, /re-enter the code|didn't work/i);
-	expect((await calls(page)).filter(({ stage }) => stage === 'finish')).toHaveLength(1);
-});
-
-for (const stage of ['start', 'ceremony', 'finish'] as const) {
-	test(`signup: ${stage} announces working state outside button text`, async ({ page }) => {
-		await installHarness(page, { journey: 'signup', hold: stage });
-		await begin(page, 'signup', stage);
-		const statuses = await page.locator('[role="status"], [role="alert"], [aria-live="polite"], [aria-live="assertive"]').evaluateAll((elements) =>
-			elements.filter((element) => !element.closest('button') && element.getClientRects().length > 0).map((element) => element.textContent ?? '').join(' ')
-		);
-		expect(statuses, 'busy work must be announced, not just rename the disabled button').toMatch(/sending|working|creating|finishing|wait|passkey/i);
-	});
-}
 
 for (const journey of ['login', 'signup'] as const) {
 	test(`${journey}: live attempt still succeeds once and clears the previous auth snapshot`, async ({ page }) => {

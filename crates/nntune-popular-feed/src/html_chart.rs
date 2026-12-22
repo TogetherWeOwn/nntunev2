@@ -1,10 +1,3 @@
-//! Public HTML chart page (URL set at runtime): one table row per track,
-//! the position in the first cell, then an artist link and a title link
-//! joined by ` - `, or plain `Artist - Title` text in a cell without links.
-//! A small tokenizer skips comments, script and style; quoted attributes
-//! may contain `>`. Only the first `<tbody>` is read. Rows carry only
-//! artist and title, so they go through the request matcher.
-
 use crate::{clean, Entry, FeedError, MAX_BODY, MAX_CHART};
 
 enum Tok<'a> {
@@ -13,7 +6,6 @@ enum Tok<'a> {
     Close(&'a str),
 }
 
-/// End of the tag starting at `s[0] == '<'`, skipping quoted values.
 fn tag_end(s: &str) -> Option<usize> {
     let mut quote = None;
     for (i, c) in s.char_indices().skip(1) {
@@ -27,8 +19,6 @@ fn tag_end(s: &str) -> Option<usize> {
     None
 }
 
-/// Feeds tokens to `f` until it returns `false`, so parsing stops at the
-/// first `</tbody>` or the cap. Script and style contents are skipped.
 fn tokens<'a>(html: &'a str, mut f: impl FnMut(Tok<'a>) -> bool) {
     // ASCII lowercasing keeps byte offsets, so `lower` indexes `html`.
     let lower = html.to_ascii_lowercase();
@@ -75,7 +65,6 @@ fn decode(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        // Search for ';' only as far as the longest entity, keeping it linear.
         let window = &rest.as_bytes()[..rest.len().min(11)];
         let entity = (window.iter().position(|&b| b == b';')).map(|e| (&rest[1..e], e));
         let decoded = entity.and_then(|(name, end)| {
@@ -109,7 +98,6 @@ fn decode(s: &str) -> String {
     out
 }
 
-/// One cell: its text pieces, tagged with the link they came from.
 #[derive(Default)]
 struct Cell {
     parts: Vec<(Option<u32>, String)>,
@@ -120,8 +108,6 @@ impl Cell {
         self.parts.iter().map(|(_, t)| t.as_str()).collect()
     }
 
-    /// Artist and title from two links joined by ` - `, else from the text
-    /// of a cell without links.
     fn artist_title(&self) -> Option<(String, String)> {
         let links: Vec<usize> = (0..self.parts.len())
             .filter(|&i| self.parts[i].0.is_some())
@@ -176,7 +162,6 @@ pub fn parse(html: &str) -> Result<Vec<Entry>, FeedError> {
         match tok {
             Tok::Open(n) if is(n, "tbody") && !seen_body => (in_body, seen_body) = (true, true),
             _ if !in_body => {}
-            // A table inside a cell is skipped; a new tbody or `</table>` ends the chart.
             Tok::Open(n) if is(n, "table") => nested += 1,
             Tok::Close(n) if is(n, "table") && nested > 0 => nested -= 1,
             _ if nested > 0 => {}

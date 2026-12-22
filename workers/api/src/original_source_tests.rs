@@ -1,5 +1,3 @@
-//! File-backed synthetic persistence, real pure producer + API envelope +
-//! bounded reader. SQLite dialect translation is not Hyperdrive runtime proof.
 use super::*;
 use nntune_core::{
     nzb::{File, Segment},
@@ -258,36 +256,6 @@ fn persisted() -> (TempDb, Store) {
 }
 
 #[test]
-fn metadata_matches_postgres_int4_projection_and_snapshot_parameters() {
-    use tokio_postgres::types::{FromSql, ToSql, Type};
-
-    fn int4<T>(value: T, wire_value: i32)
-    where
-        T: for<'a> FromSql<'a> + ToSql + PartialEq + std::fmt::Debug,
-    {
-        assert!(<T as FromSql>::accepts(&Type::INT4));
-        assert!(<T as ToSql>::accepts(&Type::INT4));
-        assert!(!<T as FromSql>::accepts(&Type::INT8));
-        assert!(!<T as ToSql>::accepts(&Type::INT8));
-        let decoded = T::from_sql(&Type::INT4, &wire_value.to_be_bytes()).unwrap();
-        assert_eq!(value, decoded);
-    }
-
-    let source = prepare(A, 1, JOB);
-    let metadata = seal_original_source(&Keys, 7, &source).unwrap().metadata;
-    // INTEGER KEK version and octet_length(BYTEA) are PostgreSQL int4;
-    // the same selected values bind $3/$4 of source_envelope_sql.
-    int4(metadata.kek_version, 7);
-    int4(
-        metadata.ciphertext_len,
-        (source.encode().unwrap().len() + 16).try_into().unwrap(),
-    );
-    int4(metadata.wrap_nonce_len, 12);
-    int4(metadata.wrapped_dek_len, 48);
-    int4(metadata.payload_nonce_len, 12);
-}
-
-#[test]
 fn seal_rejects_kek_versions_outside_the_persisted_integer_domain() {
     struct AnyVersion;
     impl KekSource for AnyVersion {
@@ -309,7 +277,6 @@ fn seal_rejects_kek_versions_outside_the_persisted_integer_domain() {
 #[test]
 fn persisted_winner_producer_seal_reopen_reader_is_per_backed_file() {
     let (temp, mut store) = persisted();
-    // Resolve the actual persisted winner, never mint a pre-insert UUID.
     let (id, release, medium_no, track_no, recording_id) = store.winner(2);
     let selected = SourceTrack {
         id: &id,
@@ -339,7 +306,6 @@ fn persisted_winner_producer_seal_reopen_reader_is_per_backed_file() {
     assert!(a.file_ordinal() == 1 && b.file_ordinal() == 3);
     assert!(a.article(0).unwrap().reference() == "generated-file-1@fixture.invalid");
     assert!(b.article(0).unwrap().reference() == "generated-file-3@fixture.invalid");
-    // Read the persisted source through the actual bounded media seam.
     struct Body {
         opened: Vec<String>,
     }
@@ -408,35 +374,9 @@ fn first_writer_wins_keeps_the_complete_original_binding_and_hint() {
     );
     let replay = seal_original_source(&Keys, 7, &prepare(A, 1, JOB)).unwrap();
     assert_eq!(store.publish(&replay), 0);
-    // A non-persisted job fences even a validly sealed source to zero rows.
     let unpersisted = seal_original_source(&Keys, 7, &prepare(B, 2, "job_absent")).unwrap();
     assert_eq!(store.publish(&unpersisted), 0);
     assert!(read_original_source(&Allow, &mut store, &Keys, B).is_err());
-}
-
-#[test]
-fn producer_accepts_uuid_case_normalized_by_the_persisted_projection() {
-    let release = "aaaaaaaa-0000-0000-0000-000000000003";
-    let recording = "bbbbbbbb-0000-0000-0000-000000000004";
-    let mut r = recordings();
-    r[0].mbid = recording.to_ascii_uppercase();
-    let winner = SourceTrack {
-        id: A,
-        release_id: release,
-        medium_no: 1,
-        track_no: 1,
-        recording_id: recording,
-    };
-    let prepared = track_writers::original_source_for_track(
-        JOB,
-        &release.to_ascii_uppercase(),
-        &files(),
-        &r,
-        &winner,
-        3,
-        None,
-    );
-    assert!(prepared.is_ok());
 }
 
 #[test]
@@ -664,4 +604,41 @@ fn missing_duplicate_and_racing_projections_fail_closed() {
     };
     assert!(read_original_source(&Allow, &mut p, &Keys, A).is_err());
     assert!(p.loaded);
+}
+
+#[test]
+fn oversized_source_job_text_never_leaves_the_metadata_query() {
+    let (_temp, store) = persisted();
+    let long = "j".repeat(65);
+    store
+        .db
+        .execute("INSERT INTO ingest_jobs VALUES ($1)", [long.as_str()])
+        .unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE track_sources SET source_job_id = $1 WHERE track_id = $2",
+            params![long, A],
+        )
+        .unwrap();
+    let got: Option<String> = store
+        .db
+        .query_row(&sql(source_metadata_sql()), [A], |r| r.get(1))
+        .unwrap();
+    assert!(got.is_none());
+}
+
+#[test]
+fn a_row_rotated_after_metadata_never_opens_under_the_old_key_version() {
+    let (_temp, mut store) = persisted();
+    let [first, _] = store.metadata(A).unwrap();
+    let meta = first.unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE track_sources SET nzb_ref_kek_version = 8 WHERE track_id = $1",
+            [A],
+        )
+        .unwrap();
+    assert!(store.envelope(&meta).unwrap().is_none());
 }

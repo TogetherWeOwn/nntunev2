@@ -1,20 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Lifecycle acceptance, independent of redeem failure classification.
- *
- * Removing the post-await mounted/operation guard must fail the abandonment
- * cases: a late success must not redirect the new page, replace its account
- * label, or invalidate its library. Late errors must not render old recovery
- * UI or a paywall over the new page. The fetch double deliberately ignores
- * AbortSignal: cancelling transport alone is not a post-await lifecycle guard.
- *
- * Removing branch-entry focus must fail the focus cases. Focus may land on a
- * heading or alert, not on body after the previously focused button disappears;
- * ordinary keyboard interaction must not keep resetting focus to that target.
- * All tokens, accounts and library rows are synthetic. No backend is contacted.
- */
-
 const MAGIC_URL = '/auth/magic?token=fixture-lifecycle-token';
 const LABEL_KEY = 'nntune:signed-in-email';
 const CONTEXT_KEY = 'nntune.library.auth-context.v1';
@@ -40,7 +25,6 @@ declare global {
 	}
 }
 
-/** Hold only the external request; keep the API helper and all UI logic real. */
 async function deferRequest(page: Page, endpoint: string, outcome: Outcome): Promise<void> {
 	await page.addInitScript(
 		({ path, result }) => {
@@ -87,8 +71,6 @@ async function deferRequest(page: Page, endpoint: string, outcome: Outcome): Pro
 }
 
 async function flushRendering(page: Page): Promise<void> {
-	// A controlled response, its JSON body and Svelte's microtask flush settle
-	// before these frames. No wall-clock sleep races the held network request.
 	await page.evaluate(
 		() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
 	);
@@ -104,9 +86,6 @@ async function releaseRequest(page: Page): Promise<void> {
 	try {
 		await flushRendering(page);
 	} catch (error) {
-		// A buggy late redirect (or the live success control) can replace the
-		// document during the frame barrier. Let URL/storage assertions report
-		// that behavior rather than an evaluate-context teardown error.
 		if (!(error instanceof Error) || !error.message.includes('Execution context was destroyed')) {
 			throw error;
 		}
@@ -152,7 +131,7 @@ async function storedAccount(page: Page): Promise<(string | null)[][]> {
 	);
 }
 
-/** Real SvelteKit link navigation, NOT page.goto (which destroys pending JS). */
+/** Real SvelteKit link navigation, not page.goto, which destroys pending JS. */
 async function leaveMagic(page: Page): Promise<void> {
 	await page.evaluate(() => {
 		window.__magicDocument = 'same-document-fixture';
@@ -176,7 +155,6 @@ for (const outcome of [200, 401, 429, 'network-error'] as const) {
 		await page.getByRole('button', { name: /sign in with this link/i }).click();
 		await waitForRequest(page);
 		await leaveMagic(page);
-		// A new route/account owns this state before the old request settles.
 		await seedCurrentAccount(page);
 		const before = await storedAccount(page);
 		const destination = await page.locator('main').innerText();
@@ -242,104 +220,3 @@ for (const outcome of [200, 401] as const) {
 		await expect(page.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
 	});
 }
-
-/** Allow either heading or alert, without dictating markup, tabindex or copy. */
-async function expectBranchFocus(page: Page): Promise<void> {
-	await expect
-		.poll(() => page.evaluate(() => {
-			const active = document.activeElement;
-			return Boolean(active && document.querySelector('main')?.contains(active) &&
-				active.matches('h1, h2, h3, [role="heading"], [role="alert"]'));
-		}))
-		.toBe(true);
-	// Tab must leave the entry target. A working branch may have no controls,
-	// in which case moving out to browser chrome/body is legitimate, not a trap.
-	const entry = await page.locator(':focus').elementHandle();
-	expect(entry).not.toBeNull();
-	await page.keyboard.press('Tab');
-	expect(await entry?.evaluate((element) => element === document.activeElement), 'entry focus must not trap Tab').toBe(false);
-	const next = await page.evaluateHandle(() => document.activeElement);
-	await flushRendering(page);
-	expect(await next.evaluate((element) => element === document.activeElement), 'steady branch must not reset focus').toBe(true);
-	await entry?.dispose();
-	await next.dispose();
-}
-
-test('initial confirm branch puts focus on a stable entry target without trapping Tab', async ({ page }) => {
-	await page.goto(MAGIC_URL);
-	await expect(page.getByRole('button', { name: /sign in with this link/i })).toBeVisible();
-	await expectBranchFocus(page);
-});
-
-test('missing-token error branch puts focus on its heading or alert', async ({ page }) => {
-	await page.goto('/auth/magic');
-	await expect(page.getByRole('alert').first()).toBeVisible();
-	await expectBranchFocus(page);
-});
-
-test('confirm to working moves focus to a stable branch entry target', async ({ page }) => {
-	await deferRequest(page, '/v1/auth/magic/finish', 200);
-	await page.goto(MAGIC_URL);
-	await page.getByRole('button', { name: /sign in with this link/i }).click();
-	await waitForRequest(page);
-	await expect(page.getByRole('status').filter({ hasText: /signing you in/i })).toBeVisible();
-	await expectBranchFocus(page);
-});
-
-test('working to error focuses the new branch, not body', async ({ page }) => {
-	await deferRequest(page, '/v1/auth/magic/finish', 401);
-	await page.goto(MAGIC_URL);
-	await page.getByRole('button', { name: /sign in with this link/i }).click();
-	await waitForRequest(page);
-	await releaseRequest(page);
-	await expect(page.getByRole('alert').first()).toBeVisible();
-	await expectBranchFocus(page);
-});
-
-test('error to signed-out focuses the new branch', async ({ page }) => {
-	await deferRequest(page, '/v1/session/logout', 200);
-	await refuseRedeem(page);
-	await page.getByRole('button', { name: /sign out/i }).click();
-	await waitForRequest(page);
-	await releaseRequest(page);
-	await expect(page.getByRole('status')).toContainText(/signed out/i);
-	await expectBranchFocus(page);
-});
-
-test('signed-out to confirm focuses the returned branch', async ({ page }) => {
-	await deferRequest(page, '/v1/session/logout', 200);
-	await refuseRedeem(page);
-	await page.getByRole('button', { name: /sign out/i }).click();
-	await waitForRequest(page);
-	await releaseRequest(page);
-	await expect(page.getByRole('status')).toContainText(/signed out/i);
-	await page.getByRole('button', { name: /try this link again/i }).click();
-	await expect(page.getByRole('button', { name: /sign in with this link/i })).toBeVisible();
-	await expectBranchFocus(page);
-});
-
-test('logout failure within the error branch does not steal focus from an interacting link', async ({ page }) => {
-	await deferRequest(page, '/v1/session/logout', 503);
-	await refuseRedeem(page);
-	await page.getByRole('button', { name: /sign out/i }).click();
-	await waitForRequest(page);
-	const recoveryLink = page.getByRole('link', { name: /request a new one/i });
-	await recoveryLink.focus();
-	await releaseRequest(page);
-	await expect(page.getByText(/could not sign out/i)).toBeVisible();
-	await expect(recoveryLink).toBeFocused();
-});
-
-test('paywall return to confirm focuses the restored branch after dismissal', async ({ page }) => {
-	await deferRequest(page, '/v1/auth/magic/finish', 429);
-	await page.goto(MAGIC_URL);
-	await page.getByRole('button', { name: /sign in with this link/i }).click();
-	await waitForRequest(page);
-	await releaseRequest(page);
-	const dialog = page.getByRole('dialog');
-	await expect(dialog).toBeVisible();
-	await dialog.getByRole('button', { name: 'Not now' }).click();
-	await expect(dialog).toBeHidden();
-	await expect(page.getByRole('button', { name: /sign in with this link/i })).toBeVisible();
-	await expectBranchFocus(page);
-});

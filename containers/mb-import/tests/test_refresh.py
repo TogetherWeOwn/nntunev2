@@ -1,5 +1,3 @@
-"""Exercise the CC0 refresh against the disposable mb-import CI PostgreSQL."""
-
 import hashlib
 import io
 import json
@@ -7,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -67,10 +66,9 @@ class RefreshTest(unittest.TestCase):
         os.environ["PGDATABASE"] = db
         for migration in ("0001_mb_mirror.sql", "0014_mb_import_resume_dlq.sql", "0016_mb_track.sql",
                           "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql",
-                          "0065_mb_mirror_slim.sql"):
+                          "0065_mb_mirror_slim.sql", "0077_mb_search_views.sql", "0105_mb_track_title.sql"):
             sql((ROOT / "migrations" / migration).read_text())
         sql((ROOT / "migrations" / "0064_mb_cc0_refresh_state.sql").read_text())
-        # 0065 removes exactly these objects; the writers below run without them.
         self.assertEqual(sql("SELECT count(*) FROM pg_catalog.pg_class WHERE relname IN "
                              "('mb_recording_release_idx', 'mb_artist_sort_name_trgm_idx')"), "0")
         self.assertEqual(sql("SELECT count(*) FROM pg_catalog.pg_constraint "
@@ -103,7 +101,6 @@ class RefreshTest(unittest.TestCase):
 
             changed_file = latest / "mbdump-recording.tsv"
             original = changed_file.read_bytes()
-            # A valid row with a changed checksum must stop before entering PostgreSQL.
             changed_file.write_bytes(original.replace(b"New recording title", b"Corrupt title"))
             with self.assertRaisesRegex(refresh.RefreshError, "curated_checksum_mismatch"):
                 refresh.cycle(spool, work)
@@ -127,8 +124,6 @@ class RefreshTest(unittest.TestCase):
                             "    report.write(sys.stdin.read())\n")
             hook.chmod(0o700)
             args = ["--spool", str(spool), "--work", str(work), "--alert-command", str(hook)]
-            # The ephemeral CI service uses loopback trust. The offline test
-            # separately exercises the production transport gate.
             with mock.patch.object(refresh, "require_verified_transport"):
                 for event, status in (("lag", 0), ("schema_sequence_change", 1)):
                     with self.subTest(event=event), redirect_stdout(io.StringIO()) as output:
@@ -138,6 +133,27 @@ class RefreshTest(unittest.TestCase):
                     if event == "lag":
                         snapshot(spool, NEXT + 1, "2025-02-09T04:05:06Z", schema=32)
             self.assertEqual(sql("SELECT xmin,sequence FROM mb_cc0_refresh_state"), checkpoint)
+
+
+class SearchViewsTest(unittest.TestCase):
+    def test_rebuild_runs_at_most_daily(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(refresh, "psql", return_value="t") as psql:
+            work = Path(directory)
+            self.assertTrue(refresh.refresh_search_views(work))
+            self.assertFalse(refresh.refresh_search_views(work))
+            old = time.time() - refresh.SEARCH_VIEWS_INTERVAL - 1
+            os.utime(work / "search-views.refreshed", (old, old))
+            self.assertTrue(refresh.refresh_search_views(work))
+            self.assertEqual([call.kwargs["statement"].split()[0] for call in psql.call_args_list],
+                             ["SELECT", "SELECT", "VACUUM"] * 2)
+
+    def test_missing_vacuum_grant_fails_loudly_without_a_second_rebuild(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(refresh, "psql", side_effect=["", "f"]) as psql:
+            work = Path(directory)
+            with self.assertRaisesRegex(refresh.RefreshError, "search_views_vacuum_not_granted"):
+                refresh.refresh_search_views(work)
+            self.assertEqual(psql.call_count, 2)
+            self.assertFalse(refresh.refresh_search_views(work))
 
 
 if __name__ == "__main__":

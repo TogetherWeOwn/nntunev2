@@ -1,7 +1,6 @@
 import { defineConfig } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 
-// A test-run-owned server: never reuse another worktree's shared preview port.
 const port = Number(process.env['SOUND_ACCEPTANCE_PORT'] ?? '43817');
 const cwd = fileURLToPath(new URL('../../', import.meta.url));
 

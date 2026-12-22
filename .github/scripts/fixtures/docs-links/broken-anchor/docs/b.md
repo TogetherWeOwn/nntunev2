@@ -1,3 +1,0 @@
-# Fixture B
-
-## Only section
