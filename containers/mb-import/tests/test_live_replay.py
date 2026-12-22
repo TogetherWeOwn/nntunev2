@@ -19,6 +19,7 @@ import live_replay as replay
 from live_projection import title_rows
 from live_source import BASELINE, TITLE_FORMAT, connect, fill_track_names
 from refresh import RefreshError, TABLES
+from release_barcode_load import load as load_barcodes
 from test_live_source import seed_fixture
 from test_refresh import sql
 
@@ -255,6 +256,8 @@ class ReplayTest(unittest.TestCase):
                           "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql",
                           "0065_mb_mirror_slim.sql", "0105_mb_track_title.sql"):
             sql((TESTS.parents[2] / "migrations" / migration).read_text())
+        barcodes = (TESTS.parents[2] / "migrations/0091_mb_release_barcode.sql").read_text()
+        sql(barcodes.partition("DO $$")[0])  # Its grants copy those of a search view this fixture lacks.
         for table, (names, _, _) in TABLES.items():
             contents = (TESTS / "expected" / f"mbdump-{table}.tsv").read_text()
             if legacy:
@@ -274,6 +277,8 @@ class ReplayTest(unittest.TestCase):
         self.postgres_mirror(titles="absent", dbname="nntune_mb_prune_rehearsal")
         self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
         sql("CREATE EXTENSION roaringbitmap")
+        packed, added = "55555555-5555-4555-8555-555555555555", "abababab-abab-4bab-8bab-abababababab"
+        sql(f"INSERT INTO mb_release_barcode VALUES ('{packed}', '{9:014}')")
         for script in ("prune-mirror.sql", "compact-delta.sql"):
             sql((TESTS.parent / script).read_text())
         renamed, video = "https://renamed.example/", {"link": "204", "attribute_type": "600"}
@@ -293,6 +298,26 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(sql("SELECT medium_no, track_no FROM mb_pruned.mb_tracks_for_release("
                              "'55555555-5555-4555-8555-555555555555') "
                              "WHERE recording_mbid = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'"), "1|2")
+
+        source = self.work / "barcodes.tsv"
+        source.write_text(f"{packed}\t{1:014}\n{added}\t{2:014}\n")
+        new = {"id": "39", "gid": added, "name": "Added", "artist_credit": "300", "release_group": "40"}
+        barcodes = "SELECT string_agg(ltrim(barcode, '0'), ',' ORDER BY barcode) FROM mb_pruned.mb_release_barcode"
+        for step, (edit, replayed, loaded) in enumerate((
+            (change("release", "i", {}, new), "9", "1,2"),
+            (change("release", "d", {"id": "39"}, {}), "1", "1"),
+            (change("release", "i", {}, new), "1", "1,2"),
+            (change("release", "d", {"id": "30"}, {}), "2", "2"),
+        ), 1):
+            before = replay.local_state(self.db)
+            replay.stage_packet(self.db, packet(before[0][0] + 1, before[1] + timedelta(hours=1), f"{step}" * 64,
+                                                (edit,)), self.work, True)
+            replay.publish(self.db, self.work, True)
+            self.assertEqual(sql(barcodes), replayed)
+            load_barcodes(source, 20000, 0)
+            self.assertEqual(sql(barcodes), loaded)
+        with self.assertRaises(subprocess.CalledProcessError):
+            sql(f"INSERT INTO mb_pruned.mb_release_barcode VALUES ('{packed}', '{3:014}')")
 
         with self.db:
             self.db.execute("UPDATE track_title SET state='published'")

@@ -154,7 +154,7 @@ COMPACT_GRANT_LOCK = "SELECT pg_advisory_xact_lock(392204, 164);"
 # 70% of the included 10 GiB tier, less a 1 GiB WAL reserve and observed non-database use.
 COMPACT_RELATION_CAP = 5_589_530_303
 RETIRED_RELATIONS = (
-    "recording_artist", "recording_redirect", "artist_redirect", *TABLES, "cc0_refresh_state",
+    "recording_artist", "recording_redirect", "artist_redirect", "release_barcode", *TABLES, "cc0_refresh_state",
 )
 MB = "c.relnamespace='public'::regnamespace AND left(c.relname,3)='mb_'"
 SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
