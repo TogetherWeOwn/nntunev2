@@ -74,4 +74,25 @@ test.describe('saves and playlists made before the library listing loads', () =>
 		await expect.poll(() => api.calls).toContain('GET /v1/me/playlists');
 		expect(api.calls.filter((call) => !call.startsWith('GET'))).toEqual([]);
 	});
+
+	test('the name and View of a new copy leave the screen when another account signs in', async ({ page, context }) => {
+		await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'p0', name: 'Late night drive' }] }));
+		await page.goto('/playlist/p0');
+		const duplicate = async () => {
+			await page.getByRole('main').getByRole('button', { name: 'More options', exact: true }).click();
+			await page.getByRole('menuitem', { name: 'Duplicate' }).click();
+		};
+		await duplicate();
+		await page.getByTestId('toast').getByRole('button', { name: 'View' }).click();
+		await expect(page.getByRole('heading', { name: 'Late night drive (copy)' })).toBeVisible();
+
+		await duplicate();
+		await expect(page.getByText('Made Late night drive (copy) (copy)')).toBeVisible();
+		const other = await context.newPage();
+		await other.route('**/other-tab', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+		await other.goto('/other-tab');
+		await other.evaluate((key) => localStorage.setItem(key, 'someone-else'), AUTH_GENERATION_KEY);
+		await expect(page.getByText('Sign in to see this playlist.')).toBeVisible();
+		await expect(page.getByTestId('toast')).toHaveCount(0, { timeout: 2_000 });
+	});
 });

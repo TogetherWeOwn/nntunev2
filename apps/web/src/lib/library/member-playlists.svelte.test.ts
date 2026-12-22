@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
 import type { memberPlaylists } from './member-playlists.svelte.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
-vi.mock('$app/navigation', () => ({ goto: async () => {} }));
+const went = vi.hoisted(() => [] as string[]);
+vi.mock('$app/navigation', () => ({ goto: async (to: string) => void went.push(to) }));
 const legacy = vi.hoisted(() => ({ list: [] as { id: string; title: string; trackIds: string[] }[], dropped: [] as string[][], settled: Promise.resolve() }));
 vi.mock('./saved.svelte.js', () => ({
 	saved: { sync() {}, settled: () => legacy.settled, get legacyPlaylists() { return legacy.list; }, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
@@ -26,6 +27,7 @@ beforeEach(() => {
 	legacy.list = [];
 	legacy.dropped = [];
 	legacy.settled = Promise.resolve();
+	went.length = 0;
 	vi.stubGlobal('fetch', fetchMock);
 	let generation = 'first';
 	const tab = Object.assign(new EventTarget(), { localStorage: { getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : null) } });
@@ -33,7 +35,7 @@ beforeEach(() => {
 	vi.stubGlobal('caches', { keys: async () => [] });
 	vi.stubGlobal('navigator', { locks: { request: async (name: string, _: LockOptions, work: LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) } });
 	switchAccount = (heard = true) => {
-		generation = 'second';
+		generation += '+';
 		if (heard) tab.dispatchEvent(Object.assign(new Event('storage'), { key: AUTH_GENERATION_KEY }));
 	};
 });
@@ -190,13 +192,12 @@ it.each<[string, (() => Promise<Response>)[], (store: typeof memberPlaylists) =>
 	const edited = edit(store);
 	await turn();
 	expect(calls()).toHaveLength(1 + replies.length);
-	const said = (await toasts()).length;
 	fetchMock.mockImplementation(async () => Response.json({ folders: [], playlists: [row('b', 'Theirs')] }));
 	switchAccount();
 	await edited;
 	await turn();
 	expect(calls()).toHaveLength(1 + replies.length);
-	expect(await toasts()).toHaveLength(said);
+	expect(await toasts()).toEqual([]);
 	expect(store).toMatchObject({ status: 'idle', playlists: [], folders: [] });
 	await store.load();
 	expect(store.playlists.map(({ name }) => name)).toEqual(['Theirs']);
@@ -307,18 +308,59 @@ it.each(['starts', 'asks for songs', 'saves the new order', 'is done'])('says no
 	(await import('../catalogue/radio-actions.js')).enhanceAction('a').run!();
 	const said = async () => (await toasts()).filter(({ message }) => message !== 'Added to Mix');
 	if (moment === 'is done') await vi.waitFor(async () => expect(await said()).toMatchObject([{ message: 'Enhanced with 1 song.' }]));
+	const undo = (await said())[0]?.action;
 	if (moment === 'is done' || moment === 'starts') switchAccount();
 	await vi.waitFor(() => expect(store.status).toBe('idle'));
 	await turn();
-	const before = await said(), sent = calls().length;
+	const sent = calls().length;
 	fetchMock.mockImplementation(theirs);
 	await store.load();
-	before[0]?.action?.run();
+	undo?.run();
 	await turn();
-	expect(before).toHaveLength(moment === 'is done' ? 1 : 0);
-	expect(await said()).toEqual(before);
+	expect(undo?.label).toBe(moment === 'is done' ? 'Undo' : undefined);
+	expect(await said()).toEqual([]);
 	expect(calls().slice(sent)).toEqual(['GET /v1/me/playlists']);
 	if (moment === 'starts') expect(sent).toBe(2);
+});
+
+it.each<[string, (menu: typeof import('./playlist-menu.js'), id: string) => () => unknown, string?]>([
+	['Duplicate', ({ playlistActions }, id) => playlistActions(row(id, 'Mix')).find(({ label }) => label === 'Duplicate')!.run!, 'Made Private'],
+	['New playlist', ({ addToPlaylistAction }) => addToPlaylistAction([MBID(1)]).children![0]!.run!, 'Added to Private'],
+	['Create playlist', ({ createPlaylistAndOpen }) => () => createPlaylistAndOpen()],
+	['Make this a playlist', ({ playlistFromLiked }) => () => playlistFromLiked([MBID(1)])]
+])('keeps the result of %s with the account that asked for it', async (_, choose, message) => {
+	const menu = await import('./playlist-menu.js'), { clearToasts, readToasts } = await import('../shell/toasts.js');
+	const store = await loaded([row('a', 'Mix')]);
+	const click = () => {
+		fetchMock.mockImplementation(async () => Response.json(row('c', 'Private'), { status: 201 }));
+		choose(menu, 'a')();
+	};
+	const works = async () => {
+		click();
+		await vi.waitFor(() => expect(message ? readToasts() : went).toHaveLength(1));
+		expect(readToasts().map((toast) => toast.message)).toEqual(message ? [message] : []);
+		readToasts()[0]?.action?.run();
+		expect(went.splice(0)).toEqual(['/playlist/c']);
+		clearToasts();
+	};
+	await works();
+	let seen = 0;
+	for (const heard of [true, false]) for (let step = 0; step < 60; step++) {
+		click();
+		for (let n = 0; n < step; n++) await undefined;
+		const view = readToasts()[0]?.action;
+		seen += went.splice(0).length + (view ? 1 : 0);
+		switchAccount(heard);
+		await turn();
+		view?.run();
+		expect({ heard, step, shown: readToasts().length, went }).toEqual({ heard, step, shown: view && !heard ? 1 : 0, went: [] });
+		switchAccount();
+		expect(readToasts()).toEqual([]);
+		fetchMock.mockImplementation(async () => Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		await store.load();
+	}
+	expect(seen).toBeGreaterThan(0);
+	await works();
 });
 
 it('reads no suggestions for the account before, but opens a playlist the new one asks for', async () => {
