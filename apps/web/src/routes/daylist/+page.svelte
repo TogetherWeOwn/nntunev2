@@ -86,11 +86,10 @@
 	async function saveAsPlaylist(list: Daylist, session: AccountSession) {
 		const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 		const playlist = { name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid) };
-		// The lock keeps the account from changing until `create` has captured it; the request itself does not hold it.
-		const sent = await session.run(() => ({ row: memberPlaylists.create(playlist) }));
+		// `create` sends after it has read the account, so the lock makes a sign-in in another tab wait for the answer.
+		const sent = await session.run(async () => ({ row: await memberPlaylists.create(playlist) }));
 		if (!sent) return void attempt++;
-		const row = await sent.row;
-		if (row) savedAs = { session, slot: list.slot, id: row.id };
+		if (sent.row) savedAs = { session, slot: list.slot, id: sent.row.id };
 	}
 </script>
 

@@ -63,10 +63,10 @@
 
 	const addedOn = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
-	/** The lock keeps the account from changing until an action has captured it. */
+	/** The lock keeps the account from changing until an action has captured it or, if it returns a promise, finished. */
 	const ownedBy = (owner: AccountSession, actions: MenuAction[]): MenuAction[] => actions.map((action) => action.children
 		? { ...action, children: ownedBy(owner, action.children) }
-		: { ...action, run: () => void owner.run(() => { action.run(); return true; }).then((ran) => { if (!ran) onstale?.(); }) });
+		: { ...action, run: () => void owner.run(async () => { await action.run(); return true; }).then((ran) => { if (!ran) onstale?.(); }) });
 
 	function actionsFor(row: TrackRow, owner?: AccountSession): MenuAction[] {
 		const heart = likes?.(row);

@@ -31,16 +31,16 @@ export function addToPlaylistAction(ids: readonly string[]): MenuAction {
 		if (row) pushToast(`Added to ${row.name}`, { action: { label: 'View', run: () => void goto(playlistHref(row.id)) } });
 	};
 	const { playlists } = memberPlaylists;
-	if (!playlists.length) return { label: 'Add to new playlist', run: () => void create() };
+	if (!playlists.length) return { label: 'Add to new playlist', run: create };
 	return {
 		label: 'Add to playlist',
 		search: playlists.length > SEARCHABLE_FROM ? 'Find a playlist' : undefined,
 		children: [
-			{ label: 'New playlist', pinned: true, run: () => void create() },
+			{ label: 'New playlist', pinned: true, run: create },
 			...playlists.map(({ id, name }) => ({
 				label: name,
 				checked: ids.length > 0 && ids.every((mbid) => memberPlaylists.holds(id, mbid)) ? true : undefined,
-				run: () => void memberPlaylists.add(id, ids)
+				run: () => memberPlaylists.add(id, ids)
 			}))
 		]
 	};
