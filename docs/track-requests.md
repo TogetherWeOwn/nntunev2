@@ -418,10 +418,12 @@ fulfilment on, it starts open requests again, even one whose start was never
 confirmed or whose source job still runs. So switch fulfilment off before
 reverting to such a build, and keep it off until this build is live again.
 
-1. **Switch off.** Unset `REQUEST_FULFILMENT_PRODUCTION_ENABLED` and redeploy
-   `main`, once the [live-var check](#source-connection-fulfilment) allows it.
-   Keep the source key and secrets, because the jobs resume with them. If the
-   deploy fails, fulfilment is still on: stop here.
+1. **Switch off.** Set `REQUEST_FULFILMENT_PRODUCTION_ENABLED` to `false` and
+   redeploy `main`. Do not delete the variable: the deploy
+   [refuses that](#source-connection-fulfilment) and fulfilment stays on. The
+   deploy log says `Request fulfilment goes off with this deploy`. Keep the
+   source key and secrets, because the jobs resume with them. If the deploy
+   fails, treat fulfilment as still on: stop here.
 2. **Verify it stopped.** `https://nntune.com/healthz` reports the redeployed
    commit, and a signed-out `GET https://nntune.com/v1/me/track-requests`
    answers 404, not 401. Then run this block twice on the app primary with app
@@ -435,7 +437,7 @@ reverting to such a build, and keep it off until this build is live again.
           (SELECT coalesce(sum(version), 0) FROM public.fulfilment_jobs) AS steps;
    ```
 
-3. **Revert** the code only after step 2, with the variable still unset. Keep
+3. **Revert** the code only after step 2, with the variable still `false`. Keep
    the `migrations/` files and their manifest entries: the deploy refuses a
    ledger that lists more than the manifest. Finished albums keep playing.
    Request routes answer 404 until fulfilment is back.
@@ -443,8 +445,8 @@ reverting to such a build, and keep it off until this build is live again.
    uploads or publication receipts. Reopen the placement gate only by
    [its own steps](#reopening-the-gate-after-a-restart-or-restore). A start
    that was never confirmed may still be running at the source.
-5. **Go forward.** Deploy this build with the variable still unset and check
-   that `/healthz` reports it. Only then set the variable and redeploy. Each
+5. **Go forward.** Deploy this build with the variable still `false` and check
+   that `/healthz` reports it. Only then set it to `true` and redeploy. Each
    job carries on from the source job it recorded. A start that was never
    confirmed is not sent again: the owner uploads that album.
 
@@ -735,11 +737,14 @@ configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
 Production arms it only when the repository variable
 `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy
 adds the var and both secrets from the `production` Environment, or fails.
-A deploy refuses to drop a live var that `OMIT_TO_DISABLE_VARS` in
-`ci/production_worker_state.py` does not list, and fulfilment then stays on.
-Before switching off, check that it lists `REQUEST_FULFILMENT_ENABLED`,
+Only a set `false` switches it off again. That deploy removes the cron, the
+catalogue writer binding and the vars `REQUEST_FULFILMENT_ENABLED`,
 `REQUEST_FULFILMENT_SOURCE_AUDIO`, `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
-`SERVICE_ACCOUNT_MONTHLY_REQUESTS`, or land a reviewed change that adds them.
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. The music-P1 fixture shares the writer and
+`REQUEST_FULFILMENT_SOURCE_AUDIO`, so both stay while it is on. While
+fulfilment is live, `ci/production_worker_state.py` fails the deploy, and
+fulfilment stays on, when the variable is missing or empty, when the config is
+only partly off, or when any other live var would go.
 
-Switch-off: unset the variable and redeploy, then revoke the key at the
+Switch-off: set the variable to `false` and redeploy, then revoke the key at the
 source and delete both Worker secrets, which survive deploys.

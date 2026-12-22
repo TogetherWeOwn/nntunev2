@@ -686,8 +686,7 @@ small Rust work goes through the bounded pool
 through the guarded `boat` PATH wrapper with `--no-env` and a source-only
 export, with cleanup verified. Do not run the full suite, a CI mirror, or an
 image build locally, including under Boat or a fallback; if no compliant path
-is available, defer to Actions. See the
-[focused test guidance](../../docs/operations/00_development.md#verification-github-actions-first).
+is available, defer to Actions.
 
 (Sources: `Dockerfile:17-20` (validator stage), `:22-40` (runtime stage);
 `.github/workflows/ci.yml` job `mb-import`.)
@@ -725,8 +724,7 @@ exact-head Actions run/job links as verification evidence.
 The suite truncates all ten mirror tables, so `ALLOW_TEST_TRUNCATE=1` is
 mandatory and the target must be the loopback `nntune_mb_import_scratch`
 database — never staging or production. (Sources: `test-import.sh:2-6`
-(refusal guard), `:22-28` (scratch target), `:53-58` (truncate + state reset).) Local work is limited to one failing test or crate under the
-[focused test guidance](../../docs/operations/00_development.md#verification-github-actions-first);
+(refusal guard), `:22-28` (scratch target), `:61-66` (truncate + state reset).) Local work is limited to one failing test or crate;
 heavy work uses guarded Boat, never a raw-host fallback. This does not
 authorize database access or bypass scratch-target guards.
 
