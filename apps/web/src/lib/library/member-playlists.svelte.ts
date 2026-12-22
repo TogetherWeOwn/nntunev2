@@ -40,10 +40,17 @@ function createMemberPlaylists() {
 		tracks = new Map();
 	});
 
-	async function client() {
+	/** False once the account that started the work has gone. */
+	function current(at: number) {
 		account.prepare();
+		return at === epoch;
+	}
+
+	async function client(at?: number) {
+		account.prepare();
+		at ??= epoch;
 		const owner = await account.capture();
-		if (!owner) throw new Error('No account session');
+		if (!owner || at !== epoch) throw new Error('No account session');
 		return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	}
 
@@ -68,7 +75,10 @@ function createMemberPlaylists() {
 		}
 	}
 
-	const readLibrary = () => settled(() => edits, async () => (await client()).listPlaylists());
+	async function readLibrary() {
+		const api = await client();
+		return settled(() => edits, () => api.listPlaylists());
+	}
 
 	function refresh(): Promise<void> {
 		const at = epoch;
@@ -109,6 +119,7 @@ function createMemberPlaylists() {
 		try {
 			saved.sync();
 			await saved.settled();
+			if (!current(at)) return;
 			const parts: LocalPlaylist[][] = [];
 			let size = 0;
 			for (const { id, title, trackIds } of saved.legacyPlaylists) {
@@ -123,7 +134,7 @@ function createMemberPlaylists() {
 			}
 			for (const part of parts) {
 				await write((api) => api.importPlaylists(part));
-				if (at !== epoch) return;
+				if (!current(at)) return;
 				saved.dropLegacy(part.map(({ local_id }) => local_id));
 			}
 			if (parts.length) await refresh();
@@ -134,7 +145,7 @@ function createMemberPlaylists() {
 
 	/** Sends an edit after the earlier ones to the same playlist, as the account that made it. */
 	function write<T>(send: (api: PlaylistClient) => Promise<T>, id?: string): Promise<T> {
-		const api = client(), others = edits;
+		const api = client(epoch), others = edits;
 		const run = Promise.allSettled([api, id && lanes.get(id)]).then(async () => send(await api));
 		const done = run.then(() => {}, () => {});
 		if (id) lanes.set(id, done);
@@ -145,17 +156,24 @@ function createMemberPlaylists() {
 	const patchRow = (id: string, change: Partial<PlaylistSummary>) =>
 		(playlists = playlists.map((row) => (row.id === id ? { ...row, ...change } : row)));
 
-	async function change(message: string, show: () => void, send: (api: PlaylistClient) => Promise<unknown>, id?: string): Promise<boolean> {
+	/** Reads the library again after a failed edit, because the server may have made it. */
+	async function recover(at: number, cause: unknown, message: string, id?: string) {
+		if (!current(at)) return;
+		fail(cause, message);
+		if (id) dropTracks(id);
+		await refresh();
+	}
+
+	async function change(message: string, show: () => void, send: (api: PlaylistClient) => Promise<unknown>, id?: string, after?: () => unknown): Promise<boolean> {
 		const at = epoch;
 		show();
 		try {
 			await write(send, id);
+			if (!current(at)) return false;
+			await after?.();
 			return true;
 		} catch (cause) {
-			if (at !== epoch) return false;
-			fail(cause, message);
-			if (id) dropTracks(id);
-			await refresh();
+			await recover(at, cause, message, id);
 			return false;
 		}
 	}
@@ -188,9 +206,10 @@ function createMemberPlaylists() {
 		holds: (id: string, mbid: string) => tracks.get(id)?.includes(mbid) ?? false,
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
-			const api = await client();
+			const api = await client(), at = epoch;
 			try {
 				const playlist = await settled(() => lanes.get(id), () => api.readPlaylist(id, signal));
+				if (at !== epoch) throw new Error('No account session');
 				setTracks(id, playlist.track_mbids);
 				if (!playlists.some((row) => row.id === id)) playlists = [playlist, ...playlists];
 				return { own: true, playlist };
@@ -223,8 +242,7 @@ function createMemberPlaylists() {
 				setTracks(row.id, track_mbids);
 				return row;
 			} catch (cause) {
-				fail(cause, 'We couldn’t make that playlist.');
-				await refresh();
+				await recover(at, cause, 'We couldn’t make that playlist.');
 			}
 		},
 
@@ -250,8 +268,7 @@ function createMemberPlaylists() {
 				playlists = [row, ...playlists];
 				return row;
 			} catch (cause) {
-				fail(cause, 'We couldn’t duplicate that playlist.');
-				await refresh();
+				await recover(at, cause, 'We couldn’t duplicate that playlist.');
 			}
 		},
 
@@ -267,17 +284,15 @@ function createMemberPlaylists() {
 				pushToast(`Already in ${nameOf(id)}`);
 				return true;
 			}
-			const sent = await change('We couldn’t add that song.', () => {
+			return change('We couldn’t add that song.', () => {
 				if (have) {
 					setTracks(id, [...have, ...fresh]);
 					patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + fresh.length });
 				}
-			}, (api) => api.addPlaylistTracks(id, fresh), id);
-			if (sent) {
+			}, (api) => api.addPlaylistTracks(id, fresh), id, () => {
 				pushToast(`Added to ${nameOf(id)}`);
 				void refresh();
-			}
-			return sent;
+			});
 		},
 
 		removeTrack(id: string, mbid: string) {
@@ -292,10 +307,8 @@ function createMemberPlaylists() {
 			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => api.reorderPlaylistTracks(id, order), id);
 		},
 
-		async setCover(id: string, cover: Blob | null) {
-			const done = await change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id);
-			if (done) await refresh();
-			return done;
+		setCover(id: string, cover: Blob | null) {
+			return change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id, refresh);
 		},
 
 		async createFolder(name: string): Promise<PlaylistFolder | undefined> {
@@ -308,8 +321,7 @@ function createMemberPlaylists() {
 				folders = [...folders, row];
 				return row;
 			} catch (cause) {
-				fail(cause, 'We couldn’t make that folder.');
-				await refresh();
+				await recover(at, cause, 'We couldn’t make that folder.');
 			}
 		},
 
@@ -320,13 +332,11 @@ function createMemberPlaylists() {
 				(api) => api.renamePlaylistFolder(id, clean));
 		},
 
-		async deleteFolder(id: string) {
-			const done = await change('We couldn’t delete that folder.', () => {
+		deleteFolder(id: string) {
+			return change('We couldn’t delete that folder.', () => {
 				folders = folders.filter((row) => row.id !== id);
 				playlists = playlists.map((row) => (row.folder_id === id ? { ...row, folder_id: null } : row));
-			}, (api) => api.deletePlaylistFolder(id));
-			if (done) await refresh();
-			return done;
+			}, (api) => api.deletePlaylistFolder(id), undefined, refresh);
 		}
 	};
 }
