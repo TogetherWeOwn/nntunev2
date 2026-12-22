@@ -206,7 +206,8 @@ base hits. Monitor overlay bytes along with WAL and provider usage.
 
 The compact layout is off, and no workflow offers it:
 [`mb-mirror-release.yml`](../../.github/workflows/mb-mirror-release.yml) has no
-`compact-*` mode. The host's forced command holds those steps.
+`compact-*` mode. The host's forced command holds those steps and refuses
+`compact-activate` and `compact-retire` while any view reads the row tables.
 Compact replay leaves those tables at the checkpoint of the switch, so the
 [search views](../../containers/mb-import/README.md#search-views-0077) would
 keep suggesting artists, albums and tracks from that day, and refreshing them
@@ -217,6 +218,9 @@ Before a workflow offers these modes, move the search views and every other
 reader of the row tables to the packed layout, give the packed tracks their
 edition titles, and decide how a new reader role gets its compact grants.
 Activation only copies them from roles that can already read every row table.
+Retirement also has to deal with `mb_recording_credit`,
+`mb_recording_display_title` and `mb_release_barcode`, whose foreign keys point
+at the row tables.
 
 **Save the replay store before `compact-activate`.** Until the first compact
 packet, `compact-undo` works with the store in place. After it, undo needs the

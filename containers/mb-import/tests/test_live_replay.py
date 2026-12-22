@@ -409,6 +409,14 @@ class ReplayTest(unittest.TestCase):
         self.assertFalse(replay.stage_packet(self.db, change_packet, self.work, compact=True))
         self.assertEqual(replay.publish(self.db, self.work, compact=True)[0], change_packet.sequence)
         self.assertEqual(sql(f"SELECT xmin,sequence FROM {compact_state}"), witness)
+        views = "mb_search_album mb_search_artist mb_search_track"
+        sql((TESTS.parents[2] / "migrations/0077_mb_search_views.sql").read_text())
+        self.assertEqual(deploy.row_views(admin), views)
+        with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
+            deploy.retire_row_layout(admin)
+        self.assertEqual(sql("SELECT count(*) FROM mb_track"), "4")
+        sql(f"DROP MATERIALIZED VIEW {views.replace(' ', ', ')}")
+        self.assertEqual(deploy.row_views(admin), "")
         deploy.retire_row_layout(admin)
         self.assertEqual(sql("SELECT to_regclass('public.mb_track') IS NULL"), "t")
         self.assertEqual(sql("SELECT label FROM mb_pruned.mb_recording_search('New title',1,0)",
