@@ -229,10 +229,11 @@ for (const { failure, reverse, third } of [
 		await first;
 		expect(to.requests()).toEqual([]);
 		expect(to.ids()).toEqual([a.id]);
-		expect([from.playing(), to.playing()]).toEqual([false, false]);
+		expect([from.playing(), to.playing()]).toEqual([true, false]);
+		expect(approvals(from)).toBe(1);
 		expect(from.ids()).toEqual(tracks.map(({ id }) => id));
 		expect(from.media.audio?.currentTime).toBe(27);
-		expect(from.player.queueAnnouncement.text).toMatch(/^Could not confirm playback/);
+		expect(from.player.queueAnnouncement.text).toBe('Could not move playback. Playing here.');
 
 		server.handle = handle;
 		const retry = from.connect.transferTo(peer(from, retryOn));
@@ -262,7 +263,7 @@ test('Play here can retry the selected edition after a failed read without resum
 	};
 	await pull();
 	expect(computer.requests()).toEqual([]);
-	expect([phone.playing(), computer.playing()]).toEqual([false, false]);
+	expect([phone.playing(), phone.media.audio?.currentTime, computer.playing()]).toEqual([true, 27, false]);
 	expect(computer.player.queueAnnouncement.text).toBe('Could not start playback.');
 	expect(computer.connect.remote?.device_id).toBe(phone.id);
 	server.handle = handle;
@@ -286,9 +287,9 @@ test('a pending grant for the selected edition cannot confirm a move before a re
 	grant.reply(new Response(null, { status: 403 }));
 	await tick(35_000);
 	await done;
-	expect([computer.playing(), phone.playing()]).toEqual([false, false]);
+	expect([computer.playing(), phone.playing()]).toEqual([true, false]);
 	expect(computer.media.audio?.currentTime).toBe(27);
-	expect(computer.player.queueAnnouncement.text).toMatch(/^Could not confirm playback/);
+	expect(computer.player.queueAnnouncement.text).toBe('Could not move playback. Playing here.');
 });
 
 test('a long queue with one recording in two editions moves to the phone whole, in order, at the same place', async () => {
@@ -409,7 +410,7 @@ for (const selected of ['first', 'second', 'unavailable'] as const) {
 		await done;
 		if (selected === 'unavailable') {
 			expect(phone.requests()).toEqual([]);
-			expect(computer.player.queueAnnouncement.text).toMatch(/^Could not confirm playback/);
+			expect(computer.player.queueAnnouncement.text).toBe('Could not move playback. Playing here.');
 			return;
 		}
 		expect(phone.ids()).toEqual(tracks.map((track) => track.id));
@@ -1149,7 +1150,7 @@ function owned() {
 		if (on.some(({ id }) => id !== lease?.id)) seen.unleased++;
 		for (const d of on) if (!seen.from.has(d.id)) seen.from.set(d.id, d.media.audio!.currentTime);
 	};
-	const until = async (done: () => boolean) => { for (let i = 0; i < 800 && !done(); i++) await step(); expect(done()).toBe(true); };
+	const until = async (done: () => boolean) => { for (let i = 0; i < 1_000 && !done(); i++) await step(); expect(done()).toBe(true); };
 	const watch = () => Object.assign(seen, { both: 0, unleased: 0, from: new Map() });
 	return { ...rig, delay, step, until, watch, seen, sounding: () => sound.map((s) => s.sounding()), get holder() { return lease?.id; } };
 }
@@ -1173,6 +1174,139 @@ for (const reverse of [false, true]) for (const times of [1, 3]) {
 		expect(b.ids().slice(0, 5)).toEqual(QUEUE.slice(21).map(({ id }) => id));
 	});
 }
+
+for (const press of ['a row', 'Play', 'Play here', 'sent there'] as const) for (const fails of ['is refused', 'gets lost', 'is never fetched'] as const) {
+	test(`the player that had the music goes on when the start elsewhere ${fails} (${press})`, async () => {
+		const { server, computer, phone, peer, step, until, watch, seen } = owned();
+		await playing(computer, 4, 40);
+		phone.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
+		phone.player.replaceQueue({ tracks: QUEUE, currentIndex: 9 });
+		await until(() => phone.connect.remote?.device_id === computer.id && !!peer(computer, phone));
+		const act = () => void (press === 'a row' ? pick(phone, 9) : press === 'Play' ? phone.media.playCurrent()
+			: press === 'Play here' ? phone.connect.playHereFromRemote() : computer.connect.transferTo(peer(computer, phone)));
+		let failing = true;
+		const grant = phone.fetchFn.getMockImplementation()!, handle = server.handle.bind(server);
+		phone.fetchFn.mockImplementation(async (path, init) => failing && fails === 'is refused' && !JSON.parse(String(init?.body)).check
+			? Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }) : grant(path, init));
+		server.handle = (device, path, ...rest) => {
+			const reply = handle(device, path, ...rest);
+			if (fails === 'gets lost' && failing && device === phone.id && path === '/v1/me/devices/sync' && server.handoff?.delivered) {
+				failing = false;
+				throw new TypeError('Failed to fetch');
+			}
+			return reply;
+		};
+		watch();
+		act();
+		await until(() => !computer.playing());
+		if (fails === 'is never fetched') server.offline.add(phone.id);
+		await until(() => computer.playing() || phone.playing());
+		for (let at = 0; at < 5_000; at += 50) await step();
+		// A row whose start got lost starts by itself, since the API says that it is this player's turn.
+		const own = press === 'a row' && fails === 'gets lost';
+		expect([seen.both, computer.playing(), phone.playing(), approvals(computer)]).toEqual([0, !own, own, 1]);
+		if (own) return;
+		expect(seen.from.get(computer.id)).toBeGreaterThanOrEqual(40);
+		expect(computer.ids()).toEqual(QUEUE.slice(4).map(({ id }) => id));
+		failing = false;
+		server.offline.delete(phone.id);
+		await until(() => !phone.connect.moving && !computer.connect.moving && !!peer(computer, phone));
+		act();
+		await until(phone.playing);
+		expect([seen.both, computer.playing()]).toEqual([0, false]);
+	});
+}
+
+test('the player that had the music goes on after several presses elsewhere that all fail', async () => {
+	const { server, computer, phone, step, until, watch, seen } = owned();
+	await playing(computer, 4, 40);
+	await until(() => phone.connect.remote?.device_id === computer.id);
+	phone.fetchFn.mockImplementation(async (_, init) => JSON.parse(String(init?.body)).check ? Response.json({})
+		: Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }));
+	const handle = server.handle.bind(server);
+	let lost = 0;
+	server.handle = (device, path, ...rest) => {
+		if (device === phone.id && path === `/v1/me/devices/${computer.id}/handoff` && !lost++) throw new TypeError('Failed to fetch');
+		return handle(device, path, ...rest);
+	};
+	watch();
+	for (const index of [9, 11, 13]) {
+		pick(phone, index);
+		await until(() => approvals(phone) === (index - 7) / 2);
+		await until(() => !phone.connect.moving);
+		expect(computer.playing()).toBe(false);
+	}
+	await until(computer.playing);
+	expect([seen.both, approvals(computer), phone.playing(), lost]).toEqual([0, 1, false, 2]);
+});
+
+test('a player whose browser asks for a tap before it plays keeps the turn', async () => {
+	const { computer, phone, peer, step, until } = owned();
+	const attach = phone.media.attach;
+	phone.media.attach = (audio) => {
+		audio.play = async () => { throw new DOMException('blocked', 'NotAllowedError'); };
+		return attach(audio);
+	};
+	await playing(computer, 4, 40);
+	await until(() => !!peer(computer, phone));
+	void computer.connect.transferTo(peer(computer, phone));
+	await until(() => phone.connect.waiting);
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([computer.playing(), phone.connect.waiting]).toEqual([false, true]);
+});
+
+test('a player that was stopped asks once for a start that went out, and stays silent', async () => {
+	const { server, computer, phone, step, until } = owned();
+	await playing(computer, 4, 40);
+	await until(() => phone.connect.remote?.device_id === computer.id);
+	pick(phone, 9);
+	await until(phone.playing);
+	await step(3_000);
+	phone.media.pauseCurrent();
+	phone.window.dispatchEvent(new Event('pagehide'));
+	server.offline.add(phone.id);
+	const handle = server.handle.bind(server), refused: number[] = [];
+	server.handle = (device, path, ...rest) => {
+		const reply = handle(device, path, ...rest);
+		if (path.endsWith('/handoff')) refused.push(reply.status);
+		return reply;
+	};
+	for (let at = 0; at < 20_000; at += 50) await step();
+	expect([refused, computer.playing()]).toEqual([[409], false]);
+});
+
+test('a player that an earlier move stopped stays silent when a later start never comes', async () => {
+	const { server, computer, phone, step, until } = owned();
+	await playing(computer, 4, 40);
+	await until(() => phone.connect.remote?.device_id === computer.id);
+	pick(phone, 9);
+	await until(phone.playing);
+	await step(3_000);
+	phone.media.pauseCurrent();
+	await step(3_000);
+	const handle = server.handle.bind(server);
+	server.handle = (device, path, ...rest) => {
+		const reply = handle(device, path, ...rest);
+		if (path.endsWith('/handoff')) server.offline.add(phone.id);
+		return reply;
+	};
+	void phone.media.playCurrent();
+	for (let at = 0; at < 40_000; at += 50) await step();
+	expect([server.offline.has(phone.id), server.handoff!.delivered, computer.playing()]).toEqual([true, false, false]);
+});
+
+test('a player that was paused stays silent when the start elsewhere is refused', async () => {
+	const { computer, phone, step, until } = owned();
+	await playing(computer, 4, 40);
+	await until(() => phone.connect.remote?.device_id === computer.id);
+	computer.media.pauseCurrent();
+	await step(3_000);
+	phone.fetchFn.mockImplementation(async (_, init) => JSON.parse(String(init?.body)).check ? Response.json({})
+		: Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }));
+	pick(phone, 9);
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([computer.playing(), phone.playing(), phone.player.queueAnnouncement.text]).toEqual([false, false, 'Could not start playback.']);
+});
 
 test('the last of several rows pressed is the one that plays', async () => {
 	const { computer, phone, step, until, watch, seen } = owned();
@@ -1211,7 +1345,7 @@ test('a row still plays when the other player is gone for good, and stops that p
 	pick(computer, 4);
 	await step(5_000);
 	expect(computer.playing()).toBe(false);
-	for (let at = 0; at < 15_000; at += 50) await step();
+	for (let at = 0; at < 42_000; at += 50) await step();
 	expect([computer.playing(), computer.connect.moving, approvals(computer)]).toEqual([true, false, 1]);
 	// Play after a pause does not wait for the lost one either: this device has the turn.
 	computer.media.pauseCurrent();
@@ -1226,6 +1360,37 @@ test('a row still plays when the other player is gone for good, and stops that p
 	watch();
 	for (let at = 0; at < 10_000; at += 50) await step();
 	expect([seen.both, phone.playing(), computer.playing(), approvals(computer)]).toEqual([0, false, true, 1]);
+});
+
+for (const away of [24_000, 38_000]) test(`a player that is back after ${away / 1_000} s without a network stops before the row picked meanwhile sounds`, async () => {
+	const { server, computer, phone, step, until, watch, seen } = owned();
+	await playing(phone, 0, 10);
+	await until(() => computer.connect.remote?.device_id === phone.id);
+	server.offline.add(phone.id);
+	watch();
+	pick(computer, 4);
+	for (let at = 0; at < away; at += 50) await step();
+	expect([phone.playing(), computer.playing()]).toEqual([true, false]);
+	server.offline.delete(phone.id);
+	await until(computer.playing);
+	expect([seen.both, phone.playing(), approvals(computer), computer.ids()[0]]).toEqual([0, false, 1, edition(5)]);
+});
+
+test('a row still plays without a lost player when the reply to its second request is lost', async () => {
+	const { server, computer, phone, step, until } = owned();
+	await playing(phone, 0, 10);
+	await until(() => computer.connect.remote?.device_id === phone.id);
+	server.offline.add(phone.id);
+	const handle = server.handle.bind(server);
+	let asked = 0;
+	server.handle = (device, path, ...rest) => {
+		const reply = handle(device, path, ...rest);
+		if (path.endsWith('/handoff') && ++asked === 2) throw new TypeError('Failed to fetch');
+		return reply;
+	};
+	pick(computer, 4);
+	for (let at = 0; at < 48_000; at += 50) await step();
+	expect([asked, computer.playing(), computer.ids()[0]]).toEqual([2, true, edition(5)]);
 });
 
 test('a player that gets its network back stops at once when another one started meanwhile', async () => {
@@ -1409,8 +1574,8 @@ for (const [press, reach] of [['a row', 'in reach'], ['a row', 'gone'], ['Play',
 		await until(computer.playing);
 		expect([seen.both, phone.playing(), computer.ids()[0]]).toEqual([0, false, edition(press === 'a row' ? 5 : 1)]);
 		// A page that no longer answers holds the start up for as long as it may still sound, and not for good.
-		expect(Date.now() - began > 14_000).toBe(reach === 'gone');
-		expect(Date.now() - began).toBeLessThan(20_000);
+		expect(Date.now() - began > 40_000).toBe(reach === 'gone');
+		expect(Date.now() - began).toBeLessThan(50_000);
 	});
 }
 
@@ -2303,11 +2468,7 @@ for (const stale of [3, 4]) test('losing the delivered sync preserves the privat
 	void computer.connect.transferTo(peer(computer, phone));
 	await tick(36_000);
 	expect(dropped).toBe(1);
-	expect(computer.player.queueAnnouncement.text).toMatch(/^Could not confirm playback/);
-	expect([computer.playing(), phone.playing()]).toEqual([false, false]);
-	await computer.player.setPrivateListening(false);
-	void computer.media.playCurrent();
-	await tick(9_000);
+	expect(computer.player.queueAnnouncement.text).toBe('Could not move playback. Playing here.');
 	expect(phone.requests()).toHaveLength(1);
 	expect(computer.requests().filter((r) => r.track_id)).toEqual([
 		{ session_id: computer.id, track_id: edition(5) },

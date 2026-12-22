@@ -301,9 +301,10 @@ account's devices. There is no push channel: each player polls.
   Beside other devices what was selected stays until that check has passed.
   Then the pick shows, and it starts when the API delivers the start.
   Play here gives up on a device that never answers, but a pick may not: the
-  member would press the row and hear nothing. So a pick stops waiting for a
-  device that has gone quiet for longer than its slowest poll. If that device
-  still sounds out of reach, both do until it is back, and then it is stopped.
+  member would press the row and hear nothing. So a pick waits until the API
+  drops that device, 45 s after its last sync. A device that lost its network
+  for longer and still plays from what it had loaded looks the same as one
+  that was killed, so then both sound until it is back and is stopped.
   While these routes answer with errors nothing can be asked, so after 8 s the
   player starts by itself under the lease alone. A player that knows of no
   other device does so after two failed syncs in a row.
@@ -314,9 +315,15 @@ account's devices. There is no push channel: each player polls.
   where it was with `after`, which the API accepts only while that handoff is
   still the newest and started nothing. The player confirms a local return
   only after audio starts. Otherwise it reports an unconfirmed move.
+  A player that was stopped for a press elsewhere asks the same way.
   Connect notices are
   spoken from a status region outside the queue panel, so a screen reader
   hears them with the queue closed.
+- When a start fails on the receiver, or the reply that carried it is lost,
+  that receiver asks for the device that was stopped for it, which then goes
+  on with its own track where it was. A pause on the receiver is no failure,
+  and neither is a tap that its browser asks for. A page from an older version
+  cannot get its playback back this way.
 - A paused player sounds again only once a start naming its own `play_id`
   confirms it still holds the lease. A failed request or mismatched reply
   leaves the original play paused with its privacy unchanged. A missing

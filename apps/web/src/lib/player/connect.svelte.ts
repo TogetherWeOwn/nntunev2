@@ -52,9 +52,7 @@ const HIDDEN_MS = 15_000;
 // target to start; once it gives up, that handoff can no longer start anything.
 const COMMAND_HOLD_MS = 30_000;
 const CONFIRM_MS = COMMAND_HOLD_MS + 2_000;
-// A device syncs every 2 s beside another one and every 15 s while it believes it is alone. One that was playing and has
-// said nothing for LOST_MS can no longer be told to stop. One that was paused would have said within QUIET_MS that it plays.
-const LOST_MS = 18_000;
+// A device syncs every 2 s beside another one, so one that was paused would have said within this time that it plays.
 const QUIET_MS = 2_500;
 // With no answer for this long the API cannot be asked, and playback must not hang on that. Two slow syncs fit in it.
 const UNHEARD_MS = 8_000;
@@ -200,6 +198,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let picked: Picked | undefined;
 	// The handoff whose turn this device took itself, because the device that held it up could not be reached.
 	let taken = 0;
+	// The device that the newest handoff stopped. It gets its playback back if the start then fails or never comes: `until`
+	// is how long a failed start counts, and `asked` is the handoff that this was asked for.
+	let silenced: { id: string; until: number; asked: number } | undefined;
 	// The API lists this page with its track. A page that signed off can come back with everything else it knew.
 	let listed = false;
 	// Syncs in a row that got no answer.
@@ -279,7 +280,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	function receive(reply: DeviceSync): void {
 		const now = Date.now();
 		if (pinned && pinned.until < now) pinned = undefined;
-		const pin = pinned, joined = devices.length > 0;
+		const pin = pinned, joined = devices.length > 0, holder = playing ? mine?.id : active?.device_id, last = currentMove;
 		devices = reply.devices.map((device) => {
 			if (!pin || pin.id !== device.device_id || !device.state) return device;
 			let { state } = device;
@@ -307,6 +308,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			seen = handoff.seq;
 			again = answer = true;
 			startBy = handoff.destination === mine?.id ? Date.now() + COMMAND_HOLD_MS : 0;
+			// After a second press nobody plays yet, and the device that the first one stopped still counts.
+			if (holder || last?.accepted) silenced = holder && holder !== handoff.destination ? { id: holder, until: 0, asked: 0 } : undefined;
 			if (handoff.destination !== mine?.id) {
 				starts++;
 				// The reply that carried this move's pause can be lost. A page's first sync only shows how the last move ended.
@@ -339,6 +342,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 					// Playback can pause again before the first sync. Keep the listener's new place.
 					if ((media.audio?.currentTime ?? 0) > 0) handed = undefined;
 				}
+				if (command.handoff !== undefined && allowed === starts) settle();
 				if (fallback !== undefined && command.handoff === fallback && seen === fallback) {
 					fallback = undefined;
 					if (sounding) {
@@ -354,11 +358,31 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			}
 		}
 		// A device given up on is back and still plays, so it has to be asked again.
-		if (taken && playing && others.some((device) => isPlaying(device) && reachable(device))) {
+		if (taken && playing && others.some(isPlaying)) {
 			taken = 0;
 			void api?.requestHandoff(mine!.id, { from: mine!.id, local: true }).catch(() => undefined);
 		}
+		if (silenced && handoff && silenced.asked !== seen && !playing && !starting && !moving) {
+			const owed = silenced, own = owed.id === mine?.id, here = handoff.destination === mine?.id;
+			// The API says that the start went out, and the reply that carried it never arrived.
+			const lost = handoff.heard === seen && delivered?.seq !== seen;
+			// Nobody took the turn that this device was stopped for. The API refuses if the start went out after all.
+			const unused = !handoff.pending && !handoff.accepted;
+			if (here ? !own && (lost || now < owed.until) : own && unused) {
+				owed.asked = seen;
+				void api?.requestHandoff(owed.id, { from: owed.id, local: here, ...(own && { after: seen }) }).catch((error) => {
+					if (!(error instanceof ApiError) || error.status >= 500) owed.asked = 0;
+				});
+			}
+		}
 		if (!starting) filling?.onSync?.();
+	}
+
+	/** A start here has ended. A pause and a tap that the browser asks for are no failure: then the member has the next word. */
+	function settle(): void {
+		if (!silenced) return;
+		if (!player.selection.streamUrl || player.transportStatus === 'error') silenced.until = Date.now() + COMMAND_HOLD_MS;
+		else silenced = undefined;
 	}
 
 	async function sync(): Promise<void> {
@@ -452,7 +476,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			seen = heard = startBy = failures = 0;
 			delivered = undefined;
 			devices = [];
-			resumableId = picked = undefined;
+			resumableId = picked = silenced = undefined;
 			taken = 0;
 			waiting = listed = false;
 			older = undefined;
@@ -592,8 +616,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 
 	const alone = () => !others.length && older === undefined;
 
-	/** Whether an answer from this device can still come. */
-	const reachable = (device: MemberDevice) => device.seen_ago_ms < (isPlaying(device) ? LOST_MS : QUIET_MS);
+	/** Whether an answer can still come. One that played may sound without a network, so it counts until the API drops it. */
+	const reachable = (device: MemberDevice) => isPlaying(device) || device.seen_ago_ms < QUIET_MS;
 
 	/** The API hands playback only to a page it lists with a track, so a page that just opened or came back reports one first. */
 	const announceSelf = (id: string, within: number) => observe(id, () => listed || undefined, within);
@@ -611,6 +635,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		return commands = commands.then(() => allowed === starts ? play() : undefined).catch(() => undefined).finally(() => {
 			starting--;
 			if (allowed !== starts) media.pauseCurrent();
+			else settle();
 		});
 	}
 
@@ -660,7 +685,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 
 	/** Asks for the turn. True when this device may start by itself, undefined when the API started it or a newer press went elsewhere. */
 	async function arrange(turn: Picked): Promise<boolean | 'missing' | 'no' | undefined> {
-		const client = api!, session = mine!, previous = seen;
+		const client = api!, session = mine!;
 		const over = () => client !== api || picked !== turn;
 		// A page that believes it is alone may not have heard of another one yet. Two syncs in a row without an answer are enough.
 		if (alone()) {
@@ -682,31 +707,37 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (over()) return;
 			if (!up) return true;
 		}
-		for (let sure = true; ; sure = false) {
-			try {
-				const seq = await client.requestHandoff(session.id, { from: session.id, local: true });
-				if (sure) turn.seq = seq;
-				break;
-			} catch (error) {
-				if (over()) return;
-				if (error instanceof ApiError && error.status < 500) return true;
-				// Only the reply may be lost: the next sync shows whether the API has the request.
-				const heardBack = await observe(session.id, () => true, UNHEARD_MS);
-				if (over()) return;
-				if (!heardBack) return true;
-				if (seen > previous || !sure) break;
+		// The API delivers a handoff for 30 s and lists a device for 45 s after its last word, so one that said nothing is asked twice.
+		for (let round = 0; round < 2; round++) {
+			const previous = seen;
+			turn.seq = 0;
+			for (let sure = true; ; sure = false) {
+				try {
+					const seq = await client.requestHandoff(session.id, { from: session.id, local: true });
+					if (sure) turn.seq = seq;
+					break;
+				} catch (error) {
+					if (over()) return;
+					if (error instanceof ApiError && error.status < 500) return true;
+					// Only the reply may be lost: the next sync shows whether the API has the request.
+					const heardBack = await observe(session.id, () => true, UNHEARD_MS);
+					if (over()) return;
+					if (!heardBack) return true;
+					if (seen > previous || !sure) break;
+				}
 			}
+			if (over()) return;
+			const asked = Date.now();
+			const outcome = await observe(session.id, () => {
+				if (delivered && delivered.seq > previous) return 'delivered' as const;
+				if (seen > previous && (currentMove?.destination !== session.id || (turn.seq && seen > turn.seq))) return 'replaced' as const;
+				// `heard` says that this start went out, so the reply that carried it was lost.
+				if (seen > previous && currentMove?.heard === seen) return 'free' as const;
+				if (!others.some(reachable) && older === undefined && (alone() || Date.now() - asked >= QUIET_MS)) return 'free' as const;
+			});
+			if (outcome !== false) return outcome === 'free' ? true : undefined;
 		}
-		if (over()) return;
-		const asked = Date.now();
-		const outcome = await observe(session.id, () => {
-			if (delivered && delivered.seq > previous) return 'delivered' as const;
-			if (seen > previous && (currentMove?.destination !== session.id || (turn.seq && seen > turn.seq))) return 'replaced' as const;
-			// `heard` says that this start went out, so the reply that carried it was lost.
-			if (seen > previous && currentMove?.heard === seen) return 'free' as const;
-			if (!others.some(reachable) && (older ?? LOST_MS) >= LOST_MS && (alone() || Date.now() - asked >= QUIET_MS)) return 'free' as const;
-		});
-		return outcome === 'free' ? true : outcome === false ? false : undefined;
+		return false;
 	}
 
 	const send = (device: MemberDevice, command: DeviceCommand) => api?.sendDeviceCommand(device.device_id, command);
@@ -823,7 +854,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (Date.now() < yielded.until && holder?.device_id !== yielded.to) return Promise.resolve();
 		}
 		if (reason !== 'missing' && (taken ? taken === seen : reason === 'start' && !holder && !seen)) return take();
-		if (reason === 'missing' && !others.some((device) => device.state?.track_id)) return;
+		// The API heard that this device was about to play, and stops a page from an older version for that.
+		if (reason === 'missing' && !others.some((device) => device.state?.track_id)) return void kick(0);
 		moving = true;
 		return bringBack(reason === 'missing').then(async (moved) => {
 			if (moved === undefined) return;
@@ -919,6 +951,14 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const moved = await handOff(device.device_id, from);
 			if (moved === undefined) return;
 			if (moved === 'no') player.announceQueue('Could not move playback.', true);
+			const session = mine, owner = from?.device_id ?? session.id;
+			// The other device could not start it and gave it back.
+			if (moved === 'replaced' && currentMove?.destination === owner && currentMove.source === owner) {
+				if (!from) await observe(owner, () => delivered?.seq === seen || currentMove?.destination !== owner || undefined);
+				await delivered?.done;
+				if (mine !== session) return;
+				player.announceQueue(playing ? 'Could not move playback. Playing here.' : 'Could not move playback.', true);
+			}
 			moving = false;
 			if ((moved === 'started' || moved === 'observed') && !from) {
 				follow = device.device_id;
