@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::MusicSourceError;
+
 /// Wire shape of `GET /v1/jobs/{job_id}/files`. Every URL shares
 /// `expires_at`; non-audio files (cover art, booklets) are listed too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,11 +39,19 @@ pub struct SignedLink {
 pub const MAX_LINK_LIFETIME_S: u64 = 960;
 
 impl SignedLink {
-    /// True while the grant is unexpired and within the contract's
+    /// Passes while the grant is unexpired and within the contract's
     /// lifetime, judged by the caller's trusted clock. Check it before
     /// every download.
+    pub fn check(&self, now_unix: u64) -> Result<(), MusicSourceError> {
+        match self.expires_at_unix.saturating_sub(now_unix) {
+            0 => Err(MusicSourceError::LinkExpired),
+            1..=MAX_LINK_LIFETIME_S => Ok(()),
+            _ => Err(MusicSourceError::BadResponse("signed link too long-lived")),
+        }
+    }
+
     pub fn is_usable(&self, now_unix: u64) -> bool {
-        self.expires_at_unix > now_unix && self.expires_at_unix - now_unix <= MAX_LINK_LIFETIME_S
+        self.check(now_unix).is_ok()
     }
 }
 

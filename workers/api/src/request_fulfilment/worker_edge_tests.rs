@@ -493,7 +493,7 @@ fn a_pull_error_keeps_issued_tickets_and_an_expired_link_retries() {
     block_on(run_tick(&d, 0)).unwrap();
     complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
     block_on(run_tick(&d, POLL_SECS)).unwrap();
-    let expired = MusicSourceError::BadResponse("signed link expired");
+    let expired = MusicSourceError::LinkExpired;
     d.source
         .link_errors
         .borrow_mut()
@@ -506,7 +506,7 @@ fn a_pull_error_keeps_issued_tickets_and_an_expired_link_retries() {
     let tickets: Vec<_> = files.iter().map(|f| f.ticket.is_some()).collect();
     assert_eq!(tickets, [true, false]);
     let error = job.last_error.as_deref();
-    assert_eq!((job.attempts, error), (1, Some("link_unusable")));
+    assert_eq!((job.attempts, error), (1, Some("link_expired")));
     block_on(run_tick(&d, job.due_at)).unwrap();
     assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
     let links = d.source.links.borrow();
@@ -544,7 +544,7 @@ fn a_malformed_or_disallowed_link_ends_the_job_and_publishes_none_of_the_release
 #[test]
 fn an_expired_link_while_checking_keeps_the_files_already_checked() {
     let d = album_deps();
-    let expired = MusicSourceError::BadResponse("signed link expired");
+    let expired = MusicSourceError::LinkExpired;
     d.source
         .link_errors
         .borrow_mut()
@@ -560,7 +560,7 @@ fn an_expired_link_while_checking_keeps_the_files_already_checked() {
     let checked: Vec<_> = files.iter().map(|f| f.checked).collect();
     assert_eq!(checked, [true, false]);
     assert!(files.iter().all(|f| f.ticket.is_none()));
-    assert_eq!(job.last_error.as_deref(), Some("link_unusable"));
+    assert_eq!(job.last_error.as_deref(), Some("link_expired"));
     assert!(d.ingest.submitted.borrow().is_empty());
     block_on(run_tick(&d, job.due_at)).unwrap();
     assert!(
@@ -692,7 +692,7 @@ fn a_tick_pulls_pairs_until_its_window_closes_and_an_oversized_album_fails() {
 #[test]
 fn a_pull_past_its_deadline_fails_retryably_and_stops_counting() {
     let d = album_deps();
-    let expired = MusicSourceError::BadResponse("signed link expired");
+    let expired = MusicSourceError::LinkExpired;
     d.source
         .link_errors
         .borrow_mut()
@@ -746,7 +746,7 @@ fn the_next_source_job_starts_while_one_album_is_pulled_but_not_behind_two() {
     let second = with_recording(&mut d, REC2, 2);
     let third = with_recording(&mut d, REC3, 3);
     let stuck = |d: &Deps, id: &str| {
-        let expired = MusicSourceError::BadResponse("signed link expired");
+        let expired = MusicSourceError::LinkExpired;
         d.source.link_errors.borrow_mut().insert(id.into(), expired);
     };
     enqueue(&d, "r1", recording());
@@ -946,7 +946,7 @@ fn a_link_expired_on_arrival_is_never_handed_off() {
     block_on(run_tick(&d, 900)).unwrap();
     let job = d.store.job("r1").unwrap();
     assert_eq!(job.state.as_str(), "pulling");
-    assert_eq!(job.last_error.as_deref(), Some("link_unusable"));
+    assert_eq!(job.last_error.as_deref(), Some("link_expired"));
     assert!(d.ingest.submitted.borrow().is_empty());
 }
 

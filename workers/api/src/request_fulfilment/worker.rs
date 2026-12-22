@@ -486,8 +486,9 @@ async fn step<D: FulfilmentDeps>(
                 let job = keep(files);
                 return Ok(match e {
                     PullError::FileId => fail(job, "invalid_source_id", now),
-                    PullError::Link => retry(settings, job, "link_unusable", now),
                     PullError::TimedOut => retry(settings, job, "pull_timed_out", now),
+                    PullError::Source(E::LinkExpired) => retry(settings, job, "link_expired", now),
+                    PullError::Source(E::BadResponse(_)) => fail(job, "link_unusable", now),
                     PullError::Source(e) => source_failure(settings, job, e, now),
                     PullError::Handoff(e) if e.code == DIGEST_RESERVED => {
                         wait(job, Some(RESERVED_RECHECK_SECS), e.code, now)
@@ -599,7 +600,6 @@ async fn step<D: FulfilmentDeps>(
 
 enum PullError {
     FileId,
-    Link,
     TimedOut,
     Source(MusicSourceError),
     Handoff(HandoffError),
@@ -622,11 +622,8 @@ async fn pull_file<D: FulfilmentDeps>(
     let file_id = FileId::parse(&file.file_id).map_err(|_| PullError::FileId)?;
     let clock = || deps.now_unix().unwrap_or(u64::try_from(now).unwrap_or(0));
     let sent = deps.source().signed_link(job_id, &file_id, &clock);
-    let link = match sent.await {
-        Ok(link) if link.is_usable(clock()) => link,
-        Ok(_) | Err(MusicSourceError::BadResponse(_)) => return Err(PullError::Link),
-        Err(e) => return Err(PullError::Source(e)),
-    };
+    let link = sent.await.map_err(PullError::Source)?;
+    link.check(clock()).map_err(PullError::Source)?;
     let pulled = PulledFile {
         request_id: request_id.to_owned(),
         source_job_id: job_id.to_string(),

@@ -109,11 +109,7 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
             url: found.url,
             expires_at_unix: list.expires_at,
         };
-        if !link.is_usable(now_unix()) {
-            return Err(MusicSourceError::BadResponse(
-                "signed link expired or too long-lived",
-            ));
-        }
+        link.check(now_unix())?;
         Ok(link)
     }
 }
@@ -334,7 +330,12 @@ mod tests {
             "https://music.example.com:8443/x",
         ] {
             let s = script(vec![reply(200, &listing("j1", 900, bad, "audio/flac"))]);
-            assert!(link(&s, "01-03.flac", 0).is_err(), "{bad}");
+            let refused = link(&s, "01-03.flac", 0);
+            assert!(
+                matches!(refused, Err(MusicSourceError::BadResponse(_))),
+                "{bad}: {refused:?}"
+            );
+            assert_eq!(s.sent.borrow().len(), 1, "only the listing is requested");
         }
     }
 
@@ -365,9 +366,17 @@ mod tests {
     #[test]
     fn signed_link_lifetime_is_checked_on_receipt() {
         let url = "https://music.example.com/x";
-        for (exp, ok) in [(1_900, true), (1_000, false), (4_600, false)] {
+        let overlong = Err(MusicSourceError::BadResponse("signed link too long-lived"));
+        for (exp, want) in [
+            (1_001, Ok(1_001)),
+            (1_960, Ok(1_960)),
+            (999, Err(MusicSourceError::LinkExpired)),
+            (1_000, Err(MusicSourceError::LinkExpired)),
+            (1_961, overlong),
+        ] {
             let s = script(vec![reply(200, &listing("j1", exp, url, "audio/flac"))]);
-            assert_eq!(link(&s, "01-03.flac", 1_000).is_ok(), ok, "{exp}");
+            let got = link(&s, "01-03.flac", 1_000).map(|l| l.expires_at_unix);
+            assert_eq!(got, want, "{exp}");
         }
     }
 }
