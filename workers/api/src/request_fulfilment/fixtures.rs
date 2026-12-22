@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::task::{Context, Poll};
 
-use nntune_music_source::{Isrc, MatchBasis, MatchOutcome, SourceId, SourceTrack};
+use nntune_music_source::{Isrc, MatchBasis, MatchOutcome, SourceId, SourceTrack, Upc};
 
 use super::memory::{MemoryMirror, MemorySource};
 use super::{
@@ -15,6 +15,8 @@ pub type Deps = MemoryDeps;
 
 pub const REC: &str = "11111111-1111-4111-8111-111111111111";
 pub const REL: &str = "22222222-2222-4222-8222-222222222222";
+/// The barcode of `REL`.
+pub const UPC: &str = "012345678905";
 
 pub fn block_on<F: Future>(future: F) -> F::Output {
     let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
@@ -44,14 +46,27 @@ pub fn track(id: &str, track_no: u32) -> SourceTrack {
     }
 }
 
-/// Finds `t1` by ISRC; the matcher answers `outcome` for it.
+/// A track the source sells under the barcode of `REL`.
+pub fn barcoded(id: &str, track_no: u32) -> SourceTrack {
+    SourceTrack {
+        upc: Some(Upc::parse(UPC).unwrap()),
+        ..track(id, track_no)
+    }
+}
+
+/// Finds `t1` by ISRC; the matcher answers `outcome` for it, and a release
+/// only for `t1` under the barcode of `REL`.
 pub fn deps(outcome: MatchOutcome) -> Deps {
     let mut source = MemorySource::default();
     source
         .results
-        .insert("GBAAA0000001".into(), vec![track("t1", 1)]);
+        .insert("GBAAA0000001".into(), vec![barcoded("t1", 1)]);
     let mut mirror = MemoryMirror::default();
-    mirror.outcomes.insert("t1".into(), outcome);
+    let key = match outcome {
+        MatchOutcome::Match { .. } => format!("t1@{UPC}/1"),
+        _ => "t1".into(),
+    };
+    mirror.outcomes.insert(key, outcome);
     let hints = TargetHints {
         isrcs: vec!["GBAAA0000001".into()],
         barcodes: vec![],

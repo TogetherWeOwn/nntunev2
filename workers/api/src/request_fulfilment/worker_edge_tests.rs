@@ -1,11 +1,10 @@
 use nntune_music_source::{
     FetchKind, HeardTrack, MatchOutcome, MbListedTrack, MbTracklist, MusicSourceError, SourceId,
-    Upc,
 };
 
 use super::fixtures::{
-    at, audio_of, block_on, confirmed_match, deps, enqueue, isrc, recording, track, verified, Deps,
-    REC, REL,
+    at, audio_of, barcoded, block_on, confirmed_match, deps, enqueue, isrc, recording, verified,
+    Deps, REC, REL, UPC,
 };
 use super::matching_tests::album_on;
 use super::transitions::{NOT_ON_SOURCE, RECHECK_SECS};
@@ -22,27 +21,21 @@ fn with_recording(d: &mut Deps, mbid: &str, n: u32) -> Target {
     hints.isrcs = vec![code.clone()];
     d.mirror.hints.insert(mbid.into(), hints);
     let id = format!("t{n}");
-    d.source.results.insert(code, vec![track(&id, n)]);
+    d.source.results.insert(code, vec![barcoded(&id, n)]);
     let outcome = MatchOutcome::Match {
         release_mbid: REL.into(),
         recording_mbid: mbid.into(),
         medium_no: 1,
         track_no: n,
     };
-    d.mirror.outcomes.insert(id, outcome);
+    d.mirror.outcomes.insert(format!("{id}@{UPC}/1"), outcome);
     let mut target = recording();
     target.mbid = mbid.into();
     target
 }
 
 fn album_deps() -> Deps {
-    let mut d = deps(confirmed_match());
-    let mut t1 = track("t1", 1);
-    t1.upc = Some(Upc::parse("012345678905").unwrap());
-    d.source.results.insert("GBAAA0000001".into(), vec![t1]);
-    let key = "t1@012345678905/1".to_string();
-    d.mirror.outcomes.insert(key, album_on(REL));
-    d
+    deps(confirmed_match())
 }
 
 #[test]
@@ -739,6 +732,39 @@ fn the_next_source_job_starts_while_one_album_is_pulled_but_not_behind_two() {
 }
 
 #[test]
+fn a_tick_steps_sixteen_due_jobs_slot_holders_first_and_the_next_tick_the_seventeenth() {
+    let d = deps(confirmed_match());
+    // The slot's holder is the last by priority, and `w00` is the last due of
+    // the sixteen requests behind it.
+    let holder = auto_popular_request_id(&recording());
+    let auto = enqueue_request(&d, &holder, recording(), Requester::AutoFeed, 0);
+    assert_eq!(block_on(auto), Ok(EnqueueOutcome::Queued));
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, &holder, vec![file("f1", 1)]);
+    let mut ids = vec![holder.clone()];
+    for n in 0..16 {
+        let mut target = recording();
+        target.mbid = format!("{n:08}-0000-4000-8000-000000000000");
+        let (id, asked) = (format!("w{n:02}"), POLL_SECS - n);
+        let queued = enqueue_request(&d, &id, target, Requester::SuperAdmin, asked);
+        assert_eq!(block_on(queued), Ok(EnqueueOutcome::Queued));
+        ids.push(id);
+    }
+    let stepped = |now| {
+        let jobs = || ids.iter().map(|id| d.store.job(id).unwrap());
+        let before: Vec<_> = jobs().collect();
+        block_on(run_tick(&d, now)).unwrap();
+        let changed = jobs().zip(before).filter(|(job, before)| job != before);
+        changed.map(|(job, _)| job.request_id).collect::<Vec<_>>()
+    };
+    let mut first = ids.clone();
+    first.retain(|id| id != "w00");
+    assert_eq!(first.len(), 16);
+    assert_eq!(stepped(POLL_SECS), first);
+    assert_eq!(stepped(2 * POLL_SECS), [holder, "w00".into()]);
+}
+
+#[test]
 fn an_overdue_fetch_keeps_its_slot_and_an_overdue_ingest_fails() {
     const DAYS_2: i64 = 2 * 86_400;
     let d = deps(confirmed_match());
@@ -833,7 +859,7 @@ fn a_failed_sibling_fails_the_job_instead_of_publishing_part_of_a_release() {
         if let MatchOutcome::Match { recording_mbid, .. } = &mut upper {
             *recording_mbid = HEX.to_uppercase();
         }
-        d.mirror.outcomes.insert("t1@012345678905/1".into(), upper);
+        d.mirror.outcomes.insert(format!("t1@{UPC}/1"), upper);
         let mut target = recording();
         target.mbid = HEX.into();
         enqueue(&d, "r1", target);
@@ -878,7 +904,7 @@ fn a_job_not_on_the_source_is_matched_again_after_a_week() {
 
     d.source
         .results
-        .insert("GBAAA0000001".into(), vec![track("t1", 1)]);
+        .insert("GBAAA0000001".into(), vec![barcoded("t1", 1)]);
     block_on(run_tick(&d, 7 * 86_400)).unwrap();
     let job = d.store.job("r1").unwrap();
     assert_eq!(job.state.as_str(), "fetching");
