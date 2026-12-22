@@ -16,13 +16,11 @@ test('10x rapid seeks never wedge the player', async ({ page, openPlayer }) => {
 	await openPlayer();
 	const result = await page.evaluate(() => window.seekFixtureStorm());
 
-	// Nine predecessors abort; the storm plus the proving seek complete.
 	expect(result.aborted).toBe(9);
 	expect(result.completed).toBe(2);
 	expect(result.lastBytes).toBe(100);
 	await expect(page.getByTestId('player-status')).toContainText('ready');
 
-	// The audio element still loads after the storm (not wedged).
 	const audio = page.getByTestId('audio-player');
 	await expect(audio).toHaveAttribute('src', AUDIO_PATH);
 	await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.duration)).toBeGreaterThan(0);
@@ -45,7 +43,6 @@ test('a late range read cannot replace or credit the current seek', async ({ pag
 				if (!body) throw new Error('Missing fixture response body');
 				const reader = body.getReader();
 				const read = reader.read.bind(reader);
-				// Hold the fetched chunk at the read boundary, even if the real reader is cancelled.
 				reader.read = async () => {
 					reader.read = read;
 					const chunk = await read();

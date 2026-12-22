@@ -1,5 +1,3 @@
-//! Worker-only adapter for the synthetic trial target.
-
 use nntune_core::media_envelope::EnvelopeContext;
 use nntune_ingest::{
     digest_candidate_store::CandidateIntent,
@@ -135,7 +133,7 @@ fn uuid(raw: &str) -> Option<[u8; 16]> {
 pub(crate) fn selected(env: &Env) -> Option<Selection> {
     let origin = if production_smoke_deadline(env).is_some() {
         PRODUCTION_ORIGIN
-    } else if var(env, "SUBSONIC_MEASUREMENT_STAGE").as_deref() == Some("staging") {
+    } else if var(env, "NNTUNE_STAGE").as_deref() == Some("staging") {
         STAGING_ORIGIN
     } else {
         return None;

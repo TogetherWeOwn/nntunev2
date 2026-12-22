@@ -66,6 +66,14 @@ describe('planFromDTO', () => {
 			})
 		).toBeUndefined();
 	});
+
+	it.each([
+		[750, 'Unlimited listening — 750 hours a month, every hour there is.'],
+		[500, '500 hours a month of listening.']
+	])('quotes the live Max cap of %i hours and says unlimited only above a full month', (hours, blurb) => {
+		const max = planFromDTO({ id: 'max', priceCents: 2500, streamHoursMonth: hours, maxConcurrentStreams: 1, selectable: true });
+		expect(max?.blurb).toBe(blurb);
+	});
 });
 
 describe('resolveEffectivePlan', () => {

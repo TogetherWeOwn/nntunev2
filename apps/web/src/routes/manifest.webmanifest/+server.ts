@@ -1,10 +1,5 @@
 import type { RequestHandler } from './$types';
 
-// PWA install manifest. A server route (not a static file) guarantees the
-// `application/manifest+json` content type on every host. theme_color
-// #0b0d12 matches --nt-bg (dark default) in src/lib/design/tokens.css; the
-// icons are generated PNGs in static/icons. Pinned by
-// apps/web/tests/pwa-manifest.spec.ts — keep the contract in sync.
 const MANIFEST = {
 	name: 'NNTune',
 	short_name: 'NNTune',

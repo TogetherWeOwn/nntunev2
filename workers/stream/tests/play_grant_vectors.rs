@@ -1,11 +1,3 @@
-//! Shared play-grant vectors: the api Worker's minter
-//! (`play_grant::issue_v2_at`) and this crate's `grant` module must
-//! agree byte-exactly on the v2 token shape. `fixtures/play-grant/
-//! vectors.json` was generated with Python's hmac (independent of both
-//! crates); the api suite pins minting against it and this suite pins
-//! both minting and verification, so a format drift on either side
-//! fails instead of silently refusing every play at the route.
-
 use nntune_stream::grant::{issue_v2_at, verify, GrantError};
 
 fn vectors() -> Vec<serde_json::Value> {
@@ -72,7 +64,6 @@ fn stream_verify_accepts_the_shared_vectors() {
             v["exp_unix"].as_u64().expect("exp"),
             "{name}"
         );
-        // The same token is dead at its expiry instant.
         assert_eq!(
             verify(token, secret, grant.exp_unix),
             Err(GrantError::Expired),

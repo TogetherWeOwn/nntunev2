@@ -1,35 +1,3 @@
-//! Magic-link per-window issuance cap pins (tests-only).
-//!
-//! Contract under test (`workers/api/src/handlers.rs`):
-//!
-//! - [`handlers::MAGIC_LINKS_PER_WINDOW`] is exactly `3`: at most three magic
-//!   links are issuable per email inside one [`auth::MAGIC_LINK_TTL_SECS`]
-//!   window. The budget is claimed via `reserve_rate_limit(scope,
-//!   "auth.magic_link", MAGIC_LINKS_PER_WINDOW, now, MAGIC_LINK_TTL_SECS)`
-//!   before issuance, so an over-window start is refused before any token is
-//!   minted or mail sent.
-//! - Three starts for one email inside one window are all admitted (one mail
-//!   and one magic row each); the fourth is refused before issuance (no new
-//!   mail, no new magic row) while keeping the identical `200 {"ok":true}`
-//!   shape, so the refusal is not an oracle.
-//! - After the window expires a new start is admitted again, proving the
-//!   refusal is the window budget rather than a stuck flag.
-//!
-//! Boundary vs siblings: TTL *length* values are pinned elsewhere; this file
-//! pins only the per-window *count* literal and its issuance wiring. Invite,
-//! plan-limit and finish-path budgets are different paths and out of scope.
-//! No production code is touched.
-//!
-//! Sensitivity (verified against a temporary cap change, restored before
-//! committing): raising the cap (e.g. 3 to 5) turns the fourth-start refusal
-//! red; lowering it (e.g. 3 to 2) turns the third-start admission red.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test -p nntune-api --test magic_link_window_cap_acceptance
-//! ```
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
@@ -39,8 +7,6 @@ use std::task::{Context as TaskContext, Poll};
 
 use nntune_api::handlers::Store;
 use nntune_api::{auth, handlers, session, vault};
-
-// --- Constants -----------------------------------------------------------------
 
 const NOW: u64 = 1_700_000_000;
 const RP: &str = "passkey.example.com";
@@ -53,8 +19,6 @@ const PRIMARY_SECRET: &[u8] = b"acceptance-primary-secret-fits-32-bytes!";
 
 const EMAIL: &str = "cap@example.com";
 
-// --- async helper ----------------------------------------------------------------
-
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = std::task::Waker::noop();
     let mut context = TaskContext::from_waker(waker);
@@ -66,8 +30,6 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
     panic!("deterministic fake unexpectedly awaited external work");
 }
-
-// --- Fake store (slot-based rate limits, real magic rows) --------------------------
 
 #[derive(Default)]
 struct FakeStore {
@@ -300,8 +262,6 @@ impl auth::SingleUseStore for FakeStore {
     }
 }
 
-// --- Fake mailer / dialer / DNS ------------------------------------------------------
-
 #[derive(Default)]
 struct FakeMailer {
     sent: RefCell<Vec<(String, String)>>,
@@ -335,8 +295,6 @@ impl handlers::AsyncDns for FakeDns {
         Box::pin(async move { addresses })
     }
 }
-
-// --- Harness -------------------------------------------------------------------------
 
 struct Harness {
     config: handlers::Config,
@@ -443,9 +401,6 @@ fn three_starts_admitted_fourth_refused_before_issuance() {
         );
     }
 
-    // Fourth start inside the same window: refused before issuance, on the
-    // identical response shape (no oracle), with no token mailed and no row
-    // stored.
     let refused = harness.start_at(EMAIL, NOW);
     assert_eq!(refused.status, 200, "{}", refused.body);
     assert_eq!(
@@ -483,8 +438,6 @@ fn window_expiry_readmits_after_ttl() {
         "control: the window is saturated before expiry"
     );
 
-    // Past the TTL window the budget is fresh: issuance resumes. This proves
-    // the refusal above is the window budget, not a stuck flag.
     let after = NOW.saturating_add(auth::MAGIC_LINK_TTL_SECS + 1);
     let response = harness.start_at(EMAIL, after);
     assert_eq!(response.status, 200, "{}", response.body);

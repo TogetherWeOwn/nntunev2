@@ -1,5 +1,3 @@
-"""Signal-free tests of bounded owned process-group cleanup."""
-
 import signal
 import unittest
 from unittest.mock import Mock, call, patch

@@ -1,5 +1,3 @@
-//! SigV4 for the configured S3 endpoint. Callers build and send the same canonical request.
-
 use std::fmt::Write as _;
 
 use hkdf::hmac::{Hmac, KeyInit, Mac};

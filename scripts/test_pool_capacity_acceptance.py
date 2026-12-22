@@ -1,28 +1,4 @@
 #!/usr/bin/env python3
-"""Pool capacity-contract acceptance: provisioning warning + floor/lease pins.
-
-A-tests define the startup warning contract (run_cargo, after load_policy,
-before the floor check): if floor + slots*budget > fs_size or hard_limit >
-fs_size (statvfs on the pool path), print a structured stderr JSON finding
-and continue unchanged (warning, never refusal).
-
-Positive A-cases (A1, A4-A8) are RED on current code (no warning exists yet)
-and go green when the Builder implements the finding. A2/A3/A9 are no-finding
-negative controls: green before and after by design. A10 pins frsize scaling:
-24 GiB stays silent, 20 GiB warns with the exact byte size.
-
-B-tests pin current behavior and must stay green before and after.
-
-Finding shape (adopted exactly as recommended, no deviation):
-  {"finding": "pool_provisioning_mismatch",
-   "floor_plus_budgets_bytes": int, "hard_limit_bytes": int,
-   "filesystem_size_bytes": int, "slots": int,
-   "slot_budget_bytes": int, "min_available_bytes": int}
-
-Offline only: tmp fixture pools, `true` stub or tiny Python stubs, mocked
-os.statvfs / cache.available. No network, no live pool, no compiling Cargo.
-"""
-
 import contextlib
 import io
 import json
@@ -42,16 +18,15 @@ import cargo_cache as cache
 GIB = 1024 ** 3
 
 HOST_SLOTS = 2
-HOST_BUDGET = 6442450944  # 6 GiB
-HOST_FLOOR = 10737418240  # 10 GiB (min_available_bytes)
-HOST_HARD = 17179869184  # 16 GiB
-HOST_SIZE = 16729894912  # host loop fs size (~15.58 GiB)
-HOST_AVAIL = 10735038464  # host avail < floor (floor symptom)
-HOST_FLOOR_PLUS = HOST_FLOOR + HOST_SLOTS * HOST_BUDGET  # 22 GiB
+HOST_BUDGET = 6442450944
+HOST_FLOOR = 10737418240
+HOST_HARD = 17179869184
+HOST_SIZE = 16729894912
+HOST_AVAIL = 10735038464
+HOST_FLOOR_PLUS = HOST_FLOOR + HOST_SLOTS * HOST_BUDGET
 
 
 class FakeStatvfs:
-    """Minimal statvfs double: exact byte sizes via frsize=1 by default."""
 
     def __init__(self, size_bytes, avail_bytes, frsize=1):
         self.f_frsize = frsize
@@ -61,7 +36,6 @@ class FakeStatvfs:
 
 
 def provisioning_findings(stderr_text):
-    """All pool_provisioning_mismatch JSON objects on stderr."""
     out = []
     for line in stderr_text.strip().splitlines():
         line = line.strip()
@@ -77,7 +51,6 @@ def provisioning_findings(stderr_text):
 
 
 def stderr_json_findings(stderr_text):
-    """All JSON findings on stderr, in order (for precedence checks)."""
     out = []
     for line in stderr_text.strip().splitlines():
         line = line.strip()
@@ -138,7 +111,6 @@ class PoolFixture(unittest.TestCase):
 
 
 class WarningTests(PoolFixture):
-    """A-suite: the provisioning warning contract."""
 
     def test_a1_host_mismatch_warns_and_still_admits(self):
         self.save_policy(self.host_policy())
@@ -170,17 +142,12 @@ class WarningTests(PoolFixture):
             with contextlib.redirect_stderr(err):
                 with self.assertRaisesRegex(cache.Refusal, 'insufficient'):
                     cache.run_cargo(self.pool, ['check'], cargo=self.true_bin)
-        # Presence proves precedence: the floor raises, so a finding printed
-        # after the floor check could never appear.
         findings = provisioning_findings(err.getvalue())
         self.assertEqual(len(findings), 1,
                          f'finding must precede floor refusal, stderr={err.getvalue()!r}')
         self.assertEqual(self.leases(), [])
 
     def test_a8_floor_branch_only_warns_and_admits(self):
-        # Floor-plus-budgets 22 GiB > size 20 GiB, but hard 16 GiB < 20 GiB:
-        # the finding can only come from the floor term (pins the branch a
-        # mutant would drop from the condition).
         self.save_policy(self.host_policy())
         self.make_slots()
         fake = FakeStatvfs(20 * GIB, HOST_FLOOR)
@@ -200,8 +167,6 @@ class WarningTests(PoolFixture):
         self.assertEqual(self.leases(), [])
 
     def test_a9_exact_fit_boundary_has_no_finding(self):
-        # size == floor_plus_budgets (22 GiB): strict greater-than means no
-        # finding (pins the boundary a >= mutant would cross).
         self.save_policy(self.host_policy())
         self.make_slots()
         fake = FakeStatvfs(HOST_FLOOR_PLUS, HOST_FLOOR)
@@ -215,11 +180,8 @@ class WarningTests(PoolFixture):
         self.assertEqual(self.leases(), [])
 
     def test_a10_frsize_scaling_reports_exact_bytes(self):
-        # Nontrivial frsize: byte size is blocks * frsize, not the raw block
-        # count (pins the scaling factor a mutant would drop).
         self.save_policy(self.host_policy())
         self.make_slots()
-        # 24 GiB fits both terms -> silent.
         err = io.StringIO()
         with patch.object(os, 'statvfs',
                           return_value=FakeStatvfs(24 * GIB, HOST_FLOOR, frsize=4096)):
@@ -229,8 +191,6 @@ class WarningTests(PoolFixture):
         self.assertEqual(provisioning_findings(err.getvalue()), [],
                          f'24 GiB with frsize must not warn, stderr={err.getvalue()!r}')
         self.assertEqual(self.leases(), [])
-        # 20 GiB exceeds floor-plus (22 GiB) via the floor term only, and the
-        # reported size must be exact bytes, not the block count.
         err = io.StringIO()
         with patch.object(os, 'statvfs',
                           return_value=FakeStatvfs(20 * GIB, HOST_FLOOR, frsize=4096)):
@@ -245,7 +205,6 @@ class WarningTests(PoolFixture):
 
 
 class BehaviorPinTests(PoolFixture):
-    """B-suite: behavior pins that hold before and after the warning."""
 
     def test_b1_budgets_over_hard_limit_refuse(self):
         policy = self.small_policy(floor=1, budget=600, hard=1000)

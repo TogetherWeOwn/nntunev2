@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { ApiClient } from './client.js';
 import contractRaw from '../../../../../workers/api/tests/fixtures/api-web-contract.json?raw';
 
-// Synthetic fixtures only. Builder must not edit this acceptance file.
 interface Route {
 	id: string;
 	method: string;
@@ -28,8 +27,6 @@ function credentialRoute(method: string): Route {
 describe('credentials golden contract acceptance', () => {
 	for (const method of ['POST', 'GET', 'DELETE']) {
 		it(`executes the ${method} web builder and pins its exact request`, async () => {
-			// Catch a missing fixture row, a stale/missing builder, skipped bodyless
-			// builder coverage, camelCase wire drift, or a credential in the URL.
 			const route = credentialRoute(method);
 			expect(typeof route.web).toBe('string');
 			const seen: { url: string; init: RequestInit }[] = [];

@@ -1,16 +1,3 @@
-//! Staging verify leg: open every exported envelope row (authentication
-//! only) and count.
-//!
-//! The operator exports production-shaped rows with BYTEA columns
-//! hex-encoded (`encode(col, 'hex')`), one JSON object per line via
-//! `row_to_json` — see `docs/offsite-backup-runbook.md` §4b — and
-//! supplies the KEKs for exactly the backup's versions. Anything that
-//! is not one JSON row object per line (a bare tab-delimited COPY
-//! included) fails closed as `Shape`. This module never prints plaintext,
-//! keys, or ciphertext; the [`VerifyReport`] carries counts and version
-//! numbers only. Unknown envelope versions and missing KEK versions are
-//! failures, not skips: the keyring backup is incomplete.
-
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read};
 
@@ -20,10 +7,6 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::envelope::{self, Envelope, ENVELOPE_VERSION_V2, KEK_LEN};
 
-/// Operator-supplied KEK set (version → KEK). No `Debug`: key material
-/// must never be printable. Zeroized on drop, so a normal return from
-/// the `verify` leg leaves no KEK bytes in memory; callers drop the
-/// value *before* any `process::exit`, which would skip destructors.
 #[derive(Clone, Default, Zeroize, ZeroizeOnDrop)]
 pub struct Keyring {
     keys: Vec<(u32, [u8; KEK_LEN])>,
@@ -40,8 +23,6 @@ impl Keyring {
         self.keys.is_empty()
     }
 
-    /// Copy one KEK out for a single row open. The caller zeroizes the
-    /// copy as soon as the open returns.
     pub fn get(&self, version: u32) -> Option<[u8; KEK_LEN]> {
         self.keys
             .iter()
@@ -54,7 +35,6 @@ impl Keyring {
     }
 }
 
-/// One production-shaped envelope row, BYTEA columns hex-encoded.
 #[derive(Deserialize)]
 pub struct VerifyRow {
     pub user_id: String,
@@ -68,7 +48,6 @@ pub struct VerifyRow {
     pub ciphertext_hex: String,
 }
 
-/// Counts-only report. No row contents, no key material.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VerifyReport {
     pub tool: String,
@@ -79,16 +58,9 @@ pub struct VerifyReport {
     pub keyring_versions: Vec<u32>,
 }
 
-/// Per-row failure class. The operator sees the row number and the
-/// class — never row contents, keys, or ciphertext.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyError {
-    /// Row JSON malformed, hex malformed, or a stored-shape violation.
     Shape,
-    /// Authentication failure, unknown envelope version, or missing
-    /// KEK version: the keyring backup is incomplete or the row is not
-    /// ours. Deliberately one class — the caller learns nothing about
-    /// which step failed.
     Auth,
 }
 
@@ -103,8 +75,6 @@ impl core::fmt::Display for VerifyError {
 
 impl std::error::Error for VerifyError {}
 
-/// Hex decode for operator-exported columns. `None` on any malformed
-/// input; callers map it to their own error class.
 pub fn decode_hex(s: &str) -> Option<Vec<u8>> {
     if s.len() % 2 != 0 {
         return None;
@@ -129,18 +99,13 @@ fn hex_bytes(s: &str, expect: usize) -> Option<Vec<u8>> {
     decode_hex(s)
 }
 
-/// Authenticate every row in `rows_jsonl` against `keyring`. The
-/// per-row KEK copy and decrypted payload are zeroized immediately.
 pub fn verify_rows(rows_jsonl: &str, keyring: &Keyring, tool: &str) -> VerifyReport {
     let lines = rows_jsonl.lines().map(Ok::<_, core::convert::Infallible>);
     verify_lines(lines, keyring, tool).unwrap()
 }
 
-// Hex ciphertext plus room for the other columns and the line terminator.
 const MAX_ROW_BYTES: usize = 2 * MAX_CIPHERTEXT_BYTES + 16 * 1024;
 
-/// Verify an export one bounded row at a time. An I/O error, oversized row
-/// or invalid UTF-8 invalidates the entire report.
 pub fn verify_reader(
     mut reader: impl BufRead,
     keyring: &Keyring,
@@ -262,6 +227,14 @@ mod tests {
     #[test]
     fn missing_kek_version_fails() {
         let rep = verify_rows(&row_json(7), &keyring(&[8]), "test");
+        assert_eq!((rep.rows, rep.ok, rep.failed), (1, 0, 1));
+    }
+
+    #[test]
+    fn unknown_envelope_version_fails() {
+        let mut v: serde_json::Value = serde_json::from_str(&row_json(7)).unwrap();
+        v["envelope_version"] = serde_json::json!(ENVELOPE_VERSION_V2 + 1);
+        let rep = verify_rows(&v.to_string(), &keyring(&[7]), "test");
         assert_eq!((rep.rows, rep.ok, rep.failed), (1, 0, 1));
     }
 

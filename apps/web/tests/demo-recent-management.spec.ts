@@ -1,32 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-/**
- * Acceptance-owned: only acceptance-owner-authorized amendments may change this bank.
- * Contract-first browser coverage for the surviving recent-history actions:
- * Replay and Clear, plus real play recording. The history-row Forget and Add
- * controls are retired; their absence is checked in the companion browser suite
- * and exact-ID forgetting remains covered by the shared store tests, not here.
- * Clear removes all entries; it is not claimed to delete one stable ID.
- *
- * Unknown history IDs may be filtered (existing policy) or shown unavailable;
- * either way explain unavailable history without ever substituting a track.
- * Keyboard (Enter and Space) Clear keeps focus on the surviving enabled Clear
- * button, not the document body or a removed node. No exact DOM layout, focus
- * message or copy pin. Mount, play and seek emit no management announcement,
- * and reload never replays stale feedback.
- *
- * Media loading stays pending locally. Only the native transport boundary is
- * mocked; queue/history/session persistence and the Svelte page remain real.
- * All backend/telemetry/external requests are rejected and asserted absent,
- * including for the second tab and the mobile contexts.
- * Synthetic media events are not evidence of real streams, audio output, OS
- * media controls, or OS IME. This suite adds no operational API or CLI.
- *
- * Breaks caught: mutation of queue/current/time/source/resume during Clear;
- * storage rollback or stale-byte resurrection under write/read denial;
- * focus loss; spurious live messages; recording or Replay regressions;
- * inaccessible/overlapping narrow-screen actions; cross-tab propagation.
- */
 const HISTORY = 'nntune:demo-recently-played:v1';
 const QUEUE = 'nntune:demo-queue:v1';
 const RESUME = 'nntune:resume:v1';
@@ -74,7 +47,7 @@ async function open(page: Page, options: {
 	await page.route('**/*', async (route) => {
 		const request = route.request();
 		const url = new URL(request.url());
-		localOrigin ??= url.origin; // First request is the configured local page navigation.
+		localOrigin ??= url.origin;
 		if (url.origin !== localOrigin) {
 			calls.push(`external ${request.method()} ${url.pathname}`);
 			await route.abort();
@@ -92,7 +65,6 @@ async function open(page: Page, options: {
 		const session = sessionStorage;
 		const nativeGet = Storage.prototype.getItem;
 		const nativeSet = Storage.prototype.setItem;
-		// Seed once so reload exercises the actual saved result, not the fixture.
 		if (nativeGet.call(session, 'recent-management-fixture') === null) {
 			nativeSet.call(session, historyKey, JSON.stringify(history));
 			nativeSet.call(session, queueKey, JSON.stringify({ orderIds: order, currentId }));
@@ -266,10 +238,8 @@ for (const blocked of ['writes', 'all'] as const) {
 		await expectEmptyHistory(page);
 		expect(await transport(page)).toEqual(before);
 		expect(await ids(page, 'queue-item')).toEqual(queue);
-		// Quota/read denial is real: persisted bytes remain unchanged.
 		expect(await entries(page)).toEqual(history);
 		expect(await page.evaluate((key) => (window as unknown as { __recentManagement: Probe }).__recentManagement.read(key), HISTORY)).toBe(persisted);
-		// Another Clear invocation refreshes state; stale bytes must not resurrect rows.
 		await clear(page).click();
 		await expectEmptyHistory(page);
 		expect(await transport(page)).toEqual(before);

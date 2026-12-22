@@ -1,5 +1,3 @@
-//! Prepared request handlers only. The production router does not call them.
-
 use super::*;
 use crate::listen_history::{ListenEvent, ListenEventBody, WriteOutcome};
 
@@ -46,8 +44,6 @@ where
     if req.body.len() > MAX_BODY_BYTES {
         return invalid_request();
     }
-    // Select one auth mode before parsing. A presented bearer is never
-    // rescued by a cookie; native lookup budgets stay separate from history.
     let (owner, claims) = if req.authorization.is_some() {
         match authorize_bearer(
             ctx,

@@ -119,7 +119,6 @@ pub(super) async fn exercise(
                 "increment": 1,
             })
         );
-        // Inspect the complete output, including metric and label names.
         let wire = counter.to_string();
         for marker in [job.job_id, job.owner_id, ALBUM, RELEASE, RAW_ERROR]
             .into_iter()
@@ -248,7 +247,6 @@ pub(super) async fn exercise(
     assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
     tx.commit().await.unwrap();
 
-    // A late storage fence must roll back the first occurrence too.
     let mut tx = writer.transaction().await.unwrap();
     let second_id = hex::encode(second.receipt.intent.identities[2]);
     let quarantined = "UPDATE public.storage_validated_digest_winners
@@ -313,7 +311,6 @@ pub(super) async fn exercise(
     wrong_request[1].scope.fingerprint = &[0; 32];
     let mut mismatched = uploads;
     mismatched[1].flac.verified = uploads[0].flac.verified;
-    // A non-final scope must refuse before the indeterminate reader runs.
     let mut wrong_seal = uploads;
     wrong_seal[0].scope.seal = [0; 16];
     let mut wrong_offset = uploads;
@@ -341,8 +338,6 @@ pub(super) async fn exercise(
     assert_counter(&result, json!({"outcome": "indeterminate"}));
     assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
 
-    // Simulate a lost acknowledgement on either side of COMMIT. One retry
-    // stages after rollback, and one replays the already committed rows.
     assert!(matches!(
         apply(&mut tx, Scoped(&uploads), false, 2).await,
         Ok(StageOutcome::Staged(_))
@@ -364,9 +359,32 @@ pub(super) async fn exercise(
     assert_eq!(replay, Ok(StageOutcome::Staged(ids.clone())));
     assert_counter(&replay, json!({"outcome": "staged"}));
     tx.commit().await.unwrap();
+    let mut tx = writer
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .start()
+        .await
+        .unwrap();
+    assert_eq!(
+        apply(&mut tx, Scoped(&uploads), false, 2).await,
+        Err(PublicationError::Refused),
+        "staging runs only in READ COMMITTED"
+    );
+    tx.rollback().await.unwrap();
+    let mut tx = writer.transaction().await.unwrap();
+    tx.execute(
+        "UPDATE public.tracks SET duration_ms = duration_ms + 1 WHERE id::text = ANY($1)",
+        &[&ids],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        apply(&mut tx, Scoped(&uploads), false, 2).await,
+        Err(PublicationError::Refused),
+        "a canonical row with another measured duration is not reused"
+    );
+    tx.rollback().await.unwrap();
 
-    // Use a dedicated one-track release so both uploads match a complete
-    // recording list and the committed replacement leaves other fixtures intact.
     let replacement_release = "ab370000-0000-4000-8000-000000000000";
     let prior_job = "catalogue-replacement-prior";
     let next_job = "catalogue-replacement-next";
@@ -455,7 +473,6 @@ pub(super) async fn exercise(
 
     let mut tx = writer.transaction().await.unwrap();
     for error in [PublicationError::Indeterminate, PublicationError::Refused] {
-        // Compare within the writer transaction so even uncommitted writes fail.
         let result = replace(&mut tx, 0, next_job, Some(&error)).await;
         assert_eq!(result, Err(error));
         assert_eq!(
@@ -507,8 +524,6 @@ pub(super) async fn exercise(
     .unwrap();
     let mut stale = both;
     stale[1].receipt.locator = &locator;
-    // PostgreSQL makes any attempt to stage a track fail in this transaction.
-    // The receipt check must refuse the second file before staging either one.
     let mut tx = writer
         .build_transaction()
         .read_only(true)
@@ -613,7 +628,6 @@ pub(super) async fn exercise(
                 }
                 match record_failure {
                     Some(RecordFailure::Database) => {
-                        // Force a database error after staging the track and receipt.
                         let error = tx
                             .execute("UPDATE public.test_flac_review SET view = NULL", &[])
                             .await
@@ -695,8 +709,6 @@ pub(super) async fn exercise(
         panic!("fixture must pin an immutable media version");
     };
     let publication = async || {
-        // Read from the canonical track side so a duplicate track or a missing
-        // source cannot be hidden by filtering for the expected object.
         let row = db
             .query_one(
                 "SELECT t.id::text AS track_id, s.source_job_id, s.accepted_seq,
@@ -742,7 +754,6 @@ pub(super) async fn exercise(
         )
     };
 
-    // The same committed upload and review revision must recover after rollback.
     let failure = run(
         outcome_writer,
         RETRY_SCOPE,
@@ -767,8 +778,6 @@ pub(super) async fn exercise(
         "first response must match the committed receipt"
     );
 
-    // Discard the response after checking it at the receiver. The retry
-    // still has only the original revision and a separate connection.
     drop(first);
     let replay = run(outcome_writer, RETRY_SCOPE, 2, None, true, false, None)
         .await

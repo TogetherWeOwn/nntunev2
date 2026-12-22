@@ -1,33 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Acceptance-owned RADIO-CHOICE contract; the Builder continues this branch
- * WITHOUT editing this file or the existing player/radio/comfort tests.
- *
- * New seam: a checkbox named "Continue with radio when queue ends" on the
- * existing /demo/player host. Persist ONLY JSON boolean true/false at
- * localStorage `nntune:radio-continue:v1`, like the existing versioned player
- * preferences. Missing/invalid/unavailable storage defaults to enabled.
- * These are test-first interface choices, not imports from an implementation.
- *
- * Breaks caught: unconditional radio (RC-03), inert/inaccessible toggle (01),
- * losing the existing mix (02), unsafe restore/write (04-06), using preference
- * changes as Stop radio/reload (07-08), confusing Next/pause/stale events with
- * natural exhaustion (09-10), sleep losing precedence (11), and an early
- * disabled-return skipping resume clearing (12). No repeat dependency: this
- * baseline has no repeat control; a future repeat implementation owns its tests.
- *
- * Synthetic media is held pending, as in radio-continue.spec.ts: no provider,
- * decoder errors, or wall-clock track durations. Only native media boundaries
- * are stubbed; the real host handles events, storage, transport and timer state.
- */
 const LABEL = 'Continue with radio when queue ends';
 const PREFERENCE_KEY = 'nntune:radio-continue:v1';
 const RESUME_KEY = 'nntune:resume:v1';
 type Fault = 'getter' | 'read' | 'write';
 type MediaProbe = { plays: number; pauses: number };
 
-// Missing controls should fail promptly rather than consuming the whole case.
 test.use({ actionTimeout: 5_000 });
 
 async function openPlayer(page: Page, options: { stored?: string; fault?: Fault } = {}) {
@@ -54,7 +32,6 @@ async function openPlayer(page: Page, options: { stored?: string; fault?: Fault 
 				get() { throw new DOMException('Fixture storage blocked', 'SecurityError'); }
 			});
 		} else if (fault) {
-			// Includes method failures separately from property access failures.
 			Storage.prototype[fault === 'read' ? 'getItem' : 'setItem'] = function () {
 				throw new DOMException('Fixture storage unavailable', 'QuotaExceededError');
 			};
@@ -62,7 +39,6 @@ async function openPlayer(page: Page, options: { stored?: string; fault?: Fault 
 	}, { key: PREFERENCE_KEY, ...options });
 	await page.goto('/demo/player?radio-seed=7');
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-	// Existing mount-only probe: avoid treating SSR markup as interactive UI.
 	await page.waitForFunction(() => typeof (
 		window as unknown as { __levelingProbe?: unknown }
 	).__levelingProbe === 'function');
@@ -95,7 +71,6 @@ async function selectTrack(page: Page, id = 'third-light', title = 'Third Light'
 }
 
 async function expectStopped(page: Page, plays: number, status = 'ended') {
-	// Bounded negative-observation window, not a media/network arrival sleep.
 	await page.waitForTimeout(150);
 	await expect(page.getByTestId('player-status')).toHaveText(`Status: ${status}`);
 	await expect(page.getByTestId('radio-badge')).toHaveCount(0);
@@ -118,8 +93,6 @@ test('RC-03 restored false finishes the chosen queue without another play reques
 	}
 	const before = (await mediaProbe(page)).plays;
 	await naturalEnd(page);
-	// Deliberately assert behavior before the new selector: baseline RED must
-	// demonstrate unconditional playback, not only a missing checkbox.
 	await expectStopped(page, before);
 	await expect(preference(page)).not.toBeChecked();
 	await naturalEnd(page);

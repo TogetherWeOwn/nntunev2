@@ -2,27 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { SeekController, type SeekFetch } from './seekController.js';
 
-/**
- * Pre-consumption rejection cleanup for Range seeks.
- *
- * A response can be rejected before any body bytes are consumed: an
- * HTTP error status, a `206` whose `Content-Range` is missing or does
- * not satisfy the request, a `200` answering a non-zero range, or a
- * response that only arrives after its seek was superseded. Discarding
- * such a response must release its unused body (cancel it, or abort
- * the request) so upstream work stops instead of streaming into
- * nothing. These fixtures observe real release through `pull`/`cancel`
- * counters on a synthetic `ReadableStream` and the `AbortSignal` the
- * injected fetch received; nothing here inspects source text.
- *
- * Release may be fire-and-forget, so assertions wait briefly for the
- * cancel/abort to land. A single upstream chunk may be produced by
- * read-ahead before release, so consumption bounds allow modest slack
- * but never the large synthetic remainder.
- */
-
 const CHUNK = 64;
-/** Generous read-ahead slack: 8 chunks, far below the synthetic remainders. */
 const MAX_BOUNDED_BYTES = 8 * CHUNK;
 const BODY_TOTAL = 12_800;
 
@@ -43,11 +23,6 @@ interface CountedBody {
 	enqueuedBytes: number;
 }
 
-/**
- * A finite synthetic body with pull/cancel counters. `cancelBehavior`
- * can make the underlying cancellation itself fail, modelling a body
- * whose cleanup errors while the response is being discarded.
- */
 function countedBody(
 	chunks: Uint8Array[],
 	opts: { cancelBehavior?: 'reject' | 'throw' } = {}
@@ -89,7 +64,6 @@ function largeBody(opts: { cancelBehavior?: 'reject' | 'throw' } = {}): CountedB
 	return countedBody(uniformChunks(patternBytes(BODY_TOTAL)), opts);
 }
 
-/** A valid 206 response satisfying `seek(start, end)` (or open-ended `seek(start)`). */
 function validRangeResponse(start: number, end?: number): Response {
 	const total = 262_144;
 	const last = end === undefined ? total - 1 : end;
@@ -99,12 +73,6 @@ function validRangeResponse(start: number, end?: number): Response {
 	});
 }
 
-/**
- * The discarded response was released if its body was cancelled or the
- * request signal the fetch observed was aborted (a real fetch aborts
- * the body when its signal fires). Release may settle asynchronously,
- * so wait briefly for either signal.
- */
 async function expectReleased(body: CountedBody, signal: AbortSignal): Promise<void> {
 	await vi.waitFor(
 		() => {
@@ -205,16 +173,12 @@ describe('SeekController rejected-response cleanup', () => {
 
 			expect(controller.completed).toBe(0);
 			expect(controller.pending).toBe(false);
-			// Rejection happens before consumption: the body must be
-			// released, not drained to throw it away.
 			expect(arrayBufferSpy).not.toHaveBeenCalled();
 			expect(body.enqueuedBytes).toBeLessThanOrEqual(MAX_BOUNDED_BYTES);
 			expect(body.enqueuedBytes).toBeLessThan(BODY_TOTAL);
 			await expectReleased(body, signals[0]);
 			expect(body.stream.locked).toBe(false);
 
-			// The rejection did not wedge the controller: a valid seek
-			// for the same range still succeeds.
 			handler = async () => validRangeResponse(...seekArgs);
 			const after = await controller.seek(...seekArgs);
 			expect(after.status).toBe(206);
@@ -239,17 +203,11 @@ describe('SeekController rejected-response cleanup', () => {
 
 		const first = controller.seek(0, 99);
 		void first.catch(() => {});
-		// The second seek supersedes (and aborts) the first while its
-		// fetch is still in flight, and completes normally.
 		const second = await controller.seek(200, 299);
 		expect(second.bytes).toEqual(patternBytes(100, 200));
 		expect(controller.aborted).toBe(1);
 		expect(controller.completed).toBe(1);
 
-		// Only now does the first fetch produce a response. Its signal
-		// was already aborted before this body existed, so the abort
-		// alone cannot release a body delivered by a fetch that ignored
-		// it: the discarded body itself must be cancelled.
 		resolveLateFetch(
 			new Response(lateBody.stream, {
 				status: 206,
@@ -264,7 +222,6 @@ describe('SeekController rejected-response cleanup', () => {
 		});
 		expect(lateBody.enqueuedBytes).toBeLessThanOrEqual(MAX_BOUNDED_BYTES);
 		expect(lateBody.stream.locked).toBe(false);
-		// The late response completed nothing and disturbed nothing.
 		expect(controller.completed).toBe(1);
 		expect(controller.generation).toBe(2);
 		expect(controller.pending).toBe(false);
@@ -290,9 +247,6 @@ describe('SeekController rejected-response cleanup', () => {
 
 			await expect(controller.seek(0, 99)).rejects.toThrow(/HTTP 500/);
 			await expectReleased(body, signals[0]);
-			// Let any late cleanup rejection settle: vitest fails the run
-			// on an unhandled rejection, so reaching the next seek proves
-			// the cleanup failure was contained.
 			await new Promise<void>((resolve) => {
 				setTimeout(resolve, 0);
 			});

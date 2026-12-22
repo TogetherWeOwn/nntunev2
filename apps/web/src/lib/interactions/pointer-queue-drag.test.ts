@@ -129,7 +129,7 @@ describe('pointer queue drag', () => {
 	it('shows no ghost until movement reaches the 6px threshold', () => {
 		mount();
 		startDrag();
-		const small = ptr({ clientX: 14, clientY: 14 }); // ~5.66px
+		const small = ptr({ clientX: 14, clientY: 14 });
 		node.fire('pointermove', small);
 		expect(small.preventDefault).not.toHaveBeenCalled();
 		expect(ghosts).toHaveLength(0);
@@ -244,10 +244,9 @@ describe('pointer queue drag', () => {
 		const next = { ...opts, version: 2, cancel: vi.fn(), hover: vi.fn(), drop: vi.fn() };
 		action.update(next);
 		expect(ghosts[0].removed).toBe(true);
-		expect(same.cancel).toHaveBeenCalled(); // finish ran with the old options
+		expect(same.cancel).toHaveBeenCalled();
 		node.fire('pointerup', ptr());
 		expect(next.drop).not.toHaveBeenCalled();
-		// New options are used for later drags.
 		startMoved();
 		expect(next.hover).toHaveBeenCalled();
 	});

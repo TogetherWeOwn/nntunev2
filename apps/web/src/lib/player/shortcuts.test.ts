@@ -4,10 +4,14 @@ import {
 	actionForShortcutEvent,
 	isModalOpen,
 	isTypingTarget,
-	
-	
+	ownsKey,
+	chipsForKey,
+	SHORTCUTS,
+	SHORTCUT_GROUPS,
+	keysFor,
 	type ModalScope
 } from './shortcuts.js';
+import { appShortcutActions, playbackShortcutActions } from './appShortcuts.js';
 
 describe('actionForKey', () => {
 
@@ -16,8 +20,12 @@ describe('actionForKey', () => {
 		expect(actionForKey('N')).toBe('next-track');
 	});
 
+	it('binds Space as an alias of play and pause', () => {
+		expect(actionForKey(' ')).toBe('toggle-play');
+		expect(actionForKey('Escape')).toBe('close-shortcuts');
+	});
+
 	it('returns null for unbound and multi-character keys', () => {
-		expect(actionForKey(' ')).toBeNull();
 		expect(actionForKey('ArrowRight')).toBeNull();
 		expect(actionForKey('Enter')).toBeNull();
 		expect(actionForKey('F1')).toBeNull();
@@ -81,5 +89,128 @@ describe('isModalOpen', () => {
 	it('ignores hidden role=dialog regions', () => {
 		const hidden = { getClientRects: () => [] };
 		expect(isModalOpen(scope(null, [hidden]))).toBe(false);
+	});
+});
+
+describe('the shortcut table', () => {
+	it('binds each key once and fills every group the dialog renders', () => {
+		const keys = SHORTCUTS.flatMap((shortcut) => keysFor(shortcut, true));
+		expect(new Set(keys).size).toBe(keys.length);
+		for (const group of SHORTCUT_GROUPS) expect(SHORTCUTS.some((shortcut) => shortcut.group === group)).toBe(true);
+	});
+
+	it('shows Shift combos as separate chips', () => {
+		expect(chipsForKey('Shift+ArrowUp')).toEqual(['Shift', '↑']);
+		expect(chipsForKey('Alt+Shift+h')).toEqual(['Alt', 'Shift', 'H']);
+		expect(chipsForKey('Mod+k')).toEqual(['Ctrl', 'K']);
+		expect(chipsForKey('Mod+k', true)).toEqual(['Cmd', 'K']);
+		expect(chipsForKey('Alt+j', true)).toEqual(['Option', 'J']);
+		expect(chipsForKey('Mod+,')).toEqual(['Ctrl', ',']);
+		expect(chipsForKey(' ')).toEqual(['Space']);
+		expect(chipsForKey('?')).toEqual(['?']);
+	});
+
+	it('lets the app handle every row and the mini player only the playback rows', () => {
+		expect(appShortcutActions).toEqual(SHORTCUTS.map((shortcut) => shortcut.action));
+		expect(playbackShortcutActions).toContain('toggle-play');
+		expect(playbackShortcutActions).not.toContain('toggle-queue');
+		expect(playbackShortcutActions).not.toContain('open-shortcuts');
+	});
+});
+
+describe('global resolution', () => {
+	const scope: ModalScope = { querySelector: () => null, querySelectorAll: () => [] };
+	const resolve = (key: string, flags: object = {}, supported?: Parameters<typeof actionForShortcutEvent>[2]) =>
+		actionForShortcutEvent({ key, ...flags } as KeyboardEvent, scope, supported);
+
+	it('resolves Space and Shift+arrows only where nothing else owns them', () => {
+		expect(resolve(' ', { target: { tagName: 'BODY' } })).toBe('toggle-play');
+		expect(resolve(' ', { target: { tagName: 'BUTTON' } })).toBeNull();
+		expect(resolve(' ', { target: { tagName: 'A' } })).toBeNull();
+		expect(resolve(' ', { target: { tagName: 'DIV', getAttribute: () => 'switch' } })).toBeNull();
+		expect(resolve('ArrowRight', { shiftKey: true })).toBe('seek-forward');
+		expect(resolve('ArrowRight')).toBeNull();
+		expect(resolve('ArrowRight', { shiftKey: true, target: { tagName: 'INPUT', type: 'range' } })).toBeNull();
+		expect(resolve('ArrowRight', { shiftKey: true, target: { tagName: 'AUDIO' } })).toBeNull();
+	});
+
+	it('keeps volume, like, queue and search to the app', () => {
+		expect(resolve('ArrowUp', { shiftKey: true })).toBeNull();
+		expect(resolve('ArrowUp', { shiftKey: true }, appShortcutActions)).toBe('volume-up');
+		expect(resolve('ArrowDown')).toBeNull();
+		expect(resolve('q')).toBeNull();
+		expect(resolve('q', {}, appShortcutActions)).toBe('toggle-queue');
+		expect(resolve('/', {}, appShortcutActions)).toBe('focus-search');
+		expect(resolve('f', {}, appShortcutActions)).toBe('toggle-like');
+	});
+
+	it('leaves letters to buttons, sliders and menus that run their own type-ahead', () => {
+		expect(resolve('k', { target: { tagName: 'BUTTON' } })).toBe('toggle-play');
+		expect(resolve('k', { target: { tagName: 'INPUT', type: 'range' } })).toBe('toggle-play');
+		expect(resolve('k', { target: { tagName: 'INPUT', type: 'search' } })).toBeNull();
+		expect(resolve('k', { target: { tagName: 'LI', closest: () => ({}) } })).toBeNull();
+	});
+});
+
+describe('chord shortcuts', () => {
+	const scope: ModalScope = { querySelector: () => null, querySelectorAll: () => [] };
+	const resolve = (key: string, flags: object = {}, app = true) =>
+		actionForShortcutEvent({ key, ...flags } as KeyboardEvent, scope, appShortcutActions, app);
+	const button = { tagName: 'BUTTON' };
+	const field = { tagName: 'INPUT', type: 'search' };
+
+	it('matches Ctrl or Cmd for Mod bindings and Ctrl alone for Ctrl bindings', () => {
+		expect(resolve('k', { ctrlKey: true })).toBe('focus-search');
+		expect(resolve('k', { metaKey: true })).toBe('focus-search');
+		expect(resolve(',', { metaKey: true })).toBe('go-settings');
+		expect(resolve('/', { ctrlKey: true })).toBe('open-shortcuts');
+		expect(resolve('f', { ctrlKey: true })).toBe('filter-list');
+		expect(resolve('s', { ctrlKey: true })).toBe('shuffle-upcoming');
+		expect(resolve('r', { ctrlKey: true })).toBe('cycle-repeat');
+		expect(resolve('s', { metaKey: true })).toBeNull();
+		expect(resolve('a', { ctrlKey: true })).toBeNull();
+	});
+
+	it('matches Alt+Shift navigation by physical key, so Option on a Mac works', () => {
+		expect(resolve('ˇ', { altKey: true, shiftKey: true, code: 'KeyH' })).toBe('go-home');
+		expect(resolve('H', { altKey: true, shiftKey: true, code: 'KeyH' })).toBe('go-home');
+		expect(resolve('¡', { altKey: true, shiftKey: true, code: 'Digit1' })).toBe('go-playlists');
+		expect(resolve('b', { altKey: true, shiftKey: true, code: 'KeyB' })).toBe('toggle-like');
+		expect(resolve('j', { altKey: true, code: 'KeyJ' })).toBe('row-menu');
+		expect(resolve('h', { altKey: true, code: 'KeyH' })).toBeNull();
+	});
+
+	it('works from a focused button but not from a text field', () => {
+		expect(resolve('H', { altKey: true, shiftKey: true, code: 'KeyH', target: button })).toBe('go-home');
+		expect(resolve(',', { ctrlKey: true, target: button })).toBe('go-settings');
+		expect(resolve('H', { altKey: true, shiftKey: true, code: 'KeyH', target: field })).toBeNull();
+		expect(resolve('f', { ctrlKey: true, target: field })).toBeNull();
+		expect(resolve('s', { ctrlKey: true, target: field })).toBeNull();
+		expect(resolve('k', { ctrlKey: true, target: field })).toBe('focus-search');
+		expect(resolve('H', { altKey: true, shiftKey: true, code: 'KeyH', target: { tagName: 'SELECT' } })).toBe('go-home');
+	});
+
+	it('stays quiet under a modal dialog and in the demo player', () => {
+		const modal: ModalScope = { querySelector: () => ({}), querySelectorAll: () => [] };
+		expect(actionForShortcutEvent({ key: 'k', ctrlKey: true } as KeyboardEvent, modal, appShortcutActions, true)).toBeNull();
+		expect(resolve('s', { ctrlKey: true }, false)).toBeNull();
+	});
+});
+
+describe('ownsKey', () => {
+	it('names the keys native controls keep', () => {
+		expect(ownsKey({ tagName: 'INPUT', type: 'range' }, 'Shift+ArrowLeft')).toBe(true);
+		expect(ownsKey({ tagName: 'INPUT', type: 'range' }, 'k')).toBe(false);
+		expect(ownsKey({ tagName: 'SUMMARY' }, ' ')).toBe(true);
+		expect(ownsKey({ tagName: 'VIDEO' }, ' ')).toBe(true);
+		expect(ownsKey(null, ' ')).toBe(false);
+	});
+});
+
+describe('typing targets that are not text', () => {
+	it('lets sliders and checkboxes keep the letter shortcuts', () => {
+		expect(isTypingTarget({ tagName: 'INPUT', type: 'range' })).toBe(false);
+		expect(isTypingTarget({ tagName: 'INPUT', type: 'checkbox' })).toBe(false);
+		expect(isTypingTarget({ tagName: 'INPUT', type: 'number' })).toBe(true);
 	});
 });

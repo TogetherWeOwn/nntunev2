@@ -1,17 +1,24 @@
 import { text } from '@sveltejs/kit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const bindings = vi.hoisted(() => ({ CF_WEB_ANALYTICS_TOKEN: undefined as string | undefined }));
+const bindings = vi.hoisted(() => ({
+	CF_WEB_ANALYTICS_TOKEN: undefined as string | undefined,
+	PROTECTED_PLAYER: undefined as string | undefined
+}));
 vi.mock('$app/env/private', () => ({
 	SESSION_API: undefined,
+	TEST_SITE_ORIGIN: undefined,
 	get CF_WEB_ANALYTICS_TOKEN() {
 		return bindings.CF_WEB_ANALYTICS_TOKEN;
+	},
+	get PROTECTED_PLAYER() {
+		return bindings.PROTECTED_PLAYER;
 	}
 }));
 
 import { handle } from './hooks.server.js';
+import { GUEST_ROUTES } from '#lib/shell/public-routes.js';
 
-// Low-entropy synthetic site token: 32 lowercase hex characters.
 const TOKEN = 'cd'.repeat(16);
 const PAGE = '<html><head><title>x</title></head><body></body></html>';
 
@@ -82,7 +89,7 @@ describe('handle error references', () => {
 	});
 
 	it('adds a matching JSON reference to an otherwise empty range error', async () => {
-		const response = await renderRequest('https://nntune.com/api/demo/audio', '/api/demo/audio', {
+		const response = await renderRequest('https://nntune.com/api/health', '/api/health', {
 			response: new Response(null, {
 				status: 416,
 				headers: { 'content-type': 'audio/wav', 'content-length': '0', 'content-range': 'bytes */262144' }
@@ -101,11 +108,99 @@ describe('handle error references', () => {
 	});
 
 	it('keeps a HEAD error bodyless and returns its reference in the header', async () => {
-		const response = await renderRequest('https://nntune.com/api/demo/audio', '/api/demo/audio', {
+		const response = await renderRequest('https://nntune.com/api/health', '/api/health', {
 			method: 'HEAD', response: new Response(null, { status: 416 })
 		});
 		expect(response.status).toBe(416);
 		expect(response.headers.get('x-request-id')).toMatch(/^[a-f0-9]{16}$/);
 		expect(response.body).toBeNull();
+	});
+});
+
+describe('frame protection', () => {
+	const csp = "default-src 'self'; frame-ancestors 'none'";
+	const page = () => new Response(PAGE, { headers: { 'content-type': 'text/html', 'content-security-policy': csp } });
+
+	beforeEach(() => {
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+	});
+
+	it('lets any site frame the embed card and nothing else', async () => {
+		const embed = await renderRequest('https://nntune.com/embed/track/x', '/embed/[kind]/[id]', { response: page() });
+		expect(embed.headers.get('x-frame-options')).toBeNull();
+		expect(embed.headers.get('content-security-policy')).toBe("default-src 'self'; frame-ancestors *");
+		for (const route of ['/s/[kind]/[id]', '/', '/login']) {
+			const other = await renderRequest('https://nntune.com' + route, route, { response: page() });
+			expect(other.headers.get('x-frame-options'), route).toBe('DENY');
+			expect(other.headers.get('content-security-policy'), route).toBe(csp);
+		}
+	});
+});
+
+describe('protected player script policy', () => {
+	const csp = "default-src 'self'; script-src 'self' 'nonce-abc'; script-src-attr 'unsafe-hashes'; frame-ancestors 'none'";
+	const policy = async () => {
+		const page = new Response(PAGE, { headers: { 'content-type': 'text/html', 'content-security-policy': csp } });
+		return (await renderRequest('https://nntune.com/', '/', { response: page })).headers.get('content-security-policy');
+	};
+
+	beforeEach(() => {
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+		bindings.PROTECTED_PLAYER = undefined;
+	});
+
+	it('adds only the WebAssembly token, and only when the switch is not off', async () => {
+		for (const mode of [undefined, 'off', 'true', 'ON', '']) {
+			bindings.PROTECTED_PLAYER = mode;
+			expect(await policy(), String(mode)).toBe(csp);
+		}
+		for (const mode of ['admin', 'on']) {
+			bindings.PROTECTED_PLAYER = mode;
+			expect(await policy(), mode).toBe(csp.replace("script-src 'self'", "script-src 'wasm-unsafe-eval' 'self'"));
+		}
+	});
+});
+
+describe('signed-out visitors', () => {
+	const files = {
+		...import.meta.glob('/src/routes/**/+page.svelte'),
+		...import.meta.glob('/src/routes/**/+server.ts'),
+		...import.meta.glob('/src/routes/.well-known/**/+server.ts')
+	};
+	const routeIds = Object.keys(files).map((file) =>
+		file.replace('/src/routes', '').replace(/\/\+(page\.svelte|server\.ts)$/, '') || '/'
+	);
+
+	beforeEach(() => {
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+	});
+
+	it('only the guest allow-list names routes that exist', () => {
+		for (const route of GUEST_ROUTES) expect(routeIds, route).toContain(route);
+	});
+
+	it('load the guest routes and nothing else', async () => {
+		expect(routeIds.length).toBeGreaterThan(GUEST_ROUTES.length);
+		for (const routeId of routeIds) {
+			const response = await renderRequest('https://nntune.com' + routeId, routeId);
+			if ((GUEST_ROUTES as readonly string[]).includes(routeId)) {
+				expect(response.status, routeId).toBe(200);
+			} else if (routeId.startsWith('/api/')) {
+				expect(response.status, routeId).toBe(401);
+				expect(await response.json(), routeId).toMatchObject({ code: 'unauthorized' });
+			} else {
+				expect(response.status, routeId).toBe(303);
+				expect(response.headers.get('location'), routeId).toBe('/login');
+			}
+		}
+	});
+
+	it('are denied on paths no route matches', async () => {
+		expect((await renderRequest('https://nntune.com/no-such-page', null)).status).toBe(303);
+		const denied = await renderRequest('https://nntune.com/api/no-such-endpoint', null);
+		expect(denied.status).toBe(401);
+		const reference = denied.headers.get('x-request-id');
+		expect(reference).toMatch(/^[0-9a-f]{16}$/);
+		expect(await denied.json()).toMatchObject({ code: 'unauthorized', request_id: reference });
 	});
 });

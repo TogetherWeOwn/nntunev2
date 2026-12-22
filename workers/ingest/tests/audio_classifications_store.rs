@@ -1,6 +1,3 @@
-//! Durable classification store seam: serde round trip, binding refusal and
-//! pinned SQL text. Database behaviour is covered by the disposable-PostgreSQL
-//! API regression; no client is constructed here.
 use nntune_ingest::{
     audio_classifications::{classify_entries, ClassificationCheckpoint, MirrorEvidence},
     audio_grouping::prepare_manifest,

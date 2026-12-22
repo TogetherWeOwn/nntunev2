@@ -1,4 +1,3 @@
-//! Hosted disposable Worker controls for checkout reconciliation and retry.
 use super::{handlers, DohDns, MirrorBinding, PgStore, SocketDialer, StoreError, WebhookMailer};
 use crate::billing_sweep::{BATCH_SIZE, DUE_TARGETS};
 use crate::postgres::{PgClient, PgQuery};
@@ -25,7 +24,6 @@ pub(crate) enum Delivery {
 }
 
 pub(super) async fn connect() -> Result<PgClient, StoreError> {
-    // Ancillary reads, claims and checkout marks never cross the COMMIT relay.
     let socket = worker::Socket::builder()
         .connect("127.0.0.1", 5432)
         .map_err(|_| StoreError)?;
@@ -109,8 +107,6 @@ impl StripeScript {
         }
         let mut response = response.clone();
         if self.delivery == Delivery::HourlyOverlap && index == 2 {
-            // Checkout has completed its exact-target read. Commit the due
-            // observation before checkout receives its conflicting listing.
             let mut subscription: stripe::Subscription =
                 serde_json::from_value(self.expected[1].1.clone())
                     .map_err(|_| StripeError::transport())?;

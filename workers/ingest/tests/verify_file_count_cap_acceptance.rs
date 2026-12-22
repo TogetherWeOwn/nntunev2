@@ -1,39 +1,3 @@
-//! Verify file-count cap literal pins through the public verify step.
-//!
-//! Contract under test (`workers/ingest/src/verify.rs:72,489`):
-//!
-//! - `MAX_VERIFY_FILES == 1024` (most files one Verifying step walks).
-//! - `run_verifying_step` rejects an empty file list or more than
-//!   `MAX_VERIFY_FILES` files with the exact permanent
-//!   `"file count out of bounds"` error before any fetch or scratch I/O.
-//!
-//! Pins in this file:
-//!
-//! - the literal stays exactly 1024;
-//! - exactly 1024 one-segment files complete healthy through the public
-//!   entry (the boundary passes the count gate);
-//! - 1025 files fail closed with the exact permanent count error through
-//!   the same entry (one past the cap never reaches fetch or scratch).
-//!
-//! Sensitivity (implementation stays untouched):
-//!
-//! - lowering the cap (e.g. 1023) fails `exactly_1024_passes_count_gate`
-//!   with the count error instead of `Complete`;
-//! - raising the cap (e.g. 1025) fails `count_1025_fails_closed` because
-//!   the step proceeds past the gate (and `NoFetch` panics on the first
-//!   fetch it must never reach);
-//! - rewording the error string fails `count_1025_fails_closed` on the
-//!   exact-message assertion;
-//! - moving the count check after fetch/scratch I/O fails
-//!   `count_1025_fails_closed` on the `NoFetch` / `NoScratch` panics
-//!   (reads included, not just writes).
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cd workers/ingest && cargo test --locked --test verify_file_count_cap_acceptance
-//! ```
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -79,7 +43,6 @@ impl ScratchStore for MemoryScratch {
     }
 }
 
-/// The count gate runs before any fetch: any fetch here is a bug.
 struct NoFetch;
 
 impl BodySource for NoFetch {
@@ -88,9 +51,6 @@ impl BodySource for NoFetch {
     }
 }
 
-/// The count gate runs before any scratch access: any access here is a bug.
-/// Unlike `MemoryScratch` (which only records writes), this panics on reads
-/// too, so moving the gate after even a read-only scratch pass goes red.
 struct NoScratch;
 
 impl ScratchStore for NoScratch {
@@ -111,7 +71,6 @@ impl ScratchStore for NoScratch {
     }
 }
 
-/// One shared 1-byte yEnc article served for every segment id.
 struct AlwaysPresent {
     article: Vec<u8>,
 }
@@ -141,9 +100,6 @@ fn files_with(n: usize) -> Vec<ParsedFile> {
 
 #[tokio::test]
 async fn exactly_1024_passes_count_gate() {
-    // Boundary: exactly the cap must not hit the count gate. Each file
-    // carries one present 1-byte segment with no par2 cover, so a healthy
-    // run stages all 1024 and completes.
     let article = one_byte_article();
     let files = files_with(1024);
     assert_eq!(files.len(), 1024);
@@ -181,9 +137,6 @@ async fn exactly_1024_passes_count_gate() {
 
 #[tokio::test]
 async fn count_1025_fails_closed() {
-    // One past the cap must fail closed with the exact permanent error
-    // before any fetch or scratch access (`NoFetch` / `NoScratch` panic on
-    // any access, so reaching either is a loud failure, not a quiet pass).
     let files = files_with(1025);
     assert_eq!(files.len(), 1025);
     let scratch = NoScratch;

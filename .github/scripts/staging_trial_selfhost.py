@@ -1,5 +1,3 @@
-"""Offline contract for a dedicated stock PostgreSQL trial target."""
-
 import hashlib
 import re
 import ssl
@@ -25,8 +23,6 @@ def fingerprint(pem):
 
 
 def tls_connection(raw, pins, route, role, ca_file, *, run=subprocess.run):
-    # Give libpq a dedicated CA. A separate unauthenticated handshake checks
-    # the leaf pin before sending credentials; libpq verifies TLS again.
     if parse_qs(urlsplit(raw).query, strict_parsing=True) != {"sslmode": ["verify-full"]}:
         raise ValueError
     env = evidence_child_env(raw, DATABASE)
@@ -67,8 +63,6 @@ def check_catalog(pins, owner, executor, *, query=psql_output):
 
 
 def check_session(pins, role, env, *, query=psql_output):
-    # The owner is the sole SQL control-identity probe. Serving roles prove
-    # their own canonical session and role OIDs without control-file privileges.
     guard = session_guard(pins, role)
     if role not in ("owner", "executor"):
         guard += require(f"NOT EXISTS ({other_database_connections('current_user', include_closed=True)})")

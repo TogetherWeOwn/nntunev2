@@ -1,5 +1,3 @@
-//! FLAC stereo decorrelation for one pair of restored subframe samples.
-
 use crate::flac_predictor::fits_signed;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -31,7 +29,6 @@ impl Stereo {
         Ok(Self { assignment, bits })
     }
 
-    /// Widths before any wasted bits are removed, in subframe order.
     pub(crate) fn coded_widths(&self) -> [u8; 2] {
         match self.assignment {
             Assignment::SideRight => [self.bits + 1, self.bits],
@@ -39,14 +36,11 @@ impl Stereo {
         }
     }
 
-    /// Input samples already include any restored wasted bits. Return PCM in
-    /// left/right order only if both outputs fit the frame's declared depth.
     pub(crate) fn restore(&self, first: i64, second: i64) -> Result<(i32, i32), ()> {
         let [first_bits, second_bits] = self.coded_widths();
         if !fits_signed(first, first_bits) || !fits_signed(second, second_bits) {
             return Err(());
         }
-        // Inputs have at most 33 signed bits, including before cancellation.
         let (left, right) = match self.assignment {
             Assignment::LeftSide => (first, first - second),
             Assignment::SideRight => (first + second, second),
@@ -108,12 +102,12 @@ mod tests {
             assert_eq!(Stereo::new(8, bits), Err(()));
         }
         for (assignment, first, second) in [
-            (8, 8, 1),   // Left input exceeds depth, right would fit.
-            (8, -8, 1),  // Right output underflows.
-            (9, -16, 0), // Coded side fits, left output underflows.
-            (9, 16, -8), // Coded side exceeds its extra bit.
-            (10, 7, 1),  // Odd positive side makes left overflow.
-            (10, 7, -1), // Odd negative side makes right overflow.
+            (8, 8, 1),
+            (8, -8, 1),
+            (9, -16, 0),
+            (9, 16, -8),
+            (10, 7, 1),
+            (10, 7, -1),
         ] {
             assert_eq!(
                 Stereo::new(assignment, 4).unwrap().restore(first, second),

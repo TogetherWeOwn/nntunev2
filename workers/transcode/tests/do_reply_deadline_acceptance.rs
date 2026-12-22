@@ -1,32 +1,3 @@
-//! The outer transcode-front -> Durable Object hop is bounded through
-//! response completion (headers AND capped body drain, one budget).
-//!
-//! ONE total budget spans the object reply headers plus the capped
-//! body read. `settle_do_reply` races the fetch, then the drain,
-//! against the SAME deadline, polling the deadline first (an
-//! already-fired deadline aborts even a ready fetch). Partial
-//! progress never re-arms the budget: a dribbling body cannot reset
-//! its deadline. The drain is the existing capped accumulation
-//! (exactly-at-cap admitted, the crossing chunk aborts with the
-//! excess never retained, no truncated prefix returned). Expiry,
-//! transport errors and over-cap bodies all settle as the EXISTING
-//! `transcode_unavailable_fault()` (503) — no new fault code. A
-//! reply that completes inside the budget relays VERBATIM for every
-//! status: the front never classifies the object's verdict.
-//!
-//! Futures are driven by a bounded manual poll loop (noop waker),
-//! so settlement is a poll-budget assertion, not a flake. The wasm
-//! wiring pins at the bottom prove the front route actually settles
-//! through this seam under the 600 s knob.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! python3 scripts/cargo_cache.py run -- test \
-//!     --manifest-path workers/transcode/Cargo.toml \
-//!     --test do_reply_deadline_acceptance
-//! ```
-
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -71,8 +42,6 @@ impl Future for FiresAfterPolls {
     }
 }
 
-/// One chunk, then silence forever: the dribbling body that must not
-/// re-arm its deadline.
 struct Dribble {
     yielded: bool,
 }
@@ -102,8 +71,6 @@ fn completed_reply_relays_verbatim_for_every_status() {
         drive(settle_do_reply(fetch, no_deadline())),
         Ok((200u16, b"hello world".to_vec()))
     );
-    // Non-200 verdicts relay untouched: bounding the hop must not
-    // start classifying the object's answer.
     let chunks = vec![Ok(br#"{"error":"scratch_missing"}"#.to_vec())];
     let fetch = std::future::ready(Ok((404u16, stream::iter(chunks))));
     assert_eq!(

@@ -19,9 +19,7 @@ type Playback = {
 
 interface ListenSenderOptions {
 	owner: AccountSession;
-	/** Recording consent for this scope. Dispose the scope when consent is withdrawn. */
 	canRecord: () => boolean;
-	/** The eligible non-private receipt for the exact source that started playing. */
 	grantForStart: () => BrowserPlaybackSource | undefined;
 	fetchFn?: typeof fetch;
 }
@@ -48,7 +46,6 @@ function retryAfterMs(response: Response): number {
 	return seconds && /^\d+$/.test(seconds) ? Math.min(Number(seconds) * 1000, MAX_RETRY_AFTER_MS) : 0;
 }
 
-/** Prepared browser transport. The history context and event routes are off-router. */
 export function createListenEventSender({ owner, canRecord, grantForStart, fetchFn = fetch }: ListenSenderOptions) {
 	const lifetime = new AbortController();
 	const closing = new AbortController();
@@ -68,7 +65,6 @@ export function createListenEventSender({ owner, canRecord, grantForStart, fetch
 
 	async function post(path: string, signal: AbortSignal, body?: string, isCurrent?: () => boolean) {
 		const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
-		// Fence dispatch without holding the auth lock during the network request.
 		const dispatched = await owner.run(() => {
 			if (!allowed(requestSignal) || isCurrent?.() === false) return;
 			return { response: fetchFn(path, {
@@ -93,11 +89,10 @@ export function createListenEventSender({ owner, canRecord, grantForStart, fetch
 				return;
 			}
 			const data = await readCappedJson(result.response) as { context?: unknown } | null;
-			// History context and session binding are distinct MACs with the same encoding.
 			if (allowed(result.requestSignal) && validSessionBinding(data?.context) && data.context.length === 43) {
 				context = data.context;
 			}
-		} catch { /* Missing context leaves recording unavailable. */ }
+		} catch {}
 	}
 
 	async function write(body: string, isCurrent: () => boolean, signal: AbortSignal): Promise<boolean> {
@@ -111,8 +106,6 @@ export function createListenEventSender({ owner, canRecord, grantForStart, fetch
 						const data = await readCappedJson(response) as { ok?: unknown } | null;
 						if (!requestSignal.aborted) return data?.ok === true && allowed(requestSignal) && isCurrent();
 					} catch (error) {
-						// A broken response stream leaves the write outcome unknown. The
-						// receiver accepts identical replays. Malformed JSON stays final.
 						if (!(error instanceof TypeError) && !requestSignal.aborted) return false;
 					}
 				} else {
@@ -123,7 +116,7 @@ export function createListenEventSender({ owner, canRecord, grantForStart, fetch
 				await delay(Math.max(RETRY_DELAYS_MS[attempt], response ? retryAfterMs(response) : 0), open);
 				if (open.aborted) return false;
 			}
-		} catch { /* Transport failure stays off the playback path. */ }
+		} catch {}
 		return false;
 	}
 
@@ -157,7 +150,6 @@ export function createListenEventSender({ owner, canRecord, grantForStart, fetch
 				});
 			}
 		},
-		/** Stop starts and retries, and settle terminals for already accepted starts. */
 		close(): Promise<void> {
 			if (drain) return drain;
 			closing.abort();

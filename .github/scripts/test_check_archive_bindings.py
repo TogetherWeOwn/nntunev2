@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Unit tests for check_archive_bindings.py. Run: python3 <this file>."""
-
 from __future__ import annotations
 
 import contextlib

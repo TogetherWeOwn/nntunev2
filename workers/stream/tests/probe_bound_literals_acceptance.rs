@@ -1,43 +1,5 @@
-//! Probe bound literal pins (tests-only).
-//!
-//! Contract under test (`workers/stream/src/probe.rs:46,50,57`):
-//!
-//! - `MAX_PROBE_SEGMENTS == 500` (the ingest batch size);
-//! - `MAX_PROBE_BODY_BYTES == 1_048_576` (1 MiB probe body envelope cap);
-//! - `LANE_FULL_RETRY_MS == 5_000` (ingest-lane-full `Retry-After` hint).
-//!
-//! Boundaries pinned here (synthetic NNTP helpers follow
-//! `tests/probe_synthetic_nntp.rs`):
-//!
-//! - a body of `MAX_PROBE_BODY_BYTES + 1` bytes is refused with
-//!   [`ProbeError::TooLarge`], while a body of exactly
-//!   `MAX_PROBE_BODY_BYTES` bytes passes the size gate (fails later as
-//!   `BadRequest`, proving the gate is `>` not `>=`);
-//! - a request of `MAX_PROBE_SEGMENTS + 1` ids is refused with
-//!   [`ProbeError::BadRequest`], while exactly `MAX_PROBE_SEGMENTS` ids parse;
-//! - an ingest probe on an exhausted lane (cap 1, the only connection is
-//!   playback's) is refused with `Busy { retry_after_ms: 5_000 }` without
-//!   dialing the provider.
-//!
-//! Sensitivity (what each pin kills; implementation stays untouched):
-//!
-//! - lowering/raising `MAX_PROBE_SEGMENTS` breaks the exact boundary pair
-//!   (`500` ok / `501` refused) or the literal pin;
-//! - lowering `MAX_PROBE_BODY_BYTES` turns the exactly-`MAX` body from
-//!   `BadRequest` into `TooLarge`; raising it turns the `MAX + 1` body from
-//!   `TooLarge` into `BadRequest` (or Ok-parse); either breaks the pin;
-//! - changing `LANE_FULL_RETRY_MS` breaks the literal pin and the exhausted
-//!   lane's exact `Busy { retry_after_ms: 5_000 }`.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test -p nntune-stream --test probe_bound_literals_acceptance
-//! ```
-
 use nntune_stream::probe::{parse_request, ProbeError, MAX_PROBE_BODY_BYTES, MAX_PROBE_SEGMENTS};
 
-/// An ingest-shaped envelope body for `user` carrying `ids`.
 fn body(user: &str, ids: &[String]) -> Vec<u8> {
     serde_json::json!({
         "job_id": "job_01",
@@ -52,9 +14,6 @@ fn body(user: &str, ids: &[String]) -> Vec<u8> {
 
 #[test]
 fn probe_body_one_byte_over_cap_is_refused() {
-    // Exactly at the cap passes the size gate: an all-spaces body is not
-    // valid JSON, so it must fail as BadRequest, not TooLarge. This proves
-    // the gate is `len > MAX`, not `len >= MAX`.
     let at_cap = vec![b' '; MAX_PROBE_BODY_BYTES];
     assert_eq!(at_cap.len(), 1_048_576);
     assert!(matches!(
@@ -62,7 +21,6 @@ fn probe_body_one_byte_over_cap_is_refused() {
         Err(ProbeError::BadRequest(_))
     ));
 
-    // One byte over is refused before any JSON parsing.
     let over_cap = vec![b' '; MAX_PROBE_BODY_BYTES + 1];
     assert_eq!(
         parse_request(&over_cap, "user_01"),

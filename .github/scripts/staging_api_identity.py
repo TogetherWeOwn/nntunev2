@@ -1,5 +1,3 @@
-"""Produce a redacted, point-in-time receipt for the staging API Worker."""
-
 import http.client
 import json
 import os
@@ -15,11 +13,10 @@ MAX_BODY = 1024 * 1024
 MAX_DEPLOY_OUTPUT = 64 * 1024
 SHA = re.compile(r"[0-9a-f]{40}")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-PREFIX = "SUBSONIC_MEASUREMENT_"
 
 
 class Unavailable(Exception):
-    """Only raise with static reason codes, never provider data."""
+    pass
 
 
 def require(condition, reason):
@@ -55,7 +52,7 @@ def valid(pattern, value):
 
 
 def deployed_version(body, script=SCRIPT):
-    # The action has no version-ID output; use Wrangler 4.162.0's session and deploy v1 JSONL.
+    # The deploy action has no version-ID output; read Wrangler's session and deploy JSONL records.
     reason = "deploy-output-unavailable"
     require(len(body) <= MAX_DEPLOY_OUTPUT and body.endswith(b"\n"), reason)
     records = [decode(line, reason) for line in body[:-1].split(b"\n")]
@@ -71,7 +68,6 @@ def deployed_version(body, script=SCRIPT):
 
 
 def read_chunked(stream):
-    # Require complete chunk framing; do not accept extensions or trailers.
     body = bytearray()
     while True:
         line = stream.readline(19)
@@ -87,7 +83,6 @@ def read_chunked(stream):
 
 
 def read_response(stream, endpoint):
-    # Validate raw HTTP syntax before any parser can normalize malformed lines.
     reason = "provider-transport"
     status = re.fullmatch(rb"HTTP/1\.([01]) ([0-9]{3}) [\t\x20-\x7e\x80-\xff]*\r\n", stream.readline(8192))
     require(status, reason)
@@ -122,7 +117,6 @@ def read_response(stream, endpoint):
 
 
 def provider_result(path, token):
-    # Fixed TLS origin, GET only, no redirects, proxy, retries or response logs.
     conn = http.client.HTTPSConnection(HOST, timeout=5)
     try:
         conn.request("GET", path, headers={"Authorization": f"Bearer {token}", "Cache-Control": "no-cache, no-store"})
@@ -171,13 +165,6 @@ def verify_build(result, version_id, expected_sha):
     return by_name
 
 
-def verify_version(result, version_id, expected_sha):
-    by_name = verify_build(result, version_id, expected_sha)
-    enable = by_name.get(PREFIX + "ENABLE")
-    off = enable is None or (enable["type"] == "plain_text" and enable.get("text") == "0")
-    require(off and PREFIX + "LEASE" not in by_name and PREFIX + "DB" not in by_name, "default-off-not-verified")
-
-
 def receipt(body, expected_sha, account, read, script=SCRIPT, stream_enabled=None):
     require(valid(SHA, expected_sha), "expected-build-shape")
     require(valid(re.compile(r"[0-9a-f]{32}"), account), "account-config")
@@ -195,7 +182,7 @@ def receipt(body, expected_sha, account, read, script=SCRIPT, stream_enabled=Non
         require(field(mode, "type") == "plain_text" and field(mode, "text") == stream_enabled,
                 "stream-mode-mismatch")
     else:
-        verify_version(version, version_id, expected_sha)
+        verify_build(version, version_id, expected_sha)
     require(current_deployment(read(deployments), version_id) == deployment_id, "deployment-changed-during-readback")
     if script == STREAM:
         return {"identity": "matched", "worker": script, "deployment_id": deployment_id,
@@ -205,12 +192,11 @@ def receipt(body, expected_sha, account, read, script=SCRIPT, stream_enabled=Non
 
 def matched_receipt(deployment_id, version_id, build_sha):
     return {"identity": "matched", "deployment_id": deployment_id, "version_id": version_id,
-            "build_sha": build_sha, "enable_flag": "off", "lease": "absent", "measurement_db_binding": "absent"}
+            "build_sha": build_sha}
 
 
-# Only static producer codes may cross the report boundary; new codes fail closed.
 REPORTABLE_REASONS = (
-    "account-config", "credential-config", "default-off-not-verified", "deploy-output-unavailable",
+    "account-config", "credential-config", "deploy-output-unavailable",
     "deployed-version-mismatch", "deployment-changed-during-readback", "deployment-not-single-version",
     "deployment-shape", "deployment-traffic-shape", "deployments-auth-denied", "expected-build-shape",
     "provider-body-limit", "provider-http-status", "provider-response-shape", "provider-transport",
@@ -220,8 +206,7 @@ REPORTABLE_REASONS = (
 
 
 def report_receipt(path, expected_sha):
-    """Validate and re-encode a saved receipt without consulting the provider."""
-    limit = 512  # Both fixed receipt shapes fit comfortably in this bound.
+    limit = 512
     try:
         with Path(path).open("rb") as source:
             body = source.read(limit + 1)

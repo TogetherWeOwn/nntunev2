@@ -1,19 +1,9 @@
-//! Numeric-only positional eligibility for an already selected release.
-//!
-//! This does not select a release, parse file numbering, reorder inputs or
-//! authorize publication. Callers must still satisfy the matcher's unchanged
-//! score/margin rules and the lifecycle's probe, review and publication gates.
-
-/// Numeric projection of a file or a CC0 recording occurrence. Uses the same
-/// signed position representation as `super::MbRecording`, without its text.
-/// `None` on a file means numbering was absent, not document ordinal numbering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Position {
     pub medium_no: Option<i16>,
     pub track_no: Option<i16>,
 }
 
-/// Internal policy failures, not persisted reasons or an external UI vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PositionalRefusal {
     CountMismatch,
@@ -25,28 +15,12 @@ pub enum PositionalRefusal {
     AmbiguousMedium,
 }
 
-/// Passing this policy is eligibility only, never publish authorization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PositionalEligibility {
     Eligible,
     Refused(PositionalRefusal),
 }
 
-/// Check positions in the exact order the caller intends to pair them.
-///
-/// `files` has one entry per audio file, including entries with absent optional
-/// numbering. `recordings` has one entry per occurrence, not per distinct MBID,
-/// in release order. The policy never sorts a swapped sequence into a match.
-/// Recording media must be known and contiguous from 1; tracks must be exactly
-/// 1..N within each medium. Missing recording media cannot prove a single disc.
-/// At the mirror's listing limit, equal counts cannot prove a complete release.
-///
-/// Files may omit track numbering for a whole medium. When numbering is present,
-/// the whole medium must have the exact 1..N sequence, in pairing order. Partial
-/// numbering cannot establish that sequence. A single disc needs no file medium
-/// numbers; multiple discs require explicit compatible media on every file, even
-/// if globally increasing track numbers might suggest a possible distribution.
-/// No absent file number is filled from its ordinal or from a recording.
 pub fn evaluate_positions(
     audio_file_count: usize,
     files: &[Position],
@@ -96,7 +70,6 @@ fn check_positions(
             return Err(RecordingSequence);
         }
     }
-    // The first medium must also start at 1, not just follow contiguous steps.
     if recordings[0].medium_no != Some(1) {
         return Err(RecordingSequence);
     }

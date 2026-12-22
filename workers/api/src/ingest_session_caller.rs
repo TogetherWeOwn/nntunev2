@@ -1,5 +1,3 @@
-//! Off-route caller for a single encrypted multipart attempt and completed replay.
-
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nntune_core::media_envelope::EnvelopeContext;
@@ -37,15 +35,11 @@ pub use nntune_ingest::digest_candidate_store::outcome::ProtectedReuse;
 #[derive(Debug, PartialEq, Eq)]
 pub enum UploadError {
     Refused,
-    /// The attempt may have made durable progress. Resolve through the scoped
-    /// outcome or reconcile the old attempt before starting a fresh lifecycle.
     Unconfirmed,
 }
 
 use UploadError::{Refused, Unconfirmed};
 
-/// Load the record, grant and namespace from trusted state for each call.
-/// Use the dedicated upload writer; the default API connection is unsuitable.
 #[derive(Clone, Copy)]
 pub struct Authorization<'a> {
     pub record: &'a NativeRestRecord,
@@ -54,14 +48,11 @@ pub struct Authorization<'a> {
     pub grant: &'a Grant,
 }
 
-/// Current state loaded by the trusted reader from the authorization stores.
 pub struct CurrentAuthorization {
     pub record: NativeRestRecord,
     pub grant: Grant,
 }
 
-/// Trusted sealer and candidate identity for an existing reservation. The job
-/// ID and grant namespace use compact lowercase UUID text in this caller.
 #[derive(Clone, Copy)]
 pub struct PreparedUpload<'a> {
     pub scope: CompletionScope<'a>,
@@ -127,9 +118,6 @@ impl<'a> OpenedUpload<'a> {
         }
     }
 
-    /// Commit verified readback and the exact final checkpoint together. Pass
-    /// freshly loaded authorization and the retention limit from trusted policy.
-    /// The post-commit result uses the same trusted reader as replay.
     pub async fn commit(
         self,
         writer: &mut Client,
@@ -258,9 +246,6 @@ impl<'a> OpenedUpload<'a> {
     }
 }
 
-/// Open once with the signed adapter. Use the returned target and its deadline
-/// with the existing signed part, completion, HEAD, sidecar and readback adapters.
-/// An in-flight or interrupted attempt must be reconciled before replacement.
 #[cfg(target_arch = "wasm32")]
 pub async fn open_signed<'a>(
     writer: &mut Client,
@@ -284,7 +269,6 @@ pub async fn open_signed<'a>(
     .await
 }
 
-/// The adapter must return the target from the scoped, committed handoff.
 pub async fn open<'a>(
     writer: &mut Client,
     auth: Authorization<'_>,
@@ -325,11 +309,6 @@ pub enum UploadAttempt<'a> {
     Reused(ProtectedReuse),
 }
 
-/// Try reuse for this reservation's exact final checkpoint before starting an
-/// upload. Supply the existing trusted preparation and current authority
-/// reader. Reuse returns protected pins for comparison with authenticated
-/// receipts. `upload_until` bounds a fresh upload. Reuse has its own deadline.
-/// A refusal can proceed only through the normal lease for a fresh upload.
 pub async fn open_or_reuse<'a>(
     writer: &mut Client,
     auth: Authorization<'_>,
@@ -371,10 +350,6 @@ pub async fn open_or_reuse<'a>(
     }
 }
 
-/// Re-read the exact committed pins. After acquiring the scoped session lock,
-/// invoke the trusted reader for the credential ID and locked upload scope.
-/// It must load current credential and upload grant state from their authorities
-/// through separate access, without a cached snapshot or the upload writer's role.
 pub async fn read(
     writer: &mut Client,
     auth: Authorization<'_>,
@@ -392,11 +367,6 @@ pub async fn read(
     .map_err(outcome_error)
 }
 
-/// Admit bounded reuse of an already completed upload owned by this job.
-/// Load the job and final checkpoint coordinates from trusted session state.
-/// The current credential and reuse grant are loaded through separate access
-/// after the session and winner locks. This returns protected version pins
-/// for internal use. A destination needs its own authorization and binding.
 pub async fn reuse(
     writer: &mut Client,
     auth: Authorization<'_>,

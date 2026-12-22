@@ -1,25 +1,36 @@
 import { API_REQUEST_TIMEOUT_MS, ApiClient, ApiError } from '../api/client.js';
 import type { AccountSession } from '../auth-fence.js';
 import { createBrowserPlaybackGrant, type BrowserPlaybackSource } from './browserPlaybackGrant.js';
+import { protectedPlayerAllowed } from './protected/capability.js';
 
 export type PrivateListeningState = { enabled: boolean; pending: boolean; feedback: string };
 const PRIVATE_TTL_MS = 6 * 60 * 60 * 1000;
 export function createBrowserPlaybackSession(
-	owner: AccountSession, binding: string, show: (state: PrivateListeningState) => void, fetchFn?: typeof fetch
+	owner: AccountSession, binding: string, show: (state: PrivateListeningState) => void, fetchFn?: typeof fetch,
+	playbackSessionId?: string
 ) {
 	const lifetime = new AbortController();
 	const signal = AbortSignal.any([owner.signal, lifetime.signal]);
 	const isCurrent = () => !signal.aborted && owner.isCurrent();
 	const api = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } });
-	const grant = createBrowserPlaybackGrant(owner, binding, async ({ trackId, playbackSessionId, playId }, signal) => {
+	const protectedStarter = protectedPlayerAllowed(binding)
+		? import('./protected/start.js').then(({ createProtectedStarter }) =>
+			createProtectedStarter((...args) => api.fetchPlayPiece(...args))).catch(() => undefined)
+		: undefined;
+	const grant = createBrowserPlaybackGrant(owner, binding, async ({ trackId, playbackSessionId, playId, autoAdvance }, signal) => {
 		const wall = Date.now(), monotonic = performance.now();
-		const { status, data, headers } = await api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId }, signal);
-		if (status !== 200) return;
+		const post = (clientPub?: string) => api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId,
+			auto_advance: autoAdvance, ...(clientPub && { client_pub: clientPub }) }, signal);
+		const starter = protectedStarter && await protectedStarter;
+		const started = starter && await starter.start({ trackId, playbackSessionId, playId }, post);
+		const { status, data, headers } = started?.reply ?? await post();
+		if (status !== 200) return void started?.discard?.();
+		const protectedPlay = started?.play && { protectedPlay: started.play, discardProtected: started.discard };
 		const ttl = headers.get('x-nntune-playback-ttl');
-		if (ttl === null || !/^\d{1,3}$/.test(ttl)) return { data };
+		if (ttl === null || !/^\d{1,3}$/.test(ttl)) return { data, ...protectedPlay };
 		const duration = Number(ttl) * 1000;
-		return { data, expired: () => Math.max(Date.now() - wall, performance.now() - monotonic) >= duration };
-	});
+		return { data, ...protectedPlay, expired: () => Math.max(Date.now() - wall, performance.now() - monotonic) >= duration };
+	}, playbackSessionId);
 	let enabled = false, uncertain = false, pending = false;
 	let tail = Promise.resolve();
 	function serialize<T>(work: () => Promise<T>) {
@@ -36,7 +47,7 @@ export function createBrowserPlaybackSession(
 	}
 	return {
 		owner, binding,
-		dispose() { lifetime.abort(); grant.dispose(); clearTimeout(expiry); },
+		dispose() { lifetime.abort(); grant.dispose(); clearTimeout(expiry); void protectedStarter?.then((starter) => starter?.dispose()); },
 		setPrivate(next: boolean) {
 			if (!isCurrent() || pending) return;
 			pending = true;
@@ -79,8 +90,8 @@ export function createBrowserPlaybackSession(
 			});
 		},
 		open(trackId: string, current: () => boolean, publish: (source: BrowserPlaybackSource) => void, playId?: string,
-			onDiscarded?: () => void) {
-			return serialize(() => grant.open({ trackId, playId }, signal, () => {
+			onDiscarded?: () => void, autoAdvance?: boolean) {
+			return serialize(() => grant.open({ trackId, playId, autoAdvance }, signal, () => {
 				if (expired?.()) expire();
 				return (playId !== undefined || !uncertain) && current();
 			}, publish, onDiscarded));

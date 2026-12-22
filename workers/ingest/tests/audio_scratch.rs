@@ -1,6 +1,3 @@
-//! Scratch-backed prefix reader contract: bind-time trust checks over the
-//! verified round, exact-range response validation, and one total deadline.
-//! A fake store stands in for scratch; no network, spool or catalogue.
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -37,7 +34,6 @@ fn flac(samples: u64) -> Vec<u8> {
     bytes
 }
 
-/// One accepted original plus the scratch bytes behind each of its files.
 struct Fixture {
     xml: String,
     hash: String,
@@ -109,8 +105,6 @@ impl Fixture {
     }
 }
 
-/// Bind then extract with the supplied store/deadline. The extraction plan is
-/// built separately from the reader's own, as production callers do.
 async fn extract<D: Future<Output = ()> + Unpin>(
     fx: &Fixture,
     store: Store,
@@ -132,8 +126,6 @@ fn bind_error(fx: &Fixture, job: &str, progress: &VerifyProgress) -> Option<Sele
     )
     .err()
 }
-
-// ---- fake scratch store ----
 
 #[derive(Default)]
 struct State {
@@ -167,9 +159,7 @@ struct Store {
     objects: HashMap<String, Vec<u8>>,
     stall_headers: bool,
     stall_body: bool,
-    /// Rewrites the otherwise-honest response metadata.
     meta: fn(&mut Meta),
-    /// Chunks for the n-th read (0-based), given the object and requested length.
     body: BodyChunks,
 }
 
@@ -180,7 +170,6 @@ fn body_stream<'a>(
 ) -> LocalBoxStream<'a, Result<Vec<u8>, ()>> {
     let guard = DropCount(state.clone());
     let mut chunks = chunks.into_iter();
-    // Counts every poll, including an EOF poll, and counts a drop once.
     stream::poll_fn(move |_| {
         let _guard = &guard;
         state.polls.set(state.polls.get() + 1);
@@ -200,7 +189,6 @@ impl ScratchPrefixStore for Store {
         length: usize,
     ) -> LocalBoxFuture<'a, Result<ScratchPrefixResponse<'a>, ()>> {
         async move {
-            // Recorded on first poll, so an unpolled future leaves no trace.
             let read_no = self.state.reads.borrow().len();
             self.state
                 .reads
@@ -230,8 +218,6 @@ impl ScratchPrefixStore for Store {
     }
 }
 
-/// Deterministic deadline: pending (self-waking) for `limit` polls, then fires.
-/// The poll counter is shared so tests can see the budget spent across files.
 struct Countdown {
     polls: Rc<Cell<usize>>,
     limit: usize,
@@ -261,8 +247,6 @@ fn countdown(limit: usize) -> (Countdown, Rc<Cell<usize>>) {
         polls,
     )
 }
-
-// ---- bind ----
 
 #[test]
 fn bind_rechecks_the_original_digest() {
@@ -400,7 +384,6 @@ fn bind_reports_spooled_audio_as_unsupported() {
         bind_error(&fx, JOB, &progress),
         Some(SelectionError::Unsupported)
     );
-    // In-flight spool cursors for the round are refused the same way.
     let mut progress = fx.progress();
     progress.spool.insert(0, vec![]);
     assert_eq!(
@@ -417,7 +400,6 @@ async fn selections_bind_by_original_ordinal_despite_duplicate_names_and_extras(
         ("same.par2", b"par".to_vec()),
         ("same.flac", flac(132_300)),
     ]);
-    // Non-audio extras are not trusted or read: damaged nfo, absent par2.
     let mut progress = fx.progress();
     progress.staged.get_mut(&0).unwrap().missing_blocks = 2;
     progress.staged.remove(&2);
@@ -446,8 +428,6 @@ async fn selections_bind_by_original_ordinal_despite_duplicate_names_and_extras(
     assert_ne!(keys[0], keys[1]);
 }
 
-// ---- prefix requests ----
-
 #[tokio::test]
 async fn selections_outside_the_bound_plan_or_cap_are_refused_without_io() {
     let fx = fixture(vec![("a.nfo", b"x".to_vec()), ("b.flac", flac(88_200))]);
@@ -463,12 +443,10 @@ async fn selections_outside_the_bound_plan_or_cap_are_refused_without_io() {
         future::pending::<()>(),
     )
     .unwrap();
-    // Same ordinal, different original file ordinal: not this plan's selection.
     assert_eq!(
         extract_hints(&foreign.plan(), &mut reader).await.err(),
         Some(SelectionError::Transport)
     );
-    // An identical selector/ordinal from a different original is still foreign.
     let other_original = fixture(vec![("a.nfo", b"x".to_vec()), ("other.flac", flac(88_200))]);
     assert_eq!(
         extract_hints(&other_original.plan(), &mut reader)
@@ -540,8 +518,6 @@ async fn bad_body_lengths_and_transport_errors_refuse_everything() {
     }
 }
 
-// ---- deadline ----
-
 #[tokio::test]
 async fn an_expired_deadline_refuses_before_the_store_is_polled() {
     let fx = single();
@@ -558,7 +534,6 @@ async fn one_deadline_budget_covers_all_files_without_rearming() {
     let fx = fixture(vec![("a.flac", flac(88_200)), ("b.flac", flac(88_200))]);
     let mut store = fx.store();
     store.stall_body = true;
-    // The first file completes; the second delivers nothing and stalls.
     store.body = |n, d, len| {
         if n == 0 {
             vec![Ok(d[..len].to_vec())]
@@ -572,7 +547,5 @@ async fn one_deadline_budget_covers_all_files_without_rearming() {
     assert_eq!(result.err(), Some(SelectionError::Transport));
     assert_eq!(state.reads.borrow().len(), 2);
     assert_eq!(state.drops.get(), 2);
-    // The first file's work spent part of the same budget: exactly one more
-    // poll than the limit in total, never a fresh allowance for file two.
     assert_eq!(polls.get(), 9);
 }

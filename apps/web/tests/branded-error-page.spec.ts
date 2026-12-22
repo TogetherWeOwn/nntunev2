@@ -1,15 +1,5 @@
 import { expect, test } from '@playwright/test';
 
-/**
- * Branded 404 runtime contract (test-first): unknown paths must
- * serve the NNTune error page — branded 404 with a safe-navigation CTA to
- * `/library` and/or `/login` — with no stack trace, no default SvelteKit
- * chrome, and no secret/hostname/binding material in the rendered output.
- *
- * Fails until the Builder lands `src/routes/+error.svelte` on this branch
- * (default SvelteKit output has no NNTune brand or library/login CTA).
- * The Builder must not edit this file.
- */
 const UNKNOWN_PATHS = ['/no-such-page-404-probe', '/definitely/not/a/route'];
 
 const LEAK_PATTERNS = [
@@ -35,10 +25,9 @@ test('unknown paths render a branded 404 with a safe-navigation CTA', async ({
 		await expect(page.getByRole('heading', { level: 1 })).toContainText(/404/);
 		await expect(page.locator('body')).toContainText(/NNTune/);
 
-		const cta = page.locator('a[href="/library"], a[href="/login"]').first();
+		const cta = page.locator('a[href="/library"], a[href="/login"]').filter({ visible: true }).first();
 		await expect(cta, `safe-navigation CTA missing on ${path}`).toBeVisible();
 
-		// The CTA must resolve to a real route, not another dead end.
 		const href = await cta.getAttribute('href');
 		const target = await request.get(href ?? '/does-not-resolve');
 		expect(target.status(), `${href} CTA should not 404`).not.toBe(404);

@@ -9,9 +9,6 @@ import {
 } from './cache.js';
 import { createLibraryRefresher, type LibraryRefresher, type LibraryRefreshUpdate } from './refresh.js';
 
-// Ordinary HTTP refusals, not losing timeout/supersession races. Omitting
-// cancellation leaks the producer; draining its content or awaiting cleanup
-// hangs the refresh. Fake time never reaches the request deadline here.
 const STATUSES = [404, 401, 403, 503] as const;
 const CANCEL_MODES = ['resolve', 'reject', 'throw', 'pending'] as const;
 type CancelMode = (typeof CANCEL_MODES)[number];
@@ -72,12 +69,10 @@ function refusal(status: number, mode: CancelMode = 'resolve') {
 	const stream = new ReadableStream<Uint8Array>({
 		pull(controller) {
 			pulls += 1;
-			// A plausible payload must still be ignored on a refusal. Never
-			// closing means a drain/JSON parse cannot masquerade as cleanup.
 			controller.enqueue(new TextEncoder().encode('[{"id":"forbidden","title":"Private"}]'));
 		},
 		cancel: cancelSource
-	}, { highWaterMark: 0 }); // no automatic prefetch: any pull means a read
+	}, { highWaterMark: 0 });
 	bodies.push(stream);
 	const response = new Response(stream, {
 		status,
@@ -146,19 +141,12 @@ describe.each(CANCEL_MODES)('ordinary HTTP refusal with %s cancellation', (mode)
 		expect(body.observed.signal?.aborted).toBe(false);
 		expect(body.pulls(), 'refusal content must not be read').toBe(0);
 		expect(vi.getTimerCount(), 'the request deadline must be cleared').toBe(0);
-		// This must happen on the refusal exit, before another refresh or
-		// dispose could rescue an abandoned body. Soft so RED also exercises
-		// the subsequent-refresh and double-release controls below.
 		expect.soft(body.cancelSource, 'cancel before recovery or disposal').toHaveBeenCalledTimes(1);
 		await expectRecovery(refresher, storage);
-		// A subsequent generation and disposal must not re-release an old
-		// response or let its cleanup overwrite the successful state.
 		refresher.dispose();
 		await flushMicrotasks();
 		expect(refresher.state.items.map((item) => item.id)).toEqual(['fresh']);
 		expect(body.cancelSource, 'the refusal producer must be cancelled').toHaveBeenCalledTimes(1);
-		// A reader-based cancel is valid too; do not require body.cancel as
-		// the mechanism, but catch duplicate direct cancellation attempts.
 		expect(body.cancelBody.mock.calls.length).toBeLessThanOrEqual(1);
 	});
 });

@@ -1,17 +1,14 @@
 //! Statement execution on Hyperdrive uses the driver's unnamed protocol.
-//! Connection and transaction control expose only the operations that callers need.
 //! Project result columns as built-in PostgreSQL types. The driver can prepare
 //! a named catalog lookup when decoding an unfamiliar result type.
 
 use std::future::Future;
 
 use tokio_postgres::{
-    types::{BorrowToSql, ToSql, Type},
-    Client, Error, IsolationLevel, Row, RowStream, Transaction,
+    types::{ToSql, Type},
+    Client, Error, IsolationLevel, Row, Transaction,
 };
 
-/// A connection that can execute only SQL with explicit parameter types.
-///
 /// ```no_run
 /// use nntune_api::postgres::{PgClient, PgQuery, PgTransaction};
 /// use tokio_postgres::types::Type;
@@ -35,8 +32,6 @@ use tokio_postgres::{
 /// ```
 pub struct PgClient(Client, bool);
 
-/// A transaction with the same typed statement interface as the connection.
-///
 /// ```compile_fail
 /// use nntune_api::postgres::PgTransaction;
 /// fn raw_client(tx: &PgTransaction<'_>) {
@@ -99,7 +94,6 @@ pub trait PgConnect: PgQuery {
     fn read_committed(&mut self) -> impl Future<Output = Result<PgTransaction<'_>, Error>> + Send;
 }
 
-// Forward to the inherent driver methods without boxing each query future.
 macro_rules! impl_pg_query {
     ($pg:ty $(, $inner:tt, $layout:tt)?) => {
         impl sealed::Sealed for $pg {}
@@ -174,8 +168,6 @@ impl_pg_query!(PgClient, 0, 1);
 impl_pg_query!(PgTransaction<'_>, 0, 1);
 impl_pg_connect!(PgClient, 0);
 
-// Native Postgres fixtures can set up and inspect disposable databases with
-// the driver while exercising the same typed adapters as the Worker.
 #[cfg(any(
     all(any(test, feature = "postgres-tests"), not(target_arch = "wasm32")),
     all(feature = "billing-owned-wasm-test", target_arch = "wasm32"),
@@ -190,7 +182,6 @@ thread_local! {
     static EXPIRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Isolate `with_deadline` expiries: a loan out during any expiry is discarded.
 pub(crate) fn note_expiry() {
     EXPIRIES.with(|count| count.set(count.get() + 1));
 }
@@ -199,7 +190,6 @@ pub(crate) fn expiries() -> u64 {
     EXPIRIES.with(std::cell::Cell::get)
 }
 
-/// One request's idle app connection, reused by its later Store calls.
 #[derive(Default)]
 pub(crate) struct AppClientSlot {
     idle: std::cell::RefCell<Option<PgClient>>,
@@ -207,7 +197,6 @@ pub(crate) struct AppClientSlot {
 }
 
 impl AppClientSlot {
-    /// One checkout per Store call, so a fault fixture can target one.
     #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
     pub(crate) fn unpooled() -> Self {
         Self {
@@ -225,14 +214,12 @@ impl AppClientSlot {
             return;
         }
         let mut slot = self.idle.borrow_mut();
-        // Concurrent calls each hold a connection; keep one and close the rest.
         if slot.is_none() {
             *slot = Some(client);
         }
     }
 }
 
-/// An app connection on loan from the request's [`AppClientSlot`].
 pub(crate) struct PooledClient<'a> {
     client: Option<PgClient>,
     slot: Option<&'a AppClientSlot>,
@@ -240,7 +227,6 @@ pub(crate) struct PooledClient<'a> {
 }
 
 impl<'a> PooledClient<'a> {
-    /// A loan that returns to `slot` on drop, or closes when `slot` is `None`.
     pub(crate) fn new(client: PgClient, slot: Option<&'a AppClientSlot>) -> Self {
         Self {
             client: Some(client),
@@ -274,7 +260,6 @@ impl Drop for PooledClient<'_> {
     }
 }
 
-// Return the client's own futures: they borrow the `Send` client, not the slot.
 impl sealed::Sealed for PooledClient<'_> {}
 
 impl PgQuery for PooledClient<'_> {
@@ -332,21 +317,21 @@ impl PgConnect for PooledClient<'_> {
 }
 
 impl PgClient {
-    /// Wrap an established connection's client. The caller still drives the connection.
     pub fn new(client: Client) -> Self {
         Self(client, false)
     }
 
-    pub(crate) fn with_mirror_layout(mut self, compact: bool) -> Self {
-        self.1 = compact;
-        self
+    pub(crate) async fn with_mirror_layout(mut self) -> Result<Self, Error> {
+        let layout = crate::catalogue_compact::LAYOUT;
+        self.1 = self.query_typed_one(layout, &[]).await?.try_get(0)?;
+        Ok(self)
     }
 
-    /// Whether the connection has ended; a closed client is never reused.
     pub(crate) fn is_closed(&self) -> bool {
         self.0.is_closed()
     }
 
+    #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
     pub(crate) async fn set_statement_timeout(&self, ms: u64) -> Result<(), Error> {
         self.0
             .batch_execute(&format!("SET statement_timeout = {ms}"))
@@ -359,8 +344,6 @@ impl PgClient {
     }
 }
 
-// The owned billing transport drives one connection across separate phase
-// timers. Keep BEGIN and the local watchdog settings in one wire batch.
 pub(crate) trait PgBilling: PgQuery {
     fn begin_billing(&self, remaining_ms: u64) -> impl Future<Output = Result<(), Error>> + Send;
     fn commit_billing(&self) -> impl Future<Output = Result<(), Error>> + Send;
@@ -408,27 +391,9 @@ impl_pg_billing!(PgClient, 0);
 impl_pg_billing!(Client);
 
 impl PgTransaction<'_> {
-    pub(crate) async fn query_typed_raw<P, I>(
-        &self,
-        sql: &str,
-        params: I,
-    ) -> Result<RowStream, Error>
-    where
-        P: BorrowToSql,
-        I: IntoIterator<Item = (P, Type)>,
-    {
-        self.0.query_typed_raw(sql, params).await
-    }
-
     pub(crate) async fn set_local_statement_timeout(&self, ms: u64) -> Result<(), Error> {
         self.0
             .batch_execute(&format!("SET LOCAL statement_timeout = {ms}"))
-            .await
-    }
-
-    pub(crate) async fn set_local_subsonic_timeouts(&self) -> Result<(), Error> {
-        self.0
-            .batch_execute("SET LOCAL statement_timeout = '1s'; SET LOCAL lock_timeout = '1s'")
             .await
     }
 

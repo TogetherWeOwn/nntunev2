@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { libraryArt } from './art.js';
+import { artSrcset, libraryArt } from './art.js';
 import { COLLECTION_LIMIT, displayCollections, loadCollections } from './collections.js';
 
 const id = 'abcdef00-0000-4000-8000-000000000001';
-const path = `/v1/releases/${id}/art`;
-const release = { mbid: id, title: 'Café Radio', artist: 'North', art_url: path, release_type: 'Album' };
+const path = `/v1/art/release/${id}/500`;
+const privatePath = `/v1/releases/${id}/art`;
+const release = { mbid: id, title: 'Café Radio', artist: 'North', art_url: privatePath, release_type: 'Album' };
 const single = { ...release, mbid: id.replace(/1$/, '3'), title: '', release_type: 'Single' };
 const unnamed = id.replace(/1$/, '4');
 
@@ -23,8 +24,15 @@ describe('member collections', () => {
 		expect((await loadCollections(client, 'all')).map((row) => row.kind)).toEqual(['Album', 'Artist', 'Artist']);
 	});
 
+	it('keeps a valid release_group_mbid and ignores anything else', async () => {
+		const group = 'ABCDEF00-0000-4000-8000-0000000000AA';
+		const rows = (value: unknown) => loadCollections(clientFor([{ ...release, release_group_mbid: value }]), 'albums');
+		expect((await rows(group))[0].releaseGroupMbid).toBe(group.toLowerCase());
+		expect((await rows('not-an-mbid'))[0]).not.toHaveProperty('releaseGroupMbid');
+	});
+
 	it('accepts only the exact matching release art path', async () => {
-		for (const art_url of [`https://art.invalid${path}`, `${path}?variant=2`, path.replace('0001/art', '0002/art')]) {
+		for (const art_url of [`https://art.invalid${path}`, `${privatePath}?variant=2`, privatePath.replace('0001/art', '0002/art')]) {
 			expect((await loadCollections(clientFor([{ ...release, art_url }]), 'albums'))[0].artPath).toBeNull();
 		}
 		expect((await loadCollections(clientFor([release]), 'albums'))[0].artPath).toBe(path);
@@ -47,22 +55,29 @@ describe('member collections', () => {
 	});
 });
 
+it('keeps only a well-formed cover colour', async () => {
+	const colors = await Promise.all(['#2080c0', 'red', '#2080C0', null].map(async (cover_dominant_color) =>
+		(await loadCollections(clientFor([{ ...release, cover_dominant_color }]), 'albums'))[0].color));
+	expect(colors).toEqual(['#2080c0', undefined, undefined, undefined]);
+});
+
 it('accepts enabled member artwork only at the matching catalogue path', async () => {
-	const artistPath = `/v1/artists/${id}/image`;
+	const artistPath = `/v1/art/artist/${id}/500`;
 	const cover = `https://art.nntune.com/v1/art/release/${id}/500`;
 	const rows = await loadCollections(clientFor(
 		[{ ...release, art_url: cover }],
 		[{ mbid: id, name: 'North', image_url: `https://art.nntune.com/v1/art/artist/${id}/500` }]
 	), 'all');
-	expect(rows.map(({ artAvailable, artPath }) => [artAvailable, artPath]))
-		.toEqual([[true, path], [true, artistPath]]);
-	expect(libraryArt({ release_mbid: id, art_url: cover }, 250)).toBe(`${path}?size=250`);
-	expect(libraryArt({ release_mbid: id, art_url: cover }, 500)).toBe(`${path}?size=500`);
+	expect(rows.map(({ artPath }) => artPath)).toEqual([path, artistPath]);
+	expect(libraryArt({ release_mbid: id, art_url: cover }, 250)).toBe(path.replace('/500', '/250'));
+	expect(libraryArt({ release_mbid: id, art_url: cover }, 500)).toBe(path);
+	expect(artSrcset(path)).toBe(`${path.replace('/500', '/250')} 250w, ${path} 500w, ${path.replace('/500', '/1200')} 1200w`);
+	expect(artSrcset('/placeholder-artwork.svg')).toBeUndefined();
 	for (const host of ['stream.nntune.com', 'stream-staging.nntune.com']) {
 		const art_url = cover.replace('art.nntune.com', host);
-		expect(libraryArt({ release_mbid: id, art_url }, 250)).toBe(`${path}?size=250`);
+		expect(libraryArt({ release_mbid: id, art_url }, 250)).toBe(path.replace('/500', '/250'));
 	}
-	for (const art_url of [path, `${cover}?size=250`, `${cover}#art`, cover.replace('art.nntune.com', 'art.example.test'),
+	for (const art_url of [`${cover}?size=250`, `${cover}#art`, cover.replace('art.nntune.com', 'art.example.test'),
 		cover.replace('art.nntune.com', 'art-staging.nntune.com'), cover.replace('art.nntune.com', 'staging.nntune.com'),
 		cover.replace('https://', 'https://member@'), cover.replace('0001/500', '0002/500')]) {
 		expect(libraryArt({ release_mbid: id, art_url }, 250)).toBeNull();

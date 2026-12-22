@@ -1,13 +1,3 @@
-//! Blocking NNTP client for the miss path: `BODY <message-id>` fetches over
-//! one pooled connection. Blocking I/O keeps the crate dependency-free; the
-//! Durable Object runs one fetch at a time per connection.
-//!
-//! Article bodies are raw bytes (yEnc is binary); callers get the
-//! dot-unstuffed bytes with `\n` line separators. Core's 16 KiB wire-line
-//! ceiling includes CRLF and stuffing; its 64 MiB article ceiling applies here
-//! to the native adapter's unstuffed LF output (core retains CRLF). Oversize
-//! input is refused, never truncated, and the connection cannot be reused.
-
 use std::io::{self, BufRead, BufReader, ErrorKind, Write};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -16,55 +6,20 @@ use nntune_core::nntp::NntpConfig;
 use nntune_core::pinned_transport::{validate_nntp_endpoint, TransportRejection};
 use nntune_core::transport::{MAX_ARTICLE_BYTES, MAX_LINE_BYTES};
 
-/// Documented worker/API error code for stale provider credentials (S7).
-/// Shared verbatim with `nntune-core` and `workers/api`: the web app renders
-/// an inline re-auth prompt on this code. Safe to log and to return in error
-/// bodies: it carries no credential material.
 pub const PROVIDER_AUTH_EXPIRED_CODE: &str = "provider_auth_expired";
 
-/// What went wrong talking to the provider.
 #[derive(Debug, PartialEq, Eq)]
 pub enum NntpError {
     Io(String),
     NoSuchArticle(String),
     UnexpectedResponse(String),
-    /// The provider rejected our credentials, or the session is no longer
-    /// authenticated (`480`/`481` on `BODY`; RFC 4643 reserves `481`/`482`
-    /// for `AUTHINFO`, and a `482` on `BODY` is out-of-sequence — a generic
-    /// protocol error, deliberately not mapped here).
-    /// Stale credentials are a re-auth signal, not an outage: this must not
-    /// quarantine the pool (see [`NntpError::is_provider_failure`]) and the
-    /// play path maps it to `provider_auth_expired`, never to a missing
-    /// article — but the connection itself is stale and is dropped, never
-    /// parked warm for reuse. Carries no credential material.
     AuthExpired,
-    /// One article exceeded `MAX_ARTICLE_BYTES` (counted on the
-    /// dot-unstuffed, LF-joined body). This is content-local — one oversize
-    /// article says nothing about provider health, exactly like a missing
-    /// article — so it must not quarantine the pool (see
-    /// [`NntpError::is_provider_failure`]). The connection itself is
-    /// desynchronized (the refusal lands mid-dot-block) and is dropped,
-    /// never parked warm for reuse.
     ArticleTooLarge,
-    /// The segment id failed RFC 5536 validation and was never sent.
     InvalidMessageId(String),
-    /// The pinned NNTP endpoint policy refused a non-loopback dial on an
-    /// off-allowlist port before any TCP dial. A local policy verdict, not
-    /// provider ill-health — the provider was never contacted — so it must
-    /// not quarantine the pool (see [`NntpError::is_provider_failure`]).
-    /// Carries the offending port (addressing only, no credentials) and
-    /// reports the same stable `transport_port_not_allowed` code the
-    /// pool path emits via [`TransportRejection::PortNotAllowed`].
     PortNotAllowed(u16),
 }
 
 impl NntpError {
-    /// True when the provider (or the connection to it) is unhealthy, as
-    /// opposed to one article being gone (`430`/`423`), one article being
-    /// oversize (article cap), stale credentials (`480`/`481` → re-auth
-    /// prompt, not an outage), one id being malformed, or a local
-    /// endpoint-policy refusal that never contacted the provider, which say
-    /// nothing about the provider and must not quarantine the user's pool.
     pub fn is_provider_failure(&self) -> bool {
         !matches!(
             self,
@@ -76,10 +31,6 @@ impl NntpError {
         )
     }
 
-    /// Stable worker/API code for this failure.
-    /// [`NntpError::AuthExpired`] maps to [`PROVIDER_AUTH_EXPIRED_CODE`];
-    /// [`NntpError::PortNotAllowed`] reuses the pinned-transport code by
-    /// construction, so the native dial and the pool path cannot drift.
     pub fn code(&self) -> &'static str {
         match self {
             NntpError::AuthExpired => PROVIDER_AUTH_EXPIRED_CODE,
@@ -89,13 +40,6 @@ impl NntpError {
     }
 }
 
-/// Parse a three-ASCII-digit NNTP status token with permitted
-/// separator/framing: the first three bytes must be ASCII digits and the
-/// fourth byte must be end-of-line or a single space before reply text.
-/// `2000`, `2220`, `4800` and friends merely start with a known code and
-/// are malformed frames, never truncated to their prefix. Returns `None`
-/// for a malformed frame; callers map that to a bounded generic
-/// [`NntpError::UnexpectedResponse`] without echoing the untrusted line.
 fn parse_status_code(line: &str) -> Option<u16> {
     let stripped = line.trim_end_matches(['\r', '\n']);
     let bytes = stripped.as_bytes();
@@ -112,12 +56,6 @@ fn parse_status_code(line: &str) -> Option<u16> {
     Some(code)
 }
 
-/// Whether `mid` is safe to put on the wire inside `BODY <…>`: the shared
-/// segment-identity rule
-/// ([`nntune_core::segment_identity::valid_segment_id`], documented once
-/// there), validated byte-for-byte as given — never stripped or otherwise
-/// normalized — so a hostile NZB cannot smuggle CR/LF (extra NNTP
-/// commands) or desynchronize the pooled connection.
 pub fn valid_message_id(mid: &str) -> bool {
     nntune_core::segment_identity::valid_segment_id(mid)
 }
@@ -162,17 +100,10 @@ pub struct NntpClient {
 }
 
 impl NntpClient {
-    /// Open a provider connection and consume the greeting.
     pub fn connect(addr: &SocketAddr) -> Result<Self, NntpError> {
         Self::connect_with_timeouts(addr, UpstreamTimeouts::default())
     }
 
-    /// Open a provider connection with per-upstream timeouts and consume the
-    /// greeting. The connect, greeting and first article can share one deadline
-    /// so a stale warm connection cannot multiply the segment budget on retry.
-    /// A non-loopback dial on an off-allowlist port is refused with the
-    /// shared `transport_port_not_allowed` code before any TCP dial;
-    /// loopback keeps the ephemeral-port harness contract.
     pub fn connect_with_timeouts(
         addr: &SocketAddr,
         timeouts: UpstreamTimeouts,
@@ -186,15 +117,6 @@ impl NntpClient {
         timeouts: UpstreamTimeouts,
         deadline: &NntpDeadline,
     ) -> Result<Self, NntpError> {
-        // Pinned NNTP endpoint policy: provider (non-loopback) dials fail
-        // closed through the shared core gate before any TCP dial, so an
-        // off-allowlist port is refused without a connection attempt.
-        // Loopback is the local harness (every synthetic-NNTP fixture dials
-        // 127.0.0.1 on an ephemeral port) and stays exempt. This seam
-        // carries only a SocketAddr — no TLS/acknowledgment input — so the
-        // synthetic config asserts TLS: the vault acknowledgment lifts only
-        // TLS, never the port list, and a TLS-first refusal here would mask
-        // the port code this seam must surface.
         if !addr.ip().is_loopback() {
             let config = NntpConfig {
                 host: addr.ip().to_string(),
@@ -207,10 +129,6 @@ impl NntpClient {
                 max_pipelined: 1,
                 max_article_bytes: MAX_ARTICLE_BYTES,
             };
-            // Typed gate: the port refusal keeps its `TransportRejection`
-            // identity so callers match the variant, never the message text.
-            // The synthetic config asserts TLS, so only the port arm fires
-            // here; any other rejection stays a generic I/O failure.
             if let Err(rejection) = validate_nntp_endpoint(&config) {
                 return Err(match rejection {
                     TransportRejection::PortNotAllowed(port) => NntpError::PortNotAllowed(port),
@@ -238,16 +156,12 @@ impl NntpClient {
             Some(code) => Err(NntpError::UnexpectedResponse(format!(
                 "unexpected NNTP greeting code {code}"
             ))),
-            // Generic and bounded: the greeting line is untrusted and must
-            // not be echoed, and a malformed prefix must never connect.
             None => Err(NntpError::UnexpectedResponse(
                 "malformed NNTP greeting".into(),
             )),
         }
     }
 
-    /// Reuse this connection only for the peer it was dialed to, and apply
-    /// the current play's idle timeout instead of retaining a stale setting.
     pub(crate) fn prepare_for_reuse(
         &mut self,
         expected_peer: &SocketAddr,
@@ -264,10 +178,6 @@ impl NntpClient {
         Ok(true)
     }
 
-    /// Fetch one article body; returns the raw dot-unstuffed bytes. The read
-    /// timeout is both the idle-read limit and the total BODY-response budget.
-    /// A malformed id is rejected before anything is written, so the
-    /// pooled connection can never carry an injected command.
     pub fn article(&mut self, message_id: &str) -> Result<Vec<u8>, NntpError> {
         let deadline = NntpDeadline::new(self.read_timeout);
         self.article_with_deadline(message_id, &deadline)
@@ -288,8 +198,6 @@ impl NntpClient {
             &result,
             Err(error) if !matches!(error, NntpError::NoSuchArticle(_) | NntpError::InvalidMessageId(_))
         ) {
-            // A partial reply cannot be drained safely within the byte/deadline
-            // budget. Never issue another command on this desynchronized stream.
             self.usable = false;
             let _ = self.reader.get_ref().shutdown(std::net::Shutdown::Both);
         }
@@ -318,7 +226,7 @@ impl NntpClient {
                 loop {
                     let mut line = Vec::new();
                     self.read_until_with_deadline(b'\n', &mut line, deadline)?;
-                    line.pop(); // The read only succeeds after consuming LF.
+                    line.pop();
                     if line.ends_with(b"\r") {
                         line.pop();
                     }
@@ -326,13 +234,9 @@ impl NntpClient {
                         break;
                     }
                     let data = unstuff(&line);
-                    // Native output normalizes CRLF to LF. Count the retained
-                    // unstuffed bytes plus that LF, not wire bytes or the final dot.
                     if data.len() + 1 > MAX_ARTICLE_BYTES - body.len() {
                         return Err(NntpError::ArticleTooLarge);
                     }
-                    // Vec's default doubling could reserve beyond the article
-                    // ceiling even while its length fits. Clamp requested growth.
                     let needed = body.len() + data.len() + 1;
                     if needed > body.capacity() {
                         let capacity = needed
@@ -345,21 +249,11 @@ impl NntpClient {
                 }
                 Ok(body)
             }
-            Some(480) | Some(481) => {
-                // Session no longer authenticated (480, the standard BODY
-                // reply) or credentials rejected (481): re-auth signal, never
-                // a missing article. 482 here is out-of-sequence and stays a
-                // generic protocol error below. No credential material is
-                // retained: the status line is dropped.
-                Err(NntpError::AuthExpired)
-            }
+            Some(480) | Some(481) => Err(NntpError::AuthExpired),
             Some(430) | Some(423) => Err(NntpError::NoSuchArticle(message_id.to_string())),
             Some(code) => Err(NntpError::UnexpectedResponse(format!(
                 "unexpected NNTP reply code {code}"
             ))),
-            // Generic and bounded: the status line is untrusted and must not
-            // be echoed. A malformed prefix never continues a body read and
-            // never prompts credential re-entry.
             None => Err(NntpError::UnexpectedResponse("malformed NNTP reply".into())),
         }
     }
@@ -393,8 +287,6 @@ impl NntpClient {
                 .position(|byte| *byte == delimiter)
                 .map_or(available.len(), |index| index + 1);
             let terminated = available[count - 1] == delimiter;
-            // Count framing/stuffing bytes too, and refuse before retaining
-            // any chunk that would cross the cap, even without a delimiter.
             if count > MAX_LINE_BYTES.saturating_sub(output.len()) {
                 return Err(io::Error::new(
                     ErrorKind::InvalidData,
@@ -410,7 +302,6 @@ impl NntpClient {
     }
 }
 
-/// Strip one leading dot per NNTP dot-stuffing (RFC 3977 §3.1).
 pub(crate) fn unstuff(line: &[u8]) -> &[u8] {
     if line.first() == Some(&b'.') {
         &line[1..]
@@ -419,11 +310,6 @@ pub(crate) fn unstuff(line: &[u8]) -> &[u8] {
     }
 }
 
-/// Per-upstream timeouts for the NNTP dial and article reads.
-/// `connect` bounds the TCP dial; `read` bounds each idle read and the total
-/// status-plus-body article response. The first-segment dial, greeting and
-/// article share a `connect + read` deadline, including a warm-connection
-/// retry; later articles each get their own `read` deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UpstreamTimeouts {
     pub connect: Duration,
@@ -456,8 +342,6 @@ mod tests {
         assert!(!NntpError::ArticleTooLarge.is_provider_failure());
         assert_eq!(NntpError::AuthExpired.code(), PROVIDER_AUTH_EXPIRED_CODE);
         assert!(!NntpError::InvalidMessageId("x".into()).is_provider_failure());
-        // A port refusal never contacted the provider and carries the
-        // pinned-transport code by construction, not `request_failed`.
         assert!(!NntpError::PortNotAllowed(80).is_provider_failure());
         assert_eq!(
             NntpError::PortNotAllowed(80).code(),
@@ -479,8 +363,6 @@ mod tests {
         assert!(!valid_message_id("a<b@c"));
         assert!(!valid_message_id(&"a".repeat(251)));
         assert!(valid_message_id(&format!("{}@c", "a".repeat(248))));
-        // Shape rules (the shared segment-identity rule): exactly one
-        // `@` with non-empty sides, printable ASCII only.
         assert!(!valid_message_id("not-an-id"));
         assert!(!valid_message_id("a@b@c"));
         assert!(!valid_message_id("@synthetic.test"));

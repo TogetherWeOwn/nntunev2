@@ -69,8 +69,6 @@ fn exact_release_and_numbered_occurrences_are_publish_eligible() {
 
 #[test]
 fn release_pick_preserves_confidence_and_margin_boundaries() {
-    // Inject f32 boundary scores at the matcher seam. These are distinct
-    // spellings of the same normalized title.
     for (score, runner, matches) in [
         (f32::from_bits(0.6_f32.to_bits() - 1), None, false),
         (0.6, None, true),

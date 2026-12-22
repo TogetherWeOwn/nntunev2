@@ -11,7 +11,6 @@
 	let suspended = $state(false);
 
 	function onPageShow(event: PageTransitionEvent) {
-		// Enter through a fresh authorization check after a cached restore.
 		if (event.persisted && suspended) window.location.reload();
 	}
 </script>

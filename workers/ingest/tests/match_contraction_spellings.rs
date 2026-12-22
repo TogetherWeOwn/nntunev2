@@ -1,46 +1,3 @@
-//! Contraction spellings in release matching (tests-only, PROTECTED).
-//!
-//! The paired builder makes these pass without editing this file.
-//!
-//! Contract under test (`pick_release_mbid`, fed directly and via
-//! `derive_upload_query` in `workers/ingest/src/matching.rs`):
-//!
-//! - Normalized title/artist comparison treats the documented
-//!   contraction variant as the same identity: an ASCII apostrophe
-//!   (`'`, U+0027) or a typographic apostrophe (`’`, U+2019) *inside a
-//!   word* contributes nothing, so `Don't Stop!` matches `dont stop`
-//!   in both title and artist comparison.
-//! - Only apostrophes are ignored. Every other punctuation mark and
-//!   every whitespace run still marks a genuine word boundary, so
-//!   separate words never merge into one (`ab cd` never equals
-//!   `abcd`, `don t stop` never equals `dont stop`), and edition
-//!   suffixes still distinguish releases. A correction that deletes
-//!   *all* punctuation, or all spaces, fails the guards below.
-//! - Wrong artists, distinct-release ambiguity and different edition
-//!   titles still reject; plain-title and `Artist - Album` controls
-//!   stay deterministic (wire order never changes the outcome).
-//!
-//! Sensitivity: on the unmodified baseline the apostrophe is turned
-//! into a word boundary, so each contraction-equivalence test below
-//! fails (the pick returns `None` instead of the matching MBID),
-//! the ambiguity test fails the other way (only the already-plain
-//! spelling matches, so the baseline wrongly picks it), and
-//! `spaced_contraction_fragments_do_not_merge` fails because the
-//! baseline equates `Don't Stop` with the spaced spelling
-//! `Don T Stop`. The remaining boundary, wrong-artist, edition and
-//! control guards already pass and pin behavior the correction must
-//! not widen.
-//!
-//! Only U+0027 and U+2019 are pinned as apostrophes; no other quote
-//! characters, transliteration, or fuzzy matching is specified here.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --locked --manifest-path workers/ingest/Cargo.toml \
-//!     --test match_contraction_spellings
-//! ```
-
 use nntune_ingest::matching::{derive_upload_query, pick_release_mbid, MbSearchHit};
 
 const MBID_A: &str = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -58,17 +15,12 @@ fn hit(mbid: &str, title: &str, artist_name: Option<&str>, score: f32) -> MbSear
 }
 
 fn plain_contraction_hit() -> MbSearchHit {
-    // The unapostrophed spelling of the contraction title, no artist.
     hit(MBID_A, "Dont Stop", None, 0.99)
 }
 
 fn verified_plain_hit() -> MbSearchHit {
     hit(MBID_A, "Dont Stop", Some("Cant Sing"), 0.8)
 }
-
-// ---------------------------------------------------------------------
-// Plain-title path: contractions match the plain spelling (RED)
-// ---------------------------------------------------------------------
 
 #[test]
 fn plain_title_ascii_apostrophe_matches_unapostrophed_spelling() {
@@ -79,10 +31,6 @@ fn plain_title_ascii_apostrophe_matches_unapostrophed_spelling() {
     );
 }
 
-// ---------------------------------------------------------------------
-// Verified `Artist - Album` path: contractions in artist and title
-// ---------------------------------------------------------------------
-
 #[test]
 fn artist_and_title_contractions_match_plain_spellings() {
     assert_eq!(
@@ -90,7 +38,6 @@ fn artist_and_title_contractions_match_plain_spellings() {
         Some(MBID_A),
         "contractions are ignored in both artist and title comparison"
     );
-    // Reverse direction: plain query, apostrophed hit identity.
     let hits = vec![hit(MBID_A, "Don't Stop", Some("Can't Sing"), 0.8)];
     assert_eq!(
         pick_release_mbid("Cant Sing - Dont Stop", &hits).as_deref(),
@@ -127,10 +74,6 @@ fn contraction_subject_derives_and_picks_the_plain_spelled_release() {
     );
 }
 
-// ---------------------------------------------------------------------
-// Guards: word boundaries survive (no punctuation-wide deletion)
-// ---------------------------------------------------------------------
-
 #[test]
 fn separate_words_never_merge_into_one_word() {
     let hits = vec![hit(MBID_A, "Abcd", None, 0.99)];
@@ -149,8 +92,6 @@ fn separate_words_never_merge_into_one_word() {
 
 #[test]
 fn other_punctuation_still_marks_a_word_boundary() {
-    // Only apostrophes are ignored. Deleting *all* punctuation would
-    // merge these words into `abcd`; the correction must not do that.
     let merged = vec![hit(MBID_A, "Abcd", None, 0.99)];
     for query in ["Ab-Cd", "Ab.Cd", "Ab, Cd", "Ab/Cd"] {
         assert_eq!(
@@ -159,8 +100,6 @@ fn other_punctuation_still_marks_a_word_boundary() {
             "query {query:?}: non-apostrophe punctuation never merges words"
         );
     }
-    // And the other way round: a one-word query never matches a
-    // punctuation-separated two-word title.
     let separated = vec![hit(MBID_A, "Ab-Cd", None, 0.99)];
     assert_eq!(
         pick_release_mbid("Abcd", &separated),
@@ -171,9 +110,6 @@ fn other_punctuation_still_marks_a_word_boundary() {
 
 #[test]
 fn other_punctuation_still_separates_like_a_space() {
-    // Existing documented behavior the fix must keep: punctuation
-    // other than the apostrophe separates words, exactly like a
-    // space, so these spellings stay equivalent.
     let hits = vec![hit(MBID_A, "Ab Cd", None, 0.99)];
     assert_eq!(
         pick_release_mbid("Ab-Cd", &hits).as_deref(),
@@ -181,10 +117,6 @@ fn other_punctuation_still_separates_like_a_space() {
         "a hyphen boundary still equals a space boundary"
     );
 }
-
-// ---------------------------------------------------------------------
-// Guards: rejection paths stay closed
-// ---------------------------------------------------------------------
 
 #[test]
 fn wrong_artist_still_rejects_a_contraction_title_match() {
@@ -194,8 +126,6 @@ fn wrong_artist_still_rejects_a_contraction_title_match() {
         None,
         "a contraction-equivalent title with the wrong artist must reject"
     );
-    // The query artist's own fragments must not merge to fit either:
-    // `Can T Sing` is a different (three-word) artist name.
     assert_eq!(
         pick_release_mbid("Can T Sing - Don't Stop", &[verified_plain_hit()]),
         None,
@@ -205,9 +135,6 @@ fn wrong_artist_still_rejects_a_contraction_title_match() {
 
 #[test]
 fn distinct_releases_both_matching_via_contractions_are_ambiguous() {
-    // Two distinct releases whose identities both become the plain
-    // query once in-word apostrophes are ignored: ambiguous, so no
-    // pick — the correction must not resolve the tie by spelling.
     let hits = vec![
         hit(MBID_A, "Dont Stop", Some("Cant Sing"), 0.8),
         hit(MBID_C, "Don't Stop", Some("Can't Sing"), 0.79),
@@ -230,8 +157,6 @@ fn distinct_releases_both_matching_via_contractions_are_ambiguous() {
 
 #[test]
 fn edition_suffix_still_distinguishes_contraction_titles() {
-    // The plain (studio) contraction release is not the live one:
-    // ignoring apostrophes must not normalize the edition away.
     let hits = vec![hit(MBID_A, "Dont Stop", Some("Artist"), 0.8)];
     assert_eq!(
         pick_release_mbid("Artist - Don't Stop (Live)", &hits),

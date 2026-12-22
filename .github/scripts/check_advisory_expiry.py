@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Fail the dependency gate when the temporary advisory exception expires."""
-
 import datetime as dt
 import re
 import sys
@@ -8,10 +6,8 @@ import tomllib
 from pathlib import Path
 
 ADVISORY = "RUSTSEC-2026-0543"
-# Conservative boundary at the start of the recorded review date, UTC.
 EXPIRY = dt.datetime(2027, 2, 17, tzinfo=dt.timezone.utc)
 
-# Count a date attached directly to "by" as a malformed marker.
 _REVIEW_BY_RE = re.compile(r"\breview(\s+)by(?=\b|\d)(?:(\s+)(\S+))?", re.IGNORECASE)
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _UTC_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
@@ -24,7 +20,6 @@ def _validate_now(now: dt.datetime) -> dt.datetime:
 
 
 def parse_review_deadline(reason: str) -> dt.datetime:
-    """Read a deadline terminated by punctuation or the end of the reason."""
     if not isinstance(reason, str):
         raise ValueError(f"{ADVISORY} ignore reason must be a string")
     matches = list(_REVIEW_BY_RE.finditer(reason))

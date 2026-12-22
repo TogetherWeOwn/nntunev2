@@ -1,14 +1,61 @@
+//! Every read as a pair: its statement on the row tables, then its twin on the packed mirror.
+//! `Mirror` accepts only pairs, so no read can stay behind on one layout.
+
+use tokio_postgres::types::ToSql;
+use tokio_postgres::{Client, Error, Row, TransactionBuilder};
+
 use super::Kind;
 
-pub(super) const LAYOUT: &str = "
+// The API Worker looks for the same marker, so both change layout together.
+const LAYOUT: &str = "
     SELECT EXISTS (
         SELECT FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'mb_pruned' AND c.relname = 'mb_cutover_active' AND c.relkind = 'r'
     )";
 
-pub(super) fn lookup_sql(kind: Kind) -> &'static str {
-    match kind {
+pub(super) struct Mirror {
+    client: Client,
+    packed: bool,
+}
+
+impl Mirror {
+    pub(super) async fn open(client: Client) -> Result<Self, Error> {
+        let packed = client.query_one(LAYOUT, &[]).await?.try_get(0)?;
+        Ok(Self { client, packed })
+    }
+
+    pub(super) fn pick<T>(&self, [row, packed]: [T; 2]) -> T {
+        if self.packed {
+            packed
+        } else {
+            row
+        }
+    }
+
+    pub(super) async fn query(
+        &self,
+        read: [&str; 2],
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<Row>, Error> {
+        self.client.query(self.pick(read), params).await
+    }
+
+    pub(super) async fn query_opt(
+        &self,
+        read: [&str; 2],
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Option<Row>, Error> {
+        self.client.query_opt(self.pick(read), params).await
+    }
+
+    pub(super) fn build_transaction(&mut self) -> TransactionBuilder<'_> {
+        self.client.build_transaction()
+    }
+}
+
+pub(super) fn lookup(kind: Kind) -> [&'static str; 2] {
+    let packed = match kind {
         Kind::Artist => {
             "SELECT mbid::text AS mbid, name, sort_name, type, country::text AS country
              FROM mb_pruned.mb_artist_lookup(ARRAY[$1::text::uuid])"
@@ -24,32 +71,37 @@ pub(super) fn lookup_sql(kind: Kind) -> &'static str {
              FROM mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid]) r
              LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[r.release_mbid]) p ON true"
         }
-    }
+    };
+    [super::lookup_sql(kind), packed]
 }
 
-pub(super) fn search_sql(kind: Kind, limit: u32, offset: u32) -> String {
+pub(super) fn search(kind: Kind, limit: u32, offset: u32) -> [String; 2] {
     let function = match kind {
         Kind::Artist => "mb_pruned.mb_artist_search",
         Kind::Release => "mb_pruned.mb_release_search",
         Kind::Recording => "mb_pruned.mb_recording_search",
     };
-    let artists = if kind == Kind::Release {
+    let artist = if kind == Kind::Release {
         "artist_mbid::text AS artist_mbid, artist_name"
     } else {
         "NULL::text AS artist_mbid, NULL::text AS artist_name"
     };
-    format!(
-        "SELECT mbid::text AS mbid, label, score, {artists}
+    let packed = format!(
+        "SELECT mbid::text AS mbid, label, score, {artist}
          FROM {function}($1::text, {limit}, {offset})
          ORDER BY score DESC, label, mbid"
-    )
+    );
+    [super::search_sql(kind, limit, offset), packed]
 }
 
-pub(super) const RELEASE_EXISTS: &str =
-    "SELECT 1 FROM mb_pruned.mb_release_lookup(ARRAY[$1::text::uuid])";
+pub(super) const RELEASE_EXISTS: [&str; 2] = [
+    super::RELEASE_EXISTS_SQL,
+    "SELECT 1 FROM mb_pruned.mb_release_lookup(ARRAY[$1::text::uuid])",
+];
 
-pub(super) const RELEASE_RECORDINGS: &str = "
-    WITH tracks AS MATERIALIZED (
+pub(super) const RELEASE_RECORDINGS: [&str; 2] = [
+    super::RELEASE_RECORDINGS_SQL,
+    "WITH tracks AS MATERIALIZED (
         SELECT recording_mbid, medium_no, track_no
         FROM mb_pruned.mb_tracks_for_release($1::text::uuid)
         ORDER BY medium_no, track_no, recording_mbid LIMIT 1000
@@ -59,35 +111,55 @@ pub(super) const RELEASE_RECORDINGS: &str = "
     SELECT r.mbid::text AS mbid, ($1::text::uuid)::text AS release_mbid,
            r.title, t.track_no, r.duration_ms, t.medium_no
     FROM tracks t JOIN recordings r ON r.mbid = t.recording_mbid
-    ORDER BY t.medium_no, t.track_no, r.mbid";
+    ORDER BY t.medium_no, t.track_no, r.mbid",
+];
 
-pub(super) const GROUP_EXISTS: &str =
-    "SELECT 1 FROM mb_pruned.mb_release_group_lookup($1::text::uuid)";
+pub(super) const GROUP_EXISTS: [&str; 2] = [
+    super::GROUP_EXISTS_SQL,
+    "SELECT 1 FROM mb_pruned.mb_release_group_lookup($1::text::uuid)",
+];
 
-pub(super) const GROUP_LOOKUP: &str = "
-    SELECT mbid::text AS mbid, name, artist_mbid::text AS artist_mbid, type AS release_group_type
-    FROM mb_pruned.mb_release_group_lookup($1::text::uuid)";
+pub(super) const GROUP_LOOKUP: [&str; 2] = [
+    super::GROUP_LOOKUP_SQL,
+    "SELECT mbid::text AS mbid, name, artist_mbid::text AS artist_mbid, type AS release_group_type
+     FROM mb_pruned.mb_release_group_lookup($1::text::uuid)",
+];
 
-pub(super) const GROUP_RELEASES: &str = "
-    SELECT mbid::text AS mbid, artist_mbid::text AS artist_mbid, title, release_type, year, caa_url
-    FROM mb_pruned.mb_release_lookup(ARRAY(SELECT mb_pruned.mb_linked_releases($1::text::uuid, 'group')))
-    ORDER BY year NULLS LAST, title, mbid LIMIT 1000";
+pub(super) const RELEASE_GROUP_OF: [&str; 2] = [
+    super::RELEASE_GROUP_OF_SQL,
+    "SELECT release_group_mbid::text AS group_mbid
+     FROM mb_pruned.mb_release_lookup(ARRAY[$1::text::uuid])",
+];
 
-pub(super) const ARTIST_EXISTS: &str =
-    "SELECT 1 FROM mb_pruned.mb_artist_lookup(ARRAY[$1::text::uuid])";
+pub(super) const GROUP_RELEASES: [&str; 2] = [
+    super::GROUP_RELEASES_SQL,
+    "SELECT mbid::text AS mbid, artist_mbid::text AS artist_mbid, title, release_type, year, caa_url
+     FROM mb_pruned.mb_release_lookup(ARRAY(SELECT mb_pruned.mb_linked_releases($1::text::uuid, 'group')))
+     ORDER BY year NULLS LAST, title, mbid LIMIT 1000",
+];
 
-pub(super) const ARTIST_URLS: &str = "
-    SELECT a.url_mbid::text AS url_mbid, u.url, a.link_name
-    FROM mb_pruned.mb_artist_urls($1::text::uuid) a
-    CROSS JOIN LATERAL mb_pruned.mb_url_lookup(a.url_mbid) AS u(url)
-    WHERE u.url IS NOT NULL
-    ORDER BY u.url, a.link_name LIMIT 100";
+pub(super) const ARTIST_EXISTS: [&str; 2] = [
+    super::ARTIST_EXISTS_SQL,
+    "SELECT 1 FROM mb_pruned.mb_artist_lookup(ARRAY[$1::text::uuid])",
+];
 
-pub(super) const RECORDING_EXISTS: &str =
-    "SELECT 1 FROM mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid])";
+pub(super) const ARTIST_URLS: [&str; 2] = [
+    super::ARTIST_URLS_SQL,
+    "SELECT a.url_mbid::text AS url_mbid, u.url, a.link_name
+     FROM mb_pruned.mb_artist_urls($1::text::uuid) a
+     CROSS JOIN LATERAL mb_pruned.mb_url_lookup(a.url_mbid) AS u(url)
+     WHERE u.url IS NOT NULL
+     ORDER BY u.url, a.link_name LIMIT 100",
+];
 
-pub(super) const RECORDING_VIDEOS: &str = "
-    WITH related AS (
+pub(super) const RECORDING_EXISTS: [&str; 2] = [
+    super::RECORDING_EXISTS_SQL,
+    "SELECT 1 FROM mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid])",
+];
+
+pub(super) const RECORDING_VIDEOS: [&str; 2] = [
+    super::RECORDING_VIDEOS_SQL,
+    "WITH related AS (
         SELECT $1::text::uuid AS mbid
         UNION ALL
         SELECT mb_pruned.mb_music_video_relatives($1::text::uuid)
@@ -97,8 +169,11 @@ pub(super) const RECORDING_VIDEOS: &str = "
     CROSS JOIN LATERAL mb_pruned.mb_recording_urls(r.mbid) v
     CROSS JOIN LATERAL mb_pruned.mb_url_lookup(v.url_mbid) AS u(url)
     WHERE u.url IS NOT NULL AND v.is_video
-    ORDER BY recording_mbid, u.url, v.link_name LIMIT 500";
+    ORDER BY recording_mbid, u.url, v.link_name LIMIT 500",
+];
 
-pub(super) const RECORDING_ISRCS: &str = "
-    SELECT isrc FROM mb_pruned.mb_recording_isrcs($1::text::uuid) AS c(isrc)
-    ORDER BY isrc LIMIT 100";
+pub(super) const RECORDING_ISRCS: [&str; 2] = [
+    super::RECORDING_ISRCS_SQL,
+    "SELECT isrc FROM mb_pruned.mb_recording_isrcs($1::text::uuid) AS c(isrc)
+     ORDER BY isrc LIMIT 100",
+];

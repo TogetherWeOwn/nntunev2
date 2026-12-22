@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Require and execute the production-seam tests on disposable PostgreSQL.
-
-Ordinary native tests do not require a database. This runner opts in to the
-ignored PostgreSQL tests and fails if the private test module was not compiled,
-if a test disappeared, if the disposable URL is missing, or if a test fails.
-GitHub-hosted CI uses Cargo directly, like the other CI jobs; local invocations
-must use the repository's bounded Cargo pool.
-"""
 
 import os
 from pathlib import Path
@@ -45,6 +37,7 @@ EXPECTED = {
         "postgres_admin_simultaneous_opposing_demotions_keep_one_admin",
         "postgres_admin_invite_issue_and_revoke_audit_by_row_id",
         "postgres_admin_invite_batch_commits_together_or_not_at_all",
+        "postgres_admin_invite_issue_and_revoke_roll_back_when_the_audit_insert_fails",
         "postgres_admin_invite_windows_are_bounded_and_audited_atomically",
         "postgres_admin_invite_ledger_uses_effective_expiry_before_limit",
         "postgres_admin_invite_tree_is_scoped_paged_and_read_only",
@@ -62,6 +55,14 @@ EXPECTED = {
         "postgres_admin_ingest_rejected_upload_stores_failed_without_original",
         "postgres_admin_ingest_delete_then_reupload_is_fresh",
         "postgres_admin_ingest_list_and_get_read_redacted_jobs",
+        "postgres_rate_limit_claim_refuses_when_every_slot_is_taken",
+        "postgres_native_credential_with_an_unknown_scope_is_refused",
+        "postgres_registration_with_an_unstamped_invite_is_refused_and_rolls_back",
+        "postgres_member_enrollment_waits_on_the_issuer_billing_row_and_loses_to_a_lapse",
+        "postgres_invite_revoke_waits_for_an_in_flight_redemption",
+        "postgres_admin_ingest_delete_leaves_a_pipeline_job_alone",
+        "postgres_admin_ingest_upload_by_a_deleting_actor_writes_nothing",
+        "postgres_account_admission_counts_a_revoked_session",
     )
 }
 EXPECTED_CONFIG = {

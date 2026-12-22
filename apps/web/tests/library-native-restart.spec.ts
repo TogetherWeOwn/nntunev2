@@ -1,83 +1,5 @@
 import { expect, test, type ElementHandle, type Page, type TestInfo } from '@playwright/test';
-
-/**
- * LIBRESTART — restart the current native library track, tests-only handoff.
- *
- * PROTECTED ACCEPTANCE BANK: this file is the only protected file. The paired
- * builder implements the control on this branch and must not edit this file.
- * Builder-owned implementation surface: `src/routes/library/+page.svelte`
- * (plus, if needed, `src/lib/player/*` it already uses). Do not import the
- * demo player's Range-fetch transport or shortcut controller: `/library`
- * plays through the native `audio-player` element only.
- *
- * LOCKED CONTRACT (new hooks; every existing library/queue/share hook stays):
- * - `library-restart`: ONE native <button> inside the Player region (the
- *   region holding the native `audio[controls]`), beside the player, with
- *   accessible name matching /restart current track/i. Distinct from
- *   `player-next`; never a Previous-track action. Pointer, touch, Enter and
- *   Space all activate it; it is Tab-reachable with a visible focus ring.
- * - `library-restart-status`: ONE concise (<100 chars) polite live region
- *   (aria-live="polite" or role="status") inside the Player region. It is
- *   the only restart announcement path (no role="alert" restart outcome,
- *   no duplicate live path, no per-`timeupdate` chatter).
- * - Availability is LIVE native state of the currently mounted matching
- *   `audio-player` element, re-evaluated on media events
- *   (loadedmetadata/durationchange/canplay/progress/timeupdate): enabled
- *   only when `duration` is finite and > 0, `currentTime` is finite, and
- *   position 0 lies inside a `seekable` range. Unavailable, stale,
- *   nonfinite or unseekable state DISABLES the button and shows an
- *   understandable explanation as visible text in the Player region
- *   (not title-attribute only). Sound media at position 0 stays ENABLED.
- * - Activation writes `currentTime = 0` on that same element, inside a
- *   caught setter, and verifies by READBACK (live `currentTime` is 0,
- *   allowing <= 0.05s tolerance) before claiming success. Success status
- *   matches /restarted|back to (the )?start|from the start/i and names the
- *   current track. A throwing or silently-ignoring (sticky) setter yields
- *   a truthful failure status (/could not|unable|failed|unavailable/i),
- *   leaves the position untouched and never throws through the UI.
- *   Already-at-start activation (position 0) yields /already at (the )?start/i,
- *   never a restarted claim.
- * - A restart changes nothing else: paused/playing intent, `src`, the
- *   audio node itself (no reload/remount), queue order and current
- *   identity, `playbackRate` and `volume` are preserved; `play()`,
- *   `pause()` and `load()` are never called by the gesture; no track
- *   advance and no completion/ended accounting. NO global keyboard
- *   shortcut restarts the track outside the player.
- * - An explicit restart SUPERSEDES any pending/remembered inbound-share
- *   seek for that source: later loadedmetadata/durationchange/canplay
- *   events for the same source must not move the position away from 0.
- *   A pending share seek for one track never applies to another track.
- *   Source changes, queue clear and auth transitions invalidate pending
- *   seeks and stale restart outcomes; events from a detached/stale audio
- *   element never redirect, disable or complete a restart.
- * - With no playable current track there is no enabled restart: the
- *   Player region (with the control) stays hidden as today, or the
- *   control is absent/disabled. Native controls stay intact. Layout
- *   holds at 320px in light and dark with no horizontal overflow and
- *   readable (>= 4.5:1) control text.
- *
- * Harness: the real `/library` route with `/api/library` fulfilled
- * in-test and `/test-audio/**` held pending, exactly like the library
- * share bank; per-element media doubles (duration/currentTime/seekable/
- * paused/readyState via `Object.defineProperty`) exactly like the demo
- * restart bank. No real decoder, no sleeps, no network. CTRL-01..03 are
- * baseline controls (GREEN before and after); LIBRESTART-LR15 is a guard
- * that is also GREEN on baseline by design. Every other LIBRESTART case
- * fails on baseline at an assertion naming the missing hook — never an
- * import/tooling failure (this file imports only `@playwright/test`).
- * Every case attaches a compact JSON receipt {case_id, expected, actual,
- * status, error_code, next_action}.
- *
- * Setup (cached packages/browser required for offline use):
- *   pnpm --dir apps/web install --offline --frozen-lockfile
- * Run (4173 must be free; CI=1 prevents reuse of another preview):
- *   CI=1 PUBLIC_API_BASE_URL='' pnpm --dir apps/web exec playwright test \
- *     tests/library-native-restart.spec.ts --workers=1 --retries=0
- * Regression: same command with tests/library-share-link.spec.ts,
- * tests/player-restart.spec.ts, tests/library-native-now-playing.spec.ts,
- * tests/library-player-queue.spec.ts. Plus `pnpm --dir apps/web check`
- * and the full `pnpm --dir apps/web test` Vitest suite.
- */
+import { nextButton, openQueue, queueSong } from './helpers/library-page.js';
 
 test.setTimeout(30_000);
 test.use({ viewport: { width: 1000, height: 740 } });
@@ -130,17 +52,14 @@ async function openLibrary(
 			return rawLoad.call(this);
 		};
 	});
-	await page.goto(options.url ?? '/library');
+	await page.goto(options.url ?? '/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(payload.current.length);
+	if (options.url?.includes('track=')) await openQueue(page);
 	return payload;
 }
 
-/** Select a row via its select control (name STARTS with the title). */
-async function selectRow(page: Page, id: string, title: string) {
-	const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	await row(page, id)
-		.getByRole('button', { name: new RegExp(`^${escaped}( — |$)`) })
-		.click();
+async function selectRow(page: Page, id: string) {
+	await queueSong(row(page, id));
 }
 
 async function settle(page: Page) {
@@ -174,7 +93,6 @@ type MockSeed = {
 	readyState?: number;
 };
 
-/** Deterministic media double on the CURRENT audio element. */
 async function mockMedia(page: Page, seed: MockSeed) {
 	await audio(page).evaluate((el: HTMLAudioElement, s: Required<MockSeed>) => {
 		let time = s.time;
@@ -205,7 +123,6 @@ async function mockMedia(page: Page, seed: MockSeed) {
 	});
 }
 
-/** Fire the native events any live-availability listener may key on. */
 async function signalMedia(page: Page) {
 	await audio(page).evaluate((el: HTMLAudioElement) => {
 		for (const name of ['loadedmetadata', 'durationchange', 'canplay', 'progress', 'timeupdate']) {
@@ -323,17 +240,16 @@ test.afterEach(async ({}, testInfo) => {
 	await testInfo.attach('acceptance-case.json', { body, contentType: 'application/json' });
 });
 
-/** Select coral and prove the native player mounted, as every case needs. */
 async function mountCoral(page: Page) {
-	await selectRow(page, 'lr-coral', 'Coral Night');
+	await selectRow(page, 'lr-coral');
 	await expect(audio(page)).toHaveCount(1);
-	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
+	await expect(page.getByTestId('library-now-playing')).toContainText('Coral Night');
 }
 
 test('LIBRESTART-LR03 pointer restart while paused preserves intent src queue rate volume and node', async ({ page }, info) => {
 	await openLibrary(page);
 	await mountCoral(page);
-	await selectRow(page, 'lr-pine', 'Pine Morning');
+	await selectRow(page, 'lr-pine');
 	await mockMedia(page, { time: 30, duration: 120, paused: true });
 	await audio(page).evaluate((el: HTMLAudioElement & { __lrMarker?: string }) => {
 		el.__lrMarker = 'same-node';
@@ -378,7 +294,7 @@ test('LIBRESTART-LR03 pointer restart while paused preserves intent src queue ra
 		audioControls: await audio(page).evaluate((el: HTMLAudioElement) => el.hasAttribute('controls')),
 		outcome: await outcome(page, 'Coral Night')
 	});
-	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
+	await expect(page.getByTestId('library-now-playing')).toContainText('Coral Night');
 });
 
 test('LIBRESTART-LR04 pointer restart while playing preserves playing intent without transport calls', async ({ page }, info) => {
@@ -534,7 +450,7 @@ test('LIBRESTART-LR09 a silently ignoring seek setter never reports success from
 test('LIBRESTART-LR10 restart follows the current element and source after Next; stale events are ignored', async ({ page }, info) => {
 	await openLibrary(page);
 	await mountCoral(page);
-	await selectRow(page, 'lr-pine', 'Pine Morning');
+	await selectRow(page, 'lr-pine');
 	await mockMedia(page, { time: 30, duration: 120 });
 	await signalMedia(page);
 	await requireHook(page, 'LIBRESTART-LR10');
@@ -545,8 +461,8 @@ test('LIBRESTART-LR10 restart follows the current element and source after Next;
 		el.__lrMarker = 'pre-next';
 	});
 
-	await page.getByTestId('player-next').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
+	await nextButton(page).click();
+	await expect(page.getByTestId('library-now-playing')).toContainText('Pine Morning');
 	const replaced = !(await audio(page).evaluate(
 		(el: HTMLAudioElement & { __lrMarker?: string }) => el.__lrMarker === 'pre-next'
 	));
@@ -584,8 +500,8 @@ test('LIBRESTART-LR10 restart follows the current element and source after Next;
 });
 
 test('LIBRESTART-LR11 an explicit restart supersedes a pending inbound-share seek for that source', async ({ page }, info) => {
-	await openLibrary(page, { url: '/library?track=lr-coral&t=77' });
-	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
+	await openLibrary(page, { url: '/library/tracks?track=lr-coral&t=77' });
+	await expect(page.getByTestId('library-now-playing')).toContainText('Coral Night');
 	await expect(audio(page)).toHaveCount(1);
 	await expect.poll(() => timeOf(page)).toBe(77);
 
@@ -595,7 +511,6 @@ test('LIBRESTART-LR11 an explicit restart supersedes a pending inbound-share see
 	await restartButton(page).click();
 	await expect.poll(() => timeOf(page)).toBe(0);
 
-	// Later metadata for the SAME source must not undo the gesture.
 	await audio(page).evaluate((el: HTMLAudioElement) => {
 		for (const name of ['loadedmetadata', 'durationchange', 'canplay', 'canplaythrough']) {
 			el.dispatchEvent(new Event(name));
@@ -611,14 +526,14 @@ test('LIBRESTART-LR11 an explicit restart supersedes a pending inbound-share see
 });
 
 test('LIBRESTART-LR12 a share seek for one track never lands on the next source', async ({ page }, info) => {
-	await openLibrary(page, { url: '/library?track=lr-coral&t=77' });
-	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
+	await openLibrary(page, { url: '/library/tracks?track=lr-coral&t=77' });
+	await expect(page.getByTestId('library-now-playing')).toContainText('Coral Night');
 	await expect.poll(() => timeOf(page)).toBe(77);
 	await mockMedia(page, { time: 77, duration: 120 });
 
-	await selectRow(page, 'lr-pine', 'Pine Morning');
-	await page.getByTestId('player-next').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
+	await selectRow(page, 'lr-pine');
+	await nextButton(page).click();
+	await expect(page.getByTestId('library-now-playing')).toContainText('Pine Morning');
 	await mockMedia(page, { time: 12, duration: 200 });
 	await signalMedia(page);
 	const beforeRestart = await timeOf(page);
@@ -647,7 +562,6 @@ test('LIBRESTART-LR13 auth teardown clears restart and pending state; the next a
 	await expect.poll(() => timeOf(page)).toBe(0);
 	const stale = (await audio(page).elementHandle()) as ElementHandle<HTMLAudioElement> | null;
 
-	// Same cross-tab auth transition the library queue bank uses.
 	const otherTab = await page.context().newPage();
 	await otherTab.goto('/login');
 	await otherTab.evaluate((key) => {
@@ -671,7 +585,7 @@ test('LIBRESTART-LR13 auth teardown clears restart and pending state; the next a
 	await page.getByRole('button', { name: 'Retry' }).click();
 	await expect(page.getByTestId('library-list')).toContainText('Bravo Song');
 	const staleStatus = await statusText(page);
-	await selectRow(page, 'lr-bravo', 'Bravo Song');
+	await selectRow(page, 'lr-bravo');
 	await expect(audio(page)).toHaveCount(1);
 	const freshTime = await audio(page).evaluate((el: HTMLAudioElement) => {
 		el.dispatchEvent(new Event('loadedmetadata'));
@@ -704,7 +618,7 @@ test('LIBRESTART-LR13 auth teardown clears restart and pending state; the next a
 test('LIBRESTART-LR18 a near-end restart does not advance or count a completion', async ({ page }, info) => {
 	await openLibrary(page);
 	await mountCoral(page);
-	await selectRow(page, 'lr-pine', 'Pine Morning');
+	await selectRow(page, 'lr-pine');
 	await mockMedia(page, { time: 119.9, duration: 120 });
 	await signalMedia(page);
 	await requireHook(page, 'LIBRESTART-LR18');
@@ -720,5 +634,5 @@ test('LIBRESTART-LR18 a near-end restart does not advance or count a completion'
 		current: await currentQueueId(page),
 		outcome: await outcome(page, 'Coral Night')
 	});
-	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
+	await expect(page.getByTestId('library-now-playing')).toContainText('Coral Night');
 });

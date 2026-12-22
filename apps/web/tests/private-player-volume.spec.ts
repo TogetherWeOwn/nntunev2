@@ -1,7 +1,8 @@
 import { expect, type Request } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
-import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { fixtureCookie, hasFixtureSession, pinEndOfTrackAdvance, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 test('the next private track starts at the selected volume after natural completion', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -55,9 +56,10 @@ test('the next private track starts at the selected volume after natural complet
 	const audio = transport.getByTestId(player.audio);
 	const active = page.locator(player.currentQueueItem);
 	const volume = transport.getByRole('slider', { name: /^Volume\b/ });
+	await pinEndOfTrackAdvance(page);
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	await expect(active).toHaveAttribute(player.queueId, first.id);
 	const firstGrant = page.waitForRequest(grantUrl);
@@ -66,7 +68,6 @@ test('the next private track starts at the selected volume after natural complet
 	const firstSource = sourceFor(first, session);
 	const nextSource = sourceFor(next, session);
 
-	// Capture the next element's volume at startup, before a later update could hide a reset.
 	const transition = await page.evaluateHandle(({ audioId, firstSource, nextSource }) => {
 		type Sample = { at: number; volume: number; muted: boolean };
 		const samples: { end?: Sample; start?: Sample } = {};
@@ -88,7 +89,6 @@ test('the next private track starts at the selected volume after natural complet
 	await volume.fill('35');
 	await expect(audio).toHaveJSProperty('volume', 0.35);
 
-	// Let Chromium finish the first tone on its own.
 	await expect(active).toHaveAttribute(player.queueId, next.id, { timeout: 18_000 });
 	await expect(transport.getByTestId('library-now-playing')).toHaveText(next.title);
 	const expectedSound = { volume: 0.35, muted: false };

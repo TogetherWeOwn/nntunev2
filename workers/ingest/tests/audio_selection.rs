@@ -1,4 +1,3 @@
-//! Selected-file extraction only; no source publication, network or membership.
 use futures_util::{stream, StreamExt};
 use nntune_ingest::{
     audio_selection::{
@@ -133,7 +132,6 @@ async fn oversize_chunks_and_transport_failures_refuse_the_whole_extraction() {
 #[tokio::test]
 async fn full_prefix_never_polls_the_stream_again() {
     let plan = plan(&["a.flac"]);
-    // The trailing error must not be polled once the requested prefix is full.
     let mut reader = Reader {
         calls: vec![],
         chunks: vec![Ok(vec![0; MAX_TAG_PREFIX_BYTES]), Err(())],

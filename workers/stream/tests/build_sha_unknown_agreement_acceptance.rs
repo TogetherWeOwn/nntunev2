@@ -1,44 +1,3 @@
-//! BUILD_SHA_UNKNOWN literal agreement pin (tests-only).
-//!
-//! Contract under test (`workers/stream/src/trace.rs:81,87-106`
-//! `BUILD_SHA_UNKNOWN`, `is_build_sha_known`, `normalize_build_sha`,
-//! documented mirror of `crates/nntune-logging/src/lib.rs:194,201-216`):
-//!
-//! - the stream sentinel is exactly the `"unknown"` literal;
-//! - stream and logging sentinels agree byte-for-byte;
-//! - a 40-char lowercase hex commit SHA passes through both normalizers
-//!   unchanged and reports known on both sides;
-//! - anything else — absent (`None`), empty, truncated, uppercase, non-hex,
-//!   over-long (41-char), or a 64-hex digest — normalizes to the agreed
-//!   sentinel on both sides and reports not-known;
-//! - the sentinel itself is not known on either side, and invalid input is
-//!   never echoed back.
-//!
-//! Sensitivity (what each pin kills; implementation stays untouched):
-//!
-//! - changing the stream literal (e.g. `"UNKNOWN"`, `"n/a"`) fails
-//!   `stream_sentinel_is_the_unknown_literal` and
-//!   `sentinels_agree_byte_for_byte`;
-//! - changing the logging literal fails `sentinels_agree_byte_for_byte` — the
-//!   logging-side `"unknown"` pin lives in
-//!   `crates/nntune-logging/tests/build_sha_normalization.rs` and only guards
-//!   its own crate, so a one-sided drift dies here;
-//! - a length-relaxation mutant on either side (e.g. `>= 40` instead of
-//!   `== 40`) fails `garbage_uppercase_and_overlong_map_to_agreed_sentinel`
-//!   on the 41-char case;
-//! - a case-folding mutant (accepting uppercase hex) or a non-hex-accepting
-//!   mutant fails the same test on the uppercase / non-hex cases;
-//! - a sentinel-accepting mutant (`sha == BUILD_SHA_UNKNOWN => true`) fails
-//!   the not-known assertions in `sentinel_itself_is_not_known_on_both_sides`;
-//! - an echo-back mutant (returning the raw candidate on invalid input) fails
-//!   `invalid_input_is_never_echoed_back`.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test -p nntune-stream --test build_sha_unknown_agreement_acceptance
-//! ```
-
 use nntune_logging::{
     is_build_sha_known as logging_is_known, parse_build_sha as logging_normalize,
     BUILD_SHA_UNKNOWN as LOGGING_UNKNOWN,
@@ -50,9 +9,7 @@ use nntune_stream::trace::{
 
 const VALID_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const VALID_SHA_ALL_F: &str = "ffffffffffffffffffffffffffffffffffffffff";
-/// 41-char extension of [`VALID_SHA`] (one char over).
 const SHA_41: &str = "0123456789abcdef0123456789abcdef012345670";
-/// 64-hex digest: valid hex, never a commit identity.
 const SHA_64: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const SHA_UPPER: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
 const SHA_NON_HEX: &str = "0123456789abcdef0123456789abcdef0123456g";
@@ -110,7 +67,6 @@ fn valid_sha_passes_through_both_sides() {
 
 #[test]
 fn garbage_uppercase_and_overlong_map_to_agreed_sentinel() {
-    // (candidate, label) pairs; `None` is the absent-candidate shape.
     let cases: &[(Option<&str>, &str)] = &[
         (None, "absent"),
         (Some(""), "empty"),
@@ -164,8 +120,6 @@ fn sentinel_itself_is_not_known_on_both_sides() {
 
 #[test]
 fn invalid_input_is_never_echoed_back() {
-    // Every invalid non-sentinel candidate must map to the sentinel, never
-    // back to itself — the raw value is dropped, not trusted.
     let invalid: &[&str] = &[
         "",
         "0123456789abcdef",

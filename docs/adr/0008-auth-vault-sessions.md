@@ -12,22 +12,21 @@
   AES-256-GCM with per-row DEKs, KEK rotation/re-wrap, booleans-only reads and
   the dial-time SSRF guard — now homing `pool_providers.secret_ref` rows
   (AAD owner binding is the pool account id, not a `user_id`; legacy
-  user-bound rows are destroyed, not re-bound) and the Subsonic token
-  envelopes of ADR 0006. Pool credentials are created and rotated only
+  user-bound rows are destroyed, not re-bound). Pool credentials are created and rotated only
   through an admin-only path, decrypted in memory at connection time, and
-  never exposed to users, clients or the Subsonic surface. Accounts,
+  never exposed to users or clients. Accounts,
   sessions, passkeys and magic links below are unaffected; the slice-1/2
   implementation statements are historical record of what shipped.
 
 ## Status note — 2026-10-19: slice 2 shipped
 
 Slice 2 is implemented at `origin/main`: the Worker HTTP entry
-(`workers/api/src/worker_entry.rs:1888`, `pub async fn dispatch`,
+(`workers/api/src/worker_entry.rs:1547`, `pub async fn dispatch`,
 reachable from the `#[worker::event(fetch)]` entry in
 `workers/api/src/lib.rs`) serves auth traffic over the Hyperdrive
 Postgres store, and WebAuthn signature verification is live via
-`workers/api/src/webauthn.rs:444` (`verify_attestation`) and
-`workers/api/src/webauthn.rs:505` (`verify_assertion`), called from the
+`workers/api/src/webauthn.rs:386` (`verify_attestation`) and
+`workers/api/src/webauthn.rs:440` (`verify_assertion`), called from the
 passkey handlers. The "no Worker runtime yet" / "follow-up slice"
 statements in Context/Decision/Consequences below describe slice-1 time
 and are superseded by this note; each carries a pointer back here.

@@ -2,24 +2,10 @@ import { expect, type Locator, type Page } from '@playwright/test';
 import { AUDIO_PATH } from './fixtures/player-seek/paths.js';
 import { test } from './fixtures/player-seek/test.js';
 
-/**
- * The isolated player serves a checked-in ~16 s synthetic WAV. These specs
- * prove in Chromium that a mid-track Range seek moves the audible
- * position, that an unsatisfiable range fails honestly (an error state, never
- * a stuck spinner), and that pause -> seek -> resume holds the seek target
- * while paused and continues from it on resume.
- *
- * No stubs: real media decodes and advances, except for the injected-416 UI
- * case, which answers the audio request with the same 416 shape the fixture
- * returns for an unsatisfiable range.
- */
-
 const MEDIA_BYTES = 256 * 1024;
 const WAV_HEADER_BYTES = 44;
-/** 8 kHz mono 16-bit PCM: 16 000 bytes carry one second of audio. */
 const BYTES_PER_SECOND = 16_000;
 
-/** Sample formula in the checked-in WAV: ((n * 7919 + 13) % 65536) - 32768. */
 function expectedSampleValue(sample: number): number {
 	return ((sample * 7919 + 13) % 65_536) - 32_768;
 }
@@ -32,7 +18,6 @@ interface RangeProbe {
 }
 
 /**
- * Issue a real Range request from inside the browser and report what came back.
  * `no-store` bypasses the HTTP cache: without it, the element's buffered full
  * body would satisfy the probe locally and a Range-ignoring server would pass.
  */
@@ -66,9 +51,6 @@ async function audioSnapshot(audio: Locator) {
 	});
 }
 
-/**
- * Start the default track and wait for an unpaused element with an advanced clock.
- */
 async function startPlayback(page: Page): Promise<Locator> {
 	const audio = page.getByTestId('audio-player');
 	await expect(audio).toBeVisible();
@@ -105,18 +87,12 @@ test('Range seek mid-track advances the audible position to the seek target', as
 	);
 	expect(duration, 'the synthetic track must be long enough for a mid-track seek').toBeGreaterThan(4);
 
-	// Seek to the audible position whose bytes we verify below: the byte
-	// offset of the target second, aligned to a 16-bit sample boundary.
 	const target = duration / 2;
 	let offset = WAV_HEADER_BYTES + Math.floor(target * BYTES_PER_SECOND);
 	if (offset % 2 === 1) offset -= 1;
 	const end = offset + 99;
 	expect(end, 'the mid-track probe must stay inside the representation').toBeLessThan(MEDIA_BYTES);
 
-	// The server must serve the mid-track bytes the seek depends on: 206,
-	// an exact Content-Range, and samples from the pinned generator formula.
-	// A server that ignored the Range (200 full body) or answered the wrong
-	// offset fails here, before the element even seeks.
 	const probe = await probeRange(page, `bytes=${offset}-${end}`);
 	expect(probe.status, 'mid-track Range request must answer 206').toBe(206);
 	expect(probe.contentRange).toBe(`bytes ${offset}-${end}/${MEDIA_BYTES}`);
@@ -125,11 +101,6 @@ test('Range seek mid-track advances the audible position to the seek target', as
 		expectedSampleValue((offset - WAV_HEADER_BYTES) / 2)
 	);
 
-	// The audible position must reach the seek target and keep advancing.
-	// The seeked counter is (re)armed BEFORE seeking: a bounded wait for the
-	// event proves the element actually sought, so natural playback cannot
-	// satisfy this pin (deleting the currentTime assignment must fail here
-	// instead of riding the position poll up to the target).
 	await audio.evaluate((element) => {
 		const player = element as HTMLAudioElement;
 		const win = window as unknown as { __seekedCount?: number };
@@ -176,9 +147,6 @@ test('unsatisfiable Range refusal surfaces an honest error with no spinner hang'
 		element.readyState >= HTMLMediaElement.HAVE_METADATA
 	)).toBe(true);
 
-	// The wire refusal itself: beyond-the-end and end-before-start ranges
-	// answer 416 with the complete length, never a hang and never a 200
-	// masquerading as the requested bytes.
 	for (const range of [`bytes=${MEDIA_BYTES}-`, 'bytes=200-100']) {
 		const probe = await probeRange(page, range);
 		expect(probe.status, `Range ${range} must be refused`).toBe(416);
@@ -186,10 +154,6 @@ test('unsatisfiable Range refusal surfaces an honest error with no spinner hang'
 		expect(probe.length, `Range ${range} must carry no body`).toBe(0);
 	}
 
-	// When every audio load is refused, the player must say so: the loading
-	// state clears promptly into the generic recoverable error, not a spinner
-	// that never resolves. Select a track whose bytes are not buffered yet so
-	// the refusal is actually exercised (the initial track already decoded).
 	let refusedRequests = 0;
 	const secondTrack = (url: URL) =>
 		url.pathname === AUDIO_PATH && url.searchParams.get('track') === 'second';
@@ -234,7 +198,6 @@ test('pause, seek while paused, and resume holds position then continues from th
 	const started = await audioSnapshot(audio);
 	expect(Number.isFinite(started.duration) && started.duration > 0).toBe(true);
 
-	// Pause first: the transport must report paused and the clock must stop.
 	await audio.evaluate((element) => {
 		(element as HTMLAudioElement).pause();
 	});
@@ -243,8 +206,6 @@ test('pause, seek while paused, and resume holds position then continues from th
 	expect(paused.paused).toBe(true);
 	expect(paused.errorCode).toBeNull();
 
-	// Seek while paused: the position must reach the target and hold there —
-	// no drift while the element stays paused.
 	const target = Math.min(started.duration - 1, Math.max(paused.currentTime + 4, 2));
 	await audio.evaluate((element, time) => {
 		(element as HTMLAudioElement).currentTime = time;
@@ -262,12 +223,6 @@ test('pause, seek while paused, and resume holds position then continues from th
 	expect(Math.abs(held.currentTime - target), 'position must hold while paused').toBeLessThan(0.25);
 	expect(held.errorCode).toBeNull();
 
-	// Resume: playback must continue from the seek target, not from the
-	// pre-pause position and not from the start. The floor listener is armed
-	// BEFORE resuming: every timeupdate sample plus every position-poll
-	// sample from here on must stay at or above target-0.5, so a restart
-	// from zero (or a return to the pre-pause position) trips the floor long
-	// before the position poll could pass vacuously.
 	await audio.evaluate((element) => {
 		const player = element as HTMLAudioElement;
 		const win = window as unknown as { __resumeMin?: number };

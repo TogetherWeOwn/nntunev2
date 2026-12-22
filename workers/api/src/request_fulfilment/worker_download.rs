@@ -1,5 +1,3 @@
-//! Workers [`Download`] with manual redirects, deadlines, and abort on drop.
-
 use std::time::Duration;
 
 use futures_util::future::{select, Either};
@@ -11,7 +9,6 @@ use super::pull::{refuse, retry};
 use super::{Download, HandoffError};
 use crate::music_source_runtime::AbortOnDrop;
 
-/// Deadlines: `open_ms` until the response head, `chunk_ms` for each chunk.
 pub struct WorkerDownload {
     pub open_ms: u64,
     pub chunk_ms: u64,
@@ -22,7 +19,6 @@ pub const LIVE_DOWNLOAD: WorkerDownload = WorkerDownload {
     chunk_ms: 60_000,
 };
 
-/// A `403` may be an expired grant, so retry it on a fresh grant.
 pub fn status_error(status: u16) -> HandoffError {
     match status {
         300..=399 => refuse("download_redirect"),

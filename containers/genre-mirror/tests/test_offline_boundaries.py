@@ -1,5 +1,3 @@
-"""Regressions for the offline mirror's admission and ownership boundaries."""
-
 import os
 from pathlib import Path
 import sys

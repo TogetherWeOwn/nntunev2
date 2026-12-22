@@ -1,48 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Acceptance-owned, test-only handoff: `s` shuffles upcoming, `r` cycles repeat.
- * Builder owns implementation, GREEN and the combined ready PR. These new paths
- * and all existing tests are protected; return an incorrect assertion to its author.
- *
- * From repo root (offline locked dependencies):
- * pnpm --dir apps/web install --offline --frozen-lockfile --prod=false
- * pnpm --dir apps/web test:e2e tests/shufrep-keys.spec.ts --workers=1
- * pnpm --dir apps/web check
- * Unit companion: pnpm --dir apps/web test src/lib/player/shortcuts.shufrep-keys.acceptance.test.ts
- * Baselines: pnpm --dir apps/web test src/lib/player/shortcuts.test.ts
- * pnpm --dir apps/web test:e2e tests/player-shortcuts.spec.ts --workers=1
- *
- * Playwright builds/owns the local preview through its existing webServer config.
- * Port 4173 must belong to THIS checkout (use CI=1 to refuse silent server reuse).
- *
- * Contract hooks: the existing demo queue rows (`data-testid="queue-item"`,
- * `data-track-id`, per-track `queue-select-<id>` with `aria-current`), the
- * existing repeat select (`data-testid="player-repeat"`, values off/one/queue)
- * and its live status (`data-testid="repeat-status"`), the shortcuts dialog
- * (`data-testid="shortcuts-dialog"` rendering one `kbd` per SHORTCUT_ROWS row),
- * and the `player-status` / `now-playing` / `radio-badge` pins. No new test IDs
- * are required: `s` reuses the button's guarded queue path and `r` reuses the
- * select's repeat state.
- *
- * Media/network are synthetic (held audio route, stubbed play/pause, fixed
- * Math.random, fixed radio seed), not evidence of real decoding or streaming.
- * Only HTMLMediaElement/Math/storage I/O is faked; the real key handler,
- * queue, repeat, radio, guard and dialog code runs.
- *
- * Baseline RED is a failing transport assertion AFTER the queue fixture
- * preconditions (order/value/row), never a navigation/build/import failure.
- * Guard no-ops open behind a capability gate (`s` shuffles, `r` cycles) so the
- * suite is RED pre-implementation for the asserted reason. SHUFREP-B09 pins
- * the s/r yield to a focused native select (playback speed) and to IME
- * composition (`isComposing`, legacy `keyCode` 229); the yield is scoped to
- * s/r only, so the pinned `0`-on-speed-select restart keeps working (owned
- * by the restart builder suite). Deliberately unpinned: shuffle completion
- * announcements (button-component-local), `r` with the repeat select focused
- * (native type-ahead interplay), and the `0` RESTART lane itself. Stable IDs
- * SHUFREP-Bxx map to the handoff report. No standalone red-CI PR.
- */
-
 type Probe = {
 	playCalls: number;
 };
@@ -61,8 +18,6 @@ async function openPlayer(page: Page): Promise<void> {
 	await page.addInitScript(() => {
 		sessionStorage.removeItem('nntune:demo-queue:v1');
 		window.__shufrepProbe = { playCalls: 0 };
-		// Only the external media boundary is doubled; the real key handler,
-		// queue, repeat, radio, guard and dialog code runs unchanged.
 		HTMLMediaElement.prototype.play = function () {
 			window.__shufrepProbe.playCalls += 1;
 			Object.defineProperty(this, 'paused', { value: false, configurable: true });
@@ -70,9 +25,6 @@ async function openPlayer(page: Page): Promise<void> {
 			return Promise.resolve();
 		};
 		HTMLMediaElement.prototype.pause = function () {};
-		// Deterministic shuffle: Fisher-Yates over two upcoming entries picks
-		// index 0, so one `s` reverses the upcoming pair and the next restores
-		// it. Radio uses its own seeded PRNG and is unaffected.
 		Math.random = () => 0;
 	});
 	await page.goto('/demo/player?radio-seed=7');
@@ -91,7 +43,6 @@ async function playCalls(page: Page): Promise<number> {
 	return page.evaluate(() => window.__shufrepProbe.playCalls);
 }
 
-/** Blur whatever hydrated with focus so no player control holds it. */
 async function focusBody(page: Page): Promise<void> {
 	await page.evaluate(() => {
 		if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -99,14 +50,12 @@ async function focusBody(page: Page): Promise<void> {
 	expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
 }
 
-/** Two rendering frames let handlers, promises and Svelte effects settle. */
 async function settle(page: Page): Promise<void> {
 	await page.evaluate(
 		() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
 	);
 }
 
-/** Natural end of the last queued track with repeat Off starts a radio pass. */
 async function startRadio(page: Page): Promise<void> {
 	await page.getByTestId('queue-select-third-light').click();
 	await page.getByTestId('demo-audio').evaluate((el) => {
@@ -136,7 +85,6 @@ test('SHUFREP-B01 s shuffles upcoming only: current fixed, transport untouched',
 	await expect(page.getByTestId('radio-badge')).toHaveCount(0);
 	expect(await playCalls(page)).toBe(0);
 
-	// Uppercase S takes the same path and swaps the pair back.
 	await page.keyboard.press('S');
 	await expect.poll(() => queueOrder(page)).toEqual(INITIAL);
 	await expect(page.getByTestId('player-status')).toHaveText('Status: selected');
@@ -148,7 +96,6 @@ for (const state of ['middle', 'last', 'one-track', 'empty'] as const) {
 	test(`SHUFREP-B02 ${state}: s no-ops with fewer than two upcoming`, async ({ page }) => {
 		await openPlayer(page);
 		await focusBody(page);
-		// Capability gate (RED pre-implementation): s must shuffle the full queue first.
 		await page.keyboard.press('s');
 		await expect.poll(() => queueOrder(page)).toEqual(SWAPPED);
 		await page.keyboard.press('s');
@@ -185,7 +132,6 @@ test('SHUFREP-B03 s is inert while radio is active and recovers after stop', asy
 }) => {
 	await openPlayer(page);
 	await focusBody(page);
-	// Capability gate (RED pre-implementation): s must shuffle first.
 	await page.keyboard.press('s');
 	await expect.poll(() => queueOrder(page)).toEqual(SWAPPED);
 	await page.keyboard.press('s');
@@ -204,8 +150,6 @@ test('SHUFREP-B03 s is inert while radio is active and recovers after stop', asy
 
 	await page.getByTestId('radio-stop').click();
 	await expect(page.getByTestId('radio-badge')).toHaveCount(0);
-	// Stop preserves the end-of-queue selection: Third Light stays current
-	// with zero upcoming, so `s` must no-op under the fewer-than-two guard.
 	await expect(page.getByTestId('now-playing')).toContainText('Third Light');
 	await expect(page.getByTestId('queue-select-third-light')).toHaveAttribute('aria-current', 'true');
 	await focusBody(page);
@@ -213,7 +157,6 @@ test('SHUFREP-B03 s is inert while radio is active and recovers after stop', asy
 	await settle(page);
 	expect(await queueOrder(page)).toEqual(INITIAL);
 
-	// Restore an upcoming suffix, then `s` shuffles the pair again.
 	await page.getByTestId('queue-select-demo-track').click();
 	await expect(page.getByTestId('now-playing')).toContainText('Demo track');
 	await focusBody(page);
@@ -226,7 +169,6 @@ test('SHUFREP-B06 s and r yield to typing surfaces, modals, chords and the open 
 }) => {
 	await openPlayer(page);
 	await focusBody(page);
-	// Capability gates (RED pre-implementation), then restore the baseline.
 	await page.keyboard.press('s');
 	await expect.poll(() => queueOrder(page)).toEqual(SWAPPED);
 	await page.keyboard.press('s');
@@ -237,7 +179,6 @@ test('SHUFREP-B06 s and r yield to typing surfaces, modals, chords and the open 
 	await page.keyboard.press('r');
 	await expect(page.getByTestId('player-repeat')).toHaveValue('off');
 
-	// Typing surfaces keep the keystrokes; transport stays untouched.
 	await page.evaluate(() => {
 		const host = document.querySelector('main');
 		if (!host) throw new Error('demo main missing');
@@ -265,7 +206,6 @@ test('SHUFREP-B06 s and r yield to typing surfaces, modals, chords and the open 
 		await expect(page.getByTestId('shortcuts-dialog')).toHaveCount(0);
 	}
 
-	// An open modal captures the keys; the probe itself is undisturbed.
 	await page.evaluate(() => {
 		const dialog = document.createElement('dialog');
 		dialog.setAttribute('data-testid', 'probe-dialog');
@@ -305,7 +245,6 @@ test('SHUFREP-B06 s and r yield to typing surfaces, modals, chords and the open 
 	await expect(page.getByTestId('player-repeat')).toHaveValue('off');
 	expect(await playCalls(page)).toBe(0);
 
-	// The open shortcuts dialog keeps the keys for itself.
 	await page.keyboard.press('?');
 	const dialog = page.getByTestId('shortcuts-dialog');
 	await expect(dialog).toBeVisible();
@@ -331,8 +270,6 @@ test('SHUFREP-B07 shortcuts dialog lists the s and r rows; ? and Escape unchange
 	await expect(dialog).toBeVisible();
 	await expect(dialog).toHaveRole('dialog');
 	expect(await dialog.locator('kbd').count()).toBeGreaterThanOrEqual(9);
-	// Exact glyphs: the Escape row contains an `s`, so substring matching
-	// would pass vacuously pre-implementation.
 	for (const key of [/^s$/, /^r$/]) {
 		expect(await dialog.locator('kbd', { hasText: key }).count()).toBeGreaterThanOrEqual(1);
 	}
@@ -343,7 +280,6 @@ test('SHUFREP-B07 shortcuts dialog lists the s and r rows; ? and Escape unchange
 		await expect(dialog).toContainText(label);
 	}
 
-	// Close and reopen through the existing paths.
 	await page.keyboard.press('Escape');
 	await expect(dialog).toHaveCount(0);
 	const button = page.getByTestId('shortcuts-button');

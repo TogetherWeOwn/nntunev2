@@ -1,12 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Paywall fixtures: pricing checkout calls are routed to mocked 402/429
- * limit responses; the app must show a paywall modal (upgrade CTA to
- * /pricing), never a dead-end error, and fire the documented
- * `usage_limit_paywall_shown` analytics event with no PII.
- */
-
 async function collectPaywallEvents(page: Page): Promise<void> {
 	await page.addInitScript(() => {
 		const bucket: Array<Record<string, unknown>> = [];
@@ -40,7 +33,6 @@ test('checkout keeps the limit message usable when its dialog chunk fails', asyn
 	let requestedDialog = false;
 	await page.route('**/_app/immutable/chunks/*.js', async (route) => {
 		const response = await route.fetch();
-		// Identify the compiled dialog by its unique DOM hook across asset hashes.
 		if ((await response.text()).includes('data-testid="plan-limit-notice"')) {
 			requestedDialog = true;
 			await route.abort();
@@ -79,7 +71,6 @@ test('429 limit shows paywall with Retry-After countdown and upgrade CTA', async
 	await expect(dialog).toBeVisible();
 	await expect(page.getByRole('alert')).toHaveCount(0);
 	await expect(dialog.getByRole('link', { name: /upgrade/i })).toHaveAttribute('href', '/pricing');
-	// Countdown ticks once per second: accept the first seconds of the 45s wait.
 	await expect(page.getByTestId('paywall-countdown')).toHaveText(
 		/Try again in (?:1[5-9]|[2-3]\d|4[0-5]) seconds\.|You can try again now\./
 	);
@@ -111,15 +102,11 @@ test('402 limit shows terminal paywall with usage and upgrade CTA, no countdown'
 	const dialog = page.getByRole('dialog');
 	await expect(dialog).toBeVisible();
 	await expect(page.getByRole('alert')).toHaveCount(0);
-	// The at-cap surface (spec §3.3) requires the stream_hours_month
-	// dimension on the wire; the byte figures belong to the uncoded
-	// generic surface and do not render.
 	await expect(dialog).toContainText(/used all your listening hours/i);
 	await expect(dialog).toContainText(/track already playing finishes/i);
 	await expect(dialog.getByRole('link', { name: /upgrade/i })).toHaveAttribute('href', '/pricing');
 	await expect(page.getByTestId('paywall-countdown')).toHaveCount(0);
 
-	// The modal dismisses back to pricing (no dead end).
 	await dialog.getByRole('button', { name: /not now/i }).click();
 	await expect(dialog).toBeHidden();
 

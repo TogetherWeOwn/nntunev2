@@ -1,8 +1,3 @@
-/**
- * Share links with timestamps: `?track=<id>&t=<seconds>`. Accepts plain
- * seconds ('90', '90.5') or clock forms ('m:ss', 'h:mm:ss').
- */
-
 const CLOCK_PART = /^\d+$/;
 const PLAIN_SECONDS = /^\d+(\.\d+)?$/;
 
@@ -19,7 +14,6 @@ export function parseTimestampParam(raw: string | null | undefined): number | nu
 		if (parts.length !== 2 && parts.length !== 3) return null;
 		if (!parts.every((part) => CLOCK_PART.test(part))) return null;
 		const numbers = parts.map(Number);
-		// Seconds/minutes below the leading part must stay under 60.
 		if (numbers.slice(1).some((n) => n >= 60)) return null;
 		const seconds = numbers.length === 2
 			? numbers[0]! * 60 + numbers[1]!
@@ -41,10 +35,6 @@ export interface ShareTarget {
 	seconds: number;
 }
 
-/**
- * Resolve only when the track names a catalogue id AND `t` parses; otherwise
- * null (unknown/missing track or unparsable `t` — never partial).
- */
 export function resolveShareTarget(
 	params: ShareParams,
 	catalogueIds: readonly string[]

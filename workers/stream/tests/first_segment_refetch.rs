@@ -1,17 +1,3 @@
-//! Acceptance tests for the first-segment agreement arm of the covering
-//! hint contract: when valid segment ranges (ground truth) disagree with
-//! the first article (`first_seg == 0`), the article must be discarded and
-//! refetched as a prefix walk — exactly like the covering (`first_seg !=
-//! 0`) arm — and the provider-declared `=ybegin size=` must never define
-//! the 206 window. Today the lying first article is adopted as-is, so the
-//! window follows the declared size and the stream later truncates when
-//! the truthful later articles fail chain validation against that total.
-//!
-//! Companion pins: an agreeing first segment is adopted with no refetch,
-//! and with `segment_ranges: None` there is no ground truth, so the
-//! declared size remains the only total and no refetch is attempted.
-//! Synthetic segments only; no provider network.
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -31,21 +17,14 @@ use nntune_stream::yenc::{self, PartSpec};
 
 const SECRET: &[u8] = b"first-segment-refetch-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Play-path grants must sit within the TTL cap (`MAX_GRANT_TTL` = 900 s).
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 const CIPHER_KEY: u8 = 0x5A;
 
 const REAL_LEN: usize = 60_000;
 const SEG_LEN: usize = 20_000;
-/// Ranges are the ground truth in every test below: three 20_000-byte
-/// segments covering the real 60_000-byte track.
 const GROUND_TRUTH: [(u64, u64); 3] = [(0, 20_000), (20_000, 40_000), (40_000, 60_000)];
-/// What a lying article 0 declares as the whole-file size (5 GiB).
 const LYING_BIG_SIZE: u64 = 5_368_709_120;
 
-/// Build a track whose article bytes, offsets and lengths all agree with
-/// `GROUND_TRUTH`, but where article 0 declares `declared_first_size` as
-/// the whole-file `=ybegin size=`. Later articles declare the real total.
 fn fixture_track(tag: &str, declared_first_size: u64) -> (Vec<u8>, Vec<String>, Server) {
     let mut plain = Vec::with_capacity(REAL_LEN);
     for i in 0..REAL_LEN {
@@ -82,9 +61,6 @@ fn fixture_track(tag: &str, declared_first_size: u64) -> (Vec<u8>, Vec<String>, 
     (plain, segments, Server::start(articles))
 }
 
-/// Minimal NNTP server recording the message-ids of `BODY` commands in
-/// fetch order (see stream_integration.rs), so tests can observe a
-/// discard-and-refetch as a duplicated first fetch.
 struct Server {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -236,8 +212,6 @@ fn run(
 }
 
 fn refetch_order(segments: &[String]) -> Vec<String> {
-    // Discard-and-prefix-walk: the first article is fetched, discarded,
-    // then fetched again before the walk proceeds in file order.
     vec![
         segments[0].clone(),
         segments[0].clone(),
@@ -248,11 +222,6 @@ fn refetch_order(segments: &[String]) -> Vec<String> {
 
 #[test]
 fn disagreeing_first_segment_is_refetched_and_206_window_is_bounded_by_ranges() {
-    // Article 0 declares a 5 GiB file; its bytes agree with the ground
-    // truth ranges (offset 0, 20_000 bytes). The disagreeing first fetch
-    // must be discarded and refetched as a prefix walk, and the 206
-    // window must be bounded by the ranges total — never the declared
-    // size — so the whole real track serves and caches.
     let (plain, segments, server) = fixture_track("big-lie", LYING_BIG_SIZE);
     let out = run(&server, &segments, "bytes=0-", Some(&GROUND_TRUTH));
     assert_eq!(out.status, 206);
@@ -270,8 +239,6 @@ fn disagreeing_first_segment_is_refetched_and_206_window_is_bounded_by_ranges() 
 
 #[test]
 fn agreeing_first_segment_is_adopted_without_refetch() {
-    // Pin: when article 0 agrees with the ranges on size, offset and
-    // length, it is adopted directly — one fetch per segment, in order.
     let (plain, segments, server) = fixture_track("agreeing", REAL_LEN as u64);
     let out = run(&server, &segments, "bytes=0-", Some(&GROUND_TRUTH));
     assert_eq!(out.status, 206);

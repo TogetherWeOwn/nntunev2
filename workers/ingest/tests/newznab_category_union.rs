@@ -1,25 +1,3 @@
-//! Newznab category-union serialization (`workers/ingest/src/newznab.rs`).
-//!
-//! Contract under test (Newznab MUSIC-SEARCH: `cat` is a comma-delimited
-//! list of categories, i.e. one parameter carrying the union):
-//!
-//! - Two categories produce exactly ONE decoded `cat` value, `3000,3040`,
-//!   preserving the requested OR/union semantics. A percent-encoded comma
-//!   (`3000%2C3040`) decodes to the same value and is equally valid, so
-//!   every assertion below compares percent-decoded query values rather
-//!   than raw substrings. Repeated `&cat=3000&cat=3040` parameters are the
-//!   defect: scalar query parsers can discard all but one of them.
-//! - One category produces one `cat` value with no comma; an empty list
-//!   omits `cat` entirely; list order is preserved verbatim (no sorting
-//!   or deduplication); the `MAX_CATEGORIES` refusal is unchanged.
-//! - Pagination, the Unicode-scalar query limit, key injection /
-//!   redaction, and endpoint composition are unchanged, including when a
-//!   category union rides the same URL.
-//!
-//! Tests only, through the public seam
-//! (`nntune_ingest::newznab::{build_search_url, SearchParams, ..}`) with
-//! synthetic fixtures. `build_search_url` is pure: no network, no keys.
-
 use nntune_ingest::newznab::{
     build_search_url, inject_api_key, redact_api_key, SearchParams, MAX_CATEGORIES,
 };
@@ -34,9 +12,6 @@ fn params<'a>(query: &'a str, categories: &'a [u32], limit: u32, offset: u32) ->
     }
 }
 
-/// Percent-decode one query value (`%2C` -> `,`, `%20` -> ` `, `%C3%A9`
-/// -> `é`). Invalid escapes pass through bare; the URLs under test are
-/// built by `build_search_url`, which always emits valid escapes.
 fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -58,9 +33,6 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8(out).expect("decoded query value is UTF-8")
 }
 
-/// All percent-decoded values of query parameter `name`, in URL order.
-/// A repeated parameter yields more than one entry — exactly the shape
-/// the union contract forbids for `cat`.
 fn decoded_values(url: &str, name: &str) -> Vec<String> {
     let query = url
         .split_once('?')
@@ -76,9 +48,6 @@ fn decoded_values(url: &str, name: &str) -> Vec<String> {
 
 #[test]
 fn two_categories_produce_exactly_one_decoded_cat_value() {
-    // The production change that makes this fail: emitting the union as
-    // repeated `&cat=` parameters (or any shape other than one
-    // comma-delimited decoded value).
     let url = build_search_url(&params("kind of blue", &[3000, 3040], 25, 0))
         .expect("two categories must build");
     assert_eq!(
@@ -132,8 +101,6 @@ fn max_categories_join_into_one_value_and_one_over_is_refused() {
 
 #[test]
 fn union_leaves_unicode_query_limit_untouched() {
-    // 200 Unicode scalars (400 UTF-8 bytes) build; 201 reject with the
-    // exact message — with a category union riding both attempts.
     let exact = "\u{e9}".repeat(200);
     let over = "\u{e9}".repeat(201);
     let url = build_search_url(&params(&exact, &[3000, 3040], 25, 0))

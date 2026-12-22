@@ -4,10 +4,6 @@ import { evaluateUsage, remainingStreamMinutes } from './usage';
 
 const plus = getPlan('plus')!;
 
-/**
- * Synthetic cap chosen so every boundary is an exact integer:
- * stream cap = 10h = 36000s (soft at 28800s).
- */
 const exact = {
 	id: 'test-exact',
 	name: 'Test',

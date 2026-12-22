@@ -1,13 +1,9 @@
-//! Completion-callback authentication. A verified callback is still only a
-//! trigger: the receiver re-reads the job with [`crate::MusicSource::job_status`].
-
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use crate::{ApiKey, JobId};
 use serde::Deserialize;
 
-/// Accepted callback clock skew.
 pub const CALLBACK_MAX_SKEW_S: u64 = 300;
 
 /// Verify `X-Music-Source-Signature: sha256=<hex>` over

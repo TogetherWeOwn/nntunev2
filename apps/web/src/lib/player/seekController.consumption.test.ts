@@ -2,26 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { SeekController, type SeekFetch } from './seekController.js';
 
-/**
- * Bounded consumption for finite byte-range seeks.
- *
- * A finite request (`bytes=start-end`) knows exactly how many body bytes it
- * may use. The controller must therefore read the response body
- * incrementally, stop once it has (or has exceeded) that many bytes, and
- * cancel the unused remainder — instead of accumulating the whole body
- * with `response.arrayBuffer()` before validating or slicing it. These
- * fixtures observe real consumption through `pull`/`cancel` counters on a
- * synthetic `ReadableStream`; nothing here inspects source text.
- *
- * Bounds below count whole upstream chunks the source was asked to
- * produce. A single upstream chunk may cross the requested boundary (its
- * own allocation is the producer's, not the controller's), so bounds
- * allow the crossing chunk plus modest read-ahead slack, but never
- * consumption of the large synthetic remainder.
- */
-
 const CHUNK = 64;
-/** Generous read-ahead slack: 8 chunks, far below the synthetic remainders. */
 const MAX_BOUNDED_BYTES = 8 * CHUNK;
 
 function patternBytes(length: number, offset = 0): Uint8Array<ArrayBuffer> {
@@ -56,11 +37,6 @@ interface CountedBody {
 	releaseGate(): void;
 }
 
-/**
- * A finite synthetic body with pull/cancel counters. Options can park the
- * stream after N chunks until `releaseGate()` (to model a slow body that
- * is superseded or aborted mid-read) or fault it after N chunks.
- */
 function countedBody(
 	chunks: Uint8Array[],
 	opts: { gateAfterChunks?: number; errorAfterChunks?: number } = {}
@@ -147,7 +123,6 @@ describe('SeekController bounded consumption (finite ranges)', () => {
 		expect(result.bytes).toEqual(patternBytes(100));
 		expect(controller.completed).toBe(1);
 		expect(controller.pending).toBe(false);
-		// The finite prefix must not be collected via an unbounded body read.
 		expect(arrayBufferSpy).not.toHaveBeenCalled();
 		expect(body.enqueuedBytes).toBeLessThanOrEqual(MAX_BOUNDED_BYTES);
 		expect(body.enqueuedBytes).toBeLessThan(total.byteLength);
@@ -155,7 +130,6 @@ describe('SeekController bounded consumption (finite ranges)', () => {
 	});
 
 	it('rejects an HTTP 200 body that is shorter than the finite prefix', async () => {
-		// 99 bytes cannot satisfy bytes=0-99 (100 bytes).
 		const body = countedBody(uniformChunks(patternBytes(99), 33));
 		const controller = new SeekController(
 			'https://audio.example/track',
@@ -212,11 +186,6 @@ describe('SeekController bounded consumption (finite ranges)', () => {
 	});
 
 	it('rejects a finite 206 with trailing bytes after an exact chunk boundary', async () => {
-		// The first two chunks fill the 100-byte range exactly on a chunk
-		// boundary, so only a post-fill probe can see the trailing 50 bytes.
-		// The gate keeps the stream open after the trailing chunk so the
-		// rejection's cancellation is observable (a self-closed body has
-		// nothing left to cancel).
 		const body = countedBody(splitChunks(patternBytes(150), [50, 50, 50]), {
 			gateAfterChunks: 3
 		});
@@ -258,13 +227,11 @@ describe('SeekController bounded consumption (finite ranges)', () => {
 
 		const first = controller.seek(0, 99);
 		void first.catch(() => {});
-		// First chunk consumed; the body is now parked mid-read.
 		await slowBody.waitForPulls(2);
 
 		const second = await controller.seek(200, 299);
 		try {
 			expect(second.bytes).toEqual(patternBytes(100, 200));
-			// Supersession must cancel the parked reader, not leave it locked.
 			await vi.waitFor(() => expect(slowBody.cancels).toBeGreaterThanOrEqual(1), {
 				timeout: 1_000
 			});

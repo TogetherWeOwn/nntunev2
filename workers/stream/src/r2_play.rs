@@ -1,5 +1,3 @@
-//! R2 source selection and shared byte-prefix settlement.
-
 #[cfg(any(test, target_arch = "wasm32"))]
 use std::future::Future;
 
@@ -13,7 +11,6 @@ use crate::{api_error::ApiError, grant, play_route};
 pub(crate) struct Play {
     pub(crate) user_id: String,
     pub(crate) play_id: String,
-    /// `None` selects the legacy pointer; only `v3` selects an artifact.
     artifact_key: Option<String>,
 }
 
@@ -66,7 +63,6 @@ impl Play {
     }
 }
 
-/// Keep the selected key private so HEAD and the body read cannot diverge.
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) struct Blob {
     key: String,
@@ -85,7 +81,6 @@ impl Blob {
     }
 }
 
-/// Report only the pulled prefix on drop, including a cancelled read.
 pub(crate) struct Delivery<F: FnOnce(u64)> {
     written: u64,
     expected: u64,
@@ -123,7 +118,6 @@ mod tests {
 
     const HASH: &str = "9d70f11bc759d734ebb343f5932f005cebb343f5932f005c9d70f11bc759d734";
     const SECRET: &[u8] = b"test only, not a deployed secret";
-    // Independently generated HMAC-SHA256 wire vector for this fixture.
     const TOKEN: &str = concat!("v3.dXNlci0xfHRyYWNrLTl8cGxheS03fDQyfDIwMHw5ZDcwZjExYmM3NTlkNzM0",
         "ZWJiMzQzZjU5MzJmMDA1Y2ViYjM0M2Y1OTMyZjAwNWM5ZDcwZjExYmM3NTlkNzM0.RscNSYHWhiP5Byo3P0kFFPdrWczsJIjsb8kBReUuDRk");
     const BROWSER_TOKEN: &str =

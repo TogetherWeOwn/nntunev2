@@ -1,21 +1,3 @@
-//! Upstream shared-deadline `Duration` saturation: `Duration::MAX` budgets must
-//! not panic.
-//!
-//! Pins both shared connect-plus-read deadline sites
-//! (`workers/stream/src/nntp.rs:125` in `connect_with_timeouts` and
-//! `workers/stream/src/play.rs:703` in `open_and_fetch`, both
-//! `timeouts.connect.saturating_add(timeouts.read)`): the deadline must
-//! saturate instead of overflowing, so `Duration::MAX` / `Duration::MAX`
-//! dials fail on the refused port — never on deadline math — while a
-//! normal-timeout control proves the harness can dial the same closed port.
-//!
-//! Failing command:
-//! `cargo test --locked -p nntune-stream --test upstream_deadline_saturation`
-//!
-//! Sensitivity: replacing either `saturating_add` with plain `+` must fail
-//! the corresponding max-duration test (debug overflow panic on
-//! `Duration::MAX + Duration::MAX`).
-
 use std::net::{SocketAddr, TcpListener};
 use std::time::{Duration, Instant};
 
@@ -28,12 +10,8 @@ use nntune_stream::pool::Pool;
 
 const SECRET: &[u8] = b"deadline-saturation-pin";
 const NOW_UNIX: u64 = 1_700_000_000;
-// Within the grant TTL cap (`MAX_GRANT_TTL` = 900 s) so the play-path case
-// exercises the dial, not grant rejection.
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 
-/// A port that was bound and released: dialing it fails fast with connection
-/// refused, so reaching the network proves deadline math did not fail first.
 fn closed_address() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind temporary port");
     let addr = listener.local_addr().expect("temporary address");
@@ -41,10 +19,6 @@ fn closed_address() -> SocketAddr {
     addr
 }
 
-/// The refused dial surfaces as `NntpError::Io`, whose payload is the
-/// `io::Error` display text only (the `ErrorKind` is not preserved). Require
-/// the connection-refused text so the test proves the dial reached the
-/// closed port instead of failing earlier on deadline math.
 fn assert_refused_dial(err: &NntpError) {
     match err {
         NntpError::Io(detail) => {
@@ -61,8 +35,6 @@ fn assert_refused_dial(err: &NntpError) {
     }
 }
 
-/// `Duration::MAX + Duration::MAX` must saturate to `Duration::MAX`, not panic:
-/// the dial still reaches the closed port and returns its refusal.
 #[test]
 fn max_durations_yield_dial_error_without_panic() {
     let addr = closed_address();
@@ -80,10 +52,6 @@ fn max_durations_yield_dial_error_without_panic() {
     );
 }
 
-/// The play path builds its own shared deadline (`play.rs`, `open_and_fetch`)
-/// and never reaches `connect_with_timeouts`, so the `nntp.rs` pin alone does
-/// not cover it: a saturated budget through `play_with_timeouts` must return
-/// an upstream dial failure, never panic on deadline math.
 #[test]
 fn play_path_max_durations_yield_upstream_error_without_panic() {
     let addr = closed_address();
@@ -93,8 +61,6 @@ fn play_path_max_durations_yield_upstream_error_without_panic() {
     let mut pool = Pool::new(1);
     let mut cache = ContentCache::new();
     let mut meter = MemoryMeter::default();
-    // A valid segment id so the play reaches the dial (never rejected as an
-    // invalid id before anything is sent).
     let segments = ["saturated-seg0@synthetic.test".to_string()];
     let input = PlayInput {
         trace_id: None,

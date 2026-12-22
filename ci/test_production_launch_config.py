@@ -19,7 +19,6 @@ BASE = {
     "DEPLOY_SHA": "c" * 40,
     "PRODUCTION_API_HYPERDRIVE_ID": APP_DB,
     "PRODUCTION_INVITES_REQUIRED": "true",
-    "PRODUCTION_SUBSONIC_ENABLED": "false",
 }
 KOFRA = {
     "KOFRA_S3_ENDPOINT": "https://s3.kofra.app",
@@ -64,14 +63,21 @@ CUSTODY = {"PRIVATE_PLAYBACK_ROOT_KEY": "3b" * 32,
 
 
 class ProductionLaunchConfig(unittest.TestCase):
-    def test_request_fulfilment_requires_separate_verified_bindings_and_exact_approval(self):
+    def test_playback_vars_reuse_a_supplied_custody_fingerprint_without_the_secrets(self):
+        env = BASE | KOFRA | PLAYBACK | {"PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true"}
+        pinned = "ab" * 32
+        self.assertEqual(launch.private_playback(env | {"PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT": pinned})
+                         ["PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT"], pinned)
+        with self.assertRaisesRegex(ValueError, "CUSTODY_FINGERPRINT"):
+            launch.private_playback(env | {"PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT": "short"})
+
+    def test_request_fulfilment_requires_separate_verified_bindings(self):
         auth, writer, fulfilment = ("d" * 32, "e" * 32, "f" * 32)
         bindings = (APP_DB, MB_DB, auth, writer, fulfilment)
         env = BASE | KOFRA | PLAYBACK | PLAYBACK_SECRETS | {
             "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED": "true",
             "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true",
             "REQUEST_FULFILMENT_PRODUCTION_ENABLED": "true",
-            "PRODUCTION_REQUEST_FULFILMENT_SHA": BASE["DEPLOY_SHA"],
             "PRODUCTION_MB_HYPERDRIVE_ID": MB_DB,
             "PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID": auth,
             "PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID": writer,
@@ -79,8 +85,17 @@ class ProductionLaunchConfig(unittest.TestCase):
         }
         rendered = launch.api_config(env, verified_hyperdrive_ids=bindings)
         self.assertEqual(rendered["vars"]["REQUEST_FULFILMENT_ENABLED"], "1")
+        self.assertEqual(rendered["vars"]["MUSIC_SOURCE_MAX_CONCURRENT_JOBS"], "4")
+        self.assertNotIn("SERVICE_ACCOUNT_MONTHLY_REQUESTS", rendered["vars"])
+        for value in ("-1", "5000", "1000000"):
+            capped = launch.api_config(env | {"SERVICE_ACCOUNT_MONTHLY_REQUESTS": value}, verified_hyperdrive_ids=bindings)
+            self.assertEqual(capped["vars"]["SERVICE_ACCOUNT_MONTHLY_REQUESTS"], value)
+        for value in ("many", "1000001"):
+            with self.assertRaises(ValueError):
+                launch.api_config(env | {"SERVICE_ACCOUNT_MONTHLY_REQUESTS": value}, verified_hyperdrive_ids=bindings)
         self.assertEqual(rendered["triggers"]["crons"], ["*/5 * * * *"])
-        for key in ("PRODUCTION_REQUEST_FULFILMENT_SHA", "PRODUCTION_MB_HYPERDRIVE_ID",
+        self.assertEqual(rendered["limits"], {"cpu_ms": 300000})
+        for key in ("PRODUCTION_MB_HYPERDRIVE_ID",
                     "PRIVATE_PLAYBACK_PRODUCTION_ENABLED", "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 launch.api_config(env | {key: ""}, verified_hyperdrive_ids=bindings)
@@ -88,6 +103,7 @@ class ProductionLaunchConfig(unittest.TestCase):
             launch.api_config(env, verified_hyperdrive_ids=bindings[:-1])
         fixture = env | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false", "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "true"}
         self.assertEqual(launch.api_config(fixture, verified_hyperdrive_ids=bindings)["triggers"]["crons"], [])
+        self.assertNotIn("limits", launch.api_config(fixture, verified_hyperdrive_ids=bindings))
         with self.assertRaises(ValueError):
             launch.api_config(fixture | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "true"}, verified_hyperdrive_ids=bindings)
 
@@ -112,6 +128,13 @@ class ProductionLaunchConfig(unittest.TestCase):
             launch.fulfilment_writer_secrets(env | {"PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID": "fixture_credential"}, secrets)
         with self.assertRaisesRegex(ValueError, "PRODUCTION_MUSIC_SOURCE_BASE_URL"):
             launch.music_source_secrets(env | {"PRODUCTION_MUSIC_SOURCE_BASE_URL": "https://source.example/path"})
+
+    def test_seed_key_is_optional_and_must_be_long_url_safe_text(self):
+        env = {"PRODUCTION_MUSIC_SOURCE_BASE_URL": "https://source.example", "PRODUCTION_MUSIC_SOURCE_API_KEY": "key"}
+        self.assertNotIn("REQUEST_SEED_KEY", launch.music_source_secrets(env))
+        self.assertEqual(launch.music_source_secrets(env | {"PRODUCTION_REQUEST_SEED_KEY": "k" * 43})["REQUEST_SEED_KEY"], "k" * 43)
+        with self.assertRaisesRegex(ValueError, "PRODUCTION_REQUEST_SEED_KEY"):
+            launch.music_source_secrets(env | {"PRODUCTION_REQUEST_SEED_KEY": "short"})
 
     def test_first_launch_api_secrets_preserve_legacy_key_bytes(self):
         session, vault = b"\xfb" * 32, b"\xff" * 32
@@ -164,6 +187,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertEqual(config["name"], "nntune-api")
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
+        self.assertEqual(config["placement"], {"region": "aws:us-east-1"}, "beside the PlanetScale origin")
         self.assertEqual(config["observability"], {
             "enabled": True,
             "head_sampling_rate": 1.0,
@@ -214,6 +238,33 @@ class ProductionLaunchConfig(unittest.TestCase):
                 launch.api_config(env, verified_hyperdrive_ids=verified)
         with self.assertRaisesRegex(ValueError, "HEADLESS_PLAYBACK_PRODUCTION_ENABLED"):
             launch.api_config(armed | {"HEADLESS_PLAYBACK_PRODUCTION_ENABLED": "1"}, verified_hyperdrive_ids=ids)
+
+    def test_protected_player_is_off_unless_armed_and_needs_the_playback_arm(self):
+        armed = BASE | KOFRA | PLAYBACK | PLAYBACK_SECRETS | {"PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true"}
+        ids = (APP_DB,)
+        gate = lambda env: launch.api_config(armed | env, verified_hyperdrive_ids=ids)["vars"]
+        for value in ("", "false", "off"):
+            with self.subTest(value=value):
+                variables = gate({"PROTECTED_PLAYER_PRODUCTION": value,
+                                  "PROTECTED_PLAYER_PRODUCTION_ALLOW": "member-1"})
+                self.assertTrue({"PROTECTED_PLAYER", "PROTECTED_PLAYER_ALLOW"}.isdisjoint(variables))
+        self.assertEqual(gate({"PROTECTED_PLAYER_PRODUCTION": "on", "PROTECTED_PLAYER_PRODUCTION_ALLOW": "member-1"})
+                         ["PROTECTED_PLAYER"], "on")
+        self.assertNotIn("PROTECTED_PLAYER_ALLOW", gate({"PROTECTED_PLAYER_PRODUCTION": "on",
+                                                         "PROTECTED_PLAYER_PRODUCTION_ALLOW": "member-1"}))
+        variables = gate({"PROTECTED_PLAYER_PRODUCTION": "admin", "PROTECTED_PLAYER_PRODUCTION_ALLOW": "member-1,u_2"})
+        self.assertEqual((variables["PROTECTED_PLAYER"], variables["PROTECTED_PLAYER_ALLOW"]), ("admin", "member-1,u_2"))
+        self.assertNotIn("PROTECTED_PLAYER_ALLOW", gate({"PROTECTED_PLAYER_PRODUCTION": "admin"}))
+        twenty = ",".join(f"{i:02d}" + "x" * 62 for i in range(20))
+        self.assertEqual(gate({"PROTECTED_PLAYER_PRODUCTION": "admin", "PROTECTED_PLAYER_PRODUCTION_ALLOW": twenty})
+                         ["PROTECTED_PLAYER_ALLOW"], twenty)
+        for invalid in ({"PROTECTED_PLAYER_PRODUCTION": "true"},
+                        {"PROTECTED_PLAYER_PRODUCTION": "admin", "PROTECTED_PLAYER_PRODUCTION_ALLOW": "a b"},
+                        {"PROTECTED_PLAYER_PRODUCTION": "admin", "PROTECTED_PLAYER_PRODUCTION_ALLOW": "a,,b"},
+                        {"PROTECTED_PLAYER_PRODUCTION": "admin", "PROTECTED_PLAYER_PRODUCTION_ALLOW": twenty + ",21"},
+                        {"PROTECTED_PLAYER_PRODUCTION": "on", "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "false"}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                gate(invalid)
 
     def test_music_fixture_requires_protected_plan_and_disarms_for_headless(self):
         auth, writer, fulfilment = "d" * 32, "e" * 32, "f" * 32
@@ -273,10 +324,13 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertEqual(config["hyperdrive"], [
             {"binding": "HYPERDRIVE", "id": APP_DB}, {"binding": "MB_DB", "id": MB_DB},
         ])
+        self.assertFalse({"hyperdrive", "d1_databases"} & launch.stream_config(BASE).keys(),
+                         "plan decisions stay at grant issuance in the api; stream gets no database")
 
     def test_mb_worker_uses_the_verified_production_mirror_and_private_cache(self):
-        env = BASE | {"PHASE": "mb-deploy", "PRODUCTION_MB_HYPERDRIVE_ID": MB_DB}
+        env = BASE | {"PRODUCTION_MB_HYPERDRIVE_ID": MB_DB}
         config = launch.mb_config(env, verified_hyperdrive_ids=[MB_DB])
+        self.assertEqual(config["placement"], {"region": "aws:us-east-1"})
         self.assertEqual(config["name"], "nntune-mb-production")
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
@@ -290,12 +344,6 @@ class ProductionLaunchConfig(unittest.TestCase):
                 launch.mb_config(env | {"PRODUCTION_MB_HYPERDRIVE_ID": invalid}, verified_hyperdrive_ids=[invalid])
         with self.assertRaisesRegex(ValueError, "distinct verified Hyperdrive"):
             launch.mb_config(env, verified_hyperdrive_ids=[])
-
-    def test_mb_worker_disarm_removes_every_runtime_binding(self):
-        config = launch.mb_config(BASE | {"PHASE": "mb-disarm"}, verified_hyperdrive_ids=[])
-        self.assertEqual(config["vars"]["MB_STAGING_DISABLED"], "1")
-        self.assertNotIn("ART_ENABLED", config["vars"])
-        self.assertTrue({"hyperdrive", "kv_namespaces", "r2_buckets", "routes"}.isdisjoint(config))
 
     def test_api_artwork_is_independent_of_the_mirror_and_requires_a_verified_binding(self):
         art = BASE | {"ART_PRODUCTION_ENABLED": "true"}
@@ -393,7 +441,6 @@ class ProductionLaunchConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "distinct libraries"):
             launch.kofra_secrets(same_library, "api", launch.api_config(
                 same_library, verified_hyperdrive_ids=(APP_DB, auth, writer)))
-        # A separate publication namespace still shares the provider and root.
         for change in ({"PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY": "5d" * 32},
                        {"PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT": "00000000-0000-4000-8000-000000000009"},
                        {"PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION": "00000000-0000-4000-8000-000000000009"},
@@ -430,14 +477,12 @@ class ProductionLaunchConfig(unittest.TestCase):
                        {"pepper_version": "2"}):
             with self.subTest(seed=change), self.assertRaisesRegex(ValueError, "SEED"):
                 launch.ingest_secrets(INGEST | {"PRODUCTION_PROGRAMMATIC_INGEST_SEED": launch.json.dumps(seed | change)})
-        # Padded, standard-alphabet, short and non-canonical peppers would break the live API.
         for pepper in ("W1tb" * 10 + "W1s=", "+" * 43, "W1tb" * 10 + "W1", "W1tb" * 10 + "W1t"):
             with self.subTest(pepper=pepper), self.assertRaisesRegex(ValueError, "PEPPER_BASE64"):
                 launch.ingest_secrets(INGEST | {"PRODUCTION_NATIVE_REST_PEPPER_BASE64": pepper})
         for bearer in ("", "ntk_" + "K" * 42 + "-", "ntk_" + "L" * 43):
             with self.subTest(bearer=bearer), self.assertRaisesRegex(ValueError, "SMOKE_BEARER"):
                 launch.ingest_secrets(INGEST | {"PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER": bearer})
-        # Both ends of the Worker's 32..256-byte pepper range are accepted.
         for size in (32, 256):
             pepper = _b64.urlsafe_b64encode(bytes(range(size % 256)) if size < 256 else bytes(range(256))).rstrip(b"=")
             pepper = pepper.decode()
@@ -467,27 +512,13 @@ class ProductionLaunchConfig(unittest.TestCase):
                     launch.kofra_storage(KOFRA | {key: bad})
 
     def test_first_release_switches_are_explicit(self):
-        for missing in ("PRODUCTION_INVITES_REQUIRED", "PRODUCTION_SUBSONIC_ENABLED"):
-            with self.subTest(missing=missing):
-                env = {key: value for key, value in BASE.items() if key != missing}
-                with self.assertRaisesRegex(ValueError, missing):
-                    launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))
-        with self.assertRaisesRegex(ValueError, "PRODUCTION_SUBSONIC_ENABLED"):
-            launch.edge_plan({"PRODUCTION_SUBSONIC_ENABLED": "1"})
+        env = {key: value for key, value in BASE.items() if key != "PRODUCTION_INVITES_REQUIRED"}
+        with self.assertRaisesRegex(ValueError, "PRODUCTION_INVITES_REQUIRED"):
+            launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))
 
-    def test_edge_bypass_matches_api_subsonic_mount(self):
-        disarmed = launch.edge_plan(BASE)
-        self.assertEqual(disarmed["access"], {"owner": {"domain": "nntune.com", "decision": "allow"}})
-        self.assertNotIn("nntune.com/rest/*", {route["pattern"] for route in disarmed["routes"]})
-        env = BASE | {"PRODUCTION_SUBSONIC_ENABLED": "true"}
-        plan = launch.edge_plan(env)
-        self.assertEqual(
-            launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))["vars"]["SUBSONIC_REST_ENABLED"], "1",
-        )
-        self.assertEqual(plan["access"], {
-            "owner": {"domain": "nntune.com", "decision": "allow"},
-            "subsonic": {"domain": "nntune.com/rest/*", "decision": "bypass"},
-        })
+    def test_edge_plan_routes_the_api_paths(self):
+        plan = launch.edge_plan(BASE)
+        self.assertEqual(plan["access"], {"owner": {"domain": "nntune.com", "decision": "allow"}})
         self.assertEqual(plan["dns"], {
             "name": "nntune.com", "type": "AAAA", "content": "100::", "ttl": 1, "proxied": True,
         })
@@ -496,7 +527,6 @@ class ProductionLaunchConfig(unittest.TestCase):
             "nntune.com/v1/*": "nntune-api",
             "nntune.com/healthz": "nntune-api",
             "nntune.com/api/library": "nntune-api",
-            "nntune.com/rest/*": "nntune-api",
         })
 
 

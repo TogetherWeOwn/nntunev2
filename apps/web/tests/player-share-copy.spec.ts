@@ -1,59 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 
-/**
- * Test-Author owned RED acceptance for COPY-TIME: copy a demo-track link
- * at the current playback position. The Builder wires `/demo/player` to
- * satisfy this file and must not edit it.
- *
- * LOCKED PAGE CONTRACT (new hooks on `/demo/player`; existing comforts,
- * queue, and inbound-link hooks are unchanged):
- * - `share-copy`: a NATIVE <button> labeled "Copy link at current time"
- *   (accessible name matches /copy link at current time/i). Keyboard
- *   reachable with visible focus (:focus-visible + outline/box-shadow).
- *   Disabled when there is no current recognized demo track (empty
- *   queue); for non-finite/negative media time it is either disabled or
- *   refuses on activation (no clipboard write, no success claim).
- * - `share-copy-status`: aria-live="polite" region (or role="status").
- *   On a fulfilled clipboard write it announces a concise (<100 chars)
- *   confirmation matching /copied/i. On fallback/refusal it never claims
- *   success (no /copied|success/i). Cleared on track/source change and on
- *   fresh mount; late completion from a superseded action is ignored.
- * - `share-copy-fallback`: a LABELED readonly <input> or <textarea>
- *   holding the share URL as its value (safe text, never innerHTML).
- *   Shown only when the Clipboard API is absent or rejects. Focusable
- *   and selectable (select() covers the full value). Focus stays on the
- *   copy button when the fallback appears (no focus steal).
- * - `share-copy-instructions`: actionable manual-copy instructions shown
- *   with the fallback (names a copy gesture: Ctrl/Cmd/right-click/etc.,
- *   matches /copy/i). Never claims success (no /copied|success/i).
- * - Activation reads the CURRENT matching audio element's currentTime at
- *   click time (no stale snapshot/cache) and copies a FRESH same-origin
- *   URL: origin + `/demo/player?` + buildShareQuery(trackId, seconds)
- *   (only `track` + `t`; floor + encodeURIComponent semantics). Never
- *   clones the current search/hash and never uses a stream URL: token,
- *   session, grant, bearer, provider, fragment, and /api/demo/audio
- *   material must not enter the result. Scope is the existing synthetic
- *   demo ids only (`demo-track`, `second-signal`, `third-light`).
- * - Only explicit activation may touch the clipboard: no writes on load,
- *   track change, seek, or timeupdate. No `document.execCommand` calls,
- *   no new external requests, no unsolicited clipboard attempts.
- * - Copy and fallback never play, pause, seek, change queue/order/rate,
- *   or persist identity (localStorage unchanged apart from pre-existing
- *   comfort keys written by their own controls).
- * - Opening a copied URL reuses inbound-link behavior: selects the demo
- *   track/time with NO autoplay (status never `playing` from the link).
- *
- * RED NOW: `share-copy` does not exist, so every case below fails at its
- * button assertion with a NEXT action. No import/compile failure counts
- * as RED: this file imports only `@playwright/test`.
- */
-
 const DEMO_IDS = ['demo-track', 'second-signal', 'third-light'] as const;
 const COPY_LABEL = /copy link at current time/i;
 
 type ClipboardMode = 'fulfilled' | 'rejected' | 'missing' | 'delayed';
 
-/** Keep media synthetic and pending; stub clipboard/media per mode. */
 async function openPlayer(
 	page: Page,
 	options: { url?: string; clipboard?: ClipboardMode } = {}
@@ -106,7 +57,6 @@ async function openPlayer(
 			localStorage.removeItem('nntune:playback-speed:v1');
 			localStorage.removeItem('nntune:resume:v1');
 		} catch {
-			// Storage may be blocked; the queue fixture still mounts.
 		}
 	}, clipboard);
 	await page.goto(url);
@@ -176,7 +126,6 @@ async function resolveDelayedWrite(page: Page) {
 	});
 }
 
-/** Fresh same-origin /demo/player URL with exactly track + t (floor semantics). */
 function expectShareUrl(urlString: string, expected: { track: string; t: number }, pageUrl: string) {
 	const url = new URL(urlString);
 	const origin = new URL(pageUrl).origin;
@@ -215,7 +164,6 @@ test('[COPY-TIME-01] copy button is a labeled native action, keyboard-focusable 
 	await openPlayer(page);
 	const copy = await expectCopyButton(page, 'COPY-TIME-01');
 
-	// Keyboard reachability + visible focus (modelled on the comforts keyboard case).
 	let found = false;
 	for (let tab = 0; tab < 60 && !found; tab += 1) {
 		await page.keyboard.press('Tab');
@@ -242,7 +190,6 @@ test('[COPY-TIME-01] copy button is a labeled native action, keyboard-focusable 
 	}
 	expect(found, 'COPY-TIME-01: share-copy must be reachable by Tab').toBe(true);
 
-	// Keyboard operation: Enter activates the copy.
 	await setCurrentTime(page, 12.9);
 	await copy.focus();
 	await page.keyboard.press('Enter');
@@ -273,7 +220,6 @@ test('[COPY-TIME-02] activation copies a fresh same-origin URL with floored seco
 test('[COPY-TIME-03] copied URL carries only track/t: no search, hash, grant, or stream material', async ({
 	page
 }) => {
-	// Synthetic token-like fixture values only; none may enter the result.
 	await openPlayer(page, {
 		url: '/demo/player?track=second-signal&t=10&token=SYNTHETIC_TOKEN_123&session=SYNTHETIC_SESSION_abc&grant=signed-grant-xyz&provider=acme#/frag?bearer=SYNTHETIC_BEARER'
 	});
@@ -362,7 +308,6 @@ test('[COPY-TIME-09] missing Clipboard API shows a labeled readonly fallback wit
 	await expect(instructions, 'fallback must not claim success').not.toContainText(/copied|success/i);
 	await expect(page.getByTestId('share-copy-status')).not.toContainText(/copied|success/i);
 
-	// Focus stays put, but the fallback is focusable and fully selectable.
 	const focused = await page.evaluate(
 		() => (document.activeElement as HTMLElement | null)?.getAttribute('data-testid')
 	);
@@ -419,7 +364,6 @@ test('[COPY-TIME-12] track change clears stale state and supersedes a late compl
 	await copy.click();
 	await expect(page.getByTestId('share-copy-status')).not.toContainText(/copied/i);
 
-	// Supersede the pending write, then let it complete late: it must be ignored.
 	await page.getByTestId('queue-select-second-signal').click();
 	await resolveDelayedWrite(page);
 	await page.waitForTimeout(200);
@@ -432,7 +376,6 @@ test('[COPY-TIME-12] track change clears stale state and supersedes a late compl
 		'no stale fallback from the superseded action'
 	).toBe(0);
 
-	// The next action on the new source still works.
 	await setCurrentTime(page, 20.6);
 	await copy.click();
 	await resolveDelayedWrite(page);
@@ -441,7 +384,6 @@ test('[COPY-TIME-12] track change clears stale state and supersedes a late compl
 	expect(calls, 'expected one write per activation').toHaveLength(2);
 	expectShareUrl(calls[1] ?? '', { track: 'second-signal', t: 20 }, page.url());
 
-	// A further track change clears the fresh success.
 	await page.getByTestId('queue-select-third-light').click();
 	await expect(
 		page.getByTestId('share-copy-status'),
@@ -535,7 +477,6 @@ test('[COPY-TIME-16] successive copies read the live element at activation (no s
 	await copy.click();
 	await expect.poll(() => clipboardCalls(page)).toHaveLength(1);
 
-	// Change only the media time: the next copy must read it fresh.
 	await setCurrentTime(page, 50.2);
 	await copy.click();
 	await expect.poll(() => clipboardCalls(page)).toHaveLength(2);
@@ -578,13 +519,10 @@ test('[COPY-TIME-18] invalid activation clears a prior success instead of leavin
 	await openPlayer(page);
 	const copy = await expectCopyButton(page, 'COPY-TIME-18');
 
-	// A valid activation first: success is visible.
 	await setCurrentTime(page, 20.4);
 	await copy.click();
 	await expect(page.getByTestId('share-copy-status')).toContainText(/copied/i);
 
-	// The track stays recognized so the action stays enabled; only the media
-	// time turns invalid, so activation must refuse AND clear the prior result.
 	await mockCurrentTime(page, Number.NaN);
 	await expect(copy, 'COPY-TIME-18: the action stays enabled with a recognized track').toBeEnabled();
 	await copy.click();

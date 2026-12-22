@@ -1,44 +1,3 @@
-//! Acceptance: MB 404s retry instead of DLQ-ing matches / wiping recordings.
-//!
-//! Protected Test Author surface — the paired builder must not edit this
-//! file. Synthetic statuses and bodies only; no MB network, database, or
-//! provider connection.
-//!
-//! ```sh
-//! cargo test --locked --manifest-path workers/ingest/Cargo.toml --test mb_404_transient
-//! ```
-//!
-//! Why 404 is special on this wire (spec, refill-33 M3):
-//!
-//! - Search: a legitimate no-match is `200` with an empty `results` list,
-//!   never a 404. A search 404 can only be a route miss / version skew
-//!   (e.g. a rolling MB deploy that has no search route yet), so it must
-//!   classify `Transient` (retry with backoff) — never `Permanent`, which
-//!   the queue consumer maps to an immediate DLQ with zero retries.
-//! - Recordings: the MB worker renders the *same* body
-//!   `{"code":"not_found","message":"not found","retryable":false}` for a
-//!   route miss and for a genuinely missing release, so a 404 recordings
-//!   answer does not prove the release has no recordings. It must retry:
-//!   feeding it through `recording_mbids_or_fallback` must never produce
-//!   the zero-recording success (`Ok(vec![])`) that writes the matched
-//!   release with its recordings wiped and no replay ever converging it.
-//!   A builder may instead retry until the normal retry budget is
-//!   exhausted; what is forbidden is the silent empty write.
-//! - Every other classification is unchanged: non-404 4xx stay
-//!   `Permanent` (and the fallback still maps `Permanent` to an empty
-//!   list), 5xx and unreadable 200 bodies stay `Transient`, and genuine
-//!   `200` successes — including empty results/recordings — still parse
-//!   as successes. Those controls pass on the unpatched head and must
-//!   keep passing; only the 404 cases are RED.
-//!
-//! Deliberately unpinned here: `429` and 3xx statuses (out of slice
-//! scope), and — for recordings only — the pool-worker's
-//! `{"error":"missing"}` body shape, which the MB worker never emits
-//! today. A body-shape-aware builder may define proven-missing semantics
-//! for a shape like that, but the canonical MB `not_found` body pinned
-//! below is emitted by route misses too, so it can never serve as that
-//! proof.
-
 use nntune_ingest::matching::{
     parse_mb_recordings_response, parse_mb_search_response, recording_mbids_or_fallback,
     MatchFailure,
@@ -47,14 +6,8 @@ use nntune_ingest::matching::{
 const MBID_A: &str = "aaaaaaaa-1111-4111-8111-111111111111";
 const MBID_B: &str = "bbbbbbbb-2222-4222-8222-222222222222";
 
-/// The exact body the MB worker renders for both a route miss and a
-/// genuinely missing release.
 const CANONICAL_NOT_FOUND: &str = r#"{"code":"not_found","message":"not found","retryable":false}"#;
 
-/// Bodies a 404 may realistically carry across deploys and intermediaries:
-/// canonical, abbreviated, retry-flag variant, empty, bare object,
-/// non-JSON, and an HTML error page. None of them proves "no such
-/// release / no recordings", so none may change the 404 verdict.
 const AMBIGUOUS_404_BODIES: &[&str] = &[
     CANONICAL_NOT_FOUND,
     r#"{"code":"not_found"}"#,
@@ -123,8 +76,6 @@ fn search_200_success_controls_still_parse() {
     assert_eq!(hits[0].mbid, MBID_A);
     assert_eq!(hits[0].title, "A");
 
-    // The legitimate no-match: 200 with an empty results list. This is
-    // exactly why a 404 can never mean "no match".
     let empty = parse_mb_search_response(200, r#"{"q":"x","type":"release","results":[]}"#)
         .expect("an empty 200 search body must parse as a no-match success");
     assert!(empty.is_empty());
@@ -200,8 +151,6 @@ fn recordings_200_success_controls_still_parse() {
         "a valid 200 recordings body must parse to its MBIDs"
     );
 
-    // A *successful* fetch that reports no recordings is a legitimate
-    // empty list — unlike a 404, it may flow through as Ok(vec![]).
     let empty_body = format!(r#"{{"release_mbid":"{MBID_A}","recordings":[]}}"#);
     assert_eq!(
         parse_mb_recordings_response(200, &empty_body),

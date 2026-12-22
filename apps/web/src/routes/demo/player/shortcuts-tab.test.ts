@@ -3,9 +3,6 @@ import { parse } from 'svelte/compiler';
 import ts from 'typescript';
 import source from '#lib/player/ShortcutHelp.svelte?raw';
 
-// Builder-owned supplement to the protected native-editing acceptance bank.
-// Execute the real trap with two focusable controls so guard deletion exposes
-// both extra cancellation and a focus move. Browser coverage pins DOM wiring.
 const { instance } = parse(source);
 if (!instance) throw new Error('Shortcut help script missing');
 const script = ts.createSourceFile(

@@ -1,8 +1,4 @@
-//! Shared synthetic vectors for the ingest and stream acceptance targets.
-//! The caller supplies a test macro, so every vector runs independently.
-
 pub fn id(bytes: usize) -> String {
-    // One '@', nonempty sides, and exactly `bytes` printable ASCII bytes.
     format!("{}@b", "a".repeat(bytes - 2))
 }
 

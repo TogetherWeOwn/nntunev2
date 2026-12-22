@@ -1,4 +1,4 @@
-const MAX_LRC_LENGTH = 64 * 1024; // UTF-16 code units
+const MAX_LRC_LENGTH = 64 * 1024;
 const MAX_CUES = 1024;
 const MAX_IDENTITY_LENGTH = 256;
 const CACHE_CAPACITY = 128;
@@ -9,7 +9,6 @@ const PROVIDER_TIMEOUT_MS = 2000;
 export type LyricCue = Readonly<{ atMs: number; text: string }>;
 export type TimedLyrics = readonly LyricCue[];
 
-/** Empty timed rows clear the displayed line; a document with only clears is absent. */
 export function parseTimedLrc(input?: string | null): TimedLyrics | null {
 	if (typeof input !== 'string' || input.length > MAX_LRC_LENGTH) return null;
 	const cues: LyricCue[] = [];
@@ -32,20 +31,16 @@ export function parseTimedLrc(input?: string | null): TimedLyrics | null {
 			end = stamp.lastIndex;
 		}
 		const text = line.slice(end).trimStart();
-		// Reject numeric stamp suffixes, even if truncated, but keep prose such as [12:30 PM].
 		if (!end || /^\[\d+:[\d.]*(?:\]|$)/.test(text)) continue;
 		for (const atMs of times) cues.push({ atMs, text });
 	}
 	if (!cues.some((cue) => cue.text !== '')) return null;
-	// A positive LRC offset advances display. Preserve chronology even if several
-	// cues then collapse onto zero; ties at the same original time keep file order.
 	cues.sort((a, b) => a.atMs - b.atMs);
 	return Object.freeze(cues.map(({ atMs, text }) => Object.freeze({
 		atMs: Math.max(0, atMs - offsetMs), text
 	})));
 }
 
-/** Last cue at or before the playback position, or null before the first cue. */
 export function cueAt(cues: TimedLyrics, positionMs: number): LyricCue | null {
 	if (!Number.isFinite(positionMs) || positionMs < 0) return null;
 	let low = 0;
@@ -70,16 +65,11 @@ type ProviderReply =
 	| { kind: 'not-found' }
 	| { kind: 'unavailable' };
 
-/** Future adapter needs a supported cached-only exact lookup. Report not-found
- * only for a confirmed track miss; transport/decoding failures are unavailable.
- * Pass the signal to the transport so a timed-out lookup can stop its work.
- */
 export type ExactLyricsProvider = (track: ExactTrack, signal: AbortSignal) => Promise<ProviderReply>;
 
 type LocalLyrics = {
 	embedded?: string | null;
 	instrumental?: boolean;
-	// Already-authorized paths in the same library namespace; this module never reads files.
 	mediaPath?: string;
 	sidecar?: { path: string; lrc: string };
 };
@@ -118,11 +108,6 @@ function resolveLocal(local: LocalLyrics): LocalResolvedLyrics | null {
 	return sidecar ? { source: 'sidecar', cues: sidecar } : null;
 }
 
-/** At delivery, compare the captured selection with the current authorized one.
- * The owner keeps one immutable object per selection and retires it on every
- * replacement, including reselecting the same track. Evidence identity comes
- * from the verified source read. Only the presentation fields leave this seam.
- */
 export function bindVerifiedLocalLyrics(
 	requested: LyricsTrackIdentity,
 	current: LyricsTrackIdentity | null,
@@ -153,7 +138,6 @@ function exactMatch(track: ExactTrack, reply: ExactTrack): boolean {
 		Math.abs(track.durationSeconds - reply.durationSeconds) <= 2;
 }
 
-/** One in-memory cache per library. No provider is installed by default. */
 export function createLyricsResolver(provider?: ExactLyricsProvider, now = Date.now) {
 	const cache = new Map<string, CacheEntry>();
 	return async function resolve(local: LocalLyrics, track?: ExactTrack): Promise<ResolvedLyrics | null> {
@@ -162,7 +146,6 @@ export function createLyricsResolver(provider?: ExactLyricsProvider, now = Date.
 		if (localResult) return localResult;
 		if (!provider || !track) return null;
 
-		// Project only the exact lookup fields; never pass file paths or library IDs.
 		const { trackName, artistName, albumName, durationSeconds } = track;
 		const names = [trackName, artistName, albumName];
 		if (names.some((name) => typeof name !== 'string' || name.length > 256 || !name.trim()) ||
@@ -198,15 +181,13 @@ export function createLyricsResolver(provider?: ExactLyricsProvider, now = Date.
 				(reply.syncedLyrics !== null && typeof reply.syncedLyrics !== 'string')) return null;
 			if (!reply.instrumental && reply.syncedLyrics !== null) {
 				const cues = parseTimedLrc(reply.syncedLyrics);
-				if (!cues) return null; // Bad payload is not a confirmed miss.
+				if (!cues) return null;
 				value = Object.freeze({ source: 'lrclib', attributionId: 'lrclib', cues });
 			}
 		} else if (reply?.kind !== 'not-found') {
 			return null;
 		}
 		const savedAt = now();
-		// Another lookup may have filled this key while the provider was pending.
-		// A confirmed miss must not overwrite a still-valid hit.
 		const current = cache.get(key);
 		if (!value && current?.value && isFresh(current, savedAt)) return current.value;
 		cache.delete(key);

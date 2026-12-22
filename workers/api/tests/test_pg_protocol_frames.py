@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pure wire-framing tests for the disposable PostgreSQL harness."""
 import importlib.util
 import struct
 import unittest

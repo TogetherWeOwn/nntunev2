@@ -1,12 +1,3 @@
-//! Acceptance: intake and outbound envelopes must use the wire-safe identity
-//! contract: bare printable ASCII, exactly one non-edge '@', at most 250 B.
-//! No normalization may turn a refused spelling into an accepted identity.
-//!
-//! Sensitivity: accepting 251/512 B, trimming or unbracketing during parse,
-//! or bypassing any outbound validator fails an independent vector test.
-//! Expectations come from the shared synthetic table, never another validator.
-//! GREEN/legacy-test reconciliation belongs to the paired implementation.
-
 #[macro_use]
 #[path = "../../stream/tests/support/segment_identity_vectors.rs"]
 mod identity_vectors;
@@ -21,8 +12,6 @@ use nntune_ingest::probe::{
 use nntune_ingest::queue::QueueMsg;
 
 fn xml(id: &str) -> String {
-    // Preserve CR/LF and tabs through XML decoding rather than accidentally
-    // testing XML newline normalization. Escape brackets as XML text too.
     let text = id
         .replace('&', "&amp;")
         .replace('<', "&lt;")

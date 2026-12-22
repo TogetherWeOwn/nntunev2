@@ -1,5 +1,3 @@
-"""Rehearse the opening and closing reads around a disposable clock."""
-
 import unittest
 from unittest.mock import patch
 
@@ -25,8 +23,6 @@ class ClockReadbackTest(unittest.TestCase):
         session_path = f"/v1/checkout/sessions/{finish['checkout_session']}"
         subscription_path = f"/v1/subscriptions/{acceptance.SUBSCRIPTION}"
         subscription = fixture.routes[subscription_path]
-        # The selected subscription has to be canceled even with the finish
-        # attestation present. The paid session is retained for all reads.
         with patch.dict(subscription, status="active"):
             fixture.run_case("teardown_unverified")
         fixture.requests.clear()
@@ -36,7 +32,6 @@ class ClockReadbackTest(unittest.TestCase):
             if path.startswith(("/v1/checkout/sessions/", "/v1/subscriptions/"))
         ]
         self.assertEqual(selected_reads, [session_path, subscription_path])
-        # Model loss of subscription readback if the clock is retired first.
         with patch.dict(fixture.routes, {subscription_path: 404}):
             fixture.run_case("upstream_refused")
 

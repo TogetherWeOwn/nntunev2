@@ -1,6 +1,3 @@
-//! API-owned v2 field envelope. Callers pin the table/field/scope/row;
-//! payload AAD excludes KEK version so rotation can remain wrap-only.
-
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce, A_MAX, P_MAX,
@@ -12,7 +9,6 @@ use crate::vault::VaultError;
 const DEK_LEN: usize = 32;
 const TAG_LEN: usize = 16;
 
-/// Stored bytes only; never a plaintext DEK. Deliberately no Debug.
 #[derive(Clone)]
 pub struct FieldEnvelope {
     pub dek_wrapped_nonce: [u8; 12],
@@ -24,7 +20,6 @@ pub struct FieldEnvelope {
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct Dek([u8; DEK_LEN]);
 
-/// Expected identity comes from the selected row, not ciphertext claims.
 pub(crate) struct Context<'a> {
     pub table: &'a str,
     pub field: &'a str,
@@ -74,7 +69,7 @@ impl Context<'_> {
         Ok(out)
     }
 
-    #[cfg(any(test, all(target_arch = "wasm32", feature = "ledger-wasm-test")))]
+    #[cfg(test)]
     pub(crate) fn aad(&self, purpose: &str, kek_version: Option<u32>) -> Vec<u8> {
         self.checked_aad(purpose, kek_version).unwrap()
     }
@@ -120,21 +115,6 @@ pub(crate) fn seal(
         payload_nonce,
         ciphertext,
     })
-}
-
-/// Capacities of the two AAD buffers and two decrypt inputs. The locked
-/// `aead` 0.6.1 decrypt path copies each full ciphertext, including the tag,
-/// then truncates in place without allocating a separate plaintext buffer.
-pub(crate) fn open_capacities(
-    context: &Context<'_>,
-    envelope: &FieldEnvelope,
-) -> Option<[usize; 4]> {
-    Some([
-        context.aad_capacity("dek", true)?,
-        envelope.dek_wrapped.len(),
-        context.aad_capacity("payload", false)?,
-        envelope.ciphertext.len(),
-    ])
 }
 
 pub(crate) fn open(

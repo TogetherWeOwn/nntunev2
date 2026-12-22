@@ -1,6 +1,3 @@
-//! The Postgres store against the #2622 contract, on the CI step's own
-//! template copy of the migrated `nntune_ci`.
-
 use serde_json::json;
 use tokio_postgres::{config::Host, Client, Config, NoTls};
 
@@ -17,7 +14,6 @@ pub(super) async fn connect() -> Client {
 async fn connect_to(database: &str) -> Client {
     let url = std::env::var("NNTUNE_TEST_DATABASE_URL").expect("the disposable Actions database");
     let mut config: Config = url.parse().unwrap();
-    // The track-requests CI step's URL (numeric loopback); own template copy.
     assert_eq!(config.get_dbname(), Some("nntune_track_requests_ci"));
     config.dbname(database);
     assert!(config.get_hostaddrs().is_empty());
@@ -25,13 +21,11 @@ async fn connect_to(database: &str) -> Client {
         if matches!(host.as_str(), "127.0.0.1" | "::1")));
     let (client, connection) = config.connect(NoTls).await.unwrap();
     tokio::spawn(async move { connection.await.unwrap() });
-    // Not the store's isolation: it must open READ COMMITTED itself.
     let isolation = "SET default_transaction_isolation = 'repeatable read'";
     client.batch_execute(isolation).await.unwrap();
     client
 }
 
-/// A queued job created at `NOW`.
 fn job(id: &str, kind: &str, mbid: &str, origin: Origin) -> FulfilmentJob {
     serde_json::from_value(json!({
         "request_id": id, "target": {"kind": kind, "mbid": mbid}, "origin": origin,
@@ -48,7 +42,6 @@ async fn admit(store: &PgFulfilmentStore<Client>, id: &str, mbid: &str, origin: 
         .unwrap()
 }
 
-/// A fetch, holding a source slot once `source_job_id` is known.
 fn fetching(source_job_id: Option<&str>) -> State {
     let candidate = json!({"source_id": "s", "artist": "a", "title": "t"});
     serde_json::from_value(json!({
@@ -59,7 +52,6 @@ fn fetching(source_job_id: Option<&str>) -> State {
     .unwrap()
 }
 
-/// Waits until another session queues behind `blocker`'s locks.
 async fn await_blocked(blocker: &Client) {
     let sql = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
                WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid)))";
@@ -120,23 +112,19 @@ async fn store_admits_joins_and_fulfils_open_requests() {
     let store = PgFulfilmentStore::new(connect().await);
     let auto_id = format!("auto-popular.recording.{REC}");
     let auto = job(&auto_id, "recording", REC, Origin::AutoPopular);
-    // Auto-popular admission: once per target, counted in the cap window.
     assert!(store.insert(&auto).await.unwrap());
     assert!(!store.insert(&auto).await.unwrap());
     assert_eq!(store.auto_popular_since(NOW - 1).await.unwrap(), 1);
     assert_eq!(store.auto_popular_since(NOW).await.unwrap(), 0);
-    // A target with a human job admits no feed job, whatever its id.
     assert!(admit(&store, "req-h", REL, Origin::Human).await);
     assert!(!admit(&store, "auto-popular.recording.x", REL, Origin::AutoPopular).await);
 
-    // Human requests join the live job, without case, keeping its version.
     let upper = REC.to_ascii_uppercase();
     for id in ["req-a", "req-declined"] {
         let human = job(id, "recording", &upper, Origin::Human);
         assert!(store.insert(&human).await.unwrap());
         assert!(!store.insert(&human).await.unwrap());
     }
-    // A request id whose row names another target is refused there only.
     assert!(!admit(&store, "req-x", REC, Origin::Human).await);
     assert!(store
         .insert(&job("req-x", "release", REL, Origin::Human))
@@ -147,11 +135,9 @@ async fn store_admits_joins_and_fulfils_open_requests() {
     assert_eq!(got, (Origin::Human, 100, 0));
     assert_eq!(store.auto_popular_since(NOW - 1).await.unwrap(), 1);
 
-    // Playable fulfils only the open joined request; rf-b, being deleted, gets no notice.
     live.state = State::Playable;
     live.updated_at = NOW + 5;
     assert!(!store.save(&live, 1).await.unwrap());
-    // A supporter who joins while holding the request row is notified too.
     let joiner = connect().await;
     let join = "BEGIN; SELECT 1 FROM track_requests WHERE id = 'req-a' FOR UPDATE; \
                 INSERT INTO track_request_supporters VALUES ('req-a', 'rf-c', 2);";
@@ -169,16 +155,13 @@ async fn store_admits_joins_and_fulfils_open_requests() {
                    ORDER BY user_id) FROM track_request_notices WHERE request_id LIKE 'req-%'";
     let got = text(&observer, notices).await;
     assert_eq!(got, format!("req-a:rf-a:{0},req-a:rf-c:{0}", NOW + 5));
-    // Once the job finished, a human request starts a fresh job.
     assert!(admit(&store, "req-c", REC, Origin::Human).await);
     assert_eq!(store.get("req-c").await.unwrap().unwrap().version, 0);
 }
 
-/// Runs beside the test above: its jobs are due and created before `NOW`.
 #[tokio::test]
 async fn store_orders_due_work_and_guards_plans_and_the_lease() {
     let (observer, store) = (connect().await, PgFulfilmentStore::new(connect().await));
-    // Admission waits on the per-target lock even before any job exists.
     let other = "0e0e0e0e-0000-4000-8000-00000000000e";
     let key = format!("SELECT pg_advisory_lock(hashtext('fulfilment_target:recording:{other}'))");
     observer.batch_execute(&key).await.unwrap();
@@ -190,7 +173,6 @@ async fn store_orders_due_work_and_guards_plans_and_the_lease() {
     };
     assert!(tokio::join!(admission, unlock).0);
 
-    // A join waiting behind a save that finishes the job starts a fresh job.
     let finisher = connect().await;
     let finish = "BEGIN; UPDATE fulfilment_jobs SET job = jsonb_set(job, '{state}', \
                   '{\"state\": \"playable\"}') WHERE request_id = 'req-l'";
@@ -202,7 +184,6 @@ async fn store_orders_due_work_and_guards_plans_and_the_lease() {
     let (late, ()) = tokio::join!(admit(&store, "req-m", other, Origin::Human), commit);
     assert!(late && store.get("req-m").await.unwrap().is_some());
 
-    // A supporter erased while a playable save waits is skipped, not fatal.
     let song = "0d0d0d0d-0000-4000-8000-00000000000d";
     let seed = format!(
         "INSERT INTO users (id, email, created_at) VALUES \
@@ -235,7 +216,6 @@ async fn store_orders_due_work_and_guards_plans_and_the_lease() {
     };
     let other = "0f0f0f0f-0000-4000-8000-00000000000f";
     let album = "0c0c0c0c-0000-4000-8000-00000000000c";
-    // Below the waiting job's priority: only slot precedence runs it first.
     let mut slot = at(job("pg-slot", "recording", other, Origin::Human));
     slot.priority = 1;
     let auto = at(job(
@@ -246,7 +226,6 @@ async fn store_orders_due_work_and_guards_plans_and_the_lease() {
     ));
     assert!(store.insert(&slot).await.unwrap() && store.insert(&auto).await.unwrap());
 
-    // Slot holders run first; a holder is found by its source job.
     slot.state = fetching(Some("src-9"));
     assert!(store.save(&slot, 0).await.unwrap());
     assert_eq!(store.source_slots_held().await.unwrap(), 1);
@@ -257,8 +236,6 @@ async fn store_orders_due_work_and_guards_plans_and_the_lease() {
     assert_eq!(ids, ["pg-slot", "auto-popular.release.x"]);
     assert!(store.due(t - 1, 10).await.unwrap().is_empty());
 
-    // A join returns an unreserved fetch to Matching; a save planned for
-    // the earlier origin is refused, and no save lowers what the join raised.
     let mut planned = FulfilmentJob {
         state: fetching(None),
         ..auto
@@ -278,7 +255,6 @@ async fn store_orders_due_work_and_guards_plans_and_the_lease() {
     let saved = store.get(&planned.request_id).await.unwrap().unwrap();
     assert_eq!((saved.priority, saved.version), (100, 2));
 
-    // The run lease: one holder until it lapses; only the holder releases.
     use crate::popular_feed_run::RunLock;
     assert!(store.acquire("run-a", t, t + 100).await.unwrap());
     assert!(!store.acquire("run-b", t + 99, t + 200).await.unwrap());
@@ -287,7 +263,6 @@ async fn store_orders_due_work_and_guards_plans_and_the_lease() {
     assert!(store.acquire("run-b", t + 100, t + 200).await.unwrap());
     store.release("run-b").await.unwrap();
     assert!(store.acquire("run-c", t, t + 1).await.unwrap());
-    // A rival mid-acquire of the lapsed lease wins; the store waits, then loses.
     let rival = connect().await;
     let sql = format!("BEGIN; UPDATE fulfilment_run_locks SET holder = 'r', expires_at = {t} + 50");
     rival.batch_execute(&sql).await.unwrap();
@@ -303,7 +278,6 @@ async fn store_orders_due_work_and_guards_plans_and_the_lease() {
 
 #[tokio::test]
 async fn owner_tick_ignores_member_and_feed_jobs() {
-    // The callback fixtures reserve slots that the queue-order test counts globally.
     let database = "nntune_owner_fulfilment_ci";
     let observer = connect_to(database).await;
     let owner = "rf-private-owner";
@@ -342,6 +316,16 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         panic!("expected exactly one owner job");
     };
     assert_eq!(only.request_id, "rf-private-request");
+    let follow_up = super::follow_up("a0a00000-0000-4000-8000-0000000000f1", NOW);
+    assert!(all.insert(&follow_up).await.unwrap());
+    let due = scoped.due(NOW, 16).await.unwrap();
+    assert_eq!(due.len(), 2);
+    assert_eq!(due[1].request_id, follow_up.request_id);
+    let ahead = (
+        scoped.jobs_waiting_above(follow_up.priority).await.unwrap(),
+        all.jobs_waiting_above(follow_up.priority).await.unwrap(),
+    );
+    assert_eq!(ahead, (1, 2));
     let retry = |actor, version| {
         super::retry_owner_request(&observer, actor, &only.request_id, version, NOW as u64)
     };
@@ -402,11 +386,96 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         .await,
         "open"
     );
+
+    let live_mbid = "a0a00000-0000-4000-8000-000000000004";
+    observer
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at, role) VALUES
+               ('rf-bot', 'rf-bot@example.test', 1, 'member');
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) VALUES
+               ('rf-live-request', 'recording', '{live_mbid}', 'Live track', 1);
+             INSERT INTO track_request_supporters VALUES
+               ('rf-live-request', 'rf-bot', 1), ('rf-live-request', 'rf-private-member', 2);"
+        ))
+        .await
+        .unwrap();
+    let mut live = job("rf-live-request", "recording", live_mbid, Origin::Human);
+    live.priority = super::LIVE_PRIORITY;
+    live.state = fetching(Some("sj-live-scope"));
+    live.due_at = NOW + 60;
+    assert!(scoped.insert(&live).await.unwrap());
+    assert!(wake(&scoped, "sj-live-scope", NOW).await.unwrap());
+    let due = scoped.due(NOW, 16).await.unwrap();
+    assert!(due.iter().any(|j| j.request_id == "rf-live-request"));
+    let seen = scoped.job_for_request("rf-live-request").await.unwrap();
+    assert_eq!(seen.unwrap().priority, super::LIVE_PRIORITY);
+    assert!(scoped
+        .job_for_request("no-such-request")
+        .await
+        .unwrap()
+        .is_none());
+    let mut done = scoped.get("rf-live-request").await.unwrap().unwrap();
+    done.state = State::Playable;
+    assert!(scoped.save(&done, done.version).await.unwrap());
+    let status = "SELECT status FROM track_requests WHERE id = 'rf-live-request'";
+    assert_eq!(text(&observer, status).await, "fulfilled");
+
+    let shared = "a0a00000-0000-4000-8000-000000000005";
+    observer
+        .batch_execute(&format!(
+            "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) VALUES
+               ('rf-sole', 'recording', '{shared}', 'Sole', 1),
+               ('rf-shared', 'recording', 'a0a00000-0000-4000-8000-000000000006', 'Shared', 1);
+             INSERT INTO track_request_supporters VALUES
+               ('rf-sole', 'rf-bot', 1), ('rf-shared', 'rf-bot', 1), ('rf-shared', 'rf-private-member', 2);"
+        ))
+        .await
+        .unwrap();
+    for id in ["rf-sole", "rf-shared"] {
+        crate::track_requests::decline_sole_on(&observer, id, NOW as u64)
+            .await
+            .unwrap();
+    }
+    let state = |id| format!("SELECT status FROM track_requests WHERE id = '{id}'");
+    assert_eq!(text(&observer, &state("rf-sole")).await, "declined");
+    assert_eq!(text(&observer, &state("rf-shared")).await, "open");
+
+    use super::fixtures::{deps, isrc_match, REC as FIXTURE_REC};
+    use super::{match_live, start_live, LiveMatch, LiveStart};
+    let source = deps(isrc_match());
+    let LiveMatch::Confirmed(chosen) = match_live(&source, FIXTURE_REC, 0).await.unwrap() else {
+        panic!("not confirmed");
+    };
+    observer
+        .batch_execute(&format!(
+            "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at)
+               VALUES ('rf-live-join', 'recording', '{FIXTURE_REC}', 'Joined', 1);
+             INSERT INTO track_request_supporters VALUES
+               ('rf-live-join', 'rf-bot', 1), ('rf-live-join', 'rf-private-member', 2);"
+        ))
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        let started = start_live(
+            &source.source,
+            &all,
+            None,
+            "rf-live-join",
+            FIXTURE_REC,
+            *chosen.clone(),
+            NOW,
+        );
+        assert_eq!(started.await.unwrap(), LiveStart::Started);
+    }
+    assert_eq!(source.source.started.borrow().len(), 1, "one start in all");
+    let joined = all.get("rf-live-join").await.unwrap().unwrap();
+    assert_eq!(joined.priority, super::LIVE_PRIORITY);
+    assert!(joined.state.source_job_id().is_some());
+    assert!(!scoped.due(NOW + 3600, 16).await.unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn member_admission_charges_the_first_live_supporter_within_the_budget() {
-    // Its own database: admission counts every human job.
+async fn member_admission_orders_by_live_requesters_then_age_within_the_budget() {
     let database = "nntune_member_fulfilment_ci";
     let mbid = |n: usize| format!("b0b00000-0000-4000-8000-0000000000{n:02}");
     let mut seed = String::from(
@@ -418,7 +487,7 @@ async fn member_admission_charges_the_first_live_supporter_within_the_budget() {
         ("a1", "fs-a"),
         ("a2", "fs-a"),
         ("a3", "fs-a"),
-        ("b1", "fs-gone fs-b"),
+        ("b1", "fs-gone fs-b fs-a"),
     ];
     let requests = requests
         .into_iter()
@@ -442,7 +511,6 @@ async fn member_admission_charges_the_first_live_supporter_within_the_budget() {
         .await
         .unwrap();
     let pg = connect_to(database).await;
-    // bq is in flight: fs-b's load, one unfinished job, admitted at NOW.
     let store = PgFulfilmentStore::new(connect_to(database).await);
     assert!(admit(&store, "bq", &mbid(5), Origin::Human).await);
     let admitted = |max_concurrent, max_jobs_per_hour, now| {
@@ -458,14 +526,144 @@ async fn member_admission_charges_the_first_live_supporter_within_the_budget() {
             picked.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
         }
     };
-    // b1 is fs-b's (first live supporter), so it waits behind fs-a's second
-    // request; the deleting supporter's own request and the mapped bq never
-    // come back.
-    assert_eq!(admitted(8, 600, NOW + 7200).await, ["a1", "a2", "b1", "a3"]);
-    // The unfinished job uses one of a slot's two places, at any hour.
-    assert_eq!(admitted(1, 600, NOW + 7200).await, ["a1"]);
-    // The rolling hour counts the job admitted at NOW, then lets it go.
-    assert_eq!(admitted(8, 2, NOW + 1).await, ["a1"]);
+    assert_eq!(admitted(8, 600, NOW + 7200).await, ["b1", "a1", "a2", "a3"]);
+    assert_eq!(admitted(1, 600, NOW + 7200).await, ["b1"]);
+    assert_eq!(admitted(8, 2, NOW + 1).await, ["b1"]);
     assert!(admitted(8, 1, NOW + 1).await.is_empty());
-    assert_eq!(admitted(8, 1, NOW + 3600).await, ["a1"]);
+    assert_eq!(admitted(8, 1, NOW + 3600).await, ["b1"]);
+}
+
+#[tokio::test]
+async fn a_published_track_is_admitted_only_to_service_accounts_that_asked_for_it() {
+    use super::service_admission::{admit_recording, admit_requesters};
+    use super::Admission;
+    use crate::private_listening::PrivateListening;
+
+    let client = connect_to("nntune_admission_ci").await;
+    let mut writer = connect_to("nntune_admission_ci").await;
+    let (owner, bot, plain) = ("adm-owner", "adm-bot", "adm-plain");
+    let (mbid, track) = (REC, "a0a00000-0000-4000-8000-0000000000a1");
+    client
+        .batch_execute(&format!(
+            "{schema}
+             CREATE TABLE public.catalogue_s3_sources (track_id UUID, source_job_id TEXT,
+               accepted_seq BIGINT, object_id UUID);
+             INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES
+               ('{owner}', 'adm-owner@example.test', 1, 'admin', NULL),
+               ('{bot}', 'adm-bot@example.test', 1, 'member', 'h-bot'),
+               ('{plain}', 'adm-plain@example.test', 1, 'member', 'h-plain');
+             INSERT INTO service_accounts (user_id, created_at) VALUES ('{bot}', 1);
+             INSERT INTO invite_codes (id, code_hash, used, created_at, issued_by, kind, email,
+                 expires_at, redeemed_by, redeemed_at) VALUES
+               (701, 'h-bot', TRUE, 1, '{owner}', 'admin', 'adm-bot@example.test', 100, '{bot}', 2),
+               (702, 'h-plain', TRUE, 1, '{owner}', 'admin', 'adm-plain@example.test', 100, '{plain}', 2);
+             INSERT INTO tracks (id, mbid, release_id, title, medium_no, track_no)
+               VALUES ('{track}', '{mbid}', gen_random_uuid(), 'Song', 1, 1);
+             INSERT INTO catalogue_s3_sources VALUES
+               ('{track}', 'ticket-1', 1, 'a0a00000-0000-4000-8000-0000000000b1');
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at)
+               VALUES ('adm-request', 'recording', '{mbid}', 'Song', 1);
+             INSERT INTO track_request_supporters VALUES
+               ('adm-request', '{bot}', 1), ('adm-request', '{plain}', 2);",
+            schema = include_str!("../private_library_schema.sql"),
+        ))
+        .await
+        .unwrap();
+    let policy = |owner: &str, invites: &str| {
+        PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"{owner}","invite_ids":{invites},"expires_at":4000000000}}"#
+        ))
+        .unwrap()
+    };
+    let ticket = (track, "ticket-1");
+    let admissions = "SELECT recipient_id FROM private_library_admissions ORDER BY 1";
+    let mut admit = async |policy: Option<&PrivateListening>, who: &str, ticket| {
+        let mut tx = writer.transaction().await.unwrap();
+        let count = admit_requesters(&mut tx, policy, who, ticket).await;
+        tx.commit().await.unwrap();
+        count
+    };
+
+    let all = policy(owner, "[701, 702]");
+    assert_eq!(
+        admit(Some(&policy("someone-else", "[701]")), owner, ticket).await,
+        0
+    );
+    assert_eq!(admit(Some(&all), "someone-else", ticket).await, 0);
+    assert_eq!(admit(None, owner, ticket).await, 0);
+    assert_eq!(admit(Some(&all), owner, (track, "other-ticket")).await, 0);
+    assert_eq!(admit(Some(&policy(owner, "[702]")), owner, ticket).await, 0);
+    assert_eq!(admit(Some(&all), owner, ticket).await, 1);
+    assert_eq!(text(&client, admissions).await, bot);
+    assert_eq!(
+        admit(Some(&all), owner, ticket).await,
+        0,
+        "replay changes nothing"
+    );
+
+    client
+        .batch_execute(
+            "DELETE FROM private_library_admissions;
+             UPDATE invite_codes SET revoked_at = 3 WHERE id = 701;",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        admit(Some(&all), owner, ticket).await,
+        0,
+        "a revoked invite admits nothing"
+    );
+    client
+        .batch_execute(
+            "UPDATE invite_codes SET revoked_at = NULL WHERE id = 701;
+             UPDATE track_requests SET status = 'declined', resolved_at = 3;",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        admit(Some(&all), owner, ticket).await,
+        0,
+        "a closed request admits nothing"
+    );
+
+    let admit_mbid = async |policy: Option<&PrivateListening>, who: &str, mbid: &str| {
+        admit_recording(&writer, policy, owner, (who, mbid))
+            .await
+            .unwrap()
+    };
+    let none = "0b0b0000-0000-4000-8000-000000000000";
+    let published =
+        |mbid: &'static str| crate::track_requests::published_recording_on(&client, mbid);
+    assert!(published(mbid).await.unwrap() && !published(none).await.unwrap());
+    assert_eq!(admit_mbid(None, bot, mbid).await, Admission::Unpublished);
+    let other = policy("someone-else", "[701]");
+    assert_eq!(
+        admit_mbid(Some(&other), bot, mbid).await,
+        Admission::Unpublished
+    );
+    assert_eq!(
+        admit_mbid(Some(&all), bot, none).await,
+        Admission::Unpublished
+    );
+    assert_eq!(
+        admit_mbid(Some(&all), plain, mbid).await,
+        Admission::Unadmittable
+    );
+    let none_held = "SELECT count(*)::text FROM private_library_admissions";
+    assert_eq!(text(&client, none_held).await, "0");
+    assert_eq!(admit_mbid(Some(&all), bot, mbid).await, Admission::Admitted);
+    assert_eq!(text(&client, admissions).await, bot);
+    assert_eq!(
+        admit_mbid(Some(&all), bot, &mbid.to_uppercase()).await,
+        Admission::Admitted,
+        "admitting again is a no-op, whatever the id's case"
+    );
+    client
+        .batch_execute("UPDATE invite_codes SET revoked_at = 3 WHERE id = 701")
+        .await
+        .unwrap();
+    assert_eq!(
+        admit_mbid(Some(&all), bot, mbid).await,
+        Admission::Unadmittable
+    );
 }

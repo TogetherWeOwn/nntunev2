@@ -152,4 +152,4 @@ deduplication, missing labels/nodes, transitive parents and cycles. Black-box
 CLI tests cover determinism, order/compression/format equivalence, provenance,
 malformed input, output refusal/cleanup and resource saturation. Full suites and
 CI gates run on Actions, not the shared host. Local execution is only for a
-single failing test selected from Actions, per [CONTRIBUTING.md](../../CONTRIBUTING.md#verification-github-actions-first).
+single failing test selected from Actions.

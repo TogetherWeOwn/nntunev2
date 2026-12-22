@@ -9,25 +9,6 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { apiDelete, apiGet, apiOptions, apiPost } from '../helpers/accounts.js';
 
-// Acceptance: credentialed redirect diagnostics must never echo URLs.
-//
-// Contract pinned here (implementation is a separate Builder card):
-// - Ordinary-redirect and Cloudflare Access-wall errors from apiGet/apiPost
-//   contain NO raw request-URL or Location components: no userinfo, host,
-//   path, query or fragment from either URL, in plain or percent-encoded
-//   form. Fixed route/context identifiers only.
-// - Errors stay actionable: they retain the caller context, the failure
-//   category, the HTTP status, and (Access wall) the CF_ACCESS_CLIENT_ID /
-//   CF_ACCESS_CLIENT_SECRET variable NAMES without values.
-// - Missing or malformed Location stays diagnosable (category + status +
-//   a fixed location note) without echoing the header value.
-// - No-follow is unchanged: maxRedirects 0, zero requests to a foreign
-//   origin, credential header values never appear in the error.
-//
-// Fully offline: loopback fixture servers + a fake request context for
-// request-URL strings a real HTTP stack cannot send. Sentinel values are
-// synthetic and distinct per URL component so a leak names its source.
-
 const SENT = {
   reqUserinfo: 'sentinel-req-userinfo-7f3a',
   reqPath: 'sentinel-req-path-2c9e',
@@ -82,10 +63,6 @@ function expectActionableWall(message: string, status: number): void {
   expect(message, 'diagnostic lost the config variable names').toContain('CF_ACCESS_CLIENT_ID');
   expect(message, 'diagnostic lost the config variable names').toContain('CF_ACCESS_CLIENT_SECRET');
 }
-
-// ---------------------------------------------------------------------------
-// Real Playwright request context against loopback fixture servers.
-// ---------------------------------------------------------------------------
 
 interface Fixture {
   stagingOrigin: string;
@@ -393,8 +370,6 @@ test.describe('redirect diagnostics redact URLs (real request)', () => {
       );
       expect(post.status()).toBe(200);
 
-      // Sanity: credentials really were attached, so the absence assertions
-      // in the redirect tests above are meaningful.
       const staged = JSON.stringify(fx.stagingHits);
       expect(staged).toContain(SENT.accessSecret);
       expect(staged).toContain(SENT.session);
@@ -404,11 +379,6 @@ test.describe('redirect diagnostics redact URLs (real request)', () => {
     }
   });
 });
-
-// ---------------------------------------------------------------------------
-// Fake request context: malformed request-URL strings (unfetchable for
-// real) plus a direct pin on the maxRedirects: 0 fetch option.
-// ---------------------------------------------------------------------------
 
 interface CapturedCall {
   method: 'get' | 'post';
@@ -493,9 +463,6 @@ test.describe('redirect diagnostics redact URLs (fake request context)', () => {
   });
 });
 
-// Transport errors include Playwright's request log, not just the network
-// failure. Inspect all Error fields a textual reporter could serialize, but
-// assert booleans so even a red regression prints no sentinel-bearing error.
 async function transportError(fn: () => Promise<unknown>): Promise<Error> {
   try {
     await fn();
@@ -599,7 +566,6 @@ test.describe('credentialed transport diagnostics (offline)', () => {
             req.headers['cf-access-client-secret'] === SENT.accessSecret;
           req.resume();
           if (failure === 'connection-reset') req.socket.destroy();
-          // Timeout deliberately sends nothing; cleanup destroys every socket.
         });
         await new Promise<void>((resolve, reject) => {
           server.once('error', reject);

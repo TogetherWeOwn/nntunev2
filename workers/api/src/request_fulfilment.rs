@@ -1,9 +1,3 @@
-//! Missing-track request fulfilment (queue row 161q): a durable job per
-//! request walks queued → matching → (needs_review) → fetching → pulling →
-//! ingesting → playable | failed. Unsure matches wait for super-admin
-//! review. Dormant: [`FulfilmentSettings::default`] is disabled, and members
-//! enqueue only with `paid_member_requests` on.
-
 #[cfg(test)]
 mod dedupe_tests;
 mod deps;
@@ -16,8 +10,11 @@ pub(crate) mod fixtures;
 mod handoff;
 #[cfg(test)]
 mod handoff_tests;
+mod live;
 #[cfg(test)]
 mod live_stub_tests;
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod live_tick_tests;
 mod matching;
@@ -28,6 +25,8 @@ pub mod memory;
 #[cfg(test)]
 mod memory_tests;
 mod mirror;
+#[cfg(all(test, feature = "postgres-tests"))]
+mod mirror_compact_postgres_tests;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod mirror_postgres_tests;
 #[cfg(test)]
@@ -47,6 +46,8 @@ mod pull_tests;
 mod queue;
 #[cfg(test)]
 mod queue_tests;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+pub(crate) mod ready_check;
 mod regrant;
 mod review;
 #[cfg(test)]
@@ -57,6 +58,11 @@ pub(crate) mod runtime;
 pub(crate) mod runtime_ingest;
 mod scheduled;
 mod seams;
+#[cfg(any(
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller"),
+    all(test, feature = "postgres-tests")
+))]
+mod service_admission;
 mod transitions;
 mod worker;
 mod worker_download;
@@ -65,18 +71,24 @@ mod worker_edge_tests;
 #[cfg(test)]
 mod worker_tests;
 
-pub use seams::{HandoffError, IngestHandoff, IngestStatus, Mirror, PulledFile, TargetHints};
+pub use seams::{
+    AlbumMatch, HandoffError, IngestHandoff, IngestStatus, Mirror, PulledFile, TargetHints,
+};
 
 pub use deps::FulfilmentDeps;
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
 pub use deps::MemoryDeps;
 
+pub use deps::MatchDeps;
 pub use handoff::{ticket_for, Download, IngestSink, Regrant, SinkFile, SourceHandoff};
+pub use live::{match_live, start_live, Admission, LiveMatch, LiveStart, LIVE_PRIORITY};
 pub use matching::match_target;
 pub use mirror::PgMirror;
 pub use postgres::PgFulfilmentStore;
 pub(crate) use postgres::{owner_progress, retry_owner_request, OwnerProgress};
-pub use pull::{download_request, held_to, verify_stream, VerifiedFile, MAX_FILE_BYTES};
+pub use pull::{
+    download_request, held_to, verify_stream, VerifiedFile, DIGEST_RESERVED, MAX_FILE_BYTES,
+};
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
 pub use regrant::{regrant_error, SourceRegrant};
 pub use review::{review, ReviewDecision, ReviewOutcome};
@@ -95,15 +107,11 @@ const OWNERLESS_CATALOGUE_SQL: &str = "SELECT 1 FROM public.storage_library_name
 use nntune_music_source::SourceTrack;
 use serde::{Deserialize, Serialize};
 
-/// Super-admin settings. Stored by the settings store; defaults are inert.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FulfilmentSettings {
     pub enabled: bool,
-    /// Source fetch jobs in flight at once, 1..=8.
     pub max_simultaneous: u32,
-    /// Fetch the whole album when a single recording is requested.
     pub fetch_full_album: bool,
-    /// Members' requests may enqueue (fair-share admitted by the cron).
     pub paid_member_requests: bool,
     pub max_attempts: u32,
 }
@@ -145,7 +153,6 @@ pub struct Target {
     pub mbid: String,
 }
 
-/// The stored copy of a source search result.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
     pub source_id: String,
@@ -177,8 +184,6 @@ impl From<&SourceTrack> for Candidate {
     }
 }
 
-/// The candidate chosen for a request and the MusicBrainz identity it was
-/// confirmed against.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chosen {
     pub candidate: Candidate,
@@ -209,7 +214,6 @@ pub struct FileProgress {
     pub track_number: Option<u32>,
     pub bytes: Option<u64>,
     pub sha256: Option<String>,
-    /// Set only on the file confirmed as the requested recording.
     pub recording_mbid: Option<String>,
     pub ticket: Option<String>,
     pub status: FileStatus,
@@ -224,10 +228,6 @@ pub enum State {
         reasons: Vec<String>,
         candidates: Vec<Candidate>,
     },
-    /// `slot_reserved` is set before the fetch starts and stays set until
-    /// the source definitely refused it, so an uncertain start (timeout,
-    /// lost response) keeps counting against the cap. `source_job_id` is
-    /// `None` until the source returns the job id.
     Fetching {
         scope: FetchScope,
         chosen: Chosen,
@@ -242,6 +242,8 @@ pub enum State {
     },
     Ingesting {
         files: Vec<FileProgress>,
+        #[serde(default)]
+        source_job_id: Option<String>,
     },
     Playable,
     Failed {
@@ -263,15 +265,14 @@ impl State {
         }
     }
 
-    /// Jobs the worker advances: not terminal and not waiting for review.
     pub fn is_workable(&self) -> bool {
-        !matches!(
-            self,
-            Self::NeedsReview { .. } | Self::Playable | Self::Failed { .. }
-        )
+        match self {
+            Self::Failed { reason } => reason == transitions::NOT_ON_SOURCE,
+            Self::NeedsReview { .. } | Self::Playable => false,
+            _ => true,
+        }
     }
 
-    /// Whether this job occupies one of the simultaneous source slots.
     pub fn holds_source_slot(&self) -> bool {
         matches!(
             self,
@@ -281,7 +282,7 @@ impl State {
             } | Self::Fetching {
                 source_job_id: Some(_),
                 ..
-            } | Self::Pulling { .. }
+            }
         )
     }
 
@@ -293,6 +294,10 @@ impl State {
             }
             | Self::Pulling {
                 source_job_id: id, ..
+            }
+            | Self::Ingesting {
+                source_job_id: Some(id),
+                ..
             } => Some(id),
             _ => None,
         }
@@ -305,21 +310,17 @@ pub struct FulfilmentJob {
     pub target: Target,
     #[serde(default)]
     pub origin: Origin,
-    /// Higher runs first among due jobs.
     #[serde(default = "human_priority")]
     pub priority: i16,
     pub state: State,
     pub attempts: u32,
     pub due_at: i64,
     pub created_at: i64,
-    /// When the job entered its state; waits and retries keep it.
     pub updated_at: i64,
-    /// Compare-and-set token; the store bumps it on every save.
     pub version: u64,
     pub last_error: Option<String>,
 }
 
-/// Who asked for a job. Auto-popular jobs have no `track_requests` row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Origin {
@@ -348,9 +349,6 @@ fn human_priority() -> i16 {
     Origin::Human.priority()
 }
 
-/// The deterministic job id for an auto-popular target. Dots, not
-/// colons: the id is the source `client_ref` and must parse as a
-/// `SourceId`.
 pub fn auto_popular_request_id(target: &Target) -> String {
     let kind = match target.kind {
         TargetKind::Recording => "recording",
@@ -359,53 +357,50 @@ pub fn auto_popular_request_id(target: &Target) -> String {
     format!("auto-popular.{kind}.{}", target.mbid.to_ascii_lowercase())
 }
 
+const FOLLOW_UP: &str = "follow-up.";
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
+    let mbid = recording_mbid.to_ascii_lowercase();
+    FulfilmentJob {
+        request_id: format!("{FOLLOW_UP}recording.{mbid}"),
+        target: Target {
+            kind: TargetKind::Recording,
+            mbid,
+        },
+        origin: Origin::AutoPopular,
+        priority: Origin::AutoPopular.priority(),
+        state: State::Queued,
+        attempts: 0,
+        due_at: now,
+        created_at: now,
+        updated_at: now,
+        version: 0,
+        last_error: None,
+    }
+}
+
+fn is_follow_up(job: &FulfilmentJob) -> bool {
+    job.origin == Origin::AutoPopular && job.request_id.starts_with(FOLLOW_UP)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreError;
 
-/// Durable job storage. `save` is a compare-and-set on `version`, and a
-/// save that moves a job into [`State::Playable`] must, in the same
-/// transaction, mark every joined human request's `track_requests` row
-/// that is still open (never one an admin declined) fulfilled and queue
-/// one notice per supporter of each row it marked.
-#[allow(async_fn_in_trait)] // Isolate-local I/O.
+#[allow(async_fn_in_trait)]
 pub trait FulfilmentStore {
-    /// Inserts a queued job, atomically per target: a target is its kind
-    /// plus its MBID compared without case, and admission serializes per
-    /// target even when no job row exists yet. `false` when the request id
-    /// is known, or for an auto-popular job whose target has any job. A
-    /// human request whose target has an unfinished job (not `Playable` or
-    /// `Failed`) joins it instead, raising it to human origin and priority,
-    /// so one fetch serves every request on a target. A join keeps the
-    /// job's version, so an in-flight save (which may hold handoff tickets)
-    /// still lands; `save` never lowers origin or priority, and refuses a
-    /// save from `Matching` whose origin predates a join, so the fetch
-    /// scope is chosen for the joined origin; a join likewise returns a
-    /// fetch not yet holding a slot to `Matching`. A join and a
-    /// `save` of that job serialize: either the join lands first and a
-    /// playable save fulfils it too, or the join sees the finished job and
-    /// inserts a fresh human job.
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError>;
     async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
-    /// Workable jobs with `due_at <= now`: slot holders and ingests first (so
-    /// jobs waiting for a slot cannot starve its holder), then by `priority`
-    /// descending, then `due_at`, then `created_at`.
+    async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError>;
-    /// Any job on this target, in any state and of any origin.
     async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError>;
-    /// Jobs the popular feed created (request id under the
-    /// `auto-popular.` prefix) with `created_at > since`, in any state,
-    /// including ones a human request has since joined. Feed runs never
-    /// overlap: the cron holds one run lock from this count through the
-    /// run's last insert or error, so committed inserts count next run.
     async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError>;
-    /// Jobs whose state [holds a source slot](State::holds_source_slot).
-    /// Ticks never overlap (the cron holds one tick lock), which makes the
-    /// count and the reserving save in the same tick atomic.
     async fn source_slots_held(&self) -> Result<u32, StoreError>;
+    async fn jobs_pulling(&self) -> Result<u32, StoreError>;
+    async fn jobs_waiting_above(&self, priority: i16) -> Result<u32, StoreError>;
     async fn find_by_source_job(
         &self,
         source_job_id: &str,
     ) -> Result<Option<FulfilmentJob>, StoreError>;
-    /// `false` when `expected_version` is stale; nothing is written then.
     async fn save(&self, job: &FulfilmentJob, expected_version: u64) -> Result<bool, StoreError>;
 }

@@ -1,4 +1,3 @@
-//! Exercise the crate-private reader with complete synthetic frames.
 #![allow(dead_code)]
 
 #[path = "../src/flac_frame.rs"]
@@ -108,13 +107,11 @@ fn rejects_frame_format_mismatch_before_consuming_header_or_scratch() {
 
 #[test]
 fn rejects_impossible_rice_prefix_without_waiting_for_a_terminator() {
-    // Order zero at four bits can only produce folded values 0 through 15.
-    // Method, partition order and parameter occupy ten bits before the zeros.
     let wire = frame(0, &[0x10]);
     let mut input = &wire[..8];
     let mut reader = FrameReader::start(&mut input, &INFO).unwrap().unwrap();
     assert_eq!(reader.read(&mut input), Ok(false));
-    assert_eq!(reader.read(&mut [0; 3].as_slice()), Ok(false)); // 14 unary zeros.
+    assert_eq!(reader.read(&mut [0; 3].as_slice()), Ok(false));
     let mut rest = [0, 0xff, 0xf8].as_slice();
     assert_eq!(reader.read(&mut rest), Err(()));
     assert_eq!(rest, [0xff, 0xf8]);
@@ -125,12 +122,10 @@ fn rejects_impossible_rice_prefix_without_waiting_for_a_terminator() {
 
 #[test]
 fn predictive_limits_accept_extrema_at_every_split_and_preserve_the_next_frame() {
-    let mut fixed_zero = vec![(8, 0x10), (6, 0), (4, 2), (6, 7)]; // Rice(-8), k=2.
-    fixed_zero.extend(std::iter::repeat_n((3, 4), 15)); // Rice(0), k=2.
-    let mut fixed_one = vec![(8, 0x12), (4, 8), (6, 0), (4, 0), (31, 1)]; // -8 + 15 = 7.
+    let mut fixed_zero = vec![(8, 0x10), (6, 0), (4, 2), (6, 7)];
+    fixed_zero.extend(std::iter::repeat_n((3, 4), 15));
+    let mut fixed_one = vec![(8, 0x12), (4, 8), (6, 0), (4, 0), (31, 1)];
     fixed_one.extend(std::iter::repeat_n((1, 1), 14));
-    // LPC order 1, precision 1, shift 0, coefficient -1. Each prediction
-    // is +8 and each residual is -16 (31 zero bits and the terminator).
     let mut lpc = vec![(8, 0x40), (4, 8), (9, 0), (1, 1), (6, 0), (4, 0)];
     lpc.extend(std::iter::repeat_n((32, 1), 15));
     for (fields, following) in [(fixed_zero, 0), (fixed_one, 7), (lpc, -8)] {

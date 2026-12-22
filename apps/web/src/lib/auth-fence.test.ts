@@ -24,7 +24,6 @@ function setup() {
 	return { read: () => entries[AUTH_GENERATION_KEY] ?? null, setItem, removeItem, write, remove, send, api: new ApiClient({ baseUrl: '', fetchFn: send }) };
 }
 async function startWriter(lockDenied = false) {
-	// Separate writer epoch and pending count, but the same locks and stores.
 	vi.resetModules();
 	const { ApiClient: WriterClient } = await import('./api/client.js');
 	const started = Promise.withResolvers<void>(), response = Promise.withResolvers<Response>();

@@ -51,6 +51,7 @@ const rows = catalogue.map(([id, title, artist, duration, year], index) => {
 
 export async function installApprovedDesignFixture(page: Page): Promise<void> {
 	await page.addInitScript((trackId) => {
+		if (matchMedia('(prefers-color-scheme: light)').matches) localStorage.setItem('nntune:appearance:v1', 'system');
 		const context = 'approved-design-fixture';
 		sessionStorage.setItem('nntune.library.auth-context.v1', context);
 		localStorage.setItem(`nntune.library.favorites.v1.${context}`, JSON.stringify([trackId, 'bloom']));
@@ -70,8 +71,8 @@ export async function installApprovedDesignFixture(page: Page): Promise<void> {
 	await page.route(`**/v1/tracks/${currentTrackId}/lyrics`, (route) => route.fulfill({ json: {
 		trackId: currentTrackId, source: 'lrclib', synced: true, instrumental: false, lines: lyrics, plain: null
 	} }));
-	await page.route('**/v1/releases/*/art?size=*', (route) => {
-		const id = new URL(route.request().url()).pathname.split('/')[3];
+	await page.route('**/v1/art/release/*/*', (route) => {
+		const id = new URL(route.request().url()).pathname.split('/')[4];
 		const row = rows.find(({ release_mbid }) => release_mbid === id);
 		if (!row) return route.fulfill({ status: 404 });
 		return route.fulfill({ path: fileURLToPath(new URL(`${row.art}.webp`, fixtures)), contentType: 'image/webp' });
@@ -89,13 +90,7 @@ export async function installApprovedDesignFixture(page: Page): Promise<void> {
 
 export async function prepareApprovedDesignPlayback(page: Page): Promise<void> {
 	const main = page.getByRole('main');
-	await main.getByRole('button', { name: 'Play Northern Drift', exact: true }).click();
-	await main.getByRole('button', { name: 'Select', exact: true }).click();
-	for (const title of ['Glass Harbor', 'Night Train to Bergen', 'Velvet Static', 'Low Tide']) {
-		await main.getByRole('checkbox', { name: `Select ${title}`, exact: true }).check();
-	}
-	await main.getByRole('button', { name: 'Add to queue', exact: true }).click();
-	await main.getByRole('button', { name: 'Done', exact: true }).click();
+	await main.getByRole('button', { name: 'Play New on NNTune', exact: true }).click();
 	await page.waitForFunction(() => {
 		const audio = document.querySelector('audio');
 		return audio && audio.readyState >= HTMLMediaElement.HAVE_METADATA && audio.duration === 272;

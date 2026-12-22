@@ -1,5 +1,3 @@
-//! Off-route FLAC handoff for the encrypted upload producer.
-
 use std::ops::Range;
 
 use nntune_core::s3_locator::S3MediaMetadata;
@@ -23,8 +21,6 @@ use {
     nntune_ingest::multipart::s3_completion::S3CompletionSender,
 };
 
-/// Indexed, authenticated FLAC bound to the exact scoped completion result.
-/// The index is in memory. Consumers still establish read authority and custody.
 pub struct CommittedFlacUpload<'inventory, 'receipts> {
     outcome: CommittedOutcome,
     verified: VerifiedCompletedReadback<'inventory, 'receipts>,
@@ -54,9 +50,6 @@ impl<'inventory, 'receipts> CommittedFlacUpload<'inventory, 'receipts> {
 
 #[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
 impl OpenedUpload<'_> {
-    /// Read the immutable ciphertext and sidecars reported by the completed
-    /// upload, then use the existing writer and fenced result reader. Use the
-    /// exact completion receipts and independently trusted envelope as input.
     #[cfg(target_arch = "wasm32")]
     pub async fn commit_signed_flac<'inventory, 'receipts: 'inventory>(
         self,

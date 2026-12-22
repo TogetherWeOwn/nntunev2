@@ -28,6 +28,19 @@ it('serves a query-independent document with runtime RUM, CSP and a trace refere
 	expect(await serveDocumentShell(request, shells, sha, undefined)!.text()).toBe(html);
 });
 
+it('adds the WebAssembly token to a shell policy only when the protected player is not off', () => {
+	vi.spyOn(console, 'log').mockImplementation(() => {});
+	const scriptCsp = "default-src 'self'; script-src 'self' 'sha256-x'; frame-ancestors 'none'";
+	const scripted = { '/auth/magic': { html, csp: scriptCsp } };
+	const policy = (mode?: string) => serveDocumentShell(
+		new Request('https://web.test/auth/magic'), scripted, sha, token, mode
+	)!.headers.get('content-security-policy');
+	for (const mode of [undefined, 'off', 'yes']) expect(policy(mode)).toBe(scriptCsp);
+	for (const mode of ['admin', 'on']) {
+		expect(policy(mode)).toBe("default-src 'self'; script-src 'wasm-unsafe-eval' 'self' 'sha256-x'; frame-ancestors 'none'");
+	}
+});
+
 it('serves document headers for HEAD and delegates unmatched requests', () => {
 	vi.spyOn(console, 'log').mockImplementation(() => {});
 	const url = 'https://web.test/auth/magic';

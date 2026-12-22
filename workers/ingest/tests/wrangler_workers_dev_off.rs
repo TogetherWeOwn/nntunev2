@@ -1,12 +1,5 @@
-//! The ingest routes accept caller grants, so the binding map must never
-//! expose the Worker on its public `*.workers.dev` subdomain (wrangler
-//! defaults it to on). `workers_dev = false` is pinned at the top level
-//! and in every named environment of the real `wrangler.toml`.
-
 const CONFIG: &str = include_str!("../wrangler.toml");
 
-/// Top-level keys end at the first table header; a `workers_dev` line under
-/// any `[...]` table would not configure the Worker itself.
 fn top_level_value(key: &str) -> Option<&'static str> {
     CONFIG
         .lines()
@@ -19,12 +12,9 @@ fn top_level_value(key: &str) -> Option<&'static str> {
         })
 }
 
-/// Value of `workers_dev` inside one `[env.<name>]` section (its own keys
-/// end at the next `[env.` header or any non-env table header).
 fn env_workers_dev(env_table: &str) -> Option<&'static str> {
     let start = CONFIG.find(env_table)?;
     let rest = &CONFIG[start + env_table.len()..];
-    // The env's own scalar keys run until the next table header.
     let mut value = None;
     for line in rest.lines() {
         let trimmed = line.trim();

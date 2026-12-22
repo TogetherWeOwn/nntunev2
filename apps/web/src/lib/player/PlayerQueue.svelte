@@ -5,95 +5,56 @@
 	import TrackLikeButton from '../library/TrackLikeButton.svelte';
 	import type { TrackLikeControls } from '../library/track-like-controls.js';
 	import { pruneSelection, selectRange, selectAllDisplayed, toggleSelected } from '../library/selection.js';
+	import Icon from '../design/Icon.svelte';
+	import { formatDuration } from '../format.js';
+	import Artwork from './Artwork.svelte';
 	import ShuffleUpcoming from './ShuffleUpcoming.svelte';
 	import QueueFilter from './QueueFilter.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { pointerQueueDrag } from '../interactions/pointer-queue-drag.js';
-	import { contextMenu, menuAt, unavailablePlaylistAction, type MenuRequest, type MenuAction } from '../interactions/context-menu.js';
+	import { addToPlaylistAction } from '../library/playlist-menu.js';
+	import { recordingIds } from '../library/playlist-rows.js';
+	import { contextMenu, menuAt, type MenuRequest, type MenuAction } from '../interactions/context-menu.js';
 	import { activeTrackDrag, droppedTrackDrag, startTrackDrag, endTrackDrag } from '../interactions/track-drag.js';
 
 	interface Props {
 		state: QueueState;
-		/** Transport stays with the host page: called when Next is activated. */
+		panel?: boolean;
 		onnext?: () => void;
-		/** Queue-only edit: the host must not restart playback. */
 		onshuffle?: () => void;
 		radioActive?: boolean;
-		/** Queue management stays with the host page too: the panel reports intent, never mutates. */
 		onmove?: (from: number, to: number) => void;
-		/** Stable-id drag intents: host resolves against its current, authorized catalogue. */
 		oninsert?: (ids: readonly string[], beforeId: string | null) => void;
 		interactionsUnavailable?: boolean;
-		/** Host recovery target when invalidation unmounts the whole queue. */
 		onmenufocusfallback?: () => void;
 		onreorder?: (ids: readonly string[], beforeId: string | null) => void;
 		onplaynextids?: (ids: readonly string[]) => void;
 		onremoveids?: (ids: readonly string[]) => void;
-		/** Explicit transport gesture, distinct from metadata-only Select. */
 		onplaynow?: (id: string) => void;
 		onplaynext?: (index: number) => void;
 		onremove?: (index: number) => void;
 		onclear?: () => void;
-		/** Favorites stay with the library host; other queues omit the intent. */
 		favoriteIds?: ReadonlySet<string>;
 		ontogglefavorite?: (id: string) => void;
-		/** Aggregate favorite mutation by stable ids (menus); preferred over ontogglefavorite when supplied. */
 		onfavoriteids?: (ids: readonly string[], remove: boolean) => void;
 		likeControls?: TrackLikeControls;
-		/**
-		 * Metadata-only direct selection: the host applies the validated
-		 * selectTrack transition and owns the announcement; the panel reports
-		 * the ORIGINAL queue index once and never mutates, transports or
-		 * fetches. Each Select control renders only when provided.
-		 */
+		rowActions?: (track: Track) => { label: string; run: () => void }[];
 		onselect?: (index: number) => void;
-		/**
-		 * Share intent by stable track id: the host builds the link, owns the
-		 * clipboard and the polite outcome. The panel only reports and never
-		 * mutates, selects or plays. The control renders only when provided.
-		 */
 		oncopylink?: (id: string) => void;
-		/**
-		 * Trim intents, same contract: the host applies the transition and
-		 * owns the announcement; the panel reports once and never mutates.
-		 * Each control renders only when its callback is provided.
-		 */
 		onkeepcurrentandupcoming?: () => void;
 		onclearupcoming?: () => void;
-		/** Polite queue-action announcements, owned by the host; the panel only renders the region. */
 		announcement?: string;
-		/** Real action identity: equal outcome text must still update the live region. */
 		announcementVersion?: number;
-		/**
-		 * Transient queue-only filter text. Bindable so a host that
-		 * unmounts/remounts the panel (library refresh swaps branches)
-		 * can keep the query across mounts; unbound parents get the same
-		 * component-local default. Never persisted or fetched.
-		 */
 		filterQuery?: string;
-		/**
-		 * Whether the panel's polite regions are exposed as live statuses.
-		 * The library host suspends them while a library refresh is in
-		 * flight so the loading transient keeps a single page-level
-		 * status; content, controls and focus are untouched. The open consent
-		 * warning stays live so a changed destructive scope is never silent.
-		 * Defaults to exposed; component harnesses leave it on.
-		 */
 		liveRegions?: boolean;
-		/**
-		 * Opt-in two-step guard for the two destructive intents (Clear queue,
-		 * Clear upcoming): the panel opens an inline Cancel/Confirm prompt and
-		 * reports the intent only after Confirm. Hosts that omit it keep the
-		 * one-step behavior.
-		 */
 		confirmDestructive?: boolean;
-		/** Host increments when implicit reconciliation replaces the consented arrangement. */
 		confirmGeneration?: number;
 	}
 
 	// Renamed locally: a `state` binding would shadow the `$state` rune.
 	let {
 		state: queue,
+		panel = false,
 		onnext,
 		onshuffle,
 		radioActive = false,
@@ -114,6 +75,7 @@
 		ontogglefavorite,
 		onfavoriteids,
 		likeControls,
+		rowActions,
 		onkeepcurrentandupcoming,
 		onclearupcoming,
 		announcement = '',
@@ -128,12 +90,6 @@
 
 	let current = $derived(currentTrack(queue));
 
-	/**
-	 * Defensive selected slot: only an in-range integer index counts as a
-	 * selection. Anything else (empty queue, negative, past-end, fractional,
-	 * NaN, infinite) renders the unselected summary and no current row —
-	 * never a clamped or fabricated position.
-	 */
 	let selectedIndex = $derived(
 		Number.isInteger(queue.currentIndex) &&
 			queue.currentIndex >= 0 &&
@@ -158,12 +114,6 @@
 		);
 	}
 
-	/**
-	 * Stable-id survivor for remove recovery: the first id after the removed
-	 * one in the pre-action displayed order that still exists, otherwise the
-	 * nearest preceding one. Re-resolved against the live DOM after render,
-	 * never from stale array indices.
-	 */
 	function survivorId(
 		beforeIds: string[],
 		removedId: string | undefined,
@@ -197,11 +147,6 @@
 		emptyTarget.scrollIntoView({ block: 'nearest', behavior: 'instant' });
 	}
 
-	/**
-	 * Zero-visible fallback: tracks survive behind the filter but no row
-	 * renders, so the no-matches status — not the "Queue is empty" target,
-	 * which would misannounce — receives recovery focus.
-	 */
 	function focusFilterEmptyTarget(): boolean {
 		if (!filterEmptyTarget) return false;
 		filterEmptyTarget.focus({ preventScroll: true });
@@ -209,22 +154,11 @@
 		return true;
 	}
 
-	/**
-	 * Focus is only recovered when this explicit action stranded it: the
-	 * activated control held focus at dispatch and, after render, focus sits
-	 * on nothing (body/null) — or is still on that same control while the
-	 * action just disabled it. DOM removal strands synchronously, but a
-	 * control that becomes disabled keeps focus through the flush microtask
-	 * and the browser drops it to the body on the next rendering steps, so
-	 * waiting for body/null alone would miss Clear every time. Any focus
-	 * that has moved on to a different live element — Tab movement, pointer
-	 * flow, host-driven restore — is left alone, and prop-only updates
-	 * (refresh, auth purge) never reach here.
-	 */
 	function focusStranded(heldFocus: boolean, button: EventTarget | null): boolean {
 		if (!heldFocus) return false;
 		const active = document.activeElement;
 		if (active === null || active === document.body) return true;
+		// A control its own action disabled keeps focus until the browser's next rendering step, then drops to body.
 		return (
 			button instanceof HTMLButtonElement && button.disabled && active === button
 		);
@@ -241,20 +175,11 @@
 			focusVisible(button);
 			return;
 		}
-		// At either end, the opposite step is still available on the moved row.
 		const row = button.closest('[data-testid="queue-item"]');
 		focusVisible(row?.querySelector<HTMLButtonElement>('button[data-queue-step]:enabled') ?? null);
 	}
 
-	/**
-	 * Report one remove intent, then land focus deterministically: the next
-	 * surviving displayed row's Remove, otherwise the previous, otherwise
-	 * the no-matches status when hidden tracks survive behind the filter,
-	 * otherwise the stable empty target. Consecutive keyboard removals stay
-	 * operable because each recovery lands on a live Remove control.
-	 */
 	async function reportRemove(event: Event, index: number): Promise<void> {
-		// currentTarget and the pre-action order are only valid during dispatch.
 		const button = event.currentTarget;
 		const heldFocus = button instanceof HTMLElement && document.activeElement === button;
 		const removedId = queue.tracks[index]?.id;
@@ -269,17 +194,10 @@
 		}
 		const target = survivorId(beforeIds, removedId, current);
 		if (target !== null && focusRemoveFor(target)) return;
-		// No surviving displayed row. When tracks survive but the filter
-		// hides every one of them, the honest no-matches status takes
-		// recovery focus; only a truly empty queue uses the empty target.
 		if (queue.tracks.length > 0 && focusFilterEmptyTarget()) return;
 		focusEmptyTarget();
 	}
 
-	/**
-	 * Report the clear intent, then land focus on the stable empty target
-	 * instead of the now-disabled Clear button or the body.
-	 */
 	async function reportClear(event: Event): Promise<void> {
 		const button = event.currentTarget;
 		const heldFocus = button instanceof HTMLElement && document.activeElement === button;
@@ -289,13 +207,6 @@
 		focusEmptyTarget();
 	}
 
-	/**
-	 * Pending destructive confirm. Panel-local on purpose: it dies with the
-	 * panel (route unmount, access-refusal alert branch) and dismisses itself
-	 * the moment its precondition goes away (queue emptied by an auth
-	 * transition, nothing left upcoming), so it can never act on, or survive
-	 * into, another account's queue.
-	 */
 	let pending: 'clear' | 'trim' | null = $state(null);
 	let pendingTrigger: HTMLButtonElement | null = null;
 	let pendingAction: (() => void) | undefined = $state();
@@ -331,8 +242,6 @@
 	}
 
 	async function dismissConfirm(): Promise<void> {
-		// Capture ownership BEFORE invalidity removes the focused prompt. An
-		// unrelated, still-live focus choice must survive background updates.
 		const heldFocus = confirmEl?.contains(document.activeElement) ?? false;
 		pending = null;
 		pendingTrigger = null;
@@ -353,7 +262,6 @@
 		pendingGeneration = confirmGeneration;
 		pending = kind;
 		await tick();
-		// Safe default first; Tab reaches Confirm next. Never hide keyboard focus.
 		if (pending === kind && pendingValid) focusVisible(cancelButtonEl);
 	}
 
@@ -375,7 +283,6 @@
 		void openConfirm('trim', event);
 	}
 
-	/** Cancel is a pure UI reset: nothing is reported, focus returns to the trigger. */
 	async function cancelConfirm(): Promise<void> {
 		const trigger = pendingTrigger;
 		const kind = pending;
@@ -390,7 +297,6 @@
 	}
 
 	async function acceptConfirm(event: Event): Promise<void> {
-		// A detached control from a dismissed prompt never authorizes a later one.
 		if (!(event.currentTarget instanceof HTMLButtonElement) || !event.currentTarget.isConnected) return;
 		if (pending === null || !pendingValid) return;
 		const action = pendingAction;
@@ -400,44 +306,25 @@
 		cancelNote = '';
 		action?.();
 		await tick();
-		// Recover any control disabled/removed by this action, but never steal
-		// a newer, still-live focus choice. Filtering stays explicit and intact.
 		recoverConfirmFocus();
 	}
 
 	let normalizedQuery = $derived(filterQuery.trim().toLowerCase());
 
-	/** Blank titles render (and match) as their stable track id, never empty. */
 	function displayTitle(track: Track): string {
 		return track.title?.trim() ? track.title : track.id;
 	}
 
-	/**
-	 * Shared presentation matcher: `normalized` is already trimmed and
-	 * lowercased, and the shared export re-normalizes idempotently, so
-	 * this delegation renders byte-identical output to the inline version.
-	 */
 	function matchesQuery(track: Track, normalized: string): boolean {
 		return matchesQueueQuery(track, normalized);
 	}
 
-	/**
-	 * Visible rows with their ORIGINAL queue indices: every row action,
-	 * disabled boundary and the current marker use the full-queue slot, never
-	 * the filtered position. Pure reads only — frozen props stay untouched.
-	 */
 	let visibleEntries = $derived(
 		queue.tracks
 			.map((track, index) => ({ track, index }))
 			.filter(({ track }) => matchesQuery(track, normalizedQuery))
 	);
-	/**
-	 * Explicit reveal only: bound to the Show-current-track button's click.
-	 * Clears a hiding filter first, then focuses/reveals the real row.
-	 * Never runs from an effect, never mutates state, never calls transport.
-	 * Focus uses preventScroll and the scroll is instant (`block: nearest`,
-	 * never smooth), so no reduced-motion special case is needed.
-	 */
+	const shown = $derived(panel ? visibleEntries.filter(({ index }) => index >= Math.max(selectedIndex, 0)) : visibleEntries);
 	async function revealCurrent(): Promise<void> {
 		if (selectedIndex < 0) return;
 		if (!visibleEntries.some((entry) => entry.index === selectedIndex)) {
@@ -450,15 +337,7 @@
 		row.scrollIntoView({ block: 'nearest', behavior: 'instant' });
 	}
 
-	/**
-	 * Report one trim intent, then land focus deterministically: a trim that
-	 * removed the rows keeping its control enabled leaves a disabled button
-	 * behind, so focus moves to the surviving current row instead of the
-	 * body. Runs only on explicit activation — prop-only updates never reach
-	 * here, so background refreshes cannot steal focus.
-	 */
 	async function reportTrim(event: Event, notify: (() => void) | undefined): Promise<void> {
-		// currentTarget is only valid during dispatch; capture it before the tick.
 		const button = event.currentTarget;
 		notify?.();
 		await tick();
@@ -467,14 +346,6 @@
 		}
 	}
 
-	/**
-	 * Report one direct-selection intent with the ORIGINAL queue coordinate.
-	 * Runs only on explicit activation — prop-only updates never reach here,
-	 * so background refreshes cannot steal focus. A detached button (removed
-	 * row) or an identity mismatch (stale closure over a reused slot) reports
-	 * nothing, so a removed identity can never select its replacement. The
-	 * host validates again and applies the selectTrack transition.
-	 */
 	let trackMenu = $state<MenuRequest | null>(null);
 	export function dismissTrackMenu(): HTMLElement | undefined {
 		const invoker = trackMenu?.invoker;
@@ -584,7 +455,6 @@
 		else for (const id of live) if (favoriteIds.has(id) === remove) ontogglefavorite?.(id);
 	}
 
-	/** Next surviving More button, otherwise previous, otherwise the heading. */
 	function focusMenuSurvivor(beforeIds: string[], removedId: string | undefined): void {
 		const survivor = survivorId(beforeIds, removedId, new Set(visibleEntries.map(({ track }) => track.id)));
 		if (survivor && focusRowControl(survivor, '[data-testid="queue-more"]')) return;
@@ -636,7 +506,8 @@
 				const starred = ids.every((x) => favoriteIds.has(x));
 				actions.push({ label: starred ? 'Unstar all' : 'Star all', run: () => toggleFavorites(ids, starred) });
 			}
-			actions.push(unavailablePlaylistAction);
+			const songs = recordingIds(ids.map((x) => queue.tracks.find((track) => track.id === x)));
+			if (songs.length) actions.push(addToPlaylistAction(songs));
 			if (onremoveids) actions.push({ label: 'Remove from queue', destructive: true, run: () => {
 				const beforeIds = visibleEntries.map(({ track }) => track.id);
 				onremoveids?.(ids);
@@ -659,7 +530,9 @@
 				const starred = favoriteIds.has(id);
 				actions.push({ label: starred ? 'Unstar' : 'Star', run: () => toggleFavorites([id], starred) });
 			}
-			actions.push(unavailablePlaylistAction);
+			actions.push(...(rowActions?.(queue.tracks[index]!) ?? []));
+			const songs = recordingIds([queue.tracks[index]]);
+			if (songs.length) actions.push(addToPlaylistAction(songs));
 			if (oncopylink) actions.push({ label: 'Copy link', run: () => { if (at() >= 0) oncopylink?.(id); } });
 			if (onremove) actions.push({ label: 'Remove from queue', destructive: true, run: () => {
 				const i = at();
@@ -700,8 +573,6 @@
 		if (!row || index < 0) { dropRow = null; return null; }
 		dropRow = id ?? null;
 		dropAfter = event.clientY > row.getBoundingClientRect().top + row.getBoundingClientRect().height / 2;
-		// Resolve the boundary in the remaining queue, not inside the moving
-		// group. Hidden rows still participate in the full-queue coordinates.
 		return queue.tracks.slice(index + (dropAfter ? 1 : 0))
 			.find((track) => !moving.includes(track.id))?.id ?? null;
 	}
@@ -741,17 +612,10 @@
 	}
 </script>
 
-<!--
-	Reusable queue panel: renders a `QueueState` from the queue store with
-	the same hooks the demo player and the queue-order specs rely on.
-	The host page owns selection (via `onselect`), transport (via `onnext`)
-	and management (via `onmove`/`onplaynext`/`onremove`/`onclear`); the
-	panel itself never mutates state.
--->
 {#if oninsert || onreorder}
 	<h2 tabindex="-1" data-queue-heading bind:this={menuHeading}>Queue</h2>
 {/if}
-<p data-testid="now-playing" role={liveRegions ? 'status' : undefined}>
+<p class:nt-visually-hidden={panel} data-testid="now-playing" role={liveRegions ? 'status' : undefined}>
 	{#if current}
 		<!-- String expression: Svelte trims the leading space of ` — ` after
 			{#if}, rendering an asymmetric `Title— Artist`. -->
@@ -761,7 +625,7 @@
 	{/if}
 </p>
 
-<p data-testid="queue-position">
+<p class:nt-visually-hidden={panel} data-testid="queue-position">
 	{#if trackCount === 0}
 		Queue selection: Queue is empty
 	{:else if selectedIndex < 0}
@@ -772,9 +636,9 @@
 	{/if}
 </p>
 
-<!-- Keep the live region mounted; refresh only its content for equal-title actions. -->
-<p data-testid="queue-announcement" role={liveRegions ? 'status' : undefined}>{#key announcementVersion}{announcement}{/key}</p>
+<p class:nt-visually-hidden={panel} data-testid="queue-announcement" role={liveRegions ? 'status' : undefined}>{#key announcementVersion}{announcement}{/key}</p>
 
+{#if !panel}
 <button
 	type="button"
 	data-testid="player-next"
@@ -796,24 +660,14 @@
 
 <ShuffleUpcoming state={queue} {onshuffle} {radioActive} {liveRegions} />
 
-<!--
-	Queue-only filter: transient presentation state. It hides rows but
-	never reorders, reselects, persists or fetches anything; the
-	orientation summary above always describes the full queue.
--->
 <QueueFilter bind:filterQuery />
 
 <p data-testid="queue-filter-count" role={liveRegions ? 'status' : undefined}>
 	{visibleEntries.length} of {trackCount} tracks
 </p>
+{/if}
 
 {#if trackCount > 0 && visibleEntries.length === 0}
-	<!--
-		Zero-visible recovery target: programmatically focusable so a removal
-		that leaves only hidden tracks behind lands here instead of the body.
-		Focused only by explicit remove recovery, never on render; never a
-		tab stop.
-	-->
 	<p data-testid="queue-filter-empty" tabindex="-1" bind:this={filterEmptyTarget}>No matches in this queue</p>
 {/if}
 
@@ -835,17 +689,19 @@
 	</div>
 {/if}
 
+{#if panel && trackCount > 0}{@render clearQueue()}{/if}
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions: list-scoped selection shortcuts preserve native input handling. -->
-<ol aria-label="Playback queue" bind:this={list}
+<ol class:panel aria-label="Playback queue" bind:this={list}
 	data-testid="queue-drop-target"
 	data-accepts-tracks={oninsert ? '' : undefined}
 	onkeydown={listKey}
 	ondragover={dragover} ondrop={drop}
 	ondragleave={(event) => { if (!(event.relatedTarget instanceof Node) || !list?.contains(event.relatedTarget)) dropRow = null; }}
 >
-	<!-- Stable track identity preserves keyboard focus through reorders. The
-		store guarantees uniqueness: addTrack dedupes and restoreQueue rejects duplicates. -->
-	{#each visibleEntries as { track, index } (track.id)}
+	{#each shown as { track, index } (track.id)}
+		{#if panel && (index === selectedIndex || index === selectedIndex + 1)}
+			<li class="queue-label">{index === selectedIndex ? 'Now playing' : 'Next up'}</li>
+		{/if}
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions: rows are programmatic targets, not tab stops; modifier-click selects without activating controls. -->
 		<li
 			class="queue-row"
@@ -881,7 +737,20 @@
 					ondragstart={(event) => startTrackDrag(event, interactionsUnavailable ? [] : batchFor(track.id), list)}
 				>Reorder</button>
 			{/if}
-			{displayTitle(track)}{#if track.artist}{' — '}{track.artist}{/if}
+			{#if panel}
+				<button type="button" class="queue-play" aria-label="Play {displayTitle(track)}{track.artist ? ' — ' + track.artist : ''}" onclick={() => onplaynow?.(track.id)}>
+					<span class="queue-art" aria-hidden="true"><Artwork src={track.artworkUrl} /></span>
+					<span class="queue-text">
+						<strong>{displayTitle(track)}</strong>
+						{#if track.artist}<small>{track.artist}</small>{/if}
+						{#if track.suggestion}<small class="suggested">{track.suggestion === 'autoplay' ? 'Autoplay' : 'Added by Smart Shuffle'}</small>{/if}
+					</span>
+					{#if index === selectedIndex}<span class="queue-marker" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
+				</button>
+				{#if track.durationMs}<span class="queue-time">{formatDuration(track.durationMs / 1000)}</span>{/if}
+			{:else}
+				{displayTitle(track)}{#if track.artist}{' — '}{track.artist}{/if}
+			{/if}
 			{#if oninsert || onreorder}
 				<button type="button" class="queue-more" data-testid="queue-more" aria-haspopup="menu"
 					aria-label="More actions for {displayTitle(track)}" aria-disabled={interactionsUnavailable}
@@ -921,7 +790,7 @@
 				disabled={index === 0}
 				onclick={(event) => reportMove(event.currentTarget, index, index - 1)}
 			>
-				Up
+				{#if panel}<span class="queue-up"><Icon name="chevron-down" size={16} /></span>{:else}Up{/if}
 			</button>
 			<button
 				type="button"
@@ -930,9 +799,9 @@
 				disabled={index === trackCount - 1}
 				onclick={(event) => reportMove(event.currentTarget, index, index + 1)}
 			>
-				Down
+				{#if panel}<Icon name="chevron-down" size={16} />{:else}Down{/if}
 			</button>
-			{#if trackCount > 1}
+			{#if trackCount > 1 && !panel}
 				<button
 					type="button"
 					aria-label="Move {displayTitle(track)} to top"
@@ -950,19 +819,21 @@
 					Bottom
 				</button>
 			{/if}
-			<button
-				type="button"
-				aria-label="Play {displayTitle(track)} next"
-				onclick={() => onplaynext?.(index)}
-			>
-				Next
-			</button>
+			{#if !panel}
+				<button
+					type="button"
+					aria-label="Play {displayTitle(track)} next"
+					onclick={() => onplaynext?.(index)}
+				>
+					Next
+				</button>
+			{/if}
 			<button
 				type="button"
 				aria-label="Remove {displayTitle(track)} from queue"
 				onclick={(event) => void reportRemove(event, index)}
 			>
-				Remove
+				{#if panel}<Icon name="x" size={16} />{:else}Remove{/if}
 			</button>
 			{#if onselect}
 				<button
@@ -997,25 +868,20 @@
 {/if}
 
 {#if trackCount === 0}
-	<!--
-		Stable recovery target when no rows survive: a programmatically
-		focusable status line, never a control, tab stop or modal. Focused
-		only by explicit remove/clear recovery, never on render.
-	-->
-	<p data-testid="queue-empty-focus" tabindex="-1" bind:this={emptyTarget}>Queue is empty</p>
+	{#if panel}
+		<div class="queue-empty">
+			<h3 data-testid="queue-empty-focus" tabindex="-1" bind:this={emptyTarget}>Queue is empty</h3>
+			<p>Songs you play or queue line up here.</p>
+			<a class="nt-button" href="/search">Find music</a>
+		</div>
+	{:else}
+		<p data-testid="queue-empty-focus" tabindex="-1" bind:this={emptyTarget}>Queue is empty</p>
+	{/if}
 {/if}
 
-<button
-	type="button"
-	disabled={queue.tracks.length === 0}
-	onclick={requestClear}
->
-	Clear queue
-</button>
+{#if !panel}{@render clearQueue()}{/if}
 
 {#if pending !== null && pendingValid}
-	<!-- A fieldset keeps the prompt a labelled group without a dialog trap:
-		the rest of the page stays reachable and nothing is modal. -->
 	<fieldset class="queue-confirm" data-testid="queue-clear-confirm" bind:this={confirmEl}>
 		<legend>{pending === 'clear' ? 'Clear queue?' : 'Clear upcoming?'}</legend>
 		<p id="{confirmId}-message" aria-live="polite" aria-atomic="true">
@@ -1041,9 +907,18 @@
 	</fieldset>
 {/if}
 
-<!-- Polite outcome for a cancelled confirm; the queue-announcement region
-	stays reserved for real queue changes. -->
 <p data-testid="queue-confirm-feedback" aria-live={liveRegions ? 'polite' : undefined}>{#key cancelNoteVersion}{cancelNote}{/key}</p>
+
+{#snippet clearQueue()}
+	<button
+		type="button"
+		class:queue-clear={panel}
+		disabled={queue.tracks.length === 0}
+		onclick={requestClear}
+	>
+		Clear queue
+	</button>
+{/snippet}
 
 {#if trackMenu}
 	{#key trackMenu}
@@ -1052,6 +927,34 @@
 {/if}
 
 <style>
+	ol.panel { margin: 0; padding: 0; list-style: none; }
+	.panel .queue-label { margin-block: var(--nt-space-4) var(--nt-space-px-4); padding-inline: var(--nt-space-px-16); font-size: var(--nt-text-lg); font-weight: var(--nt-weight-display); }
+	.panel .queue-row { clear: inline-end; display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto auto; align-items: center; padding-inline-end: var(--nt-space-px-8); border-radius: var(--nt-radius-sm); }
+	.panel .queue-row:is(:hover, :focus-within) { background: var(--nt-shell-hover); }
+	.panel .queue-row > button { border: 0; background: none; color: var(--nt-fg-muted); font: inherit; cursor: pointer; }
+	.panel .queue-row > button:is(:hover, :focus-visible) { color: var(--nt-fg); }
+	.panel .queue-row > .queue-play { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) auto; align-items: center; gap: var(--nt-space-px-12); min-height: 3.5rem; padding: var(--nt-space-px-8) var(--nt-space-px-16); color: var(--nt-fg); text-align: start; }
+	.queue-art :global(img) { display: block; inline-size: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--nt-radius-sm); }
+	.queue-text { display: grid; min-inline-size: 0; }
+	.queue-text :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.queue-text small, .queue-time { color: var(--nt-fg-muted); }
+	.queue-text small.suggested { color: var(--nt-accent); }
+	.panel [aria-current='true'] .queue-text strong { color: var(--nt-accent); }
+	.queue-marker { display: inline-flex; align-items: end; gap: 2px; block-size: 1rem; color: var(--nt-accent); }
+	.queue-marker i { inline-size: 3px; background: currentColor; border-radius: 1px; block-size: 60%; }
+	.queue-marker i:nth-child(2) { block-size: 100%; }
+	.queue-time { padding-inline: var(--nt-space-2); font-variant-numeric: tabular-nums; }
+	.panel .queue-row > button:not(.queue-play) { display: inline-grid; place-items: center; inline-size: 0; min-block-size: 2rem; padding: 0; overflow: hidden; border-radius: 50%; opacity: 0; }
+	.panel .queue-row:is(:hover, :focus-within) > button:not(.queue-play) { inline-size: 2rem; opacity: 1; }
+	.panel .queue-row > button:disabled { visibility: hidden; }
+	.queue-up { display: inline-grid; transform: rotate(180deg); }
+	@media (hover: none) { .panel .queue-row > button:not(.queue-play) { inline-size: 2rem; opacity: 1; } }
+	.queue-clear { float: inline-end; margin-inline-start: var(--nt-space-3); padding: var(--nt-space-px-4) var(--nt-space-px-8); border: 0; background: none; color: var(--nt-fg-muted); font: inherit; font-weight: var(--nt-weight-strong); cursor: pointer; }
+	.queue-clear:hover { color: var(--nt-fg); text-decoration: underline; }
+	.queue-clear:disabled { display: none; }
+	.queue-empty { display: grid; justify-items: center; gap: var(--nt-space-2); padding: var(--nt-space-5) var(--nt-space-3); text-align: center; }
+	.queue-empty :is(h3, p) { margin: 0; }
+	.queue-empty p { color: var(--nt-fg-muted); }
 	ol { min-height: 48px; }
 	.queue-grip { cursor: grab; min-height: 40px; touch-action: none; }
 	.queue-more, .queue-batch-select { min-width: 40px; min-height: 40px; }
@@ -1112,7 +1015,6 @@
 		gap: var(--nt-space-2) var(--nt-space-3);
 	}
 
-	/* Touch-sized, with a ring that holds without the app stylesheet. */
 	.queue-confirm button {
 		min-height: 2.75rem;
 		padding: var(--nt-space-2) var(--nt-space-3);
@@ -1126,21 +1028,14 @@
 
 	.queue-row {
 		overflow-wrap: anywhere;
-		/* Clear the 2px outline + 2px offset when nearest-scroll rounds
-		 * fractional line heights at the viewport edge. */
 		scroll-margin-block: 4px;
 	}
 
-	/* Programmatic focus target for explicit reveal: the ring must hold
-	 * even where the app stylesheet is absent (mounted test parent). */
 	.queue-row:focus {
 		outline: 2px solid var(--nt-accent, currentColor);
 		outline-offset: 2px;
 	}
 
-	/* Same ring for the empty-queue and zero-visible recovery targets:
-	 * keyboard recovery must stay visible without relying on the host
-	 * page's stylesheet. */
 	[data-testid='queue-empty-focus'],
 	[data-testid='queue-filter-empty'] {
 		scroll-margin-block: 4px;

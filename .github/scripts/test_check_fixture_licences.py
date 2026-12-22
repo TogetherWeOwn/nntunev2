@@ -1,18 +1,16 @@
-"""Unit tests for check_fixture_licences.
-
-FIXTURE NOTE: this file holds manufactured violations (unlicensed
-manifests, unlisted R2 keys) to trial the check. It is excluded from
-the guard's key scan via KEY_SCAN_EXCLUSIONS — exact path only.
-"""
-
+import contextlib
+import io
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from check_fixture_licences import check_manifest, check_tracked_files
+from check_fixture_licences import check_manifest, check_tracked_files, main
 
 MANIFEST_PATH = "fixtures/cc0/album/manifest.json"
 SHA = "a" * 64
@@ -34,7 +32,6 @@ def rules(violations):
 
 
 def scan(files):
-    """files: {path: text}. Returns violations from check_tracked_files."""
     return check_tracked_files(sorted(files), lambda p: files[p])
 
 
@@ -93,8 +90,6 @@ class TestTrackedFiles(unittest.TestCase):
         self.assertEqual(["tracked-audio-unlisted"], rules(scan(files)))
 
     def test_manifest_listed_nzb_still_fails(self):
-        # NZBs get no manifest exception (docs/fixture-audio-licences.md):
-        # listing one in a valid CC0 manifest must not cover it.
         files = {
             MANIFEST_PATH: manifest(
                 tracks=[{"file": "release.nzb", "bytes": 123, "sha256": SHA}]
@@ -104,7 +99,6 @@ class TestTrackedFiles(unittest.TestCase):
         self.assertEqual(["tracked-audio-unlisted"], rules(scan(files)))
 
     def test_listed_aiff_key_reference_passes(self):
-        # AUDIO_KEY_RE must not truncate .aiff to .aif.
         files = {
             MANIFEST_PATH: manifest(
                 tracks=[{"file": "flac/01.aiff", "bytes": 123, "sha256": SHA}]
@@ -130,6 +124,18 @@ class TestTrackedFiles(unittest.TestCase):
         violations = scan(files)
         self.assertEqual(["audio-key-unlisted"], rules(violations))
         self.assertEqual(("e2e/tests/play.spec.ts", 1), violations[0][:2])
+
+    def test_non_utf8_byte_cannot_hide_an_unlisted_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / MANIFEST_PATH).parent.mkdir(parents=True)
+            (root / MANIFEST_PATH).write_text(manifest())
+            (root / "play.ts").write_bytes(b"\xff const k = 'fixtures/cc0/album/flac/99.flac';")
+            subprocess.run(["git", "-C", tmp, "init", "-q"], check=True)
+            subprocess.run(["git", "-C", tmp, "add", "."], check=True)
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["--root", tmp]), 1)
+            self.assertIn("play.ts:1: audio-key-unlisted", out.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,14 +27,14 @@ Decision: `docs/adr/0007-mb-mirror.md`.
 | `GET` | `/v1/mb/recording/:mbid/isrcs` | ISRCs in code order: `{"recording_mbid", "isrcs": [...]}` (uppercase canonical codes); `LIMIT 100`; missing recording is `404`, no ISRCs is `200` with an empty list; same caching as lookups |
 | `GET` | `/v1/mb/search?q=&type=&limit=&offset=` | `type` in `artist\|release\|recording`; `q` 2-100 chars; trigram (`pg_trgm`) ordered by similarity; paged: `limit` defaults to `MAX_PAGE_SIZE` (25), over-limit clamped (never rejected), `limit=0` is `400`, `offset` defaults to 0 and is capped at `MAX_SEARCH_OFFSET` (1000, 40 pages at 25) — above the cap short-circuits to a 200 with `"results": []` and the effective offset echoed without touching KV or Postgres, at or below the cap queries as before; past-the-end (at or below the cap) is a 200 with `"results": []`; success `Cache-Control: public, max-age=300` |
 
-(Table sources: routes `workers/mb/src/lib.rs:1132-1159`; healthz
-`lib.rs:424-431,1049-1058`; lookup SQL/TTL `lib.rs:39-40,129-151`;
-recordings SQL `lib.rs:155-171` plus repo `lib.rs:874-895`; search
-validation/SQL `lib.rs:545-613,184-207`; `Cache-Control` rendering
-`lib.rs:943-972`; W6b routes `lib.rs:2902-2915`; W6b SQL
-`lib.rs:219-283`; W6b DTOs/decoders `lib.rs:789-850`;
-W6b trait defaults `lib.rs:1011-1055` and repository
-`lib.rs:2183-2353`; W6b handlers `lib.rs:1509,1547,1584,1621,1658`.)
+(Table sources: routes `workers/mb/src/lib.rs:774-793`; healthz
+`lib.rs:245-252,722-728`; lookup SQL/TTL `lib.rs:6-7,36-49`;
+recordings SQL `lib.rs:53-69` plus repo `lib.rs:610-627`; search
+validation/SQL `lib.rs:346-407,82-98`; `Cache-Control` rendering
+`lib.rs:661-675`; W6b routes `lib.rs:2319-2330`; W6b SQL
+`lib.rs:106-135`; W6b DTOs/decoders `lib.rs:546-593`;
+W6b trait defaults `lib.rs:701-725` and repository
+`lib.rs:1648-1805`; W6b handlers `lib.rs:1101,1132,1163,1195,1226`.)
 
 Errors are JSON (`{"code", "message", "retryable"}`) with `Cache-Control: no-store`:
 malformed `:mbid` (must be UUID), unknown `type`, and short/long/control-character queries
@@ -54,10 +54,10 @@ pooled backend connection. Each failed repository call emits one staged
 `mb.db.failed` log line (`stage` of `connect`/`query`/`decode`/`timeout`
 plus build identity — no SQL, parameters, driver text or user input) so
 operators can tell a hung connect from a failed query.
-(Sources: `workers/mb/src/api_error.rs:17-41,66-110`;
-`docs/api-errors.md:74-83`; unknown-route handler `lib.rs:1707-1723`;
-deadline + staged-failure seam `lib.rs:674-728`; staged emission
-`lib.rs:1278-1292,1347-1428`.)
+(Sources: `workers/mb/src/api_error.rs:7-27,49-90`;
+`docs/api-errors.md:74-83`; unknown-route handler `lib.rs:1264-1280`;
+deadline + staged-failure seam `lib.rs:441-495`; staged emission
+`lib.rs:895-909,955-1026`.)
 Lookup success is the flat entity fields plus `"kind"`;
 search success is `{"q", "type", "limit", "offset", "results": [{"mbid", "name"|"title",
 "score"}]}`; release results also carry `artist_mbid`/`artist_name`
@@ -77,25 +77,25 @@ with the row's own recording/url MBID, URL and link name, `isrcs` as
 plain canonical codes). A listing for a missing entity is `404`; an
 existing entity with zero rows is a cacheable `200` with an empty
 array. Interactive reads never call musicbrainz.org.
-(Sources: `"kind"` tag `workers/mb/src/lib.rs:294-319`; search hits
-`lib.rs:322-360`; recordings envelope `lib.rs:490-517`; null medium on
-bare lookups `lib.rs:140-147`; `mb_track` rationale
-`migrations/0016_mb_track.sql:1-21,23-31` and `lib.rs:157-171`;
-Hyperdrive-only reads `lib.rs:816-895`.)
+(Sources: `"kind"` tag `workers/mb/src/lib.rs:146-156`; search hits
+`lib.rs:159-190`; recordings envelope `lib.rs:298-322`; null medium on
+bare lookups `lib.rs:44-48`; `mb_track` rationale
+`migrations/0016_mb_track.sql:1-21,23-31` and `lib.rs:55-69`;
+Hyperdrive-only reads `lib.rs:570-627`.)
 
 ## Caching
 
 - Order per read: edge Cache API, then KV, then Hyperdrive Postgres.
-  (Sources: edge check `workers/mb/src/lib.rs:974-977`; KV-then-DB cores
-  `lib.rs:462-484,490-517,545-613`; edge store `lib.rs:961-972`.)
+  (Sources: edge check `workers/mb/src/lib.rs:676-678`; KV-then-DB cores
+  `lib.rs:281-297,298-322,346-407`; edge store `lib.rs:674-675`.)
 - Lookups: KV key `mb:lookup:<kind>:<mbid>` (lowercase MBID), 24 h TTL;
   the same TTL is served as `Cache-Control` and stored via the Cache API.
-  (Sources: key `lib.rs:244-246`; TTL `lib.rs:39`; headers `lib.rs:943-951`.)
+  (Sources: key `lib.rs:117`; TTL `lib.rs:6`; headers `lib.rs:661-669`.)
 - Release recordings: KV key `mb:release-recordings:<mbid>` (lowercase
   MBID), same 24 h TTL and edge treatment as lookups. An existing
   release with zero recordings is a cacheable success; a missing
   release (`404`) is not cached.
-  (Sources: key `lib.rs:250-252`; core `lib.rs:490-517`.)
+  (Sources: key `lib.rs:119-121`; core `lib.rs:298-322`.)
 - W6b reads: KV keys `mb:lookup:release-group:<mbid>`,
   `mb:group-releases:<mbid>`, `mb:artist-urls:<mbid>`,
   `mb:recording-videos:<mbid>` and `mb:recording-isrcs:<mbid>`
@@ -108,21 +108,21 @@ Hyperdrive-only reads `lib.rs:816-895`.)
   recording videos, 100 ISRCs (uppercase canonical shape) — with
   UUID-shaped ids and string URLs/names. Anything else is a miss that
   falls through to the repository.
-  (Sources: keys `lib.rs:544-571`; validators `lib.rs:1247-1464`;
-  handlers `lib.rs:1509,1547,1584,1621,1658`.)
+  (Sources: keys `lib.rs:345-372`; validators `lib.rs:874-1061`;
+  handlers `lib.rs:1101,1132,1163,1195,1226`.)
 - Search: KV key `mb:search:<kind>:<normalized q>:<limit>:<offset>`
   (query trimmed, lowercased, whitespace collapsed; SQL binds the same
   normalized value), 5 min TTL, so one page can never serve another
   page's cached body.
-  (Sources: normalizer `lib.rs:236-241`; keys `lib.rs:244-252,531-536`;
-  TTL `lib.rs:40`; core `lib.rs:545-613`.)
+  (Sources: normalizer `lib.rs:110-114`; keys `lib.rs:117-121,336-337`;
+  TTL `lib.rs:7`; core `lib.rs:346-407`.)
 - Only successes are cached (a successful search with zero hits counts).
   400/404/500 responses are `no-store` and written to neither cache.
   KV failures degrade to plain DB reads; a missing `MB_CACHE` binding
   disables KV, a missing/unreachable `MB_DB` or a deadline expiry yields
   the retryable `503` (staged `connect`/`timeout`, never cached).
-  (Sources: success-only envelope `lib.rs:398-422`; KV degrade/no-op
-  `lib.rs:772-805`; `repo_error_response` maps repository stages to
+  (Sources: success-only envelope `lib.rs:225-243`; KV degrade/no-op
+  `lib.rs:531-561`; `repo_error_response` maps repository stages to
   503/500 and `src/api_error.rs` registers both codes.)
 - Cached bodies must stay compatible with the fresh DTOs or they are
   treated as misses and fall through to the repository. Numeric optionals
@@ -144,20 +144,20 @@ Hyperdrive-only reads `lib.rs:816-895`.)
   lookup cache keys remain environment-independent. When public R2 hosts are
   activated and URLs become environment-specific, include the environment in
   lookup cache keys before rewriting `caa_url`.
-  (Sources: `caa_url` read through unchanged `lib.rs:909-916`; rewrite
-  helper unused by responses `lib.rs:82-90`; env-free keys `lib.rs:244-252,531-536`.)
+  (Sources: `caa_url` read through unchanged `lib.rs:640-641`; rewrite
+  helper unused by responses `lib.rs:20-23`; env-free keys `lib.rs:117-121,336-337`.)
 - Cover art bytes are intended for the per-environment R2 art buckets
   (`nntunev2-art-staging` / `nntunev2-art-prod`, `docs/ops.md` inventory;
   key form `art/{hh}/{hh}/{sha}-{size}` per `docs/cache-policy.md:17` and
   the `caa_url_for_art` helper doc example `art/ab/cd/<sha>-500`
-  `lib.rs:82-89`; ADR 0003 shows `art/{hh}/{hh}/{sha}` without the
+  `lib.rs:20-23`; ADR 0003 shows `art/{hh}/{hh}/{sha}` without the
   `-{size}` suffix, original only at launch). Public release `caa_url`
   generation remains deferred until bucket bindings and public hosts are
   activated; this worker never proxies full images inline.
-  (Sources: buckets `workers/mb/src/lib.rs:62-66`;
-  `workers/mb/wrangler.toml:53-58,75-77,100-102`;
+  (Sources: buckets `workers/mb/src/lib.rs:14`;
+  `workers/mb/wrangler.toml:23,36-38,61`;
   `docs/ops.md:63-64,330,373`;
-  `docs/adr/0003-cache-scope.md:69-77`; JSON-only routes `lib.rs:1132-1159`.)
+  `docs/adr/0003-cache-scope.md:69-77`; JSON-only routes `lib.rs:774-793`.)
 
 ## Search access path
 
@@ -214,12 +214,12 @@ non-negative latest sequence is an `empty_ledger` breach, not a pass: with
 no applied packet there is no baseline, and a total stall must not read as
 healthy.
 (Sources: per-packet rule `docs/adr/0007-mb-mirror.md:24-26`; lag check
-`workers/mb/src/replication.rs:186-194` (`>` so exactly 7200 passes);
-gap enumeration `replication.rs:205-274`; pending in-budget
-`replication.rs:231-242`; conflict rejection and sticky pin
-`replication.rs:42-47,76-89`, ordered accessor `replication.rs:133-140`,
-conflict breach `replication.rs:218-224`; 10,000 cap `replication.rs:8-21,288-326`;
-empty ledger `replication.rs:196-204`; ledger schema
+`workers/mb/src/replication.rs:181` (`>` so exactly 7200 passes);
+gap enumeration `replication.rs:149-213`; pending in-budget
+`replication.rs:175-186`; conflict rejection and sticky pin
+`replication.rs:28-29,47-60`, ordered accessor `replication.rs:100-106`,
+conflict breach `replication.rs:162-168`; 10,000 cap `replication.rs:4-12,227-263`;
+empty ledger `replication.rs:142-148`; ledger schema
 `migrations/0017_mb_replication_packet_ledger.sql:3-14` versus the
 single-row snapshot `migrations/0001_mb_mirror.sql:57-66`.)
 
@@ -240,9 +240,9 @@ runner exists yet: a scheduled runner must call `evaluate`, emit
 non-zero. This crate only provides the evaluation. The durable
 ledger schema is `migrations/0017_mb_replication_packet_ledger.sql`; packet
 application remains the separate replication-applier responsibility.
-(Sources: event/log builder `workers/mb/src/replication.rs:335-411`;
-report `replication.rs:133-144,276-284`; metric name `replication.rs:20-21`;
-log cap `replication.rs:14-19`.)
+(Sources: event/log builder `workers/mb/src/replication.rs:272-341`;
+report `replication.rs:100-108,215-223`; metric name `replication.rs:11-12`;
+log cap `replication.rs:6-10`.)
 
 ## Terms
 

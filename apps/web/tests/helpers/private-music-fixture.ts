@@ -3,7 +3,6 @@ import { test as base, expect, type Page, type Route } from '@playwright/test';
 import { preview, type Connect } from 'vite';
 import { PRIVATE_MUSIC } from '../../../../e2e/helpers/private-music-journey.js';
 
-// Loopback HTTP uses a fixture-only cookie. The staged runner sends the real cookie over HTTPS.
 export const fixtureCookie = 'private_music_fixture_session';
 export function hasFixtureSession(cookie: string | null, account: string) {
 	return cookie?.split('; ').includes(`${fixtureCookie}=${account}`) ?? false;
@@ -38,7 +37,6 @@ export const test = base.extend<{ origin: string; privateMediaMiddleware?: Conne
 	serviceWorkers: 'block',
 	privateMediaMiddleware: undefined,
 	origin: async ({ privateMediaMiddleware }, use) => {
-		// Serve the existing browser-fixtures build with the runtime arm set only here.
 		const previous = process.env['PUBLIC_BROWSER_PLAYBACK'];
 		process.env['PUBLIC_BROWSER_PLAYBACK'] = '1';
 		const server = await preview({
@@ -62,15 +60,21 @@ export const test = base.extend<{ origin: string; privateMediaMiddleware?: Conne
 	}
 });
 
-// The private listening access check refuses new grants with this response.
+export function pinEndOfTrackAdvance(page: Page) {
+	return page.addInitScript(() => { (globalThis as { __nntuneEarlyTransition?: boolean }).__nntuneEarlyTransition = false; });
+}
+
 export const privateListeningRefusal = { code: 'forbidden', message: 'private listening access required', retryable: false };
 
+export function queuedPlayName(title: string) {
+	return new RegExp(`^Play ${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( — |$)`);
+}
+
 export async function playQueuedTrack(page: Page, origin: string, title: string) {
-	await page.getByTestId(PRIVATE_MUSIC.player.queueItem)
-		.getByRole('button', { name: `More actions for ${title}`, exact: true }).click();
+	const play = page.getByTestId(PRIVATE_MUSIC.player.queueItem).getByRole('button', { name: queuedPlayName(title) });
 	const [response] = await Promise.all([
 		page.waitForResponse(origin + PRIVATE_MUSIC.player.plays),
-		page.getByRole('menuitem', { name: 'Play now', exact: true }).click()
+		play.click()
 	]);
 	return response;
 }
@@ -81,7 +85,6 @@ export function expectPlaybackRefusal(page: Page) {
 }
 
 export function observeMediaSources(page: Page) {
-	// Capture transient src assignments as well as sources that make a media request.
 	return page.evaluateHandle(() => {
 		const seen = new Set<string>();
 		const selector = 'audio[src], audio source[src]';

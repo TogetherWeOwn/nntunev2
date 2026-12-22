@@ -1,5 +1,3 @@
-//! Stream the exact completed versions into the authenticated inventory verifier.
-
 use std::{io, time::SystemTime};
 
 use nntune_core::digest_readback::{
@@ -18,7 +16,6 @@ use crate::multipart::readback_inventory::{
 };
 
 impl S3CompletionSender {
-    /// Stream only the exact completed version from the authorized provider.
     pub async fn enroll_programmatic(
         &self,
         completed: &CompletedVersionedMedia,
@@ -62,8 +59,6 @@ impl S3CompletionSender {
         .await
     }
 
-    /// Authenticate a complete inventory from the authorized session using
-    /// one absolute deadline for every version and its entire response body.
     pub async fn verify_readback<'inventory, 'receipts>(
         &self,
         inventory: &'inventory CompletedReadbackInventory<'receipts>,
@@ -83,8 +78,6 @@ impl S3CompletionSender {
             .await
     }
 
-    // The inventory verifier has already checked the canonical media and page
-    // keys against the authorized envelope and sealer manifest.
     async fn open_readback(
         &self,
         bucket: &str,
@@ -131,7 +124,7 @@ impl S3CompletionSender {
                 status: response.status(),
                 content_length: content_length(&headers)?,
                 has_content_range: headers.has("content-range").map_err(|_| ())?,
-                has_content_encoding: false, // fetch_response refuses content encoding.
+                has_content_encoding: false,
                 body: WorkerReadbackBody {
                     deadline,
                     reader,
@@ -157,8 +150,6 @@ fn transport_error() -> io::Error {
 struct WorkerReadbackBody {
     deadline: RequestDeadline,
     reader: Option<ReadableStreamDefaultReader>,
-    // Keep a view of at most one JS chunk. Copy only what the verifier asked
-    // for into WASM, including its final probe for unexpected trailing bytes.
     pending: Option<Uint8Array>,
 }
 

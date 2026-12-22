@@ -1,26 +1,3 @@
-// Acceptance tests for the production smoke checker (bin/smoke.mjs):
-// bounded response reads and secret-safe diagnostics.
-//
-// Run with `node --test bin/test-smoke-acceptance.mjs` (node builtins
-// only, no install, no network beyond a loopback fixture server).
-// Never point these tests at staging or production.
-//
-// Acceptance contract pinned here (the implementation must meet it):
-// - JSON probes accept at most 16 KiB of body bytes; HTML probes at
-//   most 1 MiB. The ceiling applies to streamed bytes actually read,
-//   including chunked replies with no Content-Length; a body of
-//   exactly the ceiling still passes, one byte over fails the route.
-// - On overflow the checker stops consuming and cancels/releases the
-//   response reader instead of reading the body to the end.
-// - One deadline (timeoutMs) covers headers plus body consumption;
-//   it is not refreshed per chunk.
-// - Diagnostics are fixed route/category/status text only. Arbitrary
-//   response keys, response values, exception messages and raw CLI
-//   arguments never reach the log sink, stdout or stderr.
-// - Existing behavior is retained: exact key shapes, ok/build-SHA
-//   checks, manual redirects (a redirect is a failure), single
-//   attempt per route, version-override header on every probe,
-//   expected-SHA equality, exit 0/1/2 (pass/probe-fail/usage).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -35,16 +12,13 @@ const JSON_CAP = 16 * 1024;
 const HTML_CAP = 1024 * 1024;
 const GOOD_SHA = "a".repeat(40);
 
-// Synthetic sentinels only. A single substring check for "SENTINEL"
-// catches every leak shape below (token, email, URL/query, embedded
-// newline/control characters, raw CLI arguments).
 const SENTINEL_TOKEN = "SENTINEL-TOKEN-7f3a";
 const SENTINEL_EMAIL = "SENTINEL-user@example.invalid";
 const SENTINEL_URL = "https://SENTINEL-host.example.invalid/x?key=SENTINEL-QUERY";
 const SENTINEL_NEWLINE = "SENTINEL-LINE1\nSENTINEL-LINE2";
 const SENTINEL_CTRL = "SENTINEL-CTRL\u0007END";
 
-const HTML_MARKERS = "NNTune Get started sign up plan pricing Sign in";
+const HTML_MARKERS = "NNTune Get started sign up Sign in";
 
 function happyBody(path) {
   if (path === "/api/health") return { type: "json", body: { ok: true, version: "1" } };
@@ -53,15 +27,11 @@ function happyBody(path) {
   return { type: "text", body: `<html><body>${HTML_MARKERS}</body></html>` };
 }
 
-// Start a loopback fixture server. `routes` maps a path to a handler
-// (req, res) => void overriding the happy default for that path.
-// Records every hit (path + headers) for single-attempt and
-// version-override assertions.
 async function withFixture(routes, fn) {
   const hits = [];
   const server = createServer((req, res) => {
     const path = new URL(req.url, "http://127.0.0.1").pathname;
-    hits.push({ path, headers: req.headers });
+    hits.push({ path, method: req.method, headers: req.headers });
     const override = routes[path];
     if (override) {
       override(req, res);
@@ -98,8 +68,6 @@ function assertNoSentinel(text, label) {
 
 function assertNoSentinelInLines(lines, label) {
   for (const line of lines) assertNoSentinel(line, label);
-  // One log call must be one printable line: no embedded newline or
-  // control characters smuggled in from an untrusted value.
   for (const line of lines) {
     assert.ok(!/[\u0000-\u001f\u007f]/.test(line), `${label} log line carries control characters`);
   }
@@ -163,8 +131,6 @@ describe("bounded response reads", () => {
         "/api/ready": (req, res) => {
           res.writeHead(200, { "content-type": "application/json" });
           res.write(core);
-          // Trailing whitespace is valid JSON padding; only the byte
-          // ceiling can reject this body.
           for (let sent = core.length; sent < JSON_CAP + 4096; sent += 4096) res.write(" ".repeat(4096));
           res.end();
         },
@@ -215,7 +181,7 @@ describe("bounded response reads", () => {
   it("fails an HTML body over the ceiling sent chunked, marker first", async () => {
     await withFixture(
       {
-        "/pricing": (req, res) => {
+        "/login": (req, res) => {
           res.writeHead(200, { "content-type": "text/html" });
           res.write(HTML_MARKERS);
           for (let sent = HTML_MARKERS.length; sent < HTML_CAP + 65536; sent += 65536) {
@@ -234,7 +200,7 @@ describe("bounded response reads", () => {
 
   it("cancels the reader on overflow instead of consuming the whole stream", async () => {
     const CHUNK = 64 * 1024;
-    const MAX_PULLS = 512; // 32 MiB offered if fully consumed
+    const MAX_PULLS = 512;
     let pulls = 0;
     let cancelled = false;
     const stream = new ReadableStream({
@@ -376,7 +342,7 @@ describe("secret-safe diagnostics", () => {
     try {
       const { lines, log } = captureLog();
       const failures = await smoke("http://127.0.0.1:9", { log, timeoutMs: 2_000 });
-      assert.ok(failures >= 7, "every route must fail when fetch throws");
+      assert.ok(failures >= 6, "every route must fail when fetch throws");
       assertNoSentinelInLines(lines, "exception-message");
       for (const path of ["/api/health", "/api/ready", "/api/build", "/", "/login"]) {
         assert.ok(lines.some((l) => l.includes(path)), `diagnostic must name ${path}`);
@@ -409,8 +375,9 @@ describe("retained contract", () => {
       const { lines, log } = captureLog();
       const failures = await smoke(base, { log, timeoutMs: 2_000, expectedSha: GOOD_SHA });
       assert.equal(failures, 0, lines.join("\n"));
-      assert.equal(hits.length, 7, "single attempt: exactly one hit per route");
-      assert.equal(new Set(hits.map((h) => h.path)).size, 7);
+      assert.equal(hits.length, 6, "single attempt: exactly one hit per route");
+      assert.equal(new Set(hits.map((h) => h.path)).size, 6);
+      assert.deepEqual(new Set(hits.map((h) => h.method)), new Set(["GET"]), "production probes are GET-only");
     });
   });
 
@@ -420,7 +387,7 @@ describe("retained contract", () => {
       const { log } = captureLog();
       const failures = await smoke(base, { log, timeoutMs: 2_000, versionOverride: override });
       assert.equal(failures, 0);
-      assert.equal(hits.length, 7);
+      assert.equal(hits.length, 6);
       for (const hit of hits) {
         assert.equal(
           hit.headers["cloudflare-workers-version-overrides"],
@@ -515,8 +482,6 @@ describe("retained contract", () => {
 });
 
 describe("HTTP response guards", () => {
-  // Otherwise valid bodies isolate the status guard from parsing,
-  // exact-shape and HTML-marker checks. Every other route stays happy.
   for (const { kind, path, type, body } of [
     { kind: "JSON", path: "/api/health", type: "application/json", body: '{"ok":true,"version":"1"}' },
     { kind: "HTML", path: "/login", type: "text/html", body: "<html><body>Sign in</body></html>" },
@@ -534,16 +499,13 @@ describe("HTTP response guards", () => {
           const failures = await smoke(base, { log, timeoutMs: 2_000 });
           assert.equal(failures, 1, `only ${path}'s HTTP 500 must fail: ${lines.join("\n")}`);
           assert.ok(!lines.some((l) => l.startsWith("smoke ok")), lines.join("\n"));
-          assert.equal(hits.length, 7, "every route must still be attempted once");
-          assert.equal(new Set(hits.map((h) => h.path)).size, 7);
+          assert.equal(hits.length, 6, "every route must still be attempted once");
+          assert.equal(new Set(hits.map((h) => h.path)).size, 6);
         },
       );
     });
   }
 
-  // These aliases would pass their original routes' content checks if
-  // followed. A redirect to another probe route can fail for the wrong
-  // shape even when manual redirect handling has regressed.
   for (const { kind, path, alias, type, body } of [
     {
       kind: "JSON",
@@ -579,8 +541,8 @@ describe("HTTP response guards", () => {
           assert.equal(hits.filter((h) => h.path === alias).length, 0, `${alias} must never be fetched`);
           assert.equal(failures, 1, `only ${path}'s redirect must fail: ${lines.join("\n")}`);
           assert.ok(!lines.some((l) => l.startsWith("smoke ok")), lines.join("\n"));
-          assert.equal(hits.length, 7, "every original route must still be attempted once");
-          assert.equal(new Set(hits.map((h) => h.path)).size, 7);
+          assert.equal(hits.length, 6, "every original route must still be attempted once");
+          assert.equal(new Set(hits.map((h) => h.path)).size, 6);
         },
       );
     });
@@ -600,8 +562,8 @@ describe("HTTP response guards", () => {
         const failures = await smoke(base, { log, timeoutMs: 2_000 });
         assert.equal(failures, 1, `only /login's missing marker must fail: ${lines.join("\n")}`);
         assert.ok(!lines.some((l) => l.startsWith("smoke ok")), lines.join("\n"));
-        assert.equal(hits.length, 7, "every route must still be attempted once");
-        assert.equal(new Set(hits.map((h) => h.path)).size, 7);
+        assert.equal(hits.length, 6, "every route must still be attempted once");
+        assert.equal(new Set(hits.map((h) => h.path)).size, 6);
       },
     );
   });

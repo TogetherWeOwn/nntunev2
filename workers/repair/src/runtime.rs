@@ -1,16 +1,3 @@
-//! Workers runtime (wasm32): the no-route repair Worker and its
-//! per-job Container Durable Object.
-//!
-//! - The Worker's `fetch` exists only for the ingest service binding
-//!   (`workers_dev = false`, no routes): it validates the request and
-//!   forwards it to the Durable Object named by `job_id`, so one job's
-//!   rounds serialise behind one object.
-//! - The Durable Object owns the Container for that job. It streams
-//!   staged inputs from `INGEST_SCRATCH` into the Container, runs one
-//!   repair, streams outputs back, and writes `out/result.json` last
-//!   (the idempotency marker). The Container itself holds no
-//!   credentials and is started with internet access disabled.
-
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -29,35 +16,12 @@ use crate::contract::{
     FileRole, Plan, RepairRequest, RepairStatus, MAX_REQUEST_BYTES, MAX_RESULT_BYTES,
 };
 
-/// Durable Object binding + class fronting the Container.
 pub const DO_BINDING: &str = "REPAIR_JOBS";
-/// R2 binding for the per-environment ingest scratch bucket.
 pub const SCRATCH_BINDING: &str = "INGEST_SCRATCH";
-/// The Container server's port (`containers/repair`).
 const CONTAINER_PORT: u16 = 8080;
-/// Container cold-start budget: poll `/health` every 500 ms.
 const HEALTH_ATTEMPTS: u32 = 60;
-/// Longest one Container fetch may take, headers plus body sharing one
-/// cancellable deadline. `stage_input` and the `/health` + `/cleanup`
-/// exchanges arm from this constant (size-scaled atop the base where a
-/// request or reply body streams); `/repair` runs par2 synchronously
-/// under the Container's 120 s budget so it arms from
-/// `CONTAINER_REPAIR_DEADLINE_MS` instead (same `*_MS: u64` shape as the
-/// sibling ingest MB deadline).
 const CONTAINER_FETCH_DEADLINE_MS: u64 = 10_000;
-/// `/repair` deadline: the Container defaults to `MAX_TIMEOUT_SECS = 120`
-/// (`containers/repair/src/lib.rs`) and the Worker never sets
-/// `timeout_secs`, so a legitimate repair may take up to 120 s before
-/// headers arrive; 30 s covers the small result-body read and scheduling
-/// margin while still failing a hung Container.
 const CONTAINER_REPAIR_DEADLINE_MS: u64 = 150_000;
-/// Total front-to-DO cutoff: 150 s for the child repair exchange plus 450 s
-/// shared by manifest/result reads, health, input staging, output relay,
-/// result-marker write and cleanup. This is a cutoff, not the sum of all
-/// per-file allowances: slow/large resource-permitted rounds can exceed it.
-/// Ingest waits 660 s (below its enclosing 900 s queue invocation contract),
-/// leaving 60 s to forward this hop's verdict. Serial batch admission remains
-/// a separate consumer-activation gate. See README.md for staging/health bounds.
 const DO_REPAIR_DEADLINE_MS: u64 = 600_000;
 
 fn json_response(status: u16, body: Vec<u8>) -> WorkerResult<Response> {
@@ -75,7 +39,6 @@ fn fault_response(fault: &ApiFault) -> WorkerResult<Response> {
     )
 }
 
-/// Read a request body with a hard cap (streamed, never unbounded).
 async fn read_capped(req: &mut Request, cap: usize) -> Result<Vec<u8>, ApiFault> {
     let mut stream = req
         .stream()
@@ -119,8 +82,6 @@ async fn read_response_capped(response: &mut Response, cap: usize) -> Result<Vec
     Ok(body)
 }
 
-/// The Worker's only route. Reachable in production solely through the
-/// ingest `REPAIR_CONTAINER` service binding.
 #[event(fetch)]
 async fn fetch(mut req: Request, env: Env, _ctx: Context) -> WorkerResult<Response> {
     if req.method() != Method::Post || req.path() != "/repair" {
@@ -162,9 +123,6 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> WorkerResult<Respon
             console_log!("repair DO call failed job={}", parsed.job_id);
         })?;
         let status = response.status_code();
-        // The shared reader preserves Empty and materialised bodies, checking
-        // the length BEFORE cloning. It runs inside this timed fetch future.
-        // Streamed bodies instead drain chunk-by-chunk in the settlement.
         let stream = match response.body() {
             ResponseBody::Empty | ResponseBody::Body(_) => {
                 let read = read_response_capped(&mut response, MAX_RESULT_BYTES);
@@ -188,7 +146,6 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> WorkerResult<Respon
     }
 }
 
-/// One Container per ingest job. Rounds for the job serialise here.
 #[durable_object(fetch)]
 pub struct RepairContainer {
     state: State,
@@ -217,8 +174,6 @@ impl DurableObject for RepairContainer {
             Ok(parsed) => parsed,
             Err(fault) => return fault_response(&fault),
         };
-        // The object is addressed by job_id; refuse envelopes for any
-        // other job so one job can never drive another's Container.
         if self.state.id().name().as_deref() != Some(parsed.job_id.as_str()) {
             return fault_response(&ApiFault::invalid());
         }
@@ -237,10 +192,6 @@ impl RepairContainer {
             .map_err(|_| ApiFault::new(503, "scratch_unavailable"))?;
         let prefix = &req.scratch_prefix;
 
-        // Read the manifest first: idempotency is keyed on it. A
-        // stored result only short-circuits when it was produced
-        // from exactly this manifest (a redrive reuses the round
-        // number with freshly staged inputs).
         let manifest_bytes = read_object_capped(
             &bucket,
             &manifest_key(prefix),
@@ -266,15 +217,6 @@ impl RepairContainer {
 
         let container = self.container_port().await?;
         if stale_generation {
-            // Order matters: clean the Container, then delete the
-            // stale R2 result, then stage and run. The Container still
-            // holds the previous generation's request/result for this
-            // (job, round); clear it before staging or it rightly
-            // 409s the new manifest. Deleting the stale R2 marker
-            // right after means a retry inside this new generation
-            // plans as `Run` (no stored result) and the Container
-            // replays its own finished result instead of being
-            // cleaned again and paid for twice.
             let cleanup =
                 serde_json::to_vec(&serde_json::json!({"job_id": req.job_id, "round": req.round}))
                     .unwrap_or_default();
@@ -289,8 +231,6 @@ impl RepairContainer {
                 .map_err(|_| ApiFault::new(503, "scratch_unavailable"))?;
         }
 
-        // Stage inputs. Data files with size 0 are missing targets the
-        // Container recreates from recovery blocks; they have no input.
         for file in &manifest.files {
             if file.role == FileRole::Data && file.size == 0 {
                 continue;
@@ -308,8 +248,6 @@ impl RepairContainer {
                 return Err(ApiFault::new(status, code));
             }
         };
-        // Stamp the inputs this verdict belongs to before it becomes
-        // the idempotency marker in `out/result.json`.
         result.manifest_digest = digest;
 
         if result.status == RepairStatus::Repaired {
@@ -319,9 +257,6 @@ impl RepairContainer {
             }
         }
 
-        // The result marker lands only after every output is durable.
-        // The full document stays in scratch; ingest gets the small
-        // status reply (see `ingest_reply_body`).
         let result_body =
             serde_json::to_vec(&result).map_err(|_| ApiFault::new(500, "repair_unavailable"))?;
         bucket
@@ -331,8 +266,6 @@ impl RepairContainer {
             .map_err(|_| ApiFault::new(503, "scratch_unavailable"))?;
         let reply_body = ingest_reply_body(&result);
 
-        // Free the Container's disk for the next round; failure here is
-        // not fatal (the Container is per-job and ephemeral).
         let cleanup =
             serde_json::to_vec(&serde_json::json!({"job_id": req.job_id, "round": req.round}))
                 .unwrap_or_default();
@@ -351,8 +284,6 @@ impl RepairContainer {
         Ok(reply_body)
     }
 
-    /// Start the Container if needed (internet disabled: it needs no
-    /// egress and must never become one) and wait for `/health`.
     async fn container_port(&self) -> Result<Fetcher, ApiFault> {
         let container = self
             .state
@@ -377,9 +308,6 @@ impl RepairContainer {
         Err(ApiFault::new(502, "container_unavailable"))
     }
 
-    /// Stream one staged R2 object into the Container. The body rides
-    /// as the object's own readable stream with an explicit length;
-    /// the Container accepts fixed-length and chunked bodies.
     async fn stage_input(
         &self,
         bucket: &Bucket,
@@ -435,8 +363,6 @@ impl RepairContainer {
         let mut fetch = Box::pin(container.fetch_request(request));
         let response = std::future::poll_fn(|cx| {
             use std::task::Poll;
-            // Deadline first: an already-fired deadline aborts even when
-            // headers are also ready.
             if std::future::Future::poll(deadline.as_mut(), cx).is_ready() {
                 return Poll::Ready(None);
             }
@@ -451,14 +377,6 @@ impl RepairContainer {
             Some(Err(_)) | None => return Err(ApiFault::new(502, "container_unavailable")),
         };
         let status = response.status_code();
-        // The PUT reply carries no verdict beyond its status: cancel the
-        // body instead of collecting bytes that are never read, so a
-        // misbehaving container cannot make us buffer an unbounded reply
-        // or stall the round until a discarded body arrives. Expiry
-        // already failed the fetch above as 502 container_unavailable;
-        // the known status below keeps its mapping (a stored 201 stays
-        // success, 400/413 stay terminal) instead of becoming a
-        // retryable 502.
         drop(deadline);
         if let ResponseBody::Stream(stream) = response.body() {
             let _ = stream.cancel();
@@ -484,20 +402,12 @@ impl RepairContainer {
             "http://container/jobs/{}/r{}/out/{}",
             req.job_id, req.round, output.key
         );
-        // One cancellable deadline spans the output fetch plus the R2 put
-        // that relays it, armed before the fetch is issued (same shape as
-        // `stage_input` above). The total scales with `output.size` atop
-        // the 10 s base (~1 MB/s floor) so a large healthy output does
-        // not expire mid-stream. Dropping the pinned `Delay` releases its
-        // timer, and every return below drops it.
         let budget_ms =
             CONTAINER_FETCH_DEADLINE_MS.saturating_add(output.size.saturating_div(1024));
         let mut deadline = Box::pin(Delay::from(Duration::from_millis(budget_ms)));
         let mut fetch = Box::pin(container.fetch(url, None));
         let response = std::future::poll_fn(|cx| {
             use std::task::Poll;
-            // Deadline first: an already-fired deadline aborts even when
-            // headers are also ready.
             if std::future::Future::poll(deadline.as_mut(), cx).is_ready() {
                 return Poll::Ready(None);
             }
@@ -517,10 +427,6 @@ impl RepairContainer {
         let stream = response
             .stream()
             .map_err(|_| ApiFault::new(502, "container_unavailable"))?;
-        // Reuse the same deadline for the put: partial progress never
-        // re-arms it, so fetch plus put share one total budget. Expiry
-        // fails as the existing 502 container_unavailable; an R2
-        // transport error keeps the existing 503 scratch_unavailable.
         let mut put = Box::pin(
             bucket
                 .put(
@@ -549,7 +455,6 @@ impl RepairContainer {
     }
 }
 
-/// One small JSON exchange with the Container.
 async fn container_json(
     port: &Fetcher,
     method: Method,
@@ -565,15 +470,6 @@ async fn container_json(
     }
     let request = Request::new_with_init(&format!("http://container{path}"), &init)
         .map_err(|_| container_unavailable_fault())?;
-    // One cancellable deadline spans headers plus the body read, armed
-    // before the fetch is issued so slow headers count against the same
-    // budget as a stalled body (same shape as `stage_input` above and
-    // the ingest pool-stub deadline). `/repair` runs par2 synchronously
-    // under the Container's 120 s budget, so it arms the longer repair
-    // deadline while `/health` and `/cleanup` keep the 10 s base.
-    // Dropping the pinned `Delay` releases its timer, and every return
-    // below drops it: expiry, transport failure, and success all release
-    // the timer.
     let budget_ms = if path == "/repair" {
         CONTAINER_REPAIR_DEADLINE_MS
     } else {
@@ -583,8 +479,6 @@ async fn container_json(
     let mut fetch = Box::pin(port.fetch_request(request));
     let response = std::future::poll_fn(|cx| {
         use std::task::Poll;
-        // Deadline first: an already-fired deadline aborts even when
-        // headers are also ready.
         if std::future::Future::poll(deadline.as_mut(), cx).is_ready() {
             return Poll::Ready(None);
         }
@@ -599,16 +493,6 @@ async fn container_json(
         Some(Err(_)) | None => return Err(ApiFault::new(502, "container_unavailable")),
     };
     let status = response.status_code();
-    // Cap while streaming under the same deadline: the Container-chosen
-    // reply to /health, /repair or /cleanup must abort at
-    // MAX_RESULT_BYTES instead of being buffered whole before rejection.
-    // `read_response_capped` streams via `push_chunk_capped`
-    // (check-before-extend, never retaining the excess) and handles the
-    // already-materialised cases check-before-clone; partial progress
-    // never re-arms the deadline, so headers plus body share one total
-    // budget. A read still incomplete at expiry fails the whole exchange
-    // as the existing 502 container_unavailable, and every return below
-    // drops the timer.
     let mut read = Box::pin(read_response_capped(&mut response, MAX_RESULT_BYTES));
     let bytes = std::future::poll_fn(|cx| {
         use std::task::Poll;
@@ -629,8 +513,6 @@ async fn container_json(
     Ok((status, bytes))
 }
 
-/// Read one small scratch object (manifest/result) with a size cap
-/// checked against R2 metadata and enforced on the body stream.
 async fn read_object_capped(
     bucket: &Bucket,
     key: &str,

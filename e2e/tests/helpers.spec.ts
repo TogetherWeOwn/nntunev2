@@ -43,10 +43,6 @@ import {
   signupInlineErrorMessage,
 } from '../helpers/accounts.js';
 
-// Helper self-tests (pure functions only): no browser page, no staging.
-// These run on every PR via e2e-lint AND inside the staging suite, pinning
-// the fail-closed behavior — half-set Access secrets, non-https targets and
-// Access-wall responses must never pass silent.
 test('catalogue Library requires the wire shape for each publication mode', () => {
   const published = [{ id: 'synthetic-track', release_mbid: '11111111-1111-4111-8111-111111111111',
     title: 'Fixture track', release: 'Fixture release', artist: 'Fixture artist' }];
@@ -327,9 +323,6 @@ test.describe('isAccessWall / assertAccessWall (anonymous denial)', () => {
   });
 
   test('a generic Cloudflare challenge without Access markers is NOT an Access denial', () => {
-    // Regression pin: `cf-mitigated` / `cf_clearance` are generic
-    // edge-challenge markers, not Access-specific. A 403 carrying only
-    // them must not pass as proof of Access enforcement.
     const probe = {
       status: 403,
       headers: { 'cf-mitigated': 'challenge' },
@@ -343,9 +336,6 @@ test.describe('isAccessWall / assertAccessWall (anonymous denial)', () => {
   });
 
   test('an app 403 whose header VALUE mentions Access is NOT an Access denial', () => {
-    // Regression pin: markers match header names only. An ordinary app 403
-    // echoing `CF-Access-Client-Id` in a header value (e.g. CORS
-    // allow-headers) must not pass as proof of Access enforcement.
     const probe = {
       status: 403,
       headers: { 'access-control-allow-headers': 'CF-Access-Client-Id' },
@@ -359,9 +349,6 @@ test.describe('isAccessWall / assertAccessWall (anonymous denial)', () => {
   });
 
   test('a generic 403 title without an Access marker is NOT an Access denial', () => {
-    // Regression pin: a generic `<title>Access denied...` page proves
-    // nothing about Cloudflare Access. Only an explicit `Cloudflare
-    // Access` marker passes as proof of enforcement.
     const probe = {
       status: 403,
       headers: { 'content-type': 'text/html' },
@@ -388,9 +375,6 @@ test.describe('isAccessWall / assertAccessWall (anonymous denial)', () => {
     ).toThrow(/expected Cloudflare Access denial/);
   });
   test('isAccessWall agrees with assertNoAccessWall on the shared fixtures', () => {
-    // Cross-predicate pin from main #188: the same fixtures must read as the
-    // wall under both directions of the check, using the hardened
-    // header-names-only predicate (generic edge markers alone never count).
     const appShell200 = {
       status: 200,
       headers: { 'content-type': 'text/html' },
@@ -437,8 +421,6 @@ test.describe('anonymousApiGet (isolated, credential-free, no-follow)', () => {
     const origin = `http://127.0.0.1:${port}`;
 
     try {
-      // Even with a complete pair and seam token in the environment, the
-      // anonymous probe must attach none of them.
       await withEnvAsync(
         { ...dummyAccessPair, QA_AUTH_TOKEN: 'dummy-qa-token-anon-probe' },
         async () => {
@@ -446,8 +428,6 @@ test.describe('anonymousApiGet (isolated, credential-free, no-follow)', () => {
           expect(walled.status).toBe(403);
           expect(() => assertAccessWall(walled, 'health-anonymous')).not.toThrow();
 
-          // Returned as the 302 itself: a followed Access login could not
-          // surface as this probe.
           const redir = await anonymousApiGet(`${origin}/redir-access`, 'ready-anonymous');
           expect(redir.status).toBe(302);
           expect(() => assertAccessWall(redir, 'ready-anonymous')).not.toThrow();
@@ -540,9 +520,6 @@ test.describe('anonymousApiOptions (isolated, CORS headers only, no-follow)', ()
 });
 
 test.describe('anonymousGet (no credentials, no follow)', () => {
-  // The anonymous probe must send NO header material even when the QA Access
-  // pair is present in the environment, and must return a 3xx as-is (never
-  // follow it) so the caller can classify the wall response itself.
   test('sends no Access/Authorization/Cookie headers and returns the 302 unfollowed', async ({
     request,
   }) => {
@@ -782,9 +759,6 @@ test.describe('isAuthStartRequest (QA bearer scope gate, TWO-434)', () => {
 });
 
 test.describe('applyAccountToPage QA bearer scope (browser)', () => {
-  // Real Chromium check: an anonymous page sends the QA bearer on auth-start
-  // POSTs only, never on navigation or other API routes; a session page
-  // keeps its own bearer everywhere and never sends the QA token.
   test('anonymous page carries the QA bearer on auth-start POSTs only', async () => {
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
     try {
@@ -857,13 +831,7 @@ test.describe('applyAccountToPage QA bearer scope (browser)', () => {
 });
 
 test.describe('applyAccountToPage redirect scope (browser)', () => {
-  // Real Chromium repro for the redirect leak: staging answers /redir with a
-  // 302 to a foreign origin. route.continue({ headers }) keeps the headers on
-  // the automatic follow; fetch(maxRedirects: 0) + fulfill must not.
   test('staging 302 to a foreign origin carries no credentials', async () => {
-    // Launch manually (not via the browser fixture) so containers without
-    // system browser libs skip with notice instead of failing setup; CI
-    // installs --with-deps so this runs for real there.
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
     try {
       browser = await chromium.launch();
@@ -928,13 +896,11 @@ test.describe('applyAccountToPage redirect scope (browser)', () => {
         },
       );
 
-      // Sanity: staging itself received the credentials (the test attached them).
       expect(stagingHits.length).toBeGreaterThan(0);
       const staged = JSON.stringify(stagingHits);
       expect(staged).toContain(markerSecret);
       expect(staged).toContain(markerSession);
 
-      // The foreign origin after the redirect must see neither header.
       expect(foreignHits.length).toBeGreaterThan(0);
       for (const headers of foreignHits) {
         expect(headers['cf-access-client-id']).toBeUndefined();
@@ -954,11 +920,6 @@ test.describe('applyAccountToPage redirect scope (browser)', () => {
 });
 
 test.describe('apiGet/apiPost/apiOptions redirect scope (no-follow)', () => {
-  // API repro for the redirect leak: Playwright's APIRequestContext follows
-  // redirects by default and forwards custom headers to the target. apiGet/
-  // apiPost/apiOptions fetch with maxRedirects: 0 so a staging 302 to another
-  // origin is returned as-is (foreign origin receives zero requests) and the
-  // 3xx fails by name instead of a bare status mismatch.
   test('credentialed 302 to a foreign origin is not followed and fails by name', async ({
     request,
   }) => {
@@ -1006,11 +967,9 @@ test.describe('apiGet/apiPost/apiOptions redirect scope (no-follow)', () => {
     const stagingOrigin = `http://127.0.0.1:${stagingPort}`;
 
     try {
-      // Sanity: a non-redirect passes through with its body.
       const ok = await apiGet(request, `${stagingOrigin}/ok`, credentialed, 'probe');
       expect(ok.status()).toBe(200);
 
-      // GET 302 must throw naming the redirect; the foreign origin sees nothing.
       await expect(
         apiGet(request, `${stagingOrigin}/redir`, credentialed, 'probe'),
         'apiGet followed a cross-origin 302 with credentials instead of failing',
@@ -1019,7 +978,6 @@ test.describe('apiGet/apiPost/apiOptions redirect scope (no-follow)', () => {
         0,
       );
 
-      // POST 302 (the seam path) behaves the same.
       await expect(
         apiPost(request, `${stagingOrigin}/submit`, credentialed, { email: 'a@b' }, 'probe'),
         'apiPost followed a cross-origin 302 with credentials instead of failing',
@@ -1028,9 +986,6 @@ test.describe('apiGet/apiPost/apiOptions redirect scope (no-follow)', () => {
         0,
       );
 
-      // OPTIONS 302 (the preflight path) behaves the same: apiOptions is the
-      // only no-follow OPTIONS wrapper, so it gets its own executed leg —
-      // removing its maxRedirects: 0 must fail here, not ride on apiGet's.
       await expect(
         apiOptions(request, `${stagingOrigin}/redir`, credentialed, 'probe'),
         'apiOptions followed a cross-origin 302 with credentials instead of failing',
@@ -1039,7 +994,6 @@ test.describe('apiGet/apiPost/apiOptions redirect scope (no-follow)', () => {
         0,
       );
 
-      // No credential value reached the foreign origin in any form.
       expect(JSON.stringify(foreignHits)).not.toContain(markerSecret);
       expect(JSON.stringify(foreignHits)).not.toContain(markerSession);
       expect(JSON.stringify(foreignHits)).not.toContain(markerId);
@@ -1065,10 +1019,6 @@ test.describe('requireApiAccount', () => {
     });
   });
 
-  // Updated expectation (account-identity contract, tests/account-identity.spec.ts):
-  // the generic QA seam token is setup-only and must NOT satisfy the
-  // account-identity guard — account-specific assertions need the minted
-  // account's own nonblank session.
   test('throws on the seam token alone (QA token cannot satisfy the guard)', () => {
     withEnv({ QA_AUTH_TOKEN: 'dummy-qa-token' }, () => {
       expect(() => requireApiAccount(null, 'meter')).toThrow(/\[meter\]/);
@@ -1255,10 +1205,6 @@ test.describe('signup path evidence label', () => {
 });
 
 test.describe('redirect location-state diagnostics (value-free)', () => {
-  // Pins the malformed/present notes from locationNote via a fake request
-  // context: a regression collapsing malformed into present (or dropping
-  // the whitespace/control guard) must fail here, and neither state may
-  // echo the header value.
   const fakeRedirect = (location?: string): APIRequestContext =>
     ({
       get: async () => ({
@@ -1289,8 +1235,6 @@ test.describe('redirect location-state diagnostics (value-free)', () => {
   });
 
   test('whitespace-bearing Location is malformed even though URL parsing would tolerate it', async () => {
-    // `new URL('/landed path', base)` percent-encodes and succeeds, so only
-    // the whitespace/control guard classifies this as malformed.
     const message = await redirectMessage('/landed path?next=sentinel-space-query');
     expect(message).toMatch(/malformed/i);
     expect(message).not.toMatch(/location present/i);
@@ -1647,9 +1591,6 @@ test.describe('plan-limit refusal verdict (offline pins)', () => {
   });
 });
 
-// Signup outcome diagnostics (offline, static pages): when neither the code
-// step nor the inline error appears, the failure must name the page state
-// and the registerStart status — never a field value.
 test.describe('signupInlineErrorMessage names the registerStart status', () => {
   test('an observed status is named', () => {
     expect(signupInlineErrorMessage({ status: 500 })).toContain('registerStart HTTP 500');
@@ -1659,9 +1600,6 @@ test.describe('signupInlineErrorMessage names the registerStart status', () => {
     expect(signupInlineErrorMessage({ status: null })).toContain('registerStart HTTP not observed');
   });
 
-  // Static pin: both public-signup helpers must assert the inline error
-  // through the formatter, so reverting either one to a constant message
-  // (losing the status on a red staging leg) fails offline.
   for (const name of ['submitPublicUiSignup', 'submitPublicUiSignupToBilling']) {
     test(`${name} asserts the inline error with the registerStart status`, () => {
       const source = readFileSync(new URL('../helpers/accounts.ts', import.meta.url), 'utf8');
@@ -1721,8 +1659,6 @@ test.describe('awaitSignupOutcome names the signup page state', () => {
   test('the registerStart observer feeds the real response status to the diagnostic', async ({
     page,
   }) => {
-    // A local page whose submit POSTs registerStart and gets a 429, like a
-    // rate-limited staging answer; the page then shows nothing.
     const server = createServer((req, res) => {
       if (req.method === 'POST' && req.url === '/v1/auth/passkey/register/start') {
         res.writeHead(429, { 'content-type': 'application/json' });
@@ -1771,13 +1707,6 @@ test.describe('awaitSignupOutcome names the signup page state', () => {
 });
 
 test.describe('real-NZB fixture resolution (offline pins)', () => {
-  // The journey ingests only the secret-held real NZB staged by the workflow
-  // at the TEST_NZB_PATH runtime path — there are no checked-in NZB fixtures
-  // to fall back to (TWO-1169 deleted them all). These pins keep the
-  // resolution pure and offline: an unset, blank or missing path resolves
-  // null and the requiring leg fails closed; only an existing file activates
-  // real-NZB mode. The resolver never reads the file — presence only, never
-  // content.
   test('unset, blank or missing path resolves null (caller fails closed)', () => {
     expect(resolveRealNzbFixture(undefined, () => true)).toBeNull();
     expect(resolveRealNzbFixture('', () => true)).toBeNull();
@@ -1821,15 +1750,8 @@ test.describe('real-NZB fixture resolution (offline pins)', () => {
 });
 
 test.describe('prepare-real-nzb script (offline pins)', () => {
-  // Executes the exact checked-in script (not a copy of its logic) against
-  // generated in-memory NZBs only — never the secret-held NZB, and never a
-  // checked-in fixture (TWO-1169 deleted them all). The script writes a
-  // single-file subset (first non-PAR2 file, verbatim, all segments) so the
-  // journey ingests one whole data file without the full release download.
   const scriptPath = fileURLToPath(new URL('../scripts/prepare-real-nzb.mjs', import.meta.url));
 
-  // Minimal generated single-file NZB: pinned fake IDs under the reserved
-  // .invalid TLD (never real content, never logged beyond counts).
   function singleFileNzb(segmentIds: string[]): string {
     const segments = segmentIds
       .map((id, index) => `<segment bytes="128" number="${index + 1}">${id}</segment>`)
@@ -1864,7 +1786,6 @@ test.describe('prepare-real-nzb script (offline pins)', () => {
       const run = runPrepare(['--input', input, '--output', out]);
       expect(run.status).toBe(0);
       expect(run.stdout).toContain('input files=1, output files=1');
-      // Counts only — never IDs, subjects, file names or segment lists.
       expect(run.stdout).not.toContain('<segment');
       expect(run.stdout).not.toContain('@pin.invalid');
       const output = readFileSync(out, 'utf8');
@@ -1912,8 +1833,6 @@ test.describe('prepare-real-nzb script (offline pins)', () => {
       expect(bareOutput).toContain('dataseg');
       expect(bareOutput).not.toContain('par2seg');
 
-      // Real NZBs serialize inner quotes as &quot; (fixtures.rs::xml_escape
-      // does the same), so the PAR2 lookahead must see past the entity.
       const escInput = join(dir, 'esc.nzb');
       const escOut = join(dir, 'esc-staging.nzb');
       writeFileSync(

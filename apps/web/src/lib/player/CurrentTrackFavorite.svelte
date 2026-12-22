@@ -12,7 +12,7 @@
 	const activateRendered: Action<HTMLButtonElement, NonNullable<typeof target>> = (button, rendered) => {
 		const listeners = new AbortController(), capture = { capture: true, signal: listeners.signal };
 		const hits = (event: Event) => event.composedPath().includes(button);
-		const pointers = new Map<string, { id: number; intent: typeof rendered }>(); // Match the originating touch or pen press.
+		const pointers = new Map<string, { id: number; intent: typeof rendered }>();
 		const takePointer = ({ pointerId, pointerType }: PointerEvent) => {
 			const press = pointers.get(pointerType);
 			if (press?.id !== pointerId) return;
@@ -50,7 +50,7 @@
 		}, capture);
 		button.addEventListener('blur', clearSpace, { signal: listeners.signal });
 		window.addEventListener('keyup', (event) => {
-			if (event.key === ' ' && space) release = setTimeout(clearSpace, 0); // Expire if the click never follows.
+			if (event.key === ' ' && space) release = setTimeout(clearSpace, 0);
 		}, capture);
 		window.addEventListener('click', (event) => {
 			const fromPointer = event.isTrusted && (event.detail > 0 || ('pointerType' in event && !!event.pointerType));

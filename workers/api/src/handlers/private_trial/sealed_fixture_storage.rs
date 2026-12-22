@@ -1,5 +1,3 @@
-//! Provider operations used by the sealed trial sender.
-
 use std::time::SystemTime;
 
 use nntune_core::{

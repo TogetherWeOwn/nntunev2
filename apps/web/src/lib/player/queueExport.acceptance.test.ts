@@ -12,29 +12,6 @@ import queueExportSource from './QueueExport.svelte?raw';
 import downloadSource from './m3uDownload.ts?raw';
 import * as queueModule from './queue.js';
 
-/**
- * Acceptance vectors for copying or downloading the arranged Library queue.
- *
- * LOCKED CONTRACT (`apps/web/src/lib/player/queue.ts`):
- * - `formatQueueText(state: QueueState): string` renders one line per track
- *   in track-list order: `N. <title>` plus ` — <artist>` (U+2014 em dash,
- *   matching the on-screen queue rows) when the artist is non-blank after
- *   sanitizing. Lines join with `\n` (no trailing newline); an empty queue
- *   renders as `''`.
- * - `formatQueueM3U(state: QueueState): string` renders `#EXTM3U`, then per
- *   track `#EXTINF:-1,<title>[ — <artist>]` plus a bare stable track-id line.
- *   Lines join with `\n` (no trailing newline); an empty queue renders as
- *   the bare `#EXTM3U` header. Ids only: never stream URLs, signed grants,
- *   provider info, or identity.
- * - Sanitizing runs before fallbacks: every maximal run of C0 controls or
- *   DEL (`[\0-\x1F\x7F]+`) becomes one space and the field is trimmed, so
- *   newlines/tabs/NUL can never break the one-line-per-track shape. A blank
- *   title falls back to the track id; a blank artist is omitted (matching
- *   the on-screen queue rows). Unicode is preserved verbatim. Selection
- *   (`currentIndex`) never changes either rendering. Both formatters are pure
- *   and offline: no clipboard, storage, network, or playback access.
- */
-
 type QueueExporters = {
 	formatQueueText?: unknown;
 	formatQueueM3U?: unknown;
@@ -67,9 +44,6 @@ function track(id: string, title: string, artist: string, streamUrl?: string): T
 	};
 }
 
-// Deliberately non-alphabetical id/title order, and ids that do not sort the
-// same way as the list order, so a formatter that sorts (or renders a
-// hard-coded fixture) instead of following the given track list fails.
 const FIRST = track('track-mango', 'Mango Season', 'Acceptance Band');
 const SECOND = track('track-apple', 'Apple Cart', 'Orchard Union');
 const THIRD = track('track-zebra', 'Zebra Crossing', 'Session Players');
@@ -226,7 +200,6 @@ describe('formatQueueM3U', () => {
 		const m3u = formatQueueM3U(state);
 		const lines = m3u.split('\n');
 		expect(lines[0]).toBe('#EXTM3U');
-		// Even lines after the header are bare ids (odd lines are #EXTINF entries).
 		expect(lines.filter((_, i) => i % 2 === 0).slice(1)).toEqual([
 			'track-mango',
 			'track-apple',

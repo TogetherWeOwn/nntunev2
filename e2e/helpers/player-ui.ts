@@ -1,28 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import { PENDING_TESTIDS, TESTIDS } from './contract.js';
 
-/**
- * Player-UI actions for the player-contract migration.
- *
- * The custom player-bar build removes the `<audio controls>` timeline that
- * the play/seek milestone used to click. To keep the milestone honest
- * BEFORE that build lands (and green when it does), these helpers squeeze
- * the player's transport exactly the way a user would on the player UI —
- * never by setting `currentTime` programmatically — and support BOTH
- * player generations:
- *
- *   - custom player bar: `player-seek` slider (preferred when present)
- *     and `player-play-pause` button;
- *   - native controls: the timeline / toggle click positions this
- *     milestone has always used.
- *
- * Lowest-common-denominator rule (same as the rest of the journey): a
- * test that cannot prove its seek fails by name. The pure math below is
- * pinned offline by e2e/tests/player-ui.spec.ts. Failure messages carry
- * only booleans/numbers — never page URLs, titles or other detail that
- * must stay out of public CI artifacts.
- */
-
 export interface TimedPlayer {
   currentTime: number;
   duration: number;
@@ -32,9 +10,7 @@ export interface TimedPlayer {
 export type SeekSurface = 'custom' | 'native';
 
 export interface SeekTarget {
-  /** Fraction of the duration to seek to (0..=1). */
   fraction: number;
-  /** Which player UI to drive: seek slider, or native timeline. */
   surface: SeekSurface;
 }
 
@@ -45,15 +21,8 @@ interface Box {
   height: number;
 }
 
-/**
- * Proven-seek region for a click at `fraction` of the seek control's
- * width. Deliberately wide (for the milestone's 0.55 click: 30%..95% of
- * the duration): the native timeline does not span the full element width
- * (play button and time labels flank it), so an exact timestamp cannot be
- * assumed from the click fraction. Non-vacuity comes from the seek being
- * performed while PAUSED plus the `seeked` event (see seekProofFailure),
- * not from a tight region.
- */
+// The native timeline is flanked by the play button and time labels, so a click
+// fraction does not map to an exact timestamp.
 export function seekProofRegion(
   duration: number,
   fraction: number,
@@ -64,25 +33,10 @@ export function seekProofRegion(
   };
 }
 
-/**
- * Resume floor: playback resumed after a PAUSED seek must never be
- * observed below this position — it continues from the seek, it does not
- * restart. Matches the live milestone's tolerance (5% of duration).
- */
 export function resumeFloorAfterSeek(soughtPosition: number, duration: number): number {
   return Math.max(0, soughtPosition - duration * 0.05);
 }
 
-/**
- * Return null when the player state proves the seek to `fraction` happened
- * across the player UI — a `seeked` event fired and the still-paused
- * position landed in the proof region — otherwise a named failure.
- * Still-paused is part of the proof: while paused, only the seek itself
- * can have moved the position, and the `seeked` event proves a seek
- * completed rather than the position having started there (a distance
- * predicate could never become true when selection-autoplay pauses near
- * the click point).
- */
 export function seekProofFailure(
   state: TimedPlayer,
   fraction: number,
@@ -108,12 +62,6 @@ export function seekProofFailure(
   return null;
 }
 
-/**
- * Choose the seek surface the user would find: the custom seek slider wins
- * when visible and enabled; the native timeline is only usable while `controls` is
- * rendered. Returns null when neither exists — the caller must fail by
- * name (via {@link seekSurfaceFailure}) rather than fake the seek.
- */
 export function chooseSeekSurface(
   seekSliderUsable: boolean,
   nativeControlsPresent: boolean,
@@ -123,7 +71,6 @@ export function chooseSeekSurface(
   return null;
 }
 
-/** Named failure for a player with no user-seekable control at all. */
 export function seekSurfaceFailure(
   seekSliderVisible: boolean,
   nativeControlsPresent: boolean,
@@ -136,11 +83,6 @@ export function seekSurfaceFailure(
   );
 }
 
-/**
- * Point inside `box` at `fraction` of its width (clamped with a 1px edge
- * inset), vertically centred. Shared by both seek surfaces so the custom
- * slider and the native timeline land on the same proportional position.
- */
 export function fractionClickPoint(
   box: Box,
   fraction: number,
@@ -172,7 +114,6 @@ async function playerState(player: Locator): Promise<TimedPlayer> {
   });
 }
 
-/** Wait until the player's `paused` state matches `paused`. */
 export async function waitForPaused(
   player: Locator,
   paused: boolean,
@@ -193,11 +134,6 @@ export async function waitForPaused(
   }
 }
 
-/**
- * Toggle play/pause the way a user would: the `player-play-pause` button
- * in the custom bar, or the native toggle position on the controls. Fails
- * by name when neither exists (a player with no toggle cannot pass).
- */
 export async function togglePlayViaPlayerUi(page: Page, player: Locator): Promise<void> {
   const playPause = page.getByTestId(PENDING_TESTIDS.playerPlayPause);
   if ((await playPause.count()) > 0 && (await playPause.isVisible())) {
@@ -208,9 +144,6 @@ export async function togglePlayViaPlayerUi(page: Page, player: Locator): Promis
   if (!hasControls) {
     throw new Error(seekSurfaceFailure(false, false));
   }
-  // page.mouse.click never scrolls (locator.click did): the player renders
-  // below the library list, off-viewport, so bring it into view before
-  // taking viewport-relative coordinates from boundingBox().
   await player.scrollIntoViewIfNeeded();
   const box = await player.boundingBox();
   if (!box) {
@@ -220,15 +153,6 @@ export async function togglePlayViaPlayerUi(page: Page, player: Locator): Promis
   await page.mouse.click(point.x, point.y);
 }
 
-/**
- * Seek to `fraction` of the duration through the player UI and return the
- * player state after the click. The click is a real pointer press at the
- * proportional position — on the `player-seek` slider when it
- * is enabled, otherwise on the native `<audio controls>` timeline —
- * identical in kind to what a user clicking the bar does. Never sets
- * `currentTime` directly. Fails by name when no seekable control exists.
- * Seek PROOF is the caller's job (see {@link seekProofFailure}).
- */
 export async function seekViaPlayerUi(
   page: Page,
   player: Locator,
@@ -245,7 +169,6 @@ export async function seekViaPlayerUi(
   }
   const target: SeekTarget = { fraction, surface };
   const seekControl = surface === 'custom' ? slider : player;
-  // Same off-viewport rule as the toggle: scroll before boundingBox().
   await seekControl.scrollIntoViewIfNeeded();
   const box = await seekControl.boundingBox();
   if (!box) {

@@ -1,11 +1,3 @@
-"""Tests for the migration baseline helper and its use with migrations_gate.
-
-A temporary native git graph models the stale-base failure: an old base
-(migration 0030), a main that moved on (0031-0034, grandfathered
-without the search_path header) and an unchanged PR branch joined to main
-by a native two-parent merge commit.
-"""
-
 import hashlib
 import json
 import os
@@ -39,7 +31,6 @@ def git(root, *args, input=None):
 
 
 def write_manifest(root, targets=None, shas=None, alias=True):
-    """Regenerate migrations/manifest.toml from the SQL files present."""
     targets, shas = targets or {}, shas or {}
     chunks = []
     for path in sorted((root / "migrations").glob("*.sql")):
@@ -243,7 +234,7 @@ class GateWithBaselineTests(Graph):
         result = self.helper(GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main",
                              GITHUB_SHA=self.merge, MIGRATIONS_PUSH_BEFORE=self.old)
         self.assert_base(result, self.old)
-        self.assertNotEqual(self.main_tip, self.old)  # HEAD^1 would have hidden the drift
+        self.assertNotEqual(self.main_tip, self.old)
         drift = self.gate(self.old)
         self.assertEqual(1, drift.returncode, drift.stdout)
         self.assertIn("missing-search-path: 0031_a.sql", drift.stdout)
@@ -332,7 +323,6 @@ class OtherEventBaselineTests(Graph):
                 self.assert_base(self.helper(**env), self.main_tip)
 
     def test_shared_main_slot_compares_against_last_tested_commit(self):
-        # main_tip never got its own CI run: the shared slot replaced it.
         env = self.push_env(self.main_tip)
         self.assert_base(self.helper(**env), self.main_tip)
         result = self.helper(**env, CI_MAIN_TESTED_BASE=self.old)

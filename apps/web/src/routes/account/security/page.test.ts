@@ -104,11 +104,9 @@ describe('account security page', () => {
 			},
 			removeItem: (key) => local.removeItem(key)
 		};
-		// The label helpers read the bare global; the library cache reads
-		// window.* — both must be the same session store, as in a browser.
 		vi.stubGlobal('sessionStorage', session);
 		vi.stubGlobal('window', { sessionStorage: session, localStorage: watchedLocal });
-		vi.stubGlobal('navigator', {}); // The status probe also serves browsers without Web Locks.
+		vi.stubGlobal('navigator', {});
 		const requests: string[] = [];
 		const fetchFn = (async (input: RequestInfo | URL) => {
 			requests.push(String(input));
@@ -122,9 +120,6 @@ describe('account security page', () => {
 			});
 
 			expect(session.map.has('nntune:signed-in-email')).toBe(false);
-			// The confirmed-ended session must not leave this tab's (or the
-			// legacy local) library snapshots readable, and other tabs must
-			// be told to drop theirs.
 			expect(session.getItem(LIBRARY_AUTH_CONTEXT_KEY)).toBeNull();
 			expect(session.getItem(`${LIBRARY_SNAPSHOT_KEY}.ctx-1`)).toBeNull();
 			expect(session.getItem(LIBRARY_SNAPSHOT_KEY)).toBeNull();

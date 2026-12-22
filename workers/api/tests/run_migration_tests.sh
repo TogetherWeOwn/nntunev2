@@ -1,22 +1,10 @@
 #!/usr/bin/env bash
-# Applies every migrations/*.sql in order to an EMPTY Postgres database,
-# then runs each workers/api/tests/sql/*.sql regression script against the
-# result. Fail-closed: no DATABASE_URL, no psql, or any SQL error is a
-# failure (nothing is silently skipped).
-#
-# DATABASE_URL must point at a scratch database that this script may fill
-# (CI's postgres service container). Never point it at a shared database.
 set -euo pipefail
 
 : "${DATABASE_URL:?DATABASE_URL (scratch Postgres) is required}"
 command -v psql >/dev/null || { echo "psql not found" >&2; exit 1; }
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-# Pin the session search_path for every apply: pre-convention migrations set
-# no search_path of their own, so without this pin an unqualified CREATE TABLE
-# resolves wherever the caller's role points. This wrapper (not a one-off) is
-# the required way to apply any pre-convention file in every environment;
-# new migrations carry their own in-file SET (see migrations/README.md).
 psql_options='-c search_path=public,pg_catalog'
 psql_command=(env "PGOPTIONS=$psql_options" psql "$DATABASE_URL")
 session_fixture=()
@@ -26,7 +14,6 @@ if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
     printf 'disposable GitHub-hosted migration database required\n' >&2
     exit 1
   fi
-  # Pin the address and clear libpq environment overrides before loading session fixtures.
   psql_command=(env -i "PATH=$PATH" "PGOPTIONS=$psql_options" psql "$hosted_url?hostaddr=127.0.0.1")
   session_fixture=(-v hosted_ingest_session_fixture=true)
 fi
@@ -55,10 +42,6 @@ purge_check="$sql_dir/purge_legacy_provider_credentials_check.sql"
 replay_migrations() {
   local f
   for f in "$@"; do
-    # 0006 has an unconditional ADD COLUMN. The 0021 seed names
-    # columns and a table that 0026 drops. Do not edit applied files.
-    # 0062 refuses pre-existing tables. Its hosted rehearsal tests replay
-    # through the migration ledger.
     case "${f##*/}" in
       0006_account_deletion.sql|0021_billing_schema.sql|0062_ingest_sessions.sql) continue ;;
     esac
@@ -68,8 +51,6 @@ replay_migrations() {
 
 check_purge_reader_contention() (
   local migration=$1 table=$2 reader_pid reader_out reader_in ready output
-  # Hold the same lock as a reader in a separate session. The SELECT on
-  # that session acknowledges lock acquisition before we attempt the drop.
   coproc PURGE_READER { psql_run -At; }
   reader_pid=$PURGE_READER_PID
   reader_out=${PURGE_READER[0]}
@@ -105,8 +86,6 @@ check_purge_upgrade() {
     printf 'purge guard (%s): %s\n' "$fixture" "$output"
     [[ "$output" == *"legacy provider purge refused: $expected"* ]] || return 1
   done
-  # Exercise the real migration with legacy ciphertext and retained rows,
-  # then roll back the successful fixture to leave a clean install.
   psql_run -v purge_case=allow -c 'BEGIN;' -f "$purge_seed" -f "$migration" \
     -f "$purge_check" -c 'ROLLBACK;'
 }
@@ -123,8 +102,6 @@ check_invite_window_contention() (
     printf 'invite window writer did not return an id\n' >&2
     return 1
   fi
-  # An overlapping writer must wait for the uncommitted schedule, then
-  # receive an exclusion violation once the first schedule commits.
   if output=$(psql_run -1 -v VERBOSITY=verbose -c "SET LOCAL lock_timeout = '2s';" -c "$overlapping" 2>&1); then
     printf 'overlapping window unexpectedly committed concurrently\n' >&2
     return 1
@@ -146,8 +123,6 @@ replay=()
 declare -A historical_test=()
 for f in "${migrations[@]}"; do
   if [[ "${f##*/}" == 0053_purge_legacy_provider_credentials.sql ]]; then
-    # The one-way contract requires the old relations to exist. Verify the
-    # replay-safe prefix and its historical fixtures before removing them.
     replay_migrations "${replay[@]}"
     replay=()
     for fixture in "${pre_purge_tests[@]}"; do
@@ -192,5 +167,4 @@ for f in "${tests[@]}"; do
     -v ingest_session_ack_cleanup_enqueue_sql="$(<"$root/workers/api/src/ingest_session_ack_cleanup_enqueue.sql")" \
     -v audio_classifications_store_sql="$(<"$root/workers/ingest/src/audio_classifications_store.sql")" -f "$f"
 done
-# Hosted-only concurrent fixtures are run separately by the migration CI job.
 echo "migration tests passed"

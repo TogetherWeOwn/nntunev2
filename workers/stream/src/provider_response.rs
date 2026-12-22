@@ -1,55 +1,9 @@
-//! Inert provider-v3 response codec and static validator (L0 foundation).
-//!
-//! Pure portable parsing of the exact closed wire shapes `Provider3Success`
-//! and `ProviderOnly` from the pinned provider/manifest seam (S §§2, 6.1,
-//! 6.2, 8). There is no runtime wiring: no Worker export, route, resolver
-//! caller, signer, crypto, ledger, authority producer, environment binding,
-//! or enablement. No production source may import or call this module; the
-//! only permitted reference is this file's out-of-line `pub mod` export.
-//!
-//! # Parsing is not authorization
-//!
-//! A syntactically valid response is **not** an authorized response. This
-//! module compares caller-supplied expected bindings exactly, but it cannot
-//! authenticate the issuer, current state, SQL ownership, DO identity, lease,
-//! audit acknowledgement, DNS vetting, dial peer, TLS transport, stored
-//! plaintext acknowledgement, producer-side capacity eligibility, or the
-//! unpublished verification BODY. All of those live prerequisites remain
-//! unimplemented, and success here must never be treated as authority to
-//! connect, decrypt, or deliver credentials.
-//!
-//! # Wire discipline
-//!
-//! * Whole-object cap of 8 KiB applies before parsing; oversized input is
-//!   denied wholly, never truncated.
-//! * Strict UTF-8 JSON: no BOM, no trailing values, no unknown or duplicate
-//!   keys (duplicate detection compares unescaped key spellings), no lone
-//!   surrogates, no `null` anywhere, no implicit defaults.
-//! * Integer fields accept only canonical decimal lexemes (`0` or
-//!   `[1-9][0-9]*`); float, exponent, leading-plus, leading-zero, and
-//!   negative forms are denied without repair.
-//! * Every denial renders a fixed sanitized code: `authorization_denied`
-//!   when a well-formed response fails a supplied binding comparison, and
-//!   `provider_unavailable` when the response itself is unusable (oversize,
-//!   malformed JSON, open shapes, malformed fields). No raw parser detail,
-//!   credential, or debug rendering ever escapes.
-//!
-//! The decoded views deliberately do not implement [`core::fmt::Debug`]:
-//! provider material must stay out of capture/debug/tail/trace surfaces.
-
 use core::fmt;
 
-/// Whole-object refusal bound for a provider response (S §8).
 pub const MAX_PROVIDER_RESPONSE_BYTES: usize = 8 * 1024;
 
-/// Largest representable safe integer for epochs and times (2^53 − 1).
 const SAFE_MAX: u64 = 9_007_199_254_740_991;
 
-/// Supplied static bindings a response is compared against, exactly.
-///
-/// These are caller-provided comparison inputs, not authenticated authority.
-/// Binary equality is used throughout: no trimming, case folding, Unicode
-/// normalization, or UUID coercion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpectedProviderResponse {
     pub request_id: String,
@@ -69,36 +23,27 @@ pub struct ExpectedProviderResponse {
     pub issuer_key: KeyBinding,
 }
 
-/// Opaque key label binding (`Cnf = Closed{kid:KeyId,kv:Epoch}`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyBinding {
     pub kid: String,
     pub kv: u64,
 }
 
-/// Inert decoded view of a validated v3 response, not an authority handle.
-///
-/// Neither this type nor [`ProviderOnly`] implements `Debug`, so decoded
-/// provider material cannot leak through debug rendering.
 pub struct Provider3Success {
     bindings: ExpectedProviderResponse,
     provider: ProviderOnly,
 }
 
 impl Provider3Success {
-    /// Wire bindings decoded from the response (equal to the supplied
-    /// expected tuple by construction).
     pub fn bindings(&self) -> &ExpectedProviderResponse {
         &self.bindings
     }
 
-    /// Decoded provider-only material.
     pub fn provider(&self) -> &ProviderOnly {
         &self.provider
     }
 }
 
-/// Inert decoded view of provider-only connection material.
 pub struct ProviderOnly {
     host: String,
     port: u16,
@@ -139,13 +84,9 @@ impl ProviderOnly {
     }
 }
 
-/// Fixed sanitized denial codes (S §8); no free text, no raw diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderResponseError {
-    /// Well-formed response that fails a supplied binding comparison.
     AuthorizationDenied,
-    /// Unusable response: oversize, malformed JSON, open shapes, or
-    /// malformed fields.
     ProviderUnavailable,
 }
 
@@ -160,12 +101,6 @@ impl fmt::Display for ProviderResponseError {
 
 impl std::error::Error for ProviderResponseError {}
 
-/// Validate an inert HTTP success envelope before decoding its complete body.
-/// Supply parsed header fields separately, preserving repeated occurrences.
-/// This seam accepts 200 with one `application/json` content type and an
-/// unencoded, non-partial body. If present, Content-Length must be a single
-/// decimal byte count that matches the body. The transport must still bound
-/// the read and verify message completion before passing the body here.
 pub fn validate_provider_http_response(
     status: u16,
     headers: &[(&str, &str)],
@@ -209,10 +144,6 @@ pub fn validate_provider_http_response(
     validate_provider_response(body, expected)
 }
 
-/// Validate raw response bytes against supplied expected bindings.
-///
-/// Accepts only exact closed v3 shapes; see the module documentation for
-/// the wire discipline. Any failure denies with a fixed code and no detail.
 pub fn validate_provider_response(
     raw: &[u8],
     expected: &ExpectedProviderResponse,
@@ -237,8 +168,6 @@ pub fn validate_provider_response(
         return Err(ProviderUnavailable);
     }
 
-    // Shape validation first: a malformed wire value is denied even when the
-    // supplied expected tuple agrees with it.
     if root.v != 3 {
         return Err(ProviderUnavailable);
     }
@@ -297,7 +226,6 @@ pub fn validate_provider_response(
         return Err(ProviderUnavailable);
     }
 
-    // Exact binding comparison: every supplied static binding must match.
     if root.request_id != expected.request_id
         || root.lease_id != expected.lease_id
         || root.lease_until != expected.lease_until
@@ -356,8 +284,6 @@ pub fn validate_provider_response(
     })
 }
 
-/// Lowercase UUIDv4 shape: 8-4-4-4-12 lowercase hex, version nibble `4`,
-/// variant bits `10xx`.
 fn is_uuid_v4(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.len() != 36 {
@@ -391,8 +317,6 @@ fn is_uuid_v4(value: &str) -> bool {
     true
 }
 
-/// Native owner TEXT (S §2): nonempty, at most 256 UTF-8 bytes, no
-/// U+0000–U+001F or U+007F; binary equality, never normalized.
 fn is_native_owner(value: &str) -> bool {
     if value.is_empty() || value.len() > 256 {
         return false;
@@ -400,7 +324,6 @@ fn is_native_owner(value: &str) -> bool {
     !value.chars().any(|c| c < '\u{20}' || c == '\u{7f}')
 }
 
-/// `H`: 64 lowercase hex SHA-256 characters.
 fn is_digest(value: &str) -> bool {
     value.len() == 64
         && value
@@ -408,7 +331,6 @@ fn is_digest(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// `KeyId`: `[a-z0-9_-]`, 1…64 characters.
 fn is_key_id(value: &str) -> bool {
     let len = value.len();
     (1..=64).contains(&len)
@@ -417,9 +339,6 @@ fn is_key_id(value: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-/// Credential shape (P1 §7): 1…`max` UTF-8 bytes, no NUL/CR/LF; the
-/// NNTP line framing cannot carry those bytes, so they deny rather than
-/// normalize or truncate.
 fn is_credential(value: &str, max: usize) -> bool {
     if value.is_empty() || value.len() > max {
         return false;
@@ -427,9 +346,6 @@ fn is_credential(value: &str, max: usize) -> bool {
     !value.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n')
 }
 
-/// Static host shape (P1 §7 lengths): 1…253 ASCII bytes of dot-separated
-/// labels, each 1…63 `[A-Za-z0-9-]` without leading or trailing hyphen.
-/// This is shape only, not fresh DNS resolution or peer vetting.
 fn is_host_shape(value: &str) -> bool {
     let len = value.len();
     if len == 0 || len > 253 || !value.is_ascii() {
@@ -446,8 +362,6 @@ fn is_host_shape(value: &str) -> bool {
     })
 }
 
-/// Schema-directed strict JSON reader. Any deviation denies; the parser
-/// never repairs input.
 struct Parser<'a> {
     text: &'a str,
     bytes: &'a [u8],
@@ -476,8 +390,6 @@ impl Parser<'_> {
         }
     }
 
-    /// Parse a JSON string with standard escapes; lone surrogates, invalid
-    /// escapes, and raw control bytes deny.
     fn parse_string(&mut self) -> Result<String, ()> {
         self.expect_byte(b'"')?;
         let mut out = String::new();
@@ -556,8 +468,6 @@ impl Parser<'_> {
         }
     }
 
-    /// Parse a canonical unsigned decimal lexeme (`0` or `[1-9][0-9]*`).
-    /// Any other number form denies without repair.
     fn parse_uint(&mut self) -> Result<u64, ()> {
         let start = self.pos;
         let first = *self.bytes.get(self.pos).ok_or(())?;

@@ -1,55 +1,3 @@
-//! Album-title retrieval without losing artist verification (tests-only).
-//!
-//! Contract under test (`workers/ingest/src/matching.rs`,
-//! `mb_search_url` for retrieval + `pick_release_mbid` for the pick;
-//! `workers/ingest/src/queue_consumer.rs` passes the *same* original
-//! query to both):
-//!
-//! - The MB release search is a title-only predicate. For the
-//!   already-recognized `Artist - Album` shape (including the
-//!   typographic-dash forms the pick already recognizes), the `q=`
-//!   retrieval text sent to MB is therefore the album title alone —
-//!   edition text such as `(Live)` / `[Remastered]` included — so a
-//!   long artist name cannot push a short correct title below the
-//!   retrieval similarity bar before verification ever runs.
-//! - Verification loses nothing: `pick_release_mbid` still receives
-//!   the original `Artist - Album` identity, so a title-only retrieval
-//!   can never accept a release on title alone. Wrong-artist hits,
-//!   hits with no artist to verify, and several distinct releases
-//!   matching the full identity all stay unmatched (`None`).
-//! - Plain-title queries (no recognized `Artist - Album` shape) are
-//!   sent unchanged.
-//! - Whatever is sent still respects the MB query contract enforced
-//!   by `validate_match_query` (2..=100 chars, no control characters)
-//!   and is percent-encoded in the URL. An album side that would by
-//!   itself be an invalid MB query (e.g. a one-character title) is
-//!   never sent as-is.
-//!
-//! The end-to-end tests drive a native fake of the title-only MB
-//! search: candidates are returned when the trigram similarity
-//! between the *sent* `q=` text and the release *title* clears 0.3
-//! (the pg_trgm-style bar the real predicate uses), scored by that
-//! similarity, exactly as a title-only mirror would. The pick then
-//! runs on the original identity, mirroring the queue caller.
-//!
-//! Sensitivity: the baseline sends the entire `Artist - Album`
-//! identity as `q=`, so every album-extraction assertion fails, and
-//! in the fake search an artist-heavy identity retrieves nothing for
-//! a short album that exists in the catalogue. Plain-title,
-//! encoding, validity and pick-strictness guards already pass and
-//! pin behavior the correction must not regress. Assertions compare
-//! the normalized retrieval text (lowercased, non-alphanumeric runs
-//! collapsed — the pick's own comparison), so sending the album side
-//! verbatim or normalized both satisfy them; sending any part of the
-//! artist side, or dropping edition words, does not.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --locked --manifest-path workers/ingest/Cargo.toml \
-//!     --test match_album_retrieval_query
-//! ```
-
 use std::collections::HashSet;
 
 use nntune_ingest::matching::{
@@ -62,8 +10,6 @@ const WRONG_ARTIST: &str = "cccccccc-3333-4333-8333-333333333333";
 const STUDIO: &str = "dddddddd-4444-4444-8444-444444444444";
 const LIVE: &str = "eeeeeeee-5555-4555-8555-555555555555";
 
-/// A deliberately artist-heavy identity: a long artist name and a
-/// two-character album, still inside the 100-char MB query budget.
 const LONG_ARTIST: &str = "The International Noise Conspiracy Orchestra Collective";
 const LONG_ARTIST_GO: &str = "The International Noise Conspiracy Orchestra Collective - Go";
 
@@ -86,7 +32,6 @@ fn hex_val(byte: u8) -> u8 {
     }
 }
 
-/// The decoded `q=` retrieval text `mb_search_url` sends for `query`.
 fn retrieval_q(query: &str) -> String {
     let url = mb_search_url(query);
     let encoded = url
@@ -107,8 +52,6 @@ fn retrieval_q(query: &str) -> String {
     String::from_utf8(out).expect("decoded q= must be UTF-8")
 }
 
-/// The pick's comparison form: lowercased, every non-alphanumeric run
-/// collapsed to single spaces.
 fn normalized(raw: &str) -> String {
     raw.to_lowercase()
         .chars()
@@ -119,8 +62,6 @@ fn normalized(raw: &str) -> String {
         .join(" ")
 }
 
-/// pg_trgm-style trigram set: each word padded with two leading and
-/// one trailing space before slicing into 3-char grams.
 fn trigrams(normalized_text: &str) -> HashSet<String> {
     let mut grams = HashSet::new();
     for word in normalized_text.split_whitespace() {
@@ -142,9 +83,6 @@ fn trigram_similarity(a: &str, b: &str) -> f32 {
     shared / union
 }
 
-/// Fake title-only MB search: a catalogue release is a candidate only
-/// when the sent retrieval text is similar enough to its *title*
-/// (never to artist + title), and it is scored by that similarity.
 fn fake_title_search(sent_q: &str, catalogue: &[MbSearchHit]) -> Vec<MbSearchHit> {
     catalogue
         .iter()
@@ -159,8 +97,6 @@ fn fake_title_search(sent_q: &str, catalogue: &[MbSearchHit]) -> Vec<MbSearchHit
         .collect()
 }
 
-/// The queue caller's path in miniature: retrieve with the URL built
-/// from `original`, then pick against the *original* identity.
 fn retrieve_then_pick(
     original: &str,
     catalogue: &[MbSearchHit],
@@ -174,10 +110,6 @@ fn retrieve_then_pick(
 fn retrieved_mbids(hits: &[MbSearchHit]) -> Vec<&str> {
     hits.iter().map(|h| h.mbid.as_str()).collect()
 }
-
-// ---------------------------------------------------------------------
-// mb_search_url: the retrieval text for Artist - Album is album-only
-// ---------------------------------------------------------------------
 
 #[test]
 fn artist_heavy_identity_retrieves_by_short_album_title_alone() {
@@ -216,9 +148,6 @@ fn album_extraction_preserves_edition_text() {
 
 #[test]
 fn remainder_after_first_separator_is_the_album_title() {
-    // "Artist - Album - Subtitle": the pick treats everything after
-    // the first " - " as the album side; retrieval must match it or
-    // the verified title can never be retrieved.
     let sent = retrieval_q("Some Long Artist Name - Album - The Subtitle");
     assert_eq!(
         normalized(&sent),
@@ -229,10 +158,6 @@ fn remainder_after_first_separator_is_the_album_title() {
 
 #[test]
 fn one_character_album_title_is_never_sent_as_an_invalid_query() {
-    // "X" alone is under the MB 2-char floor: extraction must not
-    // produce a retrieval text the MB worker would reject with 400.
-    // Falling back to the (caller-validated) full identity is the
-    // honest outcome; sending "X" is not.
     let sent = retrieval_q("The International Noise Conspiracy Orchestra Collective - X");
     assert!(
         validate_match_query(&sent).is_some(),
@@ -247,9 +172,6 @@ fn one_character_album_title_is_never_sent_as_an_invalid_query() {
 
 #[test]
 fn extracted_album_retrieval_stays_percent_encoded() {
-    // Album side carrying query-syntax characters: whatever album
-    // text is extracted, it must reach the URL encoded — no raw
-    // space, '&', '?' or '#' may leak into the q= value.
     let url = mb_search_url("Long Artist Name Here - Rock & Roll? #1");
     let encoded = url.rsplit("q=").next().expect("url carries q=");
     for raw in [' ', '&', '?', '#'] {
@@ -266,10 +188,6 @@ fn extracted_album_retrieval_stays_percent_encoded() {
     );
 }
 
-// ---------------------------------------------------------------------
-// mb_search_url: plain titles are unchanged (guards)
-// ---------------------------------------------------------------------
-
 #[test]
 fn plain_title_search_is_sent_unchanged() {
     for query in ["Animals", "dark side & more?", "Spider-Man", "21"] {
@@ -279,16 +197,11 @@ fn plain_title_search_is_sent_unchanged() {
             "plain-title query {query:?} has no Artist - Album shape to extract"
         );
     }
-    // The long-standing exact encoding for a plain title still holds.
     assert!(
         mb_search_url("dark side & more?").ends_with("dark%20side%20%26%20more%3F"),
         "plain-title percent-encoding must not change"
     );
 }
-
-// ---------------------------------------------------------------------
-// Fake title-only retrieval + pick on the original identity
-// ---------------------------------------------------------------------
 
 #[test]
 fn artist_heavy_query_retrieves_the_short_album_and_verifies_the_artist() {

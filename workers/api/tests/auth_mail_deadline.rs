@@ -1,16 +1,3 @@
-//! Acceptance handoff: an admitted mail send must not strand public auth starts.
-//!
-//! All requests exercise `handlers::handle`; only storage and outbound I/O are
-//! synthetic. The watchdog is a generous test ceiling, NOT the send deadline:
-//! production must own a shorter cancellable deadline. No executor timeout is
-//! allowed to turn a pending handler into an apparent successful response.
-//!
-//! The drop witness is checked while the request future is still alive, before
-//! test cleanup can cancel it. This proves native send-future cancellation, not
-//! that a Worker fetch's AbortSignal is wired: the Builder must separately prove
-//! actual webhook abort with a controlled local runtime peer. No real mail,
-//! credentials, network, retries, implementation edits, or standalone RED merge.
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::{pending, Future};
@@ -29,8 +16,6 @@ const EMAIL: &str = "mail-deadline@example.test";
 const IP: &str = "198.51.100.9";
 const WATCHDOG: Duration = Duration::from_secs(30);
 
-// Deliberately polls even if an I/O fake never wakes. A real timer can use its
-// own waker; a permanently pending Mailer cannot keep the test process stuck.
 fn complete_by<F: Future>(mut future: Pin<&mut F>, label: &str) -> F::Output {
     let waker = std::task::Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -136,8 +121,6 @@ impl handlers::Store for FakeStore {
         Ok(())
     }
 
-    // Same expiring-slot model as the existing native auth acceptance fixture.
-    // Real handler code chooses the scope/action/limit; the fake enforces it.
     async fn reserve_rate_limit(
         &self,
         scope: &str,
@@ -169,8 +152,6 @@ impl handlers::Store for FakeStore {
         Ok(())
     }
 
-    // Auth-start may read credential presence, but cannot mutate credentials,
-    // sessions, vaults, or dial state.
     async fn insert_credential(
         &self,
         _: &auth::PasskeyCredential,
@@ -403,8 +384,6 @@ impl Harness {
                 "magic/start"
             },
         );
-        // Keep the handler future alive until after the cancellation observation.
-        // Dropping it in this helper must not manufacture the cancellation proof.
         if matches!(self.mailer.delivery.get(), Delivery::Pending) {
             assert_eq!(
                 self.mailer.cancelled.get() - cancelled_before,
@@ -468,7 +447,6 @@ fn assert_public(response: &handlers::Response, register: bool) {
 fn assert_one_issued_token(h: &Harness, email: &str) {
     let attempts = h.mailer.attempts.borrow();
     assert_eq!(attempts.len(), 1, "no retries or duplicate sends");
-    // Never format raw mailbox/token values in assertion diagnostics.
     assert!(
         attempts[0].0 == email,
         "send addressed to the issued identity"
@@ -507,8 +485,6 @@ fn pending_start(register: bool, known: bool) {
         h.store.qa_codes.borrow().is_empty(),
         "production seam remains off"
     );
-    // A timed-out attempt still spends admission. Two immediate failures use
-    // the remaining shared address slots; the next attempt must never send.
     h.mailer.delivery.set(Delivery::Failure);
     for _ in 0..2 {
         assert_public(&h.start(false, EMAIL, IP, NOW), false);
@@ -565,7 +541,6 @@ fn fast_success_keeps_response_and_single_token_semantics() {
 #[test]
 fn registered_email_keeps_registration_shape_without_sending_or_issuing() {
     let h = Harness::new(Delivery::Pending, true, false);
-    // Only credential presence is read on start; no authenticator verification.
     h.store
         .credentials
         .borrow_mut()
@@ -635,7 +610,6 @@ fn address_budget_is_shared_by_registration_and_magic_even_when_mail_fails() {
 #[test]
 fn ip_budget_still_denies_before_mail_and_recovers_after_its_window() {
     let h = Harness::new(Delivery::Failure, false, false);
-    // Space starts beyond the short burst window, but keep all 30 in one hour.
     for n in 0..30 {
         let email = format!("ip-budget-{n}@example.test");
         assert_public(&h.start(true, &email, IP, NOW + n * 61), true);

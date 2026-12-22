@@ -1,50 +1,5 @@
 import { expect, test,  type Page } from '@playwright/test';
 
-/**
- * Visible 10-second jump controls over `/demo/player` — acceptance pins.
- *
- * PROTECTED ACCEPTANCE SPEC: the paired builder implements the buttons on
- * this branch but must not edit this file. If a pin conflicts with the
- * merged sources, the builder changes the implementation, not the pin.
- *
- * Contract the build implements (stable case IDs JUMP-01..JUMP-15):
- *
- * Hooks (literal `data-testid`, same convention as the existing player
- * transport hooks — the e2e TESTIDS map does not cover this route):
- *   player-seek-back ...... native <button>, accessible name matching /back 10/i
- *   player-seek-forward ... native <button>, accessible name matching /forward 10/i
- * Both are distinct from Previous/Next track, keyboard-focusable with a
- * visible focus indicator, and usable at 360px width. Native audio
- * controls and every existing hook stay intact.
- *
- * Behavior: each activation moves the CURRENT matching audio element by
- * exactly 10 seconds (SEEK_SECONDS; the constant itself is pinned by
- * src/lib/player/shortcuts.test.ts), clamped to finite duration and
- * zero. No current track, non-finite/negative current time or
- * non-finite duration disables the control or refuses the activation —
- * never a throw through the UI, never fabricated success. Seeks
- * preserve paused/playing intent, playback rate, queue selection and
- * order, and sleep/radio state; they never call play/load, never change
- * source, never advance tracks, never trigger ended handling. Global
- * key semantics and typing/modal guards are unchanged, and no pin
- * depends on Media Session seek or elapsed-time display work.
- *
- * Determinism: every test holds the demo-audio route and stubs
- * play/pause/load (same pending-media harness as the shortcuts suite),
- * then doubles `duration`/`currentTime` per element with
- * `Object.defineProperty` — no real decoder, no sleeps, no network
- * media. CTRL-01/CTRL-02 are controls that pass with and without the
- * feature; they prove the harness, not the feature.
- *
- * RED expectations: without the buttons, JUMP-01..JUMP-14 fail on an
- * assertion naming the missing hook and its next action, while both
- * CTRL controls stay green. JUMP-15 (unchanged key semantics) is green
- * pre-implementation by design — a guard pin, like the shortcuts
- * suite's typing/modal guards — and must stay green after the build.
- * Mutation check: break any single pin (wrong delta, missing clamp,
- * extra play() call, lost disabled state) and exactly its test fails.
- */
-
 type MediaControl = {
 	playCalls: number;
 	loadCalls: number;
@@ -54,7 +9,6 @@ type MediaControl = {
 
 type Calls = { playCalls: number; loadCalls: number };
 
-/** Demo player with synthetic pending media: only fixture events settle playback. */
 async function openPlayer(page: Page) {
 	await page.route('**/api/demo/audio**', () => {});
 	await page.addInitScript(() => {
@@ -100,7 +54,6 @@ async function settle(page: Page, mode: 'resolve' | 'reject') {
 
 async function fireMediaEvent(page: Page, type: string) {
 	await page.getByTestId('demo-audio').evaluate((el, name) => {
-		// Native play events observe paused=false; pause observes paused=true.
 		if (name === 'play' || name === 'pause') {
 			Object.defineProperty(el, 'paused', { value: name === 'pause', configurable: true });
 		}
@@ -108,7 +61,6 @@ async function fireMediaEvent(page: Page, type: string) {
 	}, type);
 }
 
-/** Blur whatever hydrated with focus so no player control holds it. */
 async function focusBody(page: Page) {
 	await page.evaluate(() => {
 		if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -116,11 +68,6 @@ async function focusBody(page: Page) {
 	expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
 }
 
-/**
- * Deterministic media double on the CURRENT audio element: finite or
- * sentinel duration plus a writable currentTime. Re-apply after any
- * source replacement (track change, retry) recreates the element.
- */
 async function mockMedia(page: Page, init: { currentTime: number; duration: number }) {
 	await page.getByTestId('demo-audio').evaluate(
 		(el: HTMLAudioElement, seed: { currentTime: number; duration: number }) => {
@@ -143,9 +90,7 @@ async function mediaTime(page: Page): Promise<number> {
 }
 
 /**
- * Presence gate for the new hooks: 'missing' must fail the test with an
- * assertion naming the hook (assertion-RED, never an import/compile
- * failure). Never click a disabled button — Playwright would time out
+ * Never click a disabled button — Playwright would time out
  * waiting for it to enable instead of testing the no-op path.
  */
 async function hookState(page: Page, testid: string): Promise<'missing' | 'disabled' | 'enabled'> {
@@ -164,7 +109,6 @@ async function requireHook(page: Page, caseId: string, testid: string, label: st
 	return state;
 }
 
-/** Flush one frame so a refused activation (or a leaked error) can land. */
 async function flushFrame(page: Page) {
 	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))));
 }
@@ -173,7 +117,6 @@ async function queueOrder(page: Page): Promise<string[]> {
 	return page.getByTestId('queue-item').allTextContents();
 }
 
-/** Drive the player to paused intent through the real k-toggle transport. */
 async function reachPaused(page: Page) {
 	await focusBody(page);
 	await page.keyboard.press('k');
@@ -215,7 +158,6 @@ test('JUMP-10 unusable duration or time refuses, and known duration seeks', asyn
 	const errors: string[] = [];
 	page.on('pageerror', (error) => errors.push(String(error)));
 
-	// Unknown duration: disabled, or an enabled click that leaves time put.
 	await mockMedia(page, { currentTime: 30, duration: Number.NaN });
 	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => {
 		el.dispatchEvent(new Event('loadedmetadata'));
@@ -228,7 +170,6 @@ test('JUMP-10 unusable duration or time refuses, and known duration seeks', asyn
 		expect(await mediaTime(page)).toBe(30);
 	}
 
-	// Infinite (live-edge) duration is not a usable finite bound either.
 	await mockMedia(page, { currentTime: 30, duration: Number.POSITIVE_INFINITY });
 	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => {
 		el.dispatchEvent(new Event('loadedmetadata'));
@@ -240,7 +181,6 @@ test('JUMP-10 unusable duration or time refuses, and known duration seeks', asyn
 		expect(await mediaTime(page)).toBe(30);
 	}
 
-	// Non-finite current time refuses the same way.
 	await mockMedia(page, { currentTime: Number.NaN, duration: 120 });
 	await flushFrame(page);
 	if ((await hookState(page, 'player-seek-forward')) === 'enabled') {
@@ -249,7 +189,6 @@ test('JUMP-10 unusable duration or time refuses, and known duration seeks', asyn
 		expect(await mediaTime(page)).toBeNaN();
 	}
 
-	// Duration becoming known enables real seeking on the same element.
 	await mockMedia(page, { currentTime: 30, duration: 120 });
 	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => {
 		el.dispatchEvent(new Event('loadedmetadata'));
@@ -288,7 +227,6 @@ test('JUMP-11 a rejecting seek setter is caught without throwing through the UI'
 	page.on('pageerror', (error) => errors.push(String(error)));
 	const before = await lifecycleOf(page);
 
-	// Usable-looking media stays enabled: the refusal only surfaces on write.
 	await expect(page.getByTestId('player-seek-back')).toBeEnabled();
 	await expect(page.getByTestId('player-seek-forward')).toBeEnabled();
 	await page.getByTestId('player-seek-back').click();

@@ -1,49 +1,3 @@
-//! Treat malformed unpaged lookup cache payloads as misses.
-//!
-//! `handle_lookup` must minimally validate a cached body before serving
-//! it as a cacheable 200. A valid hit is a JSON object in exactly the
-//! shape a fresh lookup emits for the requested kind:
-//!
-//! - `kind` is the requested kind (`artist` / `release` / `recording`);
-//! - `mbid` is the requested MBID (canonical UUID comparison,
-//!   case-insensitive — the cache key and the repository read are
-//!   lowercased, so case is not identity);
-//! - every field the fresh body always carries is present and correctly
-//!   typed: artist `name`/`sort_name` strings with `type`/`country`
-//!   null-or-string; release `title` string with `artist_mbid` /
-//!   `release_type` / `caa_url` null-or-string and `year`
-//!   null-or-integer; recording `title` string with `release_mbid`
-//!   null-or-string and `track_no` / `duration_ms` / `medium_no`
-//!   null-or-integer.
-//!
-//! Anything else — truncated or non-JSON writes, non-object JSON,
-//! wrong kind, wrong MBID, missing fields, wrongly typed fields — is a
-//! cache *miss*: the repository is read (with the lowercased MBID), a
-//! healthy row is served through the existing success-only cache path
-//! so the poisoned entry is overwritten by exactly one `put`, and a
-//! missing row (404) or repository failure (500) stays the existing
-//! non-cacheable error without refreshing the corrupt success.
-//!
-//! Valid hits keep short-circuiting: null optional fields, extra
-//! unknown fields, and uppercase UUID spellings (in the request or in
-//! the cached body) are all still hits served verbatim, and the
-//! repository is not touched.
-//!
-//! The fake cache returns its seeded body for any key (cache keys are
-//! private), so these tests exercise payload validation, not keying.
-//! Paged search / release-recordings validation is out of scope here.
-//!
-//! Visibility note for the builder: this target links the crate as an
-//! external consumer, so `handle_lookup` and the `Artist` / `Release`
-//! fields must be `pub` (the existing `Recording` / `SearchHit`
-//! precedent: "`pub` for the `tests/` integration pin") without
-//! changing any serialization. Making only that visibility change
-//! against the baseline leaves every malformed case below red: the
-//! handler serves the seeded body as 200 without reading the repo.
-//!
-//! Standalone integration target: no existing suite is edited, and no
-//! production code is touched by this file.
-
 use nntune_mb::{
     handle_lookup, ApiResponse, Artist, Entity, Kind, MbRepo, Recording, Release, RepoError,
     RepoStage, SearchHit, SuccessCache,
@@ -52,7 +6,6 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
-/// Minimal executor: the fakes below complete on first poll.
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -71,12 +24,7 @@ const OTHER_MBID: &str = "123e4567-e89b-12d3-a456-426614179999";
 const ARTIST_MBID: &str = "123e4567-e89b-12d3-a456-426614174001";
 const RELEASE_MBID: &str = "123e4567-e89b-12d3-a456-426614174002";
 
-/// Pinned lookup TTL from `workers/mb/src/lib.rs` (`LOOKUP_CACHE_TTL_S`).
-/// Hardcoded on purpose: a TTL change is a separate slice and must turn
-/// this file red first.
 const LOOKUP_TTL: u32 = 86_400;
-
-// --- Doubles --------------------------------------------------------------
 
 #[derive(Clone)]
 enum LookupOutcome {
@@ -146,7 +94,6 @@ impl MbRepo for FakeRepo {
     }
 }
 
-/// Seeded cache: `get` returns the seed for any key, `put` is recorded.
 struct SeededCache {
     seed: Option<String>,
     gets: RefCell<u32>,
@@ -183,8 +130,6 @@ impl SuccessCache for SeededCache {
             .push((key.to_string(), body.to_string(), ttl_s));
     }
 }
-
-// --- Fixture builders -----------------------------------------------------
 
 fn fresh_entity(kind: Kind) -> Entity {
     match kind {
@@ -265,7 +210,6 @@ fn valid_cached(kind: Kind) -> String {
     }
 }
 
-/// Copy of a valid cached body with one field replaced.
 fn with_field(kind: Kind, key: &str, value: serde_json::Value) -> String {
     let mut body: serde_json::Value =
         serde_json::from_str(&valid_cached(kind)).expect("valid fixture parses");
@@ -273,7 +217,6 @@ fn with_field(kind: Kind, key: &str, value: serde_json::Value) -> String {
     body.to_string()
 }
 
-/// Copy of a valid cached body with one field removed.
 fn without_field(kind: Kind, key: &str) -> String {
     let mut body: serde_json::Value =
         serde_json::from_str(&valid_cached(kind)).expect("valid fixture parses");
@@ -291,10 +234,6 @@ fn run_lookup(kind: Kind, mbid: &str, repo: &FakeRepo, cache: &SeededCache) -> A
     block_on(handle_lookup(repo, cache, kind, mbid))
 }
 
-// --- Assertion helpers ----------------------------------------------------
-
-/// A cached body served as a hit must come back verbatim, cacheable,
-/// with no repository read and no cache rewrite.
 fn assert_hit(resp: &ApiResponse, seed: &str, repo: &FakeRepo, cache: &SeededCache) {
     assert_eq!(resp.status, 200);
     assert_eq!(resp.body, seed, "valid cached body is served verbatim");
@@ -312,8 +251,6 @@ fn assert_hit(resp: &ApiResponse, seed: &str, repo: &FakeRepo, cache: &SeededCac
     );
 }
 
-/// A rejected cached body is a miss: the fresh repository row is served
-/// instead and replaces the corrupt body via one success-only `put`.
 fn assert_miss_recovered(
     resp: &ApiResponse,
     seed: &str,
@@ -347,8 +284,6 @@ fn assert_miss_recovered(
     assert_eq!(body[label_key], label, "fresh row is served, not the seed");
 }
 
-/// Every seed in `seeds` must be treated as a lookup cache miss for a
-/// request of `kind` / `MBID` whose repository holds the fresh row.
 fn assert_seeds_are_misses(kind: Kind, seeds: Vec<(&str, String)>) {
     for (label, seed) in seeds {
         let repo = FakeRepo::found(fresh_entity(kind));
@@ -358,8 +293,6 @@ fn assert_seeds_are_misses(kind: Kind, seeds: Vec<(&str, String)>) {
         let _ = label;
     }
 }
-
-// --- Valid hits (controls) ------------------------------------------------
 
 #[test]
 fn valid_cached_artist_short_circuits_repo() {
@@ -432,8 +365,6 @@ fn valid_cached_lookup_with_uppercase_request_mbid_is_a_hit() {
     let resp = run_lookup(Kind::Release, MBID_UPPER, &repo, &cache);
     assert_hit(&resp, &seed, &repo, &cache);
 }
-
-// --- Malformed bodies are misses ------------------------------------------
 
 #[test]
 fn truncated_or_non_json_cached_artist_is_a_miss() {
@@ -518,8 +449,6 @@ fn wrongly_shaped_cached_artist_is_a_miss() {
     );
 }
 
-// --- Poisoned entry + DB miss / failure stays non-cacheable ---------------
-
 #[test]
 fn poisoned_cache_plus_missing_row_is_404_without_put() {
     let seed = "{\"kind\":\"artist\",\"mbid\":\"123e4567-e8".to_string();
@@ -571,8 +500,6 @@ fn poisoned_cache_plus_repo_failure_is_500_without_put() {
         "500 must not refresh the corrupt cached success"
     );
 }
-
-// --- Uncached baseline behavior (controls) --------------------------------
 
 #[test]
 fn cache_miss_reads_repo_and_caches_fresh_success() {

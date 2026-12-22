@@ -10,7 +10,6 @@ interface QueueShareDeps {
 	onOutcome: (status: string, fallbackUrl: string | null, queue: QueueState) => void;
 }
 
-/** Owns one host's queue-row copy lifecycle; the host owns presentation. */
 export function createQueueShare(deps: QueueShareDeps) {
 	let generation = 0;
 	let alive = true;

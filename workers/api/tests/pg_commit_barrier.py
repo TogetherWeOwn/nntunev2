@@ -1,9 +1,3 @@
-"""A bounded, in-memory COMMIT acknowledgement barrier for test proxies.
-
-Callers must arm only after forwarding the intended COMMIT on an exclusive
-connection. This primitive neither recognizes frontend queries nor opens sockets.
-"""
-
 import struct
 
 
@@ -12,8 +6,6 @@ class BarrierError(ValueError):
 
 
 class CommitBarrier:
-    """Withhold a successful COMMIT response until the controller releases it."""
-
     def __init__(self, max_held=65536):
         if max_held < 18:
             raise ValueError("max_held is too small for a COMMIT response")
@@ -22,7 +14,6 @@ class CommitBarrier:
         self.held = bytearray()
 
     def accept(self, frame):
-        """Return a frame to forward, or b'' when it must be withheld."""
         if self.state in ("released", "failed"):
             raise BarrierError("barrier is no longer active")
         if len(frame) < 5 or struct.unpack_from("!I", frame, 1)[0] != len(frame) - 1:

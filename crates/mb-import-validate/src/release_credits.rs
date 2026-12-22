@@ -1,10 +1,7 @@
-//! Offline reads from the curated `mbdump-release_credit.tsv` sidecar.
-
 use std::collections::BTreeSet;
 
 use super::{decode_required, is_curated_timestamp, is_uuid, reason, FieldKind};
 
-/// Intended for curated fixture slices, not full dumps or compressed input.
 pub const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -24,9 +21,6 @@ pub enum ReadError {
     InvalidRow { line: usize, reason: &'static str },
 }
 
-/// Validate the entire bounded, uncompressed artifact and return the requested
-/// release's credits in position order. MBIDs are case-insensitive; an empty
-/// vector means no matching credits in this artifact, not a missing release.
 pub fn lookup(bytes: &[u8], release_mbid: &str) -> Result<Vec<ReleaseCredit>, ReadError> {
     if release_mbid.len() != 36 || !is_uuid(release_mbid) {
         return Err(ReadError::InvalidReleaseMbid);

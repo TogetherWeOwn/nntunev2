@@ -6,7 +6,6 @@ use super::fixtures::block_on;
 use super::{download_request, held_to, verify_stream, HandoffError, VerifiedFile, MAX_FILE_BYTES};
 
 pub(super) const NOW: u64 = 1_000_000;
-/// SHA-256 of `abc`.
 pub(super) const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
 pub(super) fn config(base: &str) -> MusicSourceConfig {
@@ -21,7 +20,6 @@ pub(super) fn link(url: &str) -> SignedLink {
     }
 }
 
-/// The request type has no `Debug` (it carries the key), so no `unwrap_err`.
 pub(super) fn code<T>(r: Result<T, HandoffError>) -> (&'static str, bool) {
     let e = r.err().expect("a refusal");
     (e.code, e.retryable)

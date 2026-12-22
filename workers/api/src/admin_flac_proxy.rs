@@ -1,5 +1,3 @@
-//! Unmounted app-to-ingest review retry.
-
 use super::{
     invalid_request, not_found, unavailable, AsyncDns, Ctx, Dialer, Mailer, Request, Response,
     SingleUseStore, Store,
@@ -19,8 +17,6 @@ struct RetryRequest {
     revision: u32,
 }
 
-/// Post JSON only to the configured ingest service, with redirects disabled.
-/// The transport returns a bounded, redacted review result or a fixed error.
 pub(super) async fn retry<S, M, D, N, T>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,

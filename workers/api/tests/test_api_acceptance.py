@@ -1,5 +1,3 @@
-"""Loopback tests for the api_acceptance.py legs a local Worker cannot reach (stream_url is null
-there); worker_routing_postgres_smoke.py runs the tracks and plays legs against the real Worker."""
 import contextlib, io, sys, threading, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,7 +35,7 @@ class StreamLegTest(unittest.TestCase):
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         FakeStream.seen, FakeStream.content_range = [], None
-        self.stream = f"http://localhost:{self.server.server_address[1]}"  # another origin, same fake
+        self.stream = f"http://localhost:{self.server.server_address[1]}"
         self.client = acc.Client(self.base, "ntk_fake", {"cf-access-client-id": "api-only"},
                                  stream_origins={self.base: self.stream})
         self.play = {"grant": GRANT, "stream_url": f"{self.stream}/play/{TRACK}"}

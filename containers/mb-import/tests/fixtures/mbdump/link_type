@@ -1,3 +1,13 @@
+554	\N	0	b0b0b0b0-0000-4000-8000-000000000554	artist	url	purchase for mail-order	purchase for mail-order	purchase for mail-order	purchase for mail-order	purchase for mail-order	2025-01-01 00:00:00+00	f	t	0	0
+540	\N	0	b0b0b0b0-0000-4000-8000-000000000540	artist	artist	member of band	member of band	member of band	member of band	member of band	2025-01-01 00:00:00+00	f	t	0	0
+546	\N	0	b0b0b0b0-0000-4000-8000-000000000546	genre	url	wikidata	wikidata	wikidata	wikidata	wikidata	2025-01-01 00:00:00+00	f	t	0	0
+547	\N	0	b0b0b0b0-0000-4000-8000-000000000547	genre	url	other databases	other databases	other databases	other databases	other databases	2025-01-01 00:00:00+00	f	t	0	0
+548	\N	0	b0b0b0b0-0000-4000-8000-000000000548	artist	recording	instrument	instrument	instrument	instrument	instrument	2025-01-01 00:00:00+00	f	t	0	0
+549	\N	0	b0b0b0b0-0000-4000-8000-000000000549	artist	recording	producer	producer	producer	producer	producer	2025-01-01 00:00:00+00	f	t	0	0
+550	\N	0	b0b0b0b0-0000-4000-8000-000000000550	recording	work	performance	performance	performance	performance	performance	2025-01-01 00:00:00+00	f	t	0	0
+551	\N	0	b0b0b0b0-0000-4000-8000-000000000551	artist	work	composer	composer	composer	composer	composer	2025-01-01 00:00:00+00	f	t	0	0
+552	\N	0	b0b0b0b0-0000-4000-8000-000000000552	artist	url	BBC Music page	BBC Music page	BBC Music page	BBC Music page	BBC Music page	2025-01-01 00:00:00+00	t	t	0	0
+553	\N	0	b0b0b0b0-0000-4000-8000-000000000553	artist	url	social network	social network	social network	social network	social network	2025-01-01 00:00:00+00	f	t	0	0
 500	\N	0	6a540e5b-58c6-4192-b6ba-dbc71ec8fcf0	artist	url	youtube	Video channel	video channels	video channel for	has a video channel at	2025-01-01 00:00:00+00	f	t	0	0
 501	\N	0	631712a0-7525-42ba-b7a3-605aa7a238c4	artist	url	youtube music	YouTube Music artist page	YouTube Music artist pages	YouTube Music artist page for	has a YouTube Music page at	2025-01-01 00:00:00+00	f	t	0	0
 502	\N	0	769085a1-c2f7-4c24-a532-2375a77693bd	artist	url	free streaming	Free streaming page	free streaming pages	free streaming page for	has a free streaming page at	2025-01-01 00:00:00+00	f	t	0	0
