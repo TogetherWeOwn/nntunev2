@@ -167,7 +167,7 @@ export function lateWrites(source: string, filename: string): LateWrite[] {
 		const guards = new Set<Binding>();
 
 		const act = (node: Node, point: Point): Point => {
-			// An imported store that makes its caller wait is sending something, and asks for itself when the answer comes.
+			// An awaited call to an imported store is left alone. This does not show that the store checks its own answer.
 			const sets = changed(node, scope).filter(([, binding]) => binding.init || !awaited.has(node));
 			const does = leaves(node);
 			if (point.waited && !point.ended) {
