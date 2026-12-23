@@ -32,7 +32,7 @@
 	let expanded = $state(false);
 
 	const detail = $derived(artist.detail);
-	const popular = $derived(detail?.top_tracks.filter((track) => preferences.explicit || !track.explicit).slice(0, 10) ?? []);
+	const popular = $derived(detail?.top_tracks.filter(preferences.allows).slice(0, 10) ?? []);
 	const shown = $derived(expanded ? popular : popular.slice(0, 5));
 	const rows = $derived(shown.map((track, index) => catalogueRow(track, index)));
 	const firstPlayable = $derived(popular.findIndex((track) => track.available));
