@@ -112,6 +112,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fetch --locked
+      - name: Replay source trees that share a target directory
+        run: python3 scripts/test_cargo_build_dir.py
       - name: Check ETL timestamps through the native importer validator
         run: bash containers/mb-import/tests/test_etl_timestamp_contract.sh
       - name: Check ETL UTC bounds before publication

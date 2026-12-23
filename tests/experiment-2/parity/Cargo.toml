@@ -1,0 +1,12 @@
+[package]
+name = "seek-cost-parity"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+nntune-core = { path = "../../../crates/nntune-core", default-features = false }
+nntune-piece = { path = "../../../crates/nntune-piece" }
+nntune-stream = { path = "../../../workers/stream" }
