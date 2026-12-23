@@ -61,7 +61,7 @@ function deviceStore() {
 			if (h?.delivered && h.destination === self && body.state && (knows || !paused(mine))) h.waits = paused(mine) ? [] : [self];
 			if (h && !h.delivered && answered(self, h.seq)) h.waits = h.waits.filter((id) => id !== self);
 			let start: Record<string, unknown> | undefined;
-			if (h && rows.get(h.source)?.state?.track_id && h.destination === self && !h.delivered && now - h.at < 30_000 && h.waits.every((wait) => answered(wait, h.seq))) {
+			if (h && rows.get(h.source)?.state?.track_id && h.destination === self && !h.delivered && now - h.at < 30_000 && h.waits.every((wait) => !live(wait) || answered(wait, h.seq))) {
 				h.delivered = true;
 				h.waits = [self];
 				const source = rows.get(h.source), track = source?.state?.track_id as string | undefined;
@@ -454,21 +454,16 @@ for (const [pause, seconds] of [['late', 5], ['lost', 35]] as const) {
 			for (const end = Date.now() + seconds * 1000; Date.now() < end; await computer.page.waitForTimeout(200)) {
 				expect([await computer.sounding(), await phone.sounding()], 'the phone has not paused').toEqual([false, true]);
 			}
-			phone.link.up = true;
-			if (pause === 'late') {
-				// The pause arrives; the computer starts only once the phone has reported it.
-				await handover(computer, phone);
-				expect(computer.grants.at(-1)).toEqual({ track_id: ids[1] });
-			} else {
-				// The handoff lapsed after 30 s with its pause undelivered: the computer never started and said so with the queue closed.
-				await expect(status).toHaveText('Listening on Safari on iPhone');
-				await expect(computer.page.getByRole('status').and(computer.page.getByTestId('player-announcement')))
-					.toHaveText('Could not reach Safari on iPhone.');
-				for (const end = Date.now() + 10_000; Date.now() < end; await computer.page.waitForTimeout(200)) {
-					expect(await computer.sounding()).toBe(false);
+			if (pause === 'late') phone.link.up = true;
+			// The phone reports the pause. Without its network it stops itself 43 s after its last answer, and the API gives up on it after 45.
+			await handover(computer, phone);
+			expect(computer.grants.at(-1)).toEqual({ track_id: ids[1] });
+			if (pause === 'lost') {
+				phone.link.up = true;
+				// Past the phone's next check: it stays silent.
+				for (const end = Date.now() + 20_000; Date.now() < end; await computer.page.waitForTimeout(200)) {
+					expect([await computer.sounding(), await phone.sounding()]).toEqual([true, false]);
 				}
-				await expect.poll(phone.sounding, { timeout: 15_000 }).toBe(true);
-				expect(computer.grants).toHaveLength(1);
 			}
 		} finally {
 			await close();

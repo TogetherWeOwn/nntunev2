@@ -120,7 +120,8 @@ export function createBrowserPlaybackSession(
 		 */
 		async stopOthers(trackId: string): Promise<'yes' | 'no' | 'wait' | 'unknown'> {
 			const { reply, error } = await ask({ track_id: trackId, check: true, stop_others: true });
-			if (reply?.status === 200) return (reply.data as { playing?: unknown } | null)?.playing === false ? 'yes' : 'wait';
+			const playing = (reply?.data as { playing?: unknown } | null | undefined)?.playing;
+			if (typeof playing === 'boolean') return playing ? 'wait' : 'yes';
 			return error instanceof ApiError && error.status > 400 && error.status < 500 ? 'no' : 'unknown';
 		}
 	};
