@@ -1,0 +1,6 @@
+test 46 ready requests load when the follow list arrives after the bell opens and releases answer first: failed at 62, Error: expect(locator).toContainText(expected) failed
+test 46 ready requests load when the follow list arrives after the bell opens and requests answer first: failed at 56, Error: requests still being read
+test 82 a failed account check says so, and reopening loads requests: passed
+test 101 a failed library scope says so when the bell opens: passed
+test 117 unfollowing the last artist clears their unread releases: passed
+test 127 releases that arrive after the last artist is unfollowed stay out of the bell: passed
