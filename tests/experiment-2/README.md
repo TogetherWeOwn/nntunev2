@@ -31,18 +31,18 @@ A listener who jumps once and stays ten seconds fetches between 3% more and 15% 
 
 ## The browser's own player
 
-The protected player is off by default in production. Members use the browser's `<audio>` element. CI measured it in Chromium 159, with 8 jumps in a 4 minute, 35.3 MB synthetic FLAC over a local link held to 20 Mbps and 120 ms to the first byte.
+The protected player is off by default in production. Members use the browser's `<audio>` element. CI measured it twice in Chromium 159, with the same 8 jumps each time, in a 4 minute, 35.3 MB synthetic FLAC over a local link held to 20 Mbps and 120 ms to the first byte.
 
 | | No seek table in the file | Seek table every 10 seconds |
 | --- | --- | --- |
-| Bytes received until sound, mean | 991 KB | 1,429 KB |
-| Bytes received until sound, range | 372 to 1,758 KB | 654 to 2,077 KB |
+| Bytes received until sound, mean | 988 KB | 1,424 KB |
+| Bytes received until sound, range | 384 to 1,787 KB | 621 to 2,085 KB |
 | Requests per jump | 5 to 15 | 0 or 1 |
-| Median wait for sound | 1,100 ms | 601 ms |
-| Longest wait for sound | 2,318 ms | 952 ms |
-| Sound heard after the target | 1 to 26 ms | 1 to 17 ms |
+| Median wait for sound | 1,084 ms | 606 ms |
+| Longest wait for sound | 2,335 ms | 953 ms |
+| Sound heard after the target | 1 to 25 ms | 1 to 26 ms |
 
-The left channel of the file counts hundredths of a second, so the sound itself names its position. Each reading covers 23 ms of audio. This is one run of 8 jumps on a shared CI machine, so treat the waits as rough. The file differs from the tracks above, so don't compare the two tables closely.
+The left channel of the file counts hundredths of a second, so the sound itself names its position. Each reading covers 23 ms of audio. The two runs agree within 2% on mean bytes and median wait. A seek table cuts the median wait by 44%, but this file is synthetic and a jump fetches more. The file differs from the tracks above, so don't compare the two tables closely.
 
 ## Why 100 times is out of reach
 
