@@ -68,7 +68,7 @@ function connect(host, server, log) {
 			entry.stored = answer.stored ?? 0;
 			size = answer.sealed?.length ?? 0;
 			const wait = FIRST_BYTE_MS / 2 + EXTRA_STORAGE_READ_MS * ((answer.reads ?? 1) - 1);
-			firstAt = host.now + wait;
+			firstAt = entry.firstAt = host.now + wait;
 			timer = host.after(wait + size / BYTES_PER_MS, () => {
 				entry.bytes = size;
 				entry.done = host.now;
@@ -104,7 +104,7 @@ function hear(recording, track, targetMs) {
 	const same = (i, at) => Math.abs(left[i] - track.sample(at, 0)) < 2e-7 && Math.abs(right[i] - track.sample(at, 1)) < 2e-7;
 	let first = 0;
 	while (first < left.length && quiet(first)) first++;
-	if (first === left.length) return { shiftMs: null, gapMs: 0, wrong: 0, afterMs: null };
+	if (first === left.length) return { shiftMs: null, gapMs: 0, wrong: 0, soundMs: null, silentMs: (left.length * 1000) / track.rate };
 	const reach = Math.round(track.rate * 0.4);
 	for (let shift = -reach; shift <= reach; shift++) {
 		const at = target + shift;
@@ -120,9 +120,10 @@ function hear(recording, track, targetMs) {
 			else if (!same(i, p)) wrong++;
 			p++;
 		}
-		return { shiftMs: (shift * 1000) / track.rate, gapMs: (gap * 1000) / track.rate, wrong, afterMs: (first * 1000) / track.rate };
+		return { shiftMs: (shift * 1000) / track.rate, gapMs: (gap * 1000) / track.rate, wrong,
+			soundMs: round((first * 1000) / track.rate, 3), silentMs: ((first + gap) * 1000) / track.rate };
 	}
-	return { shiftMs: null, gapMs: 0, wrong: left.length, afterMs: (first * 1000) / track.rate };
+	return { shiftMs: null, gapMs: 0, wrong: left.length, soundMs: round((first * 1000) / track.rate, 3), silentMs: null };
 }
 
 function fewestBytes(track, targetMs) {
@@ -162,51 +163,62 @@ async function open(engine, track) {
 	} };
 }
 
+function longestSilence(heard) {
+	if (heard.some((row) => row.wrong)) throw new Error('a jump played the wrong audio');
+	return Math.max(...heard.map((row) => row.silentMs));
+}
+
+const receivedBy = (log, at) => sum(log.map((entry) => ({ bytes: Math.min(entry.bytes, Math.max(0, Math.floor((at - (entry.firstAt ?? Infinity)) * BYTES_PER_MS))) })), 'bytes');
+
 async function jump(engine, track, targetMs) {
 	const { playback, log, errors, close } = await open(engine, track);
 	const recording = engine.context.record();
 	const started = host.now;
 	await host.until(playback.seek(targetMs));
-	const landed = [...log];
-	const landMs = round(host.now - started, 3);
+	const fetched = [...log];
+	const seekMs = round(host.now - started, 3);
 	await host.run(LISTEN_MS);
 	engine.context.recording = null;
 	await close();
-	return { targetMs, landMs, bytes: sum(landed, 'bytes'), stored: sum(landed, 'stored'), requests: landed.length,
+	const heard = hear(recording, track, targetMs);
+	return { targetMs, seekMs, bytes: sum(fetched, 'bytes'), stored: sum(fetched, 'stored'), requests: fetched.length,
+		soundBytes: heard.soundMs === null ? null : receivedBy(log, started + heard.soundMs),
 		listenBytes: sum(log, 'bytes'), listenStored: sum(log, 'stored'), listenRequests: log.length,
-		...hear(recording, track, targetMs), errors, floor: fewestBytes(track, targetMs) };
+		...heard, errors, floor: fewestBytes(track, targetMs) };
 }
 
 async function hop(engine, track, targets) {
 	const { playback, log, errors, close } = await open(engine, track);
-	const waits = [];
+	const heard = [];
 	for (const target of targets) {
-		const started = host.now;
+		const recording = engine.context.record();
 		await host.until(playback.seek(target));
-		waits.push(host.now - started);
 		await host.run(HOP_LISTEN_MS);
+		engine.context.recording = null;
+		heard.push(hear(recording, track, target));
 	}
 	const refused = log.filter((entry) => entry.kind === 'budget').length;
 	await close();
-	return { bytes: sum(log, 'bytes'), stored: sum(log, 'stored'), requests: log.length, worstWaitMs: Math.max(...waits), refused, errors: errors.length };
+	return { bytes: sum(log, 'bytes'), stored: sum(log, 'stored'), requests: log.length, worstSilentMs: longestSilence(heard), soundless: heard.filter((row) => row.soundMs === null).length, refused, errors: errors.length };
 }
 
 async function drag(engine, track, fromMs, toMs) {
 	const { playback, log, errors, id, close } = await open(engine, track);
 	const audio = new EngineAudio({ isConnected: true }, 'src', createProtectedPlay(id, null, playback, () => {}), () => {});
-	let started = 0;
+	let recording;
 	for (let i = 1; i <= DRAG_EVENTS; i++) {
+		recording = engine.context.record();
 		audio.currentTime = (fromMs + ((toMs - fromMs) * i) / DRAG_EVENTS) / 1000;
-		started = host.now;
 		await host.run(DRAG_MS / DRAG_EVENTS);
 	}
 	const seeked = new Promise((resolve) => audio.addEventListener('seeked', resolve, { once: true }));
 	await host.until(audio.seeking ? seeked : Promise.resolve());
-	const waitMs = host.now - started;
 	const refused = log.filter((entry) => entry.kind === 'budget').length;
-	const result = { waitMs, requests: log.length, bytes: sum(log, 'bytes'), stored: sum(log, 'stored'), refused, errors: errors.length };
+	const result = { requests: log.length, bytes: sum(log, 'bytes'), stored: sum(log, 'stored'), refused, errors: errors.length };
+	await host.run(HOP_LISTEN_MS);
+	engine.context.recording = null;
 	await close();
-	return result;
+	return { ...result, worstSilentMs: longestSilence([hear(recording, track, toMs)]) };
 }
 
 const report = [];
@@ -235,13 +247,15 @@ for (const spec of TRACKS) {
 			stuttered: rows.filter((row) => row.gapMs > 1).length, worstGapMs: round(Math.max(...rows.map((row) => row.gapMs))),
 			meanBytes: round(bytes), medianBytes: quantile(rows.map((row) => row.bytes), 0.5), maxBytes: quantile(rows.map((row) => row.bytes), 1),
 			meanRequests: average(rows, 'requests'), meanStoredBytes: average(rows, 'stored'),
-			medianLandMs: round(quantile(rows.map((row) => row.landMs), 0.5)), worstLandMs: round(quantile(rows.map((row) => row.landMs), 1)),
+			meanSoundBytes: average(rows, 'soundBytes'),
+			medianSoundMs: round(quantile(rows.map((row) => row.soundMs), 0.5)), worstSoundMs: round(quantile(rows.map((row) => row.soundMs), 1)),
+			medianSeekMs: round(quantile(rows.map((row) => row.seekMs), 0.5)), worstSeekMs: round(quantile(rows.map((row) => row.seekMs), 1)),
 			tenSecondsLater: { meanBytes: average(rows, 'listenBytes'), meanStoredBytes: average(rows, 'listenStored'), meanRequests: average(rows, 'listenRequests') }
 		},
 		hops: { jumpsEach: HOPS, meanBytes: average(hops, 'bytes'), meanStoredBytes: average(hops, 'stored'), meanRequests: average(hops, 'requests'),
-			meanRefused: average(hops, 'refused'), worstWaitMs: round(Math.max(...hops.map((row) => row.worstWaitMs))), errors: sum(hops, 'errors') },
+			meanRefused: average(hops, 'refused'), worstSilentMs: round(Math.max(...hops.map((row) => row.worstSilentMs))), soundless: sum(hops, 'soundless'), errors: sum(hops, 'errors') },
 		drags: { eventsEach: DRAG_EVENTS, meanRequests: average(drags, 'requests'), meanBytes: average(drags, 'bytes'), meanStoredBytes: average(drags, 'stored'),
-			meanRefused: average(drags, 'refused'), worstWaitMs: round(Math.max(...drags.map((row) => row.waitMs))), errors: sum(drags, 'errors') },
+			meanRefused: average(drags, 'refused'), worstSilentMs: round(Math.max(...drags.map((row) => row.worstSilentMs))), errors: sum(drags, 'errors') },
 		...(!args.candidate && { bestPossible: { oneFrame: best('oneFrame'), engineStart: best('engineStart'), engineStartPlusRoundTrip: best('engineStartPlusRoundTrip') } }),
 		rows
 	});

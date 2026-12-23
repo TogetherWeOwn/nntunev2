@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export function random(seed) {
@@ -86,13 +86,15 @@ export function frameOffsets(file) {
 
 export function loadTrack(track, dir) {
 	mkdirSync(dir, { recursive: true });
-	const raw = join(dir, `${track.name}.raw`);
 	const path = join(dir, `${track.name}.flac`);
+	const raw = `${path}.${process.pid}.raw`;
+	const made = `${path}.${process.pid}`;
 	if (!existsSync(path)) {
 		writeFileSync(raw, pcm(track));
 		execFileSync('flac', ['--silent', '--force', '-5', '--no-padding', '--force-raw-format', '--endian=little', '--sign=signed',
-			'--channels=2', `--bps=${track.bits}`, `--sample-rate=${track.rate}`, '-o', path, raw]);
+			'--channels=2', `--bps=${track.bits}`, `--sample-rate=${track.rate}`, '-o', made, raw]);
 		rmSync(raw);
+		renameSync(made, path);
 	}
 	const file = readFileSync(path);
 	const block = file.readUInt16BE(8);

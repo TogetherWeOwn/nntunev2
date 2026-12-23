@@ -13,19 +13,19 @@ Each row is 40 jumps to random places in one synthetic track, over a 20 Mbps lin
 | Bytes per jump, today | 1,387 KB | 2,092 KB | 5,289 KB |
 | Bytes per jump, prototype | 68 KB | 66 KB | 235 KB |
 | **Fewer bytes** | **20 times** | **32 times** | **23 times** |
-| Median wait for sound | 1,033 to 203 ms | 1,062 to 255 ms | 2,416 to 451 ms |
+| Median wait for sound | 1,042 to 212 ms | 1,071 to 264 ms | 2,431 to 436 ms |
 | Jumps that stop again after they start | 2 to 0 | 1 to 0 | 6 to 0 |
 | Jumps that start late, by up to 130 ms | 0 to 0 | 3 to 0 | 0 to 0 |
 | Storage bytes per jump | 1,462 to 153 KB | 2,219 to 272 KB | 5,377 to 471 KB |
 
-The "song" tracks have quiet and loud parts, so their bitrate changes. Bytes are the sealed response bodies, without HTTP headers.
+The "song" tracks have quiet and loud parts, so their bitrate changes. Bytes are the sealed response bodies received by the time the seek call finishes, without HTTP headers. Counted when the sound starts instead, the prototype still fetches 21, 33 and 23 times less.
 
 Ten jumps in one play, one second apart:
 
 | | Even CD audio | CD song | 96 kHz, 24-bit song |
 | --- | --- | --- | --- |
 | Bytes | 15.9 to 6.2 MB | 24.2 to 5.4 MB | 53.2 to 17.5 MB |
-| Longest wait for one jump | 28.2 to 0.5 s | 29.2 to 0.7 s | 29.2 to 0.9 s |
+| Longest silence after one jump | 18.4 to 0.3 s | 24.4 to 0.7 s | 20.2 to 0.9 s |
 
 A listener who jumps once and stays ten seconds fetches between 3% more and 15% less than today. That takes 7 requests instead of 2.4 to 2.8.
 
@@ -59,7 +59,7 @@ Issue #3299 tracks these.
 - **It guesses the piece from the average bitrate.** On the CD song, a jump needs 1.7 pieces on average and up to 3.
 - **It starts before it has enough.** A jump near the end of a piece plays, then stops for up to 1.2 s until the next piece arrives.
 - **Every jump costs at least 10 seconds of the listening clock.** The clock holds 60 seconds, so quick jumps soon wait for it to refill.
-- **A drag of the seek bar sends a request for each input event.** That is 60 requests for a one second drag. If the pool admits each request before its cancel arrives, the last jump waits 9 to 28 s. If not, it waits 1.3 to 2.8 s.
+- **A drag of the seek bar sends a request for each input event.** That is 60 requests for a one second drag. If the pool admits each request before its cancel arrives, the drag ends in 9 to 19 s of silence. If not, it ends in 1.4 to 2.8 s.
 
 ## The prototype
 

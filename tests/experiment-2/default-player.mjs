@@ -93,51 +93,62 @@ function serve(file) {
 	return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ requests, url: `http://127.0.0.1:${server.address().port}/`, close: () => server.close() })));
 }
 
+async function landing(page, site, target) {
+	const cdp = await page.context().newCDPSession(page);
+	let received = 0;
+	await cdp.send('Network.enable');
+	cdp.on('Network.dataReceived', (event) => (received += event.dataLength));
+	await page.goto(site.url);
+	await page.evaluate(() => {
+		const audio = document.querySelector('audio');
+		const run = async () => {
+			const context = new AudioContext({ sampleRate: 44100 });
+			const tap = context.createScriptProcessor(1024, 2, 1);
+			context.createMediaElementSource(audio).connect(tap).connect(context.destination);
+			tap.onaudioprocess = (event) => (window.level = event.inputBuffer.getChannelData(0)[0] * 32768);
+			await audio.play();
+		};
+		document.querySelector('button').onclick = () => (window.playing = run());
+	});
+	await page.click('button');
+	await page.evaluate(() => window.playing);
+	await page.waitForTimeout(1500);
+	const [before, sentBefore, requestsBefore] = [received, site.requests.reduce((n, r) => n + r.sent, 0), site.requests.length];
+	const landed = await page.evaluate(async (seconds) => {
+		const audio = document.querySelector('audio');
+		const started = performance.now();
+		window.level = undefined;
+		audio.currentTime = seconds;
+		while (!(window.level / 100 > seconds - 1 && window.level / 100 < seconds + 1)) {
+			if (performance.now() - started > 20_000) return { heard: window.level / 100, waitMs: null };
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		return { heard: window.level / 100, waitMs: performance.now() - started };
+	}, target);
+	const atLanding = received - before;
+	await page.waitForTimeout(LISTEN_MS);
+	return { target, ...landed, bytes: atLanding, tenSecondsLater: received - before,
+		sentTenSecondsLater: site.requests.reduce((n, r) => n + r.sent, 0) - sentBefore,
+		ranges: site.requests.slice(requestsBefore).map((entry) => `${entry.range} ${entry.sent}`) };
+}
+
 export async function measureDefaultPlayer(newPage, targets) {
 	const results = [];
 	for (const seekTable of [false, true]) {
 		const file = countingFlac(seekTable);
 		const site = await serve(file);
-		for (const target of targets) {
-			const page = await newPage();
-			const cdp = await page.context().newCDPSession(page);
-			let received = 0;
-			await cdp.send('Network.enable');
-			cdp.on('Network.dataReceived', (event) => (received += event.dataLength));
-			await page.goto(site.url);
-			await page.evaluate(() => {
-				const audio = document.querySelector('audio');
-				const run = async () => {
-					const context = new AudioContext({ sampleRate: 44100 });
-					const tap = context.createScriptProcessor(1024, 2, 1);
-					context.createMediaElementSource(audio).connect(tap).connect(context.destination);
-					tap.onaudioprocess = (event) => (window.level = event.inputBuffer.getChannelData(0)[0] * 32768);
-					await audio.play();
-				};
-				document.querySelector('button').onclick = () => (window.playing = run());
-			});
-			await page.click('button');
-			await page.evaluate(() => window.playing);
-			await page.waitForTimeout(1500);
-			const [before, sentBefore, requestsBefore] = [received, site.requests.reduce((n, r) => n + r.sent, 0), site.requests.length];
-			const landed = await page.evaluate(async (seconds) => {
-				const audio = document.querySelector('audio');
-				const started = performance.now();
-				audio.currentTime = seconds;
-				while (!(window.level / 100 > seconds - 1 && window.level / 100 < seconds + 1)) {
-					if (performance.now() - started > 20_000) return { heard: window.level / 100, waitMs: null };
-					await new Promise((resolve) => setTimeout(resolve, 5));
+		try {
+			for (const target of targets) {
+				const page = await newPage();
+				try {
+					results.push({ seekTable, ...(await landing(page, site, target)) });
+				} finally {
+					await page.close();
 				}
-				return { heard: window.level / 100, waitMs: performance.now() - started };
-			}, target);
-			const atLanding = received - before;
-			await page.waitForTimeout(LISTEN_MS);
-			results.push({ seekTable, target, ...landed, bytes: atLanding, tenSecondsLater: received - before,
-				sentTenSecondsLater: site.requests.reduce((n, r) => n + r.sent, 0) - sentBefore,
-				ranges: site.requests.slice(requestsBefore).map((entry) => `${entry.range} ${entry.sent}`) });
-			await page.close();
+			}
+		} finally {
+			site.close();
 		}
-		site.close();
 		results.push({ seekTable, fileBytes: file.length });
 	}
 	return results;
