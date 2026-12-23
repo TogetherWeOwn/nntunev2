@@ -226,6 +226,43 @@ it('finds a Daylist whose answer was lost, and says so when it was not saved', a
 	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t make that playlist.']);
 });
 
+it('saves a Daylist again after its playlist was deleted on another device', async () => {
+	const evening = '2026-12-22-evening';
+	const store = await loaded([row('a', 'Evening', { daylist: evening }), row('b', 'Road')]);
+	const none = () => Response.json({ code: 'not_found', message: 'no' }, { status: 404 });
+	fetchMock.mockResolvedValueOnce(none()).mockResolvedValueOnce(none());
+	expect(await store.read('a')).toBeNull();
+	expect(store.playlists.map(({ id }) => id)).toEqual(['b']);
+	fetchMock.mockResolvedValueOnce(Response.json(row('c', 'Evening', { daylist: evening }), { status: 201 }));
+	expect((await store.create({ name: 'Evening', tracks: [MBID(1)], daylist: evening }))?.id).toBe('c');
+	expect(calls().at(-1)).toBe(`POST /v1/me/playlists?daylist=${evening}`);
+	expect(store.playlists.map(({ id, daylist }) => [id, daylist])).toEqual([['c', evening], ['b', undefined]]);
+});
+
+it('keeps a Daylist whose answer was lost when a library read from before it lands after it', async () => {
+	const evening = '2026-12-22-evening';
+	const kept: object[] = [row('b', 'Road')];
+	let land = () => {};
+	fetchMock.mockImplementation(async (_: string, { method }: RequestInit) => {
+		if (method === 'POST') {
+			kept.unshift(row('a', 'Evening', { daylist: evening }));
+			throw new TypeError('Failed to fetch');
+		}
+		const reply = Response.json({ folders: [], playlists: kept });
+		if (kept.length === 1) await new Promise<void>((resolve) => (land = resolve));
+		return reply;
+	});
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	const loading = store.load();
+	await vi.waitFor(() => expect(calls()).toHaveLength(1));
+	expect((await store.create({ name: 'Evening', tracks: [MBID(1)], daylist: evening }))?.id).toBe('a');
+	land();
+	await loading;
+	await turn();
+	expect(store.playlists.map(({ id, daylist }) => [id, daylist])).toEqual([['a', evening], ['b', undefined]]);
+	expect(await toasts()).toEqual([]);
+});
+
 it('keeps a new playlist when a library read from before it lands after it', async () => {
 	let land!: (reply: Response) => void;
 	const held = new Promise<Response>((done) => (land = done));
