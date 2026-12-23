@@ -1,0 +1,190 @@
+"""Checks that lab.sh and replay.sh fail when a setup step or a test fails, and pass when none does.
+
+    python3 tests/experiment-3/test_scripts.py
+
+lab.sh runs on a real PostgreSQL 18 with small migrations of its own. replay.sh runs stand-ins for the
+test programs that `replay.sh build` makes, so this needs no Rust and no catalog.
+"""
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REFRESH = """CREATE TABLE public.refreshed (n int);
+CREATE FUNCTION public.mb_refresh_search() RETURNS void LANGUAGE sql AS 'INSERT INTO public.refreshed VALUES (1)';"""
+PASSED = "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured'"
+PANICKED = """echo "thread 'x' panicked at src/x.rs:1:1:"; echo 'left: 0 songs'; exit 101"""
+
+
+def run(*command, **env):
+    done = subprocess.run([str(c) for c in command], capture_output=True, text=True, env={**os.environ, **env})
+    done.said = done.stdout + done.stderr
+    return done
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="experiment-3-"))
+        self.addCleanup(shutil.rmtree, self.dir)
+
+
+class Lab(Case):
+    def up(self, *migrations):
+        """`lab.sh up` in a repository whose mirror migrations are these; None is a file that is not there."""
+        here = self.dir / "tests/experiment-3"
+        here.mkdir(parents=True)
+        (self.dir / "migrations").mkdir()
+        manifest = '[[migration]]\nfile = "app.sql"\ntarget = "app"\n'
+        for n, sql in enumerate(migrations):
+            manifest += f'[[migration]]\nfile = "{n}.sql"\ntarget = "mirror"\n'
+            if sql is not None:
+                (self.dir / f"migrations/{n}.sql").write_text(sql)
+        (self.dir / "migrations/manifest.toml").write_text(manifest)
+        self.lab = shutil.copy(HERE / "lab.sh", here)
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            self.port = str(free.getsockname()[1])
+        self.addCleanup(run, self.lab, "drop", self.dir / "lab")
+        return run(self.lab, "up", self.dir / "lab", 0, LAB_PORT=self.port)
+
+    def psql(self, *arguments):
+        return run("psql", "-qAtX", "-h", "127.0.0.1", "-p", self.port, "-U", "postgres", "nntune_ci", *arguments)
+
+    def refused(self, up, *words):
+        """It fails, says why, runs nothing after the fault, and leaves no database for a replay to use."""
+        self.assertNotEqual(up.returncode, 0, up.said)
+        for word in words:
+            self.assertIn(word, up.said)
+        self.assertNotEqual(self.psql("-c", "SELECT 1").returncode, 0)
+        self.assertEqual(run(self.lab, "start", self.dir / "lab").returncode, 0)
+        self.assertEqual(self.psql("-c", "SELECT to_regclass('public.late'), count(*) FROM refreshed").stdout, "|0\n")
+
+    def test_quiet_migrations_and_notices_pass(self):
+        up = self.up(REFRESH, "CREATE SCHEMA IF NOT EXISTS public;", "DO $$ BEGIN RAISE WARNING 'slow disk'; END $$;")
+        self.assertEqual(up.returncode, 0, up.said)
+        self.assertIn("slow disk", up.said)
+        self.assertNotIn("NOTICE", up.said)
+        self.assertEqual(self.psql("-c", "SELECT count(*) FROM refreshed").stdout, "1\n")
+
+    def test_a_failed_migration_stops_setup(self):
+        self.refused(self.up(REFRESH, "SELECT no_such_column;", "CREATE TABLE public.late ();"), "no_such_column")
+
+    def test_a_failed_last_migration_stops_setup(self):
+        self.refused(self.up(REFRESH, "DO $$ BEGIN RAISE EXCEPTION 'not today'; END $$;"), "not today")
+
+    def test_a_missing_migration_stops_setup(self):
+        self.refused(self.up(REFRESH, None, "CREATE TABLE public.late ();"), "1.sql")
+
+    def test_edition_titles_stop_at_an_error(self):
+        self.assertEqual(self.up(REFRESH).returncode, 0)
+        titles = self.psql("-f", HERE / "editions.sql")
+        self.assertNotEqual(titles.returncode, 0, titles.said)
+        self.assertIn("mb_track", titles.said)
+
+
+class Cases(Case):
+    def version(self, name, listing=0, **tests):
+        """A stand-in for a test program: it lists `tests` and exits with `listing`, and each test runs its shell code."""
+        listed = "".join(f"echo catalogue_search::postgres_tests::{t}: test\n" for t in tests)
+        arms = "".join(f"*::{t}) {code} ;;\n" for t, code in tests.items())
+        path = self.dir / name
+        path.write_text(f'#!/bin/sh\nif [ "$2" = --list ]; then\n{listed}exit {listing}\nfi\ncase $2 in\n{arms}*) exit 9 ;;\nesac\n')
+        path.chmod(0o755)
+
+    def cases(self, *names):
+        return run(HERE / "replay.sh", "cases", self.dir, *names)
+
+    def test_every_test_passes(self):
+        self.version("base", a=PASSED, b=PASSED)
+        self.version("new", a=PASSED)
+        done = self.cases("base", "new")
+        self.assertEqual(done.returncode, 0, done.said)
+        for line in "base ok a", "base ok b", "new ok a":
+            self.assertIn(line, done.stdout)
+
+    def test_one_failed_test_fails_and_the_rest_still_run(self):
+        for code, reason in (PANICKED, "left: 0 songs"), ("echo 'connection reset'; exit 101", "connection reset"), (
+                "kill -SEGV $$", ""), ("exit 1", ""):
+            with self.subTest(code):
+                self.version("first", a=code, b=PASSED)
+                self.version("new", a=PASSED)
+                done = self.cases("first", "new")
+                self.assertNotEqual(done.returncode, 0, done.said)
+                for line in "first FAILED a", reason, "first ok b", "new ok a":
+                    self.assertIn(line, done.stdout)
+
+    def test_a_test_that_does_not_run_fails(self):
+        self.version("base", a="echo 'test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured'", b=PASSED)
+        done = self.cases("base")
+        self.assertNotEqual(done.returncode, 0, done.said)
+        self.assertIn("base FAILED a", done.stdout)
+
+    def test_failed_discovery_fails(self):
+        self.version("new", a=PASSED)
+        self.version("broken", listing=12, a=PASSED)
+        self.version("empty")
+        for name in "broken", "empty", "missing":
+            with self.subTest(name):
+                done = self.cases(name, "new")
+                self.assertNotEqual(done.returncode, 0, done.said)
+                self.assertIn(f"{name} FAILED", done.stdout)
+                self.assertIn("new ok a", done.stdout)
+
+
+class Replay(Case):
+    def version(self, name, code):
+        path = self.dir / name
+        path.write_text(f"#!/bin/sh\n{code}\n")
+        path.chmod(0o755)
+
+    def answer(self, name, song):
+        row = "\t".join(("tags", "q=a", "1000", "1000", "1000000", f'{{"tracks":[{{"mbid":"{song}"}}]}}'))
+        self.version(name, f"printf '%s\\n' '{row}' >\"$REPLAY_OUT\"")
+
+    def replay(self, *names):
+        return run(HERE / "replay.sh", "run", self.dir, 1, *names, TIMING_LOCK=str(self.dir / "lock"))
+
+    def test_equal_answers_pass_and_different_ones_fail(self):
+        for name, song in ("base", 1), ("new", 1), ("first", 2):
+            self.answer(name, song)
+        done = self.replay("base", "new")
+        self.assertEqual(done.returncode, 0, done.said)
+        self.assertIn("new: 0 answers differ", done.stdout)
+        done = self.replay("base", "first")
+        self.assertNotEqual(done.returncode, 0, done.said)
+        self.assertIn("first: 1 answers differ", done.stdout)
+
+    def test_a_replay_that_fails_or_writes_nothing_fails(self):
+        self.answer("base", 1)
+        for code, reason in (PANICKED, "left: 0 songs"), ("true", ""):
+            with self.subTest(code):
+                self.answer("new", 1)
+                self.assertEqual(self.replay("base", "new").returncode, 0)
+                # The answers of the run before are still there.
+                self.version("new", code)
+                done = self.replay("base", "new")
+                self.assertNotEqual(done.returncode, 0, done.said)
+                self.assertIn(reason, done.said)
+
+    def test_a_failed_build_leaves_no_older_program(self):
+        self.version("new", "true")
+        self.version("cargo", "exit 101")
+        path = f"{self.dir}:{os.environ['PATH']}"
+        done = run(HERE / "replay.sh", "build", self.dir, "new", "HEAD", PATH=path)
+        self.assertNotEqual(done.returncode, 0, done.said)
+        self.assertFalse((self.dir / "new").exists())
+        self.version("built", "true")
+        self.version("cargo", f"""echo '{{"executable":"{self.dir}/built"}}'""")
+        done = run(HERE / "replay.sh", "build", self.dir, "new", "HEAD", PATH=path)
+        self.assertEqual(done.returncode, 0, done.said)
+        self.assertTrue((self.dir / "new").exists())
+
+    def test_an_unknown_command_fails(self):
+        self.assertNotEqual(run(HERE / "replay.sh", "case", self.dir, "base").returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
