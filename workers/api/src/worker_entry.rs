@@ -8692,12 +8692,18 @@ impl Store for PgStore {
                     .inspect_err(|_| {
                         self.statement_failed("api.db.statement_failed.catalogue_credit");
                     })?;
-                let credit = credits.get(recording_mbid).cloned();
-                if let Some(credit) = &credit {
-                    let ttl = catalogue_cache::LOOKUP_TTL_SECS;
-                    catalogue_cache::put(key.as_deref(), ttl, credit).await;
-                }
-                Ok(credit)
+                let Some(credit) = credits.get(recording_mbid) else {
+                    // Not cached, because the next credit load may name more artists.
+                    return crate::catalogue_credit::Credit::only_artist(&mirror, recording_mbid)
+                        .await
+                        .map_err(|_| {
+                            self.statement_failed("api.db.statement_failed.catalogue_credit");
+                            StoreError
+                        });
+                };
+                let ttl = catalogue_cache::LOOKUP_TTL_SECS;
+                catalogue_cache::put(key.as_deref(), ttl, credit).await;
+                Ok(Some(credit.clone()))
             },
             TOTAL_TIMEOUT_MS,
         )
