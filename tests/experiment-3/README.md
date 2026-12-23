@@ -8,11 +8,19 @@ Result: the slowest 1% is 4.3 times cheaper and every answer is identical. The g
 | --- | ---: | ---: | ---: |
 | half of the searches take at most | 463 | 389 | 1.2x |
 | 95% take at most | 3,708 | 1,881 | 2.0x |
-| **99% take at most** | **11,965** | **2,789** | **4.3x** |
-| the worst one | 25,409 | 5,315 | 4.8x |
+| **99% take at most** | **11,956** | **2,789** | **4.3x** |
+| the worst one | 25,403 | 5,314 | 4.8x |
 
-Both versions returned the same 30,805 rows (9,705 songs) in the same order, with every field equal.
-[`results.txt`](results.txt) has the timings, which vary with the load on the machine, and the numbers by kind of search.
+Both versions returned the same 30,805 rows (9,705 songs) in the same order, with every field equal, in each of five runs.
+
+Time on a shared server moves with its load, so the table counts instructions, which repeat within 0.1%. Over five
+alternating runs, 99% of searches used at most this much database time:
+
+- **Before:** 777 ms in the middle run, 560 to 1,036 ms across the runs.
+- **After:** 176 ms in the middle run, 165 to 287 ms across the runs.
+
+For half of the searches the runs of the two versions overlap, so the time shows no clear gain there.
+[`results.txt`](results.txt) has the rest, also by kind of search.
 
 ## Run it
 
@@ -73,5 +81,8 @@ These were tried and not kept:
 - The catalog is made up. Its words share letter groups in other proportions than real titles do, so the gain on the live
   catalog will differ.
 - The database fits in memory here. On the live one a read from disk also costs time, which this does not measure.
+- Both versions ran without parallel workers and without JIT.
+- With edition titles on, search keeps 300 edition matches in no set order. A search of five words or more could differ only
+  if more than 300 editions hold every word and belong to fewer than 25 songs. None of the searches here did.
 - A search such as `go year:1990-1999`, with two letters and a tag, still reads every row. These are the worst ones left.
-- 334 of the 616 searches cost slightly more, by 7 million instructions on average and 70 million at most.
+- 338 of the 616 searches cost slightly more, by 7 million instructions on average and 70 million at most.
