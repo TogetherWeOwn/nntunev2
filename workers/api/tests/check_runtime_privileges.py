@@ -3,10 +3,12 @@
 Production grants both of them table by table: nntune_launch_runtime on the app database, and
 the API's own login on the MusicBrainz mirror. So a statement that passes every test as the
 table owner can still answer 5xx there. EXPLAIN checks table, column and function privileges
-without running the statement.
+without running the statement. It does not open the functions a statement calls, so the packed
+mirror's lookups run too.
 """
 
 import contextlib
+import functools
 import hashlib
 import os
 import re
@@ -20,6 +22,8 @@ sys.path.append(str(ROOT / "containers/mb-import"))
 from staging_replay_deploy import READERS  # noqa: E402
 
 SRC = ROOT / "workers/api/src"
+PRUNE = ROOT / "containers/mb-import/prune-mirror.sql"
+CATALOGUE = ROOT / "workers/api/tests/fixtures/packed_mirror_catalogue.sql"
 ADMIN = os.environ["DATABASE_URL"]
 # The migrations grant to the role only in a database with this name.
 DATABASE = "nntunev2_production"
@@ -37,7 +41,8 @@ WRITER_ONLY = {
     "table private_library_admissions",
     "table storage_s3_locator_intents",
 }
-MIRROR = "nntune_mirror"
+# prune-mirror.sql packs only a database with a name like this one.
+MIRROR = "nntune_mb_prune_rehearsal"
 # Stands in for the API's login on the mirror, whose real name the repository does not have.
 MIRROR_ROLE = "nntune_mirror_reader"
 # From this migration on, a mirror migration that adds a table copies mb_search_track's readers,
@@ -49,7 +54,26 @@ MIRROR_INFERRED = (
     "mb_artist", "mb_artist_url", "mb_recording", "mb_recording_isrc", "mb_release", "mb_release_group", "mb_track",
     "mb_search_album", "mb_search_artist", "mb_search_track", "mb_url",
 )
-UNDEFINED_TABLE = "42P01"
+# prune-mirror.sql makes this schema on the mirror, not a migration, and grants nobody anything in it. So the grants
+# below are synthetic: no file here makes them for the live login, and nobody has read which ones it has.
+PACKED = "mb_pruned"
+PACKED_GRANTS = (f"GRANT USAGE ON SCHEMA {PACKED} TO {MIRROR_ROLE}",
+                 f"GRANT SELECT ON ALL TABLES IN SCHEMA {PACKED} TO {MIRROR_ROLE}")
+ID = "00000000-0000-0000-0000-000000000001"
+# Together these read every table a lookup needs. Planning a statement that calls mb_artist_like passes without SELECT
+# on mb_title_trigrams, for one.
+LOOKUPS = (
+    "mb_artist_like('%Performer%')", "mb_release_like('%Album%')", "mb_artist_search('Performer', 1, 0)",
+    "mb_release_search('Album', 1, 0)", "mb_recording_search('Track', 1, 0)", f"mb_artist_lookup('{{{ID}}}')",
+    f"mb_release_lookup('{{{ID}}}')", f"mb_recording_lookup('{{{ID}}}')", f"mb_release_group_lookup('{ID}')",
+    f"mb_linked_releases('{ID}', 'artist')", f"mb_tracks_for_release('{ID}')", f"mb_recording_isrcs('{ID}')",
+    "mb_isrc_recordings('{USAAA2600001}')", f"mb_url_lookup('{ID}')", f"mb_artist_urls('{ID}')",
+    f"mb_recording_urls('{ID}')", f"mb_music_video_relatives('{ID}')",
+)
+# No such table and no such schema: the app database's answers that send a statement on to the mirror. PostgreSQL names
+# only the first thing it misses, so what else the statement may read there is up to the schemas the login can use.
+MISSING = ("42P01", "3F000")
+MIRROR_SCHEMAS = ("public", PACKED)
 # What this check cannot plan: the exact error, why, and each statement as its file and a digest of its text.
 # Editing the statement or getting another error ends the exception. Nothing listed here is checked.
 UNPLANNED = (
@@ -118,9 +142,9 @@ UNPLANNED = (
     ("operator does not exist: text = uuid", "The caller sends the type of a parameter that the text leaves open.",
      "listen_history.rs:9d8515a1"),
 )
-PLAN = """CREATE FUNCTION pg_temp.plan(statement text) RETURNS text LANGUAGE plpgsql AS $plan$
+ANSWER = """CREATE FUNCTION pg_temp.answer(statement text) RETURNS text LANGUAGE plpgsql AS $plan$
 BEGIN
-    EXECUTE 'EXPLAIN (GENERIC_PLAN) ' || statement;
+    EXECUTE statement;
     RETURN '00000 ';
 EXCEPTION WHEN OTHERS THEN
     RETURN SQLSTATE || ' ' || split_part(SQLERRM, E'\n', 1);
@@ -179,12 +203,17 @@ def without_tests(items):
     return kept
 
 
+@functools.cache  # The regression tests check the same files many times.
+def code_outside_tests(source):
+    return without_tests(list(tokens(source)))
+
+
 def sources():
     """Every file the Worker compiles outside its tests, from lib.rs down."""
     found, pending = {}, [SRC / "lib.rs"]
     while pending:
         path = pending.pop()
-        items = found[path] = without_tests(list(tokens(path.read_text())))
+        items = found[path] = code_outside_tests(path.read_text())
         home = path.parent if path.name in ("lib.rs", "mod.rs") else path.with_suffix("")
         given = None
         for index, (_, code, _) in enumerate(items[:-2]):
@@ -298,11 +327,24 @@ def migrate(url, target, first, grant):
     psql(url, *steps)
 
 
-def plan(url, role, found):
-    """The SQLSTATE and message each statement gets, "00000" when it plans."""
-    script = [f"SET ROLE {role};", PLAN]
-    script += [f"SELECT pg_temp.plan($sql_{n}${sql}$sql_{n}$);" for n, (_, _, sql) in enumerate(found)]
+def answers(url, role, queries):
+    """The SQLSTATE and message each query gets, "00000" when it runs."""
+    script = [f"SET ROLE {role};", ANSWER]
+    script += [f"SELECT pg_temp.answer($sql_{n}${sql}$sql_{n}$);" for n, sql in enumerate(queries)]
     return [line.split(" ", 1) for line in psql(url, script="\n".join(script)).splitlines()]
+
+
+def plan(url, role, found):
+    return answers(url, role, ("EXPLAIN (GENERIC_PLAN) " + sql for _, _, sql in found))
+
+
+def lookup_queries():
+    return [f"SELECT count(*) FROM {PACKED}.{call} hit WHERE NOT hit IS NULL" for call in LOOKUPS]
+
+
+def lookups(mirror):
+    """Each packed lookup and the answer it gives the mirror login. It runs, because that opens the functions."""
+    return zip(LOOKUPS, answers(mirror, MIRROR_ROLE, lookup_queries()), strict=True)
 
 
 @contextlib.contextmanager
@@ -317,6 +359,7 @@ def databases():
         migrate(mirror, "mirror", FIRST_COPIED_GRANT, f"GRANT SELECT ON {', '.join(MIRROR_INFERRED)} TO {MIRROR_ROLE}")
         # Every release of the mirror runs this, which lets its readers see the checkpoint row.
         psql(mirror, "-v", f"replay_role={ROLE}", script=READERS)
+        psql(mirror, "-f", str(CATALOGUE), "-f", str(PRUNE), "-c", ";".join(PACKED_GRANTS))
         yield app, mirror
     finally:
         psql(ADMIN, "-c", f"DROP DATABASE {DATABASE}", "-c", f"DROP DATABASE {MIRROR}",
@@ -335,7 +378,8 @@ def check(app, mirror):
     failures, refused, planned, on_mirror, writers, listed = [], set(), 0, 0, 0, 0
     for (file, line, sql), (code, message), (mirror_code, mirror_message) in results:
         denied = f"workers/api/src/{file}:{line}: production answers 5xx here, "
-        if code == UNDEFINED_TABLE != mirror_code:
+        elsewhere = code in MISSING
+        if elsewhere and (PACKED in message or mirror_code not in MISSING):
             message = mirror_message
         if code == "00000":
             planned += 1
@@ -349,9 +393,9 @@ def check(app, mirror):
                     "DO $grant$ block in migrations/0092_member_hidden.sql) or change the SQL. If a migration "
                     "withholds it on purpose and another login runs this, add it to WRITER_ONLY."
                 )
-        elif code == UNDEFINED_TABLE and mirror_code == "00000":
+        elif elsewhere and mirror_code == "00000":
             on_mirror += 1
-        elif code == UNDEFINED_TABLE and mirror_code == "42501":
+        elif elsewhere and mirror_code == "42501":
             failures.append(
                 f"{denied}the API's mirror login has no privilege for "
                 f"{message.removeprefix('permission denied for ')}. Grant it in a new mirror migration "
@@ -365,6 +409,20 @@ def check(app, mirror):
                 "SQL. If a parameter's type is unclear, cast it ($5::bigint). If it cannot be planned here at all, put "
                 f"{identity(file, sql)} in UNPLANNED under that error and the reason, in place of any old entry."
             )
+    usable = ("SELECT nspname FROM pg_namespace WHERE nspname !~ '^(pg_|information_schema$)' "
+              f"AND has_schema_privilege('{MIRROR_ROLE}', oid, 'USAGE') ORDER BY 1")
+    for schema in psql(mirror, "-c", usable).splitlines():
+        if schema not in MIRROR_SCHEMAS:
+            failures.append(
+                f"The API's mirror login can use schema {schema}, so a statement meant for the app database passes when "
+                "it names something there. Withhold it, or add it to MIRROR_SCHEMAS if the API reads it."
+            )
+    for call, (code, message) in lookups(mirror):
+        if code != "00000":
+            failures.append(
+                f"containers/mb-import/prune-mirror.sql: the API's mirror login cannot run {PACKED}.{call}: {message}. "
+                "Grant it what the lookup reads, or fix the lookup."
+            )
     for target in sorted(WRITER_ONLY - refused):
         failures.append(f"{ROLE} is no longer refused {target}; remove it from WRITER_ONLY.")
     for name, count, least in (("app", planned, MIN_PLANNED), ("mirror", on_mirror, MIN_PLANNED_MIRROR)):
@@ -373,8 +431,8 @@ def check(app, mirror):
     return failures, (
         f"Planned {planned} statements in workers/api/src as {ROLE} and {on_mirror} as the API's mirror login, of "
         f"{len(found)}: {len(failures)} problems. Not checked: {writers} that only another login may run (WRITER_ONLY) "
-        f"and {listed} listed in UNPLANNED. {len(MIRROR_INFERRED)} of the mirror login's grants are inferred, not read "
-        "from the live mirror."
+        f"and {listed} listed in UNPLANNED. {len(MIRROR_INFERRED)} of the mirror login's grants are inferred, and "
+        f"those on {PACKED} are made up here to run its {len(LOOKUPS)} lookups. None was read from the live mirror."
     )
 
 
