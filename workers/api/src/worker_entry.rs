@@ -11178,7 +11178,7 @@ pub(crate) fn route_path(
             Method::Get,
             "/v1/search" | "/v1/search/suggest" | "/v1/search/lyrics" | "/v1/new-releases",
         ) => (),
-        (Method::Get, "/v1/radio") => (),
+        (Method::Get, "/v1/radio") | (Method::Post, "/v1/me/playlists") => (),
         (Method::Get, path) if crate::native_rest::catalogue_page_id(path).is_some() => (),
         (Method::Get, path)
             if crate::catalogue_extras::Route::parse(path).is_some_and(|r| r.has_query()) => {}

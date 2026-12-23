@@ -24,6 +24,9 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
         ("POST", "/v1/me/playlists", r#"{"name":"  "}"#),
         ("POST", "/v1/me/playlists", r#"{"track_mbids":["nope"]}"#),
         ("POST", "/v1/me/playlists", r#"{"owner":"x"}"#),
+        ("POST", "/v1/me/playlists?daylist=", "{}"),
+        ("POST", "/v1/me/playlists?daylist=2026-12-22-noon", "{}"),
+        ("POST", "/v1/me/playlists?daylist=2026-12-2é-night", "{}"),
         ("PATCH", list.as_str(), r#"{"description":"x","name":""}"#),
         ("POST", tracks.as_str(), "{}"),
         ("PUT", order.as_str(), r#"{"track_mbids":["x"]}"#),
@@ -33,6 +36,7 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
     }
     for (method, path, body) in [
         ("POST", "/v1/me/playlists", r#"{"name":"Mix","track_mbids":["AAAAAAAA-0000-4000-8000-000000000001"]}"#),
+        ("POST", "/v1/me/playlists?daylist=2026-12-22-evening", r#"{"name":"Mix"}"#),
         ("PATCH", list.as_str(), r#"{"folder_id":null}"#),
         ("DELETE", track.as_str(), ""),
     ] {
@@ -50,7 +54,10 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
         body: Vec::new(),
     };
     assert_eq!(block_on(handle(&h.ctx(), &bearer)).status, 404);
-    // The recommendations query survives the production router.
+    // The part of the day a Daylist came from, and the recommendations query, survive the production router.
+    let url = || url::Url::parse("https://example.test/v1/me/playlists?daylist=2026-12-22-evening").ok();
+    let routed = crate::worker_entry::route_path(worker::Method::Post, "/v1/me/playlists".into(), url);
+    assert_eq!(routed, "/v1/me/playlists?daylist=2026-12-22-evening");
     let url = || url::Url::parse(&format!("https://example.test{list}/recommendations?limit=5")).ok();
     let routed = crate::worker_entry::route_path(worker::Method::Get, format!("{list}/recommendations"), url);
     assert_eq!(routed, format!("{list}/recommendations?limit=5"));

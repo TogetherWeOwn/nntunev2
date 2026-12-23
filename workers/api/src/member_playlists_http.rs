@@ -139,7 +139,22 @@ fn track_list(req: &Request) -> Result<Vec<String>, Response> {
     lower_mbids(body.track_mbids).ok_or_else(|| validation_failed("invalid track_mbids"))
 }
 
-fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Command<'a>), Response> {
+/// The slot in `?daylist=`. It is not in the body, so an API from before it still saves the Daylist.
+fn daylist_slot(query: &str) -> Result<Option<String>, Response> {
+    let slot = url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "daylist");
+    match slot {
+        Some((_, slot)) if !crate::daylist_plan::is_slot_key(&slot) => {
+            Err(validation_failed("invalid daylist"))
+        }
+        slot => Ok(slot.map(|(_, slot)| slot.into_owned())),
+    }
+}
+
+fn command<'a>(
+    req: &'a Request,
+    route: PlaylistRoute<'a>,
+    query: &str,
+) -> Result<(u16, Command<'a>), Response> {
     use PlaylistRoute::*;
     Ok(match (req.method.as_str(), route) {
         ("GET", Playlists) => (200, Command::List),
@@ -164,6 +179,7 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
                     description,
                     folder_id: body.folder_id,
                     tracks,
+                    daylist: daylist_slot(query)?,
                 },
             )
         }
@@ -277,7 +293,7 @@ where
             _ => not_found(),
         };
     }
-    let (status, command) = match command(req, route) {
+    let (status, command) = match command(req, route, query) {
         Ok(found) => found,
         Err(resp) => return resp,
     };

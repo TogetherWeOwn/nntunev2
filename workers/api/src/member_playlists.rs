@@ -22,11 +22,14 @@ pub struct ImportRow {
 
 pub enum Command<'a> {
     List,
+    /// `daylist` is the slot a saved Daylist came from. A member has one playlist per slot, so saving
+    /// it again, after a reload or a lost answer, finds the first and changes nothing.
     Create {
         name: String,
         description: String,
         folder_id: Option<String>,
         tracks: Vec<String>,
+        daylist: Option<String>,
     },
     Read(&'a str),
     ReadPublic(&'a str),
@@ -100,6 +103,7 @@ macro_rules! summary {
          'track_count', (SELECT count(*) FROM public.member_playlist_tracks t WHERE t.playlist_id = p.id), \
          'cover_url', CASE WHEN p.cover IS NULL THEN NULL \
            ELSE '/v1/playlist-covers/' || p.id || '/' || p.cover_version END, \
+         'daylist', CASE WHEN starts_with(p.import_key, 'daylist:') THEN substr(p.import_key, 9) END, \
          'updated_at', p.updated_at)"
     };
 }
@@ -130,10 +134,15 @@ const SUMMARY: &str = concat!(
     summary!(),
     "::text FROM public.member_playlists p WHERE p.user_id = $1 AND p.id = $2"
 );
+const SAVED_DAYLIST: &str = concat!(
+    "SELECT ",
+    summary!(),
+    "::text FROM public.member_playlists p WHERE p.user_id = $1 AND p.import_key = $2"
+);
 const READ_PUBLIC: &str = concat!(
     "SELECT ((",
     summary!(),
-    " - 'folder_id') || ",
+    " - 'folder_id' - 'daylist') || ",
     track_list!(),
     ")::text FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
      WHERE p.id = $1 AND p.is_public AND u.deleting_at IS NULL"
@@ -142,7 +151,7 @@ const SEARCH_PUBLIC: &str = concat!(
     "SELECT COALESCE(jsonb_agg(s.summary ORDER BY s.prefix DESC, s.updated_at DESC, s.id), '[]'::jsonb)::text \
      FROM (SELECT p.id, p.updated_at, starts_with(lower(p.name), $2) AS prefix, (",
     summary!(),
-    " - 'folder_id') AS summary FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
+    " - 'folder_id' - 'daylist') AS summary FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
      WHERE p.is_public AND u.deleting_at IS NULL \
        AND NOT EXISTS (SELECT 1 FROM unnest($1::text[]) w WHERE position(w IN lower(p.name)) = 0) \
      ORDER BY prefix DESC, p.updated_at DESC, p.id LIMIT $3) s"
@@ -163,7 +172,7 @@ const COUNT_TRACKS: &str =
 const COUNT_MEMBER_TRACKS: &str = "SELECT count(*) FROM public.member_playlist_tracks t \
     JOIN public.member_playlists p ON p.id = t.playlist_id WHERE p.user_id = $1";
 const INSERT_PLAYLIST: &str = "INSERT INTO public.member_playlists \
-    (id, user_id, folder_id, name, description, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $6)";
+    (id, user_id, folder_id, name, description, created_at, updated_at, import_key) VALUES ($1, $2, $3, $4, $5, $6, $6, $7)";
 const TOUCH: &str =
     "UPDATE public.member_playlists SET updated_at = $3 WHERE user_id = $1 AND id = $2";
 const PATCH: &str = "UPDATE public.member_playlists SET name = COALESCE($3, name), \
@@ -300,6 +309,7 @@ async fn insert_playlist(
     folder: Option<&str>,
     name: &str,
     description: &str,
+    import_key: Option<&str>,
     now: i64,
 ) -> Result<String, StoreError> {
     let id = crate::library::new_public_id().map_err(|_| StoreError)?;
@@ -310,6 +320,7 @@ async fn insert_playlist(
         text(&name),
         text(&description),
         (&now, Type::INT8),
+        (&import_key, Type::TEXT),
     ];
     db.execute_typed(INSERT_PLAYLIST, &args)
         .await
@@ -386,14 +397,22 @@ async fn write(
             description,
             folder_id,
             tracks,
+            daylist,
         } => {
+            let key = daylist.map(|slot| format!("daylist:{slot}"));
+            if let Some(key) = &key {
+                let saved = document(tx, SAVED_DAYLIST, &[text(&user), text(key)]).await?;
+                if let Some(saved) = saved {
+                    return Ok(Outcome::Done(saved));
+                }
+            }
             if let Some(folder) = &folder_id {
                 if !folder_is_theirs(tx, user, folder).await? {
                     return Ok(Outcome::Invalid("unknown folder"));
                 }
             }
-            let id =
-                insert_playlist(tx, user, folder_id.as_deref(), &name, &description, now).await?;
+            let (folder, key) = (folder_id.as_deref(), key.as_deref());
+            let id = insert_playlist(tx, user, folder, &name, &description, key, now).await?;
             if count(tx, COUNT_PLAYLISTS, user).await? > MAX_PLAYLISTS {
                 return Ok(Outcome::Invalid("too many playlists"));
             }

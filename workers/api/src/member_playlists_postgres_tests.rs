@@ -50,6 +50,27 @@ fn new_playlist(name: &str, tracks: Vec<String>) -> Command<'_> {
         description: String::new(),
         folder_id: None,
         tracks,
+        daylist: None,
+    }
+}
+
+fn saved_daylist(name: &str, tracks: Vec<String>, slot: &str) -> Command<'static> {
+    Command::Create {
+        name: name.into(),
+        description: String::new(),
+        folder_id: None,
+        tracks,
+        daylist: Some(slot.into()),
+    }
+}
+
+fn change<'a>(id: &'a str, name: Option<&str>, is_public: Option<bool>) -> Command<'a> {
+    Command::Patch {
+        id,
+        name: name.map(str::to_owned),
+        description: None,
+        is_public,
+        folder_id: None,
     }
 }
 
@@ -94,6 +115,7 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         description: "d".into(),
         folder_id: Some(folder_id.clone()),
         tracks: vec![a.clone(), b.clone(), c.clone(), a.clone()],
+        daylist: None,
     };
     let mix = done(&mut db, &alice, create).await;
     let id = mix["id"].as_str().unwrap().to_owned();
@@ -106,6 +128,7 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         description: String::new(),
         folder_id: Some(folder_id.clone()),
         tracks: vec![],
+        daylist: None,
     };
     assert!(is(run(&mut db, &bob, create).await, "invalid"));
 
@@ -422,6 +445,101 @@ async fn search_lists_only_public_playlists_without_their_owner() {
         .as_array()
         .unwrap()
         .is_empty());
+}
+
+#[tokio::test]
+async fn a_daylist_is_saved_once_for_each_part_of_a_day() {
+    const EVENING: &str = "2026-12-22-evening";
+    let mut db = connect().await;
+    let mut other_tab = connect().await;
+    let id: String = db
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let (alice, bob) = (format!("pl-day-a-{id}"), format!("pl-day-b-{id}"));
+    seed_owner(&db, &alice).await;
+    seed_owner(&db, &bob).await;
+    let names = |list: &Value| -> Vec<(String, Value)> {
+        let rows = list["playlists"].as_array().unwrap().iter();
+        let row = |row: &Value| {
+            (
+                row["name"].as_str().unwrap().to_owned(),
+                row["daylist"].clone(),
+            )
+        };
+        let mut found: Vec<_> = rows.map(row).collect();
+        found.sort_by_key(|(name, daylist)| (name.clone(), daylist.to_string()));
+        found
+    };
+
+    // Two tabs save the same Daylist at once.
+    let songs = vec![mbid(3), mbid(1), mbid(2)];
+    let save = || saved_daylist("Evening", songs.clone(), EVENING);
+    let (first, second) = tokio::join!(
+        done(&mut db, &alice, save()),
+        done(&mut other_tab, &alice, save())
+    );
+    assert_eq!(first, second);
+    assert_eq!(first["daylist"], EVENING);
+    let id = first["id"].as_str().unwrap().to_owned();
+    let read = done(&mut db, &alice, Command::Read(&id)).await;
+    assert_eq!(tracks(&read), songs);
+
+    // The member's edits stay when the Daylist, by now with other songs, is saved again.
+    done(&mut db, &alice, change(&id, Some("Mine"), None)).await;
+    done(&mut db, &alice, Command::RemoveTrack(&id, mbid(1))).await;
+    let again = saved_daylist("Evening", mbids(5..9), EVENING);
+    let again = done(&mut db, &alice, again).await;
+    assert_eq!(
+        (&again["id"], &again["name"]),
+        (&first["id"], &"Mine".into())
+    );
+    let read = done(&mut db, &alice, Command::Read(&id)).await;
+    assert_eq!(tracks(&read), [mbid(3), mbid(2)]);
+    assert_eq!(read["daylist"], EVENING);
+
+    // Another part of the day, a copy, a playlist with the same name and songs, and another member's are new.
+    for command in [
+        saved_daylist("Night", mbids(1..4), "2026-12-22-night"),
+        Command::Duplicate(&id),
+        new_playlist("Mine", vec![mbid(3), mbid(2)]),
+    ] {
+        done(&mut db, &alice, command).await;
+    }
+    done(&mut db, &bob, save()).await;
+    let copy = "Mine (copy)".to_owned();
+    assert_eq!(
+        names(&done(&mut db, &alice, Command::List).await),
+        [
+            ("Mine".to_owned(), EVENING.into()),
+            ("Mine".to_owned(), Value::Null),
+            (copy, Value::Null),
+            ("Night".to_owned(), "2026-12-22-night".into()),
+        ]
+    );
+    let theirs = done(&mut db, &bob, Command::List).await;
+    assert_eq!(names(&theirs), [("Evening".to_owned(), EVENING.into())]);
+
+    // Whoever opens it is not told where it came from.
+    done(&mut db, &alice, change(&id, None, Some(true))).await;
+    let shared = done(&mut db, &bob, Command::ReadPublic(&id)).await;
+    assert_eq!(shared.get("daylist"), None);
+    let query = Command::SearchPublic {
+        words: vec!["mine".into()],
+        phrase: "mine".into(),
+        limit: 25,
+    };
+    let found = done(&mut db, &bob, query).await;
+    let found = found.as_array().unwrap();
+    assert!(!found.is_empty());
+    assert!(found.iter().all(|row| row.get("daylist").is_none()));
+
+    // Deleting it lets the member save that Daylist again.
+    done(&mut db, &alice, Command::Delete(&id)).await;
+    let fresh = done(&mut db, &alice, save()).await;
+    assert_ne!(fresh["id"], first["id"]);
+    assert_eq!(fresh["track_count"], 3);
 }
 
 #[tokio::test]
