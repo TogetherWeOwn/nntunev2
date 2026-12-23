@@ -1,19 +1,23 @@
+import type { PlayId, RecordingId } from '../catalogue/ids.js';
 import { MAX_SERIALIZED_CHARS } from './localStateBounds.js';
 
 export interface Track {
-	id: string;
+	id: PlayId;
 	title: string;
 	titleIsFallback?: boolean;
 	artist: string;
 	album?: string;
 	artistMbid?: string;
 	artistName?: string;
-	recordingMbid?: string;
+	recordingMbid?: RecordingId;
 	streamUrl: string;
 	artworkUrl?: string | null;
 	durationMs?: number;
 	suggestion?: Suggestion;
 }
+
+/** A Library song, or a queue saved by an older version, has only `id`, which can be either. */
+export const recordingOf = (track: Track): RecordingId => track.recordingMbid ?? (track.id as string);
 
 export type Suggestion = 'smart-shuffle' | 'autoplay';
 

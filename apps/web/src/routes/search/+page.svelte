@@ -144,7 +144,7 @@
 		const controller = new AbortController();
 		const { signal } = controller;
 		read(signal, (client) => loadCollections(client, 'all')).then((rows) => {
-			if (rows) browse = { albums: rows.filter((row) => row.kind === 'Album'), artists: rows.filter((row) => row.kind === 'Artist') };
+			if (rows && !signal.aborted) browse = { albums: rows.filter((row) => row.kind === 'Album'), artists: rows.filter((row) => row.kind === 'Artist') };
 		}, () => { if (!signal.aborted) browse = 'error'; });
 		return () => controller.abort();
 	});
@@ -162,7 +162,7 @@
 		if (next !== recents && session) saveRecentFinds(session, local, (recents = next));
 	}
 	const playingId = $derived(player.selection.track?.id ?? null);
-	const play = (tracks: readonly CatalogueTrack[], index: number) => void playTracks(player, tracks, index);
+	const play = (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined) => void playTracks(player, tracks, chosen);
 	const libraryEmpty = $derived(browse && browse !== 'error' && !browse.albums.length && !browse.artists.length);
 </script>
 
