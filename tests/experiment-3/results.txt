@@ -1,0 +1,46 @@
+616 searches, 1 base and 1 new runs, 30805 rows (9705 songs) an answer set
+answers that differ from the first base run: 0
+
+million instructions: middle run (lowest to highest run)
+  p50        463.0 (463.0 to 463.0)  ->      388.9 (388.9 to 388.9)   1.19x
+  p90       2059.4 (2059.4 to 2059.4)  ->     1632.8 (1632.8 to 1632.8)   1.26x
+  p95       3708.0 (3708.0 to 3708.0)  ->     1881.2 (1881.2 to 1881.2)   1.97x
+  p99      11964.7 (11964.7 to 11964.7)  ->     2788.6 (2788.6 to 2788.6)   4.29x
+  worst    25408.6 (25408.6 to 25408.6)  ->     5314.6 (5314.6 to 5314.6)   4.78x
+
+ms of database CPU: middle run (lowest to highest run)
+  p50         55.0 (55.0 to 55.0)  ->       54.8 (54.8 to 54.8)   1.00x
+  p90        208.1 (208.1 to 208.1)  ->      144.6 (144.6 to 144.6)   1.44x
+  p95        328.0 (328.0 to 328.0)  ->      168.8 (168.8 to 168.8)   1.94x
+  p99        847.3 (847.3 to 847.3)  ->      253.5 (253.5 to 253.5)   3.34x
+  worst     4305.4 (4305.4 to 4305.4)  ->      507.9 (507.9 to 507.9)   8.48x
+
+ms waited: middle run (lowest to highest run)
+  p50         61.6 (61.6 to 61.6)  ->       70.9 (70.9 to 70.9)   0.87x
+  p90        232.1 (232.1 to 232.1)  ->      170.8 (170.8 to 170.8)   1.36x
+  p95        414.4 (414.4 to 414.4)  ->      193.4 (193.4 to 193.4)   2.14x
+  p99        984.7 (984.7 to 984.7)  ->      291.4 (291.4 to 291.4)   3.38x
+  worst     6322.2 (6322.2 to 6322.2)  ->      510.2 (510.2 to 510.2)  12.39x
+
+million instructions by class: median and worst, base -> new
+  letters         72     192.1 ->   196.4     1222.2 ->  1233.8
+  one word        89     178.2 ->   177.6      528.7 ->   509.0
+  two words       60     258.5 ->   256.8     3979.4 ->  2074.8
+  title           50     635.6 ->   642.1     2015.1 ->  2020.6
+  artist          50     518.5 ->   525.5     1995.0 ->  2002.4
+  title artist    50    1364.0 ->  1134.1     4164.6 ->  2950.9
+  artist title    50    1378.2 ->  1117.9     3226.6 ->  2365.4
+  half typed      40    1122.6 ->  1124.0     2483.1 ->  2064.8
+  typo            40    1068.1 ->   932.1     2407.2 ->  1775.7
+  punctuation     15     452.1 ->   455.4     1378.7 ->  1330.8
+  other script    10     136.9 ->   118.6     4236.8 ->  2032.3
+  tags            64     840.5 ->   231.4    25408.6 ->  5314.6
+  long            20    2556.2 ->  1869.1     4283.7 ->  3050.5
+  nothing          6      81.2 ->    86.8      103.7 ->   109.2
+
+most expensive against base:
+  1.23 q=track%3Abig+sedex
+  1.16 q=track%3Afrom+caro&playable=1
+  1.15 q=track%3Awater+gamedeti
+  1.15 q=your+in&type=track&limit=25
+  1.11 q=cat&playable=1
