@@ -75,6 +75,8 @@ tests/experiment-3/replay.sh run /tmp/search-replay 5 base new
   order, half typed and misspelled ones, other scripts, punctuation, and every tag.
 - `replay.sh` compiles `replay.rs` into each copy of the API. It runs each search through the real `search_mirror`, one at
   a time, and alternates the copies. It fails when an answer differs from the first copy's.
+- A statement may take 10 seconds. The slowest search on the base takes 2 to 5, so a very busy server can stop a replay.
+  `replay.sh` then returns 1, and `/tmp/search-lab/log` says `statement timeout`. Run it again when the server is quieter.
 
 Then turn on edition titles in the same catalog, and add the crowds:
 
