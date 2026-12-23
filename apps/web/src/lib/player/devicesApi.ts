@@ -94,8 +94,9 @@ export function createDevicesApi(client: ApiClient) {
 			if (!isRecord(reply) || !Number.isSafeInteger(reply.seq)) throw new ApiError(502, 'request_failed', 'Invalid handoff response');
 			return reply.seq as number;
 		},
-		async forgetDevice(deviceId: string): Promise<void> {
-			await client.delete<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}`, undefined, undefined, true);
+		/** `heard` is the newest handoff settled there: once a later one has started it, its page is back and this is out of date. */
+		async forgetDevice(deviceId: string, heard?: number): Promise<void> {
+			await client.delete<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}`, undefined, heard === undefined ? undefined : { heard }, true);
 		}
 	};
 }

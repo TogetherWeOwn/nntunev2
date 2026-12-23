@@ -18,7 +18,7 @@ const QUEUE = [...Array.from({ length: 25 }, (_, i) => entry(i + 1)).slice(0, 22
 // now() does. Without `queues`, the API before device queues were stored.
 function store(queues = true) {
 	type Row = { label: string; kind: MemberDevice['kind']; state?: DeviceState; stateAt: number; seenAt: number; queue?: { rev: string; ids: string[] };
-		reported?: number; takenSeq?: number; taken?: number };
+		reported?: number; takenSeq?: number; taken?: number; asked?: number };
 	const rows = new Map<string, Row>();
 	const inbox = new Map<string, (DeviceCommand & { id: number; at: number })[]>();
 	const live = (device: string) => Date.now() - (rows.get(device)?.seenAt ?? -Infinity) < 45_000;
@@ -78,6 +78,9 @@ function store(queues = true) {
 			if (offline.has(device)) throw new TypeError('Failed to fetch');
 			const gone = method === 'DELETE' && /^\/v1\/me\/devices\/([^/]+)$/.exec(path);
 			if (gone) {
+				// REMOVE_SQL: the start of a later handoff went out to that page, so it is back.
+				const { asked, takenSeq = asked && Infinity } = rows.get(gone[1]!) ?? {}, heard = body?.heard ?? Infinity;
+				if (takenSeq && takenSeq > heard && handoff && handoff.seq > heard && (handoff.delivered || handoff.destination !== gone[1])) return new Response(null, { status: 204 });
 				rows.delete(gone[1]!);
 				if (handoff) handoff.waits = handoff.waits.filter((wait) => wait !== gone[1]);
 				return new Response(null, { status: 204 });
@@ -100,6 +103,7 @@ function store(queues = true) {
 				// STEP_SQL: this reply shows the newest handoff, delivers it here once every wait has answered, and pops commands.
 				const now = handoff, knows = body!.heard === undefined || (paused(mine) && body!.heard >= (now?.seq ?? 0));
 				if (now && now.destination !== self && mine.takenSeq !== now.seq && knows) Object.assign(mine, { takenSeq: now.seq, taken: body!.heard === undefined ? ++clock : 0 });
+				if (now?.destination === self && mine.asked !== now.seq) Object.assign(mine, { asked: now.seq, takenSeq: undefined });
 				if (now?.delivered && now.destination === self && body!.accepted === now.seq) mine.takenSeq = now.seq;
 				if (now?.delivered && now.destination === self && body!.state && (knows || !paused(mine))) now.waits = paused(mine) ? [] : [self];
 				if (now && !now.delivered && answered(self, now.seq)) now.waits = now.waits.filter((id) => id !== self);
@@ -2105,6 +2109,58 @@ for (const reverse of [false, true]) test(`a page that the browser brings back a
 	void a.media.playCurrent();
 	for (let at = 0; at < 10_000; at += 50) await step();
 	expect([seen.both, rig.sounding().filter(Boolean).length]).toEqual([0, 1]);
+});
+
+for (const reverse of [false, true]) for (const lands of ['while the other one waits', 'before the press'] as const) for (const down of [false, true])
+	test(`a page that is back and plays holds up a row pressed elsewhere although its goodbye arrives only now (${lands}, ${down ? 'it started without device sync, ' : ''}reverse ${reverse})`, async () => {
+		const rig = owned();
+		const { server, step, until, watch, seen } = rig;
+		const [a, b] = reverse ? [rig.phone, rig.computer] : [rig.computer, rig.phone];
+		await playing(a, 0, 10);
+		await until(() => b.connect.remote?.device_id === a.id);
+		await step(3_000);
+		const handle = server.handle.bind(server);
+		let goodbye: (() => void) | undefined, failing = down, hears = 0;
+		server.handle = (device, path, body, method) => {
+			const answer = () => handle(device, path, body, method);
+			if (method === 'DELETE') return new Promise((done) => { goodbye = () => done(answer()); }) as never;
+			if (device === a.id && Date.now() < hears) return new Promise((done) => setTimeout(() => done(answer()), hears - Date.now())) as never;
+			return failing && device === a.id ? new Response(null, { status: 503 }) : answer();
+		};
+		a.window.dispatchEvent(new Event('pagehide'));
+		await step(500);
+		a.window.dispatchEvent(new Event('pageshow'));
+		const before = approvals(a);
+		void a.media.playCurrent();
+		await until(() => a.playing() && !a.connect.moving);
+		const pauses = a.media.pauses;
+		failing = false;
+		for (let at = 0; at < 20_000; at += 50) await step();
+		watch();
+		expect([a.playing(), a.media.pauses]).toEqual([true, pauses]);
+		const seq = server.handoff?.seq ?? 0;
+		if (lands === 'before the press') goodbye!();
+		// Its network is slow by now, so it hears of the press a little later.
+		hears = Date.now() + 1_500;
+		pick(b, 21);
+		await until(() => (server.handoff?.seq ?? 0) > seq);
+		goodbye!();
+		for (let at = 0; at < 15_000; at += 50) await step();
+		expect([seen.both, a.playing(), b.playing(), b.connect.moving, approvals(a) - before]).toEqual([0, false, true, false, 0]);
+	});
+
+test('a page that closes before it heard of the row pressed elsewhere does not hold it up', async () => {
+	const { server, computer, phone, step, until, watch, seen } = owned();
+	await playing(computer, 0, 10);
+	await until(() => phone.connect.remote?.device_id === computer.id);
+	await step(3_000);
+	watch();
+	const seq = server.handoff?.seq ?? 0, at = Date.now();
+	pick(phone, 21);
+	await until(() => (server.handoff?.seq ?? 0) > seq);
+	computer.window.dispatchEvent(new Event('pagehide'));
+	await until(phone.playing);
+	expect([seen.both, Date.now() - at < 3_000]).toEqual([0, true]);
 });
 
 for (const first of ['loading', 'about to start']) test(`Play on a page that is back takes its turn from a device that still loads its song (first seen ${first})`, async () => {

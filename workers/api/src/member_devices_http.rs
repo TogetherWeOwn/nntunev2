@@ -1,5 +1,5 @@
 use super::*;
-use crate::member_devices::{Command, Handoff, HandoffOutcome, Sync, SyncOutcome};
+use crate::member_devices::{Command, Handoff, HandoffOutcome, SignOff, Sync, SyncOutcome};
 
 const COMMANDS_PER_MIN: u64 = 60;
 const COMMAND_WINDOW_SECS: u64 = 60;
@@ -141,6 +141,7 @@ where
 
 pub(super) async fn remove<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
     claims: &SessionClaims,
     device_id: &str,
 ) -> Response
@@ -150,7 +151,14 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    match ctx.store.device_remove(&claims.user_id, device_id).await {
+    let Some(sign_off) = SignOff::parse(&req.body) else {
+        return invalid_request();
+    };
+    match ctx
+        .store
+        .device_remove(&claims.user_id, device_id, &sign_off)
+        .await
+    {
         Ok(()) => serialized_json_response(204, String::new()),
         Err(_) => unavailable(),
     }

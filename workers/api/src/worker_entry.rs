@@ -5738,13 +5738,22 @@ impl Store for PgStore {
     }
 
     #[cfg(not(feature = "browser-playback-worker"))]
-    async fn device_remove(&self, user_id: &str, device_id: &str) -> Result<(), StoreError> {
+    async fn device_remove(
+        &self,
+        user_id: &str,
+        device_id: &str,
+        sign_off: &crate::member_devices::SignOff,
+    ) -> Result<(), StoreError> {
         Self::bounded(
             async {
                 let db = self.connect().await?;
                 db.execute_typed(
                     crate::member_devices::REMOVE_SQL,
-                    &[(&user_id, Type::TEXT), (&device_id, Type::TEXT)],
+                    &[
+                        (&user_id, Type::TEXT),
+                        (&device_id, Type::TEXT),
+                        (&sign_off.heard, Type::INT8),
+                    ],
                 )
                 .await
                 .map_err(|_| StoreError)?;

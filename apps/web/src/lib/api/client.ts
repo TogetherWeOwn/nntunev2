@@ -711,7 +711,7 @@ export class ApiClient {
 
 	async delete<T>(path: string, headers?: Record<string, string>, body?: unknown, keepalive?: boolean): Promise<T> {
 		return this.request<T>(path, body === undefined ? { method: 'DELETE', headers, keepalive } : {
-			method: 'DELETE', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body)
+			method: 'DELETE', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive
 		});
 	}
 

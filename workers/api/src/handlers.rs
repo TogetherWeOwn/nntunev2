@@ -817,6 +817,7 @@ pub trait Store {
         &self,
         _user_id: &str,
         _device_id: &str,
+        _sign_off: &crate::member_devices::SignOff,
     ) -> impl Future<Output = Result<(), StoreError>> {
         async { Err(StoreError) }
     }
@@ -10487,7 +10488,7 @@ where
         }
         #[cfg(not(feature = "browser-playback-worker"))]
         DeviceRemove(target) => {
-            heap_route(|| member_devices_http::remove(ctx, &claims, target)).await
+            heap_route(|| member_devices_http::remove(ctx, req, &claims, target)).await
         }
         PlayIssue | PlayHeartbeat | PlayEnd(_) => {
             let strict = binding.is_some();

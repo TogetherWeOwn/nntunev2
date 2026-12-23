@@ -477,6 +477,29 @@ impl Handoff {
     }
 }
 
+/// What a page says as it leaves: the newest handoff that was settled there. An older page sends nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignOff {
+    pub heard: Option<i64>,
+}
+
+impl SignOff {
+    pub fn parse(body: &[u8]) -> Option<Self> {
+        if body.is_empty() {
+            return Some(Self::default());
+        }
+        if !is_object(body) {
+            return None;
+        }
+        let sign_off: Self = serde_json::from_slice(body).ok()?;
+        sign_off
+            .heard
+            .is_none_or(|heard| heard >= 0)
+            .then_some(sign_off)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandoffOutcome {
     Accepted(i64),
@@ -729,8 +752,20 @@ SELECT NOT $7 AND EXISTS (SELECT 1 FROM public.device_commands WHERE user_id = $
     AND created_at > now() - interval '30 seconds') AS stop FROM written
 "#;
 
-/// A device that says it is leaving is silent: no handoff waits on it any longer.
-pub const REMOVE_SQL: &str = "WITH gone AS (DELETE FROM public.member_devices WHERE user_id = $1 AND device_id = $2 RETURNING device_id) UPDATE public.member_handoffs SET waits = array_remove(waits, $2) WHERE user_id = $1 AND $2 = ANY(waits)";
+/// A device that says it is leaving is silent: no handoff waits on it any longer. The browser can bring its page back before
+/// this arrives. It then sounds only after a start of its own. Once one from a handoff newer than the last one settled
+/// there (`$3`) went out to it, this says nothing about it any more.
+pub const REMOVE_SQL: &str = r#"
+WITH gone AS (
+    DELETE FROM public.member_devices d WHERE d.user_id = $1 AND d.device_id = $2
+      AND ($3::int8 IS NULL OR d.taken_at IS NULL OR d.taken_seq <= $3
+        OR NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1 AND h.seq > $3 AND (h.delivered OR h.destination <> $2)))
+    RETURNING d.device_id
+)
+UPDATE public.member_handoffs SET waits = array_remove(waits, $2)
+WHERE user_id = $1 AND $2 = ANY(waits) AND (EXISTS (SELECT 1 FROM gone)
+    OR NOT EXISTS (SELECT 1 FROM public.member_devices WHERE user_id = $1 AND device_id = $2))
+"#;
 
 #[cfg(test)]
 mod tests {

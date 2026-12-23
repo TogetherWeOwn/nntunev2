@@ -161,7 +161,7 @@ const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 		sendDeviceCommand: async (deviceId, command) => (await load()).sendDeviceCommand(deviceId, command),
 		requestHandoff: async (deviceId, body) => (await load()).requestHandoff(deviceId, body),
 		// pagehide cannot wait for this chunk to download; with none loaded, nothing was ever reported.
-		forgetDevice: async (deviceId) => loaded?.forgetDevice(deviceId)
+		forgetDevice: async (deviceId, heard) => loaded?.forgetDevice(deviceId, heard)
 	};
 };
 
@@ -224,6 +224,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let listed = false;
 	// It has signed off and is not back yet.
 	let away = false;
+	// It has signed off, and the API has started nothing here since. Its goodbye can still be on the way.
+	let returned = false;
 	// Syncs in a row that got no answer.
 	let failures = 0;
 	// When this device sent the last sync that got an answer, and whether another page was there. Undefined once it started
@@ -411,14 +413,16 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				confirmedReceiver = follow = yielded = undefined;
 				startBy = 0;
 				interrupted = undefined;
+				returned = false;
 				delivered = { seq: command.handoff, done: commands };
 			}
 		}
 		// It was alone and played on without an answer for so long that the API dropped it. Whoever plays now started later.
 		if (playing && others.some(isPlaying) && left() <= 0) media.pauseCurrent();
-		// A device that was not asked, or was given up on, still plays.
-		else if (taken && playing && (others.some(isPlaying) || older !== undefined)) {
+		// A device that was not asked, or was given up on, still plays. Or a goodbye from here that arrives late would still count.
+		else if (playing && (returned || (taken && (others.some(isPlaying) || older !== undefined)))) {
 			taken = 0;
+			returned = false;
 			void api?.requestHandoff(mine!.id, { from: mine!.id, local: true }).catch(() => undefined);
 		} else if (taken < 0 && devices.some((device) => device.is_self && isPlaying(device))) taken = 0;
 		// A page from before picks waited starts at once and asks nobody, and says so late or never when its syncs fail. The
@@ -625,11 +629,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			// What was picked here and still waits would otherwise start long after the browser brings the page back.
 			if (picked) { picked = undefined; moving = false; }
 			listed = false;
-			away = true;
+			away = returned = true;
 			// The browser can freeze a sync with the page, and until that one ended no other would be sent.
 			request?.abort();
 			request = undefined;
-			void client.forgetDevice(session.id).catch(() => undefined);
+			void client.forgetDevice(session.id, heard).catch(() => undefined);
 		};
 		const online = () => kick(0);
 		const back = () => { away = false; kick(0); };
@@ -667,7 +671,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			devices = [];
 			resumableId = picked = silenced = renewed = lapsed = interrupted = undefined;
 			taken = vouched = doubted = 0;
-			waiting = listed = away = resuming = false;
+			waiting = listed = away = returned = resuming = false;
 			older = undefined;
 		};
 	}

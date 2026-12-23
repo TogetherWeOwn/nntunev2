@@ -68,6 +68,10 @@ fn member_device_routes_are_cookie_only_and_validate_before_the_store() {
         );
         assert_eq!(handoff.status, 400, "{bad}");
     }
+    for (body, status) in [(r#"{"heard":7}"#, 503), (r#"{"heard":-1}"#, 400), ("[]", 400)] {
+        let sign_off = h.call_full("DELETE", "/v1/me/devices/tab-2", Some(body.into()), Some(cookie.clone()), Some(ORIGIN));
+        assert_eq!(sign_off.status, status, "{body}");
+    }
     // An id that cannot be a device id is no route at all.
     for path in [
         "/v1/me/devices/a%2Fb/commands",
