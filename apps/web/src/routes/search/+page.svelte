@@ -1,9 +1,9 @@
 <script lang="ts" module>
-	import type { CatalogueTrack, SearchResults } from '#lib/catalogue/client.js';
+	import type { CatalogueTrack, ListedTrack, SearchResults } from '#lib/catalogue/client.js';
 
 	import type { PlaylistSummary } from '#lib/api/playlist-client.js';
 
-	type Found = { results: SearchResults; lyrics: CatalogueTrack[]; playlists: PlaylistSummary[] };
+	type Found = { results: SearchResults<ListedTrack>; lyrics: ListedTrack[]; playlists: PlaylistSummary[] };
 	const CACHE_MS = 15 * 60_000, CACHE_SIZE = 30;
 	const caches = new WeakMap<object, Map<string, { at: number; found: Found }>>();
 	const resultsCache = (owner: object) => caches.get(owner) ?? caches.set(owner, new Map()).get(owner)!;
@@ -144,13 +144,13 @@
 		const controller = new AbortController();
 		const { signal } = controller;
 		read(signal, (client) => loadCollections(client, 'all')).then((rows) => {
-			if (rows) browse = { albums: rows.filter((row) => row.kind === 'Album'), artists: rows.filter((row) => row.kind === 'Artist') };
+			if (rows && !signal.aborted) browse = { albums: rows.filter((row) => row.kind === 'Album'), artists: rows.filter((row) => row.kind === 'Artist') };
 		}, () => { if (!signal.aborted) browse = 'error'; });
 		return () => controller.abort();
 	});
 
-	const view = $derived(shown?.tab === tab.id ? { ...shown.results, tracks: shown.results.tracks.filter((track) => preferences.explicit || !track.explicit) } : undefined);
-	const lyrics = $derived(shown?.tab === tab.id ? shown.lyrics.filter((track) => preferences.explicit || !track.explicit) : []);
+	const view = $derived(shown?.tab === tab.id ? { ...shown.results, tracks: shown.results.tracks.filter(preferences.allows) } : undefined);
+	const lyrics = $derived(shown?.tab === tab.id ? shown.lyrics.filter(preferences.allows) : []);
 	const playlists = $derived(shown?.tab === tab.id ? shown.playlists : []);
 	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length + playlists.length : tab.id === 'lyrics' ? lyrics.length : tab.id === 'playlists' ? playlists.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
 	const status = $derived(
@@ -162,7 +162,7 @@
 		if (next !== recents && session) saveRecentFinds(session, local, (recents = next));
 	}
 	const playingId = $derived(player.selection.track?.id ?? null);
-	const play = (tracks: readonly CatalogueTrack[], index: number) => void playTracks(player, tracks, index);
+	const play = (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined) => void playTracks(player, tracks, chosen);
 	const libraryEmpty = $derived(browse && browse !== 'error' && !browse.albums.length && !browse.artists.length);
 </script>
 

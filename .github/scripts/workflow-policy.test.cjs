@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { readdirSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test } = require("node:test");
@@ -29,6 +30,101 @@ const runsProjectCode = (block) =>
   /setup-ci-deps|setup-vp@|\b(?:vp|pnpm|npm|npx|yarn|bun|cargo|uv|pip|poetry|go|make) (?:install|i|ci|run|build|test|exec|sync|get|generate)\b/.test(
     block,
   );
+
+// These Docker commands never contact a registry. Any other one is reported, however it is spelled.
+const localOnly = "(?:rm|exec|cp|logs|run --pull=never) ";
+const directPull = new RegExp(
+  String.raw`(?<![\w./-])docker(?!\w| ${localOnly})|/docker[ \t]+(?!${localOnly})|\b(?:public\.ecr\.aws|(?:mirror\.)?gcr\.io|docker\.io|ghcr\.io|quay\.io)/`,
+);
+
+// The parsed workflow, so the order and spelling of its keys do not matter.
+const parse = (text) =>
+  JSON.parse(
+    execFileSync(
+      "python3",
+      ["-c", "import json, sys, yaml; print(json.dumps(yaml.load(sys.stdin.buffer, getattr(yaml, 'CBaseLoader', yaml.BaseLoader))))"],
+      { input: text },
+    ),
+  );
+const lines = (value) => (typeof value === "string" ? value.split("\n") : Object.values(value).flatMap(lines));
+
+function singleRegistryPulls(text) {
+  const found = [];
+  for (const [name, { services, container, steps = [], ...job }] of Object.entries(parse(text).jobs)) {
+    if (services !== undefined) found.push(`${name}: services`);
+    // A job container cannot use ci_image.sh. Only the Playwright image that ci.yml already uses is accepted.
+    const image = container?.image ?? container;
+    if (image !== undefined && !/^mcr\.microsoft\.com\/playwright:/.test(image)) found.push(`${name}: container ${image}`);
+    const checked = steps.map((step) =>
+      step.uses === "./.github/actions/postgres" ? { ...step, with: { ...step.with, image: "" } } : step,
+    );
+    for (const line of lines([job, checked])) {
+      if (directPull.test(line)) found.push(`${name}: ${line.trim()}`);
+    }
+  }
+  return found;
+}
+
+const ci = workflows.find(({ file }) => file === "ci.yml").text;
+// What the policy reports for one more job in ci.yml.
+const probe = (job) =>
+  singleRegistryPulls(ci.replace("\njobs:\n", `\njobs:\n  probe:\n${job}\n`)).filter((line) => line.startsWith("probe:"));
+
+test("a step in ci.yml that can pull from one registry only is reported", () => {
+  const [pinned] = /public\.ecr\.aws\/docker\/library\/postgres:18\S+@sha256:[0-9a-f]{64}/.exec(ci);
+  const withStep = (step) => probe(`    steps:\n      - ${step}`);
+  for (const step of [
+    "run: docker pull postgres:18",
+    "run: docker  pull postgres:18",
+    "run: docker --debug pull postgres:18",
+    "run: docker -H unix:///var/run/docker.sock pull postgres:18",
+    "run: /usr/bin/docker pull postgres:18",
+    "run: |\n          docker \\\n            pull postgres:18",
+    "run: >-\n          docker\n          pull postgres:18",
+    "run: docker image pull postgres:18",
+    "run: docker compose up",
+    "run: docker create postgres:18",
+    "run: docker buildx build .",
+    "run: docker run --rm postgres:18",
+    `run: docker run --rm postgres:18@${pinned.split("@")[1]} postgres --version`,
+    "run: |\n          docker run --rm \\\n            postgres:18",
+    'run: docker run --rm "$IMAGE"',
+    "run: docker run --pull=always postgres:18",
+    "uses: docker://postgres:18",
+    `uses: ./.github/actions/other\n        with:\n          image: ${pinned}`,
+    `uses: ./.github/actions/postgres\n        with:\n          image: ${pinned}\n      - run: echo\n        env:\n          image: ${pinned}`,
+  ]) {
+    assert.equal(withStep(step).length, 1, step);
+  }
+  for (const step of [
+    "run: bash .github/scripts/ci_image.sh pull x",
+    "run: docker run --pull=never --rm nntune-repair:ci",
+    'run: docker run --pull=never --rm "$POSTGRES_IMAGE" true',
+    "run: docker exec fixture true",
+    "run: docker rm -f fixture",
+    `uses: ./.github/actions/postgres\n        with:\n          image: ${pinned}`,
+  ]) {
+    assert.deepEqual(withStep(step), [], step);
+  }
+});
+
+test("a job image in ci.yml is reported before or after the steps", () => {
+  const [playwright] = /mcr\.microsoft\.com\/playwright:\S+/.exec(ci);
+  for (const [key, reported] of [
+    ["services:\n      cache:\n        image: redis:7", ["probe: services"]],
+    ["services: { cache: { image: redis:7 } }", ["probe: services"]],
+    ["container: node:24", ["probe: container node:24"]],
+    ['"container": node:24', ["probe: container node:24"]],
+    ["container:\n      image: node:24", ["probe: container node:24"]],
+    ["container: mcr.microsoft.com/other:1", ["probe: container mcr.microsoft.com/other:1"]],
+    [`container: ${playwright}`, []],
+    [`container:\n      image: ${playwright}`, []],
+  ]) {
+    const steps = "    steps:\n      - run: true";
+    assert.deepEqual(probe(`    ${key}\n${steps}`), reported, `${key} before the steps`);
+    assert.deepEqual(probe(`${steps}\n    ${key}`), reported, `${key} after the steps`);
+  }
+});
 
 for (const { file, text } of workflows) {
   test(`${file}: third-party actions are pinned to a full commit SHA`, () => {
@@ -62,6 +158,14 @@ for (const { file, text } of workflows) {
       if (/^ {4}uses: /m.test(block)) continue;
       assert.ok(!(canWrite(block) && runsProjectCode(block)), `${name} can write and runs code`);
     }
+  });
+
+  test(`${file}: every image pull can fall back to another registry`, () => {
+    assert.deepEqual(
+      singleRegistryPulls(text),
+      [],
+      "one registry's rate limit fails the job. Start PostgreSQL with ./.github/actions/postgres, pull and build images with .github/scripts/ci_image.sh, and start them with `docker run --pull=never`",
+    );
   });
 
   if (/^\s*pull_request_target:/m.test(text)) {

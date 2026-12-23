@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
-import { enqueueNext, playId, playTracks } from './play.js';
+import { hidden } from '../settings/hidden.svelte.js';
+import { claimPlay, enqueueNext, playAll, playId, playTracks } from './play.js';
 import { catalogueRow, libraryItemRow, libraryItemTrack, unknownPlayRow } from './track-rows.js';
 
 const row = (mbid: string, available: boolean, track_id?: string): CatalogueTrack => ({
@@ -15,7 +16,7 @@ describe('playTracks', () => {
 		const queue = createQueueController(createQueue([{ id: 'old', title: 'Old', artist: '', streamUrl: '' }]));
 		const playSelected = vi.fn().mockResolvedValue(undefined);
 		const player = { queue, media: { playSelected } } as never;
-		await playTracks(player, [row('a', true), row('b', false), row('c', true)], 2);
+		await playTracks(player, [row('a', true), row('b', false), row('c', true)], row('c', true));
 		const [base, index] = playSelected.mock.calls[0];
 		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['old', 'a', 'c']);
 		expect(index).toBe(2);
@@ -25,7 +26,7 @@ describe('playTracks', () => {
 	it('queues and plays the published track id when the API gives one', async () => {
 		const queue = createQueueController(createQueue([]));
 		const playSelected = vi.fn().mockResolvedValue(undefined);
-		await playTracks({ queue, media: { playSelected } } as never, [row('a', true, 'track-a'), row('b', true)], 0);
+		await playTracks({ queue, media: { playSelected } } as never, [row('a', true, 'track-a'), row('b', true)], row('a', true, 'track-a'));
 		const [base, index] = playSelected.mock.calls[0];
 		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['track-a', 'b']);
 		expect(index).toBe(0);
@@ -34,8 +35,44 @@ describe('playTracks', () => {
 
 	it('ignores an unavailable start row', async () => {
 		const playSelected = vi.fn();
-		await playTracks({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, [row('a', false)], 0);
+		await playTracks({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, [row('a', false)], row('a', false));
 		expect(playSelected).not.toHaveBeenCalled();
+	});
+});
+
+describe('where a list starts', () => {
+	afterEach(() => vi.restoreAllMocks());
+	const rows = [row('off', false), row('a', true), row('b', true), row('c', true)];
+
+	it.each([
+		['Play skips hidden songs', ['a'], playAll, 'b'],
+		['Play starts on the first song when all of them are hidden', ['a', 'b', 'c'], playAll, 'a'],
+		['a hidden song the member picks still plays', ['a'], (player: never, tracks: typeof rows) => playTracks(player, tracks, tracks[1]), 'a'],
+		['a pick that is not in the list starts nothing', [], (player: never, tracks: typeof rows) => playTracks(player, tracks, undefined), undefined]
+	] as const)('%s', async (_, blocked: readonly string[], play, start) => {
+		vi.spyOn(hidden, 'isBlocked').mockImplementation(({ recordingMbid }) => blocked.includes(recordingMbid!));
+		const playSelected = vi.fn().mockResolvedValue(undefined);
+		await play({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, rows);
+		const [base, index] = playSelected.mock.calls[0] ?? [];
+		expect(base?.tracks[index].id).toBe(start);
+		if (base) expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['a', 'b', 'c']);
+	});
+
+	it.each([
+		['has left the list', row('old', true)],
+		['is in the list but can no longer play there', row('off', true)]
+	])('a pick that %s starts nothing, even when the queue can play it', async (_, pick) => {
+		const queue = createQueueController(createQueue([{ id: 'old', title: 'Old', artist: '', streamUrl: '' }]));
+		queue.adoptCatalogueTracks(['old', 'off']);
+		const before = queue.snapshot;
+		const playSelected = vi.fn().mockResolvedValue(undefined);
+		const earlier = claimPlay();
+		await playTracks({ queue, media: { playSelected } } as never, rows, pick);
+		expect(queue.sourceForQueuedPlay(playId(pick))).not.toBeNull();
+		expect(playSelected).not.toHaveBeenCalled();
+		expect(queue.snapshot).toBe(before);
+		expect(queue.hasLibraryTrack('a')).toBe(false);
+		expect(earlier()).toBe(true);
 	});
 });
 

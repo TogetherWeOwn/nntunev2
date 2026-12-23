@@ -225,18 +225,17 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
         body["tracks"].as_array().unwrap().iter().map(|t| (t["mbid"].as_str().unwrap().to_owned(), t["track_id"].as_str().map(str::to_owned))).collect::<Vec<_>>()
     };
     // The playable set comes out of a hash map, so its order is not fixed.
-    let sorted = |only: &Option<Vec<String>>| {
-        let mut only = only.clone().unwrap();
+    let sorted = |only: &Vec<String>| {
+        let mut only = only.clone();
         only.sort();
         only
     };
     let playable = |mbid: &str, id: &str| (mbid.to_owned(), Some(id.to_owned()));
     assert_eq!(tracks(get("/v1/search?q=time&playable=1")), [playable(OWNED, "track-1"), playable(SECOND, "track-2")]);
     assert_eq!(*h.store.search_limits.borrow(), [crate::catalogue_search::PLAYABLE_WINDOW]);
-    assert_eq!(*h.store.playable_reads.borrow(), [Some(vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()])]);
+    assert_eq!(*h.store.playable_reads.borrow(), [vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()]]);
     // The page is trimmed to the limit asked for, after the unplayable rows are dropped.
     assert_eq!(tracks(get("/v1/search?q=time&limit=1&playable=1")), [playable(OWNED, "track-1")]);
-    assert!(h.store.playable_reads.borrow().iter().all(Option::is_some), "search asked for the whole playable catalogue");
     // Without the flag the page is the limit asked for and every row stays, marked.
     assert_eq!(get("/v1/search?q=time").status, 200);
     assert_eq!(h.store.search_limits.borrow()[2], 10);
@@ -260,15 +259,21 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
         body["items"].as_array().unwrap().iter().map(|t| t["mbid"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
     };
     assert_eq!(suggested(get("/v1/search/suggest?q=time&playable=1")), [OWNED]);
-    assert_eq!(h.store.playable_reads.borrow().last(), Some(&Some(vec![OTHER.to_owned(), OWNED.to_owned()])));
+    assert_eq!(h.store.playable_reads.borrow().last(), Some(&vec![OTHER.to_owned(), OWNED.to_owned()]));
     assert_eq!(suggested(get("/v1/search/suggest?q=time")), [OWNED, OTHER]);
+    // Lyrics search keeps to every song the member can play, and says which copy to play.
+    let line = |mbid: &str| crate::lyrics_search::LyricsHit { track: hit(mbid), snippet: "a line".into() };
+    h.store.lyrics_hits.replace(vec![line(OTHER), line(SECOND)]);
+    let lyrics: serde_json::Value = serde_json::from_str(&get("/v1/search/lyrics?q=a+line+of&playable=1").body).unwrap();
+    let sung: Vec<_> = lyrics["items"].as_array().unwrap().iter().map(|t| (&t["mbid"], &t["track_id"], &t["available"])).collect();
+    assert_eq!(sung, [(&SECOND.into(), &"track-2".into(), &true.into())]);
     // Artist and album pages take the flag through `route_path`; anything else is refused.
     // An artist page asks about the artist's own recordings and scopes the mirror read to the playable ones.
     let page = "/v1/artists/bbbbbbbb-0000-4000-8000-000000000001";
     h.store.artist_recordings.borrow_mut().insert("bbbbbbbb-0000-4000-8000-000000000001".into(), vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()]);
     assert_eq!(get(&format!("{page}?playable=1")).status, 404);
-    assert_eq!(sorted(&h.store.catalogue_only.borrow()[0]), [OWNED, SECOND]);
-    assert_eq!(h.store.playable_reads.borrow().last(), Some(&Some(vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()])));
+    assert_eq!(sorted(h.store.catalogue_only.borrow()[0].as_ref().unwrap()), [OWNED, SECOND]);
+    assert_eq!(h.store.playable_reads.borrow().last(), Some(&vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()]));
     assert_eq!(get(&format!("{page}?playable=2")).status, 422);
     // An album page keeps only the rows the member can play.
     let row = |mbid: &str, no: i16| crate::catalogue_detail::AlbumTrack {
@@ -318,7 +323,6 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
     // An album page is read unscoped and shared; only its own recordings are asked about.
     assert_eq!(h.store.catalogue_only.borrow().last(), Some(&None));
     assert_eq!(sorted(h.store.playable_reads.borrow().last().unwrap()), [OWNED, OTHER].map(str::to_owned));
-    assert!(h.store.playable_reads.borrow().iter().all(Option::is_some), "a page asked for the whole playable catalogue");
     // Browser playback off: the flag is ignored, so the mirror is read for the limit asked for, not
     // the wide window, and no row is dropped or moved up from beyond it.
     h.store.browser_playback_armed.set(false);
@@ -448,8 +452,6 @@ fn playable_search_and_typeahead_hide_artists_and_albums_with_nothing_to_play() 
     assert_eq!((typed(&body, "artist"), typed(&body, "album")), (vec![plays.clone()], vec![plays_group.clone()]));
     let items = body["items"].as_array().unwrap();
     assert_eq!(items.iter().find(|i| i["kind"] == "album").unwrap()["art_url"].as_str().map(str::to_owned), cover);
-    // Only the recordings of the rows found are asked about, never the whole catalogue.
-    assert!(h.store.playable_reads.borrow().iter().all(Option::is_some), "a search asked for the whole playable catalogue");
     // Browser playback off: the flag filters nothing.
     h.store.browser_playback_armed.set(false);
     let body = get("/v1/search?q=time&playable=1");
@@ -505,7 +507,7 @@ fn playable_search_and_typeahead_find_lower_ranked_matches_with_bounded_work() {
     let body = get("/v1/search?q=time&type=artist&limit=1&playable=1");
     assert_eq!(names(&body, "artists"), Vec::<String>::new());
     assert_eq!(reads(), crate::catalogue_search::PLAYABLE_ARTISTS);
-    assert!(h.store.playable_reads.borrow().iter().flatten().all(|asked| asked.len() <= 9), "a round asked about more than its artists");
+    assert!(h.store.playable_reads.borrow().iter().all(|asked| asked.len() <= 9), "a round asked about more than its artists");
     // A cold large artist costs one bounded lookup: only its first recordings are asked about.
     let big = id(100);
     let songs: Vec<String> = (0..20_000).map(|n| id(50_000 + n)).collect();
@@ -515,7 +517,7 @@ fn playable_search_and_typeahead_find_lower_ranked_matches_with_bounded_work() {
     h.store.playable_reads.borrow_mut().clear();
     assert_eq!(names(&get("/v1/search?q=time&type=artist&limit=1&playable=1"), "artists"), [big.as_str()]);
     assert_eq!(reads(), 9);
-    assert!(h.store.playable_reads.borrow().iter().flatten().all(|asked| asked.len() <= 5_000 + 8));
+    assert!(h.store.playable_reads.borrow().iter().all(|asked| asked.len() <= 5_000 + 8));
     h.store.browser_playable.borrow_mut().clear();
     play(&h, songs[6_000].clone());
     assert_eq!(names(&get("/v1/search?q=time&type=artist&limit=1&playable=1"), "artists"), Vec::<String>::new());

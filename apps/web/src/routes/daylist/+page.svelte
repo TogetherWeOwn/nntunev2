@@ -4,9 +4,10 @@
 	import { ApiClient, ApiError } from '#lib/api/client.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { readDaylist, type Daylist } from '#lib/catalogue/daylist.js';
-	import { enqueueNext, enqueueTracks, isHiddenTrack, playId, playTracks, shuffled } from '#lib/catalogue/play.js';
+	import { enqueueNext, enqueueTracks, isHiddenTrack, playAll, playId, playTracks, shuffled } from '#lib/catalogue/play.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import Icon from '#lib/design/Icon.svelte';
+	import { latest } from '#lib/latest.js';
 	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { hidden } from '#lib/settings/hidden.svelte.js';
@@ -44,6 +45,7 @@
 		if (!quiet) view = { kind: 'loading' };
 		readDaylist(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), -new Date().getTimezoneOffset(), signal).then(
 			(loaded) => {
+				if (signal.aborted) return;
 				loadedAt = Date.now();
 				view = { kind: 'ready', daylist: loaded };
 			},
@@ -71,10 +73,12 @@
 		if (view.kind === 'ready' && document.visibilityState === 'visible' && Date.now() - loadedAt > STALE_MS) load(true);
 	}
 
+	const claimSave = latest();
 	async function saveAsPlaylist(list: Daylist) {
+		const isLatest = claimSave();
 		const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 		const row = await memberPlaylists.create({ name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid) });
-		if (row) savedAs = { slot: list.slot, id: row.id };
+		if (row && isLatest()) savedAs = { slot: list.slot, id: row.id };
 	}
 </script>
 
@@ -97,14 +101,14 @@
 		</CollectionHeader>
 		<ActionRow
 			{playing} playLabel={`Play ${daylist.title}`}
-			onplay={() => (inList ? void player.media.playCurrent() : void playTracks(player, tracks, 0))} onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => void playTracks(player, shuffled(tracks), 0)}
+			onplay={() => (inList ? void player.media.playCurrent() : void playAll(player, tracks))} onpause={() => player.media.pauseCurrent()}
+			onshuffle={() => void playAll(player, shuffled(tracks))}
 			saved={playlistId !== null} saveLabel={playlistId ? 'Saved as a playlist' : 'Save as playlist'} onsave={() => !playlistId && saveAsPlaylist(daylist)}
 			menu={[{ label: 'Add to queue', run: () => enqueueTracks(player, tracks) }]}
 		/>
 		{#if playlistId}<p class="saved" role="status"><Icon name="check" size={16} />Saved <a href={`/playlist/${playlistId}`}>View playlist</a></p>{/if}
 		<TrackTable onradio={songRadio(player)} rows={rows} label={`${daylist.title} songs`} playingId={player.selection.track?.id ?? null} {playing}
-			onplay={(row) => playTracks(player, tracks, rows.indexOf(row))}
+			onplay={(row) => playTracks(player, tracks, tracks[rows.indexOf(row)])}
 			onplaynext={(row) => enqueueNext(player, [tracks[rows.indexOf(row)]!])}
 			onqueue={(row) => enqueueTracks(player, [tracks[rows.indexOf(row)]!])}
 			onshare={(row) => shareTrack(tracks[rows.indexOf(row)])} />

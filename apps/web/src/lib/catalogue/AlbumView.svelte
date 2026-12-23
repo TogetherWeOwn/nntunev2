@@ -22,7 +22,7 @@
 	import { artistImagePath, readAlbum, readArtist, type AlbumDetail, type AlbumVersion, type CatalogueAlbum } from './client.js';
 	import MediaCard from './MediaCard.svelte';
 	import { radioAction } from './radio-actions.js';
-	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks, shuffled } from './play.js';
+	import { enqueueNext, enqueueTracks, playAll, playId, playTracks, shuffled } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import Shelf from './Shelf.svelte';
 	import { albumRows, shareTrack } from './track-rows.js';
@@ -40,7 +40,7 @@
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
 	const data = $derived(view.kind === 'ready' ? view.data : null);
-	const tracks = $derived(data?.tracks.filter((track) => preferences.explicit || !track.explicit) ?? []);
+	const tracks = $derived(data?.tracks.filter(preferences.allows) ?? []);
 	const open = $derived(tracks.filter((track) => track.available));
 	const rows = $derived(albumRows(tracks));
 	const trackOf = $derived(new Map(rows.map((row, index) => [row.key, tracks[index]!])));
@@ -52,7 +52,6 @@
 	const inAlbum = $derived(open.some((track) => playId(track) === playingId));
 	const playing = $derived(inAlbum && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
 	const order = $derived(shown.map((row) => trackOf.get(row.key)!));
-	const startAt = (track = order[firstPlayIndex(order)]) => track && playTracks(player, order, order.indexOf(track));
 	const songs = (n: number) => `${n} ${n === 1 ? 'song' : 'songs'}`;
 	const pageId = (album: AlbumDetail['album']) => (mbid.toLowerCase() === album.mbid ? album.mbid : (album.release_mbid ?? album.mbid));
 	const laterVersion = ({ album, versions }: AlbumDetail) => versions.length > 1 && versions[0]?.release_mbid !== album.release_mbid;
@@ -74,6 +73,7 @@
 		sort = 'custom';
 		try {
 			const owner = await account.capture();
+			if (signal.aborted) return;
 			if (!owner) return void (view = { kind: 'error' });
 			const playableOnly = await catalogueVisibility.playableOnly();
 			if (signal.aborted) return;
@@ -123,8 +123,8 @@
 		<ActionRow
 			{playing} canPlay={open.length > 0} playLabel={open.length ? `Play ${album.title}` : 'Nothing to play yet'}
 			lead={!open.length && album.release_mbid && catalogueVisibility.showUnavailable ? requestAlbum : undefined}
-			onplay={() => (inAlbum ? void player.media.playCurrent() : void startAt())} onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => { const mixed = shuffled(open); void playTracks(player, mixed, firstPlayIndex(mixed)); }}
+			onplay={() => (inAlbum ? void player.media.playCurrent() : void playAll(player, order))} onpause={() => player.media.pauseCurrent()}
+			onshuffle={() => void playAll(player, shuffled(open))}
 			saved={saved.has('album', pageId(album))} saveLabel="Save to Your Library"
 			onsave={() => saved.toggle({ kind: 'album', id: pageId(album), title: album.title, subtitle: album.artist ?? '', artPath: album.art_url })}
 			menu={[
@@ -144,7 +144,7 @@
 			{#if shown.length || !query}
 				<TrackTable onradio={songRadio(player)}
 					rows={shown} label={`${album.title} tracks`} view={layout} {playingId} {playing} {request}
-					onplay={(row) => void startAt(trackOf.get(row.key))}
+					onplay={(row) => void playTracks(player, order, trackOf.get(row.key))}
 					onplaynext={(row) => enqueueNext(player, [trackOf.get(row.key)!])}
 					onqueue={(row) => enqueueTracks(player, [trackOf.get(row.key)!])}
 					onshare={(row) => shareTrack(trackOf.get(row.key))}

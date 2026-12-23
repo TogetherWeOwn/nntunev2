@@ -112,6 +112,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fetch --locked
+      - name: Replay source trees that share a target directory
+        run: python3 scripts/test_cargo_build_dir.py
       - name: Check ETL timestamps through the native importer validator
         run: bash containers/mb-import/tests/test_etl_timestamp_contract.sh
       - name: Check ETL UTC bounds before publication
@@ -254,6 +256,8 @@ jobs:
         run: python3 scripts/test_genre_root_coverage.py
       - name: Test the public edge TTFB probe offline
         run: python3 scripts/test_public_edge_ttfb.py
+      - name: Test the Boat kit offline
+        run: python3 scripts/test_boat_kit.py
       - name: Test bounded process-group cleanup
         run: python3 workers/api/tests/test_process_group.py
 
@@ -401,7 +405,8 @@ jobs:
 
   billing-pool-fixture:
     name: billing-pool-fixture
-    permissions: {}
+    permissions:
+      contents: read
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
@@ -412,20 +417,14 @@ jobs:
         583297e37a73120caec231658d793d3eed3196fa7c18504449df923af44efad26f02aa2e4d1a535f15b35fde3820b773cd08d0fbab60512ae75f7f6fb9cdc25f pool/main/o/openssl/openssl-provider-legacy_4.0.3-1ubuntu1_amd64.deb
         2e4203c7b5e55051daf3ee67a15ac4fa68197025f0433276a3a36204a07a764274b04b9700cc0fcfab7baa79e93d0e7aec6a77377f4a111a430bf671e4a17285 pool/main/c/c-ares/libcares2_1.34.9-1_amd64.deb
         09e13a10c6753d0d4fb897b7048cd45938cb2686bd66e349a59a50e3e29b0825c4237fca4c311c91d7ea7bc750b1db3ef9bc69413535a3f25dd22d4e2b1824f2 pool/main/libe/libevent/libevent-2.1-7t64_2.1.13-stable-1build1_amd64.deb
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
-        env:
-          POSTGRES_PASSWORD: ci-throwaway
-          POSTGRES_DB: nntune_ci
-        ports:
-          - 127.0.0.1:5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d nntune_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/postgres
+        id: postgres
+        with:
+          publish: 127.0.0.1:5432:5432
       - name: Key the pooler package cache
         id: pooler-key
         run: |
@@ -532,23 +531,12 @@ jobs:
     name: api
     runs-on: &boat-runner ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 15
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
-        env:
-          POSTGRES_PASSWORD: ci-throwaway
-          POSTGRES_DB: nntune_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d nntune_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/postgres
+        id: postgres
       - name: Exercise paid invite staging runner on disposable loopback
         run: python3 -B .github/scripts/test_paid_invite_acceptance.py -v
       - name: Rehearse paid invite clock readback on disposable loopback
@@ -566,6 +554,10 @@ jobs:
       - run: cargo test --locked --manifest-path workers/api/Cargo.toml --all-targets -- --include-ignored --skip 'worker_entry::atomic_registration_store_acceptance::postgres_'
         env:
           NNTUNE_REDEMPTION_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
+      - name: Every PostgreSQL test has a CI step that runs it
+        run: |
+          python3 -B workers/api/tests/test_run_postgres_tests.py
+          python3 workers/api/tests/run_postgres_tests.py --check api
       - run: cargo clippy --locked --manifest-path workers/api/Cargo.toml --all-targets -- -D warnings
       - run: cargo fmt --manifest-path workers/api/Cargo.toml -- --check
       - run: cargo check --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown
@@ -670,23 +662,12 @@ jobs:
         leg: [schema, retry]
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
-        env:
-          POSTGRES_PASSWORD: ci-throwaway
-          POSTGRES_DB: nntune_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d nntune_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/postgres
+        id: postgres
       - name: Verify the runner PostgreSQL client
         run: psql --version
       - name: Assert PostgreSQL server major is 18
@@ -780,6 +761,24 @@ jobs:
           psql "$base/nntune_ci" -X -v ON_ERROR_STOP=1 \
             -c 'DROP DATABASE nntunev2_production' \
             -c 'DROP ROLE nntune_launch_runtime, publication_fixture_bystander, publication_fixture_column_only'
+      - name: Install the packed mirror's PostgreSQL extension
+        if: matrix.leg == 'schema'
+        env:
+          POSTGRES_CONTAINER: ${{ steps.postgres.outputs.container }}
+        run: |
+          docker exec --user root "$POSTGRES_CONTAINER" bash -ec '
+            apt-get update -qq
+            cd /tmp
+            apt-get download postgresql-18-roaringbitmap
+            dpkg-deb -x postgresql-18-roaringbitmap_*.deb /
+          '
+      - name: Plan the API's SQL as the production runtime role
+        if: matrix.leg == 'schema'
+        run: |
+          python3 workers/api/tests/check_runtime_privileges.py
+          python3 workers/api/tests/test_check_runtime_privileges.py
+        env:
+          DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
       - name: Rehearse private trial role isolation on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_trial_role_preflight.py
@@ -787,7 +786,7 @@ jobs:
         if: matrix.leg == 'schema'
         run: python3 workers/api/tests/fixtures/private_trial_role_lifecycle.py --disposable-port 5432
         env:
-          TRIAL_FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+          TRIAL_FIXTURE_CONTAINER: ${{ steps.postgres.outputs.container }}
       - name: Qualify the dormant stock PostgreSQL trial target
         if: matrix.leg == 'schema'
         run: python3 -B workers/api/tests/fixtures/test_private_trial_selfhost.py --pull missing --ecr-public
@@ -808,47 +807,26 @@ jobs:
           admin=postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
           psql "$admin" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntune_upload_caller_ci TEMPLATE nntune_ci'
           psql "$admin" -X -v ON_ERROR_STOP=1 -c "CREATE ROLE upload_fixture_writer LOGIN NOINHERIT PASSWORD 'ci-throwaway'"
-          test_name='ingest_session_caller::postgres_tests::scoped_writer_commits_and_replays_exact_upload'
-          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests,encrypted-upload-caller --lib "$test_name")
-          inventory="$(cargo test "${args[@]}" -- --exact --ignored --list)"
-          printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
-          cargo test "${args[@]}" -- --exact --ignored
+          python3 workers/api/tests/run_postgres_tests.py ingest_session_caller::postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py handlers::private_trial::caller::
       - name: Exercise protected playback lookup on disposable PostgreSQL
         if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
         run: |
-          test_name='storage_digest_read::postgres_tests::pins_require_authorization_and_live_committed_protection'
-          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name")
-          inventory="$(cargo test "${args[@]}" -- --list --exact)"
-          printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
-          cargo test "${args[@]}" -- --exact
+          python3 workers/api/tests/run_postgres_tests.py storage_digest_read::postgres_tests::
       - name: Exercise member charts on disposable PostgreSQL
         if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
         run: |
-          test_name='catalogue_charts::postgres_tests::charts_count_public_plays_of_enough_members_and_nothing_else'
-          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name")
-          inventory="$(cargo test "${args[@]}" -- --list --exact)"
-          printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
-          cargo test "${args[@]}" -- --exact
+          python3 workers/api/tests/run_postgres_tests.py catalogue_charts::postgres_tests::
       - name: Exercise explicit flags on disposable PostgreSQL
         if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
         run: |
-          prefix='explicit_flag::postgres_tests::'
-          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$prefix")
-          inventory="$(cargo test "${args[@]}" -- --list)"
-          for test_name in the_real_tables_give_titles_then_deezer_then_the_stored_answer \
-            artist_and_album_pages_carry_the_stored_mark_and_leave_the_unknown_unmarked \
-            radio_items_carry_the_stored_mark \
-            lyrics_hits_carry_the_stored_mark \
-            playlist_recommendations_carry_the_stored_mark; do
-            printf '%s\n' "$inventory" | grep -Fx "$prefix$test_name: test"
-          done
-          cargo test "${args[@]}"
+          python3 workers/api/tests/run_postgres_tests.py explicit_flag::postgres_tests::
       - name: Exercise missing-track requests on disposable PostgreSQL
         if: matrix.leg == 'schema'
         env:
@@ -864,45 +842,21 @@ jobs:
             -c 'CREATE DATABASE nntune_admission_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_member_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_feed_history_ci TEMPLATE nntune_ci'
-          prefix='track_requests::postgres_tests::'
-          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$prefix")
-          inventory="$(cargo test "${args[@]}" -- --list)"
-          for test_name in requests_dedupe_spend_quota_and_fulfil_on_shared_audio \
-            concurrent_spends_serialize_on_user_and_target_locks \
-            quota_follows_billing_period_refunds_declines_and_serializes; do
-            printf '%s\n' "$inventory" | grep -Fx "$prefix$test_name: test"
-          done
-          cargo test "${args[@]}" | tee "$RUNNER_TEMP/track-requests-test.log"
-          grep -F 'test result: ok. 3 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
-          cargo test "${args[@]:0:5}" --lib request_fulfilment::postgres_tests:: | tee "$RUNNER_TEMP/fulfilment-test.log"
-          grep -F 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
-          cargo test "${args[@]:0:5}" --lib popular_feed_history::postgres_tests:: | tee "$RUNNER_TEMP/feed-history-test.log"
-          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/feed-history-test.log"
-          cargo test "${args[@]:0:5}" --lib request_fulfilment::mirror_postgres_tests:: | tee "$RUNNER_TEMP/mirror-test.log"
-          grep -F 'test result: ok. 7 passed; 0 failed;' "$RUNNER_TEMP/mirror-test.log"
+          python3 workers/api/tests/run_postgres_tests.py track_requests::postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py request_fulfilment::postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py popular_feed_history::postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py request_fulfilment::mirror_postgres_tests::
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
         run: |
-          test_name='digest_candidate_store::tests::postgres_candidate_adapter_fences_and_persists'
-          inventory="$(cargo test --locked --manifest-path workers/ingest/Cargo.toml --lib "$test_name" -- --list)"
-          test "$(printf '%s\n' "$inventory" | grep -Fxc "$test_name: test")" -eq 1
-          cargo test --locked --manifest-path workers/ingest/Cargo.toml --lib "$test_name" -- --exact --ignored
-          test_name='postgres_append_stages_only_exact_live_candidate_inventory'
-          inventory="$(cargo test --locked --manifest-path workers/ingest/Cargo.toml --test multipart_readback_inventory "$test_name" -- --list)"
-          test "$(printf '%s\n' "$inventory" | grep -Fxc "$test_name: test")" -eq 1
-          cargo test --locked --manifest-path workers/ingest/Cargo.toml --test multipart_readback_inventory "$test_name" -- --exact --ignored
-          test_name='publisher::postgres_stages_completed_candidate_atomically'
-          inventory="$(cargo test --locked --manifest-path workers/ingest/Cargo.toml --test multipart_readback_inventory "$test_name" -- --list)"
-          test "$(printf '%s\n' "$inventory" | grep -Fxc "$test_name: test")" -eq 1
+          python3 workers/api/tests/run_postgres_tests.py --crate ingest digest_candidate_store::tests::postgres_
+          python3 workers/api/tests/run_postgres_tests.py --crate ingest --test multipart_readback_inventory postgres_append_
           psql "$NNTUNE_TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntune_catalogue_ci TEMPLATE nntune_ci'
           export NNTUNE_TEST_DATABASE_URL=postgresql://postgres:ci-throwaway@localhost:5432/nntune_catalogue_ci
-          cargo test --locked --manifest-path workers/ingest/Cargo.toml --test multipart_readback_inventory "$test_name" -- --exact --ignored
-          test_name='publisher::outcome::postgres_commits_scoped_outcome_and_winner_together'
-          inventory="$(cargo test --locked --manifest-path workers/ingest/Cargo.toml --test multipart_readback_inventory "$test_name" -- --exact --ignored --list)"
-          printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
-          cargo test --locked --manifest-path workers/ingest/Cargo.toml --test multipart_readback_inventory "$test_name" -- --exact --ignored
+          python3 workers/api/tests/run_postgres_tests.py --crate ingest --test multipart_readback_inventory publisher::postgres_
+          python3 workers/api/tests/run_postgres_tests.py --crate ingest --test multipart_readback_inventory publisher::outcome::postgres_
       - name: Exercise private Library admission on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
@@ -911,10 +865,7 @@ jobs:
           set -euo pipefail
           psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
             -c 'CREATE DATABASE nntune_private_library_ci TEMPLATE nntune_catalogue_ci'
-          test_name='handlers::tests::private_library_postgres::publishes_and_admits_only_the_fresh_canonical_track'
-          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests,encrypted-upload-caller --lib "$test_name")
-          cargo test "${args[@]}" -- --exact | tee "$RUNNER_TEMP/private-library-test.log"
-          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/private-library-test.log"
+          python3 workers/api/tests/run_postgres_tests.py handlers::tests::private_library_postgres::publishes_
       - name: Exercise playable-only search and typeahead on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
@@ -923,12 +874,7 @@ jobs:
           set -euo pipefail
           psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
             -c 'CREATE DATABASE nntune_search_ci TEMPLATE nntune_ci'
-          test_name='handlers::tests::search_playable::playable_search_and_typeahead_use_real_sql_for_an_eligible_member'
-          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name")
-          inventory="$(cargo test "${args[@]}" -- --list --exact)"
-          printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
-          cargo test "${args[@]}" -- --exact | tee "$RUNNER_TEMP/search-playable-test.log"
-          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/search-playable-test.log"
+          python3 workers/api/tests/run_postgres_tests.py handlers::tests::search_playable::
       - name: Rehearse scoped publication locks on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
@@ -937,109 +883,47 @@ jobs:
           set -euo pipefail
           psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
             -c 'CREATE DATABASE nntunev2_staging TEMPLATE nntune_catalogue_ci'
-          test_name='handlers::tests::private_library_postgres::publication_locks::scoped_writer_locks_and_publishes_without_base_updates'
-          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests,encrypted-upload-caller --lib "$test_name")
-          cargo test "${args[@]}" -- --exact | tee "$RUNNER_TEMP/private-trial-locks-test.log"
-          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/private-trial-locks-test.log"
+          python3 workers/api/tests/run_postgres_tests.py handlers::tests::private_library_postgres::publication_locks::
       - name: Resolve private music against the committed catalogue fixture
         if: matrix.leg == 'retry'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_catalogue_ci
         run: |
-          test_name='private_catalogue_read::postgres_tests::resolves_only_the_committed_scoped_publication'
-          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name")
-          inventory="$(cargo test "${args[@]}" -- --list --exact)"
-          printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
-          cargo test "${args[@]}" -- --exact
+          python3 workers/api/tests/run_postgres_tests.py private_catalogue_read::postgres_tests::
       - name: Exercise ingest cleanup handoff on disposable PostgreSQL
         if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
         run: |
-          test_name='cleanup_dispatch::postgres::tests::postgres_handoff_commits_claim_and_scoped_ack'
-          inventory="$(cargo test --locked --manifest-path workers/ingest/Cargo.toml --lib "$test_name" -- --list)"
-          test "$(printf '%s\n' "$inventory" | grep -Fxc "$test_name: test")" -eq 1
-          cargo test --locked --manifest-path workers/ingest/Cargo.toml --lib "$test_name" -- --exact --ignored
+          python3 workers/api/tests/run_postgres_tests.py --crate ingest cleanup_dispatch::postgres::tests::
       - name: Exercise durable multipart ID handoff on disposable PostgreSQL
         if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
         run: |
-          test_name='multipart::session_upload::tests::postgres_fences_the_provider_id_handoff'
-          args=(--locked --manifest-path workers/ingest/Cargo.toml --lib "$test_name")
-          inventory="$(cargo test "${args[@]}" -- --exact --ignored --list)"
-          printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
-          cargo test "${args[@]}" -- --exact --ignored
-          test_name='cleanup_dispatch::postgres::reconcile_tests::postgres_reconciles_a_lost_initiation'
-          args=(--locked --manifest-path workers/ingest/Cargo.toml --lib "$test_name")
-          inventory="$(cargo test "${args[@]}" -- --exact --ignored --list)"
-          printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
-          cargo test "${args[@]}" -- --exact --ignored
+          python3 workers/api/tests/run_postgres_tests.py --crate ingest multipart::session_upload::tests::postgres_
+          python3 workers/api/tests/run_postgres_tests.py --crate ingest cleanup_dispatch::postgres::reconcile_tests::
       - name: Exercise listen history, lyrics storage and search on disposable PostgreSQL
         if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
         run: |
-          for test_name in \
-            listen_history::postgres_tests::clear_and_terminal_write_share_owner_fence \
-            listen_history::postgres_tests::history_uses_the_grant_privacy_decision \
-            catalogue_credit::postgres_tests::reads_every_position_in_order_and_skips_unloaded_recordings \
-            listen_history::postgres_tests::play_counts_are_read_only_from_three_distinct_members \
-            handlers::tests::unmounted_history_receiver_writes_through_pg_store \
-            lyrics_store::tests::cache_expiry_and_takedown_refuse_late_fill \
-            catalogue_search::postgres_tests::tag_new_finds_only_releases_of_this_calendar_year \
-            catalogue_search::postgres_tests::punctuation_matches_its_own_spellings_and_no_other_character; do
-            inventory="$(cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name" -- --list)"
-            test "$(printf '%s\n' "$inventory" | grep -Fxc "$test_name: test")" -eq 1
-            cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name" -- --exact
-          done
+          python3 workers/api/tests/run_postgres_tests.py listen_history::postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py catalogue_credit::postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py handlers::tests::unmounted_history_receiver_writes_through_pg_store
+          python3 workers/api/tests/run_postgres_tests.py lyrics_store::tests::cache_expiry_and_takedown_refuse_late_fill
+          python3 workers/api/tests/run_postgres_tests.py catalogue_search::postgres_tests::
       - name: Exercise production session retry adapter under PostgreSQL contention
         if: matrix.leg == 'retry'
         run: |
-          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test session_refresh_postgres
-          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test catalogue_store_postgres
-          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib member_playlists::postgres_tests
-          for bootstrap_test in \
-            worker_entry::billing_budget::postgres_tests::bootstrap_sets_local_limits_and_rollback_restores_them \
-            worker_entry::billing_budget::postgres_tests::bootstrap_overrides_session_isolation_and_commit_restores_limits; do
-            bootstrap_inventory="$(cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$bootstrap_test" -- --list)"
-            printf '%s\n' "$bootstrap_inventory"
-            printf '%s\n' "$bootstrap_inventory" | grep -Fx "$bootstrap_test: test"
-            cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$bootstrap_test" -- --exact
-          done
-          inventory_billing="$(cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test billing_reconcile_postgres -- --list)"
-          printf '%s\n' "$inventory_billing"
-          test "$(printf '%s\n' "$inventory_billing" | grep -c '^[^ ]*: test$')" -eq 26
-          printf '%s\n' "$inventory_billing" | grep -Fx 'exact_paid_periods_preserve_gaps_and_only_hydrate_owned_history: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'parent_delete_waits_for_subscription_exclusion: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'coupled_fixture_waits_for_raw_insert_commit_or_rollback: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'coupled_sql_relation_is_transformed_only_for_the_trusted_schema: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'coupled_transaction_matrix_and_rollback_on_disposable_schema: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'snapshot_fixture_cleans_up_after_early_lock_completion: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'table_exclusion_classifies_after_writer_commit_or_rollback: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'abandoned_table_lock_expires_and_rollback_cleans_local_settings: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'table_exclusion_blocks_raw_writer_but_not_plain_reader: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'predicate_stale_without_the_flag_keeps_bindings_and_mutable_fields: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'cancellation_follows_the_fresh_pass_and_binding_is_stable_under_stale: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'equal_end_selection_persists_and_allows_fresh_update: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'foreign_remote_without_live_anchor_rolls_back_on_unique_violation: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'explicit_stale_suppresses_every_update_whatever_the_evidence_end: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'stale_and_fresh_commit_orders_converge: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'flagged_null_evidence_suppresses_subscription_write: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'disposable_config_rejects_non_local_targets: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'setup_snapshots_and_live_selection_are_isolated: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'first_insert_and_replay_preserve_subscription_and_history: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'fresh_same_subscription_controls_still_apply: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'null_evidence_updates_status_and_bindings_but_never_coverage: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'insertion_conflicts_only_while_another_subscription_holds_the_slot: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'retained_subscription_rows_follow_existing_upsert_guards: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'target_selector_reads_archived_rows_without_changing_live_selection: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'target_fold_before_slot_release_does_not_borrow_live_proof: test'
-          printf '%s\n' "$inventory_billing" | grep -Fx 'trialing_row_recovers_to_active_and_past_due_on_the_same_paid_evidence: test'
-          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test billing_reconcile_postgres
-          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test credential_session_postgres
-          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test ingest_manifest_postgres
-          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test ingest_classifications_postgres
+          python3 workers/api/tests/run_postgres_tests.py --test session_refresh_postgres
+          python3 workers/api/tests/run_postgres_tests.py --test catalogue_store_postgres
+          python3 workers/api/tests/run_postgres_tests.py member_playlists::postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py worker_entry::billing_budget::postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py --test billing_reconcile_postgres
+          python3 workers/api/tests/run_postgres_tests.py --test credential_session_postgres
+          python3 workers/api/tests/run_postgres_tests.py --test ingest_manifest_postgres
+          python3 workers/api/tests/run_postgres_tests.py --test ingest_classifications_postgres
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Exercise native PgStore billing reconciliation
@@ -1047,10 +931,6 @@ jobs:
         timeout-minutes: 4
         run: |
           set -euo pipefail
-          test_name=worker_entry::billing_store_postgres_test::billing_store_refuses_unowned_history_and_replays_when_owned
-          test_args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name")
-          inventory="$(cargo test "${test_args[@]}" -- --exact --ignored --list)"
-          printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
           maintenance=postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
           createdb --maintenance-db="$maintenance" --template=template0 nntune_billing_native
           cleanup_billing_fixture() {
@@ -1058,16 +938,17 @@ jobs:
             psql "$maintenance" -X -v ON_ERROR_STOP=1 -c 'DROP ROLE IF EXISTS billing_native_caller_fixture'
           }
           trap cleanup_billing_fixture EXIT
-          log="$RUNNER_TEMP/native-billing-reconciliation.log"
-          cargo test "${test_args[@]}" -- --exact --ignored | tee "$log"
-          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
+          python3 workers/api/tests/run_postgres_tests.py worker_entry::billing_store_postgres_test::
       - name: Reject externally supplied store targets
         if: matrix.leg == 'retry'
+        env:
+          POSTGRES_IMAGE: ${{ steps.postgres.outputs.image }}
         run: |
           set -euo pipefail
-          docker run --rm --network none \
+          docker run --pull=never --rm --network none \
             -v "$PWD/workers/api/tests/prepare_migrated_stores.sh:/input/script:ro" \
-            --entrypoint bash public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336 -c '
+            -v "$PWD/.github/scripts/ci_image.sh:/.github/scripts/ci_image.sh:ro" \
+            --entrypoint bash "$POSTGRES_IMAGE" -c '
               set -euo pipefail
               printf "#!/bin/bash\ntouch /tmp/docker-called\nexit 42\n" > /usr/bin/docker
               chmod +x /usr/bin/docker
@@ -1083,7 +964,7 @@ jobs:
               done
               test "$(sed -n 4p /input/script)" = '\''if [ "$#" -ne 0 ] || [ "${DATABASE_URL+x}" = x ]; then'\''
               sed "4,7d" /input/script > /tmp/mutant
-              if env DATABASE_URL=invalid bash /tmp/mutant; then exit 1; fi
+              if env DATABASE_URL=invalid bash /tmp/mutant 2>/tmp/error; then exit 1; fi
               test -e /tmp/docker-called
             '
       - name: Verify independently migrated app/mirror stores
@@ -1091,7 +972,8 @@ jobs:
         run: env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
       - name: Execute atomic registration PostgreSQL acceptance
         if: matrix.leg == 'retry'
-        run: python3 workers/api/tests/run_atomic_registration_store_tests.py
+        run: |
+          python3 workers/api/tests/run_postgres_tests.py worker_entry::atomic_registration_store_acceptance::
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
 
@@ -1154,6 +1036,8 @@ jobs:
           NNTUNE_FIXTURE_R2_ACCESS_KEY_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCESS_KEY_ID || '' }}
           NNTUNE_FIXTURE_R2_SECRET_ACCESS_KEY: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_SECRET_ACCESS_KEY || '' }}
           NNTUNE_FIXTURE_R2_ACCOUNT_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCOUNT_ID || '' }}
+      - name: Every PostgreSQL test has a CI step that runs it
+        run: python3 workers/api/tests/run_postgres_tests.py --check ingest
       - run: cargo clippy --locked --manifest-path workers/ingest/Cargo.toml --all-targets -- -D warnings
       - run: cargo fmt --manifest-path workers/ingest/Cargo.toml -- --check
       - run: cargo check --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown
@@ -1201,11 +1085,11 @@ jobs:
       - name: Run repair runtime-user pin self-test
         run: bash containers/repair/tests/test_runtime_user.sh --self-test
       - name: Build repair image from clean checkout
-        run: docker build -f containers/repair/Dockerfile -t nntune-repair:ci .
+        run: bash .github/scripts/ci_image.sh build containers/repair/Dockerfile nntune-repair:ci
       - name: Smoke the shipped server and pinned par2 binary
         run: |
           trap 'docker rm -f repair-smoke >/dev/null 2>&1 || true' EXIT
-          docker run -d --name repair-smoke -p 127.0.0.1:18080:8080 nntune-repair:ci
+          docker run --pull=never -d --name repair-smoke -p 127.0.0.1:18080:8080 nntune-repair:ci
           for i in $(seq 1 30); do
             if curl --max-time 2 -fsS http://127.0.0.1:18080/health; then break; fi
             sleep 1
@@ -1255,10 +1139,10 @@ jobs:
       - name: Run transcode determinism oracle tests
         run: python3 -I containers/transcode/tests/test_determinism_oracle.py
       - name: Build transcode image from clean checkout
-        run: docker build -f containers/transcode/Dockerfile -t nntune-transcode:ci .
+        run: bash .github/scripts/ci_image.sh build containers/transcode/Dockerfile nntune-transcode:ci
       - name: Smoke the shipped server and pinned ffmpeg binary
         run: |
-          docker run -d --name transcode-smoke -p 18082:8080 nntune-transcode:ci
+          docker run --pull=never -d --name transcode-smoke -p 18082:8080 nntune-transcode:ci
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:18082/health; then break; fi
             sleep 1
@@ -1278,44 +1162,47 @@ jobs:
     name: mb-import integration
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:18-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: nntune_mb_import_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/postgres
+        id: postgres
+        with:
+          image: public.ecr.aws/docker/library/postgres:18-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f
+          database: nntune_mb_import_ci
+          password: ''
       - name: Pin validator build uses --locked
         run: grep -q '^RUN cargo build --locked --release -p mb-import-validate' containers/mb-import/Dockerfile
       - name: Build importer image from clean checkout
-        run: docker build -f containers/mb-import/Dockerfile -t mb-import:ci .
+        run: bash .github/scripts/ci_image.sh build containers/mb-import/Dockerfile mb-import:ci
       - name: Smoke-test default CMD as the runtime user
-        run: set -o pipefail; docker run --rm mb-import:ci | grep -q '^Usage:'
+        run: set -o pipefail; docker run --pull=never --rm mb-import:ci | grep -q '^Usage:'
       - name: Apply mirror migrations
         run: |
           psql "host=localhost port=5432 user=postgres dbname=postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntune_mb_import_scratch'
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql -f migrations/0071_mb_url_link_indexes.sql -f migrations/0077_mb_search_views.sql -f migrations/0078_mb_suggest_indexes.sql -f migrations/0079_mb_drop_narrow_prefix_indexes.sql -f migrations/0080_mb_release_artist_covering_index.sql -f migrations/0081_mb_search_track_next.sql -f migrations/0083_mb_search_track_swap.sql -f migrations/0086_mb_recording_credit.sql -f migrations/0087_mb_mirror_extras.sql -f migrations/0088_mb_recording_display_title.sql -f migrations/0091_mb_release_barcode.sql -f migrations/0097_mb_release_label_by_label.sql -f migrations/0100_mb_credit_and_year_indexes.sql -f migrations/0105_mb_track_title.sql
+          python3 -I - > "$RUNNER_TEMP/mirror-chain" <<'PY'
+          import tomllib
+          with open("migrations/manifest.toml", "rb") as fh:
+              for migration in tomllib.load(fh)["migration"]:
+                  if migration["target"] == "mirror":
+                      print(f"--file=migrations/{migration['file']}")
+          PY
+          mapfile -t chain < "$RUNNER_TEMP/mirror-chain"
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 "${chain[@]}"
         env:
           DATABASE_URL: host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch
           PGOPTIONS: '-c search_path=public,pg_catalog'
       - name: Run import integration suite in the shipped image
         run: >-
-          docker run --rm --network host
+          docker run --pull=never --rm --network host
           -e DATABASE_URL='host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch'
           -e ALLOW_TEST_TRUNCATE=1
           -v "$GITHUB_WORKSPACE/containers/mb-import/test-import.sh:/job/test-import.sh:ro"
           mb-import:ci bash /job/test-import.sh
       - name: Prove mirror readiness on a disposable synthetic import
         run: >-
-          docker run --rm --network none
+          docker run --pull=never --rm --network none
           -v "$GITHUB_WORKSPACE:/src:ro"
           mb-import:ci bash /src/containers/mb-import/tests/test_readiness.sh
       - name: Prove atomic CC0 refresh on a disposable mirror
@@ -1327,7 +1214,7 @@ jobs:
           PGHOST: localhost
           PGPORT: '5432'
           PGUSER: postgres
-          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          POSTGRES_CONTAINER: ${{ steps.postgres.outputs.container }}
         run: |
           docker exec --user root "$POSTGRES_CONTAINER" bash -ec '
             apt-get update -qq
@@ -1443,6 +1330,13 @@ jobs:
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_migrate_pending.py
       - name: Unit-test holding the API Hyperdrive pool below its login limit (offline)
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_app_pool.py
+      - name: Every link inside the docs resolves
+        run: |
+          python3 .github/scripts/docs_link_lint.py --root .
+          past="$(mktemp -d)"
+          git archive 737fe7875 | tar -x -C "$past"
+          if python3 .github/scripts/docs_link_lint.py --root "$past" > "$RUNNER_TEMP/past-docs-links.txt"; then exit 1; fi
+          grep -qF 'file=CONTRIBUTING.md,line=45::docs-links: target file does not exist: AGENTS.md#clean-room' "$RUNNER_TEMP/past-docs-links.txt"
       - name: Check citations in changed docs
         env:
           DOCS_LINKS_BASE_REF: ${{ steps.base.outputs.sha }}
@@ -1870,23 +1764,13 @@ jobs:
       SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
     permissions:
       contents: read
-    services:
-      postgres:
-        image: ${{ contains(fromJSON('["bundles","s3","boundary","trial"]'), matrix.leg) && 'public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336' || '' }}
-        env:
-          POSTGRES_PASSWORD: ci-throwaway
-          POSTGRES_DB: nntune_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d nntune_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/postgres
+        id: postgres
+        if: matrix.leg != 'ledger'
       - name: Test canonical tool preparation and workflow boundaries
         if: matrix.leg == 'bundles'
         run: |
@@ -2167,7 +2051,7 @@ jobs:
         if: matrix.leg == 'trial'
         env:
           PRIVATE_TRIAL_CLEANUP_BUNDLE: ${{ runner.temp }}/trial-cleanup-fixture
-          CLEANUP_FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
+          CLEANUP_FIXTURE_POSTGRES: ${{ steps.postgres.outputs.container }}
         run: |
           set -euo pipefail
           cert="$RUNNER_TEMP/s3-fixture/loopback.crt"
