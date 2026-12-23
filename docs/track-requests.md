@@ -102,8 +102,15 @@ starts with, so a retired KEK must stay in `prior_keks` as long as such playlist
 
 `POST /v1/me/playlists/import` takes the binding as `session_binding` in its body,
 next to `playlists`. A missing binding, or one of another session, answers `412` and
-stores nothing. A page from before this sends none, so release this only when the web
-app that sends it is out. To go back, first take back this requirement, then the web app.
+stores nothing. A page from before this sends none. It deletes what it could not send when
+it signs someone in, or when `GET /api/library` answers `401`. So a refused import without a
+binding also sets the cookie `__Host-nntune-old-page`. With that cookie, a request that has
+no `x-nntune-session-binding` header gets `503` from the three routes that finish a sign-in,
+before anything is used up, and `404` instead of `401` from `/api/library`. The web app of
+now sends the header there, so a reload is all it takes. No date makes this safe to leave
+out, because a page can stay open for any time. Release it only when the web app that sends
+the binding is out. To go back, first take back this requirement, then the web app. In the
+other order the web app from before cannot sign in browsers that have the cookie.
 
 `POST /v1/me/library/import`, for saved albums and artists, works the same way, with
 `session_binding` next to `items`. `PUT` and `DELETE` below `/v1/me/library/` can name the

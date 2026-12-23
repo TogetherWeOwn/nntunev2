@@ -185,7 +185,7 @@ fn command<'a>(
         }
         ("POST", Import) => {
             let body: ImportBody = json_body(req)?;
-            require_session_binding(claims, body.session_binding.as_deref())?;
+            require_import_binding(claims, body.session_binding.as_deref())?;
             let items: Option<Vec<_>> = body.playlists.into_iter().map(import_item).collect();
             match items.filter(|items| items.len() <= MAX_IMPORT) {
                 Some(items) => (200, Command::Import(items)),

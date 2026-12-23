@@ -97,6 +97,63 @@ fn a_playlist_import_reaches_the_store_only_for_the_sign_in_it_names() {
 }
 
 #[test]
+fn a_page_from_before_that_could_not_send_its_playlists_signs_nobody_in_until_it_is_reloaded() {
+    let h = harness();
+    seed_user(&h, "alice", "alice@example.com");
+    seed_user(&h, "bob", "bob@example.com");
+    let alice = magic_login(&h, "alice@example.com");
+    let ask = |method: &str, path: &str, cookie: Option<String>, body: serde_json::Value, named: Option<&str>| {
+        let req = Request {
+            method: method.into(),
+            path: path.into(),
+            cookie,
+            origin: Some(ORIGIN.into()),
+            authorization: None,
+            stripe_signature: None,
+            body: body.to_string().into_bytes(),
+        };
+        block_on(handle_with_session_binding(&h.ctx(), &req, named))
+    };
+    let old = |binding: Option<&str>| {
+        let mut body = serde_json::json!({"playlists": [{"local_id": "old", "name": "Old", "track_mbids": []}]});
+        if let Some(binding) = binding {
+            body["session_binding"] = binding.into();
+        }
+        ask("POST", "/v1/me/playlists/import", Some(alice.clone()), body, None)
+    };
+    assert_eq!(old(Some("nope")).set_cookie, None, "a page of now");
+    let refused = old(None);
+    let set = refused.set_cookie.unwrap();
+    assert!(set.contains("; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000"), "{set}");
+    let held = set.split(';').next().unwrap().to_owned();
+    let items = serde_json::json!({"items": []});
+    assert_eq!(ask("POST", "/v1/me/library/import", Some(alice.clone()), items, None).set_cookie, Some(set));
+
+    h.call("POST", "/v1/auth/magic/start", serde_json::json!({"email": "bob@example.com"}));
+    let token = h.mailer.sent.borrow().last().unwrap().1.clone();
+    let finish = |cookie: Option<String>, named: Option<&str>| {
+        ask("POST", "/v1/auth/magic/finish", cookie, serde_json::json!({"token": token}), named)
+    };
+    let refused = finish(Some(held.clone()), None);
+    assert_eq!((refused.status, refused.set_cookie), (503, None));
+    for path in ["/v1/auth/passkey/login/finish", "/v1/auth/passkey/register/finish"] {
+        assert_eq!(ask("POST", path, Some(held.clone()), serde_json::json!({}), None).status, 503, "{path}");
+        assert_eq!(ask("POST", path, None, serde_json::json!({}), None).status, 401, "{path}");
+        assert_eq!(ask("POST", path, Some(held.clone()), serde_json::json!({}), Some("-")).status, 401, "{path}");
+    }
+    // Its library is not there, instead of a sign-in that has ended.
+    let library = |cookie: &str, named: Option<&str>| {
+        ask("GET", "/api/library", Some(cookie.into()), serde_json::Value::Null, named).status
+    };
+    assert_eq!(library(&held, None), 404);
+    assert_eq!(library(&held, Some("-")), 401);
+    assert_eq!(library("other=1", None), 401);
+    assert_eq!(library(&format!("{held}; {alice}"), None), library(&alice, None));
+    // After a reload the same link still works.
+    assert_eq!(finish(Some(held), Some("-")).status, 200);
+}
+
+#[test]
 fn a_change_that_names_its_sign_in_is_not_made_by_another_one() {
     let h = harness();
     seed_user(&h, "alice", "alice@example.com");

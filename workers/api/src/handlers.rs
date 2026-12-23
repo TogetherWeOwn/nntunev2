@@ -2553,6 +2553,34 @@ fn require_session_binding(
     Ok(binding)
 }
 
+/// Tells that a page in this browser still has something that it could not send. See [`require_import_binding`].
+const OLD_PAGE_COOKIE: &str = "__Host-nntune-old-page";
+
+/// An import that names no sign-in is of a page from before those names, which can be of the member before, so it is refused.
+/// The page still has what it wanted to send, and it deletes that when it signs someone in or learns that its own sign-in has ended.
+/// The web app of now keeps it, so until the page is reloaded it gets neither of the two. See [`holds_old_page`].
+fn require_import_binding(claims: &SessionClaims, named: Option<&str>) -> Result<(), Response> {
+    match require_session_binding(claims, named) {
+        Ok(_) => Ok(()),
+        Err(refusal) => Err(Response {
+            set_cookie: named.is_none().then(|| {
+                format!(
+                    "{OLD_PAGE_COOKIE}=1; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={OLD_PAGE_SECS}"
+                )
+            }),
+            ..refusal
+        }),
+    }
+}
+
+/// How long a page can stay open and still be held back.
+const OLD_PAGE_SECS: u64 = 30 * 86_400;
+
+/// True for a page from before in a browser that has the cookie. The web app of now sends [`SESSION_BINDING_HEADER`] with every request that asks this.
+fn holds_old_page(req: &Request, named: Option<&str>) -> bool {
+    named.is_none() && cookie_value(req, OLD_PAGE_COOKIE).is_some()
+}
+
 pub(crate) const BOUND_TASTE_PATH: &str = "/v1/me/taste/session";
 
 fn taste_response(mut body: serde_json::Value, binding: Option<String>) -> Response {
@@ -3299,12 +3327,16 @@ fn parse_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
 }
 
 fn session_cookie_value(req: &Request) -> Option<String> {
+    cookie_value(req, session::COOKIE_NAME)
+}
+
+fn cookie_value(req: &Request, wanted: &str) -> Option<String> {
     let header = req.cookie.as_deref()?;
     for part in header.split(';') {
         let Some((name, value)) = part.trim().split_once('=') else {
             continue;
         };
-        if name.trim() == session::COOKIE_NAME {
+        if name.trim() == wanted {
             let value = value.trim();
             if !value.is_empty() {
                 return Some(value.to_string());
@@ -10439,6 +10471,20 @@ where
         }
         return invalid_request();
     }
+    let held = holds_old_page(req, expected_session_binding);
+    if held
+        && matches!(
+            (req.method.as_str(), req.path.as_str()),
+            (
+                "POST",
+                "/v1/auth/passkey/register/finish"
+                    | "/v1/auth/passkey/login/finish"
+                    | "/v1/auth/magic/finish"
+            )
+        )
+    {
+        return unavailable();
+    }
     let mut bearer_user: Option<String> = None;
     let mut bearer_credential: Option<String> = None;
     let (bare_path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
@@ -10500,7 +10546,12 @@ where
             return heap_route(|| catalogue_library(ctx, req, bearer_user.as_deref())).await;
         }
         ("GET", "/api/library") => {
-            return heap_route(|| catalogue_library_alias(ctx, req)).await;
+            let response = heap_route(|| catalogue_library_alias(ctx, req)).await;
+            return if held && response.status == 401 {
+                not_found()
+            } else {
+                response
+            };
         }
         ("GET", "/v1/artists") => {
             return heap_route(|| catalogue_artists(ctx, req, bearer_user.as_deref())).await;
