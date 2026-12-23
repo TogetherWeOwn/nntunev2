@@ -17,7 +17,8 @@ CONSTANTS
     TakesOnlyAnswers, AnswersThisMove, StartWentOut,                    \* STEP_SQL, on what the report had heard
     WaitsForSounding, WaitsForSource, CarriesWaits, KeepsOwnStart,      \* HANDOFF_SQL
     StartCountsAsSound,                                                 \* localState
-    AsksAfterPause, AsksAfterLeaving                                    \* sync, start
+    AsksAfterPause, AsksAfterLeaving,                                   \* sync, start
+    StopsUnheard                                                        \* expire
 
 VARIABLES
     h,        \* member_handoffs: the member's newest handoff
@@ -70,7 +71,7 @@ Request(dst, src, after) ==
     /\ after => (h.seq > 0 /\ ~h.delivered /\ dst = src /\ src \in h.back)
     /\ LET sound == {d \in Device \ {dst} : row[d].live /\ (~row[d].paused \/ (dst = src /\ ~after /\ d \in lease))}
            \* A device whose row is gone is waited for only when the request comes from the one that sent it the music.
-           \* See Evict: no other dropped device sounds.
+           \* See Evict: a dropped device has stopped by itself.
            unanswered == {w \in h.waits : IF h.delivered THEN w = h.dest ELSE IF ~row[w].live THEN MaySound(w)
                              ELSE ~(row[w].taken /\ row[w].paused /\ row[w].fresh)}
            waits == (IF WaitsForSounding THEN sound ELSE {}) \cup (IF WaitsForSource THEN {src} \ {dst} ELSE {})
@@ -215,13 +216,13 @@ Resume(d) ==
     /\ sounding' = [sounding EXCEPT ![d] = TRUE] /\ unsaid' = unsaid \cup {d}
     /\ UNCHANGED <<api, starting, mine, seen, told, accepted, sync, late, lates, gone>>
 
-\* UPSERT_SQL, evicted: no sync for 45 seconds, and none on its way. Only a receiver the handoff still waits for may be
-\* sounding then, and only the device that sent it the music asks again.
+\* UPSERT_SQL, evicted: no sync for 45 seconds, and none on its way. By then a player that knew of another page has
+\* stopped by itself, because the API last answered it more than 43 seconds ago.
 Evict(d) ==
     /\ gone.count < Departures /\ gone' = [gone EXCEPT !.count = @ + 1]
     /\ row[d].live
     /\ sync[d].at # "sent"
-    /\ (~sounding[d] /\ starting[d] = "no" /\ ~StartComing(d)) \/ (h.delivered /\ d \in h.waits)
+    /\ StopsUnheard => ~MaySound(d)
     /\ row' = [row EXCEPT ![d] = NoRow]
     /\ UNCHANGED <<h, mail, lease, player, sync, late, lates>>
 

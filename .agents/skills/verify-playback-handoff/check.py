@@ -34,6 +34,8 @@ COVERED = {
     (PLAYER, "localState"): "Send",
     (PLAYER, "receive"): "Receive, Finish",
     (PLAYER, "sync"): "Send, Lose",
+    (PLAYER, "expire"): "Pause, Evict",
+    (PLAYER, "goOn"): "Request",
     (PLAYER, "start"): "Leave",
     (PLAYER, "handOff"): "Request",
     (PLAYER, "reclaim"): "Request, Resume",
@@ -57,6 +59,7 @@ GUARDS = {
     "StartCountsAsSound": (PLAYER, "localState", "&& !starting,", 2),
     "AsksAfterPause": (PLAYER, "sync", "(delivered?.seq === seen || beside || releases)", 1),
     "AsksAfterLeaving": (PLAYER, "start", "yielded = { grant: player.selection.streamUrl, to: session.id, until: 0 };", 1),
+    "StopsUnheard": (PLAYER, "expire", "if (left() > 0) {", 1),
 }
 # What else must happen to miss a guard, where one departure is not enough.
 NEEDS = {

@@ -33,7 +33,7 @@ The exit code is 0 when the promise holds, 1 when it breaks, and 2 when the chec
 
 ## Coverage
 
-Sync commit: `0c0b5dea201b8e3f4deb757f56c397724dc882f0`.
+Sync commit: `91a53740132fe93ed999b109176b66977b67826d`.
 
 | File | Code | Model step | Digest |
 | --- | --- | --- | --- |
@@ -43,14 +43,16 @@ Sync commit: `0c0b5dea201b8e3f4deb757f56c397724dc882f0`.
 | `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave | `4edba4d04d62` |
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `5c08f9067fce` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `53f2a5e6cfcc` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `f2aac62ac399` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `98d060cb2f79` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `6d56b8b8e613` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `0b406fb915ff` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `b24543d8d0f8` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `2aaa7cda4612` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `expire` | Pause, Evict | `c145b60ce41c` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `goOn` | Request | `c7a447ef3c56` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `8d1ca8323034` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `ae8b97865a51` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `9396696f0aa9` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `bringBack` | Request | `16a97d167e33` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `ebfef15d65b6` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `033dd777ec19` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `88e63a36c441` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `492ccb611ca3` |
 
 Each Rust constant is one SQL statement, so each is one step in the model. A player step is code that runs without an `await`.
 
@@ -58,9 +60,9 @@ Each Rust constant is one SQL statement, so each is one step in the model. A pla
 
 **Assumptions**
 
-- A device that sounds syncs at least every 45 seconds, unless the handoff still waits for it and only the device that sent it the music asks again. Any other device's next request goes ahead without a dropped device. If that one sounds out of reach, both do until it is back or its song ends. When the API drops a device after 45 silent seconds, none of its syncs is on its way.
+- A device that sounds knew at its last sync that another page is there, so it stops by itself before the API drops it. One that was alone, or a page from before that limit, plays on out of reach. Then both sound until it is back or its song ends. When the API drops a device after 45 silent seconds, none of its syncs is on its way.
 - A paused device knows that another one is live. One that still believes it is alone learns it within 15 seconds. Until then it resumes without asking, and the lease refuses it once the other one has started.
-- Every start goes through a handoff. A player starts by itself only when nobody can answer: the API has dropped the device it waits for, or the API has not answered for 8 seconds, or for two syncs in a row when the player knows of no other device. Then both can sound until that device is back.
+- Every start goes through a handoff. A player starts by itself only when nobody can answer: the API has dropped the device it waits for, or the API has not answered for 8 seconds, for 43 seconds when another device still played at the last answer, or for two syncs in a row when the player knows of no other device.
 - Every player sends `heard`, the newest handoff its last reply settled, unless the run says otherwise. A player from before that field can overlap for up to 2 seconds when playback leaves it, if play is pressed during the move or a sync is late.
 - In the runs without "play pressed at any time", a paused device plays again only while no move is under way, and the next move either starts from that device or comes after its next sync.
 - In the runs without "a late sync", requests from one device reach the database in the order the device sent them.
