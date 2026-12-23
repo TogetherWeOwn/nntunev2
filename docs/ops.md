@@ -1048,7 +1048,6 @@ On the shared host, run Wrangler from the Worker directory so the
 For a lane without that shim, prepare the exact manifest pin under a
 lane-local Cargo `--root` and prepend its `bin` directory to that lane's
 `PATH`. Keep tool installs out of Wrangler commands and shared Cargo roots.
-Run full builds in GitHub Actions, never a local CI mirror (AGENTS.md "Verifying").
 
 `deploy-production.yml`'s `build` job prepares tools and builds before any
 Cloudflare credential step runs (that happens only in the separate `deploy`
@@ -1350,8 +1349,8 @@ titles** describes.
 `plan` and `apply` refuse while the mirror lacks a migration on `main`
 (`mirror_migration_pending`), so a migration always lands before the code that
 needs it. Approvals live in
-[`mirror-approvals.json`](../containers/mb-import/mirror-approvals.json); only the
-Release Reviewer merges them, one per mode, and a refused write consumes its plan.
+[`mirror-approvals.json`](../containers/mb-import/mirror-approvals.json), one per
+mode, and a refused write consumes its plan.
 
 After a merge that changes the command, a mirror migration or the job code:
 
@@ -1487,7 +1486,7 @@ With the volume pinned, release titles:
    archiver is failing, but a stall that starts mid-publish can still fill the
    volume. In the rehearsals the server then stopped with a PANIC and crash
    recovery undid the publish. Watch archiver lag during the publish.
-4. The Release Reviewer merges, in one commit, a `titles` approval for that
+4. Merge, in one commit, a `titles` approval for that
    digest whose `ref` is the planned commit and the passing report as
    `containers/mb-import/title-capacity.json`. Dispatch `plan` again on the new
    head, then `apply`.

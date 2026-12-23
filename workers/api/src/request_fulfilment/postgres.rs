@@ -87,8 +87,8 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
     pub(crate) async fn fulfil_playable(&self, now: i64) -> Result<Vec<String>, StoreError> {
         let mut client = self.client.lock().await;
         let tx = db(client.read_committed().await)?;
-        let sql = fulfil_sql("j.state = $1");
-        let marked = fulfil(&tx, &sql, (&"playable", Type::TEXT), now, &self.owner).await?;
+        let playable: Param<'_> = (&"playable", Type::TEXT);
+        let marked = fulfil(&tx, FULFIL_PLAYABLE_SQL, playable, now, &self.owner).await?;
         db(tx.commit().await)?;
         Ok(marked)
     }
@@ -332,29 +332,76 @@ const JOIN_SQL: &str = "UPDATE fulfilment_jobs SET job = job \
 
 /// Whether the cron's rule serves open request `r`: every request while members
 /// are served (`$2` NULL), otherwise one at live priority (`$3`) or the owner's alone.
-const SERVED: &str = "($2::text IS NULL OR EXISTS (SELECT FROM fulfilment_job_requests m \
+macro_rules! served {
+    () => {
+        "($2::text IS NULL OR EXISTS (SELECT FROM fulfilment_job_requests m \
        JOIN fulfilment_jobs j ON j.request_id = m.job_id \
        WHERE m.request_id = r.id AND j.priority >= $3) \
      OR (EXISTS (SELECT FROM track_request_supporters s WHERE s.request_id = r.id AND s.user_id = $2) \
        AND NOT EXISTS (SELECT FROM track_request_supporters s \
-         WHERE s.request_id = r.id AND s.user_id <> $2)))";
+         WHERE s.request_id = r.id AND s.user_id <> $2)))"
+    };
+}
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+const SERVED: &str = served!();
 
 // A supporter can select a release of a recording. The public request stays
 // shared, but each such release has a separate work key. Public request ids
 // never contain dots. Plain recording and album keys stay unchanged.
-fn fulfil_sql(jobs: &str) -> String {
-    format!(
-        "SELECT r.id, CASE WHEN j.target_kind = 'release' THEN lower(j.target_mbid) END
+macro_rules! fulfil_sql {
+    ($jobs:literal) => {
+        concat!(
+            "SELECT r.id, CASE WHEN j.target_kind = 'release' THEN lower(j.target_mbid) END
          FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id
          JOIN track_requests r ON r.id = split_part(m.request_id, '.', 1)
-         WHERE {jobs} AND r.status = 'open' AND r.resolved_by IS NULL AND {SERVED}
+         WHERE ",
+            $jobs,
+            " AND r.status = 'open' AND r.resolved_by IS NULL AND ",
+            served!(),
+            "
            AND ((m.request_id = r.id AND r.target_kind = j.target_kind
                  AND r.target_mbid = lower(j.target_mbid))
              OR (r.target_kind = 'recording' AND j.target_kind = 'release'
                  AND m.request_id = r.id || '.' || lower(j.target_mbid)))
          ORDER BY r.id FOR UPDATE OF r"
-    )
+        )
+    };
 }
+const FULFIL_JOB_SQL: &str = fulfil_sql!("m.job_id = $1");
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+const FULFIL_PLAYABLE_SQL: &str = fulfil_sql!("j.state = $1");
+
+// Require the actual recording on the published release. A held track has
+// a negative sequence. Older supporters have no disc/track selection.
+macro_rules! published {
+    () => {
+        "EXISTS (
+    SELECT FROM public.tracks t JOIN public.catalogue_s3_sources src ON src.track_id = t.id
+    WHERE src.accepted_seq > 0 AND t.duration_ms > 0 AND t.mbid = r.target_mbid::uuid
+      AND t.release_id = s.release_mbid::uuid
+      AND (to_jsonb(s)->>'medium_no' IS NULL OR
+           (t.medium_no, t.track_no) = ((to_jsonb(s)->>'medium_no')::int, (to_jsonb(s)->>'track_no')::int)))"
+    };
+}
+
+const NOTICE_SQL: &str = concat!(
+    "INSERT INTO track_request_notices (request_id, user_id, created_at)
+         SELECT s.request_id, s.user_id, $2 FROM unnest($1::text[], $4::text[]) d(id, release)
+         JOIN track_requests r ON r.id = d.id
+         JOIN track_request_supporters s ON s.request_id = r.id
+         JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL
+         WHERE ($3::text IS NULL OR s.user_id = $3)
+           AND (s.release_mbid IS NULL OR (s.release_mbid = d.release AND ",
+    published!(),
+    "))
+         FOR KEY SHARE OF s ON CONFLICT (request_id, user_id) DO NOTHING"
+);
 
 // Lock requests in a stable order before reading supporters. At READ COMMITTED
 // the next statement sees joins and notices that committed while we waited.
@@ -388,22 +435,12 @@ async fn fulfil(
     let choices = "SELECT to_regclass('public.catalogue_s3_sources') IS NOT NULL
                    AND EXISTS (SELECT FROM track_request_supporters
                    WHERE request_id = ANY($1) AND release_mbid IS NOT NULL)";
-    let exact = if one::<bool>(pg, choices, &params[..1]).await? {
-        PUBLISHED
+    if one::<bool>(pg, choices, &params[..1]).await? {
+        db(pg.execute_typed(NOTICE_SQL, &params).await)?;
     } else {
-        "FALSE"
-    };
-    let notice = format!(
-        "INSERT INTO track_request_notices (request_id, user_id, created_at)
-         SELECT s.request_id, s.user_id, $2 FROM unnest($1, $4) d(id, release)
-         JOIN track_requests r ON r.id = d.id
-         JOIN track_request_supporters s ON s.request_id = r.id
-         JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL
-         WHERE ($3::text IS NULL OR s.user_id = $3)
-           AND (s.release_mbid IS NULL OR (s.release_mbid = d.release AND {exact}))
-         FOR KEY SHARE OF s ON CONFLICT (request_id, user_id) DO NOTHING"
-    );
-    db(pg.execute_typed(&notice, &params).await)?;
+        let notice = NOTICE_SQL.replace(published!(), "FALSE");
+        db(pg.execute_typed(&notice, &params).await)?;
+    }
     let close = "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $2,
                    resolved_by = NULL, revision = revision + 1
                  WHERE r.id = ANY($1) AND r.status = 'open' AND r.resolved_by IS NULL
@@ -418,15 +455,6 @@ async fn fulfil(
         .map(|row| db(row.try_get(0)))
         .collect()
 }
-
-// Require the actual recording on the published release. A held track has
-// a negative sequence. Older supporters have no disc/track selection.
-const PUBLISHED: &str = "EXISTS (
-    SELECT FROM public.tracks t JOIN public.catalogue_s3_sources src ON src.track_id = t.id
-    WHERE src.accepted_seq > 0 AND t.duration_ms > 0 AND t.mbid = r.target_mbid::uuid
-      AND t.release_id = s.release_mbid::uuid
-      AND (to_jsonb(s)->>'medium_no' IS NULL OR
-           (t.medium_no, t.track_no) = ((to_jsonb(s)->>'medium_no')::int, (to_jsonb(s)->>'track_no')::int)))";
 
 #[cfg(any(
     all(test, feature = "postgres-tests"),
@@ -615,9 +643,8 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
             return Err(StoreError);
         }
         if job.state == State::Playable && current.state != State::Playable {
-            let sql = fulfil_sql("m.job_id = $1");
             let id: Param<'_> = (&job.request_id, Type::TEXT);
-            fulfil(&tx, &sql, id, job.updated_at, &self.owner).await?;
+            fulfil(&tx, FULFIL_JOB_SQL, id, job.updated_at, &self.owner).await?;
         }
         db(tx.commit().await)?;
         Ok(true)

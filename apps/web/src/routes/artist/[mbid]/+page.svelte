@@ -11,7 +11,7 @@
 	import ReleaseChips from '#lib/catalogue/ReleaseChips.svelte';
 	import RequestButton from '#lib/catalogue/RequestButton.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
-	import { enqueueTracks, firstPlayIndex, playTracks } from '#lib/catalogue/play.js';
+	import { enqueueTracks, playAll, playTracks } from '#lib/catalogue/play.js';
 	import { radioAction } from '#lib/catalogue/radio-actions.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import { formatCount } from '#lib/format.js';
@@ -32,7 +32,7 @@
 	let expanded = $state(false);
 
 	const detail = $derived(artist.detail);
-	const popular = $derived(detail?.top_tracks.filter((track) => preferences.explicit || !track.explicit).slice(0, 10) ?? []);
+	const popular = $derived(detail?.top_tracks.filter(preferences.allows).slice(0, 10) ?? []);
 	const shown = $derived(expanded ? popular : popular.slice(0, 5));
 	const rows = $derived(shown.map((track, index) => catalogueRow(track, index)));
 	const firstPlayable = $derived(popular.findIndex((track) => track.available));
@@ -85,7 +85,7 @@
 		{@const artistArt = artistImagePath(mbid, 500)}
 		<CollectionHeader eyebrow="Artist" title={head.name} artUrl={artistArt} round meta={facts.length ? meta : undefined} />
 		<div class="actions">
-			<ActionRow playLabel={`Play ${head.name}`} canPlay={firstPlayable >= 0} onplay={() => playTracks(player, popular, firstPlayIndex(popular))}
+			<ActionRow playLabel={`Play ${head.name}`} canPlay={firstPlayable >= 0} onplay={() => playAll(player, popular)}
 				saved={following} saveLabel={following ? 'Following' : 'Follow'} onsave={toggleFollow}
 				menu={[...(firstPlayable >= 0 ? [radioAction(player, 'Go to artist radio', [{ kind: 'artist', mbid }], head.name)] : []), shareMenuAction({ kind: 'artist', id: mbid, title: head.name, ...(artistArt && { artUrl: artistArt }) })]} />
 			{#if firstPlayable < 0}<p class="hint">Nothing to play yet</p>{/if}
@@ -94,7 +94,7 @@
 			<section class="block">
 				<h2>Popular</h2>
 				<TrackTable onradio={songRadio(player)} {rows} label="Popular tracks" playingId={player.selection.track?.id ?? null} {request}
-					onplay={(row) => playTracks(player, shown, rows.indexOf(row))}
+					onplay={(row) => playTracks(player, shown, trackOf(row))}
 					onqueue={queue}
 					onshare={(row) => shareTrack(trackOf(row))} />
 				{#if popular.length > 5}

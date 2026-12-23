@@ -1,5 +1,6 @@
 import { ApiError } from '../api/errors.js';
 import { albumArt, artColor, artUrl, catalogueArt, type ArtSize } from '../library/art.js';
+import type { PlayId, RecordingId } from './ids.js';
 
 export type CatalogueArtist = {
 	mbid: string; name: string; type: string | null; country: string | null;
@@ -13,26 +14,31 @@ export type CatalogueAlbum = {
 };
 export type CatalogueCredit = { mbid: string; name: string; join_phrase: string };
 export type CatalogueTrack = {
-	mbid: string; title: string; artist: string | null; artist_mbid: string | null;
+	mbid: RecordingId; title: string; artist: string | null; artist_mbid: string | null;
 	release_mbid: string | null; release: string | null; year: number | null; duration_ms: number | null;
 	medium_no: number | null; track_no: number | null; art_url: string | null;
 	artists?: CatalogueCredit[]; artist_credit?: string;
 	available: boolean;
-	/** Marked explicit by the API. With Allow explicit content off, lists hide these songs. */
+	/** Marked explicit by the API. */
 	explicit?: true;
 	plays?: number;
-	track_id?: string;
+	track_id?: PlayId;
 	other_version?: true;
 	snippet?: string;
 };
-export type SearchResults = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: CatalogueTrack[] };
-export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; top_tracks: CatalogueTrack[] };
+/**
+ * A song from a list that follows Allow explicit content. Rows and play take a `CatalogueTrack`, so the list has to go through
+ * `filter(preferences.allows)` first. The text below is never sent: it names that fix in the type error.
+ */
+export type ListedTrack = Omit<CatalogueTrack, 'explicit'> & { explicit?: true | 'use filter(preferences.allows)' };
+export type SearchResults<T = CatalogueTrack> = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: T[] };
+export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; top_tracks: ListedTrack[] };
 export type AlbumVersion = {
 	release_mbid: string; title: string; year: number | null; countries: string[]; track_count: number; playable_count: number;
 };
-export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[]; versions: AlbumVersion[] };
+export type AlbumDetail = { album: CatalogueAlbum; tracks: ListedTrack[]; versions: AlbumVersion[] };
 export type ChartPeriod = 'day' | 'week';
-export type ChartTrack = { rank: number; plays: number; track: CatalogueTrack };
+export type ChartTrack<T = CatalogueTrack> = { rank: number; plays: number; track: T };
 export type ChartAlbum = { rank: number; plays: number; album: CatalogueAlbum };
 
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -106,7 +112,7 @@ export function track(row: Json): CatalogueTrack | null {
 
 export const parseTracks = (value: unknown) => rows(value, track);
 
-export function parseSearch(value: unknown): SearchResults {
+export function parseSearch(value: unknown): SearchResults<ListedTrack> {
 	const body = obj(value) ?? {};
 	return { query: text(body.query) ?? '', artists: rows(body.artists, artist), albums: rows(body.albums, album), tracks: rows(body.tracks, track) };
 }
@@ -132,7 +138,7 @@ function chartRows<T extends { rank: number }>(value: unknown, parse: (row: Json
 	return rows(obj(value)?.items, parse).sort((a, b) => a.rank - b.rank).slice(0, CHART_LIMIT);
 }
 
-export const parseTrackChart = (value: unknown): ChartTrack[] => chartRows(value, (row) => {
+export const parseTrackChart = (value: unknown): ChartTrack<ListedTrack>[] => chartRows(value, (row) => {
 	const rank = count(row.rank), plays = count(row.plays), item = track(obj(row.track) ?? {});
 	return rank && plays !== null && item?.available ? { rank, plays, track: item } : null;
 });
@@ -144,7 +150,7 @@ export const parseAlbumChart = (value: unknown): ChartAlbum[] => chartRows(value
 
 export type Reader = { get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> };
 
-const playable = (tracks: CatalogueTrack[], only: boolean) => (only ? tracks.filter((row) => row.available) : tracks);
+const playable = (tracks: ListedTrack[], only: boolean) => (only ? tracks.filter((row) => row.available) : tracks);
 
 export async function searchCatalogue(client: Reader, q: string, type: 'artist' | 'album' | 'track' | undefined, signal: AbortSignal, limit?: number, playableOnly = false) {
 	const query = new URLSearchParams({ q: q.trim(), ...(type && { type }), ...(limit && { limit: String(limit) }), ...(playableOnly && { playable: '1' }) });
@@ -157,7 +163,7 @@ const LYRICS_WORDS = 3;
 const lyricsText = (q: string) => q.replace(TAG, ' ').trim().replace(/\s+/g, ' ');
 export const lyricsSearchable = (q: string) => lyricsText(q).split(/[^\p{L}\p{N}]+/u).filter(Boolean).length >= LYRICS_WORDS;
 
-export async function searchLyrics(client: Reader, q: string, signal: AbortSignal, limit?: number, playableOnly = false): Promise<CatalogueTrack[]> {
+export async function searchLyrics(client: Reader, q: string, signal: AbortSignal, limit?: number, playableOnly = false): Promise<ListedTrack[]> {
 	const query = new URLSearchParams({ q: lyricsText(q), ...(limit && { limit: String(limit) }), ...(playableOnly && { playable: '1' }) });
 	const body = obj(await client.get(`/v1/search/lyrics?${query}`, undefined, signal));
 	return playable(rows(body?.items, (row) => {
@@ -175,10 +181,13 @@ export async function readArtist(client: Reader, mbid: string, signal: AbortSign
 export async function readAlbum(client: Reader, mbid: string, signal: AbortSignal, playableOnly = false) {
 	if (!id(mbid)) throw new TypeError('Invalid album MBID');
 	const detail = parseAlbum(await client.get(`/v1/release-groups/${mbid}${playableOnly ? '?playable=1' : ''}`, undefined, signal));
-	return { ...detail, tracks: playable(detail.tracks, playableOnly) };
+	const versions = playableOnly
+		? detail.versions.filter((v) => v.playable_count > 0 || v.release_mbid === detail.album.release_mbid)
+		: detail.versions;
+	return { ...detail, tracks: playable(detail.tracks, playableOnly), versions };
 }
 
-export async function readTrack(client: Reader, mbid: string, signal: AbortSignal): Promise<CatalogueTrack | null> {
+export async function readTrack(client: Reader, mbid: RecordingId, signal: AbortSignal): Promise<CatalogueTrack | null> {
 	if (!id(mbid)) return null;
 	try {
 		const row = obj(await client.get(`/v1/tracks/${mbid}`, undefined, signal));
@@ -189,7 +198,7 @@ export async function readTrack(client: Reader, mbid: string, signal: AbortSigna
 	}
 }
 
-export async function readTracks(client: Reader, ids: readonly string[], signal: AbortSignal, cache = new Map<string, CatalogueTrack | null>()) {
+export async function readTracks(client: Reader, ids: readonly RecordingId[], signal: AbortSignal, cache = new Map<RecordingId, CatalogueTrack | null>()) {
 	const todo = [...new Set(ids)].filter((mbid) => !cache.has(mbid));
 	let next = 0;
 	const lane = async () => {
@@ -367,7 +376,7 @@ export async function readGenreArtists(client: Reader, mbid: string, signal: Abo
 export const readReleaseInfo = async (client: Reader, mbid: string, signal: AbortSignal) =>
 	orNull(client.get(`/v1/release-groups/${checked(mbid, 'album')}/info`, undefined, signal).then(parseReleaseInfo));
 
-export const readTrackCredits = async (client: Reader, mbid: string, signal: AbortSignal) =>
+export const readTrackCredits = async (client: Reader, mbid: RecordingId, signal: AbortSignal) =>
 	orNull(client.get(`/v1/tracks/${checked(mbid, 'track')}/credits`, undefined, signal).then(parseCredits));
 
 export const artistImagePath = (mbid: string, size: ArtSize = 500) => artUrl('artist', mbid, size);
