@@ -123,6 +123,19 @@ describe('catalogue client', () => {
 		expect(get).toHaveBeenLastCalledWith(`/v1/release-groups/${A}`, undefined, signal);
 	});
 
+	it('keeps the opened edition when a playable-only read returns empty alternatives', async () => {
+		const group = '44444444-4444-4444-8444-444444444444';
+		const edition = (release_mbid: string, playable_count: number) => ({ release_mbid, title: 'T', track_count: 2, playable_count });
+		const versions = [edition(A, 1), edition(B, 0), edition(C, 0)];
+		const get = vi.fn().mockResolvedValue({ album: { mbid: group, title: 'T', release_mbid: B }, tracks: [], versions });
+		const signal = new AbortController().signal;
+		const hidden = await readAlbum({ get }, B, signal, true);
+		expect(hidden.versions.map((v) => v.release_mbid)).toEqual([A, B]);
+		expect((await readAlbum({ get }, B, signal)).versions.map((v) => v.release_mbid)).toEqual([A, B, C]);
+		get.mockResolvedValue({ album: { mbid: group, title: 'T', release_mbid: A }, tracks: [], versions: [edition(A, 0), edition(B, 0)] });
+		expect((await readAlbum({ get }, group, signal, true)).versions.map((v) => v.release_mbid)).toEqual([A]);
+	});
+
 	it('searches lyrics with the tags left out and keeps only rows that carry a line', async () => {
 		const signal = new AbortController().signal;
 		const get = vi.fn().mockResolvedValue({ items: [

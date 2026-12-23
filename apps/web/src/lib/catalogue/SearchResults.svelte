@@ -20,7 +20,7 @@
 
 	let { results, lyrics = [], playlists = [], tab, tabHref, playingId, playing = false, onplay }: {
 		results: SearchResults; lyrics?: readonly CatalogueTrack[]; playlists?: readonly PlaylistSummary[]; tab: Tab; tabHref: (tab: Tab) => string; playingId: string | null; playing?: boolean;
-		onplay: (tracks: readonly CatalogueTrack[], index: number) => void;
+		onplay: (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined) => void;
 	} = $props();
 
 	const player = getAppPlayer();
@@ -38,13 +38,13 @@
 {/snippet}
 {#snippet songTable()}
 	<TrackTable onradio={songRadio(player)} rows={songs.map((track, index) => catalogueRow(track, index))} label="Songs" {playingId} {playing}
-		onplay={(row) => onplay(songs, songs.findIndex((track) => playId(track) === row.id))}>
+		onplay={(row) => onplay(songs, songs.find((track) => playId(track) === row.id))}>
 		{#snippet request(row)}{@render requestSong(row)}{/snippet}
 	</TrackTable>
 {/snippet}
 {#snippet lyricsTable()}
 	<TrackTable onradio={songRadio(player)} rows={lyrics.map((track, index) => catalogueRow(track, index))} label="Lyrics match" {playingId} {playing}
-		onplay={(row) => onplay(lyrics, lyrics.findIndex((track) => playId(track) === row.id))}>
+		onplay={(row) => onplay(lyrics, lyrics.find((track) => playId(track) === row.id))}>
 		{#snippet request(row)}{@render requestSong(row)}{/snippet}
 	</TrackTable>
 {/snippet}

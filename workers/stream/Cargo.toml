@@ -40,3 +40,7 @@ nntune-test-nntp = { version = "0.1.0", path = "../../crates/nntune-test-nntp" }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 quote = "1"
 syn = { version = "3", features = ["full"] }
+
+[[example]]
+name = "experiment-5-media"
+path = "../../tests/experiment-5/media.rs"

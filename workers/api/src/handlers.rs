@@ -621,8 +621,16 @@ pub trait Store {
         &self,
         _user_id: &str,
         _policy: &crate::private_listening::PrivateListening,
-        _recordings: Option<&[&str]>,
+        _recordings: &[&str],
     ) -> impl Future<Output = Result<crate::catalogue::Playable, StoreError>> {
+        async { Ok(Default::default()) }
+    }
+
+    fn every_playable(
+        &self,
+        _user_id: &str,
+        _policy: &crate::private_listening::PrivateListening,
+    ) -> impl Future<Output = Result<crate::lyrics_search::EveryPlayable, StoreError>> {
         async { Ok(Default::default()) }
     }
 
@@ -2058,7 +2066,7 @@ pub trait Store {
     fn search_lyrics(
         &self,
         _query: &crate::lyrics_search::LyricsQuery,
-        _only: Option<&[String]>,
+        _only: Option<&crate::lyrics_search::EveryPlayable>,
     ) -> impl Future<Output = Result<Vec<crate::lyrics_search::LyricsHit>, StoreError>> {
         async { Ok(Vec::new()) }
     }
@@ -5555,7 +5563,7 @@ where
     let playable = async {
         match serviced {
             true => Ok(None),
-            false => browser_playable(ctx.store, ctx.cfg, &user_id, Some(ids)).await,
+            false => browser_playable(ctx.store, ctx.cfg, &user_id, ids).await,
         }
     };
     let (playable, credit) =
@@ -5682,7 +5690,7 @@ where
     let groups: Vec<&str> = found.albums.iter().map(|a| a.mbid.as_str()).collect();
     let tracks = async {
         match wanted {
-            true => browser_playable(ctx.store, ctx.cfg, &user_id, Some(&mbids)).await,
+            true => browser_playable(ctx.store, ctx.cfg, &user_id, &mbids).await,
             false => Ok(None),
         }
     };
@@ -5769,25 +5777,26 @@ where
     let Some(parsed) = crate::lyrics_search::parse_lyrics_query(query) else {
         return validation_failed("lyrics search needs 3 or more words");
     };
-    let only = match playable_only(ctx.store, ctx.cfg, &user_id, bearer, parsed.playable).await {
-        Ok(only) => only,
-        Err(_) => return unavailable(),
+    let only = match browser_playback_policy(ctx.store, ctx.cfg)
+        .filter(|_| parsed.playable && bearer.is_none())
+    {
+        Some(policy) => match ctx.store.every_playable(&user_id, policy).await {
+            Ok(every) => Some(every),
+            Err(_) => return unavailable(),
+        },
+        None => None,
     };
-    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.recordings().cloned().collect());
-    let Ok(mut found) = ctx.store.search_lyrics(&parsed, scope.as_deref()).await else {
+    let Ok(mut found) = ctx.store.search_lyrics(&parsed, only.as_ref()).await else {
         return unavailable();
     };
-    let available = match only {
-        Some(available) => available,
-        None => {
-            let mbids: Vec<&str> = found.iter().map(|hit| hit.track.mbid.as_str()).collect();
-            match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
-                Ok(available) => available,
-                Err(_) => return unavailable(),
-            }
-        }
-    };
     let mbids: Vec<&str> = found.iter().map(|hit| hit.track.mbid.as_str()).collect();
+    let available = match only {
+        Some(every) => every.among(&mbids),
+        None => match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
+            Ok(available) => available,
+            Err(_) => return unavailable(),
+        },
+    };
     let flags = explicit_flags(ctx.store, &mbids).await;
     found.iter_mut().for_each(|hit| {
         hit.track.set_playable(&available);
@@ -5834,7 +5843,7 @@ where
         .iter()
         .map(|c| c.track.recording_mbid.as_str())
         .collect();
-    let playable = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&asked)).await {
+    let playable = match browser_playable(ctx.store, ctx.cfg, &user_id, &asked).await {
         Ok(Some(playable)) => playable,
         Ok(None) => return catalogue_response(&serde_json::json!({"seeds": [], "items": []})),
         Err(_) => return unavailable(),
@@ -5924,8 +5933,7 @@ where
     let tracks = async {
         match filtering {
             true => {
-                let read =
-                    async { Ok(browser_playable(ctx.store, ctx.cfg, &user_id, Some(&ids)).await) };
+                let read = async { Ok(browser_playable(ctx.store, ctx.cfg, &user_id, &ids).await) };
                 with_deadline(read, checks_ms, ()).await
             }
             false => Ok(Ok(None)),
@@ -6119,7 +6127,7 @@ where
             return unavailable();
         };
         let asked: Vec<&str> = recordings.iter().map(String::as_str).collect();
-        only = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&asked)).await {
+        only = match browser_playable(ctx.store, ctx.cfg, &user_id, &asked).await {
             Ok(only) => only,
             Err(_) => return unavailable(),
         };
@@ -6130,8 +6138,7 @@ where
         Err(_) => return unavailable(),
     };
     if wanted && kind == Kind::ReleaseGroup {
-        only = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&page.recordings())).await
-        {
+        only = match browser_playable(ctx.store, ctx.cfg, &user_id, &page.recordings()).await {
             Ok(only) => only,
             Err(_) => return unavailable(),
         };
@@ -6245,7 +6252,7 @@ async fn artist_pick(
     found: &crate::catalogue_artist_extras::PickCandidates,
 ) -> Result<Option<crate::catalogue_search::TrackHit>, StoreError> {
     let mbids: Vec<&str> = found.recordings.iter().map(|r| r.mbid.as_str()).collect();
-    let Some(playable) = browser_playable(store, cfg, user_id, Some(&mbids)).await? else {
+    let Some(playable) = browser_playable(store, cfg, user_id, &mbids).await? else {
         return Ok(None);
     };
     let by_track = found.by_track_id(&playable);
@@ -6305,19 +6312,6 @@ pub(crate) async fn explicit_flags(
     store.explicit_flags(mbids).await.unwrap_or_default()
 }
 
-async fn playable_only(
-    store: &impl Store,
-    cfg: &Config,
-    user_id: &str,
-    bearer: Option<(&str, &str)>,
-    wanted: bool,
-) -> Result<Option<crate::catalogue::Playable>, StoreError> {
-    if !wanted || bearer.is_some() {
-        return Ok(None);
-    }
-    browser_playable(store, cfg, user_id, None).await
-}
-
 pub(crate) async fn available_recordings(
     store: &impl Store,
     cfg: &Config,
@@ -6350,7 +6344,7 @@ pub(crate) async fn available_recordings(
             })
             .collect());
     }
-    if let Some(playable) = browser_playable(store, cfg, user_id, Some(mbids)).await? {
+    if let Some(playable) = browser_playable(store, cfg, user_id, mbids).await? {
         return Ok(playable);
     }
     use crate::track_requests::TargetKind::Recording;
@@ -6490,7 +6484,7 @@ async fn held_albums(
     let mut asked: Vec<&str> = pages.iter().flat_map(|p| p.recordings()).collect();
     asked.sort_unstable();
     asked.dedup();
-    let Ok(Some(available)) = browser_playable(store, cfg, user_id, Some(&asked)).await else {
+    let Ok(Some(available)) = browser_playable(store, cfg, user_id, &asked).await else {
         return Default::default();
     };
     let mut held = std::collections::HashSet::new();
@@ -6532,8 +6526,7 @@ async fn held_artists(
         every.dedup();
         if !every.is_empty() {
             let every: Vec<&str> = every.iter().map(String::as_str).collect();
-            let Ok(Some(available)) = browser_playable(store, cfg, user_id, Some(&every)).await
-            else {
+            let Ok(Some(available)) = browser_playable(store, cfg, user_id, &every).await else {
                 break;
             };
             let plays = |list: &Vec<String>| {
@@ -6566,20 +6559,18 @@ async fn browser_playable(
     store: &impl Store,
     cfg: &Config,
     user_id: &str,
-    mbids: Option<&[&str]>,
+    mbids: &[&str],
 ) -> Result<Option<crate::catalogue::Playable>, StoreError> {
     let Some(policy) = browser_playback_policy(store, cfg) else {
         return Ok(None);
     };
-    let valid: Option<Vec<&str>> = mbids.map(|mbids| {
-        mbids
-            .iter()
-            .copied()
-            .filter(|mbid| crate::catalogue::is_catalogue_mbid(mbid))
-            .collect()
-    });
+    let valid: Vec<&str> = mbids
+        .iter()
+        .copied()
+        .filter(|mbid| crate::catalogue::is_catalogue_mbid(mbid))
+        .collect();
     let found = store
-        .browser_playable_tracks(user_id, policy, valid.as_deref())
+        .browser_playable_tracks(user_id, policy, &valid)
         .await?;
     Ok(Some(found))
 }
@@ -11135,13 +11126,13 @@ pub(crate) mod tests {
         /// A playable lookup that asks about one of these recordings pauses by `delays["playable"]`.
         slow_playable: RefCell<HashSet<String>>,
         search_limits: RefCell<Vec<usize>>,
-        playable_reads: RefCell<Vec<Option<Vec<String>>>>,
+        playable_reads: RefCell<Vec<Vec<String>>>,
         member_hidden: RefCell<Vec<(String, crate::preference_rows::HiddenRow)>>,
         member_library: RefCell<Vec<(String, crate::preference_rows::LibraryItem)>>,
         member_settings: RefCell<HashMap<String, crate::preference_rows::MemberSettings>>,
         taste_exclusions: RefCell<Vec<(String, crate::preference_rows::ExclusionRow)>>,
         mix_candidates: RefCell<Option<crate::mixes::Candidates>>,
-        playable_asked: RefCell<Vec<Option<usize>>>,
+        playable_asked: RefCell<Vec<usize>>,
         suggestions: RefCell<Vec<crate::catalogue_suggest::Suggestion>>,
         new_releases: RefCell<crate::catalogue_new_releases::Feed>,
         new_releases_queries: RefCell<Vec<crate::catalogue_new_releases::NewReleasesQuery>>,
@@ -11799,25 +11790,31 @@ pub(crate) mod tests {
             &self,
             _: &str,
             _: &crate::private_listening::PrivateListening,
-            recordings: Option<&[&str]>,
+            recordings: &[&str],
         ) -> Result<crate::catalogue::Playable, StoreError> {
             let slow = self.slow_playable.borrow().clone();
-            if recordings.is_some_and(|r| r.iter().any(|mbid| slow.contains(*mbid))) {
+            if recordings.iter().any(|mbid| slow.contains(*mbid)) {
                 self.pause("playable").await;
             }
             self.playable_reads
                 .borrow_mut()
-                .push(recordings.map(|r| r.iter().map(ToString::to_string).collect()));
+                .push(recordings.iter().map(ToString::to_string).collect());
             let playable = self.browser_playable.borrow();
-            self.playable_asked
-                .borrow_mut()
-                .push(recordings.map(|recordings| recordings.len()));
-            let wanted = |mbid: &str| recordings.is_none_or(|r| r.contains(&mbid));
+            self.playable_asked.borrow_mut().push(recordings.len());
             Ok(playable
                 .iter()
-                .filter(|(mbid, _)| wanted(mbid))
+                .filter(|(mbid, _)| recordings.contains(&mbid.as_str()))
                 .cloned()
                 .collect())
+        }
+
+        async fn every_playable(
+            &self,
+            _: &str,
+            _: &crate::private_listening::PrivateListening,
+        ) -> Result<crate::lyrics_search::EveryPlayable, StoreError> {
+            let all = self.browser_playable.borrow().iter().cloned().collect();
+            Ok(crate::lyrics_search::EveryPlayable::new(all))
         }
 
         async fn open_browser_playback(
@@ -13711,12 +13708,11 @@ pub(crate) mod tests {
         async fn search_lyrics(
             &self,
             _: &crate::lyrics_search::LyricsQuery,
-            only: Option<&[String]>,
+            only: Option<&crate::lyrics_search::EveryPlayable>,
         ) -> Result<Vec<crate::lyrics_search::LyricsHit>, StoreError> {
-            self.catalogue_only
-                .borrow_mut()
-                .push(only.map(<[String]>::to_vec));
-            Ok(self.lyrics_hits.borrow().clone())
+            let mut hits = self.lyrics_hits.borrow().clone();
+            hits.retain(|hit| only.is_none_or(|all| !all.among(&[&hit.track.mbid]).is_empty()));
+            Ok(hits)
         }
         async fn chart_tracks(
             &self,

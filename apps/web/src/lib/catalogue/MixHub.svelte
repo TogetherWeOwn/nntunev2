@@ -1,7 +1,7 @@
 <script lang="ts">
 	import '#lib/design/signed-in.css';
 	import MixCard from '#lib/catalogue/MixCard.svelte';
-	import { playTracks } from '#lib/catalogue/play.js';
+	import { playAll } from '#lib/catalogue/play.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { mixGroups } from '#lib/catalogue/mixes.js';
 	import { loadMixesWhileMounted, mixes } from '#lib/catalogue/mixes.svelte.js';
@@ -22,10 +22,10 @@
 	{#if view.kind === 'ready'}
 		{#if groups.daily.length || groups.more.length}
 			{#if groups.daily.length}
-				<Shelf title="Daily Mixes" wrap>{#each groups.daily as mix (mix.id)}<MixCard {mix} onplay={() => playTracks(player, mix.tracks, 0)} />{/each}</Shelf>
+				<Shelf title="Daily Mixes" wrap>{#each groups.daily as mix (mix.id)}<MixCard {mix} onplay={() => playAll(player, mix.tracks)} />{/each}</Shelf>
 			{/if}
 			{#if groups.more.length}
-				<Shelf title="More made for you" wrap>{#each groups.more as mix (mix.id)}<MixCard {mix} onplay={() => playTracks(player, mix.tracks, 0)} />{/each}</Shelf>
+				<Shelf title="More made for you" wrap>{#each groups.more as mix (mix.id)}<MixCard {mix} onplay={() => playAll(player, mix.tracks)} />{/each}</Shelf>
 			{/if}
 		{:else if view.data.reason === 'tailored_off'}
 			<EmptyState icon="list-music" title="Your mixes are off" hint="Turn on Tailored recommendations in Privacy to get them." action={{ label: 'Open Privacy', href: '/account/privacy' }} />

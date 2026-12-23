@@ -108,7 +108,7 @@ const RELEASE_RECORDINGS_SQL: &str = include_str!("release_recordings.sql");
 const STATE_READABLE_SQL: &str = "SELECT coalesce(has_table_privilege(\
      to_regclass('mb_cc0_refresh_state'), 'SELECT'), false)";
 
-/// The checkpoint and revision of a mirror whose state row (0106) vouches for its track titles.
+/// The checkpoint and revision of a mirror whose state row (0118) vouches for its track titles.
 const PRINTED_TITLES_SQL: &str = "SELECT s.sequence, (j ->> 'revision')::bigint \
      FROM mb_cc0_refresh_state s, to_jsonb(s) j \
      WHERE s.singleton AND j ->> 'titles_sequence' = s.sequence::text \

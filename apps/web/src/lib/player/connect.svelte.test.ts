@@ -45,9 +45,10 @@ function connected(bound = true) {
 		const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } });
 		return { ...createDevicesApi(client), get: client.get.bind(client) };
 	});
-	onTestFinished(connect.start(fixture.player.device!));
+	const end = connect.start(fixture.player.device!);
+	onTestFinished(end);
 	const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
-	return { ...fixture, connect, syncs, sent, reply, tick };
+	return { ...fixture, connect, syncs, sent, reply, tick, end };
 }
 
 test('it reports this player, then polls at the pace the server asks for', async () => {
@@ -168,6 +169,33 @@ test('a player that never starts is not left holding the only copy: this one tak
 	expect(stop).not.toHaveBeenCalled();
 	expect(announce).toHaveBeenCalledWith(expect.stringMatching(/^Could not move playback\./), true);
 	expect(sent.at(-1)).toEqual({ device: 'phone-1', body: { kind: 'pause', args: {} } });
+});
+
+test('a command that waited behind another does not run once the session it was sent to has ended', async () => {
+	const { player, media, reply, tick, end } = connected();
+	await tick(1);
+	const play = vi.spyOn(media, 'playCurrent').mockResolvedValue();
+	const stop = vi.spyOn(player, 'stopPlayback').mockImplementationOnce(() => end());
+	reply.commands = [{ id: 1, kind: 'transfer', args: { track_id: T1, position_ms: 0, paused: false, queue: [T1] } }, { id: 2, kind: 'play' }];
+	await tick(15_000);
+	expect(stop).toHaveBeenCalled();
+	expect(play).not.toHaveBeenCalled();
+});
+
+test('a move that fails after the session has ended does not start this player again', async () => {
+	const { connect, sent, media, play, reply, tick, end } = connected();
+	reply.devices = [other(null)];
+	await tick(1);
+	await play(0);
+	media.audio!.dispatchEvent(new Event('playing'));
+	await tick(1);
+	expect(connect.playing).toBe(true);
+	const resume = vi.spyOn(media, 'playCurrent');
+	void connect.transferTo(connect.others[0]!);
+	end();
+	await tick(25_000);
+	expect(sent.map(({ body }) => body.kind)).toEqual(['transfer']);
+	expect(resume).not.toHaveBeenCalled();
 });
 
 test('picking a third player moves what the listening player has, not this tab\'s queue', async () => {
