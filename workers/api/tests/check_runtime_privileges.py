@@ -70,9 +70,10 @@ LOOKUPS = (
     "mb_isrc_recordings('{USAAA2600001}')", f"mb_url_lookup('{ID}')", f"mb_artist_urls('{ID}')",
     f"mb_recording_urls('{ID}')", f"mb_music_video_relatives('{ID}')",
 )
-# The app database's answers that send a statement on to the mirror. PostgreSQL names the schema for a function and the
-# table for a table. A name in any other schema is a failure, even when the mirror has it.
-ON_MIRROR = re.compile(rf'schema "{PACKED}" does not exist|relation "(?:(?:public|{PACKED})\.)?[^".]+" does not exist')
+# No such table and no such schema: the app database's answers that send a statement on to the mirror. PostgreSQL names
+# only the first thing it misses, so what else the statement may read there is up to the schemas the login can use.
+MISSING = ("42P01", "3F000")
+MIRROR_SCHEMAS = ("public", PACKED)
 # What this check cannot plan: the exact error, why, and each statement as its file and a digest of its text.
 # Editing the statement or getting another error ends the exception. Nothing listed here is checked.
 UNPLANNED = (
@@ -377,8 +378,8 @@ def check(app, mirror):
     failures, refused, planned, on_mirror, writers, listed = [], set(), 0, 0, 0, 0
     for (file, line, sql), (code, message), (mirror_code, mirror_message) in results:
         denied = f"workers/api/src/{file}:{line}: production answers 5xx here, "
-        elsewhere = ON_MIRROR.fullmatch(message)
-        if elsewhere and (PACKED in message or not ON_MIRROR.fullmatch(mirror_message)):
+        elsewhere = code in MISSING
+        if elsewhere and (PACKED in message or mirror_code not in MISSING):
             message = mirror_message
         if code == "00000":
             planned += 1
@@ -407,6 +408,14 @@ def check(app, mirror):
                 f"workers/api/src/{file}:{line}: not checked, because PostgreSQL cannot plan it: {message}. Fix the "
                 "SQL. If a parameter's type is unclear, cast it ($5::bigint). If it cannot be planned here at all, put "
                 f"{identity(file, sql)} in UNPLANNED under that error and the reason, in place of any old entry."
+            )
+    usable = ("SELECT nspname FROM pg_namespace WHERE nspname !~ '^(pg_|information_schema$)' "
+              f"AND has_schema_privilege('{MIRROR_ROLE}', oid, 'USAGE') ORDER BY 1")
+    for schema in psql(mirror, "-c", usable).splitlines():
+        if schema not in MIRROR_SCHEMAS:
+            failures.append(
+                f"The API's mirror login can use schema {schema}, so a statement meant for the app database passes when "
+                "it names something there. Withhold it, or add it to MIRROR_SCHEMAS if the API reads it."
             )
     for call, (code, message) in lookups(mirror):
         if code != "00000":

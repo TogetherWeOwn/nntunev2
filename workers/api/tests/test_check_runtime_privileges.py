@@ -104,16 +104,17 @@ class LoginCheck(unittest.TestCase):
         for failure in failures:
             self.assertIn("has no privilege for table playback_lease", failure)
 
-    def test_only_the_packed_schema_goes_on_to_the_mirror(self):
-        reader = login.MIRROR_ROLE
+    def test_the_mirror_clears_nothing_outside_its_own_schemas(self):
         self.change(self.mirror, "CREATE SCHEMA only_here; CREATE TABLE only_here.t (); CREATE TABLE both_have (); "
                     "CREATE FUNCTION only_here.f() RETURNS int LANGUAGE sql RETURN 1; "
-                    f"GRANT USAGE ON SCHEMA only_here TO {reader}; GRANT SELECT ON only_here.t, both_have TO {reader}",
+                    f"GRANT SELECT ON only_here.t, both_have TO {login.MIRROR_ROLE}",
                     "DROP SCHEMA only_here CASCADE; DROP TABLE both_have")
         self.change(self.app, "CREATE TABLE both_have ()", "DROP TABLE both_have")
         wrong = {
-            "SELECT count(*) FROM only_here.t": 'relation "only_here.t" does not exist',
-            "SELECT count(*) FROM only_here.f()": 'schema "only_here" does not exist',
+            "SELECT count(*) FROM only_here.t": "mirror login has no privilege for schema only_here",
+            "SELECT count(*) FROM only_here.f()": "mirror login has no privilege for schema only_here",
+            f"{ARTIST}, only_here.t": "mirror login has no privilege for schema only_here",
+            f"{ARTIST}, only_here.f()": "mirror login has no privilege for schema only_here",
             "SELECT count(*) FROM mb_prunned.mb_artist": 'relation "mb_prunned.mb_artist" does not exist',
             ARTIST.replace("mb_pruned", "mb_prunned"): 'schema "mb_prunned" does not exist',
             f"{ARTIST}, nowhere.t": 'relation "nowhere.t" does not exist',
@@ -128,6 +129,13 @@ class LoginCheck(unittest.TestCase):
         self.assertEqual([own.pop(sql) for sql in (ARTIST, ARTISTS_LIKE, BARCODES)], ["", "", ""])
         for sql, error in wrong.items():
             self.assertIn(error, own[sql])
+
+        # Once the login may use the schema, the statement plans there. So the access itself is the failure.
+        login.psql(self.mirror, "-c", f"GRANT USAGE ON SCHEMA only_here TO {login.MIRROR_ROLE}")
+        own, others = self.refused(f"{ARTIST}, only_here.t")
+        self.assertEqual(list(own.values()), [""])
+        self.assertEqual(len(others), 1, others)
+        self.assertIn("mirror login can use schema only_here", others[0])
 
     def test_a_packed_statement_needs_the_schema_and_its_tables(self):
         self.change(self.mirror, f"REVOKE USAGE ON SCHEMA mb_pruned FROM {login.MIRROR_ROLE}", login.PACKED_GRANTS[0])
@@ -159,10 +167,11 @@ class LoginCheck(unittest.TestCase):
         self.assertIn("mb_title_trigrams", tables)
         unread = []
         for table in tables:
-            login.psql(self.mirror, "-c", f"REVOKE SELECT ON mb_pruned.{table} FROM {login.MIRROR_ROLE}")
+            self.change(self.mirror, f"REVOKE SELECT ON mb_pruned.{table} FROM {login.MIRROR_ROLE}",
+                        login.PACKED_GRANTS[1])
             if not any(table in message for _, (_, message) in login.lookups(self.mirror)):
                 unread.append(table)
-            login.psql(self.mirror, "-c", login.PACKED_GRANTS[1])
+            self.doCleanups()
         # The Worker reads the checkpoint of the row layout, and no lookup reads this copy of it.
         self.assertEqual(unread, ["mb_cc0_refresh_state"])
 
