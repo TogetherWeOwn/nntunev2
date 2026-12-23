@@ -1500,6 +1500,10 @@ class MirrorPostgresTest(unittest.TestCase):
             GRANT SELECT ON {", ".join(row for row in rows if row not in unread)} TO {api};
             GRANT SELECT ON {", ".join(unread)} TO {group};
             CREATE EXTENSION roaringbitmap;""")
+        barcodes = Path(__file__).resolve().parents[3] / "migrations/0091_mb_release_barcode.sql"
+        self.sql(barcodes.read_text().partition("DO $$")[0]  # Its grants copy those of a search view this fixture lacks.
+                 + f"""INSERT INTO mb_release_barcode VALUES ('55555555-5555-4555-8555-555555555555', '{1:014}');
+                    GRANT SELECT, MAINTAIN ON mb_release_barcode TO {migrator}""")
         self.sql(f'CREATE DATABASE "{database}" TEMPLATE {self.env["PGDATABASE"]}')
         self.addCleanup(self.sql, f'DROP DATABASE "{database}" WITH (FORCE)', env=self.env)
         self.env = {**self.env, "PGDATABASE": database}
