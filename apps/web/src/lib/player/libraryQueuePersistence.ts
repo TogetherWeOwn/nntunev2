@@ -1,37 +1,52 @@
+import { id as mbid } from '../catalogue/client.js';
 import { browserStorage, clearLibraryQueue, libraryContextKey, LIBRARY_QUEUE_KEY, type SnapshotStorage } from '../library/cache.js';
-import { decodeQueue, serializeQueue, type QueueState, type Track } from './queue.js';
+import { decodeQueue, serializeQueue, withIdentity, type QueueState, type Track } from './queue.js';
 
 const MAX_SAVED_LENGTH = 524_288;
 
 const isTrack = (value: unknown): value is Track => typeof value === 'object' && value !== null &&
 	(['id', 'title', 'artist', 'streamUrl'] as const).every((field) => typeof (value as Partial<Track>)[field] === 'string');
 
-/** Library rebuilds the songs it lists from their ids. It cannot rebuild an album's edition, so other songs are saved whole. */
-function encode(state: QueueState, listed: ReadonlySet<string>): string {
+/** A saved song. The hidden check would throw on a damaged recording or artist id, or miss the song, so only real ids are kept. */
+function savedTrack(value: unknown): Track[] {
+	if (!isTrack(value)) return [];
+	const { recordingMbid, artistMbid, artistName, ...track } = value;
+	const recording = mbid(recordingMbid), artist = mbid(artistMbid);
+	return [{
+		...track, ...(recording && { recordingMbid: recording }), ...(artist && { artistMbid: artist }),
+		...(typeof artistName === 'string' && { artistName })
+	}];
+}
+
+/** Library rebuilds a song from its id when its row has all the song had. A song it does not list, or lists without the recording or artist, is saved whole. */
+function encode(state: QueueState, listed: ReadonlyMap<string, Track>): string {
 	const order = serializeQueue(state);
-	const unlisted = new Map(state.tracks.filter(({ id }) => !listed.has(id)).map((track) => [track.id, { ...track, streamUrl: '' }]));
-	return unlisted.size ? JSON.stringify({ ...JSON.parse(order), tracks: [...unlisted.values()] }) : order;
+	const whole = new Map(state.tracks.filter((track) => {
+		const row = listed.get(track.id);
+		return !row || withIdentity(row, track) !== row;
+	}).map((track) => [track.id, { ...track, streamUrl: '' }]));
+	return whole.size ? JSON.stringify({ ...JSON.parse(order), tracks: [...whole.values()] }) : order;
 }
 
 function decode(raw: string, catalogue: readonly Track[]): QueueState | null {
 	try {
 		const { tracks, ...order } = JSON.parse(raw);
-		return Array.isArray(tracks)
-			? decodeQueue(JSON.stringify(order), [...tracks.filter(isTrack), ...catalogue])
-			: decodeQueue(raw, catalogue);
+		if (!Array.isArray(tracks)) return decodeQueue(raw, catalogue);
+		const saved = new Map(tracks.flatMap(savedTrack).map((track) => [track.id, track]));
+		return decodeQueue(JSON.stringify(order), [...saved.values(), ...catalogue.map((row) => withIdentity(row, saved.get(row.id) ?? row))]);
 	} catch {
 		return null;
 	}
 }
 
 export function createLibraryQueuePersistence() {
-	let scope: { storage: SnapshotStorage; key: string; listed: ReadonlySet<string>; saved: string | null } | undefined;
+	let scope: { storage: SnapshotStorage; key: string; listed: ReadonlyMap<string, Track>; saved: string | null } | undefined;
 
 	function restore(storage: SnapshotStorage, live: QueueState, catalogue: readonly Track[]): QueueState | null {
 		const key = libraryContextKey(storage, LIBRARY_QUEUE_KEY);
 		if (!key) return null;
 		const previous = scope?.key === key ? scope : undefined;
-		scope = { storage, key, listed: new Set(catalogue.map(({ id }) => id)), saved: previous?.saved ?? null };
+		scope = { storage, key, listed: new Map(catalogue.map((track) => [track.id, track])), saved: previous?.saved ?? null };
 		if (live.tracks.length) save(live);
 		if (previous || live.tracks.length) return null;
 		try {
