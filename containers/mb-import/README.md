@@ -1065,6 +1065,13 @@ Root-only `/etc/nntunev2/mb-replay-deploy.json` (0600) holds the pinned
 `host` and separate `migrator` and `replay` objects with `user` and `password`.
 A title release also needs its `volume_identity`, a digest that names the PlanetScale volume
 ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)); without it only title releases refuse.
+`compact-activate` also needs `api_reader`, the role that `SELECT current_user` returns on the API's own mirror
+connection, which can differ from its connection username. Take it from that connection: activation cannot tell
+another working reader from the API's. Before changing anything, it refuses when no name is set
+(`compact_api_reader_missing`), when that role is not a login that reads all ten source tables and can change nothing
+(`compact_api_reader_not_scoped`), or when the `migrator` login may not `SET ROLE` to it
+(`compact_api_reader_needs_set_role`). The transaction that grants packed access and sets the cutover marker first runs
+the API's packed reads as that role. If one fails, activation reports `psql_failed` and commits neither.
 
 For `nntunev2-mb-deploy`, use a root-owned authorized key with
 `restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only
