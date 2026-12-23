@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 import { ApiError, type ApiClient, type MemberLibraryItem, type MemberLibraryWrite } from '../api/client.js';
-import { AUTH_GENERATION_KEY } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, currentSignIn } from '../auth-fence.js';
 import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import {
@@ -79,6 +79,8 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const norm = (id: string) => id.toLowerCase();
 const sameItem = (kind: SavedKind, id: string) => (entry: SavedItem) => entry.kind === kind && entry.id === id;
 const IMPORTED_KEY = 'nntune.library.saved-imported.v1';
+/** The sign-in that made the list this tab stored. */
+const SIGN_IN_KEY = 'nntune.library.saved-sign-in.v1';
 
 function fromWire(rows: readonly MemberLibraryItem[]): { items: SavedItem[]; legacy: LegacyPlaylist[] } {
 	return {
@@ -119,14 +121,15 @@ function importBatches<T>(rows: readonly T[]): T[][] {
 }
 
 const currentKey = () => libraryContextKey(browserStorage('session'), LIBRARY_SAVED_KEY);
-const authGeneration = () => browserStorage('local')?.getItem(AUTH_GENERATION_KEY) ?? undefined;
+const knownSignIn = () => browserStorage('local')?.getItem(AUTH_GENERATION_KEY) ?? null;
 
 function createSavedStore() {
 	let items = $state.raw<SavedItem[]>([]);
 	let legacy = $state.raw<LegacyPlaylist[]>([]);
 	let loadedKey: string | null = null;
 	let watching = false;
-	let unsavedGeneration: string | undefined;
+	/** The sign-in that `items` and every change to them belong to. The tab's key outlives it when someone signs in from another tab. */
+	let signIn: string | null = null;
 	let hydratedKey: string | null = null;
 	let ready: Promise<unknown> = Promise.resolve();
 	let writes: Promise<unknown> = Promise.resolve();
@@ -134,16 +137,19 @@ function createSavedStore() {
 
 	function reload(adopt = false) {
 		if (!adopt) attempted = false;
-		const sameAccount = unsavedGeneration === undefined || unsavedGeneration === authGeneration();
-		const unsaved = adopt && !loadedKey && sameAccount ? items : [];
+		const unsaved = adopt && !loadedKey && !signedInAgain() ? items : [];
 		loadedKey = currentKey();
-		if (loadedKey || !adopt) unsavedGeneration = undefined;
+		items = [];
+		legacy = [];
 		try {
-			({ items, legacy } = loadedKey ? parseStored(browserStorage('local')?.getItem(loadedKey) ?? null) : { items: [], legacy: [] });
-		} catch {
-			items = [];
-			legacy = [];
-		}
+			const session = browserStorage('session'), local = browserStorage('local');
+			const own = (session?.getItem(SIGN_IN_KEY) ?? null) === knownSignIn();
+			if (signedInAgain()) hydratedKey = null;
+			signIn = currentSignIn();
+			if (signIn) session?.setItem(SIGN_IN_KEY, signIn);
+			if (loadedKey && own) ({ items, legacy } = parseStored(local?.getItem(loadedKey) ?? null));
+			else if (loadedKey) local?.removeItem(loadedKey);
+		} catch {}
 		if (unsaved.length && loadedKey) {
 			const keys = new Set(unsaved.map((entry) => `${entry.kind}:${entry.id}`));
 			commit([...unsaved, ...items.filter((entry) => !keys.has(`${entry.kind}:${entry.id}`))]);
@@ -157,7 +163,6 @@ function createSavedStore() {
 		hydratedKey = null;
 		loadedKey = null;
 		attempted = false;
-		unsavedGeneration = undefined;
 		items = [];
 		legacy = [];
 		if (purgeStorage) {
@@ -176,6 +181,8 @@ function createSavedStore() {
 		});
 	}
 
+	const signedInAgain = () => signIn !== knownSignIn();
+
 	let scoping: Promise<string | undefined> | undefined;
 	const ensureScope = () =>
 		(scoping ??= import('./scope.js').then((scope) => scope.ensureLibraryScope()).finally(() => (scoping = undefined)));
@@ -184,12 +191,7 @@ function createSavedStore() {
 
 	function commit(next: SavedItem[]) {
 		items = next.slice(0, MAX_SAVED_ITEMS);
-		if (!loadedKey) {
-			return void ensureScope().then((generation) => {
-				unsavedGeneration ??= generation;
-				sync();
-			}, () => {});
-		}
+		if (!loadedKey) return void ensureScope().then(sync, () => {});
 		store();
 	}
 
@@ -206,11 +208,12 @@ function createSavedStore() {
 		legacy = legacy.filter((playlist) => !ids.includes(playlist.id));
 		store();
 		const key = loadedKey;
+		const by = signIn;
 		const gate = ready;
 		writes = writes.then(() => gate).then(async () => {
 			if (!key || loadedKey !== key) return;
 			try {
-				const api = await client();
+				const api = await client(by);
 				for (const id of ids.filter((entry) => UUID.test(entry))) await api.deleteMemberLibraryItem('playlist', id);
 			} catch {
 				hydratedKey = null;
@@ -220,6 +223,7 @@ function createSavedStore() {
 
 	function sync() {
 		if (currentKey() !== loadedKey) reload(true);
+		else if (signedInAgain()) reload(true);
 		else hydrate();
 	}
 
@@ -231,9 +235,10 @@ function createSavedStore() {
 		void ensureScope().then(() => (currentKey() ? sync() : retry()), retry);
 	}
 
-	async function client(): Promise<ApiClient> {
+	/** Speaks for the member who signed in as `by`, or not at all. */
+	async function client(by: string | null): Promise<ApiClient> {
 		const owner = listener.current?.isCurrent() ? listener.current : await listener.acquire();
-		if (!owner) throw new Error('No account session');
+		if (!owner || knownSignIn() !== by) throw new Error('No account session');
 		return owner.api;
 	}
 
@@ -242,13 +247,14 @@ function createSavedStore() {
 		if (!key || key === hydratedKey || typeof window === 'undefined') return;
 		hydratedKey = key;
 		touched = false;
+		const by = signIn;
 		const queued = writes;
 		const session = browserStorage('session');
 		const imported = `${IMPORTED_KEY}.${key}`;
 		ready = (async () => {
 			try {
 				await queued;
-				const api = await client();
+				const api = await client(by);
 				let rows = await api.getMemberLibrary();
 				if (!session?.getItem(imported)) {
 					const held = new Set(rows.map((entry) => `${entry.kind}:${entry.id}`));
@@ -258,7 +264,7 @@ function createSavedStore() {
 					}
 					session?.setItem(imported, '1');
 				}
-				if (loadedKey !== key) return;
+				if (loadedKey !== key || signIn !== by) return;
 				if (touched) hydratedKey = null;
 				else {
 					const list = fromWire(rows);
@@ -280,14 +286,15 @@ function createSavedStore() {
 		const key = loadedKey;
 		if (!key) return;
 		touched = true;
+		const by = signIn;
 		const applied = items.find(sameItem(kind, id));
 		const gate = ready;
 		writes = writes.then(() => gate).then(async () => {
 			if (loadedKey !== key) return;
 			try {
-				await send(await client());
+				await send(await client(by));
 			} catch (cause) {
-				if (loadedKey !== key) return;
+				if (loadedKey !== key || by !== knownSignIn()) return sync();
 				hydratedKey = null;
 				if (items.find(sameItem(kind, id)) === applied) {
 					const rest = items.filter((entry) => !sameItem(kind, id)(entry));

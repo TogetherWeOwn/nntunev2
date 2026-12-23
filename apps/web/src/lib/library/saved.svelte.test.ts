@@ -357,6 +357,78 @@ describe('saved items on the account', () => {
 		await vi.waitFor(() => expect(saved.has('album', uuid(1))).toBe(true));
 		expect(server.calls[0]).toMatchObject({ method: 'GET' });
 	});
+	describe('a change belongs to the member who made it', () => {
+		const writes = (server: ReturnType<typeof accountServer>) => server.calls.filter((call) => call.method !== 'GET').map((call) => call.method);
+		const signIn = (name: string) => local.setItem(AUTH_GENERATION_KEY, name);
+		/** The tab's next page: the same browser storage and a store that starts over. */
+		async function nextPage(rows: Record<string, unknown>[] = []) {
+			vi.resetModules();
+			const server = accountServer(rows);
+			const page: typeof saved = (await import('./saved.svelte.js')).saved;
+			await page.settled();
+			return { page, server };
+		}
+
+		it.each([
+			{ name: 'the same member', next: 'A', sent: ['POST'], shown: [uuid(1)] },
+			{ name: 'another member, who signed in from another tab', next: 'B', sent: [], shown: [uuid(2)] }
+		])('a save left before the first library read is imported only for $name', async ({ name, next, sent, shown }) => {
+			session.setItem(LIBRARY_AUTH_CONTEXT_KEY, `left for ${name}`);
+			signIn('A');
+			vi.resetModules();
+			vi.stubGlobal('fetch', () => new Promise(() => {}));
+			(await import('./saved.svelte.js')).saved.toggle(album(uuid(1)));
+			await settle();
+
+			signIn(next);
+			const { page, server } = await nextPage(next === 'B' ? [wire(2, 'B’s own', 5)] : []);
+			expect(writes(server)).toEqual(sent);
+			expect(page.items.map((item) => item.id)).toEqual(shown);
+			expect(local.getItem(`${LIBRARY_SAVED_KEY}.left for ${name}`)).not.toContain(next === 'B' ? uuid(1) : uuid(2));
+		});
+
+		it.each([
+			{ name: 'the same member', next: 'A', sent: ['PUT', 'PUT'], shown: [uuid(2), uuid(1)] },
+			{ name: 'another member, who signed in from another tab', next: 'B', sent: ['PUT'], shown: [] }
+		])('a save that waits behind another in an open page is sent only for $name', async ({ name, next, sent, shown }) => {
+			session.setItem(LIBRARY_AUTH_CONTEXT_KEY, `open for ${name}`);
+			signIn('A');
+			const server = accountServer([]);
+			const respond = globalThis.fetch, first = Promise.withResolvers<void>();
+			vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+				const answer = await respond(url, init);
+				if (init.method === 'PUT') await first.promise;
+				return answer;
+			});
+			saved.reload();
+			await saved.settled();
+			saved.toggle(album(uuid(1)));
+			saved.toggle(album(uuid(2)));
+			await vi.waitFor(() => expect(writes(server)).toEqual(['PUT']));
+
+			signIn(next);
+			first.resolve();
+			await settle();
+			saved.sync();
+			await settle();
+			expect(writes(server)).toEqual(sent);
+			expect(saved.items.map((item) => item.id)).toEqual(shown);
+			expect(readToasts()).toEqual([]);
+		});
+
+		it.each([{ next: 'A', shown: 1 }, { next: 'B', shown: 0 }])('a save A made before the tab knew its library is there $shown times when $next is signed in', async ({ next, shown }) => {
+			session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
+			signIn('A');
+			saved.reload();
+			saved.toggle(album(uuid(1)));
+			await settle();
+			signIn(next);
+			session.setItem(LIBRARY_AUTH_CONTEXT_KEY, `new tab for ${next}`);
+			saved.sync();
+			expect(saved.items).toHaveLength(shown);
+		});
+	});
+
 	it('asks for a device scope only from the Library page, never on a plain sync', async () => {
 		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
 		saved.reload();
