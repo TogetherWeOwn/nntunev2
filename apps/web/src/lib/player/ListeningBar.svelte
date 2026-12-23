@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { creditFields } from '../catalogue/play.js';
 	import Icon from '../design/Icon.svelte';
 	import { formatDuration } from '../format.js';
 	import { getAppPlayer } from './appPlayerContext.js';
@@ -18,7 +19,7 @@
 		track = null;
 		if (!id) return;
 		let live = true;
-		void connect.track(id).then((row) => { if (live) track = row; });
+		void connect.track(id).then((row) => { if (live) track = row && { ...row, artist: creditFields(row).artist }; });
 		return () => { live = false; };
 	});
 
