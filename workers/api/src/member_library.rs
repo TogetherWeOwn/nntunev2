@@ -28,6 +28,8 @@ struct ImportItem {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImportBody {
+    /// The sign-in whose items these are, as in an import of playlists.
+    session_binding: Option<String>,
     items: Vec<ImportItem>,
 }
 
@@ -85,8 +87,9 @@ fn answer<T: serde::Serialize>(value: &T) -> Response {
     }
 }
 
-fn items_answer(items: &[LibraryItem]) -> Response {
-    answer(&serde_json::json!({ "items": items }))
+/// Names the sign-in that the items are of. The cookie of another one can come, and go again, while the browser waits.
+fn items_answer(claims: &SessionClaims, items: &[LibraryItem]) -> Response {
+    answer(&serde_json::json!({ "items": items, "session_binding": session_binding(claims) }))
 }
 
 fn invalid() -> Response {
@@ -114,7 +117,7 @@ fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
 
 async fn current_covers<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
-    user_id: &str,
+    claims: &SessionClaims,
     mut items: Vec<LibraryItem>,
 ) -> Response
 where
@@ -127,7 +130,7 @@ where
         .filter(|item| item.kind == LibraryKind::Album)
         .map(|item| item.id.as_str())
         .collect();
-    let covers = shown_covers(ctx.store, ctx.cfg, user_id, None, &groups).await;
+    let covers = shown_covers(ctx.store, ctx.cfg, &claims.user_id, None, &groups).await;
     for item in items.iter_mut().filter(|i| i.kind == LibraryKind::Album) {
         if let Some(release) = covers.get(&item.id) {
             let size = (item.art_path.as_deref())
@@ -137,7 +140,7 @@ where
             item.art_path = Some(format!("/v1/art/release/{release}/{size}"));
         }
     }
-    items_answer(&items)
+    items_answer(claims, &items)
 }
 
 pub(super) async fn list<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
@@ -152,9 +155,28 @@ where
         Err(resp) => return resp,
     };
     match ctx.store.library_list(&claims.user_id).await {
-        Ok(items) => current_covers(ctx, &claims.user_id, items).await,
+        Ok(items) => current_covers(ctx, &claims, items).await,
         Err(_) => unavailable(),
     }
+}
+
+/// A page that names its sign-in in the header writes only for that one. A page from before this names none.
+async fn authenticate_write<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Result<SessionClaims, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let (claims, _) = preference_authenticate(ctx, req, true).await?;
+    if expected.is_some() {
+        require_session_binding(&claims, expected)?;
+    }
+    Ok(claims)
 }
 
 pub(super) async fn save<S, M, D, N>(
@@ -162,6 +184,7 @@ pub(super) async fn save<S, M, D, N>(
     req: &Request,
     kind: LibraryKind,
     id: &str,
+    expected: Option<&str>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -169,8 +192,8 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
-        Ok(pair) => pair,
+    let claims = match authenticate_write(ctx, req, expected).await {
+        Ok(claims) => claims,
         Err(resp) => return resp,
     };
     let Some(draft) = object_body(req).and_then(|body| draft(kind, id, None, body)) else {
@@ -188,6 +211,7 @@ pub(super) async fn remove<S, M, D, N>(
     req: &Request,
     kind: LibraryKind,
     id: &str,
+    expected: Option<&str>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -195,8 +219,8 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
-        Ok(pair) => pair,
+    let claims = match authenticate_write(ctx, req, expected).await {
+        Ok(claims) => claims,
         Err(resp) => return resp,
     };
     match ctx.store.library_remove(&claims.user_id, kind, id).await {
@@ -210,6 +234,7 @@ pub(super) async fn pin<S, M, D, N>(
     req: &Request,
     kind: LibraryKind,
     id: &str,
+    expected: Option<&str>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -217,8 +242,8 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
-        Ok(pair) => pair,
+    let claims = match authenticate_write(ctx, req, expected).await {
+        Ok(claims) => claims,
         Err(resp) => return resp,
     };
     let Some(PinBody { pinned }) = object_body(req) else {
@@ -246,11 +271,17 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    let Some(ImportBody { items }) =
+    let Some(ImportBody {
+        session_binding,
+        items,
+    }) =
         object_body(req).filter(|body: &ImportBody| body.items.len() <= LIBRARY_MAX_ITEMS as usize)
     else {
         return invalid();
     };
+    if let Err(resp) = require_session_binding(&claims, session_binding.as_deref()) {
+        return resp;
+    }
     let mut seen = std::collections::HashSet::new();
     let mut drafts = Vec::with_capacity(items.len());
     for item in items {
@@ -273,7 +304,7 @@ where
         }
     }
     match ctx.store.library_import(&claims.user_id, &drafts).await {
-        Ok(items) => current_covers(ctx, &claims.user_id, items).await,
+        Ok(items) => current_covers(ctx, &claims, items).await,
         Err(_) => unavailable(),
     }
 }

@@ -6823,6 +6823,33 @@ impl Store for PgStore {
         .await
     }
 
+    async fn member_had_session(
+        &self,
+        user_id: &str,
+        binding_hash: &[u8],
+    ) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let row = client
+                    .query_typed_one(
+                        "SELECT EXISTS (SELECT 1 FROM sessions WHERE user_id = $1 \
+                         AND sha256($2 || convert_to(id, 'UTF8')) = $3)",
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&handlers::SESSION_BINDING_PREFIX, Type::BYTEA),
+                            (&binding_hash, Type::BYTEA),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                row.try_get(0).map_err(|_| StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn session_with_private_library(
         &self,
         id: &str,

@@ -550,12 +550,17 @@ function toLibraryItem(value: unknown): MemberLibraryItem {
 	return row as MemberLibraryItem;
 }
 
-function toLibraryItems(body: unknown): MemberLibraryItem[] {
-	const items = (body as { items?: unknown } | null)?.items;
+/** `signIn` is whose items these are, if the server says so. The cookie of another sign-in can come, and go again, while a request waits. */
+export type MemberLibrary = { items: MemberLibraryItem[]; signIn?: string };
+
+function toMemberLibrary(body: unknown): MemberLibrary {
+	const { items, session_binding: signIn } = (body ?? {}) as { items?: unknown; session_binding?: unknown };
 	if (!Array.isArray(items)) throw new Error('Invalid member library');
-	return items.map(toLibraryItem);
+	return { items: items.map(toLibraryItem), ...(validSessionBinding(signIn) && { signIn }) };
 }
 
+/** The server answers a write that names another sign-in with 412. An unproven tab names none. */
+const of = (signIn: string | null) => signIn ? { [SESSION_BINDING_HEADER]: signIn } : undefined;
 const libraryRoute = (kind: MemberLibraryKind, id: string) => `/v1/me/library/${kind}/${encodeURIComponent(id)}`;
 
 export type HiddenTrack = { id: string; title: string; artist: string };
@@ -732,24 +737,25 @@ export class ApiClient {
 		return { blob: data, filename: attachmentName(headers.get('content-disposition')) };
 	}
 
-	async getMemberLibrary(signal?: AbortSignal): Promise<MemberLibraryItem[]> {
-		return toLibraryItems(await this.get<unknown>('/v1/me/library', undefined, signal));
+	async getMemberLibrary(signal?: AbortSignal): Promise<MemberLibrary> {
+		return toMemberLibrary(await this.get<unknown>('/v1/me/library', undefined, signal));
 	}
 
-	async putMemberLibraryItem(kind: MemberLibraryKind, id: string, item: MemberLibraryWrite): Promise<MemberLibraryItem> {
-		return toLibraryItem(await this.put<unknown>(libraryRoute(kind, id), item));
+	async putMemberLibraryItem(kind: MemberLibraryKind, id: string, item: MemberLibraryWrite, signIn: string | null): Promise<MemberLibraryItem> {
+		return toLibraryItem(await this.put<unknown>(libraryRoute(kind, id), item, of(signIn)));
 	}
 
-	async deleteMemberLibraryItem(kind: MemberLibraryKind, id: string): Promise<void> {
-		await this.delete<unknown>(libraryRoute(kind, id));
+	async deleteMemberLibraryItem(kind: MemberLibraryKind, id: string, signIn: string | null): Promise<void> {
+		await this.delete<unknown>(libraryRoute(kind, id), of(signIn));
 	}
 
-	async pinMemberLibraryItem(kind: MemberLibraryKind, id: string, pinned: boolean): Promise<MemberLibraryItem> {
-		return toLibraryItem(await this.put<unknown>(`${libraryRoute(kind, id)}/pin`, { pinned }));
+	async pinMemberLibraryItem(kind: MemberLibraryKind, id: string, pinned: boolean, signIn: string | null): Promise<MemberLibraryItem> {
+		return toLibraryItem(await this.put<unknown>(`${libraryRoute(kind, id)}/pin`, { pinned }, of(signIn)));
 	}
 
-	async importMemberLibrary(items: (MemberLibraryWrite & Pick<MemberLibraryItem, 'kind' | 'id' | 'saved_at'>)[]): Promise<MemberLibraryItem[]> {
-		return toLibraryItems(await this.post<unknown>('/v1/me/library/import', { items }));
+	/** Whose the items are is in the body, so an API that does not know it refuses the import. */
+	async importMemberLibrary(items: (MemberLibraryWrite & Pick<MemberLibraryItem, 'kind' | 'id' | 'saved_at'>)[], signIn: string): Promise<MemberLibrary> {
+		return toMemberLibrary(await this.post<unknown>('/v1/me/library/import', { session_binding: signIn, items }));
 	}
 
 	async getHidden(signal?: AbortSignal): Promise<HiddenList> {

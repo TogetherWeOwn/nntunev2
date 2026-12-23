@@ -18,7 +18,7 @@ export const load = (async ({ fetch }) => {
 	const result = owner ? await (await owner.run(() => ({ result: probe() })))?.result : await probe();
 	if (result instanceof ApiError && result.status === 401) {
 		const clear = () => {
-			invalidateLibraryCache();
+			invalidateLibraryCache(401);
 			clearSignedInEmail();
 			return true;
 		};

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AUTH_GENERATION_KEY } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, SESSION_BINDING_HEADER } from '../auth-fence.js';
 import {
 	clearLibraryQueue, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY, LIBRARY_OPENED_KEY, LIBRARY_OWNER_KEY, LIBRARY_QUEUE_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_SAVED_KEY,
 	LIBRARY_SESSION_BINDING_KEY, libraryContextKey, ownerInDoubt, PLAYLIST_ACCESS_KEY
@@ -7,7 +7,7 @@ import {
 import { clearFavoritesAtAuthBoundary } from './favorites.js';
 import { readOpened, recordOpened } from './opened.js';
 import { clearRecentFindsAtAuthBoundary } from './recent-finds.js';
-import { ensureLibraryScope } from './scope.js';
+import { confirmSignIn, ensureLibraryScope } from './scope.js';
 import { readSignedInEmail, stashSignedInEmail } from '../signed-in-email.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 
@@ -20,6 +20,7 @@ function storage(entries: Record<string, string> = {}): Storage {
 	}), entries);
 }
 const BINDING = { A: `${'a'.repeat(42)}A`, B: `${'b'.repeat(42)}A` };
+const CHANGE = `${PLAYLIST_ACCESS_KEY}.change`;
 const UNRELATED = { 'unrelated.v1': 'keep', 'nntune.library.opened.v10.x': 'other', 'nntune.library.saved-imported.v1.x': '1' };
 let written: string[], local: Storage, tab: Storage, server: keyof typeof BINDING | number, asked: number;
 /** Moves to another tab of the same browser, or a new one. */
@@ -30,7 +31,8 @@ const use = (session: Storage) => {
 const signInStarts = () => local.setItem(AUTH_GENERATION_KEY, crypto.randomUUID());
 const context = () => tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)!;
 const queues = (session = tab) => Object.keys(session).filter((key) => key.startsWith(LIBRARY_QUEUE_KEY));
-const accountKeys = () => Object.keys(local).filter((key) => key === PLAYLIST_ACCESS_KEY || [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_FAVORITES_KEY].some((base) => key.startsWith(`${base}.`)));
+/** What still says something of the account. A change that another member left without an answer stays, but not which playlist it was about or whose it is. */
+const accountKeys = () => Object.keys(local).filter((key) => key === CHANGE ? /mix|theirs|[ab]{42}/.test(local.getItem(key)!) : [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_FAVORITES_KEY].some((base) => key.startsWith(`${base}.`)));
 
 beforeEach(async () => {
 	written = [];
@@ -39,7 +41,11 @@ beforeEach(async () => {
 	use(storage());
 	vi.stubGlobal('caches', { keys: async () => [] });
 	vi.stubGlobal('navigator', { locks: { request: async (name: string, options: LockOptions | LockGrantedCallback<unknown>, work = options as LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) } });
-	vi.stubGlobal('fetch', async () => { asked++; return typeof server === 'number' ? Response.json({}, { status: server }) : Response.json({ session_binding: BINDING[server] }); });
+	vi.stubGlobal('fetch', async (_: string, { headers }: RequestInit) => {
+		asked++;
+		const earlier = new Headers(headers).get(SESSION_BINDING_HEADER);
+		return typeof server === 'number' ? Response.json({}, { status: server }) : Response.json({ session_binding: BINDING[server], ...(earlier && { same_member: earlier === BINDING[server] }) });
+	});
 	server = 'A';
 	await ensureLibraryScope();
 	recordOpened('playlist', 'mix', 5);
@@ -47,7 +53,7 @@ beforeEach(async () => {
 	local.setItem(`${LIBRARY_RECENT_FINDS_KEY}.${context()}`, '["find"]');
 	local.setItem(`${LIBRARY_FAVORITES_KEY}.${context()}`, '["heart"]');
 	tab.setItem(`${LIBRARY_QUEUE_KEY}.${context()}`, '{"orderIds":["song"]}');
-	local.setItem(PLAYLIST_ACCESS_KEY, '[["mix",[false,true]]]');
+	local.setItem(CHANGE, JSON.stringify(['mix', 0, 1, BINDING.A, 0]));
 	stashSignedInEmail('a@example.test');
 	written = [];
 	asked = 0;
@@ -77,7 +83,7 @@ it('shows nothing of the last account in the tab it left open, and leaves the ne
 	use(storage());
 	await ensureLibraryScope();
 	recordOpened('playlist', 'theirs', 6);
-	local.setItem(PLAYLIST_ACCESS_KEY, '[["theirs",[false,true]]]');
+	local.setItem(CHANGE, JSON.stringify(['theirs', 0, 1, BINDING.B, 0]));
 	const kept = { ...local };
 	written = [];
 	use(left);
@@ -95,7 +101,7 @@ describe('a tab from a version that did not record whose the data is', () => {
 	const theirs = `${LIBRARY_SAVED_KEY}.their-tab`;
 	beforeEach(() => {
 		local.removeItem(LIBRARY_OWNER_KEY);
-		local.removeItem(PLAYLIST_ACCESS_KEY);
+		local.removeItem(CHANGE);
 		local.setItem(theirs, '["theirs"]');
 	});
 
@@ -165,4 +171,27 @@ it.each([401, 503])('neither shows nor clears anything while the server answers 
 	server = 'A';
 	await ensureLibraryScope();
 	expect(readOpened()).toEqual({ 'playlist:mix': 5 });
+});
+
+it('asks again who is signed in when an answer from before the cookie came is still on its way', async () => {
+	const { fetch } = globalThis, reply = Promise.withResolvers<void>();
+	vi.stubGlobal('fetch', async (...ask: Parameters<typeof fetch>) => { const answer = await fetch(...ask); await reply.promise; return answer; });
+	signInStarts();
+	const before = ensureLibraryScope();
+	await vi.waitFor(() => expect(asked).toBe(1));
+	server = 'B';
+	const now = confirmSignIn();
+	reply.resolve();
+	expect([await before, await now]).toEqual([expect.any(String), BINDING.B]);
+	expect(accountKeys()).toEqual([]);
+});
+
+it.each(['the tab it was in', 'a new tab'])('clears what every tab of the last account left when %s learns that only the cookie of another one came', async (where) => {
+	local.setItem(`${LIBRARY_OPENED_KEY}.closed-tab`, '{"playlist:mix":5}');
+	server = 'B';
+	if (where === 'a new tab') use(storage());
+	expect(await confirmSignIn()).toBe(BINDING.B);
+	expect([...accountKeys(), ...queues()]).toEqual([]);
+	expect(readSignedInEmail()).toBeNull();
+	expect(ownerInDoubt()).toBe(false);
 });

@@ -7,11 +7,11 @@ const went = vi.hoisted(() => [] as string[]);
 vi.mock('$app/navigation', () => ({ goto: async (to: string) => void went.push(to) }));
 const legacy = vi.hoisted(() => ({ list: [] as { id: string; title: string; trackIds: string[] }[], dropped: [] as string[][], settled: Promise.resolve() }));
 vi.mock('./saved.svelte.js', () => ({
-	saved: { sync() {}, settled: () => legacy.settled, get legacyPlaylists() { return legacy.list; }, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
+	saved: { sync() {}, settled: () => legacy.settled, get legacyPlaylists() { return legacy.list; }, get signIn() { return JSON.parse(scope.get(LIBRARY_SESSION_BINDING_KEY) ?? 'null')?.[1]; }, mark() {}, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
 }));
 /** What `ensureLibraryScope` finds out about the stored data once the auth generation has moved. */
-const owner = vi.hoisted(() => ({ settle: () => {} }));
-vi.mock('./scope.js', () => ({ ensureLibraryScope: async () => owner.settle() }));
+const owner = vi.hoisted(() => ({ settle: () => {}, signIn: (): string | undefined => undefined }));
+vi.mock('./scope.js', () => ({ ensureLibraryScope: async () => owner.settle(), confirmSignIn: async () => owner.signIn() }));
 
 const MBID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const row = (id: string, name: string, extra: object = {}) => ({
@@ -33,6 +33,8 @@ const prove = (signIn = 'sign-in', generation = 'first') => {
 	kept.set(LIBRARY_OWNER_KEY, `${generation} ${signIn}`);
 };
 
+/** What is stored about changes of visibility. */
+const doubt = () => [...kept].filter(([key]) => key.startsWith(PLAYLIST_ACCESS_KEY)).join();
 const newBrowser = () => {
 	vi.resetModules();
 	fetchMock.mockReset();
@@ -44,11 +46,13 @@ const newBrowser = () => {
 	let generation = 'first';
 	kept = new Map();
 	owner.settle = () => kept.clear();
+	owner.signIn = () => JSON.parse(scope.get(LIBRARY_SESSION_BINDING_KEY) ?? '[]')[1];
 	scope = new Map();
-	const tab = Object.assign(new EventTarget(), { localStorage: {
+	// The keys of a browser's storage are its own properties.
+	const tab = Object.assign(new EventTarget(), { localStorage: new Proxy({
 		getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : kept.get(key) ?? null),
 		setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key)
-	}, sessionStorage: { getItem: (key: string) => scope.get(key) ?? null, setItem: (key: string, value: string) => void scope.set(key, value), removeItem: (key: string) => void scope.delete(key) } });
+	}, { ownKeys: () => [...kept.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) }), sessionStorage: { getItem: (key: string) => scope.get(key) ?? null, setItem: (key: string, value: string) => void scope.set(key, value), removeItem: (key: string) => void scope.delete(key) } });
 	vi.stubGlobal('window', tab);
 	vi.stubGlobal('location', { pathname: '/library' });
 	vi.stubGlobal('caches', { keys: async () => [] });
@@ -175,7 +179,7 @@ it('moves device-local playlists to the account once the list has loaded, and dr
 	const { memberPlaylists } = await import('./member-playlists.svelte.js');
 	await memberPlaylists.load();
 	await vi.waitFor(() => expect(calls()).toHaveLength(2));
-	expect(bodyOf(1)).toEqual({ playlists: [{ local_id: 'local-1', name: 'Old mix', track_mbids: [MBID(1)] }] });
+	expect(bodyOf(1)).toEqual({ session_binding: expect.any(String), playlists: [{ local_id: 'local-1', name: 'Old mix', track_mbids: [MBID(1)] }] });
 	await new Promise((resolve) => setTimeout(resolve));
 	expect(legacy.dropped).toEqual([]);
 });
@@ -558,7 +562,7 @@ it('keeps one account’s device-local playlists out of the next account', async
 	await store.load();
 	settle();
 	await vi.waitFor(() => expect(legacy.dropped).toEqual([['local-2']]));
-	expect(bodyOf(2)).toEqual({ playlists: [{ local_id: 'local-2', name: 'Theirs', track_mbids: [MBID(2)] }] });
+	expect(bodyOf(2)).toEqual({ session_binding: 'next sign-in', playlists: [{ local_id: 'local-2', name: 'Theirs', track_mbids: [MBID(2)] }] });
 	expect(calls().filter((call) => call.startsWith('POST'))).toHaveLength(1);
 });
 
@@ -870,7 +874,7 @@ it.each(['arrives', 'is lost'])('says neither Private nor Public while two repli
 
 it.each(['has its library', 'is still reading it'])('follows a change of visibility made in another tab while this one %s', async (when) => {
 	const at = server(false), { memberPlaylists: tab } = await import('./member-playlists.svelte.js');
-	const told = () => window.dispatchEvent(Object.assign(new Event('storage'), { key: PLAYLIST_ACCESS_KEY, newValue: kept.get(PLAYLIST_ACCESS_KEY) }));
+	const told = () => window.dispatchEvent(Object.assign(new Event('storage'), { key: `${PLAYLIST_ACCESS_KEY}.change` }));
 	let first = () => {};
 	if (when === 'is still reading it') fetchMock.mockImplementationOnce(() => new Promise((resolve) => (first = () => resolve(Response.json({ folders: [], playlists: [pub(false)] })))));
 	const loading = tab.load();
@@ -889,7 +893,7 @@ it.each(['has its library', 'is still reading it'])('follows a change of visibil
 		resolve(Response.json(pub(false)));
 	})));
 	const made = other.update('a', { is_public: false });
-	await vi.waitFor(() => expect(kept.get(PLAYLIST_ACCESS_KEY)).toContain('"a"'));
+	await vi.waitFor(() => expect(doubt()).toContain('"a"'));
 	told();
 	await vi.waitFor(() => expect(says(tab)).toBe(UNSURE));
 	answer();
@@ -923,7 +927,7 @@ it.each(['lost', 'still on its way'])('still doubts a change after a reload when
 });
 
 it.each(['the same account', 'another account', 'an account that cannot be named'])('after a sign-in with no result, reads a change without an answer as that of %s', async (whose) => {
-	const at = server(false), before = await loaded([pub(false)]), doubt = () => kept.get(PLAYLIST_ACCESS_KEY);
+	const at = server(false), before = await loaded([pub(false)]);
 	at.how = ['lost'];
 	await before.update('a', { is_public: true });
 	const was = doubt();
@@ -933,7 +937,7 @@ it.each(['the same account', 'another account', 'an account that cannot be named
 	vi.resetModules();
 	const store = await loaded([pub(false)]);
 	expect(says(store)).toBe(whose === 'another account' ? 'Private' : UNSURE);
-	expect(doubt()).toBe(whose === 'another account' ? undefined : was);
+	expect(doubt()).toBe(whose === 'another account' ? '' : was);
 	if (!whose.startsWith('an account')) return;
 	const sent = calls().filter((call) => call.startsWith('PATCH')).length;
 	expect(await store.update('a', { is_public: false })).toBe(false);

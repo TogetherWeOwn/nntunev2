@@ -1295,6 +1295,15 @@ pub trait Store {
         id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>, StoreError>>;
 
+    /// True if one of this member's sign-ins, ended ones included, has this binding hash.
+    fn member_had_session(
+        &self,
+        _user_id: &str,
+        _binding_hash: &[u8],
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+
     fn session_with_private_library(
         &self,
         id: &str,
@@ -2502,11 +2511,13 @@ where
 
 pub(crate) const SESSION_BINDING_HEADER: &str = "x-nntune-session-binding";
 
+pub(crate) const SESSION_BINDING_PREFIX: &[u8] = b"nntune:likes-import:session-binding:v1\0";
+
 pub(crate) fn session_binding(claims: &SessionClaims) -> String {
     use sha2::{Digest, Sha256};
 
     let mut hash = Sha256::new();
-    hash.update(b"nntune:likes-import:session-binding:v1\0");
+    hash.update(SESSION_BINDING_PREFIX);
     hash.update(claims.session_id.as_bytes());
     b64url_encode(&hash.finalize())
 }
@@ -2534,7 +2545,13 @@ fn taste_response(mut body: serde_json::Value, binding: Option<String>) -> Respo
     json_response(200, body)
 }
 
-async fn me_likes_session<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+/// Names this sign-in. A browser that still holds something of an earlier one sends that one's
+/// binding, and `same_member` says whether it was this member's.
+async fn me_likes_session<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    earlier: Option<&str>,
+) -> Response
 where
     S: Store + SingleUseStore,
     M: Mailer,
@@ -2551,6 +2568,12 @@ where
                 .await
             {
                 body["protected_player"] = true.into();
+            }
+            if let Some(hash) = earlier.and_then(|binding| b64url_decode(binding).ok()) {
+                match ctx.store.member_had_session(&claims.user_id, &hash).await {
+                    Ok(same) => body["same_member"] = same.into(),
+                    Err(_) => return unavailable(),
+                }
             }
             json_response(200, body)
         }
@@ -10413,7 +10436,7 @@ where
             return heap_route(|| session_refresh(ctx, req)).await;
         }
         ("GET", "/v1/me/likes/session") => {
-            return heap_route(|| me_likes_session(ctx, req)).await;
+            return heap_route(|| me_likes_session(ctx, req, expected_session_binding)).await;
         }
         ("GET", "/v1/library") => {
             return heap_route(|| catalogue_library(ctx, req, bearer_user.as_deref())).await;
@@ -10523,10 +10546,23 @@ where
     }
     if let Some((kind, id, pin)) = crate::native_rest::member_library_item(bare_path) {
         match (req.method.as_str(), pin) {
-            ("PUT", false) => return heap_route(|| member_library::save(ctx, req, kind, id)).await,
-            ("PUT", true) => return heap_route(|| member_library::pin(ctx, req, kind, id)).await,
+            ("PUT", false) => {
+                return heap_route(|| {
+                    member_library::save(ctx, req, kind, id, expected_session_binding)
+                })
+                .await
+            }
+            ("PUT", true) => {
+                return heap_route(|| {
+                    member_library::pin(ctx, req, kind, id, expected_session_binding)
+                })
+                .await
+            }
             ("DELETE", false) => {
-                return heap_route(|| member_library::remove(ctx, req, kind, id)).await
+                return heap_route(|| {
+                    member_library::remove(ctx, req, kind, id, expected_session_binding)
+                })
+                .await
             }
             _ => {}
         }
@@ -10939,6 +10975,7 @@ pub(crate) mod tests {
         expire_invite_before_claim: std::cell::Cell<bool>,
         fail_user_role_lookup: RefCell<bool>,
         fail_session_lookup: RefCell<bool>,
+        fail_member_had_session: RefCell<bool>,
         lose_magic_claim: RefCell<bool>,
         magic_redemptions: RefCell<usize>,
         fail_reauth_revocation: RefCell<bool>,
@@ -12896,6 +12933,22 @@ pub(crate) mod tests {
                 return Err(StoreError);
             }
             Ok(self.sessions.borrow().get(id).cloned())
+        }
+        async fn member_had_session(
+            &self,
+            user_id: &str,
+            binding_hash: &[u8],
+        ) -> Result<bool, StoreError> {
+            use sha2::{Digest, Sha256};
+            if *self.fail_member_had_session.borrow() {
+                return Err(StoreError);
+            }
+            Ok(self.sessions.borrow().values().any(|session| {
+                let mut hash = Sha256::new();
+                hash.update(SESSION_BINDING_PREFIX);
+                hash.update(session.id.as_bytes());
+                session.user_id == user_id && hash.finalize()[..] == *binding_hash
+            }))
         }
         async fn dbsc_register(
             &self,
@@ -21794,6 +21847,46 @@ pub(crate) mod tests {
         assert!(!binding.is_empty());
         assert_eq!(body, serde_json::json!({"session_binding": binding}));
         binding.into()
+    }
+
+    #[test]
+    fn an_earlier_binding_is_confirmed_only_for_the_member_who_had_it() {
+        let h = harness();
+        seed_user(&h, "alice", "alice@example.com");
+        seed_user(&h, "bob", "bob@example.com");
+        let earlier = magic_login(&h, "alice@example.com");
+        let old = current_likes_binding(&h, &earlier);
+        for session in h.store.sessions.borrow_mut().values_mut() {
+            session.revoked = true;
+        }
+        let (alice, bob) = (
+            magic_login(&h, "alice@example.com"),
+            magic_login(&h, "bob@example.com"),
+        );
+        let ask = |cookie: &str, binding: Option<&str>| {
+            let req = Request {
+                method: "GET".into(),
+                path: "/v1/me/likes/session".into(),
+                cookie: Some(cookie.into()),
+                origin: None,
+                authorization: None,
+                stripe_signature: None,
+                body: Vec::new(),
+            };
+            let resp = block_on(handle_with_session_binding(&h.ctx(), &req, binding));
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            (resp.status, body.get("same_member").cloned())
+        };
+        assert_eq!(ask(&alice, Some(&old)), (200, Some(true.into())));
+        assert_eq!(ask(&bob, Some(&old)), (200, Some(false.into())));
+        let unknown = b64url_encode(&[7; 32]);
+        assert_eq!(ask(&alice, Some(&unknown)), (200, Some(false.into())));
+        assert_eq!(ask(&alice, Some("not base64!")), (200, None));
+        assert_eq!(ask(&alice, None), (200, None));
+        assert_eq!(ask(&earlier, Some(&old)).0, 401);
+        *h.store.fail_member_had_session.borrow_mut() = true;
+        assert_eq!(ask(&alice, Some(&old)), (503, None));
+        assert_eq!(ask(&alice, None), (200, None));
     }
 
     fn likes_import_request(h: &Harness) -> (Request, String) {

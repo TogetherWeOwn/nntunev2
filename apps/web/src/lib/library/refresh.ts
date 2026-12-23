@@ -1,8 +1,9 @@
 import { captureAuthFence, SESSION_BINDING_HEADER, type AccountSession } from '../auth-fence.js';
 import { clearToasts } from '../shell/toasts.js';
-import { validBinding, verifyLibrarySession } from './session-verification.js';
+import { readSession, validBinding } from './session-verification.js';
 import {
 	clearSnapshot,
+	earlierSignIn,
 	establishVerifiedLibraryScope,
 	LIBRARY_AUTH_TRANSITION_KEY,
 	libraryScopeBinding,
@@ -313,21 +314,21 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			if (!label) return commit();
 			if (!fence) return void refuse();
 			const started = await runBeforeDeadline(fence, () => {
-				const result = Promise.race([verifyLibrarySession(label, controller.signal, fence), timeout, aborted]);
+				const result = Promise.race([readSession(controller.signal, fence, earlierSignIn(label)), timeout, aborted]);
 				void result.catch(() => {});
 				return { result };
 			});
 			if (!started) return void refuse();
-			const matches = await started.result;
+			const named = await started.result;
 			const committed = await runBeforeDeadline(fence, () => {
-				if (!matches) return refuse(true);
-				const unsettled = ownerInDoubt(storage), deviceScope = establishVerifiedLibraryScope(storage, label);
+				if (named?.binding !== label) return refuse(true);
+				const unsettled = ownerInDoubt(storage), deviceScope = establishVerifiedLibraryScope(storage, label, named.earlier);
 				storageScope = scopeLibraryStorage(storage, fence);
 				verified = { binding: label, fence, storage: storageScope };
 				commit();
 				publish(label, deviceScope);
 				// Saved albums and artists were hidden until now.
-				if (unsettled) void import('./saved.svelte.js').then(({ saved }) => saved.sync(), () => {});
+				if (unsettled || ownerInDoubt(storage)) void import('./saved.svelte.js').then(({ saved }) => saved.sync(), () => {});
 				return true;
 			});
 			if (!committed) refuse();
