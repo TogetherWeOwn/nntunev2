@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY, SESSION_BINDING_HEADER } from '../auth-fence.js';
 import {
 	clearLibraryQueue, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY, LIBRARY_OPENED_KEY, LIBRARY_OWNER_KEY, LIBRARY_QUEUE_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_SAVED_KEY,
-	LIBRARY_SESSION_BINDING_KEY, libraryContextKey, ownerInDoubt, PLAYLIST_ACCESS_KEY
+	LIBRARY_SESSION_BINDING_KEY, libraryContextKey, ownerInDoubt
 } from './cache.js';
 import { clearFavoritesAtAuthBoundary } from './favorites.js';
 import { readOpened, recordOpened } from './opened.js';
+import { about } from './playlist-access.js';
 import { clearRecentFindsAtAuthBoundary } from './recent-finds.js';
 import { confirmSignIn, ensureLibraryScope } from './scope.js';
 import { readSignedInEmail, stashSignedInEmail } from '../signed-in-email.js';
@@ -20,7 +21,7 @@ function storage(entries: Record<string, string> = {}): Storage {
 	}), entries);
 }
 const BINDING = { A: `${'a'.repeat(42)}A`, B: `${'b'.repeat(42)}A` };
-const CHANGE = `${PLAYLIST_ACCESS_KEY}.change`;
+const CHANGE = 'nntune.playlist.access.v1.change';
 const UNRELATED = { 'unrelated.v1': 'keep', 'nntune.library.opened.v10.x': 'other', 'nntune.library.saved-imported.v1.x': '1' };
 let written: string[], local: Storage, tab: Storage, server: keyof typeof BINDING | number, asked: number;
 /** Moves to another tab of the same browser, or a new one. */
@@ -53,7 +54,7 @@ beforeEach(async () => {
 	local.setItem(`${LIBRARY_RECENT_FINDS_KEY}.${context()}`, '["find"]');
 	local.setItem(`${LIBRARY_FAVORITES_KEY}.${context()}`, '["heart"]');
 	tab.setItem(`${LIBRARY_QUEUE_KEY}.${context()}`, '{"orderIds":["song"]}');
-	local.setItem(CHANGE, JSON.stringify(['mix', 0, 1, BINDING.A, 0]));
+	local.setItem(CHANGE, JSON.stringify([about('mix'), 0, 1, 'mark of A']));
 	stashSignedInEmail('a@example.test');
 	written = [];
 	asked = 0;
@@ -83,7 +84,7 @@ it('shows nothing of the last account in the tab it left open, and leaves the ne
 	use(storage());
 	await ensureLibraryScope();
 	recordOpened('playlist', 'theirs', 6);
-	local.setItem(CHANGE, JSON.stringify(['theirs', 0, 1, BINDING.B, 0]));
+	local.setItem(CHANGE, JSON.stringify([about('theirs'), 0, 1, 'mark of B']));
 	const kept = { ...local };
 	written = [];
 	use(left);
@@ -105,19 +106,19 @@ describe('a tab from a version that did not record whose the data is', () => {
 		local.setItem(theirs, '["theirs"]');
 	});
 
-	it('shows nothing until the server has named the account, and clears its own part if that is another one', async () => {
+	it('shows nothing until the server has named the account, and clears its own part if that is another one, and what the other tabs left', async () => {
 		const before = context();
 		server = 'B';
 		expect([ownerInDoubt(), libraryContextKey(tab, LIBRARY_SAVED_KEY), readOpened()]).toEqual([true, null, {}]);
 		await ensureLibraryScope();
-		expect([...accountKeys(), ...queues()]).toEqual([theirs]);
+		expect([...accountKeys(), ...queues()]).toEqual([]);
 		expect(readSignedInEmail()).toBeNull();
 		expect(ownerInDoubt()).toBe(false);
 		expect(context()).not.toBe(before);
 	});
 
-	it('keeps everything if it is the same account', async () => {
-		const before = context(), kept = accountKeys();
+	it('keeps everything of its own if it is the same account', async () => {
+		const before = context(), kept = accountKeys().filter((key) => key !== theirs);
 		await ensureLibraryScope();
 		expect([context(), accountKeys(), readOpened(), ownerInDoubt()]).toEqual([before, kept, { 'playlist:mix': 5 }, false]);
 	});

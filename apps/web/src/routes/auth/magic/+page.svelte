@@ -54,7 +54,7 @@
 		try {
 			const result = await client.finishMagicLink(token);
 			if (!mounted) return;
-			const purge = invalidateLibraryCache('sign-in');
+			const purge = invalidateLibraryCache();
 			if (typeof result.email === 'string' && result.email.length > 0) {
 				stashSignedInEmail(result.email);
 			}

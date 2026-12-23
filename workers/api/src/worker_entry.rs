@@ -6823,27 +6823,17 @@ impl Store for PgStore {
         .await
     }
 
-    async fn member_had_session(
+    async fn earlier_sign_in(
         &self,
         user_id: &str,
-        binding_hash: &[u8],
-    ) -> Result<bool, StoreError> {
+        mark: &[u8],
+        now: u64,
+        end: bool,
+    ) -> Result<Option<bool>, StoreError> {
         Self::bounded(
             async {
-                let client = self.connect().await?;
-                let row = client
-                    .query_typed_one(
-                        "SELECT EXISTS (SELECT 1 FROM sessions WHERE user_id = $1 \
-                         AND sha256($2 || convert_to(id, 'UTF8')) = $3)",
-                        &[
-                            (&user_id, Type::TEXT),
-                            (&handlers::SESSION_BINDING_PREFIX, Type::BYTEA),
-                            (&binding_hash, Type::BYTEA),
-                        ],
-                    )
-                    .await
-                    .map_err(|_| StoreError)?;
-                row.try_get(0).map_err(|_| StoreError)
+                let mut db = self.connect().await?;
+                crate::member_playlists::earlier_sign_in(&mut db, user_id, mark, now, end).await
             },
             TOTAL_TIMEOUT_MS,
         )

@@ -4,16 +4,13 @@ import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { pushToast } from '../shell/toasts.js';
 import {
 	browserStorage,
-	dropUnsent,
 	LIBRARY_AUTH_TRANSITION_KEY,
 	LIBRARY_SAVED_KEY,
 	libraryContextKey,
 	libraryScopeBinding,
-	markUnsent,
 	ownerInDoubt,
 	parseLegacy,
 	storedLegacy,
-	waitingPlaylists,
 	type LegacyPlaylist
 } from './cache.js';
 
@@ -199,7 +196,6 @@ function createSavedStore() {
 		sync();
 		legacy = legacy.filter((playlist) => !ids.includes(playlist.id));
 		store();
-		if (signIn) dropUnsent(signIn, ids);
 		const key = loadedKey, mine = signIn;
 		const gate = ready;
 		writes = writes.then(() => gate).then(async () => {
@@ -211,14 +207,6 @@ function createSavedStore() {
 				hydratedKey = null;
 			}
 		});
-	}
-
-	/** Notes in every record that these playlists of the sign-in `of` are on their way, or that they are not any more. */
-	function mark(of: string, ids: readonly string[], sent: boolean) {
-		markUnsent(of, ids, sent);
-		if (signIn !== of) return;
-		legacy = legacy.map((playlist) => ids.includes(playlist.id) ? { ...playlist, sent } : playlist);
-		store();
 	}
 
 	function sync() {
@@ -356,15 +344,21 @@ function createSavedStore() {
 			return items;
 		},
 		get legacyPlaylists(): readonly LegacyPlaylist[] {
-			const held = new Set(legacy.map(({ id }) => id));
-			return [...legacy, ...(signIn ? waitingPlaylists(signIn) : []).filter(({ id }) => !held.has(id))];
+			return legacy;
 		},
 		/** Whose the playlists above are. */
 		get signIn() {
 			return signIn;
 		},
+		/** Where they are stored. */
+		get key() {
+			return loadedKey;
+		},
+		/** `unsent.ts` has locked them. */
+		locked(ids: readonly string[]) {
+			legacy = legacy.map((playlist) => ids.includes(playlist.id) ? { ...playlist, locked: true } : playlist);
+		},
 		dropLegacy,
-		mark,
 		settled: () => ready.then(() => undefined),
 		list: (kind?: SavedKind) => (kind ? items.filter((entry) => entry.kind === kind) : [...items]),
 		has,

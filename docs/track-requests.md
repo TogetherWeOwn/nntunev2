@@ -83,14 +83,34 @@ navigation cannot send the header, so it cannot reach the queue read's
 sweep. Member rows carry no `revision`.
 
 `GET /v1/me/likes/session` takes the header too, but there it is optional and names
-an earlier session. The answer then adds `same_member`, `true` only if that session,
-ended or not, was this member's. A browser asks this before it keeps an old playlist
-that never reached the server.
+an earlier session by its mark, the SHA-256 of the 32 bytes of its binding in base64url.
+A browser keeps the mark and not the binding of a session that has left it. The answer
+then adds `same_member`, `true` only if that session, ended or not, was this member's,
+and `ended`, `true` only if nothing that it sent can still change who can open a
+playlist. `DELETE /v1/me/likes/session` with the same header ends such a session. It
+answers `404` for a session of someone else and for the current one.
+
+A request to a playlist route may name its session with the header. If the cookie is of
+another one by then, the answer is `412` and nothing changes.
+
+`POST /v1/me/playlists/import/key` gives the key that locks playlists which are still
+only in a browser. The body names their session by its mark as `sign_in`. Without
+`nonce` the answer is a new `nonce` and `key` for anyone who is signed in. With a
+`nonce` from before it is the same `key` again, and only for the member of that
+session. Anyone else gets `403`. Keys come from the KEK whose version the `nonce`
+starts with, so a retired KEK must stay in `prior_keks` as long as such playlists do.
 
 `POST /v1/me/playlists/import` takes the binding as `session_binding` in its body,
 next to `playlists`. A missing binding, or one of another session, answers `412` and
-stores nothing. A page from before this sends none, so release this only when the web
-app that sends it is out. To go back, first take back this requirement, then the web app.
+stores nothing. A page from before this sends none. It deletes what it could not send when
+it signs someone in, or when `GET /api/library` answers `401`. So a refused import without a
+binding also sets the cookie `__Host-nntune-old-page`. With that cookie, a request that has
+no `x-nntune-session-binding` header gets `503` from the three routes that finish a sign-in,
+before anything is used up, and `404` instead of `401` from `/api/library`. The web app of
+now sends the header there, so a reload is all it takes. No date makes this safe to leave
+out, because a page can stay open for any time. Release it only when the web app that sends
+the binding is out. To go back, first take back this requirement, then the web app. In the
+other order the web app from before cannot sign in browsers that have the cookie.
 
 `POST /v1/me/library/import`, for saved albums and artists, works the same way, with
 `session_binding` next to `items`. `PUT` and `DELETE` below `/v1/me/library/` can name the

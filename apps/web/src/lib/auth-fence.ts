@@ -1,6 +1,8 @@
 export const AUTH_GENERATION_KEY = 'nntune.auth.generation.v1';
 export const AUTH_LOCK = 'nntune.auth.cookie-transition.v1';
 export const SESSION_BINDING_HEADER = 'x-nntune-session-binding';
+/** Says that this page keeps what never reached the server when its sign-in ends. Pages from before do not, so the API holds some of them back until they are reloaded. */
+export const KEEPS_UNSENT = { [SESSION_BINDING_HEADER]: 'keeps-unsent' };
 // SHA-256 base64url has two zero pad bits in its last sextet.
 export const validSessionBinding = (value: unknown): value is string =>
 	typeof value === 'string' && /^[\w-]{42}[AEIMQUYcgkosw048]$/.test(value);
@@ -25,7 +27,8 @@ let localEpoch = 0, pending = 0;
 function withStorage<T>(read: (storage: Storage) => T, fallback: T): T {
 	try { return read(window.localStorage); } catch { return fallback; }
 }
-const generation = () => withStorage((storage) => storage.getItem(AUTH_GENERATION_KEY), null);
+/** Changes with every sign-in and sign-out in this browser. */
+export const generation = () => withStorage((storage) => storage.getItem(AUTH_GENERATION_KEY), null);
 const pendingMarker = (key: string) => key.startsWith(PENDING_PREFIX);
 const invalidation = new EventTarget();
 

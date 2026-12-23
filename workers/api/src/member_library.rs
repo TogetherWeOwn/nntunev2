@@ -279,7 +279,7 @@ where
     else {
         return invalid();
     };
-    if let Err(resp) = require_session_binding(&claims, session_binding.as_deref()) {
+    if let Err(resp) = require_import_binding(&claims, session_binding.as_deref()) {
         return resp;
     }
     let mut seen = std::collections::HashSet::new();

@@ -61,6 +61,14 @@ struct ImportBody {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ImportKeyBody {
+    /// The mark of the sign-in that the playlists are of.
+    sign_in: String,
+    nonce: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ImportItem {
     local_id: String,
     name: String,
@@ -159,7 +167,7 @@ fn command<'a>(
     req: &'a Request,
     route: PlaylistRoute<'a>,
     query: &str,
-    claims: &SessionClaims,
+    claims: &'a SessionClaims,
 ) -> Result<(u16, Command<'a>), Response> {
     use PlaylistRoute::*;
     Ok(match (req.method.as_str(), route) {
@@ -191,7 +199,7 @@ fn command<'a>(
         }
         ("POST", Import) => {
             let body: ImportBody = json_body(req)?;
-            require_session_binding(claims, body.session_binding.as_deref())?;
+            require_import_binding(claims, body.session_binding.as_deref())?;
             let items: Option<Vec<_>> = body.playlists.into_iter().map(import_item).collect();
             match items.filter(|items| items.len() <= MAX_IMPORT) {
                 Some(items) => (200, Command::Import(items)),
@@ -212,6 +220,7 @@ fn command<'a>(
                 description: description.flatten(),
                 is_public: body.is_public,
                 folder_id: body.folder_id,
+                session_id: &claims.session_id,
             };
             (200, patch)
         }
@@ -265,6 +274,7 @@ pub(super) async fn serve<S, M, D, N>(
     req: &Request,
     route: PlaylistRoute<'_>,
     query: &str,
+    sign_in: Option<&str>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -276,6 +286,10 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
+    // A page that keeps note of who sent a change names that sign-in, and the cookie can be of a later one by now.
+    if let Some(Err(resp)) = sign_in.map(|named| require_session_binding(&claims, Some(named))) {
+        return resp;
+    }
     if matches!(route, PlaylistRoute::Search) {
         return match (req.method.as_str(), search_command(query)) {
             ("GET", Some(Command::SearchPublic { words, .. })) if words.is_empty() => {
@@ -291,6 +305,14 @@ where
                 Err(_) => unavailable(),
             },
             ("GET", None) => validation_failed("invalid query"),
+            _ => not_found(),
+        };
+    }
+    if matches!(route, PlaylistRoute::ImportKey) {
+        return match req.method.as_str() {
+            "POST" => import_key(ctx, req, &claims)
+                .await
+                .unwrap_or_else(|resp| resp),
             _ => not_found(),
         };
     }
@@ -317,8 +339,59 @@ where
             json_response(error.status, serde_json::json!(error))
         }
         Ok(Outcome::Invalid(what)) => validation_failed(what),
+        Ok(Outcome::SignedOut) => generic_auth(),
         Err(_) => unavailable(),
     }
+}
+
+/// The key that locks playlists which are still only in a browser. Whoever is signed in there can lock those of an earlier
+/// sign-in with a new one. A key that was given out before opens them, so only the member of that sign-in gets it again.
+async fn import_key<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    claims: &SessionClaims,
+) -> Result<Response, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let body: ImportKeyBody = json_body(req)?;
+    let bad = || validation_failed("invalid key request");
+    let mark = decode_mark(&body.sign_in).ok_or_else(bad)?;
+    let nonce = match body.nonce {
+        None => {
+            let fresh = crate::library::new_public_id().map_err(|_| unavailable())?;
+            format!("{}.{fresh}", ctx.cfg.kek_version)
+        }
+        Some(nonce) => {
+            let user = &claims.user_id;
+            let theirs = mark[..] == session_mark(&claims.session_id)
+                || (ctx.store.earlier_sign_in(user, &mark, ctx.now, false).await)
+                    .map_err(|_| unavailable())?
+                    .is_some();
+            if !theirs {
+                let error = crate::api_error::ApiError::forbidden("not your sign-in");
+                return Err(json_response(error.status, serde_json::json!(error)));
+            }
+            nonce
+        }
+    };
+    let kek = (nonce.split_once('.'))
+        .and_then(|(version, _)| ctx.cfg.kek_by_version(version.parse().ok()?))
+        .ok_or_else(bad)?;
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(kek).map_err(|_| unavailable())?;
+    for part in [b"nntune:unsent-playlists:v1\0", &mark[..], nonce.as_bytes()] {
+        mac.update(part);
+    }
+    let key = b64url_encode(&mac.finalize().into_bytes());
+    Ok(json_response(
+        200,
+        serde_json::json!({"nonce": nonce, "key": key}),
+    ))
 }
 
 async fn recommendations<S, M, D, N>(

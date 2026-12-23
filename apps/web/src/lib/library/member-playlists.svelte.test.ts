@@ -1,17 +1,21 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
-import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SESSION_BINDING_KEY, PLAYLIST_ACCESS_KEY } from './cache.js';
+import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SESSION_BINDING_KEY, UNSENT_KEY } from './cache.js';
 import type { memberPlaylists } from './member-playlists.svelte.js';
+import { about, isAccessKey } from './playlist-access.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 const went = vi.hoisted(() => [] as string[]);
 vi.mock('$app/navigation', () => ({ goto: async (to: string) => void went.push(to) }));
 const legacy = vi.hoisted(() => ({ list: [] as { id: string; title: string; trackIds: string[] }[], dropped: [] as string[][], settled: Promise.resolve() }));
 vi.mock('./saved.svelte.js', () => ({
-	saved: { sync() {}, settled: () => legacy.settled, get legacyPlaylists() { return legacy.list; }, get signIn() { return JSON.parse(scope.get(LIBRARY_SESSION_BINDING_KEY) ?? 'null')?.[1]; }, mark() {}, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
+	saved: { sync() {}, settled: () => legacy.settled, get legacyPlaylists() { return legacy.list; }, get signIn() { return JSON.parse(scope.get(LIBRARY_SESSION_BINDING_KEY) ?? 'null')?.[1]; }, key: 'record', locked() {}, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
 }));
 /** What `ensureLibraryScope` finds out about the stored data once the auth generation has moved. */
 const owner = vi.hoisted(() => ({ settle: () => {}, signIn: (): string | undefined => undefined }));
-vi.mock('./scope.js', () => ({ ensureLibraryScope: async () => owner.settle(), confirmSignIn: async () => owner.signIn() }));
+vi.mock('./scope.js', () => ({
+	ensureLibraryScope: async () => owner.settle(), confirmSignIn: async () => owner.signIn(), signInMark: async (signIn: string) => `mark of ${signIn}`,
+	lockOwn: async () => {}, openOwn: async () => [], forget: async () => {}
+}));
 
 const MBID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const row = (id: string, name: string, extra: object = {}) => ({
@@ -25,6 +29,8 @@ const bodyOf = (index: number) => JSON.parse(fetchMock.mock.calls[index]![1].bod
 
 const turn = () => new Promise((resolve) => setTimeout(resolve));
 let switchAccount: (heard?: boolean) => void;
+/** What the server says about sign-ins. By itself, that none of them has ended. */
+let sessions: (init: RequestInit) => Response;
 let kept: Map<string, string>;
 let scope: Map<string, string>;
 /** Gives the tab storage of its own that a sign-in made, and records that sign-in as the current one. */
@@ -34,7 +40,7 @@ const prove = (signIn = 'sign-in', generation = 'first') => {
 };
 
 /** What is stored about changes of visibility. */
-const doubt = () => [...kept].filter(([key]) => key.startsWith(PLAYLIST_ACCESS_KEY)).join();
+const doubt = () => [...kept].filter(([key]) => isAccessKey(key)).map(([, value]) => value).join();
 const newBrowser = () => {
 	vi.resetModules();
 	fetchMock.mockReset();
@@ -42,12 +48,14 @@ const newBrowser = () => {
 	legacy.dropped = [];
 	legacy.settled = Promise.resolve();
 	went.length = 0;
-	vi.stubGlobal('fetch', fetchMock);
+	vi.stubGlobal('fetch', async (url: string, init: RequestInit) => url.endsWith('/v1/me/likes/session') ? sessions(init) : fetchMock(url, init));
+	sessions = () => Response.json({ session_binding: 'sign-in', same_member: true, ended: false });
 	let generation = 'first';
 	kept = new Map();
 	owner.settle = () => kept.clear();
 	owner.signIn = () => JSON.parse(scope.get(LIBRARY_SESSION_BINDING_KEY) ?? '[]')[1];
 	scope = new Map();
+	prove();
 	// The keys of a browser's storage are its own properties.
 	const tab = Object.assign(new EventTarget(), { localStorage: new Proxy({
 		getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : kept.get(key) ?? null),
@@ -403,6 +411,41 @@ it.each<[string, (store: typeof memberPlaylists) => Promise<() => unknown>]>([
 	expect(store.playlists.map(({ name }) => name)).toEqual(['Theirs']);
 });
 
+/** Presses New playlist in a page that has done `first`. B's cookie arrives at `step` of that press, or before it for a page too busy to hear of B. */
+async function pressAsBSignsIn(first: () => unknown, heard: boolean, step: number) {
+	newBrowser();
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js'), seen: string[] = [];
+	let cookie = 'A';
+	const signIn = () => { cookie = 'B'; switchAccount(heard); };
+	fetchMock.mockImplementation(async (_: string, { method }: RequestInit) => {
+		if (method !== 'POST') return Response.json({ folders: [], playlists: [] });
+		seen.push(`made by ${cookie}`);
+		return Response.json(row('m', 'Mix'), { status: 201 });
+	});
+	await first();
+	if (step < 0) signIn();
+	const making = store.create({ name: 'Mix', tracks: [MBID(1)] }, () => void seen.push(`told ${cookie}`));
+	for (let n = 0; n < step; n++) await undefined;
+	if (step >= 0) signIn();
+	await making;
+	await turn();
+	return [...seen.filter((one) => one.endsWith('B')), ...(heard ? store.playlists : []).map(({ name }) => `B has ${name}`), ...(await toasts()).map(({ message }) => `B reads ${message}`)];
+}
+const readsNothing = async () => {
+	vi.stubGlobal('caches', { keys: async () => { throw new Error('busy'); } });
+	await (await import('./member-playlists.svelte.js')).memberPlaylists.load();
+	vi.stubGlobal('caches', { keys: async () => [] });
+};
+const readsElsewhere = async () => void await (await import('../auth-fence.js')).captureAuthFence();
+
+it.each([['has not read who is signed in', () => {}], ['could not read who is signed in', readsNothing], ['read it for another part of the page', readsElsewhere]])('makes a playlist only as the account that pressed, at whatever step another one signs in, when the list %s', async (_, first) => {
+	for (const heard of [true, false]) for (let step = 0; step < 24; step++) expect({ heard, step, seen: await pressAsBSignsIn(first, heard, step) }).toEqual({ heard, step, seen: [] });
+}, 20_000);
+
+it('makes no playlist from a press that a busy page takes before it hears of another account', async () => {
+	expect(await pressAsBSignsIn(readsElsewhere, false, -1)).toEqual([]);
+});
+
 it('closes an open playlist dialog when another account signs in', async () => {
 	await loaded();
 	const { playlistDialogs } = await import('./playlist-dialogs.svelte.js');
@@ -552,6 +595,7 @@ it('stops waiting for an edit when the reader leaves the playlist', async () => 
 it('keeps one account’s device-local playlists out of the next account', async () => {
 	prove();
 	owner.settle = () => prove('next sign-in', 'first+');
+	kept.set(`${UNSENT_KEY}.parcel`, '');
 	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1)] }];
 	let settle = () => {};
 	legacy.settled = new Promise((resolve) => (settle = resolve));
@@ -874,7 +918,7 @@ it.each(['arrives', 'is lost'])('says neither Private nor Public while two repli
 
 it.each(['has its library', 'is still reading it'])('follows a change of visibility made in another tab while this one %s', async (when) => {
 	const at = server(false), { memberPlaylists: tab } = await import('./member-playlists.svelte.js');
-	const told = () => window.dispatchEvent(Object.assign(new Event('storage'), { key: `${PLAYLIST_ACCESS_KEY}.change` }));
+	const told = () => window.dispatchEvent(Object.assign(new Event('storage'), { key: 'nntune.playlist.access.v1.change' }));
 	let first = () => {};
 	if (when === 'is still reading it') fetchMock.mockImplementationOnce(() => new Promise((resolve) => (first = () => resolve(Response.json({ folders: [], playlists: [pub(false)] })))));
 	const loading = tab.load();
@@ -893,7 +937,7 @@ it.each(['has its library', 'is still reading it'])('follows a change of visibil
 		resolve(Response.json(pub(false)));
 	})));
 	const made = other.update('a', { is_public: false });
-	await vi.waitFor(() => expect(doubt()).toContain('"a"'));
+	await vi.waitFor(() => expect(doubt()).toContain(about('a')));
 	told();
 	await vi.waitFor(() => expect(says(tab)).toBe(UNSURE));
 	answer();
@@ -922,6 +966,7 @@ it.each(['lost', 'still on its way'])('still doubts a change after a reload when
 	await store.update('a', { is_public: false });
 	expect(says(store)).toBe(UNSURE);
 	switchAccount();
+	sessions = () => Response.json({ session_binding: 'theirs', same_member: false });
 	await store.load();
 	expect(says(store)).toBe('Public');
 });
@@ -932,8 +977,9 @@ it.each(['the same account', 'another account', 'an account that cannot be named
 	await before.update('a', { is_public: true });
 	const was = doubt();
 	switchAccount();
-	if (whose === 'the same account') owner.settle = () => kept.set(LIBRARY_OWNER_KEY, `${window.localStorage.getItem(AUTH_GENERATION_KEY)} binding`);
-	else if (whose !== 'another account') owner.settle = () => {};
+	if (whose !== 'the same account') owner.signIn = () => undefined;
+	if (whose === 'another account') sessions = () => Response.json({ session_binding: 'theirs', same_member: false });
+	else if (whose !== 'the same account') sessions = () => new Response(null, { status: 503 });
 	vi.resetModules();
 	const store = await loaded([pub(false)]);
 	expect(says(store)).toBe(whose === 'another account' ? 'Private' : UNSURE);
@@ -944,7 +990,7 @@ it.each(['the same account', 'another account', 'an account that cannot be named
 	expect(calls().filter((call) => call.startsWith('PATCH'))).toHaveLength(sent);
 	at.late[0]!();
 	await store.read('a');
-	expect([store.get('a')?.is_public, says(store), doubt()]).toEqual([true, UNSURE, was]);
+	expect([says(store), doubt()]).toEqual(['Public', '']);
 });
 
 it.each(['first', 'at the same time'])('still doubts a Make public of another tab when this tab, which asked %s, hears that it is private', async (asked) => {
@@ -958,7 +1004,7 @@ it.each(['first', 'at the same time'])('still doubts a Make public of another ta
 	})));
 	at.how = ['lost'];
 	const made = tab.update('a', { is_public: false });
-	if (asked === 'first') await vi.waitFor(() => expect([...kept.values()].join()).toContain('"a"'));
+	if (asked === 'first') await vi.waitFor(() => expect(doubt()).toContain(about('a')));
 	await other.update('a', { is_public: true });
 	answer();
 	expect(await made).toBe(true);
@@ -1020,23 +1066,25 @@ it('still doubts a Make public of another tab when a read shows this tab that it
 	expect([tab.get('a')?.is_public, says(tab), says(other)]).toEqual([false, UNSURE, UNSURE]);
 });
 
-it.each(['signed out', 'signed in elsewhere', 'expired'])('stores nothing about a playlist after its account has %s, however late the answers', async (how) => {
+it.each(['signed out', 'signed in elsewhere', 'expired'])('keeps only a hash of each playlist without an answer and the mark of the sign-in after its account has %s, however late the answers', async (how) => {
 	const { invalidateLibraryCache } = await import('./cache.js');
-	const both = [pub(false), row('b', 'Road')], store = await loaded(both), stored = () => [...kept.values()].join();
+	const both = [pub(false), row('b', 'Road')], store = await loaded(both), stored = () => doubt().split(',[').map((one) => one.replace(/^\[?/, '[')).toSorted();
+	const left = ['a', 'b'].map((id) => JSON.stringify([about(id), 0, 1, 'mark of sign-in'])).toSorted();
 	let answer = (_: Response) => {};
 	fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(Response.json({ ...pub(false), track_mbids: [] }))
 		.mockResolvedValueOnce(Response.json({ folders: [], playlists: both }));
 	await store.update('a', { is_public: true });
 	fetchMock.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
 	const change = store.update('b', { is_public: true });
-	await vi.waitFor(() => expect(stored()).toMatch(/"a".*"b"/));
+	await vi.waitFor(() => expect(stored()).toEqual(left));
 	if (how !== 'expired') switchAccount(how === 'signed out');
 	await invalidateLibraryCache();
-	expect(stored()).not.toMatch(/"[ab]"/);
+	expect(stored()).toEqual(left);
 	answer(Response.json(row('b', 'Road', { is_public: true })));
 	await change;
 	await turn();
-	expect(stored()).not.toMatch(/"[ab]"/);
+	// A tab whose session only expired still takes the answer. One with another sign-in leaves it to the server to say what became of the change.
+	expect(stored()).toEqual(left.filter((one) => how !== 'expired' || one.includes(about('a'))));
 });
 
 it('still doubts an unanswered change where nothing can be stored', async () => {

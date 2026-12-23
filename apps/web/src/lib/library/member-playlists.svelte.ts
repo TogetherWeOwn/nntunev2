@@ -3,13 +3,12 @@ import { ApiError } from '../api/client.js';
 import {
 	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
-import { observeAccountSession } from '../auth-fence.js';
+import { generation, heldAccountSession, observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
-import {
-	browserStorage, claimFor, earlierSignIn, isAccessKey, openAccess, ownerInDoubt, ownsStorage, storageSignIn, storeAccess, storedAccess, type PlaylistAccess, type SentAccess
-} from './cache.js';
+import { hasUnsent } from './cache.js';
+import { about, isAccessKey, settleAccess, storeAccess, storedAccess, type PlaylistAccess, type SentAccess } from './playlist-access.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
 
@@ -32,6 +31,8 @@ const COMPARED = ['name', 'description', 'is_public', 'track_count', 'cover_url'
 const cleanName = (name: string) => name.trim().slice(0, MAX_PLAYLIST_NAME);
 const now = () => Math.floor(Date.now() / 1000);
 const missing = (cause: unknown) => cause instanceof ApiError && cause.status === 404;
+/** How soon the list is read again while a change of visibility can still land, and at most how much later than the last time. */
+const RECHECK_MS = 15_000, MAX_RECHECK_MS = 300_000;
 const refused = (cause: unknown) => cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && !missing(cause);
 
 function createMemberPlaylists() {
@@ -54,25 +55,21 @@ function createMemberPlaylists() {
 	/** The edits on their way that change who can open a playlist, or delete it. */
 	let waiting = $state.raw<readonly { id: string; says: PlaylistSummary['pending'] }[]>([]);
 	/**
-	 * Per playlist: whether the server last said it is public, then each change to that without an answer.
+	 * By `about` a playlist: whether the server last said it is public, then each change to that without an answer.
 	 * Any of those can still land, also after a later one, so Private or Public is certain only while they all agree.
 	 */
 	let access = $state.raw<ReadonlyMap<string, PlaylistAccess>>(new Map());
 	/** Those that the browser had no room for. */
 	let unstored: ReadonlySet<string> = new Set();
-	let login: string | undefined;
-	/** The sign-in that this browser knew of when it asked for the list. */
-	let listedAs: string | undefined;
-	/** True while the server cannot say whose the stored changes are, so one that could still land is not known. */
-	let unnamed = $state(false);
+	let recheck: ReturnType<typeof setTimeout> | undefined, recheckAfter = RECHECK_MS;
 	const rows = $derived(playlists.map((row) => {
 		const mine = waiting.filter(({ id }) => id === row.id).map(({ says }) => says);
 		const pending = mine.find((says) => says === 'Deleting…') ?? mine.at(-1)
-			?? (unnamed || disputed.has(row.id) || access.get(row.id)?.flat().includes(!row.is_public) ? 'Visibility unknown' : undefined);
+			?? (disputed.has(row.id) || access.get(about(row.id))?.flat().includes(!row.is_public) ? 'Visibility unknown' : undefined);
 		return pending ? { ...row, pending } : row;
 	}));
 
-	const account = observeAccountSession(() => {
+	function forget() {
 		epoch++;
 		playlists = [];
 		folders = [];
@@ -84,17 +81,20 @@ function createMemberPlaylists() {
 		waiting = [];
 		access = new Map();
 		unstored = new Set();
-		listedAs = undefined;
+		clearTimeout(recheck);
+		recheckAfter = RECHECK_MS;
 		tracks = new Map();
 		playlistDialogs.close();
 		clearToasts();
-	});
+	}
+	const account = observeAccountSession(forget);
 
 	// Another tab stores a change of visibility before it is sent and once it is answered. It is an edit like any other: a read under way can predate it.
 	if (typeof window !== 'undefined') window.addEventListener?.('storage', ({ key }) => {
 		if (!isAccessKey(key)) return;
 		edits = Promise.resolve(edits);
-		if (status === 'ready' && recall()) void refresh();
+		recall();
+		if (status === 'ready') void refresh();
 	});
 
 	/** False once the account that started the work has gone. */
@@ -103,59 +103,46 @@ function createMemberPlaylists() {
 		return at === epoch;
 	}
 
+	/** An edit gives the epoch it was asked for in, and goes out only for the sign-in of that moment. */
 	async function client(at?: number) {
 		account.prepare();
+		const asked = at === undefined ? undefined : heldAccountSession()?.generation ?? generation();
 		at ??= epoch;
 		const owner = await account.capture();
-		if (owner && ownerInDoubt()) await (await import('./scope.js')).ensureLibraryScope();
+		// Until this store has read something, nothing else tells it of another sign-in.
+		if (asked && at === epoch && asked !== (owner?.generation ?? generation())) forget();
 		if (!owner || at !== epoch) throw new Error('No account session');
-		login = owner.generation;
-		unnamed = ownerInDoubt();
 		recall();
 		return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	}
 
 	const agreed = (id: string) => (disputed = new Set([...disputed].filter((other) => other !== id)));
 
-	/** Takes up what this account left without an answer before a reload, or in another tab. False if what is stored is not this account's. */
-	function recall(): boolean {
-		try {
-			if (!ownsStorage(login)) return false;
-			const next = new Map([...storedAccess(), ...[...access].filter(([id]) => unstored.has(id))]);
-			if (JSON.stringify([...next]) === JSON.stringify([...access])) return true;
-			// Another tab got its answer, and only a read tells what it was.
-			disputed = new Set([...disputed, ...[...access.keys()].filter((id) => !next.has(id))]);
-			access = next;
-			return true;
-		} catch {
-			return false;
-		}
+	/** Takes up what was left without an answer before a reload, before another sign-in, or in another tab. */
+	function recall() {
+		const next = new Map([...storedAccess(), ...[...access].filter(([key]) => unstored.has(key))]);
+		if (JSON.stringify([...next]) === JSON.stringify([...access])) return;
+		// Another tab got its answer, and only a read tells what it was.
+		disputed = new Set([...disputed, ...playlists.map(({ id }) => id).filter((id) => access.has(about(id)) && !next.has(about(id)))]);
+		access = next;
 	}
 
-	/** `signIn` is whose a new change is, if the server just said so. */
-	function note(id: string, said: boolean, sent: readonly SentAccess[], signIn?: string) {
-		// What this tab waits for was stored. If that is gone with its owner, the sign-in has ended, and a late answer must not store it again.
-		const ended = !recall() && access.size > unstored.size;
-		const next = new Map(access);
-		if (sent.length) next.set(id, [said, ...sent]);
-		else next.delete(id);
+	/** `by` is the mark of the sign-in that sends a new change. */
+	function note(id: string, said: boolean, sent: readonly SentAccess[], by = '') {
+		recall();
+		const next = new Map(access), key = about(id);
+		if (sent.length) next.set(key, [said, ...sent]);
+		else next.delete(key);
 		access = next;
-		if (ended) return;
-		try {
-			claimFor(browserStorage('local'), login!);
-		} catch {
-			unstored = new Set([...unstored, id].filter((one) => access.has(one)));
-			return;
-		}
-		unstored = new Set([...unstored, id].filter((one) => !storeAccess(one, access.get(one) ?? [said], one === id ? signIn : undefined)));
+		unstored = new Set([...unstored, key].filter((one) => !storeAccess(one, access.get(one) ?? [said], by)));
 	}
 
 	/** Compares a playlist the server returned with its last word. If one unanswered edit asked for that, it has landed. If several did, any of them can still land. */
 	function heard(playlist: PlaylistSummary): boolean {
-		const { id, is_public } = playlist, [said, ...before] = access.get(id) ?? [is_public], asked = (one: SentAccess) => one[1] === is_public;
+		const { id, is_public } = playlist, [said, ...before] = access.get(about(id)) ?? [is_public], asked = (one: SentAccess) => one[1] === is_public;
 		if (said === is_public) return false;
 		recall();
-		const [, ...sent] = access.get(id) ?? [said];
+		const [, ...sent] = access.get(about(id)) ?? [said];
 		note(id, is_public, sent.filter(asked).length > 1 ? sent : sent.filter((one) => !asked(one)));
 		patchRow(id, { is_public });
 		told.set(id, ++replies);
@@ -201,20 +188,29 @@ function createMemberPlaylists() {
 		}
 	}
 
-	async function readLibrary(at: number) {
-		const api = await client(), signIn = storageSignIn();
+	/** While a change can still land, the list is read again, less and less often. */
+	function watch() {
+		clearTimeout(recheck);
+		if (!rows.some(({ pending }) => pending === 'Visibility unknown')) recheckAfter = RECHECK_MS;
+		else {
+			recheck = setTimeout(() => void refresh(), recheckAfter);
+			recheckAfter = Math.min(2 * recheckAfter, MAX_RECHECK_MS);
+		}
+	}
+
+	async function readLibrary(at: number): Promise<void> {
+		const api = await client();
 		const library = await settled(() => edits, () => api.listPlaylists(), (found, since) => [...told]
 			.filter(([id, at]) => at > since && disagrees(id, found.playlists.find((row) => row.id === id))).length > 0);
 		if (at !== epoch) return;
 		({ playlists, folders } = library);
-		listedAs = signIn;
 		listed = ++replies;
-		const opened = openAccess(playlists.map(({ id }) => id), login!);
 		// Another tab can have stored a change since this one asked.
-		disputed = new Set(recall() ? [] : opened);
+		recall();
+		disputed = new Set();
 		playlists.forEach(heard);
-		// A changed playlist that is not here is newer than this list, or gone, or someone else is signed in by now. This list cannot tell which.
-		if (opened.length || [...access.keys()].some((id) => !playlists.some((row) => row.id === id))) await (await import('./scope.js')).confirmSignIn(true);
+		// Only a list from after the end of a sign-in has all that it could change.
+		if (await settleAccess(playlists.map(({ id }) => id), (by) => api.isSignInOver(by)) && at === epoch) return readLibrary(at);
 	}
 
 	function refresh(): Promise<void> {
@@ -223,7 +219,10 @@ function createMemberPlaylists() {
 			try {
 				await readLibrary(at);
 			} catch {} finally {
-				if (at === epoch) refreshing = undefined;
+				if (at === epoch) {
+					refreshing = undefined;
+					watch();
+				}
 			}
 		})());
 	}
@@ -238,6 +237,7 @@ function createMemberPlaylists() {
 				await readLibrary(at);
 				if (at !== epoch) return;
 				status = 'ready';
+				watch();
 				void importLegacy();
 			} catch {
 				if (at !== epoch) return;
@@ -250,18 +250,23 @@ function createMemberPlaylists() {
 	async function importLegacy() {
 		if (status !== 'ready') return;
 		const at = epoch;
-		let signIn: string | null = null, ids: string[] = [];
 		try {
-			if (earlierSignIn()) await (await import('./scope.js')).ensureLibraryScope();
+			const { confirmSignIn, ensureLibraryScope, forget, lockOwn, openOwn } = await import('./scope.js');
+			if (hasUnsent()) await ensureLibraryScope();
 			saved.sync();
 			await saved.settled();
 			// A playlist that went to another account cannot be taken back, so a tab that cannot prove whose it is keeps it.
-			signIn = saved.signIn;
-			if (!current(at) || !signIn) return;
+			const { signIn, key, legacyPlaylists: own } = saved, owner = await account.capture();
+			if (!current(at) || !owner || !signIn || !key || !(own.length || hasUnsent())) return;
+			// Until the server answers, only this browser can have them, and by then someone else can be signed in here. So they are locked first.
+			const open = own.filter(({ locked }) => !locked);
+			if (open.length) {
+				await lockOwn(owner, key, signIn, open);
+				saved.locked(open.map(({ id }) => id));
+			}
+			const opened = await openOwn(owner), playlists = [...new Map([...opened.flatMap((parcel) => parcel.playlists), ...own].map((playlist) => [playlist.id, playlist])).values()];
 			const parts: LocalPlaylist[][] = [];
 			let size = 0;
-			const playlists = saved.legacyPlaylists;
-			ids = playlists.map(({ id }) => id);
 			for (const { id, title, trackIds } of playlists) {
 				const row = { local_id: id, name: cleanName(title) || 'My playlist', track_mbids: [...new Set(trackIds.filter(isMbid))] };
 				const bytes = JSON.stringify(row).length;
@@ -273,19 +278,16 @@ function createMemberPlaylists() {
 				size += bytes;
 			}
 			// The proof can be from before the cookie of someone else came. It can also come later, so each upload names whose it is and the server refuses it.
-			if (parts.length && (await (await import('./scope.js')).confirmSignIn() !== signIn || !current(at))) return;
-			// Until the server answers, only this browser can have them, and by then the account can have changed or this tab can be closed.
-			if (parts.length) saved.mark(signIn, ids, true);
+			if (!parts.length || await confirmSignIn() !== signIn || !current(at)) return;
 			for (const part of parts) {
-				await write((api) => api.importPlaylists(part, signIn!));
+				await write((api) => api.importPlaylists(part, signIn));
 				if (!current(at)) return;
-				saved.dropLegacy(part.map(({ local_id }) => local_id));
+				const ids = part.map(({ local_id }) => local_id);
+				await forget(signIn, ids, opened);
+				saved.dropLegacy(ids);
 			}
-			if (parts.length) await refresh();
-		} catch (cause) {
-			// While the one whose they are is still signed in, the next sign-in decides about them as about any other. A 412 says that someone else was.
-			if (signIn && await (await import('./scope.js')).confirmSignIn() === signIn && !(cause instanceof ApiError && cause.status === 412)) saved.mark(signIn, ids, false);
-		}
+			await refresh();
+		} catch {}
 	}
 
 	/** Sends an edit as the account that made it, after the earlier ones to the same playlist, or only after those in `lane`. */
@@ -411,16 +413,15 @@ function createMemberPlaylists() {
 				throw cause;
 			}), (found, since) => (told.get(id) ?? 0) > since || (listed > since && disagrees(id, found)), signal);
 			if (at !== epoch) throw new Error('No account session');
+			// Another tab can have stored a change since this one asked.
+			recall();
 			told.set(id, ++replies);
 			agreed(id);
-			const opened = openAccess(playlist ? [id] : [], login!);
-			// Another tab can have stored a change since this one asked.
-			if (!recall()) disputed = new Set([...disputed, ...opened]);
 			put(id, playlist);
 			if (playlist) {
 				setTracks(id, playlist.track_mbids);
 				heard(playlist);
-				if (opened.length) await (await import('./scope.js')).confirmSignIn();
+				if (await settleAccess([id], (by) => api.isSignInOver(by)) && at === epoch) return this.read(id, signal);
 				return { own: true, playlist };
 			}
 			try {
@@ -470,31 +471,37 @@ function createMemberPlaylists() {
 			if (name === '') return Promise.resolve(false);
 			const next = { ...patch, ...(name !== undefined && { name }) };
 			const message = 'We couldn’t save that change.', show = () => patchRow(id, { ...next, updated_at: now() });
-			const send = (api: PlaylistClient) => api.patchPlaylist(id, next), { is_public } = patch;
+			let signIn: string | undefined;
+			const send = (api: PlaylistClient) => api.patchPlaylist(id, next, signIn), { is_public } = patch;
 			if (is_public === undefined) return change(message, show, send, id);
 			const at = epoch, ask = crypto.randomUUID(), known = (): PlaylistAccess => {
 				// Another tab can have stored a change since this one last looked.
 				recall();
-				return access.get(id) ?? [playlists.find((row) => row.id === id)?.is_public ?? is_public];
+				return access.get(about(id)) ?? [playlists.find((row) => row.id === id)?.is_public ?? is_public];
 			};
 			// Who can open it does not depend on the other edits, so it does not wait for them.
 			return change(message, show, send, id, () => {
-				if (access.get(id)?.flat().includes(!is_public)) pushToast('That change was saved, but an earlier one could still undo it.');
+				if (access.get(about(id))?.flat().includes(!is_public)) pushToast('That change was saved, but an earlier one could still undo it.');
 			}, {
 				lane: `access ${id}`, says: is_public ? 'Making public…' : 'Making private…',
 				check: {
 					saved: (found) => !!found && current(at) && heard(found) && found.is_public === is_public,
 					unsure: 'We couldn’t check whether that change was saved.',
 					async sending(api) {
-						// What it leaves without an answer has to be stored, which needs to be known to be this account's place.
-						if (ownerInDoubt()) throw new Error('No account session');
-						const signIn = await (await import('./scope.js')).confirmSignIn();
-						// If an earlier change has landed by now, this one is the last word. And the list can be of someone who was signed in before.
-						const found = access.has(id) || listedAs !== signIn ? await api.readPlaylist(id).catch(() => null) : null;
+						// What it leaves without an answer is told by what became of its sign-in, so without that it is not sent.
+						const { confirmSignIn, signInMark } = await import('./scope.js');
+						signIn = await confirmSignIn();
+						if (!signIn) throw new Error('No account session');
+						const by = await signInMark(signIn);
+						// This one is to be the last word, so an earlier sign-in that could still change it ends now. What it has changed by then is read first.
+						if (access.has(about(id))) {
+							await settleAccess([id], (by) => api.isSignInOver(by, true));
+							const found = await api.readPlaylist(id).catch(() => null);
+							if (found && current(at)) heard(found);
+						}
 						if (!current(at)) return;
-						if (found) heard(found);
 						const [said, ...sent] = known();
-						note(id, said, [...sent, [ask, is_public]], found || listedAs === signIn ? signIn : undefined);
+						note(id, said, [...sent, [ask, is_public]], by);
 					},
 					answered(saved) {
 						const [said, ...sent] = known();
