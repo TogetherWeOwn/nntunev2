@@ -1,4 +1,4 @@
--- Optional, to replay searches with edition titles: run it on a small catalog, before `replay.sh run`.
+-- Turns on edition titles, which migration 0119 lets search read: one track in eight prints a title of its own.
 UPDATE public.mb_track t SET title = CASE hashtext(t.release_mbid::text || t.track_no) & 7
     WHEN 0 THEN r.title || ' (Live)'
     WHEN 1 THEN r.title || ' (Remastered)'
@@ -8,6 +8,5 @@ UPDATE public.mb_track t SET title = CASE hashtext(t.release_mbid::text || t.tra
     ELSE r.title || ' (Night Mix)' END
 FROM public.mb_recording r
 WHERE r.mbid = t.recording_mbid AND hashtext(t.recording_mbid::text || t.release_mbid::text) & 7 = 0;
-\ir ../../workers/api/tests/fixtures/mb_search_edition.sql
 UPDATE public.mb_cc0_refresh_state SET titles_sequence = sequence;
 VACUUM ANALYZE public.mb_track;

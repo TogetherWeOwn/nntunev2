@@ -20,6 +20,7 @@ wal_level = minimal
 max_wal_senders = 0
 max_wal_size = 256MB
 autovacuum = off
+synchronize_seqscans = off
 CONF
   start
   psql -qX -d postgres -c 'CREATE DATABASE nntune_ci'
@@ -28,7 +29,8 @@ import sys, tomllib
 for m in tomllib.load(open(sys.argv[1] + "/migrations/manifest.toml", "rb"))["migration"]:
     if m["target"] == "mirror": print(sys.argv[1] + "/migrations/" + m["file"])' "$root" |
     while read -r file; do psql -qX -v ON_ERROR_STOP=1 -f "$file" 2>&1 | grep -v NOTICE || true; done
-  python3 "$root/tests/experiment-3/catalog.py" "${3:-1}"
+  if [[ ${3:-1} == 0 ]]; then psql -qAtX -c 'SELECT public.mb_refresh_search()' >/dev/null
+  else python3 "$root/tests/experiment-3/catalog.py" "${3:-1}"; fi
   ;;
 start) start ;;
 stop) "$bin/pg_ctl" -D "$dir/data" -m fast -w stop >/dev/null ;;
