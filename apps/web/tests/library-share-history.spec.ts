@@ -9,11 +9,18 @@ const song = (id: string, title: string) => ({ id, title, duration_ms: 272_000 }
 const listedCopy = song('00000000-0000-4000-8000-000000000004', 'Fourth Song');
 /** The album's own copy of Fourth Song. Library lists the other one. */
 const edition = song('00000000-0000-4000-8000-000000000005', 'Fourth Song');
-const listed = [song('first', 'First Song'), song('second', 'Second Song'), song('third', 'Third Song'), listedCopy];
+/** Library lists only its play id. Its album also knows its recording and artist. */
+const incomplete = song('00000000-0000-4000-8000-000000000008', 'Fifth Song');
+const recording = '00000000-0000-4000-8000-000000000009', artist = '00000000-0000-4000-8000-00000000000a';
+const listed = [song('first', 'First Song'), song('second', 'Second Song'), song('third', 'Third Song'), listedCopy, incomplete];
 const playable = new Map([...listed, edition].map(({ id, title }) => [id, title]));
 const album = {
 	album: { mbid: '00000000-0000-4000-8000-000000000006', title: 'Evening Edition', release_mbid: '00000000-0000-4000-8000-000000000007' },
 	tracks: [{ mbid: listedCopy.id, track_id: edition.id, title: edition.title, duration_ms: edition.duration_ms, medium_no: 1, track_no: 1, available: true }]
+};
+const quietAlbum = {
+	album: { mbid: '00000000-0000-4000-8000-00000000000b', title: 'Quiet Album', release_mbid: '00000000-0000-4000-8000-00000000000c' },
+	tracks: [{ mbid: recording, track_id: incomplete.id, title: incomplete.title, artist: 'Quiet Band', artist_mbid: artist, duration_ms: incomplete.duration_ms, medium_no: 1, track_no: 1, available: true }]
 };
 const silence = readFileSync(new URL('../../../fixtures/cc0/approved-design-silence/silence.flac', import.meta.url));
 
@@ -300,5 +307,34 @@ for (const [shared, link] of [['first', 'another song'], [listedCopy.id, 'anothe
 		await libraryReady(page);
 		await expectSelected(page, edition.id, 3, 3);
 		await expectPlays(page, granted, edition.id);
+	});
+}
+
+for (const [what, blocked] of [
+	['song', { tracks: [{ id: recording, title: incomplete.title, artist: 'Quiet Band' }], artists: [] }],
+	['artist', { tracks: [], artists: [{ id: artist, name: 'Quiet Band' }] }]
+] as const) {
+	test(`automatic play still skips a hidden ${what} that Play next moved before a reload`, async ({ page, granted }) => {
+		await page.route('**/v1/me/hidden', (route) => route.fulfill({ json: blocked }));
+		await page.route(`**/v1/release-groups/${quietAlbum.album.mbid}`, (route) => route.fulfill({ json: quietAlbum }));
+		await page.goto(share('first'));
+		await libraryReady(page);
+		await queueSong(row(page, 'second'));
+		await queueSong(row(page, incomplete.id));
+		await follow(page, `/album/${quietAlbum.album.mbid}`);
+		await page.getByRole('list', { name: 'Quiet Album tracks', exact: true }).getByTestId('track-more').click();
+		await page.getByRole('menuitem', { name: 'Play next', exact: true }).click();
+		const order = () => page.getByTestId('queue-item').evaluateAll((items) => items.map((item) => (item as HTMLElement).dataset['trackId']));
+		await expect.poll(order).toEqual(['first', incomplete.id, 'second']);
+		await page.goBack();
+		await expect(page).toHaveURL(share('first'));
+		await libraryReady(page);
+		await page.reload();
+		await libraryReady(page);
+		expect(await order()).toEqual(['first', incomplete.id, 'second']);
+		await expectPlays(page, granted, 'first');
+		await audio(page).evaluate((node: HTMLAudioElement) => { node.currentTime = node.duration - 2; });
+		await expectSelected(page, 'second', 3, 3);
+		expect(granted).toEqual(['first', 'second']);
 	});
 }
