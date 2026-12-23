@@ -33,7 +33,7 @@ The exit code is 0 when the promise holds, 1 when it breaks, and 2 when the chec
 
 ## Coverage
 
-Sync commit: `87fff6eea1c76d036497bdac5b72e8a67bfb7fa8`.
+Sync commit: `0c0b5dea201b8e3f4deb757f56c397724dc882f0`.
 
 | File | Code | Model step | Digest |
 | --- | --- | --- | --- |
@@ -43,10 +43,10 @@ Sync commit: `87fff6eea1c76d036497bdac5b72e8a67bfb7fa8`.
 | `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave | `4edba4d04d62` |
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `5c08f9067fce` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `b3ad2279a587` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `53f2a5e6cfcc` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `f2aac62ac399` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `98d060cb2f79` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `ea663f639bd1` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `6d56b8b8e613` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `0b406fb915ff` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `bringBack` | Request | `16a97d167e33` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `ebfef15d65b6` |

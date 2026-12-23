@@ -61,7 +61,8 @@ MaySound(d) == sounding[d] \/ starting[d] # "no" \/ StartComing(d)
 
 ------------------------------------------------------------------------------
 \* HANDOFF_SQL: play on `dst` what `src` has. Any device can ask: a receiver whose start failed asks for the one that was
-\* stopped for it. `after` is that one asking for itself, once the move that stopped it has started nothing.
+\* stopped for it. `after` is that one asking for itself, once the move that stopped it has started nothing. `back` has
+\* the devices that played or were about to.
 Request(dst, src, after) ==
     /\ h.seq < MaxSeq
     /\ row[dst].live /\ row[src].live
@@ -76,7 +77,7 @@ Request(dst, src, after) ==
                     \cup (IF ~CarriesWaits THEN {} ELSE IF KeepsOwnStart THEN unanswered ELSE unanswered \ {dst})
        IN /\ h' = [seq |-> h.seq + 1, dest |-> dst, source |-> src, waits |-> waits,
                     delivered |-> FALSE, open |-> TRUE,
-                    back |-> h.back \cup {d \in Device : sounding[d] \/ ~row[d].paused}]
+                    back |-> h.back \cup {d \in Device : MaySound(d) \/ ~row[d].paused \/ (h.seq > 0 /\ d = h.dest)}]
           /\ mail' = mail \cup (waits \ {dst})
     /\ row' = [d \in Device |-> [row[d] EXCEPT !.taken = FALSE, !.heard = FALSE]]
     /\ UNCHANGED <<lease, player, sync, late, lates, gone>>
