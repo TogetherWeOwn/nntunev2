@@ -22,6 +22,8 @@ export const LIBRARY_AUTH_CONTEXT_KEY = 'nntune.library.auth-context.v1';
 export const LIBRARY_SESSION_BINDING_KEY = 'nntune.library.session-binding.v1';
 export const LIBRARY_RECENT_FINDS_KEY = 'nntune.library.recent-finds.v1';
 export const LIBRARY_SAVED_KEY = 'nntune.library.saved.v1';
+export const LIBRARY_OPENED_KEY = 'nntune.library.opened.v1';
+export const PLAYLIST_ACCESS_KEY = 'nntune.playlist.access.v1';
 
 function libraryContext(session: SnapshotStorage | null): string | null {
 	try { return session?.getItem(LIBRARY_AUTH_CONTEXT_KEY) || null; } catch { return null; }
@@ -287,7 +289,17 @@ function clearFavoritesKeys(storage: SnapshotStorage | null, context: string | n
 	} catch {}
 }
 
-export async function invalidateLibraryCache(): Promise<void> {
+function clearPlaylistKeys(storage: SnapshotStorage | null): void {
+	if (!storage) return;
+	try {
+		storage.removeItem(PLAYLIST_ACCESS_KEY);
+		// Every tab has its own list of what was opened, and a closed tab cannot clear it.
+		for (const key of Object.keys(storage)) if (key.startsWith(`${LIBRARY_OPENED_KEY}.`)) storage.removeItem(key);
+	} catch {}
+}
+
+/** `status` is the refusal that asks for this. A 403 leaves the account signed in, so it keeps what is known about its playlists. */
+export async function invalidateLibraryCache(status?: number): Promise<void> {
 	const session = browserStorage('session');
 	let context: string | null = null;
 	try {
@@ -299,6 +311,7 @@ export async function invalidateLibraryCache(): Promise<void> {
 	const local = browserStorage('local');
 	clearSnapshot(local);
 	clearFavoritesKeys(local, context);
+	if (status !== 403) clearPlaylistKeys(local);
 	const purge = context && local ? purgeFavorites(session, local, `${LIBRARY_FAVORITES_KEY}.${context}`) : null;
 	clearUsageWarnings();
 	broadcastAuthTransition(local);

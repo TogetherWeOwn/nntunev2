@@ -6,7 +6,7 @@ import {
 import { observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
-import { browserStorage } from './cache.js';
+import { browserStorage, PLAYLIST_ACCESS_KEY } from './cache.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
 
@@ -22,7 +22,6 @@ type Check = {
 	saved: (found: PlaylistDetail | null) => boolean; unsure: string;
 	sending?: (api: PlaylistClient) => Promise<void>; answered?: (saved: boolean) => void;
 };
-const ACCESS_KEY = 'nntune.playlist.access.v1';
 /** The changes still without an answer once one that asked for `is_public` has it. */
 const less = (sent: readonly boolean[], is_public: boolean) => sent.filter((_, index) => index !== sent.indexOf(is_public));
 
@@ -94,24 +93,30 @@ function createMemberPlaylists() {
 
 	const packed = () => JSON.stringify([login, ...access]);
 
-	/** Takes up what this login left without an answer before a reload, or in another tab. */
-	function recall() {
+	/** Takes up what this login left without an answer before a reload, or in another tab. False if nothing of this login is stored. */
+	function recall(): boolean {
 		try {
-			const kept = browserStorage('local')?.getItem(ACCESS_KEY) ?? '[]', [by, ...entries] = JSON.parse(kept);
-			if (by === login && kept !== packed()) access = new Map(entries);
-		} catch {}
+			const kept = browserStorage('local')?.getItem(PLAYLIST_ACCESS_KEY) ?? '[]', [by, ...entries] = JSON.parse(kept);
+			if (by !== login) return false;
+			if (kept !== packed()) access = new Map(entries);
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	function note(id: string, said: boolean, sent: readonly boolean[]) {
-		recall();
+		// What this tab waits for was stored. If that is gone, the sign-in has ended, and a late answer must not store it again.
+		const ended = !recall() && access.size > 0;
 		const next = new Map(access);
 		if (sent.length) next.set(id, [said, ...sent]);
 		else next.delete(id);
 		access = next;
+		if (ended) return;
 		const storage = browserStorage('local');
 		try {
-			storage?.removeItem(ACCESS_KEY);
-			storage?.setItem(ACCESS_KEY, packed());
+			storage?.removeItem(PLAYLIST_ACCESS_KEY);
+			storage?.setItem(PLAYLIST_ACCESS_KEY, packed());
 		} catch {}
 	}
 

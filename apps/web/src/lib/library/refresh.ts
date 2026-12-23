@@ -44,7 +44,7 @@ export interface LibraryRefreshUpdate {
 
 export interface LibraryRefresherDeps {
 	sessionStorage: () => SnapshotStorage | null;
-	invalidateLibraryCache: () => void;
+	invalidateLibraryCache: (status?: number) => void;
 	onAccessRefused?: () => void;
 	onStateChange?: (state: LibraryRefreshState, update: LibraryRefreshUpdate) => void;
 	timeoutMs?: number;
@@ -365,7 +365,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			if (deps.onAccessRefused) deps.onAccessRefused();
 			else globalThis.window?.dispatchEvent?.(new Event(LIBRARY_ACCESS_REFUSED_EVENT));
 		}
-		if (status) deps.invalidateLibraryCache();
+		if (status) deps.invalidateLibraryCache(status);
 		else if (replaced) clearSnapshot(deps.sessionStorage());
 		if (!isCurrent()) return;
 		state.items = [];
