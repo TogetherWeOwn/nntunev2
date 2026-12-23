@@ -1,3 +1,4 @@
+import { SESSION_BINDING_HEADER } from '../auth-fence.js';
 import { ApiClient, ApiError, isNonEmptyString } from './client.js';
 
 export interface PlaylistFolder { id: string; name: string }
@@ -42,10 +43,11 @@ function toPlaylistDetail(value: unknown, status: number): PlaylistDetail {
 
 const PLAYLISTS = '/v1/me/playlists';
 const PLAYLIST_FOLDERS = '/v1/me/playlist-folders';
+const SESSION = '/v1/me/likes/session';
 export class PlaylistClient extends ApiClient {
-	private async playlistJson<T>(path: string, method: string, body?: unknown): Promise<T> {
-		return this.request<T>(path, body === undefined ? { method } : {
-			method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+	private async playlistJson<T>(path: string, method: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+		return this.request<T>(path, body === undefined ? { method, headers } : {
+			method, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body)
 		});
 	}
 
@@ -78,8 +80,9 @@ export class PlaylistClient extends ApiClient {
 		return rows as PlaylistSummary[];
 	}
 
-	async patchPlaylist(id: string, patch: PlaylistPatch): Promise<PlaylistSummary> {
-		const row = toPlaylist(await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}`, 'PATCH', patch));
+	/** `signIn` is the session binding of who sends it. The server refuses it with 412 if it goes out with the cookie of another sign-in. */
+	async patchPlaylist(id: string, patch: PlaylistPatch, signIn?: string): Promise<PlaylistSummary> {
+		const row = toPlaylist(await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}`, 'PATCH', patch, signIn ? { [SESSION_BINDING_HEADER]: signIn } : undefined));
 		if (!row) throw invalidPlaylists(200);
 		return row;
 	}
@@ -128,6 +131,14 @@ export class PlaylistClient extends ApiClient {
 
 	async deletePlaylistFolder(id: string): Promise<void> {
 		await this.playlistJson<unknown>(`${PLAYLIST_FOLDERS}/${encodeURIComponent(id)}`, 'DELETE');
+	}
+
+	/** True if the sign-in with this mark can change the playlists of this member no more: it has ended, or it was someone else's. `end` ends it first. */
+	async isSignInOver(mark: string, end = false): Promise<boolean> {
+		const headers = { [SESSION_BINDING_HEADER]: mark };
+		if (end) await this.playlistJson<unknown>(SESSION, 'DELETE', undefined, headers).catch(() => {});
+		const said = record(await this.get<unknown>(SESSION, headers));
+		return said?.ended === true || said?.same_member === false;
 	}
 
 	/** `signIn` is the session binding that the playlists belong to. The server refuses them with 412 if the request goes out with the cookie of another sign-in. */

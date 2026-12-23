@@ -1,10 +1,10 @@
-import { captureAuthFence, SESSION_BINDING_HEADER, type AccountSession } from '../auth-fence.js';
+import { captureAuthFence, KEEPS_UNSENT, SESSION_BINDING_HEADER, type AccountSession } from '../auth-fence.js';
 import { clearToasts } from '../shell/toasts.js';
 import { readSession, validBinding } from './session-verification.js';
 import {
 	clearSnapshot,
-	earlierSignIn,
 	establishVerifiedLibraryScope,
+	hasUnsent,
 	LIBRARY_AUTH_TRANSITION_KEY,
 	libraryScopeBinding,
 	loadSnapshot,
@@ -240,6 +240,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			if (!isCurrent()) return;
 			awaitingListing = true;
 			const fetchPromise = fetchFn('/api/library', {
+				headers: KEEPS_UNSENT,
 				credentials: 'include',
 				signal: controller.signal
 			});
@@ -314,7 +315,10 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			if (!label) return commit();
 			if (!fence) return void refuse();
 			const started = await runBeforeDeadline(fence, () => {
-				const result = Promise.race([readSession(controller.signal, fence, earlierSignIn(label)), timeout, aborted]);
+				const result = Promise.race([readSession(controller.signal, fence).then(async (named) => {
+					if (storage && named?.binding === label && hasUnsent()) await (await import('./scope.js')).lockUnsent(storage, fence, label);
+					return named;
+				}), timeout, aborted]);
 				void result.catch(() => {});
 				return { result };
 			});
@@ -322,7 +326,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			const named = await started.result;
 			const committed = await runBeforeDeadline(fence, () => {
 				if (named?.binding !== label) return refuse(true);
-				const unsettled = ownerInDoubt(storage), deviceScope = establishVerifiedLibraryScope(storage, label, named.earlier);
+				const unsettled = ownerInDoubt(storage), deviceScope = establishVerifiedLibraryScope(storage, label);
 				storageScope = scopeLibraryStorage(storage, fence);
 				verified = { binding: label, fence, storage: storageScope };
 				commit();

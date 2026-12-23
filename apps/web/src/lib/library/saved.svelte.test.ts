@@ -115,7 +115,7 @@ describe('saved items', () => {
 		expect(named()).toEqual(['mine']);
 	});
 
-	it('offers the playlists that waited for this sign-in next to its own, and none of another one or that another open tab holds', () => {
+	it('offers its own playlists, and none of another sign-in, that wait to be locked or that another tab holds', () => {
 		const list = (id: string, signIn: string, kind = 'waiting') => ({ kind, id, title: id, trackIds: [], signIn });
 		session.setItem(LIBRARY_SESSION_BINDING_KEY, JSON.stringify(['account-a', 'mine']));
 		local.setItem(LIBRARY_OWNER_KEY, 'g1 mine');
@@ -125,11 +125,10 @@ describe('saved items', () => {
 		local.setItem(`${LIBRARY_SAVED_KEY}.open-tab`, JSON.stringify([list('elsewhere', 'mine', 'playlist')]));
 		saved.reload();
 		const ids = () => saved.legacyPlaylists.map(({ id }) => id);
-		expect(ids()).toEqual(['own', 'waited']);
-		saved.dropLegacy(['own', 'waited', 'foreign']);
-		expect(ids()).toEqual([]);
-		expect(local.getItem(`${LIBRARY_SAVED_KEY}.closed-tab`)).toContain('foreign');
-		expect(local.getItem(`${LIBRARY_SAVED_KEY}.closed-tab`)).not.toMatch(/own|waited/);
+		expect(ids()).toEqual(['own']);
+		const others = () => ['closed-tab', 'open-tab'].map((tab) => local.getItem(`${LIBRARY_SAVED_KEY}.${tab}`)), before = others();
+		saved.dropLegacy(['own', 'waited', 'foreign', 'elsewhere']);
+		expect([ids(), others()]).toEqual([[], before]);
 	});
 
 	it.each([['has', true], ['does not have', false]])('names the sign-in of a playlist in a full storage by giving up albums that the server %s', async (_, has) => {

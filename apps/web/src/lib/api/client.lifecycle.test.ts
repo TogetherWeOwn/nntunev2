@@ -55,6 +55,15 @@ describe('component-scoped API cancellation', () => {
 		});
 	}
 
+	it.each([
+		['finishes a sign-in', (client: ApiClient) => client.finishMagicLink('fixture-token'), 'keeps-unsent'],
+		['only asks for a link', (client: ApiClient) => client.requestMagicLink('a@example.test'), null]
+	])('says that it keeps what was not sent when it %s', async (_, send, says) => {
+		const fetchFn = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => Response.json({ ok: true }));
+		await send(new ApiClient({ baseUrl: 'https://api.example.test', fetchFn }));
+		expect(fetchFn.mock.calls.map(([, init]) => new Headers(init?.headers).get('x-nntune-session-binding'))).toEqual([says]);
+	});
+
 	it('does not start a request from an already-abandoned client', async () => {
 		const scope = new AbortController();
 		scope.abort();

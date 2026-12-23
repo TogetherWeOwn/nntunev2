@@ -197,8 +197,8 @@ describe('HTTP refusal preserves cache and state semantics', () => {
 		expect(body.cancelSource).toHaveBeenCalledTimes(1);
 	});
 
-	it.each([[401, 'forgets'], [403, 'keeps']])('%i %s which playlists are uncertain or were opened, because only a 401 ends the sign-in', async (status, how) => {
-		const kept = { 'nntune.playlist.access.v1.change': '["mine",0,1,"login",0]', 'nntune.library.opened.v1.tab': '{"playlist:mine":1}' };
+	it.each([[401, 'forgets'], [403, 'keeps']])('%i %s which playlists were opened, because only a 401 ends the sign-in, and keeps which changes have no answer', async (status, how) => {
+		const kept = { 'nntune.playlist.access.v1.change': '["hash",0,1,"mark"]', 'nntune.library.opened.v1.tab': '{"playlist:mine":1}' };
 		const local = Object.assign(memoryStorage(), kept);
 		for (const [key, value] of Object.entries(kept)) local.setItem(key, value);
 		const tab = memoryStorage();
@@ -209,7 +209,7 @@ describe('HTTP refusal preserves cache and state semantics', () => {
 		const refresher = createLibraryRefresher({ sessionStorage: () => null, invalidateLibraryCache, timeoutMs: 60_000 });
 		refreshers.push(refresher);
 		await expectSettled(refresher.refresh(refusal(status).fetchFn));
-		expect(Object.keys(kept).map((key) => local.getItem(key))).toEqual(how === 'keeps' ? Object.values(kept) : [null, null]);
+		expect(Object.keys(kept).map((key) => local.getItem(key))).toEqual(how === 'keeps' ? Object.values(kept) : [Object.values(kept)[0], null]);
 		vi.unstubAllGlobals();
 	});
 

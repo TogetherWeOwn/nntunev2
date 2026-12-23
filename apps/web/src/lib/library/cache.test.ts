@@ -200,11 +200,10 @@ describe('storage access that itself throws', () => {
 		expect(broadcasts).toHaveLength(1);
 	});
 
-	it('invalidateLibraryCache forgets the playlists the last account opened in any tab, or left with an uncertain visibility', () => {
+	it('invalidateLibraryCache forgets the playlists the last account opened in any tab', () => {
 		const opened = ['this', 'another', 'closed'].map((tab) => `nntune.library.opened.v1.${tab}`);
 		const seed: Record<string, string> = {
-			...Object.fromEntries([...opened, 'unrelated'].map((key) => [key, 'private-list'])),
-			'nntune.playlist.access.v1': JSON.stringify([['private-list', [false, ['change', true]]]]), 'nntune.playlist.access.v1.change': JSON.stringify(['private-list', 0, 1, 'sign-in', 0])
+			...Object.fromEntries([...opened, 'unrelated'].map((key) => [key, 'private-list']))
 		};
 		const local = Object.assign(memoryStorage(seed), seed);
 		vi.stubGlobal('window', { sessionStorage: memoryStorage({ [LIBRARY_AUTH_CONTEXT_KEY]: 'this' }), localStorage: local });

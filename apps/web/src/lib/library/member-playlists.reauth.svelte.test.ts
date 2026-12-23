@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY, SESSION_BINDING_HEADER } from '../auth-fence.js';
-import { invalidateLibraryCache, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SAVED_KEY, PLAYLIST_ACCESS_KEY } from './cache.js';
+import { invalidateLibraryCache, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SAVED_KEY, UNSENT_KEY } from './cache.js';
+import { about } from './playlist-access.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 vi.mock('$app/navigation', () => ({ goto: async () => {} }));
 
@@ -18,17 +20,23 @@ function storage(): Storage {
 		removeItem(key: string) { delete (this as never as Record<string, string>)[key]; }
 	});
 }
+const ACCESS = 'nntune.playlist.access.v1.';
+const hash = (data: string | Buffer) => createHash('sha256').update(data).digest('base64url');
+/** What the browser keeps of a sign-in after it. */
+const markOf = (name: string) => hash(Buffer.from(name, 'base64url'));
 /** Stores a change of `id` to public without an answer, as another tab does. */
-function left(id: string, by = '?'.repeat(43), name = 'another tab') { local.setItem(`${PLAYLIST_ACCESS_KEY}.${name}`, JSON.stringify([id, 0, 1, by, 0])); }
-const changes = () => Object.keys(local).filter((key) => key.startsWith(PLAYLIST_ACCESS_KEY)).map((key) => local.getItem(key)!);
+function left(id: string, by: string) { local.setItem(`${ACCESS}another-tab`, JSON.stringify([about(id), 0, 1, markOf(by)])); }
+const changes = () => Object.keys(local).filter((key) => key.startsWith(ACCESS)).map((key) => local.getItem(key)!);
 /** Another tab has stored a change or its end. */
-const tell = (to: EventTarget = window) => to.dispatchEvent(Object.assign(new Event('storage'), { key: `${PLAYLIST_ACCESS_KEY}.another tab` }));
+const tell = (to: EventTarget = window) => to.dispatchEvent(Object.assign(new Event('storage'), { key: `${ACCESS}another-tab` }));
 type Member = 'A' | 'B';
 type SavedRow = { kind: string; id: string; title: string; pinned_at: number | null };
 type Row = { id: string; owner: Member; is_public: boolean };
 const UNSURE = 'Visibility unknown';
-let local: Storage, rows: Row[], signIn: { of: Member; name: string }, signIns: Map<string, Member>;
-let api: 'new' | 'today' | 'once' | 'down', lost: boolean, late: (() => void)[];
+let local: Storage, rows: Row[], signIn: { of: Member; name: string };
+/** Every sign-in by its mark, and the names of those that have ended. */
+let signIns: Map<string, { of: Member; name: string }>, ended: Set<string>;
+let api: 'new' | 'today' | 'down', lost: boolean, late: (() => void)[];
 /** Old playlists that the server was sent, by whom, and whether it takes them. */
 let sent: { by: Member; local_id: string; name: string; track_mbids: string[] }[], takes: boolean;
 /** The imported playlists of each member. The server keeps one of each `local_id`. */
@@ -41,19 +49,37 @@ let arrives: ((request: string) => (() => void) | void) | undefined;
 let held: Promise<void> | undefined;
 
 const view = ({ id, is_public }: Row) => ({ id, name: id, description: '', is_public, folder_id: null, track_count: 0, cover_url: null, updated_at: 1 });
-/** Every change reaches the server only when `late` runs. Its reply is lost at once, or still to come. */
+/** Every change of visibility reaches the server only when `late` runs, and is refused if its sign-in has ended by then. Its reply is lost at once, or still to come. */
 async function server(url: string, { method = 'GET', headers, body }: RequestInit): Promise<Response> {
 	const path = url.replace('https://api.example.test', ''), leaves = arrives?.(`${method} ${path}`);
 	try { return await answer(path, method, headers, body); } finally { leaves?.(); }
 }
+/** Work that the real crypto has under way. Everything else that a page waits for here takes no time. */
+let working = 0;
+const { subtle } = crypto;
+const crypt = {
+	randomUUID: crypto.randomUUID.bind(crypto), getRandomValues: crypto.getRandomValues.bind(crypto),
+	subtle: new Proxy(subtle, { get: (_, name: 'digest') => async (...ask: Parameters<typeof subtle.digest>) => { working++; try { return await subtle[name](...ask); } finally { setTimeout(() => working--); } } })
+};
+/** Lets every page do what it is doing until it has nothing left to do. */
+async function idle() { for (let still = 0; still < 3; ) { await new Promise((resolve) => setTimeout(resolve)); still = working ? 0 : still + 1; } }
 async function answer(path: string, method: string, headers: HeadersInit | undefined, body: BodyInit | null | undefined): Promise<Response> {
 	const { of, name } = signIn, id = path.match(/^\/v1\/me\/playlists\/(\w+)$/)?.[1];
 	if (path === '/v1/me/likes/session') {
-		const earlier = new Headers(headers).get(SESSION_BINDING_HEADER);
+		const asks = new Headers(headers).get(SESSION_BINDING_HEADER), earlier = signIns.get(asks ?? ''), theirs = earlier?.of === of;
 		if (api === 'down') return Response.json({}, { status: 503 });
-		const same = earlier && api !== 'today' && { same_member: signIns.get(earlier) === of };
-		if (api === 'once') api = 'down';
-		return Response.json({ session_binding: name, ...same });
+		if (method === 'DELETE') {
+			if (api === 'today' || !theirs || earlier.name === name) return Response.json({}, { status: 404 });
+			ended.add(earlier.name);
+			return Response.json({ ended: true });
+		}
+		return Response.json({ session_binding: name, ...(asks && api === 'new' && { same_member: theirs, ended: theirs && ended.has(earlier.name) }) });
+	}
+	if (path === '/v1/me/playlists/import/key') {
+		const { sign_in, nonce = `1.${crypto.randomUUID()}`, ...ask } = JSON.parse(body as string);
+		if (api !== 'new') return Response.json({}, { status: 404 });
+		if (body!.toString().includes('nonce') && signIns.get(sign_in)?.of !== of) return Response.json({}, { status: 403 });
+		return Response.json({ nonce, key: hash(`${sign_in} ${nonce}`), ...ask });
 	}
 	if (path === '/v1/me/playlists/import') {
 		const { session_binding, playlists } = JSON.parse(body as string);
@@ -86,8 +112,9 @@ async function answer(path: string, method: string, headers: HeadersInit | undef
 		return Response.json(row);
 	}
 	const row = rows.find((row) => row.id === id && row.owner === of);
-	if (method === 'PATCH') return new Promise((resolve, reject) => {
-		late.push(() => resolve(Response.json(view(Object.assign(row!, JSON.parse(body as string))))));
+	const names = new Headers(headers).get(SESSION_BINDING_HEADER);
+	if (method === 'PATCH') return names && names !== name ? Response.json({}, { status: 412 }) : !row ? Response.json({}, { status: 404 }) : new Promise((resolve, reject) => {
+		late.push(() => resolve(ended.has(name) ? Response.json({}, { status: 401 }) : Response.json(view(Object.assign(row, JSON.parse(body as string))))));
 		if (lost) reject(new TypeError('Failed to fetch'));
 	});
 	if (id) return row ? Response.json({ ...view(row), track_mbids: [] }) : Response.json({}, { status: 404 });
@@ -111,6 +138,7 @@ async function open(session = storage()) {
 	vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: local, sessionStorage: (tab = session) }));
 	vi.stubGlobal('sessionStorage', session);
 	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	await Promise.all([import('./scope.js'), import('./saved-account.js')]);
 	await store.load();
 	return store;
 }
@@ -126,7 +154,7 @@ const says = (store: Store, id = 'mix') => { const row = store.get(id); return r
 const stored = () => JSON.stringify([local, tab]);
 const named = (of: Member) => {
 	const name = `${String.fromCharCode(97 + signIns.size).repeat(42)}A`;
-	signIns.set(name, of);
+	signIns.set(markOf(name), { of, name });
 	return { of, name };
 };
 /** Without `finished`, only the cookie arrives, and the page that asked for it never runs again. */
@@ -134,7 +162,12 @@ async function signsIn(of: Member, finished = true) {
 	local.setItem(AUTH_GENERATION_KEY, crypto.randomUUID());
 	signIn = named(of);
 	window.dispatchEvent(Object.assign(new Event('storage'), { key: AUTH_GENERATION_KEY }));
-	if (finished) await invalidateLibraryCache('sign-in');
+	if (finished) await invalidateLibraryCache();
+}
+/** This ends the sign-in, and no other one of the same member. */
+async function signsOut(status?: number) {
+	ended.add(signIn.name);
+	await invalidateLibraryCache(status);
 }
 /** A asks for Make public and gets no answer. */
 async function unanswered(how = 'the reply is lost') {
@@ -150,15 +183,16 @@ async function unanswered(how = 'the reply is lost') {
 beforeEach(() => {
 	[most, refused, local] = [Infinity, undefined, storage()];
 	rows = [{ id: 'mix', owner: 'A', is_public: false }, { id: 'road', owner: 'A', is_public: false }, { id: 'theirs', owner: 'B', is_public: false }];
-	[signIns, api, lost, late] = [new Map(), 'new', true, []];
+	[signIns, ended, api, lost, late] = [new Map(), new Set(), 'new', true, []];
 	[sent, takes, held] = [[], true, undefined];
 	[kept, library, answers, arrives] = [[], [], [], undefined];
 	signIn = named('A');
 	vi.stubGlobal('caches', { keys: async () => [] });
 	vi.stubGlobal('navigator', { locks: { request: async (name: string, options: LockOptions | LockGrantedCallback<unknown>, work = options as LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) } });
 	vi.stubGlobal('fetch', server);
+	vi.stubGlobal('crypto', crypt);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(async () => { await idle(); vi.unstubAllGlobals(); });
 
 const WAYS = ['the reply is lost', 'the reply is still to come'].flatMap((how) => [true, false].flatMap((finished) => ['the open tab', 'a new tab'].map((where) => ({
 	how, finished, where, when: finished ? 'a sign-in' : 'a sign-in whose own page is gone'
@@ -184,19 +218,23 @@ it.each(WAYS)('leaves nothing of it in $where after $when of another member, whe
 	else await store.load();
 	expect(store.playlists.map(({ id }) => id)).toEqual(['theirs']);
 	expect(says(store, 'theirs')).toBe('Private');
-	expect(stored()).not.toMatch(/mix/);
-	expect(stored()).not.toContain(was);
+	await idle();
+	expect(stored()).not.toMatch(new RegExp(`mix|${was}`));
 });
 
-it('says so for every playlist while the server cannot name the sign-in, then only for the one it is about', async () => {
+it('says so for that playlist alone, also while the server cannot name the sign-in', async () => {
 	await unanswered();
 	await signsIn('A');
 	api = 'down';
 	const store = await open();
-	expect([says(store), says(store, 'road')]).toEqual([UNSURE, UNSURE]);
-	api = 'new';
-	await store.read('road');
 	expect([says(store), says(store, 'road')]).toEqual([UNSURE, 'Private']);
+});
+
+it('sends no change while the server cannot name the sign-in, because nobody could tell later what became of it', async () => {
+	const store = await open();
+	api = 'down';
+	expect(await store.update('mix', { is_public: true })).toBe(false);
+	expect([late, changes(), says(store)]).toEqual([[], [], 'Private']);
 });
 
 it('leaves nothing for another member who signs in while the server could name neither', async () => {
@@ -212,7 +250,7 @@ it('leaves nothing for another member who signs in while the server could name n
 	expect(stored()).not.toMatch(/mix/);
 });
 
-it('keeps the doubts of two sign-ins in a row, and warns that one could still undo Make private', async () => {
+it('keeps the doubts of two sign-ins in a row, and ends the one that could undo Make private before that is sent', async () => {
 	await unanswered();
 	await signsIn('A');
 	let store = await open();
@@ -225,30 +263,27 @@ it('keeps the doubts of two sign-ins in a row, and warns that one could still un
 	await vi.waitFor(() => expect(late).toHaveLength(3));
 	late[2]!();
 	expect(await made).toBe(true);
+	expect([says(store), says(store, 'road')]).toEqual(['Private', UNSURE]);
+	late[0]!();
+	await store.read('mix');
+	expect([says(store), rows[0]!.is_public]).toEqual(['Private', false]);
+});
+
+it('warns that an earlier change could still undo Make private when its sign-in cannot be ended', async () => {
+	await unanswered();
+	await signsIn('A');
+	api = 'today';
+	const store = await open();
+	lost = false;
+	const made = store.update('mix', { is_public: false });
+	await vi.waitFor(() => expect(late).toHaveLength(2));
+	late[1]!();
+	expect(await made).toBe(true);
 	expect(says(store)).toBe(UNSURE);
 	expect((await import('../shell/toasts.js')).readToasts().at(-1)?.message).toBe('That change was saved, but an earlier one could still undo it.');
 	late[0]!();
 	await store.read('mix');
 	expect(says(store)).toBe('Public');
-});
-
-it.each(['A', 'B'] as const)('keeps a change of A that the server was not asked about apart when one of %s lands', async (who) => {
-	const own = who === 'A' ? 'mix' : 'theirs', [first, second] = [named(who).name, named('A').name];
-	await open();
-	await signsIn(who);
-	left(own, first, 'one');
-	left('road', second, 'two');
-	api = 'once';
-	const store = await open();
-	expect(says(store, own)).toBe(UNSURE);
-	rows.find(({ id }) => id === own)!.is_public = true;
-	await store.read(own);
-	expect(changes()).toEqual([JSON.stringify(['road', 0, 1, second, 0])]);
-	api = 'new';
-	await store.read(own);
-	expect(says(store, own)).toBe('Public');
-	if (who === 'A') expect(says(store, 'road')).toBe(UNSURE);
-	else expect(stored()).not.toMatch(/road/);
 });
 
 it('knows whose it is by the entry alone, when a clean-up was cut off after it had removed the owner', async () => {
@@ -258,7 +293,7 @@ it('knows whose it is by the entry alone, when a clean-up was cut off after it h
 	expect(says(await open())).toBe(UNSURE);
 });
 
-it('takes it over when Home names the sign-in first', async () => {
+it('keeps it when Home names the next sign-in first', async () => {
 	await unanswered();
 	await signsIn('A');
 	vi.stubGlobal('sessionStorage', Object.assign(window, { sessionStorage: (tab = storage()) }).sessionStorage);
@@ -268,20 +303,28 @@ it('takes it over when Home names the sign-in first', async () => {
 	home.dispose();
 	api = 'down';
 	expect(says(await open(tab))).toBe(UNSURE);
-	expect(stored()).not.toContain([...signIns.keys()][0]);
 });
 
-it.each([['a sign-out', undefined], ['a 401', 401]])('leaves nothing after %s, also of what waits', async (_, why) => {
-	for (const waits of [false, true]) {
-		await unanswered();
-		if (waits) await signsIn('A');
-		expect(stored()).toMatch(/mix/);
-		await invalidateLibraryCache(why);
-		expect(stored()).not.toMatch(/mix/);
-	}
+it.each([['a sign-out', undefined], ['a 401', 401]])('says nothing of the playlist or of who changed it after %s', async (_, why) => {
+	await unanswered();
+	const { name } = signIn;
+	await signsOut(why);
+	expect(changes()).toHaveLength(1);
+	expect(stored()).not.toMatch(new RegExp(`mix|${name}`));
 });
 
-it.each(['A', 'B'] as const)('goes by the list of playlists when the API does not say whose the earlier sign-in was and %s signs in', async (who) => {
+it.each(['has ended', 'was ended by a sign-out'])('is certain again as soon as the server says that the sign-in which sent it %s, and what comes later changes nothing', async (how) => {
+	await unanswered();
+	if (how === 'has ended') ended.add(signIn.name);
+	else await signsOut();
+	await signsIn('A');
+	const store = await open();
+	expect([says(store), changes()]).toEqual(['Private', []]);
+	late[0]!();
+	expect(says(await open())).toBe('Private');
+});
+
+it.each(['A', 'B'] as const)('shows it to A alone when the API does not say whose the earlier sign-in was and %s signs in', async (who) => {
 	await unanswered();
 	api = 'today';
 	await signsIn(who);
@@ -292,22 +335,7 @@ it.each(['A', 'B'] as const)('goes by the list of playlists when the API does no
 	expect((await import('./cache.js')).ownerInDoubt()).toBe(false);
 });
 
-/** How A's change came to be stored without the name of the sign-in, or with it. */
-const STORED: Record<string, () => Promise<unknown>> = {
-	'with the name of the sign-in': unanswered,
-	'while the server could not name the sign-in, which it did later': async () => {
-		api = 'down';
-		await unanswered();
-		api = 'new';
-		await openNamed();
-	},
-	'by the version before': async () => {
-		await unanswered();
-		Object.keys(local).filter((key) => key.startsWith(PLAYLIST_ACCESS_KEY)).forEach((key) => local.removeItem(key));
-		local.setItem(PLAYLIST_ACCESS_KEY, `[["mix",[false,["${crypto.randomUUID()}",true]]]]`);
-	}
-};
-const FULL = Object.keys(STORED).flatMap((how) => [0, 45, 46, 200].flatMap((free) => [true, false].map((finished) => ({ how, free, finished, when: finished ? 'a sign-in' : 'a sign-in whose own page is gone' }))));
+const FULL = [0, 45, 46, 200].flatMap((free) => [true, false].map((finished) => ({ free, finished, when: finished ? 'a sign-in' : 'a sign-in whose own page is gone' })));
 
 /** B sees only B's playlist, and nothing of A is stored: at once, after B changes something, and in a new tab after that. */
 async function nothingOfA() {
@@ -323,67 +351,38 @@ async function nothingOfA() {
 	expect(stored()).not.toMatch(/mix/);
 }
 
-it.each(FULL)('gives another member nothing after $when with $free characters free, when a change was stored $how', async ({ how, free, finished }) => {
-	await STORED[how]!();
+it.each(FULL)('gives another member nothing after $when with $free characters free', async ({ free, finished }) => {
+	await unanswered();
 	most = size(local) + free;
 	await signsIn('B', finished);
 	await nothingOfA();
 });
 
-it.each(FULL)('keeps the doubt of the same member after $when with $free characters free, when a change was stored $how', async ({ how, free, finished }) => {
-	await STORED[how]!();
+it.each(FULL)('keeps the doubt of the same member after $when with $free characters free', async ({ free, finished }) => {
+	await unanswered();
 	most = size(local) + free;
 	await signsIn('A', finished);
 	const store = await open();
-	if (how === 'by the version before' && !free) {
-		// That version left no place for a name. Until one fits, nobody can tell this change from one of another account.
-		expect([says(store), says(store, 'road')]).toEqual([UNSURE, UNSURE]);
-		most = Infinity;
-		await store.read('road');
-	}
 	expect([says(store), says(store, 'road')]).toEqual([UNSURE, 'Private']);
 	late[0]!();
 	await store.read('mix');
 	expect(says(store)).toBe('Public');
 });
 
-it('gives another member nothing when only the cookie arrives of a sign-in that A changed something in, and the server could name neither until then', async () => {
-	await open();
-	local.setItem(AUTH_GENERATION_KEY, crypto.randomUUID());
-	local.removeItem(LIBRARY_OWNER_KEY);
-	api = 'down';
-	await unanswered();
-	[signIn, api] = [named('B'), 'new'];
-	await nothingOfA();
-});
-
-it('removes what a tab of the account before stores late, also while another member has the library open', async () => {
+it('shows another member nothing of a change that a tab of the account before stores late', async () => {
 	await openNamed();
+	const { name } = signIn;
 	await signsIn('B');
 	const store = await openNamed();
-	left('mix');
+	left('mix', name);
 	tell();
-	await vi.waitFor(() => expect(stored()).not.toMatch(/mix/));
+	await store.read('theirs');
 	expect(says(store, 'theirs')).toBe('Private');
 	await nothingOfA();
 });
 
-it.each(['A', 'B'] as const)('stays safe when the browser refuses to store whose the change is and %s signs in', async (who) => {
-	await unanswered();
-	await signsIn(who);
-	refused = PLAYLIST_ACCESS_KEY;
-	if (who === 'B') return nothingOfA();
-	const store = await open();
-	expect([says(store), says(store, 'road')]).toEqual([UNSURE, UNSURE]);
-	expect(await store.update('road', { is_public: true })).toBe(false);
-	expect(late).toHaveLength(1);
-	refused = undefined;
-	await store.read('road');
-	expect([says(store), says(store, 'road')]).toEqual([UNSURE, 'Private']);
-});
-
 it('says so in the tab that made a change it could not store, and gives another member nothing of it', async () => {
-	await open();
+	await openNamed();
 	most = size(local);
 	await unanswered();
 	await signsIn('B');
@@ -395,18 +394,11 @@ it('keeps the earlier change at whatever write a tab dies while it stores the ne
 	methods.setItem = function (...write: [string, string]) { setItem.apply(this, write); moments.push({ ...this }); };
 	methods.removeItem = function (key: string) { removeItem.call(this, key); moments.push({ ...this }); };
 	await store.update('road', { is_public: true });
-	expect(JSON.stringify(moments.at(-1))).toMatch(/mix.*road/);
+	expect(JSON.stringify(moments.at(-1))).toMatch(new RegExp(`${about('mix')}.*${about('road')}`));
 	for (const left of moments) {
 		local = Object.assign(storage(), left);
 		expect(says(await open())).toBe(UNSURE);
 	}
-});
-
-it('forgets a change to a playlist that is gone', async () => {
-	await unanswered();
-	rows = rows.filter(({ id }) => id !== 'mix');
-	await open();
-	expect(stored()).not.toMatch(/mix/);
 });
 
 const track = (letter: string) => `${letter.repeat(8)}-0000-4000-8000-000000000000`;
@@ -417,7 +409,7 @@ const SENT = { local_id: 'old', name: 'Old of A', track_mbids: ['c', 'a', 'b'].m
 async function offered() {
 	const { saved } = await import('./saved.svelte.js');
 	await saved.settled();
-	await new Promise((resolve) => setTimeout(resolve));
+	await idle();
 	return saved.legacyPlaylists.map(({ id, title, trackIds }) => ({ id, title, trackIds }));
 }
 /** A has an old playlist that the server did not take. If the upload is lost, this browser does not know that. */
@@ -436,62 +428,153 @@ const UNSENT = [0, 1, 100, 300, 5000].flatMap((free) => ['the open tab', 'a new 
 	free, where, finished, when: finished ? 'a sign-in' : 'a sign-in whose own page is gone'
 }))));
 
+const locked = () => Object.keys(local).filter((key) => key.startsWith(UNSENT_KEY));
+/** Nothing of an old playlist is left in this browser, locked or not. */
+const gone = () => offered().then(() => expect([locked(), stored()]).toEqual([[], expect.not.stringMatching(/of A/)]));
+
 it.each(UNSENT.flatMap((way) => [false, true].map((loses) => ({ ...way, loses, it: loses ? 'was lost on its way' : 'was not taken' }))))('keeps an old playlist that $it for the same member in $where after $when with $free characters free, and sends it once', async ({ free, where, finished, loses }) => {
 	await unsent(loses);
 	most = size(local) + free;
 	await signsIn('A', finished);
-	await open(where === 'a new tab' ? undefined : tab);
-	const kept = [{ id: OLD.id, title: OLD.title, trackIds: OLD.trackIds }];
-	expect(await offered()).toEqual(kept);
-	await open();
-	expect(await offered()).toEqual(kept);
-	expect(stored()).not.toMatch(/Album of A/);
+	for (const session of [where === 'a new tab' ? undefined : tab, undefined]) {
+		await open(session);
+		await offered();
+		expect(stored()).not.toMatch(/Album of A/);
+		expect(locked().length).toBeGreaterThan(0);
+	}
 	[sent, takes, arrives] = [[], true, undefined];
 	await open();
-	await vi.waitFor(() => expect(stored()).not.toMatch(/Old of A/));
+	await gone();
 	expect(sent).toEqual([{ by: 'A', ...SENT }]);
 	await open();
-	expect(await offered()).toEqual([]);
+	await offered();
 	expect(sent).toHaveLength(1);
 });
 
-it.each(UNSENT)('gives another member no old playlist in $where after $when with $free characters free', async ({ free, where, finished }) => {
+it.each(UNSENT)('keeps an old playlist from another member in $where after $when with $free characters free, and sends it once when its own is back', async ({ free, where, finished }) => {
 	await unsent();
 	most = size(local) + free;
 	await signsIn('B', finished);
 	takes = true;
-	await open(where === 'a new tab' ? undefined : tab);
-	expect(await offered()).toEqual([]);
-	expect(stored()).not.toMatch(/of A/);
+	for (const session of [where === 'a new tab' ? undefined : tab, undefined]) {
+		await open(session);
+		expect(await offered()).toEqual([]);
+		expect(stored()).not.toMatch(/of A/);
+	}
+	expect(sent).toEqual([]);
 	await signsIn('A', finished);
 	await open();
-	expect(await offered()).toEqual([]);
-	expect(sent).toEqual([]);
-});
-
-it('keeps an old playlist out of sight while the storage has no room to name the next sign-in, and sends it once when it has', async () => {
-	await unsent();
-	most = size(local);
-	await signsIn('A');
-	local.setItem('other', 'x'.repeat(most - size(local) - 'other'.length));
-	await open();
-	expect(await offered()).toEqual([]);
-	expect(stored()).toMatch(/Old of A/);
-	[most, takes] = [Infinity, true];
-	await open();
-	await vi.waitFor(() => expect(stored()).not.toMatch(/Old of A/));
+	await gone();
 	expect(sent).toEqual([{ by: 'A', ...SENT }]);
 });
 
-it.each(['A', 'B'] as const)('keeps an old playlist for the same member only when it waits through two sign-ins in a full storage, and %s is the second', async (who) => {
+it.each([['signs out', undefined], ['is signed out by the server', 401]])('keeps an old playlist when A %s, from B who comes next too, and sends it once when A is back', async (_, status) => {
+	await unsent();
+	await signsOut(status);
+	takes = true;
+	for (const of of ['B', 'A'] as const) {
+		expect(stored()).not.toContain('Album of A');
+		await signsIn(of);
+		await open();
+		await (of === 'A' ? gone() : offered());
+		expect([sent, stored()]).toEqual([of === 'A' ? [{ by: 'A', ...SENT }] : [], expect.not.stringMatching(/of A/)]);
+	}
+});
+
+it.each(['A', 'B'] as const)('keeps it through two sign-ins that nobody looked at in a full storage, and %s is the second', async (who) => {
 	await unsent();
 	most = size(local);
 	await signsIn('A');
 	await signsIn(who);
 	takes = true;
 	await open();
-	await vi.waitFor(() => expect(stored()).not.toMatch(/of A/));
-	expect(sent).toEqual(who === 'A' ? [{ by: 'A', ...SENT }] : []);
+	if (who === 'B') {
+		await offered();
+		expect([sent, stored()]).toEqual([[], expect.not.stringMatching(/of A/)]);
+		await signsIn('A');
+		await open();
+	}
+	await gone();
+	expect(sent).toEqual([{ by: 'A', ...SENT }]);
+});
+
+it('has the playlist, readable or locked, at whatever write a tab dies while it locks it', async () => {
+	await openNamed();
+	local.setItem(`${LIBRARY_SAVED_KEY}.${tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)}`, JSON.stringify([OLD]));
+	local.removeItem(LIBRARY_OWNER_KEY);
+	takes = false;
+	const session = { ...tab }, moments: Record<string, string>[] = [], methods = Object.getPrototypeOf(local), { setItem, removeItem } = methods;
+	methods.setItem = function (...write: [string, string]) { setItem.apply(this, write); moments.push({ ...this }); };
+	methods.removeItem = function (key: string) { removeItem.call(this, key); moments.push({ ...this }); };
+	await open(tab);
+	await offered();
+	expect(sent).toHaveLength(1);
+	await signsIn('B', false);
+	await open();
+	await offered();
+	[takes, sent] = [true, []];
+	expect(moments.length).toBeGreaterThan(5);
+	for (const left of moments) {
+		[kept, local] = [[], Object.assign(storage(), left)];
+		await signsIn('A', false);
+		await open(Object.assign(storage(), session));
+		await offered();
+		expect(kept).toEqual([{ of: 'A', local_id: 'old', track_mbids: SENT.track_mbids }]);
+	}
+});
+
+/** What a page of the version before leaves in a tab: it knows no names, and writes what the server has for whoever is signed in. */
+const before = (title: string, session = tab) => local.setItem(`${LIBRARY_SAVED_KEY}.${session.getItem(LIBRARY_AUTH_CONTEXT_KEY)}`, JSON.stringify([{ ...OLD, id: title, title }]));
+
+it.each(['this tab', 'another tab'])('sends an old playlist of the version before for the member of its tab alone when %s finds it first, after B', async (which) => {
+	await openNamed();
+	const own = tab;
+	before('Mix of A');
+	local.removeItem(LIBRARY_OWNER_KEY);
+	await signsIn('B', false);
+	await open(which === 'this tab' ? own : undefined);
+	await offered();
+	expect([sent, stored()]).toEqual([[], expect.not.stringMatching(/Mix of A/)]);
+	await open(own);
+	await signsIn('A');
+	await open(own);
+	await gone();
+	expect(sent).toEqual([{ by: 'A', ...SENT, local_id: 'Mix of A', name: 'Mix of A' }]);
+});
+
+it.each(['this tab', 'another tab', 'a tab of B', 'this tab, after the page of a sign-in has cleaned up'])('takes nothing that a page of the version before left in a tab of A since B signed in for one of A, when %s finds it first', async (which) => {
+	await openNamed();
+	const own = tab;
+	if (which.endsWith('cleaned up')) await open();
+	await signsIn('B', which.endsWith('cleaned up'));
+	if (which === 'a tab of B') await openNamed();
+	before('Mix of B', own);
+	if (which === 'a tab of B') await open().then(offered);
+	await signsIn('A', false);
+	for (const session of which.startsWith('this tab') ? [own, undefined] : [undefined, own]) {
+		await open(session);
+		await offered();
+	}
+	expect([sent, stored()]).toEqual([[], expect.not.stringMatching(/Mix of B/)]);
+});
+
+it('leaves the storage to nobody else while an old playlist of A cannot be locked, and A gets it once it can', async () => {
+	await openNamed();
+	const own = tab;
+	before('Mix of A');
+	local.removeItem(LIBRARY_OWNER_KEY);
+	await signsIn('B', false);
+	refused = UNSENT_KEY;
+	const store = await open();
+	expect([await offered(), store.playlists.map(({ id }) => id), local.getItem(LIBRARY_OWNER_KEY)]).toEqual([[], ['theirs'], null]);
+	refused = undefined;
+	await open();
+	await offered();
+	expect([sent, stored()]).toEqual([[], expect.not.stringMatching(/Mix of A/)]);
+	await signsIn('A', false);
+	await open(own);
+	await gone();
+	expect(sent).toEqual([{ by: 'A', ...SENT, local_id: 'Mix of A', name: 'Mix of A' }]);
 });
 
 /** Another tab of the same browser, open next to this one. What the first one stores reaches this one's storage at once, and its event only when `hears` runs. */
@@ -526,7 +609,7 @@ it.each([true, false].flatMap((heard) => [true, false].map((reads) => ({ heard, 
 		await other.loaded;
 		if (heard) expect(says(other.store, 'made')).toBe(UNSURE);
 		expect([undefined, UNSURE]).toContain(says(other.store, 'made'));
-		expect(changes().join()).toMatch(/made/);
+		expect(changes().join()).toContain(about('made'));
 		await store.read('road');
 		expect(says(store, 'made')).toBe(UNSURE);
 		expect(says(await open(), 'made')).toBe(UNSURE);
@@ -591,7 +674,7 @@ const COMES: Record<string, (of: Member) => unknown> = {
 	'a sign-in': signsIn, 'a sign-in whose own page is gone': (of) => signsIn(of, false), 'only a cookie': (of) => (signIn = named(of))
 };
 const LEAVES: Record<string, () => unknown> = {
-	'stays signed in': () => {}, 'signs out': () => invalidateLibraryCache(), 'is signed out by the server': () => invalidateLibraryCache(401)
+	'stays signed in': () => {}, 'signs out': () => signsOut(), 'is signed out by the server': () => signsOut(401)
 };
 const BACK = Object.keys(COMES).flatMap((how) => Object.keys(LEAVES).flatMap((leaves) => [0, 200].map((free) => ({ how, leaves, free }))));
 
@@ -600,12 +683,12 @@ it.each(BACK)('doubts a change of A again when A is back after B, who comes with
 	const { name } = signIn;
 	most = size(local) + free;
 	await COMES[how]!('B');
-	let store = await open();
+	let store = await openNamed();
 	expect([store.playlists.map(({ id }) => id), says(store, 'theirs')]).toEqual([['theirs'], 'Private']);
 	expect(stored()).not.toMatch(new RegExp(`mix|${name}`));
 	await LEAVES[leaves]!();
 	await COMES[how]!('A');
-	store = await open();
+	store = await openNamed();
 	expect([says(store), says(store, 'road')]).toEqual([UNSURE, 'Private']);
 	expect((await import('./cache.js')).ownerInDoubt()).toBe(false);
 	late[0]!();
@@ -632,41 +715,19 @@ it.each(['A', 'B'] as const)('doubts it again after A, back after a sign-in of %
 	await open();
 	await signsIn('A');
 	expect(says(await open())).toBe(UNSURE);
-	await invalidateLibraryCache();
+	await signsOut();
 	expect(stored()).not.toMatch(/mix/);
 	await signsIn('A');
 	const store = await open();
 	expect([says(store), says(store, 'road')]).toEqual([UNSURE, 'Private']);
 });
 
-it.each(['signs out', 'is signed out by the server'])('does not store an earlier change again when the answer to a later one comes after A %s', async (leaves) => {
-	const store = await unanswered();
-	lost = false;
-	const made = store.update('mix', { is_public: false });
-	await vi.waitFor(() => expect(late).toHaveLength(2));
-	await LEAVES[leaves]!();
-	late[1]!();
-	await made;
-	expect(stored()).not.toMatch(/mix/);
-});
-
-it('keeps a change apart from a key with a longer name and from an entry that nobody can read', async () => {
-	const other = `${PLAYLIST_ACCESS_KEY}0`;
-	local.setItem(other, 'not an entry');
-	local.setItem(`${PLAYLIST_ACCESS_KEY}.broken`, '{');
+it('is not kept from it by an entry that nobody can read', async () => {
+	local.setItem(`${ACCESS}broken`, '{');
 	await unanswered();
 	expect(says(await open())).toBe(UNSURE);
 	await signsIn('B');
-	const store = await open();
-	expect([says(store, 'theirs'), stored()]).toEqual(['Private', expect.not.stringMatching(/mix/)]);
-	await invalidateLibraryCache();
-	expect([local.getItem(other), Object.keys(local).includes(`${PLAYLIST_ACCESS_KEY}.broken`)]).toEqual(['not an entry', false]);
-});
-
-it('knows what became of a change once the one who sent it has signed out', async () => {
-	await unanswered();
-	await invalidateLibraryCache();
-	expect(changes()).toEqual([]);
+	expect(says(await open(), 'theirs')).toBe('Private');
 });
 
 it('doubts it from every list while the server names nobody', async () => {
@@ -678,26 +739,40 @@ it('doubts it from every list while the server names nobody', async () => {
 	for (const session of [undefined, undefined, tab]) expect(says(await open(session))).toBe(UNSURE);
 });
 
-it('doubts it from the page of that playlist too, and forgets it after a day', async () => {
+it('doubts it for as long as the server does not say that its sign-in is over, however long that takes', async () => {
 	await unanswered();
+	const { name } = signIn;
 	await signsIn('B');
 	await openElsewhere();
 	const left = { ...local }, time = Date.now();
-	for (const hours of [23, 25]) {
+	for (const hours of [23, 25, 720]) {
 		local = Object.assign(storage(), left);
 		await signsIn('A');
 		vi.spyOn(Date, 'now').mockReturnValue(time + hours * 3_600_000);
-		vi.resetModules();
-		vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: local, sessionStorage: (tab = storage()) }));
-		vi.stubGlobal('sessionStorage', tab);
-		const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
-		await (await import('./scope.js')).ensureLibraryScope();
+		const store = await open();
 		await store.read('mix');
-		expect([says(store), changes().length]).toEqual(hours < 24 ? [UNSURE, 1] : ['Private', 0]);
-		// The saved library is hidden while it is in doubt whose it is.
-		expect((await import('./cache.js')).ownerInDoubt()).toBe(false);
+		expect(says(store)).toBe(UNSURE);
 		vi.restoreAllMocks();
 	}
+	ended.add(name);
+	expect(says(await open())).toBe('Private');
+});
+
+it('asks again by itself until the change has landed or is over', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+	try {
+		for (const end of ['lands', 'is over']) {
+			signIn = named('A');
+			rows[0]!.is_public = false;
+			const store = await unanswered(), { name } = signIn;
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(says(store)).toBe(UNSURE);
+			if (end === 'lands') late.at(-1)!();
+			else ended.add(name);
+			await vi.advanceTimersByTimeAsync(300_000);
+			expect([says(store), changes()]).toEqual([end === 'lands' ? 'Public' : 'Private', []]);
+		}
+	} finally { vi.useRealTimers(); }
 });
 
 it('keeps the changes of two members apart while they take turns', async () => {
@@ -707,16 +782,8 @@ it('keeps the changes of two members apart while they take turns', async () => {
 		const store = await open();
 		if (late.length === 1) await store.update('theirs', { is_public: true });
 		expect(store.playlists.filter(({ pending }) => pending).map(({ id }) => id)).toEqual([mine]);
-		expect(stored()).not.toMatch(who === 'A' ? /theirs/ : /mix/);
 	}
 });
-
-/** Every entry that a tab stores from now on. */
-function writes() {
-	const { setItem } = Object.getPrototypeOf(local), entries: unknown[][] = [];
-	Object.getPrototypeOf(local).setItem = function (key: string, value: string) { if (key.startsWith(PLAYLIST_ACCESS_KEY)) entries.push(JSON.parse(value)); setItem.call(this, key, value); };
-	return entries;
-}
 
 /** The cookie of B arrives, and nothing else in the browser says so. */
 const onlyCookie = () => (signIn = named('B'));
@@ -731,59 +798,21 @@ it.each([true, false])('gives B nothing of A in a tab that A left when only the 
 	lost = true;
 	await store.update('theirs', { is_public: true });
 	expect(says(store, 'theirs')).toBe(UNSURE);
-	const { name } = signIn;
-	expect(stored()).toContain(name);
 	await signsIn('B');
 	expect(says(await open(), 'theirs')).toBe(UNSURE);
-	expect(stored()).not.toContain(name);
 });
 
-it('leaves A nothing of a change that B made in a tab that A left, when only the cookie of B had arrived', async () => {
-	await openNamed();
-	onlyCookie();
-	const store = await open(tab);
-	await store.update('theirs', { is_public: true });
+it.each(['before', 'while'])('changes nothing of A or B when the cookie of B arrives %s A asks for Make public', async (when) => {
+	const store = await openNamed(), { fetch } = globalThis;
+	if (when === 'before') onlyCookie();
+	else vi.stubGlobal('fetch', async (...ask: Parameters<typeof server>) => { if (ask[1].method === 'PATCH') onlyCookie(); return server(...ask); });
+	expect(await store.update('mix', { is_public: true })).toBe(false);
+	vi.stubGlobal('fetch', fetch);
+	expect([late, rows.map(({ is_public }) => is_public)]).toEqual([[], [false, false, false]]);
+	expect(says(await open(), 'theirs')).toBe('Private');
 	await signsIn('A');
-	await open(storage());
-	await (await import('./scope.js')).ensureLibraryScope();
-	expect(stored()).not.toMatch(/theirs/);
-});
-
-it('does not take a change to a playlist of A for one of B when the cookie of B arrives while A\'s playlists are open', async () => {
-	const store = await openNamed();
-	await store.read('mix');
-	onlyCookie();
-	vi.stubGlobal('fetch', async (...ask: Parameters<typeof server>) => { if (ask[1].method === 'PATCH') throw new TypeError('Failed to fetch'); return server(...ask); });
-	const written = writes();
-	await store.update('mix', { is_public: true });
-	vi.stubGlobal('fetch', server);
-	expect(written).toContainEqual(['mix', expect.any(Number), expect.any(Number), expect.anything(), 0]);
-	expect(written).not.toContainEqual(['mix', expect.any(Number), expect.any(Number), signIn.name, expect.any(Number)]);
-	await open();
-	expect(stored()).not.toMatch(/mix/);
-});
-
-it('does not store a change of A for B when another tab learns of B just before it is stored', async () => {
-	const store = await unanswered(), first = { window, tab, sessionStorage }, reply = Promise.withResolvers<void>();
-	let reading = false;
-	vi.stubGlobal('fetch', async (...ask: Parameters<typeof server>) => {
-		const answer = await server(...ask);
-		if (ask[0].endsWith('/mix') && ask[1].method !== 'PATCH' && !reading) { reading = true; await reply.promise; }
-		return answer;
-	});
-	const change = store.update('mix', { is_public: false });
-	await vi.waitFor(() => expect(reading).toBe(true));
-	onlyCookie();
-	await openElsewhere();
-	vi.stubGlobal('window', first.window);
-	vi.stubGlobal('sessionStorage', first.sessionStorage);
-	const written = writes();
-	reply.resolve();
-	await change;
-	expect(written).toContainEqual(['mix', expect.any(Number), expect.any(Number), expect.anything(), 0]);
-	expect(written).not.toContainEqual(['mix', expect.any(Number), expect.any(Number), signIn.name, expect.any(Number)]);
-	await openElsewhere();
-	expect(stored()).not.toMatch(/mix/);
+	ended.add([...signIns.values()][0]!.name);
+	expect(says(await open())).toBe('Private');
 });
 
 it.each(['a new tab', 'the first page after a sign-in'])('hides nothing of the library in %s while a change is on its way', async (where) => {
@@ -792,7 +821,7 @@ it.each(['a new tab', 'the first page after a sign-in'])('hides nothing of the l
 	lost = false;
 	const made = store.update('mix', { is_public: true });
 	await vi.waitFor(() => expect(late).toHaveLength(1));
-	expect(changes().join()).toMatch(/mix/);
+	expect(changes()).toHaveLength(1);
 	expect((await import('./cache.js')).ownerInDoubt()).toBe(false);
 	late[0]!();
 	expect(await made).toBe(true);
@@ -805,8 +834,11 @@ it.each([true, false])('does not send an old playlist of A as B when only the co
 	onlyCookie();
 	await open(tab);
 	await offered();
-	await vi.waitFor(() => expect(stored()).not.toMatch(/Old of A/));
-	expect(sent).toEqual([]);
+	expect([sent, stored()]).toEqual([[], expect.not.stringMatching(/Old of A/)]);
+	await signsIn('A');
+	await open();
+	await gone();
+	expect(sent).toEqual([{ by: 'A', ...SENT }]);
 });
 
 it('keeps an old playlist in the browser while the server cannot say who is signed in, and sends it once when it can', async () => {
@@ -828,70 +860,10 @@ async function openElsewhere(session = storage()) {
 	await (await import('./scope.js')).ensureLibraryScope();
 }
 
-it('takes a change that was stored late, without a name, for nobody\'s, and removes it on the next page of B that shows no playlists', async () => {
-	await openNamed();
-	await signsIn('B');
-	await openElsewhere();
-	left('mix');
-	expect((await import('./cache.js')).ownerInDoubt()).toBe(true);
-	await openElsewhere(tab);
-	expect(stored()).not.toMatch(/mix/);
-	expect((await import('./cache.js')).ownerInDoubt()).toBe(false);
-});
-
-it.each(['A', 'B'] as const)('finds out by the playlists of %s whose a change is that was made while the server could name nobody, on a page that shows none', async (who) => {
-	local.setItem(AUTH_GENERATION_KEY, crypto.randomUUID());
-	api = 'down';
-	await unanswered();
-	[signIn, api] = [named(who), 'new'];
-	await openElsewhere();
-	if (who === 'B') return expect(stored()).not.toMatch(/mix/);
-	const store = await open(tab);
-	expect([says(store), says(store, 'road')]).toEqual([UNSURE, 'Private']);
-});
-
-it('keeps such a change through a sign-in of the same member', async () => {
-	api = 'down';
-	await unanswered();
-	api = 'new';
-	await signsIn('A');
-	const store = await open();
-	expect([says(store), says(store, 'road')]).toEqual([UNSURE, 'Private']);
-});
-
-it('keeps such a change until the server says which playlists the one who is signed in has', async () => {
-	api = 'down';
-	await unanswered();
-	api = 'new';
-	vi.stubGlobal('fetch', async (...ask: Parameters<typeof server>) => ask[0].endsWith('/me/playlists') ? Response.json({}, { status: 503 }) : server(...ask));
-	await openElsewhere();
-	expect((await import('./cache.js')).ownerInDoubt()).toBe(true);
-	vi.stubGlobal('fetch', server);
-	const store = await open(tab);
-	expect([says(store), says(store, 'road')]).toEqual([UNSURE, 'Private']);
-});
-
-it('keeps a change to a new playlist that another tab stores while the list that decides on such a change is on its way', async () => {
-	api = 'down';
-	await unanswered();
-	api = 'new';
-	const list = Promise.withResolvers<void>();
-	held = list.promise;
-	const page = openElsewhere();
-	await vi.waitFor(() => expect(held).toBeUndefined());
-	rows.push({ id: 'made', owner: 'A', is_public: false });
-	left('made', signIn.name);
-	list.resolve();
-	await page;
-	const store = await open();
-	expect([says(store), says(store, 'made'), says(store, 'road')]).toEqual([UNSURE, UNSURE, 'Private']);
-});
-
-it.each([[PLAYLIST_ACCESS_KEY, 'new'], [LIBRARY_OWNER_KEY, 'new'], [LIBRARY_OWNER_KEY, 'down']] as const)('stores both changes of a tab once the browser takes %s again, when the session route is %s', async (key, route) => {
-	api = route;
-	if (key === PLAYLIST_ACCESS_KEY) await openNamed();
+it.each([ACCESS, LIBRARY_OWNER_KEY])('stores both changes of a tab once the browser takes %s again', async (key) => {
+	if (key === ACCESS) await openNamed();
 	else local.removeItem(key);
-	const store = key === PLAYLIST_ACCESS_KEY ? await open(tab) : await open();
+	const store = key === ACCESS ? await open(tab) : await open();
 	refused = key;
 	await store.update('mix', { is_public: true });
 	expect(says(store)).toBe(UNSURE);
@@ -913,7 +885,7 @@ it.each(['mix', 'road'])('keeps the earlier change stored when the storage has n
 it('still knows of a change that the browser had no room for after another tab stored one', async () => {
 	await openNamed();
 	const store = await open(tab);
-	refused = PLAYLIST_ACCESS_KEY;
+	refused = ACCESS;
 	await store.update('mix', { is_public: true });
 	refused = undefined;
 	left('road', signIn.name);
@@ -922,37 +894,13 @@ it('still knows of a change that the browser had no room for after another tab s
 	expect([says(store), says(store, 'road')]).toEqual([UNSURE, UNSURE]);
 });
 
-it('finds out on Home whose a change is that was made while the server could name nobody', async () => {
-	local.setItem(AUTH_GENERATION_KEY, crypto.randomUUID());
-	api = 'down';
-	await unanswered();
-	[signIn, api] = [named('B'), 'new'];
-	vi.resetModules();
-	vi.stubGlobal('sessionStorage', Object.assign(window, { sessionStorage: (tab = storage()) }).sessionStorage);
-	const { createLibraryRefresher } = await import('./refresh.js');
-	const home = createLibraryRefresher({ sessionStorage: () => tab, invalidateLibraryCache });
-	await home.refresh(async () => Response.json({ items: [] }, { headers: { [SESSION_BINDING_HEADER]: signIn.name } }));
-	home.dispose();
-	await vi.waitFor(() => expect(stored()).not.toMatch(/mix/));
-});
-
-it('stores nothing of a late answer after a 401 has ended the sign-in', async () => {
-	const store = await unanswered();
-	lost = false;
-	const made = store.update('road', { is_public: true });
-	await vi.waitFor(() => expect(late).toHaveLength(2));
-	await invalidateLibraryCache(401);
-	late[1]!();
-	await made;
-	expect(stored()).not.toMatch(/mix|road/);
-});
-
-/** A leaves `count` old playlists in this tab, each so long that it needs an upload of its own, and the server would take them. */
+/** A leaves `count` old playlists in this tab, each so long that it needs an upload of its own, and the server would take them. Only the version before was here, so nothing says whose the storage is. */
 const LONG = Array.from({ length: 3000 }, (_, at) => track('a').replace(/^.{8}/, at.toString(16).padStart(8, '0')));
 async function leaves(count: number) {
 	await openNamed();
 	const lists = Array.from({ length: count }, (_, at) => ({ ...OLD, id: `old-${at}`, title: `Old ${at} of A`, trackIds: count > 1 ? LONG : OLD.trackIds }));
 	local.setItem(`${LIBRARY_SAVED_KEY}.${tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)}`, JSON.stringify(lists));
+	local.removeItem(LIBRARY_OWNER_KEY);
 	return lists.map(({ id }) => ({ of: 'A', local_id: id, track_mbids: count > 1 ? LONG : SENT.track_mbids }));
 }
 /** The cookie changes when upload `at` is on its way, and with `back` it is the one from before again when the answer leaves. */
@@ -979,10 +927,10 @@ it.each([[1, 1], [3, 1], [3, 2], [3, 3]].flatMap(([count, at]) => ['a sign-in', 
 			expect(store.playlists.map(({ id }) => id)).toEqual(['theirs']);
 		}
 		expect(answers).toHaveLength(at);
-		if (after === 'a sign-out and a sign-in') await invalidateLibraryCache();
+		if (after === 'a sign-out and a sign-in') await signsOut();
 		await signsIn('A', after !== 'a sign-in whose own page is gone');
 		await open();
-		await vi.waitFor(() => expect(stored()).not.toMatch(/of A/));
+		await gone();
 		expect(kept).toEqual(all);
 		expect(sent.filter(({ by }) => by === 'B')).toEqual([]);
 		await open();
@@ -998,7 +946,7 @@ it.each([[1, 1], [3, 2]])('imports each of %i old playlists once when the cookie
 	await offered();
 	expect(kept).toEqual(all.slice(0, at - 1));
 	await open(tab);
-	await vi.waitFor(() => expect(stored()).not.toMatch(/of A/));
+	await gone();
 	expect(kept).toEqual(all);
 	expect(sent).toHaveLength(count);
 });
@@ -1026,8 +974,24 @@ it.each(['another page signs B in', 'this tab is closed', 'the cookie of B comes
 	expect(kept.map(({ of }) => of)).not.toContain('B');
 	await signsIn('A');
 	await open();
-	await vi.waitFor(() => expect(stored()).not.toMatch(/of A/));
+	await gone();
 	expect(kept).toEqual(all);
+});
+
+it('has nothing readable of a playlist on its way as soon as B signs in, before a page of B looks at it', async () => {
+	library = [onServer('A')];
+	const answer = Promise.withResolvers<void>();
+	vi.stubGlobal('fetch', async (...ask: Parameters<typeof server>) => {
+		const reply = await server(...ask);
+		if (ask[0].endsWith('/import')) await answer.promise;
+		return reply;
+	});
+	await openNamed();
+	await open(tab);
+	await vi.waitFor(() => expect(answers).toEqual(['A 200']));
+	await signsIn('B');
+	expect(stored()).not.toMatch(/of A/);
+	answer.resolve();
 });
 
 it('imports an old playlist once when A signs in again while it is on its way', async () => {
@@ -1036,7 +1000,7 @@ it('imports an old playlist once when A signs in again while it is on its way', 
 	await open(tab);
 	await vi.waitFor(() => expect(answers).toEqual(['A 412']));
 	await open();
-	await vi.waitFor(() => expect(stored()).not.toMatch(/of A/));
+	await gone();
 	expect(kept).toEqual(all);
 });
 
@@ -1054,47 +1018,55 @@ it.each(['refuses it because the cookie of B is there', 'does not get it', 'does
 	expect(JSON.parse(local.getItem(`${LIBRARY_SAVED_KEY}.${tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)}`)!)).toEqual([expect.objectContaining({ kind, id, title, trackIds })]);
 });
 
-it.each(['is refused because of the cookie of B', 'is lost'])('keeps an old playlist that %s through a sign-in of B only if someone else can have been signed in, and none that was not on its way', async (what) => {
-	await leaves(1);
+it('keeps what a closed tab left for its member too', async () => {
+	const all = await leaves(1);
 	local.setItem(`${LIBRARY_SAVED_KEY}.closed`, JSON.stringify([{ ...OLD, title: 'Closed of A', signIn: signIn.name }]));
-	if (what !== 'is lost') cookieAt(1, 'B', true);
-	else arrives = (request) => { if (request.endsWith('/import')) throw new TypeError(`Failed to fetch ${answers.push('lost')}`); };
-	await open(tab);
-	await vi.waitFor(() => expect(answers).toHaveLength(1));
-	await offered();
 	await signsIn('B');
 	await open();
 	await offered();
-	if (what === 'is lost') expect(stored()).not.toMatch(/of A/);
-	else expect([stored(), stored()]).toEqual([expect.stringMatching(/Old 0 of A/), expect.not.stringMatching(/Closed of A/)]);
+	expect([sent, stored()]).toEqual([[], expect.not.stringMatching(/of A/)]);
+	await signsIn('A');
+	await open();
+	await gone();
+	expect(kept).toEqual(expect.arrayContaining([...all, { ...all[0]!, local_id: 'old' }]));
+	expect(kept).toHaveLength(2);
 });
 
-it('leaves nothing of a refused playlist when its own member signs out', async () => {
-	await leaves(1);
+it('shows nothing of a refused playlist when its own member signs out, and has it for the next sign-in', async () => {
+	const all = await leaves(1);
 	cookieAt(1, 'B', true);
 	await open(tab);
 	await vi.waitFor(() => expect(answers).toEqual(['B 412']));
 	await openNamed();
-	takes = false;
-	await invalidateLibraryCache();
+	await signsOut();
 	expect(stored()).not.toMatch(/of A/);
+	await signsIn('A');
+	await open();
+	await gone();
+	expect(kept).toEqual(all);
 });
 
-it.each(['A', 'B'] as const)('keeps an old playlist out of sight while the API is one from before, and lets the next one decide when %s signs in', async (who) => {
-	const all = await leaves(1);
+it.each(['A', 'B'] as const)('keeps an old playlist out of sight while the API is one from before, and its tab gives it to A later when %s signs in', async (who) => {
+	const all = await leaves(1), own = tab;
 	api = 'today';
-	await open(tab);
+	await open(own);
 	await vi.waitFor(() => expect(answers).toEqual(['A 422']));
 	await signsIn(who);
-	for (let visit = 0; visit < 2; visit++) {
-		await open();
+	for (const session of [own, undefined]) {
+		await open(session);
 		expect(await offered()).toEqual([]);
+		expect(stored()).not.toMatch(/of A/);
 	}
-	expect(stored()).toMatch(/Old 0 of A/);
 	api = 'new';
-	await open();
-	await vi.waitFor(() => expect(stored()).not.toMatch(/of A/));
-	expect(kept).toEqual(who === 'A' ? all : []);
+	await open(own);
+	if (who === 'B') {
+		await offered();
+		expect(kept).toEqual([]);
+		await signsIn('A');
+		await open();
+	}
+	await gone();
+	expect(kept).toEqual(all);
 });
 
 const onServer = (of: Member) => ({ of, row: { kind: 'playlist', id: track(of.toLowerCase()), title: `Server copy of ${of}`, subtitle: 'Playlist', art_path: null, saved_at: 1, pinned_at: null, track_ids: OLD.trackIds } });
@@ -1120,7 +1092,7 @@ it.each(['the cookie of A is back before the answer', 'the cookie of B stays', '
 		await offered();
 		expect(reads).toBeGreaterThan(0);
 		if (then === 'the cookie of B stays') expect(sent.filter(({ by }) => by === 'A')).toEqual([]);
-		else expect([stored(), markers()]).toEqual([expect.not.stringMatching(/of B/), []]);
+		else expect([stored(), markers().length]).toEqual([expect.not.stringMatching(/of B/), then === 'nobody is named after it' ? 0 : 1]);
 		arrives = undefined;
 		api = 'new';
 		if (then !== 'the cookie of A is back before the answer') await signsIn('A');
@@ -1131,6 +1103,23 @@ it.each(['the cookie of A is back before the answer', 'the cookie of B stays', '
 		expect(sent.filter(({ by }) => by === 'A')).toEqual([]);
 		expect(stored()).not.toMatch(/of B/);
 	});
+
+it.each(['new', 'today'] as const)('has one locked copy of an old playlist however often its tab is opened and A signs in, while the API is %s and does not take it', async (kind) => {
+	const all = await leaves(1), own = tab;
+	let asked = 0;
+	[api, takes, arrives] = [kind, false, (request) => { if (request.endsWith('/key')) asked++; }];
+	for (let again = 0; again < 6; again++) {
+		if (again % 3 === 2) await signsIn('A');
+		asked = 0;
+		await open(own);
+		await offered();
+		expect([again, locked().length, asked]).toEqual([again, 1, expect.toSatisfy((asks: number) => asks <= 2)]);
+	}
+	[api, takes, arrives] = ['new', true, undefined];
+	await open(own);
+	await gone();
+	expect(kept).toEqual(all);
+});
 
 it('imports the old playlist that the saved library of A has, once the API says that it is of A', async () => {
 	library = [onServer('A')];
@@ -1154,7 +1143,7 @@ const row = (of: Member, { kind, id, title }: { kind: string; id: string; title:
 async function shown() {
 	const { saved } = await import('./saved.svelte.js');
 	await saved.settled();
-	await new Promise((resolve) => setTimeout(resolve));
+	await idle();
 	return saved.items.map(({ title }) => title).toSorted();
 }
 /** The next request to `path` gets the cookie of B, and with `back` that of A is there again when the answer leaves. */
@@ -1176,9 +1165,8 @@ it.each([true, false])('stores no album or artist of A for B when the cookie of 
 	cookieWith('/import', back);
 	await open(tab);
 	expect(await shown()).toEqual(back ? ['album of A', 'artist of A'] : []);
-	expect([answers, library, markers()]).toEqual([['B 412'], [], back ? [] : [expect.any(String)]]);
-	if (!back) return expect(stored()).not.toMatch(/of A/);
-	await open(tab);
+	expect([answers[0], has('B')]).toEqual(['B 412', []]);
+	if (!back) return expect([library, stored(), markers().length]).toEqual([[], expect.not.stringMatching(/of A/), 1]);
 	await vi.waitFor(() => expect(has('A')).toEqual(['album of A', 'artist of A']));
 	await open(tab);
 	await shown();
@@ -1193,7 +1181,7 @@ it.each([true, false])('shows and stores no album or artist of B in a tab of A w
 	cookieWith('/library', back);
 	await open(tab);
 	for (const title of await shown()) seen.add(title);
-	if (back) expect([[...seen], stored()]).toEqual([[], expect.not.stringMatching(/of B/)]);
+	if (back) expect([...seen, stored()].join()).not.toMatch(/of B/);
 	else expect([tab.getItem(LIBRARY_AUTH_CONTEXT_KEY) === before, stored()]).toEqual([false, expect.not.stringMatching(/of A/)]);
 	await open(tab);
 	expect(await shown()).toEqual(back ? ['album of A', 'artist of A'] : ['album of B', 'artist of B']);

@@ -1,5 +1,5 @@
 import {
-	captureAuthFence, runAuthMutation, SESSION_BINDING_HEADER, validSessionBinding, type AccountSession
+	captureAuthFence, KEEPS_UNSENT, runAuthMutation, SESSION_BINDING_HEADER, validSessionBinding, type AccountSession
 } from '../auth-fence.js';
 import type { PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
@@ -1249,6 +1249,7 @@ export class ApiClient {
 			throw new Error('API request must stay on the application origin');
 		}
 		const headers: Record<string, string> = {
+			...(COOKIE_MUTATIONS.has(route) && KEEPS_UNSENT),
 			...((init.headers as Record<string, string> | undefined) ?? {}),
 			accept: 'application/json'
 		};
