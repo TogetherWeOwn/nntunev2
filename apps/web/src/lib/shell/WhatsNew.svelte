@@ -87,7 +87,7 @@
 		try {
 			await ensureLibraryScope();
 		} catch {
-			loaded = true;
+			if (open) loaded = true;
 			return;
 		}
 		if (!open) return;

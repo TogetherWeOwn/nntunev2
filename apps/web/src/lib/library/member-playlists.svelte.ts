@@ -5,6 +5,7 @@ import {
 } from '../api/playlist-client.js';
 import { observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
+import type { RecordingId } from '../catalogue/ids.js';
 import { pushToast } from '../shell/toasts.js';
 import { saved } from './saved.svelte.js';
 
@@ -75,8 +76,9 @@ function createMemberPlaylists() {
 		await (loading ??= (async () => {
 			status = 'loading';
 			try {
-				apply(await (await client()).listPlaylists());
+				const library = await (await client()).listPlaylists();
 				if (at !== epoch) return;
+				apply(library);
 				status = 'ready';
 				void importLegacy();
 			} catch {
@@ -168,14 +170,17 @@ function createMemberPlaylists() {
 		load,
 		client,
 		tracksOf: (id: string): readonly string[] | undefined => tracks.get(id),
-		holds: (id: string, mbid: string) => tracks.get(id)?.includes(mbid) ?? false,
+		holds: (id: string, mbid: RecordingId) => tracks.get(id)?.includes(mbid) ?? false,
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
+			const at = epoch;
 			const api = await client();
 			try {
 				const playlist = await api.readPlaylist(id, signal);
-				setTracks(id, playlist.track_mbids);
-				if (!playlists.some((row) => row.id === id)) playlists = [playlist, ...playlists];
+				if (at === epoch) {
+					setTracks(id, playlist.track_mbids);
+					if (!playlists.some((row) => row.id === id)) playlists = [playlist, ...playlists];
+				}
 				return { own: true, playlist };
 			} catch (cause) {
 				if (!(cause instanceof ApiError && cause.status === 404)) throw cause;
@@ -244,7 +249,7 @@ function createMemberPlaylists() {
 			}
 		},
 
-		async add(id: string, ids: readonly string[]): Promise<boolean> {
+		async add(id: string, ids: readonly RecordingId[]): Promise<boolean> {
 			const mbids = [...new Set(ids.filter(isMbid))];
 			if (!mbids.length) {
 				pushToast('That song can’t go in a playlist.');
@@ -269,7 +274,7 @@ function createMemberPlaylists() {
 			return sent;
 		},
 
-		removeTrack(id: string, mbid: string) {
+		removeTrack(id: string, mbid: RecordingId) {
 			const have = tracks.get(id);
 			return change('We couldn’t remove that song.', () => {
 				if (have) setTracks(id, have.filter((entry) => entry !== mbid));

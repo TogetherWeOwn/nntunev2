@@ -6,7 +6,8 @@ import { pushToast } from '../shell/toasts.js';
 import { asOwner } from '../api/client.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
 import { isMbid, obj, parseTracks, type CatalogueTrack } from './client.js';
-import { claimPlay, enqueueTracks, firstPlayIndex, playTracks, shuffled } from './play.js';
+import type { RecordingId } from './ids.js';
+import { claimPlay, enqueueTracks, playAll, shuffled } from './play.js';
 
 export type RadioSeed = { kind: 'track' | 'artist' | 'album'; mbid: string };
 
@@ -15,7 +16,7 @@ const RADIO_LENGTH = 50;
 const MAX_LIMIT = 100;
 const SMART_SHUFFLE_EVERY = 3;
 
-export const trackSeeds = (mbids: readonly string[]): RadioSeed[] =>
+export const trackSeeds = (mbids: readonly RecordingId[]): RadioSeed[] =>
 	shuffled([...new Set(mbids)].filter(isMbid)).slice(0, MAX_SEEDS).map((mbid) => ({ kind: 'track', mbid }));
 
 export async function readRadio(seeds: readonly RadioSeed[], limit = RADIO_LENGTH, signal?: AbortSignal, asker?: AccountSession): Promise<CatalogueTrack[]> {
@@ -35,7 +36,7 @@ export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[],
 		const songs = await readRadio(seeds, undefined, undefined, asker);
 		if (!current() || gone()) return;
 		if (!songs.length) return void pushToast(`We have no songs like ${name} to play yet.`);
-		await playTracks(player, songs, firstPlayIndex(songs), undefined, asker);
+		await playAll(player, songs, undefined, asker);
 	} catch {
 		if (!gone()) pushToast(`We couldn’t start ${name} radio. Try again.`);
 	}
@@ -61,7 +62,7 @@ export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueT
 	const mixed = weave(playable, suggestions);
 	const added = new Set(playable.map((song) => song.mbid));
 	const marks = new Map<string, Suggestion>(mixed.filter((song) => !added.has(song.mbid)).map((song) => [song.mbid, 'smart-shuffle']));
-	await playTracks(player, mixed, firstPlayIndex(mixed), marks);
+	await playAll(player, mixed, marks);
 }
 
 export async function continueWithRadio(player: AppPlayer, recordings: readonly string[], lastId: string): Promise<void> {

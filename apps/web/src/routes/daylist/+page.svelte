@@ -4,9 +4,10 @@
 	import { ApiClient, ApiError, holdOwner } from '#lib/api/client.js';
 	import { AUTH_LOCK, captureAuthFence, subscribeAuthFenceInvalidation, type AccountSession } from '#lib/auth-fence.js';
 	import { readDaylist, type Daylist } from '#lib/catalogue/daylist.js';
-	import { enqueueNext, enqueueTracks, isHiddenTrack, playId, playTracks, shuffled } from '#lib/catalogue/play.js';
+	import { enqueueNext, enqueueTracks, isHiddenTrack, playAll, playId, playTracks, shuffled } from '#lib/catalogue/play.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import Icon from '#lib/design/Icon.svelte';
+	import { latest } from '#lib/latest.js';
 	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { hidden } from '#lib/settings/hidden.svelte.js';
@@ -90,14 +91,17 @@
 		else attempt++;
 	}
 
+	const claimSave = latest();
 	async function saveAsPlaylist(list: Daylist, session: AccountSession) {
+		const isLatest = claimSave();
 		const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 		const playlist = { name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid), daylist: list.slot };
 		// `create` sends after it has read the account, so the lock makes a sign-in in another tab wait for the answer.
 		const sent = await holdOwner(session, () => memberPlaylists.create(playlist));
+		if (!isLatest()) return;
 		if (!sent) return void attempt++;
 		const row = await sent.reply;
-		if (row) savedAs = { session, slot: list.slot, id: row.id };
+		if (row && isLatest()) savedAs = { session, slot: list.slot, id: row.id };
 	}
 </script>
 
@@ -120,14 +124,14 @@
 		</CollectionHeader>
 		<ActionRow
 			{playing} playLabel={`Play ${daylist.title}`}
-			onplay={() => act((session) => (inList ? player.media.playCurrent() : playTracks(player, tracks, 0, undefined, session)))} onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => act((session) => playTracks(player, shuffled(tracks), 0, undefined, session))}
+			onplay={() => act((session) => (inList ? player.media.playCurrent() : playAll(player, tracks, undefined, session)))} onpause={() => player.media.pauseCurrent()}
+			onshuffle={() => act((session) => playAll(player, shuffled(tracks), undefined, session))}
 			saved={playlistId !== null} saveLabel={playlistId ? 'Saved as a playlist' : 'Save as playlist'} onsave={() => act((session) => !playlistId && saveAsPlaylist(daylist, session))}
 			menu={[{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, tracks, undefined, session)) }]}
 		/>
 		{#if playlistId}<p class="saved" role="status"><Icon name="check" size={16} />Saved <a href={`/playlist/${playlistId}`}>View playlist</a></p>{/if}
 		<TrackTable session={view.kind === 'ready' ? view.session : undefined} onstale={() => attempt++} rows={rows} label={`${daylist.title} songs`} playingId={player.selection.track?.id ?? null} {playing}
-			onplay={(row) => act((session) => playTracks(player, tracks, rows.indexOf(row), undefined, session))}
+			onplay={(row) => act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], undefined, session))}
 			onplaynext={(row) => act((session) => enqueueNext(player, [tracks[rows.indexOf(row)]!], session))}
 			onqueue={(row) => act((session) => enqueueTracks(player, [tracks[rows.indexOf(row)]!], undefined, session))}
 			onradio={(row) => act((session) => songRadio(player, session)(row))}

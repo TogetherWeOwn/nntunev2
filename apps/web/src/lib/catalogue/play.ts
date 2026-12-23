@@ -1,11 +1,14 @@
 import { captureAuthFence, type AccountSession } from '../auth-fence.js';
+import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
+import type { PlayId } from './ids.js';
 
-export const playId = (track: CatalogueTrack) => track.track_id ?? track.mbid;
+/** The API leaves `track_id` out when it plays a song by its recording. */
+export const playId = (track: CatalogueTrack): PlayId => track.track_id ?? (track.mbid as string);
 
 /** False once `asker`, the listener whose songs these are, has gone. */
 async function bindBrowserSession(player: ReturnType<typeof getAppPlayer>, asker?: AccountSession): Promise<boolean> {
@@ -19,29 +22,28 @@ async function bindBrowserSession(player: ReturnType<typeof getAppPlayer>, asker
 
 export const isHiddenTrack = (track: CatalogueTrack) => hidden.isBlocked({ recordingMbid: track.mbid, artistMbid: track.artist_mbid });
 
-export function firstPlayIndex(tracks: readonly CatalogueTrack[]): number {
-	const open = tracks.findIndex((track) => track.available && !isHiddenTrack(track));
-	return open >= 0 ? open : tracks.findIndex((track) => track.available);
+/** The first song that plays and is not hidden. When all of them are hidden, the first that plays. */
+const firstOpen = (tracks: readonly CatalogueTrack[]) =>
+	tracks.find((track) => track.available && !isHiddenTrack(track)) ?? tracks.find((track) => track.available);
+
+/** Every play takes a turn, so one that waited can tell when the member has chosen something else since. */
+export const claimPlay = latest();
+
+/** For Play and Shuffle: queue `tracks` and start on the first one the member has not hidden. */
+export const playAll = (player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> =>
+	playTracks(player, tracks, firstOpen(tracks), suggestions, asker);
+
+/** Queue `tracks` and start `chosen`, the song a member picked, even a hidden one. A song that `tracks` can't play starts nothing. Play and Shuffle use `playAll`. */
+export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {
+	const playable = tracks.filter((track) => track.available);
+	if (!chosen?.available || !playable.some((track) => playId(track) === playId(chosen))) return;
+	const isLatest = claimPlay();
+	if (!await bindBrowserSession(player, asker) || !isLatest()) return;
+	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), playId(chosen));
 }
 
-let latestPlay = 0;
-
-export function claimPlay(): () => boolean {
-	const mine = ++latestPlay;
-	return () => mine === latestPlay;
-}
-
-export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], startIndex: number, suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {
-	const start = tracks[startIndex];
-	if (!start?.available) return;
-	const intent = ++latestPlay;
-	if (!await bindBrowserSession(player, asker)) return;
-	if (intent !== latestPlay) return;
-	await playQueue(player, tracks.filter((track) => track.available).map((track) => suggested(track, suggestions?.get(track.mbid))), playId(start));
-}
-
-export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], startId: string): Promise<void> {
-	latestPlay++;
+export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], startId: PlayId): Promise<void> {
+	claimPlay();
 	const { queue, media } = player;
 	queue.adoptCatalogueTracks(playable.map((track) => track.id));
 	const current = queue.snapshot;

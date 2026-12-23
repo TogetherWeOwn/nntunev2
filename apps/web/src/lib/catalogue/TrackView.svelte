@@ -46,6 +46,7 @@
 		view = { kind: 'loading' };
 		try {
 			const owner = await account.capture();
+			if (signal.aborted) return;
 			if (!owner) return void (view = { kind: 'error' });
 			const track = await readTrack(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), id, signal);
 			if (signal.aborted) return;
@@ -78,7 +79,7 @@
 		<ActionRow
 			playing={current && (status === 'playing' || status === 'starting')} canPlay={track.available} playLabel={`Play ${track.title}`}
 			lead={track.available ? undefined : requestSong}
-			onplay={() => (current ? void player.media.playCurrent() : void playTracks(player, [track], 0))} onpause={() => player.media.pauseCurrent()}
+			onplay={() => (current ? void player.media.playCurrent() : void playTracks(player, [track], track))} onpause={() => player.media.pauseCurrent()}
 			menu={[
 				...(track.available ? [{ label: 'Add to queue', run: () => enqueueTracks(player, [track]) }] : []),
 				...(track.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${track.artist_mbid}`) }] : []),
@@ -90,7 +91,7 @@
 		/>
 		<TrackTable onradio={songRadio(player)}
 			rows={[catalogueRow(track, 0)]} label={`${track.title} song`} {playingId} playing={status === 'playing' || status === 'starting'}
-			onplay={() => void playTracks(player, [track], 0)}
+			onplay={() => void playTracks(player, [track], track)}
 			onplaynext={() => enqueueNext(player, [track])}
 			onqueue={() => enqueueTracks(player, [track])}
 			onshare={() => shareTrack(track)}

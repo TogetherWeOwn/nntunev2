@@ -1,8 +1,9 @@
-"""Plan the API Worker's SQL as the login production runs it with.
+"""Plan the API Worker's SQL as the logins production runs it with.
 
-Production grants nntune_launch_runtime table by table, so a statement that passes every
-test as the table owner can still answer 5xx there. EXPLAIN checks table, column and
-function privileges without running the statement.
+Production grants both of them table by table: nntune_launch_runtime on the app database, and
+the API's own login on the MusicBrainz mirror. So a statement that passes every test as the
+table owner can still answer 5xx there. EXPLAIN checks table, column and function privileges
+without running the statement.
 """
 
 import os
@@ -13,6 +14,9 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.append(str(ROOT / "containers/mb-import"))
+from staging_replay_deploy import READERS  # noqa: E402
+
 SRC = ROOT / "workers/api/src"
 ADMIN = os.environ["DATABASE_URL"]
 # The migrations grant to the role only in a database with this name.
@@ -31,6 +35,17 @@ WRITER_ONLY = {
     "table private_library_admissions",
     "table storage_s3_locator_intents",
 }
+MIRROR = "nntune_mirror"
+# Stands in for the API's login on the mirror, whose real name the repository does not have.
+MIRROR_ROLE = "nntune_mirror_reader"
+# Operators granted these to that login by hand. From this migration on, a mirror migration that
+# adds a table copies mb_search_track's readers, so a table missing here needs a migration.
+FIRST_COPIED_GRANT = "0081"
+UNDEFINED_TABLE = "42P01"
+MIRROR_BY_HAND = (
+    "mb_artist", "mb_artist_url", "mb_recording", "mb_recording_isrc", "mb_release", "mb_release_group", "mb_track",
+    "mb_search_album", "mb_search_artist", "mb_search_track", "mb_url",
+)
 PLAN = """CREATE FUNCTION pg_temp.plan(statement text) RETURNS text LANGUAGE plpgsql AS $plan$
 BEGIN
     EXECUTE 'EXPLAIN (GENERIC_PLAN) ' || statement;
@@ -40,6 +55,7 @@ EXCEPTION WHEN OTHERS THEN
 END $plan$;"""
 # Fewer than this means the reader below stopped finding the Worker's SQL.
 MIN_PLANNED = 300
+MIN_PLANNED_MIRROR = 60
 
 TOKEN = re.compile(
     r"""(?P<skip>\s+|//[^\n]*|/\*.*?\*/)
@@ -108,41 +124,80 @@ def sources():
     return found
 
 
-def strings(path, items, index=0):
-    """Each string expression from `index`, with concat! joined and include_str! read."""
-    while index < len(items):
-        line, code, string = items[index]
-        index += 1
-        if code not in ("concat", "include_str") or items[index][1] != "!":
-            if string is not None:
-                yield line, string
-            continue
-        depth, parts, include = 0, [], code == "include_str"
-        while depth or not parts or items[index - 1][1] != ")":
-            _, inner, string = items[index]
+def macros(files):
+    """Each macro that only builds text, `() => { … }` or with literal parameters: its file, parameters and body."""
+    found = {}
+    for path, items in files.items():
+        for index, (_, code, _) in enumerate(items[:-2]):
+            if code == "macro_rules":
+                name, start = items[index + 2][1], index + 4
+                arrow = next(i for i in range(start, len(items)) if items[i][1] == "=")
+                params = "".join(item[1] for item in items[start + 1 : arrow - 1])
+                if re.fullmatch(r"(?:\$\w+:literal,?)*", params):
+                    found[name] = path, re.findall(r"\$(\w+)", params), items[arrow + 3 :]
+    return found
+
+
+def expand(path, items, index, known, given):
+    """The text of the string expression at `index` and where it ends, or None if none starts there.
+    concat! is joined, include_str! read and each macro in `known` filled in."""
+    _, code, string = items[index]
+    if string is not None:
+        return string, index + 1
+    if code == "$" and items[index + 1][1] in given:
+        return given[items[index + 1][1]], index + 2
+    if code not in ("concat", "include_str", *known) or items[index + 1][1] != "!":
+        return None
+    parts, depth, index = [], 1, index + 3
+    while depth:
+        part = expand(path, items, index, known, given)
+        if part:
+            text, index = part
+            parts.append(text)
+        else:
+            depth += (items[index][1] == "(") - (items[index][1] == ")")
             index += 1
-            depth += (inner == "(") - (inner == ")")
-            include |= inner == "include_str"
-            if string is not None:
-                parts.append((path.parent / string).read_text() if include else string)
-                include = False
-        yield line, "".join(parts)
+    if code == "include_str":
+        return (path.parent / parts[0]).read_text(), index
+    if code == "concat":
+        return "".join(parts), index
+    home, params, body = known[code]
+    return expand(home, body, 0, known, dict(zip(params, parts)))[0], index
+
+
+def strings(path, items, known):
+    """(line, text) of each string expression outside macro definitions."""
+    index = 0
+    while index < len(items):
+        line, code, _ = items[index]
+        if code == "macro_rules":
+            depth, index = 1, index + 4
+            while depth:
+                depth += (items[index][1] in ("{", "(")) - (items[index][1] in ("}", ")"))
+                index += 1
+            continue
+        part = expand(path, items, index, known, {})
+        if part:
+            yield line, part[0]
+        index = part[1] if part else index + 1
 
 
 def statements():
     files = sources()
+    text_macros = macros(files)
     constants = {}
     for path, items in files.items():
         constants[path] = {}
         for index, (_, code, _) in enumerate(items[:-4]):
             if code in ("const", "static") and items[index + 2][1] == ":":
                 value = next(i for i in range(index, len(items)) if items[i][1] in ("=", ";")) + 1
-                if items[value][2] is not None or items[value][1] in ("concat", "include_str"):
-                    constants[path][items[index + 1][1]] = next(strings(path, items, value))[1]
+                part = value < len(items) and expand(path, items, value, text_macros, {})
+                if part:
+                    constants[path][items[index + 1][1]] = part[0]
     shared = {name: text for own in constants.values() for name, text in own.items()}
     for path, items in sorted(files.items()):
         known = shared | constants[path]
-        for line, sql in strings(path, items):
+        for line, sql in strings(path, items, text_macros):
             if STATEMENT.match(sql):
                 for _ in range(3):
                     sql = PLACEHOLDER.sub(lambda match: known.get(match[1], match[0]), sql)
@@ -156,56 +211,71 @@ def psql(url, *args, script=None):
     ).stdout
 
 
-def migrate(url):
-    launch = f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {ROLE}"
+def migrate(url, target, first, grant):
+    """Apply the migrations of `target`, with the grants made outside them just before `first`."""
     steps = []
     for entry in tomllib.loads((ROOT / "migrations/manifest.toml").read_text())["migration"]:
-        if entry["target"] == "app":
-            if launch and entry["file"] >= FIRST_RECORDED_GRANT:
-                steps += ["-c", launch]
-                launch = None
+        if entry["target"] == target:
+            if grant and entry["file"] >= first:
+                steps += ["-c", grant]
+                grant = None
             steps += ["-f", str(ROOT / "migrations" / entry["file"])]
     psql(url, *steps)
 
 
-def plan(url, found):
+def plan(url, role, found):
     """The SQLSTATE and message each statement gets, "00000" when it plans."""
-    script = [f"SET ROLE {ROLE};", PLAN]
+    script = [f"SET ROLE {role};", PLAN]
     script += [f"SELECT pg_temp.plan($sql_{n}${sql}$sql_{n}$);" for n, (_, _, sql) in enumerate(found)]
     return [line.split(" ", 1) for line in psql(url, script="\n".join(script)).splitlines()]
 
 
 def main():
     found = list(statements())
-    url = re.sub(r"/[^/?]+(\?|$)", rf"/{DATABASE}\1", ADMIN)
-    psql(ADMIN, "-c", f"CREATE ROLE {ROLE} NOLOGIN", "-c", f"CREATE DATABASE {DATABASE}")
+    app, mirror = (re.sub(r"/[^/?]+(\?|$)", rf"/{name}\1", ADMIN) for name in (DATABASE, MIRROR))
+    psql(ADMIN, "-c", f"CREATE ROLE {ROLE} NOLOGIN", "-c", f"CREATE ROLE {MIRROR_ROLE} NOLOGIN",
+         "-c", f"CREATE DATABASE {DATABASE}", "-c", f"CREATE DATABASE {MIRROR}")
     try:
-        migrate(url)
-        results = list(zip(found, plan(url, found), strict=True))
+        migrate(app, "app", FIRST_RECORDED_GRANT,
+                f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {ROLE}")
+        migrate(mirror, "mirror", FIRST_COPIED_GRANT, f"GRANT SELECT ON {', '.join(MIRROR_BY_HAND)} TO {MIRROR_ROLE}")
+        # Every release of the mirror runs this, which lets its readers see the checkpoint row.
+        psql(mirror, "-v", f"replay_role={ROLE}", script=READERS)
+        results = list(zip(found, plan(app, ROLE, found), plan(mirror, MIRROR_ROLE, found), strict=True))
     finally:
-        psql(ADMIN, "-c", f"DROP DATABASE {DATABASE}", "-c", f"DROP ROLE {ROLE}")
+        psql(ADMIN, "-c", f"DROP DATABASE {DATABASE}", "-c", f"DROP DATABASE {MIRROR}",
+             "-c", f"DROP ROLE {ROLE}", "-c", f"DROP ROLE {MIRROR_ROLE}")
 
-    failures, refused = [], set()
-    for (file, line, _), (code, message) in results:
+    failures, refused, planned, on_mirror = [], set(), 0, 0
+    for (file, line, _), (code, message), (mirror_code, mirror_message) in results:
+        denied = f"workers/api/src/{file}:{line}: production answers 5xx here, "
+        planned += code == "00000"
         if code == "42501":
             target = message.removeprefix("permission denied for ")
             refused.add(target)
             if target not in WRITER_ONLY:
                 failures.append(
-                    f"workers/api/src/{file}:{line}: production answers 5xx here, {ROLE} has no privilege "
-                    f"for {target}. Grant it in a new migration (copy the DO $grant$ block in "
-                    "migrations/0092_member_hidden.sql) or change the SQL. If a migration withholds it "
-                    "on purpose and another login runs this, add it to WRITER_ONLY."
+                    f"{denied}{ROLE} has no privilege for {target}. Grant it in a new migration (copy the "
+                    "DO $grant$ block in migrations/0092_member_hidden.sql) or change the SQL. If a migration "
+                    "withholds it on purpose and another login runs this, add it to WRITER_ONLY."
+                )
+        elif code == UNDEFINED_TABLE:
+            on_mirror += mirror_code == "00000"
+            if mirror_code == "42501":
+                failures.append(
+                    f"{denied}the API's mirror login has no privilege for "
+                    f"{mirror_message.removeprefix('permission denied for ')}. Grant it in a new mirror migration "
+                    "(copy the DO $$ block in migrations/0088_mb_recording_display_title.sql) or change the SQL."
                 )
     for target in sorted(WRITER_ONLY - refused):
         failures.append(f"{ROLE} is no longer refused {target}; remove it from WRITER_ONLY.")
-    planned = sum(code == "00000" for _, (code, _) in results)
-    if planned < MIN_PLANNED:
-        failures.append(f"Planned {planned} statements, expected at least {MIN_PLANNED}.")
+    for name, count, least in (("app", planned, MIN_PLANNED), ("mirror", on_mirror, MIN_PLANNED_MIRROR)):
+        if count < least:
+            failures.append(f"Planned {count} statements on the {name} database, expected at least {least}.")
     for failure in failures:
         print(failure, file=sys.stderr)
-    print(f"Planned {planned} of {len(results)} statements in workers/api/src as {ROLE}, "
-          f"{len(failures)} problems. The rest read the mirror or are built at run time.")
+    print(f"Planned {planned} statements in workers/api/src as {ROLE} and {on_mirror} as the API's mirror login, "
+          f"of {len(results)}: {len(failures)} problems. The rest are built at run time.")
     return bool(failures)
 
 
