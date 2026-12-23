@@ -1,7 +1,9 @@
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 KIT = Path(__file__).resolve().parent / 'boat'
@@ -37,6 +39,22 @@ exit 7
 '''
 
 
+# Answers for a replay in which everything works. BROKEN names the part that does not.
+REPLAY_BX = r'''#!/bin/bash
+name=$3
+case $2 in
+wait)
+	case $name in base | mutant | broken) exit 1 ;; wrong-db) exit 101 ;; none) exit 3 ;; never-started) exit 124 ;; esac ;;
+sh)
+	case $3 in
+	*spec.sh*) exit 2 ;;
+	*base*log | *mutant*log | *fix*log) [ "$BROKEN" != logs ] || exit 1; echo '  1 passed' ;;
+	esac ;;
+esac
+exit 0
+'''
+
+
 class BoatKitTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -64,6 +82,51 @@ class BoatKitTests(unittest.TestCase):
         for box in ('box-a', 'box-b'):
             self.assertEqual(self.bx(box, 'wait', 'job', '30'), (0, 'rc 0\n'))
             self.assertEqual(self.bx(box, 'sh', 'cat job.log'), (0, f'for {box}\n'))
+
+    def until(self, ready):
+        deadline = time.monotonic() + 30
+        while not ready():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+
+    def test_a_running_job_keeps_its_name(self):
+        home = self.root / 'box-a'
+        for gate in ('first', 'second'):
+            os.mkfifo(home / gate)
+        self.assertEqual(self.bx('box-a', 'bg', 'retry', 'echo one; read _ < first; exit 5'), (0, 'started\n'))
+        self.until(lambda: (home / 'retry.log').exists() and (home / 'retry.log').read_text() == 'one\n')
+
+        code, _ = self.bx('box-a', 'bg', 'retry', 'echo two; read _ < second; exit 7')
+        if code == 0:
+            self.until(lambda: (home / 'retry.log').read_text() == 'two\n')
+        self.assertEqual(self.bx('box-a', 'wait', 'retry', '0')[0], 124)
+        (home / 'first').write_text('go\n')
+        result = self.bx('box-a', 'wait', 'retry', '30')
+        if code == 0:
+            (home / 'second').write_text('go\n')
+        self.assertNotEqual(code, 0, f'both starts succeeded, and wait gave the second one {result}')
+        self.assertEqual(result, (5, 'rc 5\n'))
+        self.assertEqual((home / 'retry.log').read_text(), 'one\n')
+
+        self.assertEqual(self.bx('box-a', 'bg', 'retry', 'echo three; exit 7'), (0, 'started\n'))
+        self.assertEqual(self.bx('box-a', 'wait', 'retry', '30'), (7, 'rc 7\n'))
+        self.assertEqual((home / 'retry.log').read_text(), 'three\n')
+
+    def replay(self, broken):
+        kit = self.root / 'kit'
+        shutil.copytree(KIT, kit, dirs_exist_ok=True)
+        (kit / 'bx').write_text(REPLAY_BX)
+        (self.root / 'git').write_text('#!/bin/sh\necho abc123\n')
+        (self.root / 'git').chmod(0o755)
+        self.env['BROKEN'] = broken
+        process = self.spawn(kit / 'replay.sh', 'box-a', 'box-b')
+        out, _ = process.communicate(timeout=60)
+        return process.returncode, out
+
+    def test_replay_passes_only_with_the_spec_results(self):
+        self.assertEqual(self.replay('nothing')[0], 0)
+        code, out = self.replay('logs')
+        self.assertNotEqual(code, 0, out)
 
     def test_wait_exits_with_the_code_of_the_job(self):
         self.assertEqual(self.bx('box-a', 'bg', 'job', 'exit 7')[0], 0)
