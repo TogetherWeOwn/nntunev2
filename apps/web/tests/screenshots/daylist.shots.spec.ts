@@ -95,6 +95,35 @@ test('a save whose answer is lost shows as saved', async ({ page, origin }) => {
 	expect(api.playlists.size).toBe(1);
 });
 
+test('a save answered after a newer one leaves the newer Daylist saved', async ({ page, origin }) => {
+	const api = await open(page, origin);
+	const held = Promise.withResolvers<void>();
+	// An API from before slots does not say which Daylist a playlist came from.
+	const unslotted = (row: object) => ({ ...row, daylist: undefined });
+	await page.route('**/v1/me/playlists**', (route) => api.handle({ request: () => route.request(), fulfill: async ({ json, ...reply }: { json: { playlists?: object[] } }) => {
+		if (route.request().url().endsWith(daylist.slot)) await held.promise;
+		await route.fulfill({ ...reply, json: json.playlists ? { ...json, playlists: json.playlists.map(unslotted) } : unslotted(json) });
+	} } as unknown as Route));
+	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	await expect.poll(() => api.playlists.size).toBe(1);
+
+	await page.route('**/v1/me/daylist**', (route) => route.fulfill({ json: { ...daylist, slot: '2026-12-09-afternoon', title: 'Wednesday afternoon' } }));
+	await page.evaluate(() => {
+		const later = Date.now() + 11 * 60_000;
+		Date.now = () => later;
+		window.dispatchEvent(new Event('focus'));
+	});
+	await expect(page.getByRole('heading', { level: 1, name: 'Wednesday afternoon' })).toBeVisible();
+	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	await expect(page.getByRole('link', { name: 'View playlist' })).toHaveAttribute('href', '/playlist/p2');
+
+	const late = page.waitForResponse((response) => response.url().endsWith(daylist.slot));
+	held.resolve();
+	await (await late).finished();
+	await page.waitForTimeout(300);
+	await expect(page.getByRole('link', { name: 'View playlist' })).toHaveAttribute('href', '/playlist/p2');
+});
+
 /** Signs in as another member from a second tab, whose Daylist has the same slot and title but other songs. */
 async function changeAccount(page: Page, origin: string) {
 	const next = { ...daylist, tracks: daylist.tracks.slice(0, 5).reverse() };
