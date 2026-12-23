@@ -135,6 +135,23 @@ it('finds a Daylist whose answer was lost, and says so when it was not saved', a
 	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t make that playlist.']);
 });
 
+it('keeps a new playlist when a library read from before it lands after it', async () => {
+	let land!: (reply: Response) => void;
+	const held = new Promise<Response>((done) => (land = done));
+	const both = [row('a', 'Evening'), row('b', 'Road')];
+	fetchMock.mockReturnValueOnce(held)
+		.mockResolvedValueOnce(Response.json(both[0], { status: 201 }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: both }));
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	const loading = store.load();
+	await vi.waitFor(() => expect(calls()).toHaveLength(1));
+	await store.create({ name: 'Evening' });
+	land(Response.json({ folders: [], playlists: [both[1]] }));
+	await loading;
+	await vi.waitFor(() => expect(store.playlists.map(({ id }) => id)).toEqual(['a', 'b']));
+	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists', 'GET /v1/me/playlists']);
+});
+
 it('makes a playlist from liked songs in one call, naming it after the ones already taken', async () => {
 	const store = await loaded([row('a', 'Liked Songs'), row('b', 'Liked Songs 2')]);
 	expect(store.freeName('Liked Songs')).toBe('Liked Songs 3');

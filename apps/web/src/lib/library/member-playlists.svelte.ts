@@ -204,6 +204,8 @@ function createMemberPlaylists() {
 				if (at !== epoch) return;
 				playlists = [row, ...playlists.filter(({ id }) => id !== row.id)];
 				if (!options.daylist) setTracks(row.id, track_mbids);
+				// A library read asked for before the save can land after it, without this row.
+				void (refreshing ?? (status === 'loading' ? loading : undefined))?.then(refresh);
 				return row;
 			} catch (cause) {
 				if (options.daylist) {
