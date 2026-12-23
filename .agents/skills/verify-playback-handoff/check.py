@@ -61,7 +61,8 @@ GUARDS = {
     "AsksAfterLeaving": (PLAYER, "start", "yielded = { grant: player.selection.streamUrl, to: session.id, until: 0 };", 1),
     "StopsUnheard": (PLAYER, "expire", "if (left() > 0) {", 1),
     "DropsOldReplies": (PLAYER, "sync", "if (Date.now() - sentAt.wall < RIGHT_MS) reply = found;", 2),
-    "IgnoresOldSignOffs": (SQL, "REMOVE_SQL", "OR d.taken_seq <= $3 OR NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1 AND CASE WHEN h.destination <> $2 OR h.delivered THEN h.seq ELSE h.seq - 1 END > $3))", 2),
+    "IgnoresOldSignOffs": (SQL, "REMOVE_SQL", "AND ($3::int8 IS NULL OR visit <= $3)", 2),
+    "KeepsNewestVisit": (SQL, "UPSERT_SQL", "visit = GREATEST(d.visit, EXCLUDED.visit)", 2),
 }
 # What else must happen to miss a guard, where one departure is not enough.
 NEEDS = {
@@ -72,6 +73,7 @@ NEEDS = {
     "AsksAfterPause": dict(devices="abc", anytime=True),
     "AsksAfterLeaving": dict(departures=1, anytime=True),
     "IgnoresOldSignOffs": dict(departures=1, signoffs=True),
+    "KeepsNewestVisit": dict(departures=1, late=1, signoffs=True),
 }
 # A player from before `heard` skips these clauses, and only such a player still needs ONLY_OLDER.
 OLDER = {"TakesOnlyAnswers": False, "AnswersThisMove": False, "AsksAfterPause": False, "AsksAfterLeaving": False, "IgnoresOldSignOffs": False}
