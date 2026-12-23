@@ -1,5 +1,5 @@
 #!/bin/bash
-# Boat only: Rust and PostgreSQL 18 for box-test.sh.
+# Rust and PostgreSQL 18 for box-test.sh.
 set -exo pipefail
 sudo apt-get update -q
 sudo apt-get install -yq build-essential pkg-config curl ca-certificates python3 zstd postgresql-common

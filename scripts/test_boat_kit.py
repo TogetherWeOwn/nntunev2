@@ -32,23 +32,49 @@ exec)
 esac
 '''
 
+# The variant name picks what Playwright does. Every one of these runs exits 1.
 DOCKER = r'''#!/bin/bash
-[ "$2" = served ] || exit 1
-[ "$3" = curl ] && exit 0
-exit 7
+[ "$2" = -e ] && { report=${3#*=}; variant=$4; } || variant=$2
+[ "$variant" != absent ] || exit 1
+[ -n "$report" ] || exit 0
+test='{"title":"t","line":4,"tests":[{"status":"unexpected","results":[{"error":{"message":"Error: wrong text","location":{"line":9}}}]}]}'
+case $variant in
+failing) echo '{"errors":[],"suites":[{"suites":[{"specs":['"$test"']}]}]}' >"$report" ;;
+no-tests) echo '{"errors":[{"message":"No tests found"}],"suites":[]}' >"$report" ;;
+esac
+exit 1
 '''
-
 
 # Answers for a replay in which everything works. BROKEN names the part that does not.
 REPLAY_BX = r'''#!/bin/bash
 name=$3
 case $2 in
+bg) [ "$name $4" != 'reuse exit 7' ] || [ -e "$0.go" ] || exit 75 ;;
 wait)
-	case $name in base | mutant | broken) exit 1 ;; wrong-db) exit 101 ;; none) exit 3 ;; never-started) exit 124 ;; esac ;;
+	case $name in
+	reuse) [ -e "$0.reused" ] && exit 7; touch "$0.reused"; exit 5 ;;
+	base) [ "$BROKEN" = build ] && exit 2; exit 1 ;;
+	mutant) exit 1 ;;
+	broken) exit 2 ;;
+	wrong-db) exit 101 ;;
+	none | no-build) exit 3 ;;
+	never-started) exit 124 ;;
+	esac ;;
 sh)
 	case $3 in
-	*spec.sh*) exit 2 ;;
-	*base*log | *mutant*log | *fix*log) [ "$BROKEN" != logs ] || exit 1; echo '  1 passed' ;;
+	'touch go') touch "$0.go" ;;
+	*spec.sh\ broken*) exit 2 ;;
+	*spec.sh\ fix*) exit 3 ;;
+	*\ base.log | *\ mutant.log | *\ fix.log)
+		name=${3##* }; name=${name%.log}
+		case $BROKEN in
+		logs) exit 1 ;;
+		empty) exit 0 ;;
+		build) [ $name = base ] && exit 1 ;;
+		reason) [ $name = mutant ] && sed 's/failed at .*/failed at 40, Error: page.goto: net::ERR_CONNECTION_REFUSED/' "${0%/*}/expected/mutant.txt" && exit ;;
+		esac
+		cat "${0%/*}/expected/$name.txt" ;;
+	*pass-test.log*) [ "$BROKEN" != rust-log ] || exit 1 ;;
 	esac ;;
 esac
 exit 0
@@ -113,8 +139,8 @@ class BoatKitTests(unittest.TestCase):
         self.assertEqual((home / 'retry.log').read_text(), 'three\n')
 
     def replay(self, broken):
-        kit = self.root / 'kit'
-        shutil.copytree(KIT, kit, dirs_exist_ok=True)
+        kit = self.root / f'kit-{broken}'
+        shutil.copytree(KIT, kit)
         (kit / 'bx').write_text(REPLAY_BX)
         (self.root / 'git').write_text('#!/bin/sh\necho abc123\n')
         (self.root / 'git').chmod(0o755)
@@ -123,10 +149,14 @@ class BoatKitTests(unittest.TestCase):
         out, _ = process.communicate(timeout=60)
         return process.returncode, out
 
-    def test_replay_passes_only_with_the_spec_results(self):
-        self.assertEqual(self.replay('nothing')[0], 0)
-        code, out = self.replay('logs')
-        self.assertNotEqual(code, 0, out)
+    def test_replay_passes_only_with_the_expected_outcomes(self):
+        code, out = self.replay('nothing')
+        self.assertEqual(code, 0, out)
+        for broken in ('logs', 'empty', 'build', 'reason', 'rust-log'):
+            with self.subTest(broken):
+                code, out = self.replay(broken)
+                self.assertNotEqual(code, 0, out)
+                self.assertNotIn('replay passed', out)
 
     def test_wait_exits_with_the_code_of_the_job(self):
         self.assertEqual(self.bx('box-a', 'bg', 'job', 'exit 7')[0], 0)
@@ -147,12 +177,17 @@ class BoatKitTests(unittest.TestCase):
     def test_sh_exits_with_the_code_of_the_command(self):
         self.assertEqual(self.bx('box-a', 'sh', 'echo hi; exit 5'), (5, 'hi\n'))
 
-    def test_spec_tells_a_failing_spec_from_a_missing_server(self):
-        for variant, code in (('served', 7), ('absent', 2)):
+    def test_spec_exits_1_only_when_a_test_failed(self):
+        cases = {'failing': (1, 'test 4 t: failed at 9, Error: wrong text\n'), 'no-tests': (3, None), 'no-report': (3, None), 'absent': (2, None)}
+        (self.root / 'logs').mkdir()
+        for variant, (code, printed) in cases.items():
             with self.subTest(variant):
+                (self.root / f'logs/{variant}-tag.json').write_text('{"errors":[],"suites":[{"specs":[{"title":"old","line":1,"tests":[{"status":"expected","results":[]}]}]}]}')
                 process = self.spawn(KIT / 'spec.sh', variant, 'tag', '1', 'some.spec.ts')
-                process.communicate(timeout=60)
-                self.assertEqual(process.returncode, code)
+                out, _ = process.communicate(timeout=60)
+                self.assertEqual(process.returncode, code, out)
+                if printed:
+                    self.assertEqual(out, printed)
 
 
 if __name__ == '__main__':

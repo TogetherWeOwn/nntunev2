@@ -4,9 +4,10 @@
 bx BOX put LOCAL REMOTE     copy a file to the sandbox
 bx BOX get REMOTE LOCAL     copy a file from the sandbox
 bx BOX sh 'command'         run a command of up to 30 seconds, exit with its code
-bx BOX bg NAME 'command'    start a detached job that writes NAME.log and NAME.rc
+bx BOX bg NAME 'command'    start a detached job that writes NAME.log and NAME.rc, or fail if NAME still runs
 bx BOX wait NAME SECONDS    exit with the job's code, or 124 if it has not finished"""
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -42,10 +43,16 @@ def start(box, name, command):
     with tempfile.NamedTemporaryFile('w', prefix=f'bx-{box}-', suffix='.sh') as job:
         job.write(command + '\n')
         job.flush()
-        out, code = copy(job.name, f'{box}:.job-{name}.sh')
+        upload = '.' + os.path.basename(job.name)
+        out, code = copy(job.name, f'{box}:{upload}')
     if code:
         return out, code
-    return sh(box, f'cd $HOME && rm -f {name}.rc && (setsid nohup bash -c "bash .job-{name}.sh > {name}.log 2>&1; '
+    # The wrapper holds the lock until it has written NAME.rc. The job itself closes it, so a server that the
+    # job leaves behind does not keep the name. The one second covers a wrapper that is just exiting.
+    return sh(box, f'cd $HOME && exec 9>.job-{name}.lock && '
+                   f'if ! flock -w 1 9; then rm -f {upload}; echo "{name} is still running"; exit 75; fi && '
+                   f'mv {upload} .job-{name}.sh && rm -f {name}.rc && '
+                   f'(setsid nohup bash -c "bash .job-{name}.sh > {name}.log 2>&1 9>&-; '
                    f'echo \\$? > {name}.rc" >/dev/null 2>&1 &) && echo started')
 
 
