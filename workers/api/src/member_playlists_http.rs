@@ -97,6 +97,7 @@ fn invalid<T>(what: &str) -> Result<T, Response> {
 }
 
 fn import_item(item: ImportItem) -> Option<ImportRow> {
+    // Trimmed, so that no import takes the key of a saved Daylist, which starts with a space.
     let local_id = item.local_id.trim().to_owned();
     if local_id.is_empty() || local_id.chars().count() > 128 {
         return None;

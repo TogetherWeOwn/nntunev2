@@ -103,7 +103,7 @@ macro_rules! summary {
          'track_count', (SELECT count(*) FROM public.member_playlist_tracks t WHERE t.playlist_id = p.id), \
          'cover_url', CASE WHEN p.cover IS NULL THEN NULL \
            ELSE '/v1/playlist-covers/' || p.id || '/' || p.cover_version END, \
-         'daylist', CASE WHEN starts_with(p.import_key, 'daylist:') THEN substr(p.import_key, 9) END, \
+         'daylist', CASE WHEN starts_with(p.import_key, ' daylist:') THEN substr(p.import_key, 10) END, \
          'updated_at', p.updated_at)"
     };
 }
@@ -399,7 +399,8 @@ async fn write(
             tracks,
             daylist,
         } => {
-            let key = daylist.map(|slot| format!("daylist:{slot}"));
+            // An import's key has no white space around it, so no import can have this one.
+            let key = daylist.map(|slot| format!(" daylist:{slot}"));
             if let Some(key) = &key {
                 let saved = document(tx, SAVED_DAYLIST, &[text(&user), text(key)]).await?;
                 if let Some(saved) = saved {
