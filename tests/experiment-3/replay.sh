@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# Runs versions of the API against lab.sh's database and compares them with the first one named.
+# Compares versions of the API on lab.sh's database with the first one named. Returns 0 only if every step passed.
 #   replay.sh build WORK NAME [REF]      builds a commit, or the current files, as WORK/NAME
 #   replay.sh run WORK ROUNDS NAME...    alternates them ROUNDS times over the searches QUERIES (queries.py) prints
 #   replay.sh cases WORK NAME...         runs the current catalogue_search PostgreSQL tests on each, on an empty lab
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../.." && pwd)
-[[ $# -ge 3 ]] || { sed -n '2,5p' "$0" >&2; exit 2; }
+usage() { sed -n '2,5p' "$0" >&2; exit 2; }
+[[ $# -ge 3 ]] || usage
 cmd=$1 work=$(realpath -m "$2")
 export NNTUNE_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:${LAB_PORT:-54183}/nntune_ci
 case $cmd in
 build)
   name=$3 src=$work/src search=workers/api/src/catalogue_search
   paths=(workers crates migrations fixtures docs containers scripts)
-  rm -rf "$src"
+  rm -rf "$src" "${work:?}/$name"
   mkdir -p "$src"
   # New file times: Cargo would otherwise take the second version built at this path for the first.
   if [[ $# -gt 3 ]]; then git -C "$root" archive "$4" "${paths[@]}"
@@ -37,18 +38,31 @@ run)
     flock 9
     for ((n = 0; n < ${#names[@]}; n++)); do
       name=${names[(n + i - 1) % ${#names[@]}]}
-      REPLAY_OUT=$work/$name.$i.tsv "$work/$name" --exact catalogue_search::replay::replay >/dev/null
+      export REPLAY_OUT=$work/$name.$i.tsv
+      rm -f "$REPLAY_OUT"
+      "$work/$name" --exact catalogue_search::replay::replay >"$work/run.log" 2>&1 || { tail -n 20 "$work/run.log" >&2; exit 1; }
     done
     flock -u 9
   done
   python3 "$here/compare.py" "$work" "$rounds" "${names[@]}"
   ;;
 cases)
+  status=0 log=$work/case.log
   for name in "${@:3}"; do
-    for case in $("$work/$name" catalogue_search::postgres_tests:: --list | sed -n 's/: test$//p'); do
-      if "$work/$name" --exact "$case" >"$work/case.log" 2>&1; then echo "$name ok ${case##*:}"
-      else echo "$name FAILED ${case##*:}"; grep -A3 'panicked at' "$work/case.log" | cut -c1-400; fi
+    tests=$("$work/$name" catalogue_search::postgres_tests:: --list | sed -n 's/: test$//p') || tests=
+    [[ $tests ]] || { echo "$name FAILED to list any test"; status=1; }
+    for case in $tests; do
+      # A test program also returns 0 when it runs no test.
+      if "$work/$name" --exact "$case" >"$log" 2>&1 && grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"; then
+        echo "$name ok ${case##*:}"
+      else
+        status=1
+        echo "$name FAILED ${case##*:}"
+        { grep -A3 'panicked at' "$log" || tail -n 20 "$log"; } | cut -c1-400
+      fi
     done
   done
+  exit $status
   ;;
+*) usage ;;
 esac

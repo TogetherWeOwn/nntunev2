@@ -4,7 +4,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 bin=${PGBIN:-/usr/lib/postgresql/18/bin}
 port=${LAB_PORT:-54183}
 cmd=$1 dir=$(realpath -m "$2")
-export PGHOST=127.0.0.1 PGPORT=$port PGUSER=postgres PGDATABASE=nntune_ci PGOPTIONS='-c search_path=public,pg_catalog'
+export PGHOST=127.0.0.1 PGPORT=$port PGUSER=postgres PGDATABASE=nntune_ci PGOPTIONS='-c search_path=public,pg_catalog -c client_min_messages=warning'
 start() { "$bin/pg_ctl" -D "$dir/data" -l "$dir/log" -w -t 60 start >/dev/null; }
 case $cmd in
 up)
@@ -23,12 +23,14 @@ autovacuum = off
 synchronize_seqscans = off
 CONF
   start
+  # A half-made database must not serve a replay.
+  trap '(($? == 0)) || { "$0" stop "$dir"; echo "lab.sh: setup failed, so the database in $dir is stopped" >&2; }' EXIT
   psql -qX -d postgres -c 'CREATE DATABASE nntune_ci'
   python3 -c '
 import sys, tomllib
 for m in tomllib.load(open(sys.argv[1] + "/migrations/manifest.toml", "rb"))["migration"]:
     if m["target"] == "mirror": print(sys.argv[1] + "/migrations/" + m["file"])' "$root" |
-    while read -r file; do psql -qX -v ON_ERROR_STOP=1 -f "$file" 2>&1 | grep -v NOTICE || true; done
+    while read -r file; do psql -qX -v ON_ERROR_STOP=1 -f "$file"; done
   if [[ ${3:-1} == 0 ]]; then psql -qAtX -c 'SELECT public.mb_refresh_search()' >/dev/null
   else python3 "$root/tests/experiment-3/catalog.py" "${3:-1}"; fi
   ;;

@@ -1,4 +1,5 @@
 -- Turns on edition titles, which migration 0119 lets search read: one track in eight prints a title of its own.
+\set ON_ERROR_STOP on
 UPDATE public.mb_track t SET title = CASE hashtext(t.release_mbid::text || t.track_no) & 7
     WHEN 0 THEN r.title || ' (Live)'
     WHEN 1 THEN r.title || ' (Remastered)'
