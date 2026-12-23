@@ -57,6 +57,9 @@ this one. On the first version it finds 0 of 25 songs with a year, and 1 of 25 w
 You need PostgreSQL 18, Rust, Python 3.11, and `sudo` for the instruction counter. The database takes
 4 GB and the build 1 GB.
 
+Every command must return 0, apart from the two under "The version that lost results must fail". If one does not, stop
+there: it says what failed, and no later result counts.
+
 ```sh
 tests/experiment-3/lab.sh up /tmp/search-lab
 tests/experiment-3/replay.sh build /tmp/search-replay base fe2c4b0978
@@ -66,33 +69,59 @@ tests/experiment-3/replay.sh run /tmp/search-replay 5 base new
 ```
 
 - `lab.sh` starts a private PostgreSQL and fills it with `catalog.py`'s made-up catalog: 375,714 artists, 699,629 albums
-  and 1,482,736 songs that search can find, close to the live counts. The same seed gives the same rows.
+  and 1,482,736 songs that search can find, close to the live counts. The same seed gives the same rows. It stops at the
+  first migration that fails, and stops the database too.
 - `queries.py` makes the 616 searches: two letters up to eight words, repeated common words, titles and artists in either
   order, half typed and misspelled ones, other scripts, punctuation, and every tag.
 - `replay.sh` compiles `replay.rs` into each copy of the API. It runs each search through the real `search_mirror`, one at
   a time, and alternates the copies. It fails when an answer differs from the first copy's.
 
-Then turn on edition titles in the same catalog, and add the crowds. The last run must fail for `first` and only for it:
+Then turn on edition titles in the same catalog, and add the crowds:
 
 ```sh
 export PGHOST=127.0.0.1 PGPORT=54183 PGUSER=postgres PGDATABASE=nntune_ci
 psql -f tests/experiment-3/editions.sql
 python3 tests/experiment-3/crowds.py load
 tests/experiment-3/replay.sh run /tmp/search-replay 5 base new
-QUERIES=crowds.py tests/experiment-3/replay.sh run /tmp/search-replay 1 base first new
+QUERIES=crowds.py tests/experiment-3/replay.sh run /tmp/search-replay 1 base new
+```
+
+The database tests of catalog search need an empty catalog, on a second port. All eight must pass on both versions:
+
+```sh
+LAB_PORT=54184 tests/experiment-3/lab.sh up /tmp/search-empty 0
+LAB_PORT=54184 tests/experiment-3/replay.sh cases /tmp/search-replay base new
+```
+
+### The version that lost results must fail
+
+This shows that the checks above can fail. With both databases still up, these two commands must return 1, for the reason
+given and no other:
+
+```sh
+QUERIES=crowds.py tests/experiment-3/replay.sh run /tmp/search-replay 1 base first
+LAB_PORT=54184 tests/experiment-3/replay.sh cases /tmp/search-replay first
+```
+
+- The first prints `first: 48 answers differ from base's first run`.
+- The second prints seven `first ok` lines and one failure,
+  `first FAILED an_edition_is_found_by_its_own_words_only_where_the_mirror_indexes_them`. Below it, `left` has 0 and 1
+  songs where `right` has 25 and 25.
+
+Then remove both databases:
+
+```sh
 tests/experiment-3/lab.sh drop /tmp/search-lab
+tests/experiment-3/lab.sh drop /tmp/search-empty
 ```
 
 For a quick check of the crowds, `lab.sh up DIR 0.01` makes a catalog of 1% of the size. It also gives 48 and 0.
 
-The database tests of catalog search need an empty catalog. This runs them on each copy, and one fails on `first`:
+### Check the scripts
 
-```sh
-export LAB_PORT=54184
-tests/experiment-3/lab.sh up /tmp/search-empty 0
-tests/experiment-3/replay.sh cases /tmp/search-replay base first new
-tests/experiment-3/lab.sh drop /tmp/search-empty
-```
+`python3 tests/experiment-3/test_scripts.py` checks in under a minute that `lab.sh` and `replay.sh` fail when they should
+and pass when they should. It makes migrations, tests and builds fail on purpose. It needs PostgreSQL 18, but no Rust and
+no catalog.
 
 ## What was slow
 
