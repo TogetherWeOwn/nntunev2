@@ -98,7 +98,7 @@
 	:global(html:has(.nt-listening-bar):has(.nt-player-row.sticky)) { --nt-active-player-h: calc(var(--nt-player-h) + var(--nt-listening-bar-h)); }
 	.text { display: grid; flex: 1; min-inline-size: 0; line-height: 1.2; }
 	.text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8125rem; font-weight: 800; }
-	.text small { overflow-wrap: anywhere; font-size: 0.75rem; opacity: 0.85; }
+	.text small { max-block-size: 7.2em; overflow-y: auto; overflow-wrap: anywhere; font-size: 0.75rem; opacity: 0.85; }
 	button {
 		display: inline-grid;
 		place-items: center;
