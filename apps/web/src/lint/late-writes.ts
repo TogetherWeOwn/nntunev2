@@ -1,7 +1,7 @@
 import { parse } from 'svelte/compiler';
 
 /**
- * Finds code that sets `$state`, plays or navigates after a wait without first asking whether the work is still wanted.
+ * Finds code that sets `$state`, plays, queues or navigates after a wait without first asking whether the work is still wanted.
  * By then the member may have picked another song, clicked again, left the page or signed out.
  */
 
@@ -18,7 +18,8 @@ const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFu
 const LOOPS = new Set(['ForStatement', 'WhileStatement', 'DoWhileStatement', 'ForOfStatement', 'ForInStatement']);
 const WRAPPERS = new Set(['TSNonNullExpression', 'TSAsExpression', 'TSSatisfiesExpression', 'ParenthesizedExpression', 'ChainExpression']);
 const MUTATORS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'set', 'add', 'delete', 'clear']);
-const PLAYS = new Set(['playAll', 'playTracks', 'playQueue']);
+const PLAYS = new Set(['playAll', 'playTracks', 'playQueue', 'playRows', 'playSelected', 'playCurrent']);
+const QUEUES = new Set(['enqueueTracks', 'enqueueNext', 'addRowsToQueue']);
 const NOT_CODE = new Set(['loc', 'typeAnnotation', 'returnType', 'typeParameters', 'typeArguments']);
 
 const isNode = (value: unknown): value is Node => typeof value === 'object' && value !== null && typeof (value as Node).type === 'string';
@@ -94,17 +95,21 @@ function changed(node: Node, scope: Scope): [string, Binding][] {
 		: node.type === 'AssignmentExpression' ? (/Pattern$/.test(node.left.type) ? node.left.elements ?? node.left.properties.map((item: Node) => item.value ?? item.argument) : [node.left])
 			: node.type === 'CallExpression' && bare(node.callee).type === 'MemberExpression' && MUTATORS.has(calleeName(node)) ? [bare(node.callee).object] : [];
 	const sets = targets.map((target: Node | null) => target && stateOf(target, scope)).filter((item: unknown) => !!item) as [string, Binding][];
-	// `store.add(…)` on an imported store is a method of its own, not a change to a Set or Map.
-	return node.type === 'CallExpression' ? sets.filter(([, binding]) => binding.init) : sets;
+	if (node.type !== 'CallExpression') return sets;
+	// `store.add(…)` on an imported store is a method of its own, not a change to a Set or Map. `store.setView(…)` says that it sets.
+	const setter = /^set([A-Z]|$)/.test(calleeName(node)) ? stateOf(node.callee, scope) : undefined;
+	return setter && !setter[1].init ? [setter] : sets.filter(([, binding]) => binding.init);
 }
 
 function leaves(node: Node): string | undefined {
 	const callee = node.type === 'CallExpression' ? path(node.callee) : '';
+	const called = node.type === 'CallExpression' ? calleeName(node) : '';
 	const to = node.type === 'AssignmentExpression' && /(^|\.)location(\.href)?$/.test(path(node.left)) ? node.right
 		: callee === 'goto' || /(^|\.)location\.(assign|replace)$/.test(callee) ? node.arguments[0] : undefined;
 	// Nobody who has signed out still wants the page they were on.
-	if (to && to.value !== '/login') return 'leaves the page';
-	if (PLAYS.has(callee)) return 'starts a song';
+	if ((to && to.value !== '/login') || /^(push|replace)State$/.test(called)) return 'leaves the page';
+	if (PLAYS.has(called)) return 'starts a song';
+	if (QUEUES.has(called)) return 'adds to the queue';
 }
 
 /** What each part of `test` came out as, as far as `value`, the outcome of the whole test, says. */
@@ -154,6 +159,7 @@ export function lateWrites(source: string, filename: string): LateWrite[] {
 	const writes: Write[] = [];
 	const found = new Map<number, string>();
 	const setters = new Map<Binding, Set<Node | undefined>>();
+	const awaited = new WeakSet<Node>();
 
 	/** Follows `fn` from `start`, and records what it does after a wait. */
 	function follow(fn: Fn, outer: Scope, start: Point, via: Node | undefined, seen: ReadonlySet<Node>): void {
@@ -161,7 +167,8 @@ export function lateWrites(source: string, filename: string): LateWrite[] {
 		const guards = new Set<Binding>();
 
 		const act = (node: Node, point: Point): Point => {
-			const sets = changed(node, scope);
+			// An awaited call to an imported store is left alone. This does not show that the store checks its own answer.
+			const sets = changed(node, scope).filter(([, binding]) => binding.init || !awaited.has(node));
 			const does = leaves(node);
 			if (point.waited && !point.ended) {
 				for (const [name, binding] of sets) writes.push({ binding, name, at: via ?? node, point });
@@ -190,6 +197,7 @@ export function lateWrites(source: string, filename: string): LateWrite[] {
 			}
 			switch (node.type) {
 				case 'AwaitExpression': {
+					awaited.add(bare(node.argument));
 					const at = visit(node.argument, point);
 					return waits(node) ? { ...at, checked: false, waited: true } : at;
 				}
@@ -226,7 +234,7 @@ export function lateWrites(source: string, filename: string): LateWrite[] {
 					if (node.type !== 'CallExpression') return at;
 					if (calleeName(node) === 'throwIfAborted') return { ...at, checked: true };
 					const local = lookup(scope, path(node.callee));
-					if (isFunction(local?.init) && !local.init.async && !seen.has(local.init) && at.waited && !at.checked && !at.ended)
+					if (isFunction(local?.init) && !seen.has(local.init) && at.waited && !at.checked && !at.ended)
 						follow(local.init, local.scope, at, via ?? node, new Set([...seen, local.init]));
 					return at;
 				}
