@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { readdirSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test } = require("node:test");
@@ -36,28 +37,40 @@ const directPull = new RegExp(
   String.raw`(?<![\w./-])docker(?!\w| ${localOnly})|/docker[ \t]+(?!${localOnly})|\b(?:public\.ecr\.aws|(?:mirror\.)?gcr\.io|docker\.io|ghcr\.io|quay\.io)/`,
 );
 
+// The parsed workflow, so the order and spelling of its keys do not matter.
+const parse = (text) =>
+  JSON.parse(
+    execFileSync(
+      "python3",
+      ["-c", "import json, sys, yaml; print(json.dumps(yaml.load(sys.stdin.buffer, getattr(yaml, 'CBaseLoader', yaml.BaseLoader))))"],
+      { input: text },
+    ),
+  );
+const lines = (value) => (typeof value === "string" ? value.split("\n") : Object.values(value).flatMap(lines));
+
 function singleRegistryPulls(text) {
   const found = [];
-  for (const [name, block] of Object.entries(jobs(text))) {
-    // A job container cannot use ci_image.sh. Only the Playwright registry that ci.yml already uses is accepted.
-    const image = /^ {4}(?:services:|container:(?! mcr\.microsoft\.com\/)).*/m.exec(header(block));
-    if (image) found.push(`${name}: ${image[0].trim()}`);
-    for (const part of block.split(/^ {6}- /m)) {
-      const startsPostgres = /^(?: {8})?uses: \.\/\.github\/actions\/postgres$/m.test(part);
-      for (const line of part.split("\n")) {
-        if (startsPostgres && /^ {10}image: public\.ecr\.aws\/docker\/library\/\S+$/.test(line)) continue;
-        if (directPull.test(line)) found.push(`${name}: ${line.trim()}`);
-      }
+  for (const [name, { services, container, steps = [], ...job }] of Object.entries(parse(text).jobs)) {
+    if (services !== undefined) found.push(`${name}: services`);
+    // A job container cannot use ci_image.sh. Only the Playwright image that ci.yml already uses is accepted.
+    const image = container?.image ?? container;
+    if (image !== undefined && !/^mcr\.microsoft\.com\/playwright:/.test(image)) found.push(`${name}: container ${image}`);
+    const checked = steps.map((step) =>
+      step.uses === "./.github/actions/postgres" ? { ...step, with: { ...step.with, image: "" } } : step,
+    );
+    for (const line of lines([job, checked])) {
+      if (directPull.test(line)) found.push(`${name}: ${line.trim()}`);
     }
   }
   return found;
 }
 
+const ci = workflows.find(({ file }) => file === "ci.yml").text;
+const existing = singleRegistryPulls(ci);
+const added = (text) => singleRegistryPulls(text).filter((line) => !existing.includes(line));
+
 test("a step in ci.yml that can pull from one registry only is reported", () => {
-  const ci = workflows.find(({ file }) => file === "ci.yml").text;
   const [pinned] = /public\.ecr\.aws\/docker\/library\/postgres:18\S+@sha256:[0-9a-f]{64}/.exec(ci);
-  const existing = singleRegistryPulls(ci);
-  const added = (text) => singleRegistryPulls(text).filter((line) => !existing.includes(line));
   const withStep = (step) => added(ci.replace("\n    steps:\n", `\n    steps:\n      - ${step}\n`));
   for (const step of [
     "run: docker pull postgres:18",
@@ -92,8 +105,24 @@ test("a step in ci.yml that can pull from one registry only is reported", () => 
   ]) {
     assert.deepEqual(withStep(step), [], step);
   }
-  const container = ci.replace("\n    steps:\n", "\n    container: postgres:18\n    steps:\n");
-  assert.deepEqual(added(container), ["changes: container: postgres:18"]);
+});
+
+test("a job image in ci.yml is reported before or after the steps", () => {
+  const [playwright] = /mcr\.microsoft\.com\/playwright:\S+/.exec(ci);
+  for (const [key, reported] of [
+    ["services:\n      cache:\n        image: redis:7", ["changes: services"]],
+    ["services: { cache: { image: redis:7 } }", ["changes: services"]],
+    ["container: node:24", ["changes: container node:24"]],
+    ['"container": node:24', ["changes: container node:24"]],
+    ["container:\n      image: node:24", ["changes: container node:24"]],
+    ["container: mcr.microsoft.com/other:1", ["changes: container mcr.microsoft.com/other:1"]],
+    [`container: ${playwright}`, []],
+    [`container:\n      image: ${playwright}`, []],
+  ]) {
+    for (const next of ["\n    steps:\n", "\n  lint:\n"]) {
+      assert.deepEqual(added(ci.replace(next, `\n    ${key}\n${next}`)), reported, `${key} before ${next.trim()}`);
+    }
+  }
 });
 
 for (const { file, text } of workflows) {
