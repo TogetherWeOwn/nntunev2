@@ -40,7 +40,7 @@
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
 	const data = $derived(view.kind === 'ready' ? view.data : null);
-	const tracks = $derived(data?.tracks.filter((track) => preferences.explicit || !track.explicit) ?? []);
+	const tracks = $derived(data?.tracks.filter(preferences.allows) ?? []);
 	const open = $derived(tracks.filter((track) => track.available));
 	const rows = $derived(albumRows(tracks));
 	const trackOf = $derived(new Map(rows.map((row, index) => [row.key, tracks[index]!])));

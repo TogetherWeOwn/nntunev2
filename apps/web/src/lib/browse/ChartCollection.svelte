@@ -1,7 +1,7 @@
 <script lang="ts">
 	import '../design/signed-in.css';
 	import { page } from '$app/state';
-	import { readTrackChart, readTrending } from '../catalogue/client.js';
+	import { readTrackChart, readTrending, type ChartTrack } from '../catalogue/client.js';
 	import { playAll, playTracks } from '../catalogue/play.js';
 	import Icon from '../design/Icon.svelte';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
@@ -28,7 +28,7 @@
 	const player = getAppPlayer();
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
-	const loaded = $derived(chart.view.kind === 'ready' ? chart.view.items.filter(({ track }) => preferences.explicit || !track.explicit) : []);
+	const loaded = $derived(chart.view.kind === 'ready' ? chart.view.items.filter((item): item is ChartTrack => preferences.allows(item.track)) : []);
 	const rows = $derived(songRows(loaded));
 	const tracks = $derived(loaded.map(({ track }) => track));
 </script>

@@ -4,7 +4,7 @@ import {
 	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistLibrary, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
 import { observeAccountSession } from '../auth-fence.js';
-import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
+import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { pushToast } from '../shell/toasts.js';
 import { saved } from './saved.svelte.js';
@@ -193,7 +193,7 @@ function createMemberPlaylists() {
 			}
 		},
 
-		async recommendations(id: string, signal?: AbortSignal): Promise<CatalogueTrack[]> {
+		async recommendations(id: string, signal?: AbortSignal): Promise<ListedTrack[]> {
 			const body = await (await client()).playlistRecommendations(id, 20, signal) as { tracks?: unknown } | null;
 			return parseTracks(body?.tracks);
 		},

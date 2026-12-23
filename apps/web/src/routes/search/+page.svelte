@@ -1,9 +1,9 @@
 <script lang="ts" module>
-	import type { CatalogueTrack, SearchResults } from '#lib/catalogue/client.js';
+	import type { CatalogueTrack, ListedTrack, SearchResults } from '#lib/catalogue/client.js';
 
 	import type { PlaylistSummary } from '#lib/api/playlist-client.js';
 
-	type Found = { results: SearchResults; lyrics: CatalogueTrack[]; playlists: PlaylistSummary[] };
+	type Found = { results: SearchResults<ListedTrack>; lyrics: ListedTrack[]; playlists: PlaylistSummary[] };
 	const CACHE_MS = 15 * 60_000, CACHE_SIZE = 30;
 	const caches = new WeakMap<object, Map<string, { at: number; found: Found }>>();
 	const resultsCache = (owner: object) => caches.get(owner) ?? caches.set(owner, new Map()).get(owner)!;
@@ -149,8 +149,8 @@
 		return () => controller.abort();
 	});
 
-	const view = $derived(shown?.tab === tab.id ? { ...shown.results, tracks: shown.results.tracks.filter((track) => preferences.explicit || !track.explicit) } : undefined);
-	const lyrics = $derived(shown?.tab === tab.id ? shown.lyrics.filter((track) => preferences.explicit || !track.explicit) : []);
+	const view = $derived(shown?.tab === tab.id ? { ...shown.results, tracks: shown.results.tracks.filter(preferences.allows) } : undefined);
+	const lyrics = $derived(shown?.tab === tab.id ? shown.lyrics.filter(preferences.allows) : []);
 	const playlists = $derived(shown?.tab === tab.id ? shown.playlists : []);
 	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length + playlists.length : tab.id === 'lyrics' ? lyrics.length : tab.id === 'playlists' ? playlists.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
 	const status = $derived(
