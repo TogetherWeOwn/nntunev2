@@ -27,6 +27,12 @@ export class ApiError extends Error {
 	}
 }
 
+/** The private-listening refusal only. Every other 403 means something else and keeps its own message. */
+export function isPrivateListeningRefusal(cause: unknown): boolean {
+	return cause instanceof ApiError && cause.status === 403 && cause.code === 'forbidden' &&
+		(cause.body as { reason?: unknown } | null | undefined)?.reason === 'private_listening';
+}
+
 export const KNOWN_ERROR_CODES = new Set([
 	'unauthorized',
 	'invalid_invite',

@@ -1,6 +1,7 @@
 import { onMount } from 'svelte';
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient, ApiError } from '../api/client.js';
+import { isPrivateListeningRefusal } from '../api/errors.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 import type { PaywallModel } from '../billing/planLimit.js';
@@ -12,6 +13,7 @@ export type ArtistView =
 	| { kind: 'signed-out' }
 	| { kind: 'ready'; detail: ArtistDetail }
 	| { kind: 'paused'; paywall: PaywallModel }
+	| { kind: 'private' }
 	| { kind: 'error'; reference?: string };
 
 export const releaseFilters = [
@@ -34,6 +36,15 @@ export function cardLines(albums: readonly CatalogueAlbum[]) {
 	];
 }
 
+export function refusedView(cause: unknown): Exclude<ArtistView, { kind: 'ready' }> {
+	if (!(cause instanceof ApiError)) return { kind: 'error' };
+	if (cause.status === 404) return { kind: 'missing' };
+	if (cause.status === 401) return { kind: 'signed-out' };
+	if (isPrivateListeningRefusal(cause)) return { kind: 'private' };
+	if (cause.paywall?.kind === 'terminal') return { kind: 'paused', paywall: cause.paywall };
+	return { kind: 'error', reference: cause.requestId };
+}
+
 export function artistView(mbid: () => string) {
 	let view = $state.raw<ArtistView>({ kind: 'loading' });
 	let attempt = $state(0);
@@ -54,12 +65,7 @@ export function artistView(mbid: () => string) {
 		catalogueVisibility.playableOnly().then((playableOnly) => readArtist(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), id, abort.signal, playableOnly)).then(
 			(loaded) => (view = { kind: 'ready', detail: loaded }),
 			(cause) => {
-				if (abort.signal.aborted) return;
-				const status = cause instanceof ApiError ? cause.status : 0;
-				const paywall = cause instanceof ApiError && cause.paywall?.kind === 'terminal' ? cause.paywall : null;
-				view = status === 404 ? { kind: 'missing' } : status === 401 ? { kind: 'signed-out' }
-					: paywall ? { kind: 'paused', paywall }
-					: { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
+				if (!abort.signal.aborted) view = refusedView(cause);
 			}
 		);
 		return () => abort.abort();

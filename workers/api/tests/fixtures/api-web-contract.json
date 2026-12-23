@@ -205,6 +205,15 @@
     }
   ],
   "refusals": {
+    "private-listening": {
+      "status": 403,
+      "body": {
+        "code": "forbidden",
+        "message": "private listening access required",
+        "reason": "private_listening",
+        "retryable": false
+      }
+    },
     "lapsed": {
       "status": 402,
       "body": {

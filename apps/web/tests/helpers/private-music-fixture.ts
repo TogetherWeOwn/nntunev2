@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { test as base, expect, type Page, type Route } from '@playwright/test';
 import { preview, type Connect } from 'vite';
 import { PRIVATE_MUSIC } from '../../../../e2e/helpers/private-music-journey.js';
+import { refusals } from '../fixtures/api-refusals.js';
 
 export const fixtureCookie = 'private_music_fixture_session';
 export function hasFixtureSession(cookie: string | null, account: string) {
@@ -64,7 +65,7 @@ export function pinEndOfTrackAdvance(page: Page) {
 	return page.addInitScript(() => { (globalThis as { __nntuneEarlyTransition?: boolean }).__nntuneEarlyTransition = false; });
 }
 
-export const privateListeningRefusal = { code: 'forbidden', message: 'private listening access required', retryable: false };
+export const privateListeningRefusal = refusals['private-listening'].body;
 
 export function queuedPlayName(title: string) {
 	return new RegExp(`^Play ${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( — |$)`);

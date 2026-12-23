@@ -1076,7 +1076,8 @@ at once. They can still sign in, but Library,
 catalogue, new playback and requests are refused, including when the cohort
 lists their invite. Without a cohort, Library, catalogue and playback show the
 lapsed paywall; a current paid subscription opens them again. While a cohort is
-set they answer 403 `private listening access required` instead. Requests
+set they answer 403 with `reason` `private_listening` instead, and the artist
+page says the account has no access and how to reach support. Requests
 answer 403 `track requests need a paid plan` either way. A subscriber whose
 payment lapsed and who never had a term here loses only playback and requests:
 Library and catalogue stay open unless a cohort is set. The plan and every other

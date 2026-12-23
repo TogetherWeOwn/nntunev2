@@ -2403,9 +2403,13 @@ fn serialized_json_response(status: u16, body: String) -> Response {
     }
 }
 
+/// The same answer for everyone outside the cohort, and for everyone once it
+/// closes. `reason` tells it apart from other 403s without saying why.
 fn private_listening_required() -> Response {
     let error = crate::api_error::ApiError::forbidden("private listening access required");
-    json_response(error.status, serde_json::json!(error))
+    let mut body = serde_json::json!(error);
+    body["reason"] = serde_json::json!("private_listening");
+    json_response(error.status, body)
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
@@ -26359,6 +26363,73 @@ pub(crate) mod tests {
             200,
             "an ended term never closes an admin's library"
         );
+    }
+
+    #[test]
+    fn a_cohort_refuses_everyone_outside_it_with_one_typed_answer() {
+        let now = i64::try_from(NOW).unwrap();
+        let mut h = owner_harness();
+        seed_artist(&h);
+        let owner = mint_cookie(&h, "owner@example.test", Some("admin"));
+        let owner_id = block_on(h.store.user_by_email("owner@example.test"))
+            .unwrap()
+            .unwrap()
+            .id;
+        let (ended, ended_id) = member_with_term(&h, "ended", Some(Some(now)));
+        let (assigned, _) = member_with_term(&h, "assigned", Some(None));
+        let (listed, listed_id) = member_with_term(&h, "listed", None);
+        let (stranger, _) = member_with_term(&h, "stranger", None);
+        let (payer, payer_id) = member_with_term(&h, "payer", None);
+        h.store.ever_paid_users.borrow_mut().insert(payer_id);
+        for (id, member, name) in [(7, &ended_id, "ended"), (8, &listed_id, "listed")] {
+            let invite: auth::InviteRecord = serde_json::from_value(serde_json::json!({
+                "id": id, "code_hash": format!("hash-{id}"), "used": true, "created_at": 1,
+                "issued_by": owner_id, "kind": "admin", "email": format!("{name}@example.test"),
+                "expires_at": NOW, "redeemed_by": member, "redeemed_at": 2
+            }))
+            .unwrap();
+            h.store
+                .invites
+                .borrow_mut()
+                .insert(invite.code_hash.clone(), invite);
+        }
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(
+            &serde_json::json!({"owner_user_id": owner_id, "invite_ids": [7, 8], "expires_at": NOW + 30})
+                .to_string(),
+        );
+        assert!(h.config.private_listening.is_some());
+        let expected = contract_refusal("private-listening");
+        for path in BROWSE_PATHS {
+            for (name, cookie) in [
+                ("owner", &owner),
+                ("listed", &listed),
+                ("assigned", &assigned),
+            ] {
+                let resp = owner_call(&h, "GET", path, cookie, None);
+                assert_eq!(resp.status, 200, "{name} {path}: {}", resp.body);
+            }
+            for (name, cookie) in [
+                ("ended", &ended),
+                ("stranger", &stranger),
+                ("payer", &payer),
+            ] {
+                let resp = owner_call(&h, "GET", path, cookie, None);
+                assert_eq!(refusal(&resp), expected, "{name} {path}");
+            }
+        }
+        let play = serde_json::json!({"track_id": "track-9", "session_id": "tab-a"});
+        assert_eq!(refusal(&play_call(&h, &ended, play)), expected);
+        assert_eq!(
+            owner_call(&h, "GET", "/v1/me/subscription", &ended, None).status,
+            200,
+            "the ended member stays signed in"
+        );
+
+        h.config.private_listening.as_mut().unwrap().expires_at = NOW;
+        for (name, cookie) in [("owner", &owner), ("listed", &listed), ("ended", &ended)] {
+            let resp = owner_call(&h, "GET", ARTIST_PATH, cookie, None);
+            assert_eq!(refusal(&resp), expected, "{name} after the deadline");
+        }
     }
 
     fn mint_session(h: &Harness, email: &str, plan: Option<&str>) -> String {

@@ -21,6 +21,11 @@
 			<h1>{view.paywall.headline}</h1>
 			<p>{view.paywall.detail}</p>
 			{#if view.paywall.ctaHref}<p><a href={view.paywall.ctaHref}>{view.paywall.ctaLabel ?? 'See plans'}</a></p>{/if}
+		{:else if view.kind === 'private'}
+			<h1>You can’t open this artist right now</h1>
+			<p>The catalogue is private right now, and this account doesn’t have access to it. You’re still signed in.</p>
+			<p>If you think you should have access, email <a href="mailto:support@nntune.com">support@nntune.com</a>, then try again.</p>
+			<button type="button" onclick={onretry}>Try again</button>
 		{:else if view.kind === 'signed-out'}
 			<h1>Sign in to see this artist</h1>
 			<p><a href="/login">Sign in</a></p>
