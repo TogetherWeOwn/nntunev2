@@ -67,12 +67,28 @@ impl<S: Store + SingleUseStore> Listener<S> {
         )
     }
 
+    /// Names this sign-in, as the browser does before it sends an import.
+    async fn binding(&self) -> Value {
+        let (_, session) = self.call("GET", "/v1/me/likes/session", Value::Null).await;
+        session["session_binding"].clone()
+    }
+
     async fn send_import(&self, local_id: &str, songs: &[usize]) -> (u16, Value) {
+        self.send_import_of(self.binding().await, local_id, songs)
+            .await
+    }
+
+    async fn send_import_of(
+        &self,
+        binding: Value,
+        local_id: &str,
+        songs: &[usize],
+    ) -> (u16, Value) {
         let list = json!({"local_id": local_id, "name": "Old player", "track_mbids": mbids(songs)});
         self.call(
             "POST",
             "/v1/me/playlists/import",
-            json!({"playlists": [list]}),
+            json!({"session_binding": binding, "playlists": [list]}),
         )
         .await
     }
@@ -263,4 +279,47 @@ async fn a_refused_import_is_rolled_back_and_leaves_the_saved_daylist() {
             (&saved, "Night", Some(SLOT), &DAY_SONGS),
         ])
         .await;
+}
+
+#[tokio::test]
+async fn a_daylist_slot_and_an_import_each_stay_with_the_sign_in_they_are_of() {
+    let db = connect().await;
+    let (alice, bob) = (listener(&db).await, listener(&db).await);
+    let local_id = format!("daylist:{SLOT}");
+    let (hers, his) = (alice.save(&DAY_SONGS).await, bob.save(&OLD_SONGS).await);
+    let earlier = alice.binding().await;
+    let mut again = listener(&db).await;
+    again.user.clone_from(&alice.user);
+    again.cookie = cookie_of(&again.ctx().start_session(&alice.user).await.unwrap());
+
+    // An import of Alice that leaves with the cookie of Bob, or of her own next sign-in, stores nothing.
+    for (sender, binding) in [
+        (&bob, earlier.clone()),
+        (&again, earlier),
+        (&bob, Value::Null),
+    ] {
+        let sent = sender.send_import_of(binding, &local_id, &OLD_SONGS).await;
+        assert_eq!(sent.0, 412, "{}", sent.1);
+    }
+    let (her_day, his_day) = (
+        (&hers, "Night", Some(SLOT), &DAY_SONGS[..]),
+        (&his, "Night", Some(SLOT), &OLD_SONGS[..]),
+    );
+    alice.holds(&[her_day]).await;
+    bob.holds(&[his_day]).await;
+
+    // The slot finds the playlist of the member, whichever sign-in asks, and an import that names its own is stored beside it.
+    assert_eq!(again.save(&OLD_SONGS).await, hers);
+    assert_eq!(bob.save(&DAY_SONGS).await, his);
+    let imported = again.import(&local_id, &OLD_SONGS).await;
+    alice
+        .holds(&[her_day, (&imported, "Old player", None, &OLD_SONGS)])
+        .await;
+    bob.holds(&[his_day]).await;
+
+    // A slot that is not one is refused before anything is stored.
+    let list = json!({"name": "Night", "track_mbids": mbids(&DAY_SONGS)});
+    let path = "/v1/me/playlists?daylist=not-a-slot";
+    assert_eq!(bob.call("POST", path, list).await.0, 422);
+    bob.holds(&[his_day]).await;
 }
