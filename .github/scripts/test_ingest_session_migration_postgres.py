@@ -2,7 +2,9 @@ from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import apply_migration as migrator
 import migrations_gate
@@ -62,6 +64,30 @@ def scratch_database(env, name):
         yield {**env, "PGDATABASE": name}
     finally:
         run_psql(env, f"DROP DATABASE {name};")
+
+
+class ScratchDatabaseTests(unittest.TestCase):
+    def test_only_a_github_hosted_runner_reaches_psql(self):
+        hosted = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
+        for runner, calls in (
+            ({}, 0),
+            ({"GITHUB_ACTIONS": "true"}, 0),
+            ({"RUNNER_ENVIRONMENT": "github-hosted"}, 0),
+            (hosted | {"RUNNER_ENVIRONMENT": "self-hosted"}, 0),
+            (hosted, 2),
+        ):
+            with self.subTest(runner=runner), TemporaryDirectory() as tmp, \
+                    patch.dict(os.environ, runner, clear=True):
+                psql, log = Path(tmp, "psql"), Path(tmp, "psql.log")
+                psql.write_text('#!/bin/sh\necho call >> "$0.log"\n')
+                psql.chmod(0o700)
+                log.touch()
+                try:
+                    with scratch_database({"PATH": tmp}, "guard_fixture") as db:
+                        self.assertEqual(db["PGDATABASE"], "guard_fixture")
+                except SystemExit:
+                    self.assertEqual(calls, 0)
+                self.assertEqual(log.read_text().count("call"), calls)
 
 
 class UploadMigrationTests(unittest.TestCase):
@@ -157,8 +183,7 @@ if __name__ == "__main__":
     }
     run_psql(ENV, "BEGIN;" + "".join(f"CREATE ROLE {role};" for role in ROLES) + "COMMIT;")
     try:
-        result = unittest.TextTestRunner(verbosity=2).run(
-            unittest.defaultTestLoader.loadTestsFromTestCase(UploadMigrationTests))
+        result = unittest.main(exit=False, verbosity=2).result
     finally:
         run_psql(ENV, "DROP ROLE " + ", ".join(ROLES) + ";")
     raise SystemExit(not result.wasSuccessful())
