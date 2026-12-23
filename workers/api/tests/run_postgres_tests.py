@@ -180,9 +180,9 @@ def compiled_tests(crate, ran):
              for name in listed(crate, FEATURES[crate], target, "--", "--list", *only)]
     if crate == "ingest":
         return tests, tests
-    skips = [step[1] for step in map(PLAIN.fullmatch, ran) if step]  # empty when no step runs the plain tests
+    skips = [step[1] for step in map(PLAIN.fullmatch, ran) if step]
     plain = {name for name in listed(crate, (), None, "--", "--list")
-             if any(not name.startswith(skip) for skip in skips)}
+             if any(skip not in name for skip in skips)}
     return tests, [(target, name) for target, name in tests if target or name not in plain]
 
 

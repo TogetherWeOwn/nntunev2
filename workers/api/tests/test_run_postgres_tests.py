@@ -174,11 +174,19 @@ class RunPostgresTests(unittest.TestCase):
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         step, = re.findall(r"      - run: cargo test .* workers/api/Cargo\.toml --all-targets .*\n", ci)
         plain = "magic_redemption::postgres_tests::fixture_connection_rejects_unsafe_config"
+        off = "        if: false\n"
+        prefix, inside = (re.sub("--skip '[^']+'", f"--skip '{skip}'", step)
+                          for skip in ("magic_redemption::", "postgres_tests::"))
         edits = {
             "unchanged": (0, ci),
-            "disabled": (1, ci.replace(step, step + "        if: false\n")),
+            "disabled": (1, ci.replace(step, step + off)),
             "echoed": (1, ci.replace(step, step.replace("cargo", "echo cargo", 1))),
             "removed": (1, ci.replace(step, "")),
+            "skipped by a prefix": (1, ci.replace(step, prefix)),
+            "skipped by text inside its name": (1, ci.replace(step, inside)),
+            "skipped by one of two steps": (0, ci.replace(step, inside + step)),
+            "skipped by both steps": (1, ci.replace(step, inside + prefix)),
+            "kept only by a disabled step": (1, ci.replace(step, inside + step + off)),
         }
         for name, (expected, text) in edits.items():
             with self.subTest(name):
