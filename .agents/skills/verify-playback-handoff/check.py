@@ -29,7 +29,7 @@ COVERED = {
     (SQL, "UPSERT_SQL"): "Upsert, Evict",
     (SQL, "STEP_SQL"): "Step",
     (SQL, "HANDOFF_SQL"): "Request",
-    (SQL, "REMOVE_SQL"): "Leave",
+    (SQL, "REMOVE_SQL"): "Leave, SignOff",
     ("workers/api/src/worker_entry.rs", "device_sync"): "Upsert, then Step",
     (PLAYER, "localState"): "Send",
     (PLAYER, "receive"): "Receive, Finish",
@@ -61,6 +61,7 @@ GUARDS = {
     "AsksAfterLeaving": (PLAYER, "start", "yielded = { grant: player.selection.streamUrl, to: session.id, until: 0 };", 1),
     "StopsUnheard": (PLAYER, "expire", "if (left() > 0) {", 1),
     "DropsOldReplies": (PLAYER, "sync", "if (Date.now() - sentAt.wall < RIGHT_MS) reply = found;", 2),
+    "IgnoresOldSignOffs": (SQL, "REMOVE_SQL", "OR d.taken_seq <= $3 OR NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1 AND h.seq > $3 AND (h.delivered OR h.destination <> $2)))", 2),
 }
 # What else must happen to miss a guard, where one departure is not enough.
 NEEDS = {
@@ -70,9 +71,10 @@ NEEDS = {
     "KeepsOwnStart": {},
     "AsksAfterPause": dict(devices="abc", anytime=True),
     "AsksAfterLeaving": dict(departures=1, anytime=True),
+    "IgnoresOldSignOffs": dict(departures=1, signoffs=True),
 }
 # A player from before `heard` skips these clauses, and only such a player still needs ONLY_OLDER.
-OLDER = {"TakesOnlyAnswers": False, "AnswersThisMove": False, "AsksAfterPause": False, "AsksAfterLeaving": False}
+OLDER = {"TakesOnlyAnswers": False, "AnswersThisMove": False, "AsksAfterPause": False, "AsksAfterLeaving": False, "IgnoresOldSignOffs": False}
 ONLY_OLDER = {"FreshReport", "ReportedPaused", "WaitsForSource"}
 
 
@@ -116,8 +118,8 @@ def jar():
     return cache
 
 
-def tlc(tool, workers, guards, moves, departures=0, late=0, anytime=False, devices="ab", invariant="OneDevicePlays"):
-    constants = {"MaxSeq": moves, "Departures": departures, "LateSyncs": late, "ResumeAnytime": anytime, **guards}
+def tlc(tool, workers, guards, moves, departures=0, late=0, anytime=False, signoffs=False, devices="ab", invariant="OneDevicePlays"):
+    constants = {"MaxSeq": moves, "Departures": departures, "LateSyncs": late, "LateSignOffs": signoffs, "ResumeAnytime": anytime, **guards}
     named = " ".join(f"{device} = {device}" for device in devices)
     config = ["SPECIFICATION Spec", f"INVARIANT {invariant}", "CHECK_DEADLOCK FALSE", "SYMMETRY Others",
               f"CONSTANTS {named} Device = {{{', '.join(devices)}}} First = a"]
@@ -169,12 +171,12 @@ def main(argv):
 
     runs = {
         "2 devices, 3 moves": (True, dict(workers=3, guards=guards, moves=3)),
-        "2 devices, 2 moves, 1 departure": (True, dict(workers=2, guards=guards, moves=2, departures=1)),
+        "2 devices, 2 moves, 1 departure": (True, dict(workers=2, guards=guards, moves=2, departures=1, signoffs=True)),
         "2 devices, 2 moves, play pressed at any time": (True, dict(workers=2, guards=guards, moves=2, anytime=True)),
-        "2 devices, 1 move, play pressed at any time, a late sync": (True, dict(workers=2, guards=guards, moves=1, anytime=True, late=1)),
+        "2 devices, 1 move, 1 departure, play pressed at any time, a late sync": (True, dict(workers=2, guards=guards, moves=1, departures=1, anytime=True, late=1, signoffs=True)),
         "2 devices, 2 moves, 1 departure, players without `heard`": (True, dict(workers=2, guards={**guards, **OLDER}, moves=2, departures=1)),
-        "2 devices, 2 moves, 1 departure, play pressed at any time": (True, dict(workers=2, guards=guards, moves=2, departures=1, anytime=True)),
-        "3 devices, 1 move, 1 departure, play pressed at any time": (True, dict(workers=2, guards=guards, moves=1, departures=1, anytime=True, devices="abc")),
+        "2 devices, 2 moves, 1 departure, play pressed at any time": (True, dict(workers=2, guards=guards, moves=2, departures=1, anytime=True, signoffs=True)),
+        "3 devices, 1 move, 1 departure, play pressed at any time": (True, dict(workers=2, guards=guards, moves=1, departures=1, anytime=True, signoffs=True, devices="abc")),
         "3 devices, 1 move, a late sync": (True, dict(workers=3, guards=guards, moves=1, late=1, devices="abc")),
         "playback can move": (False, dict(workers=1, guards=guards, moves=1, invariant="NeverMoves")),
     }

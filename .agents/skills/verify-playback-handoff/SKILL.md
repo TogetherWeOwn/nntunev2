@@ -33,41 +33,41 @@ The exit code is 0 when the promise holds, 1 when it breaks, and 2 when the chec
 
 ## Coverage
 
-Sync commit: `a61baceb6621a6886a8dda6fe5b1381784fac7dd`.
+Sync commit: `5c6daafeee77a5b4a6f90ad2005545f21e3a7f9b`.
 
 | File | Code | Model step | Digest |
 | --- | --- | --- | --- |
 | `workers/api/src/member_devices.rs` | `UPSERT_SQL` | Upsert, Evict | `970f985df809` |
 | `workers/api/src/member_devices.rs` | `STEP_SQL` | Step | `923999f94a45` |
 | `workers/api/src/member_devices.rs` | `HANDOFF_SQL` | Request | `60544e5843fc` |
-| `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave | `4edba4d04d62` |
+| `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave, SignOff | `b681209fe1d6` |
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `5c08f9067fce` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `5044250fa0c4` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `83dad5cda63f` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `4f7fac34d939` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `c9da7b58ca8b` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `expire` | Pause, Evict | `c145b60ce41c` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `goOn` | Request | `c7a447ef3c56` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `8d0eb92dd529` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `3dbc12157862` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `82c536374b9e` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `cfc1a382744d` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `bringBack` | Request | `16a97d167e33` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `2908ffcc94e4` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `ca1b8ccd12f6` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `7a26d2ef1f2d` |
 
 Each Rust constant is one SQL statement, so each is one step in the model. A player step is code that runs without an `await`.
 
-**Bounds.** Two devices with three moves, two devices with two moves and one departure, the same with play pressed at any time, two devices with two moves and play pressed at any time, and two devices with one move, play pressed at any time and one late sync. `--self-test` adds the last one with two moves. Three devices with one move, once with a late sync and once with a departure and play pressed at any time. The first run with a departure is repeated for players from before `heard`. A device can lose any request or reply.
+**Bounds.** Two devices with three moves, two devices with two moves and one departure, the same with play pressed at any time, two devices with two moves and play pressed at any time, and two devices with one move, one departure, play pressed at any time and one late sync. `--self-test` adds a late sync with two moves and no departure. Three devices with one move, once with a late sync and once with a departure and play pressed at any time. In the runs with a departure the page can be back and play before its sign-off reaches the database. The first of them is repeated for players from before `heard`, whose sign-offs arrive in time. A device can lose any request or reply.
 
 **Assumptions**
 
-- A device that sounds knew at its last sync that another page is there, so it stops by itself before the API drops it. One that was alone, or a page from before that limit, plays on out of reach. Then both sound until it is back or its song ends. When the API drops a device after 45 silent seconds, none of its syncs is on its way.
+- A device that sounds knew at its last sync that another page is there, so it stops by itself before the API drops it. One that was alone, or a page from before that limit, plays on out of reach. Then both sound until it is back or its song ends. When the API drops a device after 45 silent seconds, none of its syncs is on its way, because the API gives each one up after 15.
 - A paused device knows that another one is live. One that still believes it is alone learns it within 15 seconds. Until then it resumes without asking, and the lease refuses it once the other one has started.
-- Every start goes through a handoff. A player starts by itself only when nobody can answer: the API has dropped the device it waits for, or device sync has not answered for 8 seconds, or for two syncs in a row when the player knows of no other device. Then the start route must say that nobody else plays, after it asked the others to pause. If that route cannot say, the player waits 43 seconds when another device still played at the last answer.
+- Every start goes through a handoff. A player starts by itself only when nobody can answer: the API has dropped the device it waits for, or device sync has not answered for 8 seconds, or for two syncs in a row when the player knows of no other device. Then the start route must say that nobody else plays, after it asked the others to pause. If that route cannot say, the player waits 43 seconds when another device still played at the last answer. A page that is back and started that way asks for a handoff once sync works again. Until then its late sign-off still counts.
 - Every player sends `heard`, the newest handoff its last reply settled, unless the run says otherwise. A player from before that field can overlap for up to 2 seconds when playback leaves it, if play is pressed during the move or a sync is late.
 - In the runs without "play pressed at any time", a paused device plays again only while no move is under way, and the next move either starts from that device or comes after its next sync.
 - In the runs without "a late sync", requests from one device reach the database in the order the device sent them.
 
-**Not covered:** pages from other versions, which the API pauses and refuses by itself (`BESIDE_SQL`), a start and a player while only device sync fails (`STOP_OTHERS_SQL`, `UNSYNCED_SQL`), which track, position and queue move, plain Play and Pause sent to another device, the stream lease's own refusals, which the player asks about before a request, account changes, and how long a step takes.
+**Not covered:** pages from other versions, which the API pauses and refuses by itself (`BESIDE_SQL`), a start and a player while only device sync fails (`STOP_OTHERS_SQL`, `UNSYNCED_SQL`), which track, position and queue move, plain Play and Pause sent to another device, the stream lease's own refusals, which the player asks about before a request, a member with more than eight open pages, where the API can drop one that still plays, account changes, and how long a step takes.
 
 ## Players from before the last two guards
 

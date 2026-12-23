@@ -11,6 +11,7 @@ CONSTANTS
     MaxSeq,       \* bound: moves asked for in one run
     Departures,   \* bound: times a device leaves or is evicted in one run
     LateSyncs,    \* bound: syncs that reach the database after the player gave up on them
+    LateSignOffs, \* TRUE lets a sign-off reach the database at any time after its page is back
     ResumeAnytime, \* TRUE lets a member resume a paused device while a move is under way, see Resume
     \* Each guard is TRUE while its clause is in the code. check.py reads them from the source.
     HeardFirst, FreshReport, ReportedPaused, KeepsReceiver,             \* STEP_SQL
@@ -18,7 +19,8 @@ CONSTANTS
     WaitsForSounding, WaitsForSource, CarriesWaits, KeepsOwnStart,      \* HANDOFF_SQL
     StartCountsAsSound,                                                 \* localState
     AsksAfterPause, AsksAfterLeaving,                                   \* sync, start
-    StopsUnheard, DropsOldReplies                                       \* expire, sync
+    StopsUnheard, DropsOldReplies,                                      \* expire, sync
+    IgnoresOldSignOffs                                                  \* REMOVE_SQL
 
 VARIABLES
     h,        \* member_handoffs: the member's newest handoff
@@ -35,7 +37,7 @@ VARIABLES
     sync,     \* the one sync in flight per player
     late,     \* a sync the player gave up on that the API still runs
     lates,
-    gone      \* how many departures there were, and which pages signed off
+    gone      \* how many departures there were, which pages signed off, and the sign-offs still on their way
 
 vars == <<h, row, mail, lease, sounding, starting, mine, unsaid, seen, told, accepted, sync, late, lates, gone>>
 api == <<h, row, mail, lease>>
@@ -46,7 +48,8 @@ Idle == [at |-> "idle"]
 (* taken: taken_seq = h.seq. An older or empty taken_seq passes no check, so both are FALSE. *)
 (* took: taken_at is set. heard: taken_at >= h.created_at. fresh: state_at > taken_at.       *)
 (* kept: dropped from the list, but a move that is under way needs the row.                  *)
-NoRow == [live |-> FALSE, kept |-> FALSE, paused |-> TRUE, taken |-> FALSE, took |-> FALSE, heard |-> FALSE, fresh |-> FALSE]
+(* newer: taken_seq is empty after taken_at was set, or newer than the sign-off on its way.  *)
+NoRow == [live |-> FALSE, kept |-> FALSE, paused |-> TRUE, taken |-> FALSE, took |-> FALSE, heard |-> FALSE, fresh |-> FALSE, newer |-> FALSE]
 
 Init ==
     /\ h = [seq |-> 0, dest |-> First, source |-> First, waits |-> {}, delivered |-> FALSE, open |-> FALSE, back |-> {}]
@@ -56,7 +59,7 @@ Init ==
     /\ starting = [d \in Device |-> "no"] /\ mine = [d \in Device |-> d = First] /\ unsaid = {}
     /\ seen = [d \in Device |-> 0] /\ told = [d \in Device |-> 0] /\ accepted = [d \in Device |-> 0]
     /\ sync = [d \in Device |-> Idle] /\ late = [d \in Device |-> Idle]
-    /\ lates = 0 /\ gone = [count |-> 0, left |-> {}]
+    /\ lates = 0 /\ gone = [count |-> 0, left |-> {}, byes |-> {}]
 
 StartComing(d) == sync[d].at = "replied" /\ sync[d].start
 MaySound(d) == sounding[d] \/ starting[d] # "no" \/ StartComing(d)
@@ -132,7 +135,8 @@ Steps(d, report) ==
             IF h.delivered THEN toMe /\ me.paused = (d \in h.waits) ELSE ~toMe /\ me.paused /\ d \in h.waits
         deliver == toMe /\ ~h.delivered /\ h.open /\ \A w \in h.waits \ {d} : Silent(w)
     IN /\ row' = IF take THEN [row EXCEPT ![d] = [@ EXCEPT !.taken = ~toMe \/ yes, !.took = TRUE,
-                                                          !.heard = TRUE, !.fresh = ~toMe /\ TakesOnlyAnswers]] ELSE row
+                                                          !.heard = TRUE, !.fresh = ~toMe /\ TakesOnlyAnswers,
+                                                          !.newer = (toMe /\ ~yes) \/ \E bye \in gone.byes : bye[1] = d /\ h.seq > bye[2]]] ELSE row
        /\ h' = IF deliver THEN [h EXCEPT !.delivered = TRUE, !.back = {}, !.waits = IF KeepsReceiver THEN {d} ELSE {}]
                ELSE IF answers THEN [h EXCEPT !.waits = IF me.paused THEN @ \ {d} ELSE {d}]
                ELSE h
@@ -221,32 +225,43 @@ Resume(d) ==
 
 \* UPSERT_SQL, evicted: no sync for 45 seconds, and none on its way. By then a player that knew of another page has
 \* stopped by itself, because the API last answered it more than 43 seconds ago. A reply that is still on its way, to a
-\* page that sleeps, is too old to count.
+\* page that sleeps, is too old to count. The API gives each sync up after 15 seconds.
 Evict(d) ==
     /\ gone.count < Departures /\ gone' = [gone EXCEPT !.count = @ + 1]
     /\ row[d].live
-    /\ sync[d].at # "sent"
+    /\ sync[d].at # "sent" /\ late[d].at = "idle"
     /\ StopsUnheard => ~MaySound(d)
     /\ row' = [row EXCEPT ![d] = IF h.open /\ ~h.delivered /\ (d = h.source \/ d \in h.waits)
                                  THEN [@ EXCEPT !.live = FALSE, !.kept = TRUE] ELSE NoRow]
     /\ sync' = IF DropsOldReplies THEN [sync EXCEPT ![d] = Idle] ELSE sync
     /\ UNCHANGED <<h, mail, lease, player, late, lates>>
 
-\* leave and REMOVE_SQL: the page is going away, so it is silent.
+\* REMOVE_SQL: a sign-off names the newest move that was settled on its page. A page that is back sounds only after the
+\* start of a newer one, and its row shows that.
+Removed(d, settled) ==
+    IF IgnoresOldSignOffs /\ row[d].newer /\ h.seq > settled /\ (h.delivered \/ h.dest # d) THEN UNCHANGED <<h, row>>
+    ELSE row' = [row EXCEPT ![d] = NoRow] /\ h' = [h EXCEPT !.waits = @ \ {d}]
+
+\* leave: the page is going away, so it is silent. The browser can bring it back before its sign-off arrives.
 Leave(d) ==
-    /\ gone.count < Departures /\ gone' = [count |-> gone.count + 1, left |-> gone.left \cup {d}]
+    /\ gone.count < Departures
     /\ row[d].live
-    /\ row' = [row EXCEPT ![d] = NoRow]
-    /\ h' = [h EXCEPT !.waits = @ \ {d}]
+    /\ LET left == [gone EXCEPT !.count = @ + 1, !.left = @ \cup {d}]
+       IN \/ gone' = left /\ Removed(d, told[d])
+          \/ LateSignOffs /\ gone' = [left EXCEPT !.byes = @ \cup {<<d, told[d]>>}] /\ UNCHANGED <<h, row>>
     /\ sounding' = [sounding EXCEPT ![d] = FALSE]
     /\ starting' = [starting EXCEPT ![d] = "no"]
     /\ sync' = [sync EXCEPT ![d] = Idle] /\ unsaid' = unsaid \ {d}
     /\ mine' = [mine EXCEPT ![d] = @ /\ ~AsksAfterLeaving]
     /\ UNCHANGED <<mail, lease, seen, told, accepted, late, lates>>
 
+SignOff ==
+    \E bye \in gone.byes : Removed(bye[1], bye[2]) /\ gone' = [gone EXCEPT !.byes = @ \ {bye}]
+                            /\ UNCHANGED <<mail, lease, player, sync, late, lates>>
+
 Next ==
     \/ \E dst, src \in Device, after \in BOOLEAN : Request(dst, src, after)
-    \/ Expire \/ Lapse
+    \/ Expire \/ Lapse \/ SignOff
     \/ \E d \in Device : Send(d) \/ Upsert(d) \/ Step(d) \/ Receive(d) \/ Lose(d) \/ LateUpsert(d) \/ LateStep(d)
                          \/ Finish(d) \/ Pause(d) \/ Resume(d) \/ Evict(d) \/ Leave(d)
 
