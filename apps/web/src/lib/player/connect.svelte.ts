@@ -602,7 +602,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (asked && asked === watch) {
 			if (reply) asked.check(reply.devices.find((device) => device.device_id === asked.id) ?? null);
 			else asked.failed();
-		}
+		// No other sync follows, so whoever began to wait during this one hears of it now.
+		} else if (stopped) watch?.failed();
 		const quick = again;
 		again = false;
 		if (reply) hint = Math.min(60_000, Math.max(1_000, reply.poll_hint_ms));
@@ -891,7 +892,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (alone()) {
 			const heardBack = await observe(session.id, () => true, UNHEARD_MS, 2);
 			if (over()) return;
-			if (!heardBack) return arrangeUnheard(turn);
+			if (!heardBack) return stopped || arrangeUnheard(turn);
 			if (alone() && !seen) return true;
 		}
 		// Nobody is asked to stop for a start that the API then refuses. What was selected here stays as well.

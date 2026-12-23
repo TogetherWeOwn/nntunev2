@@ -1816,12 +1816,19 @@ test('the first Play on a page that only holds a queue asks as well', async () =
 	expect([seen.both, phone.playing(), computer.playing()]).toEqual([0, true, false]);
 });
 
-for (const status of [503, 404]) test(`the first Play of a queue sounds although the devices service answers with ${status}`, async () => {
-	const { server, computer, step } = owned();
+for (const [status, during] of [[503, false], [404, false], [404, true]] as const) test(`the first Play of a queue sounds although the devices service answers with ${status} (pressed during a check: ${during})`, async () => {
+	const { server, computer, step, until } = owned();
 	const handle = server.handle.bind(server);
-	server.handle = (device, path, ...rest) => path.startsWith('/v1/me/devices') ? new Response(null, { status }) : handle(device, path, ...rest);
+	let checks = 0;
+	server.handle = (device, path, ...rest) => {
+		if (!path.startsWith('/v1/me/devices')) return handle(device, path, ...rest);
+		checks++;
+		const answer = new Response(null, { status });
+		return during ? new Promise((done) => setTimeout(() => done(answer), 200)) as never : answer;
+	};
 	computer.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
 	computer.player.replaceQueue({ tracks: [...QUEUE], currentIndex: 3 });
+	if (during) await until(() => checks > 0);
 	void computer.media.playCurrent();
 	// It knows of no other device, so it does not wait for the service to recover.
 	for (let at = 0; at < 2_000; at += 50) await step();
