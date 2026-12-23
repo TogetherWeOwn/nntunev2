@@ -28,6 +28,7 @@ const STRICT: &str = "0.8";
 const LOOSE: &str = "0.6";
 /// A search of this many words seldom fills a page at [`STRICT`], so it reads [`LOOSE`] first. Every
 /// strict match is also a loose one, so a kind whose loose rows do not fill a page needs no strict read.
+/// Edition titles are the exception: their read stops at 300 matches, which can leave the strict ones out.
 const LONG_SEARCH_WORDS: usize = 5;
 const ARTISTS_SQL: &str = include_str!("catalogue_search/artists.sql");
 const ALBUMS_SQL: &str = include_str!("catalogue_search/albums.sql");
@@ -622,7 +623,7 @@ async fn search_once(
     );
     let words = query.text.split(' ').count();
     let several = words > 1;
-    let loose_first = words >= LONG_SEARCH_WORDS;
+    let loose_first = words >= LONG_SEARCH_WORDS && editions != Editions::Searched;
     let (first, second) = if loose_first {
         (LOOSE, STRICT)
     } else {
