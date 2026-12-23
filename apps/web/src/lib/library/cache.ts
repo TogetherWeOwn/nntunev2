@@ -325,7 +325,7 @@ function clearFavoritesKeys(storage: SnapshotStorage | null, context: string | n
 }
 
 /** Every tab stores these under its own name, and a closed tab cannot clear them. */
-const TAB_KEYS = [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_FAVORITES_KEY];
+const TAB_KEYS = [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY];
 
 function clearAccountKeys(storage: SnapshotStorage | null): void {
 	if (!storage) return;
@@ -349,8 +349,12 @@ export async function invalidateLibraryCache(status?: number): Promise<void> {
 	const local = browserStorage('local');
 	clearSnapshot(local);
 	clearFavoritesKeys(local, context);
-	if (status !== 403) clearAccountKeys(local);
-	const purge = context && local ? purgeFavorites(session, local, `${LIBRARY_FAVORITES_KEY}.${context}`) : null;
+	const hearts = new Set(context ? [`${LIBRARY_FAVORITES_KEY}.${context}`] : []);
+	if (status !== 403) {
+		clearAccountKeys(local);
+		for (const key of Object.keys(local ?? {})) if (key.startsWith(`${LIBRARY_FAVORITES_KEY}.`)) hearts.add(key);
+	}
+	const purge = local && hearts.size ? Promise.all([...hearts].map((key) => purgeFavorites(session, local, key))) : null;
 	clearUsageWarnings();
 	broadcastAuthTransition(local);
 	if (purge) await Promise.race([purge, new Promise<void>((resolve) => setTimeout(resolve, 500))]);
