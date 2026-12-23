@@ -127,7 +127,8 @@ function createMemberPlaylists() {
 	function heard(playlist: PlaylistSummary): boolean {
 		const { id, is_public } = playlist, [said, ...sent] = access.get(id) ?? [is_public];
 		if (said === is_public) return false;
-		note(id, is_public, less(sent, is_public));
+		recall();
+		note(id, is_public, less(access.get(id)?.slice(1) ?? [], is_public));
 		patchRow(id, { is_public });
 		details.set(id, { at: ++reads, playlist });
 		return sent.includes(is_public);
@@ -411,7 +412,11 @@ function createMemberPlaylists() {
 			const message = 'We couldn’t save that change.', show = () => patchRow(id, { ...next, updated_at: now() });
 			const send = (api: PlaylistClient) => api.patchPlaylist(id, next), { is_public } = patch;
 			if (is_public === undefined) return change(message, show, send, id);
-			const at = epoch, known = () => access.get(id) ?? [playlists.find((row) => row.id === id)?.is_public ?? is_public];
+			const at = epoch, known = () => {
+				// Another tab can have stored a change since this one last looked.
+				recall();
+				return access.get(id) ?? [playlists.find((row) => row.id === id)?.is_public ?? is_public];
+			};
 			// Who can open it does not depend on the other edits, so it does not wait for them.
 			return change(message, show, send, id, () => {
 				if (access.get(id)?.includes(!is_public)) pushToast('That change was saved, but an earlier one could still undo it.');
