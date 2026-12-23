@@ -30,23 +30,70 @@ const runsProjectCode = (block) =>
     block,
   );
 
-const directPull = /\bdocker\s+(?:\w+\s+)?(?:build|pull)\b|\b(?:public\.ecr\.aws|(?:mirror\.)?gcr\.io|docker\.io|ghcr\.io|quay\.io)\/|^\s*docker\s+run\s.*@sha256:/;
+// These Docker commands never contact a registry. Any other one is reported, however it is spelled.
+const localOnly = "(?:rm|exec|cp|logs|run --pull=never) ";
+const directPull = new RegExp(
+  String.raw`(?<![\w./-])docker(?!\w| ${localOnly})|/docker[ \t]+(?!${localOnly})|\b(?:public\.ecr\.aws|(?:mirror\.)?gcr\.io|docker\.io|ghcr\.io|quay\.io)/`,
+);
 
-test("a direct image pull is recognised however the command is spelled", () => {
-  for (const command of [
-    "docker pull postgres:18",
-    "docker  pull postgres:18",
-    "docker\tbuild .",
-    "docker buildx  build .",
-    "docker image pull postgres:18",
-    "docker compose pull",
-    "docker  run --rm postgres@sha256:0",
+function singleRegistryPulls(text) {
+  const found = [];
+  for (const [name, block] of Object.entries(jobs(text))) {
+    // A job container cannot use ci_image.sh. Only the Playwright registry that ci.yml already uses is accepted.
+    const image = /^ {4}(?:services:|container:(?! mcr\.microsoft\.com\/)).*/m.exec(header(block));
+    if (image) found.push(`${name}: ${image[0].trim()}`);
+    for (const part of block.split(/^ {6}- /m)) {
+      const startsPostgres = /^(?: {8})?uses: \.\/\.github\/actions\/postgres$/m.test(part);
+      for (const line of part.split("\n")) {
+        if (startsPostgres && /^ {10}image: public\.ecr\.aws\/docker\/library\/\S+$/.test(line)) continue;
+        if (directPull.test(line)) found.push(`${name}: ${line.trim()}`);
+      }
+    }
+  }
+  return found;
+}
+
+test("a step in ci.yml that can pull from one registry only is reported", () => {
+  const ci = workflows.find(({ file }) => file === "ci.yml").text;
+  const [pinned] = /public\.ecr\.aws\/docker\/library\/postgres:18\S+@sha256:[0-9a-f]{64}/.exec(ci);
+  const existing = singleRegistryPulls(ci);
+  const added = (text) => singleRegistryPulls(text).filter((line) => !existing.includes(line));
+  const withStep = (step) => added(ci.replace("\n    steps:\n", `\n    steps:\n      - ${step}\n`));
+  for (const step of [
+    "run: docker pull postgres:18",
+    "run: docker  pull postgres:18",
+    "run: docker --debug pull postgres:18",
+    "run: docker -H unix:///var/run/docker.sock pull postgres:18",
+    "run: /usr/bin/docker pull postgres:18",
+    "run: |\n          docker \\\n            pull postgres:18",
+    "run: >-\n          docker\n          pull postgres:18",
+    "run: docker image pull postgres:18",
+    "run: docker compose up",
+    "run: docker create postgres:18",
+    "run: docker buildx build .",
+    "run: docker run --rm postgres:18",
+    `run: docker run --rm postgres:18@${pinned.split("@")[1]} postgres --version`,
+    "run: |\n          docker run --rm \\\n            postgres:18",
+    'run: docker run --rm "$IMAGE"',
+    "run: docker run --pull=always postgres:18",
+    "uses: docker://postgres:18",
+    `uses: ./.github/actions/other\n        with:\n          image: ${pinned}`,
+    `uses: ./.github/actions/postgres\n        with:\n          image: ${pinned}\n      - run: echo\n        env:\n          image: ${pinned}`,
   ]) {
-    assert.match(command, directPull);
+    assert.equal(withStep(step).length, 1, step);
   }
-  for (const command of ["bash .github/scripts/ci_image.sh pull x", 'docker run "$image"', "docker images"]) {
-    assert.doesNotMatch(command, directPull);
+  for (const step of [
+    "run: bash .github/scripts/ci_image.sh pull x",
+    "run: docker run --pull=never --rm nntune-repair:ci",
+    'run: docker run --pull=never --rm "$POSTGRES_IMAGE" true',
+    "run: docker exec fixture true",
+    "run: docker rm -f fixture",
+    `uses: ./.github/actions/postgres\n        with:\n          image: ${pinned}`,
+  ]) {
+    assert.deepEqual(withStep(step), [], step);
   }
+  const container = ci.replace("\n    steps:\n", "\n    container: postgres:18\n    steps:\n");
+  assert.deepEqual(added(container), ["changes: container: postgres:18"]);
 });
 
 for (const { file, text } of workflows) {
@@ -84,17 +131,11 @@ for (const { file, text } of workflows) {
   });
 
   test(`${file}: every image pull can fall back to another registry`, () => {
-    for (const [name, block] of Object.entries(jobs(text))) {
-      assert.doesNotMatch(
-        header(block),
-        /^ {4}services:/m,
-        `${name}: a service image has one registry, and its rate limit fails the job. Start PostgreSQL with ./.github/actions/postgres`,
-      );
-      for (const line of block.split("\n")) {
-        if (/^ {10}image: public\.ecr\.aws\//.test(line)) continue; // the input of ./.github/actions/postgres
-        assert.doesNotMatch(line, directPull, `${name}: pull and build images with .github/scripts/ci_image.sh`);
-      }
-    }
+    assert.deepEqual(
+      singleRegistryPulls(text),
+      [],
+      "one registry's rate limit fails the job. Start PostgreSQL with ./.github/actions/postgres, pull and build images with .github/scripts/ci_image.sh, and start them with `docker run --pull=never`",
+    );
   });
 
   if (/^\s*pull_request_target:/m.test(text)) {

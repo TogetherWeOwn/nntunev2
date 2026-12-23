@@ -932,7 +932,7 @@ jobs:
           POSTGRES_IMAGE: ${{ steps.postgres.outputs.image }}
         run: |
           set -euo pipefail
-          docker run --rm --network none \
+          docker run --pull=never --rm --network none \
             -v "$PWD/workers/api/tests/prepare_migrated_stores.sh:/input/script:ro" \
             -v "$PWD/.github/scripts/ci_image.sh:/.github/scripts/ci_image.sh:ro" \
             --entrypoint bash "$POSTGRES_IMAGE" -c '
@@ -1076,7 +1076,7 @@ jobs:
       - name: Smoke the shipped server and pinned par2 binary
         run: |
           trap 'docker rm -f repair-smoke >/dev/null 2>&1 || true' EXIT
-          docker run -d --name repair-smoke -p 127.0.0.1:18080:8080 nntune-repair:ci
+          docker run --pull=never -d --name repair-smoke -p 127.0.0.1:18080:8080 nntune-repair:ci
           for i in $(seq 1 30); do
             if curl --max-time 2 -fsS http://127.0.0.1:18080/health; then break; fi
             sleep 1
@@ -1129,7 +1129,7 @@ jobs:
         run: bash .github/scripts/ci_image.sh build containers/transcode/Dockerfile nntune-transcode:ci
       - name: Smoke the shipped server and pinned ffmpeg binary
         run: |
-          docker run -d --name transcode-smoke -p 18082:8080 nntune-transcode:ci
+          docker run --pull=never -d --name transcode-smoke -p 18082:8080 nntune-transcode:ci
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:18082/health; then break; fi
             sleep 1
@@ -1164,7 +1164,7 @@ jobs:
       - name: Build importer image from clean checkout
         run: bash .github/scripts/ci_image.sh build containers/mb-import/Dockerfile mb-import:ci
       - name: Smoke-test default CMD as the runtime user
-        run: set -o pipefail; docker run --rm mb-import:ci | grep -q '^Usage:'
+        run: set -o pipefail; docker run --pull=never --rm mb-import:ci | grep -q '^Usage:'
       - name: Apply mirror migrations
         run: |
           psql "host=localhost port=5432 user=postgres dbname=postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntune_mb_import_scratch'
@@ -1182,14 +1182,14 @@ jobs:
           PGOPTIONS: '-c search_path=public,pg_catalog'
       - name: Run import integration suite in the shipped image
         run: >-
-          docker run --rm --network host
+          docker run --pull=never --rm --network host
           -e DATABASE_URL='host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch'
           -e ALLOW_TEST_TRUNCATE=1
           -v "$GITHUB_WORKSPACE/containers/mb-import/test-import.sh:/job/test-import.sh:ro"
           mb-import:ci bash /job/test-import.sh
       - name: Prove mirror readiness on a disposable synthetic import
         run: >-
-          docker run --rm --network none
+          docker run --pull=never --rm --network none
           -v "$GITHUB_WORKSPACE:/src:ro"
           mb-import:ci bash /src/containers/mb-import/tests/test_readiness.sh
       - name: Prove atomic CC0 refresh on a disposable mirror
