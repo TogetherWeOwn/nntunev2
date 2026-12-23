@@ -1,7 +1,12 @@
+<script module lang="ts">
+	// Starting on a client-only page, the router replaces the history entry and drops the share claim on it.
+	const arrivedShareOwner: string | undefined = typeof history === 'undefined' ? undefined : history.state?.libraryShareOwner;
+</script>
+
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
-	import { afterNavigate, beforeNavigate, goto, snapshot } from '$app/navigation';
+	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onPaywall } from '#lib/billing/paywall-bus.js';
 	import type { PaywallModel } from '#lib/billing/planLimit.js';
@@ -21,7 +26,7 @@
 	const focusedPlayer = $derived(page.route.id === '/now-playing');
 	setShellAppearance(() => appearanceControl);
 
-	const shareHistory = { snapshot, beforeNavigate, page };
+	if (arrivedShareOwner) history.replaceState({ ...history.state, libraryShareOwner: arrivedShareOwner }, '');
 
 	type Appearance = 'system' | 'light' | 'dark';
 
@@ -408,7 +413,7 @@
 	{#if page.route.id === null || !AppPlayer}
 		{@render appBody()}
 	{:else}
-		<AppPlayer {shareHistory} {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
+		<AppPlayer {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
 			signedOut={page.route.id === '/account/billing' && page.data.signedOut === true} />
 	{/if}
 	{#if !focusedPlayer}<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-tabbar">
