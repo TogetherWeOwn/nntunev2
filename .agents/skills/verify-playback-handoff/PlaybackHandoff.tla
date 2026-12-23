@@ -18,7 +18,7 @@ CONSTANTS
     WaitsForSounding, WaitsForSource, CarriesWaits, KeepsOwnStart,      \* HANDOFF_SQL
     StartCountsAsSound,                                                 \* localState
     AsksAfterPause, AsksAfterLeaving,                                   \* sync, start
-    StopsUnheard                                                        \* expire
+    StopsUnheard, DropsOldReplies                                       \* expire, sync
 
 VARIABLES
     h,        \* member_handoffs: the member's newest handoff
@@ -45,7 +45,8 @@ Idle == [at |-> "idle"]
 
 (* taken: taken_seq = h.seq. An older or empty taken_seq passes no check, so both are FALSE. *)
 (* took: taken_at is set. heard: taken_at >= h.created_at. fresh: state_at > taken_at.       *)
-NoRow == [live |-> FALSE, paused |-> TRUE, taken |-> FALSE, took |-> FALSE, heard |-> FALSE, fresh |-> FALSE]
+(* kept: dropped from the list, but a move that is under way needs the row.                  *)
+NoRow == [live |-> FALSE, kept |-> FALSE, paused |-> TRUE, taken |-> FALSE, took |-> FALSE, heard |-> FALSE, fresh |-> FALSE]
 
 Init ==
     /\ h = [seq |-> 0, dest |-> First, source |-> First, waits |-> {}, delivered |-> FALSE, open |-> FALSE, back |-> {}]
@@ -107,14 +108,16 @@ Send(d) ==
     /\ UNCHANGED <<api, sounding, starting, unsaid, seen, told, accepted, late, lates, gone>>
 
 \* UPSERT_SQL: state_at is the database clock, however old the report is.
-Upserted(d, report) == [row EXCEPT ![d] = [@ EXCEPT !.live = TRUE, !.paused = report.paused, !.fresh = row[d].took]]
+Upserted(d, report) == [row EXCEPT ![d] = [@ EXCEPT !.live = TRUE, !.kept = FALSE, !.paused = report.paused, !.fresh = row[d].took]]
 
-\* STEP_SQL, delivered: what each device in `waits` must have shown before the start goes out.
+\* STEP_SQL, delivered: what each device in `waits` must have shown before the start goes out. See Evict: one that has
+\* been silent for 45 seconds has stopped by itself.
 Silent(w) ==
-    /\ row[w].live
-    /\ HeardFirst => row[w].taken
-    /\ FreshReport => row[w].fresh
-    /\ ReportedPaused => row[w].paused
+    \/ row[w].kept
+    \/ /\ row[w].live
+       /\ HeardFirst => row[w].taken
+       /\ FreshReport => row[w].fresh
+       /\ ReportedPaused => row[w].paused
 
 \* STEP_SQL: every branch reads the rows as they were when the statement began.
 Steps(d, report) ==
@@ -217,14 +220,17 @@ Resume(d) ==
     /\ UNCHANGED <<api, starting, mine, seen, told, accepted, sync, late, lates, gone>>
 
 \* UPSERT_SQL, evicted: no sync for 45 seconds, and none on its way. By then a player that knew of another page has
-\* stopped by itself, because the API last answered it more than 43 seconds ago.
+\* stopped by itself, because the API last answered it more than 43 seconds ago. A reply that is still on its way, to a
+\* page that sleeps, is too old to count.
 Evict(d) ==
     /\ gone.count < Departures /\ gone' = [gone EXCEPT !.count = @ + 1]
     /\ row[d].live
     /\ sync[d].at # "sent"
     /\ StopsUnheard => ~MaySound(d)
-    /\ row' = [row EXCEPT ![d] = NoRow]
-    /\ UNCHANGED <<h, mail, lease, player, sync, late, lates>>
+    /\ row' = [row EXCEPT ![d] = IF h.open /\ ~h.delivered /\ (d = h.source \/ d \in h.waits)
+                                 THEN [@ EXCEPT !.live = FALSE, !.kept = TRUE] ELSE NoRow]
+    /\ sync' = IF DropsOldReplies THEN [sync EXCEPT ![d] = Idle] ELSE sync
+    /\ UNCHANGED <<h, mail, lease, player, late, lates>>
 
 \* leave and REMOVE_SQL: the page is going away, so it is silent.
 Leave(d) ==

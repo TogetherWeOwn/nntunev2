@@ -62,12 +62,12 @@ Each Rust constant is one SQL statement, so each is one step in the model. A pla
 
 - A device that sounds knew at its last sync that another page is there, so it stops by itself before the API drops it. One that was alone, or a page from before that limit, plays on out of reach. Then both sound until it is back or its song ends. When the API drops a device after 45 silent seconds, none of its syncs is on its way.
 - A paused device knows that another one is live. One that still believes it is alone learns it within 15 seconds. Until then it resumes without asking, and the lease refuses it once the other one has started.
-- Every start goes through a handoff. A player starts by itself only when nobody can answer: the API has dropped the device it waits for, or the API has not answered for 8 seconds, for 43 seconds when another device still played at the last answer, or for two syncs in a row when the player knows of no other device.
+- Every start goes through a handoff. A player starts by itself only when nobody can answer: the API has dropped the device it waits for, or device sync has not answered for 8 seconds, or for two syncs in a row when the player knows of no other device. Then the start route must say that nobody else plays, after it asked the others to pause. If that route cannot say, the player waits 43 seconds when another device still played at the last answer.
 - Every player sends `heard`, the newest handoff its last reply settled, unless the run says otherwise. A player from before that field can overlap for up to 2 seconds when playback leaves it, if play is pressed during the move or a sync is late.
 - In the runs without "play pressed at any time", a paused device plays again only while no move is under way, and the next move either starts from that device or comes after its next sync.
 - In the runs without "a late sync", requests from one device reach the database in the order the device sent them.
 
-**Not covered:** pages from other versions, which the API pauses and refuses by itself (`BESIDE_SQL`), which track, position and queue move, plain Play and Pause sent to another device, the stream lease's own refusals, which the player asks about before a request, account changes, and how long a step takes.
+**Not covered:** pages from other versions, which the API pauses and refuses by itself (`BESIDE_SQL`), a start while only device sync fails (`STOP_OTHERS_SQL`), which track, position and queue move, plain Play and Pause sent to another device, the stream lease's own refusals, which the player asks about before a request, account changes, and how long a step takes.
 
 ## Players from before the last two guards
 

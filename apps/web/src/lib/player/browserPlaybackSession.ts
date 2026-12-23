@@ -40,6 +40,18 @@ export function createBrowserPlaybackSession(
 		uncertain = true;
 		show({ enabled, pending, feedback: 'Confirm private listening again to start another track.' });
 	}
+	/** A question to the start route that starts nothing. */
+	function ask(question: { track_id: string; play_id?: string; check?: true; stop_others?: true }) {
+		return serialize(async (): Promise<{ reply?: { status: number; data: unknown }; error?: unknown }> => {
+			if (expired?.()) expire();
+			if (!isCurrent() || (!question.play_id && uncertain)) return {};
+			const dispatched = await owner.run(() => isCurrent() && {
+				pending: api.writeBrowserPlayback({ ...question, session_id: grant.playbackSessionId }, signal)
+					.then((reply) => ({ reply }), (error: unknown) => ({ error }))
+			});
+			return dispatched ? dispatched.pending : {};
+		});
+	}
 	return {
 		owner, binding,
 		dispose() { lifetime.abort(); grant.dispose(); clearTimeout(expiry); void protectedStarter?.then((starter) => starter?.dispose()); },
@@ -92,24 +104,24 @@ export function createBrowserPlaybackSession(
 			}, publish, onDiscarded, onMissing));
 		},
 		/** Whether the API would start this track here now, or with `playId` let that play go on. It changes nothing there. */
-		check(trackId: string, playId?: string): Promise<'yes' | 'missing' | 'no'> {
-			return serialize(async () => {
-				if (expired?.()) expire();
-				if (!isCurrent() || (!playId && uncertain)) return 'no';
-				const { playbackSessionId } = grant;
-				try {
-					const dispatched = await owner.run(() => isCurrent() && { pending: api.writeBrowserPlayback({ track_id: trackId,
-						session_id: playbackSessionId, ...(playId ? { play_id: playId } : { check: true as const }) }, signal) });
-					const reply = dispatched && await dispatched.pending;
-					if (!reply || reply.status !== 200) return 'no';
-					return !playId || receiptFor(reply.data, { sessionBinding: binding, playbackSessionId, trackId, playId }) ? 'yes' : 'no';
-				} catch (error) {
-					if (!(error instanceof ApiError)) return 'no';
-					if (playId) return error.status === 404 && error.code === 'not_found' && !error.retryable ? 'missing' : 'no';
-					// An API from before this question refuses it, and only the start itself can tell.
-					return error.status === 400 ? 'yes' : 'no';
-				}
-			});
+		async check(trackId: string, playId?: string): Promise<'yes' | 'missing' | 'no'> {
+			const { reply, error } = await ask({ track_id: trackId, ...(playId ? { play_id: playId } : { check: true as const }) });
+			if (reply?.status === 200) {
+				return !playId || receiptFor(reply.data, { sessionBinding: binding, playbackSessionId: grant.playbackSessionId, trackId, playId }) ? 'yes' : 'no';
+			}
+			if (!(error instanceof ApiError)) return 'no';
+			if (playId) return error.status === 404 && error.code === 'not_found' && !error.retryable ? 'missing' : 'no';
+			// An API from before this question refuses it, and only the start itself can tell.
+			return error.status === 400 ? 'yes' : 'no';
+		},
+		/**
+		 * For a page whose device syncs get no answer: asks the member's other devices to pause, unless the API would not start
+		 * this track here. 'wait' while one still plays, 'unknown' without an answer or from an API that does not know this.
+		 */
+		async stopOthers(trackId: string): Promise<'yes' | 'no' | 'wait' | 'unknown'> {
+			const { reply, error } = await ask({ track_id: trackId, check: true, stop_others: true });
+			if (reply?.status === 200) return (reply.data as { playing?: unknown } | null)?.playing === false ? 'yes' : 'wait';
+			return error instanceof ApiError && error.status > 400 && error.status < 500 ? 'no' : 'unknown';
 		}
 	};
 }

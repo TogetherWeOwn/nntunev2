@@ -2681,7 +2681,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         let pulled = sync(&alice, "computer", &idle).await?;
         check(kinds(&pulled) == [("transfer".into(), Some(3))] && pulled.commands[0].args["position_ms"] == 12_500, "the place it moved to, not the phone's")?;
 
-        // A device that says it is leaving stops being waited on; one that only drops out of the list never does.
+        // A device that says it is leaving stops being waited on. One whose row is gone does not.
         sync(&alice, "phone", &playing("t1", 20_000)).await?;
         check(handoff(&alice, "fresh", "phone", None).await? == HandoffOutcome::Accepted(4), "fourth handoff")?;
         check(waits().await? == ["computer", "phone"], "the playing phone and the computer the start went to")?;
@@ -2883,9 +2883,30 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         let silent = heard(paused("t2", 41_700), 20);
         check(waits().await? == ["old"] && sync(&alice, "new-source", &silent).await?.commands.is_empty(), "no start while the older page plays")?;
         db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '50 seconds' WHERE user_id = $1 AND device_id = 'old'", &[&alice]).await.map_err(|e| e.to_string())?;
-        check(sync(&alice, "new-source", &silent).await?.commands.is_empty(), "nor when it vanishes meanwhile")?;
-        own(22).await?;
-        check(waits().await?.is_empty() && kinds(&sync(&alice, "new-source", &silent).await?) == [("play".into(), Some(22))], "the next Play starts")?;
+        check(kinds(&sync(&alice, "new-source", &silent).await?) == [("play".into(), Some(21))], "it starts once that page has said nothing for 45 s")?;
+
+        // The same goes for a move away from a device that cannot be reached: its queue stays until the move is over.
+        sync(&alice, "new-source", &heard(paused("t2", 41_700), 21)).await?;
+        sync(&alice, "gone", &format!(r#"{},"queue":{{"rev":"q5-gone","ids":["t3","t4"]}}"#, playing("t3", 5_000))).await?;
+        check(handoff(&alice, "new-source", "gone", None).await? == HandoffOutcome::Accepted(22), "Play here")?;
+        check(sync(&alice, "new-source", &silent).await?.commands.is_empty(), "no start while it may still play")?;
+        db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '50 seconds' WHERE user_id = $1 AND device_id = 'gone'", &[&alice]).await.map_err(|e| e.to_string())?;
+        let taken = sync(&alice, "new-source", &silent).await?;
+        check(kinds(&taken) == [("transfer".into(), Some(22))] && taken.commands[0].args["queue"] == serde_json::json!(["t3", "t4"]), "its queue moves here")?;
+        check(taken.devices.iter().all(|d| d.device_id != "gone"), "it is not listed any more")?;
+
+        // A page whose own syncs fail asks over the start route. Every device that plays, or is about to, gets one pause.
+        let stop = |user: &str| {
+            let (user, fresh) = (user.to_owned(), &fresh);
+            async move { fresh().await?.device_stop_others(&user, "mute").await.map_err(|_| "stop".to_string()) }
+        };
+        check(stop(&alice).await?, "the start to new-source is on its way")?;
+        sync(&alice, "new-source", &heard(playing("t3", 6_000), 22)).await?;
+        check(stop(&alice).await? && stop(&alice).await?, "it plays")?;
+        check(kinds(&sync(&alice, "new-source", &heard(playing("t3", 7_000), 22)).await?) == [("pause".into(), None)], "asked once")?;
+        sync(&alice, "new-source", &heard(paused("t3", 7_100), 22)).await?;
+        check(!stop(&alice).await?, "nobody plays")?;
+        check(sync(&bob, "other", &playing("t9", 3)).await?.commands.is_empty(), "isolation: another account is not asked")?;
 
         db.execute("DELETE FROM public.users WHERE id = $1", &[&alice]).await.map_err(|e| e.to_string())?;
         let left: i64 = db.query_one("SELECT count(*) FROM public.member_handoffs WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?.get(0);

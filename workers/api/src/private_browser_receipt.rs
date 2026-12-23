@@ -41,6 +41,9 @@ pub struct BrowserStart {
     /// Ask whether a new play may start, and start none.
     #[serde(default)]
     pub check: bool,
+    /// With `check`, from a page whose device syncs fail: pause the member's other devices and say whether one still plays.
+    #[serde(default)]
+    pub stop_others: bool,
 }
 
 fn present_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {
@@ -791,6 +794,7 @@ impl PrivatePlayback<'_> {
                     .as_deref()
                     .is_some_and(|id| !crate::meter_sink::is_uuid_shaped(id))
                 || (input.play_id.is_some() && (input.request_id.is_some() || input.check))
+                || (input.stop_others && !input.check)
             {
                 return Ok(None);
             }
@@ -871,7 +875,9 @@ impl PrivatePlayback<'_> {
             let mut pins = if let Some(pins) = continuation {
                 pins
             } else {
-                if input.play_id.is_some() || beside?.outdated {
+                let beside = beside?;
+                let late = beside.yielding && !input.check && !input.auto_advance;
+                if input.play_id.is_some() || beside.outdated || late {
                     return Ok(None);
                 }
                 let Some((music, row)) = publication? else {

@@ -142,6 +142,12 @@ export function createPlayerController(
 		const session = entry && (entry.active ?? await loadBrowserSession(entry));
 		return session && trackId && browserSession === entry ? session.check(trackId, playId) : 'no';
 	}
+	/** The same for a new start while device sync gives no answer. It also asks the member's other devices to pause. */
+	async function stopOthers(trackId: string | undefined): Promise<'yes' | 'no' | 'wait' | 'unknown'> {
+		ensurePlaybackSession();
+		const entry = browserSession, session = entry && (entry.active ?? await loadBrowserSession(entry));
+		return session && trackId && browserSession === entry ? session.stopOthers(trackId) : 'no';
+	}
 	const playbackStatus = fromStore(media.playbackStatus);
 	const selection = $derived.by(() => {
 		const track = currentTrack(queueState.current);
@@ -315,7 +321,7 @@ export function createPlayerController(
 			reclaim = handler;
 			return () => { if (reclaim === handler) reclaim = undefined; };
 		},
-		setPrivateListening, mayPlay,
+		setPrivateListening, mayPlay, stopOthers,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,
 		commitQueue: (next: QueueState, kind: QueueCommitKind) => commitQueue(next, kind),

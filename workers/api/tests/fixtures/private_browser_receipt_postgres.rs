@@ -58,6 +58,7 @@ pub(super) async fn receipt_retries(
         challenge: None,
         client_pub: None,
         check: false,
+        stop_others: false,
     };
     let set_private = async |tab: &str| {
         writer.execute(
@@ -454,6 +455,7 @@ async fn newest_play_wins(
         challenge: None,
         client_pub: None,
         check: false,
+        stop_others: false,
     };
     // Takeover never skips the access checks, and a check answers like the start it stands for and takes nothing over.
     let check = BrowserStart {
@@ -465,6 +467,7 @@ async fn newest_play_wins(
         challenge: None,
         client_pub: None,
         check: true,
+        stop_others: false,
     };
     set_state("invite").await;
     assert!(open(reader, &new_page).await.is_none());
@@ -503,6 +506,7 @@ async fn newest_play_wins(
             challenge: None,
             client_pub: None,
             check: false,
+            stop_others: false,
         };
         assert!(open(reader, &again).await.is_none());
     }
@@ -520,6 +524,27 @@ async fn newest_play_wins(
             song.is_none() || paused
         );
     }
+    // Nor does any page while a start for another one is on its way. The page may ask, because its next request is the newer one.
+    writer
+        .execute(
+            "UPDATE public.member_devices SET queue_rev = 'q5-0-a' WHERE user_id = $1",
+            &[&MEMBER],
+        )
+        .await
+        .unwrap();
+    writer.execute(
+        "INSERT INTO public.member_handoffs (user_id, seq, destination, source, waits, delivered, created_at) VALUES ($1, 1, $2, $2, '{}', FALSE, now())",
+        &[&MEMBER, &newer],
+    ).await.unwrap();
+    assert!(open(reader, &check).await.is_some());
+    assert!(open(reader, &new_page).await.is_none());
+    writer
+        .execute(
+            "DELETE FROM public.member_handoffs WHERE user_id = $1",
+            &[&MEMBER],
+        )
+        .await
+        .unwrap();
     writer
         .execute(
             "DELETE FROM public.member_devices WHERE user_id = $1",

@@ -306,17 +306,27 @@ account's devices. There is no push channel: each player polls.
   player needs a new one. After a refusal nobody is stopped, and the player
   says that it could not start. An API from before `check` answers `400`, and
   the player then learns the outcome only from the start itself.
+- While a start for one device is on its way, the API refuses a new start from
+  any other (`404`), apart from the next song of a queue that plays. That one's
+  pause is on its way too, so it would count as a play that nobody heard. A
+  `check` still passes, because the handoff that follows it goes last.
 - A track or queue entry the member picks takes the same path as Play here.
   Beside other devices what was selected stays until that check has passed.
   Then the pick shows, and it starts when the API delivers the start.
-  Play here gives up on a device that never answers, but a pick may not: the
-  member would press the row and hear nothing. So a pick waits until the API
-  drops that device, 45 s after its last sync.
-  While these routes answer with errors nothing can be asked, so after 8 s the
-  player starts by itself under the lease alone. If another device still
-  played at the last answer it waits 43 s, until that one has stopped, and
-  asks it once the routes answer. A player that knows of no other device
-  starts after two failed syncs in a row.
+  The API stops waiting for a device 45 s after its last sync. A request
+  lasts 30 s, so Play here and a pick ask a second time once it has gone
+  quiet.
+- Device sync can fail while starts still work. The player then sends the same
+  `check: true` with `stop_others: true`, and the API also pauses every other
+  device that plays or is about to and says in `playing` whether one still
+  does. The player asks again each second and starts by itself once nobody
+  plays, or after 43 s. It first gives device sync 8 s, or two failed syncs in
+  a row if it knows of no other device. If the start route gives no answer
+  either, or an older API refuses the question with `400`, the player starts at
+  once, or 43 s after the press if another device still played at the last
+  answer. A player whose syncs fail also checks its own play there, and stops
+  once another play has replaced it. It checks the same when its syncs work
+  again and show a move that it had missed, which can be older than its start.
 - Once every wait has answered, the destination's next sync carries the
   start: a `transfer` with the source's stored position and queue, or `play`
   when it is its own source. It is delivered once, within 30 s of the

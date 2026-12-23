@@ -821,6 +821,14 @@ pub trait Store {
         async { Err(StoreError) }
     }
 
+    fn device_stop_others(
+        &self,
+        _user_id: &str,
+        _device_id: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+
     fn open_service_playback(
         &self,
         _user_id: &str,
@@ -8497,7 +8505,18 @@ where
     if input.check {
         // It names no play, because none was kept. A pass that this request earned still counts.
         let pass = challenge.filter(|reply| reply.get("pass").is_some());
-        return json_response(200, serde_json::json!({ "turnstile": pass }));
+        let mut reply = serde_json::json!({ "turnstile": pass });
+        if input.stop_others {
+            match ctx
+                .store
+                .device_stop_others(&claims.user_id, &input.session_id)
+                .await
+            {
+                Ok(playing) => reply["playing"] = playing.into(),
+                Err(_) => return unavailable(),
+            }
+        }
+        return json_response(200, reply);
     }
     let server_pub = match input.client_pub.as_deref() {
         Some(client_pub) => match ctx

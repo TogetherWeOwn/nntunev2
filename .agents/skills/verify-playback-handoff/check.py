@@ -60,6 +60,7 @@ GUARDS = {
     "AsksAfterPause": (PLAYER, "sync", "(delivered?.seq === seen || beside || releases)", 1),
     "AsksAfterLeaving": (PLAYER, "start", "yielded = { grant: player.selection.streamUrl, to: session.id, until: 0 };", 1),
     "StopsUnheard": (PLAYER, "expire", "if (left() > 0) {", 1),
+    "DropsOldReplies": (PLAYER, "sync", "if (Date.now() - sentAt.wall < RIGHT_MS) reply = found;", 2),
 }
 # What else must happen to miss a guard, where one departure is not enough.
 NEEDS = {

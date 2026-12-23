@@ -5755,6 +5755,17 @@ impl Store for PgStore {
         .await
     }
 
+    async fn device_stop_others(&self, user_id: &str, device_id: &str) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                crate::member_devices::stop_others(&db, user_id, device_id).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn open_service_playback(
         &self,
         user_id: &str,
