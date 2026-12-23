@@ -265,6 +265,65 @@ it.each([['Save again', 2], ['the next read of the library', 1]])('takes back th
 	expect(await toasts()).toEqual(others);
 });
 
+it('takes back that a Daylist was not made once its playlist is opened, and nothing else', async () => {
+	const evening = '2026-12-22-evening';
+	const store = await loaded([row('b', 'Road')]);
+	const save = (daylist?: string) => store.create({ name: 'Evening', tracks: [MBID(1)], ...(daylist && { daylist }) });
+	fetchMock.mockImplementation(async () => { throw new TypeError('Failed to fetch'); });
+	await save();
+	await save('2026-12-22-night');
+	await store.update('b', { name: 'Roads' });
+	const others = await toasts();
+	expect(others).toHaveLength(3);
+	await save(evening);
+	expect(await toasts()).toHaveLength(4);
+	fetchMock.mockImplementation(async () => Response.json({ ...row('a', 'Evening', { daylist: evening }), track_mbids: [MBID(1)] }));
+	expect((await store.read('a'))?.own).toBe(true);
+	expect(store.playlists.filter(({ daylist }) => daylist === evening).map(({ id }) => id)).toEqual(['a']);
+	expect(await toasts()).toEqual(others);
+});
+
+const notThere = () => Response.json({ code: 'not_found', message: 'no' }, { status: 404 });
+it.each<[string, (path: string) => Response]>([
+	['is gone', notThere],
+	['is the public one of someone else', (path) => path.startsWith('/v1/public-playlists/') ? Response.json({ ...row('a', 'Evening', { daylist: '2026-12-22-evening' }), track_mbids: [] }) : notThere()],
+	['only has the same name', () => Response.json({ ...row('a', 'Evening'), track_mbids: [] })],
+	['is of another part of the day', () => Response.json({ ...row('a', 'Evening', { daylist: '2026-12-22-night' }), track_mbids: [] })],
+	['cannot be read', () => { throw new TypeError('Failed to fetch'); }]
+])('goes on saying that a Daylist was not made when the playlist that is opened %s', async (_, reply) => {
+	const store = await loaded([row('b', 'Road')]);
+	fetchMock.mockImplementation(async () => { throw new TypeError('Failed to fetch'); });
+	await store.create({ name: 'Evening', tracks: [MBID(1)], daylist: '2026-12-22-evening' });
+	const told = await toasts();
+	expect(told.map(({ message }) => message)).toEqual(['We couldn’t make that playlist.']);
+	fetchMock.mockImplementation(async (url: string) => reply(new URL(url).pathname));
+	await store.read('a').catch(() => {});
+	expect(calls()).toContain('GET /v1/me/playlists/a');
+	expect(await toasts()).toEqual(told);
+});
+
+it('leaves what an account is told about its Daylist when a playlist that the account before opened from the same part of the day arrives', async () => {
+	const evening = '2026-12-22-evening', lost = async () => { throw new TypeError('Failed to fetch'); };
+	const store = await loaded([row('b', 'Road')]);
+	const save = () => store.create({ name: 'Evening', tracks: [MBID(1)], daylist: evening });
+	fetchMock.mockImplementation(lost);
+	await save();
+	let arrive = () => {};
+	fetchMock.mockImplementation(() => new Promise((resolve) => (arrive = () => resolve(Response.json({ ...row('a', 'Evening', { daylist: evening }), track_mbids: [] })))));
+	const read = store.read('a');
+	await vi.waitFor(() => expect(calls().at(-1)).toBe('GET /v1/me/playlists/a'));
+	switchAccount();
+	expect(await toasts()).toEqual([]);
+	fetchMock.mockImplementation(lost);
+	await save();
+	const told = await toasts();
+	expect(told.map(({ message }) => message)).toEqual(['We couldn’t make that playlist.']);
+	arrive();
+	await expect(read).rejects.toThrow();
+	expect(store.playlists).toEqual([]);
+	expect(await toasts()).toEqual(told);
+});
+
 it.each([['has heard of', true], ['has not yet heard of', false]])('reports no lost Daylist save as made once another account, which the page %s, signs in while it is looked for', async (_, heard) => {
 	const evening = '2026-12-22-evening', done = vi.fn(), asked = vi.fn();
 	const store = await loaded([row('a', 'Mix')]);
