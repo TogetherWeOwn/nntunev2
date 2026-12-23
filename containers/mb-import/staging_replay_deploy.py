@@ -153,6 +153,37 @@ COMPACT_SQL = ("prune-mirror.sql", "compact-delta.sql")
 COMPACT_GRANT_LOCK = "SELECT pg_advisory_xact_lock(392204, 164);"
 # 70% of the included 10 GiB tier, less a 1 GiB WAL reserve and observed non-database use.
 COMPACT_RELATION_CAP = 5_589_530_303
+# The API switches layout once the marker commits, so its own role must first find a known release through each packed
+# read. Plain names need no LIKE escapes and always use the trigram index. A long one matches few others.
+COMPACT_PROOF = """DO $proof$
+        DECLARE known record;
+        BEGIN
+            SELECT * INTO known FROM (
+                SELECT r.mbid AS release, r.title, r.release_group_mbid AS release_group, a.mbid AS artist, a.name,
+                       i.recording_mbid AS recording, i.isrc
+                FROM public.mb_recording_isrc i JOIN public.mb_track t USING (recording_mbid)
+                JOIN public.mb_release r ON r.mbid=t.release_mbid JOIN public.mb_artist a ON a.mbid=r.artist_mbid
+                WHERE r.release_group_mbid IS NOT NULL
+                  AND r.title COLLATE "C" ~ '^[0-9A-Za-z ]*[0-9A-Za-z]{3}[0-9A-Za-z ]*$'
+                  AND a.name COLLATE "C" ~ '^[0-9A-Za-z ]*[0-9A-Za-z]{3}[0-9A-Za-z ]*$'
+                  AND NOT EXISTS (SELECT FROM mb_pruned.delta_release d WHERE d.mbid=r.mbid)
+                  AND NOT EXISTS (SELECT FROM mb_pruned.delta_artist d WHERE d.mbid=a.mbid)
+                LIMIT 100) plain
+            ORDER BY least(length(title), length(name)) DESC LIMIT 1;
+            EXECUTE format('SET LOCAL ROLE %I', current_setting('nntune.compact_api_reader'));
+            IF (known.name = (SELECT name FROM mb_pruned.mb_artist_lookup(ARRAY[known.artist]))
+                AND known.title = (SELECT title FROM mb_pruned.mb_release_lookup(ARRAY[known.release]))
+                AND known.recording = (SELECT mbid FROM mb_pruned.mb_recording_lookup(ARRAY[known.recording]))
+                AND known.recording IN (SELECT recording_mbid FROM mb_pruned.mb_tracks_for_release(known.release))
+                AND known.recording IN (SELECT recording_mbid FROM mb_pruned.mb_isrc_recordings(ARRAY[known.isrc]))
+                AND known.isrc IN (SELECT mb_pruned.mb_recording_isrcs(known.recording))
+                AND known.release IN (SELECT mb_pruned.mb_linked_releases(known.release_group, 'group'))
+                AND known.artist IN (SELECT mbid FROM mb_pruned.mb_artist_like('%' || known.name || '%'))
+                AND known.release IN (SELECT mb_pruned.mb_release_like('%' || known.title || '%'))) IS NOT TRUE
+            THEN RAISE EXCEPTION 'the API reader cannot read the packed layout'; END IF;
+            RESET ROLE;
+        END
+        $proof$;"""
 RETIRED_RELATIONS = (
     "recording_artist", "recording_redirect", "artist_redirect", *TABLES, "cc0_refresh_state",
 )
@@ -1010,17 +1041,45 @@ def compact_sql(migrator, source, checkpoint, artifact):
             env=migrator, data=source, timeout=4500, begin=unstopped("stopped_during_compact_step"))
 
 
-def activate_compact(migrator, role):
+def check_api_reader(migrator, reader):
+    """Refuse unless `reader` is a login that reads all the row tables, can change nothing, and lets `migrator` act as it."""
+    require(reader and isinstance(reader, str), "compact_api_reader_missing")
+    tables = ",".join(f"'public.mb_{name}'" for name in TABLES)
+    scoped, _, usable = sql(migrator, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
+        SET LOCAL search_path=pg_catalog;
+        SELECT r.rolcanlogin
+            AND (SELECT bool_and(has_table_privilege(r.oid, name, 'SELECT')) FROM unnest(ARRAY[{tables}]) name)
+            AND NOT EXISTS (SELECT FROM pg_roles x WHERE pg_has_role(r.oid, x.oid, 'MEMBER') AND (
+                x.rolsuper OR x.rolcreaterole OR x.rolcreatedb OR x.rolbypassrls OR x.rolreplication
+                OR has_database_privilege(x.oid, current_database(), 'CREATE')
+                OR has_schema_privilege(x.oid, 'public', 'CREATE') OR has_schema_privilege(x.oid, 'mb_pruned', 'CREATE')
+                OR has_table_privilege(x.oid, '{COMPACT_ARTIFACT}', 'SELECT')
+                OR EXISTS (SELECT FROM pg_class c WHERE c.relkind IN ('r','p','v','m')
+                    AND c.relnamespace IN ('public'::regnamespace, 'mb_pruned'::regnamespace)
+                    AND (has_any_column_privilege(x.oid, c.oid, 'INSERT,UPDATE,REFERENCES')
+                        OR has_table_privilege(x.oid, c.oid, 'DELETE,TRUNCATE,TRIGGER,SELECT WITH GRANT OPTION'))))),
+            pg_has_role(session_user, r.oid, 'SET')
+        FROM pg_roles r WHERE r.rolname::text=:'reader';
+        ROLLBACK;""", variables=("-v", f"reader={reader}")).partition("|")
+    require(scoped == "t", "compact_api_reader_not_scoped")
+    require(usable == "t", "compact_api_reader_needs_set_role")
+
+
+def activate_compact(migrator, role, api_reader):
     catalogue = ",".join(f"'mb_{name}'" for name in TABLES)
     delta = ",".join(f"mb_pruned.delta_{name}" for name in TABLES)
-    sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL search_path=pg_catalog;
+    sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='20s';
+        SET LOCAL search_path=pg_catalog;
         {COMPACT_GRANT_LOCK}
-        SELECT set_config('nntune.compact_replay_role', :'runtime', true);
+        SELECT set_config('nntune.compact_replay_role', :'runtime', true),
+               set_config('nntune.compact_api_reader', :'api_reader', true);
         REVOKE ALL ON ALL TABLES IN SCHEMA mb_pruned FROM PUBLIC;
         DO $grants$
-        DECLARE reader name; granted boolean := false;
+        DECLARE reader name;
         BEGIN
             FOR reader IN
+                SELECT current_setting('nntune.compact_api_reader')::name
+                UNION
                 SELECT r.rolname
                 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) acl
                 JOIN pg_roles r ON r.oid=acl.grantee
@@ -1033,9 +1092,7 @@ def activate_compact(migrator, role):
                 EXECUTE format('GRANT USAGE ON SCHEMA mb_pruned TO %I', reader);
                 EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA mb_pruned TO %I', reader);
                 EXECUTE format('REVOKE ALL ON {COMPACT_ARTIFACT}, {COMPACT_STATE} FROM %I', reader);
-                granted := true;
             END LOOP;
-            IF NOT granted THEN RAISE EXCEPTION 'compact catalogue reader missing'; END IF;
         END
         $grants$;
         GRANT USAGE ON SCHEMA mb_pruned TO :"runtime";
@@ -1043,8 +1100,10 @@ def activate_compact(migrator, role):
         REVOKE ALL ON {COMPACT_ARTIFACT} FROM :"runtime";
         GRANT INSERT, UPDATE, DELETE ON {delta} TO :"runtime";
         GRANT UPDATE ON {COMPACT_STATE} TO :"runtime";
-        CREATE TABLE {COMPACT_MARKER} (singleton boolean PRIMARY KEY CHECK (singleton));
-        COMMIT;""", variables=("-v", f"runtime={role}"), begin=unstopped("stopped_during_compact_step"))
+        {COMPACT_PROOF}
+        CREATE TABLE IF NOT EXISTS {COMPACT_MARKER} (singleton boolean PRIMARY KEY CHECK (singleton));
+        COMMIT;""", variables=("-v", f"runtime={role}", "-v", f"api_reader={api_reader}"),
+        begin=unstopped("stopped_during_compact_step"))
 
 
 def compact_artifact(migrator, digest):
@@ -1076,7 +1135,7 @@ def undo_compact(migrator):
         COMMIT;""", begin=unstopped("stopped_during_compact_step"))
 
 
-def compact(mode, ref, proof, read, migrator, runtime):
+def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
     require(Path(__file__).read_bytes() == read(SELF), "installed_command_differs_from_main")
     if mode == "compact-pause":
         command("systemctl", "disable", "--now", TIMER)
@@ -1126,10 +1185,10 @@ def compact(mode, ref, proof, read, migrator, runtime):
             require(size < COMPACT_RELATION_CAP and compact_artifact(migrator, digest), "compact_candidate_not_ready")
             check_credentials()
             role = runtime_role(runtime, sql(migrator, "SELECT current_user;"))
+            check_api_reader(migrator, api_reader)
             # A failed install must leave readers on the old layout and both appliers paused.
             install(read, runtime, None, compact=True, start=False)
-            if not active:
-                activate_compact(migrator, role)
+            activate_compact(migrator, role, api_reader)
             require(compact_status(migrator) == (True, original, candidate), "compact_activation_readback_mismatch")
         elif mode == "compact-retire":
             require(active and candidate and source_state(candidate) == candidate,
@@ -1194,7 +1253,7 @@ def run(request):
             mirror(mode, ref, proof, read, migrator)
             return
         if mode in COMPACT_MODES:
-            compact(mode, ref, proof, read, migrator, runtime)
+            compact(mode, ref, proof, read, migrator, runtime, config.get("api_reader"))
             return
         for unit in (SERVICE, TIMER, "nntunev2-mb-refresh.service", "nntunev2-mb-refresh.timer"):
             require(unit_off(unit), "competing_service_active")
