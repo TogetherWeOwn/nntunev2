@@ -137,8 +137,10 @@ TOKEN = re.compile(
       | (?P<code>'?\w+|.)""",
     re.S | re.X,
 )
-# One word by itself, such as the HTTP method DELETE, is not a statement.
-STATEMENT = re.compile(r"(?:\s|--[^\n]*\n)*(?:SELECT|INSERT|UPDATE|DELETE|WITH)(?:\s+\S|[(*])", re.I)
+# One verb by itself, such as the HTTP method DELETE, is not a statement.
+STATEMENT = re.compile(
+    r"(?:\s|--[^\n]*\n|/\*.*?\*/)*(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b(?!\s*\Z)", re.I | re.S,
+)
 PLACEHOLDER = re.compile(r"(?<!\{)\{([A-Za-z_]\w*)?\}(?!\})")
 TEST_ITEM = re.compile(r"cfg\((?:all\()?test\b|(?:tokio::)?test$|(?:tokio::)?test\(")
 

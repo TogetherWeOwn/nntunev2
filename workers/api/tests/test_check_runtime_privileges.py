@@ -1,11 +1,13 @@
 """Break the Worker's SQL or withhold a grant, and see the login check name the statement."""
 
+import contextlib
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import check_runtime_privileges as login
 
+COUNT_PLAYLISTS = '"SELECT count(*) FROM public.member_playlists WHERE user_id = $1"'
 COUNT_TRACKS = '"SELECT count(*) FROM public.member_playlist_tracks WHERE playlist_id = $1"'
 LEASES = "playback_leases, playback_lease_slots"
 read_text = Path.read_text
@@ -16,8 +18,9 @@ class LoginCheck(unittest.TestCase):
     def setUpClass(cls):
         cls.app, cls.mirror = cls.enterClassContext(login.databases())
 
-    def broken(self, file, old, new):
-        """The problems after one edit to a source file, and where the edited statement is."""
+    @contextlib.contextmanager
+    def edited(self, file, old, new):
+        """Read one source file with an edit, and give the line of the edited statement."""
         path = login.SRC / file
         source = read_text(path)
         self.assertEqual(source.count(old), 1)
@@ -26,14 +29,34 @@ class LoginCheck(unittest.TestCase):
             return source.replace(old, new) if self == path else read_text(self, *args, **kwargs)
 
         with mock.patch.object(Path, "read_text", read):
-            failures, _ = login.check(self.app, self.mirror)
-        return failures, f"workers/api/src/{file}:{source[: source.index(old)].count(chr(10)) + 1}: "
+            yield source[: source.index(old)].count("\n") + 1
 
     def assert_named(self, file, old, new, error):
-        failures, place = self.broken(file, old, new)
+        with self.edited(file, old, new) as line:
+            failures, _ = login.check(self.app, self.mirror)
         self.assertEqual(len(failures), 1, failures)
-        self.assertTrue(failures[0].startswith(place + "not checked, because"), failures[0])
+        self.assertTrue(failures[0].startswith(f"workers/api/src/{file}:{line}: not checked, because"), failures[0])
         self.assertIn(error, failures[0])
+
+    def test_only_a_verb_by_itself_is_not_a_statement(self):
+        for text in ("DELETE", "insert", " Delete\n", "SELECTED 1", "update_failed"):
+            self.assertIsNone(login.STATEMENT.match(text), text)
+        for text in ("SELECT 1", "SELECT\n1", "SELECT/* a */ 1", "SELECT--a\n1", "SELECT(1)", "SELECT*FROM t",
+                     "SELECT'a'", "SELECT$1", "SELECT-1", "-- a\nSELECT 1", "/* a\nb */ SELECT 1",
+                     "with a AS (SELECT 1) SELECT 1"):
+            self.assertIsNotNone(login.STATEMENT.match(text), text)
+
+    def test_a_comment_right_after_the_verb_is_read_and_planned(self):
+        text = COUNT_PLAYLISTS.replace("SELECT ", "SELECT/* total */ ")
+        with self.edited("member_playlists.rs", COUNT_PLAYLISTS, text) as line:
+            self.assertIn(("member_playlists.rs", line, text.strip('"')), list(login.statements()))
+            self.assertEqual(login.check(self.app, self.mirror)[0], [])
+
+    def test_a_wrong_column_after_a_comment_is_named(self):
+        for query in (COUNT_PLAYLISTS, COUNT_TRACKS):
+            self.assert_named("member_playlists.rs", query,
+                              query.replace("SELECT count(*)", "SELECT/* total */ count(bad_column)"),
+                              'column "bad_column" does not exist')
 
     def test_a_wrong_column_is_named(self):
         self.assert_named("member_playlists.rs", COUNT_TRACKS, COUNT_TRACKS.replace("count(*)", "count(bad_column)"),
