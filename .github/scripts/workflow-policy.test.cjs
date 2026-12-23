@@ -30,6 +30,25 @@ const runsProjectCode = (block) =>
     block,
   );
 
+const directPull = /\bdocker\s+(?:\w+\s+)?(?:build|pull)\b|\b(?:public\.ecr\.aws|(?:mirror\.)?gcr\.io|docker\.io|ghcr\.io|quay\.io)\/|^\s*docker\s+run\s.*@sha256:/;
+
+test("a direct image pull is recognised however the command is spelled", () => {
+  for (const command of [
+    "docker pull postgres:18",
+    "docker  pull postgres:18",
+    "docker\tbuild .",
+    "docker buildx  build .",
+    "docker image pull postgres:18",
+    "docker compose pull",
+    "docker  run --rm postgres@sha256:0",
+  ]) {
+    assert.match(command, directPull);
+  }
+  for (const command of ["bash .github/scripts/ci_image.sh pull x", 'docker run "$image"', "docker images"]) {
+    assert.doesNotMatch(command, directPull);
+  }
+});
+
 for (const { file, text } of workflows) {
   test(`${file}: third-party actions are pinned to a full commit SHA`, () => {
     for (const m of text.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)) {
@@ -72,9 +91,8 @@ for (const { file, text } of workflows) {
         `${name}: a service image has one registry, and its rate limit fails the job. Start PostgreSQL with ./.github/actions/postgres`,
       );
       for (const line of block.split("\n")) {
-        const pulls = /\bdocker (?:buildx )?(?:build|pull)\b|\b(?:public\.ecr\.aws|(?:mirror\.)?gcr\.io|docker\.io|ghcr\.io|quay\.io)\/|^\s*docker run .*@sha256:/;
         if (/^ {10}image: public\.ecr\.aws\//.test(line)) continue; // the input of ./.github/actions/postgres
-        assert.doesNotMatch(line, pulls, `${name}: pull and build images with .github/scripts/ci_image.sh`);
+        assert.doesNotMatch(line, directPull, `${name}: pull and build images with .github/scripts/ci_image.sh`);
       }
     }
   });
