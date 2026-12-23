@@ -66,12 +66,13 @@ function singleRegistryPulls(text) {
 }
 
 const ci = workflows.find(({ file }) => file === "ci.yml").text;
-const existing = singleRegistryPulls(ci);
-const added = (text) => singleRegistryPulls(text).filter((line) => !existing.includes(line));
+// What the policy reports for one more job in ci.yml.
+const probe = (job) =>
+  singleRegistryPulls(ci.replace("\njobs:\n", `\njobs:\n  probe:\n${job}\n`)).filter((line) => line.startsWith("probe:"));
 
 test("a step in ci.yml that can pull from one registry only is reported", () => {
   const [pinned] = /public\.ecr\.aws\/docker\/library\/postgres:18\S+@sha256:[0-9a-f]{64}/.exec(ci);
-  const withStep = (step) => added(ci.replace("\n    steps:\n", `\n    steps:\n      - ${step}\n`));
+  const withStep = (step) => probe(`    steps:\n      - ${step}`);
   for (const step of [
     "run: docker pull postgres:18",
     "run: docker  pull postgres:18",
@@ -110,18 +111,18 @@ test("a step in ci.yml that can pull from one registry only is reported", () => 
 test("a job image in ci.yml is reported before or after the steps", () => {
   const [playwright] = /mcr\.microsoft\.com\/playwright:\S+/.exec(ci);
   for (const [key, reported] of [
-    ["services:\n      cache:\n        image: redis:7", ["changes: services"]],
-    ["services: { cache: { image: redis:7 } }", ["changes: services"]],
-    ["container: node:24", ["changes: container node:24"]],
-    ['"container": node:24', ["changes: container node:24"]],
-    ["container:\n      image: node:24", ["changes: container node:24"]],
-    ["container: mcr.microsoft.com/other:1", ["changes: container mcr.microsoft.com/other:1"]],
+    ["services:\n      cache:\n        image: redis:7", ["probe: services"]],
+    ["services: { cache: { image: redis:7 } }", ["probe: services"]],
+    ["container: node:24", ["probe: container node:24"]],
+    ['"container": node:24', ["probe: container node:24"]],
+    ["container:\n      image: node:24", ["probe: container node:24"]],
+    ["container: mcr.microsoft.com/other:1", ["probe: container mcr.microsoft.com/other:1"]],
     [`container: ${playwright}`, []],
     [`container:\n      image: ${playwright}`, []],
   ]) {
-    for (const next of ["\n    steps:\n", "\n  lint:\n"]) {
-      assert.deepEqual(added(ci.replace(next, `\n    ${key}\n${next}`)), reported, `${key} before ${next.trim()}`);
-    }
+    const steps = "    steps:\n      - run: true";
+    assert.deepEqual(probe(`    ${key}\n${steps}`), reported, `${key} before the steps`);
+    assert.deepEqual(probe(`${steps}\n    ${key}`), reported, `${key} after the steps`);
   }
 });
 
