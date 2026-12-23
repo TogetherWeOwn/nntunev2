@@ -1,5 +1,6 @@
 import { ApiError } from '../api/errors.js';
 import { albumArt, artColor, artUrl, catalogueArt, type ArtSize } from '../library/art.js';
+import type { PlayId, RecordingId } from './ids.js';
 
 export type CatalogueArtist = {
 	mbid: string; name: string; type: string | null; country: string | null;
@@ -13,7 +14,7 @@ export type CatalogueAlbum = {
 };
 export type CatalogueCredit = { mbid: string; name: string; join_phrase: string };
 export type CatalogueTrack = {
-	mbid: string; title: string; artist: string | null; artist_mbid: string | null;
+	mbid: RecordingId; title: string; artist: string | null; artist_mbid: string | null;
 	release_mbid: string | null; release: string | null; year: number | null; duration_ms: number | null;
 	medium_no: number | null; track_no: number | null; art_url: string | null;
 	artists?: CatalogueCredit[]; artist_credit?: string;
@@ -21,7 +22,7 @@ export type CatalogueTrack = {
 	/** Marked explicit by the API. With Allow explicit content off, lists hide these songs. */
 	explicit?: true;
 	plays?: number;
-	track_id?: string;
+	track_id?: PlayId;
 	other_version?: true;
 	snippet?: string;
 };
@@ -179,7 +180,7 @@ export async function readAlbum(client: Reader, mbid: string, signal: AbortSigna
 	return { ...detail, tracks: playable(detail.tracks, playableOnly), versions };
 }
 
-export async function readTrack(client: Reader, mbid: string, signal: AbortSignal): Promise<CatalogueTrack | null> {
+export async function readTrack(client: Reader, mbid: RecordingId, signal: AbortSignal): Promise<CatalogueTrack | null> {
 	if (!id(mbid)) return null;
 	try {
 		const row = obj(await client.get(`/v1/tracks/${mbid}`, undefined, signal));
@@ -190,7 +191,7 @@ export async function readTrack(client: Reader, mbid: string, signal: AbortSigna
 	}
 }
 
-export async function readTracks(client: Reader, ids: readonly string[], signal: AbortSignal, cache = new Map<string, CatalogueTrack | null>()) {
+export async function readTracks(client: Reader, ids: readonly RecordingId[], signal: AbortSignal, cache = new Map<RecordingId, CatalogueTrack | null>()) {
 	const todo = [...new Set(ids)].filter((mbid) => !cache.has(mbid));
 	let next = 0;
 	const lane = async () => {
@@ -368,7 +369,7 @@ export async function readGenreArtists(client: Reader, mbid: string, signal: Abo
 export const readReleaseInfo = async (client: Reader, mbid: string, signal: AbortSignal) =>
 	orNull(client.get(`/v1/release-groups/${checked(mbid, 'album')}/info`, undefined, signal).then(parseReleaseInfo));
 
-export const readTrackCredits = async (client: Reader, mbid: string, signal: AbortSignal) =>
+export const readTrackCredits = async (client: Reader, mbid: RecordingId, signal: AbortSignal) =>
 	orNull(client.get(`/v1/tracks/${checked(mbid, 'track')}/credits`, undefined, signal).then(parseCredits));
 
 export const artistImagePath = (mbid: string, size: ArtSize = 500) => artUrl('artist', mbid, size);
