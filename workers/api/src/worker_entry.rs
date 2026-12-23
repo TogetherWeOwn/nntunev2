@@ -1591,6 +1591,20 @@ fn mirror_page_key(env: Option<&Env>, slug: &str, mbid: &str) -> Option<String> 
 }
 
 impl PgStore {
+    fn browser_settings(&self) -> Option<private_browser_worker::Settings> {
+        #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+        let tested = self
+            .test_mirror
+            .as_ref()
+            .and_then(|mirror| mirror.playback.clone());
+        #[cfg(not(all(feature = "postgres-tests", not(target_arch = "wasm32"))))]
+        let tested = None;
+        tested.or_else(|| {
+            let env = self.env.as_ref()?;
+            private_browser_worker::Settings::load(env)
+        })
+    }
+
     fn art_origin(&self) -> Option<String> {
         catalogue_art::origin(self.env.as_ref()?)
     }
@@ -4821,57 +4835,61 @@ impl Store for PgStore {
         &self,
         user_id: &str,
         policy: &crate::private_listening::PrivateListening,
-        recordings: Option<&[&str]>,
+        recordings: &[&str],
     ) -> Result<crate::catalogue::Playable, StoreError> {
-        use private_browser_worker::Settings;
         Self::bounded(
             async {
-                #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-                let tested = self
-                    .test_mirror
-                    .as_ref()
-                    .and_then(|mirror| mirror.playback.clone());
-                #[cfg(not(all(feature = "postgres-tests", not(target_arch = "wasm32"))))]
-                let tested = None;
-                let Some(settings) = tested.or_else(|| self.env.as_ref().and_then(Settings::load))
-                else {
+                let Some(settings) = self.browser_settings() else {
+                    return Ok(Default::default());
+                };
+                let db = self.connect().await?;
+                let found = crate::private_catalogue_playable::playable_tracks(
+                    &db,
+                    user_id,
+                    policy,
+                    settings.scope(),
+                    recordings,
+                )
+                .await?;
+                Ok(found.into_iter().collect())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn every_playable(
+        &self,
+        user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> Result<crate::lyrics_search::EveryPlayable, StoreError> {
+        Self::bounded(
+            async {
+                let Some(settings) = self.browser_settings() else {
                     return Ok(Default::default());
                 };
                 let mut db = self.connect().await?;
-                if recordings.is_some() {
-                    let found = crate::private_catalogue_playable::playable_tracks(
-                        &db,
-                        user_id,
-                        policy,
-                        settings.scope(),
-                        recordings,
-                    )
-                    .await?;
-                    return Ok(found.into_iter().collect());
-                }
                 let tx = db.read_committed().await.map_err(|_| StoreError)?;
                 tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
                     .await
                     .map_err(|_| StoreError)?;
-                let all = crate::private_catalogue_playable::playable_tracks(
+                let all = crate::private_catalogue_playable::every_playable(
                     &tx,
                     user_id,
                     policy,
                     settings.scope(),
-                    None,
                 )
                 .await?;
                 tx.commit().await.map_err(|_| StoreError)?;
-                if all.len() > crate::private_catalogue_playable::CATALOGUE_MAX {
+                if all.is_none() {
                     let _ = emit_record(
                         crate::logging::Level::Error,
                         "api.catalogue.playable_too_large",
                         &self.trace_id,
                         serde_json::json!({"limit": crate::private_catalogue_playable::CATALOGUE_MAX}),
                     );
-                    return Err(StoreError);
                 }
-                Ok(all.into_iter().collect())
+                all.ok_or(StoreError)
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -7683,7 +7701,7 @@ impl Store for PgStore {
     async fn search_lyrics(
         &self,
         query: &crate::lyrics_search::LyricsQuery,
-        only: Option<&[String]>,
+        only: Option<&crate::lyrics_search::EveryPlayable>,
     ) -> Result<Vec<crate::lyrics_search::LyricsHit>, StoreError> {
         Self::bounded(
             async {
@@ -11235,7 +11253,7 @@ pub(crate) async fn owner_playable(
         &policy.owner_user_id,
         &policy,
         settings.scope(),
-        Some(recordings),
+        recordings,
     )
     .await?;
     Ok(found.into_iter().collect())

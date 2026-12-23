@@ -1,13 +1,35 @@
 use tokio_postgres::types::Type;
 
 use crate::{
-    catalogue::Audio, handlers::StoreError, postgres::PgQuery, private_listening::PrivateListening,
-    private_playback::browser::BrowserScope, storage_digest_read::uuid_text,
+    catalogue::Audio, handlers::StoreError, lyrics_search::EveryPlayable, postgres::PgQuery,
+    private_listening::PrivateListening, private_playback::browser::BrowserScope,
+    storage_digest_read::uuid_text,
 };
 
 pub(crate) const CATALOGUE_MAX: usize = 40_000;
 
 pub(crate) async fn playable_tracks(
+    db: &impl PgQuery,
+    user: &str,
+    policy: &PrivateListening,
+    scope: BrowserScope<'_>,
+    recordings: &[&str],
+) -> Result<Vec<(String, Audio)>, StoreError> {
+    read(db, user, policy, scope, Some(recordings)).await
+}
+
+/// `None` when the catalogue has outgrown `CATALOGUE_MAX`.
+pub(crate) async fn every_playable(
+    db: &impl PgQuery,
+    user: &str,
+    policy: &PrivateListening,
+    scope: BrowserScope<'_>,
+) -> Result<Option<EveryPlayable>, StoreError> {
+    let all = read(db, user, policy, scope, None).await?;
+    Ok((all.len() <= CATALOGUE_MAX).then(|| EveryPlayable::new(all.into_iter().collect())))
+}
+
+async fn read(
     db: &impl PgQuery,
     user: &str,
     policy: &PrivateListening,
