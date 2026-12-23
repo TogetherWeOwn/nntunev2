@@ -57,7 +57,8 @@ fn member_library_is_a_session_only_account_list_with_a_cap() {
     assert_eq!(write("PUT", &format!("{one}/pin"), r#"{"pinned":"yes"}"#).status, 422);
     // Import is strict: duplicates and too many items are refused whole.
     let item = |id: &str| format!(r#"{{"kind":"album","id":"{id}","title":"T","subtitle":"","art_path":null,"saved_at":5}}"#);
-    let import = |items: Vec<String>| write("POST", "/v1/me/library/import", &format!(r#"{{"items":[{}]}}"#, items.join(",")));
+    let mine = current_likes_binding(&h, &cookie);
+    let import = |items: Vec<String>| write("POST", "/v1/me/library/import", &format!(r#"{{"session_binding":"{mine}","items":[{}]}}"#, items.join(",")));
     assert_eq!(import(vec![item(OTHER), item(OTHER)]).status, 422);
     assert_eq!(import(vec![item(ALBUM); 501]).status, 422);
     let imported = import(vec![item(OTHER)]);
@@ -179,8 +180,9 @@ fn saved_albums_and_artists_change_only_for_the_sign_in_that_a_request_names() {
         assert_eq!((list(&alice), list(&bob)), (vec![], vec![]), "{kind}");
         assert_eq!(import(&alice, Some(of(&alice).into())).0, 200);
         assert_eq!((list(&alice), list(&bob)), (vec![("Imported".into(), true)], vec![]), "{kind}");
-        // A page from before this names no sign-in.
-        assert_eq!(import(&bob, None).0, 200);
+        // A page from before this names no sign-in, and its items can be of the member before.
+        assert_eq!(import(&bob, None), refused);
+        assert_eq!(import(&bob, Some(of(&bob).into())).0, 200);
         // One click, sent with the cookie of someone else who has the same item.
         let (before, a) = (list(&bob), of(&alice));
         assert_eq!(call("PUT", &one, &bob, Some(&a), saved.clone()), refused);

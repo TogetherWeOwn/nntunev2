@@ -92,6 +92,11 @@ next to `playlists`. A missing binding, or one of another session, answers `412`
 stores nothing. A page from before this sends none, so release this only when the web
 app that sends it is out. To go back, first take back this requirement, then the web app.
 
+`POST /v1/me/library/import`, for saved albums and artists, works the same way, with
+`session_binding` next to `items`. `PUT` and `DELETE` below `/v1/me/library/` can name the
+binding in the header; one of another session answers `412`. `GET /v1/me/library` and the
+import also return `session_binding`, so the page can tell whose items it got.
+
 | Route | Purpose |
 |---|---|
 | `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
