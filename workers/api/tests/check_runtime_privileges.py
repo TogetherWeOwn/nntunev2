@@ -38,14 +38,41 @@ WRITER_ONLY = {
 MIRROR = "nntune_mirror"
 # Stands in for the API's login on the mirror, whose real name the repository does not have.
 MIRROR_ROLE = "nntune_mirror_reader"
-# Operators granted these to that login by hand. From this migration on, a mirror migration that
-# adds a table copies mb_search_track's readers, so a table missing here needs a migration.
+# From this migration on, a mirror migration that adds a table copies mb_search_track's readers,
+# so a table missing here needs a migration.
 FIRST_COPIED_GRANT = "0081"
-UNDEFINED_TABLE = "42P01"
+# Inferred from the migrations, not read from the live mirror: operators granted that login these
+# by hand. If the live mirror lacks one of them, this check still passes.
 MIRROR_BY_HAND = (
     "mb_artist", "mb_artist_url", "mb_recording", "mb_recording_isrc", "mb_release", "mb_release_group", "mb_track",
     "mb_search_album", "mb_search_artist", "mb_search_track", "mb_url",
 )
+SYNTAX_ERROR = "42601"
+UNDEFINED_TABLE = "42P01"
+UNTYPED = "PostgreSQL cannot tell a parameter's type from the text, and the caller sends it."
+UNMIGRATED = "Its table or column is not in the migrations yet."
+BILLING_TEST = "Only the billing deadline test compiles it."
+# Words from each statement this check cannot plan, and why. Nothing here is checked.
+UNPLANNED = {
+    "'worker_fault_user'": BILLING_TEST,
+    "'worker_replacement_user'": BILLING_TEST,
+    "public.worker_billing_late_insert": BILLING_TEST,
+    "FROM eligible AS p": "catalogue_charts.rs adds the query that defines `eligible` at run time.",
+    "JOIN eligible p": "catalogue_charts.rs adds the query that defines `eligible` at run time.",
+    "public.schema_migrations": "apply_migration.py creates this table.",
+    "public.ingest_session_completion_claims": UNMIGRATED,
+    "public.ingest_session_part_checksums": UNMIGRATED,
+    "playlist_tracks": UNMIGRATED,
+    "NOT p.is_public AND p.deleting_at IS NULL": UNMIGRATED,
+    "$3::boolean OR deleting_at IS NULL": UNMIGRATED,
+    "UPDATE playlists SET deleting_at": UNMIGRATED,
+    "INSERT INTO public.listen_events": UNTYPED,
+    "SELECT datname::text = $3": UNTYPED,
+    "SELECT page.id, page.created_at, LEAST(page.expires_at": UNTYPED,
+    "SELECT s.track_id, w.object_id, i.generation_id": UNTYPED,
+    "SELECT t.release_mbid::text, rec.mbid::text, t.medium_no": UNTYPED,
+    "WHERE k <= CASE pass WHEN 0 THEN $3": UNTYPED,
+}
 PLAN = """CREATE FUNCTION pg_temp.plan(statement text) RETURNS text LANGUAGE plpgsql AS $plan$
 BEGIN
     EXECUTE 'EXPLAIN (GENERIC_PLAN) ' || statement;
@@ -201,7 +228,7 @@ def statements():
             if STATEMENT.match(sql):
                 for _ in range(3):
                     sql = PLACEHOLDER.sub(lambda match: known.get(match[1], match[0]), sql)
-                yield path.relative_to(SRC).as_posix(), line, sql
+                yield path.relative_to(SRC).as_posix(), line, sql.replace("{{}}", "{}")
 
 
 def psql(url, *args, script=None):
@@ -246,27 +273,40 @@ def main():
         psql(ADMIN, "-c", f"DROP DATABASE {DATABASE}", "-c", f"DROP DATABASE {MIRROR}",
              "-c", f"DROP ROLE {ROLE}", "-c", f"DROP ROLE {MIRROR_ROLE}")
 
-    failures, refused, planned, on_mirror = [], set(), 0, 0
-    for (file, line, _), (code, message), (mirror_code, mirror_message) in results:
+    failures, refused, planned, on_mirror, fragments, writers, listed = [], set(), 0, 0, 0, 0, 0
+    for (file, line, sql), (code, message), (mirror_code, mirror_message) in results:
         denied = f"workers/api/src/{file}:{line}: production answers 5xx here, "
-        planned += code == "00000"
-        if code == "42501":
+        if code == "00000":
+            planned += 1
+        elif code == "42501":
             target = message.removeprefix("permission denied for ")
             refused.add(target)
+            writers += target in WRITER_ONLY
             if target not in WRITER_ONLY:
                 failures.append(
                     f"{denied}{ROLE} has no privilege for {target}. Grant it in a new migration (copy the "
                     "DO $grant$ block in migrations/0092_member_hidden.sql) or change the SQL. If a migration "
                     "withholds it on purpose and another login runs this, add it to WRITER_ONLY."
                 )
-        elif code == UNDEFINED_TABLE:
-            on_mirror += mirror_code == "00000"
-            if mirror_code == "42501":
-                failures.append(
-                    f"{denied}the API's mirror login has no privilege for "
-                    f"{mirror_message.removeprefix('permission denied for ')}. Grant it in a new mirror migration "
-                    "(copy the DO $$ block in migrations/0088_mb_recording_display_title.sql) or change the SQL."
-                )
+        elif code == UNDEFINED_TABLE and mirror_code == "00000":
+            on_mirror += 1
+        elif code == UNDEFINED_TABLE and mirror_code == "42501":
+            failures.append(
+                f"{denied}the API's mirror login has no privilege for "
+                f"{mirror_message.removeprefix('permission denied for ')}. Grant it in a new mirror migration "
+                "(copy the DO $$ block in migrations/0088_mb_recording_display_title.sql) or change the SQL."
+            )
+        elif code == SYNTAX_ERROR:
+            fragments += 1
+        elif any(words in sql for words in UNPLANNED):
+            listed += 1
+        else:
+            reason = message if code != UNDEFINED_TABLE or mirror_code == UNDEFINED_TABLE else mirror_message
+            failures.append(
+                f"workers/api/src/{file}:{line}: not checked, because PostgreSQL cannot plan it: {reason}. If it "
+                "cannot tell a parameter's type, cast the parameter in the SQL ($5::bigint). Otherwise add words "
+                "from the statement to UNPLANNED with the reason."
+            )
     for target in sorted(WRITER_ONLY - refused):
         failures.append(f"{ROLE} is no longer refused {target}; remove it from WRITER_ONLY.")
     for name, count, least in (("app", planned, MIN_PLANNED), ("mirror", on_mirror, MIN_PLANNED_MIRROR)):
@@ -275,7 +315,10 @@ def main():
     for failure in failures:
         print(failure, file=sys.stderr)
     print(f"Planned {planned} statements in workers/api/src as {ROLE} and {on_mirror} as the API's mirror login, "
-          f"of {len(results)}: {len(failures)} problems. The rest are built at run time.")
+          f"of {len(results)}: {len(failures)} problems. Not planned: {fragments} that are not whole statements "
+          f"(filled in at run time, or the word DELETE alone), {writers} that only another login may run "
+          f"(WRITER_ONLY) and {listed} listed in UNPLANNED. The mirror login's {len(MIRROR_BY_HAND)} oldest grants "
+          "are inferred, not read from the live mirror.")
     return bool(failures)
 
 
