@@ -64,6 +64,8 @@ function createMemberPlaylists() {
 	let recheck: ReturnType<typeof setTimeout> | undefined, recheckAfter = RECHECK_MS;
 	/** Per Daylist slot: takes back the message that its save failed. */
 	const unsaved = new Map<string, () => void>();
+	/** Playlists known only from a read of their own, which another device can have deleted since. */
+	let unlisted = $state.raw<ReadonlySet<string>>(new Set());
 	const rows = $derived(playlists.map((row) => {
 		const mine = waiting.filter(({ id }) => id === row.id).map(({ says }) => says);
 		const pending = mine.find((says) => says === 'Deleting…') ?? mine.at(-1)
@@ -83,6 +85,7 @@ function createMemberPlaylists() {
 		waiting = [];
 		access = new Map();
 		unstored = new Set();
+		unlisted = new Set();
 		clearTimeout(recheck);
 		recheckAfter = RECHECK_MS;
 		tracks = new Map();
@@ -169,7 +172,10 @@ function createMemberPlaylists() {
 		const row = playlists.find((row) => row.id === id);
 		if (!playlist) playlists = playlists.filter((other) => other !== row);
 		else if (row) patchRow(id, { ...playlist, folder_id: row.folder_id });
-		else playlists = [playlist, ...playlists];
+		else {
+			playlists = [playlist, ...playlists];
+			unlisted = new Set(unlisted).add(id);
+		}
 		turnedUp(playlist?.daylist);
 	}
 
@@ -214,6 +220,7 @@ function createMemberPlaylists() {
 			.filter(([id, at]) => at > since && disagrees(id, found.playlists.find((row) => row.id === id))).length > 0);
 		if (at !== epoch) return;
 		({ playlists, folders } = library);
+		unlisted = new Set();
 		playlists.forEach(({ daylist }) => turnedUp(daylist));
 		listed = ++replies;
 		// Another tab can have stored a change since this one asked.
@@ -415,6 +422,7 @@ function createMemberPlaylists() {
 		get folders() { return folders; },
 		get status() { return status; },
 		get: (id: string) => rows.find((row) => row.id === id),
+		isListed: (id: string) => !unlisted.has(id),
 		freeName,
 		load,
 		client,
@@ -463,7 +471,9 @@ function createMemberPlaylists() {
 					name, ...(track_mbids.length && { track_mbids }), ...(options.folder && { folder_id: options.folder })
 				}, options.daylist));
 				if (!current(at)) return;
-				playlists = [row, ...playlists.filter(({ id }) => id !== row.id)];
+				// The server keeps one playlist per slot, so another one from there is gone.
+				playlists = [row, ...playlists.filter(({ id, daylist }) => id !== row.id && !(daylist && daylist === options.daylist))];
+				unlisted = new Set([...unlisted].filter((id) => id !== row.id));
 				if (!options.daylist) setTracks(row.id, track_mbids);
 				turnedUp(options.daylist);
 				done?.(row);
@@ -473,7 +483,7 @@ function createMemberPlaylists() {
 					// The answer can be lost after the server has saved.
 					await refresh();
 					const kept = current(at) && playlists.find(({ daylist }) => daylist === options.daylist);
-					if (kept) {
+					if (kept && (!unlisted.has(kept.id) || (await this.read(kept.id).catch(() => null))?.own) && current(at)) {
 						done?.(kept);
 						return kept;
 					}

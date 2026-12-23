@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError, holdOwner } from '#lib/api/client.js';
 	import { AUTH_LOCK, captureAuthFence, subscribeAuthFenceInvalidation, type AccountSession } from '#lib/auth-fence.js';
@@ -30,16 +30,16 @@
 	let attempt = $state(0);
 	let loadedAt = 0;
 	let abort: AbortController | undefined;
+	let asking: AbortController | undefined;
 	let savedAs = $state.raw<{ session: AccountSession; slot: string; id: string } | null>(null);
 
 	const daylist = $derived(view.kind === 'ready' ? view.daylist : undefined);
 	/** The library knows it after a reload or a new sign-in. `savedAs` stands in where the API does not say which Daylist a playlist came from. */
-	const playlistId = $derived.by(() => {
-		if (view.kind !== 'ready') return null;
-		const { session, daylist: { slot } } = view;
-		const made = savedAs?.session === session && savedAs.slot === slot ? savedAs.id : undefined;
-		return memberPlaylists.playlists.find((row) => row.id === made || (slot && row.daylist === slot))?.id ?? null;
-	});
+	const made = $derived(view.kind === 'ready' && savedAs?.session === view.session && savedAs.slot === view.daylist.slot ? savedAs.id : undefined);
+	const found = $derived(view.kind === 'ready' ? memberPlaylists.playlists.find((row) => row.id === made || (daylist?.slot && row.daylist === daylist.slot))?.id ?? null : null);
+	/** One that only its own page has read can be deleted by now. Until that is known Save is offered, which never makes a second one. */
+	const unsure = $derived(found && found !== made && !memberPlaylists.isListed(found) ? found : null);
+	const playlistId = $derived(unsure ? null : found);
 	const tracks = $derived((daylist?.tracks ?? []).filter((track) => !isHiddenTrack(track)));
 	const rows = $derived(tracks.map((track, index) => catalogueRow(track, index)));
 	const inList = $derived(!!tracks.some((track) => playId(track) === player.selection.track?.id));
@@ -75,6 +75,16 @@
 		return () => abort?.abort();
 	});
 
+	// Asks once.
+	$effect(() => {
+		if (!unsure || view.kind !== 'ready') return;
+		const id = unsure, { session, daylist: { slot } } = view, asked = (asking = new AbortController());
+		void untrack(() => memberPlaylists.read(id, asked.signal)).then((reply) => {
+			if (reply?.own && !asked.signal.aborted) savedAs = { session, slot, id };
+		}, () => {});
+		return () => asked.abort();
+	});
+
 	onMount(() => {
 		const lifetime = new AbortController();
 		subscribeAuthFenceInvalidation(() => attempt++, lifetime.signal);
@@ -94,6 +104,7 @@
 	const claimSave = latest();
 	async function saveAsPlaylist(list: Daylist, session: AccountSession) {
 		const isLatest = claimSave();
+		asking?.abort();
 		const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 		const playlist = { name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid), daylist: list.slot };
 		// `create` sends after it has read the account, so the lock makes a sign-in in another tab wait for the answer.
