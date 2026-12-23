@@ -129,8 +129,8 @@ export function createBrowserPlaybackSession(
 		 * For a page whose device syncs get no answer: asks the member's other devices to pause, unless the API would not start
 		 * this track here. 'wait' while one still plays, 'unknown' without an answer or from an API that does not know this.
 		 */
-		async stopOthers(trackId: string): Promise<'yes' | 'no' | 'wait' | 'unknown'> {
-			const { reply, error } = await ask(() => ({ track_id: trackId, check: true, stop_others: true }));
+		async stopOthers(trackId: string, visit: number): Promise<'yes' | 'no' | 'wait' | 'unknown'> {
+			const { reply, error } = await ask(() => ({ track_id: trackId, check: true, stop_others: true, visit }));
 			const playing = (reply?.data as { playing?: unknown } | null | undefined)?.playing;
 			if (typeof playing === 'boolean') return playing ? 'wait' : 'yes';
 			return error instanceof ApiError && error.status > 400 && error.status < 500 ? 'no' : 'unknown';
@@ -139,8 +139,8 @@ export function createBrowserPlaybackSession(
 		 * For a page whose device syncs get no answer: says what it does, so that a start elsewhere waits until it has stopped.
 		 * 'stop' when one waits or has replaced its play, 'unknown' when the API did not take the report.
 		 */
-		async report(trackId: string, device: UnsyncedDevice): Promise<'heard' | 'stop' | 'unknown'> {
-			const { reply, error } = await ask(() => ({ track_id: newest?.trackId ?? trackId, ...(newest && { play_id: newest.playId }), device }));
+		async report(trackId: string, visit: number, device: UnsyncedDevice): Promise<'heard' | 'stop' | 'unknown'> {
+			const { reply, error } = await ask(() => ({ track_id: newest?.trackId ?? trackId, ...(newest && { play_id: newest.playId }), device, visit }));
 			if (reply?.status === 200) return (reply.data as { stop?: unknown } | null)?.stop === true ? 'stop' : 'heard';
 			if (!(error instanceof ApiError)) return 'unknown';
 			// An API from before this report refuses it. It can still say that the play was replaced.

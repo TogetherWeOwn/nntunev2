@@ -826,6 +826,7 @@ pub trait Store {
         &self,
         _user_id: &str,
         _device_id: &str,
+        _visit: u32,
     ) -> impl Future<Output = Result<bool, StoreError>> {
         async { Err(StoreError) }
     }
@@ -834,6 +835,7 @@ pub trait Store {
         &self,
         _user_id: &str,
         _device_id: &str,
+        _visit: u32,
         _report: &crate::member_devices::Unsynced,
     ) -> impl Future<Output = Result<Option<bool>, StoreError>> {
         async { Err(StoreError) }
@@ -8487,7 +8489,7 @@ where
         }
         match ctx
             .store
-            .device_unsynced(&claims.user_id, &input.session_id, device)
+            .device_unsynced(&claims.user_id, &input.session_id, input.visit, device)
             .await
         {
             // It may play on only while its play is still the member's newest one.
@@ -8535,7 +8537,7 @@ where
         if input.stop_others {
             match ctx
                 .store
-                .device_stop_others(&claims.user_id, &input.session_id)
+                .device_stop_others(&claims.user_id, &input.session_id, input.visit)
                 .await
             {
                 Ok(playing) => reply["playing"] = playing.into(),

@@ -374,12 +374,13 @@ account's devices. There is no push channel: each player polls.
   held 30 s and delivered once, by the target's next sync. Direct transfer
   commands are only for legacy destinations.
 - `DELETE /v1/me/devices/{device_id}` signs a closing tab off. It is best
-  effort, since a closed tab also lapses on its own. `heard` is the last
-  `heard` that the API sent it. The browser can bring the page back before the
-  sign-off arrives, and the page then asks before it plays. Once the API has
-  started it again, that sign-off changes nothing. A page that started without
-  device sync asks when sync works again, and until then its late sign-off
-  still counts. So does one without `heard`, from an older page.
+  effort, since a closed tab also lapses on its own. The browser can bring the
+  page back before the sign-off arrives, even minutes later, because the
+  database carries out a request that the API or the page gave up on. So the
+  page counts its sign-offs. `visit` in a sign-off is the visit it ends, and
+  everything the page says after it carries the next number, with or without
+  device sync. A sign-off changes nothing once the API has heard from a later
+  visit. One without `visit`, from an older page, always counts.
 
 A `transfer` carries track ids (up to the same 2000) and a position, never a grant, URL or receipt.
 The selected entry must resolve in its own slot. A later entry cannot take

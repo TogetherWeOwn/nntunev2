@@ -144,15 +144,15 @@ export function createPlayerController(
 		return session && trackId && browserSession === entry ? session.check(trackId, playId) : 'no';
 	}
 	/** The same for a new start while device sync gives no answer. It also asks the member's other devices to pause. */
-	async function stopOthers(trackId: string | undefined): Promise<'yes' | 'no' | 'wait' | 'unknown'> {
+	async function stopOthers(trackId: string | undefined, visit: number): Promise<'yes' | 'no' | 'wait' | 'unknown'> {
 		ensurePlaybackSession();
 		const entry = browserSession, session = entry && (entry.active ?? await loadBrowserSession(entry));
-		return session && trackId && browserSession === entry ? session.stopOthers(trackId) : 'no';
+		return session && trackId && browserSession === entry ? session.stopOthers(trackId, visit) : 'no';
 	}
 	/** Tells the start route what this device does while device sync gives no answer. */
-	async function report(device: UnsyncedDevice): Promise<'heard' | 'stop' | 'unknown'> {
+	async function report(visit: number, device: UnsyncedDevice): Promise<'heard' | 'stop' | 'unknown'> {
 		const session = browserSession?.active, track = currentTrack(queue.snapshot);
-		return session && track ? session.report(track.id, device) : 'unknown';
+		return session && track ? session.report(track.id, visit, device) : 'unknown';
 	}
 	/** Whether the play that this page opened last, for this song or already for the next one, is still the member's newest. */
 	const holdsPlay = async () => browserSession?.active?.holds() ?? 'no';

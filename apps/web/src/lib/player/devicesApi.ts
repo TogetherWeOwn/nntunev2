@@ -81,7 +81,7 @@ function parseDeviceSync(value: unknown): DeviceSync {
 
 export function createDevicesApi(client: ApiClient) {
 	return {
-		async syncDevices(body: { device_id: string; label: string; kind: DeviceKind; state?: DeviceState; queue?: DeviceQueue; queue_version?: number; accepted?: number; heard?: number }, signal?: AbortSignal): Promise<DeviceSync> {
+		async syncDevices(body: { device_id: string; label: string; kind: DeviceKind; state?: DeviceState; queue?: DeviceQueue; queue_version?: number; accepted?: number; heard?: number; visit?: number }, signal?: AbortSignal): Promise<DeviceSync> {
 			return parseDeviceSync(await client.post<unknown>(`${DEVICES}/sync`, { ...body, coordinated: true, accepted: body.accepted ?? 0 }, signal));
 		},
 		async sendDeviceCommand(deviceId: string, command: DeviceCommand): Promise<void> {
@@ -94,9 +94,9 @@ export function createDevicesApi(client: ApiClient) {
 			if (!isRecord(reply) || !Number.isSafeInteger(reply.seq)) throw new ApiError(502, 'request_failed', 'Invalid handoff response');
 			return reply.seq as number;
 		},
-		/** `heard` is the newest handoff settled there: once a later one has started it, its page is back and this is out of date. */
-		async forgetDevice(deviceId: string, heard?: number): Promise<void> {
-			await client.delete<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}`, undefined, heard === undefined ? undefined : { heard }, true);
+		/** Ends that `visit` of the page. It can arrive after the browser has brought the page back, and then says nothing about the next one. */
+		async forgetDevice(deviceId: string, visit: number): Promise<void> {
+			await client.delete<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}`, undefined, { visit }, true);
 		}
 	};
 }

@@ -2898,9 +2898,10 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         check(taken.devices.iter().all(|d| d.device_id != "gone"), "it is not listed any more")?;
 
         // A page whose own syncs fail asks over the start route. Every device that plays, or is about to, gets one pause.
+        let visit = Cell::new(0);
         let stop = |user: &str| {
-            let (user, fresh) = (user.to_owned(), &fresh);
-            async move { fresh().await?.device_stop_others(&user, "mute").await.map_err(|_| "stop".to_string()) }
+            let (user, fresh, visit) = (user.to_owned(), &fresh, visit.get());
+            async move { fresh().await?.device_stop_others(&user, "mute", visit).await.map_err(|_| "stop".to_string()) }
         };
         check(stop(&alice).await?, "the start to new-source is on its way")?;
         sync(&alice, "new-source", &heard(playing("t3", 6_000), 22)).await?;
@@ -2912,9 +2913,9 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
 
         // It says there what it does as well. A start elsewhere waits for it, and it hears there that it has to stop.
         let report = |user: &str, label: &str, paused: bool| {
-            let (user, fresh) = (user.to_owned(), &fresh);
+            let (user, fresh, visit) = (user.to_owned(), &fresh, visit.get());
             let device = serde_json::from_value(serde_json::json!({ "label": label, "kind": "phone", "state": { "track_id": null, "position_ms": 0, "paused": paused, "volume": 70 } }));
-            async move { fresh().await?.device_unsynced(&user, "mute", &device.map_err(|e| e.to_string())?).await.map_err(|_| "report".to_string()) }
+            Box::pin(async move { fresh().await?.device_unsynced(&user, "mute", visit, &device.map_err(|e| e.to_string())?).await.map_err(|_| "report".to_string()) })
         };
         check(report(&alice, "Mute", false).await? == Some(false), "nobody has asked it to stop")?;
         check(report(&alice, " ", false).await?.is_none(), "a label is required")?;
@@ -2937,35 +2938,38 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         report(&alice, "Mute", true).await?;
         check(waits().await? == ["mute"], "it still counts")?;
 
-        // A page that left can be back before its sign-off lands. It names the newest move settled there, so it says
-        // nothing about a start from a later one.
-        let sign_off = |heard: i64| {
-            let (fresh, alice, said) = (&fresh, &alice, SignOff { heard: Some(heard) });
-            async move { fresh().await?.device_remove(alice, "mute", &said).await.map_err(|_| "sign off".to_string()) }
+        // The browser can bring a page back before its sign-off lands, however late that is. It names the visit that it
+        // ends, so it says nothing about what the page has said since, over either route.
+        let sign_off = |visit: Option<u32>| {
+            let (fresh, alice, said) = (&fresh, &alice, SignOff { visit });
+            Box::pin(async move { fresh().await?.device_remove(alice, "mute", &said).await.map_err(|_| "sign off".to_string()) })
         };
-        sign_off(23).await?;
-        check(waits().await? == ["mute"], "the start on its way there still counts")?;
-        sync(&alice, "mute", &format!(r#"{},"accepted":24"#, heard(playing("t3", 8_000), 24))).await?;
-        // The same while it plays and more music is on its way there.
+        visit.set(1);
+        stop(&alice).await?;
+        sign_off(Some(0)).await?;
+        check(waits().await? == ["mute"], "it is back and has asked over the start route")?;
+        visit.set(2);
+        report(&alice, "Mute", false).await?;
+        sign_off(Some(1)).await?;
+        check(waits().await? == ["mute"], "it is back again and says there that it plays")?;
+        db.execute("DELETE FROM public.member_devices WHERE user_id = $1 AND device_id = 'mute'", &[&alice]).await.map_err(|e| e.to_string())?;
+        report(&alice, "Mute", false).await?;
+        sign_off(Some(1)).await?;
+        check(waits().await? == ["mute"], "its row had expired, and its report made a new one")?;
         let pick = heard(paused("t3", 7_100), 24);
-        check(handoff(&alice, "mute", "new-source", None).await? == HandoffOutcome::Accepted(25), "more music for it")?;
-        sign_off(23).await?;
-        sync(&alice, "new-source", &pick).await?;
         let row = Handoff { from: "new-source".into(), local: true, displaced: false, after: None, follow: None };
-        check(fresh().await?.device_handoff(&alice, "new-source", &row).await.map_err(|_| "row")? == HandoffOutcome::Accepted(26), "a row pressed elsewhere")?;
-        sign_off(23).await?;
+        check(fresh().await?.device_handoff(&alice, "new-source", &row).await.map_err(|_| "row")? == HandoffOutcome::Accepted(25), "a row pressed elsewhere")?;
+        sync(&alice, "mute", &format!(r#"{},"visit":3"#, heard(playing("t3", 8_000), 24))).await?;
+        // A report from the visit before can arrive after that.
+        report(&alice, "Mute", false).await?;
+        sign_off(Some(2)).await?;
         check(sync(&alice, "new-source", &pick).await?.commands.is_empty(), "no start while the page that is back plays")?;
-        // Now it closes, before it has heard of that pick.
-        sign_off(24).await?;
-        check(kinds(&sync(&alice, "new-source", &pick).await?) == [("play".into(), Some(26))], "a closed page holds up nothing")?;
-        // One that asked for its turn and closes before its start went out is gone as well.
-        sync(&alice, "new-source", &format!(r#"{},"accepted":26"#, heard(playing("t3", 7_200), 26))).await?;
-        let waiting = heard(paused("t3", 8_100), 26);
-        sync(&alice, "mute", &waiting).await?;
-        check(handoff(&alice, "mute", "mute", None).await? == HandoffOutcome::Accepted(27), "it opens again and asks")?;
-        check(sync(&alice, "mute", &waiting).await?.commands.is_empty(), "it has to wait")?;
-        sign_off(26).await?;
-        check(!sync(&alice, "new-source", &heard(playing("t3", 9_000), 26)).await?.devices.iter().any(|d| d.device_id == "mute"), "no longer listed")?;
+        sign_off(Some(3)).await?;
+        check(kinds(&sync(&alice, "new-source", &pick).await?) == [("play".into(), Some(25))], "a closed page holds up nothing")?;
+        // An older page names no visit.
+        report(&alice, "Mute", false).await?;
+        sign_off(None).await?;
+        check(!sync(&alice, "new-source", &pick).await?.devices.iter().any(|d| d.device_id == "mute"), "an older page signs off as before")?;
 
         // Nothing would wait for a device that has no row, so it must not hear that it can play on.
         db.execute("INSERT INTO public.member_devices (user_id, device_id, label, kind, paused, volume, seen_at) SELECT $1, 'more-' || n, 'More', 'phone', TRUE, 70, now() FROM generate_series(1, 8) n", &[&bob]).await.map_err(|e| e.to_string())?;

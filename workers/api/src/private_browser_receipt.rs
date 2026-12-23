@@ -46,6 +46,9 @@ pub struct BrowserStart {
     pub stop_others: bool,
     /// From a page whose device syncs fail: what it does now. It starts nothing, so one that plays names its play.
     pub device: Option<crate::member_devices::Unsynced>,
+    /// With either of those: how often that page has signed off.
+    #[serde(default)]
+    pub visit: u32,
 }
 
 fn present_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {

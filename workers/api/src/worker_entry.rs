@@ -5539,6 +5539,7 @@ impl Store for PgStore {
                             (&has_queue, Type::BOOL),
                             (&queue_ids, Type::TEXT_ARRAY),
                             (&queue_rev, Type::TEXT),
+                            (&i64::from(sync.visit), Type::INT8),
                         ],
                     )
                     .await
@@ -5752,7 +5753,7 @@ impl Store for PgStore {
                     &[
                         (&user_id, Type::TEXT),
                         (&device_id, Type::TEXT),
-                        (&sign_off.heard, Type::INT8),
+                        (&sign_off.visit.map(i64::from), Type::INT8),
                     ],
                 )
                 .await
@@ -5764,11 +5765,16 @@ impl Store for PgStore {
         .await
     }
 
-    async fn device_stop_others(&self, user_id: &str, device_id: &str) -> Result<bool, StoreError> {
+    async fn device_stop_others(
+        &self,
+        user_id: &str,
+        device_id: &str,
+        visit: u32,
+    ) -> Result<bool, StoreError> {
         Self::bounded(
             async {
                 let db = self.connect().await?;
-                crate::member_devices::stop_others(&db, user_id, device_id).await
+                crate::member_devices::stop_others(&db, user_id, device_id, visit).await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -5779,12 +5785,13 @@ impl Store for PgStore {
         &self,
         user_id: &str,
         device_id: &str,
+        visit: u32,
         report: &crate::member_devices::Unsynced,
     ) -> Result<Option<bool>, StoreError> {
         Self::bounded(
             async {
                 let db = self.connect().await?;
-                crate::member_devices::unsynced(&db, user_id, device_id, report).await
+                crate::member_devices::unsynced(&db, user_id, device_id, visit, report).await
             },
             TOTAL_TIMEOUT_MS,
         )

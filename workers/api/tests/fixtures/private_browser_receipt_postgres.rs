@@ -59,6 +59,7 @@ pub(super) async fn receipt_retries(
         client_pub: None,
         check: false,
         stop_others: false,
+        visit: 0,
         device: None,
     };
     let set_private = async |tab: &str| {
@@ -457,6 +458,7 @@ async fn newest_play_wins(
         client_pub: None,
         check: false,
         stop_others: false,
+        visit: 0,
         device: None,
     };
     // Takeover never skips the access checks, and a check answers like the start it stands for and takes nothing over.
@@ -470,6 +472,7 @@ async fn newest_play_wins(
         client_pub: None,
         check: true,
         stop_others: false,
+        visit: 0,
         device: None,
     };
     set_state("invite").await;
@@ -510,6 +513,7 @@ async fn newest_play_wins(
             client_pub: None,
             check: false,
             stop_others: false,
+            visit: 0,
             device: None,
         };
         assert!(open(reader, &again).await.is_none());

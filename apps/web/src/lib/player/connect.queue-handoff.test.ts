@@ -18,7 +18,7 @@ const QUEUE = [...Array.from({ length: 25 }, (_, i) => entry(i + 1)).slice(0, 22
 // now() does. Without `queues`, the API before device queues were stored.
 function store(queues = true) {
 	type Row = { label: string; kind: MemberDevice['kind']; state?: DeviceState; stateAt: number; seenAt: number; queue?: { rev: string; ids: string[] };
-		reported?: number; takenSeq?: number; taken?: number; asked?: number };
+		reported?: number; takenSeq?: number; taken?: number; asked?: number; visit?: number };
 	const rows = new Map<string, Row>();
 	const inbox = new Map<string, (DeviceCommand & { id: number; at: number })[]>();
 	const live = (device: string) => Date.now() - (rows.get(device)?.seenAt ?? -Infinity) < 45_000;
@@ -57,7 +57,9 @@ function store(queues = true) {
 		// False for an API whose start route cannot ask other devices to pause.
 		stops: true,
 		/** STOP_OTHERS_SQL, which the start route runs after a check that passed. */
-		stopOthers(self: string): boolean {
+		stopOthers(self: string, visit = 0): boolean {
+			const row = rows.get(self);
+			if (row) row.visit = Math.max(row.visit ?? 0, visit);
 			const starts = handoff && Date.now() - handoff.at < 30_000 && (!handoff.delivered || handoff.waits.includes(handoff.destination)) ? handoff.destination : undefined;
 			inbox.set(self, (inbox.get(self) ?? []).filter(({ kind }) => kind !== 'pause'));
 			const playing = [...rows.keys()].filter((other) => other !== self && live(other) && (!paused(rows.get(other)) || other === starts));
@@ -65,8 +67,8 @@ function store(queues = true) {
 			return playing.length > 0;
 		},
 		/** UNSYNCED_SQL: what a device says on the start route when its syncs fail. True when it has to stop. */
-		unsynced(self: string, { label, kind, state }: { label: string; kind: string; state: DeviceState }): boolean {
-			rows.set(self, { ...rows.get(self), label, kind, state, stateAt: Date.now(), seenAt: Date.now(), reported: ++clock } as Row);
+		unsynced(self: string, { label, kind, state }: { label: string; kind: string; state: DeviceState }, visit = 0): boolean {
+			rows.set(self, { ...rows.get(self), label, kind, state, stateAt: Date.now(), seenAt: Date.now(), reported: ++clock, visit: Math.max(rows.get(self)?.visit ?? 0, visit) } as Row);
 			const asked = inbox.get(self) ?? [];
 			if (!state.paused) return asked.some(({ kind, at }) => kind === 'pause' && Date.now() - at < 30_000);
 			inbox.set(self, asked.filter(({ kind }) => kind !== 'pause'));
@@ -78,9 +80,8 @@ function store(queues = true) {
 			if (offline.has(device)) throw new TypeError('Failed to fetch');
 			const gone = method === 'DELETE' && /^\/v1\/me\/devices\/([^/]+)$/.exec(path);
 			if (gone) {
-				// REMOVE_SQL: the start of a later handoff went out to that page, so it is back.
-				const { asked, takenSeq = asked && Infinity } = rows.get(gone[1]!) ?? {}, heard = body?.heard ?? Infinity;
-				if (takenSeq && takenSeq > heard && handoff && (handoff.delivered || handoff.destination !== gone[1] ? handoff.seq : handoff.seq - 1) > heard) return new Response(null, { status: 204 });
+				// REMOVE_SQL: that page has said something since, so it is back.
+				if ((rows.get(gone[1]!)?.visit ?? 0) > (body?.visit ?? Infinity)) return new Response(null, { status: 204 });
 				rows.delete(gone[1]!);
 				if (handoff) handoff.waits = handoff.waits.filter((wait) => wait !== gone[1]);
 				return new Response(null, { status: 204 });
@@ -91,14 +92,14 @@ function store(queues = true) {
 				}
 				synced.set(body!.device_id, Date.now());
 				const row = rows.get(body!.device_id);
-				if ((!queues && body!.queue) || (!this.hears && 'heard' in body!)) return Response.json({ code: 'invalid_request' }, { status: 400 });
+				if ((!queues && body!.queue) || (!this.hears && ('heard' in body! || 'visit' in body!))) return Response.json({ code: 'invalid_request' }, { status: 400 });
 				const self = body!.device_id as string;
 				// A device that a pending handoff needs keeps its row, and holds it up only for its 45 s.
 				const needed = handoff && !handoff.delivered && Date.now() - handoff.at < 30_000 ? [handoff.source, ...handoff.waits] : [];
 				for (const other of rows.keys()) if (other !== self && !live(other) && !needed.includes(other)) rows.delete(other);
 				const mine: Row = { ...row, label: body!.label, kind: body!.kind, state: body!.state ?? row?.state,
 					stateAt: body!.state ? Date.now() : row?.stateAt ?? Date.now(), seenAt: Date.now(), queue: body!.queue ?? row?.queue,
-					reported: body!.state ? ++clock : row?.reported };
+					reported: body!.state ? ++clock : row?.reported, visit: Math.max(row?.visit ?? 0, body!.visit ?? 0) };
 				rows.set(self, mine);
 				// STEP_SQL: this reply shows the newest handoff, delivers it here once every wait has answered, and pops commands.
 				const now = handoff, knows = body!.heard === undefined || (paused(mine) && body!.heard >= (now?.seq ?? 0));
@@ -1163,15 +1164,15 @@ function owned() {
 		const grant = d.fetchFn.getMockImplementation()!;
 		d.fetchFn.mockImplementation(async (path, init) => {
 			if (String(path) !== '/v1/plays') return grant(path, init);
-			const { session_id, track_id, play_id, auto_advance, check, stop_others, device } = JSON.parse(String(init?.body));
+			const { session_id, track_id, play_id, auto_advance, check, stop_others, device, visit } = JSON.parse(String(init?.body));
 			if ((stop_others || device) && !rig.server.stops) return Response.json({ code: 'invalid_request', message: 'Invalid request', retryable: false }, { status: 400 });
 			if (device && rig.server.offline.has(d.id)) throw new TypeError('Failed to fetch');
-			const stop = device && rig.server.unsynced(d.id, device);
+			const stop = device && rig.server.unsynced(d.id, device, visit);
 			if (device && (stop || device.state.paused)) return Response.json({ stop });
 			if (play_id ? lease?.id !== d.id || lease.play !== play_id || lease.track !== track_id : auto_advance && lease && lease.id !== d.id) {
 				return Response.json({ code: 'not_found', message: 'Not found', retryable: false }, { status: 404 });
 			}
-			if (check) return Response.json(play_id ? receipt(session_id, track_id, play_id) : stop_others ? { playing: rig.server.stopOthers(d.id) } : {});
+			if (check) return Response.json(play_id ? receipt(session_id, track_id, play_id) : stop_others ? { playing: rig.server.stopOthers(d.id, visit) } : {});
 			if (!play_id) {
 				rig.server.holder = d.id;
 				lease = { id: d.id, play: `lease-${++plays}`, track: track_id };
@@ -2118,8 +2119,8 @@ for (const reverse of [false, true]) test(`a page that the browser brings back a
 	expect([seen.both, rig.sounding().filter(Boolean).length]).toEqual([0, 1]);
 });
 
-for (const reverse of [false, true]) for (const lands of ['while the other one waits', 'before the press'] as const) for (const down of [false, true])
-	test(`a page that is back and plays holds up a row pressed elsewhere although its goodbye arrives only now (${lands}, ${down ? 'it started without device sync, ' : ''}reverse ${reverse})`, async () => {
+for (const reverse of [false, true]) for (const lands of ['while the other one waits', 'before the press'] as const) for (const down of ['', 'it started without device sync, ', 'device sync never works again, ', 'device sync hangs, ', 'device sync hangs, it picked a row, '] as const)
+	test(`a page that is back and plays holds up a row pressed elsewhere although its goodbye arrives only now (${lands}, ${down}reverse ${reverse})`, async () => {
 		const rig = owned();
 		const { server, step, until, watch, seen } = rig;
 		const [a, b] = reverse ? [rig.phone, rig.computer] : [rig.computer, rig.phone];
@@ -2127,22 +2128,25 @@ for (const reverse of [false, true]) for (const lands of ['while the other one w
 		await until(() => b.connect.remote?.device_id === a.id);
 		await step(3_000);
 		const handle = server.handle.bind(server);
-		let goodbye: (() => void) | undefined, failing = down, hears = 0;
+		let goodbye: (() => void) | undefined, failing = !!down, hears = 0;
 		server.handle = (device, path, body, method) => {
 			const answer = () => handle(device, path, body, method);
 			if (method === 'DELETE') return new Promise((done) => { goodbye = () => done(answer()); }) as never;
 			if (device === a.id && Date.now() < hears) return new Promise((done) => setTimeout(() => done(answer()), hears - Date.now())) as never;
-			return failing && device === a.id ? new Response(null, { status: 503 }) : answer();
+			if (!failing || device !== a.id) return answer();
+			return down.includes('hangs') ? new Promise(() => {}) as never : new Response(null, { status: 503 });
 		};
 		a.window.dispatchEvent(new Event('pagehide'));
 		await step(500);
 		a.window.dispatchEvent(new Event('pageshow'));
 		const before = approvals(a);
-		void a.media.playCurrent();
+		const picks = down.includes('picked');
+		if (picks) pick(a, 5);
+		else void a.media.playCurrent();
 		await until(() => a.playing() && !a.connect.moving);
 		const pauses = a.media.pauses;
-		failing = false;
-		for (let at = 0; at < 20_000; at += 50) await step();
+		failing = !!down && !down.includes('started');
+		if (!down.includes('hangs')) for (let at = 0; at < 20_000; at += 50) await step();
 		watch();
 		expect([a.playing(), a.media.pauses]).toEqual([true, pauses]);
 		const seq = server.handoff?.seq ?? 0;
@@ -2152,8 +2156,8 @@ for (const reverse of [false, true]) for (const lands of ['while the other one w
 		pick(b, 21);
 		await until(() => (server.handoff?.seq ?? 0) > seq);
 		goodbye!();
-		for (let at = 0; at < 15_000; at += 50) await step();
-		expect([seen.both, a.playing(), b.playing(), b.connect.moving, approvals(a) - before]).toEqual([0, false, true, false, 0]);
+		for (let at = 0; at < (down.includes('hangs') ? 60_000 : 15_000); at += 50) await step();
+		expect([seen.both, a.playing(), b.playing(), b.connect.moving, approvals(a) - before]).toEqual([0, false, true, false, picks ? 1 : 0]);
 	});
 
 test('a page that closes before it heard of the row pressed elsewhere does not hold it up', async () => {

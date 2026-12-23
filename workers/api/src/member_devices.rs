@@ -77,6 +77,8 @@ pub struct Sync {
     pub pending_rev: Option<&'static str>,
     pub accepted: Option<i64>,
     pub heard: Option<i64>,
+    /// How often this page has signed off. A sign-off that arrives late says nothing about a later visit.
+    pub visit: u32,
 }
 
 /// A device's remaining queue, from its current entry on. `rev` is the device's own name for this exact list;
@@ -102,6 +104,8 @@ struct SyncBody {
     queue_version: Option<u8>,
     accepted: Option<i64>,
     heard: Option<i64>,
+    #[serde(default)]
+    visit: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -196,6 +200,7 @@ impl Sync {
             pending_rev,
             accepted: body.accepted,
             heard: body.heard,
+            visit: body.visit,
         })
     }
 
@@ -302,10 +307,19 @@ pub async fn beside(db: &impl PgQuery, user: &str, device: &str) -> Result<Besid
     })
 }
 
-pub async fn stop_others(db: &impl PgQuery, user: &str, device: &str) -> Result<bool, StoreError> {
+pub async fn stop_others(
+    db: &impl PgQuery,
+    user: &str,
+    device: &str,
+    visit: u32,
+) -> Result<bool, StoreError> {
     db.query_typed_one(
         STOP_OTHERS_SQL,
-        &[(&user, Type::TEXT), (&device, Type::TEXT)],
+        &[
+            (&user, Type::TEXT),
+            (&device, Type::TEXT),
+            (&i64::from(visit), Type::INT8),
+        ],
     )
     .await
     .and_then(|row| row.try_get("playing"))
@@ -317,6 +331,7 @@ pub async fn unsynced(
     db: &impl PgQuery,
     user: &str,
     device: &str,
+    visit: u32,
     report: &Unsynced,
 ) -> Result<Option<bool>, StoreError> {
     let (true, Some(label), Some(state)) = (
@@ -337,6 +352,7 @@ pub async fn unsynced(
             (&state.position_ms, Type::INT4),
             (&state.paused, Type::BOOL),
             (&i16::from(state.volume), Type::INT2),
+            (&i64::from(visit), Type::INT8),
         ],
     )
     .await
@@ -477,11 +493,11 @@ impl Handoff {
     }
 }
 
-/// What a page says as it leaves: the newest handoff that was settled there. An older page sends nothing.
+/// What a page says as it leaves: which visit ends. An older page sends nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignOff {
-    pub heard: Option<i64>,
+    pub visit: Option<u32>,
 }
 
 impl SignOff {
@@ -489,14 +505,9 @@ impl SignOff {
         if body.is_empty() {
             return Some(Self::default());
         }
-        if !is_object(body) {
-            return None;
-        }
-        let sign_off: Self = serde_json::from_slice(body).ok()?;
-        sign_off
-            .heard
-            .is_none_or(|heard| heard >= 0)
-            .then_some(sign_off)
+        is_object(body)
+            .then(|| serde_json::from_slice(body).ok())
+            .flatten()
     }
 }
 
@@ -550,7 +561,7 @@ pub fn delivered_command(
 
 /// A device that a pending handoff takes the music from, or waits for, keeps its row until that handoff is over: the start
 /// needs its queue once it has been silent for 45 s.
-pub const UPSERT_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), evicted AS (DELETE FROM public.member_devices WHERE user_id = (SELECT id FROM account) AND device_id <> $2 AND device_id NOT IN (SELECT device_id FROM public.member_devices WHERE user_id = $1 AND device_id <> $2 AND seen_at > now() - interval '45 seconds' ORDER BY seen_at DESC, device_id LIMIT 7) AND NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1 AND NOT h.delivered AND h.created_at > now() - interval '30 seconds' AND (h.source = device_id OR device_id = ANY(h.waits)))), written AS (INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue, queue_rev) SELECT id, $2, $3, $4, $6, $7, $8, $9, CASE WHEN $5 THEN now() END, now(), CASE WHEN $10 THEN $11 END, $12 FROM account ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, seen_at = EXCLUDED.seen_at, queue = CASE WHEN $10 THEN EXCLUDED.queue ELSE d.queue END, queue_rev = CASE WHEN $10 THEN EXCLUDED.queue_rev ELSE d.queue_rev END, track_id = CASE WHEN $5 THEN EXCLUDED.track_id ELSE d.track_id END, position_ms = CASE WHEN $5 THEN EXCLUDED.position_ms ELSE d.position_ms END, paused = CASE WHEN $5 THEN EXCLUDED.paused ELSE d.paused END, volume = CASE WHEN $5 THEN EXCLUDED.volume ELSE d.volume END, state_at = CASE WHEN $5 THEN EXCLUDED.state_at ELSE d.state_at END WHERE d.seen_at <= now() - interval '250 milliseconds' RETURNING 1) SELECT (SELECT count(*) FROM account) AS accounts, (SELECT count(*) FROM written) AS written";
+pub const UPSERT_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), evicted AS (DELETE FROM public.member_devices WHERE user_id = (SELECT id FROM account) AND device_id <> $2 AND device_id NOT IN (SELECT device_id FROM public.member_devices WHERE user_id = $1 AND device_id <> $2 AND seen_at > now() - interval '45 seconds' ORDER BY seen_at DESC, device_id LIMIT 7) AND NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1 AND NOT h.delivered AND h.created_at > now() - interval '30 seconds' AND (h.source = device_id OR device_id = ANY(h.waits)))), written AS (INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue, queue_rev, visit) SELECT id, $2, $3, $4, $6, $7, $8, $9, CASE WHEN $5 THEN now() END, now(), CASE WHEN $10 THEN $11 END, $12, $13 FROM account ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, seen_at = EXCLUDED.seen_at, visit = GREATEST(d.visit, EXCLUDED.visit), queue = CASE WHEN $10 THEN EXCLUDED.queue ELSE d.queue END, queue_rev = CASE WHEN $10 THEN EXCLUDED.queue_rev ELSE d.queue_rev END, track_id = CASE WHEN $5 THEN EXCLUDED.track_id ELSE d.track_id END, position_ms = CASE WHEN $5 THEN EXCLUDED.position_ms ELSE d.position_ms END, paused = CASE WHEN $5 THEN EXCLUDED.paused ELSE d.paused END, volume = CASE WHEN $5 THEN EXCLUDED.volume ELSE d.volume END, state_at = CASE WHEN $5 THEN EXCLUDED.state_at ELSE d.state_at END WHERE d.seen_at <= now() - interval '250 milliseconds' RETURNING 1) SELECT (SELECT count(*) FROM account) AS accounts, (SELECT count(*) FROM written) AS written";
 
 pub const LIST_SQL: &str = r#"
 SELECT device_id, label, kind, track_id, position_ms, paused, volume::int4 AS volume, device_id = $2 AS is_self, queue_rev,
@@ -713,7 +724,9 @@ WHERE d.device_id = $2
 /// pause. It is no handoff, because this device could not report its start, and the paused one would then go on. A pause that
 /// waits for this device is older than the press that brought it here.
 pub const STOP_OTHERS_SQL: &str = r#"
-WITH overruled AS (
+WITH back AS (
+    UPDATE public.member_devices SET visit = GREATEST(visit, $3) WHERE user_id = $1 AND device_id = $2
+), overruled AS (
     DELETE FROM public.device_commands WHERE user_id = $1 AND target_device_id = $2 AND kind = 'pause'
 ), playing AS MATERIALIZED (
     SELECT d.device_id FROM public.member_devices d JOIN public.users u ON u.id = d.user_id AND u.deleting_at IS NULL
@@ -736,11 +749,12 @@ pub const UNSYNCED_SQL: &str = r#"
 WITH account AS MATERIALIZED (
     SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE
 ), written AS (
-    INSERT INTO public.member_devices (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue_rev)
-    SELECT id, $2, $3, $4, $5, $6, $7, $8, now(), now(), 'q5-pending' FROM account
+    INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue_rev, visit)
+    SELECT id, $2, $3, $4, $5, $6, $7, $8, now(), now(), 'q5-pending', $9 FROM account
     WHERE (SELECT count(*) FROM public.member_devices WHERE user_id = $1 AND device_id <> $2) < 8
     ON CONFLICT (user_id, device_id) DO UPDATE SET track_id = EXCLUDED.track_id, position_ms = EXCLUDED.position_ms,
-        paused = EXCLUDED.paused, volume = EXCLUDED.volume, state_at = EXCLUDED.state_at, seen_at = EXCLUDED.seen_at
+        paused = EXCLUDED.paused, volume = EXCLUDED.volume, state_at = EXCLUDED.state_at, seen_at = EXCLUDED.seen_at,
+        visit = GREATEST(d.visit, EXCLUDED.visit)
     RETURNING 1
 ), released AS (
     UPDATE public.member_handoffs SET waits = array_remove(waits, $2)
@@ -752,16 +766,13 @@ SELECT NOT $7 AND EXISTS (SELECT 1 FROM public.device_commands WHERE user_id = $
     AND created_at > now() - interval '30 seconds') AS stop FROM written
 "#;
 
-/// A device that says it is leaving is silent: no handoff waits on it any longer. The browser can bring its page back before
-/// this arrives. It then sounds only after a start of its own. Once a start went out to it and it can have heard of a
-/// newer handoff than the last one settled there (`$3`, see `heard` above), this says nothing about it any more.
+/// A device that says it is leaving is silent: no handoff waits on it any longer. This can arrive at any time after that,
+/// and the browser may have brought its page back by then. So it removes only what the page said up to its visit `$3`.
+/// An older page names none.
 pub const REMOVE_SQL: &str = r#"
 WITH gone AS (
-    DELETE FROM public.member_devices d WHERE d.user_id = $1 AND d.device_id = $2
-      AND ($3::int8 IS NULL OR d.taken_at IS NULL OR d.taken_seq <= $3
-        OR NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1
-            AND CASE WHEN h.destination <> $2 OR h.delivered THEN h.seq ELSE h.seq - 1 END > $3))
-    RETURNING d.device_id
+    DELETE FROM public.member_devices WHERE user_id = $1 AND device_id = $2 AND ($3::int8 IS NULL OR visit <= $3)
+    RETURNING device_id
 )
 UPDATE public.member_handoffs SET waits = array_remove(waits, $2)
 WHERE user_id = $1 AND $2 = ANY(waits) AND (EXISTS (SELECT 1 FROM gone)

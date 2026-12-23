@@ -161,7 +161,7 @@ const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 		sendDeviceCommand: async (deviceId, command) => (await load()).sendDeviceCommand(deviceId, command),
 		requestHandoff: async (deviceId, body) => (await load()).requestHandoff(deviceId, body),
 		// pagehide cannot wait for this chunk to download; with none loaded, nothing was ever reported.
-		forgetDevice: async (deviceId, heard) => loaded?.forgetDevice(deviceId, heard)
+		forgetDevice: async (deviceId, visit) => loaded?.forgetDevice(deviceId, visit)
 	};
 };
 
@@ -224,7 +224,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let listed = false;
 	// It has signed off and is not back yet.
 	let away = false;
-	// It has signed off, and the API has started nothing here since. Its goodbye can still be on the way.
+	// How often this page has signed off. A sign-off can arrive long after the browser has brought the page back, so it names
+	// the visit that it ends, and all that the page says later belongs to the next one.
+	let visit = 0;
+	// It has signed off, and the API has not answered it since.
 	let returned = false;
 	// Syncs in a row that got no answer.
 	let failures = 0;
@@ -413,16 +416,14 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				confirmedReceiver = follow = yielded = undefined;
 				startBy = 0;
 				interrupted = undefined;
-				returned = false;
 				delivered = { seq: command.handoff, done: commands };
 			}
 		}
 		// It was alone and played on without an answer for so long that the API dropped it. Whoever plays now started later.
 		if (playing && others.some(isPlaying) && left() <= 0) media.pauseCurrent();
-		// A device that was not asked, or was given up on, still plays. Or a goodbye from here that arrives late would still count.
-		else if (playing && (returned || (taken && (others.some(isPlaying) || older !== undefined)))) {
+		// A device that was not asked, or was given up on, still plays.
+		else if (playing && taken && (others.some(isPlaying) || older !== undefined)) {
 			taken = 0;
-			returned = false;
 			void api?.requestHandoff(mine!.id, { from: mine!.id, local: true }).catch(() => undefined);
 		} else if (taken < 0 && devices.some((device) => device.is_self && isPlaying(device))) taken = 0;
 		// A page from before picks waited starts at once and asks nobody, and says so late or never when its syncs fail. The
@@ -510,25 +511,34 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		return playing && grant === player.selection.streamUrl ? may : undefined;
 	}
 
-	/** Device sync gives no answer, so the start route hears what this device does and says whether it has to stop. */
-	async function report(): Promise<void> {
-		const session = mine, grant = player.selection.streamUrl, sentAt = { wall: Date.now(), monotonic: performance.now() }, state = localState();
-		if (state.paused ? sentAt.wall >= vouched : !playing || !grant) return;
+	/**
+	 * Device sync gives no answer, so the start route hears what this device does and says whether it has to stop. With
+	 * `starts` it hears that before anything sounds.
+	 */
+	async function report(starts = false): Promise<'heard' | 'stop' | 'unknown' | undefined> {
+		const session = mine, grant = player.selection.streamUrl, sentAt = { wall: Date.now(), monotonic: performance.now() }, state = localState(), now = visit;
+		if (starts) state.paused = false;
+		if (state.paused ? sentAt.wall >= vouched : !(playing || starts) || !grant) return;
 		// Without its queue, which cannot get there now, its song must not move.
 		if (devices.find((device) => device.is_self)?.queue_rev !== ownQueue().rev) Object.assign(state, { track_id: null, position_ms: 0 });
-		const said = await player.report({ label: self.label, kind: self.kind, state });
-		if (mine !== session) return;
-		if (said !== 'unknown') vouched = state.paused ? 0 : sentAt.wall + RIGHT_MS;
+		const said = await player.report(now, { label: self.label, kind: self.kind, state });
+		if (mine !== session || now !== visit) return;
+		if (said !== 'unknown') {
+			vouched = state.paused ? 0 : sentAt.wall + RIGHT_MS;
+			returned = false;
+		}
 		if (said === 'stop') {
 			if (playing && grant === player.selection.streamUrl) media.pauseCurrent();
 			// Whoever waits for this pause hears of it in the next report.
-			return kick();
+			kick();
+			return said;
 		}
 		if (said === 'heard' && !state.paused) {
 			renewed = { ...sentAt, beside: !alone() };
 			expire();
 		}
 		if (!request && Date.now() < vouched && (said === 'unknown' || !alone())) kick(REPORT_MS);
+		return said;
 	}
 
 	/** The API answers again. Another start since then replaced this play, and then the API refuses. */
@@ -574,8 +584,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			// Beside other devices the API then stops counting on this one, so it has to ask before it plays on.
 			const beside = !alone() && yielded?.grant !== grant;
 			if (state.paused && grant && (delivered?.seq === seen || beside || releases)) yielded = { grant, to: session.id, until: 0 };
-			const found = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, state, queue_version: DEVICE_QUEUE_VERSION, accepted, heard,
-				...(own && { queue: own }) }, sent.signal);
+			const found = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, state, queue_version: DEVICE_QUEUE_VERSION, accepted,
+				...(heard !== undefined && { heard, visit }), ...(own && { queue: own }) }, sent.signal);
 			// A page that slept can find a reply on waking. After this long the API starts another device without it.
 			if (Date.now() - sentAt.wall < RIGHT_MS) reply = found;
 			else unanswered = true;
@@ -591,6 +601,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		failures = reply ? 0 : failures + 1;
 		if (reply) {
 			vouched = 0;
+			returned = false;
 			receive(reply);
 			// Only beside another device or an older page does the API ask for quick syncs.
 			renewed = { ...sentAt, beside: reply.poll_hint_ms < RETRY_MS };
@@ -634,7 +645,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			// The browser can freeze a sync with the page, and until that one ended no other would be sent.
 			request?.abort();
 			request = undefined;
-			void client.forgetDevice(session.id, heard).catch(() => undefined);
+			void client.forgetDevice(session.id, visit++).catch(() => undefined);
 		};
 		const online = () => kick(0);
 		const back = () => { away = false; kick(0); };
@@ -963,8 +974,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	async function arrangeUnheard(turn: Picked): Promise<boolean | 'missing' | 'no' | undefined> {
 		const client = api!, session = mine!, until = Date.now() + (others.some(isPlaying) || older !== undefined ? RIGHT_MS - UNHEARD_MS : 0);
 		for (const asked = Date.now(); ;) {
-			const free = await player.stopOthers((turn.queue ? currentTrack(turn.queue) : player.selection.track)?.id);
+			const free = await player.stopOthers((turn.queue ? currentTrack(turn.queue) : player.selection.track)?.id, visit);
 			if (client !== api || picked !== turn) return;
+			if (free !== 'unknown') returned = false;
 			if (free === 'no') return 'no';
 			if (free === 'yes') return true;
 			const left = (free === 'wait' ? asked + RIGHT_MS : until) - Date.now();
@@ -1116,11 +1128,14 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (moved === undefined) return;
 			const replaced = missingGrant;
 			missingGrant = undefined;
-			if (moved === 'unanswered' && mine === session) {
+			// Once its sign-off lands, the API would start another device beside a page that it does not know to be back.
+			const said = moved === 'unheard' && returned ? await Promise.race([report(true), new Promise<void>((done) => setTimeout(done, UNHEARD_MS))]) : undefined;
+			const lost = replaced || (said === 'stop' && await player.holdsPlay() === 'missing');
+			if ((moved === 'unanswered' || said === 'stop') && mine === session) {
 				moving = false;
-				return take(replaced ? async () => restart(starts) : playSelection, undefined, false);
+				return take(lost ? async () => restart(starts) : playSelection, undefined, false);
 			}
-			if (moved === 'unheard') await startAlone();
+			if (moved === 'unheard' && mine === session) await startAlone();
 			if (mine !== session) return;
 			moving = false;
 			if (moved === 'no') player.announceQueue('Could not start playback.', true);

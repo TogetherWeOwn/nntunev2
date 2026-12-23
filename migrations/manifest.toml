@@ -616,3 +616,8 @@ sha256 = "99246aef023278a75da39bce93988d90253c39b8410b0c4e4bf70b93bb179c12"
 file = "0122_publication_receipts.sql"
 target = "app"
 sha256 = "5db8e68ae5d6194481f325331c8b90820fbb749b35016e165f3b9c66c1981fa6"
+
+[[migration]]
+file = "0123_member_device_visits.sql"
+target = "app"
+sha256 = "c246409c958b6723102c7f4fad1106ba31d0d3079a6a14ea40cda8b4b751c7f9"
