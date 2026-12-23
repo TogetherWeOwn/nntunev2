@@ -1460,6 +1460,13 @@ jobs:
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_migrate_pending.py
       - name: Unit-test holding the API Hyperdrive pool below its login limit (offline)
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_app_pool.py
+      - name: Every link inside the docs resolves
+        run: |
+          python3 .github/scripts/docs_link_lint.py --root .
+          past="$(mktemp -d)"
+          git archive 737fe7875 | tar -x -C "$past"
+          if python3 .github/scripts/docs_link_lint.py --root "$past" > "$RUNNER_TEMP/past-docs-links.txt"; then exit 1; fi
+          grep -qF 'file=CONTRIBUTING.md,line=45::docs-links: target file does not exist: AGENTS.md#clean-room' "$RUNNER_TEMP/past-docs-links.txt"
       - name: Check citations in changed docs
         env:
           DOCS_LINKS_BASE_REF: ${{ steps.base.outputs.sha }}

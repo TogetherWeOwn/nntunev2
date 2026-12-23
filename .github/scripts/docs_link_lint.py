@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
-"""Docs internal-link lint: fail on broken file links/anchors in changed docs.
+"""Docs internal-link lint: fail on broken file links/anchors in tracked docs.
 
 Roadmap/matrix/ops cross-links rot silently: nothing else checks docs links,
 so this script makes a broken internal link a CI failure instead of a
 reader-facing surprise.
 
-Scope (by design, so unrelated history never reds the build):
+Scope:
 
-  * Only markdown files (``.md``, ``.markdown``, ``.mdown``) are scanned, and
-    the CI lint step checks only the files changed in the PR (``--base-ref``
-    diff). The CI self-test step additionally pins the whole checked-in tree
-    clean, so a rename that breaks another file's link still fails
-    (fail-safe): a green main means a clean tree, so only a PR that
-    introduces breakage — on the source or the target side — can go red.
+  * Every tracked markdown file (``.md``, ``.markdown``, ``.mdown``) is
+    checked, because removing a heading or file breaks links in files the
+    change never touched.
   * Only *internal* links are checked: relative file links
     (``cost-basis.md``, ``../ops.md#section``), repo-root absolute links
     (``/docs/ops.md``) and same-file anchors (``#section``). External links
