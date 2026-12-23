@@ -170,6 +170,7 @@ function createMemberPlaylists() {
 		if (!playlist) playlists = playlists.filter((other) => other !== row);
 		else if (row) patchRow(id, { ...playlist, folder_id: row.folder_id });
 		else playlists = [playlist, ...playlists];
+		turnedUp(playlist?.daylist);
 	}
 
 	/** True if a reply says something else about a playlist than the last one. Who can open it is then in doubt until another reply settles it. */
