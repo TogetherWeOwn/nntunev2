@@ -2908,6 +2908,37 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         check(!stop(&alice).await?, "nobody plays")?;
         check(sync(&bob, "other", &playing("t9", 3)).await?.commands.is_empty(), "isolation: another account is not asked")?;
 
+        // It says there what it does as well. A start elsewhere waits for it, and it hears there that it has to stop.
+        let report = |user: &str, label: &str, paused: bool| {
+            let (user, fresh) = (user.to_owned(), &fresh);
+            let device = serde_json::from_value(serde_json::json!({ "label": label, "kind": "phone", "state": { "track_id": null, "position_ms": 0, "paused": paused, "volume": 70 } }));
+            async move { fresh().await?.device_unsynced(&user, "mute", &device.map_err(|e| e.to_string())?).await.map_err(|_| "report".to_string()) }
+        };
+        check(report(&alice, "Mute", false).await? == Some(false), "nobody has asked it to stop")?;
+        check(report(&alice, " ", false).await?.is_none(), "a label is required")?;
+        check(handoff(&alice, "new-source", "new-source", None).await? == HandoffOutcome::Accepted(23), "Play elsewhere")?;
+        let silent = heard(paused("t3", 7_100), 23);
+        check(waits().await? == ["mute"] && sync(&alice, "new-source", &silent).await?.commands.is_empty(), "no start while it plays")?;
+        check(report(&alice, "Mute", false).await? == Some(true) && report(&alice, "Mute", false).await? == Some(true), "asked until it has stopped")?;
+        check(report(&bob, "Mute", false).await? == Some(false), "isolation: another account's device of that name plays on")?;
+        check(sync(&alice, "new-source", &silent).await?.commands.is_empty(), "no start before it says that it has stopped")?;
+        check(report(&alice, "Mute", true).await? == Some(false) && waits().await?.is_empty(), "it has stopped")?;
+        check(kinds(&sync(&alice, "new-source", &silent).await?) == [("play".into(), Some(23))], "the start goes out")?;
+        check(report(&alice, "Mute", false).await? == Some(false), "that pause does not stop its next play")?;
+        report(&alice, "Mute", true).await?;
+
+        // A start that went out to it can still sound there, whatever an earlier report says.
+        sync(&alice, "new-source", &silent).await?;
+        check(handoff(&alice, "mute", "new-source", None).await? == HandoffOutcome::Accepted(24), "Play there")?;
+        sync(&alice, "new-source", &heard(paused("t3", 7_100), 24)).await?;
+        check(kinds(&sync(&alice, "mute", &heard(idle.clone(), 24)).await?) == [("transfer".into(), Some(24))], "the start goes there")?;
+        report(&alice, "Mute", true).await?;
+        check(waits().await? == ["mute"], "it still counts")?;
+
+        // Nothing would wait for a device that has no row, so it must not hear that it can play on.
+        db.execute("INSERT INTO public.member_devices (user_id, device_id, label, kind, paused, volume, seen_at) SELECT $1, 'more-' || n, 'More', 'phone', TRUE, 70, now() FROM generate_series(1, 8) n", &[&bob]).await.map_err(|e| e.to_string())?;
+        check(report(&bob, "Mute", false).await.is_err(), "a ninth device gets no answer")?;
+
         db.execute("DELETE FROM public.users WHERE id = $1", &[&alice]).await.map_err(|e| e.to_string())?;
         let left: i64 = db.query_one("SELECT count(*) FROM public.member_handoffs WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?.get(0);
         check(left == 0, "account deletion left a handoff")?;

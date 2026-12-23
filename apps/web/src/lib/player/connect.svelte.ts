@@ -46,6 +46,8 @@ const QUICK_MS = 400;
 // there before its reply came back, so a sync that starts this long after that reply is never refused.
 const PACE_MS = 260;
 const RETRY_MS = 15_000;
+// A start elsewhere waits until this device has heard of it, which without device sync takes a report to the start route.
+const REPORT_MS = 5_000;
 const THROTTLED_MS = 1_000;
 const HIDDEN_MS = 15_000;
 // The API delivers a handoff for 30 s. A move waits that long, and a little more for the report that follows, for the
@@ -225,6 +227,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	// without asking.
 	let renewed: { wall: number; monotonic: number; beside: boolean } | undefined;
 	let expiry: ReturnType<typeof setTimeout> | undefined;
+	// Until when the start route has this device down as one that plays, while device sync gives no answer.
+	let vouched = 0;
 	// Playback that stopped because that time ran out. It goes on once the API answers, unless somebody paused it or another
 	// device started. The first answer only puts this pause on record, so that whoever waited for it asks first.
 	let lapsed: { grant: string; pauses: number; until: number; back?: boolean } | undefined;
@@ -488,6 +492,27 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		return playing && grant === player.selection.streamUrl ? may : undefined;
 	}
 
+	/** Device sync gives no answer, so the start route hears what this device does and says whether it has to stop. */
+	async function report(): Promise<void> {
+		const session = mine, grant = player.selection.streamUrl, sentAt = { wall: Date.now(), monotonic: performance.now() }, state = localState();
+		if (state.paused ? sentAt.wall >= vouched : !playing || !grant) return;
+		// Without its queue, which cannot get there now, its song must not move.
+		if (devices.find((device) => device.is_self)?.queue_rev !== ownQueue().rev) Object.assign(state, { track_id: null, position_ms: 0 });
+		const said = await player.report({ label: self.label, kind: self.kind, state });
+		if (mine !== session) return;
+		if (said !== 'unknown') vouched = state.paused ? 0 : sentAt.wall + RIGHT_MS;
+		if (said === 'stop') {
+			if (playing && grant === player.selection.streamUrl) media.pauseCurrent();
+			// Whoever waits for this pause hears of it in the next report.
+			return kick();
+		}
+		if (said === 'heard' && !state.paused) {
+			renewed = { ...sentAt, beside: !alone() };
+			expire();
+		}
+		if (!request && Date.now() < vouched && (said === 'unknown' || !alone())) kick(REPORT_MS);
+	}
+
 	/** The API answers again. Another start since then replaced this play, and then the API refuses. */
 	async function goOn(): Promise<void> {
 		const session = mine;
@@ -547,13 +572,13 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		replied = Date.now();
 		failures = reply ? 0 : failures + 1;
 		if (reply) {
+			vouched = 0;
 			receive(reply);
 			// Only beside another device or an older page does the API ask for quick syncs.
 			renewed = { ...sentAt, beside: reply.poll_hint_ms < RETRY_MS };
 		} else {
 			if (stopped) devices = [];
-			// Nothing can ask this device to pause meanwhile.
-			if (!throttled) void ownPlay().then((may) => { if (may === 'missing') media.pauseCurrent(); });
+			if (!throttled) void report();
 		}
 		expire();
 		if (asked && asked === watch) {
@@ -627,7 +652,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			delivered = undefined;
 			devices = [];
 			resumableId = picked = silenced = renewed = lapsed = interrupted = undefined;
-			taken = 0;
+			taken = vouched = 0;
 			waiting = listed = away = resuming = false;
 			older = undefined;
 		};

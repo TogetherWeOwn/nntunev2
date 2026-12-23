@@ -5766,6 +5766,22 @@ impl Store for PgStore {
         .await
     }
 
+    async fn device_unsynced(
+        &self,
+        user_id: &str,
+        device_id: &str,
+        report: &crate::member_devices::Unsynced,
+    ) -> Result<Option<bool>, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                crate::member_devices::unsynced(&db, user_id, device_id, report).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn open_service_playback(
         &self,
         user_id: &str,

@@ -4,6 +4,7 @@ import { resolveStreamUrl } from '../library/stream-url.js';
 import { clearMiniPlayerHint, setMiniPlayerHint } from '../shell/mini-player.js';
 import { validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
+import type { UnsyncedDevice } from './devicesApi.js';
 import type { PlaybackElement } from './playbackElement.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
 import { createMediaController, type MediaSelection, type PlaybackStatus } from './mediaController.js';
@@ -147,6 +148,11 @@ export function createPlayerController(
 		ensurePlaybackSession();
 		const entry = browserSession, session = entry && (entry.active ?? await loadBrowserSession(entry));
 		return session && trackId && browserSession === entry ? session.stopOthers(trackId) : 'no';
+	}
+	/** Tells the start route what this device does while device sync gives no answer. */
+	async function report(device: UnsyncedDevice): Promise<'heard' | 'stop' | 'unknown'> {
+		const session = browserSession?.active, track = currentTrack(queue.snapshot);
+		return session && track ? session.report(track.id, activeGrant?.playId, device) : 'unknown';
 	}
 	const playbackStatus = fromStore(media.playbackStatus);
 	const selection = $derived.by(() => {
@@ -321,7 +327,7 @@ export function createPlayerController(
 			reclaim = handler;
 			return () => { if (reclaim === handler) reclaim = undefined; };
 		},
-		setPrivateListening, mayPlay, stopOthers,
+		setPrivateListening, mayPlay, stopOthers, report,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,
 		commitQueue: (next: QueueState, kind: QueueCommitKind) => commitQueue(next, kind),

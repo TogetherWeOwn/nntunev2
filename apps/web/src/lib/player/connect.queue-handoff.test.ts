@@ -59,9 +59,19 @@ function store(queues = true) {
 		/** STOP_OTHERS_SQL, which the start route runs after a check that passed. */
 		stopOthers(self: string): boolean {
 			const starts = handoff && Date.now() - handoff.at < 30_000 && (!handoff.delivered || handoff.waits.includes(handoff.destination)) ? handoff.destination : undefined;
+			inbox.set(self, (inbox.get(self) ?? []).filter(({ kind }) => kind !== 'pause'));
 			const playing = [...rows.keys()].filter((other) => other !== self && live(other) && (!paused(rows.get(other)) || other === starts));
 			for (const other of playing) if (!inbox.get(other)?.some(({ kind }) => kind === 'pause')) inbox.set(other, [...(inbox.get(other) ?? []), { kind: 'pause', id: ++id, at: Date.now() }]);
 			return playing.length > 0;
+		},
+		/** UNSYNCED_SQL: what a device says on the start route when its syncs fail. True when it has to stop. */
+		unsynced(self: string, { label, kind, state }: { label: string; kind: string; state: DeviceState }): boolean {
+			rows.set(self, { ...rows.get(self), label, kind, state, stateAt: Date.now(), seenAt: Date.now(), reported: ++clock } as Row);
+			const asked = inbox.get(self) ?? [];
+			if (!state.paused) return asked.some(({ kind, at }) => kind === 'pause' && Date.now() - at < 30_000);
+			inbox.set(self, asked.filter(({ kind }) => kind !== 'pause'));
+			if (handoff && !(handoff.delivered && handoff.destination === self)) handoff.waits = handoff.waits.filter((wait) => wait !== self);
+			return false;
 		},
 		get handoff() { return handoff; },
 		handle(device: string, path: string, body: Record<string, any> | undefined, method = 'POST'): Response {
@@ -172,6 +182,12 @@ function devices(queues = true) {
 			audio.pause = () => { if (audio.paused) return; Object.assign(audio, { paused: true }); audio.dispatchEvent(new Event('pause')); };
 			return attach(audio);
 		};
+		// What a device says over the start route does not arrive from out of reach either.
+		const route = fixture.fetchFn.getMockImplementation()!;
+		fixture.fetchFn.mockImplementation(async (path, init) => {
+			if (server.offline.has(fixture.player.device!.id) && JSON.parse(String(init?.body)).device) throw new TypeError('Failed to fetch');
+			return route(path, init);
+		});
 		const connect = createDeviceConnect(fixture.player, ({ owner, binding }) => {
 			const fetchFn: typeof fetch = async (input, init) => {
 				if (server.beforeRead && String(input).startsWith('/v1/tracks/')) await server.beforeRead(String(input));
@@ -1143,8 +1159,11 @@ function owned() {
 		const grant = d.fetchFn.getMockImplementation()!;
 		d.fetchFn.mockImplementation(async (path, init) => {
 			if (String(path) !== '/v1/plays') return grant(path, init);
-			const { session_id, track_id, play_id, auto_advance, check, stop_others } = JSON.parse(String(init?.body));
-			if (stop_others && !rig.server.stops) return Response.json({ code: 'invalid_request', message: 'Invalid request', retryable: false }, { status: 400 });
+			const { session_id, track_id, play_id, auto_advance, check, stop_others, device } = JSON.parse(String(init?.body));
+			if ((stop_others || device) && !rig.server.stops) return Response.json({ code: 'invalid_request', message: 'Invalid request', retryable: false }, { status: 400 });
+			if (device && rig.server.offline.has(d.id)) throw new TypeError('Failed to fetch');
+			const stop = device && rig.server.unsynced(d.id, device);
+			if (device && (stop || device.state.paused)) return Response.json({ stop });
 			if (play_id ? lease?.id !== d.id || lease.play !== play_id || lease.track !== track_id : auto_advance && lease && lease.id !== d.id) {
 				return Response.json({ code: 'not_found', message: 'Not found', retryable: false }, { status: 404 });
 			}
@@ -2380,6 +2399,104 @@ test.each(['fails on', 'works again'])('a player that device sync does not answe
 	down = false;
 	for (let at = 0; at < 20_000; at += 50) await step();
 	expect([sounding(), approvals(computer), approvals(phone)]).toEqual([[false, true], 1, 1]);
+});
+
+// Only one of the two pages has device sync. The other one says over the start route that it plays, hears there that it has to stop, and says when it has.
+for (const known of [true, false]) for (const lost of [undefined, 'the answer that asks it to stop', 'the report that it has']) {
+	test(`a row waits for a player that device sync does not answer (${known ? 'listed before' : 'never listed'}, ${lost ? `${lost} is lost` : 'nothing lost'})`, async () => {
+		const { server, computer, phone, step, until, watch, seen, sounding } = owned();
+		server.aloneMs = 15_000;
+		const handle = server.handle.bind(server);
+		let down = !known;
+		server.handle = (device, ...rest) => { if (down && device === computer.id) return unavailable(); return handle(device, ...rest); };
+		await playing(phone, 4, 40);
+		if (known) await until(() => computer.connect.others.length > 0);
+		else await step(3_000);
+		down = true;
+		pick(computer, 9);
+		await until(computer.playing);
+		await step(6_000);
+		expect(sounding()).toEqual([true, false]);
+		if (lost) {
+			const reply = computer.fetchFn.getMockImplementation()!;
+			let left = 1;
+			computer.fetchFn.mockImplementation(async (path, init) => {
+				const { device } = JSON.parse(String(init?.body)), stopped = device?.state.paused, mine = lost.startsWith('the report') ? stopped : device && !stopped;
+				if (mine && left && stopped) { left--; throw new TypeError('Failed to fetch'); }
+				const answer = await reply(path, init);
+				if (mine && left && (await answer.clone().json()).stop) { left--; throw new TypeError('Failed to fetch'); }
+				return answer;
+			});
+		}
+		watch();
+		const asked = Date.now();
+		pick(phone, 14);
+		await until(phone.playing);
+		expect([seen.both, Date.now() - asked < (known ? 7_000 : 17_000) + (lost ? 6_000 : 0)]).toEqual([0, true]);
+		for (let at = 0; at < 20_000; at += 50) await step();
+		expect([seen.both, sounding(), approvals(computer), approvals(phone), phone.ids()[0]]).toEqual([0, [false, true], 1, 2, edition(15)]);
+		// Its own next press asks the phone to stop, and the pause that it was asked for before does not hold it up.
+		watch();
+		pick(computer, 2);
+		await until(computer.playing);
+		for (let at = 0; at < 20_000; at += 50) await step();
+		expect([seen.both, sounding(), approvals(computer)]).toEqual([0, [true, false], 2]);
+	});
+}
+
+test('the music moves on from a player that device sync does not answer, with its queue and its place', async () => {
+	const { server, computer, phone, step, until, watch, seen, sounding } = owned();
+	await playing(computer, 20, 10);
+	await until(() => phone.connect.remote?.device_id === computer.id);
+	await step(5_000);
+	const handle = server.handle.bind(server);
+	server.handle = (device, ...rest) => device === computer.id ? unavailable() : handle(device, ...rest);
+	for (let at = 0; at < 60_000; at += 50) await step();
+	const left = computer.media.audio!.currentTime;
+	watch();
+	void phone.connect.playHereFromRemote();
+	await until(phone.playing);
+	expect([seen.both, sounding(), phone.ids()]).toEqual([0, [false, true], QUEUE.slice(20).map(({ id }) => id)]);
+	expect(seen.from.get(phone.id)).toBeGreaterThanOrEqual(left);
+	expect(seen.from.get(phone.id)! - left).toBeLessThan(8);
+});
+
+test('two pages that device sync does not answer still take turns', async () => {
+	const { server, computer, phone, step, until, watch, seen, sounding } = owned();
+	const handle = server.handle.bind(server);
+	let down = false;
+	server.handle = (...args) => down ? unavailable() : handle(...args);
+	await playing(computer, 0, 10);
+	await until(() => phone.connect.remote?.device_id === computer.id);
+	down = true;
+	// The start route still answers, so nothing makes it stop.
+	for (let at = 0; at < 60_000; at += 50) await step();
+	expect(sounding()).toEqual([true, false]);
+	watch();
+	const asked = Date.now();
+	pick(phone, 9);
+	await until(phone.playing);
+	expect([seen.both, Date.now() - asked < 18_000]).toEqual([0, true]);
+	for (let at = 0; at < 20_000; at += 50) await step();
+	expect([seen.both, sounding(), approvals(computer), approvals(phone)]).toEqual([0, [false, true], 1, 1]);
+});
+
+test('a player that neither route answers any more stops before the API lets another one start', async () => {
+	const { server, computer, phone, step, until, watch, seen, sounding } = owned();
+	const handle = server.handle.bind(server);
+	let down = false;
+	server.handle = (device, ...rest) => { if (down && device === computer.id) return unavailable(); return handle(device, ...rest); };
+	await until(() => computer.connect.others.length > 0);
+	down = true;
+	pick(computer, 9);
+	await until(computer.playing);
+	await step(6_000);
+	computer.fetchFn.mockImplementation(async () => { throw new TypeError('Failed to fetch'); });
+	watch();
+	pick(phone, 4);
+	await until(phone.playing);
+	for (let at = 0; at < 20_000; at += 50) await step();
+	expect([seen.both, sounding()]).toEqual([0, [false, true]]);
 });
 
 test('a page that reloads after it took the music asks nobody to play', async () => {

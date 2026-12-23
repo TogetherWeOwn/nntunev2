@@ -324,8 +324,14 @@ account's devices. There is no push channel: each player polls.
   a row if it knows of no other device. If the start route gives no answer
   either, or an older API refuses the question with `400`, the player starts at
   once, or 43 s after the press if another device still played at the last
-  answer. A player whose syncs fail also checks its own play there, and stops
-  once another play has replaced it. It checks the same when its syncs work
+  answer.
+- A player whose syncs fail says in `device` on that same route what it does.
+  The API keeps that as the device's row, so a start elsewhere waits for it as
+  for any other. It answers `stop: true` while a pause waits there, or `404`
+  once another play has replaced this one, and the player stops. The start
+  elsewhere goes out when the player has said so. These answers also renew its
+  43 s. An API from before `device` answers `400`, and the player then asks
+  only whether its play was replaced. It asks that too when its syncs work
   again and show a move that it had missed, which can be older than its start.
 - Once every wait has answered, the destination's next sync carries the
   start: a `transfer` with the source's stored position and queue, or `play`

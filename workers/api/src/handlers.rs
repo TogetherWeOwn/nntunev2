@@ -829,6 +829,15 @@ pub trait Store {
         async { Err(StoreError) }
     }
 
+    fn device_unsynced(
+        &self,
+        _user_id: &str,
+        _device_id: &str,
+        _report: &crate::member_devices::Unsynced,
+    ) -> impl Future<Output = Result<Option<bool>, StoreError>> {
+        async { Err(StoreError) }
+    }
+
     fn open_service_playback(
         &self,
         _user_id: &str,
@@ -8469,6 +8478,22 @@ where
         }
         if !crate::protected_player::is_public_key_hex(key) {
             return invalid_request();
+        }
+    }
+    if let Some(device) = &input.device {
+        if device.plays() && input.play_id.is_none() {
+            return invalid_request();
+        }
+        match ctx
+            .store
+            .device_unsynced(&claims.user_id, &input.session_id, device)
+            .await
+        {
+            // It may play on only while its play is still the member's newest one.
+            Ok(Some(false)) if device.plays() => {}
+            Ok(Some(stop)) => return json_response(200, serde_json::json!({ "stop": stop })),
+            Ok(None) => return invalid_request(),
+            Err(_) => return unavailable(),
         }
     }
     let challenge = if input.play_id.is_none() {

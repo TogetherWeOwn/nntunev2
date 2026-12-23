@@ -9,6 +9,8 @@ export type MemberDevice = {
 	queue_rev?: string | null;
 };
 export type DeviceQueue = { rev: string; ids: string[] };
+/** What the start route takes from a page whose device syncs fail. */
+export type UnsyncedDevice = { label: string; kind: DeviceKind; state: DeviceState };
 export type DeviceCommand =
 	| { kind: 'play' } | { kind: 'pause' } | { kind: 'next' } | { kind: 'previous' }
 	| { kind: 'volume'; args: { level: number } }

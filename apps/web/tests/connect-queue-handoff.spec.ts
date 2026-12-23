@@ -86,6 +86,15 @@ function deviceStore() {
 		command(target: string, body: Record<string, any>) {
 			post(target, body);
 		},
+		// As UNSYNCED_SQL: what a device says on the start route while its device syncs fail, and whether it has to stop.
+		report(self: string, said: { label: string; kind: string; state: Record<string, any> }): boolean {
+			const now = Date.now(), asked = inbox.get(self) ?? [];
+			rows.set(self, { ...rows.get(self), ...said, stateAt: now, seenAt: now, reported: ++clock });
+			if (!said.state.paused) return asked.some(({ kind, at }) => kind === 'pause' && now - at < 30_000);
+			inbox.set(self, asked.filter(({ kind }) => kind !== 'pause'));
+			if (current && !(current.delivered && current.destination === self)) current.waits = current.waits.filter((id) => id !== self);
+			return false;
+		},
 		// As HANDOFF_SQL: 404 for a device that is not live (or a source with no track), 409 for a stale fallback.
 		handoff(to: string, { from, after, local, follow }: { follow?: string; from: string; after?: number; local: boolean }): { status: number; seq?: number } {
 			if (typeof local !== 'boolean') return { status: 400 };
@@ -138,7 +147,7 @@ async function device(browser: Browser, origin: string, store: ReturnType<typeof
 		: { viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
 	const audio = new Map<string, Buffer>();
 	const grants: { track_id: string }[] = [];
-	const link = { up: true };
+	const link = { up: true, devices: true };
 	await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
 	await context.addCookies([{ name: fixtureCookie, value: 'synthetic-listener', url: origin, httpOnly: true }]);
 	await context.route(`${origin}/v1/me/likes/session`, (route) => route.fulfill({ json: { session_binding: binding } }));
@@ -153,7 +162,7 @@ async function device(browser: Browser, origin: string, store: ReturnType<typeof
 			: route.fulfill({ status: 404 });
 	});
 	await context.route(`${origin}/v1/me/devices/**`, (route) => {
-		if (!link.up) return route.abort('internetdisconnected');
+		if (!link.up || !link.devices) return route.abort('internetdisconnected');
 		const call = route.request(), path = new URL(call.url()).pathname;
 		if (path === '/v1/me/devices/sync') return route.fulfill({ json: store.sync(call.postDataJSON()) });
 		const target = /^\/v1\/me\/devices\/([^/]+)\/commands$/.exec(path)?.[1];
@@ -166,10 +175,13 @@ async function device(browser: Browser, origin: string, store: ReturnType<typeof
 		return route.fulfill({ status: 204 });
 	});
 	await context.route(origin + contract.plays, (route) => {
-		const { track_id, session_id, play_id, check } = route.request().postDataJSON();
+		if (!link.up) return route.abort('internetdisconnected');
+		const { track_id, session_id, play_id, check, device } = route.request().postDataJSON();
 		const index = TRACKS.findIndex(({ id }) => id === track_id);
 		if (index < 0) return route.fulfill({ status: 404 });
 		if (check) return route.fulfill({ json: { turnstile: null } });
+		const stop = device && store.report(session_id, device);
+		if (stop || device?.state.paused) return route.fulfill({ json: { stop } });
 		const playId = `private_browser_${String.fromCharCode(97 + (index % 26)).repeat(22)}`;
 		audio.set(`${origin}${contract.plays}/media/${track_id}/${session_id}/${playId}`, tone(200 + index * 20));
 		if (!play_id) grants.push({ track_id });
@@ -414,7 +426,7 @@ for (const cut of ['the whole connection', 'only the devices link'] as const) {
 		try {
 			const move = await moveTo(computer, /Safari on iPhone/);
 			await expect.poll(() => store.transfers.length).toBe(1);
-			const lose = (down: boolean) => cut === 'only the devices link' ? void (computer.link.up = !down) : computer.context.setOffline(down);
+			const lose = (down: boolean) => cut === 'only the devices link' ? void (computer.link.devices = !down) : computer.context.setOffline(down);
 			await lose(true);
 			await expect.poll(phone.sounding, { timeout: 30_000 }).toBe(true);
 			await computer.page.waitForTimeout(25_000);

@@ -44,6 +44,8 @@ pub struct BrowserStart {
     /// With `check`, from a page whose device syncs fail: pause the member's other devices and say whether one still plays.
     #[serde(default)]
     pub stop_others: bool,
+    /// From a page whose device syncs fail: what it does now. It starts nothing, so one that plays names its play.
+    pub device: Option<crate::member_devices::Unsynced>,
 }
 
 fn present_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {

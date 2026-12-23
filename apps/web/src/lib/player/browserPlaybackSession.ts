@@ -2,6 +2,7 @@ import { API_REQUEST_TIMEOUT_MS, ApiClient, ApiError } from '../api/client.js';
 import type { AccountSession } from '../auth-fence.js';
 import { createBrowserPlaybackGrant, receiptFor, type BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import { protectedPlayerAllowed } from './protected/capability.js';
+import type { UnsyncedDevice } from './devicesApi.js';
 
 export type PrivateListeningState = { enabled: boolean; pending: boolean; feedback: string };
 const PRIVATE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -41,7 +42,7 @@ export function createBrowserPlaybackSession(
 		show({ enabled, pending, feedback: 'Confirm private listening again to start another track.' });
 	}
 	/** A question to the start route that starts nothing. */
-	function ask(question: { track_id: string; play_id?: string; check?: true; stop_others?: true }) {
+	function ask(question: { track_id: string; play_id?: string; check?: true; stop_others?: true; device?: UnsyncedDevice }) {
 		return serialize(async (): Promise<{ reply?: { status: number; data: unknown }; error?: unknown }> => {
 			if (expired?.()) expire();
 			if (!isCurrent() || (!question.play_id && uncertain)) return {};
@@ -123,6 +124,18 @@ export function createBrowserPlaybackSession(
 			const playing = (reply?.data as { playing?: unknown } | null | undefined)?.playing;
 			if (typeof playing === 'boolean') return playing ? 'wait' : 'yes';
 			return error instanceof ApiError && error.status > 400 && error.status < 500 ? 'no' : 'unknown';
+		},
+		/**
+		 * For a page whose device syncs get no answer: says what it does, so that a start elsewhere waits until it has stopped.
+		 * 'stop' when one waits or has replaced its play, 'unknown' when the API did not take the report.
+		 */
+		async report(trackId: string, playId: string | undefined, device: UnsyncedDevice): Promise<'heard' | 'stop' | 'unknown'> {
+			const { reply, error } = await ask({ track_id: trackId, ...(playId && { play_id: playId }), device });
+			if (reply?.status === 200) return (reply.data as { stop?: unknown } | null)?.stop === true ? 'stop' : 'heard';
+			if (!(error instanceof ApiError)) return 'unknown';
+			// An API from before this report refuses it. It can still say that the play was replaced.
+			const over = error.status === 400 ? playId && await this.check(trackId, playId) === 'missing' : playId && error.status === 404 && error.code === 'not_found' && !error.retryable;
+			return over ? 'stop' : 'unknown';
 		}
 	};
 }

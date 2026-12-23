@@ -104,13 +104,48 @@ struct SyncBody {
     heard: Option<i64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StateBody {
     track_id: Option<String>,
     position_ms: i32,
     paused: bool,
     volume: u8,
+}
+
+impl StateBody {
+    fn valid(self) -> Option<DeviceState> {
+        let known = self.track_id.as_deref().is_none_or(valid_track_id);
+        (known && self.position_ms >= 0 && self.volume <= 100).then(|| DeviceState {
+            position_ms: self.track_id.as_ref().map(|_| self.position_ms),
+            track_id: self.track_id,
+            paused: self.paused,
+            volume: self.volume,
+        })
+    }
+}
+
+fn valid_label(raw: &str) -> Option<&str> {
+    let label = raw.trim();
+    (!label.is_empty()
+        && label.chars().count() <= MAX_LABEL_CHARS
+        && !label.chars().any(char::is_control))
+    .then_some(label)
+}
+
+/// What a page whose device syncs fail says on the start route instead. It has no song when the API does not hold its queue.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unsynced {
+    label: String,
+    kind: DeviceKind,
+    state: StateBody,
+}
+
+impl Unsynced {
+    pub fn plays(&self) -> bool {
+        !self.state.paused
+    }
 }
 
 impl Sync {
@@ -122,32 +157,10 @@ impl Sync {
         if !valid_device_id(&body.device_id) {
             return None;
         }
-        let label = body.label.trim();
-        if label.is_empty()
-            || label.chars().count() > MAX_LABEL_CHARS
-            || label.chars().any(char::is_control)
-        {
-            return None;
-        }
+        let label = valid_label(&body.label)?;
         let state = match body.state {
             None => None,
-            Some(state) => {
-                if state.position_ms < 0
-                    || state.volume > 100
-                    || state
-                        .track_id
-                        .as_deref()
-                        .is_some_and(|id| !valid_track_id(id))
-                {
-                    return None;
-                }
-                Some(DeviceState {
-                    position_ms: state.track_id.as_ref().map(|_| state.position_ms),
-                    track_id: state.track_id,
-                    paused: state.paused,
-                    volume: state.volume,
-                })
-            }
+            Some(state) => Some(state.valid()?),
         };
         let (prefix, pending_rev) = match (body.coordinated, body.accepted, body.queue_version) {
             (true, Some(0..), Some(5)) => (Some("q5-"), Some("q5-pending")),
@@ -296,6 +309,39 @@ pub async fn stop_others(db: &impl PgQuery, user: &str, device: &str) -> Result<
     )
     .await
     .and_then(|row| row.try_get("playing"))
+    .map_err(|_| StoreError)
+}
+
+/// Whether this device has to stop, because another one or the member asked it to. `None` for a report that is not valid.
+pub async fn unsynced(
+    db: &impl PgQuery,
+    user: &str,
+    device: &str,
+    report: &Unsynced,
+) -> Result<Option<bool>, StoreError> {
+    let (true, Some(label), Some(state)) = (
+        valid_device_id(device),
+        valid_label(&report.label),
+        report.state.clone().valid(),
+    ) else {
+        return Ok(None);
+    };
+    db.query_typed_one(
+        UNSYNCED_SQL,
+        &[
+            (&user, Type::TEXT),
+            (&device, Type::TEXT),
+            (&label, Type::TEXT),
+            (&report.kind.as_str(), Type::TEXT),
+            (&state.track_id, Type::TEXT),
+            (&state.position_ms, Type::INT4),
+            (&state.paused, Type::BOOL),
+            (&i16::from(state.volume), Type::INT2),
+        ],
+    )
+    .await
+    .and_then(|row| row.try_get("stop"))
+    .map(Some)
     .map_err(|_| StoreError)
 }
 
@@ -641,9 +687,12 @@ WHERE d.device_id = $2
 "#;
 
 /// For a device whose syncs get no answer: whether another one still plays or is about to, after asking each of those to
-/// pause. It is no handoff, because this device could not report its start, and the paused one would then go on.
+/// pause. It is no handoff, because this device could not report its start, and the paused one would then go on. A pause that
+/// waits for this device is older than the press that brought it here.
 pub const STOP_OTHERS_SQL: &str = r#"
-WITH playing AS MATERIALIZED (
+WITH overruled AS (
+    DELETE FROM public.device_commands WHERE user_id = $1 AND target_device_id = $2 AND kind = 'pause'
+), playing AS MATERIALIZED (
     SELECT d.device_id FROM public.member_devices d JOIN public.users u ON u.id = d.user_id AND u.deleting_at IS NULL
     WHERE d.user_id = $1 AND d.device_id <> $2 AND d.seen_at > now() - interval '45 seconds'
       AND (NOT d.paused OR EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1 AND h.destination = d.device_id
@@ -655,6 +704,29 @@ WITH playing AS MATERIALIZED (
           AND c.kind = 'pause' AND c.created_at > now() - interval '30 seconds')
 )
 SELECT EXISTS (SELECT 1 FROM playing) AS playing
+"#;
+
+/// A device whose syncs fail still counts as one that plays, so a start elsewhere waits for it. It cannot hear of a handoff.
+/// The pause that came with one is its answer here, and once it says it is paused that handoff goes on without it, except
+/// for a start that went out to this very device. A report that is not stored has no answer, because nothing waits for it.
+pub const UNSYNCED_SQL: &str = r#"
+WITH account AS MATERIALIZED (
+    SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE
+), written AS (
+    INSERT INTO public.member_devices (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue_rev)
+    SELECT id, $2, $3, $4, $5, $6, $7, $8, now(), now(), 'q5-pending' FROM account
+    WHERE (SELECT count(*) FROM public.member_devices WHERE user_id = $1 AND device_id <> $2) < 8
+    ON CONFLICT (user_id, device_id) DO UPDATE SET track_id = EXCLUDED.track_id, position_ms = EXCLUDED.position_ms,
+        paused = EXCLUDED.paused, volume = EXCLUDED.volume, state_at = EXCLUDED.state_at, seen_at = EXCLUDED.seen_at
+    RETURNING 1
+), released AS (
+    UPDATE public.member_handoffs SET waits = array_remove(waits, $2)
+    WHERE user_id = $1 AND $7 AND $2 = ANY(waits) AND NOT (delivered AND destination = $2)
+), answered AS (
+    DELETE FROM public.device_commands WHERE user_id = $1 AND target_device_id = $2 AND kind = 'pause' AND $7
+)
+SELECT NOT $7 AND EXISTS (SELECT 1 FROM public.device_commands WHERE user_id = $1 AND target_device_id = $2 AND kind = 'pause'
+    AND created_at > now() - interval '30 seconds') AS stop FROM written
 "#;
 
 /// A device that says it is leaving is silent: no handoff waits on it any longer.
