@@ -33,7 +33,7 @@ The exit code is 0 when the promise holds, 1 when it breaks, and 2 when the chec
 
 ## Coverage
 
-Sync commit: `2ad464041592c324303554335ddaca235ab6b0b6`.
+Sync commit: `139c3211af8962e1162bab63edbd3ee9e879bea8`.
 
 | File | Code | Model step | Digest |
 | --- | --- | --- | --- |
@@ -44,10 +44,10 @@ Sync commit: `2ad464041592c324303554335ddaca235ab6b0b6`.
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `5c08f9067fce` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `2a7c8eb28e2d` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `7858ff0a9a30` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `83dad5cda63f` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `expire` | Pause, Evict | `c145b60ce41c` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `goOn` | Request | `c7a447ef3c56` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `8d1ca8323034` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `740a3bc3652a` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `f2d4b14d9810` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `cfc1a382744d` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `bringBack` | Request | `16a97d167e33` |
@@ -67,7 +67,7 @@ Each Rust constant is one SQL statement, so each is one step in the model. A pla
 - In the runs without "play pressed at any time", a paused device plays again only while no move is under way, and the next move either starts from that device or comes after its next sync.
 - In the runs without "a late sync", requests from one device reach the database in the order the device sent them.
 
-**Not covered:** pages from other versions, which the API pauses and refuses by itself (`BESIDE_SQL`), a start while only device sync fails (`STOP_OTHERS_SQL`), which track, position and queue move, plain Play and Pause sent to another device, the stream lease's own refusals, which the player asks about before a request, account changes, and how long a step takes.
+**Not covered:** pages from other versions, which the API pauses and refuses by itself (`BESIDE_SQL`), a start and a player while only device sync fails (`STOP_OTHERS_SQL`, `UNSYNCED_SQL`), which track, position and queue move, plain Play and Pause sent to another device, the stream lease's own refusals, which the player asks about before a request, account changes, and how long a step takes.
 
 ## Players from before the last two guards
 
