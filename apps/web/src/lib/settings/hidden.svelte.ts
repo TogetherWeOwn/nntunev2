@@ -1,9 +1,10 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient, ApiError, type HiddenArtist, type HiddenTrack } from '../api/client.js';
 import { observeAccountSession } from '../auth-fence.js';
-import type { Track } from '../player/queue.js';
+import type { RecordingId } from '../catalogue/ids.js';
+import { recordingOf, type Track } from '../player/queue.js';
 
-export type HideTarget = { recordingMbid?: string | null; artistMbid?: string | null };
+export type HideTarget = { recordingMbid?: RecordingId | null; artistMbid?: string | null };
 
 type Kind = 'track' | 'artist';
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -95,8 +96,8 @@ function createHidden() {
 		isTrackHidden: (target: HideTarget) => has(tracks, target.recordingMbid),
 		isArtistHidden: (target: HideTarget) => has(artists, target.artistMbid),
 		isBlocked: (target: HideTarget) => has(tracks, target.recordingMbid) || has(artists, target.artistMbid),
-		hideTrack: (id: string, title: string, artist: string) => change('track', id, { id: id.toLowerCase(), title, artist }),
-		unhideTrack: (id: string) => change('track', id, null),
+		hideTrack: (id: RecordingId, title: string, artist: string) => change('track', id, { id: id.toLowerCase(), title, artist }),
+		unhideTrack: (id: RecordingId) => change('track', id, null),
 		hideArtist: (id: string, name: string) => change('artist', id, { id: id.toLowerCase(), name }),
 		unhideArtist: (id: string) => change('artist', id, null)
 	};
@@ -106,12 +107,12 @@ function createHidden() {
 export const hidden = createHidden();
 
 export const isQueueTrackBlocked = (track: Track) =>
-	hidden.isBlocked({ recordingMbid: track.recordingMbid ?? track.id, artistMbid: track.artistMbid });
+	hidden.isBlocked({ recordingMbid: recordingOf(track), artistMbid: track.artistMbid });
 
 export const queueTrackMenuActions = (track: Track) =>
-	hiddenMenuActions({ recordingMbid: track.recordingMbid ?? track.id, title: track.title, artist: track.artistName ?? track.artist, artistMbid: track.artistMbid });
+	hiddenMenuActions({ recordingMbid: recordingOf(track), title: track.title, artist: track.artistName ?? track.artist, artistMbid: track.artistMbid });
 
-export function hiddenMenuActions(song: { recordingMbid?: string | null; title: string; artist?: string | null; artistMbid?: string | null }): { label: string; run: () => void }[] {
+export function hiddenMenuActions(song: { recordingMbid?: RecordingId | null; title: string; artist?: string | null; artistMbid?: string | null }): { label: string; run: () => void }[] {
 	const recordingMbid = MBID.test(song.recordingMbid ?? '') ? song.recordingMbid : null;
 	const artistMbid = MBID.test(song.artistMbid ?? '') ? song.artistMbid : null;
 	const artist = song.artist?.trim() ?? '';
