@@ -240,6 +240,80 @@ test('hiding music we don’t have hides it from Liked Songs and showing it puts
 	expect(sent).toEqual([{ kind: 'recording', mbid: songs[1]!.mbid, release_mbid: RELEASE, place: songs[1]!.place }]);
 });
 
+test('a song saved on a compilation names its own performer and keeps the compilation', async ({ page }) => {
+	await seedLibrary(page);
+	const various = { mbid: '89ad4ac3-39f7-470e-963a-56509c546377', name: 'Various Artists', join_phrase: '' };
+	const singer = { mbid: 'abcd0000-0000-4000-8000-000000000021', name: 'Rope Walk', join_phrase: ' feat. ' };
+	const guest = { mbid: 'abcd0000-0000-4000-8000-000000000022', name: 'Lantern Choir', join_phrase: '' };
+	const songs = [
+		{ mbid: 'abcd0000-0000-4000-8000-000000000031', title: 'Rope Song', place: { medium_no: 2, track_no: 5 }, artists: [singer, guest], credit: 'Rope Walk feat. Lantern Choir' },
+		{ mbid: 'abcd0000-0000-4000-8000-000000000032', title: 'Nobody’s Song', place: { medium_no: 2, track_no: 6 }, artists: [various], credit: 'Various Artists' }
+	];
+	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes(songs.map(({ mbid, place }) => (
+		{ ...likedTrack, target_id: mbid, release_mbid: RELEASE, place }
+	))) }));
+	for (const { mbid, title, place, artists, credit } of songs) {
+		await page.route(`**/v1/tracks/${mbid}?release=${RELEASE}&disc=${place.medium_no}&track=${place.track_no}`, (route) => route.fulfill({ json: {
+			mbid, title, available: true, artist: various.name, artist_mbid: various.mbid, artists, artist_credit: credit,
+			release_mbid: RELEASE, release: 'Harbor Hits', ...place
+		} }));
+	}
+	await page.goto('/library/liked');
+	const rows = page.getByRole('main').getByRole('listitem');
+	const links = (n: number) => rows.nth(n).locator('a').evaluateAll((all) => all.map((a) => [a.textContent, a.getAttribute('href')]));
+	await expect(rows).toHaveCount(2);
+	await expect(rows.nth(0)).toContainText('Rope Walk feat. Lantern Choir');
+	expect(await links(0)).toEqual([[singer.name, `/artist/${singer.mbid}`], [guest.name, `/artist/${guest.mbid}`], ['Harbor Hits', `/album/${RELEASE}`]]);
+	expect(await links(1)).toEqual([[various.name, `/artist/${various.mbid}`], ['Harbor Hits', `/album/${RELEASE}`]]);
+});
+
+test('a saved copy that is gone keeps its name and performer without borrowing another edition', async ({ page }) => {
+	await seedLibrary(page);
+	const mbid = 'abcd0000-0000-4000-8000-000000000041', unknown = 'abcd0000-0000-4000-8000-000000000099';
+	const other = 'abcd0000-0000-4000-8000-000000000042', nameless = 'abcd0000-0000-4000-8000-000000000043';
+	const singer = { mbid: 'abcd0000-0000-4000-8000-000000000021', name: 'Lantern Choir', join_phrase: '' };
+	const place = { medium_no: 2, track_no: 7 };
+	const song = { mbid, title: 'Lantern Lost', available: true, artist: singer.name, artist_mbid: singer.mbid, artists: [singer], artist_credit: singer.name, duration_ms: 180_000 };
+	const settings = { show_unavailable: true };
+	let published = false;
+	await page.route('**/v1/me/settings', (route) => route.fulfill({ json: settings }));
+	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes([mbid, nameless].map((target_id, n) => (
+		{ ...likedTrack, target_id, release_mbid: unknown, place, created_at: likedTrack.created_at - n }
+	))) }));
+	const asked: string[] = [];
+	await page.route('**/v1/tracks/*', (route) => {
+		const { pathname, search } = new URL(route.request().url());
+		asked.push(pathname.split('/').at(-1)! + search);
+		if (!pathname.endsWith(mbid) || (search && !published)) return route.fulfill({ status: 404, json: { code: 'not_found', message: 'not found', retryable: false } });
+		// The recording alone still plays, from another album that the member did not save.
+		return route.fulfill({ json: search ? { ...song, track_id: nameless.replace(/43$/, '44') }
+			: { ...song, track_id: other, release_mbid: RELEASE, release: 'Lantern Live', art_url: `/v1/releases/${RELEASE}/art`, medium_no: 1, track_no: 4 } });
+	});
+	const rows = page.getByRole('main').getByRole('listitem');
+	const play = rows.nth(0).getByRole('button', { name: /Play Lantern Lost$/ });
+	await page.goto('/library/liked');
+	await expect(rows).toHaveCount(2);
+	await expect(rows.nth(0)).toContainText('Lantern Lost');
+	await expect(rows.nth(0).getByRole('link')).toHaveText(['Lantern Choir']);
+	await expect(rows.nth(0).getByRole('link')).toHaveAttribute('href', `/artist/${singer.mbid}`);
+	await expect(rows.nth(0)).not.toContainText('Lantern Live');
+	await expect(rows.nth(0).locator('img[src*="/v1/"]')).toHaveCount(0);
+	await expect(play).toHaveCount(0);
+	await expect(rows.nth(0).getByRole('button', { name: /^Request / })).toHaveCount(0);
+	await expect(rows.nth(1)).toContainText('Unavailable track');
+	expect(asked.sort()).toEqual([mbid, nameless].flatMap((id) => [id, `${id}?release=${unknown}&disc=2&track=7`]));
+
+	settings.show_unavailable = false;
+	await page.goto('/library/liked');
+	await expect(page.getByRole('heading', { name: 'Nothing to play here yet' })).toBeVisible();
+
+	published = true;
+	await page.goto('/library/liked');
+	await expect(rows).toHaveCount(1);
+	await expect(play).toBeVisible();
+	await expect(rows.nth(0).getByRole('link')).toHaveText(['Lantern Choir']);
+});
+
 test('Liked Songs with only music we don’t have points to Settings instead of saying nothing is liked', async ({ page }) => {
 	await seedLibrary(page);
 	const missing = 'abcd0000-0000-4000-8000-000000000012';

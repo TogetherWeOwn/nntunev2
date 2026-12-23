@@ -1,5 +1,6 @@
 import type { CatalogueTrack, SavedSong } from '../catalogue/client.js';
-import { rowSelection } from './playlist-rows.js';
+import { creditFields } from '../catalogue/play.js';
+import { rowSelection, unavailable } from './playlist-rows.js';
 import { libraryArt } from './art.js';
 import { libraryItemKey, type LibraryItem } from './cache.js';
 import { trackLikeTarget } from './likes.js';
@@ -11,16 +12,21 @@ const href = (route: string, mbid: unknown) => (typeof mbid === 'string' && MBID
 
 export function rowFromCatalogue(target: string, track: CatalogueTrack, saved?: SavedSong): TrackRow {
 	const { mbid, ...selection } = rowSelection(track, saved);
-	const artistHref = href('artist', track.artist_mbid);
 	const albumHref = track.release ? href('album', track.release_mbid) : undefined;
 	return {
-		key: target, ...selection, title: track.title, artist: track.artist,
-		...(artistHref && { artistHref }), album: track.release, ...(albumHref && { albumHref }),
+		key: target, ...selection, title: track.title, ...creditFields(track),
+		album: track.release, ...(albumHref && { albumHref }),
 		artUrl: track.art_url, durationMs: track.duration_ms, likeTargetId: target, playable: track.available,
 		recordingMbid: mbid,
-		...(track.artist_mbid && { artistMbid: track.artist_mbid }),
 		unlinkable: true
 	};
+}
+
+/** A saved copy that is gone: what its recording is called, and nothing from an edition the member did not save. */
+export function goneTrack(target: string, recording?: CatalogueTrack | null): CatalogueTrack {
+	if (!recording) return unavailable(target);
+	const { title, artist, artist_mbid, artists, artist_credit, duration_ms } = recording;
+	return { ...unavailable(target), title, artist, artist_mbid, duration_ms, ...(artists && { artists }), ...(artist_credit && { artist_credit }) };
 }
 
 // A private row plays by copy ID. An ordinary multi-song row already names

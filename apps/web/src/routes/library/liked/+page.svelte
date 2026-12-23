@@ -6,13 +6,13 @@
 	import { readTracks, songKey, type CatalogueTrack, type SavedSong } from '#lib/catalogue/client.js';
 	import RequestButton from '#lib/catalogue/RequestButton.svelte';
 	import { shuffled } from '#lib/catalogue/play.js';
-	import { rowFromCatalogue, rowsFromLibrary } from '#lib/library/library-rows.js';
+	import { goneTrack, rowFromCatalogue, rowsFromLibrary } from '#lib/library/library-rows.js';
 	import { createLibraryListing } from '#lib/library/listing.svelte.js';
 	import type { LibraryLike } from '#lib/library/likes.js';
 	import MoveFavorites from '#lib/library/MoveFavorites.svelte';
 	import { addRowsToQueue, copyRowLink, playRows } from '#lib/library/play-rows.js';
 	import { playlistFromLiked } from '#lib/library/playlist-menu.js';
-	import { savedSongs, unavailable } from '#lib/library/playlist-rows.js';
+	import { savedSongs } from '#lib/library/playlist-rows.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { currentTrack } from '#lib/player/queue.js';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
@@ -50,7 +50,13 @@
 		if (!owner || !wanted.length) return;
 		const controller = new AbortController();
 		const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-		void readTracks(client, wanted, controller.signal, cache).then(() => false, () => true).then(async (failed) => {
+		const read = async () => {
+			await readTracks(client, wanted, controller.signal, cache);
+			// An edition with no copy left may be one the catalogue does not list. Its recording still has a name.
+			const gone = wanted.filter((song) => cache.get(songKey(song)) === null);
+			await readTracks(client, gone.map((song) => song.mbid), controller.signal, cache);
+		};
+		void read().then(() => false, () => true).then(async (failed) => {
 			await catalogueVisibility.playableOnly();
 			if (controller.signal.aborted) return;
 			found = new Map(cache);
@@ -62,7 +68,7 @@
 	const liked = $derived(songs.flatMap((like): TrackRow[] => {
 		const song = saved(like);
 		const result = found.get(songKey(song));
-		const track = result === null && like.release ? unavailable(like.targetId) : result;
+		const track = result === null && like.release ? goneTrack(like.targetId, found.get(like.targetId)) : result;
 		const row = (like.release ? undefined : listed.get(like.targetId)) ?? (track ? rowFromCatalogue(like.targetId, track, song) : undefined);
 		if (!row || likes?.controlsForTarget(like.targetId)?.liked === false) return [];
 		return [{ ...row, key: `${row.key}:${like.targetId}`, addedAt: like.createdAt > 1e11 ? like.createdAt / 1000 : like.createdAt }];
