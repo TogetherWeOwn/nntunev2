@@ -3245,12 +3245,13 @@ test.each([false, true])('a lost reply that carried the pause still leaves only 
 	expect([computer, phone].map((d) => d.requests().filter((r) => !r.play_id).length)).toEqual([1, 1]);
 });
 
-test.each([[false, 'both'], [true, 'both'], [false, 'only heard'], [true, 'only heard'], [false, 'neither']])('a pause that reaches the API after the member resumed and moved starts nothing beside it (back %s, API with heard and visit: %s)', async (back, knows) => {
+test.each([[false, 'both', 0], [true, 'both', 0], [false, 'only heard', 0], [false, 'only heard, and the page was away', 1], [false, 'neither', 2]])('a pause that reaches the API after the member resumed and moved starts nothing beside it (back %s, API with heard and visit: %s)', async (back, knows, refused) => {
 	const rig = owned();
 	const { computer, phone, step, server, until, seen } = rig;
 	const [from, to] = back ? [phone, computer] : [computer, phone];
 	const hears = server.hears = knows !== 'neither';
 	server.counts = knows === 'both';
+	if (knows.endsWith('away')) for (const event of ['pagehide', 'pageshow']) from.window.dispatchEvent(new Event(event));
 	await playing(from, 0, 10);
 	await until(() => to.connect.remote?.device_id === from.id);
 	const handle = server.handle.bind(server);
@@ -3279,8 +3280,8 @@ test.each([[false, 'both'], [true, 'both'], [false, 'only heard'], [true, 'only 
 	// An API from before the field cannot tell this pause from an answer. The first device then stops with its next sync.
 	if (hears) expect(seen.both).toBe(0);
 	else expect(seen.both * 50).toBeLessThanOrEqual(2_000);
-	// Each page has each unknown field refused once, and then no sync carries it.
-	expect(server.refused).toBe({ both: 0, 'only heard': 2, neither: 4 }[knows]);
+	// A field that the API does not know is refused once on each page, and then no sync carries it.
+	expect(server.refused).toBe(refused);
 	expect(to.ids()).toEqual(QUEUE.map(({ id }) => id));
 	expect(from.requests().concat(to.requests()).filter((r) => !r.play_id)).toHaveLength(2);
 });

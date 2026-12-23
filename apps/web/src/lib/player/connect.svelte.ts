@@ -227,8 +227,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	// How often this page has signed off. A sign-off can arrive long after the browser has brought the page back, so it names
 	// the visit that it ends, and all that the page says later belongs to the next one.
 	let visit = 0;
-	// The visit in which the API refused that number, as one from before it does.
-	let uncounted: number | undefined;
+	// The visit whose number no sync carries: the first, which the API assumes, or one in which it refused the number, as an
+	// API from before it does.
+	let uncounted = 0;
 	// It has signed off, and the API has not answered it since.
 	let returned = false;
 	// Syncs in a row that got no answer.
