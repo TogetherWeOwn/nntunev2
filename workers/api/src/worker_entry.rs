@@ -8378,6 +8378,7 @@ impl Store for PgStore {
             catalogue::VARIOUS_ARTISTS_MBID,
             lyrics::{Lookup, Signature},
             lyrics_store,
+            private_catalogue_playable::{published_track, PublishedTrack},
         };
         Self::bounded(
             async {
@@ -8386,23 +8387,19 @@ impl Store for PgStore {
                     .env
                     .as_ref()
                     .and_then(private_browser_worker::Settings::load);
-                let private = match policy.zip(settings) {
+                let published: Option<PublishedTrack> = match policy.zip(settings) {
                     Some((policy, settings)) => {
                         let scope = settings.scope().publication;
-                        crate::private_library::shared_entry(&*db, user_id, policy, scope, id)
-                            .await?
+                        published_track(&*db, user_id, policy, scope, id).await?
                     }
                     None => None,
                 };
-                let key_id = private
-                    .as_ref()
-                    .map_or(id, |entry| entry.id.as_str())
-                    .to_owned();
-                let track = if let Some(entry) = private {
-                    let pair = entry
-                        .release_mbid
-                        .zip(entry.recording_mbids.into_iter().next());
-                    match pair.filter(|_| self.mirror_binding == MirrorBinding::Configured) {
+                let key_id = published.as_ref().map_or(id, PublishedTrack::id).to_owned();
+                let track = if let Some(published) = published {
+                    match published
+                        .pair()
+                        .filter(|_| self.mirror_binding == MirrorBinding::Configured)
+                    {
                         Some(pair) => self
                             .mirror_track_page(&[pair], None, 1)
                             .await?
@@ -8410,7 +8407,7 @@ impl Store for PgStore {
                             .into_iter()
                             .next()
                             .map(|mut row| {
-                                row.duration_ms = entry.duration_ms;
+                                row.duration_ms = published.duration_ms();
                                 row
                             }),
                         None => None,
