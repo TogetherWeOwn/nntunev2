@@ -46,10 +46,13 @@ export function ownerInDoubt(session = browserStorage('session')): boolean {
 	try { return browserStorage('local')?.getItem(AUTH_GENERATION_KEY) !== generation || (!!tab && tab !== binding); } catch { return true; }
 }
 
-export function libraryContextKey(session: SnapshotStorage | null, base: string): string | null {
-	const context = ownerInDoubt(session) ? null : libraryContext(session);
+/** The key to clear something under. That must work whoever's it is, so it ignores doubt about the owner. */
+export function storedContextKey(session: SnapshotStorage | null, base: string): string | null {
+	const context = libraryContext(session);
 	return context ? `${base}.${context}` : null;
 }
+
+export const libraryContextKey = (session: SnapshotStorage | null, base: string) => ownerInDoubt(session) ? null : storedContextKey(session, base);
 
 export function scopeLibraryStorage(session: SnapshotStorage | null, owner?: AccountSession): SnapshotStorage | null {
 	const context = libraryContext(session);
@@ -254,7 +257,7 @@ export function saveSnapshot(
 }
 
 export function clearLibraryQueue(storage: SnapshotStorage | null): void {
-	const key = libraryContextKey(storage, LIBRARY_QUEUE_KEY);
+	const key = storedContextKey(storage, LIBRARY_QUEUE_KEY);
 	try { if (key) storage?.removeItem(key); } catch {}
 }
 
@@ -322,7 +325,7 @@ function clearFavoritesKeys(storage: SnapshotStorage | null, context: string | n
 }
 
 /** Every tab stores these under its own name, and a closed tab cannot clear them. */
-const TAB_KEYS = [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY];
+const TAB_KEYS = [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_FAVORITES_KEY];
 
 function clearAccountKeys(storage: SnapshotStorage | null): void {
 	if (!storage) return;
