@@ -761,6 +761,17 @@ jobs:
           psql "$base/nntune_ci" -X -v ON_ERROR_STOP=1 \
             -c 'DROP DATABASE nntunev2_production' \
             -c 'DROP ROLE nntune_launch_runtime, publication_fixture_bystander, publication_fixture_column_only'
+      - name: Install the packed mirror's PostgreSQL extension
+        if: matrix.leg == 'schema'
+        env:
+          POSTGRES_CONTAINER: ${{ steps.postgres.outputs.container }}
+        run: |
+          docker exec --user root "$POSTGRES_CONTAINER" bash -ec '
+            apt-get update -qq
+            cd /tmp
+            apt-get download postgresql-18-roaringbitmap
+            dpkg-deb -x postgresql-18-roaringbitmap_*.deb /
+          '
       - name: Plan the API's SQL as the production runtime role
         if: matrix.leg == 'schema'
         run: |
