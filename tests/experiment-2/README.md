@@ -2,7 +2,7 @@
 
 **Verdict: missed.** A jump fetches 1.39 MB today, on CD audio with an even bitrate. The target of 100 times less can't be reached without playback that stops after every jump. The best design found here fetches 68 KB, 20 times less, and never stops at 20 Mbps. It is a prototype in this folder. No product code changes.
 
-Every jump in both versions landed on audio that matches an independent decode, sample for sample.
+All 240 single jumps landed on audio that matches an independent decode, sample for sample. So did the quick jumps and drags, except one of today's quick jumps that played nothing before the next jump.
 
 ## Results
 
