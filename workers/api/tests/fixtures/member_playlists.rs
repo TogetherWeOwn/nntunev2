@@ -67,3 +67,31 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
     let routed = crate::worker_entry::route_path(worker::Method::Get, "/v1/search/playlists".into(), url);
     assert_eq!(routed, "/v1/search/playlists?q=chill");
 }
+
+#[test]
+fn a_playlist_import_reaches_the_store_only_for_the_sign_in_it_names() {
+    let h = harness();
+    seed_user(&h, "alice", "alice@example.com");
+    seed_user(&h, "bob", "bob@example.com");
+    let [earlier, alice, bob] = ["alice@example.com", "alice@example.com", "bob@example.com"].map(|email| magic_login(&h, email));
+    let import = |cookie: &str, binding: Option<serde_json::Value>| {
+        let mut body = serde_json::json!({"playlists": [{"local_id": "old", "name": "Old", "track_mbids": []}]});
+        if let Some(binding) = binding {
+            body["session_binding"] = binding;
+        }
+        let resp = h.call_full("POST", "/v1/me/playlists/import", Some(body.to_string()), Some(cookie.into()), Some(ORIGIN));
+        (resp.status, resp.body)
+    };
+    let of = |cookie: &str| Some(current_likes_binding(&h, cookie).into());
+    // The fake has no store for playlists, so 503 means that the request got there.
+    assert_eq!(import(&alice, of(&alice)).0, 503);
+    assert_eq!(import(&bob, of(&bob)).0, 503);
+    let refused = (412, r#"{"error":"session binding mismatch"}"#.to_string());
+    for binding in [of(&alice), of(&earlier), Some("".into()), Some("nope".into())] {
+        assert_eq!(import(&bob, binding), refused);
+    }
+    assert_eq!(import(&alice, of(&earlier)), refused, "an earlier sign-in of the same member");
+    assert_eq!(import(&alice, Some(1.into())).0, 422);
+    // A page from before this names no sign-in.
+    assert_eq!(import(&alice, None).0, 503);
+}

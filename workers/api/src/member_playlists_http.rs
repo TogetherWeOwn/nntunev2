@@ -52,6 +52,9 @@ struct TracksBody {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImportBody {
+    /// The sign-in whose playlists these are. The browser can have the cookie of another one by the time it sends them.
+    /// It is in the body and not in a header, because an API that does not know it then refuses the request.
+    session_binding: Option<String>,
     playlists: Vec<ImportItem>,
 }
 
@@ -139,7 +142,11 @@ fn track_list(req: &Request) -> Result<Vec<String>, Response> {
     lower_mbids(body.track_mbids).ok_or_else(|| validation_failed("invalid track_mbids"))
 }
 
-fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Command<'a>), Response> {
+fn command<'a>(
+    req: &'a Request,
+    route: PlaylistRoute<'a>,
+    claims: &SessionClaims,
+) -> Result<(u16, Command<'a>), Response> {
     use PlaylistRoute::*;
     Ok(match (req.method.as_str(), route) {
         ("GET", Playlists) => (200, Command::List),
@@ -169,6 +176,9 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
         }
         ("POST", Import) => {
             let body: ImportBody = json_body(req)?;
+            if let Some(binding) = &body.session_binding {
+                require_session_binding(claims, Some(binding))?;
+            }
             let items: Option<Vec<_>> = body.playlists.into_iter().map(import_item).collect();
             match items.filter(|items| items.len() <= MAX_IMPORT) {
                 Some(items) => (200, Command::Import(items)),
@@ -277,7 +287,7 @@ where
             _ => not_found(),
         };
     }
-    let (status, command) = match command(req, route) {
+    let (status, command) = match command(req, route, &claims) {
         Ok(found) => found,
         Err(resp) => return resp,
     };
