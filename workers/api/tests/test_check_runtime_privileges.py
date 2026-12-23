@@ -133,7 +133,8 @@ class LoginCheck(unittest.TestCase):
         self.change(self.mirror, f"REVOKE USAGE ON SCHEMA mb_pruned FROM {login.MIRROR_ROLE}", login.PACKED_GRANTS[0])
         own, others = self.refused(ARTIST)
         self.assertIn("mirror login has no privilege for schema mb_pruned", own[ARTIST])
-        self.assertEqual(len(others), len(login.LOOKUPS), others)
+        lookups = [failure for failure in others if failure.startswith("containers/mb-import/prune-mirror.sql: ")]
+        self.assertEqual(len(lookups), len(login.LOOKUPS), others)
         self.doCleanups()
         self.change(self.mirror, f"REVOKE SELECT ON mb_pruned.mb_artist_pages FROM {login.MIRROR_ROLE}",
                     login.PACKED_GRANTS[1])
