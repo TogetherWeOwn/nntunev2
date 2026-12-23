@@ -254,6 +254,8 @@ jobs:
         run: python3 scripts/test_genre_root_coverage.py
       - name: Test the public edge TTFB probe offline
         run: python3 scripts/test_public_edge_ttfb.py
+      - name: Test the Boat kit offline
+        run: python3 scripts/test_boat_kit.py
       - name: Test bounded process-group cleanup
         run: python3 workers/api/tests/test_process_group.py
 

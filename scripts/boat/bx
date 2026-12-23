@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Drive one Boat sandbox from this computer. Every action exits non-zero when it fails.
+
+bx BOX put LOCAL REMOTE     copy a file to the sandbox
+bx BOX get REMOTE LOCAL     copy a file from the sandbox
+bx BOX sh 'command'         run a command of up to 30 seconds, exit with its code
+bx BOX bg NAME 'command'    start a detached job that writes NAME.log and NAME.rc
+bx BOX wait NAME SECONDS    exit with the job's code, or 124 if it has not finished"""
+import json
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def boat(*args, timeout=280):
+    try:
+        r = subprocess.run(['boat', *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return f'boat {args[0]} did not answer in {timeout} s\n', 124
+    return r.stdout + r.stderr, r.returncode
+
+
+def sh(box, command):
+    out, code = boat('exec', '--no-update', box, '--', command, timeout=60)
+    for line in reversed(out.splitlines()):
+        try:
+            result = json.loads(line)
+        except ValueError:
+            continue
+        if 'stdout' in result:
+            return result['stdout'] + result['stderr'], code
+    return out, code
+
+
+def copy(source, destination):
+    out, code = boat('scp', '--no-update', source, destination)
+    return (out if code else 'ok\n'), code
+
+
+def start(box, name, command):
+    with tempfile.NamedTemporaryFile('w', prefix=f'bx-{box}-', suffix='.sh') as job:
+        job.write(command + '\n')
+        job.flush()
+        out, code = copy(job.name, f'{box}:.job-{name}.sh')
+    if code:
+        return out, code
+    return sh(box, f'cd $HOME && rm -f {name}.rc && (setsid nohup bash -c "bash .job-{name}.sh > {name}.log 2>&1; '
+                   f'echo \\$? > {name}.rc" >/dev/null 2>&1 &) && echo started')
+
+
+def wait(box, name, seconds):
+    end = time.monotonic() + int(seconds)
+    while True:
+        out, _ = sh(box, f'cat {name}.rc')
+        if out.strip().isdigit():
+            return f'rc {out.strip()}\n', int(out)
+        if time.monotonic() >= end:
+            return f'not finished after {seconds} s\n{sh(box, f"tail -c 300 {name}.log")[0]}\n', 124
+        time.sleep(2)
+
+
+ACTIONS = {
+    'put': (2, lambda box, local, remote: copy(local, f'{box}:{remote}')),
+    'get': (2, lambda box, remote, local: copy(f'{box}:{remote}', local)),
+    'sh': (1, sh),
+    'bg': (2, start),
+    'wait': (2, wait),
+}
+
+if __name__ == '__main__':
+    box, action, *args = sys.argv[1:] if len(sys.argv) > 2 else ('', '')
+    count, run = ACTIONS.get(action, (-1, None))
+    if len(args) != count:
+        sys.exit(__doc__)
+    out, code = run(box, *args)
+    print(out, end='')
+    sys.exit(code)
