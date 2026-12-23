@@ -256,8 +256,70 @@ configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
 `"1"`, then reads the Worker secrets `MUSIC_SOURCE_BASE_URL` and
 `MUSIC_SOURCE_API_KEY`, never logging either. No caller uses it yet.
 
-Production arms it only when the repository variable
+Production arms it only when the `production` Environment variable
 `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy
-adds the var and both secrets from the `production` Environment, or fails.
-Switch-off: unset the variable and redeploy, then revoke the key at the
-source and delete both Worker secrets, which survive deploys.
+adds the var and both secrets from the same Environment, or fails.
+Only a set `false` switches it off again. That deploy removes the cron, the
+catalogue writer binding and the vars `REQUEST_FULFILMENT_ENABLED`,
+`REQUEST_FULFILMENT_SOURCE_AUDIO`, `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. The music-P1 fixture shares the writer and
+`REQUEST_FULFILMENT_SOURCE_AUDIO`, so both stay while it is on. While
+fulfilment is live, `ci/production_worker_state.py` fails the deploy, and
+fulfilment stays on, when the switch arrives empty, when the config is only
+partly off, or when any other live var would go.
+
+Keep the variable in the Environment only. GitHub
+[takes the Environment's copy](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#configuration-variable-precedence)
+over a repository copy, and a repository copy over an organization one. So a
+repository `false` does nothing while the Environment says `true`, and deleting
+the Environment's copy hands the switch to the next copy down. With no copy
+left the switch arrives empty, so the deploy fails while fulfilment is live.
+
+### Switching fulfilment off
+
+1. Check that only the Environment has the switch. This prints a count for each
+   level and no values:
+
+   ```bash
+   for level in environments/production/variables actions/variables actions/organization-variables; do
+     if names=$(gh api --paginate "repos/TogetherWeOwn/nntunev2/$level" --jq '.variables[].name'); then
+       echo "$level $(grep -cx REQUEST_FULFILMENT_PRODUCTION_ENABLED <<<"$names")"
+     else
+       echo "$level unreadable"
+     fi
+   done
+   ```
+
+   The counts must be `1`, `0` and `0`, in that order. On any other answer,
+   stop until the owner has said which copy is meant and only the Environment
+   has one.
+2. Set it to `false` and redeploy `main`. Without `--env production` this
+   writes a repository copy and fulfilment stays on:
+
+   ```bash
+   gh variable set REQUEST_FULFILMENT_PRODUCTION_ENABLED --repo TogetherWeOwn/nntunev2 \
+     --env production --body false
+   ```
+
+   The first deploy after the change logs
+   `Request fulfilment goes off with this deploy`. If it fails, or no deploy
+   since the change logged that line, treat fulfilment as still on.
+3. Verify it stopped. `https://nntune.com/healthz` reports the redeployed
+   commit, and a signed-out `GET https://nntune.com/v1/me/track-requests`
+   answers 404, not 401. Then run this block twice on the app primary with app
+   reader access, at least 10 minutes apart. `running` must be `0` both times
+   and `steps` must not change. A tick that began before the deploy counts as
+   running until it ends, or for 15 minutes if it was cut off.
+
+   ```sql
+   SELECT (SELECT count(*) FROM public.fulfilment_run_locks
+            WHERE name = 'popular_feed' AND expires_at > extract(epoch FROM now())) AS running,
+          (SELECT coalesce(sum(version), 0) FROM public.fulfilment_jobs) AS steps;
+   ```
+
+Requests, jobs, database rights and Worker secrets all stay, and request routes
+answer 404. A fetch already running at the source is not cancelled. To resume,
+repeat step 1, set the same variable to `true` and redeploy: each job carries on
+from the source job it recorded. To remove fulfilment for good, leave the
+variable at `false`, then revoke the key at the source and delete both Worker
+secrets, which survive deploys.

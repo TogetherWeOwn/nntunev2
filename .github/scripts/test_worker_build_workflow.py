@@ -194,8 +194,11 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
     def test_production_web_observability_runs_after_read_only_gates_and_blocks_upload(self):
         import yaml
 
-        steps = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())[
-            "jobs"]["deploy"]["steps"]
+        deploy = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())["jobs"]["deploy"]
+        # A default here would make a deleted variable look like a requested shutdown.
+        self.assertEqual(deploy["env"]["REQUEST_FULFILMENT_PRODUCTION_ENABLED"],
+                         "${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED }}")
+        steps = deploy["steps"]
         names = [step.get("name") for step in steps]
         at = {name: names.index(name) for name in (
             "Hold the API's Hyperdrive pool below its login limit",
