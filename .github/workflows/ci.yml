@@ -951,7 +951,7 @@ jobs:
               done
               test "$(sed -n 4p /input/script)" = '\''if [ "$#" -ne 0 ] || [ "${DATABASE_URL+x}" = x ]; then'\''
               sed "4,7d" /input/script > /tmp/mutant
-              if env DATABASE_URL=invalid bash /tmp/mutant; then exit 1; fi
+              if env DATABASE_URL=invalid bash /tmp/mutant 2>/tmp/error; then exit 1; fi
               test -e /tmp/docker-called
             '
       - name: Verify independently migrated app/mirror stores
