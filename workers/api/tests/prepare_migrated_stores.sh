@@ -20,10 +20,11 @@ cleanup() {
 trap cleanup EXIT
 
 docker_clean() { env -i PATH=/usr/bin:/bin /usr/bin/docker "$@"; }
+image="$(env -i PATH=/usr/bin:/bin bash "$root/.github/scripts/ci_image.sh" pull \
+  public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336)"
 docker_clean run -d --cidfile "$tmp/container-id" \
   -e POSTGRES_PASSWORD=ci-throwaway -e POSTGRES_DB=nntune_ci \
-  -p 127.0.0.1::5432 \
-  public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336 >/dev/null
+  -p 127.0.0.1::5432 "$image" >/dev/null
 id="$(<"$tmp/container-id")"
 [[ "$id" =~ ^[0-9a-f]{64}$ ]]
 for _ in {1..60}; do

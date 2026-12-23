@@ -64,6 +64,21 @@ for (const { file, text } of workflows) {
     }
   });
 
+  test(`${file}: every image pull can fall back to another registry`, () => {
+    for (const [name, block] of Object.entries(jobs(text))) {
+      assert.doesNotMatch(
+        header(block),
+        /^ {4}services:/m,
+        `${name}: a service image has one registry, and its rate limit fails the job. Start PostgreSQL with ./.github/actions/postgres`,
+      );
+      for (const line of block.split("\n")) {
+        const pulls = /\bdocker (?:buildx )?(?:build|pull)\b|\b(?:public\.ecr\.aws|(?:mirror\.)?gcr\.io|docker\.io|ghcr\.io|quay\.io)\/|^\s*docker run .*@sha256:/;
+        if (/^ {10}image: public\.ecr\.aws\//.test(line)) continue; // the input of ./.github/actions/postgres
+        assert.doesNotMatch(line, pulls, `${name}: pull and build images with .github/scripts/ci_image.sh`);
+      }
+    }
+  });
+
   if (/^\s*pull_request_target:/m.test(text)) {
     test(`${file}: pull_request_target never checks out the pull request's code`, () => {
       assert.doesNotMatch(

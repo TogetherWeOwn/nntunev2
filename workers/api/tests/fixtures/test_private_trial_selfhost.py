@@ -85,7 +85,9 @@ class Disposable:
         service = expected["services"][SERVICE]
         if not re.fullmatch(r"postgres@sha256:[0-9a-f]{64}", service["image"]):
             raise AssertionError("shared PostgreSQL image is not a digest-pinned official image")
-        service["image"] = ECR_PUBLIC + service["image"]
+        service["image"] = subprocess.check_output(
+            ["bash", str(ROOT / ".github/scripts/ci_image.sh"), "pull", ECR_PUBLIC + service["image"]],
+            text=True, timeout=600).strip()
         override = self.path / "image.json"
         override.write_text(json.dumps({"services": {SERVICE: {"image": service["image"]}}}), encoding="ascii")
         self.command += ["-f", str(override)]

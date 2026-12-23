@@ -1,0 +1,46 @@
+name: Start disposable PostgreSQL
+description: Start a pinned PostgreSQL container, from another registry when the first one refuses the pull.
+inputs:
+  image:
+    description: Pinned image reference.
+    default: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+  database:
+    description: Database to create.
+    default: nntune_ci
+  password:
+    description: Password for the postgres role. Every connection is trusted when empty.
+    default: ci-throwaway
+  publish:
+    description: Published port, as docker run -p takes it.
+    default: '5432:5432'
+outputs:
+  container:
+    description: Full container id.
+    value: ${{ steps.start.outputs.container }}
+  image:
+    description: The image reference the container runs.
+    value: ${{ steps.start.outputs.image }}
+runs:
+  using: composite
+  steps:
+    - id: start
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        DATABASE: ${{ inputs.database }}
+        PASSWORD: ${{ inputs.password }}
+        PUBLISH: ${{ inputs.publish }}
+      run: |
+        auth=(-e "POSTGRES_PASSWORD=$PASSWORD")
+        [ -n "$PASSWORD" ] || auth=(-e POSTGRES_HOST_AUTH_METHOD=trust)
+        image="$(bash .github/scripts/ci_image.sh pull "$IMAGE")"
+        docker rm -f nntune-ci-postgres >/dev/null 2>&1 || true
+        container="$(docker run -d --name nntune-ci-postgres -e "POSTGRES_DB=$DATABASE" "${auth[@]}" -p "$PUBLISH" "$image")"
+        printf 'container=%s\nimage=%s\n' "$container" "$image" >> "$GITHUB_OUTPUT"
+        for _ in {1..60}; do
+          # The init server only has a socket, so an answer over TCP is the final server.
+          if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres -d "$DATABASE" >/dev/null 2>&1; then exit 0; fi
+          sleep 1
+        done
+        docker logs "$container"
+        exit 1

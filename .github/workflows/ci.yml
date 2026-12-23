@@ -405,7 +405,8 @@ jobs:
 
   billing-pool-fixture:
     name: billing-pool-fixture
-    permissions: {}
+    permissions:
+      contents: read
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
@@ -416,20 +417,14 @@ jobs:
         583297e37a73120caec231658d793d3eed3196fa7c18504449df923af44efad26f02aa2e4d1a535f15b35fde3820b773cd08d0fbab60512ae75f7f6fb9cdc25f pool/main/o/openssl/openssl-provider-legacy_4.0.3-1ubuntu1_amd64.deb
         2e4203c7b5e55051daf3ee67a15ac4fa68197025f0433276a3a36204a07a764274b04b9700cc0fcfab7baa79e93d0e7aec6a77377f4a111a430bf671e4a17285 pool/main/c/c-ares/libcares2_1.34.9-1_amd64.deb
         09e13a10c6753d0d4fb897b7048cd45938cb2686bd66e349a59a50e3e29b0825c4237fca4c311c91d7ea7bc750b1db3ef9bc69413535a3f25dd22d4e2b1824f2 pool/main/libe/libevent/libevent-2.1-7t64_2.1.13-stable-1build1_amd64.deb
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
-        env:
-          POSTGRES_PASSWORD: ci-throwaway
-          POSTGRES_DB: nntune_ci
-        ports:
-          - 127.0.0.1:5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d nntune_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/postgres
+        id: postgres
+        with:
+          publish: 127.0.0.1:5432:5432
       - name: Key the pooler package cache
         id: pooler-key
         run: |
@@ -536,23 +531,12 @@ jobs:
     name: api
     runs-on: &boat-runner ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 15
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
-        env:
-          POSTGRES_PASSWORD: ci-throwaway
-          POSTGRES_DB: nntune_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d nntune_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/postgres
+        id: postgres
       - name: Exercise paid invite staging runner on disposable loopback
         run: python3 -B .github/scripts/test_paid_invite_acceptance.py -v
       - name: Rehearse paid invite clock readback on disposable loopback
@@ -678,23 +662,12 @@ jobs:
         leg: [schema, retry]
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
-        env:
-          POSTGRES_PASSWORD: ci-throwaway
-          POSTGRES_DB: nntune_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d nntune_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/postgres
+        id: postgres
       - name: Verify the runner PostgreSQL client
         run: psql --version
       - name: Assert PostgreSQL server major is 18
@@ -800,7 +773,7 @@ jobs:
         if: matrix.leg == 'schema'
         run: python3 workers/api/tests/fixtures/private_trial_role_lifecycle.py --disposable-port 5432
         env:
-          TRIAL_FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+          TRIAL_FIXTURE_CONTAINER: ${{ steps.postgres.outputs.container }}
       - name: Qualify the dormant stock PostgreSQL trial target
         if: matrix.leg == 'schema'
         run: python3 -B workers/api/tests/fixtures/test_private_trial_selfhost.py --pull missing --ecr-public
@@ -955,11 +928,14 @@ jobs:
           python3 workers/api/tests/run_postgres_tests.py worker_entry::billing_store_postgres_test::
       - name: Reject externally supplied store targets
         if: matrix.leg == 'retry'
+        env:
+          POSTGRES_IMAGE: ${{ steps.postgres.outputs.image }}
         run: |
           set -euo pipefail
           docker run --rm --network none \
             -v "$PWD/workers/api/tests/prepare_migrated_stores.sh:/input/script:ro" \
-            --entrypoint bash public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336 -c '
+            -v "$PWD/.github/scripts/ci_image.sh:/.github/scripts/ci_image.sh:ro" \
+            --entrypoint bash "$POSTGRES_IMAGE" -c '
               set -euo pipefail
               printf "#!/bin/bash\ntouch /tmp/docker-called\nexit 42\n" > /usr/bin/docker
               chmod +x /usr/bin/docker
@@ -1096,7 +1072,7 @@ jobs:
       - name: Run repair runtime-user pin self-test
         run: bash containers/repair/tests/test_runtime_user.sh --self-test
       - name: Build repair image from clean checkout
-        run: docker build -f containers/repair/Dockerfile -t nntune-repair:ci .
+        run: bash .github/scripts/ci_image.sh build containers/repair/Dockerfile nntune-repair:ci
       - name: Smoke the shipped server and pinned par2 binary
         run: |
           trap 'docker rm -f repair-smoke >/dev/null 2>&1 || true' EXIT
@@ -1150,7 +1126,7 @@ jobs:
       - name: Run transcode determinism oracle tests
         run: python3 -I containers/transcode/tests/test_determinism_oracle.py
       - name: Build transcode image from clean checkout
-        run: docker build -f containers/transcode/Dockerfile -t nntune-transcode:ci .
+        run: bash .github/scripts/ci_image.sh build containers/transcode/Dockerfile nntune-transcode:ci
       - name: Smoke the shipped server and pinned ffmpeg binary
         run: |
           docker run -d --name transcode-smoke -p 18082:8080 nntune-transcode:ci
@@ -1173,25 +1149,20 @@ jobs:
     name: mb-import integration
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:18-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: nntune_mb_import_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/postgres
+        id: postgres
+        with:
+          image: public.ecr.aws/docker/library/postgres:18-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f
+          database: nntune_mb_import_ci
+          password: ''
       - name: Pin validator build uses --locked
         run: grep -q '^RUN cargo build --locked --release -p mb-import-validate' containers/mb-import/Dockerfile
       - name: Build importer image from clean checkout
-        run: docker build -f containers/mb-import/Dockerfile -t mb-import:ci .
+        run: bash .github/scripts/ci_image.sh build containers/mb-import/Dockerfile mb-import:ci
       - name: Smoke-test default CMD as the runtime user
         run: set -o pipefail; docker run --rm mb-import:ci | grep -q '^Usage:'
       - name: Apply mirror migrations
@@ -1230,7 +1201,7 @@ jobs:
           PGHOST: localhost
           PGPORT: '5432'
           PGUSER: postgres
-          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          POSTGRES_CONTAINER: ${{ steps.postgres.outputs.container }}
         run: |
           docker exec --user root "$POSTGRES_CONTAINER" bash -ec '
             apt-get update -qq
@@ -1780,23 +1751,13 @@ jobs:
       SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
     permissions:
       contents: read
-    services:
-      postgres:
-        image: ${{ contains(fromJSON('["bundles","s3","boundary","trial"]'), matrix.leg) && 'public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336' || '' }}
-        env:
-          POSTGRES_PASSWORD: ci-throwaway
-          POSTGRES_DB: nntune_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d nntune_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/postgres
+        id: postgres
+        if: matrix.leg != 'ledger'
       - name: Test canonical tool preparation and workflow boundaries
         if: matrix.leg == 'bundles'
         run: |
@@ -2077,7 +2038,7 @@ jobs:
         if: matrix.leg == 'trial'
         env:
           PRIVATE_TRIAL_CLEANUP_BUNDLE: ${{ runner.temp }}/trial-cleanup-fixture
-          CLEANUP_FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
+          CLEANUP_FIXTURE_POSTGRES: ${{ steps.postgres.outputs.container }}
         run: |
           set -euo pipefail
           cert="$RUNNER_TEMP/s3-fixture/loopback.crt"
