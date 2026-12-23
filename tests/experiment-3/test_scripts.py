@@ -181,6 +181,29 @@ class Replay(Case):
         done = run(HERE / "replay.sh", "build", self.dir, "new", "HEAD", PATH=path)
         self.assertEqual(done.returncode, 0, done.said)
         self.assertTrue((self.dir / "new").exists())
+        self.assertFalse((self.dir / "src").exists())
+
+    def refused(self, name, *more):
+        """A build with this name fails before it starts Cargo or changes a file."""
+        top = Path(tempfile.mkdtemp(dir=self.dir))
+        paths = [top / path for path in ("work/new/proof.txt", "work/notes", "other/proof.txt", *more)]
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("proof")
+        (top / "work/link").symlink_to("../other")
+        before = sorted(top.rglob("*"))
+        self.version("cargo", f"touch '{top}/started'; exit 101")
+        done = run(HERE / "replay.sh", "build", top / "work", name, "HEAD", PATH=f"{self.dir}:{os.environ['PATH']}")
+        self.assertNotEqual(done.returncode, 0, done.said)
+        self.assertTrue(sorted(top.rglob("*")) == before, done.said)
+        self.assertEqual({path.read_text() for path in paths}, {"proof"})
+
+    def test_a_build_erases_nothing_it_did_not_make(self):
+        for name in "new", "new/", "notes", "link", "", ".", "..", "../other", "a/b", "-n", "new.1.tsv", "src", "target", "queries":
+            with self.subTest(name):
+                self.refused(name)
+        with self.subTest("a src folder is already there"):
+            self.refused("fresh", "work/src/proof.txt")
 
     def test_an_unknown_command_fails(self):
         self.assertNotEqual(run(HERE / "replay.sh", "case", self.dir, "base").returncode, 0)
