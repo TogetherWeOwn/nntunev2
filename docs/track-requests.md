@@ -88,8 +88,9 @@ ended or not, was this member's. A browser asks this before it keeps an old play
 that never reached the server.
 
 `POST /v1/me/playlists/import` takes the binding as `session_binding` in its body,
-next to `playlists`. A binding of another session answers `412` and stores nothing.
-Without one it stores the playlists for whoever is signed in.
+next to `playlists`. A missing binding, or one of another session, answers `412` and
+stores nothing. A page from before this sends none, so release this only when the web
+app that sends it is out. To go back, first take back this requirement, then the web app.
 
 | Route | Purpose |
 |---|---|

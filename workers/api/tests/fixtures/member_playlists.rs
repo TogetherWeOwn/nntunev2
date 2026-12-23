@@ -92,6 +92,6 @@ fn a_playlist_import_reaches_the_store_only_for_the_sign_in_it_names() {
     }
     assert_eq!(import(&alice, of(&earlier)), refused, "an earlier sign-in of the same member");
     assert_eq!(import(&alice, Some(1.into())).0, 422);
-    // A page from before this names no sign-in.
-    assert_eq!(import(&alice, None).0, 503);
+    // A page from before this names no sign-in, and it can be of the member before.
+    assert_eq!(import(&alice, None), refused);
 }
