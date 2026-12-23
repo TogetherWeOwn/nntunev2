@@ -1038,10 +1038,11 @@ os._exit(0)"""
             patch.object(deploy, "source_state", return_value=checkpoint),
             patch.object(deploy, "title_state", return_value="published") as titles,
             patch.object(deploy, "compact_artifact", return_value=True),
-            patch.object(deploy, "sql", side_effect=lambda _, query: "migrator" if "current_user" in query else "100"),
+            patch.object(deploy, "sql", side_effect=lambda _, query, **reader:
+                         "t|t" if reader else "migrator" if "current_user" in query else "100"),
             patch.object(deploy, "row_views", return_value="mb_search_artist") as views,
             patch.object(deploy, "runtime_role", return_value="replay"),
-            patch.object(deploy, "install", side_effect=[OSError, None, None]) as install,
+            patch.object(deploy, "install", side_effect=[OSError, None, None, None]) as install,
             patch.object(deploy, "activate_compact") as activate,
             patch.object(deploy, "command") as command, patch("builtins.print"),
         ):
@@ -1049,20 +1050,24 @@ os._exit(0)"""
                 deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
             titles.return_value = "untitled"
             with self.assertRaisesRegex(deploy.Refused, "compact_search_views_unsupported"):
+                deploy.compact("compact-activate", revision, receipt, read, migrator, runtime, "api")
+            views.return_value = ""
+            with self.assertRaisesRegex(deploy.Refused, "compact_api_reader_missing"):
                 deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
             install.assert_not_called()
-            views.return_value = ""
             with self.assertRaises(OSError):
-                deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
+                deploy.compact("compact-activate", revision, receipt, read, migrator, runtime, "api")
             activate.assert_not_called()
             command.assert_not_called()
             activate.side_effect = lambda *_: setattr(status, "return_value", (True, checkpoint, checkpoint))
-            deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
-            activate.assert_called_once_with(migrator, "replay")
+            deploy.compact("compact-activate", revision, receipt, read, migrator, runtime, "api")
+            activate.assert_called_once_with(migrator, "replay", "api")
             command.assert_not_called()
             with self.assertRaisesRegex(deploy.Refused, "stale_compact_plan"):
                 deploy.compact("compact-resume", revision, receipt, read, migrator, runtime)
             active_receipt = deploy.compact_receipt(revision, True, checkpoint, checkpoint, migrator)
+            deploy.compact("compact-activate", revision, active_receipt, read, migrator, runtime, "corrected")
+            activate.assert_called_with(migrator, "replay", "corrected")
             deploy.compact("compact-resume", revision, active_receipt, read, migrator, runtime)
             install.assert_called_with(read, runtime, None, compact=True, start=False)
             command.assert_called_once_with("systemctl", "enable", "--now", deploy.TIMER)
@@ -1487,6 +1492,68 @@ class MirrorPostgresTest(unittest.TestCase):
         self.apply()
         self.assertEqual(self.granted(), {self.role["replay"]})
         self.assertEqual(self.readable(), {"replay"})
+
+    def test_postgres_compact_activation_needs_the_named_api_login_to_read_it(self):
+        replay, api, other, group, migrator = map(self.role.get, ("replay", "api", "other", "readers", "worker"))
+        database = f"ts-nntunev2-reader{os.getpid()}-db"
+        rows = [f"public.mb_{name}" for name in deploy.TABLES]
+        unread = ["public.mb_recording_url", "public.mb_recording_music_video"]
+        self.sql(f"""ALTER ROLE {api} LOGIN; ALTER ROLE {migrator} LOGIN PASSWORD 'synthetic-fixture-only';
+            GRANT SELECT ON {", ".join(rows)} TO {other}, {migrator};
+            GRANT SELECT ON {deploy.CHECKPOINT} TO {migrator};
+            GRANT SELECT ON {", ".join(row for row in rows if row not in unread)} TO {api};
+            GRANT SELECT ON {", ".join(unread)} TO {group};
+            CREATE EXTENSION roaringbitmap;""")
+        self.sql(f'CREATE DATABASE "{database}" TEMPLATE {self.env["PGDATABASE"]}')
+        self.addCleanup(self.sql, f'DROP DATABASE "{database}" WITH (FORCE)', env=self.env)
+        self.env = {**self.env, "PGDATABASE": database}
+        self.sql(f'GRANT CREATE ON DATABASE "{database}" TO {migrator}')
+        coordinator = {**self.env, "PGUSER": migrator}
+        build = f"\\set compact_build_sha {'c' * 64}\n"
+        for script in deploy.COMPACT_SQL:
+            self.sql(build + (Path(deploy.__file__).parent / script).read_text(), env=coordinator)
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (work / deploy.ARMED).touch()
+        self.enterContext(patch.object(deploy, "DEPLOY", work))
+
+        def packed():
+            """Whether the API would switch layout, and who may use the packed one."""
+            return self.sql("""SELECT EXISTS (SELECT FROM pg_class WHERE relnamespace = n.oid
+                    AND relname = 'mb_cutover_active'),
+                (SELECT string_agg(x.grantee::regrole::text, ' ' ORDER BY x.grantee::regrole::text)
+                 FROM aclexplode(n.nspacl) x WHERE x.grantee <> n.nspowner)
+                FROM pg_namespace n WHERE nspname = 'mb_pruned'""")
+
+        def refused(reason, step, *args):
+            with self.assertRaisesRegex(deploy.Refused, reason):
+                step(coordinator, *args)
+            self.assertEqual(packed(), "f|")
+
+        # `other` reads all ten tables throughout, and must not stand in for the API's login.
+        refused("compact_api_reader_not_scoped", deploy.check_api_reader, api)
+        self.sql(f"GRANT {group} TO {api}")
+        refused("compact_api_reader_needs_set_role", deploy.check_api_reader, api)
+        refused("psql_failed", deploy.activate_compact, replay, api)
+        self.sql(f"GRANT {api} TO {migrator} WITH INHERIT FALSE, SET TRUE; GRANT UPDATE ON public.mb_url TO {api}")
+        refused("compact_api_reader_not_scoped", deploy.check_api_reader, api)
+        self.sql(f"REVOKE UPDATE ON public.mb_url FROM {api}")
+        deploy.check_api_reader(coordinator, api)
+        for kind in (1, 2):  # Artist names, then release titles.
+            with self.subTest(trigrams=kind):
+                self.sql(f"UPDATE mb_pruned.mb_title_trigrams SET kind = kind + 10 WHERE kind = {kind}")
+                refused("psql_failed", deploy.activate_compact, replay, api)
+                self.sql(f"UPDATE mb_pruned.mb_title_trigrams SET kind = {kind} WHERE kind = {kind + 10}")
+
+        for _ in range(2):  # A retry converges on the same grants.
+            deploy.activate_compact(coordinator, replay, api)
+            self.assertEqual(packed(), "t|" + " ".join(sorted((replay, api, other))))
+        for reader in (api, other):
+            self.assertEqual(self.sql(f"""SET ROLE {reader};
+                SELECT name FROM mb_pruned.mb_artist_like('%First%');
+                SELECT mbid FROM mb_pruned.mb_release_like('%A release%') r(mbid)"""),
+                "First Artist\n55555555-5555-4555-8555-555555555555")
+        deploy.undo_compact(coordinator)
+        self.assertEqual(packed(), "f|")
 
     def test_postgres_titles_clear_withdraws_the_confirmation_with_the_titles_or_neither(self):
         root = Path(tempfile.mkdtemp())

@@ -357,24 +357,31 @@ class ReplayTest(unittest.TestCase):
         admin = os.environ.copy()
         self.enterContext(patch.object(deploy, "DEPLOY", self.work))
         (self.work / deploy.ARMED).touch()
-        roles = '"compact-reader", compact_replay'
-        sql('CREATE EXTENSION roaringbitmap; CREATE ROLE "compact-reader" LOGIN; CREATE ROLE compact_replay LOGIN;')
+        roles = '"compact-reader", "api-login", compact_replay'
+        sql('CREATE EXTENSION roaringbitmap; CREATE ROLE "compact-reader" LOGIN; CREATE ROLE "api-login" LOGIN;'
+            'CREATE ROLE compact_replay LOGIN;')
         self.addCleanup(sql, f"DROP OWNED BY {roles}; DROP ROLE {roles};", env=admin)
         (sequence, digest), _, _ = self.base
         for name in deploy.COMPACT_SQL:
             deploy.compact_sql(admin, (TESTS.parent / name).read_bytes(), f"{sequence}|31|{digest}", "a" * 64)
         role_tables = ", ".join(f"public.mb_{name}" for name in TABLES)
-        sql(f'GRANT SELECT ON {role_tables} TO "compact-reader";')
+        sql(f'GRANT SELECT ON {role_tables} TO "compact-reader", "api-login";')
+        api = {**admin, "PGUSER": "api-login"}
         self.assertTrue(deploy.compact_artifact(admin, "a" * 64))
-        deploy.activate_compact(admin, "compact_replay")
+        deploy.activate_compact(admin, "compact_replay", "api-login")
         self.assertEqual(sql("""SELECT has_schema_privilege('compact-reader','mb_pruned','USAGE'),
             has_table_privilege('compact-reader','mb_pruned.mb_track_pages','SELECT'),
             has_table_privilege('compact-reader','mb_pruned.delta_track','INSERT'),
             has_table_privilege('compact-reader','mb_pruned.mb_cc0_refresh_state','SELECT')"""), "t|t|f|f")
+        self.assertEqual(sql("SELECT name FROM mb_pruned.mb_artist_like('%irst Art%')", env=api), "First Artist")
+        self.assertEqual(sql("SELECT * FROM mb_pruned.mb_release_like('%econd rel%')", env=api),
+                         "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
         deploy.undo_compact(admin)
         self.assertEqual(sql("""SELECT to_regclass('mb_pruned.mb_cutover_active') IS NULL,
-            has_schema_privilege('compact-reader','mb_pruned','USAGE')"""), "t|f")
-        deploy.activate_compact(admin, "compact_replay")
+            has_schema_privilege('compact-reader','mb_pruned','USAGE'),
+            has_schema_privilege('api-login','mb_pruned','USAGE')"""), "t|f|f")
+        self.assertEqual(sql("SELECT name FROM mb_artist WHERE name ILIKE '%irst Art%'", env=api), "First Artist")
+        deploy.activate_compact(admin, "compact_replay", "api-login")
         compact_state = replay.COMPACT_STATE
         sql(f"""CREATE FUNCTION refuse_checkpoint() RETURNS trigger LANGUAGE plpgsql
             AS $$ BEGIN RAISE EXCEPTION 'fixture rollback'; END $$;

@@ -214,11 +214,16 @@ keep suggesting artists, albums and tracks from that day, and refreshing them
 would not help. It also refuses published edition titles, which the packed
 tracks cannot hold.
 
+`compact-activate` also refuses unless the role configured as `api_reader` can
+use the packed layout. It grants that role access, runs the API's packed reads
+as that role, and only then sets the marker, all in one transaction. This tests
+the configured role, not the API's connection. Before activation, run
+`SELECT current_user` over the API's own mirror connection and compare it with
+`api_reader`. If the marker is on and the API cannot read, run `compact-undo`.
+
 Before a workflow offers these modes, move the search views and every other
-reader of the row tables to the packed layout, give the packed tracks their
-edition titles, and decide how a new reader role gets its compact grants.
-Activation only copies them from roles that can already read every row table.
-Retirement also has to deal with `mb_recording_credit`,
+reader of the row tables to the packed layout and give the packed tracks their
+edition titles. Retirement also has to deal with `mb_recording_credit`,
 `mb_recording_display_title` and `mb_release_barcode`, whose foreign keys point
 at the row tables.
 
