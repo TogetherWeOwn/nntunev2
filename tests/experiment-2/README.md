@@ -20,6 +20,8 @@ Each row is 40 jumps to random places in one synthetic track, over a 20 Mbps lin
 
 The "song" tracks have quiet and loud parts, so their bitrate changes. Bytes are the sealed response bodies received by the time the seek call finishes, without HTTP headers. Counted when the sound starts instead, the prototype still fetches 21, 33 and 23 times less.
 
+The storage row predates #3302, which reuses the last chunk and digest page within a play. Both versions now read a little less from storage than shown. The bytes sent to the player are the same.
+
 Ten jumps in one play, one second apart:
 
 | | Even CD audio | CD song | 96 kHz, 24-bit song |
