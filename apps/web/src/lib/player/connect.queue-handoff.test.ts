@@ -51,6 +51,8 @@ function store(queues = true) {
 		// How much longer each sync takes to reach the database, drawn per request.
 		syncInMs: undefined as (() => number) | undefined,
 		throttle: false,
+		// How soon a page that is alone syncs again. The API says 15 s.
+		aloneMs: 2_000,
 		forget: (device: string) => rows.delete(device),
 		get handoff() { return handoff; },
 		handle(device: string, path: string, body: Record<string, any> | undefined, method = 'POST'): Response {
@@ -96,7 +98,7 @@ function store(queues = true) {
 					is_self: device_id === body!.device_id, seen_ago_ms: Date.now() - row.seenAt,
 					state: row.state ? { ...row.state, position_ms: row.state.track_id && row.state.position_ms, state_ago_ms: Date.now() - row.stateAt } : null,
 					...(queues && { queue_rev: row.queue?.rev ?? null }) }));
-				return Response.json({ devices, commands, poll_hint_ms: 2_000, handoff: now ? { seq: now.seq, destination: now.destination, source: now.source,
+				return Response.json({ devices, commands, poll_hint_ms: devices.length > 1 ? 2_000 : this.aloneMs, handoff: now ? { seq: now.seq, destination: now.destination, source: now.source,
 					...(this.hears && { heard: now.destination !== self || now.delivered ? now.seq : now.seq - 1 }),
 					accepted: now.delivered && rows.get(now.destination)?.takenSeq === now.seq,
 					pending: now.delivered ? now.waits.includes(now.destination) : Date.now() - now.at < 30_000 } : null });
@@ -177,10 +179,12 @@ function devices(queues = true) {
 			const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } });
 			return { ...createDevicesApi(client), get: client.get.bind(client) };
 		});
-		onTestFinished(connect.start(fixture.player.device!));
+		let stop = connect.start(fixture.player.device!);
+		onTestFinished(() => stop());
+		const reload = () => { window.dispatchEvent(new Event('pagehide')); stop(); stop = connect.start(fixture.player.device!); };
 		const playing = () => fixture.media.audio?.paused === false;
 		const ids = () => fixture.queue.snapshot.tracks.slice(fixture.queue.snapshot.currentIndex).map(({ id }) => id);
-		return { ...fixture, connect, playing, ids, window, id: fixture.player.device!.id };
+		return { ...fixture, connect, playing, ids, window, reload, id: fixture.player.device!.id };
 	};
 	const computer = join(), phone = join();
 	const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -1291,10 +1295,13 @@ test('a player that was stopped asks once for a start that went out, and stays s
 	await until(() => phone.connect.remote?.device_id === computer.id);
 	pick(phone, 9);
 	await until(phone.playing);
+	// It never hears that the start has sounded.
+	server.offline.add(computer.id);
 	await step(3_000);
 	phone.media.pauseCurrent();
 	phone.window.dispatchEvent(new Event('pagehide'));
 	server.offline.add(phone.id);
+	server.offline.delete(computer.id);
 	const handle = server.handle.bind(server), refused: number[] = [];
 	server.handle = (device, path, ...rest) => {
 		const reply = handle(device, path, ...rest);
@@ -1820,6 +1827,99 @@ for (const first of ['loading', 'about to start']) test(`Play on a page that is 
 	void computer.media.playCurrent();
 	for (let at = 0; at < 10_000; at += 50) await step();
 	expect([seen.both, sounding(), computer.connect.moving, seen.from.get(computer.id)]).toEqual([0, [true, false], false, expect.closeTo(10, 0)]);
+});
+
+for (const [press, had, saw, again] of [['Play', 'sent it', 'leave', 'there'], ['Play', 'was stopped', 'leave', 'there'], ['sent there', 'sent it', 'leave', 'there'],
+	['Play', 'sent it', 'pause', 'there'], ['sent there', 'sent it', 'pause', 'there'], ['sent there', 'sent it', 'pause', 'from the start'], ['Play', 'sent it', 'pause', 'on a slow network']] as const)
+	for (const fails of [false, true]) test(`a page that saw the other one ${saw}, and not play again ${again}, ${fails ? 'gives the music back when its start fails' : 'takes the music'} (${press}, it ${had})`, async () => {
+		const { server, computer, phone, peer, step, until, watch, seen, sounding } = owned();
+		server.aloneMs = 15_000;
+		await playing(phone, 4, 40);
+		await until(() => !!peer(phone, computer));
+		if (had === 'sent it') void phone.connect.transferTo(peer(phone, computer));
+		else pick(computer, 9);
+		await until(() => computer.playing() && !phone.connect.moving);
+		await step(3_000);
+		if (saw === 'pause') computer.media.pauseCurrent();
+		else computer.window.dispatchEvent(new Event('pagehide'));
+		await until(() => saw === 'pause' ? !!peer(phone, computer)?.state?.paused : !phone.connect.others.length);
+		if (saw === 'leave') await step(1_500);
+		computer.window.dispatchEvent(new Event('pageshow'));
+		if (again === 'from the start') computer.media.audio!.currentTime = 0;
+		const handle = server.handle.bind(server);
+		if (again === 'on a slow network') server.handle = (device, path, ...rest) => device === computer.id && path.endsWith('/sync')
+			? new Promise((done) => setTimeout(() => done(handle(device, path, ...rest)), 4_000)) as never : handle(device, path, ...rest);
+		void computer.media.playCurrent();
+		if (again === 'on a slow network') await until(() => !phone.connect.moving && computer.connect.moving).then(() => step(3_000));
+		else await until(computer.playing).then(() => step(200));
+		const grant = phone.fetchFn.getMockImplementation()!;
+		phone.fetchFn.mockImplementation(async (path, init) => fails && !JSON.parse(String(init?.body)).check
+			? Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }) : grant(path, init));
+		expect(peer(phone, computer)?.state?.paused).toBe(saw === 'pause' || undefined);
+		watch();
+		void (press === 'Play' ? phone.media.playCurrent() : computer.connect.transferTo(peer(computer, phone)));
+		for (let at = 0; at < 20_000; at += 50) await step();
+		expect([seen.both, sounding(), phone.connect.moving, seen.from.has(phone.id)]).toEqual([0, [fails, !fails], false, !fails]);
+	});
+
+test('music from a player that this page did not see goes back there when its start fails, not to an earlier player', async () => {
+	const { server, computer, phone, join, peer, step, until } = owned();
+	const tablet = join();
+	server.aloneMs = 15_000;
+	await playing(phone, 4, 40);
+	await until(() => phone.connect.others.length === 2);
+	void phone.connect.transferTo(peer(phone, computer));
+	await until(() => computer.playing() && !phone.connect.moving);
+	await step(3_000);
+	for (const page of [computer, tablet]) page.window.dispatchEvent(new Event('pagehide'));
+	await until(() => !phone.connect.others.length);
+	for (const page of [computer, tablet]) { page.window.dispatchEvent(new Event('pageshow')); await step(300); }
+	await playing(tablet, 12, 30);
+	await until(() => !!peer(tablet, phone));
+	const grant = phone.fetchFn.getMockImplementation()!;
+	phone.fetchFn.mockImplementation(async (path, init) => JSON.parse(String(init?.body)).check ? grant(path, init)
+		: Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }));
+	void tablet.connect.transferTo(peer(tablet, phone));
+	for (let at = 0; at < 20_000; at += 50) await step();
+	expect([computer.playing(), phone.playing(), tablet.playing()]).toEqual([false, false, true]);
+});
+
+test('a page that starts again after it left gets the music back when a start elsewhere fails, whoever played earlier', async () => {
+	const { server, computer, phone, peer, step, until, sounding } = owned();
+	await playing(phone, 4, 40);
+	await until(() => !!peer(phone, computer));
+	pick(computer, 9);
+	await until(() => computer.playing() && !!phone.connect.remote);
+	await step(3_000);
+	computer.window.dispatchEvent(new Event('pagehide'));
+	await until(() => !phone.connect.others.length);
+	computer.window.dispatchEvent(new Event('pageshow'));
+	await until(() => !!peer(phone, computer));
+	// Its start is on the way for so long that the phone hears of the move, and not yet of any sound.
+	const handle = server.handle.bind(server);
+	server.handle = (device, path, ...rest) => device === computer.id && path.endsWith('/sync')
+		? new Promise((done) => setTimeout(() => done(handle(device, path, ...rest)), 4_000)) as never : handle(device, path, ...rest);
+	void computer.media.playCurrent();
+	await until(() => computer.connect.moving);
+	await step(3_000);
+	const grant = phone.fetchFn.getMockImplementation()!;
+	phone.fetchFn.mockImplementation(async (path, init) => JSON.parse(String(init?.body)).check ? grant(path, init)
+		: Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }));
+	void phone.connect.playHereFromRemote();
+	for (let at = 0; at < 20_000; at += 50) await step();
+	expect(sounding()).toEqual([true, false]);
+});
+
+test('a page that reloads after it took the music asks nobody to play', async () => {
+	const { computer, phone, step, until } = owned();
+	await playing(computer, 0, 10);
+	await until(() => !!phone.connect.remote);
+	void phone.connect.playHereFromRemote();
+	await until(phone.playing);
+	await step(5_000);
+	phone.reload();
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([computer.playing(), phone.playing(), phone.connect.others.length]).toEqual([false, false, 1]);
 });
 
 for (const frozen of [false, true]) test(`a page that left while its last check was on the way plays on when it is back (${frozen ? 'no check of it ends' : 'its answer lands'})`, async () => {

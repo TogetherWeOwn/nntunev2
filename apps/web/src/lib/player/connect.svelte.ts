@@ -199,8 +199,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	// The handoff whose turn this device took itself, because the device that held it up could not be reached.
 	let taken = 0;
 	// The device that the newest handoff stopped. It gets its playback back if the start then fails or never comes: `until`
-	// is how long a failed start counts, and `asked` is the handoff that this was asked for.
-	let silenced: { id: string; until: number; asked: number } | undefined;
+	// is how long a failed start counts, and `asked` is the handoff that this was asked for. It has no `id` while only a
+	// comparison with the devices `before` that handoff can tell which one it is.
+	let silenced: { id?: string; before: MemberDevice[]; until: number; asked: number } | undefined;
 	// The API lists this page with its track. A page that signed off can come back with everything else it knew.
 	let listed = false;
 	// It has signed off and is not back yet.
@@ -282,7 +283,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	function receive(reply: DeviceSync): void {
 		const now = Date.now();
 		if (pinned && pinned.until < now) pinned = undefined;
-		const pin = pinned, joined = devices.length > 0, holder = playing ? mine?.id : active?.device_id, last = currentMove;
+		const pin = pinned, joined = devices.length > 0, holder = playing ? mine?.id : active?.device_id, last = currentMove, before = devices;
 		devices = reply.devices.map((device) => {
 			if (!pin || pin.id !== device.device_id || !device.state) return device;
 			let { state } = device;
@@ -310,8 +311,12 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			seen = handoff.seq;
 			again = answer = true;
 			startBy = handoff.destination === mine?.id ? Date.now() + COMMAND_HOLD_MS : 0;
-			// After a second press nobody plays yet, and the device that the first one stopped still counts.
-			if (holder || last?.accepted) silenced = holder && holder !== handoff.destination ? { id: holder, until: 0, asked: 0 } : undefined;
+			// Who goes on if this start fails. After a second press nobody plays yet, and the device that the first one stopped still counts.
+			if (holder || !silenced?.id) {
+				const from = holder ?? (last?.pending && !last.accepted ? last.destination : undefined);
+				if (joined && from !== handoff.destination) silenced = { id: from, before, until: 0, asked: 0 };
+				else if (holder) silenced = undefined;
+			}
 			if (handoff.destination !== mine?.id) {
 				starts++;
 				// The reply that carried this move's pause can be lost. A page's first sync only shows how the last move ended.
@@ -364,20 +369,35 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			taken = 0;
 			void api?.requestHandoff(mine!.id, { from: mine!.id, local: true }).catch(() => undefined);
 		}
-		if (silenced && handoff && silenced.asked !== seen && !playing && !starting && !moving) {
-			const owed = silenced, own = owed.id === mine?.id, here = handoff.destination === mine?.id;
+		// It has started. Once that device signs off, the API no longer says so.
+		if (handoff?.accepted) silenced = undefined;
+		if (silenced && handoff) silenced.id ??= stoppedBy(handoff, silenced.before);
+		if (silenced?.id && handoff && silenced.asked !== seen && !playing && !starting && !moving) {
+			const owed = silenced, id = silenced.id, own = id === mine?.id, here = handoff.destination === mine?.id;
 			// The API says that the start went out, and the reply that carried it never arrived.
 			const lost = handoff.heard === seen && delivered?.seq !== seen;
 			// Nobody took the turn that this device was stopped for. The API refuses if the start went out after all.
 			const unused = !handoff.pending && !handoff.accepted;
 			if (here ? !own && (lost || now < owed.until) : own && unused) {
 				owed.asked = seen;
-				void api?.requestHandoff(owed.id, { from: owed.id, local: here, ...(own && { after: seen }) }).catch((error) => {
+				void api?.requestHandoff(id, { from: id, local: here, ...(own && { after: seen }) }).catch((error) => {
 					if (!(error instanceof ApiError) || error.status >= 500) owed.asked = 0;
 				});
 			}
 		}
 		if (!starting) filling?.onSync?.();
+	}
+
+	/**
+	 * The device that a handoff stopped although nobody had seen it play `before`: its place has moved since. One that
+	 * had no song by then, or was not listed, can only be the one that the music comes from.
+	 */
+	function stoppedBy(handoff: NonNullable<DeviceSync['handoff']>, before: MemberDevice[]): string | undefined {
+		return others.find(({ device_id, state }) => {
+			const then = before.find((device) => device.device_id === device_id)?.state;
+			return state?.track_id && device_id !== handoff.destination &&
+				(then?.track_id ? then.position_ms !== state.position_ms : device_id === handoff.source);
+		})?.device_id;
 	}
 
 	/** A start here has ended. A pause and a tap that the browser asks for are no failure: then the member has the next word. */
@@ -771,7 +791,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (!client || !session) return undefined;
 		// Nobody took this device's grant, so it can play on when the API cannot be asked. The start checks its lease again.
 		const unheard = () => !displaced && yielded?.to === target && 'unheard' as const;
-		if (!source && target === session.id && !listed) {
+		// A page that believes it is alone checks every 15 s, so another one may have started since.
+		if (!source && target === session.id && (!listed || alone())) {
 			const up = await announceSelf(session.id, UNHEARD_MS);
 			if (up !== true) return up === false ? unheard() : undefined;
 		}
