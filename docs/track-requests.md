@@ -101,8 +101,9 @@ session. Anyone else gets `403`. Keys come from the KEK whose version the `nonce
 starts with, so a retired KEK must stay in `prior_keks` as long as such playlists do.
 
 `POST /v1/me/playlists/import` takes the binding as `session_binding` in its body,
-next to `playlists`. A binding of another session answers `412` and stores nothing.
-Without one it stores the playlists for whoever is signed in.
+next to `playlists`. A missing binding, or one of another session, answers `412` and
+stores nothing. A page from before this sends none, so release this only when the web
+app that sends it is out. To go back, first take back this requirement, then the web app.
 
 | Route | Purpose |
 |---|---|
