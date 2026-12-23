@@ -1,0 +1,111 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AUTH_GENERATION_KEY } from '../auth-fence.js';
+import {
+	LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_OPENED_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_SAVED_KEY,
+	LIBRARY_SESSION_BINDING_KEY, libraryContextKey, ownerInDoubt, PLAYLIST_ACCESS_KEY
+} from './cache.js';
+import { readOpened, recordOpened } from './opened.js';
+import { ensureLibraryScope } from './scope.js';
+import { readSignedInEmail, stashSignedInEmail } from '../signed-in-email.js';
+vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
+
+/** Storage whose keys are its own properties, as in a browser. */
+function storage(entries: Record<string, string> = {}): Storage {
+	return Object.assign(Object.create({
+		getItem(key: string) { return Object.hasOwn(this, key) ? (this as never)[key] : null; },
+		setItem(key: string, value: string) { (this as never as Record<string, string>)[key] = value; written.push(key); },
+		removeItem(key: string) { delete (this as never as Record<string, string>)[key]; }
+	}), entries);
+}
+const BINDING = { A: `${'a'.repeat(42)}A`, B: `${'b'.repeat(42)}A` };
+const UNRELATED = { 'unrelated.v1': 'keep', 'nntune.library.opened.v10.x': 'other', 'nntune.library.saved-imported.v1.x': '1' };
+let written: string[], local: Storage, tab: Storage, server: keyof typeof BINDING | number, asked: number;
+/** Moves to another tab of the same browser, or a new one. */
+const use = (session: Storage) => {
+	vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: local, sessionStorage: (tab = session) }));
+	vi.stubGlobal('sessionStorage', session);
+};
+const signInStarts = () => local.setItem(AUTH_GENERATION_KEY, crypto.randomUUID());
+const context = () => tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)!;
+const accountKeys = () => Object.keys(local).filter((key) => key === PLAYLIST_ACCESS_KEY || [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY].some((base) => key.startsWith(`${base}.`)));
+
+beforeEach(async () => {
+	written = [];
+	asked = 0;
+	local = storage(UNRELATED);
+	use(storage());
+	vi.stubGlobal('caches', { keys: async () => [] });
+	vi.stubGlobal('navigator', { locks: { request: async (name: string, options: LockOptions | LockGrantedCallback<unknown>, work = options as LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) } });
+	vi.stubGlobal('fetch', async () => { asked++; return typeof server === 'number' ? Response.json({}, { status: server }) : Response.json({ session_binding: BINDING[server] }); });
+	server = 'A';
+	await ensureLibraryScope();
+	recordOpened('playlist', 'mix', 5);
+	local.setItem(`${LIBRARY_SAVED_KEY}.${context()}`, '["album"]');
+	local.setItem(`${LIBRARY_RECENT_FINDS_KEY}.${context()}`, '["find"]');
+	local.setItem(PLAYLIST_ACCESS_KEY, '[["mix",[false,true]]]');
+	stashSignedInEmail('a@example.test');
+	written = [];
+	asked = 0;
+});
+afterEach(() => vi.unstubAllGlobals());
+
+it.each(['the tab it was in', 'a new tab'])('clears what the last account left once %s learns that a sign-in nobody finished went through', async (where) => {
+	signInStarts();
+	server = 'B';
+	if (where === 'a new tab') use(storage());
+	expect(ownerInDoubt()).toBe(true);
+	expect([libraryContextKey(tab, LIBRARY_SAVED_KEY), readOpened()]).toEqual([null, {}]);
+	await ensureLibraryScope();
+	expect(accountKeys()).toEqual([]);
+	expect(readSignedInEmail()).toBeNull();
+	expect(ownerInDoubt()).toBe(false);
+	expect(JSON.parse(tab.getItem(LIBRARY_SESSION_BINDING_KEY)!)).toEqual([context(), BINDING.B]);
+	expect(written).toContain(LIBRARY_AUTH_TRANSITION_KEY);
+	expect(local).toMatchObject(UNRELATED);
+	expect(asked).toBe(1);
+});
+
+it('shows nothing of the last account in the tab it left open, and leaves the next one alone', async () => {
+	const left = tab, before = context();
+	signInStarts();
+	server = 'B';
+	use(storage());
+	await ensureLibraryScope();
+	recordOpened('playlist', 'theirs', 6);
+	local.setItem(PLAYLIST_ACCESS_KEY, '[["theirs",[false,true]]]');
+	const kept = { ...local };
+	written = [];
+	use(left);
+	expect(ownerInDoubt()).toBe(true);
+	expect(libraryContextKey(tab, LIBRARY_SAVED_KEY)).toBeNull();
+	await ensureLibraryScope();
+	expect(context()).not.toBe(before);
+	expect(readSignedInEmail()).toBeNull();
+	expect({ ...local }).toEqual(kept);
+	expect(written).not.toContain(LIBRARY_AUTH_TRANSITION_KEY);
+});
+
+it('keeps everything after a sign-in that failed, and asks once', async () => {
+	const before = { ...local }, was = context();
+	signInStarts();
+	expect(readOpened()).toEqual({});
+	await ensureLibraryScope();
+	await ensureLibraryScope();
+	expect(asked).toBe(1);
+	expect(context()).toBe(was);
+	expect(readSignedInEmail()).toBe('a@example.test');
+	expect(readOpened()).toEqual({ 'playlist:mix': 5 });
+	expect(accountKeys().map((key) => local.getItem(key))).toEqual(Object.keys(before).filter((key) => accountKeys().includes(key)).map((key) => before[key]));
+});
+
+it.each([401, 503])('neither shows nor clears anything while the server answers %i', async (status) => {
+	const before = accountKeys();
+	signInStarts();
+	server = status;
+	await ensureLibraryScope();
+	expect(accountKeys()).toEqual(before);
+	expect([ownerInDoubt(), libraryContextKey(tab, LIBRARY_SAVED_KEY), readOpened()]).toEqual([true, null, {}]);
+	server = 'A';
+	await ensureLibraryScope();
+	expect(readOpened()).toEqual({ 'playlist:mix': 5 });
+});

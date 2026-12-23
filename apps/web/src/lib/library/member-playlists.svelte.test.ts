@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
+import { LIBRARY_OWNER_KEY, PLAYLIST_ACCESS_KEY } from './cache.js';
 import type { memberPlaylists } from './member-playlists.svelte.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 const went = vi.hoisted(() => [] as string[]);
@@ -8,6 +9,9 @@ const legacy = vi.hoisted(() => ({ list: [] as { id: string; title: string; trac
 vi.mock('./saved.svelte.js', () => ({
 	saved: { sync() {}, settled: () => legacy.settled, get legacyPlaylists() { return legacy.list; }, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
 }));
+/** What `ensureLibraryScope` finds out about the stored data once the auth generation has moved. */
+const owner = vi.hoisted(() => ({ settle: () => {} }));
+vi.mock('./scope.js', () => ({ ensureLibraryScope: async () => owner.settle() }));
 
 const MBID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const row = (id: string, name: string, extra: object = {}) => ({
@@ -23,7 +27,7 @@ const turn = () => new Promise((resolve) => setTimeout(resolve));
 let switchAccount: (heard?: boolean) => void;
 let kept: Map<string, string>;
 
-beforeEach(() => {
+const newBrowser = () => {
 	vi.resetModules();
 	fetchMock.mockReset();
 	legacy.list = [];
@@ -33,6 +37,7 @@ beforeEach(() => {
 	vi.stubGlobal('fetch', fetchMock);
 	let generation = 'first';
 	kept = new Map();
+	owner.settle = () => kept.clear();
 	const tab = Object.assign(new EventTarget(), { localStorage: {
 		getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : kept.get(key) ?? null),
 		setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key)
@@ -44,7 +49,8 @@ beforeEach(() => {
 		generation += '+';
 		if (heard) tab.dispatchEvent(Object.assign(new Event('storage'), { key: AUTH_GENERATION_KEY }));
 	};
-});
+};
+beforeEach(newBrowser);
 afterEach(() => vi.unstubAllGlobals());
 
 const loaded = async (playlists: object[] = [], folders: object[] = []) => {
@@ -468,7 +474,8 @@ it.each<[string, object[]]>([
 	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
 	let list = (_: Response) => {};
 	fetchMock.mockImplementationOnce(() => new Promise((resolve) => (list = resolve)))
-		.mockResolvedValueOnce(Response.json({ ...row('a', 'Mix', { is_public: true }), track_mbids: [] })).mockResolvedValueOnce(Response.json(row('a', 'Mix')));
+		.mockResolvedValueOnce(Response.json({ ...row('a', 'Mix', { is_public: true }), track_mbids: [] }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix', { is_public: true })] })).mockResolvedValueOnce(Response.json(row('a', 'Mix')));
 	const loading = store.load();
 	await turn();
 	await store.read('a');
@@ -476,7 +483,7 @@ it.each<[string, object[]]>([
 	await loading;
 	expect(store.get('a')?.is_public).toBe(true);
 	expect(await store.update('a', { is_public: false })).toBe(true);
-	expect(bodyOf(2)).toEqual({ is_public: false });
+	expect(bodyOf(3)).toEqual({ is_public: false });
 });
 
 const ENDS: [string, (store: typeof memberPlaylists) => Promise<boolean>, string, string][] = [
@@ -548,9 +555,9 @@ it.each(['before', 'after'])('drops a playlist that a read finds deleted when an
 	let list = () => {};
 	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
 		if (method !== 'GET') return lost();
-		if (!url.endsWith('/playlists')) return answers(404)();
-		return new Promise((resolve) => (list = () => resolve(Response.json({ folders: [], playlists: [row('a', 'Mix'), row('b', 'Road')] }))));
-	});
+		return url.endsWith('/playlists') ? Response.json({ folders: [], playlists: [row('b', 'Road')] }) : answers(404)();
+	}).mockImplementationOnce(lost)
+		.mockImplementationOnce(() => new Promise((resolve) => (list = () => resolve(Response.json({ folders: [], playlists: [row('a', 'Mix'), row('b', 'Road')] })))));
 	const failed = store.createFolder('Folder');
 	await turn();
 	if (arrives === 'before') {
@@ -562,27 +569,6 @@ it.each(['before', 'after'])('drops a playlist that a read finds deleted when an
 	list();
 	await failed;
 	expect(store.playlists.map(({ id }) => id)).toEqual(['b']);
-});
-
-it.each(['before', 'after'])('keeps a newer list when the reply to an older read of the playlist arrives %s it', async (arrives) => {
-	const store = await loaded([row('a', 'Mix')]);
-	const replies: ((reply: Response) => void)[] = [];
-	fetchMock.mockImplementation(async (_, { method }: RequestInit) => method === 'GET' ? new Promise((resolve) => replies.push(resolve)) : lost());
-	const read = store.read('a');
-	await turn();
-	const failed = store.createFolder('Folder');
-	await turn();
-	const answer = [
-		() => replies[0]!(Response.json({ ...row('a', 'Mix'), track_mbids: [] })),
-		() => replies[1]!(Response.json({ folders: [], playlists: [row('a', 'Mix', { is_public: true })] }))
-	];
-	if (arrives === 'after') answer.reverse();
-	for (const next of answer) {
-		next();
-		await turn();
-	}
-	await Promise.all([read, failed]);
-	expect(store.get('a')?.is_public).toBe(true);
 });
 
 type Store = typeof memberPlaylists;
@@ -671,26 +657,115 @@ it('says what was asked last while changes wait for each other, and drops a refu
 	expect(says(store)).toBe('Public');
 });
 
-it.each(['the playlist', 'the list'])('believes a read that shows an unanswered change over one of %s that was asked for next but predates it', async (stale) => {
-	const at = server(false), store = await loaded([pub(false)]);
-	at.how = ['lost'];
-	await store.update('a', { is_public: true });
-	const replies: { list: boolean; send: (is_public: boolean) => void }[] = [];
-	fetchMock.mockImplementation((url: string, { method }: RequestInit) => method !== 'GET' ? lost() : new Promise((resolve) => {
-		const list = !url.endsWith('/a');
-		replies.push({ list, send: (is_public) => resolve(Response.json(list ? { folders: [], playlists: [pub(is_public)] } : { ...pub(is_public), track_mbids: [] })) });
-	}));
-	const ask = [() => store.read('a'), () => store.createFolder('Folder')], reads: Promise<unknown>[] = [];
-	for (const next of stale === 'the list' ? ask : ask.reverse()) {
-		reads.push(next());
-		await vi.waitFor(() => expect(replies).toHaveLength(reads.length));
+/** Reads that wait: the server looks at what it holds when `see` runs, and its reply arrives with `send`. Every change it is sent gets no answer. */
+function waiting(at: { is_public: boolean; songs: number }) {
+	const reads: { see: () => void; send: () => void }[] = [];
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method !== 'GET') return lost();
+		let seen: object | undefined;
+		const see = () => (seen ??= row('a', 'Mix', { is_public: at.is_public, track_count: at.songs, ...(url.endsWith('/a') && { track_mbids: songs(at.songs) }) }));
+		return new Promise((resolve) => reads.push({ see, send: () => {
+			see();
+			resolve(Response.json(url.endsWith('/a') ? seen : { folders: [], playlists: [seen] }));
+		} }));
+	});
+	return reads;
+}
+const songs = (count: number) => Array.from({ length: count }, (_, n) => MBID(n));
+const until = async (done: () => boolean) => { for (let n = 0; n < 50 && !done(); n++) await turn(); };
+
+it.each(['the list, then the playlist', 'the playlist, then the list', 'the playlist, then the playlist'])(
+	'shows what the server holds after two reads that overlap, asked for %s, whichever it looked at first and whichever arrives first', async (order) => {
+		const wrong: string[] = [];
+		for (const own of ['no change of its own', 'its own still to land', 'its own landed before both']) for (const ends of [false, true]) for (const looked of [0, 1]) for (const arrives of [0, 1]) {
+			newBrowser();
+			const lands = own.endsWith('both'), at = { is_public: !ends, songs: 1 }, store = await loaded([pub(lands ? ends : !ends)]);
+			let reads = waiting({ is_public: lands ? ends : !ends, songs: 1 }), done = own.startsWith('no');
+			/** Answers the reads from this one on as they come. */
+			const rest = async (index: number) => { for (let n = 0; n < 50 && !done; n++) { await turn(); reads[index++]?.send(); } };
+			if (!done) {
+				void store.update('a', { is_public: lands ? !ends : ends }).then(() => (done = true));
+				await rest(0);
+			}
+			reads = waiting(at);
+			const asked: Promise<unknown>[] = [];
+			for (const what of order.split(', then ')) {
+				asked.push(what === 'the list' ? store.createFolder('Folder') : store.read('a'));
+				await until(() => reads.length === asked.length);
+			}
+			reads[looked]!.see();
+			Object.assign(at, { is_public: ends, songs: 2 });
+			reads[1 - looked]!.see();
+			reads[arrives]!.send();
+			await turn();
+			reads[1 - arrives]!.send();
+			done = false;
+			void Promise.all(asked).then(() => (done = true));
+			await rest(2);
+			// A tab that never saw its own change land still has to doubt it. The list has no songs, so a playlist read before the change keeps the older ones.
+			const label = says(store), count = store.tracksOf('a')?.length, right = ends ? 'Public' : 'Private', last = order.split(', then ')[1 - looked];
+			if ((label !== right && !(lands && label === UNSURE)) || (last === 'the playlist' && count !== 2))
+				wrong.push(`${own}; it looked at ${looked ? 'the second' : 'the first'} first; ${arrives ? 'the second' : 'the first'} arrived first: ${label} with ${count} songs, not ${right} with 2`);
+		}
+		expect(wrong).toEqual([]);
 	}
-	replies[0]!.send(true);
+);
+
+it.each(['arrives', 'is lost'])('says neither Private nor Public while two replies disagree, until a third %s', async (third) => {
+	const at = { is_public: false, songs: 0 }, store = await loaded([pub(false)]), reads = waiting(at);
+	const read = store.read('a'), failed = store.createFolder('Folder');
+	await until(() => reads.length === 2);
+	reads[0]!.send();
+	await read;
+	expect(says(store)).toBe('Private');
+	at.is_public = true;
+	reads[1]!.send();
+	if (third === 'is lost') fetchMock.mockImplementation(lost);
+	else await until(() => reads.length === 3);
 	await turn();
-	replies[1]!.send(false);
-	await Promise.all(reads);
-	expect(replies.map(({ list }) => list)).toEqual([stale !== 'the list', stale === 'the list']);
-	expect(says(store)).toBe('Public');
+	expect([says(store), await offers(store)]).toEqual([UNSURE, BOTH]);
+	if (third === 'arrives') reads[2]!.send();
+	await failed;
+	expect([says(store), await offers(store)]).toEqual(third === 'arrives' ? ['Public', ['Make private: Public now', 'Copy link']] : [UNSURE, BOTH]);
+	fetchMock.mockReset();
+	fetchMock.mockResolvedValueOnce(Response.json(pub(false)));
+	expect(await store.update('a', { is_public: false })).toBe(true);
+	expect(says(store)).toBe('Private');
+});
+
+it.each(['has its library', 'is still reading it'])('follows a change of visibility made in another tab while this one %s', async (when) => {
+	const at = server(false), { memberPlaylists: tab } = await import('./member-playlists.svelte.js');
+	const told = () => window.dispatchEvent(Object.assign(new Event('storage'), { key: PLAYLIST_ACCESS_KEY, newValue: kept.get(PLAYLIST_ACCESS_KEY) }));
+	let first = () => {};
+	if (when === 'is still reading it') fetchMock.mockImplementationOnce(() => new Promise((resolve) => (first = () => resolve(Response.json({ folders: [], playlists: [pub(false)] })))));
+	const loading = tab.load();
+	if (when === 'has its library') await loading;
+	else await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+	vi.resetModules();
+	const other = await loaded([pub(false)]);
+	await other.update('a', { is_public: true });
+	told();
+	first();
+	await loading;
+	await vi.waitFor(() => expect(says(tab)).toBe('Public'));
+	let answer = () => {};
+	fetchMock.mockImplementationOnce(() => new Promise((resolve) => (answer = () => {
+		at.is_public = false;
+		resolve(Response.json(pub(false)));
+	})));
+	const made = other.update('a', { is_public: false });
+	await vi.waitFor(() => expect(kept.get(PLAYLIST_ACCESS_KEY)).toContain('"a"'));
+	told();
+	await vi.waitFor(() => expect(says(tab)).toBe(UNSURE));
+	answer();
+	await made;
+	told();
+	expect(says(tab)).toBe(UNSURE);
+	await vi.waitFor(() => expect(says(tab)).toBe('Private'));
+	at.how = ['lost'];
+	await other.update('a', { is_public: true });
+	told();
+	await vi.waitFor(() => expect(says(tab)).toBe(UNSURE));
 });
 
 it.each(['lost', 'still on its way'])('still doubts a change after a reload when its answer was %s, and forgets it for the next account', async (how) => {
@@ -710,6 +785,27 @@ it.each(['lost', 'still on its way'])('still doubts a change after a reload when
 	switchAccount();
 	await store.load();
 	expect(says(store)).toBe('Public');
+});
+
+it.each(['the same account', 'another account', 'an account that cannot be named'])('after a sign-in with no result, reads a change without an answer as that of %s', async (whose) => {
+	const at = server(false), before = await loaded([pub(false)]), doubt = () => kept.get(PLAYLIST_ACCESS_KEY);
+	at.how = ['lost'];
+	await before.update('a', { is_public: true });
+	const was = doubt();
+	switchAccount();
+	if (whose === 'the same account') owner.settle = () => kept.set(LIBRARY_OWNER_KEY, `${window.localStorage.getItem(AUTH_GENERATION_KEY)} binding`);
+	else if (whose !== 'another account') owner.settle = () => {};
+	vi.resetModules();
+	const store = await loaded([pub(false)]);
+	expect(says(store)).toBe(whose === 'another account' ? 'Private' : UNSURE);
+	expect(doubt()).toBe(whose === 'another account' ? undefined : was);
+	if (!whose.startsWith('an account')) return;
+	const sent = calls().filter((call) => call.startsWith('PATCH')).length;
+	expect(await store.update('a', { is_public: false })).toBe(false);
+	expect(calls().filter((call) => call.startsWith('PATCH'))).toHaveLength(sent);
+	at.late[0]!();
+	await store.read('a');
+	expect([store.get('a')?.is_public, says(store), doubt()]).toEqual([true, UNSURE, was]);
 });
 
 it.each(['first', 'at the same time'])('still doubts a Make public of another tab when this tab, which asked %s, hears that it is private', async (asked) => {
