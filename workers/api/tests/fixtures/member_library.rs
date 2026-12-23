@@ -134,3 +134,66 @@ fn saved_albums_read_back_with_the_cover_their_page_shows() {
     assert_eq!(art(&artist), format!("/v1/art/artist/{artist}/500"));
     assert_eq!(stored(), before);
 }
+
+#[test]
+fn saved_albums_and_artists_change_only_for_the_sign_in_that_a_request_names() {
+    let h = harness();
+    seed_user(&h, "alice", "alice@example.com");
+    seed_user(&h, "bob", "bob@example.com");
+    let [earlier, alice, bob] = ["alice@example.com", "alice@example.com", "bob@example.com"].map(|email| magic_login(&h, email));
+    let of = |cookie: &str| current_likes_binding(&h, cookie);
+    let call = |method: &str, path: &str, cookie: &str, binding: Option<&str>, body: serde_json::Value| {
+        let req = Request {
+            method: method.into(),
+            path: path.into(),
+            cookie: Some(cookie.into()),
+            origin: Some(ORIGIN.into()),
+            authorization: None,
+            stripe_signature: None,
+            body: if body.is_null() { Vec::new() } else { body.to_string().into_bytes() },
+        };
+        let resp = block_on(handle_with_session_binding(&h.ctx(), &req, binding));
+        (resp.status, resp.body)
+    };
+    let list = |cookie: &str| {
+        let body: serde_json::Value = serde_json::from_str(&call("GET", "/v1/me/library", cookie, None, serde_json::Value::Null).1).unwrap();
+        body["items"].as_array().unwrap().iter().map(|item| (item["title"].as_str().unwrap().to_owned(), item["pinned_at"].is_null())).collect::<Vec<_>>()
+    };
+    let refused = (412, r#"{"error":"session binding mismatch"}"#.to_string());
+    for (n, kind) in ["album", "artist"].into_iter().enumerate() {
+        let id = format!("aaaaaaaa-0000-4000-8000-{n:012}");
+        let one = format!("/v1/me/library/{kind}/{id}");
+        let (pin, saved) = (format!("{one}/pin"), serde_json::json!({"title": "Saved", "subtitle": ""}));
+        let import = |cookie: &str, binding: Option<serde_json::Value>| {
+            let mut body = serde_json::json!({"items": [{"kind": kind, "id": id, "title": "Imported", "subtitle": "", "art_path": null, "saved_at": 5}]});
+            if let Some(binding) = binding {
+                body["session_binding"] = binding;
+            }
+            call("POST", "/v1/me/library/import", cookie, None, body)
+        };
+        for binding in [of(&alice), of(&earlier), String::new(), "nope".into()] {
+            assert_eq!(import(&bob, Some(binding.into())), refused, "{kind}");
+        }
+        assert_eq!(import(&alice, Some(of(&earlier).into())), refused, "{kind} of an earlier sign-in of the same member");
+        assert_eq!(import(&alice, Some(1.into())).0, 422);
+        assert_eq!((list(&alice), list(&bob)), (vec![], vec![]), "{kind}");
+        assert_eq!(import(&alice, Some(of(&alice).into())).0, 200);
+        assert_eq!((list(&alice), list(&bob)), (vec![("Imported".into(), true)], vec![]), "{kind}");
+        // A page from before this names no sign-in.
+        assert_eq!(import(&bob, None).0, 200);
+        // One click, sent with the cookie of someone else who has the same item.
+        let (before, a) = (list(&bob), of(&alice));
+        assert_eq!(call("PUT", &one, &bob, Some(&a), saved.clone()), refused);
+        assert_eq!(call("PUT", &pin, &bob, Some(&a), serde_json::json!({"pinned": true})), refused);
+        assert_eq!(call("DELETE", &one, &bob, Some(&a), serde_json::Value::Null), refused);
+        assert_eq!(list(&bob), before, "{kind}");
+        for binding in [Some(of(&bob)), None] {
+            assert_eq!(call("PUT", &one, &bob, binding.as_deref(), saved.clone()).0, 200);
+            assert_eq!(call("PUT", &pin, &bob, binding.as_deref(), serde_json::json!({"pinned": true})).0, 200);
+            assert_eq!(list(&bob), [("Saved".into(), false)], "{kind}");
+            assert_eq!(call("DELETE", &one, &bob, binding.as_deref(), serde_json::Value::Null).0, 200);
+            assert_eq!(list(&bob), [], "{kind}");
+        }
+        assert_eq!(call("DELETE", &one, &alice, None, serde_json::Value::Null).0, 200);
+    }
+}

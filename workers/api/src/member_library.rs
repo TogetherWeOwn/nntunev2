@@ -28,6 +28,8 @@ struct ImportItem {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImportBody {
+    /// The sign-in whose items these are, as in an import of playlists.
+    session_binding: Option<String>,
     items: Vec<ImportItem>,
 }
 
@@ -158,11 +160,31 @@ where
     }
 }
 
+/// A page that names its sign-in in the header writes only for that one. A page from before this names none.
+async fn authenticate_write<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Result<SessionClaims, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let (claims, _) = preference_authenticate(ctx, req, true).await?;
+    if expected.is_some() {
+        require_session_binding(&claims, expected)?;
+    }
+    Ok(claims)
+}
+
 pub(super) async fn save<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
     kind: LibraryKind,
     id: &str,
+    expected: Option<&str>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -170,8 +192,8 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
-        Ok(pair) => pair,
+    let claims = match authenticate_write(ctx, req, expected).await {
+        Ok(claims) => claims,
         Err(resp) => return resp,
     };
     let Some(draft) = object_body(req).and_then(|body| draft(kind, id, None, body)) else {
@@ -189,6 +211,7 @@ pub(super) async fn remove<S, M, D, N>(
     req: &Request,
     kind: LibraryKind,
     id: &str,
+    expected: Option<&str>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -196,8 +219,8 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
-        Ok(pair) => pair,
+    let claims = match authenticate_write(ctx, req, expected).await {
+        Ok(claims) => claims,
         Err(resp) => return resp,
     };
     match ctx.store.library_remove(&claims.user_id, kind, id).await {
@@ -211,6 +234,7 @@ pub(super) async fn pin<S, M, D, N>(
     req: &Request,
     kind: LibraryKind,
     id: &str,
+    expected: Option<&str>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -218,8 +242,8 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
-        Ok(pair) => pair,
+    let claims = match authenticate_write(ctx, req, expected).await {
+        Ok(claims) => claims,
         Err(resp) => return resp,
     };
     let Some(PinBody { pinned }) = object_body(req) else {
@@ -247,11 +271,19 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    let Some(ImportBody { items }) =
+    let Some(ImportBody {
+        session_binding,
+        items,
+    }) =
         object_body(req).filter(|body: &ImportBody| body.items.len() <= LIBRARY_MAX_ITEMS as usize)
     else {
         return invalid();
     };
+    if session_binding.is_some() {
+        if let Err(resp) = require_session_binding(&claims, session_binding.as_deref()) {
+            return resp;
+        }
+    }
     let mut seen = std::collections::HashSet::new();
     let mut drafts = Vec::with_capacity(items.len());
     for item in items {

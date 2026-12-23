@@ -10546,10 +10546,23 @@ where
     }
     if let Some((kind, id, pin)) = crate::native_rest::member_library_item(bare_path) {
         match (req.method.as_str(), pin) {
-            ("PUT", false) => return heap_route(|| member_library::save(ctx, req, kind, id)).await,
-            ("PUT", true) => return heap_route(|| member_library::pin(ctx, req, kind, id)).await,
+            ("PUT", false) => {
+                return heap_route(|| {
+                    member_library::save(ctx, req, kind, id, expected_session_binding)
+                })
+                .await
+            }
+            ("PUT", true) => {
+                return heap_route(|| {
+                    member_library::pin(ctx, req, kind, id, expected_session_binding)
+                })
+                .await
+            }
             ("DELETE", false) => {
-                return heap_route(|| member_library::remove(ctx, req, kind, id)).await
+                return heap_route(|| {
+                    member_library::remove(ctx, req, kind, id, expected_session_binding)
+                })
+                .await
             }
             _ => {}
         }
