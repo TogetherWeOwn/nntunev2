@@ -698,7 +698,7 @@ The Docker build and import test suite run in the GitHub Actions
 [`mb-import` job](../../.github/workflows/ci.yml). The validator's unit tests run in the workflow's
 `rust-test` workspace job.
 
-The suite truncates all ten mirror tables, so `ALLOW_TEST_TRUNCATE=1` is
+The suite truncates 16 mirror tables and `mb_import_dlq`, so `ALLOW_TEST_TRUNCATE=1` is
 mandatory and the target must be the loopback `nntune_mb_import_scratch`
 database — never staging or production. (Sources: `test-import.sh:2-6`
 (refusal guard), `:22-28` (scratch target), `:61-66` (truncate + state reset).) Heavy work uses guarded Boat, never a raw-host fallback. This does not
