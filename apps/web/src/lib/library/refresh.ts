@@ -7,6 +7,7 @@ import {
 	LIBRARY_AUTH_TRANSITION_KEY,
 	libraryScopeBinding,
 	loadSnapshot,
+	ownerInDoubt,
 	saveSnapshot,
 	scopeLibraryStorage,
 	toLibraryItems,
@@ -44,7 +45,7 @@ export interface LibraryRefreshUpdate {
 
 export interface LibraryRefresherDeps {
 	sessionStorage: () => SnapshotStorage | null;
-	invalidateLibraryCache: () => void;
+	invalidateLibraryCache: (status?: number) => void;
 	onAccessRefused?: () => void;
 	onStateChange?: (state: LibraryRefreshState, update: LibraryRefreshUpdate) => void;
 	timeoutMs?: number;
@@ -320,11 +321,13 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			const matches = await started.result;
 			const committed = await runBeforeDeadline(fence, () => {
 				if (!matches) return refuse(true);
-				const deviceScope = establishVerifiedLibraryScope(storage, label);
+				const unsettled = ownerInDoubt(storage), deviceScope = establishVerifiedLibraryScope(storage, label);
 				storageScope = scopeLibraryStorage(storage, fence);
 				verified = { binding: label, fence, storage: storageScope };
 				commit();
 				publish(label, deviceScope);
+				// Saved albums and artists were hidden until now.
+				if (unsettled) void import('./saved.svelte.js').then(({ saved }) => saved.sync(), () => {});
 				return true;
 			});
 			if (!committed) refuse();
@@ -365,7 +368,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			if (deps.onAccessRefused) deps.onAccessRefused();
 			else globalThis.window?.dispatchEvent?.(new Event(LIBRARY_ACCESS_REFUSED_EVENT));
 		}
-		if (status) deps.invalidateLibraryCache();
+		if (status) deps.invalidateLibraryCache(status);
 		else if (replaced) clearSnapshot(deps.sessionStorage());
 		if (!isCurrent()) return;
 		state.items = [];

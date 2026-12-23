@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
+	import { heldAccountSession } from '../auth-fence.js';
 	import { listen, stopListening } from './listen.js';
 	import { inlineSingleActions, menuPosition, type MenuAction, type MenuRequest } from './context-menu.js';
 	import ContextMenu from './ContextMenu.svelte';
@@ -225,6 +226,9 @@
 		}, 0);
 		if (!submenu) {
 			listeners.push(listen(document, 'focusin', focusOutside), listen(window, 'scroll', scroll, true));
+			// Its names and songs belong to the account it was opened for.
+			const session = heldAccountSession();
+			if (session) listeners.push(listen(session.signal, 'abort', () => close()));
 		}
 		if (window.visualViewport) {
 			listeners.push(listen(window.visualViewport, 'resize', resize), listen(window.visualViewport, 'scroll', place));

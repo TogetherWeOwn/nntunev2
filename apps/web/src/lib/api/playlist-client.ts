@@ -4,6 +4,8 @@ export interface PlaylistFolder { id: string; name: string }
 export interface PlaylistSummary {
 	id: string; name: string; description: string; is_public: boolean; folder_id: string | null;
 	track_count: number; cover_url: string | null; updated_at: number;
+	/** Set only in this browser: what to say in place of Private or Public while that is not certain. */
+	pending?: 'Making private…' | 'Making public…' | 'Deleting…' | 'Visibility unknown';
 }
 export interface PlaylistDetail extends PlaylistSummary { track_mbids: string[] }
 export interface PlaylistLibrary { folders: PlaylistFolder[]; playlists: PlaylistSummary[] }

@@ -1,12 +1,13 @@
 import type { ApiClient, MemberLibraryItem, MemberLibraryWrite } from '../api/client.js';
-import { AUTH_GENERATION_KEY, observeAccountSession } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, AUTH_LOCK, observeAccountSession } from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { pushToast } from '../shell/toasts.js';
 import {
 	browserStorage,
 	LIBRARY_AUTH_TRANSITION_KEY,
 	LIBRARY_SAVED_KEY,
-	libraryContextKey
+	libraryContextKey,
+	ownerInDoubt
 } from './cache.js';
 
 export type SavedKind = 'album' | 'artist';
@@ -158,6 +159,11 @@ function createSavedStore() {
 		subscribeLocalAuthTransition(() => reload());
 		window.addEventListener?.('storage', (event) => {
 			if (event.key === LIBRARY_AUTH_TRANSITION_KEY) reload();
+			else if (event.key === AUTH_GENERATION_KEY) {
+				reload(true);
+				// A sign-in holds the lock until it has ended, also when its tab is closed. Only then can the server say whose the items are.
+				void navigator.locks?.request(AUTH_LOCK, { mode: 'shared' }, () => {}).then(sync);
+			}
 		});
 	}
 
@@ -204,6 +210,9 @@ function createSavedStore() {
 	function sync() {
 		if (currentKey() !== loadedKey) reload(true);
 		else hydrate();
+		if (!ownerInDoubt()) return;
+		attempted = false;
+		acquire();
 	}
 
 	let attempted = false;

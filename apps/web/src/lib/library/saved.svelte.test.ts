@@ -6,6 +6,7 @@ import { notifyLocalAuthTransition } from '../auth-transition.js';
 import {
 	invalidateLibraryCache,
 	LIBRARY_AUTH_CONTEXT_KEY,
+	LIBRARY_OWNER_KEY,
 	LIBRARY_SAVED_KEY,
 	type SnapshotStorage
 } from './cache.js';
@@ -354,6 +355,45 @@ describe('saved items on the account', () => {
 		saved.sync();
 		await settle();
 		expect(ensureLibraryScope).not.toHaveBeenCalled();
+	});
+	it('hides what is stored after a sign-in with no result until it is known to be this account\'s', async () => {
+		saved.upsert(album(uuid(1)));
+		local.setItem(LIBRARY_OWNER_KEY, 'first binding');
+		local.setItem(AUTH_GENERATION_KEY, 'second');
+		vi.mocked(ensureLibraryScope).mockClear().mockRejectedValueOnce(new Error('offline'));
+		saved.sync();
+		expect(saved.items).toEqual([]);
+		await vi.waitFor(() => expect(ensureLibraryScope).toHaveBeenCalledOnce());
+		await settle();
+		vi.mocked(ensureLibraryScope).mockImplementationOnce(async () => (local.setItem(LIBRARY_OWNER_KEY, 'second binding'), 'second'));
+		saved.sync();
+		await vi.waitFor(() => expect(saved.has('album', uuid(1))).toBe(true));
+	});
+	it.each(['another account', 'the same account'])('hides what is stored as soon as another tab sends a sign-in, and once that has ended shows it again only to %s', async (whose) => {
+		local.setItem(`${LIBRARY_SAVED_KEY}.account-a`, JSON.stringify([{ ...album(uuid(1)), savedAt: 1 }]));
+		local.setItem(AUTH_GENERATION_KEY, 'first');
+		local.setItem(LIBRARY_OWNER_KEY, 'first binding');
+		const tab = Object.assign(new EventTarget(), { sessionStorage: session, localStorage: local });
+		let ends = () => {};
+		const ended = new Promise<void>((resolve) => (ends = resolve));
+		vi.stubGlobal('window', tab);
+		vi.stubGlobal('navigator', { locks: { request: async (_: string, __: LockOptions, work: () => unknown) => (await ended, work()) } });
+		vi.resetModules();
+		const { saved: open } = await import('./saved.svelte.js'), { ensureLibraryScope: ask } = await import('./scope.js');
+		expect(open.has('album', uuid(1))).toBe(true);
+		vi.mocked(ask).mockClear().mockImplementation(async () => {
+			if (whose === 'another account') session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
+			local.setItem(LIBRARY_OWNER_KEY, `${local.getItem(AUTH_GENERATION_KEY)} binding`);
+			return undefined;
+		});
+		local.setItem(AUTH_GENERATION_KEY, 'second');
+		tab.dispatchEvent(Object.assign(new Event('storage'), { key: AUTH_GENERATION_KEY }));
+		await settle();
+		expect([open.items, vi.mocked(ask).mock.calls.length]).toEqual([[], 0]);
+		ends();
+		await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce());
+		await settle();
+		expect(open.has('album', uuid(1))).toBe(whose === 'the same account');
 	});
 	it('asks for a device scope again on the next sync after a failed attempt', async () => {
 		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
