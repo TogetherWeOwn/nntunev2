@@ -104,6 +104,20 @@ it('keeps everything after a sign-in that failed, and asks once', async () => {
 	expect(accountKeys().map((key) => local.getItem(key))).toEqual(Object.keys(before).filter((key) => accountKeys().includes(key)).map((key) => before[key]));
 });
 
+it('clears the hearts of every tab, but only once nobody is writing them', async () => {
+	const hearts = [context(), 'another-tab'].map((tab) => `${LIBRARY_FAVORITES_KEY}.${tab}`), stored = () => hearts.map((key) => local.getItem(key));
+	for (const key of hearts) local.setItem(key, '["heart"]');
+	const { locks } = navigator, writing = Promise.withResolvers<void>();
+	vi.stubGlobal('navigator', { locks: { request: async (name: string, ...rest: [LockOptions, LockGrantedCallback<unknown>]) => { if (hearts.includes(name)) await writing.promise; return locks.request(name, ...rest); } } });
+	signInStarts();
+	server = 'B';
+	await ensureLibraryScope();
+	expect(stored()).toEqual(['["heart"]', '["heart"]']);
+	for (const key of hearts) local.setItem(key, '["heart","late"]');
+	writing.resolve();
+	await vi.waitFor(() => expect(stored()).toEqual([null, null]));
+});
+
 it('can still clear what this tab stored while nobody knows whose it is', async () => {
 	signInStarts();
 	const own = [`${LIBRARY_RECENT_FINDS_KEY}.${context()}`, `${LIBRARY_FAVORITES_KEY}.${context()}`];
