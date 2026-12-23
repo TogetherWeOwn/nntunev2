@@ -152,8 +152,10 @@ export function createPlayerController(
 	/** Tells the start route what this device does while device sync gives no answer. */
 	async function report(device: UnsyncedDevice): Promise<'heard' | 'stop' | 'unknown'> {
 		const session = browserSession?.active, track = currentTrack(queue.snapshot);
-		return session && track ? session.report(track.id, activeGrant?.playId, device) : 'unknown';
+		return session && track ? session.report(track.id, device) : 'unknown';
 	}
+	/** Whether the play that this page opened last, for this song or already for the next one, is still the member's newest. */
+	const holdsPlay = async () => browserSession?.active?.holds() ?? 'no';
 	const playbackStatus = fromStore(media.playbackStatus);
 	const selection = $derived.by(() => {
 		const track = currentTrack(queueState.current);
@@ -327,7 +329,7 @@ export function createPlayerController(
 			reclaim = handler;
 			return () => { if (reclaim === handler) reclaim = undefined; };
 		},
-		setPrivateListening, mayPlay, stopOthers, report,
+		setPrivateListening, mayPlay, stopOthers, report, holdsPlay,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,
 		commitQueue: (next: QueueState, kind: QueueCommitKind) => commitQueue(next, kind),

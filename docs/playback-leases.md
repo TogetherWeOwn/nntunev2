@@ -314,8 +314,15 @@ account's devices. There is no push channel: each player polls.
   Beside other devices what was selected stays until that check has passed.
   Then the pick shows, and it starts when the API delivers the start.
   The API stops waiting for a device 45 s after its last sync. A request
-  lasts 30 s, so Play here and a pick ask a second time once it has gone
-  quiet.
+  lasts 30 s, so Play here and a pick renew theirs with `after` before it runs
+  out. A player that came back in a gap between two requests would find nobody
+  waiting and play on.
+- A player that hears another device play at the same time, or that has not
+  heard of one for 17 s, asks the start route whether another device has
+  replaced its play, and then stops. A page from before picks waited starts one
+  without asking anybody. The question names the newest play that this page
+  opened: the next song's is opened before the current one ends, and the API
+  then no longer knows the current one.
 - Device sync can fail while starts still work. The player then sends the same
   `check: true` with `stop_others: true`, and the API also pauses every other
   device that plays or is about to and says in `playing` whether one still

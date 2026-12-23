@@ -1222,8 +1222,11 @@ for (const press of ['a row', 'Play', 'Play here', 'sent there'] as const) for (
 			: press === 'Play here' ? phone.connect.playHereFromRemote() : computer.connect.transferTo(peer(computer, phone)));
 		let failing = true;
 		const grant = phone.fetchFn.getMockImplementation()!, handle = server.handle.bind(server);
-		phone.fetchFn.mockImplementation(async (path, init) => failing && fails === 'is refused' && !JSON.parse(String(init?.body)).check
-			? Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }) : grant(path, init));
+		phone.fetchFn.mockImplementation(async (path, init) => {
+			if (server.offline.has(phone.id)) throw new TypeError('Failed to fetch');
+			return failing && fails === 'is refused' && !JSON.parse(String(init?.body)).check
+				? Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }) : grant(path, init);
+		});
 		server.handle = (device, path, ...rest) => {
 			const reply = handle(device, path, ...rest);
 			if (fails === 'gets lost' && failing && device === phone.id && path === '/v1/me/devices/sync' && server.handoff?.delivered) {
@@ -1526,18 +1529,61 @@ test('a row waits for a player that was lost while it loaded its first song', as
 	expect([computer.playing(), computer.ids()[0]]).toEqual([true, edition(5)]);
 });
 
-for (const away of [24_000, 38_000]) test(`a player that is back after ${away / 1_000} s without a network stops before the row picked meanwhile sounds`, async () => {
-	const { server, computer, phone, step, until, watch, seen } = owned();
+// The API delivers a request for 30 s. A player that is back when that runs out must not find that nobody waits for it.
+for (const press of ['a row', 'Play here'] as const) for (const [pressed, back] of [[0, 24_000], [0, 38_000], [10_000, 39_700], [10_000, 39_900]] as const) {
+	test(`${press} ${pressed / 1_000} s after the other player lost its network is what plays once that one is back after ${back / 1_000} s`, async () => {
+		const { server, computer, phone, step, until, watch, seen } = owned();
+		await playing(phone, 0, 10);
+		await until(() => computer.connect.remote?.device_id === phone.id);
+		server.latencyMs = 60;
+		for (let at = 0; at < 3_000; at += 50) await step();
+		server.offline.add(phone.id);
+		watch();
+		for (let at = 0; at < pressed; at += 50) await step();
+		if (press === 'a row') pick(computer, 4);
+		else void computer.connect.playHereFromRemote();
+		for (let at = pressed; at < back; at += 50) await step();
+		expect([phone.playing(), computer.playing()]).toEqual([true, false]);
+		server.offline.delete(phone.id);
+		phone.window.dispatchEvent(new Event('online'));
+		for (let at = 0; at < 15_000; at += 50) await step();
+		expect([seen.both, phone.playing(), computer.playing(), approvals(computer), computer.ids()[0]]).toEqual([0, false, true, 1, edition(press === 'a row' ? 5 : 1)]);
+	});
+}
+
+for (const [syncs, within] of [['answered', 3_000], ['lost', 25_000]] as const) test(`a player stops for a page from an older version, which starts a row at once and asks nobody (device sync ${syncs} there)`, async () => {
+	const { server, computer, phone, step, until } = owned();
 	await playing(phone, 0, 10);
 	await until(() => computer.connect.remote?.device_id === phone.id);
-	server.offline.add(phone.id);
-	watch();
+	const handle = server.handle.bind(server);
+	server.handle = (device, ...rest) => {
+		if (syncs === 'lost' && device === computer.id) throw new TypeError('Failed to fetch');
+		return handle(device, ...rest);
+	};
+	server.unsynced = () => false;
+	computer.player.reclaimWith(() => undefined);
 	pick(computer, 4);
-	for (let at = 0; at < away; at += 50) await step();
-	expect([phone.playing(), computer.playing()]).toEqual([true, false]);
-	server.offline.delete(phone.id);
 	await until(computer.playing);
-	expect([seen.both, phone.playing(), approvals(computer), computer.ids()[0]]).toEqual([0, false, 1, edition(5)]);
+	for (let at = 0; at < within; at += 50) await step();
+	expect([phone.playing(), computer.playing(), computer.ids()[0], approvals(computer)]).toEqual([false, true, edition(5), 1]);
+});
+
+// The next song's play is opened before the current one ends. That replaces the current one at the API, and no other device did it.
+for (const lost of ['the other page', 'its own device sync'] as const) test(`a player that is wound back after the next song was prepared plays on while ${lost} gives no answer`, async () => {
+	const { server, computer, phone, step, until } = owned();
+	await playing(phone, 0, 10);
+	await until(() => computer.connect.remote?.device_id === phone.id);
+	const handle = server.handle.bind(server);
+	server.handle = (device, ...rest) => {
+		if (device === (lost === 'the other page' ? computer.id : phone.id)) throw new TypeError('Failed to fetch');
+		return handle(device, ...rest);
+	};
+	const audio = phone.media.audio!;
+	audio.currentTime = 115;
+	await until(() => phone.media.transition.phase === 'armed');
+	audio.currentTime = 30;
+	for (let at = 0; at < 40_000; at += 50) await step();
+	expect([phone.playing(), phone.ids()[0], phone.media.audio === audio, audio.currentTime > 65]).toEqual([true, edition(1), true, true]);
 });
 
 for (const wait of [1_000, 20_000, 60_000]) test(`a row picked ${wait / 1_000} s after a player was lost plays with a third one open`, async () => {
@@ -2620,10 +2666,12 @@ test('Play on a phone whose track ran out after the computer took its playback s
 	const rig = owned();
 	const { computer, phone, step, until, watch, seen } = rig;
 	await playing(phone, 0, 100);
+	// Out of reach, so the phone does not hear of the computer's start. Its own track plays out; its next one is refused.
+	rig.server.offline.add(phone.id);
 	await playing(computer, 3, 5);
-	// The phone's own track plays out, as the computer's takeover lets it; its next track is refused.
 	phone.media.audio!.currentTime = 118;
 	await until(() => !!phone.media.audio?.ended && !rig.sounding()[1]);
+	rig.server.offline.delete(phone.id);
 	await until(() => phone.connect.remote?.device_id === computer.id);
 	watch();
 	void phone.media.playCurrent();
