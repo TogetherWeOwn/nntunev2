@@ -75,6 +75,8 @@ tests/experiment-3/replay.sh run /tmp/search-replay 5 base new
   order, half typed and misspelled ones, other scripts, punctuation, and every tag.
 - `replay.sh` compiles `replay.rs` into each copy of the API. It runs each search through the real `search_mirror`, one at
   a time, and alternates the copies. It fails when an answer differs from the first copy's.
+- `replay.sh build` replaces a program an earlier build made and nothing else. It unpacks the code into `src` in the work
+  folder, removes that at the end, and stops if `src` is already there. Only a build killed with `kill -9` leaves one.
 - A statement may take 10 seconds. The slowest search on the base takes 2 to 5, so a very busy server can stop a replay.
   `replay.sh` then returns 1, and `/tmp/search-lab/log` says `statement timeout`. Run it again when the server is quieter.
 
@@ -122,8 +124,8 @@ For a quick check of the crowds, `lab.sh up DIR 0.01` makes a catalog of 1% of t
 ### Check the scripts
 
 `python3 tests/experiment-3/test_scripts.py` checks in under a minute that `lab.sh` and `replay.sh` fail when they should
-and pass when they should. It makes migrations, tests and builds fail on purpose. It needs PostgreSQL 18, but no Rust and
-no catalog.
+and pass when they should, and that a build erases nothing it did not make. It makes migrations, tests and builds fail on
+purpose. It needs PostgreSQL 18, but no Rust and no catalog.
 
 ## What was slow
 

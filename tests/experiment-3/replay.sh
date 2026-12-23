@@ -12,10 +12,16 @@ cmd=$1 work=$(realpath -m "$2")
 export NNTUNE_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:${LAB_PORT:-54183}/nntune_ci
 case $cmd in
 build)
-  name=$3 src=$work/src search=workers/api/src/catalogue_search
+  name=$3 out=$work/$3 src=$work/src search=workers/api/src/catalogue_search
   paths=(workers crates migrations fixtures docs containers scripts)
-  rm -rf "$src" "${work:?}/$name"
-  mkdir -p "$src"
+  # The excluded names are files and folders that build and run write in WORK.
+  [[ $name =~ ^[[:alnum:]][[:alnum:]_-]*$ && ! $name =~ ^(src|target|queries)$ ]] ||
+    { echo "'$name' cannot be a version's name: use letters, digits, - and _, but not src, target or queries" >&2; exit 2; }
+  [[ ! -e $out || -f $out && -x $out ]] || { echo "$out exists and is not a program from an earlier build" >&2; exit 1; }
+  mkdir -p "$work"
+  rm -f "$out"
+  mkdir "$src" # Fails if it exists, so the cleanup only ever removes a folder made here.
+  trap 'rm -rf "$src"' EXIT
   # New file times: Cargo would otherwise take the second version built at this path for the first.
   if [[ $# -gt 3 ]]; then git -C "$root" archive "$4" "${paths[@]}"
   else (cd "$root" && git ls-files -z "${paths[@]}" | tar -c --null -T -); fi | tar -xm -C "$src"
@@ -26,8 +32,7 @@ build)
     python3 -c '
 import json, shutil, sys
 built = [m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable")]
-shutil.copy(built[-1], sys.argv[1])' "$work/$name"
-  rm -rf "$src"
+shutil.copy(built[-1], sys.argv[1])' "$out"
   ;;
 run)
   rounds=$3 names=("${@:4}")
