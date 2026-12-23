@@ -8,7 +8,7 @@ import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js
 import type { RecordingId } from '../catalogue/ids.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
 import {
-	browserStorage, earlierSignIn, isAccessKey, LIBRARY_OWNER_KEY, ownAccess, ownerInDoubt, ownsStorage, storageSignIn, storeOwnAccess, type PlaylistAccess, type SentAccess
+	browserStorage, claimFor, earlierSignIn, isAccessKey, openAccess, ownerInDoubt, ownsStorage, storageSignIn, storeAccess, storedAccess, type PlaylistAccess, type SentAccess
 } from './cache.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
@@ -121,7 +121,7 @@ function createMemberPlaylists() {
 	function recall(): boolean {
 		try {
 			if (!ownsStorage(login)) return false;
-			const next = new Map([...ownAccess(), ...[...access].filter(([id]) => unstored.has(id))]);
+			const next = new Map([...storedAccess(), ...[...access].filter(([id]) => unstored.has(id))]);
 			if (JSON.stringify([...next]) === JSON.stringify([...access])) return true;
 			// Another tab got its answer, and only a read tells what it was.
 			disputed = new Set([...disputed, ...[...access.keys()].filter((id) => !next.has(id))]);
@@ -135,20 +135,19 @@ function createMemberPlaylists() {
 	/** `signIn` is whose a new change is, if the server just said so. */
 	function note(id: string, said: boolean, sent: readonly SentAccess[], signIn?: string) {
 		// What this tab waits for was stored. If that is gone with its owner, the sign-in has ended, and a late answer must not store it again.
-		const ended = !recall() && access.size > unstored.size && !ownsStorage(login);
+		const ended = !recall() && access.size > unstored.size;
 		const next = new Map(access);
 		if (sent.length) next.set(id, [said, ...sent]);
 		else next.delete(id);
 		access = next;
 		if (ended) return;
-		const storage = browserStorage('local');
 		try {
-			if (!storage?.getItem(LIBRARY_OWNER_KEY)) storage?.setItem(LIBRARY_OWNER_KEY, login!);
+			claimFor(browserStorage('local'), login!);
 		} catch {
 			unstored = new Set([...unstored, id].filter((one) => access.has(one)));
 			return;
 		}
-		unstored = new Set([...unstored, id].filter((one) => !storeOwnAccess(one, access.get(one) ?? [said], one === id ? signIn : undefined)));
+		unstored = new Set([...unstored, id].filter((one) => !storeAccess(one, access.get(one) ?? [said], one === id ? signIn : undefined)));
 	}
 
 	/** Compares a playlist the server returned with its last word. If one unanswered edit asked for that, it has landed. If several did, any of them can still land. */
@@ -210,12 +209,12 @@ function createMemberPlaylists() {
 		({ playlists, folders } = library);
 		listedAs = signIn;
 		listed = ++replies;
-		disputed = new Set();
+		const opened = openAccess(playlists.map(({ id }) => id), login!);
 		// Another tab can have stored a change since this one asked.
-		recall();
+		disputed = new Set(recall() ? [] : opened);
 		playlists.forEach(heard);
 		// A changed playlist that is not here is newer than this list, or gone, or someone else is signed in by now. This list cannot tell which.
-		if ([...access.keys()].some((id) => !playlists.some((row) => row.id === id))) await (await import('./scope.js')).confirmSignIn(true);
+		if (opened.length || [...access.keys()].some((id) => !playlists.some((row) => row.id === id))) await (await import('./scope.js')).confirmSignIn(true);
 	}
 
 	function refresh(): Promise<void> {
@@ -414,12 +413,14 @@ function createMemberPlaylists() {
 			if (at !== epoch) throw new Error('No account session');
 			told.set(id, ++replies);
 			agreed(id);
+			const opened = openAccess(playlist ? [id] : [], login!);
 			// Another tab can have stored a change since this one asked.
-			recall();
+			if (!recall()) disputed = new Set([...disputed, ...opened]);
 			put(id, playlist);
 			if (playlist) {
 				setTracks(id, playlist.track_mbids);
 				heard(playlist);
+				if (opened.length) await (await import('./scope.js')).confirmSignIn();
 				return { own: true, playlist };
 			}
 			try {

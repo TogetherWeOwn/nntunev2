@@ -31,7 +31,8 @@ const use = (session: Storage) => {
 const signInStarts = () => local.setItem(AUTH_GENERATION_KEY, crypto.randomUUID());
 const context = () => tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)!;
 const queues = (session = tab) => Object.keys(session).filter((key) => key.startsWith(LIBRARY_QUEUE_KEY));
-const accountKeys = () => Object.keys(local).filter((key) => [PLAYLIST_ACCESS_KEY, LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_FAVORITES_KEY].some((base) => key.startsWith(`${base}.`)));
+/** What still says something of the account. A change that another member left without an answer stays, but not which playlist it was about or whose it is. */
+const accountKeys = () => Object.keys(local).filter((key) => key === CHANGE ? /mix|theirs|[ab]{42}/.test(local.getItem(key)!) : [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_FAVORITES_KEY].some((base) => key.startsWith(`${base}.`)));
 
 beforeEach(async () => {
 	written = [];
@@ -52,7 +53,7 @@ beforeEach(async () => {
 	local.setItem(`${LIBRARY_RECENT_FINDS_KEY}.${context()}`, '["find"]');
 	local.setItem(`${LIBRARY_FAVORITES_KEY}.${context()}`, '["heart"]');
 	tab.setItem(`${LIBRARY_QUEUE_KEY}.${context()}`, '{"orderIds":["song"]}');
-	local.setItem(CHANGE, JSON.stringify(['mix', false, true, BINDING.A]));
+	local.setItem(CHANGE, JSON.stringify(['mix', 0, 1, BINDING.A, 0]));
 	stashSignedInEmail('a@example.test');
 	written = [];
 	asked = 0;
@@ -82,7 +83,7 @@ it('shows nothing of the last account in the tab it left open, and leaves the ne
 	use(storage());
 	await ensureLibraryScope();
 	recordOpened('playlist', 'theirs', 6);
-	local.setItem(CHANGE, JSON.stringify(['theirs', false, true, BINDING.B]));
+	local.setItem(CHANGE, JSON.stringify(['theirs', 0, 1, BINDING.B, 0]));
 	const kept = { ...local };
 	written = [];
 	use(left);

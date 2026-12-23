@@ -348,16 +348,16 @@ function clearFavoritesKeys(storage: SnapshotStorage | null, context: string | n
 /** Every tab stores these under its own name, and a closed tab cannot clear them. */
 const TAB_KEYS = [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY];
 
-function clearAccountKeys(storage: SnapshotStorage | null, keepUnsent: boolean, keepAccess: boolean): void {
+function clearAccountKeys(storage: SnapshotStorage | null, keepUnsent: boolean, keepAccess: boolean, leaves: string | null): void {
 	if (!storage) return;
 	try {
 		for (const key of Object.keys(storage)) {
 			if (TAB_KEYS.some((base) => key.startsWith(`${base}.`))) clearRecord(key, keepUnsent);
 		}
-		// They stay together: the owner can be all that says whose the changes are, and the version before removes them for another member only if it finds it.
-		const sent = Object.keys(storage).filter(isAccessKey);
+		// They stay together: a tab takes up changes only from a storage that has an owner.
+		const sent = changes();
 		if (!keepAccess || !sent.length) {
-			for (const key of sent) storage.removeItem(key);
+			for (const change of sent) if (change.signIn === leaves && !change.cameAlong) storage.removeItem(change.key); else seal(storage, change);
 			storage.removeItem(LIBRARY_OWNER_KEY);
 		}
 	} catch {}
@@ -441,8 +441,9 @@ export type SentAccess = readonly [name: string, is_public: boolean];
 /**
  * A change without an answer. Each is stored under its own name, so two tabs that store at the same moment cannot undo each other. `said` is what the server last
  * said about the playlist, and `signIn` who sent the change. Whenever another tab looks or writes, an entry is whole. One of `NOBODY` can be anyone's.
+ * One that came along from an earlier sign-in still has the session of that, also after this one signs out.
  */
-type Change = { key: string; id: string; said: boolean; is_public: boolean; signIn: string };
+type Change = { key: string; id: string; said: boolean; is_public: boolean; signIn: string; cameAlong: boolean };
 
 /**
  * In place of the sign-in when the server could not say whose it is. It is never the owner's: another account can be signed in by the time a tab stores this.
@@ -451,15 +452,50 @@ type Change = { key: string; id: string; said: boolean; is_public: boolean; sign
 const NOBODY = '?'.repeat(43);
 export const isAccessKey = (key: string | null) => key === PLAYLIST_ACCESS_KEY || !!key?.startsWith(`${PLAYLIST_ACCESS_KEY}.`);
 
-function changes(): Change[] {
+/** How long a change is remembered for someone who is not signed in any more. A request that is not there by then does not arrive. */
+const SEALED_FOR = 24 * 60 * 60 * 1000;
+/**
+ * A change of another member can still land when that one is back. Until then nothing says which playlist it is about or who sent it, and only the owner's own list
+ * can tell. It stays as long as it was, so it fits in its place even in a full storage, and so does the change when it is opened.
+ */
+function seal(local: SnapshotStorage, change: Change) {
+	const { id, key } = change;
+	try { storeChange(local, { ...change, id: '?'.repeat(id.length), signIn: `?${mark(id)}?${Date.now()}`.padEnd(43, '?') }); } catch { local.removeItem(key); }
+}
+const sealed = ({ signIn }: Change) => /^\?\w/.test(signIn);
+/** Playlist ids are random and much longer than this, so nobody can find one from it. */
+const mark = (id: string) => ([...id].reduce((hash, letter) => Math.imul(hash ^ letter.charCodeAt(0), 16777619), 2166136261) >>> 0).toString(36);
+
+/** Opens the sealed changes to these playlists, which the one who is signed in has, and says which ones have any. A storage without an owner is then of `generation`. */
+export function openAccess(ids: readonly string[], generation: string): string[] {
+	const marks = new Map(ids.map((id) => [mark(id), id])), opened: string[] = [];
+	for (const change of entries().filter(sealed)) {
+		const local = browserStorage('local')!, [, about, at] = change.signIn.split('?'), id = marks.get(about!);
+		try {
+			if (Math.abs(Date.now() - Number(at)) > SEALED_FOR) local.removeItem(change.key);
+			else if (id) {
+				opened.push(id);
+				claimFor(local, generation);
+				storeChange(local, { ...change, id, signIn: NOBODY });
+			}
+		} catch {}
+	}
+	return opened;
+}
+
+/** A change needs an owner next to it. Until the server names the sign-in, that is only the auth generation. */
+export const claimFor = (local: SnapshotStorage | null, generation: string) => { if (!local?.getItem(LIBRARY_OWNER_KEY)) local?.setItem(LIBRARY_OWNER_KEY, generation); };
+
+const changes = () => entries().filter((change) => !sealed(change));
+function entries(): Change[] {
 	const local = browserStorage('local');
 	if (!local) return [];
 	try {
 		splitRecord(local);
 		return Object.keys(local).filter(isAccessKey).flatMap((key) => {
 			try {
-				const [id, said, is_public, signIn] = JSON.parse(local.getItem(key)!);
-				return [{ key, id, said, is_public, signIn: signIn ?? NOBODY }];
+				const [id, said, is_public, signIn, cameAlong] = JSON.parse(local.getItem(key)!);
+				return [{ key, id, said: !!said, is_public: !!is_public, signIn: signIn ?? NOBODY, cameAlong: !!cameAlong }];
 			} catch {
 				// It is gone by now, or says nothing. It must not hide the others.
 				local.removeItem(key);
@@ -469,7 +505,8 @@ function changes(): Change[] {
 	} catch { return []; }
 }
 
-const storeChange = (local: SnapshotStorage, { key, id, said, is_public, signIn }: Change) => local.setItem(key, JSON.stringify([id, said, is_public, signIn]));
+const storeChange = (local: SnapshotStorage, { key, id, said, is_public, signIn, cameAlong }: Change) =>
+	local.setItem(key, JSON.stringify([id, +said, +is_public, signIn, +cameAlong]));
 
 /** The version before kept all changes in one record, some without a sign-in. A shorter name and no sign-in fit in the place of that, even in a full storage. */
 function splitRecord(local: SnapshotStorage) {
@@ -477,32 +514,31 @@ function splitRecord(local: SnapshotStorage) {
 	if (!record) return;
 	local.removeItem(PLAYLIST_ACCESS_KEY);
 	for (const [id, [said, ...sent], signIn] of JSON.parse(record) as [string, PlaylistAccess, string?][]) {
-		for (const [name, is_public] of sent) local.setItem(`${PLAYLIST_ACCESS_KEY}.${name.slice(0, 8)}`, JSON.stringify([id, said, is_public, signIn]));
+		for (const [name, is_public] of sent) local.setItem(`${PLAYLIST_ACCESS_KEY}.${name.slice(0, 8)}`, JSON.stringify([id, +said, +is_public, signIn, 1]));
 	}
 }
 
 export const changedPlaylists = () => [...new Set(changes().map(({ id }) => id))];
 export const hasAccessOfNobody = () => changes().some(({ signIn }) => signIn === NOBODY);
 
-/** What the owner of the storage left without an answer, or can have left. It is about a playlist, so it shows only to who has that one. */
-const ownChanges = () => changes().filter(({ signIn }) => [storageSignIn(), NOBODY].includes(signIn));
-export function ownAccess(): Map<string, PlaylistAccess> {
-	const own = new Map<string, PlaylistAccess>();
-	for (const { key, id, said, is_public } of ownChanges()) own.set(id, [said, ...(own.get(id)?.slice(1) as SentAccess[] ?? []), [key.slice(PLAYLIST_ACCESS_KEY.length + 1), is_public]]);
-	return own;
+/** What is stored without an answer, per playlist. It shows only to who has that one. */
+export function storedAccess(): Map<string, PlaylistAccess> {
+	const all = new Map<string, PlaylistAccess>();
+	for (const { key, id, said, is_public } of changes()) all.set(id, [said, ...(all.get(id)?.slice(1) as SentAccess[] ?? []), [key.slice(PLAYLIST_ACCESS_KEY.length + 1), is_public]]);
+	return all;
 }
 
 /**
  * Stores what a playlist is left with. False if the browser refused, and then the earlier ones stay. `signIn` is whose a new change is, if the server just said so.
  * It need not be the owner any more: another tab can have learned of the next one since.
  */
-export function storeOwnAccess(id: string, [said, ...sent]: PlaylistAccess, signIn = NOBODY): boolean {
-	const local = browserStorage('local'), before = ownChanges().filter((change) => change.id === id);
+export function storeAccess(id: string, [said, ...sent]: PlaylistAccess, signIn = NOBODY): boolean {
+	const local = browserStorage('local'), before = changes().filter((change) => change.id === id);
 	try {
 		for (const { key } of before) if (!sent.some(([name]) => key.endsWith(`.${name}`))) local?.removeItem(key);
 		for (const [name, is_public] of sent) {
 			const key = `${PLAYLIST_ACCESS_KEY}.${name}`, change = before.find((one) => one.key === key);
-			if (local && change?.said !== said) storeChange(local, { key, id, said, is_public, signIn: change?.signIn ?? signIn });
+			if (local && change?.said !== said) storeChange(local, { signIn, cameAlong: false, ...change, key, id, said, is_public });
 		}
 		return true;
 	} catch { return false; }
@@ -510,15 +546,17 @@ export function storeOwnAccess(id: string, [said, ...sent]: PlaylistAccess, sign
 
 /**
  * Decides whose the unanswered changes are. A new sign-in leaves the old one valid, so a change can still land: those of `earlier` come along if the server said
- * that it was this member's. One to a playlist that this member has is this member's, and one to a playlist that was looked for and is not there goes. All others
- * wait, also if the server does not say whose `earlier` was. No entry gets longer, so a full storage cannot stop this. If storage takes nothing at all, only a new
- * name is missing, and every playlist stays in doubt.
+ * that it was this member's. One to a playlist that this member has is this member's. One to a playlist that was looked for and is not there goes, or is sealed if
+ * it can be someone else's. All others wait, also if the server does not say whose `earlier` was. No entry gets longer, so a full storage cannot stop this. If
+ * storage takes nothing at all, only a new name is missing, and every playlist stays in doubt.
  */
 function settleAccess(local: SnapshotStorage, binding: string, earlier?: EarlierSignIn, held?: HeldPlaylists) {
 	for (const change of changes()) {
-		const has = held?.get(change.id), before = change.signIn === earlier?.signIn;
-		if (has === false || (!has && before && earlier.sameMember === false)) local.removeItem(change.key);
-		else if (change.signIn !== binding && (has || (before && earlier.sameMember))) try { storeChange(local, { ...change, signIn: binding }); } catch {}
+		const has = held?.get(change.id), before = change.signIn === earlier?.signIn, mine = change.signIn === binding || (before && earlier.sameMember);
+		if (has === false || (!has && before && earlier.sameMember === false)) {
+			if (mine) local.removeItem(change.key);
+			else seal(local, change);
+		} else if (change.signIn !== binding && (has || mine)) try { storeChange(local, { ...change, signIn: binding, cameAlong: true }); } catch {}
 	}
 }
 
@@ -550,7 +588,8 @@ export function dropUnsent(signIn: string, ids: readonly string[]) {
 
 /**
  * `why` is the refusal or the sign-in that asks for this. Then playlists that were not sent stay, out of sight, until the server says whose the next sign-in is.
- * After a sign-in the changes without an answer do too. A 401 ends the session they need, so it removes them. Without `why`, as after a sign-out, nothing stays.
+ * After a sign-in the changes without an answer do too. A 401 or a sign-out ends the session of the one who leaves, so it removes the changes that needed it. One
+ * that can be of another session is sealed. Without `why`, as after a sign-out, nothing else stays.
  * A 403 leaves the account signed in, so it keeps what is known about its playlists.
  */
 export async function invalidateLibraryCache(why?: number | 'sign-in'): Promise<void> {
@@ -561,13 +600,14 @@ export async function invalidateLibraryCache(why?: number | 'sign-in'): Promise<
 	} catch {
 		context = null;
 	}
+	const leaves = libraryScopeBinding(session);
 	clearSnapshot(session);
 	const local = browserStorage('local');
 	clearSnapshot(local);
 	clearFavoritesKeys(local, context, !!why);
 	const hearts = new Set(context ? [`${LIBRARY_FAVORITES_KEY}.${context}`] : []);
 	if (why !== 403) {
-		clearAccountKeys(local, !!why, why === 'sign-in');
+		clearAccountKeys(local, !!why, why === 'sign-in', leaves);
 		for (const key of Object.keys(local ?? {})) if (key.startsWith(`${LIBRARY_FAVORITES_KEY}.`)) hearts.add(key);
 	}
 	const purge = local && hearts.size ? Promise.all([...hearts].map((key) => purgeFavorites(session, local, key))) : null;

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY, SESSION_BINDING_HEADER } from '../auth-fence.js';
-import { changedPlaylists, dropUnsent, earlierSignIn, establishVerifiedLibraryScope, hasAccessOfNobody, invalidateLibraryCache, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OPENED_KEY, LIBRARY_OWNER_KEY, LIBRARY_SAVED_KEY, LIBRARY_SESSION_BINDING_KEY, markUnsent, ownAccess, ownerInDoubt, PLAYLIST_ACCESS_KEY, waitingPlaylists } from './cache.js';
+import { changedPlaylists, dropUnsent, earlierSignIn, establishVerifiedLibraryScope, hasAccessOfNobody, invalidateLibraryCache, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OPENED_KEY, LIBRARY_OWNER_KEY, LIBRARY_SAVED_KEY, LIBRARY_SESSION_BINDING_KEY, markUnsent, ownerInDoubt, PLAYLIST_ACCESS_KEY, storedAccess, waitingPlaylists } from './cache.js';
 import { createLibraryRefresher } from './refresh.js';
 import { confirmSignIn, ensureLibraryScope } from './scope.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
@@ -33,7 +33,7 @@ async function signIn(to: string, finished = true) {
 const record = () => `${LIBRARY_SAVED_KEY}.${tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)}`;
 const everything = () => JSON.stringify([local, tab]);
 /** A change of visibility without an answer, as a tab of this sign-in stored it. */
-const change = (by: string) => [`${PLAYLIST_ACCESS_KEY}.change`, JSON.stringify(['own', false, true, by])] as const;
+const change = (by: string) => [`${PLAYLIST_ACCESS_KEY}.change`, JSON.stringify(['own', 0, 1, by, 0])] as const;
 const titles = (signIn: string) => waitingPlaylists(signIn).map(({ title }) => title);
 const home = async () => {
 	const library = createLibraryRefresher({ sessionStorage: () => tab, invalidateLibraryCache });
@@ -209,18 +209,18 @@ it.each([['nobody', undefined], ['a sign-in without a name', 'before']].flatMap(
 			local.setItem(PLAYLIST_ACCESS_KEY, '[["own",[false,["change",true]]]]');
 			await signIn(to, finished);
 			await ensureLibraryScope();
-			expect([changedPlaylists(), [...ownAccess()], ownerInDoubt()]).toEqual(to === AGAIN ? [['own'], [['own', [false, ['change', true]]]], false] : [[], [], false]);
+			expect([changedPlaylists(), [...storedAccess()], ownerInDoubt()]).toEqual(to === AGAIN ? [['own'], [['own', [false, ['change', true]]]], false] : [[], [], false]);
 		}
 	});
 
-it('keeps the owner of unanswered changes with them, and otherwise not, because the version before removes them for another member only if it finds the owner', async () => {
+it('keeps the owner of unanswered changes with them, and otherwise not, because a tab takes them up only from a storage that has one', async () => {
 	for (const left of [true, false]) {
 		const [key, value] = change(FIRST);
 		local.setItem(LIBRARY_OWNER_KEY, `before ${FIRST}`);
 		if (left) local.setItem(key, value);
 		else local.removeItem(key);
 		await signIn(OTHER);
-		expect([local.getItem(LIBRARY_OWNER_KEY), [...ownAccess()]]).toEqual(left ? [`before ${FIRST}`, [['own', [false, ['change', true]]]]] : [null, []]);
+		expect([local.getItem(LIBRARY_OWNER_KEY), [...storedAccess()]]).toEqual(left ? [`before ${FIRST}`, [['own', [false, ['change', true]]]]] : [null, []]);
 	}
 });
 
@@ -303,7 +303,7 @@ it.each([['the same member', AGAIN], ['another member', OTHER]].flatMap(([who, t
 				const state = apply([...start, ...order]);
 				const end = apply(act(state, [], () => { for (let asked = question(), last: Asked | undefined; !last || (asked.signIn && asked.signIn !== last.signIn); asked = question(to)) settle(last = asked); }), new Map(state));
 				let kept: unknown, doubts: unknown;
-				act(end, [], () => ([kept, doubts] = [waitingPlaylists(AGAIN), [...ownAccess()]]));
+				act(end, [], () => ([kept, doubts] = [waitingPlaylists(AGAIN), [...storedAccess()]]));
 				const right = to === AGAIN
 					? JSON.stringify(kept) === JSON.stringify([{ id: 'p1', title: 'Mix of A', trackIds: ['s1', 's2'], signIn: AGAIN }]) && /^\[\["own",\[false,\["[\w-]+",true\]\]\]\]$/.test(JSON.stringify(doubts))
 					: !/Mix of A|"own/.test([...end.values()].join());
