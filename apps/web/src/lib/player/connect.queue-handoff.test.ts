@@ -1223,16 +1223,16 @@ for (const press of ['a row', 'Play', 'Play here', 'sent there'] as const) for (
 	});
 }
 
-test('the player that had the music goes on after several presses elsewhere that all fail', async () => {
+for (const down of [0, 35_000]) test(`the player that had the music goes on after several presses elsewhere that all fail (${down ? 'and it cannot be asked for a while' : 'and one request gets lost'})`, async () => {
 	const { server, computer, phone, step, until, watch, seen } = owned();
 	await playing(computer, 4, 40);
 	await until(() => phone.connect.remote?.device_id === computer.id);
 	phone.fetchFn.mockImplementation(async (_, init) => JSON.parse(String(init?.body)).check ? Response.json({})
 		: Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }));
 	const handle = server.handle.bind(server);
-	let lost = 0;
+	let lost = 0, away = down > 0;
 	server.handle = (device, path, ...rest) => {
-		if (device === phone.id && path === `/v1/me/devices/${computer.id}/handoff` && !lost++) throw new TypeError('Failed to fetch');
+		if (device === phone.id && path === `/v1/me/devices/${computer.id}/handoff` && (!lost++ || away)) throw new TypeError('Failed to fetch');
 		return handle(device, path, ...rest);
 	};
 	watch();
@@ -1240,10 +1240,12 @@ test('the player that had the music goes on after several presses elsewhere that
 		pick(phone, index);
 		await until(() => approvals(phone) === (index - 7) / 2);
 		await until(() => !phone.connect.moving);
+		if (away) await step(down);
+		away = false;
 		expect(computer.playing()).toBe(false);
 	}
 	await until(computer.playing);
-	expect([seen.both, approvals(computer), phone.playing(), lost]).toEqual([0, 1, false, 2]);
+	expect([seen.both, approvals(computer), phone.playing(), lost]).toEqual([0, 1, false, down ? expect.any(Number) : 2]);
 });
 
 test('Play here pressed again while the music is coming back moves it once the other player has loaded', async () => {
