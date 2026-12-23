@@ -83,6 +83,7 @@ export function createMediaController(
 	let attachmentVersion = 0;
 	let endGeneration = 0;
 	let playIntent = 0;
+	let pauses = 0;
 	let pendingGrant: { retry: boolean; advisory: boolean; autoAdvance: boolean; intent: number; atEnd?: () => boolean } | undefined;
 	let pendingPlay: { result: Promise<PlayOutcome>; finish: (outcome: PlayOutcome) => void } | undefined;
 	const playbackStatus = writable<PlaybackStatus>('unavailable');
@@ -279,6 +280,7 @@ export function createMediaController(
 		const target = transportTarget();
 		if (target && !target.matches()) return;
 		invalidatePlay();
+		pauses += 1;
 		endGeneration += 1;
 		transition.settle();
 		if (!target) return;
@@ -1042,6 +1044,8 @@ export function createMediaController(
 		},
 		reset, purgeAtAuthBoundary,
 		transition: { settle: transition.settle, get phase() { return transition.phase; } },
+		/** Counts every pause, so whoever stopped playback can tell whether somebody paused it since. */
+		get pauses() { return pauses; },
 		// A queue revision would invalidate the member's outstanding selection or resume.
 		get preparing() { return grantBusy() && pendingGrant?.intent === playIntent; },
 		// Between tracks of its own accord: the old one has ended and the next one's grant is on its way, or the next one

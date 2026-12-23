@@ -266,9 +266,8 @@ account's devices. There is no push channel: each player polls.
   a move. Remote Play that needs a local handoff keeps the paused track
   available until that handoff delivers the start. A newer handoff to
   another device cancels that start.
-  Neither a lease takeover nor a device dropping
-  off the list shows it is silent: audio it has buffered goes on, and a phone
-  out of signal keeps playing. A device's own sign-off (`DELETE`) or its
+  A lease takeover does not show that a device is silent, because audio it
+  has buffered goes on. A device's own sign-off (`DELETE`) or its
   subsequent paused report clears its wait before eviction. After either of
   them no move waits for that player, so beside other devices it registers a
   resume through another handoff before it can sound again. That holds for a
@@ -276,8 +275,17 @@ account's devices. There is no push channel: each player polls.
   while the destination is loading, even if the transfer reply went missing.
   A device that is gone for good never answers. Once it has dropped off the
   list, only the player that sent it the music (`follow`) still waits for it,
-  and the next request from any other player goes ahead. If that device was
-  only out of reach, it can sound until its loaded song ends or it is back.
+  and the next request from any other player goes ahead.
+- A player that plays beside another page stops by itself 43 s after it sent
+  the last sync that got an answer. The API drops it at 45 s and lets another
+  one start, and nothing tells the API whether a silent device was killed or
+  only lost its network. If the API answers again within five minutes, the
+  player goes on where it stopped, unless its member paused it or another
+  device started. It waits one more sync, so that a start already waiting
+  elsewhere goes first. `poll_hint_ms` says whether another page is there. A
+  player that was alone at its last answer plays on without a network. So does
+  a page from before this limit. Beside either, both can sound until it is back
+  or its loaded song ends.
 - A page from an older version takes no part in handoffs, and it and a newer
   page do not list each other. The API holds them to one player. While a newer
   page plays, or a start for it is on its way, each sync of an older page that
@@ -303,12 +311,12 @@ account's devices. There is no push channel: each player polls.
   Then the pick shows, and it starts when the API delivers the start.
   Play here gives up on a device that never answers, but a pick may not: the
   member would press the row and hear nothing. So a pick waits until the API
-  drops that device, 45 s after its last sync. A device that lost its network
-  for longer and still plays from what it had loaded looks the same as one
-  that was killed, so then both sound until it is back and is stopped.
+  drops that device, 45 s after its last sync.
   While these routes answer with errors nothing can be asked, so after 8 s the
-  player starts by itself under the lease alone. A player that knows of no
-  other device does so after two failed syncs in a row.
+  player starts by itself under the lease alone. If another device still
+  played at the last answer it waits 43 s, until that one has stopped, and
+  asks it once the routes answer. A player that knows of no other device
+  starts after two failed syncs in a row.
 - Once every wait has answered, the destination's next sync carries the
   start: a `transfer` with the source's stored position and queue, or `play`
   when it is its own source. It is delivered once, within 30 s of the

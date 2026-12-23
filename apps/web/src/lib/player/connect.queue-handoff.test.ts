@@ -773,7 +773,7 @@ test('a phone that drops off the list and comes back within the hold hears the p
 	expect(computer.ids()).toEqual(order);
 });
 
-test('a phone silent for 45 s drops off; Play here then starts nothing, and the phone plays on when it is back', async () => {
+test('a phone silent for 45 s drops off; it has stopped by itself, Play here starts nothing, and it goes on when it is back', async () => {
 	const { server, computer, phone, tick, move } = devices();
 	await playing(computer, 0, 10);
 	await move(computer, phone);
@@ -782,10 +782,11 @@ test('a phone silent for 45 s drops off; Play here then starts nothing, and the 
 	expect(computer.connect.remote?.device_id).toBe(phone.id);
 	const announce = vi.spyOn(computer.player, 'announceQueue');
 	const pull = computer.connect.playHereFromRemote();
-	for (let at = 0; at < 40_000; at += 100) { await tick(100); expect([computer.playing(), phone.playing()]).toEqual([false, true]); }
+	for (let at = 0; at < 40_000; at += 100) { await tick(100); expect([computer.playing(), phone.playing()]).toEqual([false, false]); }
 	await pull;
 	expect(announce).toHaveBeenCalledWith(expect.stringMatching(/^Could not reach /), true);
 	server.offline.delete(phone.id);
+	await tick(6_000);
 	for (let at = 0; at < 10_000; at += 100) { await tick(100); expect([computer.playing(), phone.playing()]).toEqual([false, true]); }
 	expect(phone.ids()).toHaveLength(QUEUE.length);
 });
@@ -798,7 +799,7 @@ test('a phone that takes the move and goes out of reach before saying so is not 
 	const done = computer.connect.transferTo(peer(computer, phone));
 	for (let i = 0; i < 400 && !phone.playing(); i++) await tick(5);
 	server.offline.add(phone.id);
-	for (let at = 0; at < 60_000; at += 100) { await tick(100); expect([computer.playing(), phone.playing()]).toEqual([false, true]); }
+	for (let at = 0; at < 60_000; at += 100) { await tick(100); expect(computer.playing()).toBe(false); if (at < 40_000) expect(phone.playing()).toBe(true); }
 	await done;
 	expect(announce).toHaveBeenCalledWith(expect.stringMatching(/^Could not confirm playback on /), true);
 	expect(phone.ids()).toHaveLength(QUEUE.length);
@@ -1479,18 +1480,176 @@ test('a row still plays without a lost player when the reply to its second reque
 	expect([asked, computer.playing(), computer.ids()[0]]).toEqual([2, true, edition(5)]);
 });
 
-test('a player that gets its network back stops at once when another one started meanwhile', async () => {
+test('a player whose time ran out stays silent once it is back when another one started meanwhile', async () => {
 	const { server, computer, phone, step, until } = owned();
 	await playing(phone, 0, 10);
 	await until(() => computer.connect.remote?.device_id === phone.id);
 	server.offline.add(phone.id);
 	pick(computer, 4);
 	await until(computer.playing);
-	expect(phone.playing()).toBe(true);
 	server.offline.delete(phone.id);
 	phone.window.dispatchEvent(new Event('online'));
-	await step(300);
-	expect([phone.playing(), computer.playing()]).toEqual([false, true]);
+	for (let at = 0; at < 10_000; at += 50) { await step(); expect([phone.playing(), computer.playing()]).toEqual([false, true]); }
+});
+
+test.each(['nobody presses', 'a pause', 'another one asks and leaves', 'six minutes', 'no other page'])('a player out of reach stops only beside another page and goes on from there (%s)', async (what) => {
+	const { server, computer, phone, step, until } = owned();
+	const wait = async (ms: number) => { for (let at = 0; at < ms; at += 50) await step(); };
+	const beside = what !== 'no other page', asks = what === 'another one asks and leaves';
+	server.aloneMs = 15_000;
+	if (!beside) computer.window.dispatchEvent(new Event('pagehide'));
+	await playing(phone, 1, 10);
+	await until(() => !!phone.connect.others.length === beside);
+	await wait(3_000);
+	const before = approvals(phone);
+	server.offline.add(phone.id);
+	await wait(38_000);
+	expect(phone.playing()).toBe(true);
+	if (asks) pick(computer, 4);
+	await wait(3_000);
+	if (asks) computer.window.dispatchEvent(new Event('pagehide'));
+	await wait(3_500);
+	// The API drops it now.
+	expect([phone.playing(), phone.player.queueAnnouncement.text === 'Paused. Connection lost.']).toEqual([!beside, beside]);
+	if (what === 'six minutes') await wait(320_000);
+	if (what === 'a pause') phone.media.pauseCurrent();
+	const place = phone.media.audio!.currentTime;
+	server.offline.delete(phone.id);
+	await wait(asks ? 50_000 : 10_000);
+	const goesOn = what !== 'a pause' && what !== 'six minutes';
+	expect([phone.playing(), computer.playing(), phone.ids()[0], approvals(phone)]).toEqual([goesOn, false, edition(2), before]);
+	expect(phone.media.audio!.currentTime).toBeGreaterThanOrEqual(place);
+	if (goesOn) expect(phone.player.queueAnnouncement.text).not.toMatch(/^Paused/);
+});
+
+for (const [opens, back] of [[60_000, 3_000], [5_000, 32_000]] as const) test(`a player that was alone when it lost its network stops once it is back beside one that started later (${opens}, ${back})`, async () => {
+	const { server, computer, phone, step, until } = owned();
+	server.aloneMs = 15_000;
+	computer.window.dispatchEvent(new Event('pagehide'));
+	pick(phone, 0);
+	await until(() => phone.playing() && !phone.connect.others.length);
+	for (let at = 0; at < 3_000; at += 50) await step();
+	server.offline.add(phone.id);
+	for (let at = 0; at < opens; at += 50) await step();
+	computer.window.dispatchEvent(new Event('pageshow'));
+	pick(computer, 4);
+	await until(computer.playing);
+	for (let at = 0; at < back; at += 50) await step();
+	server.offline.delete(phone.id);
+	phone.window.dispatchEvent(new Event('online'));
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([phone.playing(), computer.playing(), computer.ids()[0]]).toEqual([false, true, edition(5)]);
+	computer.media.pauseCurrent();
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([phone.playing(), computer.playing()]).toEqual([false, false]);
+});
+
+test('a pause holds on a player that played on through a move that nobody took', async () => {
+	const { server, computer, phone, step, until } = owned();
+	await playing(phone, 0, 10);
+	await until(() => computer.connect.remote?.device_id === phone.id);
+	server.offline.add(phone.id);
+	pick(computer, 4);
+	for (let at = 0; at < 3_000; at += 50) await step();
+	computer.window.dispatchEvent(new Event('pagehide'));
+	for (let at = 0; at < 34_000; at += 50) await step();
+	server.offline.delete(phone.id);
+	phone.window.dispatchEvent(new Event('online'));
+	for (let at = 0; at < 5_000; at += 50) await step();
+	expect(phone.playing()).toBe(true);
+	phone.media.pauseCurrent();
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect(phone.playing()).toBe(false);
+});
+
+test('music sent away between two songs comes back when it cannot start there', async () => {
+	const { computer, phone, peer, step, until } = owned();
+	await playing(computer, 4, 40);
+	await until(() => !!peer(computer, phone));
+	const grant = phone.fetchFn.getMockImplementation()!;
+	phone.fetchFn.mockImplementation(async (path, init) => JSON.parse(String(init?.body)).check ? grant(path, init)
+		: Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }));
+	computer.media.audio!.currentTime = 119.5;
+	await until(() => computer.media.advancing && !computer.playing());
+	void computer.connect.transferTo(peer(computer, phone));
+	await until(() => computer.connect.moving && !computer.media.advancing);
+	await until(computer.playing);
+	for (let at = 0; at < 5_000; at += 50) await step();
+	expect([computer.playing(), phone.playing()]).toEqual([true, false]);
+});
+
+test('a paused player stays paused when the song it sent away cannot start there', async () => {
+	const { computer, phone, peer, step, until } = owned();
+	await playing(computer, 4, 40);
+	await until(() => !!peer(computer, phone));
+	computer.media.pauseCurrent();
+	for (let at = 0; at < 3_000; at += 50) await step();
+	computer.media.audio!.currentTime = 90;
+	const grant = phone.fetchFn.getMockImplementation()!;
+	phone.fetchFn.mockImplementation(async (path, init) => JSON.parse(String(init?.body)).check ? grant(path, init)
+		: Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }));
+	void computer.connect.transferTo(peer(computer, phone));
+	for (let at = 0; at < 45_000; at += 50) { await step(); expect(computer.playing()).toBe(false); }
+	expect([phone.playing(), computer.connect.moving, computer.media.audio!.currentTime]).toEqual([false, false, 90]);
+});
+
+test('a song that is sent again right after it came back is not given back at once', async () => {
+	const { server, computer, phone, peer, step, until } = owned();
+	await playing(computer, 4, 40);
+	await until(() => !!peer(computer, phone));
+	const grant = phone.fetchFn.getMockImplementation()!, handle = server.handle.bind(server);
+	let failing = true, held: Promise<void> | undefined, waits = false, release = () => {};
+	phone.fetchFn.mockImplementation(async (path, init) => failing && !JSON.parse(String(init?.body)).check
+		? Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }) : grant(path, init));
+	// The phone's next check stays on its way until the second move, so it never hears that the computer plays again.
+	server.handle = (device, path, ...rest) => {
+		if (failing && server.handoff?.destination === computer.id) {
+			failing = false;
+			held = new Promise((resolve) => { release = resolve; });
+		}
+		if (!held || device !== phone.id || !path.endsWith('/sync')) return handle(device, path, ...rest);
+		waits = true;
+		return held.then(() => handle(device, path, ...rest)) as unknown as Response;
+	};
+	void computer.connect.transferTo(peer(computer, phone));
+	await until(() => waits && computer.playing() && !computer.connect.moving);
+	void computer.connect.transferTo(peer(computer, phone));
+	await until(() => server.handoff?.destination === phone.id);
+	held = undefined;
+	release();
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([computer.playing(), phone.playing()]).toEqual([false, true]);
+});
+
+test('a player that started without an answer stops the other one once the API answers it again', async () => {
+	const { server, computer, phone, step, until } = owned();
+	await playing(phone, 0, 10);
+	await until(() => computer.connect.remote?.device_id === phone.id);
+	server.offline.add(computer.id);
+	pick(computer, 4);
+	await until(computer.playing);
+	expect(phone.playing()).toBe(true);
+	server.offline.delete(computer.id);
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([phone.playing(), computer.playing(), computer.ids()[0]]).toEqual([false, true, edition(5)]);
+});
+
+test('while the device service fails, a pick waits until the player that sounds has stopped by itself', async () => {
+	const { server, computer, phone, step, until, watch, seen } = owned();
+	await playing(phone, 0, 10);
+	await until(() => computer.connect.remote?.device_id === phone.id);
+	const handle = server.handle.bind(server);
+	let down = true;
+	server.handle = (device, path, ...rest) => {
+		if (down && path.startsWith('/v1/me/devices')) throw new TypeError('Failed to fetch');
+		return handle(device, path, ...rest);
+	};
+	pick(computer, 4);
+	watch();
+	await until(computer.playing);
+	down = false;
+	for (let at = 0; at < 10_000; at += 50) await step();
+	expect([seen.both, phone.playing(), computer.playing(), computer.ids()[0]]).toEqual([0, false, true, edition(5)]);
 });
 
 test('the first Play on a page that only holds a queue asks as well', async () => {
@@ -1760,6 +1919,7 @@ test('a row plays although the reply that carried its start was lost', async () 
 test('Play and a row still sound here while the devices service answers with errors', async () => {
 	const { server, computer, phone, step, until } = owned();
 	await playing(phone, 3, 5);
+	phone.media.pauseCurrent();
 	await playing(computer, 0, 10);
 	computer.media.pauseCurrent();
 	await until(() => !!computer.connect.others.length && !computer.playing());
@@ -2389,12 +2549,12 @@ test.each([10, 50, 90])('ordinary Play waits for the buffered phone after %i sec
 	watch();
 	void computer.media.playCurrent();
 	for (let i = 0; i < 100; i++) await step();
-	expect([seen.both, rig.sounding(), rig.holder]).toEqual([0, [false, true], phone.id]);
+	expect([seen.both, rig.sounding(), rig.holder]).toEqual([0, [false, seconds < 43], phone.id]);
 	if (seconds === 50) {
 		await until(() => !computer.connect.moving);
 		void computer.media.playCurrent();
 		for (let i = 0; i < 100; i++) await step();
-		expect([seen.both, rig.sounding()]).toEqual([0, [false, true]]);
+		expect([seen.both, rig.sounding()]).toEqual([0, [false, false]]);
 	}
 	const place = phone.media.audio!.currentTime;
 	server.offline.delete(phone.id);
@@ -2500,7 +2660,7 @@ test('silent pause followed by resume and immediate signal loss cannot authorize
 	rig.watch();
 	void computer.media.playCurrent();
 	for (let i = 0; i < 100; i++) await step();
-	expect([rig.sounding(), seen.both]).toEqual([[false, true], 0]);
+	expect([rig.sounding(), seen.both]).toEqual([[false, false], 0]);
 	server.offline.delete(phone.id);
 	phone.connect.refresh();
 	await until(() => computer.playing());
@@ -2618,7 +2778,7 @@ for (const gone of [false, true]) test(`an unconfirmed move ${gone ? 'comes back
 	const messages = vi.spyOn(a.player, 'announceQueue');
 	void a.connect.transferTo(peer(a, b));
 	await tick(40_000);
-	expect([a.playing(), b.playing(), phone.playing()]).toEqual([gone, false, true]);
+	expect([a.playing(), b.playing(), phone.playing()]).toEqual([gone, false, !gone]);
 	expect(messages.mock.calls.some(([text]) => text.includes('Playing here'))).toBe(gone);
 	expect(messages).toHaveBeenCalledWith(expect.stringMatching(/^Could not confirm playback/), true);
 });
@@ -2735,7 +2895,7 @@ for (const reverse of [false, true]) for (const when of ['immediately', 'reporte
 		void a.media.playCurrent();
 		if (outage) {
 			for (let i = 0; i < 100; i++) await step();
-			expect([a.playing(), b.playing()]).toEqual([false, true]);
+			expect([a.playing(), b.playing()]).toEqual([false, false]);
 			server.offline.delete(b.id);
 			b.connect.refresh();
 		}
@@ -2808,7 +2968,7 @@ for (const reverse of [false, true]) for (const seconds of [35, 50]) for (const 
 		rig.watch();
 		void a.media.playCurrent();
 		for (let i = 0; i < 100; i++) await step();
-		expect([a.playing(), b.playing(), a.requests().length]).toEqual([false, !pause, 1]);
+		expect([a.playing(), b.playing(), a.requests().length]).toEqual([false, !pause && seconds < 43, 1]);
 		server.offline.delete(b.id);
 		b.connect.refresh();
 		await until(() => a.playing() && a.ids().length === order.length);
