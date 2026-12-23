@@ -28,6 +28,10 @@ fn member_library_is_a_session_only_account_list_with_a_cap() {
     assert_eq!(block_on(handle(&h.ctx(), &bearer)).status, 404);
     assert_eq!(write("PUT", &one, saved).status, 200);
     assert_eq!(ids(call("GET", "/v1/me/library", "", true, None)), [ALBUM]);
+    // The answer names the sign-in it was made for. The browser can have another one by the time it reads it.
+    let names = |response: Response| serde_json::from_str::<serde_json::Value>(&response.body).unwrap()["session_binding"].clone();
+    let named: serde_json::Value = current_likes_binding(&h, &cookie).into();
+    assert_eq!(names(call("GET", "/v1/me/library", "", true, None)), named);
     // Ids are lowercase UUIDs, kinds are fixed, and a body is a strict object.
     for path in ["/v1/me/library/album/not-an-id", "/v1/me/library/song/aaaaaaaa-0000-4000-8000-000000000001"] {
         assert_eq!(write("PUT", path, saved).status, 404, "{path}");
@@ -56,7 +60,9 @@ fn member_library_is_a_session_only_account_list_with_a_cap() {
     let import = |items: Vec<String>| write("POST", "/v1/me/library/import", &format!(r#"{{"items":[{}]}}"#, items.join(",")));
     assert_eq!(import(vec![item(OTHER), item(OTHER)]).status, 422);
     assert_eq!(import(vec![item(ALBUM); 501]).status, 422);
-    assert_eq!(ids(import(vec![item(OTHER)])).len(), 3);
+    let imported = import(vec![item(OTHER)]);
+    assert_eq!(names(import(vec![item(OTHER)])), named);
+    assert_eq!(ids(imported).len(), 3);
     // At the cap a new item is a 409 `library_full`, and removing frees room.
     let at_cap = |n: u32| format!("/v1/me/library/artist/bbbbbbbb-0000-4000-8000-{n:012}");
     for n in 0..497 {

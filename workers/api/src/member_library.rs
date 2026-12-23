@@ -85,8 +85,9 @@ fn answer<T: serde::Serialize>(value: &T) -> Response {
     }
 }
 
-fn items_answer(items: &[LibraryItem]) -> Response {
-    answer(&serde_json::json!({ "items": items }))
+/// Names the sign-in that the items are of. The cookie of another one can come, and go again, while the browser waits.
+fn items_answer(claims: &SessionClaims, items: &[LibraryItem]) -> Response {
+    answer(&serde_json::json!({ "items": items, "session_binding": session_binding(claims) }))
 }
 
 fn invalid() -> Response {
@@ -114,7 +115,7 @@ fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
 
 async fn current_covers<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
-    user_id: &str,
+    claims: &SessionClaims,
     mut items: Vec<LibraryItem>,
 ) -> Response
 where
@@ -127,7 +128,7 @@ where
         .filter(|item| item.kind == LibraryKind::Album)
         .map(|item| item.id.as_str())
         .collect();
-    let covers = shown_covers(ctx.store, ctx.cfg, user_id, None, &groups).await;
+    let covers = shown_covers(ctx.store, ctx.cfg, &claims.user_id, None, &groups).await;
     for item in items.iter_mut().filter(|i| i.kind == LibraryKind::Album) {
         if let Some(release) = covers.get(&item.id) {
             let size = (item.art_path.as_deref())
@@ -137,7 +138,7 @@ where
             item.art_path = Some(format!("/v1/art/release/{release}/{size}"));
         }
     }
-    items_answer(&items)
+    items_answer(claims, &items)
 }
 
 pub(super) async fn list<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
@@ -152,7 +153,7 @@ where
         Err(resp) => return resp,
     };
     match ctx.store.library_list(&claims.user_id).await {
-        Ok(items) => current_covers(ctx, &claims.user_id, items).await,
+        Ok(items) => current_covers(ctx, &claims, items).await,
         Err(_) => unavailable(),
     }
 }
@@ -273,7 +274,7 @@ where
         }
     }
     match ctx.store.library_import(&claims.user_id, &drafts).await {
-        Ok(items) => current_covers(ctx, &claims.user_id, items).await,
+        Ok(items) => current_covers(ctx, &claims, items).await,
         Err(_) => unavailable(),
     }
 }
