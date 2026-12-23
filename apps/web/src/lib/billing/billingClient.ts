@@ -28,6 +28,8 @@ export interface SubscriptionDTO {
 	graceUntil: string | null;
 	cancelAtPeriodEnd: boolean;
 	canChangePlan?: boolean;
+	/** Status of the member's own paid subscription, sent only while `status` is `assigned`. */
+	billingStatus?: string;
 }
 
 export class BillingApiError extends Error {
@@ -108,6 +110,7 @@ function isValidSubscriptionPayload(data: unknown): data is SubscriptionDTO {
 			return false;
 	}
 	if (typeof record.cancelAtPeriodEnd !== 'boolean') return false;
+	if (record.billingStatus !== undefined && (typeof record.billingStatus !== 'string' || !record.billingStatus)) return false;
 	return record.canChangePlan === undefined || typeof record.canChangePlan === 'boolean';
 }
 

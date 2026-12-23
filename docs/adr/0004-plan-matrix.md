@@ -49,6 +49,9 @@ other member as they were. A term keeps the price it was given, so a price
 edit applies to new assignments and plan changes only. A paid subscription
 outranks an ended term. Grace periods and renewal on a disabled plan stay
 open (N25, N26); a disabled plan only stops new checkouts and assignments.
+A term never hides the member's own paid subscription: `/account/billing` still
+opens the billing portal so they can fix or end it. A member with only a term
+is not offered the portal.
 
 ### Paid plans
 

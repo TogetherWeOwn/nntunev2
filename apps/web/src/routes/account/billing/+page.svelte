@@ -227,7 +227,7 @@
 		{#if data.subscription?.state === 'no_subscription' || data.canResubscribe}
 			<a class="nt-button" href="/pricing">See plans</a>
 		{/if}
-		{#if data.subscription?.state !== 'no_subscription' && !data.assigned}
+		{#if data.canManageBilling}
 			<button class="nt-button nt-button--ghost" disabled={busy !== null} onclick={() => billingAction('portal')}>
 				{busy === 'portal'
 					? 'Opening…'

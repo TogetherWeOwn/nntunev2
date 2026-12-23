@@ -17,6 +17,12 @@ describe('owner-assigned plans', () => {
 		await expect(fetchSubscription(reply(subscription({ status: 'gifted' })))).rejects.toThrow('Invalid subscription payload');
 	});
 
+	it('reads the member’s own subscription status behind a term, and rejects one that is not text', async () => {
+		await expect(fetchSubscription(reply(subscription({ billingStatus: 'past_due' })))).resolves.toMatchObject({ billingStatus: 'past_due' });
+		for (const billingStatus of [null, '', 1])
+			await expect(fetchSubscription(reply(subscription({ billingStatus })))).rejects.toThrow('Invalid subscription payload');
+	});
+
 	it('resolves an active assigned plan to itself, named by its id, not to Free', () => {
 		const { plan, planUnknown } = resolveEffectivePlan({ planId: 'tester', status: 'assigned', state: 'active' });
 		expect(plan).toMatchObject({ id: 'tester', name: 'tester' });

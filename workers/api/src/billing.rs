@@ -146,6 +146,12 @@ pub fn subscription_any_select_statement() -> &'static str {
     "SELECT 1 AS present FROM subscriptions WHERE user_id = $1 LIMIT 1"
 }
 
+/// The member's own paid subscription, an unfinished one first. Billing pages
+/// need it while an owner term answers for access.
+pub fn subscription_own_status_statement() -> &'static str {
+    "SELECT status FROM subscriptions WHERE user_id = $1 ORDER BY status IN ('canceled', 'incomplete_expired') LIMIT 1"
+}
+
 pub fn plans_select_statement() -> &'static str {
     "SELECT id, price_cents, stream_hours_month, max_concurrent_streams, hidden, enabled FROM plans ORDER BY price_cents ASC, id ASC"
 }

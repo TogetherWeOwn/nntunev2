@@ -21,6 +21,8 @@ const LAPSED = new Set([
 	'trialing'
 ]);
 
+const FINISHED = new Set(['canceled', 'incomplete_expired']);
+
 interface LoadOutcome<T> {
 	value: T | null;
 	status: number | null;
@@ -66,17 +68,21 @@ export const load: PageLoad = async ({ fetch }) => {
 	const signedOut = sub.status === 401 || use.status === 401;
 
 	const { plan, planUnknown } = resolveEffectivePlan(subscription);
+	const assigned = subscription?.status === 'assigned';
+	const ownStatus = assigned ? subscription.billingStatus : undefined;
+	const ownUnresolved = ownStatus !== undefined && !FINISHED.has(ownStatus);
 	const manageBillingOnly =
 		subscription !== null &&
 		(subscription.state === 'lapsed' ||
+			ownUnresolved ||
 			(subscription.status !== null && LAPSED.has(subscription.status)));
 	let usageStatus: LimitStatus | null =
 		!planUnknown && usage && isBuiltInPlan(plan.id) ? evaluateUsage(plan, usage) : null;
-	const assigned = subscription?.status === 'assigned';
 	const canUpgrade = !manageBillingOnly && subscription?.canChangePlan !== false;
 	const canResubscribe =
 		subscription?.state === 'lapsed' &&
-		((subscription.status === null && subscription.planId === null) || assigned);
+		((subscription.status === null && subscription.planId === null) || (assigned && !ownUnresolved));
+	const canManageBilling = assigned ? ownStatus !== undefined : subscription?.state !== 'no_subscription';
 	if (!canUpgrade && usageStatus) usageStatus = { ...usageStatus, upgradeTo: null };
 
 	const notices: string[] = [];
@@ -89,7 +95,9 @@ export const load: PageLoad = async ({ fetch }) => {
 			notices.push('Could not load your subscription — showing defaults.');
 		else if (planUnknown && subscription) {
 			notices.push(
-				assigned
+				ownUnresolved
+					? `Your plan term has ended and your own subscription is ${ownStatus.replaceAll('_', ' ')} — manage billing to resolve. Your library, the catalogue and playback resume once it is active again.`
+					: assigned
 					? 'Your plan term has ended — choose a plan to keep listening. Your library and catalogue stay unavailable until you do.'
 					: subscription.state === 'no_subscription'
 					? "You don't have a subscription yet — see plans to start listening. Browsing and your library are fully usable."
@@ -99,7 +107,9 @@ export const load: PageLoad = async ({ fetch }) => {
 			);
 		} else if (manageBillingOnly && subscription)
 			notices.push(
-				subscription.graceUntil
+				ownUnresolved
+					? `Your own subscription is ${ownStatus.replaceAll('_', ' ')} — manage billing to resolve. The plan set by the owner is not affected.`
+					: subscription.graceUntil
 					? 'Your last payment failed — manage billing to resolve; your plan stays active during the grace period.'
 					: 'Your last payment failed — manage billing to resolve; your plan stays active through the end of your paid period.'
 			);
@@ -119,6 +129,7 @@ export const load: PageLoad = async ({ fetch }) => {
 		assigned,
 		canUpgrade,
 		canResubscribe,
+		canManageBilling,
 		subscription,
 		usage,
 		usageStatus,

@@ -307,6 +307,15 @@ async fn paid_subscription_outranks_a_term_and_reinstates_an_ended_member() {
     assert_eq!(rows.len(), 1, "the live statement returns one row");
 }
 
+/// The member's own subscription, as the billing page is told about it.
+async fn own_status(client: &Client, user: &str) -> Option<String> {
+    client
+        .query_opt(billing::subscription_own_status_statement(), &[&user])
+        .await
+        .unwrap()
+        .map(|row| row.get("status"))
+}
+
 #[tokio::test]
 async fn an_open_term_outranks_a_stale_past_due_or_unpaid_payment() {
     let mut client = database("owner_plans_open_term_outranks_stale_payment").await;
@@ -314,7 +323,22 @@ async fn an_open_term_outranks_a_stale_past_due_or_unpaid_payment() {
     put(&mut client, "opd-vip", input(0)).await;
     for (user, status) in [("opd-past-due", "past_due"), ("opd-unpaid", "unpaid")] {
         assign(&mut client, user, "opd-vip", None).await;
+        assert_eq!(own_status(&client, user).await, None, "assignment only");
+        stripe_subscription(&client, user, "plus", "canceled", "price_opd").await;
+        assert_eq!(own_status(&client, user).await.as_deref(), Some("canceled"));
+        client
+            .execute(
+                "UPDATE subscriptions SET stripe_subscription_id = 'sub_old_' || user_id WHERE user_id = $1",
+                &[&user],
+            )
+            .await
+            .unwrap();
         stripe_subscription(&client, user, "plus", status, "price_opd").await;
+        assert_eq!(
+            own_status(&client, user).await.as_deref(),
+            Some(status),
+            "an unfinished subscription comes before an old canceled one"
+        );
         assert_eq!(
             entitlement(&client, user, NOW + 1).await.0,
             EffectivePlan {

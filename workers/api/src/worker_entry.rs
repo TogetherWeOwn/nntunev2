@@ -6238,7 +6238,7 @@ impl Store for PgStore {
     async fn subscription_snapshot(
         &self,
         user_id: &str,
-    ) -> Result<(Option<SubscriptionRow>, bool), StoreError> {
+    ) -> Result<(Option<SubscriptionRow>, bool, Option<String>), StoreError> {
         Self::bounded(
             async {
                 let client = self.connect().await?;
@@ -6285,7 +6285,22 @@ impl Store for PgStore {
                         .map_err(|_| StoreError)?;
                     !any.is_empty()
                 };
-                Ok((live, ever))
+                let own_status: Option<String> =
+                    if live.as_ref().is_some_and(|row| row.status == "assigned") {
+                        client
+                            .query_typed(
+                                crate::billing::subscription_own_status_statement(),
+                                &[(&user_id, Type::TEXT)],
+                            )
+                            .await
+                            .map_err(|_| StoreError)?
+                            .first()
+                            .map(|row| row.try_get("status").map_err(|_| StoreError))
+                            .transpose()?
+                    } else {
+                        None
+                    };
+                Ok((live, ever, own_status))
             },
             TOTAL_TIMEOUT_MS,
         )

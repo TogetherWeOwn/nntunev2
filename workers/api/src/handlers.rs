@@ -1015,10 +1015,13 @@ pub trait Store {
     fn plans(&self) -> impl Future<Output = Result<Vec<PlanRow>, StoreError>> {
         async move { Err(StoreError) }
     }
+    /// The row that answers for access, whether the member ever had one, and,
+    /// behind an owner term, the status of their own paid subscription.
     fn subscription_snapshot(
         &self,
         user_id: &str,
-    ) -> impl Future<Output = Result<(Option<SubscriptionRow>, bool), StoreError>> {
+    ) -> impl Future<Output = Result<(Option<SubscriptionRow>, bool, Option<String>), StoreError>>
+    {
         async move {
             let _ = user_id;
             Err(StoreError)
@@ -5401,10 +5404,11 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    let (row, ever_subscribed) = match ctx.store.subscription_snapshot(&claims.user_id).await {
-        Ok(snapshot) => snapshot,
-        Err(_) => return internal(),
-    };
+    let (row, ever_subscribed, own_status) =
+        match ctx.store.subscription_snapshot(&claims.user_id).await {
+            Ok(snapshot) => snapshot,
+            Err(_) => return internal(),
+        };
     let view = row.as_ref().map(|row| crate::billing::SubscriptionView {
         plan_id: &row.plan_id,
         status: &row.status,
@@ -5431,6 +5435,9 @@ where
     });
     if ctx.cfg.paid_billing_enabled() {
         body["canChangePlan"] = serde_json::Value::Bool(false);
+    }
+    if let Some(status) = own_status {
+        body["billingStatus"] = serde_json::Value::String(status);
     }
     json_response(200, body)
 }
@@ -12522,7 +12529,7 @@ pub(crate) mod tests {
         async fn subscription_snapshot(
             &self,
             user_id: &str,
-        ) -> Result<(Option<SubscriptionRow>, bool), StoreError> {
+        ) -> Result<(Option<SubscriptionRow>, bool, Option<String>), StoreError> {
             if *self.fail_billing_reads.borrow() {
                 return Err(StoreError);
             }
@@ -12533,32 +12540,37 @@ pub(crate) mod tests {
             let ever = self.ever_subscribed.borrow().contains(user_id)
                 || term.is_some()
                 || row.is_some_and(|row| row.paid_through_unix.is_some());
+            let own = seeded.or_else(|| {
+                row.map(|row| SubscriptionRow {
+                    plan_id: row.plan_id.clone(),
+                    status: row.status.clone(),
+                    paid_through_at_unix: row.paid_through_unix,
+                    grace_until_unix: row.grace_until_unix,
+                    current_period_end_unix: row.current_period_end_unix,
+                    cancel_at_period_end: row.cancel_at_period_end,
+                })
+            });
+            // The order `subscription_live_select_statement` ranks them in.
+            let answering = term.filter(|term| match own.as_ref().map(|own| own.status.as_str()) {
+                Some("active") => false,
+                Some("past_due") => term.active(NOW),
+                _ => true,
+            });
+            let Some(term) = answering else {
+                return Ok((own, ever, None));
+            };
+            let live = term.as_subscription();
             Ok((
-                seeded
-                    .or_else(|| {
-                        row.map(|row| SubscriptionRow {
-                            plan_id: row.plan_id.clone(),
-                            status: row.status.clone(),
-                            paid_through_at_unix: row.paid_through_unix,
-                            grace_until_unix: row.grace_until_unix,
-                            current_period_end_unix: row.current_period_end_unix,
-                            cancel_at_period_end: row.cancel_at_period_end,
-                        })
-                    })
-                    .or_else(|| {
-                        term.map(|term| {
-                            let live = term.as_subscription();
-                            SubscriptionRow {
-                                plan_id: live.plan_id,
-                                status: live.status,
-                                paid_through_at_unix: live.paid_through_at_unix,
-                                grace_until_unix: live.grace_until_unix,
-                                current_period_end_unix: live.current_period_end_unix,
-                                cancel_at_period_end: live.cancel_at_period_end,
-                            }
-                        })
-                    }),
+                Some(SubscriptionRow {
+                    plan_id: live.plan_id,
+                    status: live.status,
+                    paid_through_at_unix: live.paid_through_at_unix,
+                    grace_until_unix: live.grace_until_unix,
+                    current_period_end_unix: live.current_period_end_unix,
+                    cancel_at_period_end: live.cancel_at_period_end,
+                }),
                 ever,
+                own.map(|own| own.status),
             ))
         }
         async fn stream_seconds_month(
@@ -16833,13 +16845,54 @@ pub(crate) mod tests {
             h.stripe.portal_reply.replace(Some(invalid));
             assert_eq!(authenticated_portal().status, 503);
         }
-        h.stripe.portal_reply.replace(Some(valid));
+        h.stripe.portal_reply.replace(Some(valid.clone()));
         assert_eq!(authenticated_portal().status, 200);
 
         assert_eq!(plans()["plans"][0]["selectable"], false);
-        let subscription = request("/v1/me/subscription", "GET", Some(cookie));
+        let subscription = request("/v1/me/subscription", "GET", Some(cookie.clone()));
         let subscription: serde_json::Value = serde_json::from_str(&subscription.body).unwrap();
         assert_eq!(subscription["canChangePlan"], false);
+
+        h.store.owner_assignments.borrow_mut().insert(
+            "u1".to_string(),
+            FakeAssignment {
+                plan_id: "vip".into(),
+                price_cents: 0,
+                assigned_at: 1,
+                ends_at: Some(1),
+            },
+        );
+        let checkout = || {
+            h.call_full(
+                "POST",
+                "/v1/billing/checkout",
+                Some(r#"{"planId":"plus"}"#.into()),
+                Some(cookie.clone()),
+                Some(ORIGIN),
+            )
+        };
+        for unfinished in ["unpaid", "paused", "incomplete", "past_due"] {
+            h.store
+                .billing_rows
+                .borrow_mut()
+                .get_mut("u1")
+                .unwrap()
+                .status = unfinished.into();
+            let refused = checkout();
+            assert_eq!(refused.status, 409, "{unfinished}: {}", refused.body);
+            h.stripe.portal_reply.replace(Some(valid.clone()));
+            assert_eq!(authenticated_portal().status, 200, "{unfinished}");
+        }
+        assert_eq!(*h.stripe.sessions_created.borrow(), 0);
+
+        h.store.billing_rows.borrow_mut().clear();
+        h.store.billing_customers.borrow_mut().clear();
+        h.stripe.portal_reply.replace(Some(valid));
+        assert_eq!(
+            authenticated_portal().status,
+            409,
+            "a member with only the owner's plan has no portal"
+        );
     }
 
     #[test]
@@ -26704,6 +26757,64 @@ pub(crate) mod tests {
             })
         );
         assert!(!resp.body.contains("stripe"));
+    }
+
+    #[test]
+    fn subscription_get_names_the_members_own_subscription_behind_an_owner_term() {
+        let h = harness();
+        seed_user(&h, "u-1", "listener@example.com");
+        let cookie = magic_login(&h, "listener@example.com");
+        let read = |ends_at: Option<i64>, own: Option<&str>| {
+            h.store.owner_assignments.borrow_mut().insert(
+                "u-1".to_string(),
+                FakeAssignment {
+                    plan_id: "vip".into(),
+                    price_cents: 0,
+                    assigned_at: 1,
+                    ends_at,
+                },
+            );
+            h.store.subscriptions.borrow_mut().clear();
+            if let Some(status) = own {
+                h.store.subscriptions.borrow_mut().insert(
+                    "u-1".to_string(),
+                    SubscriptionRow {
+                        plan_id: "plus".to_string(),
+                        status: status.to_string(),
+                        cancel_at_period_end: false,
+                        paid_through_at_unix: None,
+                        grace_until_unix: None,
+                        current_period_end_unix: None,
+                    },
+                );
+            }
+            let resp = billing_get(&h, "/v1/me/subscription", Some(cookie.clone()));
+            assert_eq!(resp.status, 200, "{}", resp.body);
+            serde_json::from_str::<serde_json::Value>(&resp.body).unwrap()
+        };
+        let ended = Some(i64::try_from(NOW).unwrap());
+        for (ends_at, state) in [(None, "active"), (ended, "lapsed")] {
+            let alone = read(ends_at, None);
+            assert_eq!(alone["state"], state);
+            assert!(
+                alone.get("billingStatus").is_none(),
+                "a member with only the owner's plan has no billing of their own: {alone}"
+            );
+            for own in ["unpaid", "paused", "incomplete", "canceled"] {
+                let body = read(ends_at, Some(own));
+                assert_eq!(body["state"], state, "{own} never changes access");
+                assert_eq!(body["status"], "assigned");
+                assert_eq!(body["billingStatus"], own);
+            }
+        }
+        let open = read(None, Some("past_due"));
+        assert_eq!(open["status"], "assigned");
+        assert_eq!(open["billingStatus"], "past_due");
+        for (ends_at, own) in [(ended, "past_due"), (None, "active")] {
+            let body = read(ends_at, Some(own));
+            assert_eq!(body["status"], own, "the payment itself answers");
+            assert!(body.get("billingStatus").is_none(), "{body}");
+        }
     }
 
     #[test]
