@@ -6,6 +6,8 @@ table owner can still answer 5xx there. EXPLAIN checks table, column and functio
 without running the statement.
 """
 
+import contextlib
+import hashlib
 import os
 import re
 import subprocess
@@ -41,38 +43,81 @@ MIRROR_ROLE = "nntune_mirror_reader"
 # From this migration on, a mirror migration that adds a table copies mb_search_track's readers,
 # so a table missing here needs a migration.
 FIRST_COPIED_GRANT = "0081"
-# Inferred from the migrations, not read from the live mirror: operators granted that login these
-# by hand. If the live mirror lacks one of them, this check still passes.
-MIRROR_BY_HAND = (
+# Inferred from the migrations only. Nobody has read which grants the live mirror has, so if it
+# lacks one of these, this check still passes.
+MIRROR_INFERRED = (
     "mb_artist", "mb_artist_url", "mb_recording", "mb_recording_isrc", "mb_release", "mb_release_group", "mb_track",
     "mb_search_album", "mb_search_artist", "mb_search_track", "mb_url",
 )
-SYNTAX_ERROR = "42601"
 UNDEFINED_TABLE = "42P01"
-UNTYPED = "PostgreSQL cannot tell a parameter's type from the text, and the caller sends it."
-UNMIGRATED = "Its table or column is not in the migrations yet."
-BILLING_TEST = "Only the billing deadline test compiles it."
-# Words from each statement this check cannot plan, and why. Nothing here is checked.
-UNPLANNED = {
-    "'worker_fault_user'": BILLING_TEST,
-    "'worker_replacement_user'": BILLING_TEST,
-    "public.worker_billing_late_insert": BILLING_TEST,
-    "FROM eligible AS p": "catalogue_charts.rs adds the query that defines `eligible` at run time.",
-    "JOIN eligible p": "catalogue_charts.rs adds the query that defines `eligible` at run time.",
-    "public.schema_migrations": "apply_migration.py creates this table.",
-    "public.ingest_session_completion_claims": UNMIGRATED,
-    "public.ingest_session_part_checksums": UNMIGRATED,
-    "playlist_tracks": UNMIGRATED,
-    "NOT p.is_public AND p.deleting_at IS NULL": UNMIGRATED,
-    "$3::boolean OR deleting_at IS NULL": UNMIGRATED,
-    "UPDATE playlists SET deleting_at": UNMIGRATED,
-    "INSERT INTO public.listen_events": UNTYPED,
-    "SELECT datname::text = $3": UNTYPED,
-    "SELECT page.id, page.created_at, LEAST(page.expires_at": UNTYPED,
-    "SELECT s.track_id, w.object_id, i.generation_id": UNTYPED,
-    "SELECT t.release_mbid::text, rec.mbid::text, t.medium_no": UNTYPED,
-    "WHERE k <= CASE pass WHEN 0 THEN $3": UNTYPED,
-}
+# What this check cannot plan: the exact error, why, and each statement as its file and a digest of its text.
+# Editing the statement or getting another error ends the exception. Nothing listed here is checked.
+UNPLANNED = (
+    ('syntax error at or near "{"', "The Worker fills in part of the text at run time.",
+     """
+     catalogue_charts.rs:60f7770d handlers.rs:c8b98ad2 handlers.rs:086d9c6e magic_redemption.rs:3b01c039
+     private_browser_receipt.rs:12cd8ad7 request_fulfilment/mirror.rs:abd36f24
+     request_fulfilment/mirror.rs:3e2ac80f request_fulfilment/mirror.rs:0f77b136
+     request_fulfilment/mirror.rs:d74ff6a4 request_fulfilment/postgres.rs:26f6afd7
+     request_fulfilment/postgres.rs:12ba4ce8 request_fulfilment/postgres.rs:23669f63
+     session_retry_store.rs:8ec9de05 worker_entry.rs:1c037eec worker_entry.rs:b362e119 worker_entry.rs:0598b604
+     worker_entry.rs:f81d6b84
+     """),
+    ('syntax error at or near "%"', "Only the billing deadline test compiles this, as several statements or a pattern.",
+     """
+     billing_deadline_test.rs:34d6e8c0 billing_deadline_test.rs:2955b974
+     """),
+    ("EXECUTE of transaction commands is not implemented",
+     "Only the billing deadline test compiles this, as several statements or a pattern.",
+     """
+     billing_deadline_test.rs:fe739b23 billing_deadline_test.rs:1a98ed88
+     """),
+    ('relation "public.worker_billing_late_insert" does not exist',
+     "Only the billing deadline test compiles this, and makes the table itself.",
+     "billing_deadline_test.rs:5f113e8b"),
+    ('relation "eligible" does not exist', "catalogue_charts.rs adds the query that defines it at run time.",
+     """
+     catalogue_charts.rs:77eec843 catalogue_charts.rs:64a62e0f catalogue_charts.rs:2cf91737
+     """),
+    ('relation "public.schema_migrations" does not exist', "apply_migration.py creates it, not a migration.",
+     "handlers/private_trial/worker.rs:2032800a"),
+    ('column "deleting_at" does not exist', "No migration creates it yet.",
+     "private_playlists.rs:42b01da3"),
+    ('column "deleting_at" of relation "playlists" does not exist', "No migration creates it yet.",
+     "private_playlists.rs:52838ee2"),
+    ("column p.deleting_at does not exist", "No migration creates it yet.",
+     "private_playlists.rs:4897f440"),
+    ('relation "playlist_tracks" does not exist', "No migration creates it yet.",
+     """
+     private_playlists.rs:140940dc private_playlists.rs:51e5bcf8 private_playlists.rs:8c5d6851
+     private_playlists.rs:7f538b1d
+     """),
+    ('relation "public.ingest_session_completion_claims" does not exist', "No migration creates it yet.",
+     """
+     ingest_session_complete.rs:cdaab26e ingest_session_complete.rs:6696e630 ingest_session_complete.rs:add55f41
+     ingest_session_complete.rs:2af48862 ingest_session_complete.rs:83545291 ingest_session_complete.rs:0320ac89
+     ingest_session_complete.rs:93ee8c1f
+     """),
+    ('relation "public.ingest_session_part_checksums" does not exist', "No migration creates it yet.",
+     """
+     ingest_session_complete.rs:2b6fcee7 ingest_session_part.rs:59768b4f ingest_session_part.rs:875b2688
+     """),
+    ("could not determine data type of parameter $2",
+     "The caller sends the type of a parameter that the text leaves open.",
+     """
+     handlers/private_trial/registration.rs:18856f2e worker_entry.rs:59793ba4
+     """),
+    ("could not determine data type of parameter $4",
+     "The caller sends the type of a parameter that the text leaves open.",
+     "private_catalogue_read.rs:42c55119"),
+    ("could not determine data type of parameter $5",
+     "The caller sends the type of a parameter that the text leaves open.",
+     "request_fulfilment/mirror.rs:13c7d636"),
+    ("operator does not exist: bigint <= text", "The caller sends the type of a parameter that the text leaves open.",
+     "mixes_store.rs:c0197e15"),
+    ("operator does not exist: text = uuid", "The caller sends the type of a parameter that the text leaves open.",
+     "listen_history.rs:9d8515a1"),
+)
 PLAN = """CREATE FUNCTION pg_temp.plan(statement text) RETURNS text LANGUAGE plpgsql AS $plan$
 BEGIN
     EXECUTE 'EXPLAIN (GENERIC_PLAN) ' || statement;
@@ -92,7 +137,8 @@ TOKEN = re.compile(
       | (?P<code>'?\w+|.)""",
     re.S | re.X,
 )
-STATEMENT = re.compile(r"(?:\s|--[^\n]*\n)*(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b", re.I)
+# One word by itself, such as the HTTP method DELETE, is not a statement.
+STATEMENT = re.compile(r"(?:\s|--[^\n]*\n)*(?:SELECT|INSERT|UPDATE|DELETE|WITH)(?:\s+\S|[(*])", re.I)
 PLACEHOLDER = re.compile(r"(?<!\{)\{([A-Za-z_]\w*)?\}(?!\})")
 TEST_ITEM = re.compile(r"cfg\((?:all\()?test\b|(?:tokio::)?test$|(?:tokio::)?test\(")
 
@@ -257,25 +303,38 @@ def plan(url, role, found):
     return [line.split(" ", 1) for line in psql(url, script="\n".join(script)).splitlines()]
 
 
-def main():
-    found = list(statements())
+@contextlib.contextmanager
+def databases():
+    """The app and mirror databases with every migration applied and the grants production is expected to have."""
     app, mirror = (re.sub(r"/[^/?]+(\?|$)", rf"/{name}\1", ADMIN) for name in (DATABASE, MIRROR))
     psql(ADMIN, "-c", f"CREATE ROLE {ROLE} NOLOGIN", "-c", f"CREATE ROLE {MIRROR_ROLE} NOLOGIN",
          "-c", f"CREATE DATABASE {DATABASE}", "-c", f"CREATE DATABASE {MIRROR}")
     try:
         migrate(app, "app", FIRST_RECORDED_GRANT,
                 f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {ROLE}")
-        migrate(mirror, "mirror", FIRST_COPIED_GRANT, f"GRANT SELECT ON {', '.join(MIRROR_BY_HAND)} TO {MIRROR_ROLE}")
+        migrate(mirror, "mirror", FIRST_COPIED_GRANT, f"GRANT SELECT ON {', '.join(MIRROR_INFERRED)} TO {MIRROR_ROLE}")
         # Every release of the mirror runs this, which lets its readers see the checkpoint row.
         psql(mirror, "-v", f"replay_role={ROLE}", script=READERS)
-        results = list(zip(found, plan(app, ROLE, found), plan(mirror, MIRROR_ROLE, found), strict=True))
+        yield app, mirror
     finally:
         psql(ADMIN, "-c", f"DROP DATABASE {DATABASE}", "-c", f"DROP DATABASE {MIRROR}",
              "-c", f"DROP ROLE {ROLE}", "-c", f"DROP ROLE {MIRROR_ROLE}")
 
-    failures, refused, planned, on_mirror, fragments, writers, listed = [], set(), 0, 0, 0, 0, 0
+
+def identity(file, sql):
+    return f"{file}:{hashlib.sha256(sql.encode()).hexdigest()[:8]}"
+
+
+def check(app, mirror):
+    """Every problem found, and a summary."""
+    found = list(statements())
+    results = zip(found, plan(app, ROLE, found), plan(mirror, MIRROR_ROLE, found), strict=True)
+    expected = {(name, error) for error, _, names in UNPLANNED for name in names.split()}
+    failures, refused, planned, on_mirror, writers, listed = [], set(), 0, 0, 0, 0
     for (file, line, sql), (code, message), (mirror_code, mirror_message) in results:
         denied = f"workers/api/src/{file}:{line}: production answers 5xx here, "
+        if code == UNDEFINED_TABLE != mirror_code:
+            message = mirror_message
         if code == "00000":
             planned += 1
         elif code == "42501":
@@ -293,32 +352,36 @@ def main():
         elif code == UNDEFINED_TABLE and mirror_code == "42501":
             failures.append(
                 f"{denied}the API's mirror login has no privilege for "
-                f"{mirror_message.removeprefix('permission denied for ')}. Grant it in a new mirror migration "
+                f"{message.removeprefix('permission denied for ')}. Grant it in a new mirror migration "
                 "(copy the DO $$ block in migrations/0088_mb_recording_display_title.sql) or change the SQL."
             )
-        elif code == SYNTAX_ERROR:
-            fragments += 1
-        elif any(words in sql for words in UNPLANNED):
+        elif (identity(file, sql), message) in expected:
             listed += 1
         else:
-            reason = message if code != UNDEFINED_TABLE or mirror_code == UNDEFINED_TABLE else mirror_message
             failures.append(
-                f"workers/api/src/{file}:{line}: not checked, because PostgreSQL cannot plan it: {reason}. If it "
-                "cannot tell a parameter's type, cast the parameter in the SQL ($5::bigint). Otherwise add words "
-                "from the statement to UNPLANNED with the reason."
+                f"workers/api/src/{file}:{line}: not checked, because PostgreSQL cannot plan it: {message}. Fix the "
+                "SQL. If a parameter's type is unclear, cast it ($5::bigint). If it cannot be planned here at all, put "
+                f"{identity(file, sql)} in UNPLANNED under that error and the reason, in place of any old entry."
             )
     for target in sorted(WRITER_ONLY - refused):
         failures.append(f"{ROLE} is no longer refused {target}; remove it from WRITER_ONLY.")
     for name, count, least in (("app", planned, MIN_PLANNED), ("mirror", on_mirror, MIN_PLANNED_MIRROR)):
         if count < least:
             failures.append(f"Planned {count} statements on the {name} database, expected at least {least}.")
+    return failures, (
+        f"Planned {planned} statements in workers/api/src as {ROLE} and {on_mirror} as the API's mirror login, of "
+        f"{len(found)}: {len(failures)} problems. Not checked: {writers} that only another login may run (WRITER_ONLY) "
+        f"and {listed} listed in UNPLANNED. {len(MIRROR_INFERRED)} of the mirror login's grants are inferred, not read "
+        "from the live mirror."
+    )
+
+
+def main():
+    with databases() as (app, mirror):
+        failures, summary = check(app, mirror)
     for failure in failures:
         print(failure, file=sys.stderr)
-    print(f"Planned {planned} statements in workers/api/src as {ROLE} and {on_mirror} as the API's mirror login, "
-          f"of {len(results)}: {len(failures)} problems. Not planned: {fragments} that are not whole statements "
-          f"(filled in at run time, or the word DELETE alone), {writers} that only another login may run "
-          f"(WRITER_ONLY) and {listed} listed in UNPLANNED. The mirror login's {len(MIRROR_BY_HAND)} oldest grants "
-          "are inferred, not read from the live mirror.")
+    print(summary)
     return bool(failures)
 
 
