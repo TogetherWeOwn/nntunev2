@@ -7,11 +7,14 @@
 A run fails when FILTER matches no test. --check reads the shell commands in
 CI_WORKFLOW and names every compiled PostgreSQL test that none of them selects.
 It also names every test in REQUIRED that is no longer compiled.
-It reads CI_SCRIPT too when a workflow command is one of SCRIPT_CALLS. Only a
-command that starts with this runner counts. Variables and `python3` may come
-before it, but `if` or `timeout` may not. A command that could be skipped does
-not count: one in a branch, loop, function or subshell, after `&&`, `||` or
-`exit`, or in a step whose `if` is anything but one of its job's matrix legs.
+It reads CI_SCRIPT too when a workflow command is one of SCRIPT_CALLS.
+
+--check does not interpret shell. A command counts only when nothing around it
+is unknown: the workflow, job and step have no key outside WORKFLOW, JOB and
+STEP, the step always runs or runs on a matrix leg, and every command before it
+is in KNOWN or is one that `known` accepts. It must also stand alone, outside
+any branch, loop, function, subshell, pipe, `&&` or `||`. Anything else is
+reported as a missed test, so add to these lists only what cannot skip one.
 """
 
 import argparse
@@ -31,13 +34,21 @@ SCRIPT_CALLS = (["env", "-u", "DATABASE_URL", "bash", CI_SCRIPT], ["bash", CI_SC
 REQUIRED = "workers/api/tests/required_postgres_tests.txt"
 FEATURES = {"api": ("--features", "postgres-tests,encrypted-upload-caller"), "ingest": ()}
 HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n.*?^\t*\2$", re.DOTALL | re.MULTILINE)
-SHELL = re.compile(r"""\\\n | [ \t]+ | \#[^\n]*
-    | (?P<word>(?:\\. | '[^']*' | "(?:\\.|[^"\\])*" | [^\s;&|()<>'"\\])+)
-    | (?P<end>&&|\|\||.)""", re.DOTALL | re.VERBOSE)
-OPENS = {"if", "for", "while", "until", "case", "select", "{"}
+WORKFLOW = {"name", "on", "permissions", "concurrency", "env", "jobs"}
+JOB = {"name", "runs-on", "strategy", "timeout-minutes", "steps"}
+STEP = {"name", "if", "env", "run", "timeout-minutes"}
+VARIABLE = re.compile(r"(?:[a-z_]+|IFS|(?:NNTUNE|CARGO|NODE|PNPM)_\w+)=")
+KNOWN = {"[", "[[", "bash", "break", "createdb", "dropdb", "echo", "env", "false", "printf", "psql", "python3",
+         "read", "rm", "sleep", "true"}
+OPENS = {"if", "for", "while", "{"}
 INSIDE = {"then", "elif", "else", "do"}
-CLOSES = {"fi", "done", "esac", "}"}
-BEFORE_RUNNER = re.compile(r"\w+=|python3$|-[BEIPsu]+$")  # `python3 -V` would not run it
+CLOSES = {"fi", "done", "}"}
+SUBSTITUTION = re.compile(r"\$\((?:[^()\n]|\\\n)*\)")
+WORD = r"""(?:\\. | '[^']*' | "(?:\\.|[^"\\])*" | [^\s;&|()<>'"\\])+"""
+SHELL = re.compile(rf"""\\\n | [ \t]+ | \#[^\n]* | (?:\d*|&)[<>]+&?[ \t]*{WORD}
+    | (?P<word>\[\[[ ].*?[ ]\]\] | {WORD})
+    | (?P<end>&&|\|\||.)""", re.DOTALL | re.VERBOSE)
+BEFORE_RUNNER = re.compile(rf"{VARIABLE.pattern}|python3$|-[BEIPsu]+$")  # `python3 -V` would not run it
 SKIPPED = re.compile(r"workers/api/Cargo\.toml --all-targets .*--skip '([^']+)'")
 
 
@@ -78,41 +89,61 @@ def run(opts):
 
 def scripts(workflow):
     """The script of each step that always runs or that one of its job's matrix legs runs."""
+    def plain(context, keys):
+        return context.keys() <= keys and all(VARIABLE.match(f"{name}=") for name in context.get("env", ()))
+
     for job in workflow["jobs"].values():
         matrix = job.get("strategy", {}).get("matrix", {})
         legs = matrix["leg"] if set(matrix) == {"leg"} else ()  # `exclude` could drop one
         runs = {None, *(f"matrix.leg == '{leg}'" for leg in legs)}
-        if "if" not in job:
-            yield from (step.get("run", "") for step in job.get("steps", ()) if step.get("if") in runs)
+        if plain(workflow, WORKFLOW) and plain(job, JOB):
+            yield from (step["run"] for step in job["steps"]
+                        if "run" in step and plain(step, STEP) and step.get("if") in runs)
+
+
+def known(words, functions, skippable):
+    """Whether a command can neither end the shell nor change how it runs the next command."""
+    name, *args = [*dropwhile(VARIABLE.match, words)] or ["true"]
+    if name == "export":
+        return all(map(VARIABLE.match, args))
+    if name == "exit":
+        return skippable and re.fullmatch("[1-9]", " ".join(args))
+    if name == "trap":
+        return len(args) == 2 and args[0] in functions and args[1] == "EXIT"
+    return name in KNOWN | CLOSES | functions or words == ["set", "-euo", "pipefail"]
 
 
 def commands(script):
-    """The words of each command that a shell script cannot skip."""
-    words, inside, chained, last = [], [], False, ""
-    for token in SHELL.finditer(HEREDOC.sub(r"\3", script) + "\n"):
+    """The words of each command that a shell script runs, up to the first one that is not known."""
+    if "${{" in script:  # GitHub puts text here that this check cannot see
+        return
+    script = HEREDOC.sub(r"\3", script) + "\n"
+    while (shorter := SUBSTITUTION.sub("_", script)) != script:  # it runs in a shell of its own
+        script = shorter
+    words, depth, chained, last, functions = [], 0, False, "", set()
+    for token in SHELL.finditer(script):
         end = token["end"]
         if not end:
             words += shlex.split(token["word"] or "")
             continue
         while words and words[0] in OPENS | INSIDE:
-            word = words.pop(0)
-            inside += [word] if word in OPENS else []
+            depth += words[0] in OPENS
+            words = [] if words[0] == "for" else words[1:]
         ended = words or last == ")"
-        if words:
-            skippable = inside or chained
-            if words[0] == "exit" and not (skippable and re.fullmatch("[1-9][0-9]*", " ".join(words[1:]))):
+        if words and end == "(":
+            if len(words) > 1 or words[0] in KNOWN or not re.fullmatch("[a-z_]+", words[0]):
                 return
-            if not skippable:
+            functions.add(words[0])
+        elif words:
+            if not known(words, functions, depth or chained):
+                return
+            if not depth and not chained and end in "\n;":
                 yield words
-            if words[0] in CLOSES:
-                del inside[-1:]
-            words = []
-        if end == "(":
-            inside.append(end)
-        elif end == ")" and inside[-1:] == ["("]:  # else it ends a `case` pattern
-            inside.pop()
-        if ended and not inside:
-            chained = end in ("&&", "||") or chained and end not in "\n;&"
+            depth -= words[0] in CLOSES
+        words = []
+        depth += (end == "(") - (end == ")")
+        if ended and not depth:
+            chained = end in ("&&", "||", "|") or chained and end not in "\n;&"
         last = end
 
 
@@ -174,6 +205,9 @@ def check(crate):
             command = " ".join(SCRIPT_CALLS[0])
         print(f"::error::no CI step runs the PostgreSQL test {crate} {target or 'lib'} {name}; "
               f"add `{command}` to the api-migrations job in {CI_WORKFLOW}")
+    if missing:
+        print(f"A command that is already there does not count when --check does not know what is around it. "
+              f"The top of {Path(__file__).name} says what it knows.")
     for line in gone:
         print(f"::error::{line} is gone; if you meant to remove this PostgreSQL test, delete its line from {REQUIRED}")
     print(f"{crate}: {len(tests)} PostgreSQL tests, {len(missing)} not run by CI, {len(gone)} required ones gone")
