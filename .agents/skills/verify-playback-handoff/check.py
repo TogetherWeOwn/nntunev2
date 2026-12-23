@@ -61,7 +61,7 @@ GUARDS = {
     "AsksAfterLeaving": (PLAYER, "start", "yielded = { grant: player.selection.streamUrl, to: session.id, until: 0 };", 1),
     "StopsUnheard": (PLAYER, "expire", "if (left() > 0) {", 1),
     "DropsOldReplies": (PLAYER, "sync", "if (Date.now() - sentAt.wall < RIGHT_MS) reply = found;", 2),
-    "IgnoresOldSignOffs": (SQL, "REMOVE_SQL", "OR d.taken_seq <= $3 OR NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1 AND h.seq > $3 AND (h.delivered OR h.destination <> $2)))", 2),
+    "IgnoresOldSignOffs": (SQL, "REMOVE_SQL", "OR d.taken_seq <= $3 OR NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1 AND CASE WHEN h.destination <> $2 OR h.delivered THEN h.seq ELSE h.seq - 1 END > $3))", 2),
 }
 # What else must happen to miss a guard, where one departure is not enough.
 NEEDS = {

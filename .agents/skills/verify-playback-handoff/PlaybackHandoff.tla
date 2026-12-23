@@ -223,13 +223,13 @@ Resume(d) ==
     /\ sounding' = [sounding EXCEPT ![d] = TRUE] /\ unsaid' = unsaid \cup {d}
     /\ UNCHANGED <<api, starting, mine, seen, told, accepted, sync, late, lates, gone>>
 
-\* UPSERT_SQL, evicted: no sync for 45 seconds, and none on its way. By then a player that knew of another page has
-\* stopped by itself, because the API last answered it more than 43 seconds ago. A reply that is still on its way, to a
-\* page that sleeps, is too old to count. The API gives each sync up after 15 seconds.
+\* UPSERT_SQL, evicted: no sync for 45 seconds, and no sync or sign-off on its way, because the API gives each one up
+\* after 15. By then a player that knew of another page has stopped by itself, because the API last answered it more than
+\* 43 seconds ago. A reply that is still on its way, to a page that sleeps, is too old to count.
 Evict(d) ==
     /\ gone.count < Departures /\ gone' = [gone EXCEPT !.count = @ + 1]
     /\ row[d].live
-    /\ sync[d].at # "sent" /\ late[d].at = "idle"
+    /\ sync[d].at # "sent" /\ late[d].at = "idle" /\ \A bye \in gone.byes : bye[1] # d
     /\ StopsUnheard => ~MaySound(d)
     /\ row' = [row EXCEPT ![d] = IF h.open /\ ~h.delivered /\ (d = h.source \/ d \in h.waits)
                                  THEN [@ EXCEPT !.live = FALSE, !.kept = TRUE] ELSE NoRow]
@@ -237,10 +237,11 @@ Evict(d) ==
     /\ UNCHANGED <<h, mail, lease, player, late, lates>>
 
 \* REMOVE_SQL: a sign-off names the newest move that was settled on its page. A page that is back sounds only after the
-\* start of a newer one, and its row shows that.
+\* start of a newer one, and its row shows that. `now` is what STEP_SQL answers as `heard`.
 Removed(d, settled) ==
-    IF IgnoresOldSignOffs /\ row[d].newer /\ h.seq > settled /\ (h.delivered \/ h.dest # d) THEN UNCHANGED <<h, row>>
-    ELSE row' = [row EXCEPT ![d] = NoRow] /\ h' = [h EXCEPT !.waits = @ \ {d}]
+    LET now == IF h.dest # d \/ h.delivered THEN h.seq ELSE h.seq - 1
+    IN IF IgnoresOldSignOffs /\ row[d].newer /\ now > settled THEN UNCHANGED <<h, row>>
+       ELSE row' = [row EXCEPT ![d] = NoRow] /\ h' = [h EXCEPT !.waits = @ \ {d}]
 
 \* leave: the page is going away, so it is silent. The browser can bring it back before its sign-off arrives.
 Leave(d) ==
