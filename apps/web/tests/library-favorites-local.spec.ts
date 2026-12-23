@@ -250,7 +250,9 @@ test.describe('saves and playlists made before the library listing loads', () =>
 		await page.getByRole('main').getByRole('button', { name: 'More options', exact: true }).click();
 		await page.getByRole('menuitem', { name: /^Make public/ }).click();
 		const stored = () => page.evaluate((id) => Object.entries(localStorage).filter(([, value]) => value.includes(id)).map(([key]) => key.split('.v1')[0]).sort(), id);
-		await expect.poll(stored).toEqual(['nntune.library.opened', 'nntune.playlist.access']);
+		await expect.poll(stored).toEqual(['nntune.library.opened']);
+		// The change has no answer yet, so a hash of the playlist stays. It does not tell which one.
+		await expect.poll(() => page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('nntune.playlist.access.v1.')).length)).toBe(1);
 
 		const other = await context.newPage();
 		await installCatalogueMocks(other);
