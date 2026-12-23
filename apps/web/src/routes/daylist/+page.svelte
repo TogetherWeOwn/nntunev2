@@ -32,7 +32,13 @@
 	let savedAs = $state.raw<{ session: AccountSession; slot: string; id: string } | null>(null);
 
 	const daylist = $derived(view.kind === 'ready' ? view.daylist : undefined);
-	const playlistId = $derived(view.kind === 'ready' && savedAs?.session === view.session && savedAs.slot === view.daylist.slot ? savedAs.id : null);
+	/** The library knows it after a reload or a new sign-in. `savedAs` stands in where the API does not say which Daylist a playlist came from. */
+	const playlistId = $derived.by(() => {
+		if (view.kind !== 'ready') return null;
+		const { session, daylist: { slot } } = view;
+		const made = savedAs?.session === session && savedAs.slot === slot ? savedAs.id : undefined;
+		return memberPlaylists.playlists.find((row) => row.id === made || (slot && row.daylist === slot))?.id ?? null;
+	});
 	const tracks = $derived((daylist?.tracks ?? []).filter((track) => !isHiddenTrack(track)));
 	const rows = $derived(tracks.map((track, index) => catalogueRow(track, index)));
 	const inList = $derived(!!tracks.some((track) => playId(track) === player.selection.track?.id));
@@ -49,6 +55,7 @@
 			const session = await captureAuthFence();
 			if (!session) throw new Error('No account session');
 			void hidden.load();
+			void memberPlaylists.load();
 			const loaded = await readDaylist(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: session } }), -new Date().getTimezoneOffset(), signal);
 			if (signal.aborted) return;
 			loadedAt = Date.now();
@@ -85,7 +92,7 @@
 
 	async function saveAsPlaylist(list: Daylist, session: AccountSession) {
 		const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-		const playlist = { name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid) };
+		const playlist = { name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid), daylist: list.slot };
 		// `create` sends after it has read the account, so the lock makes a sign-in in another tab wait for the answer.
 		const sent = await holdOwner(session, () => memberPlaylists.create(playlist));
 		if (!sent) return void attempt++;

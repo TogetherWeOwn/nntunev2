@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test as base, type Page } from '@playwright/test';
+import { expect, test as base, type Page, type Route } from '@playwright/test';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { mkdir } from 'node:fs/promises';
 import { AUTH_GENERATION_KEY, AUTH_LOCK } from '../../src/lib/auth-fence.js';
@@ -54,12 +54,45 @@ test('the Daylist asks for the local UTC offset, lists its songs and saves them 
 	await expect(page.getByText(`${daylist.tracks.length} songs`)).toBeVisible();
 	await expect(page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem')).toHaveCount(daylist.tracks.length);
 	await expect(page.getByRole('button', { name: 'Play Wednesday morning' })).toBeEnabled();
+	const saved = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith(`/v1/me/playlists?daylist=${daylist.slot}`));
 	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	expect((await saved).postDataJSON().track_mbids).toEqual(daylist.tracks.map(({ mbid }) => mbid));
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
 	await expect(page.getByRole('link', { name: 'View playlist' })).toHaveAttribute('href', /^\/playlist\/p\d+$/);
 	await expect(page.getByRole('button', { name: 'Save as playlist' })).toHaveCount(0);
 	const { violations } = await new AxeBuilder({ page }).analyze();
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
+});
+
+test('a Daylist saved before a reload stays saved, and saving it again in a tab that has not heard of it makes no second playlist', async ({ page, origin }) => {
+	const api = await open(page, origin);
+	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	await expect(page.getByRole('link', { name: 'View playlist' })).toBeVisible();
+	await page.reload();
+	await expect(page.getByRole('button', { name: 'Saved as a playlist' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'View playlist' })).toHaveAttribute('href', '/playlist/p1');
+	await page.route('**/v1/me/playlists', (route) => route.fulfill(failure(503)));
+	await page.reload();
+	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	await expect(page.getByRole('link', { name: 'View playlist' })).toHaveAttribute('href', '/playlist/p1');
+	expect(api.playlists.size).toBe(1);
+	// The next part of the day has its own.
+	await page.unroute('**/v1/me/playlists');
+	await page.route('**/v1/me/daylist**', (route) => route.fulfill({ json: { ...daylist, slot: '2026-12-09-afternoon' } }));
+	await page.reload();
+	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	await expect(page.getByRole('link', { name: 'View playlist' })).toHaveAttribute('href', '/playlist/p2');
+});
+
+test('a save whose answer is lost shows as saved', async ({ page, origin }) => {
+	const api = await open(page, origin);
+	await page.route('**/v1/me/playlists?daylist=*', async (route) => {
+		await api.handle({ request: () => route.request(), fulfill: async () => {} } as unknown as Route);
+		await route.abort();
+	});
+	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	await expect(page.getByRole('link', { name: 'View playlist' })).toHaveAttribute('href', '/playlist/p1');
+	expect(api.playlists.size).toBe(1);
 });
 
 /** Signs in as another member from a second tab, whose Daylist has the same slot and title but other songs. */
@@ -77,12 +110,14 @@ test('a sign-in in another tab replaces the Daylist, and Save saves the new one 
 	const api = await open(page, origin);
 	await page.getByRole('button', { name: 'Save as playlist' }).click();
 	await expect(page.getByRole('link', { name: 'View playlist' })).toBeVisible();
+	const theirs = await installPlaylistMocks(page);
 	const next = await changeAccount(page, origin);
 	await expect(page.getByText(`${next.length} songs`)).toBeVisible();
 	await expect(page.getByRole('link', { name: 'View playlist' })).toHaveCount(0);
 	await page.getByRole('button', { name: 'Save as playlist' }).click();
 	await expect(page.getByRole('link', { name: 'View playlist' })).toBeVisible();
-	expect([...api.playlists.values()].map((row) => row.track_mbids)).toEqual([daylist.tracks.map(({ mbid }) => mbid), next]);
+	const lists = [api, theirs].map(({ playlists }) => [...playlists.values()].map((row) => row.track_mbids));
+	expect(lists).toEqual([[daylist.tracks.map(({ mbid }) => mbid)], [next]]);
 });
 
 test('Save on a Daylist from before a sign-in in another tab saves nothing', async ({ page, origin }) => {
@@ -129,7 +164,7 @@ for (const action of ['Save as playlist', 'Add to new playlist', 'Mix'] as const
 		if (action === 'Mix') api.playlists.set('mix', { id: 'mix', name: 'Mix', description: '', is_public: false, folder_id: null, track_mbids: [], cover: false, version: 0, updated_at: 1 });
 		let answer!: () => void;
 		const held = new Promise<void>((resolve) => (answer = resolve));
-		await page.route('**/v1/me/playlists{,/*/tracks}', async (route) => {
+		await page.route(/\/v1\/me\/playlists(\/\w+\/tracks|\?daylist=.+)?$/, async (route) => {
 			if (route.request().method() === 'POST') await held;
 			await route.fallback();
 		});
@@ -157,8 +192,8 @@ for (const action of ['Save as playlist', 'Add to new playlist', 'Mix'] as const
 
 test('a save that gets no answer does not keep a sign-in or sign-out waiting', async ({ page, origin }) => {
 	await open(page, origin);
-	await page.route('**/v1/me/playlists', (route) => (route.request().method() === 'POST' ? undefined : route.fallback()));
-	const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/v1/me/playlists'));
+	await page.route('**/v1/me/playlists**', (route) => (route.request().method() === 'POST' ? undefined : route.fallback()));
+	const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().includes('/v1/me/playlists?daylist='));
 	await page.getByRole('button', { name: 'Save as playlist' }).click();
 	await sent;
 	await expect.poll(() => page.evaluate((lock) => navigator.locks.request(lock, { ifAvailable: true }, (got) => !!got), AUTH_LOCK)).toBe(true);

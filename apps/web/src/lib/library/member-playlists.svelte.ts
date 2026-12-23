@@ -193,18 +193,25 @@ function createMemberPlaylists() {
 			return parseTracks(body?.tracks);
 		},
 
-		async create(options: { name?: string; tracks?: readonly string[]; folder?: string } = {}): Promise<PlaylistSummary | undefined> {
+		/** A playlist already saved from the `daylist` slot comes back as it is, with its own songs. */
+		async create(options: { name?: string; tracks?: readonly string[]; folder?: string; daylist?: string } = {}): Promise<PlaylistSummary | undefined> {
 			const at = epoch;
 			try {
 				const track_mbids = [...new Set(options.tracks?.filter(isMbid))];
 				const row = await (await client()).createPlaylist({
 					name: options.name ?? newName(), ...(track_mbids.length && { track_mbids }), ...(options.folder && { folder_id: options.folder })
-				});
+				}, options.daylist);
 				if (at !== epoch) return;
-				playlists = [row, ...playlists];
-				setTracks(row.id, track_mbids);
+				playlists = [row, ...playlists.filter(({ id }) => id !== row.id)];
+				if (!options.daylist) setTracks(row.id, track_mbids);
 				return row;
 			} catch (cause) {
+				if (options.daylist) {
+					// The answer can be lost after the server has saved.
+					await refresh();
+					const kept = at === epoch && playlists.find(({ daylist }) => daylist === options.daylist);
+					if (kept) return kept;
+				}
 				fail(cause, 'We couldn’t make that playlist.');
 			}
 		},

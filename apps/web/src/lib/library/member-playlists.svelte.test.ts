@@ -110,6 +110,31 @@ it('drops the device-local playlists after the account confirms them', async () 
 	await vi.waitFor(() => expect(memberPlaylists.playlists.map(({ name }) => name)).toEqual(['Old mix']));
 });
 
+it('takes the playlist already saved from a Daylist as it is, and lists it once', async () => {
+	const evening = '2026-12-22-evening';
+	const store = await loaded([row('a', 'Mine', { track_count: 2, daylist: evening }), row('b', 'Road')]);
+	fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', name: 'Mine', is_public: false, track_mbids: [MBID(3), MBID(1)] }));
+	await store.read('a');
+	fetchMock.mockResolvedValueOnce(Response.json(row('a', 'Mine', { track_count: 2, daylist: evening }), { status: 201 }));
+	expect((await store.create({ name: 'Evening', tracks: [MBID(5), MBID(6)], daylist: evening }))?.id).toBe('a');
+	expect(calls().at(-1)).toBe(`POST /v1/me/playlists?daylist=${evening}`);
+	expect(bodyOf(2)).toEqual({ name: 'Evening', track_mbids: [MBID(5), MBID(6)] });
+	expect(store.playlists.map(({ id, daylist }) => [id, daylist])).toEqual([['a', evening], ['b', undefined]]);
+	expect(store.tracksOf('a')).toEqual([MBID(3), MBID(1)]);
+});
+
+it('finds a Daylist whose answer was lost, and says so when it was not saved', async () => {
+	const evening = '2026-12-22-evening';
+	const store = await loaded([row('b', 'Road')]);
+	const lost = async () => { throw new TypeError('Failed to fetch'); };
+	fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Evening', { daylist: evening }), row('b', 'Road')] }));
+	expect((await store.create({ name: 'Evening', tracks: [MBID(1)], daylist: evening }))?.id).toBe('a');
+	expect(await toasts()).toEqual([]);
+	fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Evening', { daylist: evening }), row('b', 'Road')] }));
+	expect(await store.create({ name: 'Night', tracks: [MBID(1)], daylist: '2026-12-22-night' })).toBeUndefined();
+	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t make that playlist.']);
+});
+
 it('makes a playlist from liked songs in one call, naming it after the ones already taken', async () => {
 	const store = await loaded([row('a', 'Liked Songs'), row('b', 'Liked Songs 2')]);
 	expect(store.freeName('Liked Songs')).toBe('Liked Songs 3');
