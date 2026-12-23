@@ -1,3 +1,4 @@
+import type { PlayId, RecordingId } from './ids.js';
 import { artAt, libraryArt } from '../library/art.js';
 import type { LibraryItem } from '../library/cache.js';
 import { displayArtist, displayTitle } from '../library/order.js';
@@ -6,7 +7,6 @@ import { openShare } from '../share/openShare.js';
 import type { ShareTarget } from '../share/target.js';
 import type { TrackRow } from '../ui/track-table.js';
 import type { CatalogueTrack } from './client.js';
-import type { PlayId, RecordingId } from './ids.js';
 import { creditFields, playId } from './play.js';
 
 export function catalogueRow(track: CatalogueTrack, index: number, { album = true } = {}): TrackRow {
