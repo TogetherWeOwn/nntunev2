@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,10 @@ RUNNER = Path(__file__).with_name("run_postgres_tests.py")
 ROOT = RUNNER.parents[3]
 CARGO = """#!/bin/sh
 printf '%s\\n' "$*" >> "$CALLS"
-case "$*" in *--list*) printf '%b' "$LISTED" ;; esac
+case "$*" in
+  *api/Cargo.toml\\ --lib\\ --\\ --list) printf '%b' "$PLAIN" ;;
+  *--list*) printf '%b' "$LISTED" ;;
+esac
 """
 RUN = "python3 workers/api/tests/run_postgres_tests.py --crate ingest store::postgres_tests::"
 CALL = "env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh"
@@ -19,13 +23,14 @@ QUOTED = RUN.replace("workers/api/tests/run_postgres_tests.py", '"$root/workers/
 
 
 class RunPostgresTests(unittest.TestCase):
-    def runner(self, *args, listed, path=RUNNER):
+    def runner(self, *args, listed, plain=(), path=RUNNER):
         with tempfile.TemporaryDirectory() as tmp:
             cargo, calls = Path(tmp, "cargo"), Path(tmp, "calls")
             cargo.write_text(CARGO, encoding="ascii")
             cargo.chmod(0o755)
             env = {"PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_ACTIONS": "true", "CALLS": str(calls),
-                   "LISTED": "".join(f"{name}: test\\n" for name in listed)}
+                   "LISTED": "".join(f"{name}: test\\n" for name in listed),
+                   "PLAIN": "".join(f"{name}: test\\n" for name in plain)}
             done = subprocess.run([sys.executable, path, *args], env=env, text=True, capture_output=True)
             ran = [call for call in calls.read_text(encoding="utf-8").splitlines() if "--list" not in call]
         return done, ran
@@ -52,19 +57,19 @@ class RunPostgresTests(unittest.TestCase):
         workflow = f"jobs:\n  migrations:\n{job}    steps:\n      - name: Don't skip\n        run: {workflow_run}\n"
         return self.check_repository(workflow, script, required, ["store::postgres_tests::reads"])
 
-    def check_repository(self, text, script, required, listed):
+    def check_repository(self, text, script, required, listed, crate="ingest", plain=()):
         with tempfile.TemporaryDirectory() as root:
             runner = Path(root, "workers/api/tests/run_postgres_tests.py")
             workflow = Path(root, ".github/workflows/ci.yml")
-            manifest = Path(root, "workers/ingest/Cargo.toml")
+            manifest = Path(root, f"workers/{crate}/Cargo.toml")
             for file in (runner, workflow, manifest):
-                file.parent.mkdir(parents=True)
+                file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(RUNNER, runner)
             workflow.write_text(text, encoding="utf-8")
             manifest.touch()
             runner.with_name("prepare_migrated_stores.sh").write_text(script, encoding="utf-8")
             runner.with_name("required_postgres_tests.txt").write_text(required, encoding="utf-8")
-            return self.runner("--check", "ingest", listed=listed, path=runner)[0]
+            return self.runner("--check", crate, listed=listed, plain=plain, path=runner)[0]
 
     def test_check_counts_only_the_commands_that_ci_runs(self):
         runs = {
@@ -164,6 +169,23 @@ class RunPostgresTests(unittest.TestCase):
             with self.subTest(name):
                 done = self.check_repository(text, "", "", names)
                 self.assertEqual((done.returncode, done.stdout.count("::error::")), (bool(missed), missed), done.stdout + done.stderr)
+
+    def test_check_counts_the_plain_cargo_step_only_when_it_runs(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        step, = re.findall(r"      - run: cargo test .* workers/api/Cargo\.toml --all-targets .*\n", ci)
+        plain = "magic_redemption::postgres_tests::fixture_connection_rejects_unsafe_config"
+        edits = {
+            "unchanged": (0, ci),
+            "disabled": (1, ci.replace(step, step + "        if: false\n")),
+            "echoed": (1, ci.replace(step, step.replace("cargo", "echo cargo", 1))),
+            "removed": (1, ci.replace(step, "")),
+        }
+        for name, (expected, text) in edits.items():
+            with self.subTest(name):
+                done = self.check_repository(text, "", "", ["listen_history::postgres_tests::reads", plain],
+                                             "api", [plain])
+                self.assertEqual(done.returncode, expected, done.stdout + done.stderr)
+                self.assertEqual(f"PostgreSQL test api lib {plain};" in done.stdout, bool(expected), done.stderr)
 
     def test_check_reads_the_real_script_and_fails_when_it_stops_early(self):
         script = RUNNER.with_name("prepare_migrated_stores.sh").read_text(encoding="utf-8")

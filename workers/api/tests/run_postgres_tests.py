@@ -49,7 +49,8 @@ SHELL = re.compile(rf"""\\\n | [ \t]+ | \#[^\n]* | (?:\d*|&)[<>]+&?[ \t]*{WORD}
     | (?P<word>\[\[[ ].*?[ ]\]\] | {WORD})
     | (?P<end>&&|\|\||.)""", re.DOTALL | re.VERBOSE)
 BEFORE_RUNNER = re.compile(rf"{VARIABLE.pattern}|python3$|-[BEIPsu]+$")  # `python3 -V` would not run it
-SKIPPED = re.compile(r"workers/api/Cargo\.toml --all-targets .*--skip '([^']+)'")
+PLAIN = re.compile(r"cargo test --locked --manifest-path workers/api/Cargo\.toml --all-targets -- "
+                   r"--include-ignored --skip '([^']+)'\s*")
 
 
 def parser(**options):
@@ -161,7 +162,7 @@ def unselected(crate, tests, chosen):
             if not any(crate == c and target == t and f in name for c, t, f in chosen)]
 
 
-def compiled_tests(crate, ci):
+def compiled_tests(crate, ran):
     """Every (target, name) in the crate's PostgreSQL targets, and those its plain `cargo test` job does not run."""
     root = ROOT / "workers" / crate
     manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
@@ -179,8 +180,9 @@ def compiled_tests(crate, ci):
              for name in listed(crate, FEATURES[crate], target, "--", "--list", *only)]
     if crate == "ingest":
         return tests, tests
-    skip = SKIPPED.search(ci)[1]
-    plain = {name for name in listed(crate, (), None, "--", "--list") if not name.startswith(skip)}
+    skips = [step[1] for step in map(PLAIN.fullmatch, ran) if step]  # empty when no step runs the plain tests
+    plain = {name for name in listed(crate, (), None, "--", "--list")
+             if any(not name.startswith(skip) for skip in skips)}
     return tests, [(target, name) for target, name in tests if target or name not in plain]
 
 
@@ -188,11 +190,11 @@ def check(crate):
     import yaml
 
     ci = (ROOT / CI_WORKFLOW).read_text(encoding="utf-8")
-    workflow = yaml.load(ci, Loader=yaml.BaseLoader)  # keeps `run: true` as text
-    calls = [words for script in scripts(workflow) for words in commands(script)]
+    ran = list(scripts(yaml.load(ci, Loader=yaml.BaseLoader)))  # keeps `run: true` as text
+    calls = [words for script in ran for words in commands(script)]
     in_script = selections(commands((ROOT / CI_SCRIPT).read_text(encoding="utf-8")))
     called = any(words in SCRIPT_CALLS for words in calls)
-    compiled, tests = compiled_tests(crate, ci)
+    compiled, tests = compiled_tests(crate, ran)
     names = {f"{crate} {target or 'lib'} {name}" for target, name in compiled}
     required = (ROOT / REQUIRED).read_text(encoding="utf-8").splitlines()
     gone = [line for line in required if line.startswith(f"{crate} ") and line not in names]
