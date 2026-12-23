@@ -279,10 +279,8 @@ where
     else {
         return invalid();
     };
-    if session_binding.is_some() {
-        if let Err(resp) = require_session_binding(&claims, session_binding.as_deref()) {
-            return resp;
-        }
+    if let Err(resp) = require_session_binding(&claims, session_binding.as_deref()) {
+        return resp;
     }
     let mut seen = std::collections::HashSet::new();
     let mut drafts = Vec::with_capacity(items.len());
